@@ -35,10 +35,16 @@ export default async function TaskDetailPage({ params }: Props) {
     getTaskGoals(userId),
   ])
 
-  const taskGoals = allGoals.filter((g) => g.taskId === id && g.status === "active")
+  const taskGoals = allGoals.filter((g) => g.taskId === id)
   const taskGoalViews = await Promise.all(
     taskGoals.map((g) => getTaskGoalView(userId, g)),
   )
+
+  // Activos para la lista; archivados CON período fijo para el historial.
+  const activeGoalViews = taskGoalViews.filter((v) => v.goal.status === "active")
+  const archivedGoalViews = taskGoalViews
+    .filter((v) => v.goal.status === "archived" && v.goal.endDate)
+    .sort((a, b) => (b.goal.endDate ?? "").localeCompare(a.goal.endDate ?? ""))
 
   return (
     <div className="space-y-6">
@@ -53,7 +59,8 @@ export default async function TaskDetailPage({ params }: Props) {
         stats={view.stats}
         elapsed={view.elapsed}
         gaps={view.gaps}
-        goalViews={taskGoalViews}
+        goalViews={activeGoalViews}
+        archivedGoalViews={archivedGoalViews}
       />
     </div>
   )

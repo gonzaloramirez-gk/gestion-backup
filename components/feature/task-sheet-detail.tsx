@@ -18,9 +18,11 @@ import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from
 import { TaskGoalForm } from "@/components/feature/task-goal-form"
 import { TaskGoalList } from "@/components/feature/task-goal-list"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Progress } from "@/components/ui/progress"
 import { syncTaskSheetAction } from "@/lib/actions/tasks"
 import type { SheetResult, Task, TaskSheetMember, TaskDayStat } from "@/lib/domain"
 import { goalRangeForType } from "@/lib/domain/goal"
@@ -78,6 +80,8 @@ type TaskSheetDetailProps = {
   elapsed: Map<string, Map<string, DayElapsed>>
   gaps: Map<string, Map<string, TaskDayStat>>
   goalViews: TaskGoalView[]
+  /** Objetivos archivados con período fijo (rollover), ordenados por fecha desc. */
+  archivedGoalViews?: TaskGoalView[]
 }
 
 function formatDate(dateISO: string): string {
@@ -119,10 +123,11 @@ function MemberAvatar({ name, index }: { name: string; index: number }) {
   )
 }
 
-export function TaskSheetDetail({ task, members, stats, elapsed, gaps, goalViews }: TaskSheetDetailProps) {
+export function TaskSheetDetail({ task, members, stats, elapsed, gaps, goalViews, archivedGoalViews = [] }: TaskSheetDetailProps) {
   const [period, setPeriod] = useState<PeriodId>("daily")
   const [isSyncing, startSync] = useTransition()
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null)
+  const [showHistory, setShowHistory] = useState(false)
 
   // Rango personalizado: defaults = mes actual (1º día → hoy), inicializados una sola vez.
   const [customStart, setCustomStart] = useState(() => `${todayISO().slice(0, 8)}01`)
@@ -734,6 +739,95 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, goalViews
 
         {/* Goals list (agrupada por período, acciones de archivo incluidas) */}
         <TaskGoalList views={goalViews} showTaskHeader={false} />
+      </section>
+
+      {/* ===== Historial de objetivos (archivados con período fijo) ===== */}
+      <section aria-labelledby="task-goal-history-heading" className="space-y-4">
+        <button
+          type="button"
+          onClick={() => setShowHistory(!showHistory)}
+          aria-expanded={showHistory}
+          className="flex w-full items-center justify-between gap-2 text-left"
+        >
+          <div>
+            <h2 id="task-goal-history-heading" className="text-base font-semibold tracking-tight text-foreground">
+              Historial de objetivos
+            </h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Los objetivos diarios se archivan solos cada mañana a las 8, con su día fijado.
+            </p>
+          </div>
+          <ChevronDownIcon
+            className={cn("size-4 shrink-0 text-muted-foreground transition-transform", showHistory && "rotate-180")}
+            aria-hidden
+          />
+        </button>
+
+        {showHistory ? (
+          archivedGoalViews.length === 0 ? (
+            <AppleCard>
+              <p className="py-6 text-center text-sm text-muted-foreground">
+                Todavía no hay historial — los objetivos diarios se archivan solos cada mañana a las 8.
+              </p>
+            </AppleCard>
+          ) : (
+            <div className="space-y-3">
+              {archivedGoalViews.map((view) => (
+                <AppleCard key={view.goal.id}>
+                  <AppleCardHeader>
+                    <div className="min-w-0">
+                      <AppleCardTitle>{view.goal.name}</AppleCardTitle>
+                      <AppleCardDescription>
+                        {view.goal.startDate === view.goal.endDate
+                          ? formatDate(view.goal.startDate ?? view.goal.endDate ?? "")
+                          : `${formatDate(view.goal.startDate ?? "")} → ${formatDate(view.goal.endDate ?? "")}`}
+                        {" · "}meta {view.goal.target} por usuario
+                      </AppleCardDescription>
+                    </div>
+                    <Badge variant="outline" className="bg-muted text-muted-foreground">
+                      Archivado
+                    </Badge>
+                  </AppleCardHeader>
+
+                  {view.rows.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">
+                      No había miembros mapeados a la planilla en ese período.
+                    </p>
+                  ) : (
+                    <ul className="divide-y divide-foreground/5">
+                      {view.rows.map((row) => {
+                        const done = row.done >= row.target
+                        return (
+                          <li key={row.memberId} className="flex flex-wrap items-center gap-3 py-3">
+                            <div className="min-w-0 flex-1 basis-40">
+                              <p className="truncate text-sm font-medium text-foreground">{row.memberName}</p>
+                            </div>
+                            <div className="flex min-w-32 flex-1 items-center gap-2">
+                              <Progress value={row.progressPct} className="flex-1" />
+                              <span className="w-10 text-right text-xs font-medium tabular-nums text-muted-foreground">
+                                {row.progressPct}%
+                              </span>
+                            </div>
+                            <span
+                              className={cn(
+                                "w-24 rounded-full px-2 py-0.5 text-center text-xs font-semibold tabular-nums",
+                                done
+                                  ? "bg-green-500/10 text-green-700 dark:bg-green-400/15 dark:text-green-300"
+                                  : "bg-red-500/10 text-red-700 dark:bg-red-400/15 dark:text-red-300",
+                              )}
+                            >
+                              {row.done} de {row.target}
+                            </span>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
+                </AppleCard>
+              ))}
+            </div>
+          )
+        ) : null}
       </section>
     </div>
   )

@@ -54,6 +54,8 @@ function toGoal(row: TaskGoalRow): TaskGoal {
     type: row.type,
     status: row.status,
     memberIds,
+    startDate: row.start_date ?? null,
+    endDate: row.end_date ?? null,
     createdAt: row.created_at,
   }
 }
@@ -103,7 +105,11 @@ export async function replaceTaskSheetMembers(
 // Individual sheet rows (preserves CSV order for gap calculation)
 // ---------------------------------------------------------------------------
 
-/** Replaces all sheet rows for a task (delete all + batch insert new ones). */
+/**
+ * Replaces the sheet rows for a task ONLY on the dates present in the batch.
+ * Individual rows of previous days (timestamps) survive the daily sheet reset
+ * — the history per day is preserved while the sheet only holds today's rows.
+ */
 export async function insertSheetRows(
   taskId: string,
   rows: Array<{
@@ -116,8 +122,14 @@ export async function insertSheetRows(
     sortOrder: number
   }>,
 ): Promise<void> {
-  await mutate("DELETE FROM task_sheet_rows WHERE task_id = ?", [taskId])
   if (rows.length === 0) return
+
+  const dates = [...new Set(rows.map((row) => row.date))]
+  const datePlaceholders = dates.map(() => "?").join(",")
+  await mutate(
+    `DELETE FROM task_sheet_rows WHERE task_id = ? AND date IN (${datePlaceholders})`,
+    [taskId, ...dates],
+  )
 
   // Batch insert in chunks of 500 to avoid oversized SQL statements.
   const CHUNK = 500
@@ -250,13 +262,33 @@ export async function listStatsAllTime(taskId: string, memberIds: string[]): Pro
 
 export async function insertTaskGoal(
   userId: string,
-  input: { taskId: string; name: string; target: number; type: TaskGoal["type"]; memberIds?: string[] },
+  input: {
+    taskId: string
+    name: string
+    target: number
+    type: TaskGoal["type"]
+    memberIds?: string[]
+    /** Período fijo (rollover diario); null = ancla dinámica. */
+    startDate?: string
+    endDate?: string
+  },
 ): Promise<TaskGoal> {
   const id = randomUUID()
   const memberIds = input.memberIds && input.memberIds.length > 0 ? JSON.stringify(input.memberIds) : "[]"
   await mutate(
-    "INSERT INTO task_goals (id, user_id, task_id, name, target, type, status, member_ids, created_at) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)",
-    [id, userId, input.taskId, input.name, input.target, input.type, memberIds, new Date().toISOString()],
+    "INSERT INTO task_goals (id, user_id, task_id, name, target, type, status, member_ids, start_date, end_date, created_at) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)",
+    [
+      id,
+      userId,
+      input.taskId,
+      input.name,
+      input.target,
+      input.type,
+      memberIds,
+      input.startDate ?? null,
+      input.endDate ?? null,
+      new Date().toISOString(),
+    ],
   )
   const goal = await getTaskGoal(userId, id)
   if (!goal) throw new Error(`Task goal ${id} could not be read after insert.`)
@@ -271,6 +303,14 @@ export async function listTaskGoals(userId: string): Promise<TaskGoal[]> {
   return rows.map(toGoal)
 }
 
+/** Todos los objetivos diarios activos de TODOS los tenants (cron rollover). */
+export async function listAllActiveDailyGoals(): Promise<TaskGoal[]> {
+  const rows = await query<TaskGoalRow>(
+    "SELECT * FROM task_goals WHERE type = 'daily' AND status = 'active' ORDER BY created_at ASC, id ASC",
+  )
+  return rows.map(toGoal)
+}
+
 export async function getTaskGoal(userId: string, id: string): Promise<TaskGoal | undefined> {
   const row = await queryOne<TaskGoalRow>("SELECT * FROM task_goals WHERE user_id = ? AND id = ?", [userId, id])
   return row ? toGoal(row) : undefined
@@ -281,20 +321,52 @@ export async function setTaskGoalStatus(userId: string, id: string, status: Task
   return getTaskGoal(userId, id)
 }
 
+/**
+ * Archiva el objetivo y SNAPSHOTEA su período (start_date/end_date). Es lo
+ * que usa el rollover: sin el snapshot, el histórico se recalcularía con la
+ * última fecha con datos y mostraría mal los días viejos.
+ */
+export async function archiveTaskGoalWithPeriod(
+  userId: string,
+  id: string,
+  startDate: string,
+  endDate: string,
+): Promise<TaskGoal | undefined> {
+  await mutate(
+    "UPDATE task_goals SET status = 'archived', start_date = ?, end_date = ? WHERE user_id = ? AND id = ?",
+    [startDate, endDate, userId, id],
+  )
+  return getTaskGoal(userId, id)
+}
+
+/** Edición del supervisor sobre un objetivo (nombre, meta y/o miembros). */
+export async function updateTaskGoal(
+  userId: string,
+  id: string,
+  patch: { name?: string; target?: number; memberIds?: string[] },
+): Promise<TaskGoal | undefined> {
+  const sets: string[] = []
+  const params: Array<string | number> = []
+  if (patch.name !== undefined) {
+    sets.push("name = ?")
+    params.push(patch.name)
+  }
+  if (patch.target !== undefined) {
+    sets.push("target = ?")
+    params.push(patch.target)
+  }
+  if (patch.memberIds !== undefined) {
+    sets.push("member_ids = ?")
+    params.push(patch.memberIds.length > 0 ? JSON.stringify(patch.memberIds) : "[]")
+  }
+  if (sets.length === 0) return getTaskGoal(userId, id)
+  await mutate(`UPDATE task_goals SET ${sets.join(", ")} WHERE user_id = ? AND id = ?`, [...params, userId, id])
+  return getTaskGoal(userId, id)
+}
+
 export async function deleteTaskGoal(userId: string, id: string): Promise<boolean> {
   const changes = await mutate("DELETE FROM task_goals WHERE user_id = ? AND id = ?", [userId, id])
   return changes > 0
-}
-
-/** Updates the member subset for an existing task goal. */
-export async function updateTaskGoalMembers(
-  userId: string,
-  id: string,
-  memberIds: string[],
-): Promise<TaskGoal | undefined> {
-  const json = memberIds.length > 0 ? JSON.stringify(memberIds) : "[]"
-  await mutate("UPDATE task_goals SET member_ids = ? WHERE user_id = ? AND id = ?", [json, userId, id])
-  return getTaskGoal(userId, id)
 }
 
 // ---------------------------------------------------------------------------

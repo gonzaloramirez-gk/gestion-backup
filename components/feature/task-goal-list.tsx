@@ -1,10 +1,11 @@
 "use client"
 
-import { useMemo, useTransition } from "react"
-import { ArchiveIcon, Trash2Icon, UsersIcon } from "lucide-react"
+import { useMemo, useState, useTransition } from "react"
+import { ArchiveIcon, ChevronDownIcon, PencilIcon, Trash2Icon, UsersIcon } from "lucide-react"
 import { toast } from "sonner"
 
-import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
+import { AppleCard, AppleCardDescription } from "@/components/feature/card"
+import { TaskGoalForm } from "@/components/feature/task-goal-form"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -20,7 +21,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import { archiveTaskGoalAction, deleteTaskGoalAction } from "@/lib/actions/tasks"
-import { SHEET_GOAL_TYPES_LABELS } from "@/lib/domain/sheet"
+import { SHEET_GOAL_TYPES_LABELS, type SheetGoalType } from "@/lib/domain/sheet"
 import type { TaskGoalView } from "@/lib/services/task-sheets"
 import { cn } from "@/lib/utils"
 
@@ -36,6 +37,13 @@ function formatPeriod(view: TaskGoalView): string {
     return formatShortDate(view.period.startDate)
   }
   return `${formatShortDate(view.period.startDate)} → ${formatShortDate(view.period.endDate)}`
+}
+
+/** Color semántico por tipo de período (diario=amber, semanal=violet, mensual=sky). */
+const SHEET_GOAL_TYPE_BADGE_CLASS: Record<SheetGoalType, string> = {
+  daily: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300",
+  weekly: "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:bg-violet-400/15 dark:text-violet-300",
+  monthly: "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300",
 }
 
 type TaskGoalPeriod = {
@@ -61,13 +69,18 @@ type TaskGoalListProps = {
 }
 
 /**
- * Lista de objetivos de planilla agrupada por TAREA → PERÍODO → OBJETIVO.
- * Un período es el rango concreto que define el tipo (diario/semanal/mensual)
- * anclado a su fecha; los objetivos que comparten rango se agrupan juntos.
- * Compartida entre /goals, el detalle de tarea y la vista PM (readOnly).
+ * Lista de objetivos de planilla agrupada por TAREA → PERÍODO → OBJETIVO
+ * → MIEMBRO. Un período es el rango concreto que define el tipo
+ * (diario/semanal/mensual) anclado a su fecha; los objetivos que comparten
+ * rango se agrupan juntos. Cada objetivo es un acordeón: colapsado muestra
+ * nombre, tipo y resumen ("N de M en meta"); expandido muestra los rows de
+ * miembros con su progreso. Compartida entre /goals, el detalle de tarea y
+ * la vista PM (readOnly).
  */
 export function TaskGoalList({ views, readOnly = false, showTaskHeader = true }: TaskGoalListProps) {
   const [isPending, startTransition] = useTransition()
+  const [expandedGoalId, setExpandedGoalId] = useState<string | null>(null)
+  const [editingGoalId, setEditingGoalId] = useState<string | null>(null)
 
   function archive(goalId: string) {
     startTransition(async () => {
@@ -147,113 +160,204 @@ export function TaskGoalList({ views, readOnly = false, showTaskHeader = true }:
           ) : null}
 
           {group.periods.map((period) => (
-            <div key={period.key} className="space-y-3">
+            <div key={period.key} className="space-y-3 border-l-2 border-foreground/10 pl-3 sm:pl-4">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="outline" className="bg-foreground/5 text-foreground">
+                <Badge variant="outline" className={cn(SHEET_GOAL_TYPE_BADGE_CLASS[period.type])}>
                   {SHEET_GOAL_TYPES_LABELS[period.type]}
                 </Badge>
-                <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                <span className="text-sm font-medium tabular-nums text-foreground">
                   período {formatPeriod(period.views[0])}
                 </span>
               </div>
 
-              {period.views.map((view) => (
-                <AppleCard key={view.goal.id}>
-                  <AppleCardHeader>
-                    <div className="min-w-0">
-                      <AppleCardTitle>{view.goal.name}</AppleCardTitle>
-                      <AppleCardDescription>
-                        meta {view.goal.target} por usuario
-                        {view.goal.memberIds.length > 0
-                          ? ` · ${view.goal.memberIds.length} miembro(s)`
-                          : " · todos los miembros"}
-                      </AppleCardDescription>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <Badge
-                        variant="outline"
-                        className={view.goal.status === "active" ? "bg-foreground/5 text-foreground" : "bg-muted text-muted-foreground"}
-                      >
-                        {view.goal.status === "active" ? "Activo" : "Archivado"}
-                      </Badge>
-                      {!readOnly && view.goal.status === "active" ? (
-                        <>
-                          <Button type="button" variant="ghost" size="xs" onClick={() => archive(view.goal.id)} disabled={isPending}>
-                            <ArchiveIcon className="size-3.5" aria-hidden />
-                            Archivar
-                          </Button>
-                          <AlertDialog>
-                            <AlertDialogTrigger
-                              render={
-                                <Button type="button" variant="ghost" size="xs" className="text-destructive hover:text-destructive" disabled={isPending} />
-                              }
-                            >
-                              <Trash2Icon className="size-3.5" aria-hidden />
-                              Eliminar
-                            </AlertDialogTrigger>
-                            <AlertDialogContent size="sm">
-                              <AlertDialogHeader>
-                                <AlertDialogTitle>¿Eliminar este objetivo?</AlertDialogTitle>
-                                <AlertDialogDescription>
-                                  Se quita del historial. No se puede deshacer.
-                                </AlertDialogDescription>
-                              </AlertDialogHeader>
-                              <AlertDialogFooter>
-                                <AlertDialogCancel>Cancelar</AlertDialogCancel>
-                                <AlertDialogAction variant="destructive" onClick={() => remove(view.goal.id)}>
-                                  Eliminar
-                                </AlertDialogAction>
-                              </AlertDialogFooter>
-                            </AlertDialogContent>
-                          </AlertDialog>
-                        </>
-                      ) : null}
-                    </div>
-                  </AppleCardHeader>
-
-                  {view.rows.length === 0 ? (
-                    <p className="text-sm text-muted-foreground">
-                      La tarea no tiene miembros mapeados a la planilla.
-                    </p>
-                  ) : (
-                    <ul className="divide-y divide-foreground/5">
-                      {view.rows.map((row) => {
-                        const done = row.done >= row.target
-                        return (
-                          <li key={row.memberId} className="flex flex-wrap items-center gap-3 py-3">
-                            <div className="min-w-0 flex-1 basis-40">
-                              <p className="truncate text-sm font-medium text-foreground">{row.memberName}</p>
-                              <p className="text-xs tabular-nums text-muted-foreground">
-                                {row.done} de {row.target} · hard {row.hardMatch} · soft {row.softMatch} · not_found {row.notFound}
-                              </p>
-                            </div>
-                            <div className="flex min-w-32 flex-1 items-center gap-2">
-                              <Progress value={row.progressPct} className="flex-1" />
-                              <span className="w-10 text-right text-xs font-medium tabular-nums text-muted-foreground">
-                                {row.progressPct}%
-                              </span>
-                            </div>
-                            <span
-                              className={cn(
-                                "w-14 rounded-full px-2 py-0.5 text-center text-xs font-semibold tabular-nums",
-                                done
-                                  ? "bg-green-500/10 text-green-700 dark:bg-green-400/15 dark:text-green-300"
-                                  : "bg-red-500/10 text-red-700 dark:bg-red-400/15 dark:text-red-300",
-                              )}
-                            >
-                              {row.delta >= 0 ? `+${row.delta}` : String(row.delta)}
-                            </span>
-                          </li>
-                        )
-                      })}
-                    </ul>
-                  )}
-                </AppleCard>
-              ))}
+              {period.views.map((view) => {
+                const expanded = expandedGoalId === view.goal.id
+                const editing = editingGoalId === view.goal.id
+                return editing && !readOnly ? (
+                  <TaskGoalForm
+                    key={view.goal.id}
+                    goal={view.goal}
+                    onDone={() => setEditingGoalId(null)}
+                  />
+                ) : (
+                  <GoalAccordion
+                    key={view.goal.id}
+                    view={view}
+                    expanded={expanded}
+                    readOnly={readOnly}
+                    isPending={isPending}
+                    onToggle={() => setExpandedGoalId(expanded ? null : view.goal.id)}
+                    onEdit={() => setEditingGoalId(view.goal.id)}
+                    onArchive={() => archive(view.goal.id)}
+                    onRemove={() => remove(view.goal.id)}
+                  />
+                )
+              })}
             </div>
           ))}
         </section>
       ))}
     </div>
+  )
+}
+
+type GoalAccordionProps = {
+  view: TaskGoalView
+  expanded: boolean
+  readOnly: boolean
+  isPending: boolean
+  onToggle: () => void
+  onEdit: () => void
+  onArchive: () => void
+  onRemove: () => void
+}
+
+/**
+ * Un objetivo como acordeón: colapsado muestra nombre + resumen (N de M en
+ * meta); expandido muestra los rows por miembro con barras de progreso.
+ */
+function GoalAccordion({ view, expanded, readOnly, isPending, onToggle, onEdit, onArchive, onRemove }: GoalAccordionProps) {
+  const inMeta = view.rows.filter((row) => row.delta >= 0).length
+  const avgPct =
+    view.rows.length > 0
+      ? Math.round(view.rows.reduce((sum, row) => sum + row.progressPct, 0) / view.rows.length)
+      : 0
+
+  return (
+    <AppleCard>
+      <div className="flex items-start gap-2">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 items-start gap-2 text-left"
+        >
+          <ChevronDownIcon
+            className={cn("mt-1 size-4 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-180")}
+            aria-hidden
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm font-semibold tracking-tight text-foreground">{view.goal.name}</p>
+              <Badge
+                variant="outline"
+                className={view.goal.status === "active" ? "bg-foreground/5 text-foreground" : "bg-muted text-muted-foreground"}
+              >
+                {view.goal.status === "active" ? "Activo" : "Archivado"}
+              </Badge>
+            </div>
+
+            {expanded ? (
+              <AppleCardDescription className="mt-0.5">
+                meta {view.goal.target} por usuario
+                {view.goal.memberIds.length > 0
+                  ? ` · ${view.goal.memberIds.length} miembro(s)`
+                  : " · todos los miembros"}
+              </AppleCardDescription>
+            ) : (
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                meta {view.goal.target} por usuario
+                {view.rows.length > 0 ? (
+                  <>
+                    {" · "}
+                    <span className={cn("font-medium tabular-nums", inMeta === view.rows.length ? "text-green-700 dark:text-green-400" : "text-amber-700 dark:text-amber-400")}>
+                      {inMeta} de {view.rows.length} en meta
+                    </span>
+                  </>
+                ) : (
+                  " · sin miembros asignados"
+                )}
+              </p>
+            )}
+
+            {!expanded ? (
+              <div className="mt-1.5 flex max-w-60 items-center gap-2">
+                <Progress value={avgPct} className="flex-1" />
+                <span className="text-xs font-medium tabular-nums text-muted-foreground">{avgPct}%</span>
+              </div>
+            ) : null}
+          </div>
+        </button>
+
+        {!readOnly && view.goal.status === "active" ? (
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button type="button" variant="ghost" size="xs" onClick={onEdit} disabled={isPending}>
+              <PencilIcon className="size-3.5" aria-hidden />
+              Editar
+            </Button>
+            <Button type="button" variant="ghost" size="xs" onClick={onArchive} disabled={isPending}>
+              <ArchiveIcon className="size-3.5" aria-hidden />
+              Archivar
+            </Button>
+            <AlertDialog>
+              <AlertDialogTrigger
+                render={
+                  <Button type="button" variant="ghost" size="xs" className="text-destructive hover:text-destructive" disabled={isPending} />
+                }
+              >
+                <Trash2Icon className="size-3.5" aria-hidden />
+                Eliminar
+              </AlertDialogTrigger>
+              <AlertDialogContent size="sm">
+                <AlertDialogHeader>
+                  <AlertDialogTitle>¿Eliminar este objetivo?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    Se quita del historial. No se puede deshacer.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancelar</AlertDialogCancel>
+                  <AlertDialogAction variant="destructive" onClick={onRemove}>
+                    Eliminar
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </div>
+        ) : null}
+      </div>
+
+      {expanded ? (
+        <div className="mt-3 border-t border-foreground/5 pt-1">
+          {view.rows.length === 0 ? (
+            <p className="py-4 text-center text-sm text-muted-foreground">
+              La tarea no tiene miembros mapeados a la planilla.
+            </p>
+          ) : (
+            <ul className="divide-y divide-foreground/5">
+              {view.rows.map((row) => {
+                const done = row.done >= row.target
+                return (
+                  <li key={row.memberId} className="flex flex-wrap items-center gap-3 py-3">
+                    <div className="min-w-0 flex-1 basis-40">
+                      <p className="truncate text-sm font-medium text-foreground">{row.memberName}</p>
+                      <p className="text-xs tabular-nums text-muted-foreground">
+                        {row.done} de {row.target} · hard {row.hardMatch} · soft {row.softMatch} · not_found {row.notFound}
+                      </p>
+                    </div>
+                    <div className="flex min-w-32 flex-1 items-center gap-2">
+                      <Progress value={row.progressPct} className="flex-1" />
+                      <span className="w-10 text-right text-xs font-medium tabular-nums text-muted-foreground">
+                        {row.progressPct}%
+                      </span>
+                    </div>
+                    <span
+                      className={cn(
+                        "w-14 rounded-full px-2 py-0.5 text-center text-xs font-semibold tabular-nums",
+                        done
+                          ? "bg-green-500/10 text-green-700 dark:bg-green-400/15 dark:text-green-300"
+                          : "bg-red-500/10 text-red-700 dark:bg-red-400/15 dark:text-red-300",
+                      )}
+                    >
+                      {row.delta >= 0 ? `+${row.delta}` : String(row.delta)}
+                    </span>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </div>
+      ) : null}
+    </AppleCard>
   )
 }

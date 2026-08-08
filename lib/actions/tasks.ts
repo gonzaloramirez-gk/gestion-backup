@@ -18,8 +18,10 @@ import {
   deleteTaskGoal,
   getTaskSheetMembers,
   syncTaskSheet,
+  updateTaskGoal,
   type CreateTaskGoalInput,
   type TaskSyncSummary,
+  type UpdateTaskGoalInput,
 } from "@/lib/services/task-sheets"
 import { replaceTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { runActionResult, type ActionResult } from "@/lib/actions/result"
@@ -133,6 +135,18 @@ export async function archiveTaskGoalAction(id: string): Promise<ActionResult<Ta
   const userId = await getCurrentUserId()
   if (!userId) return { ok: false, error: "No autenticado." }
   const result = await runActionResult(() => archiveTaskGoal(userId, id))
+  if (result.ok) revalidate()
+  return result
+}
+
+/** Edición del supervisor sobre un objetivo (nombre, meta y/o miembros). */
+export async function updateTaskGoalAction(
+  id: string,
+  patch: UpdateTaskGoalInput,
+): Promise<ActionResult<TaskGoal>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  const result = await runActionResult(() => updateTaskGoal(userId, id, patch))
   if (result.ok) revalidate()
   return result
 }

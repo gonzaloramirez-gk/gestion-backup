@@ -33,6 +33,13 @@ type BoardEditorProps = {
   boardId: string
   boardName: string
   initialScene: BoardScene
+  /**
+   * Read-only mode (PM view): Excalidraw opens with viewModeEnabled, no
+   * autosave, no Mermaid conversion. Nothing can be persisted.
+   */
+  readOnly?: boolean
+  /** Where the back button goes (defaults to /boards). */
+  backHref?: string
 }
 
 /**
@@ -55,7 +62,7 @@ function sceneSignature(scene: BoardScene): string {
  * Excalidraw editor with debounced autosave to SQLite. Restores the scene on
  * mount (client-side only) and persists on every real change + on unmount.
  */
-export function BoardEditor({ boardId, boardName, initialScene }: BoardEditorProps) {
+export function BoardEditor({ boardId, boardName, initialScene, readOnly = false, backHref = "/boards" }: BoardEditorProps) {
   const [sceneReady, setSceneReady] = useState<NonNullable<ExcalidrawProps["initialData"]> | null>(null)
   const [mermaidOpen, setMermaidOpen] = useState(false)
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved")
@@ -120,8 +127,10 @@ export function BoardEditor({ boardId, boardName, initialScene }: BoardEditorPro
 
   // Debounced autosave: only when the scene actually changed, 2s after the
   // last change (pan/zoom/selection produce identical signatures → no save).
+  // Read-only mode never persists anything.
   const handleChange = useCallback(
     (elements: readonly unknown[], appState: unknown, files: unknown) => {
+      if (readOnly) return
       const scene: BoardScene = {
         elements: [...elements],
         appState: {
@@ -136,18 +145,19 @@ export function BoardEditor({ boardId, boardName, initialScene }: BoardEditorPro
       if (saveTimer.current) clearTimeout(saveTimer.current)
       saveTimer.current = setTimeout(() => void persist(scene), 2000)
     },
-    [persist],
+    [persist, readOnly],
   )
 
   // Flush pending changes on unmount.
   useEffect(() => {
+    if (readOnly) return
     return () => {
       if (saveTimer.current) clearTimeout(saveTimer.current)
       if (latestScene.current && sceneSignature(latestScene.current) !== lastSavedSignature.current) {
         void persist(latestScene.current)
       }
     }
-  }, [persist])
+  }, [persist, readOnly])
 
   const saveLabel =
     saveStatus === "saved" ? "Guardado" : saveStatus === "saving" ? "Guardando…" : "Sin guardar"
@@ -160,26 +170,32 @@ export function BoardEditor({ boardId, boardName, initialScene }: BoardEditorPro
             variant="ghost"
             size="icon-sm"
             nativeButton={false}
-            aria-label="Volver a pizarras"
-            render={<Link href="/boards" />}
+            aria-label="Volver"
+            render={<Link href={backHref} />}
           >
             <ArrowLeftIcon className="size-4" aria-hidden />
           </Button>
           <h1 className="truncate text-base font-semibold text-foreground">{boardName}</h1>
         </div>
         <div className="flex items-center gap-2">
-          <span
-            className={`text-xs tabular-nums ${
-              saveStatus === "saved" ? "text-muted-foreground" : "text-amber-600"
-            }`}
-            role="status"
-          >
-            {saveLabel}
-          </span>
-          <Button type="button" variant="outline" size="sm" onClick={() => setMermaidOpen(true)}>
-            <WorkflowIcon className="size-4" aria-hidden />
-            Mermaid
-          </Button>
+          {readOnly ? (
+            <span className="text-xs font-medium text-muted-foreground">Solo lectura</span>
+          ) : (
+            <>
+              <span
+                className={`text-xs tabular-nums ${
+                  saveStatus === "saved" ? "text-muted-foreground" : "text-amber-600"
+                }`}
+                role="status"
+              >
+                {saveLabel}
+              </span>
+              <Button type="button" variant="outline" size="sm" onClick={() => setMermaidOpen(true)}>
+                <WorkflowIcon className="size-4" aria-hidden />
+                Mermaid
+              </Button>
+            </>
+          )}
         </div>
       </div>
 
@@ -188,6 +204,7 @@ export function BoardEditor({ boardId, boardName, initialScene }: BoardEditorPro
           <ExcalidrawComponent
             langCode="es"
             theme="dark"
+            viewModeEnabled={readOnly}
             initialData={sceneReady}
             onChange={handleChange as unknown as ExcalidrawProps["onChange"]}
             excalidrawAPI={(api) => {
@@ -200,15 +217,17 @@ export function BoardEditor({ boardId, boardName, initialScene }: BoardEditorPro
         )}
       </div>
 
-      <MermaidDialog
-        open={mermaidOpen}
-        onOpenChange={setMermaidOpen}
-        getAPI={() => excalidrawAPI.current}
-        onConverted={() => {
-          setMermaidOpen(false)
-          setSaveStatus("unsaved")
-        }}
-      />
+      {!readOnly ? (
+        <MermaidDialog
+          open={mermaidOpen}
+          onOpenChange={setMermaidOpen}
+          getAPI={() => excalidrawAPI.current}
+          onConverted={() => {
+            setMermaidOpen(false)
+            setSaveStatus("unsaved")
+          }}
+        />
+      ) : null}
     </div>
   )
 }

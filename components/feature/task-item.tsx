@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react"
 import Link from "next/link"
-import { CheckIcon, CopyIcon, FileSpreadsheetIcon, Loader2Icon, PencilIcon, TimerIcon, Trash2Icon } from "lucide-react"
+import { CopyIcon, FileSpreadsheetIcon, PencilIcon, TimerIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -18,8 +18,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { cn } from "@/lib/utils"
-import { deleteTaskAction, toggleTaskDoneAction } from "@/lib/actions/tasks"
+import { deleteTaskAction } from "@/lib/actions/tasks"
 import type { Member, Task, TaskSheetMember } from "@/lib/domain"
 import { formatArgDateTime, isISODate } from "@/lib/domain/date"
 
@@ -34,33 +33,16 @@ type TaskItemProps = {
 
 /**
  * One informational task with inline edit and delete (with confirmation).
- * Tasks can be completed/reopened with one tap — completion stamps the date,
- * which feeds the "objetivos" progress. Tasks with a linked sheet show the
- * import status and link to their counts view.
+ * Tasks are informational (title + description) — no complete/reopen toggle:
+ * progress lives in the sheet sync, not in task state. Tasks with a linked
+ * sheet are fully clickable and jump to their counts view.
  */
 export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds }: TaskItemProps) {
-  const [done, setDone] = useState(() => Boolean(task.completedAt))
-  const [pendingDone, setPendingDone] = useState(false)
   const [editing, setEditing] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
 
-  function toggleDone() {
-    setPendingDone(true)
-    // Optimistic toggle so the UI feels instant; revalidate on server.
-    setDone((current) => !current)
-    startTransition(async () => {
-      const result = await toggleTaskDoneAction(task.id)
-      setPendingDone(false)
-      if (!result.ok) {
-        setDone((current) => !current)
-        toast.error(result.error)
-      }
-    })
-  }
-
   function remove() {
-    setConfirmOpen(false)
     startTransition(async () => {
       const result = await deleteTaskAction(task.id)
       if (result.ok) {
@@ -93,63 +75,21 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds }:
 
   return (
     <li className="flex items-start justify-between gap-3 rounded-2xl bg-muted/40 px-4 py-3">
-      <div className="flex min-w-0 items-start gap-3">
-        <button
-          type="button"
-          onClick={toggleDone}
-          disabled={pendingDone}
-          aria-pressed={done}
-          aria-label={done ? "Reabrir tarea" : "Completar tarea"}
-          title={done ? "Reabrir tarea" : "Completar tarea"}
-          className={cn(
-            "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full ring-1 transition-all focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50",
-            done
-              ? "bg-green-500/15 text-green-600 ring-green-500/40 dark:text-green-400"
-              : "bg-muted/40 text-transparent ring-foreground/15 hover:ring-foreground/30",
-          )}
+      {/* Contenido: clickeable completo cuando hay planilla (acción principal). */}
+      {task.sheetUrl ? (
+        <Link
+          href={`/tasks/${task.id}`}
+          aria-label={`Ver detalle de ${task.title}`}
+          className="group flex min-w-0 flex-1 flex-col gap-1 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50"
         >
-          {pendingDone ? (
-            <Loader2Icon className="size-3 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
-          ) : (
-            <CheckIcon className="size-3" aria-hidden />
-          )}
-        </button>
-        <div className="min-w-0">
-          <p className={cn("text-sm font-medium", done && "text-muted-foreground line-through")}>{task.title}</p>
-          {task.description ? (
-            <p className="mt-0.5 line-clamp-2 text-sm text-muted-foreground">{task.description}</p>
-          ) : null}
-          <p className="mt-1 text-xs text-muted-foreground">
-            {done ? "Completada el " : "Creada el "}
-            {formatCreatedAt(done && task.completedAt ? task.completedAt : task.createdAt)}
-          </p>
-          {task.sheetUrl ? (
-            <p className="mt-1.5 flex flex-wrap items-center gap-1.5">
-              <Link
-                href={`/tasks/${task.id}`}
-                className="inline-flex items-center gap-1.5 rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-foreground/10"
-              >
-                <FileSpreadsheetIcon className="size-3.5" aria-hidden />
-                Planilla vinculada
-                {task.lastSyncedAt
-                  ? ` · sincronizada ${new Date(task.lastSyncedAt).toLocaleDateString("es-AR", { day: "numeric", month: "short" })}`
-                  : " · sin sincronizar"}
-              </Link>
-              {task.lastSyncError ? (
-                <Badge variant="destructive" title={task.lastSyncError} className="cursor-help">
-                  Error de sincronización
-                </Badge>
-              ) : null}
-              {avgElapsedSeconds ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-foreground/5 px-2 py-0.5 text-xs text-muted-foreground" title="Tiempo promedio global">
-                  <TimerIcon className="size-3" aria-hidden />
-                  Promedio {formatElapsed(avgElapsedSeconds)}
-                </span>
-              ) : null}
-            </p>
-          ) : null}
+          <CardContent task={task} avgElapsedSeconds={avgElapsedSeconds} />
+        </Link>
+      ) : (
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <CardContent task={task} avgElapsedSeconds={avgElapsedSeconds} />
         </div>
-      </div>
+      )}
+
       <div className="flex shrink-0 items-center gap-1">
         {task.description ? (
           <Button
@@ -201,6 +141,51 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds }:
         </AlertDialogContent>
       </AlertDialog>
     </li>
+  )
+}
+
+type CardContentProps = {
+  task: Task
+  avgElapsedSeconds?: number | null
+}
+
+function CardContent({ task, avgElapsedSeconds }: CardContentProps) {
+  return (
+    <>
+      <p className="truncate text-sm font-medium text-foreground transition-colors group-hover:text-primary">
+        {task.title}
+      </p>
+      {task.description ? (
+        <p className="line-clamp-2 text-sm text-muted-foreground">{task.description}</p>
+      ) : null}
+      <p className="text-xs text-muted-foreground">Creada el {formatCreatedAt(task.createdAt)}</p>
+
+      {task.sheetUrl ? (
+        <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-medium text-foreground">
+            <FileSpreadsheetIcon className="size-3.5" aria-hidden />
+            Planilla vinculada
+            {task.lastSyncedAt
+              ? ` · sincronizada ${new Date(task.lastSyncedAt).toLocaleDateString("es-AR", { day: "numeric", month: "short" })}`
+              : " · sin sincronizar"}
+          </span>
+          {task.lastSyncError ? (
+            <Badge variant="destructive" title={task.lastSyncError} className="cursor-help">
+              Error de sincronización
+            </Badge>
+          ) : null}
+          {avgElapsedSeconds ? (
+            <span
+              className="inline-flex items-center gap-1 rounded-full bg-foreground/5 px-2 py-0.5 text-xs text-muted-foreground"
+              title="Tiempo promedio global"
+            >
+              <TimerIcon className="size-3" aria-hidden />
+              Promedio {formatElapsed(avgElapsedSeconds)}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+    </>
   )
 }
 

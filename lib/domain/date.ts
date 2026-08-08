@@ -86,13 +86,20 @@ export function toArgWeekday(date: Date): number {
 }
 
 /**
- * Whether `date` falls inside the Argentine work schedule: Monday–Friday
- * (plus any WORK_WEEKEND_DAYS) with the local hour in [startHour, endHour)
- * — 09:00 inclusive, 18:00 exclusive.
+ * Whether `date` is a work day: Monday–Friday plus any WORK_WEEKEND_DAYS
+ * (evaluated in Argentina time).
+ */
+export function isWorkDay(date: Date): boolean {
+  const weekday = toArgWeekday(date)
+  return weekday < 5 || WORK_WEEKEND_DAYS.includes(weekday)
+}
+
+/**
+ * Whether `date` falls inside the Argentine work schedule: a work day with
+ * the local hour in [startHour, endHour) — 09:00 inclusive, 18:00 exclusive.
  */
 export function isWorkTime(date: Date): boolean {
-  const weekday = toArgWeekday(date)
-  if (weekday >= 5 && !WORK_WEEKEND_DAYS.includes(weekday)) {
+  if (!isWorkDay(date)) {
     return false
   }
   const hour = toArgHour(date)

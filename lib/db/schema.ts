@@ -87,6 +87,9 @@ export type TaskGoalRow = {
   type: SheetGoalType
   status: "active" | "archived"
   member_ids: string
+  /** Período snapshot (rollover diario); null en objetivos pre-migración 023. */
+  start_date: string | null
+  end_date: string | null
   created_at: string
 }
 

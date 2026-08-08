@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useTransition } from "react"
 import Link from "next/link"
-import { ChevronDownIcon, Loader2Icon, PlusIcon } from "lucide-react"
+import { CheckIcon, ChevronDownIcon, Loader2Icon, PlusIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardTitle } from "@/components/feature/card"
@@ -17,8 +17,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { createTaskGoalAction, getTaskSheetMembersAction } from "@/lib/actions/tasks"
-import type { Task, TaskSheetMember } from "@/lib/domain"
+import { createTaskGoalAction, getTaskSheetMembersAction, updateTaskGoalAction } from "@/lib/actions/tasks"
+import type { Task, TaskGoal, TaskSheetMember } from "@/lib/domain"
 import { SHEET_GOAL_TYPES, SHEET_GOAL_TYPES_LABELS } from "@/lib/domain/sheet"
 import { cn } from "@/lib/utils"
 
@@ -26,32 +26,40 @@ type TaskSheetMemberWithName = TaskSheetMember & { memberName: string }
 
 type TaskGoalFormProps = {
   /** Tareas con planilla vinculada (para el selector cuando aplica). */
-  tasks: Task[]
+  tasks?: Task[]
   /** Cuando se setea, la tarea está fijada y NO se muestra el selector. */
   defaultTaskId?: string
   /** Modo colapsable (patrón del detalle de tarea). */
   collapsible?: boolean
   title?: string
+  /** Modo edición: prefill con el objetivo y submit → updateTaskGoalAction. */
+  goal?: TaskGoal
+  /** Se llama al guardar o cancelar en modo edición. */
+  onDone?: () => void
 }
 
 /**
- * Form de creación de objetivos de planilla. Modelo: el objetivo pertenece a
- * una TAREA y se le agregan 1 o más usuarios (miembros mapeados a la planilla).
- * Sin miembros seleccionados, aplica a todos ("Todos" por defecto).
- * Compartido entre /goals (con selector de tarea) y el detalle de tarea
- * (tarea fijada por defaultTaskId).
+ * Form de objetivos de planilla. Modelo: el objetivo pertenece a una TAREA y
+ * se le agregan 1 o más usuarios (miembros mapeados a la planilla). Sin
+ * miembros seleccionados, aplica a todos ("Todos" por defecto).
+ * Compartido entre /goals (con selector de tarea), el detalle de tarea
+ * (tarea fijada por defaultTaskId) y la edición de un objetivo existente
+ * (prop goal — nombre, meta y miembros, sin cambiar tarea ni tipo).
  */
 export function TaskGoalForm({
-  tasks,
+  tasks = [],
   defaultTaskId,
   collapsible = false,
-  title = "Nuevo objetivo de tarea",
+  title,
+  goal,
+  onDone,
 }: TaskGoalFormProps) {
-  const [taskId, setTaskId] = useState(defaultTaskId ?? tasks[0]?.id ?? "")
-  const [name, setName] = useState("")
-  const [target, setTarget] = useState("100")
-  const [type, setType] = useState<"daily" | "weekly" | "monthly">("daily")
-  const [memberIds, setMemberIds] = useState<string[]>([])
+  const editing = Boolean(goal)
+  const [taskId, setTaskId] = useState(goal?.taskId ?? defaultTaskId ?? tasks[0]?.id ?? "")
+  const [name, setName] = useState(goal?.name ?? "")
+  const [target, setTarget] = useState(goal ? String(goal.target) : "100")
+  const [type, setType] = useState<"daily" | "weekly" | "monthly">(goal?.type ?? "daily")
+  const [memberIds, setMemberIds] = useState<string[]>(goal?.memberIds ?? [])
   const [members, setMembers] = useState<TaskSheetMemberWithName[]>([])
   const [loadedFor, setLoadedFor] = useState<string | null>(null)
   const [showForm, setShowForm] = useState(false)
@@ -75,48 +83,58 @@ export function TaskGoalForm({
     }
   }, [taskId])
 
-  function create() {
+  function submit() {
     startTransition(async () => {
-      const result = await createTaskGoalAction({
-        taskId,
-        name,
-        target: Number(target),
-        type,
-        memberIds: memberIds.length > 0 ? memberIds : undefined,
-      })
+      const result = goal
+        ? await updateTaskGoalAction(goal.id, {
+            name,
+            target: Number(target),
+            memberIds: memberIds.length > 0 ? memberIds : [],
+          })
+        : await createTaskGoalAction({
+            taskId,
+            name,
+            target: Number(target),
+            type,
+            memberIds: memberIds.length > 0 ? memberIds : undefined,
+          })
       if (result.ok) {
-        toast.success("Objetivo de planilla creado")
-        setName("")
-        setTarget("100")
-        setMemberIds([])
-        if (collapsible) setShowForm(false)
+        toast.success(goal ? "Objetivo actualizado" : "Objetivo de planilla creado")
+        if (goal) {
+          onDone?.()
+        } else {
+          setName("")
+          setTarget("100")
+          setMemberIds([])
+          if (collapsible) setShowForm(false)
+        }
       } else {
         toast.error(result.error)
       }
     })
   }
 
-  const showContent = !collapsible || showForm
+  const showContent = editing || !collapsible || showForm
 
   return (
     <AppleCard>
-      {collapsible ? (
+      {collapsible && !editing ? (
         <button
           type="button"
           onClick={() => setShowForm(!showForm)}
           className="flex w-full items-center justify-between text-left"
         >
-          <AppleCardTitle>{title}</AppleCardTitle>
+          <AppleCardTitle>{title ?? "Nuevo objetivo de tarea"}</AppleCardTitle>
           <ChevronDownIcon
             className={cn("size-4 shrink-0 text-muted-foreground transition-transform", showForm && "rotate-180")}
             aria-hidden
           />
         </button>
       ) : (
-        <AppleCardTitle>{title}</AppleCardTitle>
+        <AppleCardTitle>{title ?? (editing ? "Editar objetivo" : "Nuevo objetivo de tarea")}</AppleCardTitle>
       )}
 
-      {tasks.length === 0 ? (
+      {!editing && tasks.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           No hay tareas con planilla vinculada — creá una en{" "}
           <Link href="/tasks" className="font-medium text-primary underline underline-offset-4">
@@ -127,7 +145,7 @@ export function TaskGoalForm({
       ) : showContent ? (
         <div className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
-            {!defaultTaskId ? (
+            {!defaultTaskId && !editing ? (
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="task-goal-task">Tarea</Label>
                 <Select
@@ -173,25 +191,27 @@ export function TaskGoalForm({
                 onChange={(event) => setTarget(event.target.value)}
               />
             </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="task-goal-type">Período</Label>
-              <Select
-                value={type}
-                onValueChange={(value) => setType((value as "daily" | "weekly" | "monthly") ?? "daily")}
-                items={SHEET_GOAL_TYPES.map((t) => ({ value: t, label: SHEET_GOAL_TYPES_LABELS[t] }))}
-              >
-                <SelectTrigger id="task-goal-type" aria-label="Período" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {SHEET_GOAL_TYPES.map((t) => (
-                    <SelectItem key={t} value={t}>
-                      {SHEET_GOAL_TYPES_LABELS[t]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+            {!editing ? (
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="task-goal-type">Período</Label>
+                <Select
+                  value={type}
+                  onValueChange={(value) => setType((value as "daily" | "weekly" | "monthly") ?? "daily")}
+                  items={SHEET_GOAL_TYPES.map((t) => ({ value: t, label: SHEET_GOAL_TYPES_LABELS[t] }))}
+                >
+                  <SelectTrigger id="task-goal-type" aria-label="Período" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {SHEET_GOAL_TYPES.map((t) => (
+                      <SelectItem key={t} value={t}>
+                        {SHEET_GOAL_TYPES_LABELS[t]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
           </div>
 
           {/* Usuarios de la tarea (checkboxes; ninguno marcado = todos) */}
@@ -229,19 +249,26 @@ export function TaskGoalForm({
             )}
           </div>
 
-          <div>
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
-              onClick={create}
+              onClick={submit}
               disabled={isPending || !name.trim() || !taskId || Number(target) <= 0}
             >
               {isPending ? (
                 <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+              ) : editing ? (
+                <CheckIcon className="size-4" aria-hidden />
               ) : (
                 <PlusIcon className="size-4" aria-hidden />
               )}
-              Crear objetivo
+              {editing ? "Guardar cambios" : "Crear objetivo"}
             </Button>
+            {editing ? (
+              <Button type="button" variant="ghost" size="sm" onClick={onDone} disabled={isPending}>
+                Cancelar
+              </Button>
+            ) : null}
           </div>
         </div>
       ) : null}

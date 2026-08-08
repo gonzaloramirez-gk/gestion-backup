@@ -77,5 +77,12 @@ export type TaskGoal = {
   status: "active" | "archived"
   /** Members this goal applies to. Empty array = all mapped members. */
   memberIds: string[]
+  /**
+   * Período snapshot (rollover diario): el día archivado conserva su rango
+   * fijo; los objetivos creados por rollover nacen con startDate = endDate =
+   * hoy. Null en objetivos pre-migración 023 (usan ancla dinámica).
+   */
+  startDate: string | null
+  endDate: string | null
   createdAt: string
 }

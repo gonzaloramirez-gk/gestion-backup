@@ -72,7 +72,13 @@ export default async function TasksPage() {
         ) : (
           <ul className="space-y-3">
             {tasks.map((task) => (
-              <TaskItem key={task.id} task={task} members={members} taskSheetMembers={sheetLinks.get(task.id)} avgElapsedSeconds={elapsedSummaries.get(task.id)} />
+              <TaskItem
+                key={task.id}
+                task={task}
+                members={members}
+                taskSheetMembers={sheetLinks.get(task.id)}
+                avgElapsedSeconds={elapsedSummaries.get(task.id)}
+              />
             ))}
           </ul>
         )}

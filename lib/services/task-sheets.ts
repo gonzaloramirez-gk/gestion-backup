@@ -25,16 +25,19 @@ import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, setTaskLastSyncedAt, setTaskSyncError } from "@/lib/db/repos/tasks"
 import { listMembers } from "@/lib/db/repos/members"
 import {
+  archiveTaskGoalWithPeriod,
   deleteTaskGoal as deleteTaskGoalRepo,
   getLatestStatDate,
   insertSheetRows,
   insertTaskGoal,
+  listAllActiveDailyGoals,
   listStatsAllTime,
   listStatsInRange,
   listTaskGoals,
   listTaskSheetMembers,
   replaceTaskSheetMembers,
   setTaskGoalStatus as setTaskGoalStatusRepo,
+  updateTaskGoal as updateTaskGoalRepo,
   upsertDayStat,
 } from "@/lib/db/repos/task-sheets"
 
@@ -626,9 +629,16 @@ export async function getTaskGoalView(userId: string, goal: TaskGoal): Promise<T
       : links
 
   const memberIds = filteredLinks.map((link) => link.memberId)
-  const latestStat = await getLatestStatDate(goal.taskId, memberIds)
-  const anchor = latestStat ?? todayISO()
-  const period = goalRangeForType(goal.type, anchor)
+  // Período: snapshot fijo si el objetivo tiene fechas (rollover diario);
+  // si no, ancla dinámica a la última fecha con datos (goals pre-023).
+  let period: { startDate: string; endDate: string }
+  if (goal.startDate && goal.endDate) {
+    period = { startDate: goal.startDate, endDate: goal.endDate }
+  } else {
+    const latestStat = await getLatestStatDate(goal.taskId, memberIds)
+    const anchor = latestStat ?? todayISO()
+    period = goalRangeForType(goal.type, anchor)
+  }
   const stats = await listStatsInRange(
     goal.taskId,
     memberIds,
@@ -680,6 +690,72 @@ export async function getTaskGoals(userId: string): Promise<TaskGoal[]> {
 export async function getTaskGoalViews(userId: string): Promise<TaskGoalView[]> {
   const goals = await getTaskGoals(userId)
   return Promise.all(goals.map((goal) => getTaskGoalView(userId, goal)))
+}
+
+export type UpdateTaskGoalInput = {
+  name?: string
+  target?: number
+  memberIds?: string[]
+}
+
+/** Edición del supervisor sobre un objetivo (nombre, meta y/o miembros). */
+export async function updateTaskGoal(userId: string, id: string, patch: UpdateTaskGoalInput): Promise<TaskGoal> {
+  if (patch.name !== undefined && !patch.name.trim()) throw new Error("El nombre del objetivo es obligatorio.")
+  if (patch.target !== undefined && (!Number.isFinite(patch.target) || patch.target <= 0)) {
+    throw new Error("La meta debe ser un número mayor a cero.")
+  }
+  if (patch.memberIds !== undefined && !Array.isArray(patch.memberIds)) {
+    throw new Error("Los miembros asignados son inválidos.")
+  }
+  const goal = await updateTaskGoalRepo(userId, id, {
+    ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+    ...(patch.target !== undefined ? { target: patch.target } : {}),
+    ...(patch.memberIds !== undefined ? { memberIds: patch.memberIds } : {}),
+  })
+  if (!goal) throw new Error("Objetivo no encontrado.")
+  return goal
+}
+
+/**
+ * Rollover diario de objetivos (cron 8am ART): archiva con snapshot de
+ * período todo objetivo diario activo cuyo período ya venció y crea el
+ * reemplazo del día con fechas fijas = hoy (queda "esperando limpio" hasta
+ * el primer sync de las 9am). Idempotente: una segunda corrida el mismo día
+ * no encuentra diarios activos vencidos → no-op.
+ */
+export async function rolloverDailyGoals(): Promise<{ archived: number; created: number }> {
+  const goals = await listAllActiveDailyGoals()
+  const today = todayISO()
+  let archived = 0
+  let created = 0
+
+  for (const goal of goals) {
+    // Mismo cálculo de período que getTaskGoalView (ancla dinámica).
+    const links = await listTaskSheetMembers(goal.taskId)
+    const memberIds =
+      goal.memberIds.length > 0 ? goal.memberIds : links.map((link) => link.memberId)
+    const latestStat = await getLatestStatDate(goal.taskId, memberIds)
+    const period = goalRangeForType(goal.type, latestStat ?? today)
+
+    // El período aún no venció (hoy o futuro): no se toca.
+    if (period.endDate >= today) continue
+
+    await archiveTaskGoalWithPeriod(goal.userId, goal.id, period.startDate, period.endDate)
+    archived += 1
+
+    await insertTaskGoal(goal.userId, {
+      taskId: goal.taskId,
+      name: goal.name,
+      target: goal.target,
+      type: goal.type,
+      memberIds: goal.memberIds.length > 0 ? goal.memberIds : undefined,
+      startDate: today,
+      endDate: today,
+    })
+    created += 1
+  }
+
+  return { archived, created }
 }
 
 /** Fills all result buckets so the UI can always render 5 columns. */

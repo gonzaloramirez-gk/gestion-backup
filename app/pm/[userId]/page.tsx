@@ -66,7 +66,7 @@ export default async function PmSupervisorPage({ params }: Props) {
       summaries={summaries}
       metrics={metrics}
       timeOff={timeOff}
-      presentMemberIds={attendanceToday.map((entry) => entry.memberId)}
+      attendanceToday={attendanceToday}
       boards={boards}
       taskGoals={taskGoals}
     />

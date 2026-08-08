@@ -1,8 +1,11 @@
 "use client"
 
 import { useState } from "react"
+import Link from "next/link"
 import {
   CalendarDaysIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   ExternalLinkIcon,
   FingerprintIcon,
   LayoutGridIcon,
@@ -12,6 +15,7 @@ import {
   TriangleAlertIcon,
   UsersIcon,
 } from "lucide-react"
+import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { StarRating } from "@/components/feature/star-rating"
@@ -19,7 +23,11 @@ import { StatusBadge } from "@/components/feature/status-badge"
 import { TaskGoalList } from "@/components/feature/task-goal-list"
 import { TiptapView } from "@/components/feature/tiptap-view"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { getAttendanceForDateAction } from "@/lib/actions/attendance"
 import type {
+  Attendance,
   Board,
   Member,
   Task,
@@ -28,6 +36,7 @@ import type {
   TimeOffType,
   User,
 } from "@/lib/domain"
+import { addDays, isISODate, todayISO } from "@/lib/domain/date"
 import type { MemberTrackingSummary } from "@/lib/services/tracking"
 import type { TaskGoalView } from "@/lib/services/task-sheets"
 import { cn } from "@/lib/utils"
@@ -61,7 +70,8 @@ type PmDrilldownProps = {
   summaries: MemberTrackingSummary[]
   metrics: { recordCount: number; averageRating: number | null }
   timeOff: TimeOff[]
-  presentMemberIds: string[]
+  /** Asistencias de hoy (con hora) — el tab de asistencias permite otras fechas. */
+  attendanceToday: Attendance[]
   boards: Board[]
   /** Tareas del supervisor con planilla vinculada + sus objetivos (read-only). */
   taskGoals: Array<{ task: Task; views: TaskGoalView[] }>
@@ -123,14 +133,21 @@ export function PmDrilldown({
   summaries,
   metrics,
   timeOff,
-  presentMemberIds,
+  attendanceToday,
   boards,
   taskGoals,
 }: PmDrilldownProps) {
   const [tab, setTab] = useState<TabId>("members")
+  // Tab Seguimientos: filtro por miembro ("all" = todos, agrupados).
+  const [trackingFilter, setTrackingFilter] = useState<string>("all")
+  // Tab Asistencias: fecha seleccionada + registros (hoy llega del server).
+  const [attendanceDate, setAttendanceDate] = useState(() => todayISO())
+  const [attendanceForDate, setAttendanceForDate] = useState<Attendance[]>(attendanceToday)
+  const [attendanceLoading, setAttendanceLoading] = useState(false)
 
   const members = summaries.map((summary) => summary.member)
   const memberById = new Map(members.map((member) => [member.id, member]))
+  const presentMemberIds = attendanceToday.map((entry) => entry.memberId)
   const presentMembers = members.filter((member) => presentMemberIds.includes(member.id))
 
   const allRecords = summaries
@@ -148,8 +165,31 @@ export function PmDrilldown({
       return b.record.createdAt.localeCompare(a.record.createdAt)
     })
 
+  const filteredRecords = allRecords.filter((entry) => entry.member.id === trackingFilter)
+
   const averageLabel =
     metrics.averageRating === null ? "Sin registros" : metrics.averageRating.toFixed(1)
+
+  function loadAttendance(date: string) {
+    if (!isISODate(date)) return
+    setAttendanceDate(date)
+    setAttendanceLoading(true)
+    getAttendanceForDateAction(supervisor.id, date)
+      .then((result) => {
+        if (result.ok) setAttendanceForDate(result.data)
+        else toast.error(result.error)
+      })
+      .finally(() => setAttendanceLoading(false))
+  }
+
+  /** Rating promedio de una lista de registros (1 decimal) o null si no hay. */
+  function averageRatingOf(records: MemberTrackingSummary["records"]): number | null {
+    const ratings = records
+      .map((entry) => entry.record.rating)
+      .filter((rating): rating is number => rating !== null && rating !== undefined)
+    if (ratings.length === 0) return null
+    return Math.round((ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length) * 10) / 10
+  }
 
   return (
     <div className="space-y-6">
@@ -267,11 +307,99 @@ export function PmDrilldown({
               <AppleCardDescription>Todos los registros, del más reciente al más antiguo.</AppleCardDescription>
             </div>
           </AppleCardHeader>
+
+          {summaries.length > 0 ? (
+            <div
+              role="tablist"
+              aria-label="Filtrar seguimientos por miembro"
+              className="flex gap-1 overflow-x-auto rounded-full bg-muted/40 p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={trackingFilter === "all"}
+                onClick={() => setTrackingFilter("all")}
+                className={cn(
+                  "shrink-0 rounded-full px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
+                  trackingFilter === "all" && "bg-background text-foreground shadow-sm",
+                )}
+              >
+                Todos
+              </button>
+              {summaries.map((summary) => (
+                <button
+                  key={summary.member.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={trackingFilter === summary.member.id}
+                  onClick={() => setTrackingFilter(summary.member.id)}
+                  className={cn(
+                    "flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
+                    trackingFilter === summary.member.id && "bg-background text-foreground shadow-sm",
+                  )}
+                >
+                  {summary.member.name}
+                </button>
+              ))}
+            </div>
+          ) : null}
+
           {allRecords.length === 0 ? (
             <EmptyNote text="No hay seguimientos registrados." />
+          ) : trackingFilter === "all" ? (
+            <ul className="divide-y divide-foreground/5">
+              {summaries
+                .filter((summary) => summary.records.length > 0)
+                .map((summary) => {
+                  const avg = averageRatingOf(summary.records)
+                  return (
+                    <li key={summary.member.id}>
+                      <div className="flex items-center gap-3 px-2 pt-4 pb-1 sm:px-3">
+                        <MemberAvatar member={summary.member} />
+                        <p className="text-sm font-semibold text-foreground">{summary.member.name}</p>
+                        <span className="text-xs tabular-nums text-muted-foreground">
+                          {summary.records.length} registro(s)
+                        </span>
+                        {avg !== null ? (
+                          <span className="ml-auto text-xs font-medium tabular-nums text-muted-foreground">
+                            Promedio {avg.toFixed(1)}
+                          </span>
+                        ) : null}
+                      </div>
+                      <ul className="divide-y divide-foreground/5">
+                        {summary.records.map(({ record, evaluations }) => (
+                          <li key={record.id} className="px-2 py-3 sm:px-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs text-muted-foreground">
+                                {formatShortDate(record.recordDate)}
+                              </span>
+                              {record.rating !== null ? (
+                                <span className="ml-auto">
+                                  <StarRating value={record.rating} size="sm" />
+                                </span>
+                              ) : null}
+                            </div>
+                            {evaluations.length > 0 ? (
+                              <p className="mt-1 text-xs text-muted-foreground">
+                                {evaluations.map((evaluation) => evaluation.areaId).join(" · ")} evaluados
+                              </p>
+                            ) : null}
+                            <TiptapView
+                              html={record.contentHtml}
+                              className="mt-1.5 line-clamp-3 text-sm text-muted-foreground"
+                            />
+                          </li>
+                        ))}
+                      </ul>
+                    </li>
+                  )
+                })}
+            </ul>
+          ) : filteredRecords.length === 0 ? (
+            <EmptyNote text="Sin seguimientos para este miembro." />
           ) : (
             <ul className="divide-y divide-foreground/5">
-              {allRecords.map(({ member, record, evaluations }) => (
+              {filteredRecords.map(({ member, record, evaluations }) => (
                 <li key={record.id} className="px-2 py-3 sm:px-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="text-sm font-semibold text-foreground">{member.name}</p>
@@ -341,23 +469,83 @@ export function PmDrilldown({
         <AppleCard>
           <AppleCardHeader>
             <div>
-              <AppleCardTitle>Asistencia de hoy</AppleCardTitle>
-              <AppleCardDescription>Quiénes marcaron presencia hoy.</AppleCardDescription>
+              <AppleCardTitle>Asistencias</AppleCardTitle>
+              <AppleCardDescription>Quiénes marcaron presencia cada día, con su hora.</AppleCardDescription>
             </div>
           </AppleCardHeader>
-          {presentMembers.length === 0 ? (
-            <EmptyNote text="Nadie marcó presencia hoy todavía." />
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label="Día anterior"
+              onClick={() => loadAttendance(addDays(attendanceDate, -1))}
+              disabled={attendanceLoading}
+            >
+              <ChevronLeftIcon className="size-4" aria-hidden />
+            </Button>
+            <label className="inline-flex items-center gap-1.5">
+              <CalendarDaysIcon className="size-4 text-muted-foreground" aria-hidden />
+              <span className="sr-only">Fecha</span>
+              <Input
+                type="date"
+                value={attendanceDate}
+                max={todayISO()}
+                onChange={(event) => loadAttendance(event.target.value)}
+                className="w-40"
+                disabled={attendanceLoading}
+              />
+            </label>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label="Día siguiente"
+              onClick={() => loadAttendance(addDays(attendanceDate, 1))}
+              disabled={attendanceDate >= todayISO() || attendanceLoading}
+            >
+              <ChevronRightIcon className="size-4" aria-hidden />
+            </Button>
+            {attendanceDate !== todayISO() ? (
+              <Button type="button" variant="ghost" size="sm" onClick={() => loadAttendance(todayISO())}>
+                Hoy
+              </Button>
+            ) : null}
+          </div>
+
+          {attendanceLoading ? (
+            <EmptyNote text="Cargando asistencias…" />
+          ) : attendanceForDate.length === 0 ? (
+            <EmptyNote text={`Nadie marcó presencia el ${formatShortDate(attendanceDate)}.`} />
           ) : (
             <ul className="flex flex-wrap gap-2">
-              {presentMembers.map((member) => (
-                <li
-                  key={member.id}
-                  className="flex items-center gap-2 rounded-full bg-foreground/5 py-1 pr-3 pl-1"
-                >
-                  <MemberAvatar member={member} />
-                  <span className="text-sm font-medium text-foreground">{member.name}</span>
-                </li>
-              ))}
+              {attendanceForDate.map((entry) => {
+                const member = memberById.get(entry.memberId)
+                return (
+                  <li
+                    key={entry.id}
+                    className="flex items-center gap-2 rounded-full bg-foreground/5 py-1 pr-3 pl-1"
+                  >
+                    {member ? (
+                      <MemberAvatar member={member} />
+                    ) : (
+                      <span
+                        className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-semibold text-muted-foreground"
+                        aria-hidden
+                      >
+                        ?
+                      </span>
+                    )}
+                    <span className="text-sm font-medium text-foreground">
+                      {member?.name ?? "Miembro eliminado"}
+                    </span>
+                    <span className="text-xs font-medium tabular-nums text-muted-foreground">
+                      {entry.markedAt ?? "Sin hora"}
+                    </span>
+                  </li>
+                )
+              })}
             </ul>
           )}
         </AppleCard>
@@ -387,6 +575,14 @@ export function PmDrilldown({
                       {formatDateTime(board.updatedAt)}
                     </p>
                   </div>
+                  <Link
+                    href={`/pm/${supervisor.id}/boards/${board.id}`}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-foreground/10"
+                    aria-label={`Abrir pizarra ${board.name} (solo lectura)`}
+                  >
+                    <ExternalLinkIcon className="size-3.5" aria-hidden />
+                    Abrir pizarra
+                  </Link>
                 </li>
               ))}
             </ul>

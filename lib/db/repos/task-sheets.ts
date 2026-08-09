@@ -71,6 +71,9 @@ function toSheetRow(row: TaskSheetRowRow): TaskSheetRow {
     timestampEnd: row.timestamp_end,
     elapsedSeconds: row.elapsed_seconds,
     sortOrder: row.sort_order,
+    detailJson: row.detail_json,
+    offeringAttValorDecision: row.offering_att_valor_decision,
+    rivalAttValorDecision: row.rival_att_valor_decision,
   }
 }
 
@@ -120,6 +123,10 @@ export async function insertSheetRows(
     timestampEnd: string | null
     elapsedSeconds: number | null
     sortOrder: number
+    /** Decisiones de la planilla 1688 (opcionales; null si la hoja no las tiene). */
+    detailJson?: string | null
+    offeringAttValorDecision?: string | null
+    rivalAttValorDecision?: string | null
   }>,
 ): Promise<void> {
   if (rows.length === 0) return
@@ -135,7 +142,7 @@ export async function insertSheetRows(
   const CHUNK = 500
   for (let i = 0; i < rows.length; i += CHUNK) {
     const chunk = rows.slice(i, i + CHUNK)
-    const placeholders = chunk.map(() => "(?, ?, ?, ?, ?, ?, ?, ?)").join(", ")
+    const placeholders = chunk.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")
     const params: Array<string | number | null> = []
     for (const row of chunk) {
       params.push(
@@ -147,10 +154,13 @@ export async function insertSheetRows(
         row.timestampEnd,
         row.elapsedSeconds,
         row.sortOrder,
+        row.detailJson ?? null,
+        row.offeringAttValorDecision ?? null,
+        row.rivalAttValorDecision ?? null,
       )
     }
     await mutate(
-      `INSERT INTO task_sheet_rows (task_id, member_id, date, result, timestamp_start, timestamp_end, elapsed_seconds, sort_order) VALUES ${placeholders}`,
+      `INSERT INTO task_sheet_rows (task_id, member_id, date, result, timestamp_start, timestamp_end, elapsed_seconds, sort_order, detail_json, offering_att_valor_decision, rival_att_valor_decision) VALUES ${placeholders}`,
       params,
     )
   }

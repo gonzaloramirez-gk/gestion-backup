@@ -4,11 +4,16 @@
  * público, parsea cada fila, traduce el usuario de la planilla (ej:
  * ext_cardedua) al miembro y agrega conteos diarios por resultado.
  *
- * Reglas de conteo (fieles a la planilla del cliente):
- * - Una fila cuenta cuando TASK_STATUS === 'done'.
- * - La fecha es la columna FECHA (ISO, con fallback dd/mm/aaaa y SEARCH_DATE).
+ * Reglas de conteo (fieles a las planillas del cliente):
+ * - Una fila cuenta cuando el estado es 'done' (M6) o 'Completed' (1688).
+ * - La fecha es la columna FECHA (ISO, con fallback dd/mm/aaaa y SEARCH_DATE)
+ *   o TIM_DAY en el formato 1688 (tageo de productos).
+ * - Las columnas se leen case-insensitive con varios alias (USER/USER_ID,
+ *   TASK_STATUS/STATUS, DETAIL) porque los formatos del cliente son fijos.
  * - FINAL_RESULT se clasifica por coincidencia: hard_match / soft_match /
- *   not_found / other (por ejemplo "Omitted_Hard_Match" cae en hard_match).
+ *   not_found / other. "Omitted_Hard_Match" NO cuenta: es un duplicado del
+ *   mismo producto en otro site que la plataforma saltó porque el primero ya
+ *   dio hard match (el hard match se cuenta una sola vez, en la fila real).
  * - Los usuarios sin miembro mapeado se cuentan como "sin mapear" (no se
  *   pierden: aparecen en el resumen del sync).
  * - Los conteos se hacen UPSERT absoluto por (tarea, miembro, fecha,
@@ -24,6 +29,7 @@ import { isISODate, todayISO } from "@/lib/domain/date"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, setTaskLastSyncedAt, setTaskSyncError } from "@/lib/db/repos/tasks"
 import { listMembers } from "@/lib/db/repos/members"
+import { mutate } from "@/lib/db/query"
 import {
   archiveTaskGoalWithPeriod,
   deleteTaskGoal as deleteTaskGoalRepo,
@@ -99,10 +105,34 @@ function normalizeDate(value: string | undefined): string | null {
   return null
 }
 
-function classifyResult(value: string | undefined): SheetResult {
+/**
+ * Lee una celda del CSV probando varios nombres de columna, case-insensitive.
+ * Los formatos del cliente usan mayúsculas distintas (USER/USER_ID,
+ * TASK_STATUS/STATUS, FECHA/TIM_DAY/SEARCH_DATE, DETAIL) y nunca cambian.
+ */
+function cell(row: Record<string, string | undefined>, ...names: string[]): string {
+  const lowerToValue = new Map<string, string | undefined>()
+  for (const key of Object.keys(row)) {
+    lowerToValue.set(key.toLowerCase(), row[key])
+  }
+  for (const name of names) {
+    const value = lowerToValue.get(name.toLowerCase())
+    if (value !== undefined && value.trim() !== "") return value.trim()
+  }
+  return ""
+}
+
+function classifyResult(value: string | undefined): SheetResult | "omitted" {
   const raw = (value ?? "").trim().toLowerCase()
   if (!raw) return "other"
-  if (raw.includes("not_found") || raw.includes("notfound")) return "not_found"
+  // "Omitted_Hard_Match": duplicado del mismo GLOBAL_USER_PRODUCT_ID en otro
+  // site, saltado por la plataforma porque el primero ya dio hard match.
+  // No es un hard match real: esa fila no se registra en el dashboard.
+  if (raw.includes("omitted")) return "omitted"
+  // "No_match" (planilla 1688) es el mismo resultado que "not_found". Va
+  // ANTES del check de hard/soft: "No_match" no contiene "hard"/"soft", pero
+  // el orden protege de valores compuestos futuros.
+  if (raw.includes("no_match") || raw.includes("no match") || raw.includes("not_found") || raw.includes("notfound")) return "not_found"
   if (raw.includes("hard")) return "hard_match"
   if (raw.includes("soft")) return "soft_match"
   return "other"
@@ -216,6 +246,11 @@ export async function syncTaskSheet(userId: string, taskId: string): Promise<Tas
     const counts = new Map<string, number>()
     const elapsedByKey = new Map<string, ElapsedAccum>()
     const keyOf = (memberId: string, date: string, result: SheetResult) => `${memberId}|${date}|${result}`
+    const dateKeyOf = (memberId: string, date: string) => `${memberId}|${date}`
+
+    // (memberId, date) keys present in the sheet run — counted or omitted.
+    // Used to zero out stale buckets on dates the sheet still covers.
+    const memberDateKeys = new Set<string>()
 
     // Individual rows to persist (for gap calculation and detail views).
     type SheetRowInput = {
@@ -226,26 +261,38 @@ export async function syncTaskSheet(userId: string, taskId: string): Promise<Tas
       timestampEnd: string | null
       elapsedSeconds: number | null
       sortOrder: number
+      /** Decisiones de la planilla 1688 (soft_match / no_match). */
+      detailJson: string | null
+      offeringAttValorDecision: string | null
+      rivalAttValorDecision: string | null
     }
     const sheetRowsToInsert: SheetRowInput[] = []
 
     let sortOrder = 0
     for (const row of rows) {
       sortOrder += 1
-      const user = (row.USER ?? "").trim()
+      const user = cell(row, "USER", "USER_ID")
       if (!user) continue
       const memberId = aliasToMember.get(user.toLowerCase())
       if (!memberId) {
         summary.unmatchedUsers[user] = (summary.unmatchedUsers[user] ?? 0) + 1
         continue
       }
-      const status = (row.TASK_STATUS ?? "").trim().toLowerCase()
-      if (status !== "done") continue
-      const date = normalizeDate(row.FECHA) ?? normalizeDate(row.SEARCH_DATE)
+      const status = cell(row, "TASK_STATUS", "STATUS").toLowerCase()
+      // M6 usa "done"; 1688 (tageo de productos) usa "Completed".
+      if (status !== "done" && status !== "completed") continue
+      const date =
+        normalizeDate(cell(row, "FECHA", "TIM_DAY", "SEARCH_DATE"))
       if (!date || !isISODate(date)) continue
 
+      const memberDateKey = dateKeyOf(memberId, date)
+      memberDateKeys.add(memberDateKey)
+
+      const result = classifyResult(cell(row, "FINAL_RESULT"))
+      // Omitted rows are duplicates the platform skipped: they don't register
+      // in the dashboard at all (no hard match, no done, no detail row).
+      if (result === "omitted") continue
       summary.countedRows += 1
-      const result = classifyResult(row.FINAL_RESULT)
       summary.byResult[result] += 1
       let memberCounts = summary.byMember[memberId]
       if (!memberCounts) {
@@ -262,7 +309,9 @@ export async function syncTaskSheet(userId: string, taskId: string): Promise<Tas
       counts.set(key, (counts.get(key) ?? 0) + 1)
 
       // Elapsed time from TIMESTAMP_START / TIMESTAMP_END columns.
-      const elapsed = parseElapsed(row.TIMESTAMP_START, row.TIMESTAMP_END)
+      const timestampStart = cell(row, "TIMESTAMP_START")
+      const timestampEnd = cell(row, "TIMESTAMP_END")
+      const elapsed = parseElapsed(timestampStart, timestampEnd)
       if (elapsed !== null) {
         accumulateElapsed(elapsedByKey, key, elapsed)
         // Also accumulate on the aggregate "done" key for this (memberId, date).
@@ -274,10 +323,13 @@ export async function syncTaskSheet(userId: string, taskId: string): Promise<Tas
         memberId,
         date,
         result,
-        timestampStart: (row.TIMESTAMP_START ?? "").trim() || null,
-        timestampEnd: (row.TIMESTAMP_END ?? "").trim() || null,
+        timestampStart: timestampStart || null,
+        timestampEnd: timestampEnd || null,
         elapsedSeconds: elapsed,
         sortOrder,
+        detailJson: cell(row, "DETAIL") || null,
+        offeringAttValorDecision: cell(row, "OFFERING_ATT_VALOR_DECISION") || null,
+        rivalAttValorDecision: cell(row, "RIVAL_ATT_VALOR_DECISION") || null,
       })
     }
 
@@ -287,7 +339,7 @@ export async function syncTaskSheet(userId: string, taskId: string): Promise<Tas
       summary.warning =
         summary.totalRows === 0
           ? "La planilla no devolvió filas: comprueba que sea pública y tenga datos."
-          : "La planilla no tiene filas contadas: comprueba que los miembros estén mapeados y que las filas tengan TASK_STATUS 'done'."
+          : "La planilla no tiene filas contadas: comprueba que los miembros estén mapeados y que las filas tengan estado 'done'/'Completed'."
     }
 
     // Persist individual rows (for gap calculation and detail accordion).
@@ -387,6 +439,46 @@ export async function syncTaskSheet(userId: string, taskId: string): Promise<Tas
         gap
           ? { totalGapSeconds: gap.totalGapSeconds, maxGapSeconds: gap.maxGapSeconds, gapCount: gap.gapCount, coverageStart: gap.coverageStart, coverageEnd: gap.coverageEnd }
           : undefined,
+      )
+    }
+
+    // Zero out buckets that disappeared for dates present in this run (e.g.
+    // Omitted_Hard_Match rows previously persisted as hard_match): the counts
+    // are absolute per date, so a bucket absent from the sheet now is 0. It
+    // also covers dates whose rows are ALL omitted — no counted row, so every
+    // bucket from a previous sync must go. The "done" virtual bucket is always
+    // upserted for dates with counted rows, so it counts as present only there.
+    const presentResults = new Map<string, Set<string>>()
+    for (const dateKey of memberDateKeys) {
+      presentResults.set(dateKey, new Set())
+    }
+    for (const [key] of counts) {
+      const [memberId, date, result] = key.split("|")
+      const dateKey = dateKeyOf(memberId, date)
+      let set = presentResults.get(dateKey)
+      if (!set) {
+        set = new Set()
+        presentResults.set(dateKey, set)
+      }
+      set.add(result)
+    }
+    for (const [dateKey] of dateTotals) {
+      presentResults.get(dateKey)?.add("done")
+    }
+    for (const [dateKey, results] of presentResults) {
+      const [memberId, date] = dateKey.split("|")
+      if (results.size === 0) {
+        // No counted rows for this date (all omitted): drop every bucket.
+        await mutate(
+          "DELETE FROM task_daily_stats WHERE task_id = ? AND member_id = ? AND date = ?",
+          [taskId, memberId, date],
+        )
+        continue
+      }
+      const placeholders = [...results].map(() => "?").join(",")
+      await mutate(
+        `DELETE FROM task_daily_stats WHERE task_id = ? AND member_id = ? AND date = ? AND result NOT IN (${placeholders})`,
+        [taskId, memberId, date, ...results],
       )
     }
     await setTaskLastSyncedAt(userId, taskId, new Date().toISOString())

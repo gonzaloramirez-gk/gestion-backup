@@ -76,6 +76,10 @@ export type TaskSheetRowRow = {
   timestamp_end: string | null
   elapsed_seconds: number | null
   sort_order: number
+  /** Decisiones de la planilla 1688 (Detail JSON y atributos elegidos). */
+  detail_json: string | null
+  offering_att_valor_decision: string | null
+  rival_att_valor_decision: string | null
 }
 
 export type TaskGoalRow = {

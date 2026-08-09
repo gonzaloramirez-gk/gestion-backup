@@ -24,7 +24,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Progress } from "@/components/ui/progress"
 import { syncTaskSheetAction } from "@/lib/actions/tasks"
-import type { SheetResult, Task, TaskSheetMember, TaskDayStat } from "@/lib/domain"
+import type { SheetResult, Task, TaskGapDetail, TaskSheetMember, TaskDayStat } from "@/lib/domain"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { todayISO } from "@/lib/domain/date"
 import type { DayElapsed, TaskGoalView } from "@/lib/services/task-sheets"
@@ -73,12 +73,28 @@ function formatTimeOnly(isoString: string | null | undefined): string {
   }
 }
 
+/**
+ * "YYYY-MM-DD HH:MM:SS" → segundos dentro del día. Naive sin TZ (el server
+ * corre UTC): NO se usa new Date() para posicionar la barra de cobertura.
+ */
+function secondsOfDay(timestamp: string): number {
+  const match = timestamp.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}):(\d{2})$/)
+  if (!match) return 0
+  return Number(match[2]) * 3600 + Number(match[3]) * 60 + Number(match[4])
+}
+
+/** "YYYY-MM-DD HH:MM:SS" → "HH:MM" (substring textual, sin parsing de fecha). */
+function formatTimeHM(timestamp: string): string {
+  return timestamp.length >= 16 ? timestamp.slice(11, 16) : timestamp
+}
+
 type TaskSheetDetailProps = {
   task: Task
   members: Array<TaskSheetMember & { memberName: string }>
   stats: Map<string, Map<string, Partial<Record<SheetResult, number>>>>
   elapsed: Map<string, Map<string, DayElapsed>>
   gaps: Map<string, Map<string, TaskDayStat>>
+  gapDetails: Map<string, Map<string, TaskGapDetail[]>>
   goalViews: TaskGoalView[]
   /** Objetivos archivados con período fijo (rollover), ordenados por fecha desc. */
   archivedGoalViews?: TaskGoalView[]
@@ -123,7 +139,7 @@ function MemberAvatar({ name, index }: { name: string; index: number }) {
   )
 }
 
-export function TaskSheetDetail({ task, members, stats, elapsed, gaps, goalViews, archivedGoalViews = [] }: TaskSheetDetailProps) {
+export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, goalViews, archivedGoalViews = [] }: TaskSheetDetailProps) {
   const [period, setPeriod] = useState<PeriodId>("daily")
   const [isSyncing, startSync] = useTransition()
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null)
@@ -529,6 +545,14 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, goalViews
               const isExpanded = expandedMemberId === member.memberId
               const days = isExpanded ? (memberDays.get(member.memberId) ?? []) : []
               const memberStats = isExpanded ? expandedMemberStats : null
+              // Días del período con gaps: estadística (gaps) + detalle individual (gapDetails).
+              const gapDays = isExpanded
+                ? days.filter((day) => {
+                    const stat = gaps.get(member.memberId)?.get(day.date)
+                    const details = gapDetails.get(member.memberId)?.get(day.date)
+                    return !!stat && !!details && details.length > 0
+                  })
+                : []
 
               return (
                 <li key={member.memberId}>
@@ -619,6 +643,74 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, goalViews
                           </>
                         ) : null}
                       </div>
+
+                      {/* Pausas del día — énfasis en gaps: cobertura visual + top 3 */}
+                      {gapDays.length > 0 ? (
+                        <div className="mt-4 space-y-3">
+                          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Pausas del día</p>
+                          {gapDays.map((day) => {
+                            const stat = gaps.get(member.memberId)?.get(day.date)
+                            const details = gapDetails.get(member.memberId)?.get(day.date) ?? []
+                            const covStart = secondsOfDay(stat?.coverageStart ?? "")
+                            const covEnd = secondsOfDay(stat?.coverageEnd ?? "")
+                            const span = covEnd - covStart
+                            const hasBar = !!stat?.coverageStart && !!stat?.coverageEnd && span > 0
+                            const pauseCount = stat?.gapCount ?? details.length
+                            return (
+                              <div key={day.date} className="rounded-xl bg-muted/20 p-3">
+                                <div className="flex items-baseline justify-between gap-2">
+                                  <p className="text-sm font-semibold text-foreground">{formatShortDate(day.date)}</p>
+                                  <p className="text-xs tabular-nums text-muted-foreground">
+                                    {formatHours(stat?.totalGapSeconds ?? 0)} libres · {pauseCount} pausas
+                                  </p>
+                                </div>
+                                {hasBar ? (
+                                  <>
+                                    <div
+                                      role="img"
+                                      aria-label={`Cobertura de ${formatTimeHM(stat!.coverageStart!)} a ${formatTimeHM(stat!.coverageEnd!)} con ${pauseCount} pausas, la más larga de ${formatElapsed(details[0].seconds)}`}
+                                      className="relative mt-2 h-2 w-full overflow-hidden rounded-full bg-muted/40"
+                                    >
+                                      {details.map((gap) => {
+                                        const gapStart = secondsOfDay(gap.from)
+                                        const gapEnd = secondsOfDay(gap.to)
+                                        const left = Math.max(0, Math.min(100, ((gapStart - covStart) / span) * 100))
+                                        const width = Math.max(0, Math.min(100 - left, ((gapEnd - gapStart) / span) * 100))
+                                        return (
+                                          <span
+                                            key={`${gap.from}-${gap.to}`}
+                                            className="absolute top-0 h-full rounded-full bg-amber-500/70 dark:bg-amber-400/70"
+                                            style={{ left: `${left}%`, width: `${width}%` }}
+                                          />
+                                        )
+                                      })}
+                                    </div>
+                                    <div className="mt-1 flex justify-between text-[10px] tabular-nums text-muted-foreground">
+                                      <span>{formatTimeHM(stat!.coverageStart!)}</span>
+                                      <span>{formatTimeHM(stat!.coverageEnd!)}</span>
+                                    </div>
+                                  </>
+                                ) : null}
+                                <div className="mt-2 flex flex-wrap gap-1.5">
+                                  {details.slice(0, 3).map((gap) => (
+                                    <span
+                                      key={`${gap.from}-${gap.to}`}
+                                      className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium tabular-nums text-amber-700 dark:bg-amber-400/15 dark:text-amber-300"
+                                    >
+                                      {formatTimeHM(gap.from)} → {formatTimeHM(gap.to)} · {formatElapsed(gap.seconds)}
+                                    </span>
+                                  ))}
+                                  {details.length > 3 ? (
+                                    <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                                      +{details.length - 3} más
+                                    </span>
+                                  ) : null}
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      ) : null}
 
                       {/* Per-day breakdown */}
                       <div className="mt-4">

@@ -53,6 +53,16 @@ export type TaskDayStat = {
   coverageEnd?: string
 }
 
+/** Un gap individual: ventana de tiempo sin tareas entre dos filas. */
+export type TaskGapDetail = {
+  /** Fin de la tarea anterior — donde empieza el tiempo libre ("YYYY-MM-DD HH:MM:SS"). */
+  from: string
+  /** Inicio de la tarea siguiente — donde termina el tiempo libre. */
+  to: string
+  /** Duración del gap en segundos. */
+  seconds: number
+}
+
 /** Individual CSV row imported from a sheet task — preserves import order. */
 export type TaskSheetRow = {
   id: number

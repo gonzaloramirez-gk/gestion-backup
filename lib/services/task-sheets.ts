@@ -23,7 +23,7 @@
 import { parse } from "csv-parse/sync"
 import { cache } from "react"
 
-import type { SheetResult, TaskDayStat, TaskGoal, TaskSheetMember, Task } from "@/lib/domain"
+import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task } from "@/lib/domain"
 import { SHEET_RESULTS } from "@/lib/domain/sheet"
 import { isISODate, todayISO } from "@/lib/domain/date"
 import { goalRangeForType } from "@/lib/domain/goal"
@@ -37,6 +37,7 @@ import {
   insertSheetRows,
   insertTaskGoal,
   listAllActiveDailyGoals,
+  listAllSheetRows,
   listStatsAllTime,
   listStatsInRange,
   listTaskGoals,
@@ -559,6 +560,11 @@ export type TaskSheetView = {
   elapsed: Map<string, Map<string, DayElapsed>>
   /** Gap stats per (memberId, date) — only "done" rows with gap data. */
   gaps: Map<string, Map<string, TaskDayStat>>
+  /**
+   * Gaps individuales por (memberId, date), ordenados DESC por duración.
+   * Es la fuente del énfasis de gaps en el detalle por miembro (top 3 por día).
+   */
+  gapDetails: Map<string, Map<string, TaskGapDetail[]>>
 }
 
 function statsToMatrix(stats: TaskDayStat[]): TaskSheetView["stats"] {
@@ -579,6 +585,54 @@ function statsToMatrix(stats: TaskDayStat[]): TaskSheetView["stats"] {
   return byMember
 }
 
+/**
+ * Mismo algoritmo de gaps que el sync: filas con timestamp_start && timestamp_end,
+ * ordenadas por timestamp_start, gap = curr.start − prev.end (ms > 0). Cada gap
+ * queda como ventana [fin de la anterior, inicio de la siguiente]. Se recorta a 5
+ * por (miembro, día): la UI decide cuántos mostrar y el payload se mantiene liviano.
+ */
+function buildGapDetails(rows: TaskSheetRow[]): Map<string, Map<string, TaskGapDetail[]>> {
+  const byMemberDate = new Map<string, TaskSheetRow[]>()
+  for (const row of rows) {
+    if (!row.timestampStart || !row.timestampEnd) continue
+    const key = `${row.memberId}|${row.date}`
+    let group = byMemberDate.get(key)
+    if (!group) {
+      group = []
+      byMemberDate.set(key, group)
+    }
+    group.push(row)
+  }
+
+  const details = new Map<string, Map<string, TaskGapDetail[]>>()
+  for (const [key, group] of byMemberDate) {
+    if (group.length < 2) continue
+    group.sort((a, b) => (a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0))
+    const gaps: TaskGapDetail[] = []
+    for (let i = 1; i < group.length; i++) {
+      const prev = group[i - 1]
+      const curr = group[i]
+      const gapMs = new Date(curr.timestampStart!).getTime() - new Date(prev.timestampEnd!).getTime()
+      if (Number.isNaN(gapMs) || gapMs <= 0) continue
+      gaps.push({
+        from: prev.timestampEnd!,
+        to: curr.timestampStart!,
+        seconds: Math.round(gapMs / 1000),
+      })
+    }
+    if (gaps.length === 0) continue
+    gaps.sort((a, b) => b.seconds - a.seconds)
+    const [memberId, date] = key.split("|")
+    let byDate = details.get(memberId)
+    if (!byDate) {
+      byDate = new Map()
+      details.set(memberId, byDate)
+    }
+    byDate.set(date, gaps.slice(0, 5))
+  }
+  return details
+}
+
 export async function getTaskSheetView(userId: string, taskId: string): Promise<TaskSheetView> {
   const task = await getTaskById(userId, taskId)
   if (!task) throw new Error("Tarea no encontrada.")
@@ -586,7 +640,10 @@ export async function getTaskSheetView(userId: string, taskId: string): Promise<
   const links = await listTaskSheetMembers(taskId)
   const members = await listMembers(userId)
   const byId = new Map(members.map((member) => [member.id, member]))
-  const stats = await listStatsAllTime(taskId, links.map((link) => link.memberId))
+  const [stats, allRows] = await Promise.all([
+    listStatsAllTime(taskId, links.map((link) => link.memberId)),
+    listAllSheetRows(taskId),
+  ])
 
   // Build elapsed map: only "done" rows with time data.
   const elapsed = new Map<string, Map<string, DayElapsed>>()
@@ -625,6 +682,7 @@ export async function getTaskSheetView(userId: string, taskId: string): Promise<
     stats: statsToMatrix(stats),
     elapsed,
     gaps,
+    gapDetails: buildGapDetails(allRows),
   }
 }
 

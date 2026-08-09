@@ -59,6 +59,7 @@ export default async function TaskDetailPage({ params }: Props) {
         stats={view.stats}
         elapsed={view.elapsed}
         gaps={view.gaps}
+        gapDetails={view.gapDetails}
         goalViews={activeGoalViews}
         archivedGoalViews={archivedGoalViews}
       />

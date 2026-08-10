@@ -3,6 +3,7 @@
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import {
+  BarChart3Icon,
   CalendarDaysIcon,
   CheckSquareIcon,
   FingerprintIcon,
@@ -29,6 +30,7 @@ const NAV_ITEMS = [
   { href: "/tasks", label: "Tareas", icon: CheckSquareIcon },
   { href: "/goals", label: "Objetivos", icon: TargetIcon },
   { href: "/calendar", label: "Calendario", icon: CalendarDaysIcon },
+  { href: "/analytics", label: "Analíticas", icon: BarChart3Icon },
 ] as const
 
 /** The PM account has a single purpose: read every supervisor's team. */

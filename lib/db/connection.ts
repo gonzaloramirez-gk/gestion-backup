@@ -12,6 +12,7 @@ import { mkdirSync } from "node:fs"
 import { createClient, type Client } from "@libsql/client"
 
 import { migrate } from "./migrate"
+import { ensureProdUsers } from "./prod-seed"
 import { DB_DIR, DB_PATH } from "./paths"
 import { hashPassword } from "../auth-password"
 
@@ -82,6 +83,11 @@ async function init(): Promise<Client> {
     await migrate(client)
     await ensureDefaultUser(client)
     await ensureDefaultPm(client)
+    // Production-only: seeds the real team accounts (emails + initial
+    // password). Runs once per seed version; never touches existing data.
+    if (process.env.NODE_ENV === "production") {
+      await ensureProdUsers(client)
+    }
     return client
   } catch (error) {
     client.close()

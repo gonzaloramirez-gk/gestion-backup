@@ -52,10 +52,12 @@ type TimeOffItemProps = {
   entry: TimeOffEntry
   member: Member
   members: Member[]
+  /** PM cross-tenant view: hides edit/delete actions. */
+  readOnly?: boolean
 }
 
 /** One time-off entry with inline edit and delete (with confirmation). */
-export function TimeOffItem({ entry, member, members }: TimeOffItemProps) {
+export function TimeOffItem({ entry, member, members, readOnly = false }: TimeOffItemProps) {
   const [editing, setEditing] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
@@ -107,25 +109,29 @@ export function TimeOffItem({ entry, member, members }: TimeOffItemProps) {
         {entry.note ? <p className="mt-1 text-xs text-muted-foreground">{entry.note}</p> : null}
       </div>
       <div className="flex shrink-0 items-center gap-1">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label="Editar ausencia"
-          onClick={() => setEditing(true)}
-        >
-          <PencilIcon className="size-4" aria-hidden />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label="Eliminar ausencia"
-          className="text-destructive hover:text-destructive"
-          onClick={() => setConfirmOpen(true)}
-        >
-          <Trash2Icon className="size-4" aria-hidden />
-        </Button>
+        {!readOnly ? (
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Editar ausencia"
+              onClick={() => setEditing(true)}
+            >
+              <PencilIcon className="size-4" aria-hidden />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Eliminar ausencia"
+              className="text-destructive hover:text-destructive"
+              onClick={() => setConfirmOpen(true)}
+            >
+              <Trash2Icon className="size-4" aria-hidden />
+            </Button>
+          </>
+        ) : null}
       </div>
 
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>

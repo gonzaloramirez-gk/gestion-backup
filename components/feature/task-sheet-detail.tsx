@@ -101,6 +101,8 @@ type TaskSheetDetailProps = {
   goalViews: TaskGoalView[]
   /** Objetivos archivados con período fijo (rollover), ordenados por fecha desc. */
   archivedGoalViews?: TaskGoalView[]
+  /** PM cross-tenant view: hides sync button and goal creation/edit actions. */
+  readOnly?: boolean
 }
 
 function formatDate(dateISO: string): string {
@@ -269,7 +271,7 @@ function buildTimeline(
   return segments
 }
 
-export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, taskWindows, goalViews, archivedGoalViews = [] }: TaskSheetDetailProps) {
+export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, taskWindows, goalViews, archivedGoalViews = [], readOnly = false }: TaskSheetDetailProps) {
   const [period, setPeriod] = useState<PeriodId>("daily")
   const [isSyncing, startSync] = useTransition()
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null)
@@ -490,14 +492,16 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
               </span>
             </AppleCardDescription>
           </div>
-          <Button type="button" variant="outline" onClick={syncNow} disabled={isSyncing}>
-            {isSyncing ? (
-              <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
-            ) : (
-              <RefreshCwIcon className="size-4" aria-hidden />
-            )}
-            Sincronizar ahora
-          </Button>
+          {!readOnly ? (
+            <Button type="button" variant="outline" onClick={syncNow} disabled={isSyncing}>
+              {isSyncing ? (
+                <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+              ) : (
+                <RefreshCwIcon className="size-4" aria-hidden />
+              )}
+              Sincronizar ahora
+            </Button>
+          ) : null}
         </AppleCardHeader>
 
         {task.lastSyncError ? (
@@ -996,11 +1000,13 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
           </p>
         </div>
 
-        {/* New goal form (shared, task fijada a esta tarea) */}
-        <TaskGoalForm tasks={[task]} defaultTaskId={task.id} collapsible title="Nuevo objetivo" />
+        {/* New goal form (shared, task fijada a esta tarea) — oculto en la vista PM */}
+        {!readOnly ? (
+          <TaskGoalForm tasks={[task]} defaultTaskId={task.id} collapsible title="Nuevo objetivo" />
+        ) : null}
 
         {/* Goals list (agrupada por período, acciones de archivo incluidas) */}
-        <TaskGoalList views={goalViews} showTaskHeader={false} />
+        <TaskGoalList views={goalViews} showTaskHeader={false} readOnly={readOnly} />
       </section>
 
       {/* ===== Historial de objetivos (archivados con período fijo) ===== */}

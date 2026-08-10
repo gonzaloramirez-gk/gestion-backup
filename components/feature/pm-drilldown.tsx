@@ -435,6 +435,14 @@ export function PmDrilldown({
               <AppleCardTitle>Calendario</AppleCardTitle>
               <AppleCardDescription>Licencias y ausencias planificadas.</AppleCardDescription>
             </div>
+            <Link
+              href={`/pm/${supervisor.id}/calendar`}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-foreground/10"
+              aria-label="Abrir calendario completo de la célula (solo lectura)"
+            >
+              <ExternalLinkIcon className="size-3.5" aria-hidden />
+              Ver calendario completo
+            </Link>
           </AppleCardHeader>
           {timeOff.length === 0 ? (
             <EmptyNote text="No hay licencias registradas." />
@@ -608,7 +616,15 @@ export function PmDrilldown({
               <AppleCard key={task.id}>
                 <AppleCardHeader>
                   <div className="min-w-0">
-                    <AppleCardTitle>{task.title}</AppleCardTitle>
+                    <AppleCardTitle>
+                      <Link
+                        href={`/pm/${supervisor.id}/tasks/${task.id}`}
+                        className="hover:underline"
+                        aria-label={`Ver detalle de ${task.title} (solo lectura)`}
+                      >
+                        {task.title}
+                      </Link>
+                    </AppleCardTitle>
                     <AppleCardDescription>
                       <span className="mt-1 inline-flex flex-wrap items-center gap-1.5">
                         <RefreshCwIcon className="size-3.5" aria-hidden />
@@ -631,6 +647,14 @@ export function PmDrilldown({
                       </span>
                     </AppleCardDescription>
                   </div>
+                  <Link
+                    href={`/pm/${supervisor.id}/tasks/${task.id}`}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-foreground/10"
+                    aria-label={`Abrir detalle de ${task.title} (solo lectura)`}
+                  >
+                    <ExternalLinkIcon className="size-3.5" aria-hidden />
+                    Ver detalle
+                  </Link>
                 </AppleCardHeader>
 
                 {task.lastSyncError ? (

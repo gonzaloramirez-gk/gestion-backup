@@ -2,9 +2,13 @@ import { NextResponse, type NextRequest } from "next/server"
 
 export function proxy(request: NextRequest) {
   const session = request.cookies.get("session")?.value
-  const isLogin = request.nextUrl.pathname === "/login"
+  const pathname = request.nextUrl.pathname
+  const isLogin = pathname === "/login"
+  // Cron endpoints authenticate via CRON_SECRET header (the route itself
+  // returns 401 when it's missing/wrong), not via session cookie.
+  const isCron = pathname.startsWith("/api/cron/")
 
-  if (!session && !isLogin) {
+  if (!session && !isLogin && !isCron) {
     return NextResponse.redirect(new URL("/login", request.url))
   }
 

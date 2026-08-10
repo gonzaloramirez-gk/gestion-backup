@@ -100,13 +100,10 @@ export function AppNav({ username, role }: { username: string; role: UserRole })
             href="/profile"
             aria-label={`Perfil de ${username}`}
             title={username}
-            className="inline-flex items-center gap-1.5 rounded-full px-1 py-1 transition-colors hover:bg-foreground/5 sm:px-1.5"
+            className="inline-flex items-center rounded-full p-1 transition-colors hover:bg-foreground/5"
           >
             <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-foreground">
               <UserIcon className="size-3.5" aria-hidden="true" />
-            </span>
-            <span className="hidden max-w-[11rem] truncate text-sm font-medium text-muted-foreground 2xl:inline-block">
-              {username}
             </span>
           </Link>
           <form action={signOutAction}>

@@ -175,6 +175,35 @@ function normalizeTimestamp(raw: string | undefined): string | null {
   return `${y}-${m}-${day} ${h}:${min}:${sec}`
 }
 
+/**
+ * Almuerzo: 13:00–14:00 + 5 min de gracia a cada lado (12:55–14:05).
+ * Los gaps que caen dentro de esta ventana NO se contabilizan como baches.
+ */
+const LUNCH_GRACE_START_SEC = (12 * 60 + 55) * 60 // 12:55
+const LUNCH_GRACE_END_SEC = (14 * 60 + 5) * 60 // 14:05
+
+/** "YYYY-MM-DD HH:MM:SS" → segundos dentro del día (naive, sin TZ). */
+function secondsOfDay(timestamp: string): number {
+  const match = timestamp.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}):(\d{2})$/)
+  if (!match) return NaN
+  return Number(match[2]) * 3600 + Number(match[3]) * 60 + Number(match[4])
+}
+
+/**
+ * Gap efectivo entre dos timestamps del MISMO día: al gap bruto se le resta
+ * la porción que cae dentro de la ventana de almuerzo con gracia. Devuelve 0
+ * cuando el gap cae entero en el almuerzo (ej: tarea 12:55 → 14:01).
+ */
+function effectiveGapSeconds(fromISO: string, toISO: string): number {
+  const fromSec = secondsOfDay(fromISO)
+  const toSec = secondsOfDay(toISO)
+  if (Number.isNaN(fromSec) || Number.isNaN(toSec)) return NaN
+  const rawGap = toSec - fromSec
+  if (rawGap <= 0) return 0
+  const lunchOverlap = Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC))
+  return Math.max(0, rawGap - lunchOverlap)
+}
+
 export type ElapsedAccum = {
   sumElapsed: number
   minElapsed: number
@@ -412,10 +441,10 @@ export async function syncTaskSheet(userId: string, taskId: string): Promise<Tas
         for (let i = 1; i < timed.length; i++) {
           const prev = timed[i - 1]
           const curr = timed[i]
-          // Gap = current start - previous end (in seconds).
-          const gapMs = new Date(curr.timestampStart!).getTime() - new Date(prev.timestampEnd!).getTime()
-          if (Number.isNaN(gapMs) || gapMs <= 0) continue
-          const gapSec = Math.round(gapMs / 1000)
+          // Gap = current start - previous end (in seconds), excluding the
+          // lunch window (13:00–14:00 + 5min grace): lunch is not a gap.
+          const gapSec = effectiveGapSeconds(prev.timestampEnd!, curr.timestampStart!)
+          if (Number.isNaN(gapSec) || gapSec <= 0) continue
           totalGap += gapSec
           if (gapSec > maxGap) maxGap = gapSec
           gapCount += 1
@@ -643,12 +672,14 @@ function buildGapDetails(rows: TaskSheetRow[]): Map<string, Map<string, TaskGapD
     for (let i = 1; i < group.length; i++) {
       const prev = group[i - 1]
       const curr = group[i]
-      const gapMs = new Date(curr.timestampStart!).getTime() - new Date(prev.timestampEnd!).getTime()
-      if (Number.isNaN(gapMs) || gapMs <= 0) continue
+      // Same lunch-aware gap as the sync: lunch (13:00–14:00 + 5min grace)
+      // is never a gap, so it never reaches the UI detail.
+      const seconds = effectiveGapSeconds(prev.timestampEnd!, curr.timestampStart!)
+      if (Number.isNaN(seconds) || seconds <= 0) continue
       gaps.push({
         from: prev.timestampEnd!,
         to: curr.timestampStart!,
-        seconds: Math.round(gapMs / 1000),
+        seconds,
       })
     }
     if (gaps.length === 0) continue

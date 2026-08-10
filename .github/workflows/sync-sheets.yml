@@ -2,13 +2,13 @@ name: Sync task sheets (every 5 min)
 
 on:
   schedule:
-    # Matches the old Vercel cron — minimum interval GitHub Actions supports.
     - cron: "*/5 * * * *"
   workflow_dispatch:
 
 jobs:
   sync:
     runs-on: ubuntu-latest
+
     steps:
       - name: Hit sync cron endpoint
         env:

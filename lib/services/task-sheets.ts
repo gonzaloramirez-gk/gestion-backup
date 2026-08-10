@@ -23,7 +23,7 @@
 import { parse } from "csv-parse/sync"
 import { cache } from "react"
 
-import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task } from "@/lib/domain"
+import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task, TaskWindow } from "@/lib/domain"
 import { SHEET_RESULTS } from "@/lib/domain/sheet"
 import { isISODate, todayISO } from "@/lib/domain/date"
 import { goalRangeForType } from "@/lib/domain/goal"
@@ -153,6 +153,34 @@ function parseElapsed(startStr: string | undefined, endStr: string | undefined):
   const seconds = Math.round((endMs - startMs) / 1000)
   return seconds > 0 ? seconds : null
 }
+
+/**
+ * La planilla M6 tiene timestamps en UTC-4 (ej. 05:08:08 cuando en Argentina
+ * son las 09:08). Suma `hours` al timestamp original y lo devuelve como string
+ * "YYYY-MM-DD HH:MM:SS". Si el parseo falla, devuelve el original sin tocar.
+ */
+function addHoursToTimestamp(raw: string | undefined, hours: number): string | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  // Intenta ISO 8601 ("2025-08-09T05:08:08Z") o "YYYY-MM-DD HH:MM:SS"
+  const d = new Date(trimmed.replace(" ", "T"))
+  if (Number.isNaN(d.getTime())) return trimmed
+  d.setHours(d.getHours() + hours)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, "0")
+  const day = String(d.getDate()).padStart(2, "0")
+  const h = String(d.getHours()).padStart(2, "0")
+  const min = String(d.getMinutes()).padStart(2, "0")
+  const sec = String(d.getSeconds()).padStart(2, "0")
+  return `${y}-${m}-${day} ${h}:${min}:${sec}`
+}
+
+/**
+ * Offset horario para planillas M6: los timestamps vienen UTC-4 vs ART (UTC-3).
+ * Se suman 4 horas para que coincidan con la hora real argentina.
+ */
+const M6_TIMESTAMP_OFFSET_HOURS = 4
 
 export type ElapsedAccum = {
   sumElapsed: number
@@ -310,9 +338,13 @@ export async function syncTaskSheet(userId: string, taskId: string): Promise<Tas
       counts.set(key, (counts.get(key) ?? 0) + 1)
 
       // Elapsed time from TIMESTAMP_START / TIMESTAMP_END columns.
-      const timestampStart = cell(row, "TIMESTAMP_START")
-      const timestampEnd = cell(row, "TIMESTAMP_END")
-      const elapsed = parseElapsed(timestampStart, timestampEnd)
+      // Offset: M6 timestamps are UTC-4 — add 4h so the UI shows Argentina local time.
+      const rawTimestampStart = cell(row, "TIMESTAMP_START")
+      const rawTimestampEnd = cell(row, "TIMESTAMP_END")
+      const timestampStart = addHoursToTimestamp(rawTimestampStart, M6_TIMESTAMP_OFFSET_HOURS)
+      const timestampEnd = addHoursToTimestamp(rawTimestampEnd, M6_TIMESTAMP_OFFSET_HOURS)
+      // Elapsed is a difference — unaffected by the offset.
+      const elapsed = parseElapsed(rawTimestampStart, rawTimestampEnd)
       if (elapsed !== null) {
         accumulateElapsed(elapsedByKey, key, elapsed)
         // Also accumulate on the aggregate "done" key for this (memberId, date).
@@ -324,8 +356,8 @@ export async function syncTaskSheet(userId: string, taskId: string): Promise<Tas
         memberId,
         date,
         result,
-        timestampStart: timestampStart || null,
-        timestampEnd: timestampEnd || null,
+        timestampStart: timestampStart,
+        timestampEnd: timestampEnd,
         elapsedSeconds: elapsed,
         sortOrder,
         detailJson: cell(row, "DETAIL") || null,
@@ -565,6 +597,12 @@ export type TaskSheetView = {
    * Es la fuente del énfasis de gaps en el detalle por miembro (top 3 por día).
    */
   gapDetails: Map<string, Map<string, TaskGapDetail[]>>
+  /**
+   * Ventanas de trabajo (task blocks) por (memberId, date), ordenadas por
+   * timestampStart. Se usan para reconstruir la timeline completa
+   * (trabajo + gaps) en la UI.
+   */
+  taskWindows: Map<string, Map<string, TaskWindow[]>>
 }
 
 function statsToMatrix(stats: TaskDayStat[]): TaskSheetView["stats"] {
@@ -633,6 +671,37 @@ function buildGapDetails(rows: TaskSheetRow[]): Map<string, Map<string, TaskGapD
   return details
 }
 
+/**
+ * Agrupa las ventanas de trabajo (task blocks con timestamp) por (memberId, date),
+ * ordenadas por timestampStart. Se usa en la UI para construir la timeline completa.
+ */
+function buildTaskWindows(rows: TaskSheetRow[]): Map<string, Map<string, TaskWindow[]>> {
+  const byMemberDate = new Map<string, TaskSheetRow[]>()
+  for (const row of rows) {
+    if (!row.timestampStart || !row.timestampEnd) continue
+    const key = `${row.memberId}|${row.date}`
+    let group = byMemberDate.get(key)
+    if (!group) {
+      group = []
+      byMemberDate.set(key, group)
+    }
+    group.push(row)
+  }
+  const result = new Map<string, Map<string, TaskWindow[]>>()
+  for (const [key, group] of byMemberDate) {
+    group.sort((a, b) => (a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0))
+    const windows: TaskWindow[] = group.map((r) => ({ start: r.timestampStart!, end: r.timestampEnd! }))
+    const [memberId, date] = key.split("|")
+    let byDate = result.get(memberId)
+    if (!byDate) {
+      byDate = new Map()
+      result.set(memberId, byDate)
+    }
+    byDate.set(date, windows)
+  }
+  return result
+}
+
 export async function getTaskSheetView(userId: string, taskId: string): Promise<TaskSheetView> {
   const task = await getTaskById(userId, taskId)
   if (!task) throw new Error("Tarea no encontrada.")
@@ -683,6 +752,7 @@ export async function getTaskSheetView(userId: string, taskId: string): Promise<
     elapsed,
     gaps,
     gapDetails: buildGapDetails(allRows),
+    taskWindows: buildTaskWindows(allRows),
   }
 }
 

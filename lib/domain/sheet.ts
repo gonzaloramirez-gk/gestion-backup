@@ -63,6 +63,14 @@ export type TaskGapDetail = {
   seconds: number
 }
 
+/** Una ventana de trabajo individual (task block con timestamps). */
+export type TaskWindow = {
+  /** "YYYY-MM-DD HH:MM:SS" */
+  start: string
+  /** "YYYY-MM-DD HH:MM:SS" */
+  end: string
+}
+
 /** Individual CSV row imported from a sheet task — preserves import order. */
 export type TaskSheetRow = {
   id: number

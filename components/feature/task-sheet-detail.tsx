@@ -11,6 +11,7 @@ import {
   RefreshCwIcon,
   TimerIcon,
   TriangleAlertIcon,
+  TrendingUpIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -24,7 +25,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Progress } from "@/components/ui/progress"
 import { syncTaskSheetAction } from "@/lib/actions/tasks"
-import type { SheetResult, Task, TaskGapDetail, TaskSheetMember, TaskDayStat } from "@/lib/domain"
+import type { SheetResult, Task, TaskGapDetail, TaskSheetMember, TaskDayStat, TaskWindow } from "@/lib/domain"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { todayISO } from "@/lib/domain/date"
 import type { DayElapsed, TaskGoalView } from "@/lib/services/task-sheets"
@@ -95,6 +96,8 @@ type TaskSheetDetailProps = {
   elapsed: Map<string, Map<string, DayElapsed>>
   gaps: Map<string, Map<string, TaskDayStat>>
   gapDetails: Map<string, Map<string, TaskGapDetail[]>>
+  /** Task windows (blocks) per (memberId, date) — used to build the full timeline. */
+  taskWindows: Map<string, Map<string, TaskWindow[]>>
   goalViews: TaskGoalView[]
   /** Objetivos archivados con período fijo (rollover), ordenados por fecha desc. */
   archivedGoalViews?: TaskGoalView[]
@@ -139,7 +142,134 @@ function MemberAvatar({ name, index }: { name: string; index: number }) {
   )
 }
 
-export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, goalViews, archivedGoalViews = [] }: TaskSheetDetailProps) {
+// -- Gap severity classification -------------------------------------------
+
+type GapSeverity = "micro" | "descanso" | "descanso-largo"
+
+const GAP_SEVERITY: Record<GapSeverity, { label: string; bg: string; text: string; barColor: string }> = {
+  "micro": {
+    label: "Micro",
+    bg: "bg-muted/40",
+    text: "text-muted-foreground",
+    barColor: "bg-muted-foreground/40",
+  },
+  "descanso": {
+    label: "Descanso",
+    bg: "bg-amber-500/10",
+    text: "text-amber-700 dark:text-amber-300",
+    barColor: "bg-amber-500/70 dark:bg-amber-400/70",
+  },
+  "descanso-largo": {
+    label: "Descanso largo",
+    bg: "bg-red-500/10",
+    text: "text-red-700 dark:text-red-300",
+    barColor: "bg-red-500/70 dark:bg-red-400/70",
+  },
+}
+
+function getGapSeverity(seconds: number): GapSeverity {
+  if (seconds <= 300) return "micro"
+  if (seconds <= 1800) return "descanso"
+  return "descanso-largo"
+}
+
+type IntensityLevel = "alto" | "medio" | "bajo"
+
+const INTENSITY_META: Record<IntensityLevel, { label: string; bg: string; text: string; barColor: string }> = {
+  alto: { label: "Alta", bg: "bg-green-500/10", text: "text-green-700 dark:text-green-300", barColor: "bg-green-500" },
+  medio: { label: "Media", bg: "bg-amber-500/10", text: "text-amber-700 dark:text-amber-300", barColor: "bg-amber-500" },
+  bajo: { label: "Baja", bg: "bg-red-500/10", text: "text-red-700 dark:text-red-300", barColor: "bg-red-500" },
+}
+
+function getIntensityLevel(pct: number): IntensityLevel {
+  if (pct >= 80) return "alto"
+  if (pct >= 50) return "medio"
+  return "bajo"
+}
+
+/** Calculates work intensity from task windows and gap seconds for a day. */
+function calcIntensity(windows: TaskWindow[], totalGapSeconds: number): number {
+  const workSeconds = windows.reduce((sum, w) => {
+    const start = new Date(w.start).getTime()
+    const end = new Date(w.end).getTime()
+    return sum + Math.max(0, Math.round((end - start) / 1000))
+  }, 0)
+  const total = workSeconds + totalGapSeconds
+  if (total === 0) return 100
+  return Math.round((workSeconds / total) * 100)
+}
+
+// -- Timeline builder -------------------------------------------------------
+
+type TimelineSegment = {
+  type: "work" | "gap"
+  /** Start offset percentage (0–100) */
+  left: number
+  /** Width percentage (0–100) */
+  width: number
+  /** Gap severity (only for gap segments) */
+  severity?: GapSeverity
+  /** Gap detail (only for gap segments) */
+  gap?: TaskGapDetail
+}
+
+/**
+ * Rebuilds the full timeline for a single day: interleaves work windows
+ * and gap details into a single ordered segments array.
+ */
+function buildTimeline(
+  windows: TaskWindow[],
+  details: TaskGapDetail[],
+  covStartSec: number,
+  covEndSec: number,
+): TimelineSegment[] {
+  const span = covEndSec - covStartSec
+  if (span <= 0) return []
+
+  const segments: TimelineSegment[] = []
+
+  // Gather all "events": work start/end + gap from/to
+  // Work blocks
+  const workBlocks = windows.map((w) => ({
+    startSec: secondsOfDay(w.start),
+    endSec: secondsOfDay(w.end),
+  }))
+
+  // Sort all work blocks by start
+  workBlocks.sort((a, b) => a.startSec - b.startSec)
+
+  for (const block of workBlocks) {
+    const left = Math.max(0, Math.min(100, ((block.startSec - covStartSec) / span) * 100))
+    const width = Math.max(0, Math.min(100 - left, ((block.endSec - block.startSec) / span) * 100))
+    if (width > 0.5) {
+      segments.push({ type: "work", left, width })
+    }
+  }
+
+  // Add gap segments (for the colored gap overlay on the bar)
+  for (const gap of details) {
+    const gapStart = secondsOfDay(gap.from)
+    const gapEnd = secondsOfDay(gap.to)
+    const left = Math.max(0, Math.min(100, ((gapStart - covStartSec) / span) * 100))
+    const width = Math.max(0, Math.min(100 - left, ((gapEnd - gapStart) / span) * 100))
+    if (width > 0.5) {
+      segments.push({
+        type: "gap",
+        left,
+        width,
+        severity: getGapSeverity(gap.seconds),
+        gap,
+      })
+    }
+  }
+
+  // Sort by position
+  segments.sort((a, b) => a.left - b.left)
+
+  return segments
+}
+
+export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, taskWindows, goalViews, archivedGoalViews = [] }: TaskSheetDetailProps) {
   const [period, setPeriod] = useState<PeriodId>("daily")
   const [isSyncing, startSync] = useTransition()
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null)
@@ -254,28 +384,6 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
     }
     return false
   }, [rows, elapsed])
-
-  // -- Gap (tiempo libre) summary -----------------------------------------------
-  const gapSummary = useMemo(() => {
-    let total = 0
-    let max = 0
-    let gapCount = 0
-    let covStart: string | null = null
-    let covEnd: string | null = null
-    for (const [, byDate] of gaps) {
-      for (const [date, stat] of byDate) {
-        if (date >= range.startDate && date <= range.endDate && stat.gapCount && stat.gapCount > 0) {
-          total += stat.totalGapSeconds ?? 0
-          if ((stat.maxGapSeconds ?? 0) > max) max = stat.maxGapSeconds ?? 0
-          gapCount += stat.gapCount ?? 0
-          if (stat.coverageStart && (!covStart || stat.coverageStart < covStart)) covStart = stat.coverageStart
-          if (stat.coverageEnd && (!covEnd || stat.coverageEnd > covEnd)) covEnd = stat.coverageEnd
-        }
-      }
-    }
-    if (gapCount === 0) return null
-    return { total, max, gapCount, avg: Math.round(total / gapCount), coverageStart: covStart, coverageEnd: covEnd }
-  }, [gaps, range])
 
   // -- Accordion: general stats per member for the current period ---------------
   // Days with data for each member within the period, newest first.
@@ -484,45 +592,6 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
         </AppleCard>
       ) : null}
 
-      {/* ===== Gap card ===== */}
-      {gapSummary ? (
-        <AppleCard>
-          <AppleCardHeader>
-            <div>
-              <AppleCardTitle className="flex items-center gap-2">
-                <PauseIcon className="size-4" aria-hidden />
-                Tiempo libre entre tareas
-              </AppleCardTitle>
-              <AppleCardDescription>
-                {gapSummary.gapCount} pausa(s) encontrada(s) en el período.
-              </AppleCardDescription>
-            </div>
-          </AppleCardHeader>
-          <div className="grid grid-cols-2 gap-4 text-center sm:grid-cols-4">
-            <div className="rounded-xl bg-muted/40 p-3">
-              <p className="text-xs text-muted-foreground">Total</p>
-              <p className="text-lg font-semibold tabular-nums text-foreground">{formatHours(gapSummary.total)}</p>
-            </div>
-            <div className="rounded-xl bg-muted/40 p-3">
-              <p className="text-xs text-muted-foreground">Promedio</p>
-              <p className="text-lg font-semibold tabular-nums text-foreground">{formatElapsed(gapSummary.avg)}</p>
-            </div>
-            <div className="rounded-xl bg-amber-500/10 p-3">
-              <p className="text-xs text-muted-foreground">Más largo</p>
-              <p className="text-lg font-semibold tabular-nums text-foreground">{formatElapsed(gapSummary.max)}</p>
-            </div>
-            <div className="rounded-xl bg-muted/40 p-3">
-              <p className="text-xs text-muted-foreground">Cobertura</p>
-              <p className="text-sm font-semibold tabular-nums text-foreground">
-                {gapSummary.coverageStart && gapSummary.coverageEnd
-                  ? `${formatTimeOnly(gapSummary.coverageStart)} → ${formatTimeOnly(gapSummary.coverageEnd)}`
-                  : "—"}
-              </p>
-            </div>
-          </div>
-        </AppleCard>
-      ) : null}
-
       {/* ===== Per-member (with accordion) ===== */}
       <AppleCard>
         <AppleCardHeader>
@@ -554,6 +623,25 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                   })
                 : []
 
+              // Member total gap for the header indicator
+              let memberTotalGap = 0
+              let memberCovSpan = 0
+              const memberGapByDate = gaps.get(member.memberId)
+              if (memberGapByDate) {
+                for (const [date, stat] of memberGapByDate) {
+                  if (date >= range.startDate && date <= range.endDate && stat.gapCount && stat.gapCount > 0) {
+                    memberTotalGap += stat.totalGapSeconds ?? 0
+                    if (stat.coverageStart && stat.coverageEnd) {
+                      const cs = secondsOfDay(stat.coverageStart)
+                      const ce = secondsOfDay(stat.coverageEnd)
+                      memberCovSpan += Math.max(0, ce - cs)
+                    }
+                  }
+                }
+              }
+              const memberGapPct = memberCovSpan > 0 ? (memberTotalGap / memberCovSpan) * 100 : 0
+              const memberGapSeverity = memberGapPct > 25 ? "descanso-largo" : memberGapPct > 10 ? "descanso" : null
+
               return (
                 <li key={member.memberId}>
                   {/* Member summary row — clickable */}
@@ -578,6 +666,21 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                         </span>
                       ))}
                     </div>
+                    {memberTotalGap > 0 ? (
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium tabular-nums",
+                          memberGapSeverity === "descanso-largo"
+                            ? "bg-red-500/10 text-red-700 dark:bg-red-400/15 dark:text-red-300"
+                            : memberGapSeverity === "descanso"
+                              ? "bg-amber-500/10 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300"
+                              : "bg-muted/40 text-muted-foreground",
+                        )}
+                      >
+                        <PauseIcon className="size-3" aria-hidden />
+                        {formatHours(memberTotalGap)}
+                      </span>
+                    ) : null}
                     <ChevronDownIcon
                       className={cn("size-4 shrink-0 text-muted-foreground transition-transform", isExpanded && "rotate-180")}
                       aria-hidden
@@ -644,67 +747,112 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                         ) : null}
                       </div>
 
-                      {/* Pausas del día — énfasis en gaps: cobertura visual + top 3 */}
+                      {/* Pausas del día — timeline completa + intensidad + cards detalle */}
                       {gapDays.length > 0 ? (
-                        <div className="mt-4 space-y-3">
-                          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Pausas del día</p>
+                        <div className="mt-4 space-y-4">
+                          <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
+                            <span className="inline-flex items-center gap-1">
+                              <span className="size-2 rounded-full bg-green-500/70" /> Trabajo
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <span className="size-2 rounded-full bg-amber-500/70" /> Descanso
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <span className="size-2 rounded-full bg-red-500/70" /> Descanso largo
+                            </span>
+                          </div>
                           {gapDays.map((day) => {
                             const stat = gaps.get(member.memberId)?.get(day.date)
                             const details = gapDetails.get(member.memberId)?.get(day.date) ?? []
+                            const windows = taskWindows.get(member.memberId)?.get(day.date) ?? []
                             const covStart = secondsOfDay(stat?.coverageStart ?? "")
                             const covEnd = secondsOfDay(stat?.coverageEnd ?? "")
                             const span = covEnd - covStart
-                            const hasBar = !!stat?.coverageStart && !!stat?.coverageEnd && span > 0
                             const pauseCount = stat?.gapCount ?? details.length
+                            // Intensity
+                            const intensity = calcIntensity(windows, stat?.totalGapSeconds ?? 0)
+                            const intensityLevel = getIntensityLevel(intensity)
+                            // Build full timeline
+                            const segments = span > 0 ? buildTimeline(windows, details, covStart, covEnd) : []
+                            // Sort details chronologically for the card list
+                            const sortedDetails = [...details].sort((a, b) => a.from.localeCompare(b.from))
                             return (
                               <div key={day.date} className="rounded-xl bg-muted/20 p-3">
-                                <div className="flex items-baseline justify-between gap-2">
+                                {/* Day header */}
+                                <div className="flex flex-wrap items-baseline justify-between gap-2">
                                   <p className="text-sm font-semibold text-foreground">{formatShortDate(day.date)}</p>
-                                  <p className="text-xs tabular-nums text-muted-foreground">
-                                    {formatHours(stat?.totalGapSeconds ?? 0)} libres · {pauseCount} pausas
-                                  </p>
-                                </div>
-                                {hasBar ? (
-                                  <>
-                                    <div
-                                      role="img"
-                                      aria-label={`Cobertura de ${formatTimeHM(stat!.coverageStart!)} a ${formatTimeHM(stat!.coverageEnd!)} con ${pauseCount} pausas, la más larga de ${formatElapsed(details[0].seconds)}`}
-                                      className="relative mt-2 h-2 w-full overflow-hidden rounded-full bg-muted/40"
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span
+                                      className={cn(
+                                        "inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums",
+                                        INTENSITY_META[intensityLevel].bg,
+                                        INTENSITY_META[intensityLevel].text,
+                                      )}
                                     >
-                                      {details.map((gap) => {
-                                        const gapStart = secondsOfDay(gap.from)
-                                        const gapEnd = secondsOfDay(gap.to)
-                                        const left = Math.max(0, Math.min(100, ((gapStart - covStart) / span) * 100))
-                                        const width = Math.max(0, Math.min(100 - left, ((gapEnd - gapStart) / span) * 100))
-                                        return (
+                                      <TrendingUpIcon className="size-3" aria-hidden />
+                                      {intensity}% activo
+                                    </span>
+                                    <span className="text-xs tabular-nums text-muted-foreground">
+                                      {formatHours(stat?.totalGapSeconds ?? 0)} libres · {pauseCount} pausas
+                                    </span>
+                                  </div>
+                                </div>
+
+                                {/* Full timeline bar: work (green) + gaps (amber/red) */}
+                                {segments.length > 0 ? (
+                                  <>
+                                    <div className="relative mt-2 h-3 w-full overflow-hidden rounded-full bg-muted/30">
+                                      {segments
+                                        .filter((s) => s.type === "work")
+                                        .map((s, i) => (
                                           <span
-                                            key={`${gap.from}-${gap.to}`}
-                                            className="absolute top-0 h-full rounded-full bg-amber-500/70 dark:bg-amber-400/70"
-                                            style={{ left: `${left}%`, width: `${width}%` }}
+                                            key={`work-${i}`}
+                                            className="absolute top-0 h-full bg-green-500/60 dark:bg-green-400/60"
+                                            style={{ left: `${s.left}%`, width: `${s.width}%` }}
                                           />
-                                        )
-                                      })}
+                                        ))}
+                                      {segments
+                                        .filter((s) => s.type === "gap")
+                                        .map((s, i) => (
+                                          <span
+                                            key={`gap-${i}`}
+                                            className={cn("absolute top-0 h-full rounded-full", GAP_SEVERITY[s.severity ?? "micro"].barColor)}
+                                            style={{ left: `${s.left}%`, width: `${s.width}%` }}
+                                          />
+                                        ))}
                                     </div>
                                     <div className="mt-1 flex justify-between text-[10px] tabular-nums text-muted-foreground">
                                       <span>{formatTimeHM(stat!.coverageStart!)}</span>
                                       <span>{formatTimeHM(stat!.coverageEnd!)}</span>
                                     </div>
                                   </>
+                                ) : stat?.coverageStart && stat?.coverageEnd && span > 0 ? (
+                                  <div className="relative mt-2 h-3 w-full overflow-hidden rounded-full bg-green-500/40 dark:bg-green-400/40" />
                                 ) : null}
-                                <div className="mt-2 flex flex-wrap gap-1.5">
-                                  {details.slice(0, 3).map((gap) => (
-                                    <span
-                                      key={`${gap.from}-${gap.to}`}
-                                      className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium tabular-nums text-amber-700 dark:bg-amber-400/15 dark:text-amber-300"
-                                    >
-                                      {formatTimeHM(gap.from)} → {formatTimeHM(gap.to)} · {formatElapsed(gap.seconds)}
-                                    </span>
-                                  ))}
-                                  {details.length > 3 ? (
-                                    <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                                      +{details.length - 3} más
-                                    </span>
-                                  ) : null}
+
+                                {/* Individual gap cards — chronological order, all gaps */}
+                                <div className="mt-3 space-y-1.5">
+                                  {sortedDetails.map((gap) => {
+                                    const severity = getGapSeverity(gap.seconds)
+                                    const meta = GAP_SEVERITY[severity]
+                                    return (
+                                      <div
+                                        key={`${gap.from}-${gap.to}`}
+                                        className={cn("flex items-center gap-3 rounded-lg px-3 py-2", meta.bg)}
+                                      >
+                                        <ClockIcon className={cn("size-3.5 shrink-0", meta.text)} aria-hidden />
+                                        <span className="text-sm font-medium tabular-nums text-foreground">
+                                          {formatTimeHM(gap.from)} → {formatTimeHM(gap.to)}
+                                        </span>
+                                        <span className={cn("ml-auto text-sm font-semibold tabular-nums", meta.text)}>
+                                          {formatElapsed(gap.seconds)}
+                                        </span>
+                                        <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", meta.bg, meta.text)}>
+                                          {meta.label}
+                                        </span>
+                                      </div>
+                                    )
+                                  })}
                                 </div>
                               </div>
                             )
@@ -729,13 +877,19 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                   <th className="pb-1.5 pr-3 font-medium">Not found</th>
                                   <th className="pb-1.5 pr-3 font-medium">Otros</th>
                                   <th className="pb-1.5 pr-3 font-medium">Promedio</th>
-                                  <th className="pb-1.5 font-medium">Tiempo libre</th>
+                                  <th className="pb-1.5 pr-3 font-medium">T. libre</th>
+                                  <th className="pb-1.5 font-medium">Intensidad</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-foreground/5">
                                 {days.map((day) => {
                                   const dayElapsed = elapsed.get(member.memberId)?.get(day.date)
                                   const dayGap = gaps.get(member.memberId)?.get(day.date)
+                                  const dayWindows = taskWindows.get(member.memberId)?.get(day.date) ?? []
+                                  const dayIntensity = dayGap && dayGap.gapCount && dayGap.gapCount > 0
+                                    ? calcIntensity(dayWindows, dayGap.totalGapSeconds ?? 0)
+                                    : null
+                                  const dayIntensityLevel = dayIntensity !== null ? getIntensityLevel(dayIntensity) : null
                                   return (
                                     <tr key={day.date} className="text-foreground">
                                       <td className="py-1.5 pr-3 whitespace-nowrap tabular-nums text-muted-foreground">{formatDate(day.date)}</td>
@@ -747,8 +901,24 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                       <td className="py-1.5 pr-3 tabular-nums">
                                         {dayElapsed && dayElapsed.rowsWithElapsed > 0 ? formatElapsed(dayElapsed.avgElapsedSeconds) : "—"}
                                       </td>
-                                      <td className="py-1.5 tabular-nums">
+                                      <td className="py-1.5 pr-3 tabular-nums">
                                         {dayGap && dayGap.gapCount && dayGap.gapCount > 0 ? formatElapsed(dayGap.totalGapSeconds ?? 0) : "—"}
+                                      </td>
+                                      <td className="py-1.5 tabular-nums">
+                                        {dayIntensity !== null ? (
+                                          <span
+                                            className={cn(
+                                              "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium",
+                                              INTENSITY_META[dayIntensityLevel!].bg,
+                                              INTENSITY_META[dayIntensityLevel!].text,
+                                            )}
+                                          >
+                                            <span className={cn("size-1.5 rounded-full", INTENSITY_META[dayIntensityLevel!].barColor)} />
+                                            {dayIntensity}%
+                                          </span>
+                                        ) : (
+                                          "—"
+                                        )}
                                       </td>
                                     </tr>
                                   )

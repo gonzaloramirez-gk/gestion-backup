@@ -155,18 +155,17 @@ function parseElapsed(startStr: string | undefined, endStr: string | undefined):
 }
 
 /**
- * La planilla M6 tiene timestamps en UTC-4 (ej. 05:08:08 cuando en Argentina
- * son las 09:08). Suma `hours` al timestamp original y lo devuelve como string
- * "YYYY-MM-DD HH:MM:SS". Si el parseo falla, devuelve el original sin tocar.
+ * Normaliza un timestamp de la planilla a "YYYY-MM-DD HH:MM:SS". La planilla
+ * ya entrega la hora local correcta (el desfase UTC-4 se resolvió del lado
+ * de la hoja). Si el parseo falla, devuelve el original sin tocar.
  */
-function addHoursToTimestamp(raw: string | undefined, hours: number): string | null {
+function normalizeTimestamp(raw: string | undefined): string | null {
   if (!raw) return null
   const trimmed = raw.trim()
   if (!trimmed) return null
-  // Intenta ISO 8601 ("2025-08-09T05:08:08Z") o "YYYY-MM-DD HH:MM:SS"
+  // Acepta ISO 8601 ("2025-08-09T05:08:08Z") o "YYYY-MM-DD HH:MM:SS"
   const d = new Date(trimmed.replace(" ", "T"))
   if (Number.isNaN(d.getTime())) return trimmed
-  d.setHours(d.getHours() + hours)
   const y = d.getFullYear()
   const m = String(d.getMonth() + 1).padStart(2, "0")
   const day = String(d.getDate()).padStart(2, "0")
@@ -175,12 +174,6 @@ function addHoursToTimestamp(raw: string | undefined, hours: number): string | n
   const sec = String(d.getSeconds()).padStart(2, "0")
   return `${y}-${m}-${day} ${h}:${min}:${sec}`
 }
-
-/**
- * Offset horario para planillas M6: los timestamps vienen UTC-4 vs ART (UTC-3).
- * Se suman 4 horas para que coincidan con la hora real argentina.
- */
-const M6_TIMESTAMP_OFFSET_HOURS = 4
 
 export type ElapsedAccum = {
   sumElapsed: number
@@ -338,11 +331,11 @@ export async function syncTaskSheet(userId: string, taskId: string): Promise<Tas
       counts.set(key, (counts.get(key) ?? 0) + 1)
 
       // Elapsed time from TIMESTAMP_START / TIMESTAMP_END columns.
-      // Offset: M6 timestamps are UTC-4 — add 4h so the UI shows Argentina local time.
+      // The sheet already provides Argentina local time — no offset needed.
       const rawTimestampStart = cell(row, "TIMESTAMP_START")
       const rawTimestampEnd = cell(row, "TIMESTAMP_END")
-      const timestampStart = addHoursToTimestamp(rawTimestampStart, M6_TIMESTAMP_OFFSET_HOURS)
-      const timestampEnd = addHoursToTimestamp(rawTimestampEnd, M6_TIMESTAMP_OFFSET_HOURS)
+      const timestampStart = normalizeTimestamp(rawTimestampStart)
+      const timestampEnd = normalizeTimestamp(rawTimestampEnd)
       // Elapsed is a difference — unaffected by the offset.
       const elapsed = parseElapsed(rawTimestampStart, rawTimestampEnd)
       if (elapsed !== null) {

@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation"
 
 import { PageHeader } from "@/components/layout/page-header"
+import { SyncWatcher } from "@/components/feature/sync-watcher"
 import { TaskSheetDetail } from "@/components/feature/task-sheet-detail"
 import { requireAuth } from "@/lib/auth-guard"
 import { getTask } from "@/lib/services/tasks"
@@ -48,6 +49,7 @@ export default async function TaskDetailPage({ params }: Props) {
 
   return (
     <div className="space-y-6">
+      <SyncWatcher intervalMs={15_000} initialLastSyncedAt={view.task.lastSyncedAt} />
       <PageHeader
         eyebrow="Tarea"
         title="Conteos de la planilla"

@@ -9,6 +9,7 @@ import { AppleCard, AppleCardHeader, AppleCardTitle } from "@/components/feature
 import { MemberTrendRow } from "@/components/feature/member-trend-row"
 import { MetricCard } from "@/components/feature/metric-card"
 import { QuickAttendance } from "@/components/feature/quick-attendance"
+import { SyncWatcher } from "@/components/feature/sync-watcher"
 import { PageHeader } from "@/components/layout/page-header"
 import {
   Empty,
@@ -32,6 +33,7 @@ export const runtime = "nodejs"
 
 import { requireAuth } from "@/lib/auth-guard"
 import { getUserById } from "@/lib/db/repos/users"
+import { getLastSyncedAt } from "@/lib/db/repos/tasks"
 import { redirect } from "next/navigation"
 
 export default async function DashboardPage() {
@@ -40,10 +42,11 @@ export default async function DashboardPage() {
   // The PM lands on their supervisor list — the tenant panel is meaningless
   // for an account with no roster of its own.
   if (user?.role === "pm") redirect("/pm")
-  const [members, metrics, allSheetGoals] = await Promise.all([
+  const [members, metrics, allSheetGoals, lastSyncedAt] = await Promise.all([
     getMembers(userId),
     getTrackingMetrics(userId),
     listTaskGoals(userId),
+    getLastSyncedAt(userId),
   ])
   const summaries = await getMemberTrackingSummaries(userId, members)
   const presentToday = await getPresentToday(userId, members)
@@ -54,6 +57,7 @@ export default async function DashboardPage() {
 
   return (
     <div className="space-y-8">
+      <SyncWatcher initialLastSyncedAt={lastSyncedAt} />
       <PageHeader
         eyebrow="Seguimiento"
         title="Panel de rendimiento"

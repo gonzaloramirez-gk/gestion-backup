@@ -35,6 +35,19 @@ export async function listAllTasksWithSheetUrl(): Promise<Task[]> {
   return rows.map(toTask)
 }
 
+/**
+ * Most recent successful sheet sync visible to the user. Supervisors only
+ * see their own tasks; crossTenant (PM) sees every task. Cheap single-row
+ * query used by the dashboard auto-refresh poller.
+ */
+export async function getLastSyncedAt(userId: string, crossTenant = false): Promise<string | null> {
+  const sql = crossTenant
+    ? "SELECT MAX(last_synced_at) AS at FROM tasks"
+    : "SELECT MAX(last_synced_at) AS at FROM tasks WHERE user_id = ?"
+  const rows = await query<{ at: string | null }>(sql, crossTenant ? [] : [userId])
+  return rows[0]?.at ?? null
+}
+
 export async function listCompletedTasksInRange(userId: string, startDate: string, endDate: string): Promise<Task[]> {
   const rows = await query<TaskRow>(
     "SELECT * FROM tasks WHERE user_id = ? AND status = 'done' AND completed_at IS NOT NULL AND completed_at BETWEEN ? AND ? ORDER BY completed_at ASC, id ASC",

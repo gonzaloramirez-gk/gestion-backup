@@ -45,10 +45,11 @@ function isActive(pathname: string, href: string, exact?: boolean) {
 /**
  * Barra de navegación estilo iOS (pill flotante con glassmorphism).
  *
- * Los 8 items SIEMPRE se ven: iconos en toda resolución y labels desde xl,
+ * Los 9 items SIEMPRE se ven: iconos en toda resolución y labels desde xl,
  * donde el contenedor (max-w-6xl) tiene ancho real para los textos largos
  * en español. Debajo de xl el raíl es compacto y entra sin scroll hasta
- * ~375px; el scroll solo existe como fallback extremo.
+ * ~375px; el scroll solo existe como fallback extremo. Sin logo/branding
+ * para dejar todo el ancho a los items.
  */
 export function AppNav({ username, role }: { username: string; role: UserRole }) {
   const pathname = usePathname()
@@ -60,19 +61,6 @@ export function AppNav({ username, role }: { username: string; role: UserRole })
         aria-label="Navegación principal"
         className="flex items-center gap-0.5 overflow-x-auto rounded-2xl border border-foreground/10 bg-background/70 py-1.5 pr-1.5 shadow-lg shadow-foreground/5 backdrop-blur-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-1 sm:py-2 sm:pr-2"
       >
-        <Link
-          href="/"
-          aria-label="Inicio"
-          className="mr-0.5 flex shrink-0 items-center gap-1.5 sm:mr-2 sm:gap-2"
-        >
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-foreground text-background shadow-sm sm:size-8 sm:rounded-xl">
-            <LayoutDashboardIcon className="size-4" aria-hidden="true" />
-          </span>
-          <span className="hidden text-sm font-semibold tracking-tight text-foreground sm:inline">
-            Tracker
-          </span>
-        </Link>
-
         <div className="flex min-w-0 flex-1 items-center gap-0.5 sm:gap-1">
           {items.map((item) => {
             const active = isActive(pathname, item.href, "exact" in item && item.exact)

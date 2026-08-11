@@ -1,7 +1,8 @@
 /**
  * Analytics service — explota los datos de planillas que ya se persisten en
  * cada sync (task_daily_stats + task_sheet_rows) para una vista de gestión:
- * evolución semanal, ritmo por hora, cobertura de jornada y tareas colgadas.
+ * evolución diaria navegable por semana, ritmo por hora (promedio o por
+ * fecha) y cobertura de jornada.
  *
  * Todas las consultas son de solo lectura y scoped por task_id.
  */
@@ -12,16 +13,15 @@ import type { Member } from "@/lib/domain"
 // Tipos de salida
 // ---------------------------------------------------------------------------
 
-/** Una fila de la serie semanal: done, gaps y tiempo promedio por semana ISO. */
-export type WeeklyPoint = {
-  week: string
+/** Un día de la serie: totales de la tarea (done) sobre ese día. */
+export type DailyPoint = {
+  date: string
   doneCount: number
   totalGapSeconds: number
   avgElapsedSeconds: number | null
-  daysWithData: number
 }
 
-/** Ritmo por hora del día: cuántas tareas arrancan en cada hora (0-23). */
+/** Ritmo por hora del día: cuántas tareas arrancan en cada hora (9-17). */
 export type HourlyRhythm = {
   hour: number
   starts: number
@@ -36,23 +36,24 @@ export type CoverageByMember = {
   daysWithCoverage: number
 }
 
-/** Tarea con tiempo muy por encima del promedio del miembro. */
-export type OutlierTask = {
+/** Cobertura cruda de un día puntual: a qué hora arrancó y finalizó. */
+export type DailyCoverage = {
   memberId: string
   memberName: string
   date: string
-  timestampStart: string | null
-  timestampEnd: string | null
-  elapsedSeconds: number
-  memberAvgSeconds: number
+  startSeconds: number | null
+  endSeconds: number | null
 }
 
 export type TaskAnalytics = {
-  weekly: WeeklyPoint[]
-  hourly: HourlyRhythm[]
+  /** Serie por día (result = done): el cliente navega por semanas. */
+  daily: DailyPoint[]
+  /** Ritmo por hora por fecha: el cliente calcula promedio o elige un día. */
+  hourlyByDate: Record<string, HourlyRhythm[]>
   coverage: CoverageByMember[]
-  outliers: OutlierTask[]
-  /** Miembros con al menos una fila con tiempo (para filtros/leyenda). */
+  /** Cobertura cruda por día (misma fuente que el promedio). */
+  dailyCoverage: DailyCoverage[]
+  /** Miembros con cobertura (para leyendas/filtros). */
   memberIds: string[]
 }
 
@@ -69,25 +70,6 @@ type DailyStatRow = {
   coverage_end: string | null
 }
 
-type SheetRowRow = {
-  member_id: string
-  date: string
-  timestamp_start: string | null
-  timestamp_end: string | null
-  elapsed_seconds: number | null
-}
-
-/** Semana ISO "YYYY-Www" a partir de una fecha YYYY-MM-DD (naive, sin TZ). */
-function isoWeek(dateISO: string): string {
-  const [y, m, d] = dateISO.split("-").map(Number)
-  const date = new Date(Date.UTC(y, m - 1, d))
-  const dayNum = date.getUTCDay() || 7
-  date.setUTCDate(date.getUTCDate() + 4 - dayNum)
-  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1))
-  const week = Math.ceil(((date.getTime() - yearStart.getTime()) / 86400000 + 1) / 7)
-  return `${date.getUTCFullYear()}-W${String(week).padStart(2, "0")}`
-}
-
 /** "YYYY-MM-DD HH:MM:SS" → segundos dentro del día; NaN si no parsea. */
 function secondsOfDay(timestamp: string | null): number | null {
   if (!timestamp) return null
@@ -100,8 +82,12 @@ function secondsOfDay(timestamp: string | null): number | null {
 // Consultas
 // ---------------------------------------------------------------------------
 
-/** Serie semanal desde task_daily_stats (result = done, el agregado real). */
-async function queryWeekly(taskId: string): Promise<WeeklyPoint[]> {
+/**
+ * Serie DIARIA desde task_daily_stats (result = done): un punto por fecha
+ * con el total de la tarea, gaps y tiempo promedio. El cliente agrupa por
+ * semana para navegar lunes-viernes.
+ */
+async function queryDailySeries(taskId: string): Promise<DailyPoint[]> {
   const rows = await query<DailyStatRow>(
     `SELECT date, count, avg_elapsed_seconds, total_gap_seconds
      FROM task_daily_stats
@@ -110,43 +96,58 @@ async function queryWeekly(taskId: string): Promise<WeeklyPoint[]> {
     [taskId],
   )
 
-  const byWeek = new Map<string, WeeklyPoint>()
+  const byDate = new Map<string, DailyPoint>()
   for (const row of rows) {
-    const week = isoWeek(row.date)
-    let point = byWeek.get(week)
+    let point = byDate.get(row.date)
     if (!point) {
-      point = { week, doneCount: 0, totalGapSeconds: 0, avgElapsedSeconds: null, daysWithData: 0 }
-      byWeek.set(week, point)
+      point = { date: row.date, doneCount: 0, totalGapSeconds: 0, avgElapsedSeconds: null }
+      byDate.set(row.date, point)
     }
     point.doneCount += row.count
     point.totalGapSeconds += row.total_gap_seconds
-    point.daysWithData += 1
-    // Promedio ponderado por día (cada fila es un día-miembro).
+    // Promedio simple entre días-miembro (cada fila es un día-miembro).
     const avg = row.avg_elapsed_seconds
     if (avg !== null) {
-      point.avgElapsedSeconds =
-        point.avgElapsedSeconds === null
-          ? avg
-          : (point.avgElapsedSeconds + avg) / 2
+      point.avgElapsedSeconds = point.avgElapsedSeconds === null ? avg : (point.avgElapsedSeconds + avg) / 2
     }
   }
-  return [...byWeek.values()].sort((a, b) => a.week.localeCompare(b.week))
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date))
 }
 
-/** Histograma de inicios por hora del día desde task_sheet_rows. */
-async function queryHourlyRhythm(taskId: string): Promise<HourlyRhythm[]> {
-  const rows = await query<{ hour: number; starts: number }>(
-    `SELECT CAST(substr(timestamp_start, 12, 2) AS INTEGER) AS hour, COUNT(*) AS starts
+/** Histograma de inicios por hora del día (9-17) desde task_sheet_rows. */
+const WORK_START_HOUR = 9
+const WORK_END_HOUR = 17 // inclusive
+
+async function queryHourlyByDate(taskId: string): Promise<Record<string, HourlyRhythm[]>> {
+  const rows = await query<{ date: string; hour: number; starts: number }>(
+    `SELECT date,
+            CAST(substr(timestamp_start, 12, 2) AS INTEGER) AS hour,
+            COUNT(*) AS starts
      FROM task_sheet_rows
      WHERE task_id = ? AND timestamp_start IS NOT NULL
-     GROUP BY hour
-     ORDER BY hour ASC`,
+     GROUP BY date, hour
+     ORDER BY date ASC, hour ASC`,
     [taskId],
   )
-  // Serie completa 0-23 (las horas sin datos quedan en 0 para el gráfico).
-  const byHour = new Map(rows.map((r) => [r.hour, r.starts]))
-  const result: HourlyRhythm[] = []
-  for (let h = 0; h < 24; h++) result.push({ hour: h, starts: byHour.get(h) ?? 0 })
+
+  const byDate = new Map<string, Map<number, number>>()
+  for (const row of rows) {
+    let byHour = byDate.get(row.date)
+    if (!byHour) {
+      byHour = new Map()
+      byDate.set(row.date, byHour)
+    }
+    byHour.set(row.hour, (byHour.get(row.hour) ?? 0) + row.starts)
+  }
+
+  const result: Record<string, HourlyRhythm[]> = {}
+  for (const [date, byHour] of byDate) {
+    const series: HourlyRhythm[] = []
+    for (let h = WORK_START_HOUR; h <= WORK_END_HOUR; h++) {
+      series.push({ hour: h, starts: byHour.get(h) ?? 0 })
+    }
+    result[date] = series
+  }
   return result
 }
 
@@ -184,50 +185,27 @@ async function queryCoverage(taskId: string, memberNameById: Map<string, string>
   }))
 }
 
-/**
- * Tareas colgadas: filas con elapsed muy por encima del promedio del propio
- * miembro (>= 2x) y con un mínimo absoluto (5 min) para filtrar ruido.
- */
-async function queryOutliers(taskId: string, memberNameById: Map<string, string>): Promise<OutlierTask[]> {
-  const rows = await query<SheetRowRow>(
-    `SELECT member_id, date, timestamp_start, timestamp_end, elapsed_seconds
-     FROM task_sheet_rows
-     WHERE task_id = ? AND elapsed_seconds IS NOT NULL
-     ORDER BY elapsed_seconds DESC`,
+/** Cobertura cruda día a día: para cada (miembro, fecha) el inicio y fin reales. */
+async function queryDailyCoverage(taskId: string, memberNameById: Map<string, string>): Promise<DailyCoverage[]> {
+  const rows = await query<{
+    member_id: string
+    date: string
+    coverage_start: string | null
+    coverage_end: string | null
+  }>(
+    `SELECT member_id, date, coverage_start, coverage_end
+     FROM task_daily_stats
+     WHERE task_id = ? AND result = 'done' AND coverage_start IS NOT NULL AND coverage_end IS NOT NULL
+     ORDER BY date DESC, member_id ASC`,
     [taskId],
   )
-
-  // Promedio por miembro (solo filas con tiempo).
-  const avgByMember = new Map<string, number>()
-  const sumByMember = new Map<string, { sum: number; count: number }>()
-  for (const row of rows) {
-    const acc = sumByMember.get(row.member_id) ?? { sum: 0, count: 0 }
-    acc.sum += row.elapsed_seconds!
-    acc.count += 1
-    sumByMember.set(row.member_id, acc)
-  }
-  for (const [memberId, acc] of sumByMember) {
-    avgByMember.set(memberId, acc.sum / acc.count)
-  }
-
-  const MIN_ABSOLUTE_SECONDS = 5 * 60
-  const outliers: OutlierTask[] = []
-  for (const row of rows) {
-    const avg = avgByMember.get(row.member_id)
-    if (avg === undefined) continue
-    if (row.elapsed_seconds! < MIN_ABSOLUTE_SECONDS) continue
-    if (row.elapsed_seconds! < avg * 2) continue
-    outliers.push({
-      memberId: row.member_id,
-      memberName: memberNameById.get(row.member_id) ?? "Miembro eliminado",
-      date: row.date,
-      timestampStart: row.timestamp_start,
-      timestampEnd: row.timestamp_end,
-      elapsedSeconds: row.elapsed_seconds!,
-      memberAvgSeconds: Math.round(avg),
-    })
-  }
-  return outliers.sort((a, b) => b.elapsedSeconds - a.elapsedSeconds)
+  return rows.map((row) => ({
+    memberId: row.member_id,
+    memberName: memberNameById.get(row.member_id) ?? "Miembro eliminado",
+    date: row.date,
+    startSeconds: secondsOfDay(row.coverage_start),
+    endSeconds: secondsOfDay(row.coverage_end),
+  }))
 }
 
 // ---------------------------------------------------------------------------
@@ -240,16 +218,16 @@ async function queryOutliers(taskId: string, memberNameById: Map<string, string>
  */
 export async function getTaskAnalytics(taskId: string, members: Member[]): Promise<TaskAnalytics> {
   const memberNameById = new Map(members.map((m) => [m.id, m.name]))
-  const [weekly, hourly, coverage, outliers] = await Promise.all([
-    queryWeekly(taskId),
-    queryHourlyRhythm(taskId),
+  const [daily, hourlyByDate, coverage, dailyCoverage] = await Promise.all([
+    queryDailySeries(taskId),
+    queryHourlyByDate(taskId),
     queryCoverage(taskId, memberNameById),
-    queryOutliers(taskId, memberNameById),
+    queryDailyCoverage(taskId, memberNameById),
   ])
 
-  const memberIds = [...new Set([...coverage.map((c) => c.memberId), ...outliers.map((o) => o.memberId)])]
+  const memberIds = [...new Set(coverage.map((c) => c.memberId))]
 
-  return { weekly, hourly, coverage, outliers, memberIds }
+  return { daily, hourlyByDate, coverage, dailyCoverage, memberIds }
 }
 
 export { secondsOfDay }

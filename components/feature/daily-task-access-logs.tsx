@@ -1,11 +1,12 @@
 "use client"
 
 /**
- * Access logs (supervisor view): who logged into /mis-tareas, when, from
- * which IP and location — translated to plain language. Server-first: the
- * date picker navigates with ?date= and the server re-renders.
+ * Access logs: who logged into /mis-tareas, when, from which IP and
+ * location — translated to plain language. Server-first: the date picker
+ * navigates with ?date= on the CURRENT path and the server re-renders.
  */
 import Link from "next/link"
+import { usePathname } from "next/navigation"
 import { CalendarDaysIcon, GlobeIcon, MonitorIcon, ShieldCheckIcon, UserRoundIcon } from "lucide-react"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
@@ -33,6 +34,7 @@ function formatWhen(iso: string): string {
 }
 
 export function AccessLogsSection({ entries, selectedDate }: AccessLogsProps) {
+  const pathname = usePathname()
   const today = todayISO()
 
   return (
@@ -54,7 +56,7 @@ export function AccessLogsSection({ entries, selectedDate }: AccessLogsProps) {
             Ver día
           </Label>
           <div className="flex items-center gap-2">
-            <Link href="/daily-tasks" aria-label="Ver histórico completo">
+            <Link href={pathname} aria-label="Ver histórico completo">
               <Badge
                 variant={selectedDate === null ? "default" : "outline"}
                 className="cursor-pointer px-2.5 py-1 text-xs"
@@ -62,7 +64,7 @@ export function AccessLogsSection({ entries, selectedDate }: AccessLogsProps) {
                 Histórico
               </Badge>
             </Link>
-            <form action="/daily-tasks" method="get" className="flex items-center gap-2">
+            <form action={pathname} method="get" className="flex items-center gap-2">
               <Input
                 id="access-date"
                 name="date"
@@ -79,7 +81,7 @@ export function AccessLogsSection({ entries, selectedDate }: AccessLogsProps) {
               </button>
             </form>
             {selectedDate ? (
-              <Link href={`/daily-tasks?date=${selectedDate}`} aria-label="Refrescar">
+              <Link href={`${pathname}?date=${selectedDate}`} aria-label="Refrescar">
                 <CalendarDaysIcon className="size-4 text-muted-foreground" aria-hidden />
               </Link>
             ) : null}

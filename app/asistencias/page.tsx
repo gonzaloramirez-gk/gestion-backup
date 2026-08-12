@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/layout/page-header"
 import { AppleCard, AppleCardTitle } from "@/components/feature/card"
 import { AttendanceForm } from "@/components/feature/attendance-form"
 import { AttendanceLog } from "@/components/feature/attendance-log"
+import { AccessLogsSection } from "@/components/feature/daily-task-access-logs"
 import {
   Empty,
   EmptyContent,
@@ -16,6 +17,7 @@ import {
 import { requireAuth } from "@/lib/auth-guard"
 import { getMembers } from "@/lib/services/members"
 import { getAttendanceByDate } from "@/lib/services/attendance"
+import { listAccessLogs } from "@/lib/db/repos/login-logs"
 import { AttendanceFilter } from "@/components/feature/attendance-filter"
 import { isISODate, todayISO } from "@/lib/domain/date"
 
@@ -34,14 +36,18 @@ export default async function AttendancePage({ searchParams }: AttendancePagePro
   const { date: dateParam } = await searchParams
   const selectedDate = typeof dateParam === "string" && isISODate(dateParam) ? dateParam : todayISO()
   const userId = await requireAuth()
-  const members = await getMembers(userId)
-  const marks = await getAttendanceByDate(userId, selectedDate)
+  const [members, marks, accessLogs] = await Promise.all([
+    getMembers(userId),
+    getAttendanceByDate(userId, selectedDate),
+    // Logs de acceso del MISMO día seleccionado (quién entró a Mis tareas).
+    listAccessLogs({ date: selectedDate }),
+  ])
 
   return (
     <div className="mx-auto w-full max-w-5xl space-y-6">
       <PageHeader
         title="Asistencias"
-        description="Registrá quién estuvo activo y a qué hora marcó presencia."
+        description="Registrá quién estuvo activo y a qué hora marcó presencia. La entrada a Mis tareas marca presencia automáticamente."
       />
 
       <section aria-labelledby="attendance-new-heading">
@@ -72,7 +78,7 @@ export default async function AttendancePage({ searchParams }: AttendancePagePro
               <EmptyContent>
                 <EmptyDescription>
                   {selectedDate === todayISO()
-                    ? "Cargá la primera asistencia con el formulario de arriba."
+                    ? "Cargá la primera asistencia con el formulario de arriba, o esperá a que alguien entre a Mis tareas."
                     : "No hay registros para ese día — cambiá la fecha para ver otro día."}
                 </EmptyDescription>
               </EmptyContent>
@@ -82,6 +88,9 @@ export default async function AttendancePage({ searchParams }: AttendancePagePro
           )}
         </AppleCard>
       </section>
+
+      {/* Logs de acceso del día — quién entró a Mis tareas, cuándo y desde dónde */}
+      <AccessLogsSection entries={accessLogs} selectedDate={selectedDate} />
     </div>
   )
 }

@@ -28,30 +28,30 @@ function formatLongDate(dateISO: string): string {
   })
 }
 
-/** One task card — a plain form POSTs the open event, then 303s to the link (design D6). */
+/**
+ * One task card — a plain form POSTs the open event (same tab keeps the
+ * SPA state), then 303s to the link in a NEW tab (target="_blank"): the
+ * AppScript opens separately while /mis-tareas stays put.
+ */
 function TaskCard({ assignment }: { assignment: AssignmentWithDetails }) {
   return (
-    <li>
-      <form method="POST" action="/api/mis-tareas/open" className="h-full">
+    <li className="h-full">
+      <form method="POST" action="/api/mis-tareas/open" target="_blank" className="h-full">
         <input type="hidden" name="assignmentId" value={assignment.id} />
         <button
           type="submit"
-          className="group flex h-full w-full cursor-pointer flex-col gap-2 rounded-3xl border border-foreground/10 bg-card p-6 text-left shadow-[0_1px_2px_rgba(0,0,0,0.04),0_8px_24px_-12px_rgba(0,0,0,0.12)] transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-[0_2px_4px_rgba(0,0,0,0.05),0_16px_32px_-12px_rgba(0,0,0,0.18)] active:scale-[0.99]"
+          className="group relative flex h-full w-full cursor-pointer flex-col gap-3 overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-b from-white/[0.08] to-white/[0.02] p-6 text-left shadow-[0_1px_2px_rgba(0,0,0,0.2),0_12px_32px_-12px_rgba(0,0,0,0.5)] backdrop-blur transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/40 hover:from-primary/[0.12] hover:to-white/[0.03] hover:shadow-[0_2px_4px_rgba(0,0,0,0.25),0_20px_48px_-16px_rgba(0,0,0,0.6)] active:scale-[0.99]"
         >
-          <span className="text-base font-semibold tracking-tight text-foreground group-hover:text-primary">
-            {assignment.taskTitle}
-          </span>
+          <span className="text-lg font-semibold tracking-tight text-foreground">{assignment.taskTitle}</span>
           {assignment.taskDescription ? (
             <span className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
               {assignment.taskDescription}
             </span>
           ) : null}
-          <span className="mt-auto inline-flex cursor-pointer items-center gap-1.5 pt-3 text-sm font-medium text-primary">
+
+          <span className="mt-auto inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-sm transition-all duration-200 group-hover:bg-primary/90 group-hover:shadow-md">
             Ver tarea
-            <ArrowUpRightIcon
-              className="size-4 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
-              aria-hidden
-            />
+            <ArrowUpRightIcon className="size-4 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" aria-hidden />
           </span>
         </button>
       </form>
@@ -81,18 +81,18 @@ export default async function MisTareasPage() {
   const longToday = formatLongDate(today)
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       {/* Page title + refresh */}
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">Tareas de hoy</h1>
-          <p className="mt-1 inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+          <h2 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">Tareas de hoy</h2>
+          <p className="mt-1.5 inline-flex items-center gap-1.5 text-sm text-muted-foreground">
             <CalendarDaysIcon className="size-4" aria-hidden />
             {longToday}
           </p>
         </div>
         <form action="/mis-tareas" method="get">
-          <Button type="submit" variant="outline" size="sm" className="gap-1.5">
+          <Button type="submit" variant="outline" size="sm" className="cursor-pointer gap-1.5">
             <RefreshCwIcon className="size-3.5" aria-hidden />
             Actualizar
           </Button>
@@ -123,7 +123,7 @@ export default async function MisTareasPage() {
           </div>
         </AppleCard>
       ) : (
-        <ul className="grid gap-4 sm:grid-cols-2">
+        <ul className="grid gap-5 sm:grid-cols-2">
           {assignments.map((assignment) => (
             <TaskCard key={assignment.id} assignment={assignment} />
           ))}

@@ -51,7 +51,7 @@ export async function createTaskAction(
     let sync: TaskSyncSummary | null = null
     if (task.sheetUrl) {
       await replaceTaskSheetMembers(task.id, input.sheetMembers ?? [])
-      sync = await syncTaskSheet(userId, task.id)
+      sync = await syncTaskSheet(task.id)
     }
     return { task, sync }
   })
@@ -72,7 +72,7 @@ export async function updateTaskAction(
     let sync: TaskSyncSummary | null = null
     if (task.sheetUrl) {
       await replaceTaskSheetMembers(task.id, patch.sheetMembers ?? [])
-      sync = await syncTaskSheet(userId, task.id)
+      sync = await syncTaskSheet(task.id)
     }
     return { task, sync }
   })
@@ -101,10 +101,10 @@ export async function syncTaskSheetAction(taskId: string): Promise<ActionResult<
   const userId = await getCurrentUserId()
   if (!userId) return { ok: false, error: "No autenticado." }
   const result = await runActionResult(async () => {
-    const task = await getTask(userId, taskId)
+    const task = await getTask(taskId)
     if (!task) throw new Error("Tarea no encontrada.")
     if (!task.sheetUrl) throw new Error("La tarea no tiene una hoja vinculada.")
-    return syncTaskSheet(userId, taskId)
+    return syncTaskSheet(taskId)
   })
   if (result.ok) revalidate(taskId)
   return result
@@ -128,7 +128,7 @@ export async function getTaskSheetMembersAction(
 ): Promise<ActionResult<Array<TaskSheetMember & { memberName: string }>>> {
   const userId = await getCurrentUserId()
   if (!userId) return { ok: false, error: "No autenticado." }
-  return runActionResult(() => getTaskSheetMembers(userId, taskId))
+  return runActionResult(() => getTaskSheetMembers(taskId))
 }
 
 export async function archiveTaskGoalAction(id: string): Promise<ActionResult<TaskGoal>> {

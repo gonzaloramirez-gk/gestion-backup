@@ -23,13 +23,14 @@
 import { parse } from "csv-parse/sync"
 import { cache } from "react"
 
-import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task, TaskWindow } from "@/lib/domain"
+import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task, TaskWindow, UserRole } from "@/lib/domain"
 import { SHEET_RESULTS } from "@/lib/domain/sheet"
 import { isISODate, todayISO } from "@/lib/domain/date"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, setTaskLastSyncedAt, setTaskSyncError } from "@/lib/db/repos/tasks"
-import { listMembers } from "@/lib/db/repos/members"
+import { getMemberByPersonInCelula, listMembersGlobalWithPerson, type StoredMember } from "@/lib/db/repos/members"
 import { mutate } from "@/lib/db/query"
+import { normalizePersonName } from "@/lib/domain/person"
 import {
   archiveTaskGoalWithPeriod,
   deleteTaskGoal as deleteTaskGoalRepo,
@@ -48,6 +49,7 @@ import {
   updateTaskGoal as updateTaskGoalRepo,
   upsertDayStat,
   upsertTaskDayFirstRow,
+  upsertTaskSheetMember,
 } from "@/lib/db/repos/task-sheets"
 
 // ---------------------------------------------------------------------------
@@ -242,6 +244,11 @@ export type TaskSyncSummary = {
   unmatchedUsers: Record<string, number>
   byResult: Record<SheetResult, number>
   byMember: Record<string, { done: number; hardMatch: number; softMatch: number; notFound: number; other: number }>
+  /**
+   * Links auto-created by this run (normalized sheet_user → member in the
+   * creator's celula). Persisted in task_sheet_members, visible/editable.
+   */
+  autoMatchedLinks: number
   /** Advertencia no fatal (ej. la planilla no tenía filas contables). */
   warning?: string
 }
@@ -259,16 +266,38 @@ function emptyMemberCounts() {
 }
 
 /**
+ * Auto-match: traduce un usuario de la planilla SIN alias manual a un
+ * miembro, scoped por la célula del creador de la tarea.
+ *
+ *   1. normaliza el sheet_user → canonical de persona (mismo algoritmo que
+ *      el backfill: fuente única de verdad)
+ *   2. busca el member con person_id = canonical en la célula del creador
+ *      (task.created_by)
+ *   3. EXACTAMENTE 1 → devuelve el miembro (el índice parcial UNIQUE
+ *      (person_id, user_id) garantiza ≤ 1); 0 → undefined (unmatched).
+ *
+ * Homonym-safe por construcción: los homónimos de la MISMA célula tienen
+ * person_id NULL (invariante de la migración 027), así que nunca son
+ * candidatos; los homónimos de OTRAS células no cuentan (scope por célula).
+ */
+async function autoMatchSheetUser(task: Task, sheetUser: string): Promise<StoredMember | undefined> {
+  const canonical = normalizePersonName(sheetUser)
+  if (!canonical) return undefined
+  return getMemberByPersonInCelula(canonical, task.createdBy)
+}
+
+/**
  * Pipeline completo de sync de una tarea con planilla vinculada: descarga →
- * parseo → traducción → agregado → upsert. Lo llaman el cron (todas las
- * tareas), el alta/edición de una tarea con URL de planilla y el botón
- * "Sincronizar ahora". Si falla, el mensaje se persiste en la tarea
- * (`last_sync_error`) para que la UI lo muestre; un sync exitoso lo limpia.
+ * parseo → traducción (alias manual gana; auto-match por persona/célula) →
+ * agregado → upsert. Lo llaman el cron (todas las tareas), el alta/edición
+ * de una tarea con URL de planilla y el botón "Sincronizar ahora". Si
+ * falla, el mensaje se persiste en la tarea (`last_sync_error`) para que la
+ * UI lo muestre; un sync exitoso lo limpia.
  * Un sync sin filas contadas no es un fallo: se devuelve en `warning`.
  */
-export async function syncTaskSheet(userId: string, taskId: string): Promise<TaskSyncSummary> {
+export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
   try {
-    const task = await getTaskById(userId, taskId)
+    const task = await getTaskById(taskId)
     if (!task) throw new Error("Tarea no encontrada.")
     if (!task.sheetUrl) throw new Error("La tarea no tiene una hoja vinculada.")
     const exportUrl = toCsvExportUrl(task.sheetUrl)
@@ -294,6 +323,7 @@ export async function syncTaskSheet(userId: string, taskId: string): Promise<Tas
       unmatchedUsers: {},
       byResult: emptyResultCounts(),
       byMember: {},
+      autoMatchedLinks: 0,
     }
 
     const counts = new Map<string, number>()
@@ -326,7 +356,19 @@ export async function syncTaskSheet(userId: string, taskId: string): Promise<Tas
       sortOrder += 1
       const user = cell(row, "USER", "USER_ID")
       if (!user) continue
-      const memberId = aliasToMember.get(user.toLowerCase())
+      // Alias manual (trim + lowercase) siempre gana; si no hay, auto-match
+      // por persona scoped a la célula del creador. El link auto-creado se
+      // persiste (visible/editable en la UI) y se cachea para esta corrida.
+      let memberId = aliasToMember.get(user.toLowerCase())
+      if (!memberId) {
+        const auto = await autoMatchSheetUser(task, user)
+        if (auto) {
+          memberId = auto.id
+          aliasToMember.set(user.toLowerCase(), memberId)
+          await upsertTaskSheetMember(taskId, memberId, user)
+          summary.autoMatchedLinks += 1
+        }
+      }
       if (!memberId) {
         summary.unmatchedUsers[user] = (summary.unmatchedUsers[user] ?? 0) + 1
         continue
@@ -561,13 +603,13 @@ export async function syncTaskSheet(userId: string, taskId: string): Promise<Tas
         [taskId, memberId, date, ...results],
       )
     }
-    await setTaskLastSyncedAt(userId, taskId, new Date().toISOString())
+    await setTaskLastSyncedAt(taskId, new Date().toISOString())
 
     return summary
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     try {
-      await setTaskSyncError(userId, taskId, message)
+      await setTaskSyncError(taskId, message)
     } catch {
       // Persistir el fallo no debe tapar el error original.
     }
@@ -581,14 +623,14 @@ export async function syncAllTaskSheets(): Promise<Array<{ taskId: string; ok: b
   const results: Array<{ taskId: string; ok: boolean; error?: string }> = []
   for (const task of tasks) {
     try {
-      await syncTaskSheet(task.createdBy, task.id)
+      await syncTaskSheet(task.id)
       results.push({ taskId: task.id, ok: true })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       try {
         // syncTaskSheet ya persiste el error; esto cubre el caso raro en el
         // que esa escritura falla.
-        await setTaskSyncError(task.createdBy, task.id, message)
+        await setTaskSyncError(task.id, message)
       } catch {
         // Una tarea fallida no debe frenar a las demás.
       }
@@ -630,9 +672,15 @@ export type DayElapsed = {
   rowsWithElapsed: number
 }
 
+/** Who is looking at a task: the viewer's role drives the roster filter. */
+export type SheetViewer = {
+  id: string
+  role: UserRole
+}
+
 export type TaskSheetView = {
   task: Task
-  members: Array<TaskSheetMember & { memberName: string }>
+  members: Array<TaskSheetMember & { memberName: string; celula: string | null }>
   /** Conteos por miembro y fecha (todas las fechas, sin filtrar). */
   stats: Map<string, Map<string, Partial<Record<SheetResult, number>>>>
   /** Elapsed-time per (memberId, date) — only "done" rows with data. */
@@ -751,15 +799,25 @@ function buildTaskWindows(rows: TaskSheetRow[]): Map<string, Map<string, TaskWin
   return result
 }
 
-export async function getTaskSheetView(userId: string, taskId: string): Promise<TaskSheetView> {
-  const task = await getTaskById(userId, taskId)
+export async function getTaskSheetView(viewer: SheetViewer, taskId: string): Promise<TaskSheetView> {
+  const task = await getTaskById(taskId)
   if (!task) throw new Error("Tarea no encontrada.")
   if (!task.sheetUrl) throw new Error("La tarea no tiene hoja vinculada.")
-  const links = await listTaskSheetMembers(taskId)
-  const members = await listMembers(userId)
-  const byId = new Map(members.map((member) => [member.id, member]))
+  const [links, globalMembers] = await Promise.all([listTaskSheetMembers(taskId), listMembersGlobalWithPerson()])
+  const byId = new Map(globalMembers.map((member) => [member.id, member]))
+  // Resolución GLOBAL de nombres: people.display_name ?? members.name — los
+  // miembros de otras células dejan de verse como "Miembro eliminado".
+  const memberNameOf = (memberId: string): string =>
+    byId.get(memberId)?.displayName ?? byId.get(memberId)?.name ?? "Miembro eliminado"
+
+  const viewMembers = links.map((link) => ({
+    ...link,
+    memberName: memberNameOf(link.memberId),
+    celula: byId.get(link.memberId)?.celula ?? null,
+  }))
+
   const [stats, allRows] = await Promise.all([
-    listStatsAllTime(taskId, links.map((link) => link.memberId)),
+    listStatsAllTime(taskId, viewMembers.map((member) => member.memberId)),
     listAllSheetRows(taskId),
   ])
 
@@ -793,10 +851,7 @@ export async function getTaskSheetView(userId: string, taskId: string): Promise<
 
   return {
     task,
-    members: links.map((link) => ({
-      ...link,
-      memberName: byId.get(link.memberId)?.name ?? "Miembro eliminado",
-    })),
+    members: viewMembers,
     stats: statsToMatrix(stats),
     elapsed,
     gaps,
@@ -806,18 +861,18 @@ export async function getTaskSheetView(userId: string, taskId: string): Promise<
 }
 
 /**
- * Miembros mapeados a la planilla de una tarea, con su nombre legible.
- * Lo usa el form de creación de objetivos para los checkboxes de usuarios.
+ * Miembros mapeados a la planilla de una tarea, con su nombre legible
+ * (resolución global member→person). Lo usa el form de creación de
+ * objetivos para los checkboxes de usuarios.
  */
 export async function getTaskSheetMembers(
-  userId: string,
   taskId: string,
 ): Promise<Array<TaskSheetMember & { memberName: string }>> {
-  const [links, members] = await Promise.all([listTaskSheetMembers(taskId), listMembers(userId)])
-  const nameById = new Map(members.map((member) => [member.id, member.name]))
+  const [links, globalMembers] = await Promise.all([listTaskSheetMembers(taskId), listMembersGlobalWithPerson()])
+  const byId = new Map(globalMembers.map((member) => [member.id, member]))
   return links.map((link) => ({
     ...link,
-    memberName: nameById.get(link.memberId) ?? "Miembro eliminado",
+    memberName: byId.get(link.memberId)?.displayName ?? byId.get(link.memberId)?.name ?? "Miembro eliminado",
   }))
 }
 
@@ -837,7 +892,7 @@ export async function createTaskGoal(userId: string, input: CreateTaskGoalInput)
   const target = Number(input.target)
   if (!Number.isFinite(target) || target <= 0) throw new Error("La meta debe ser un número mayor a cero.")
   if (!input.name.trim()) throw new Error("El nombre del objetivo es obligatorio.")
-  const task = await getTaskById(userId, input.taskId)
+  const task = await getTaskById(input.taskId)
   if (!task || !task.sheetUrl) throw new Error("La tarea seleccionada no tiene hoja vinculada.")
   return insertTaskGoal(userId, {
     taskId: input.taskId,
@@ -885,11 +940,11 @@ export type TaskGoalView = {
  * del objetivo, anclado a la última fecha con datos (o a hoy si no hay).
  * El target es POR USUARIO.
  */
-export async function getTaskGoalView(userId: string, goal: TaskGoal): Promise<TaskGoalView> {
-  const task = await getTaskById(userId, goal.taskId)
+export async function getTaskGoalView(goal: TaskGoal): Promise<TaskGoalView> {
+  const task = await getTaskById(goal.taskId)
   const links = await listTaskSheetMembers(goal.taskId)
-  const members = await listMembers(userId)
-  const memberNameById = new Map(members.map((member) => [member.id, member.name]))
+  const globalMembers = await listMembersGlobalWithPerson()
+  const memberNameById = new Map(globalMembers.map((member) => [member.id, member]))
 
   // Filter members: if goal.memberIds is non-empty, only consider those members.
   const filteredLinks =
@@ -930,7 +985,10 @@ export async function getTaskGoalView(userId: string, goal: TaskGoal): Promise<T
     const done = memberTotals.done ?? 0
     return {
       memberId: link.memberId,
-      memberName: memberNameById.get(link.memberId) ?? "Miembro eliminado",
+      memberName:
+        memberNameById.get(link.memberId)?.displayName ??
+        memberNameById.get(link.memberId)?.name ??
+        "Miembro eliminado",
       done,
       hardMatch: memberTotals.hard_match ?? 0,
       softMatch: memberTotals.soft_match ?? 0,
@@ -958,7 +1016,7 @@ export async function getTaskGoals(userId: string): Promise<TaskGoal[]> {
 
 export async function getTaskGoalViews(userId: string): Promise<TaskGoalView[]> {
   const goals = await getTaskGoals(userId)
-  return Promise.all(goals.map((goal) => getTaskGoalView(userId, goal)))
+  return Promise.all(goals.map((goal) => getTaskGoalView(goal)))
 }
 
 export type UpdateTaskGoalInput = {

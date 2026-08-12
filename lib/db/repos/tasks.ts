@@ -57,8 +57,8 @@ export async function listCompletedTasksInRange(userId: string, startDate: strin
   return rows.map(toTask)
 }
 
-export async function getTaskById(userId: string, id: string): Promise<Task | undefined> {
-  const row = await queryOne<TaskRow>("SELECT * FROM tasks WHERE created_by = ? AND id = ?", [userId, id])
+export async function getTaskById(id: string): Promise<Task | undefined> {
+  const row = await queryOne<TaskRow>("SELECT * FROM tasks WHERE id = ?", [id])
   return row ? toTask(row) : undefined
 }
 
@@ -73,7 +73,7 @@ export async function insertTask(userId: string, input: NewTask): Promise<Task> 
     input.sheetUrl ?? null,
     createdAt,
   ])
-  const task = await getTaskById(userId, id)
+  const task = await getTaskById(id)
   if (!task) throw new Error(`Task ${id} could not be read after insert.`)
   return task
 }
@@ -87,10 +87,10 @@ export async function updateTaskById(userId: string, id: string, patch: UpdateTa
     // A changed/removed sheet URL invalidates the stored sync error.
     entries.push({ column: "last_sync_error", value: null })
   }
-  if (entries.length === 0) return getTaskById(userId, id)
+  if (entries.length === 0) return getTaskById(id)
   const setClause = entries.map(({ column }) => `${column} = ?`).join(", ")
   await mutate(`UPDATE tasks SET ${setClause} WHERE created_by = ? AND id = ?`, [...entries.map((e) => e.value), userId, id])
-  return getTaskById(userId, id)
+  return getTaskById(id)
 }
 
 export async function deleteTaskById(userId: string, id: string): Promise<boolean> {
@@ -108,21 +108,21 @@ export async function deleteTaskById(userId: string, id: string): Promise<boolea
 /** Mark a task as done, stamping the completion date (YYYY-MM-DD). */
 export async function markTaskCompleted(userId: string, id: string, completedAt: string): Promise<Task | undefined> {
   await mutate("UPDATE tasks SET status = 'done', completed_at = ? WHERE created_by = ? AND id = ?", [completedAt, userId, id])
-  return getTaskById(userId, id)
+  return getTaskById(id)
 }
 
 /** Reopen a completed task, clearing the completion date. */
 export async function markTaskUncompleted(userId: string, id: string): Promise<Task | undefined> {
   await mutate("UPDATE tasks SET status = 'queued', completed_at = NULL WHERE created_by = ? AND id = ?", [userId, id])
-  return getTaskById(userId, id)
+  return getTaskById(id)
 }
 
 /** Stamp the last sheet sync timestamp and clear any stored sync error. */
-export async function setTaskLastSyncedAt(userId: string, id: string, at: string): Promise<void> {
-  await mutate("UPDATE tasks SET last_synced_at = ?, last_sync_error = NULL WHERE created_by = ? AND id = ?", [at, userId, id])
+export async function setTaskLastSyncedAt(id: string, at: string): Promise<void> {
+  await mutate("UPDATE tasks SET last_synced_at = ?, last_sync_error = NULL WHERE id = ?", [at, id])
 }
 
 /** Persist the last sheet sync failure; pass null to clear it. */
-export async function setTaskSyncError(userId: string, id: string, error: string | null): Promise<void> {
-  await mutate("UPDATE tasks SET last_sync_error = ? WHERE created_by = ? AND id = ?", [error, userId, id])
+export async function setTaskSyncError(id: string, error: string | null): Promise<void> {
+  await mutate("UPDATE tasks SET last_sync_error = ? WHERE id = ?", [error, id])
 }

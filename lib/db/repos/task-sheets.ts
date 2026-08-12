@@ -104,6 +104,19 @@ export async function replaceTaskSheetMembers(
   }
 }
 
+/**
+ * Inserts or updates one member ↔ sheet-user link. Used by the auto-match:
+ * a link created by a sync run is persisted (visible/editable in the UI)
+ * and the next form save replaces the whole mapping anyway.
+ */
+export async function upsertTaskSheetMember(taskId: string, memberId: string, sheetUser: string): Promise<void> {
+  await mutate(
+    `INSERT INTO task_sheet_members (task_id, member_id, sheet_user) VALUES (?, ?, ?)
+     ON CONFLICT (task_id, member_id) DO UPDATE SET sheet_user = excluded.sheet_user`,
+    [taskId, memberId, sheetUser.trim()],
+  )
+}
+
 // ---------------------------------------------------------------------------
 // Individual sheet rows (preserves CSV order for gap calculation)
 // ---------------------------------------------------------------------------

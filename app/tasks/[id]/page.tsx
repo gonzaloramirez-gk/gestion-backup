@@ -4,6 +4,7 @@ import { PageHeader } from "@/components/layout/page-header"
 import { SyncWatcher } from "@/components/feature/sync-watcher"
 import { TaskSheetDetail } from "@/components/feature/task-sheet-detail"
 import { requireAuth } from "@/lib/auth-guard"
+import { getUserById } from "@/lib/db/repos/users"
 import { getTask } from "@/lib/services/tasks"
 import { getTaskSheetView, getTaskGoals, getTaskGoalView } from "@/lib/services/task-sheets"
 
@@ -25,20 +26,23 @@ type Props = {
  */
 export default async function TaskDetailPage({ params }: Props) {
   const userId = await requireAuth()
+  const user = await getUserById(userId)
   const { id } = await params
 
-  const task = await getTask(userId, id)
+  const task = await getTask(id)
   if (!task) redirect("/tasks")
   if (!task.sheetUrl) redirect("/tasks")
 
+  const viewer = { id: userId, role: user?.role ?? "supervisor" }
+
   const [view, allGoals] = await Promise.all([
-    getTaskSheetView(userId, id),
+    getTaskSheetView(viewer, id),
     getTaskGoals(userId),
   ])
 
   const taskGoals = allGoals.filter((g) => g.taskId === id)
   const taskGoalViews = await Promise.all(
-    taskGoals.map((g) => getTaskGoalView(userId, g)),
+    taskGoals.map((g) => getTaskGoalView(g)),
   )
 
   // Activos para la lista; archivados CON período fijo para el historial.

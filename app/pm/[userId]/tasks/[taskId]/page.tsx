@@ -27,22 +27,24 @@ type Props = {
  */
 export default async function PmTaskDetailPage({ params }: Props) {
   const { userId, taskId } = await params
-  await requirePm()
+  const pmId = await requirePm()
   const supervisor = await getUserById(userId)
   if (!supervisor || supervisor.role !== "supervisor") notFound()
 
-  const task = await getTask(userId, taskId)
+  const task = await getTask(taskId)
   if (!task) redirect("/pm")
   if (!task.sheetUrl) redirect("/pm")
 
+  const viewer = { id: pmId, role: "pm" as const }
+
   const [view, allGoals] = await Promise.all([
-    getTaskSheetView(userId, taskId),
+    getTaskSheetView(viewer, taskId),
     getTaskGoals(userId),
   ])
 
   const taskGoals = allGoals.filter((g) => g.taskId === taskId)
   const taskGoalViews = await Promise.all(
-    taskGoals.map((g) => getTaskGoalView(userId, g)),
+    taskGoals.map((g) => getTaskGoalView(g)),
   )
 
   // Activos para la lista; archivados CON período fijo para el historial.

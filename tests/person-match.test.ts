@@ -1,0 +1,138 @@
+/**
+ * Auto-match del sync — task 2.4: scoped por la célula del creador.
+ *
+ * syncTaskSheet descarga el CSV vía fetch; cada test stubea fetch con un
+ * CSV en memoria, así la suite corre 100% offline.
+ */
+import { beforeEach, describe, it } from "node:test"
+import assert from "node:assert/strict"
+import type { Client } from "@libsql/client"
+
+import { insertMember } from "@/lib/db/repos/members"
+import { insertTask } from "@/lib/db/repos/tasks"
+import { listTaskSheetMembers, replaceTaskSheetMembers } from "@/lib/db/repos/task-sheets"
+import { syncTaskSheet } from "@/lib/services/task-sheets"
+import { resetDb, testDb } from "./helpers/db"
+
+let db: Client
+
+beforeEach(async () => {
+  await resetDb()
+  db = await testDb()
+})
+
+async function seedUser(id: string, username: string, celula: string | null): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO users (id, username, password_hash, role, celula, created_at) VALUES (?, ?, ?, 'supervisor', ?, ?)",
+    args: [id, username, "hash", celula, new Date().toISOString()],
+  })
+}
+
+/** Stubs global fetch so the sync reads an in-memory CSV instead of Google. */
+function stubSheetCsv(csv: string): void {
+  globalThis.fetch = (async () => new Response(csv, { status: 200 })) as typeof fetch
+}
+
+const SHEET_URL = "https://docs.google.com/spreadsheets/d/sync-test-1/edit?gid=0"
+
+function csvOf(rows: Array<[string, string, string, string]>): string {
+  return ["USER,TASK_STATUS,FECHA,FINAL_RESULT", ...rows.map((row) => row.join(","))].join("\n")
+}
+
+/** Fila contable: estado done, fecha ISO, resultado no contado como hard. */
+const doneRow = (user: string, date = "2026-08-10"): [string, string, string, string] =>
+  [user, "done", date, "No_match"]
+
+describe("syncTaskSheet auto-match", () => {
+  it("matches a sheet user with EXACTLY ONE member in the creator's celula", async () => {
+    await seedUser("user-m6", "m6", "M6")
+    const member = await insertMember("user-m6", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const task = await insertTask("user-m6", { title: "T1", sheetUrl: SHEET_URL })
+    stubSheetCsv(csvOf([doneRow("Juan Pérez")])) // distinto spelling: prueba normalización
+
+    const summary = await syncTaskSheet(task.id)
+
+    assert.equal(summary.autoMatchedLinks, 1)
+    assert.equal(summary.countedRows, 1)
+    assert.deepEqual(summary.unmatchedUsers, {})
+    // El link quedó persistido (visible/editable en la UI) con el raw del sheet.
+    const links = await listTaskSheetMembers(task.id)
+    assert.equal(links.length, 1)
+    assert.equal(links[0].memberId, member.id)
+    assert.equal(links[0].sheetUser, "Juan Pérez")
+  })
+
+  it("keeps the row unmatched when NO member in the celula matches", async () => {
+    await seedUser("user-m6", "m6", "M6")
+    await insertMember("user-m6", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const task = await insertTask("user-m6", { title: "T1", sheetUrl: SHEET_URL })
+    stubSheetCsv(csvOf([doneRow("ghost.user")]))
+
+    const summary = await syncTaskSheet(task.id)
+
+    assert.equal(summary.autoMatchedLinks, 0)
+    assert.equal(summary.countedRows, 0)
+    assert.equal(summary.unmatchedUsers["ghost.user"], 1)
+    assert.ok(summary.warning, "expected a warning when nothing counts")
+    assert.equal((await listTaskSheetMembers(task.id)).length, 0)
+  })
+
+  it("never auto-matches when the celula has >1 member with the same canonical (homonym safety)", async () => {
+    await seedUser("user-m6", "m6", "M6")
+    // Homónimos de la MISMA célula → ambos person_id NULL (invariante 027):
+    // cero candidatos para el auto-match.
+    await insertMember("user-m6", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    await insertMember("user-m6", { name: "Juan Pérez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-02" })
+    const task = await insertTask("user-m6", { title: "T1", sheetUrl: SHEET_URL })
+    stubSheetCsv(csvOf([doneRow("juan.perez")]))
+
+    const summary = await syncTaskSheet(task.id)
+
+    assert.equal(summary.autoMatchedLinks, 0)
+    assert.equal(summary.unmatchedUsers["juan.perez"], 1)
+    assert.equal((await listTaskSheetMembers(task.id)).length, 0)
+  })
+
+  it("ignores homonyms of OTHER celulas (scope = creator's celula)", async () => {
+    await seedUser("user-m6", "m6", "M6")
+    await seedUser("user-shipping", "shipping", "Shipping")
+    // El homónimo vive en Shipping y SÍ está vinculado a la persona.
+    await insertMember("user-shipping", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const task = await insertTask("user-m6", { title: "T1", sheetUrl: SHEET_URL })
+    stubSheetCsv(csvOf([doneRow("juan perez")]))
+
+    const summary = await syncTaskSheet(task.id)
+
+    assert.equal(summary.autoMatchedLinks, 0)
+    assert.equal(summary.unmatchedUsers["juan perez"], 1)
+    assert.equal((await listTaskSheetMembers(task.id)).length, 0)
+  })
+
+  it("manual alias always wins; a supervisor remap is respected on the next run", async () => {
+    await seedUser("user-m6", "m6", "M6")
+    const juan = await insertMember("user-m6", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const maria = await insertMember("user-m6", { name: "Maria Gomez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const task = await insertTask("user-m6", { title: "T1", sheetUrl: SHEET_URL })
+    await replaceTaskSheetMembers(task.id, [{ memberId: juan.id, sheetUser: "jperez" }])
+
+    // Run 1: el alias manual "jperez" matchea sin pasar por el auto-match.
+    stubSheetCsv(csvOf([doneRow("jperez")]))
+    const first = await syncTaskSheet(task.id)
+    assert.equal(first.autoMatchedLinks, 0)
+    assert.equal(first.countedRows, 1)
+    assert.deepEqual(first.byMember[juan.id], { done: 1, hardMatch: 0, softMatch: 0, notFound: 1, other: 0 })
+
+    // El supervisor re-mapea jperez → Maria (reemplaza el mapeo entero).
+    await replaceTaskSheetMembers(task.id, [{ memberId: maria.id, sheetUser: "jperez" }])
+    stubSheetCsv(csvOf([doneRow("jperez")]))
+    const second = await syncTaskSheet(task.id)
+    assert.equal(second.autoMatchedLinks, 0)
+    assert.equal(second.countedRows, 1)
+    assert.ok(second.byMember[maria.id], "rows counted under the remapped member")
+    assert.equal(second.byMember[juan.id], undefined)
+    // La selección manual queda persistida.
+    const links = await listTaskSheetMembers(task.id)
+    assert.equal(links.length, 1)
+    assert.equal(links[0].memberId, maria.id)
+  })
+})

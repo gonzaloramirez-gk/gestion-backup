@@ -9,7 +9,6 @@ import assert from "node:assert/strict"
 import type { Client } from "@libsql/client"
 
 import { assignMany, listByDate, listForPersonOnDate } from "@/lib/db/repos/task-assignments"
-import { recordOpen } from "@/lib/db/repos/task-open-events"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client

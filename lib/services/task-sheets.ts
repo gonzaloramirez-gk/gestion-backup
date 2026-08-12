@@ -42,10 +42,12 @@ import {
   listStatsInRange,
   listTaskGoals,
   listTaskSheetMembers,
+  listTaskDayFirstRows,
   replaceTaskSheetMembers,
   setTaskGoalStatus as setTaskGoalStatusRepo,
   updateTaskGoal as updateTaskGoalRepo,
   upsertDayStat,
+  upsertTaskDayFirstRow,
 } from "@/lib/db/repos/task-sheets"
 
 // ---------------------------------------------------------------------------
@@ -424,18 +426,41 @@ export async function syncTaskSheet(userId: string, taskId: string): Promise<Tas
         arr.push(row)
       }
 
+      // Persistent first-row-of-day cache: even if the client deletes the
+      // day's first not_found row from the sheet, its start time survives.
+      const batchDates = [...new Set(sheetRowsToInsert.map((r) => r.date))]
+      const persistedFirst = await listTaskDayFirstRows(taskId, batchDates)
+      const persistedByKey = new Map(persistedFirst.map((p) => [`${p.memberId}|${p.date}`, p]))
+
       for (const [k, groupRows] of rowsByMemberDate) {
         // Only rows with valid timestamp_start can be used for gap calculation.
         const timed = groupRows.filter((r) => r.timestampStart && r.timestampEnd)
-        if (timed.length < 2) continue
+        if (timed.length === 0) continue
 
         // Sort by timestamp_start.
         timed.sort((a, b) => (a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0))
 
+        // Persist the day's first timed row (earliest wins — never moves later).
+        const first = timed[0]
+        await upsertTaskDayFirstRow(taskId, first.memberId, first.date, {
+          timestampStart: first.timestampStart!,
+          timestampEnd: first.timestampEnd!,
+          elapsedSeconds: first.elapsedSeconds,
+          result: first.result,
+        })
+
+        // Coverage start: use the persisted (earliest ever seen) start; the
+        // batch's first row may be later if the original was deleted.
+        const persisted = persistedByKey.get(k)
+        const coverageStart = persisted && persisted.timestampStart < first.timestampStart!
+          ? persisted.timestampStart
+          : first.timestampStart!
+
+        if (timed.length < 2) continue
+
         let totalGap = 0
         let maxGap = 0
         let gapCount = 0
-        const coverageStart = timed[0].timestampStart!
         let coverageEnd = timed[0].timestampEnd!
 
         for (let i = 1; i < timed.length; i++) {

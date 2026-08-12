@@ -97,6 +97,7 @@ export async function deleteTaskById(userId: string, id: string): Promise<boolea
   if (changes > 0) {
     await mutate("DELETE FROM task_sheet_members WHERE task_id = ?", [id])
     await mutate("DELETE FROM task_sheet_rows WHERE task_id = ?", [id])
+    await mutate("DELETE FROM task_day_first_rows WHERE task_id = ?", [id])
     await mutate("DELETE FROM task_daily_stats WHERE task_id = ?", [id])
     await mutate("DELETE FROM task_goals WHERE user_id = ? AND task_id = ?", [userId, id])
   }

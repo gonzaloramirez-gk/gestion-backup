@@ -411,3 +411,60 @@ export async function getTaskElapsedSummary(taskId: string, memberIds: string[])
   )
   return { avgElapsedSeconds: row?.avg_elapsed ? Math.round(row.avg_elapsed) : null }
 }
+
+// ---------------------------------------------------------------------------
+// First row of the day (persistent — survives rows deleted from the sheet)
+// ---------------------------------------------------------------------------
+
+export type TaskDayFirstRow = {
+  taskId: string
+  memberId: string
+  date: string
+  timestampStart: string
+  timestampEnd: string
+  elapsedSeconds: number | null
+  result: string
+  updatedAt: string
+}
+
+/**
+ * UPSERT of the day's first timed row. NEVER deletes: once a (member, date)
+ * has a recorded start, later syncs only replace it with an EARLIER start —
+ * so if the client deletes the first not_found row from the sheet, the
+ * original start time survives and coverage stays accurate.
+ */
+export async function upsertTaskDayFirstRow(
+  taskId: string,
+  memberId: string,
+  date: string,
+  row: { timestampStart: string; timestampEnd: string; elapsedSeconds: number | null; result: string },
+): Promise<void> {
+  const existing = await queryOne<TaskDayFirstRow>(
+    `SELECT * FROM task_day_first_rows WHERE task_id = ? AND member_id = ? AND date = ?`,
+    [taskId, memberId, date],
+  )
+  // Keep the EARLIEST recorded start; ignore later starts for the same day.
+  if (existing && existing.timestampStart <= row.timestampStart) return
+
+  await mutate(
+    `INSERT INTO task_day_first_rows (task_id, member_id, date, timestamp_start, timestamp_end, elapsed_seconds, result, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (task_id, member_id, date) DO UPDATE SET
+       timestamp_start = excluded.timestamp_start,
+       timestamp_end = excluded.timestamp_end,
+       elapsed_seconds = excluded.elapsed_seconds,
+       result = excluded.result,
+       updated_at = excluded.updated_at`,
+    [taskId, memberId, date, row.timestampStart, row.timestampEnd, row.elapsedSeconds, row.result, new Date().toISOString()],
+  )
+}
+
+/** All persisted first rows of a task, for the given dates (or all if none given). */
+export async function listTaskDayFirstRows(taskId: string, dates?: string[]): Promise<TaskDayFirstRow[]> {
+  if (dates && dates.length === 0) return []
+  const sql = dates
+    ? `SELECT * FROM task_day_first_rows WHERE task_id = ? AND date IN (${dates.map(() => "?").join(",")}) ORDER BY date ASC, member_id ASC`
+    : `SELECT * FROM task_day_first_rows WHERE task_id = ? ORDER BY date ASC, member_id ASC`
+  const rows = await query<TaskDayFirstRow>(sql, dates ? [taskId, ...dates] : [taskId])
+  return rows
+}

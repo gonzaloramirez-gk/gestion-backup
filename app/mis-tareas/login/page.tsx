@@ -1,5 +1,4 @@
 import type { Metadata } from "next"
-import Link from "next/link"
 import { LogInIcon } from "lucide-react"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
@@ -13,6 +12,10 @@ export const metadata: Metadata = {
  * /mis-tareas/login — Google Workspace login for the person area.
  * Exempt from the proxy gate; the button starts the OAuth dance
  * (/api/auth/google: PKCE + state CSRF, hd pre-filter).
+ *
+ * NOTE: the button is a plain <a>, NOT a Next.js <Link>: the target is a
+ * route handler that 302s to Google, and Link's client-side RSC fetch
+ * cannot follow it ("Failed to fetch RSC payload" + double request).
  */
 export default async function MisTareasLoginPage() {
   return (
@@ -25,7 +28,7 @@ export default async function MisTareasLoginPage() {
           </AppleCardDescription>
         </AppleCardHeader>
 
-        <Button render={<Link href="/api/auth/google" />} size="lg" className="w-full">
+        <Button render={<a href="/api/auth/google" />} size="lg" className="w-full">
           <LogInIcon className="size-4" aria-hidden />
           Continuar con Google
         </Button>

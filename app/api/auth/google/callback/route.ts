@@ -5,7 +5,7 @@ import { NextResponse, type NextRequest } from "next/server"
 import { handleOAuthCallback, OAuthRejectedError, StateMismatchError } from "@/lib/services/google-auth"
 import { geolocate } from "@/lib/services/geolocate"
 import { updateLocation } from "@/lib/db/repos/login-logs"
-import { createPersonSession } from "@/lib/auth"
+import { createPersonSession, PERSON_SESSION_COOKIE } from "@/lib/auth"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
@@ -18,6 +18,12 @@ export const runtime = "nodejs"
  *   → server-only code exchange with the PKCE verifier → verifyIdToken
  *   (iss/aud/exp + hd) → match person → persist Google claims → login log
  *   → person_session cookie → after(geolocate) → 303 /mis-tareas.
+ *
+ * Cookie robustness: the person_session cookie is set DIRECTLY on the
+ * redirect response (NextResponse.cookies.set) instead of relying on the
+ * cookies() store propagating into a manually-built NextResponse.redirect —
+ * the store can be dropped in that path, which silently logs the user out
+ * right after a successful login (redirect to /login instead of /mis-tareas).
  */
 export async function GET(request: NextRequest): Promise<Response> {
   const searchParams = request.nextUrl.searchParams
@@ -57,7 +63,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     throw error
   }
 
-  await createPersonSession(result.personId, result.loginAt)
+  const session = await createPersonSession(result.personId, result.loginAt)
 
   // Best-effort geolocation AFTER the response: a slow/failing ipinfo call
   // must never block the login redirect (design D7).
@@ -71,5 +77,14 @@ export async function GET(request: NextRequest): Promise<Response> {
     }
   })
 
-  return NextResponse.redirect(new URL("/mis-tareas", request.url), 303)
+  // Set the session cookie ON the redirect response — guaranteed delivery.
+  const response = NextResponse.redirect(new URL("/mis-tareas", request.url), 303)
+  response.cookies.set(PERSON_SESSION_COOKIE, session.token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 7, // 7 days; real expiry is the 09:00 ART check
+  })
+  return response
 }

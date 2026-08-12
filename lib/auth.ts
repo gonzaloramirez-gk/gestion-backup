@@ -15,7 +15,7 @@ export { hashPassword, verifyPassword } from "./auth-password"
 // ---------------------------------------------------------------------------
 
 const SESSION_COOKIE = "session"
-const PERSON_SESSION_COOKIE = "person_session"
+export const PERSON_SESSION_COOKIE = "person_session"
 
 /**
  * A hardcoded fallback secret would let anyone forge session cookies for any
@@ -110,17 +110,35 @@ export type PersonSessionPayload = {
   loginAt: string
 }
 
-/** Store a signed person session cookie for the given person (or unknown). */
-export async function createPersonSession(personId: string | null, loginAt: string = new Date().toISOString()): Promise<void> {
+/**
+ * Build the signed person session token. The caller decides HOW to deliver
+ * it: the OAuth callback sets it directly on the redirect response
+ * (NextResponse.cookies.set — guaranteed delivery), other callers (logout,
+ * expiry) use the cookies() store instead.
+ */
+export async function createPersonSessionToken(
+  personId: string | null,
+  loginAt: string = new Date().toISOString(),
+): Promise<string> {
   const payload = JSON.stringify({ personId, loginAt } satisfies PersonSessionPayload)
+  return sign(payload)
+}
+
+/** Store a signed person session cookie for the given person (or unknown). */
+export async function createPersonSession(
+  personId: string | null,
+  loginAt: string = new Date().toISOString(),
+): Promise<{ token: string }> {
+  const token = await createPersonSessionToken(personId, loginAt)
   const cookieStore = await cookies()
-  cookieStore.set(PERSON_SESSION_COOKIE, sign(payload), {
+  cookieStore.set(PERSON_SESSION_COOKIE, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
     maxAge: 60 * 60 * 24 * 7, // 7 days; real expiry is the 09:00 ART check
   })
+  return { token }
 }
 
 /** Remove the person session cookie (sign-out / expired). */

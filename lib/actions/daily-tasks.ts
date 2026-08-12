@@ -24,7 +24,7 @@ function revalidate(): void {
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 /** Validate and normalize an email (null clears the link). */
-export function parseMemberEmail(raw: string | null): string | null {
+function parseMemberEmail(raw: string | null): string | null {
   const email = raw?.trim() || null
   if (email && !EMAIL_PATTERN.test(email)) {
     throw new Error("El email no es válido.")

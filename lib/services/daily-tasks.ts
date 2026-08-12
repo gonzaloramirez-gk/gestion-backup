@@ -15,13 +15,14 @@ import {
   listVisibleBankTasks,
   updateBankTask,
   type BankTask,
-  type NewBankTask,
   type UpdateBankTaskInput,
 } from "@/lib/db/repos/task-bank"
 import { assignMany, listByDate, listForPersonOnDate, type AssignmentWithDetails } from "@/lib/db/repos/task-assignments"
-import { summaryForDate } from "@/lib/db/repos/task-open-events"
+import { recordOpen, summaryForDate } from "@/lib/db/repos/task-open-events"
+import { queryOne } from "@/lib/db/query"
+import type { TaskAssignmentRow } from "@/lib/db/schema"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { todayISO } from "@/lib/domain/date"
+import { todayISO, toArgDate } from "@/lib/domain/date"
 import { isISODate } from "@/lib/domain/date"
 
 const memoBank = cache((userId: string) => listVisibleBankTasks(userId))
@@ -154,6 +155,50 @@ export async function assignTasks(userId: string, input: AssignTasksInput): Prom
 /** Today's assignments for one person — the /mis-tareas view (today only, ART). */
 export async function todaysForPerson(personId: string): Promise<AssignmentWithDetails[]> {
   return listForPersonOnDate(personId, todayISO())
+}
+
+// ---------------------------------------------------------------------------
+// Passive open event (design D6 — card click POST → 303 to the link)
+// ---------------------------------------------------------------------------
+
+export type OpenOutcome =
+  /** Event recorded; browser must 303 to this (the frozen link snapshot). */
+  | { status: "opened"; redirectTo: string }
+  /** No valid person session (expired) — route 303s to /mis-tareas/login. */
+  | { status: "no-session" }
+  /** Assignment missing, not theirs, or not for today — 303 back to /mis-tareas. */
+  | { status: "no-assignment" }
+
+/**
+ * Record one open event for a card click, but ONLY when the assignment
+ * belongs to the person AND is assigned for today (ART date) — stale cards
+ * and cross-person IDs are ignored. Every click appends an event (spec 4.1:
+ * two clicks = two events; first-open = earliest).
+ */
+export async function recordPersonOpen(
+  personId: string | null,
+  assignmentId: string,
+  meta: { ip: string | null; userAgent: string | null; now?: Date },
+): Promise<OpenOutcome> {
+  if (!personId || !assignmentId) return { status: "no-assignment" }
+  const now = meta.now ?? new Date()
+  const today = toArgDate(now.toISOString())
+
+  const row = await queryOne<TaskAssignmentRow>(
+    "SELECT * FROM task_assignments WHERE id = ?",
+    [assignmentId],
+  )
+  if (!row || row.person_id !== personId || row.assign_date !== today) {
+    return { status: "no-assignment" }
+  }
+
+  await recordOpen({
+    assignmentId,
+    openedAt: now.toISOString(),
+    ip: meta.ip,
+    userAgent: meta.userAgent,
+  })
+  return { status: "opened", redirectTo: row.link_snapshot }
 }
 
 // ---------------------------------------------------------------------------

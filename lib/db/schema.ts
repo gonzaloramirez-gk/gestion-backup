@@ -118,6 +118,62 @@ export type PersonRow = {
   canonical_name: string
   display_name: string
   created_at: string
+  /** Google identity (migration 028) — null until the person logs in via OAuth. */
+  google_sub: string | null
+  google_email: string | null
+  email_verified: number | null
+  given_name: string | null
+  family_name: string | null
+  picture: string | null
+  hd: string | null
+  locale: string | null
+}
+
+export const TASK_BANK_SCOPES = ["shared", "private"] as const
+export type TaskBankScope = (typeof TASK_BANK_SCOPES)[number]
+
+export type TaskBankRow = {
+  id: string
+  title: string
+  link: string
+  description: string | null
+  scope: TaskBankScope
+  /** users.id of the creator (owner of private tasks). */
+  created_by: string
+  created_at: string
+  updated_at: string
+}
+
+export type TaskAssignmentRow = {
+  id: string
+  task_id: string
+  person_id: string
+  assign_date: string
+  /** users.id of the supervisor who assigned it. */
+  assigned_by: string
+  /** Link frozen at assign time — bank edits never rewrite history. */
+  link_snapshot: string
+  created_at: string
+}
+
+export type TaskOpenEventRow = {
+  id: string
+  assignment_id: string
+  opened_at: string
+  ip: string | null
+  user_agent: string | null
+}
+
+export type LoginLogRow = {
+  id: string
+  person_id: string | null
+  email: string
+  logged_in_at: string
+  ip: string | null
+  location: string | null
+  user_agent: string | null
+  /** 1 = matched to a person (email or normalized name); 0 = unmatched alert. */
+  matched: number
 }
 
 export type TaskRow = {

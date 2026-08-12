@@ -1,0 +1,132 @@
+/**
+ * Task assignments — spec 3.x: UNIQUE triple (task, person, date) with
+ * ON CONFLICT DO NOTHING, cross-celula visibility (per-person, not
+ * per-celula) and "assign to all" producing exactly N rows with frozen
+ * link_snapshots.
+ */
+import { beforeEach, describe, it } from "node:test"
+import assert from "node:assert/strict"
+import type { Client } from "@libsql/client"
+
+import { assignMany, listByDate, listForPersonOnDate } from "@/lib/db/repos/task-assignments"
+import { recordOpen } from "@/lib/db/repos/task-open-events"
+import { resetDb, testDb } from "./helpers/db"
+
+let db: Client
+
+beforeEach(async () => {
+  await resetDb()
+  db = await testDb()
+})
+
+async function seedUser(id: string, username: string, celula: string | null = null): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO users (id, username, password_hash, role, celula, created_at) VALUES (?, ?, ?, 'supervisor', ?, ?)",
+    args: [id, username, "hash", celula, new Date().toISOString()],
+  })
+}
+
+async function seedPerson(id: string, displayName: string): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO people (id, canonical_name, display_name, created_at) VALUES (?, ?, ?, ?)",
+    args: [id, id, displayName, new Date().toISOString()],
+  })
+}
+
+async function seedBankTask(id: string, title: string, link: string, createdBy: string): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO task_bank (id, title, link, scope, created_by, created_at, updated_at) VALUES (?, ?, ?, 'shared', ?, ?, ?)",
+    args: [id, title, link, createdBy, new Date().toISOString(), new Date().toISOString()],
+  })
+}
+
+const DATE = "2026-08-12"
+const SNAPSHOT = "https://script.google.com/run?task=1"
+
+describe("task assignments", () => {
+  it("skips duplicate (task, person, date) triples — no second row", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedBankTask("task-1", "Llamar 10 clientes", SNAPSHOT, "user-a")
+
+    const first = await assignMany([{ taskId: "task-1", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT }])
+    const second = await assignMany([{ taskId: "task-1", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT }])
+
+    assert.deepEqual(first, { assigned: 1, skipped: 0 })
+    assert.deepEqual(second, { assigned: 0, skipped: 1 })
+    const rows = await db.execute({ sql: "SELECT COUNT(*) AS n FROM task_assignments WHERE task_id = 'task-1'" })
+    assert.equal((rows.rows[0] as unknown as { n: number }).n, 1)
+  })
+
+  it("assigns the same person a different task the same day", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedBankTask("task-1", "Tarea 1", SNAPSHOT, "user-a")
+    await seedBankTask("task-2", "Tarea 2", SNAPSHOT, "user-a")
+
+    const result = await assignMany([
+      { taskId: "task-1", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
+      { taskId: "task-2", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
+    ])
+
+    assert.deepEqual(result, { assigned: 2, skipped: 0 })
+  })
+
+  it("assign-to-all with N people creates exactly N rows, each with its own snapshot", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedPerson("maria.gomez", "Maria Gomez")
+    await seedPerson("carlos.diaz", "Carlos Diaz")
+    await seedBankTask("task-1", "Tarea común", SNAPSHOT, "user-a")
+
+    const people = ["juan.perez", "maria.gomez", "carlos.diaz"]
+    const result = await assignMany(
+      people.map((personId) => ({ taskId: "task-1", personId, assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT })),
+    )
+
+    assert.deepEqual(result, { assigned: 3, skipped: 0 })
+    const rows = await db.execute({ sql: "SELECT COUNT(*) AS n FROM task_assignments WHERE task_id = 'task-1' AND assign_date = ?", args: [DATE] })
+    assert.equal((rows.rows[0] as unknown as { n: number }).n, 3)
+  })
+
+  it("freezes link_snapshot at assign time — later bank edits do not rewrite it", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedBankTask("task-1", "Tarea", SNAPSHOT, "user-a")
+
+    await assignMany([{ taskId: "task-1", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT }])
+    await db.execute({ sql: "UPDATE task_bank SET link = ? WHERE id = 'task-1'", args: ["https://script.google.com/run?task=CHANGED"] })
+
+    const [assignment] = await listForPersonOnDate("juan.perez", DATE)
+    assert.equal(assignment.linkSnapshot, SNAPSHOT)
+    assert.equal(assignment.taskLink, "https://script.google.com/run?task=CHANGED")
+  })
+
+  it("lists per person regardless of celula (visibility is per-person)", async () => {
+    await seedUser("user-a", "alice", "M6")
+    await seedUser("user-b", "bob", "Shipping")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedBankTask("task-1", "Tarea de otra célula", SNAPSHOT, "user-b")
+
+    await assignMany([{ taskId: "task-1", personId: "juan.perez", assignDate: DATE, assignedBy: "user-b", linkSnapshot: SNAPSHOT }])
+
+    const mine = await listForPersonOnDate("juan.perez", DATE)
+    assert.equal(mine.length, 1)
+    assert.equal(mine[0].taskTitle, "Tarea de otra célula")
+    assert.equal(mine[0].personName, "juan.perez")
+  })
+
+  it("listByDate exposes bank + person details for the supervisor summary", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedBankTask("task-1", "Llamar 10 clientes", SNAPSHOT, "user-a")
+    await assignMany([{ taskId: "task-1", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT }])
+
+    const rows = await listByDate(DATE)
+
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].taskTitle, "Llamar 10 clientes")
+    assert.equal(rows[0].personDisplayName, "Juan Perez")
+    assert.equal(rows[0].linkSnapshot, SNAPSHOT)
+  })
+})

@@ -13,7 +13,8 @@ import {
 } from "@/components/ui/empty"
 import { AppleCard, AppleCardTitle } from "@/components/feature/card"
 import { requireAuth } from "@/lib/auth-guard"
-import { getMembers } from "@/lib/services/members"
+import { getUserById } from "@/lib/db/repos/users"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { getAllTasks } from "@/lib/services/tasks"
 import { getTaskElapsedSummary, listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 
@@ -24,12 +25,27 @@ export const metadata = {
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
+/** Option shape the task form consumes (id + name only). */
+type MemberOption = { id: string; name: string }
+
 export default async function TasksPage() {
   const userId = await requireAuth()
-  const [tasks, members] = await Promise.all([getAllTasks(userId), getMembers(userId)])
+  const user = await getUserById(userId)
+  const isPm = user?.role === "pm"
+  const [tasks, globalMembers] = await Promise.all([getAllTasks(), listMembersGlobalWithPerson()])
+
+  const ownMemberOptions: MemberOption[] = globalMembers
+    .filter((member) => member.userId === userId)
+    .map((member) => ({ id: member.id, name: member.displayName ?? member.name }))
+  const memberByNameId = new Map(
+    globalMembers.map((member) => [member.id, { id: member.id, name: member.displayName ?? member.name }]),
+  )
 
   const sheetLinks = new Map<string, Awaited<ReturnType<typeof listTaskSheetMembers>>>()
   const elapsedSummaries = new Map<string, number | null>()
+  // Edit form options per task: own members ∪ already-linked (cross-celula
+  // links stay visible/editable; supervisors may only ADD their own people).
+  const memberOptionsByTask = new Map<string, MemberOption[]>()
   for (const task of tasks) {
     if (task.sheetUrl) {
       const links = await listTaskSheetMembers(task.id)
@@ -37,6 +53,12 @@ export default async function TasksPage() {
       const memberIds = links.map((l) => l.memberId)
       const summary = await getTaskElapsedSummary(task.id, memberIds)
       elapsedSummaries.set(task.id, summary.avgElapsedSeconds)
+      const options = new Map(ownMemberOptions.map((o) => [o.id, o]))
+      for (const link of links) {
+        const linked = memberByNameId.get(link.memberId)
+        if (linked && !options.has(linked.id)) options.set(linked.id, linked)
+      }
+      memberOptionsByTask.set(task.id, [...options.values()])
     }
   }
 
@@ -45,13 +67,15 @@ export default async function TasksPage() {
       <PageHeader
         eyebrow="Operación"
         title="Tareas"
-        description="Tareas con planilla de Google Sheets vinculada: pegá la URL, mapeá tus miembros y los conteos se importan solos."
+        description="Tareas centrales: cualquier supervisor ve y edita todas; la PM las observa en solo lectura. Con planilla vinculada, los conteos se importan solos."
       />
 
-      <AppleCard>
-        <AppleCardTitle>Nueva tarea</AppleCardTitle>
-        <TaskForm members={members} />
-      </AppleCard>
+      {!isPm ? (
+        <AppleCard>
+          <AppleCardTitle>Nueva tarea</AppleCardTitle>
+          <TaskForm members={ownMemberOptions} />
+        </AppleCard>
+      ) : null}
 
       <AppleCard>
         <AppleCardTitle>Todas las tareas</AppleCardTitle>
@@ -75,9 +99,10 @@ export default async function TasksPage() {
               <TaskItem
                 key={task.id}
                 task={task}
-                members={members}
+                members={memberOptionsByTask.get(task.id) ?? ownMemberOptions}
                 taskSheetMembers={sheetLinks.get(task.id)}
                 avgElapsedSeconds={elapsedSummaries.get(task.id)}
+                readOnly={isPm}
               />
             ))}
           </ul>

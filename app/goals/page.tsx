@@ -14,7 +14,7 @@ export const runtime = "nodejs"
 export default async function GoalsPage() {
   const userId = await requireAuth()
 
-  const tasks = await getAllTasks(userId)
+  const tasks = await getAllTasks()
   const sheetTasks = tasks.filter((task) => task.sheetUrl)
   const taskGoalViews = await getTaskGoalViews(userId)
 

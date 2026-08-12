@@ -36,6 +36,7 @@ const NAV_ITEMS = [
 /** The PM account has a single purpose: read every supervisor's team. */
 const PM_NAV_ITEMS = [
   { href: "/pm", label: "Supervisores", icon: UsersIcon, exact: true },
+  { href: "/tasks", label: "Tareas", icon: CheckSquareIcon },
 ] as const
 
 function isActive(pathname: string, href: string, exact?: boolean) {

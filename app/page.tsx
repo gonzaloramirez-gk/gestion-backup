@@ -46,7 +46,7 @@ export default async function DashboardPage() {
     getMembers(userId),
     getTrackingMetrics(userId),
     listTaskGoals(userId),
-    getLastSyncedAt(userId),
+    getLastSyncedAt(),
   ])
   const summaries = await getMemberTrackingSummaries(userId, members)
   const presentToday = await getPresentToday(userId, members)

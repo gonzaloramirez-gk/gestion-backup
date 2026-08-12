@@ -68,7 +68,7 @@ export async function updateTaskAction(
   const result = await runActionResult(async () => {
     const sheetUrl = patch.sheetUrl === undefined ? undefined : patch.sheetUrl || null
     assertTaskSheetInput({ sheetUrl: sheetUrl ?? undefined, sheetMembers: patch.sheetMembers ?? [] })
-    const task = await updateTask(userId, id, { ...patch, sheetUrl })
+    const task = await updateTask(id, { ...patch, sheetUrl })
     let sync: TaskSyncSummary | null = null
     if (task.sheetUrl) {
       await replaceTaskSheetMembers(task.id, patch.sheetMembers ?? [])
@@ -83,7 +83,7 @@ export async function updateTaskAction(
 export async function deleteTaskAction(id: string): Promise<ActionResult<null>> {
   const userId = await getCurrentUserId()
   if (!userId) return { ok: false, error: "No autenticado." }
-  const result = await runActionResult(async () => { await deleteTask(userId, id); return null })
+  const result = await runActionResult(async () => { await deleteTask(id); return null })
   if (result.ok) revalidate()
   return result
 }
@@ -91,7 +91,7 @@ export async function deleteTaskAction(id: string): Promise<ActionResult<null>> 
 export async function toggleTaskDoneAction(id: string): Promise<ActionResult<Task>> {
   const userId = await getCurrentUserId()
   if (!userId) return { ok: false, error: "No autenticado." }
-  const result = await runActionResult(() => toggleTaskDone(userId, id))
+  const result = await runActionResult(() => toggleTaskDone(id))
   if (result.ok) revalidate()
   return result
 }

@@ -16,7 +16,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { createTaskAction, updateTaskAction } from "@/lib/actions/tasks"
-import type { Member, Task, TaskSheetMember } from "@/lib/domain"
+import type { Task, TaskSheetMember } from "@/lib/domain"
 
 type MemberRow = {
   memberId: string
@@ -24,7 +24,8 @@ type MemberRow = {
 }
 
 type TaskFormProps = {
-  members: Member[]
+  /** Select options: own members ∪ already-linked on the task. */
+  members: Array<{ id: string; name: string }>
   /** When provided the form edits this task, otherwise it creates one. */
   task?: Task
   /** Member ↔ sheet-user mapping currently stored on the task (edit mode). */

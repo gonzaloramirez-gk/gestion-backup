@@ -19,25 +19,28 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { deleteTaskAction } from "@/lib/actions/tasks"
-import type { Member, Task, TaskSheetMember } from "@/lib/domain"
+import type { Task, TaskSheetMember } from "@/lib/domain"
 import { formatArgDateTime, isISODate } from "@/lib/domain/date"
 
 type TaskItemProps = {
   task: Task
-  members: Member[]
+  /** Form select options: own members ∪ already-linked (edit prefill). */
+  members: Array<{ id: string; name: string }>
   /** Member mapping for the sheet (edit prefill). */
   taskSheetMembers?: TaskSheetMember[]
   /** Global average elapsed time in seconds (from "done" stat rows), or null. */
   avgElapsedSeconds?: number | null
+  /** PM cross-tenant view: no edit/delete actions. */
+  readOnly?: boolean
 }
 
 /**
  * One informational task with inline edit and delete (with confirmation).
- * Tasks are informational (title + description) — no complete/reopen toggle:
- * progress lives in the sheet sync, not in task state. Tasks with a linked
- * sheet are fully clickable and jump to their counts view.
+ * Tasks are central (not tenant-owned): the creator is shown as audit, and
+ * the PM view is read-only. Tasks with a linked sheet are fully clickable
+ * and jump to their counts view.
  */
-export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds }: TaskItemProps) {
+export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, readOnly = false }: TaskItemProps) {
   const [editing, setEditing] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
@@ -91,37 +94,41 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds }:
       )}
 
       <div className="flex shrink-0 items-center gap-1">
-        {task.description ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label="Copiar descripción"
-            title="Copiar descripción"
-            onClick={copyDescription}
-          >
-            <CopyIcon className="size-4" aria-hidden />
-          </Button>
+        {!readOnly ? (
+          <>
+            {task.description ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Copiar descripción"
+                title="Copiar descripción"
+                onClick={copyDescription}
+              >
+                <CopyIcon className="size-4" aria-hidden />
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Editar tarea"
+              onClick={() => setEditing(true)}
+            >
+              <PencilIcon className="size-4" aria-hidden />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Eliminar tarea"
+              className="text-destructive hover:text-destructive"
+              onClick={() => setConfirmOpen(true)}
+            >
+              <Trash2Icon className="size-4" aria-hidden />
+            </Button>
+          </>
         ) : null}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label="Editar tarea"
-          onClick={() => setEditing(true)}
-        >
-          <PencilIcon className="size-4" aria-hidden />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label="Eliminar tarea"
-          className="text-destructive hover:text-destructive"
-          onClick={() => setConfirmOpen(true)}
-        >
-          <Trash2Icon className="size-4" aria-hidden />
-        </Button>
       </div>
 
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
@@ -158,7 +165,10 @@ function CardContent({ task, avgElapsedSeconds }: CardContentProps) {
       {task.description ? (
         <p className="line-clamp-2 text-sm text-muted-foreground">{task.description}</p>
       ) : null}
-      <p className="text-xs text-muted-foreground">Creada el {formatCreatedAt(task.createdAt)}</p>
+      <p className="text-xs text-muted-foreground">
+        Creada el {formatCreatedAt(task.createdAt)}
+        {task.createdByUsername ? ` por ${task.createdByUsername}` : ""}
+      </p>
 
       {task.sheetUrl ? (
         <div className="mt-0.5 flex flex-wrap items-center gap-1.5">

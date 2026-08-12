@@ -22,6 +22,7 @@ import { randomUUID } from "node:crypto"
 import { rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { after } from "node:test"
 import type { Client } from "@libsql/client"
 
 import { getDb } from "@/lib/db/connection"
@@ -61,3 +62,9 @@ export async function resetDb(): Promise<void> {
   }
   delete globalForTracker.__trackerDatabase
 }
+
+// Close the last client before the process exits: the native libsql handle
+// keeps the event loop busy (and can fail the file at teardown) otherwise.
+after(async () => {
+  await resetDb()
+})

@@ -31,7 +31,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     role = user?.role ?? "supervisor"
     // The PM has no roster of their own — skip preloading tenant data.
     if (user?.role !== "pm") {
-      ;[members, tasks] = await Promise.all([getMembers(userId), getAllTasks(userId)])
+      ;[members, tasks] = await Promise.all([getMembers(userId), getAllTasks()])
     }
   }
 

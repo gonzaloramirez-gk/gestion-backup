@@ -100,6 +100,34 @@ describe("getTaskSheetView", () => {
     assert.equal(byCelula.get("M6"), "Juan Perez")
     assert.equal(byCelula.get("Shipping"), "Maria Gomez")
   })
+
+  it("shows a supervisor ONLY their own roster, with its stats", async () => {
+    const { taskId, m6MemberId, shippingMemberId } = await seedTaskWithCrossCellLinks()
+
+    const view = await getTaskSheetView({ id: "user-m6", role: "supervisor" }, taskId)
+
+    assert.equal(view.members.length, 1)
+    assert.equal(view.members[0].memberId, m6MemberId)
+    assert.equal(view.members[0].memberName, "Juan Perez")
+    assert.equal(view.members[0].celula, "M6")
+    // Stats y gaps del otro celula no llegan al payload.
+    assert.equal(view.stats.get(m6MemberId)?.get("2026-08-10")?.done, 5)
+    assert.equal(view.stats.get(shippingMemberId), undefined)
+  })
+
+  it("keeps the whole page working for a supervisor with an empty roster", async () => {
+    await seedUser("user-m6", "m6", "M6")
+    await seedUser("user-shipping", "shipping", "Shipping")
+    // El creador es Shipping; el supervisor de M6 no tiene gente en la hoja.
+    const shippingMember = await insertMember("user-shipping", { name: "Maria Gomez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const task = await insertTask("user-shipping", { title: "T1", sheetUrl: SHEET_URL })
+    await replaceTaskSheetMembers(task.id, [{ memberId: shippingMember.id, sheetUser: "maria.gomez" }])
+
+    const view = await getTaskSheetView({ id: "user-m6", role: "supervisor" }, task.id)
+
+    assert.equal(view.members.length, 0)
+    assert.equal(view.stats.size, 0)
+  })
 })
 
 describe("getTaskSheetMembers / getTaskGoalView", () => {

@@ -810,16 +810,30 @@ export async function getTaskSheetView(viewer: SheetViewer, taskId: string): Pro
   const memberNameOf = (memberId: string): string =>
     byId.get(memberId)?.displayName ?? byId.get(memberId)?.name ?? "Miembro eliminado"
 
-  const viewMembers = links.map((link) => ({
-    ...link,
-    memberName: memberNameOf(link.memberId),
-    celula: byId.get(link.memberId)?.celula ?? null,
-  }))
+  // Roster scoped por rol: el supervisor ve SOLO su gente (user_id propio);
+  // la PM ve todos los links — incluso huérfanos (member borrado → fallback
+  // "Miembro eliminado", útil para higiene de datos). Stats/gaps/windows se
+  // construyen SOLO sobre los visibleIds; el roster vacío es un empty state
+  // válido, no un error.
+  const visibleIds = new Set<string>()
+  for (const member of globalMembers) {
+    if (viewer.role === "supervisor" && member.userId !== viewer.id) continue
+    visibleIds.add(member.id)
+  }
+
+  const viewMembers = links
+    .filter((link) => viewer.role !== "supervisor" || visibleIds.has(link.memberId))
+    .map((link) => ({
+      ...link,
+      memberName: memberNameOf(link.memberId),
+      celula: byId.get(link.memberId)?.celula ?? null,
+    }))
 
   const [stats, allRows] = await Promise.all([
     listStatsAllTime(taskId, viewMembers.map((member) => member.memberId)),
     listAllSheetRows(taskId),
   ])
+  const rowsForDetail = allRows.filter((row) => visibleIds.has(row.memberId))
 
   // Build elapsed map: only "done" rows with time data.
   const elapsed = new Map<string, Map<string, DayElapsed>>()
@@ -855,8 +869,8 @@ export async function getTaskSheetView(viewer: SheetViewer, taskId: string): Pro
     stats: statsToMatrix(stats),
     elapsed,
     gaps,
-    gapDetails: buildGapDetails(allRows),
-    taskWindows: buildTaskWindows(allRows),
+    gapDetails: buildGapDetails(rowsForDetail),
+    taskWindows: buildTaskWindows(rowsForDetail),
   }
 }
 

@@ -24,6 +24,13 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Progress } from "@/components/ui/progress"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { syncTaskSheetAction } from "@/lib/actions/tasks"
 import type { SheetResult, Task, TaskGapDetail, TaskSheetMember, TaskDayStat, TaskWindow } from "@/lib/domain"
 import { goalRangeForType } from "@/lib/domain/goal"
@@ -91,7 +98,7 @@ function formatTimeHM(timestamp: string): string {
 
 type TaskSheetDetailProps = {
   task: Task
-  members: Array<TaskSheetMember & { memberName: string }>
+  members: Array<TaskSheetMember & { memberName: string; celula: string | null }>
   stats: Map<string, Map<string, Partial<Record<SheetResult, number>>>>
   elapsed: Map<string, Map<string, DayElapsed>>
   gaps: Map<string, Map<string, TaskDayStat>>
@@ -276,10 +283,26 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   const [isSyncing, startSync] = useTransition()
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null)
   const [showHistory, setShowHistory] = useState(false)
+  // Filtro por célula (PM): client-side sobre el array de members — los
+  // stats quedan keyed por member_id y no se re-consultan.
+  const [celulaFilter, setCelulaFilter] = useState<string>("all")
 
   // Rango personalizado: defaults = mes actual (1º día → hoy), inicializados una sola vez.
   const [customStart, setCustomStart] = useState(() => `${todayISO().slice(0, 8)}01`)
   const [customEnd, setCustomEnd] = useState(() => todayISO())
+
+  const celulas = useMemo(() => {
+    const set = new Set<string>()
+    for (const member of members) set.add(member.celula ?? "—")
+    return [...set].sort((a, b) => a.localeCompare(b, "es"))
+  }, [members])
+
+  const visibleMembers = useMemo(() => {
+    if (celulaFilter === "all") return members
+    return members.filter((member) => (member.celula ?? "—") === celulaFilter)
+  }, [members, celulaFilter])
+
+  const visibleMemberIds = useMemo(() => new Set(visibleMembers.map((m) => m.memberId)), [visibleMembers])
 
   const range = useMemo(() => {
     if (period !== "custom") return goalRangeForType(period, todayISO())
@@ -318,6 +341,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   const rows = useMemo(() => {
     const result: Array<{ date: string; memberId: string; counts: Record<SheetResult, number> }> = []
     for (const [memberId, byDate] of stats) {
+      if (!visibleMemberIds.has(memberId)) continue
       for (const [date, day] of byDate) {
         if (date >= range.startDate && date <= range.endDate) {
           result.push({ date, memberId, counts: { ...emptyCounts(), ...day } })
@@ -326,7 +350,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
     }
     result.sort((a, b) => (a.date === b.date ? a.memberId.localeCompare(b.memberId) : b.date.localeCompare(a.date)))
     return result
-  }, [stats, range])
+  }, [stats, range, visibleMemberIds])
 
   const memberTotals = useMemo(() => {
     const totals = new Map<string, Record<SheetResult, number>>()
@@ -361,7 +385,8 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
     let count = 0
     let fastest = Infinity
     let slowest = 0
-    for (const [, byDate] of elapsed) {
+    for (const [memberId, byDate] of elapsed) {
+      if (!visibleMemberIds.has(memberId)) continue
       for (const [date, day] of byDate) {
         if (date < range.startDate || date > range.endDate) continue
         totalAvg += day.avgElapsedSeconds
@@ -377,7 +402,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
       slowest,
       totalDays: count,
     }
-  }, [elapsed, range])
+  }, [elapsed, range, visibleMemberIds])
 
   const hasElapsedInPeriod = useMemo(() => {
     for (const row of rows) {
@@ -392,6 +417,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   const memberDays = useMemo(() => {
     const byMember = new Map<string, Array<{ date: string; counts: Record<SheetResult, number> }>>()
     for (const [memberId, byDate] of stats) {
+      if (!visibleMemberIds.has(memberId)) continue
       const days: Array<{ date: string; counts: Record<SheetResult, number> }> = []
       for (const [date, day] of byDate) {
         if (date >= range.startDate && date <= range.endDate) {
@@ -402,7 +428,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
       byMember.set(memberId, days)
     }
     return byMember
-  }, [stats, range])
+  }, [stats, range, visibleMemberIds])
 
   type MemberStatSummary = {
     counts: Record<SheetResult, number>
@@ -605,15 +631,32 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
               Tareas done y desglose por resultado en {periodLabel.toLowerCase()}.
             </AppleCardDescription>
           </div>
+          {celulas.length > 1 ? (
+            <Select value={celulaFilter} onValueChange={(value) => setCelulaFilter(value ?? "all")}>
+              <SelectTrigger className="w-44" aria-label="Filtrar por célula">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Todas las células</SelectItem>
+                {celulas.map((celula) => (
+                  <SelectItem key={celula} value={celula}>
+                    {celula === "—" ? "Sin célula" : celula}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : null}
         </AppleCardHeader>
 
-        {members.length === 0 ? (
+        {visibleMembers.length === 0 ? (
           <p className="py-6 text-center text-sm text-muted-foreground">
-            Esta tarea no tiene miembros vinculados a la planilla.
+            {celulaFilter === "all"
+              ? "Esta tarea no tiene miembros vinculados a la planilla."
+              : "Ningún miembro de esta célula está vinculado a la planilla."}
           </p>
         ) : (
           <ul className="divide-y divide-foreground/5">
-            {members.map((member, index) => {
+            {visibleMembers.map((member, index) => {
               const totals = memberTotals.get(member.memberId) ?? emptyCounts()
               const isExpanded = expandedMemberId === member.memberId
               const days = isExpanded ? (memberDays.get(member.memberId) ?? []) : []
@@ -952,7 +995,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
           </AppleCardHeader>
           <ul className="divide-y divide-foreground/5">
             {rows.map((row) => {
-              const member = members.find((m) => m.memberId === row.memberId)
+              const member = visibleMembers.find((m) => m.memberId === row.memberId)
               const dayElapsed = hasElapsedInPeriod ? elapsed.get(row.memberId)?.get(row.date) : undefined
               return (
                 <li key={`${row.date}-${row.memberId}`} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-2 py-3 sm:px-3">

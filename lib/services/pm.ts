@@ -8,7 +8,6 @@
 import { listSupervisorsForPm } from "@/lib/db/repos/users"
 import { getAllTasks } from "@/lib/services/tasks"
 import { getTaskGoalViews } from "@/lib/services/task-sheets"
-
 export type PmOverviewRow = {
   userId: string
   username: string
@@ -37,13 +36,14 @@ export type PmOverviewRow = {
  */
 export async function getPmOverview(): Promise<PmOverviewRow[]> {
   const supervisors = await listSupervisorsForPm()
+  // Tasks are central now: one global fetch, counts per supervisor keyed by
+  // created_by (audit) — a task counts for the cell that created it.
+  const allTasks = await getAllTasks()
 
   return Promise.all(
     supervisors.map(async (supervisor) => {
-      const [tasks, goalViews] = await Promise.all([
-        getAllTasks(supervisor.id),
-        getTaskGoalViews(supervisor.id),
-      ])
+      const tasks = allTasks.filter((task) => task.createdBy === supervisor.id)
+      const goalViews = await getTaskGoalViews(supervisor.id)
 
       const sheetTasks = tasks.filter((task) => task.sheetUrl)
       const activeGoals = goalViews.filter((view) => view.goal.status === "active")

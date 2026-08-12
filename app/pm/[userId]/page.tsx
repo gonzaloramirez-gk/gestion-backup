@@ -43,19 +43,21 @@ export default async function PmSupervisorPage({ params }: Props) {
     listAllTimeOff(userId),
     getAttendanceByDate(userId, todayISO()),
     getBoards(userId),
-    getAllTasks(userId),
+    getAllTasks(),
     getTaskGoalViews(userId),
   ])
 
-  // Tareas con planilla + sus objetivos agrupados por tarea (payload liviano:
-  // task + goalViews, sin getTaskSheetView que es pesado).
+  // Tareas centrales: el drilldown muestra las que CREÓ este supervisor
+  // (created_by = audit), con sus objetivos agrupados por tarea (payload
+  // liviano: task + goalViews, sin getTaskSheetView que es pesado).
+  const supervisorTasks = allTasks.filter((task) => task.createdBy === userId)
   const viewsByTaskId = new Map<string, TaskGoalView[]>()
   for (const view of goalViews) {
     const list = viewsByTaskId.get(view.goal.taskId)
     if (list) list.push(view)
     else viewsByTaskId.set(view.goal.taskId, [view])
   }
-  const taskGoals = allTasks
+  const taskGoals = supervisorTasks
     .filter((task) => task.sheetUrl)
     .map((task) => ({ task, views: viewsByTaskId.get(task.id) ?? [] }))
     .sort((a, b) => a.task.title.localeCompare(b.task.title, "es"))

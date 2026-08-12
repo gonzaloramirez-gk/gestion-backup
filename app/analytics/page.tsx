@@ -28,7 +28,7 @@ export default async function AnalyticsPage({ searchParams }: Props) {
   const userId = await requireAuth()
   const { task: taskParam } = await searchParams
 
-  const [tasks, members] = await Promise.all([getAllTasks(userId), getMembers(userId)])
+  const [tasks, members] = await Promise.all([getAllTasks(), getMembers(userId)])
   const sheetTasks = tasks.filter((task) => task.sheetUrl)
 
   // Primera tarea con planilla como default cuando no hay ?task=.

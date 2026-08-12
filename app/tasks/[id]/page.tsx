@@ -69,6 +69,7 @@ export default async function TaskDetailPage({ params }: Props) {
         taskWindows={view.taskWindows}
         goalViews={activeGoalViews}
         archivedGoalViews={archivedGoalViews}
+        readOnly={viewer.role === "pm"}
       />
     </div>
   )

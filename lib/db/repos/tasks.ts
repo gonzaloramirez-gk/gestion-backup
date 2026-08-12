@@ -1,6 +1,7 @@
 /**
- * Tasks repository — informational tasks per tenant (created_by = owner
- * until WU3 centralizes CRUD; the column rename happened in migration 027).
+ * Tasks repository — informational tasks, tenant-independent (created_by is
+ * audit only). Any supervisor can read/edit/delete any task; sync operates
+ * by taskId without tenant scope.
  */
 import { randomUUID } from "node:crypto"
 
@@ -15,6 +16,7 @@ function toTask(row: TaskRow): Task {
   return {
     id: row.id,
     createdBy: row.created_by,
+    createdByUsername: row.created_by_username ?? undefined,
     title: row.title,
     description: row.description ?? undefined,
     sheetUrl: row.sheet_url,
@@ -25,49 +27,54 @@ function toTask(row: TaskRow): Task {
   }
 }
 
-export async function listTasks(userId: string): Promise<Task[]> {
-  const rows = await query<TaskRow>("SELECT * FROM tasks WHERE created_by = ? ORDER BY created_at ASC, id ASC", [userId])
+/** Cross-tenant: every task, newest first (creator username joined). */
+export async function listTasks(): Promise<Task[]> {
+  const rows = await query<TaskRow>(
+    `SELECT t.*, u.username AS created_by_username
+     FROM tasks t
+     LEFT JOIN users u ON u.id = t.created_by
+     ORDER BY t.created_at ASC, t.id ASC`,
+  )
   return rows.map(toTask)
 }
 
 /** Cross-tenant: every task with a linked sheet (cron sync path). */
 export async function listAllTasksWithSheetUrl(): Promise<Task[]> {
-  const rows = await query<TaskRow>("SELECT * FROM tasks WHERE sheet_url IS NOT NULL ORDER BY created_at ASC, id ASC")
+  const rows = await query<TaskRow>(
+    `SELECT t.*, u.username AS created_by_username
+     FROM tasks t
+     LEFT JOIN users u ON u.id = t.created_by
+     WHERE t.sheet_url IS NOT NULL
+     ORDER BY t.created_at ASC, t.id ASC`,
+  )
   return rows.map(toTask)
 }
 
-/**
- * Most recent successful sheet sync visible to the user. Supervisors only
- * see their own tasks; crossTenant (PM) sees every task. Cheap single-row
- * query used by the dashboard auto-refresh poller.
- */
-export async function getLastSyncedAt(userId: string, crossTenant = false): Promise<string | null> {
-  const sql = crossTenant
-    ? "SELECT MAX(last_synced_at) AS at FROM tasks"
-    : "SELECT MAX(last_synced_at) AS at FROM tasks WHERE created_by = ?"
-  const rows = await query<{ at: string | null }>(sql, crossTenant ? [] : [userId])
-  return rows[0]?.at ?? null
-}
-
-export async function listCompletedTasksInRange(userId: string, startDate: string, endDate: string): Promise<Task[]> {
+export async function listCompletedTasksInRange(startDate: string, endDate: string): Promise<Task[]> {
   const rows = await query<TaskRow>(
-    "SELECT * FROM tasks WHERE created_by = ? AND status = 'done' AND completed_at IS NOT NULL AND completed_at BETWEEN ? AND ? ORDER BY completed_at ASC, id ASC",
-    [userId, startDate, endDate],
+    "SELECT * FROM tasks WHERE status = 'done' AND completed_at IS NOT NULL AND completed_at BETWEEN ? AND ? ORDER BY completed_at ASC, id ASC",
+    [startDate, endDate],
   )
   return rows.map(toTask)
 }
 
 export async function getTaskById(id: string): Promise<Task | undefined> {
-  const row = await queryOne<TaskRow>("SELECT * FROM tasks WHERE id = ?", [id])
+  const row = await queryOne<TaskRow>(
+    `SELECT t.*, u.username AS created_by_username
+     FROM tasks t
+     LEFT JOIN users u ON u.id = t.created_by
+     WHERE t.id = ?`,
+    [id],
+  )
   return row ? toTask(row) : undefined
 }
 
-export async function insertTask(userId: string, input: NewTask): Promise<Task> {
+export async function insertTask(createdBy: string, input: NewTask): Promise<Task> {
   const id = randomUUID()
   const createdAt = new Date().toISOString()
   await mutate("INSERT INTO tasks (id, created_by, title, description, sheet_url, created_at) VALUES (?, ?, ?, ?, ?, ?)", [
     id,
-    userId,
+    createdBy,
     input.title,
     input.description ?? null,
     input.sheetUrl ?? null,
@@ -78,7 +85,7 @@ export async function insertTask(userId: string, input: NewTask): Promise<Task> 
   return task
 }
 
-export async function updateTaskById(userId: string, id: string, patch: UpdateTask): Promise<Task | undefined> {
+export async function updateTaskById(id: string, patch: UpdateTask): Promise<Task | undefined> {
   const entries: Array<{ column: string; value: string | null }> = []
   if (patch.title !== undefined) entries.push({ column: "title", value: patch.title })
   if (patch.description !== undefined) entries.push({ column: "description", value: patch.description })
@@ -89,32 +96,40 @@ export async function updateTaskById(userId: string, id: string, patch: UpdateTa
   }
   if (entries.length === 0) return getTaskById(id)
   const setClause = entries.map(({ column }) => `${column} = ?`).join(", ")
-  await mutate(`UPDATE tasks SET ${setClause} WHERE created_by = ? AND id = ?`, [...entries.map((e) => e.value), userId, id])
+  await mutate(`UPDATE tasks SET ${setClause} WHERE id = ?`, [...entries.map((e) => e.value), id])
   return getTaskById(id)
 }
 
-export async function deleteTaskById(userId: string, id: string): Promise<boolean> {
-  const changes = await mutate("DELETE FROM tasks WHERE created_by = ? AND id = ?", [userId, id])
+export async function deleteTaskById(id: string): Promise<boolean> {
+  const changes = await mutate("DELETE FROM tasks WHERE id = ?", [id])
   if (changes > 0) {
     await mutate("DELETE FROM task_sheet_members WHERE task_id = ?", [id])
     await mutate("DELETE FROM task_sheet_rows WHERE task_id = ?", [id])
     await mutate("DELETE FROM task_day_first_rows WHERE task_id = ?", [id])
     await mutate("DELETE FROM task_daily_stats WHERE task_id = ?", [id])
-    await mutate("DELETE FROM task_goals WHERE user_id = ? AND task_id = ?", [userId, id])
+    // Goals are per-user but the task is global: deleting the task removes
+    // every supervisor's goals for it (task_goals.user_id stays tenant).
+    await mutate("DELETE FROM task_goals WHERE task_id = ?", [id])
   }
   return changes > 0
 }
 
 /** Mark a task as done, stamping the completion date (YYYY-MM-DD). */
-export async function markTaskCompleted(userId: string, id: string, completedAt: string): Promise<Task | undefined> {
-  await mutate("UPDATE tasks SET status = 'done', completed_at = ? WHERE created_by = ? AND id = ?", [completedAt, userId, id])
+export async function markTaskCompleted(id: string, completedAt: string): Promise<Task | undefined> {
+  await mutate("UPDATE tasks SET status = 'done', completed_at = ? WHERE id = ?", [completedAt, id])
   return getTaskById(id)
 }
 
 /** Reopen a completed task, clearing the completion date. */
-export async function markTaskUncompleted(userId: string, id: string): Promise<Task | undefined> {
-  await mutate("UPDATE tasks SET status = 'queued', completed_at = NULL WHERE created_by = ? AND id = ?", [userId, id])
+export async function markTaskUncompleted(id: string): Promise<Task | undefined> {
+  await mutate("UPDATE tasks SET status = 'queued', completed_at = NULL WHERE id = ?", [id])
   return getTaskById(id)
+}
+
+/** Most recent successful sheet sync (any task — sync is global now). */
+export async function getLastSyncedAt(): Promise<string | null> {
+  const rows = await query<{ at: string | null }>("SELECT MAX(last_synced_at) AS at FROM tasks")
+  return rows[0]?.at ?? null
 }
 
 /** Stamp the last sheet sync timestamp and clear any stored sync error. */

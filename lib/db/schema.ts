@@ -124,6 +124,8 @@ export type TaskRow = {
   id: string
   /** Creator (audit) — tasks are NOT tenant-owned anymore. */
   created_by: string
+  /** Creator username (LEFT JOIN users) — only present on joined queries. */
+  created_by_username?: string | null
   title: string
   description: string | null
   priority: TaskPriority

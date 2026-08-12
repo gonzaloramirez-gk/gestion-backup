@@ -5,10 +5,12 @@ import { DailyTaskAssign } from "@/components/feature/daily-task-assign"
 import { DailyTaskBank } from "@/components/feature/daily-task-bank"
 import { DailyTaskPmView } from "@/components/feature/daily-task-pm-view"
 import { DailyTaskSummarySection } from "@/components/feature/daily-task-summary"
+import { AccessLogsSection } from "@/components/feature/daily-task-access-logs"
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { requireAuth } from "@/lib/auth-guard"
 import { getUserById } from "@/lib/db/repos/users"
 import { listCelulas, listPersonsByCelula } from "@/lib/db/repos/people"
+import { listAccessLogs } from "@/lib/db/repos/login-logs"
 import {
   buildSummary,
   celulaByPersonIndex,
@@ -16,7 +18,7 @@ import {
   listBankTasks,
   listUnmatchedLogins,
 } from "@/lib/services/daily-tasks"
-import { todayISO, formatArgDateTime } from "@/lib/domain/date"
+import { todayISO, formatArgDateTime, isISODate } from "@/lib/domain/date"
 import type { LinkHealth } from "@/lib/services/daily-tasks"
 
 export const metadata = {
@@ -27,10 +29,11 @@ export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 /** Tareas diarias — banco + asignación + resumen pasivo (supervisor) o vista PM de solo lectura. */
-export default async function DailyTasksPage() {
+export default async function DailyTasksPage({ searchParams }: { searchParams: Promise<{ date?: string }> }) {
   const userId = await requireAuth()
   const user = await getUserById(userId)
   const isPm = user?.role === "pm"
+  const { date } = await searchParams
 
   const today = todayISO()
   const [celulas, initialSummary, celulaByPerson] = await Promise.all([listCelulas(), buildSummary(today), celulaByPersonIndex()])
@@ -48,12 +51,14 @@ export default async function DailyTasksPage() {
     )
   }
 
-  const [bankTasks, peopleByCelula, unmatched] = await Promise.all([
+  const [bankTasks, peopleByCelula, unmatched, accessLogs] = await Promise.all([
     listBankTasks(userId),
     Promise.all(celulas.map(async (celula) => [celula, await listPersonsByCelula(celula)] as const)).then((entries) =>
       Object.fromEntries(entries),
     ),
     listUnmatchedLogins(10),
+    // Filtro por día ART (?date=) o histórico completo.
+    date && isISODate(date) ? listAccessLogs({ date }) : listAccessLogs({}),
   ])
 
   // Best-effort link health per bank row (spec 2.2) — cached per URL.
@@ -78,6 +83,8 @@ export default async function DailyTasksPage() {
         defaultCelula={user?.celula ?? null}
       />
       <DailyTaskSummarySection initialSummary={initialSummary} />
+
+      <AccessLogsSection entries={accessLogs} selectedDate={date && isISODate(date) ? date : null} />
 
       <AppleCard>
         <AppleCardHeader>

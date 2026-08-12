@@ -70,3 +70,49 @@ export async function listUnmatched(limit = 50): Promise<LoginLog[]> {
   )
   return rows.map(toLoginLog)
 }
+
+/** Login log joined with the person display name (null for unmatched). */
+export type AccessLogEntry = LoginLog & {
+  personName: string | null
+}
+
+/**
+ * Access logs for the supervisor UI: every login (matched or not) with the
+ * person's display name, for one ART day or the whole history.
+ *
+ * `date` is an ART date "YYYY-MM-DD": logged_in_at is UTC, so the day
+ * boundary is 12:00 UTC (09:00 ART + 3h offset) — matches the session
+ * expiry rule in lib/domain/date.ts.
+ */
+export async function listAccessLogs(options: { date?: string; limit?: number } = {}): Promise<AccessLogEntry[]> {
+  const { date, limit = 100 } = options
+  if (date) {
+    const rows = await query<LoginLogRow & { person_name: string | null }>(
+      `SELECT l.*, p.display_name AS person_name
+       FROM login_logs l
+       LEFT JOIN people p ON p.id = l.person_id
+       WHERE l.logged_in_at >= ? AND l.logged_in_at < ?
+       ORDER BY l.logged_in_at DESC
+       LIMIT ?`,
+      [`${date}T12:00:00.000Z`, `${addDaysUTC(date, 1)}T12:00:00.000Z`, limit],
+    )
+    return rows.map((row) => ({ ...toLoginLog(row), personName: row.person_name }))
+  }
+  const rows = await query<LoginLogRow & { person_name: string | null }>(
+    `SELECT l.*, p.display_name AS person_name
+     FROM login_logs l
+     LEFT JOIN people p ON p.id = l.person_id
+     ORDER BY l.logged_in_at DESC
+     LIMIT ?`,
+    [limit],
+  )
+  return rows.map((row) => ({ ...toLoginLog(row), personName: row.person_name }))
+}
+
+/** "YYYY-MM-DD" + 1 day, naive arithmetic on the string (no TZ pitfalls). */
+function addDaysUTC(dateISO: string, days: number): string {
+  const [y, m, d] = dateISO.split("-").map(Number)
+  const date = new Date(Date.UTC(y, m - 1, d))
+  date.setUTCDate(date.getUTCDate() + days)
+  return date.toISOString().slice(0, 10)
+}

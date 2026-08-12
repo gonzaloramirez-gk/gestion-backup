@@ -22,6 +22,9 @@ export function proxy(request: NextRequest) {
   const isCron = pathname.startsWith("/api/cron/")
   // Google OAuth endpoints authenticate via PKCE + state cookies.
   const isOAuth = pathname.startsWith("/api/auth/")
+  // Person-area API (open tracking): the route re-validates the person
+  // session itself and 303s to /mis-tareas/login when expired.
+  const isPersonApi = pathname.startsWith("/api/mis-tareas/")
   const isMisTareasLogin = pathname === "/mis-tareas/login"
   const isMisTareas = pathname.startsWith("/mis-tareas")
 
@@ -29,7 +32,7 @@ export function proxy(request: NextRequest) {
   if (isMisTareasLogin) {
     return NextResponse.next()
   }
-  if (isMisTareas) {
+  if (isMisTareas || isPersonApi) {
     // Con person_session válida la ruta de persona pasa directo; sin ella,
     // al login de persona. NUNCA cae al gate de supervisores (/login).
     if (!personSession) {

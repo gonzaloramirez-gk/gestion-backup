@@ -109,11 +109,21 @@ export type MemberRow = {
   checkin_freq_days: number
   last_checkin_at: string | null
   next_checkin_at: string
+  /** Global person identity (people.id); null = same-celula homonym (manual resolution). */
+  person_id: string | null
+}
+
+export type PersonRow = {
+  id: string
+  canonical_name: string
+  display_name: string
+  created_at: string
 }
 
 export type TaskRow = {
   id: string
-  user_id: string
+  /** Creator (audit) — tasks are NOT tenant-owned anymore. */
+  created_by: string
   title: string
   description: string | null
   priority: TaskPriority

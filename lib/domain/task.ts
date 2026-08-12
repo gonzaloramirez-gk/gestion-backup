@@ -8,8 +8,15 @@
 
 export type Task = {
   id: string
-  /** Tenant owner (supervisor). */
-  userId: string
+  /**
+   * Creator (audit). Tasks are NOT tenant-owned: any supervisor can see and
+   * edit any task. The sync uses this to scope auto-match by celula.
+   */
+  createdBy: string
+  /**
+   * Creator username (joined from users) — shown as "creada por {username}".
+   */
+  createdByUsername?: string
   title: string
   description?: string
   /**

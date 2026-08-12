@@ -6,6 +6,7 @@
  */
 
 export * from "./member"
+export * from "./person"
 export * from "./task"
 export * from "./tracking"
 export * from "./attendance"

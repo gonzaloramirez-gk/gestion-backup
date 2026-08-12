@@ -581,14 +581,14 @@ export async function syncAllTaskSheets(): Promise<Array<{ taskId: string; ok: b
   const results: Array<{ taskId: string; ok: boolean; error?: string }> = []
   for (const task of tasks) {
     try {
-      await syncTaskSheet(task.userId, task.id)
+      await syncTaskSheet(task.createdBy, task.id)
       results.push({ taskId: task.id, ok: true })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       try {
         // syncTaskSheet ya persiste el error; esto cubre el caso raro en el
         // que esa escritura falla.
-        await setTaskSyncError(task.userId, task.id, message)
+        await setTaskSyncError(task.createdBy, task.id, message)
       } catch {
         // Una tarea fallida no debe frenar a las demás.
       }

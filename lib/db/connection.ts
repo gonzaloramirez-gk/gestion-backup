@@ -12,6 +12,7 @@ import { mkdirSync } from "node:fs"
 import { createClient, type Client } from "@libsql/client"
 
 import { migrate } from "./migrate"
+import { backfillPeople } from "./backfill-people"
 import { ensureProdUsers } from "./prod-seed"
 import { DB_DIR, DB_PATH } from "./paths"
 import { hashPassword } from "../auth-password"
@@ -81,6 +82,9 @@ async function init(): Promise<Client> {
   const client = createClient(clientConfig())
   try {
     await migrate(client)
+    // Global people identity: links members to people rows by normalized
+    // name (idempotent; skips once the people table is converged).
+    await backfillPeople(client)
     await ensureDefaultUser(client)
     await ensureDefaultPm(client)
     // Production-only: seeds the real team accounts (emails + initial

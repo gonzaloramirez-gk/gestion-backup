@@ -1,0 +1,238 @@
+"use client"
+
+import { useMemo, useState, useTransition } from "react"
+import { CheckIcon, Loader2Icon, PlusIcon, TriangleAlertIcon, UsersIcon } from "lucide-react"
+import { toast } from "sonner"
+
+import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import { assignTasksAction } from "@/lib/actions/daily-tasks"
+import type { BankTask } from "@/lib/db/repos/task-bank"
+import type { CelulaPerson } from "@/lib/db/repos/people"
+import { todayISO } from "@/lib/domain/date"
+import { cn } from "@/lib/utils"
+
+/**
+ * Asignación por día — switcher de célula (se puede asignar a personas de
+ * OTRA célula, spec 3.2), selector de tarea del banco, personas (una, varias
+ * o TODAS) y fecha. El snapshot del link se congela al asignar (spec 3.x).
+ */
+export function DailyTaskAssign({
+  tasks,
+  celulas,
+  peopleByCelula,
+  defaultCelula,
+  canEdit = true,
+}: {
+  tasks: BankTask[]
+  celulas: string[]
+  peopleByCelula: Record<string, CelulaPerson[]>
+  defaultCelula: string | null
+  canEdit?: boolean
+}) {
+  const [celula, setCelula] = useState(defaultCelula ?? celulas[0] ?? "")
+  const [taskId, setTaskId] = useState(tasks[0]?.id ?? "")
+  const [selected, setSelected] = useState<string[]>([])
+  const [assignDate, setAssignDate] = useState(todayISO())
+  const [isPending, startTransition] = useTransition()
+
+  const people = peopleByCelula[celula] ?? []
+
+  const allSelected = people.length > 0 && selected.length === people.length
+
+  function togglePerson(personId: string, checked: boolean) {
+    setSelected(checked ? [...selected, personId] : selected.filter((id) => id !== personId))
+  }
+
+  function toggleAll(checked: boolean) {
+    setSelected(checked ? people.map((p) => p.personId) : [])
+  }
+
+  const selectedTask = useMemo(() => tasks.find((t) => t.id === taskId), [tasks, taskId])
+
+  function run(personIds: string[], label: string) {
+    startTransition(async () => {
+      const result = await assignTasksAction({ taskId, personIds, assignDate })
+      if (result.ok) {
+        if (result.data.assigned === 0) {
+          toast.info("Todas ya estaban asignadas para esa fecha")
+        } else {
+          toast.success(`${label}: ${result.data.assigned} asignada(s)`, {
+            description:
+              result.data.skipped > 0 ? `${result.data.skipped} ya estaban asignadas y se omitieron` : undefined,
+          })
+        }
+      } else {
+        toast.error(result.error)
+      }
+    })
+  }
+
+  return (
+    <AppleCard>
+      <AppleCardHeader>
+        <div>
+          <AppleCardTitle>Asignar tareas</AppleCardTitle>
+          <AppleCardDescription>
+            Una persona puede tener varias tareas por día; la misma tarea a la misma persona el mismo día no se duplica.
+          </AppleCardDescription>
+        </div>
+      </AppleCardHeader>
+
+      {!canEdit ? (
+        <p className="text-sm text-muted-foreground">La PM solo observa: la asignación la hace cada supervisor.</p>
+      ) : (
+        <div className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="assign-task">Tarea del banco</Label>
+              <Select
+                value={taskId}
+                onValueChange={(value) => setTaskId(value ?? "")}
+                items={tasks.map((t) => ({ value: t.id, label: t.title }))}
+              >
+                <SelectTrigger id="assign-task" aria-label="Tarea" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {tasks.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.title}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="assign-date">Fecha</Label>
+              <Input
+                id="assign-date"
+                type="date"
+                value={assignDate}
+                onChange={(e) => setAssignDate(e.target.value)}
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="assign-celula">Célula</Label>
+              <Select
+                value={celula}
+                onValueChange={(value) => {
+                  setCelula(value ?? "")
+                  setSelected([])
+                }}
+                items={celulas.map((c) => ({ value: c, label: c }))}
+              >
+                <SelectTrigger id="assign-celula" aria-label="Célula" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {celulas.map((c) => (
+                    <SelectItem key={c} value={c}>
+                      {c}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="flex items-end gap-2">
+              <Button
+                type="button"
+                onClick={() => run(selected, "Asignadas")}
+                disabled={isPending || !taskId || selected.length === 0}
+                className="flex-1"
+              >
+                {isPending ? (
+                  <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+                ) : (
+                  <PlusIcon className="size-4" aria-hidden />
+                )}
+                Asignar a {selected.length} persona(s)
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-foreground/5 pt-3">
+            <p className="text-sm font-medium text-foreground">
+              Personas de <span className="font-semibold">{celula || "—"}</span>
+            </p>
+            <label className="flex items-center gap-1.5 text-sm">
+              <Checkbox checked={allSelected} onCheckedChange={(checked) => toggleAll(checked === true)} />
+              Seleccionar todas
+            </label>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => run(people.map((p) => p.personId), "Asignación a todos")}
+              disabled={isPending || !taskId || people.length === 0}
+            >
+              <UsersIcon className="size-3.5" aria-hidden />
+              Asignar a todos ({people.length})
+            </Button>
+          </div>
+
+          {people.length === 0 ? (
+            <p className="rounded-lg bg-foreground/5 px-3 py-2 text-xs text-muted-foreground">
+              Esta célula no tiene personas activas vinculadas (members.person_id).
+            </p>
+          ) : (
+            <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {people.map((person) => (
+                <li key={person.personId}>
+                  <label
+                    className={cn(
+                      "flex cursor-pointer items-center gap-2 rounded-lg border border-foreground/10 px-3 py-2 text-sm transition-colors hover:bg-foreground/5",
+                      selected.includes(person.personId) && "border-primary/40 bg-primary/5",
+                    )}
+                  >
+                    <Checkbox
+                      checked={selected.includes(person.personId)}
+                      onCheckedChange={(checked) => togglePerson(person.personId, checked === true)}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium text-foreground">{person.displayName}</span>
+                      {person.email ? (
+                        <span className="block truncate text-xs text-muted-foreground">{person.email}</span>
+                      ) : (
+                        <span className="flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400">
+                          <TriangleAlertIcon className="size-3" aria-hidden />
+                          sin email — emparejá por nombre
+                        </span>
+                      )}
+                    </span>
+                    {selected.includes(person.personId) ? (
+                      <CheckIcon className="size-4 shrink-0 text-primary" aria-hidden />
+                    ) : null}
+                  </label>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {selectedTask ? (
+            <p className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Badge variant="outline" className="bg-foreground/5">
+                snapshot
+              </Badge>
+              Se guarda el link actual de la tarea: {selectedTask.link}
+            </p>
+          ) : null}
+        </div>
+      )}
+    </AppleCard>
+  )
+}

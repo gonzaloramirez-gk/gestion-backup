@@ -6,6 +6,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto"
 import { cookies } from "next/headers"
 
+import { isBeforeToday9am } from "@/lib/domain/date"
+
 export { hashPassword, verifyPassword } from "./auth-password"
 
 // ---------------------------------------------------------------------------
@@ -13,6 +15,7 @@ export { hashPassword, verifyPassword } from "./auth-password"
 // ---------------------------------------------------------------------------
 
 const SESSION_COOKIE = "session"
+const PERSON_SESSION_COOKIE = "person_session"
 
 /**
  * A hardcoded fallback secret would let anyone forge session cookies for any
@@ -28,21 +31,36 @@ function getSessionSecret(): string {
   return process.env.SESSION_SECRET || "tracker-dev-secret-change-in-production"
 }
 
-function sign(payload: string): string {
+/**
+ * HMAC-SHA256 sign a payload ("payload.signature"). Exported so the OAuth
+ * service can sign the state cookie with the same secret (design D2).
+ */
+export function sign(payload: string): string {
   const hmac = createHmac("sha256", getSessionSecret())
   hmac.update(payload)
   return `${payload}.${hmac.digest("hex")}`
 }
 
-function verify(token: string): string | null {
+/**
+ * Verify an HMAC signature and return the payload, or null when malformed
+ * or tampered. timingSafeEqual throws on length mismatch, so reject
+ * malformed cookies instead of 500-ing every request.
+ */
+export function verify(token: string): string | null {
   const lastDot = token.lastIndexOf(".")
   if (lastDot === -1) return null
   const payload = token.slice(0, lastDot)
   const expected = sign(payload)
-  // timingSafeEqual throws on length mismatch — reject malformed cookies
-  // instead of 500-ing every request.
   if (token.length !== expected.length) return null
   return timingSafeEqual(Buffer.from(token), Buffer.from(expected)) ? payload : null
+}
+
+/** Constant-time string comparison (state CSRF check, design D2). */
+export function safeEqual(a: string, b: string): boolean {
+  const aBuf = Buffer.from(a)
+  const bBuf = Buffer.from(b)
+  if (aBuf.length !== bBuf.length) return false
+  return timingSafeEqual(aBuf, bBuf)
 }
 
 /** Store a signed session cookie for the given user id. */
@@ -78,4 +96,86 @@ export async function getCurrentUserId(): Promise<string | null> {
   const token = cookieStore.get(SESSION_COOKIE)?.value
   if (!token) return null
   return verify(token)
+}
+
+// ---------------------------------------------------------------------------
+// Person session (Google OAuth — /mis-tareas). Cookie carries
+// {personId, loginAt}; the real expiry is the lazy daily 09:00 ART check
+// (design D5), not the cookie maxAge.
+// ---------------------------------------------------------------------------
+
+export type PersonSessionPayload = {
+  /** null = logged-in person not yet matched to a people row (empty state). */
+  personId: string | null
+  loginAt: string
+}
+
+/** Store a signed person session cookie for the given person (or unknown). */
+export async function createPersonSession(personId: string | null, loginAt: string = new Date().toISOString()): Promise<void> {
+  const payload = JSON.stringify({ personId, loginAt } satisfies PersonSessionPayload)
+  const cookieStore = await cookies()
+  cookieStore.set(PERSON_SESSION_COOKIE, sign(payload), {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 7, // 7 days; real expiry is the 09:00 ART check
+  })
+}
+
+/** Remove the person session cookie (sign-out / expired). */
+export async function destroyPersonSession(): Promise<void> {
+  const cookieStore = await cookies()
+  cookieStore.set(PERSON_SESSION_COOKIE, "", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: 0,
+  })
+}
+
+/**
+ * Parse and lazily validate the person session cookie.
+ *
+ * Returns null (destroying the cookie) when: missing, bad signature,
+ * malformed JSON, or loginAt before today 09:00 ART. Legacy cookies
+ * without loginAt count as expired → safe re-login.
+ */
+export async function getPersonSession(): Promise<PersonSessionPayload | null> {
+  const cookieStore = await cookies()
+  const token = cookieStore.get(PERSON_SESSION_COOKIE)?.value
+  if (!token) return null
+  const payload = verify(token)
+  if (!payload) {
+    await destroyPersonSession()
+    return null
+  }
+  try {
+    const parsed = JSON.parse(payload) as PersonSessionPayload
+    if (typeof parsed.personId !== "string" && parsed.personId !== null) {
+      await destroyPersonSession()
+      return null
+    }
+    if (typeof parsed.loginAt !== "string" || isBeforeToday9am(parsed.loginAt)) {
+      await destroyPersonSession()
+      return null
+    }
+    return parsed
+  } catch {
+    await destroyPersonSession()
+    return null
+  }
+}
+
+/**
+ * Person id of the current person session, or null when there is no valid
+ * session (expired sessions are destroyed here — callers redirect to
+ * /mis-tareas/login). NOTE: an UNKNOWN person (unmatched Google account)
+ * also yields null — pages that must render the empty state use
+ * getPersonSession() instead and check `personId` explicitly.
+ */
+export async function getCurrentPersonId(): Promise<string | null> {
+  const session = await getPersonSession()
+  return session?.personId ?? null
 }

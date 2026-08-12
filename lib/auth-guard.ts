@@ -1,4 +1,4 @@
-import { getCurrentUserId } from "./auth"
+import { getCurrentUserId, getCurrentPersonId } from "./auth"
 import { getUserById } from "@/lib/db/repos/users"
 import { redirect } from "next/navigation"
 
@@ -18,4 +18,15 @@ export async function requirePm(): Promise<string> {
   const user = await getUserById(userId)
   if (!user || user.role !== "pm") redirect("/")
   return userId
+}
+
+/**
+ * Returns the current PERSON id (Google session), or redirects to
+ * /mis-tareas/login when there is no valid session. Expired/legacy
+ * sessions are destroyed by getCurrentPersonId() before the redirect.
+ */
+export async function requirePerson(): Promise<string> {
+  const personId = await getCurrentPersonId()
+  if (!personId) redirect("/mis-tareas/login")
+  return personId
 }

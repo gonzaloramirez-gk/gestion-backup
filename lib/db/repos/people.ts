@@ -1,0 +1,155 @@
+/**
+ * People repository — global person identity (migration 027) + Google
+ * claims (migration 028). The OAuth match priority is: exact email →
+ * normalized name → unknown (spec 1.x).
+ */
+import { mutate, query, queryOne } from "../query"
+import type { PersonRow } from "../schema"
+
+export type Person = {
+  id: string
+  canonicalName: string
+  displayName: string
+  createdAt: string
+  googleSub: string | null
+  googleEmail: string | null
+  emailVerified: number | null
+  givenName: string | null
+  familyName: string | null
+  picture: string | null
+  hd: string | null
+  locale: string | null
+}
+
+export function toPerson(row: PersonRow): Person {
+  return {
+    id: row.id,
+    canonicalName: row.canonical_name,
+    displayName: row.display_name,
+    createdAt: row.created_at,
+    googleSub: row.google_sub,
+    googleEmail: row.google_email,
+    emailVerified: row.email_verified,
+    givenName: row.given_name,
+    familyName: row.family_name,
+    picture: row.picture,
+    hd: row.hd,
+    locale: row.locale,
+  }
+}
+
+/** Exact email match against persisted Google emails (case-insensitive). */
+export async function getPersonByEmail(email: string): Promise<Person | undefined> {
+  const row = await queryOne<PersonRow>("SELECT * FROM people WHERE google_email = ? COLLATE NOCASE", [email])
+  return row ? toPerson(row) : undefined
+}
+
+/** Canonical-name match (normalizePersonName output == people.canonical_name). */
+export async function getPersonByCanonical(canonicalName: string): Promise<Person | undefined> {
+  const row = await queryOne<PersonRow>("SELECT * FROM people WHERE canonical_name = ?", [canonicalName])
+  return row ? toPerson(row) : undefined
+}
+
+export async function getPersonById(id: string): Promise<Person | undefined> {
+  const row = await queryOne<PersonRow>("SELECT * FROM people WHERE id = ?", [id])
+  return row ? toPerson(row) : undefined
+}
+
+/** Google claims persisted onto an existing person row (spec 1.x). */
+export async function upsertGoogleClaims(
+  personId: string,
+  claims: {
+    sub: string
+    email: string | null
+    emailVerified: boolean | null
+    givenName: string | null
+    familyName: string | null
+    picture: string | null
+    hd: string | null
+    locale: string | null
+  },
+): Promise<void> {
+  const args = [
+    claims.sub,
+    claims.email,
+    claims.emailVerified === null ? null : claims.emailVerified ? 1 : 0,
+    claims.givenName,
+    claims.familyName,
+    claims.picture,
+    claims.hd,
+    claims.locale,
+    personId,
+  ]
+  try {
+    await mutate(
+      `UPDATE people
+       SET google_sub = ?, google_email = ?, email_verified = ?, given_name = ?,
+           family_name = ?, picture = ?, hd = ?, locale = ?
+       WHERE id = ?`,
+      args,
+    )
+  } catch (error) {
+    // UNIQUE(google_sub)/UNIQUE(google_email) collision: another person row
+    // already owns this Google account (pathological name-match). Keep the
+    // identity claims but drop sub/email — the account stays matched to its
+    // original owner and this person keeps name-based matching.
+    const message = error instanceof Error ? error.message : ""
+    if (!message.includes("UNIQUE constraint failed")) throw error
+    await mutate(
+      `UPDATE people
+       SET email_verified = ?, given_name = ?, family_name = ?, picture = ?, hd = ?, locale = ?
+       WHERE id = ?`,
+      [
+        claims.emailVerified === null ? null : claims.emailVerified ? 1 : 0,
+        claims.givenName,
+        claims.familyName,
+        claims.picture,
+        claims.hd,
+        claims.locale,
+        personId,
+      ],
+    )
+  }
+}
+
+export type CelulaPerson = {
+  personId: string
+  displayName: string
+  canonicalName: string
+  /** Null for members not yet linked to a global person. */
+  email: string | null
+}
+
+/**
+ * People linked to active members of a celula (users.celula), via
+ * members.person_id — the "assign to all" universe (design D9). Takes the
+ * celula NAME so supervisors can assign cross-celula (spec 3.2).
+ */
+export async function listPersonsByCelula(celulaName: string): Promise<CelulaPerson[]> {
+  const rows = await query<CelulaPerson>(
+    `SELECT p.id AS personId,
+            p.display_name AS displayName,
+            p.canonical_name AS canonicalName,
+            p.google_email AS email
+     FROM members m
+     JOIN people p ON p.id = m.person_id
+     JOIN users u ON u.id = m.user_id
+     WHERE u.celula = ? AND m.status = 'active'
+     GROUP BY p.id
+     ORDER BY p.display_name COLLATE NOCASE`,
+    [celulaName],
+  )
+  return rows
+}
+
+/** Every celula name with people to assign to (assign UI switcher). */
+export async function listCelulas(): Promise<string[]> {
+  const rows = await query<{ celula: string }>(
+    `SELECT DISTINCT u.celula AS celula
+     FROM users u
+     JOIN members m ON m.user_id = u.id
+     WHERE u.celula IS NOT NULL AND m.status = 'active'
+     ORDER BY u.celula COLLATE NOCASE`,
+  )
+  return rows.map((row) => row.celula)
+}

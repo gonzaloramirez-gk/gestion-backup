@@ -9,7 +9,6 @@
 import { randomUUID } from "node:crypto"
 
 import { mutate, query } from "../query"
-import type { TaskAssignmentRow } from "../schema"
 
 export type AssignmentInput = {
   taskId: string
@@ -37,18 +36,6 @@ export type AssignmentWithDetails = Assignment & {
   taskScope: string
   personName: string
   personDisplayName: string
-}
-
-function toAssignment(row: TaskAssignmentRow): Assignment {
-  return {
-    id: row.id,
-    taskId: row.task_id,
-    personId: row.person_id,
-    assignDate: row.assign_date,
-    assignedBy: row.assigned_by,
-    linkSnapshot: row.link_snapshot,
-    createdAt: row.created_at,
-  }
 }
 
 /**

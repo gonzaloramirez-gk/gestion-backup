@@ -6,6 +6,7 @@ import { AppleCard, AppleCardDescription, AppleCardTitle } from "@/components/fe
 import { Button } from "@/components/ui/button"
 import { getPersonSession } from "@/lib/auth"
 import { todaysForPerson } from "@/lib/services/daily-tasks"
+import { markAttendanceForPerson } from "@/lib/services/attendance"
 import { toArgDate } from "@/lib/domain/date"
 import type { AssignmentWithDetails } from "@/lib/db/repos/task-assignments"
 
@@ -67,6 +68,13 @@ function TaskCard({ assignment }: { assignment: AssignmentWithDetails }) {
 export default async function MisTareasPage() {
   const session = await getPersonSession()
   if (!session) redirect("/mis-tareas/login")
+
+  // Automatic attendance: entering /mis-tareas is the mandatory daily
+  // check-in. The supervisor panel and /asistencias turn green from this
+  // mark alone — no manual click needed (manual mark/unmark still works).
+  if (session.personId) {
+    await markAttendanceForPerson(session.personId)
+  }
 
   const assignments = session.personId ? await todaysForPerson(session.personId) : []
   const today = toArgDate(new Date().toISOString())

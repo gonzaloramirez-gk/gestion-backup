@@ -3,6 +3,7 @@ import { cache } from "react"
 
 import type { Attendance, Member } from "@/lib/domain"
 import { listAttendanceByDate, listAttendanceByMember, markAttendance, unmarkAttendance } from "@/lib/db/repos/attendance"
+import { query } from "@/lib/db/query"
 import { todayISO, toArgTime } from "@/lib/domain/date"
 
 const memoByDate = cache((userId: string, date: string) => listAttendanceByDate(userId, date))
@@ -29,4 +30,23 @@ export async function mark(userId: string, memberId: string): Promise<void> {
 
 export async function unmark(userId: string, memberId: string): Promise<void> {
   await unmarkAttendance(userId, memberId, todayISO())
+}
+
+/**
+ * Auto-attendance on person login: every member row linked to this person
+ * gets a presence mark for today (the person may belong to several celulas
+ * / supervisors). Idempotent — markAttendance upserts. This is what turns
+ * the supervisor panel green without any manual click.
+ */
+export async function markAttendanceForPerson(personId: string): Promise<{ membersMarked: number }> {
+  const rows = await query<{ user_id: string; id: string }>(
+    "SELECT user_id, id FROM members WHERE person_id = ? AND status = 'active'",
+    [personId],
+  )
+  const date = todayISO()
+  const markedAt = toArgTime(new Date())
+  for (const row of rows) {
+    await markAttendance(row.user_id, row.id, date, markedAt)
+  }
+  return { membersMarked: rows.length }
 }

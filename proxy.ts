@@ -29,8 +29,13 @@ export function proxy(request: NextRequest) {
   if (isMisTareasLogin) {
     return NextResponse.next()
   }
-  if (isMisTareas && !personSession) {
-    return NextResponse.redirect(new URL("/mis-tareas/login", request.url))
+  if (isMisTareas) {
+    // Con person_session válida la ruta de persona pasa directo; sin ella,
+    // al login de persona. NUNCA cae al gate de supervisores (/login).
+    if (!personSession) {
+      return NextResponse.redirect(new URL("/mis-tareas/login", request.url))
+    }
+    return NextResponse.next()
   }
 
   if (!session && !isLogin && !isCron && !isOAuth) {

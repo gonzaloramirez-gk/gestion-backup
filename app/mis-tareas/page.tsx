@@ -1,9 +1,9 @@
 import type { Metadata } from "next"
 import { redirect } from "next/navigation"
-import { ArrowUpRightIcon, CalendarDaysIcon, CheckCheckIcon, CircleHelpIcon } from "lucide-react"
+import { ArrowUpRightIcon, CalendarDaysIcon, CheckCheckIcon, CircleHelpIcon, RefreshCwIcon } from "lucide-react"
 
-import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
-import { Badge } from "@/components/ui/badge"
+import { AppleCard, AppleCardDescription, AppleCardTitle } from "@/components/feature/card"
+import { Button } from "@/components/ui/button"
 import { getPersonSession } from "@/lib/auth"
 import { todaysForPerson } from "@/lib/services/daily-tasks"
 import { toArgDate } from "@/lib/domain/date"
@@ -16,6 +16,17 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
+/** Long Spanish date: "Martes, 12 de agosto de 2026" (from an ART date). */
+function formatLongDate(dateISO: string): string {
+  const [y, m, d] = dateISO.split("-").map(Number)
+  return new Date(y, m - 1, d).toLocaleDateString("es-AR", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  })
+}
+
 /** One task card — a plain form POSTs the open event, then 303s to the link (design D6). */
 function TaskCard({ assignment }: { assignment: AssignmentWithDetails }) {
   return (
@@ -24,19 +35,17 @@ function TaskCard({ assignment }: { assignment: AssignmentWithDetails }) {
         <input type="hidden" name="assignmentId" value={assignment.id} />
         <button
           type="submit"
-          className="group flex h-full w-full flex-col gap-2 rounded-2xl border border-foreground/10 bg-card p-5 text-left transition-all hover:border-primary/40 hover:shadow-md active:scale-[0.99]"
+          className="group flex h-full w-full flex-col gap-2 rounded-2xl border border-foreground/10 bg-card p-5 text-left shadow-sm transition-all hover:border-primary/30 hover:shadow-md active:scale-[0.99]"
         >
-          <span className="flex items-start justify-between gap-3">
-            <span className="text-base font-semibold tracking-tight text-foreground group-hover:text-primary">
-              {assignment.taskTitle}
-            </span>
-            <ArrowUpRightIcon className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-primary" aria-hidden />
+          <span className="text-base font-semibold tracking-tight text-foreground group-hover:text-primary">
+            {assignment.taskTitle}
           </span>
           {assignment.taskDescription ? (
             <span className="text-sm text-muted-foreground">{assignment.taskDescription}</span>
           ) : null}
-          <span className="mt-auto pt-1 text-xs font-medium text-muted-foreground">
-            Abrir tarea → se registra la apertura automáticamente
+          <span className="mt-auto inline-flex items-center gap-1 pt-2 text-sm font-medium text-primary">
+            Ver tarea
+            <ArrowUpRightIcon className="size-3.5 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" aria-hidden />
           </span>
         </button>
       </form>
@@ -56,18 +65,25 @@ export default async function MisTareasPage() {
 
   const assignments = session.personId ? await todaysForPerson(session.personId) : []
   const today = toArgDate(new Date().toISOString())
+  const longToday = formatLongDate(today)
 
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
+    <div className="space-y-6">
+      {/* Page title + refresh */}
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Mis tareas</p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">Hoy</h1>
+          <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">Tareas de hoy</h1>
+          <p className="mt-1 inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+            <CalendarDaysIcon className="size-4" aria-hidden />
+            {longToday}
+          </p>
         </div>
-        <Badge variant="outline" className="gap-1.5 bg-card py-1.5 tabular-nums">
-          <CalendarDaysIcon className="size-3.5" aria-hidden />
-          {today}
-        </Badge>
+        <form action="/mis-tareas" method="get">
+          <Button type="submit" variant="outline" size="sm" className="gap-1.5">
+            <RefreshCwIcon className="size-3.5" aria-hidden />
+            Actualizar
+          </Button>
+        </form>
       </header>
 
       {assignments.length === 0 ? (
@@ -100,10 +116,6 @@ export default async function MisTareasPage() {
           ))}
         </ul>
       )}
-
-      <p className="text-center text-xs text-muted-foreground">
-        Sesión válida hasta las 09:00 de mañana (ART). Tu supervisor ve si abriste cada tarea y cuándo.
-      </p>
     </div>
   )
 }

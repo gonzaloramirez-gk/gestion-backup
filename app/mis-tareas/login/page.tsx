@@ -34,7 +34,7 @@ export default async function MisTareasLoginPage() {
         </Button>
 
         <p className="text-center text-xs text-muted-foreground">
-          Solo se permite el dominio grupokelsoft.com. Cada día, la sesión vence a las 09:00.
+          Tu acceso es con el correo corporativo de Grupokelsoft.
         </p>
       </AppleCard>
     </div>

@@ -35,17 +35,22 @@ function TaskCard({ assignment }: { assignment: AssignmentWithDetails }) {
         <input type="hidden" name="assignmentId" value={assignment.id} />
         <button
           type="submit"
-          className="group flex h-full w-full flex-col gap-2 rounded-2xl border border-foreground/10 bg-card p-5 text-left shadow-sm transition-all hover:border-primary/30 hover:shadow-md active:scale-[0.99]"
+          className="group flex h-full w-full cursor-pointer flex-col gap-2 rounded-3xl border border-foreground/10 bg-card p-6 text-left shadow-[0_1px_2px_rgba(0,0,0,0.04),0_8px_24px_-12px_rgba(0,0,0,0.12)] transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-[0_2px_4px_rgba(0,0,0,0.05),0_16px_32px_-12px_rgba(0,0,0,0.18)] active:scale-[0.99]"
         >
           <span className="text-base font-semibold tracking-tight text-foreground group-hover:text-primary">
             {assignment.taskTitle}
           </span>
           {assignment.taskDescription ? (
-            <span className="text-sm text-muted-foreground">{assignment.taskDescription}</span>
+            <span className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
+              {assignment.taskDescription}
+            </span>
           ) : null}
-          <span className="mt-auto inline-flex items-center gap-1 pt-2 text-sm font-medium text-primary">
+          <span className="mt-auto inline-flex cursor-pointer items-center gap-1.5 pt-3 text-sm font-medium text-primary">
             Ver tarea
-            <ArrowUpRightIcon className="size-3.5 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" aria-hidden />
+            <ArrowUpRightIcon
+              className="size-4 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+              aria-hidden
+            />
           </span>
         </button>
       </form>

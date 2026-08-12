@@ -139,7 +139,7 @@ export function DailyTaskBank({
           <AppleCardTitle>Banco de tareas</AppleCardTitle>
           <AppleCardDescription>
             {canEdit
-              ? "Tareas que se asignan por día. Shared las ve cualquiera; private solo vos."
+              ? "Las tareas que se asignan por día. Compartida: la ve cualquier supervisor. Privada: solo vos."
               : "Vista de solo lectura."}
           </AppleCardDescription>
         </div>
@@ -159,90 +159,98 @@ export function DailyTaskBank({
           </p>
         </div>
       ) : (
-        <ul className="divide-y divide-foreground/5">
+        <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {tasks.map((task) => {
             const health = linkHealth[task.id] ?? "unknown"
             const healthText = healthLabel(health)
             return (
-              <li key={task.id} className="flex flex-wrap items-center gap-3 py-3">
-                <div className="min-w-0 flex-1 basis-48">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="truncate text-sm font-medium text-foreground">{task.title}</p>
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        task.scope === "shared"
-                          ? "bg-sky-500/10 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300"
-                          : "bg-violet-500/10 text-violet-700 dark:bg-violet-400/15 dark:text-violet-300",
-                      )}
-                    >
-                      {task.scope === "shared" ? (
-                        <UsersIcon className="size-3" aria-hidden />
-                      ) : (
-                        <ShieldIcon className="size-3" aria-hidden />
-                      )}
-                      {task.scope === "shared" ? "Shared" : "Privada"}
-                    </Badge>
-                  </div>
-                  {task.description ? (
-                    <p className="mt-0.5 truncate text-xs text-muted-foreground">{task.description}</p>
-                  ) : null}
-                  {healthText ? (
-                    <p className="mt-0.5 flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400">
-                      <TriangleAlertIcon className="size-3" aria-hidden />
-                      {healthText}
-                    </p>
-                  ) : null}
+              <li
+                key={task.id}
+                className="flex flex-col gap-3 rounded-2xl border border-foreground/10 bg-card p-4 shadow-sm transition-shadow hover:shadow-md"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <p className="min-w-0 text-sm font-semibold leading-snug text-foreground">{task.title}</p>
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      "shrink-0",
+                      task.scope === "shared"
+                        ? "bg-sky-500/10 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300"
+                        : "bg-violet-500/10 text-violet-700 dark:bg-violet-400/15 dark:text-violet-300",
+                    )}
+                  >
+                    {task.scope === "shared" ? (
+                      <UsersIcon className="size-3" aria-hidden />
+                    ) : (
+                      <ShieldIcon className="size-3" aria-hidden />
+                    )}
+                    {task.scope === "shared" ? "Compartida" : "Privada"}
+                  </Badge>
                 </div>
 
-                <a
-                  href={task.link}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
-                >
-                  <ExternalLinkIcon className="size-3" aria-hidden />
-                  Abrir
-                </a>
-
-                {canEdit ? (
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Button type="button" variant="ghost" size="xs" onClick={() => openEdit(task)} disabled={isPending}>
-                      <PencilIcon className="size-3.5" aria-hidden />
-                      Editar
-                    </Button>
-                    <AlertDialog>
-                      <AlertDialogTrigger
-                        render={
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            className="text-destructive hover:text-destructive"
-                            disabled={isPending}
-                          />
-                        }
-                      >
-                        <Trash2Icon className="size-3.5" aria-hidden />
-                        Eliminar
-                      </AlertDialogTrigger>
-                      <AlertDialogContent size="sm">
-                        <AlertDialogHeader>
-                          <AlertDialogTitle>¿Eliminar esta tarea del banco?</AlertDialogTitle>
-                          <AlertDialogDescription>
-                            También se borran sus asignaciones y el historial de aperturas. No se puede deshacer.
-                          </AlertDialogDescription>
-                        </AlertDialogHeader>
-                        <AlertDialogFooter>
-                          <AlertDialogCancel>Cancelar</AlertDialogCancel>
-                          <AlertDialogAction variant="destructive" onClick={() => remove(task)}>
-                            Eliminar
-                          </AlertDialogAction>
-                        </AlertDialogFooter>
-                      </AlertDialogContent>
-                    </AlertDialog>
-                  </div>
+                {task.description ? (
+                  <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
+                    {task.description}
+                  </p>
                 ) : null}
+
+                {healthText ? (
+                  <p className="flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400">
+                    <TriangleAlertIcon className="size-3 shrink-0" aria-hidden />
+                    {healthText}
+                  </p>
+                ) : null}
+
+                <div className="mt-auto flex items-center justify-between gap-2 pt-1">
+                  <a
+                    href={task.link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+                  >
+                    <ExternalLinkIcon className="size-3.5" aria-hidden />
+                    Abrir
+                  </a>
+
+                  {canEdit ? (
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <Button type="button" variant="ghost" size="xs" onClick={() => openEdit(task)} disabled={isPending}>
+                        <PencilIcon className="size-3.5" aria-hidden />
+                        Editar
+                      </Button>
+                      <AlertDialog>
+                        <AlertDialogTrigger
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              className="text-destructive hover:text-destructive"
+                              disabled={isPending}
+                            />
+                          }
+                        >
+                          <Trash2Icon className="size-3.5" aria-hidden />
+                          Eliminar
+                        </AlertDialogTrigger>
+                        <AlertDialogContent size="sm">
+                          <AlertDialogHeader>
+                            <AlertDialogTitle>¿Eliminar esta tarea del banco?</AlertDialogTitle>
+                            <AlertDialogDescription>
+                              También se borran sus asignaciones y el historial de aperturas. No se puede deshacer.
+                            </AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <AlertDialogFooter>
+                            <AlertDialogCancel>Cancelar</AlertDialogCancel>
+                            <AlertDialogAction variant="destructive" onClick={() => remove(task)}>
+                              Eliminar
+                            </AlertDialogAction>
+                          </AlertDialogFooter>
+                        </AlertDialogContent>
+                      </AlertDialog>
+                    </div>
+                  ) : null}
+                </div>
               </li>
             )
           })}
@@ -277,7 +285,7 @@ export function DailyTaskBank({
                 value={form.scope}
                 onValueChange={(value) => setForm({ ...form, scope: (value as "shared" | "private") ?? "shared" })}
                 items={[
-                  { value: "shared", label: "Shared — la ve todo supervisor" },
+                  { value: "shared", label: "Compartida — la ve todo supervisor" },
                   { value: "private", label: "Privada — solo yo" },
                 ]}
               >
@@ -285,7 +293,7 @@ export function DailyTaskBank({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="shared">Shared — la ve todo supervisor</SelectItem>
+                  <SelectItem value="shared">Compartida — la ve todo supervisor</SelectItem>
                   <SelectItem value="private">Privada — solo yo</SelectItem>
                 </SelectContent>
               </Select>

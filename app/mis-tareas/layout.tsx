@@ -86,7 +86,7 @@ export default async function MisTareasLayout({ children }: { children: React.Re
           <form action={signOutPersonAction} className="mt-2 md:mt-6">
             <button
               type="submit"
-              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+              className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
             >
               <LogOutIcon className="size-4" aria-hidden />
               Cerrar sesión

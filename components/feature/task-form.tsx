@@ -44,6 +44,9 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
   const [isPending, startTransition] = useTransition()
   const [title, setTitle] = useState(task?.title ?? "")
   const [sheetUrl, setSheetUrl] = useState(task?.sheetUrl ?? "")
+  const [gapThreshold, setGapThreshold] = useState(() =>
+    task ? String(Math.round((task.gapThresholdSeconds ?? 120) / 60)) : "2",
+  )
   const [rows, setRows] = useState<MemberRow[]>(() => {
     if (taskSheetMembers && taskSheetMembers.length > 0) {
       return taskSheetMembers.map((link) => ({ memberId: link.memberId, sheetUser: link.sheetUser }))
@@ -63,6 +66,8 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
     const title = String(formData.get("title") ?? "")
     const description = String(formData.get("description") ?? "") || undefined
     const url = sheetUrl.trim() || null
+    const gapMinutes = Number(gapThreshold)
+    const gapThresholdSeconds = Number.isFinite(gapMinutes) && gapMinutes > 0 ? gapMinutes * 60 : 120
     const sheetMembers = rows.filter((row) => row.memberId && row.sheetUser.trim())
 
     startTransition(async () => {
@@ -72,8 +77,9 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
             description: description ?? null,
             sheetUrl: url,
             sheetMembers,
+            gapThresholdSeconds,
           })
-        : await createTaskAction({ title, description, sheetUrl: url, sheetMembers })
+        : await createTaskAction({ title, description, sheetUrl: url, sheetMembers, gapThresholdSeconds })
       if (!result.ok) {
         toast.error(result.error)
         return
@@ -159,6 +165,23 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
           inputMode="url"
         />
       </div>
+
+      {hasSheet ? (
+        <div className="space-y-1.5">
+          <Label htmlFor={`task-gap-${formKey}`}>Umbral de bache (minutos)</Label>
+          <Input
+            id={`task-gap-${formKey}`}
+            type="number"
+            min={1}
+            value={gapThreshold}
+            onChange={(event) => setGapThreshold(event.target.value)}
+            className="w-32"
+          />
+          <p className="text-xs text-muted-foreground">
+            Gaps menores a este tiempo no se cuentan como baches. Default: 2 min (planillas de ritmo rápido, usá 1).
+          </p>
+        </div>
+      ) : null}
 
       {hasSheet ? (
         <div className="space-y-2 border-t border-foreground/5 pt-3">

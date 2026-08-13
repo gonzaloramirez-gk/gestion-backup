@@ -33,6 +33,11 @@ export type Task = {
    */
   lastSyncError?: string | null
   /**
+   * Minimum gap (seconds) to count as a "bache" for this task's sheet.
+   * Default 120 (2 min). Fast-paced sheets (tag_dataset) use 60.
+   */
+  gapThresholdSeconds: number
+  /**
    * Wall-clock date when the task was marked done, stored as YYYY-MM-DD
    * (Argentina time). Absent while the task is not completed.
    */

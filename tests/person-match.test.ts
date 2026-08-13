@@ -13,6 +13,7 @@ import { insertTask } from "@/lib/db/repos/tasks"
 import { listTaskSheetMembers, replaceTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { syncTaskSheet } from "@/lib/services/task-sheets"
 import { resetDb, testDb } from "./helpers/db"
+import { todayISO } from "@/lib/domain/date"
 
 let db: Client
 
@@ -39,8 +40,8 @@ function csvOf(rows: Array<[string, string, string, string]>): string {
   return ["USER,TASK_STATUS,FECHA,FINAL_RESULT", ...rows.map((row) => row.join(","))].join("\n")
 }
 
-/** Fila contable: estado done, fecha ISO, resultado no contado como hard. */
-const doneRow = (user: string, date = "2026-08-10"): [string, string, string, string] =>
+/** Fila contable: estado done, fecha de HOY (el sync solo lee el día actual), resultado no_match. */
+const doneRow = (user: string, date = todayISO()): [string, string, string, string] =>
   [user, "done", date, "No_match"]
 
 describe("syncTaskSheet auto-match", () => {
@@ -120,7 +121,7 @@ describe("syncTaskSheet auto-match", () => {
     const first = await syncTaskSheet(task.id)
     assert.equal(first.autoMatchedLinks, 0)
     assert.equal(first.countedRows, 1)
-    assert.deepEqual(first.byMember[juan.id], { done: 1, hardMatch: 0, softMatch: 0, notFound: 1, other: 0 })
+    assert.deepEqual(first.byMember[juan.id], { done: 1, hardMatch: 0, softMatch: 0, notFound: 0, noMatch: 1, other: 0 })
 
     // El supervisor re-mapea jperez → Maria (reemplaza el mapeo entero).
     await replaceTaskSheetMembers(task.id, [{ memberId: maria.id, sheetUser: "jperez" }])

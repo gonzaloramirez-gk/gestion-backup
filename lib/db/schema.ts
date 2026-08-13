@@ -37,7 +37,7 @@ export type UserRow = {
   created_at: string
 }
 
-export const SHEET_RESULTS = ["done", "hard_match", "soft_match", "not_found", "other"] as const
+export const SHEET_RESULTS = ["done", "hard_match", "soft_match", "not_found", "no_match", "other"] as const
 export type SheetResult = (typeof SHEET_RESULTS)[number]
 
 export const SHEET_GOAL_TYPES = ["daily", "weekly", "monthly"] as const
@@ -191,6 +191,8 @@ export type TaskRow = {
   sheet_url: string | null
   last_synced_at: string | null
   last_sync_error: string | null
+  /** Umbral mínimo (segundos) para contar un bache — por tarea (migración 029). */
+  gap_threshold_seconds: number
   created_at: string
 }
 

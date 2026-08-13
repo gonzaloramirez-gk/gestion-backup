@@ -9,8 +9,8 @@ import { normalizeSheetUrl } from "@/lib/services/task-sheets"
 const memoList = cache(() => listTasks())
 const memoById = cache((id: string) => getTaskById(id))
 
-export type CreateTaskInput = { title: string; description?: string; sheetUrl?: string | null }
-export type UpdateTaskInput = { title?: string; description?: string | null; sheetUrl?: string | null }
+export type CreateTaskInput = { title: string; description?: string; sheetUrl?: string | null; gapThresholdSeconds?: number }
+export type UpdateTaskInput = { title?: string; description?: string | null; sheetUrl?: string | null; gapThresholdSeconds?: number }
 
 export async function getAllTasks(): Promise<Task[]> { return memoList() }
 export async function getTask(id: string): Promise<Task | undefined> { return memoById(id) }
@@ -24,6 +24,7 @@ export async function createTask(createdBy: string, input: CreateTaskInput): Pro
     title: input.title.trim(),
     description: input.description?.trim() || undefined,
     sheetUrl,
+    gapThresholdSeconds: input.gapThresholdSeconds,
   })
 }
 

@@ -52,10 +52,11 @@ const RESULT_META: Record<SheetResult, { label: string; className: string }> = {
   hard_match: { label: "Hard match", className: "bg-sky-500/10 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300" },
   soft_match: { label: "Soft match", className: "bg-amber-500/10 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300" },
   not_found: { label: "Not found", className: "bg-red-500/10 text-red-700 dark:bg-red-400/15 dark:text-red-300" },
+  no_match: { label: "No match", className: "bg-violet-500/10 text-violet-700 dark:bg-violet-400/15 dark:text-violet-300" },
   other: { label: "Otros", className: "bg-muted text-muted-foreground" },
 }
 
-const RESULT_ORDER: SheetResult[] = ["done", "hard_match", "soft_match", "not_found", "other"]
+const RESULT_ORDER: SheetResult[] = ["done", "hard_match", "soft_match", "not_found", "no_match", "other"]
 
 function formatElapsed(seconds: number): string {
   if (seconds < 60) return `${seconds}s`
@@ -145,7 +146,7 @@ function formatShortDate(dateISO: string): string {
 }
 
 function emptyCounts(): Record<SheetResult, number> {
-  return { done: 0, hard_match: 0, soft_match: 0, not_found: 0, other: 0 }
+  return { done: 0, hard_match: 0, soft_match: 0, not_found: 0, no_match: 0, other: 0 }
 }
 
 function MemberAvatar({ name, index }: { name: string; index: number }) {

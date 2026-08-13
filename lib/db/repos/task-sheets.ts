@@ -27,10 +27,14 @@ function toStat(row: TaskDayStatRow): TaskDayStat {
     stat.maxElapsedSeconds = row.max_elapsed_seconds ?? undefined
     stat.rowsWithElapsed = row.rows_with_elapsed
   }
+  // Gap fields solo cuando hay gaps; la COBERTURA siempre (la línea de
+  // tiempo la necesita aunque gap_count sea 0 — trabajo continuo).
   if (row.gap_count > 0) {
     stat.totalGapSeconds = row.total_gap_seconds
     stat.maxGapSeconds = row.max_gap_seconds
     stat.gapCount = row.gap_count
+  }
+  if (row.coverage_start || row.coverage_end) {
     stat.coverageStart = row.coverage_start ?? undefined
     stat.coverageEnd = row.coverage_end ?? undefined
   }

@@ -17,6 +17,7 @@ export const SHEET_RESULT_LABELS: Record<SheetResult, string> = {
   hard_match: "Hard match",
   soft_match: "Soft match",
   not_found: "Not found",
+  no_match: "No match",
   other: "Otros",
 }
 

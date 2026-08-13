@@ -9,8 +9,8 @@ import { mutate, query, queryOne } from "../query"
 import type { TaskRow } from "../schema"
 import type { Task } from "@/lib/domain"
 
-export type NewTask = { title: string; description?: string; sheetUrl?: string | null }
-export type UpdateTask = { title?: string; description?: string | null; sheetUrl?: string | null }
+export type NewTask = { title: string; description?: string; sheetUrl?: string | null; gapThresholdSeconds?: number }
+export type UpdateTask = { title?: string; description?: string | null; sheetUrl?: string | null; gapThresholdSeconds?: number }
 
 function toTask(row: TaskRow): Task {
   return {
@@ -22,6 +22,7 @@ function toTask(row: TaskRow): Task {
     sheetUrl: row.sheet_url,
     lastSyncedAt: row.last_synced_at,
     lastSyncError: row.last_sync_error,
+    gapThresholdSeconds: row.gap_threshold_seconds,
     completedAt: row.completed_at ?? undefined,
     createdAt: row.created_at,
   }
@@ -72,27 +73,34 @@ export async function getTaskById(id: string): Promise<Task | undefined> {
 export async function insertTask(createdBy: string, input: NewTask): Promise<Task> {
   const id = randomUUID()
   const createdAt = new Date().toISOString()
-  await mutate("INSERT INTO tasks (id, created_by, title, description, sheet_url, created_at) VALUES (?, ?, ?, ?, ?, ?)", [
-    id,
-    createdBy,
-    input.title,
-    input.description ?? null,
-    input.sheetUrl ?? null,
-    createdAt,
-  ])
+  await mutate(
+    "INSERT INTO tasks (id, created_by, title, description, sheet_url, gap_threshold_seconds, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    [
+      id,
+      createdBy,
+      input.title,
+      input.description ?? null,
+      input.sheetUrl ?? null,
+      input.gapThresholdSeconds ?? 120,
+      createdAt,
+    ],
+  )
   const task = await getTaskById(id)
   if (!task) throw new Error(`Task ${id} could not be read after insert.`)
   return task
 }
 
 export async function updateTaskById(id: string, patch: UpdateTask): Promise<Task | undefined> {
-  const entries: Array<{ column: string; value: string | null }> = []
+  const entries: Array<{ column: string; value: string | number | null }> = []
   if (patch.title !== undefined) entries.push({ column: "title", value: patch.title })
   if (patch.description !== undefined) entries.push({ column: "description", value: patch.description })
   if (patch.sheetUrl !== undefined) {
     entries.push({ column: "sheet_url", value: patch.sheetUrl })
     // A changed/removed sheet URL invalidates the stored sync error.
     entries.push({ column: "last_sync_error", value: null })
+  }
+  if (patch.gapThresholdSeconds !== undefined) {
+    entries.push({ column: "gap_threshold_seconds", value: patch.gapThresholdSeconds })
   }
   if (entries.length === 0) return getTaskById(id)
   const setClause = entries.map(({ column }) => `${column} = ?`).join(", ")

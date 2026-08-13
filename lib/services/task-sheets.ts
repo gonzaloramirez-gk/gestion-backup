@@ -134,10 +134,11 @@ function classifyResult(value: string | undefined): SheetResult | "omitted" {
   // site, saltado por la plataforma porque el primero ya dio hard match.
   // No es un hard match real: esa fila no se registra en el dashboard.
   if (raw.includes("omitted")) return "omitted"
-  // "No_match" (planilla 1688) es el mismo resultado que "not_found". Va
-  // ANTES del check de hard/soft: "No_match" no contiene "hard"/"soft", pero
-  // el orden protege de valores compuestos futuros.
-  if (raw.includes("no_match") || raw.includes("no match") || raw.includes("not_found") || raw.includes("notfound")) return "not_found"
+  // "No_Match" (tag_dataset) es un resultado propio: la plataforma NO encontró
+  // el producto. Se distingue de "not_found" (el operador no aparece en la
+  // planilla de miembros). Va ANTES del check de hard/soft.
+  if (raw.includes("no_match") || raw.includes("no match")) return "no_match"
+  if (raw.includes("not_found") || raw.includes("notfound")) return "not_found"
   if (raw.includes("hard")) return "hard_match"
   if (raw.includes("soft")) return "soft_match"
   return "other"
@@ -274,7 +275,7 @@ export type TaskSyncSummary = {
   countedRows: number
   unmatchedUsers: Record<string, number>
   byResult: Record<SheetResult, number>
-  byMember: Record<string, { done: number; hardMatch: number; softMatch: number; notFound: number; other: number }>
+  byMember: Record<string, { done: number; hardMatch: number; softMatch: number; notFound: number; noMatch: number; other: number }>
   /**
    * Links auto-created by this run (normalized sheet_user → member in the
    * creator's celula). Persisted in task_sheet_members, visible/editable.
@@ -289,11 +290,12 @@ const emptyResultCounts = (): Record<SheetResult, number> => ({
   hard_match: 0,
   soft_match: 0,
   not_found: 0,
+  no_match: 0,
   other: 0,
 })
 
 function emptyMemberCounts() {
-  return { done: 0, hardMatch: 0, softMatch: 0, notFound: 0, other: 0 }
+  return { done: 0, hardMatch: 0, softMatch: 0, notFound: 0, noMatch: 0, other: 0 }
 }
 
 /**
@@ -410,6 +412,9 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
       const date =
         normalizeDate(cell(row, "FECHA", "TIM_DAY", "SEARCH_DATE", "DATE"))
       if (!date || !isISODate(date)) continue
+      // Solo la fecha del día del sync: las planillas acumuladas (tag_dataset)
+      // pueden traer filas de días anteriores — se ignoran, nunca histórico.
+      if (date !== todayISO()) continue
 
       const memberDateKey = dateKeyOf(memberId, date)
       memberDateKeys.add(memberDateKey)
@@ -428,6 +433,7 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
       if (result === "hard_match") memberCounts.hardMatch += 1
       else if (result === "soft_match") memberCounts.softMatch += 1
       else if (result === "not_found") memberCounts.notFound += 1
+      else if (result === "no_match") memberCounts.noMatch += 1
       else memberCounts.other += 1
       memberCounts.done += 1
 
@@ -546,10 +552,10 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
           const prev = timed[i - 1]
           const curr = timed[i]
           // Gap = current start - previous end (in seconds), excluding the
-          // lunch window (13:00–14:00 + 5min grace) and gaps under 2 minutes
-          // (the normal task-to-task rhythm — not a real disconnect).
+          // lunch window (13:00–14:00 + 5min grace) and gaps under the
+          // task's own threshold (default 2 min — fast sheets use 1 min).
           const gapSec = effectiveGapSeconds(prev.timestampEnd!, curr.timestampStart!)
-          if (Number.isNaN(gapSec) || gapSec < MIN_GAP_SECONDS) continue
+          if (Number.isNaN(gapSec) || gapSec < task.gapThresholdSeconds) continue
           totalGap += gapSec
           if (gapSec > maxGap) maxGap = gapSec
           gapCount += 1
@@ -762,7 +768,7 @@ function statsToMatrix(stats: TaskDayStat[]): TaskSheetView["stats"] {
  * queda como ventana [fin de la anterior, inicio de la siguiente]. Se recorta a 5
  * por (miembro, día): la UI decide cuántos mostrar y el payload se mantiene liviano.
  */
-function buildGapDetails(rows: TaskSheetRow[]): Map<string, Map<string, TaskGapDetail[]>> {
+function buildGapDetails(rows: TaskSheetRow[], thresholdSeconds: number): Map<string, Map<string, TaskGapDetail[]>> {
   const byMemberDate = new Map<string, TaskSheetRow[]>()
   for (const row of rows) {
     if (!row.timestampStart || !row.timestampEnd) continue
@@ -783,10 +789,11 @@ function buildGapDetails(rows: TaskSheetRow[]): Map<string, Map<string, TaskGapD
     for (let i = 1; i < group.length; i++) {
       const prev = group[i - 1]
       const curr = group[i]
-      // Same lunch-aware + min-threshold gap as the sync: lunch
-      // (13:00–14:00 + 5min grace) and sub-2-minute gaps never reach the UI.
+      // Same lunch-aware + task-threshold gap as the sync: lunch
+      // (13:00–14:00 + 5min grace) and gaps under the task's threshold
+      // never reach the UI.
       const seconds = effectiveGapSeconds(prev.timestampEnd!, curr.timestampStart!)
-      if (Number.isNaN(seconds) || seconds < MIN_GAP_SECONDS) continue
+      if (Number.isNaN(seconds) || seconds < thresholdSeconds) continue
       gaps.push({
         from: prev.timestampEnd!,
         to: curr.timestampStart!,
@@ -911,7 +918,7 @@ export async function getTaskSheetView(viewer: SheetViewer, taskId: string, celu
     stats: statsToMatrix(stats),
     elapsed,
     gaps,
-    gapDetails: buildGapDetails(rowsForDetail),
+    gapDetails: buildGapDetails(rowsForDetail, task.gapThresholdSeconds),
     taskWindows: buildTaskWindows(rowsForDetail),
   }
 }
@@ -976,6 +983,7 @@ export type TaskGoalMemberRow = {
   hardMatch: number
   softMatch: number
   notFound: number
+  noMatch: number
   other: number
   target: number
   progressPct: number
@@ -1049,6 +1057,7 @@ export async function getTaskGoalView(goal: TaskGoal): Promise<TaskGoalView> {
       hardMatch: memberTotals.hard_match ?? 0,
       softMatch: memberTotals.soft_match ?? 0,
       notFound: memberTotals.not_found ?? 0,
+      noMatch: memberTotals.no_match ?? 0,
       other: memberTotals.other ?? 0,
       target: goal.target,
       progressPct: goal.target > 0 ? Math.round((done / goal.target) * 100) : 0,
@@ -1143,7 +1152,7 @@ export async function rolloverDailyGoals(): Promise<{ archived: number; created:
 
 /** Fills all result buckets so the UI can always render 5 columns. */
 export function resultCountsFor(day: Partial<Record<SheetResult, number>> | undefined): Record<SheetResult, number> {
-  const filled: Record<SheetResult, number> = { done: 0, hard_match: 0, soft_match: 0, not_found: 0, other: 0 }
+  const filled: Record<SheetResult, number> = { done: 0, hard_match: 0, soft_match: 0, not_found: 0, no_match: 0, other: 0 }
   if (!day) return filled
   for (const result of SHEET_RESULTS) {
     filled[result] = day[result] ?? 0

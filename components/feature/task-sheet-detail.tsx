@@ -699,12 +699,14 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
               const isExpanded = expandedMemberId === member.memberId
               const days = isExpanded ? (memberDays.get(member.memberId) ?? []) : []
               const memberStats = isExpanded ? expandedMemberStats : null
-              // Días del período con gaps: estadística (gaps) + detalle individual (gapDetails).
+              // Días del período con datos de tiempo (cobertura): la línea de
+              // tiempo se muestra siempre que haya timestamps — con baches
+              // (details) o sin ellos (trabajo continuo). gapDetails puede
+              // estar vacío si todos los gaps son < 2 min.
               const gapDays = isExpanded
                 ? days.filter((day) => {
                     const stat = gaps.get(member.memberId)?.get(day.date)
-                    const details = gapDetails.get(member.memberId)?.get(day.date)
-                    return !!stat && !!details && details.length > 0
+                    return !!stat && !!stat.coverageStart && !!stat.coverageEnd
                   })
                 : []
 

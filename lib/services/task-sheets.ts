@@ -530,7 +530,12 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
           ? persisted.timestampStart
           : first.timestampStart!
 
-        if (timed.length < 2) continue
+        if (timed.length < 2) {
+          // Una sola fila: guardar cobertura igual (start=end de esa fila),
+          // sin gaps — la línea de tiempo la necesita aunque no haya baches.
+          gapByKey.set(k, { totalGapSeconds: 0, maxGapSeconds: 0, gapCount: 0, coverageStart, coverageEnd: timed[0].timestampEnd! })
+          continue
+        }
 
         let totalGap = 0
         let maxGap = 0
@@ -552,9 +557,9 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
           if (curr.timestampEnd! > coverageEnd) coverageEnd = curr.timestampEnd!
         }
 
-        if (gapCount > 0) {
-          gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd })
-        }
+        // Siempre persistir (aunque gapCount sea 0): la cobertura alimenta la
+        // línea de tiempo; los stats de gap en 0 son un estado válido.
+        gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd })
       }
     }
 

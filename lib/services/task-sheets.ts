@@ -893,7 +893,9 @@ export async function getTaskSheetView(viewer: SheetViewer, taskId: string, celu
         rowsWithElapsed: stat.rowsWithElapsed,
       })
     }
-    if (stat.result === "done" && stat.gapCount && stat.gapCount > 0) {
+    // Build gaps/coverage map: every "done" day WITH coverage (start/end)
+    // — even when gapCount is 0, so the timeline shows continuous work.
+    if (stat.result === "done" && ((stat.gapCount ?? 0) > 0 || (stat.coverageStart && stat.coverageEnd))) {
       let byDate = gaps.get(stat.memberId)
       if (!byDate) {
         byDate = new Map()

@@ -1033,7 +1033,9 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                   const dayElapsed = elapsed.get(member.memberId)?.get(day.date)
                                   const dayGap = gaps.get(member.memberId)?.get(day.date)
                                   const dayWindows = taskWindows.get(member.memberId)?.get(day.date) ?? []
-                                  const dayIntensity = dayGap && dayGap.gapCount && dayGap.gapCount > 0
+                                  // Con cobertura (aunque gapCount sea 0) la intensidad se
+                                  // calcula igual — trabajo continuo = 100%.
+                                  const dayIntensity = dayGap
                                     ? calcIntensity(dayWindows, dayGap.totalGapSeconds ?? 0)
                                     : null
                                   const dayIntensityLevel = dayIntensity !== null ? getIntensityLevel(dayIntensity) : null
@@ -1049,7 +1051,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                         {dayElapsed && dayElapsed.rowsWithElapsed > 0 ? formatElapsed(dayElapsed.avgElapsedSeconds) : "—"}
                                       </td>
                                       <td className="py-1.5 pr-3 tabular-nums">
-                                        {dayGap && dayGap.gapCount && dayGap.gapCount > 0 ? formatElapsed(dayGap.totalGapSeconds ?? 0) : "—"}
+                                        {dayGap ? formatElapsed(dayGap.totalGapSeconds ?? 0) : "—"}
                                       </td>
                                       <td className="py-1.5 tabular-nums">
                                         {dayIntensity !== null ? (

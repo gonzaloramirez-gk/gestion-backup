@@ -48,10 +48,11 @@ export default async function TaskDetailPage({ params, searchParams }: Props) {
     getTaskGoals(userId),
   ])
 
-  const celulas = [...new Set(fullView.members.map((m) => m.celula).filter((c): c is string => Boolean(c)))].sort((a, b) =>
-    a.localeCompare(b, "es"),
-  )
-  const activeCelula = celula && celulas.includes(celula) ? celula : null
+  // Selector de células: TODAS las del roster de la tarea (sin filtro de
+  // rol). Default: la célula del supervisor; la PM ve "Todas".
+  const celulas = fullView.celulas
+  const defaultCelula = viewer.role === "supervisor" && !celula ? (user?.celula && celulas.includes(user.celula) ? user.celula : celulas[0]) : null
+  const activeCelula = celula && celulas.includes(celula) ? celula : defaultCelula
 
   const view = activeCelula ? await getTaskSheetView(viewer, id, activeCelula) : fullView
 
@@ -75,21 +76,24 @@ export default async function TaskDetailPage({ params, searchParams }: Props) {
         description={`Importados automáticamente desde la hoja vinculada a "${view.task.title}".`}
       />
 
-      {/* Filtro por célula — trae solo los resultados de esa célula */}
+      {/* Filtro por célula — el supervisor ve su célula por default y puede
+          elegir otra; la PM ve todas y puede recortar por célula. */}
       {celulas.length > 1 ? (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-sm font-medium text-muted-foreground">Célula:</span>
-          <Link
-            href={`/tasks/${id}`}
-            className={cn(
-              "rounded-full px-3 py-1.5 text-sm font-medium transition-colors",
-              !activeCelula
-                ? "bg-foreground text-background"
-                : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
-            )}
-          >
-            Todas
-          </Link>
+          {viewer.role !== "supervisor" ? (
+            <Link
+              href={`/tasks/${id}`}
+              className={cn(
+                "rounded-full px-3 py-1.5 text-sm font-medium transition-colors",
+                !activeCelula
+                  ? "bg-foreground text-background"
+                  : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
+              )}
+            >
+              Todas
+            </Link>
+          ) : null}
           {celulas.map((c) => (
             <Link
               key={c}

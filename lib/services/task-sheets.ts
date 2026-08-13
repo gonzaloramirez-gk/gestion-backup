@@ -768,6 +768,11 @@ export type TaskSheetView = {
    * (trabajo + gaps) en la UI.
    */
   taskWindows: Map<string, Map<string, TaskWindow[]>>
+  /**
+   * Células presentes en el roster COMPLETO de la tarea (sin filtro de rol).
+   * El supervisor la usa para elegir qué célula mirar — default: la suya.
+   */
+  celulas: string[]
 }
 
 function statsToMatrix(stats: TaskDayStat[]): TaskSheetView["stats"] {
@@ -886,15 +891,16 @@ export async function getTaskSheetView(viewer: SheetViewer, taskId: string, celu
   const memberNameOf = (memberId: string): string =>
     byId.get(memberId)?.displayName ?? byId.get(memberId)?.name ?? "Miembro eliminado"
 
-  // Roster scoped por rol: el supervisor ve SOLO su gente (user_id propio);
-  // la PM ve todos los links — incluso huérfanos (member borrado → fallback
-  // "Miembro eliminado", útil para higiene de datos). Stats/gaps/windows se
-  // construyen SOLO sobre los visibleIds; el roster vacío es un empty state
-  // válido, no un error. `celula` (opcional) recorta a los usuarios de una
-  // célula puntual.
+  // Roster scoped por rol: el supervisor ve SOLO su gente (user_id propio)
+  // cuando NO hay filtro de célula; si pide una célula explícita (suya o de
+  // otro supervisor), ve los users de ESA célula — la tarea es general y el
+  // supervisor puede mirar otras células. La PM ve todos los links — incluso
+  // huérfanos (member borrado → fallback "Miembro eliminado", útil para
+  // higiene de datos). Stats/gaps/windows se construyen SOLO sobre los
+  // visibleIds; el roster vacío es un empty state válido, no un error.
   const visibleIds = new Set<string>()
   for (const member of globalMembers) {
-    if (viewer.role === "supervisor" && member.userId !== viewer.id) continue
+    if (viewer.role === "supervisor" && !celula && member.userId !== viewer.id) continue
     if (celula && member.celula !== celula) continue
     visibleIds.add(member.id)
   }
@@ -906,6 +912,12 @@ export async function getTaskSheetView(viewer: SheetViewer, taskId: string, celu
       memberName: memberNameOf(link.memberId),
       celula: byId.get(link.memberId)?.celula ?? null,
     }))
+
+  // Todas las células del roster (sin el filtro del viewer) — el selector
+  // de la UI las ofrece todas; el supervisor por default mira la suya.
+  const celulas = [...new Set(links.map((link) => byId.get(link.memberId)?.celula).filter((c): c is string => Boolean(c)))].sort(
+    (a, b) => a.localeCompare(b, "es"),
+  )
 
   const [stats, allRows] = await Promise.all([
     listStatsAllTime(taskId, viewMembers.map((member) => member.memberId)),
@@ -951,6 +963,7 @@ export async function getTaskSheetView(viewer: SheetViewer, taskId: string, celu
     gaps,
     gapDetails: buildGapDetails(rowsForDetail, task.gapThresholdSeconds),
     taskWindows: buildTaskWindows(rowsForDetail),
+    celulas,
   }
 }
 

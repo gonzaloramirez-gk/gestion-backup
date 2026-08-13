@@ -240,6 +240,31 @@ function effectiveGapSeconds(fromISO: string, toISO: string): number {
   return Math.max(0, rawGap - lunchOverlap)
 }
 
+/**
+ * Gap real entre dos filas consecutivas del MISMO día.
+ *
+ * Caso secuencial (M6): curr.start > prev.finish → gap = curr.start − prev.finish.
+ * Caso lote (tag_dataset): la web app asigna bloques de 10 tareas con el
+ * MISMO Timestamp_Init, así que curr.start <= prev.finish y el tiempo libre
+ * real es la diferencia entre los Timestamp_Finish consecutivos (el
+ * operador completó prev en prev.finish y completó curr en curr.finish).
+ * Devuelve NaN cuando no se puede calcular; 0 cuando no hay tiempo libre.
+ */
+function gapBetweenRows(prevEnd: string, currStart: string, currEnd: string): number {
+  const fromSec = secondsOfDay(prevEnd)
+  const startSec = secondsOfDay(currStart)
+  const endSec = secondsOfDay(currEnd)
+  if (Number.isNaN(fromSec) || Number.isNaN(startSec) || Number.isNaN(endSec)) return NaN
+
+  if (startSec > fromSec) {
+    // Secuencial: el tiempo libre es del fin de la anterior al inicio de la actual.
+    return effectiveGapSeconds(prevEnd, currStart)
+  }
+  // Mismo lote: el tiempo libre es entre los finishes (si la actual terminó después).
+  if (endSec <= fromSec) return 0
+  return effectiveGapSeconds(prevEnd, currEnd)
+}
+
 export type ElapsedAccum = {
   sumElapsed: number
   minElapsed: number
@@ -551,10 +576,10 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
         for (let i = 1; i < timed.length; i++) {
           const prev = timed[i - 1]
           const curr = timed[i]
-          // Gap = current start - previous end (in seconds), excluding the
-          // lunch window (13:00–14:00 + 5min grace) and gaps under the
-          // task's own threshold (default 2 min — fast sheets use 1 min).
-          const gapSec = effectiveGapSeconds(prev.timestampEnd!, curr.timestampStart!)
+          // Gap real entre filas: secuencial (M6) o por finishes cuando el
+          // lote comparte start (tag_dataset). Excluye almuerzo y gaps bajo
+          // el umbral de la tarea.
+          const gapSec = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!)
           if (Number.isNaN(gapSec) || gapSec < task.gapThresholdSeconds) continue
           totalGap += gapSec
           if (gapSec > maxGap) maxGap = gapSec
@@ -792,7 +817,7 @@ function buildGapDetails(rows: TaskSheetRow[], thresholdSeconds: number): Map<st
       // Same lunch-aware + task-threshold gap as the sync: lunch
       // (13:00–14:00 + 5min grace) and gaps under the task's threshold
       // never reach the UI.
-      const seconds = effectiveGapSeconds(prev.timestampEnd!, curr.timestampStart!)
+      const seconds = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!)
       if (Number.isNaN(seconds) || seconds < thresholdSeconds) continue
       gaps.push({
         from: prev.timestampEnd!,

@@ -1015,15 +1015,30 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                           <p className="py-4 text-center text-sm text-muted-foreground">Sin registros en este período.</p>
                         ) : (
                           <div className="mt-2 overflow-x-auto">
-                            <table className="w-full text-xs">
+                            {/* Columnas dinámicas: solo resultados con data (tag_dataset no
+                                usa not_found → la columna no aparece; M6 sí la usa). */}
+                            {(() => {
+                              const totals: Partial<Record<SheetResult, number>> = {}
+                              for (const day of days) {
+                                for (const result of RESULT_ORDER) {
+                                  if (result === "done") continue
+                                  totals[result] = (totals[result] ?? 0) + (day.counts[result] ?? 0)
+                                }
+                              }
+                              const visibleResults = RESULT_ORDER.filter(
+                                (r) => r !== "done" && (totals[r] ?? 0) > 0,
+                              )
+                              return (
+                                <table className="w-full text-xs">
                               <thead>
                                 <tr className="border-b border-foreground/10 text-left text-muted-foreground">
                                   <th className="pb-1.5 pr-3 font-medium">Fecha</th>
                                   <th className="pb-1.5 pr-3 font-medium">Done</th>
-                                  <th className="pb-1.5 pr-3 font-medium">Hard</th>
-                                  <th className="pb-1.5 pr-3 font-medium">Soft</th>
-                                  <th className="pb-1.5 pr-3 font-medium">Not found</th>
-                                  <th className="pb-1.5 pr-3 font-medium">Otros</th>
+                                  {visibleResults.map((r) => (
+                                    <th key={r} className="pb-1.5 pr-3 font-medium">
+                                      {RESULT_META[r].label}
+                                    </th>
+                                  ))}
                                   <th className="pb-1.5 pr-3 font-medium">Promedio</th>
                                   <th className="pb-1.5 pr-3 font-medium">T. libre</th>
                                   <th className="pb-1.5 font-medium">Intensidad</th>
@@ -1044,10 +1059,11 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                     <tr key={day.date} className="text-foreground">
                                       <td className="py-1.5 pr-3 whitespace-nowrap tabular-nums text-muted-foreground">{formatDate(day.date)}</td>
                                       <td className="py-1.5 pr-3 tabular-nums font-semibold">{day.counts.done}</td>
-                                      <td className="py-1.5 pr-3 tabular-nums">{day.counts.hard_match}</td>
-                                      <td className="py-1.5 pr-3 tabular-nums">{day.counts.soft_match}</td>
-                                      <td className="py-1.5 pr-3 tabular-nums">{day.counts.not_found}</td>
-                                      <td className="py-1.5 pr-3 tabular-nums">{day.counts.other}</td>
+                                      {visibleResults.map((r) => (
+                                        <td key={r} className="py-1.5 pr-3 tabular-nums">
+                                          {day.counts[r] ?? 0}
+                                        </td>
+                                      ))}
                                       <td className="py-1.5 pr-3 tabular-nums">
                                         {dayElapsed && dayElapsed.rowsWithElapsed > 0 ? formatElapsed(dayElapsed.avgElapsedSeconds) : "—"}
                                       </td>
@@ -1075,6 +1091,8 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                 })}
                               </tbody>
                             </table>
+                              )
+                            })()}
                           </div>
                         )}
                       </div>

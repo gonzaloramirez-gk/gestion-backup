@@ -96,6 +96,13 @@ function formatTimeHM(timestamp: string): string {
   return timestamp.length >= 16 ? timestamp.slice(11, 16) : timestamp
 }
 
+/** Segundos dentro del día → "HH:MM" (para el tooltip de la timeline). */
+function secondsToHM(seconds: number): string {
+  const h = Math.floor(seconds / 3600)
+  const m = Math.floor((seconds % 3600) / 60)
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`
+}
+
 type TaskSheetDetailProps = {
   task: Task
   members: Array<TaskSheetMember & { memberName: string; celula: string | null }>
@@ -220,6 +227,8 @@ type TimelineSegment = {
   severity?: GapSeverity
   /** Gap detail (only for gap segments) */
   gap?: TaskGapDetail
+  /** Work segment tooltip: "HH:MM · N tareas" (only for work segments) */
+  tooltip?: string
 }
 
 /**
@@ -238,20 +247,36 @@ function buildTimeline(
   const segments: TimelineSegment[] = []
 
   // Gather all "events": work start/end + gap from/to
-  // Work blocks
-  const workBlocks = windows.map((w) => ({
-    startSec: secondsOfDay(w.start),
-    endSec: secondsOfDay(w.end),
-  }))
+  // Work blocks — merge windows that are close together (< 2 min apart)
+  // into one segment so the tooltip can say "HH:MM · N tareas".
+  const workBlocks = windows
+    .map((w) => ({
+      startSec: secondsOfDay(w.start),
+      endSec: secondsOfDay(w.end),
+    }))
+    .sort((a, b) => a.startSec - b.startSec)
 
-  // Sort all work blocks by start
-  workBlocks.sort((a, b) => a.startSec - b.startSec)
-
+  const merged: Array<{ startSec: number; endSec: number; count: number }> = []
   for (const block of workBlocks) {
+    const last = merged[merged.length - 1]
+    if (last && block.startSec - last.endSec < 2 * 60) {
+      last.endSec = Math.max(last.endSec, block.endSec)
+      last.count += 1
+    } else {
+      merged.push({ startSec: block.startSec, endSec: block.endSec, count: 1 })
+    }
+  }
+
+  for (const block of merged) {
     const left = Math.max(0, Math.min(100, ((block.startSec - covStartSec) / span) * 100))
     const width = Math.max(0, Math.min(100 - left, ((block.endSec - block.startSec) / span) * 100))
     if (width > 0.5) {
-      segments.push({ type: "work", left, width })
+      segments.push({
+        type: "work",
+        left,
+        width,
+        tooltip: `${formatTimeHM(secondsToHM(block.startSec))} · ${block.count} tarea${block.count === 1 ? "" : "s"}`,
+      })
     }
   }
 
@@ -854,6 +879,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                         .map((s, i) => (
                                           <span
                                             key={`work-${i}`}
+                                            title={s.tooltip}
                                             className="absolute top-0 h-full bg-green-500/60 dark:bg-green-400/60"
                                             style={{ left: `${s.left}%`, width: `${s.width}%` }}
                                           />

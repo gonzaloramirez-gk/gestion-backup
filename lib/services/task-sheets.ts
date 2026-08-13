@@ -186,6 +186,13 @@ function normalizeTimestamp(raw: string | undefined): string | null {
 const LUNCH_GRACE_START_SEC = (12 * 60 + 55) * 60 // 12:55
 const LUNCH_GRACE_END_SEC = (14 * 60 + 5) * 60 // 14:05
 
+/**
+ * Umbral mínimo de bache: los gaps menores a 2 minutos no se contabilizan.
+ * Las tareas tardan segundos a ~1m40s, así que el tiempo entre tarea y
+ * tarea en ese rango es el ritmo normal de trabajo, no una desconexión.
+ */
+export const MIN_GAP_SECONDS = 2 * 60
+
 /** "YYYY-MM-DD HH:MM:SS" → segundos dentro del día (naive, sin TZ). */
 function secondsOfDay(timestamp: string): number {
   const match = timestamp.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}):(\d{2})$/)
@@ -509,9 +516,10 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
           const prev = timed[i - 1]
           const curr = timed[i]
           // Gap = current start - previous end (in seconds), excluding the
-          // lunch window (13:00–14:00 + 5min grace): lunch is not a gap.
+          // lunch window (13:00–14:00 + 5min grace) and gaps under 2 minutes
+          // (the normal task-to-task rhythm — not a real disconnect).
           const gapSec = effectiveGapSeconds(prev.timestampEnd!, curr.timestampStart!)
-          if (Number.isNaN(gapSec) || gapSec <= 0) continue
+          if (Number.isNaN(gapSec) || gapSec < MIN_GAP_SECONDS) continue
           totalGap += gapSec
           if (gapSec > maxGap) maxGap = gapSec
           gapCount += 1
@@ -745,10 +753,10 @@ function buildGapDetails(rows: TaskSheetRow[]): Map<string, Map<string, TaskGapD
     for (let i = 1; i < group.length; i++) {
       const prev = group[i - 1]
       const curr = group[i]
-      // Same lunch-aware gap as the sync: lunch (13:00–14:00 + 5min grace)
-      // is never a gap, so it never reaches the UI detail.
+      // Same lunch-aware + min-threshold gap as the sync: lunch
+      // (13:00–14:00 + 5min grace) and sub-2-minute gaps never reach the UI.
       const seconds = effectiveGapSeconds(prev.timestampEnd!, curr.timestampStart!)
-      if (Number.isNaN(seconds) || seconds <= 0) continue
+      if (Number.isNaN(seconds) || seconds < MIN_GAP_SECONDS) continue
       gaps.push({
         from: prev.timestampEnd!,
         to: curr.timestampStart!,

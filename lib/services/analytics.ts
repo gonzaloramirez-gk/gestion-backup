@@ -7,7 +7,6 @@
  * Todas las consultas son de solo lectura y scoped por task_id.
  */
 import { query } from "@/lib/db/query"
-import type { Member } from "@/lib/domain"
 
 // ---------------------------------------------------------------------------
 // Tipos de salida
@@ -213,10 +212,13 @@ async function queryDailyCoverage(taskId: string, memberNameById: Map<string, st
 // ---------------------------------------------------------------------------
 
 /**
- * Analytics completas de una tarea con planilla. `members` se usa para
+ * Analíticas completas de una tarea con planilla. `members` se usa para
  * resolver nombres de miembro (el mismo mapeo que el detalle de tarea).
+ * Acepta el roster GLOBAL (GlobalMember) — la cobertura consulta stats de
+ * todas las células de la tarea, así que el roster per-tenant dejaría
+ * "Miembro eliminado" para la gente de otros supervisores.
  */
-export async function getTaskAnalytics(taskId: string, members: Member[]): Promise<TaskAnalytics> {
+export async function getTaskAnalytics(taskId: string, members: Array<{ id: string; name: string }>): Promise<TaskAnalytics> {
   const memberNameById = new Map(members.map((m) => [m.id, m.name]))
   const [daily, hourlyByDate, coverage, dailyCoverage] = await Promise.all([
     queryDailySeries(taskId),

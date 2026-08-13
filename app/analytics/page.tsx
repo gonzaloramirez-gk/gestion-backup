@@ -3,7 +3,8 @@ import { BarChart3Icon } from "lucide-react"
 import { PageHeader } from "@/components/layout/page-header"
 import { AnalyticsDashboard } from "@/components/feature/analytics-dashboard"
 import { requireAuth } from "@/lib/auth-guard"
-import { getMembers } from "@/lib/services/members"
+import { getUserById } from "@/lib/db/repos/users"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { getAllTasks } from "@/lib/services/tasks"
 import { getTaskAnalytics } from "@/lib/services/analytics"
 
@@ -28,7 +29,7 @@ export default async function AnalyticsPage({ searchParams }: Props) {
   const userId = await requireAuth()
   const { task: taskParam } = await searchParams
 
-  const [tasks, members] = await Promise.all([getAllTasks(), getMembers(userId)])
+  const [tasks, globalMembers] = await Promise.all([getAllTasks(), listMembersGlobalWithPerson()])
   const sheetTasks = tasks.filter((task) => task.sheetUrl)
 
   // Primera tarea con planilla como default cuando no hay ?task=.
@@ -36,7 +37,10 @@ export default async function AnalyticsPage({ searchParams }: Props) {
     ? taskParam!
     : (sheetTasks[0]?.id ?? null)
 
-  const analytics = selectedId ? await getTaskAnalytics(selectedId, members) : null
+  // Resolución GLOBAL de nombres: la cobertura consulta stats de TODAS las
+  // células de la tarea (tareas generales) — el roster per-tenant dejaría
+  // "Miembro eliminado" para la gente de otros supervisores.
+  const analytics = selectedId ? await getTaskAnalytics(selectedId, globalMembers) : null
 
   return (
     <div className="space-y-6">

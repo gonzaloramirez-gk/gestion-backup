@@ -36,6 +36,7 @@ import type { SheetResult, Task, TaskGapDetail, TaskSheetMember, TaskDayStat, Ta
 import { goalRangeForType } from "@/lib/domain/goal"
 import { todayISO } from "@/lib/domain/date"
 import type { DayElapsed, TaskGoalView } from "@/lib/services/task-sheets"
+import { MIN_GAP_SECONDS } from "@/lib/services/task-sheets"
 import { cn } from "@/lib/utils"
 
 type PeriodId = "daily" | "weekly" | "monthly" | "custom"
@@ -259,7 +260,7 @@ function buildTimeline(
   const merged: Array<{ startSec: number; endSec: number; count: number }> = []
   for (const block of workBlocks) {
     const last = merged[merged.length - 1]
-    if (last && block.startSec - last.endSec < 2 * 60) {
+    if (last && block.startSec - last.endSec < MIN_GAP_SECONDS) {
       last.endSec = Math.max(last.endSec, block.endSec)
       last.count += 1
     } else {
@@ -870,28 +871,44 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                   </div>
                                 </div>
 
-                                {/* Full timeline bar: work (green) + gaps (amber/red) */}
+                                {/* Full timeline bar: work (green) + gaps (amber/red).
+                                    Contenedor h-6: cada segmento es un span de 24px de alto
+                                    (área hover cómoda) con la franja visual centrada en h-3. */}
                                 {segments.length > 0 ? (
                                   <>
-                                    <div className="relative mt-2 h-3 w-full overflow-hidden rounded-full bg-muted/30">
+                                    <div className="relative mt-2 h-6 w-full">
                                       {segments
                                         .filter((s) => s.type === "work")
                                         .map((s, i) => (
                                           <span
                                             key={`work-${i}`}
                                             title={s.tooltip}
-                                            className="absolute top-0 h-full bg-green-500/60 dark:bg-green-400/60"
+                                            className="absolute inset-y-0"
                                             style={{ left: `${s.left}%`, width: `${s.width}%` }}
-                                          />
+                                          >
+                                            <span className="absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full bg-green-500/60 dark:bg-green-400/60" />
+                                          </span>
                                         ))}
                                       {segments
                                         .filter((s) => s.type === "gap")
                                         .map((s, i) => (
                                           <span
                                             key={`gap-${i}`}
-                                            className={cn("absolute top-0 h-full rounded-full", GAP_SEVERITY[s.severity ?? "micro"].barColor)}
+                                            title={
+                                              s.gap
+                                                ? `${formatTimeHM(s.gap.from)} → ${formatTimeHM(s.gap.to)} · ${formatElapsed(s.gap.seconds)}`
+                                                : undefined
+                                            }
+                                            className="absolute inset-y-0"
                                             style={{ left: `${s.left}%`, width: `${s.width}%` }}
-                                          />
+                                          >
+                                            <span
+                                              className={cn(
+                                                "absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full",
+                                                GAP_SEVERITY[s.severity ?? "micro"].barColor,
+                                              )}
+                                            />
+                                          </span>
                                         ))}
                                     </div>
                                     <div className="mt-1 flex justify-between text-[10px] tabular-nums text-muted-foreground">

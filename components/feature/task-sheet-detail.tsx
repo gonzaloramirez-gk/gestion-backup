@@ -36,7 +36,6 @@ import type { SheetResult, Task, TaskGapDetail, TaskSheetMember, TaskDayStat, Ta
 import { goalRangeForType } from "@/lib/domain/goal"
 import { todayISO } from "@/lib/domain/date"
 import type { DayElapsed, TaskGoalView } from "@/lib/services/task-sheets"
-import { MIN_GAP_SECONDS } from "@/lib/services/task-sheets"
 import { cn } from "@/lib/utils"
 
 type PeriodId = "daily" | "weekly" | "monthly" | "custom"
@@ -103,6 +102,15 @@ function secondsToHM(seconds: number): string {
   const m = Math.floor((seconds % 3600) / 60)
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`
 }
+
+/**
+ * Umbral de agrupación de la timeline (2 min): ventanas de trabajo con
+ * menos de este hueco se fusionan en un solo bloque con tooltip. Es el
+ * mismo umbral que el server usa para no contar gaps sub-2-min como baches
+ * (MIN_GAP_SECONDS en lib/services/task-sheets.ts) — no se importa desde
+ * el servicio para no arrastrar node:fs al bundle del cliente.
+ */
+const TIMELINE_MERGE_THRESHOLD_SEC = 2 * 60
 
 type TaskSheetDetailProps = {
   task: Task
@@ -260,7 +268,7 @@ function buildTimeline(
   const merged: Array<{ startSec: number; endSec: number; count: number }> = []
   for (const block of workBlocks) {
     const last = merged[merged.length - 1]
-    if (last && block.startSec - last.endSec < MIN_GAP_SECONDS) {
+    if (last && block.startSec - last.endSec < TIMELINE_MERGE_THRESHOLD_SEC) {
       last.endSec = Math.max(last.endSec, block.endSec)
       last.count += 1
     } else {

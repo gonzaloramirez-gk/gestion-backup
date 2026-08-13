@@ -156,39 +156,34 @@ export async function destroyPersonSession(): Promise<void> {
 /**
  * Parse and lazily validate the person session cookie.
  *
- * Returns null (destroying the cookie) when: missing, bad signature,
- * malformed JSON, or loginAt before today 09:00 ART. Legacy cookies
- * without loginAt count as expired → safe re-login.
+ * Returns null when: missing, bad signature, malformed JSON, or loginAt
+ * before today 09:00 ART. Legacy cookies without loginAt count as expired →
+ * safe re-login.
+ *
+ * NOTE: this is a READ-ONLY validator — it never destroys the cookie.
+ * Modifying cookies is only allowed in Server Actions / Route Handlers
+ * (Next.js constraint), and this runs inside Server Components (layout,
+ * pages). The expired cookie is overwritten by the next successful login.
  */
 export async function getPersonSession(): Promise<PersonSessionPayload | null> {
   const cookieStore = await cookies()
   const token = cookieStore.get(PERSON_SESSION_COOKIE)?.value
   if (!token) return null
   const payload = verify(token)
-  if (!payload) {
-    await destroyPersonSession()
-    return null
-  }
+  if (!payload) return null
   try {
     const parsed = JSON.parse(payload) as PersonSessionPayload
-    if (typeof parsed.personId !== "string" && parsed.personId !== null) {
-      await destroyPersonSession()
-      return null
-    }
-    if (typeof parsed.loginAt !== "string" || isBeforeToday9am(parsed.loginAt)) {
-      await destroyPersonSession()
-      return null
-    }
+    if (typeof parsed.personId !== "string" && parsed.personId !== null) return null
+    if (typeof parsed.loginAt !== "string" || isBeforeToday9am(parsed.loginAt)) return null
     return parsed
   } catch {
-    await destroyPersonSession()
     return null
   }
 }
 
 /**
  * Person id of the current person session, or null when there is no valid
- * session (expired sessions are destroyed here — callers redirect to
+ * session (expired sessions yield null — callers redirect to
  * /mis-tareas/login). NOTE: an UNKNOWN person (unmatched Google account)
  * also yields null — pages that must render the empty state use
  * getPersonSession() instead and check `personId` explicitly.

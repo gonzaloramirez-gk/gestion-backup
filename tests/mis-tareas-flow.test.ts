@@ -64,11 +64,13 @@ describe("recordPersonOpen (card click → open event)", () => {
       { id: string },
     ]
 
-    await recordPersonOpen("juan.perez", row.id, { ip: null, userAgent: null, now: new Date("2026-08-12T15:30:00Z") })
-    await recordPersonOpen("juan.perez", row.id, { ip: null, userAgent: null, now: new Date("2026-08-12T14:10:00Z") })
+    // "now" relative to today (ART) so the assignment date always matches.
+    const day = todayISO()
+    await recordPersonOpen("juan.perez", row.id, { ip: null, userAgent: null, now: new Date(`${day}T15:30:00Z`) })
+    await recordPersonOpen("juan.perez", row.id, { ip: null, userAgent: null, now: new Date(`${day}T14:10:00Z`) })
 
     assert.equal(await openCount(row.id), 2)
-    assert.equal(await firstOpen(row.id), "2026-08-12T14:10:00.000Z")
+    assert.equal(await firstOpen(row.id), `${day}T14:10:00.000Z`)
   })
 
   it("ignores an assignment from ANOTHER day (stale card)", async () => {

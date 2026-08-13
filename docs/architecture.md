@@ -39,6 +39,26 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Feature: soporte de formato tag_dataset (2026-08-13)
+
+**Qué resuelve**: la planilla `tag_dataset` usa columnas y formato de fecha/hora distintos a M6. El sync ahora la importa como tarea nueva sin tocar los formatos existentes.
+
+**Qué se implementó** (en `lib/services/task-sheets.ts`):
+1. **Aliases de columnas**: `Date` (fecha), `Decision` (resultado), `Timestamp_Init`/`Timestamp_Finish` (timestamps).
+2. **Formato de timestamp `dd/mm/yyyy HH:MM:SS`** en `normalizeTimestamp`, `parseElapsed` y el nuevo helper `parseTimestampMs` (naive, construido en UTC para que la resta no dependa del TZ del server).
+
+### Reglas de negocio
+
+- `task_status` = `done` → cuenta; `in_progress` y cualquier otro valor → se descarta (solo importan los done).
+- `Decision`: `Hard_Match` → hard_match, `No_Match` → not_found, `Soft_Match` → soft_match (igual que 1688).
+- La planilla ya entrega hora local argentina — sin offset (igual que M6 tras el fix de UTC-4).
+
+### Pendientes conocidos
+
+- Ninguno — verificado con el ejemplo real `12/08/2026 09:33:34 → 09:37:42` = 248s.
+
+---
+
 ## Plantilla para futuras features
 
 ```markdown

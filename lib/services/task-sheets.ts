@@ -144,15 +144,31 @@ function classifyResult(value: string | undefined): SheetResult | "omitted" {
 }
 
 /**
- * Parse a timestamp string from the sheet (ISO 8601 or "YYYY-MM-DD HH:MM:SS").
- * Returns elapsed seconds or null when unparseable / non-positive.
+ * ms de un timestamp de planilla. Acepta ISO 8601 / "YYYY-MM-DD HH:MM:SS"
+ * (via new Date) y el formato del cliente "dd/mm/yyyy HH:MM:SS" (naive,
+ * construido en UTC para que la resta sea independiente del TZ del server).
+ */
+function parseTimestampMs(value: string): number {
+  const trimmed = value.trim()
+  const eu = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})[ T](\d{2}):(\d{2}):(\d{2})$/)
+  if (eu) {
+    const [, d, m, y, h, min, s] = eu.map(Number)
+    return Date.UTC(y, m - 1, d, h, min, s)
+  }
+  return new Date(trimmed.replace(" ", "T")).getTime()
+}
+
+/**
+ * Parse a timestamp string from the sheet (ISO 8601, "YYYY-MM-DD HH:MM:SS"
+ * or the client's "dd/mm/yyyy HH:MM:SS"). Returns elapsed seconds or null
+ * when unparseable / non-positive.
  */
 function parseElapsed(startStr: string | undefined, endStr: string | undefined): number | null {
   const start = (startStr ?? "").trim()
   const end = (endStr ?? "").trim()
   if (!start || !end) return null
-  const startMs = new Date(start).getTime()
-  const endMs = new Date(end).getTime()
+  const startMs = parseTimestampMs(start)
+  const endMs = parseTimestampMs(end)
   if (Number.isNaN(startMs) || Number.isNaN(endMs)) return null
   const seconds = Math.round((endMs - startMs) / 1000)
   return seconds > 0 ? seconds : null
@@ -161,12 +177,20 @@ function parseElapsed(startStr: string | undefined, endStr: string | undefined):
 /**
  * Normaliza un timestamp de la planilla a "YYYY-MM-DD HH:MM:SS". La planilla
  * ya entrega la hora local correcta (el desfase UTC-4 se resolvió del lado
- * de la hoja). Si el parseo falla, devuelve el original sin tocar.
+ * de la hoja). Acepta ISO 8601, "YYYY-MM-DD HH:MM:SS" y el formato del
+ * cliente "dd/mm/yyyy HH:MM:SS". Si el parseo falla, devuelve el original
+ * sin tocar.
  */
 function normalizeTimestamp(raw: string | undefined): string | null {
   if (!raw) return null
   const trimmed = raw.trim()
   if (!trimmed) return null
+  // dd/mm/yyyy HH:MM:SS (tag_dataset) → YYYY-MM-DD HH:MM:SS
+  const eu = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4}) (\d{2}):(\d{2}):(\d{2})$/)
+  if (eu) {
+    const [, d, m, y, h, min, s] = eu
+    return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")} ${h}:${min}:${s}`
+  }
   // Acepta ISO 8601 ("2025-08-09T05:08:08Z") o "YYYY-MM-DD HH:MM:SS"
   const d = new Date(trimmed.replace(" ", "T"))
   if (Number.isNaN(d.getTime())) return trimmed
@@ -384,13 +408,13 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
       // M6 usa "done"; 1688 (tageo de productos) usa "Completed".
       if (status !== "done" && status !== "completed") continue
       const date =
-        normalizeDate(cell(row, "FECHA", "TIM_DAY", "SEARCH_DATE"))
+        normalizeDate(cell(row, "FECHA", "TIM_DAY", "SEARCH_DATE", "DATE"))
       if (!date || !isISODate(date)) continue
 
       const memberDateKey = dateKeyOf(memberId, date)
       memberDateKeys.add(memberDateKey)
 
-      const result = classifyResult(cell(row, "FINAL_RESULT"))
+      const result = classifyResult(cell(row, "FINAL_RESULT", "DECISION"))
       // Omitted rows are duplicates the platform skipped: they don't register
       // in the dashboard at all (no hard match, no done, no detail row).
       if (result === "omitted") continue
@@ -410,10 +434,11 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
       const key = keyOf(memberId, date, result)
       counts.set(key, (counts.get(key) ?? 0) + 1)
 
-      // Elapsed time from TIMESTAMP_START / TIMESTAMP_END columns.
+      // Elapsed time from the timestamp columns (TIMESTAMP_START/END, or
+      // tag_dataset's Timestamp_Init/Timestamp_Finish).
       // The sheet already provides Argentina local time — no offset needed.
-      const rawTimestampStart = cell(row, "TIMESTAMP_START")
-      const rawTimestampEnd = cell(row, "TIMESTAMP_END")
+      const rawTimestampStart = cell(row, "TIMESTAMP_START", "TIMESTAMP_INIT")
+      const rawTimestampEnd = cell(row, "TIMESTAMP_END", "TIMESTAMP_FINISH")
       const timestampStart = normalizeTimestamp(rawTimestampStart)
       const timestampEnd = normalizeTimestamp(rawTimestampEnd)
       // Elapsed is a difference — unaffected by the offset.

@@ -94,18 +94,40 @@ describe("syncTaskSheet auto-match", () => {
     assert.equal((await listTaskSheetMembers(task.id)).length, 0)
   })
 
-  it("ignores homonyms of OTHER celulas (scope = creator's celula)", async () => {
+  it("auto-matches a single global match even when the member lives in ANOTHER celula", async () => {
     await seedUser("user-m6", "m6", "M6")
     await seedUser("user-shipping", "shipping", "Shipping")
-    // El homónimo vive en Shipping y SÍ está vinculado a la persona.
-    await insertMember("user-shipping", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    // El único member con ese canonical vive en Shipping (tareas generales:
+    // la planilla une a todos los supervisores → el match es global).
+    const shippingJuan = await insertMember("user-shipping", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
     const task = await insertTask("user-m6", { title: "T1", sheetUrl: SHEET_URL })
     stubSheetCsv(csvOf([doneRow("juan perez")]))
 
     const summary = await syncTaskSheet(task.id)
 
+    assert.equal(summary.autoMatchedLinks, 1)
+    assert.equal(summary.unmatchedUsers["juan perez"], undefined)
+    const links = await listTaskSheetMembers(task.id)
+    assert.equal(links.length, 1)
+    // El miembro vinculado es el de Shipping (único match global).
+    assert.equal(links[0].memberId, shippingJuan.id)
+  })
+
+  it("keeps the row unmatched when the same canonical exists in >1 celula (global ambiguity)", async () => {
+    await seedUser("user-m6", "m6", "M6")
+    await seedUser("user-shipping", "shipping", "Shipping")
+    // Mismo canonical en dos células (homónimos reales o persona en dos
+    // rosters): el match global es ambiguo → resolución manual, nunca
+    // auto-vincular.
+    await insertMember("user-m6", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    await insertMember("user-shipping", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const task = await insertTask("user-m6", { title: "T1", sheetUrl: SHEET_URL })
+    stubSheetCsv(csvOf([doneRow("juan.perez")]))
+
+    const summary = await syncTaskSheet(task.id)
+
     assert.equal(summary.autoMatchedLinks, 0)
-    assert.equal(summary.unmatchedUsers["juan perez"], 1)
+    assert.equal(summary.unmatchedUsers["juan.perez"], 1)
     assert.equal((await listTaskSheetMembers(task.id)).length, 0)
   })
 

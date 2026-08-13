@@ -135,6 +135,18 @@ export async function getMemberByPersonInCelula(personId: string, userId: string
 }
 
 /**
+ * Global auto-match lookup for shared/general tasks: the single member
+ * across ALL celulas linked to a person. Exactly 1 match → linked;
+ * 0 or >1 (homonyms in different celulas, or one person rostered by more
+ * than one supervisor) → undefined so the link falls to manual resolution.
+ */
+export async function getMemberByPersonGlobal(personId: string): Promise<StoredMember | undefined> {
+  const rows = await query<MemberRow>("SELECT * FROM members WHERE person_id = ?", [personId])
+  if (rows.length !== 1) return undefined
+  return toMember(rows[0])
+}
+
+/**
  * Re-links every member of a celula (user_id) to their global person by
  * normalized name — the same rule as the boot backfill, scoped to one
  * tenant. Called after member insert/update (name changes) so the person_id

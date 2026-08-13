@@ -28,7 +28,7 @@ import { SHEET_RESULTS } from "@/lib/domain/sheet"
 import { isISODate, todayISO } from "@/lib/domain/date"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, setTaskLastSyncedAt, setTaskSyncError } from "@/lib/db/repos/tasks"
-import { getMemberByPersonInCelula, listMembersGlobalWithPerson, type StoredMember } from "@/lib/db/repos/members"
+import { getMemberByPersonGlobal, listMembersGlobalWithPerson, type StoredMember } from "@/lib/db/repos/members"
 import { mutate } from "@/lib/db/query"
 import { normalizePersonName } from "@/lib/domain/person"
 import {
@@ -329,19 +329,20 @@ function emptyMemberCounts() {
  *
  *   1. normaliza el sheet_user → canonical de persona (mismo algoritmo que
  *      el backfill: fuente única de verdad)
- *   2. busca el member con person_id = canonical en la célula del creador
- *      (task.created_by)
- *   3. EXACTAMENTE 1 → devuelve el miembro (el índice parcial UNIQUE
- *      (person_id, user_id) garantiza ≤ 1); 0 → undefined (unmatched).
+ *   2. busca el member con person_id = canonical en TODAS las células
+ *      (tareas generales: la planilla une a todos los supervisores)
+ *   3. EXACTAMENTE 1 → devuelve el miembro; 0 o >1 → undefined (unmatched,
+ *      resolución manual).
  *
  * Homonym-safe por construcción: los homónimos de la MISMA célula tienen
  * person_id NULL (invariante de la migración 027), así que nunca son
- * candidatos; los homónimos de OTRAS células no cuentan (scope por célula).
+ * candidatos; un mismo canonical en varias células (homónimos entre
+ * células o una persona en dos rosters) resulta ambiguo → no auto-match.
  */
-async function autoMatchSheetUser(task: Task, sheetUser: string): Promise<StoredMember | undefined> {
+async function autoMatchSheetUser(sheetUser: string): Promise<StoredMember | undefined> {
   const canonical = normalizePersonName(sheetUser)
   if (!canonical) return undefined
-  return getMemberByPersonInCelula(canonical, task.createdBy)
+  return getMemberByPersonGlobal(canonical)
 }
 
 /**
@@ -415,11 +416,11 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
       const user = cell(row, "USER", "USER_ID")
       if (!user) continue
       // Alias manual (trim + lowercase) siempre gana; si no hay, auto-match
-      // por persona scoped a la célula del creador. El link auto-creado se
+      // por persona global (todas las células). El link auto-creado se
       // persiste (visible/editable en la UI) y se cachea para esta corrida.
       let memberId = aliasToMember.get(user.toLowerCase())
       if (!memberId) {
-        const auto = await autoMatchSheetUser(task, user)
+        const auto = await autoMatchSheetUser(user)
         if (auto) {
           memberId = auto.id
           aliasToMember.set(user.toLowerCase(), memberId)

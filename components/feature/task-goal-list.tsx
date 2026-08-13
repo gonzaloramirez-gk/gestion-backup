@@ -332,8 +332,16 @@ function GoalAccordion({ view, expanded, readOnly, isPending, onToggle, onEdit, 
                     <div className="min-w-0 flex-1 basis-40">
                       <p className="truncate text-sm font-medium text-foreground">{row.memberName}</p>
                       <p className="text-xs tabular-nums text-muted-foreground">
-                        {row.done} de {row.target} · hard {row.hardMatch} · soft {row.softMatch} · no_match{" "}
-                        {row.noMatch} · not_found {row.notFound}
+                        {row.done} de {row.target}
+                        {[
+                          ["hard", row.hardMatch],
+                          ["soft", row.softMatch],
+                          ["no_match", row.noMatch],
+                          ["not_found", row.notFound],
+                        ]
+                          .filter(([, n]) => (n as number) > 0)
+                          .map(([label, n]) => ` · ${label} ${n}`)
+                          .join("")}
                       </p>
                     </div>
                     <div className="flex min-w-32 flex-1 items-center gap-2">

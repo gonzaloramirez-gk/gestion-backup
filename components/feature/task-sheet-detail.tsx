@@ -284,7 +284,7 @@ function buildTimeline(
         type: "work",
         left,
         width,
-        tooltip: `${formatTimeHM(secondsToHM(block.startSec))} · ${block.count} tarea${block.count === 1 ? "" : "s"}`,
+        tooltip: `${secondsToHM(block.startSec)} → ${secondsToHM(block.endSec)} · ${block.count} tarea${block.count === 1 ? "" : "s"}`,
       })
     }
   }
@@ -319,6 +319,8 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   const [showHistory, setShowHistory] = useState(false)
   // Tooltip de la timeline de pausas: texto + centro del segmento hovereado.
   const [timelineTip, setTimelineTip] = useState<{ text: string; leftPct: number } | null>(null)
+  // Bache destacado (barra ↔ cards): key "from|to" del bache resaltado.
+  const [highlightedGap, setHighlightedGap] = useState<string | null>(null)
   // Filtro por célula (PM): client-side sobre el array de members — los
   // stats quedan keyed por member_id y no se re-consultan.
   const [celulaFilter, setCelulaFilter] = useState<string>("all")
@@ -916,29 +918,42 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                         ))}
                                       {segments
                                         .filter((s) => s.type === "gap")
-                                        .map((s, i) => (
-                                          <span
-                                            key={`gap-${i}`}
-                                            className="absolute inset-y-0"
-                                            style={{ left: `${s.left}%`, width: `${s.width}%` }}
-                                            onMouseEnter={() =>
-                                              setTimelineTip({
-                                                text: s.gap
-                                                  ? `${formatTimeHM(s.gap.from)} → ${formatTimeHM(s.gap.to)} · ${formatElapsed(s.gap.seconds)}`
-                                                  : "",
-                                                leftPct: s.left + s.width / 2,
-                                              })
-                                            }
-                                            onMouseLeave={() => setTimelineTip(null)}
-                                          >
+                                        .map((s, i) => {
+                                          const gapKey = s.gap ? `${s.gap.from}|${s.gap.to}` : null
+                                          return (
                                             <span
-                                              className={cn(
-                                                "absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full",
-                                                GAP_SEVERITY[s.severity ?? "micro"].barColor,
-                                              )}
-                                            />
-                                          </span>
-                                        ))}
+                                              key={`gap-${i}`}
+                                              className="absolute inset-y-0"
+                                              style={{ left: `${s.left}%`, width: `${s.width}%` }}
+                                              onMouseEnter={() => {
+                                                if (gapKey) setHighlightedGap(gapKey)
+                                                setTimelineTip({
+                                                  text: s.gap
+                                                    ? `${formatTimeHM(s.gap.from)} → ${formatTimeHM(s.gap.to)} · ${formatElapsed(s.gap.seconds)}`
+                                                    : "",
+                                                  leftPct: s.left + s.width / 2,
+                                                })
+                                              }}
+                                              onMouseLeave={() => {
+                                                setHighlightedGap(null)
+                                                setTimelineTip(null)
+                                              }}
+                                              onClick={() => {
+                                                if (!gapKey) return
+                                                document
+                                                  .getElementById(`gap-card-${gapKey}`)
+                                                  ?.scrollIntoView({ behavior: "smooth", block: "center" })
+                                              }}
+                                            >
+                                              <span
+                                                className={cn(
+                                                  "absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full",
+                                                  GAP_SEVERITY[s.severity ?? "micro"].barColor,
+                                                )}
+                                              />
+                                            </span>
+                                          )
+                                        })}
                                     </div>
                                     <div className="mt-1 flex justify-between text-[10px] tabular-nums text-muted-foreground">
                                       <span>{formatTimeHM(stat!.coverageStart!)}</span>
@@ -949,15 +964,26 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                   <div className="relative mt-2 h-3 w-full overflow-hidden rounded-full bg-green-500/40 dark:bg-green-400/40" />
                                 ) : null}
 
-                                {/* Individual gap cards — chronological order, all gaps */}
+                                {/* Individual gap cards — chronological order, all gaps.
+                                    Sincronizadas con la barra: hover/click en la barra resalta
+                                    y hace scroll a la card (key "from|to"). */}
                                 <div className="mt-3 space-y-1.5">
                                   {sortedDetails.map((gap) => {
                                     const severity = getGapSeverity(gap.seconds)
                                     const meta = GAP_SEVERITY[severity]
+                                    const gapKey = `${gap.from}|${gap.to}`
+                                    const highlighted = highlightedGap === gapKey
                                     return (
                                       <div
                                         key={`${gap.from}-${gap.to}`}
-                                        className={cn("flex items-center gap-3 rounded-lg px-3 py-2", meta.bg)}
+                                        id={`gap-card-${gapKey}`}
+                                        onMouseEnter={() => setHighlightedGap(gapKey)}
+                                        onMouseLeave={() => setHighlightedGap(null)}
+                                        className={cn(
+                                          "flex items-center gap-3 rounded-lg px-3 py-2 transition-all",
+                                          meta.bg,
+                                          highlighted && "ring-2 ring-foreground/40",
+                                        )}
                                       >
                                         <ClockIcon className={cn("size-3.5 shrink-0", meta.text)} aria-hidden />
                                         <span className="text-sm font-medium tabular-nums text-foreground">

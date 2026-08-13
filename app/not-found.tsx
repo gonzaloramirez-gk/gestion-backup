@@ -26,7 +26,7 @@ export default function NotFound() {
             La página o el miembro del equipo que buscás no existe —
             puede que se haya eliminado o el enlace sea incorrecto.
           </EmptyDescription>
-          <Button render={<Link href="/" />} className="mt-2">
+          <Button render={<Link href="/" />} nativeButton={false} className="mt-2">
             Volver al panel
           </Button>
         </EmptyContent>

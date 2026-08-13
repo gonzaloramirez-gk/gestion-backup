@@ -1,24 +1,35 @@
 "use client"
 
 /**
- * Access logs: who logged into /mis-tareas, when, from which IP and
- * location — translated to plain language. Server-first: the date picker
+ * Access logs: one card per person per day — the FIRST access is the
+ * headline; when there are more, a "Ver más" button opens a modal with
+ * every access of that person that day. Server-first: the date picker
  * navigates with ?date= on the CURRENT path and the server re-renders.
  */
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { CalendarDaysIcon, GlobeIcon, MonitorIcon, ShieldCheckIcon, UserRoundIcon } from "lucide-react"
+import { useState } from "react"
+import { CalendarDaysIcon, ChevronRightIcon, GlobeIcon, MonitorIcon, ShieldCheckIcon, UserRoundIcon } from "lucide-react"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Empty } from "@/components/ui/empty"
-import type { AccessLogEntry } from "@/lib/db/repos/login-logs"
+import type { AccessLogGroup } from "@/lib/db/repos/login-logs"
 import { todayISO } from "@/lib/domain/date"
 
 type AccessLogsProps = {
-  entries: AccessLogEntry[]
+  entries: AccessLogGroup[]
   /** ART date "YYYY-MM-DD" of the current filter, or null for history. */
   selectedDate: string | null
 }
@@ -33,9 +44,21 @@ function formatWhen(iso: string): string {
   })
 }
 
+/** Full timestamp for the modal rows (dd/mm, HH:MM). */
+function formatFull(iso: string): string {
+  const date = new Date(iso)
+  return date.toLocaleString("es-AR", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  })
+}
+
 export function AccessLogsSection({ entries, selectedDate }: AccessLogsProps) {
   const pathname = usePathname()
   const today = todayISO()
+  const [detail, setDetail] = useState<AccessLogGroup | null>(null)
 
   return (
     <AppleCard>
@@ -45,7 +68,7 @@ export function AccessLogsSection({ entries, selectedDate }: AccessLogsProps) {
           <AppleCardTitle>Logs de acceso</AppleCardTitle>
         </div>
         <AppleCardDescription>
-          Quién entró a "Mis tareas", a qué hora y desde dónde. La ubicación se resuelve por IP cuando es posible.
+          Quién entró a "Mis tareas" y a qué hora — se muestra la primera entrada del día por persona.
         </AppleCardDescription>
       </AppleCardHeader>
 
@@ -92,35 +115,92 @@ export function AccessLogsSection({ entries, selectedDate }: AccessLogsProps) {
       {entries.length === 0 ? (
         <Empty>Sin accesos registrados{selectedDate ? " para el día seleccionado" : " todavía"}.</Empty>
       ) : (
-        <ul className="divide-y divide-foreground/5">
-          {entries.map((log) => (
-            <li key={log.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-3 text-sm sm:px-3">
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground/5 text-foreground">
+        <ul className="grid gap-3 sm:grid-cols-2">
+          {entries.map((group) => (
+            <li
+              key={group.personId ?? group.email}
+              className="flex items-center gap-3 rounded-2xl border border-foreground/10 bg-card p-3.5 shadow-sm"
+            >
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-foreground/5 text-foreground">
                 <UserRoundIcon className="size-4" aria-hidden />
               </span>
               <div className="min-w-0 flex-1">
-                <p className="truncate font-medium text-foreground">
-                  {log.personName ?? log.email}
-                  {!log.matched ? (
+                <p className="truncate text-sm font-medium text-foreground">
+                  {group.personName ?? group.email}
+                  {!group.matched ? (
                     <Badge variant="outline" className="ml-2 border-amber-500/40 text-amber-600 dark:text-amber-400">
                       sin emparejar
                     </Badge>
                   ) : null}
                 </p>
-                <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                <p className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
                   <span className="inline-flex items-center gap-1 tabular-nums">
-                    <MonitorIcon className="size-3" aria-hidden /> {formatWhen(log.loggedInAt)}
+                    <MonitorIcon className="size-3" aria-hidden /> {formatWhen(group.first.loggedInAt)}
                   </span>
                   <span className="inline-flex items-center gap-1 tabular-nums">
                     <GlobeIcon className="size-3" aria-hidden />
-                    {log.location ?? log.ip ?? "sin IP"}
+                    {group.first.location ?? group.first.ip ?? "sin IP"}
                   </span>
                 </p>
               </div>
+
+              {group.total > 1 ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setDetail(group)}
+                  className="shrink-0 gap-1 text-xs"
+                >
+                  Ver más ({group.total})
+                  <ChevronRightIcon className="size-3" aria-hidden />
+                </Button>
+              ) : null}
             </li>
           ))}
         </ul>
       )}
+
+      {/* Modal: todos los accesos de la persona ese día */}
+      <Dialog open={detail !== null} onOpenChange={(open) => !open && setDetail(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              Accesos de {detail?.personName ?? detail?.email ?? "esta persona"}
+            </DialogTitle>
+            <DialogDescription>
+              {detail?.total} entrada{detail?.total === 1 ? "" : "s"} en el día
+              {selectedDate ? ` (${selectedDate})` : ""}. La primera es la que ves en la tarjeta.
+            </DialogDescription>
+          </DialogHeader>
+
+          {detail ? (
+            <ul className="max-h-72 space-y-2 overflow-y-auto">
+              {detail.entries.map((entry) => (
+                <li
+                  key={entry.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-muted/40 px-3 py-2 text-sm"
+                >
+                  <span className="inline-flex items-center gap-1.5 tabular-nums text-foreground">
+                    <MonitorIcon className="size-3.5 text-muted-foreground" aria-hidden />
+                    {formatFull(entry.loggedInAt)}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-xs tabular-nums text-muted-foreground">
+                    <GlobeIcon className="size-3.5" aria-hidden />
+                    {entry.location ?? entry.ip ?? "sin IP"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDetail(null)}>
+              Cerrar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </AppleCard>
   )
 }

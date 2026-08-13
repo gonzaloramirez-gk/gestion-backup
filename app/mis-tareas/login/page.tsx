@@ -28,7 +28,7 @@ export default async function MisTareasLoginPage() {
           </AppleCardDescription>
         </AppleCardHeader>
 
-        <Button render={<a href="/api/auth/google" />} size="lg" className="w-full">
+        <Button render={<a href="/api/auth/google" />} nativeButton={false} size="lg" className="w-full">
           <LogInIcon className="size-4" aria-hidden />
           Continuar con Google
         </Button>

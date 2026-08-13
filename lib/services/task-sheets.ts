@@ -799,7 +799,7 @@ function buildTaskWindows(rows: TaskSheetRow[]): Map<string, Map<string, TaskWin
   return result
 }
 
-export async function getTaskSheetView(viewer: SheetViewer, taskId: string): Promise<TaskSheetView> {
+export async function getTaskSheetView(viewer: SheetViewer, taskId: string, celula?: string | null): Promise<TaskSheetView> {
   const task = await getTaskById(taskId)
   if (!task) throw new Error("Tarea no encontrada.")
   if (!task.sheetUrl) throw new Error("La tarea no tiene hoja vinculada.")
@@ -814,10 +814,12 @@ export async function getTaskSheetView(viewer: SheetViewer, taskId: string): Pro
   // la PM ve todos los links — incluso huérfanos (member borrado → fallback
   // "Miembro eliminado", útil para higiene de datos). Stats/gaps/windows se
   // construyen SOLO sobre los visibleIds; el roster vacío es un empty state
-  // válido, no un error.
+  // válido, no un error. `celula` (opcional) recorta a los usuarios de una
+  // célula puntual.
   const visibleIds = new Set<string>()
   for (const member of globalMembers) {
     if (viewer.role === "supervisor" && member.userId !== viewer.id) continue
+    if (celula && member.celula !== celula) continue
     visibleIds.add(member.id)
   }
 

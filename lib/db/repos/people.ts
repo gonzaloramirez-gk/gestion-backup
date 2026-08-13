@@ -120,6 +120,11 @@ export type CelulaPerson = {
   email: string | null
 }
 
+/** Set (or clear) the corporate Google email of a person (member form). */
+export async function setPersonEmail(personId: string, email: string | null): Promise<void> {
+  await mutate("UPDATE people SET google_email = ? WHERE id = ?", [email, personId])
+}
+
 /**
  * People linked to active members of a celula (users.celula), via
  * members.person_id — the "assign to all" universe (design D9). Takes the

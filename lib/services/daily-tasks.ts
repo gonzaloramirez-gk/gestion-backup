@@ -76,55 +76,6 @@ export async function deleteBankTaskForUser(userId: string, id: string): Promise
 }
 
 // ---------------------------------------------------------------------------
-// Broken-link detection (spec 2.2 — warning, never blocking)
-// ---------------------------------------------------------------------------
-
-export type LinkHealth = "ok" | "malformed" | "unreachable" | "unknown"
-
-const linkHealthCache = new Map<string, { status: LinkHealth; at: number }>()
-const LINK_CACHE_TTL_MS = 60 * 60 * 1000
-
-/**
- * Best-effort link health: "malformed" when the URL cannot be parsed,
- * "unreachable" when the GET does not answer 2xx (per-URL cache, 3s
- * timeout), "unknown" when the check is skipped (non-http(s) or lookup
- * failure). `fetchFn` is injectable for offline tests.
- */
-export async function checkLinkHealth(
-  link: string,
-  fetchFn: typeof fetch = fetch,
-): Promise<LinkHealth> {
-  const cached = linkHealthCache.get(link)
-  if (cached && Date.now() - cached.at < LINK_CACHE_TTL_MS) return cached.status
-
-  let url: URL
-  try {
-    url = new URL(link)
-  } catch {
-    linkHealthCache.set(link, { status: "malformed", at: Date.now() })
-    return "malformed"
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    linkHealthCache.set(link, { status: "unknown", at: Date.now() })
-    return "unknown"
-  }
-
-  try {
-    const response = await fetchFn(url, {
-      method: "HEAD",
-      redirect: "follow",
-      signal: AbortSignal.timeout(3000),
-    })
-    const status: LinkHealth = response.ok ? "ok" : "unreachable"
-    linkHealthCache.set(link, { status, at: Date.now() })
-    return status
-  } catch {
-    linkHealthCache.set(link, { status: "unreachable", at: Date.now() })
-    return "unreachable"
-  }
-}
-
-// ---------------------------------------------------------------------------
 // Assignments
 // ---------------------------------------------------------------------------
 
@@ -216,7 +167,6 @@ export type AssignmentSummary = {
   taskLink: string
   /** ⚠ current bank link differs from the snapshot the person opens. */
   linkChanged: boolean
-  linkHealth: LinkHealth
   /** Earliest open (ART); null = never opened. */
   firstOpenedAt: string | null
   opens: number
@@ -246,19 +196,9 @@ export async function buildSummary(assignDate: string): Promise<DaySummary> {
     linkSnapshot: a.linkSnapshot,
     taskLink: a.taskLink,
     linkChanged: a.linkSnapshot !== a.taskLink,
-    linkHealth: "unknown",
     firstOpenedAt: trackingByAssignment.get(a.id)?.firstOpenedAt ?? null,
     opens: trackingByAssignment.get(a.id)?.opens ?? 0,
   }))
-
-  // Link health is best-effort and independent per row — resolved lazily
-  // and in parallel, cached per URL afterwards. "unknown" stays when the
-  // lookup fails; the UI never blocks on it.
-  await Promise.all(
-    rows.map(async (row) => {
-      row.linkHealth = await checkLinkHealth(row.linkSnapshot)
-    }),
-  )
 
   return {
     assignDate,

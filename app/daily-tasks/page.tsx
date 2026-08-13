@@ -1,19 +1,15 @@
 import { PageHeader } from "@/components/layout/page-header"
-import { DailyTaskAssign } from "@/components/feature/daily-task-assign"
-import { DailyTaskBank } from "@/components/feature/daily-task-bank"
+import { DailyTasksClient } from "@/components/feature/daily-tasks-client"
 import { DailyTaskPmView } from "@/components/feature/daily-task-pm-view"
-import { DailyTaskSummarySection } from "@/components/feature/daily-task-summary"
 import { requireAuth } from "@/lib/auth-guard"
 import { getUserById } from "@/lib/db/repos/users"
 import { listCelulas, listPersonsByCelula } from "@/lib/db/repos/people"
 import {
   buildSummary,
   celulaByPersonIndex,
-  checkLinkHealth,
   listBankTasks,
 } from "@/lib/services/daily-tasks"
 import { todayISO } from "@/lib/domain/date"
-import type { LinkHealth } from "@/lib/services/daily-tasks"
 
 export const metadata = {
   title: "Tareas diarias",
@@ -51,28 +47,13 @@ export default async function DailyTasksPage() {
     ),
   ])
 
-  // Best-effort link health per bank row (spec 2.2) — cached per URL.
-  const healthEntries = await Promise.all(
-    bankTasks.map(async (task) => [task.id, await checkLinkHealth(task.link)] as const),
-  )
-  const linkHealth: Record<string, LinkHealth> = Object.fromEntries(healthEntries)
-
   return (
-    <div className="space-y-6">
-      <PageHeader
-        eyebrow="Operación"
-        title="Tareas diarias"
-        description="Asigná tareas por día, seguí el resumen de aperturas y administrá el banco compartido."
-      />
-
-      <DailyTaskAssign
-        tasks={bankTasks}
-        celulas={celulas}
-        peopleByCelula={peopleByCelula}
-        defaultCelula={user?.celula ?? null}
-      />
-      <DailyTaskSummarySection initialSummary={initialSummary} />
-      <DailyTaskBank tasks={bankTasks} linkHealth={linkHealth} />
-    </div>
+    <DailyTasksClient
+      initialSummary={initialSummary}
+      bankTasks={bankTasks}
+      celulas={celulas}
+      peopleByCelula={peopleByCelula}
+      defaultCelula={user?.celula ?? null}
+    />
   )
 }

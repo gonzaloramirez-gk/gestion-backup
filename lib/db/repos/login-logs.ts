@@ -77,36 +77,77 @@ export type AccessLogEntry = LoginLog & {
 }
 
 /**
- * Access logs for the supervisor UI: every login (matched or not) with the
- * person's display name, for one ART day or the whole history.
+ * One person's access log for a day: the FIRST entry (the one the UI shows)
+ * plus every other entry and the total count.
+ */
+export type AccessLogGroup = {
+  personId: string | null
+  personName: string | null
+  email: string
+  matched: boolean
+  /** First (earliest) access of the day — what the card shows. */
+  first: AccessLogEntry
+  /** All accesses of the day, ascending. */
+  entries: AccessLogEntry[]
+  total: number
+}
+
+/**
+ * Access logs for the supervisor UI, grouped by person per ART day: the
+ * first entry of the day is the headline, the rest are available for a
+ * detail modal. "Sin emparejar" logins (personId null) group by email.
  *
  * `date` is an ART date "YYYY-MM-DD": logged_in_at is UTC, so the day
  * boundary is 12:00 UTC (09:00 ART + 3h offset) — matches the session
  * expiry rule in lib/domain/date.ts.
  */
-export async function listAccessLogs(options: { date?: string; limit?: number } = {}): Promise<AccessLogEntry[]> {
-  const { date, limit = 100 } = options
-  if (date) {
-    const rows = await query<LoginLogRow & { person_name: string | null }>(
-      `SELECT l.*, p.display_name AS person_name
-       FROM login_logs l
-       LEFT JOIN people p ON p.id = l.person_id
-       WHERE l.logged_in_at >= ? AND l.logged_in_at < ?
-       ORDER BY l.logged_in_at DESC
-       LIMIT ?`,
-      [`${date}T12:00:00.000Z`, `${addDaysUTC(date, 1)}T12:00:00.000Z`, limit],
-    )
-    return rows.map((row) => ({ ...toLoginLog(row), personName: row.person_name }))
+export async function listAccessLogs(options: { date?: string; limit?: number } = {}): Promise<AccessLogGroup[]> {
+  const { date, limit = 200 } = options
+  const rows = date
+    ? await query<LoginLogRow & { person_name: string | null }>(
+        `SELECT l.*, p.display_name AS person_name
+         FROM login_logs l
+         LEFT JOIN people p ON p.id = l.person_id
+         WHERE l.logged_in_at >= ? AND l.logged_in_at < ?
+         ORDER BY l.logged_in_at ASC
+         LIMIT ?`,
+        [`${date}T12:00:00.000Z`, `${addDaysUTC(date, 1)}T12:00:00.000Z`, limit],
+      )
+    : await query<LoginLogRow & { person_name: string | null }>(
+        `SELECT l.*, p.display_name AS person_name
+         FROM login_logs l
+         LEFT JOIN people p ON p.id = l.person_id
+         ORDER BY l.logged_in_at ASC
+         LIMIT ?`,
+        [limit],
+      )
+
+  // Group by (personId, ART day). personId null (unmatched) groups by email.
+  const byKey = new Map<string, AccessLogEntry[]>()
+  for (const row of rows) {
+    const entry: AccessLogEntry = { ...toLoginLog(row), personName: row.person_name }
+    const key = entry.personId ?? `email:${entry.email.toLowerCase()}`
+    const list = byKey.get(key)
+    if (list) list.push(entry)
+    else byKey.set(key, [entry])
   }
-  const rows = await query<LoginLogRow & { person_name: string | null }>(
-    `SELECT l.*, p.display_name AS person_name
-     FROM login_logs l
-     LEFT JOIN people p ON p.id = l.person_id
-     ORDER BY l.logged_in_at DESC
-     LIMIT ?`,
-    [limit],
-  )
-  return rows.map((row) => ({ ...toLoginLog(row), personName: row.person_name }))
+
+  const groups: AccessLogGroup[] = []
+  for (const entries of byKey.values()) {
+    // Ascending already; first = earliest of the day.
+    const first = entries[0]
+    groups.push({
+      personId: first.personId,
+      personName: first.personName,
+      email: first.email,
+      matched: first.matched,
+      first,
+      entries,
+      total: entries.length,
+    })
+  }
+  // Most recent activity first.
+  return groups.sort((a, b) => b.first.loggedInAt.localeCompare(a.first.loggedInAt))
 }
 
 /** "YYYY-MM-DD" + 1 day, naive arithmetic on the string (no TZ pitfalls). */

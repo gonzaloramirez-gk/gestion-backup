@@ -1,13 +1,12 @@
 /**
  * Tracking summary — spec 4.2: derived plain-language status (first open,
- * open count, "N sin abrir de M"), snapshot-vs-bank ⚠ detection, and
- * best-effort link health (malformed URL pure; non-200 via injected fetch).
+ * open count, "N sin abrir de M"), and snapshot-vs-bank ⚠ detection.
  */
 import { beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import type { Client } from "@libsql/client"
 
-import { assignTasks, buildSummary, checkLinkHealth } from "@/lib/services/daily-tasks"
+import { assignTasks, buildSummary } from "@/lib/services/daily-tasks"
 import { recordOpen } from "@/lib/db/repos/task-open-events"
 import { createBankTaskForUser } from "@/lib/services/daily-tasks"
 import { updateBankTask } from "@/lib/db/repos/task-bank"
@@ -153,30 +152,5 @@ describe("assignTasks service (snapshot + scope)", () => {
 
     await assert.rejects(() => assignTasks("user-a", { taskId: task.id, personIds: ["juan.perez"], assignDate: "12/08/2026" }), /fecha/)
     await assert.rejects(() => assignTasks("user-a", { taskId: task.id, personIds: [], assignDate: DATE }), /persona/)
-  })
-})
-
-describe("checkLinkHealth (spec 2.2 — warning, never blocking)", () => {
-  it("flags malformed URLs without any network call", async () => {
-    assert.equal(await checkLinkHealth("not a url"), "malformed")
-    assert.equal(await checkLinkHealth(""), "malformed")
-    assert.equal(await checkLinkHealth("javascript:alert(1)"), "unknown") // non-http(s): skipped
-  })
-
-  it("flags non-2xx responses as unreachable (injected fetch)", async () => {
-    const fetch404 = async () => new Response("Not Found", { status: 404 })
-    assert.equal(await checkLinkHealth("https://example.com/broken", fetch404 as typeof fetch), "unreachable")
-  })
-
-  it("accepts 2xx responses (injected fetch)", async () => {
-    const fetch200 = async () => new Response("OK", { status: 200 })
-    assert.equal(await checkLinkHealth("https://example.com/ok", fetch200 as typeof fetch), "ok")
-  })
-
-  it("treats network failures as unreachable without throwing", async () => {
-    const fetchThrows = async () => {
-      throw new Error("ECONNREFUSED")
-    }
-    assert.equal(await checkLinkHealth("https://example.com/down", fetchThrows as typeof fetch), "unreachable")
   })
 })

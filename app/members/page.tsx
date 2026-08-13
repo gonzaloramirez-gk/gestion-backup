@@ -14,6 +14,8 @@ import {
 } from "@/components/ui/empty"
 import { getMembers } from "@/lib/services/members"
 import { getMemberTrackingSummaries } from "@/lib/services/tracking"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { getPersonById } from "@/lib/db/repos/people"
 import { requireAuth } from "@/lib/auth-guard"
 
 export const metadata = {
@@ -27,6 +29,16 @@ export default async function MembersPage() {
   const userId = await requireAuth()
   const members = await getMembers(userId)
   const summaries = await getMemberTrackingSummaries(userId, members)
+
+  // Corporate email per member (from the linked person) for the edit form.
+  const globalMembers = await listMembersGlobalWithPerson()
+  const emailsByMember: Record<string, string | null> = {}
+  for (const gm of globalMembers) {
+    if (gm.userId === userId && gm.personId) {
+      const person = await getPersonById(gm.personId)
+      emailsByMember[gm.id] = person?.googleEmail ?? null
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -61,7 +73,7 @@ export default async function MembersPage() {
               </EmptyContent>
             </Empty>
           ) : (
-            <MemberList summaries={summaries} />
+            <MemberList summaries={summaries} emailsByMember={emailsByMember} />
           )}
         </AppleCard>
       </section>

@@ -38,14 +38,17 @@ const COLOR_OPTIONS = [
 type MemberFormProps = {
   mode: "create" | "edit"
   member?: Member
+  /** Corporate email (google_email of the linked person), for edit. */
+  email?: string | null
   onDone?: () => void
 }
 
 /**
  * Member create/edit form (member CRUD). Create mode shows a collapsed card
  * with an "Agregar miembro" toggle; edit mode renders the fields directly.
+ * The corporate email is persisted on the linked person (OAuth match).
  */
-export function MemberForm({ mode, member, onDone }: MemberFormProps) {
+export function MemberForm({ mode, member, email = null, onDone }: MemberFormProps) {
   const [open, setOpen] = useState(mode === "edit")
   const [isPending, startTransition] = useTransition()
   const formRef = useRef<HTMLFormElement>(null)
@@ -58,6 +61,7 @@ export function MemberForm({ mode, member, onDone }: MemberFormProps) {
       joinedAt: String(formData.get("joinedAt") ?? todayISO()),
       displayColor: String(formData.get("displayColor") ?? "") || undefined,
       notes: String(formData.get("notes") ?? "") || undefined,
+      email: String(formData.get("email") ?? "").trim() || null,
     }
 
     startTransition(async () => {
@@ -91,6 +95,7 @@ export function MemberForm({ mode, member, onDone }: MemberFormProps) {
 
   const nameId = `member-name-${mode}`
   const roleId = `member-role-${mode}`
+  const emailId = `member-email-${mode}`
   const statusId = `member-status-${mode}`
   const joinedId = `member-joined-${mode}`
   const colorId = `member-color-${mode}`
@@ -114,9 +119,20 @@ export function MemberForm({ mode, member, onDone }: MemberFormProps) {
         <Input
           id={roleId}
           name="role"
-          required
           defaultValue={member?.role}
           placeholder="ej. Frontend, Diseño, QA…"
+        />
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={emailId}>Email corporativo</Label>
+        <Input
+          id={emailId}
+          name="email"
+          type="email"
+          defaultValue={email ?? ""}
+          placeholder="nombre.apellido@grupokelsoft.com"
+          autoComplete="off"
         />
       </div>
 

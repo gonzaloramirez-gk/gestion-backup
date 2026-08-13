@@ -34,12 +34,15 @@ export function DailyTaskAssign({
   peopleByCelula,
   defaultCelula,
   canEdit = true,
+  onAssigned,
 }: {
   tasks: BankTask[]
   celulas: string[]
   peopleByCelula: Record<string, CelulaPerson[]>
   defaultCelula: string | null
   canEdit?: boolean
+  /** Fired after a successful assignment so the summary can refresh. */
+  onAssigned?: () => void
 }) {
   const [celula, setCelula] = useState(defaultCelula ?? celulas[0] ?? "")
   const [taskId, setTaskId] = useState(tasks[0]?.id ?? "")
@@ -72,6 +75,7 @@ export function DailyTaskAssign({
             description:
               result.data.skipped > 0 ? `${result.data.skipped} ya estaban asignadas y se omitieron` : undefined,
           })
+          onAssigned?.()
         }
       } else {
         toast.error(result.error)

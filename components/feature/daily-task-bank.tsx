@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, useTransition } from "react"
-import { ExternalLinkIcon, Loader2Icon, PencilIcon, PlusIcon, ShieldIcon, TriangleAlertIcon, Trash2Icon, UsersIcon } from "lucide-react"
+import { ExternalLinkIcon, Loader2Icon, PencilIcon, PlusIcon, ShieldIcon, Trash2Icon, UsersIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
@@ -30,7 +30,6 @@ import {
 import { Textarea } from "@/components/ui/textarea"
 import { createBankTaskAction, deleteBankTaskAction, updateBankTaskAction } from "@/lib/actions/daily-tasks"
 import type { BankTask } from "@/lib/db/repos/task-bank"
-import type { LinkHealth } from "@/lib/services/daily-tasks"
 import { cn } from "@/lib/utils"
 
 type BankFormState = {
@@ -42,17 +41,6 @@ type BankFormState = {
 
 const EMPTY_FORM: BankFormState = { title: "", link: "", description: "", scope: "shared" }
 
-function healthLabel(health: LinkHealth): string {
-  switch (health) {
-    case "malformed":
-      return "El link no es una URL válida"
-    case "unreachable":
-      return "El link no responde (¿URL rota?)"
-    default:
-      return ""
-  }
-}
-
 /**
  * Banco de tareas diarias — tabla + diálogo de alta/edición con toggle de
  * alcance (shared: cualquier supervisor; private: solo el creador). El
@@ -60,11 +48,9 @@ function healthLabel(health: LinkHealth): string {
  */
 export function DailyTaskBank({
   tasks,
-  linkHealth = {},
   canEdit = true,
 }: {
   tasks: BankTask[]
-  linkHealth?: Record<string, LinkHealth>
   canEdit?: boolean
 }) {
   const [isPending, startTransition] = useTransition()
@@ -161,8 +147,6 @@ export function DailyTaskBank({
       ) : (
         <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {tasks.map((task) => {
-            const health = linkHealth[task.id] ?? "unknown"
-            const healthText = healthLabel(health)
             return (
               <li
                 key={task.id}
@@ -191,13 +175,6 @@ export function DailyTaskBank({
                 {task.description ? (
                   <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
                     {task.description}
-                  </p>
-                ) : null}
-
-                {healthText ? (
-                  <p className="flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400">
-                    <TriangleAlertIcon className="size-3 shrink-0" aria-hidden />
-                    {healthText}
                   </p>
                 ) : null}
 

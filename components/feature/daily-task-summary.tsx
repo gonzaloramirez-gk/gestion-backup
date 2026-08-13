@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useTransition } from "react"
+import { useEffect, useMemo, useState, useTransition } from "react"
 import { CheckCircle2Icon, CircleIcon, ExternalLinkIcon, Loader2Icon, TriangleAlertIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -8,6 +8,13 @@ import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { getDaySummaryAction } from "@/lib/actions/daily-tasks"
 import { toArgTime, toArgDate, todayISO } from "@/lib/domain/date"
 import type { DaySummary } from "@/lib/services/daily-tasks"
@@ -31,19 +38,96 @@ function UnopenedBadge({ summary }: { summary: DaySummary }) {
 }
 
 /**
- * Resumen en lenguaje simple del día (spec 4.2): por asignación
- * "Abrió a las HH:MM" / "No la abrió", conteo de aperturas, y ⚠ cuando el
- * link del banco cambió respecto del snapshot que la persona ve.
+ * Resumen en lenguaje simple del día: por asignación "Abrió a las HH:MM" /
+ * "No la abrió", conteo de aperturas, y ⚠ cuando el link del banco cambió
+ * respecto del snapshot que la persona ve. Filtro por persona + dos
+ * columnas (una persona por lado).
  */
 export function DailyTaskSummary({ summary }: { summary: DaySummary }) {
+  const [filter, setFilter] = useState<string>("all")
+
+  const people = useMemo(() => {
+    const seen = new Map<string, string>()
+    for (const row of summary.assignments) {
+      if (!seen.has(row.personId)) seen.set(row.personId, row.personName)
+    }
+    return [...seen.entries()].sort((a, b) => a[1].localeCompare(b[1]))
+  }, [summary.assignments])
+
+  const visible = filter === "all" ? summary.assignments : summary.assignments.filter((r) => r.personId === filter)
+
+  // Split into two columns by person: left column gets the first half of
+  // the people, right column the second half. Each column lists that
+  // person's assignments as a small card.
+  const leftPeople = filter === "all" ? people.slice(0, Math.ceil(people.length / 2)) : people
+  const rightPeople = filter === "all" ? people.slice(Math.ceil(people.length / 2)) : []
+
+  function PersonColumn({ entries }: { entries: Array<[string, string]> }) {
+    if (entries.length === 0) return null
+    return (
+      <div className="space-y-4">
+        {entries.map(([personId, personName]) => {
+          const rows = visible.filter((r) => r.personId === personId)
+          return (
+            <div key={personId} className="rounded-2xl border border-foreground/10 bg-card p-4">
+              <p className="mb-2 text-sm font-semibold text-foreground">{personName}</p>
+              <ul className="space-y-2">
+                {rows.map((row) => {
+                  const opened = row.firstOpenedAt !== null
+                  return (
+                    <li key={row.assignmentId} className="flex flex-wrap items-center gap-2">
+                      {opened ? (
+                        <CheckCircle2Icon className="size-4 shrink-0 text-green-700 dark:text-green-400" aria-hidden />
+                      ) : (
+                        <CircleIcon className="size-4 shrink-0 text-muted-foreground/40" aria-hidden />
+                      )}
+                      <span className="min-w-0 flex-1 truncate text-sm text-foreground">{row.taskTitle}</span>
+                      {opened ? (
+                        <Badge variant="outline" className="bg-green-500/10 text-green-700 dark:bg-green-400/15 dark:text-green-300">
+                          Abrió a las {toArgTime(new Date(row.firstOpenedAt!))}
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="bg-muted text-muted-foreground">
+                          No la abrió
+                        </Badge>
+                      )}
+                      <span className="text-xs tabular-nums text-muted-foreground">
+                        {row.opens} apertura{row.opens === 1 ? "" : "s"}
+                      </span>
+                      {row.linkChanged ? (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-400/15 dark:text-amber-300"
+                          title="El link del banco cambió después de asignar: la persona sigue viendo el original."
+                        >
+                          <TriangleAlertIcon className="size-3" aria-hidden />
+                          link cambiado
+                        </span>
+                      ) : null}
+                      <a
+                        href={row.linkSnapshot}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                      >
+                        <ExternalLinkIcon className="size-3" aria-hidden />
+                        Abrir
+                      </a>
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+
   return (
     <AppleCard>
       <AppleCardHeader>
         <div>
           <AppleCardTitle>Resumen del día · {toArgDate(`${summary.assignDate}T12:00:00`)}</AppleCardTitle>
-          <AppleCardDescription>
-            Tracking pasivo: cada clic en la tarjeta registra una apertura. No hay estados manuales.
-          </AppleCardDescription>
         </div>
         <UnopenedBadge summary={summary} />
       </AppleCardHeader>
@@ -53,61 +137,31 @@ export function DailyTaskSummary({ summary }: { summary: DaySummary }) {
           Sin asignaciones para esta fecha.
         </p>
       ) : (
-        <ul className="divide-y divide-foreground/5">
-          {summary.assignments.map((row) => {
-            const opened = row.firstOpenedAt !== null
-            return (
-              <li key={row.assignmentId} className="flex flex-wrap items-center gap-3 py-3">
-                {opened ? (
-                  <CheckCircle2Icon className="size-5 shrink-0 text-green-700 dark:text-green-400" aria-hidden />
-                ) : (
-                  <CircleIcon className="size-5 shrink-0 text-muted-foreground/40" aria-hidden />
-                )}
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Label htmlFor="summary-person" className="text-xs text-muted-foreground">
+              Filtrar por usuario
+            </Label>
+            <Select value={filter} onValueChange={(value) => setFilter(value ?? "all")} items={[{ value: "all", label: "Todos" }, ...people.map(([id, name]) => ({ value: id, label: name }))]}>
+              <SelectTrigger id="summary-person" aria-label="Filtrar por usuario" className="w-56">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Todos</SelectItem>
+                {people.map(([id, name]) => (
+                  <SelectItem key={id} value={id}>
+                    {name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
 
-                <div className="min-w-0 flex-1 basis-44">
-                  <p className="truncate text-sm font-medium text-foreground">{row.personName}</p>
-                  <p className="truncate text-xs text-muted-foreground">{row.taskTitle}</p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {opened ? (
-                    <Badge variant="outline" className="bg-green-500/10 text-green-700 dark:bg-green-400/15 dark:text-green-300">
-                      Abrió a las {toArgTime(new Date(row.firstOpenedAt!))}
-                    </Badge>
-                  ) : (
-                    <Badge variant="outline" className="bg-muted text-muted-foreground">
-                      No la abrió
-                    </Badge>
-                  )}
-                  <span className="text-xs tabular-nums text-muted-foreground">
-                    {row.opens} apertura{row.opens === 1 ? "" : "s"}
-                  </span>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-2">
-                  {row.linkChanged ? (
-                    <span
-                      className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-400/15 dark:text-amber-300"
-                      title="El link del banco cambió después de asignar: la persona sigue viendo el original."
-                    >
-                      <TriangleAlertIcon className="size-3" aria-hidden />
-                      link cambiado
-                    </span>
-                  ) : null}
-                  <a
-                    href={row.linkSnapshot}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
-                  >
-                    <ExternalLinkIcon className="size-3" aria-hidden />
-                    Abrir
-                  </a>
-                </div>
-              </li>
-            )
-          })}
-        </ul>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <PersonColumn entries={leftPeople} />
+            <PersonColumn entries={rightPeople} />
+          </div>
+        </div>
       )}
     </AppleCard>
   )
@@ -121,9 +175,12 @@ export function DailyTaskSummary({ summary }: { summary: DaySummary }) {
 export function DailyTaskSummarySection({
   initialSummary,
   onSummaryChange,
+  refreshKey = 0,
 }: {
   initialSummary: DaySummary
   onSummaryChange?: (summary: DaySummary) => void
+  /** Bump to reload the current date's summary (after an assignment). */
+  refreshKey?: number
 }) {
   const [date, setDate] = useState(initialSummary.assignDate || todayISO())
   const [summary, setSummary] = useState(initialSummary)
@@ -142,6 +199,12 @@ export function DailyTaskSummarySection({
       }
     })
   }
+
+  // External refresh trigger (e.g. after assigning a task).
+  useEffect(() => {
+    if (refreshKey > 0) load(date)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshKey])
 
   return (
     <div className="space-y-3">

@@ -24,18 +24,20 @@ import {
 } from "@/components/ui/alert-dialog"
 import { deactivateMemberAction, updateMemberAction } from "@/lib/actions/members"
 import type { Member } from "@/lib/domain"
-import { MemberForm } from "@/components/feature/member-form"
 
 type MemberActionsProps = {
   member: Member
+  /** Lift "edit" to the list so the form replaces the whole row. Optional:
+   *  when absent (member detail), the edit item is hidden. */
+  onEdit?: () => void
 }
 
 /**
- * Per-member actions: edit (inline form), deactivate/reactivate with a
- * confirmation dialog. Deactivation keeps the member's history intact.
+ * Per-member actions: edit (delegated to the list-level form), deactivate/
+ * reactivate with a confirmation dialog. Deactivation keeps the member's
+ * history intact.
  */
-export function MemberActions({ member }: MemberActionsProps) {
-  const [editing, setEditing] = useState(false)
+export function MemberActions({ member, onEdit }: MemberActionsProps) {
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
 
@@ -73,10 +75,12 @@ export function MemberActions({ member }: MemberActionsProps) {
           }
         />
         <DropdownMenuContent align="end">
-          <DropdownMenuItem onClick={() => setEditing(true)}>
-            <PencilIcon aria-hidden />
-            Editar
-          </DropdownMenuItem>
+          {onEdit ? (
+            <DropdownMenuItem onClick={onEdit}>
+              <PencilIcon aria-hidden />
+              Editar
+            </DropdownMenuItem>
+          ) : null}
           {member.status === "active" ? (
             <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
               <AlertDialogTrigger
@@ -115,14 +119,6 @@ export function MemberActions({ member }: MemberActionsProps) {
           )}
         </DropdownMenuContent>
       </DropdownMenu>
-
-      {editing ? (
-        <MemberForm
-          mode="edit"
-          member={member}
-          onDone={() => setEditing(false)}
-        />
-      ) : null}
     </>
   )
 }

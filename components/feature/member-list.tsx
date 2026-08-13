@@ -7,15 +7,23 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { MemberTrendRow } from "@/components/feature/member-trend-row"
 import { MemberActions } from "@/components/feature/member-actions"
+import { MemberForm } from "@/components/feature/member-form"
 import type { MemberTrackingSummary } from "@/lib/services/tracking"
 
 type MemberListProps = {
   summaries: MemberTrackingSummary[]
+  /** Corporate email per member id (from the linked person). */
+  emailsByMember?: Record<string, string | null>
 }
 
-/** Roster list with a client-side search over name and role. */
-export function MemberList({ summaries }: MemberListProps) {
+/**
+ * Roster list with a client-side search over name and role. Editing swaps
+ * the whole row for the form (block layout) so it never squishes inside
+ * the flex row.
+ */
+export function MemberList({ summaries, emailsByMember = {} }: MemberListProps) {
   const [query, setQuery] = useState("")
+  const [editingId, setEditingId] = useState<string | null>(null)
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -45,19 +53,34 @@ export function MemberList({ summaries }: MemberListProps) {
       </div>
 
       <ul className="divide-y divide-foreground/5">
-        {filtered.map((summary) => (
-          <li key={summary.member.id} className="flex items-center gap-1">
-            <div className="min-w-0 flex-1">
-              <MemberTrendRow
-                member={summary.member}
-                latestRating={summary.latest?.record.rating ?? null}
-                series={summary.series}
-                trend={summary.trend}
-              />
-            </div>
-            <MemberActions member={summary.member} />
-          </li>
-        ))}
+        {filtered.map((summary) => {
+          const member = summary.member
+          if (editingId === member.id) {
+            return (
+              <li key={member.id} className="py-4">
+                <MemberForm
+                  mode="edit"
+                  member={member}
+                  email={emailsByMember[member.id] ?? null}
+                  onDone={() => setEditingId(null)}
+                />
+              </li>
+            )
+          }
+          return (
+            <li key={member.id} className="flex items-center gap-1">
+              <div className="min-w-0 flex-1">
+                <MemberTrendRow
+                  member={member}
+                  latestRating={summary.latest?.record.rating ?? null}
+                  series={summary.series}
+                  trend={summary.trend}
+                />
+              </div>
+              <MemberActions member={member} onEdit={() => setEditingId(member.id)} />
+            </li>
+          )
+        })}
       </ul>
     </div>
   )

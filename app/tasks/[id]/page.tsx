@@ -1,3 +1,4 @@
+import Link from "next/link"
 import { redirect } from "next/navigation"
 
 import { PageHeader } from "@/components/layout/page-header"
@@ -7,6 +8,7 @@ import { requireAuth } from "@/lib/auth-guard"
 import { getUserById } from "@/lib/db/repos/users"
 import { getTask } from "@/lib/services/tasks"
 import { getTaskSheetView, getTaskGoals, getTaskGoalView } from "@/lib/services/task-sheets"
+import { cn } from "@/lib/utils"
 
 export const metadata = {
   title: "Tarea",
@@ -17,17 +19,22 @@ export const runtime = "nodejs"
 
 type Props = {
   params: Promise<{ id: string }>
+  searchParams: Promise<{ celula?: string }>
 }
 
 /**
  * Task detail: when the task has a linked Google Sheets planilla, this page
  * shows the imported counts (per member, per day, with the result breakdown),
  * gap analysis, per-row detail via accordion, and embedded goal management.
+ *
+ * `?celula=` recorta los resultados a los usuarios de esa célula (server-
+ * side: stats/gaps/windows se construyen solo con esa célula).
  */
-export default async function TaskDetailPage({ params }: Props) {
+export default async function TaskDetailPage({ params, searchParams }: Props) {
   const userId = await requireAuth()
   const user = await getUserById(userId)
   const { id } = await params
+  const { celula } = await searchParams
 
   const task = await getTask(id)
   if (!task) redirect("/tasks")
@@ -35,10 +42,18 @@ export default async function TaskDetailPage({ params }: Props) {
 
   const viewer = { id: userId, role: user?.role ?? "supervisor" }
 
-  const [view, allGoals] = await Promise.all([
+  // Vista sin filtro para conocer las células disponibles del roster.
+  const [fullView, allGoals] = await Promise.all([
     getTaskSheetView(viewer, id),
     getTaskGoals(userId),
   ])
+
+  const celulas = [...new Set(fullView.members.map((m) => m.celula).filter((c): c is string => Boolean(c)))].sort((a, b) =>
+    a.localeCompare(b, "es"),
+  )
+  const activeCelula = celula && celulas.includes(celula) ? celula : null
+
+  const view = activeCelula ? await getTaskSheetView(viewer, id, activeCelula) : fullView
 
   const taskGoals = allGoals.filter((g) => g.taskId === id)
   const taskGoalViews = await Promise.all(
@@ -59,6 +74,39 @@ export default async function TaskDetailPage({ params }: Props) {
         title="Conteos de la planilla"
         description={`Importados automáticamente desde la hoja vinculada a "${view.task.title}".`}
       />
+
+      {/* Filtro por célula — trae solo los resultados de esa célula */}
+      {celulas.length > 1 ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-sm font-medium text-muted-foreground">Célula:</span>
+          <Link
+            href={`/tasks/${id}`}
+            className={cn(
+              "rounded-full px-3 py-1.5 text-sm font-medium transition-colors",
+              !activeCelula
+                ? "bg-foreground text-background"
+                : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
+            )}
+          >
+            Todas
+          </Link>
+          {celulas.map((c) => (
+            <Link
+              key={c}
+              href={`/tasks/${id}?celula=${encodeURIComponent(c)}`}
+              className={cn(
+                "rounded-full px-3 py-1.5 text-sm font-medium transition-colors",
+                activeCelula === c
+                  ? "bg-foreground text-background"
+                  : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
+              )}
+            >
+              {c}
+            </Link>
+          ))}
+        </div>
+      ) : null}
+
       <TaskSheetDetail
         task={view.task}
         members={view.members}

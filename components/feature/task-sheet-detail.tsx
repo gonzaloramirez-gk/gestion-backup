@@ -787,14 +787,16 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                         <div className="rounded-xl bg-muted/40 p-3">
                           <p className="text-xs text-muted-foreground">Desglose</p>
                           <div className="mt-1 flex flex-wrap gap-1">
-                            {RESULT_ORDER.slice(1).map((result) => (
-                              <span
-                                key={result}
-                                className={cn("rounded-full px-1.5 py-0.5 text-[10px] font-medium tabular-nums", RESULT_META[result].className)}
-                              >
-                                {RESULT_META[result].label} {memberStats.counts[result]}
-                              </span>
-                            ))}
+                            {RESULT_ORDER.slice(1)
+                              .filter((result) => (memberStats.counts[result] ?? 0) > 0)
+                              .map((result) => (
+                                <span
+                                  key={result}
+                                  className={cn("rounded-full px-1.5 py-0.5 text-[10px] font-medium tabular-nums", RESULT_META[result].className)}
+                                >
+                                  {RESULT_META[result].label} {memberStats.counts[result]}
+                                </span>
+                              ))}
                           </div>
                         </div>
                         {memberStats.timeCount > 0 ? (

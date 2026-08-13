@@ -821,7 +821,12 @@ function buildGapDetails(rows: TaskSheetRow[], thresholdSeconds: number): Map<st
       if (Number.isNaN(seconds) || seconds < thresholdSeconds) continue
       gaps.push({
         from: prev.timestampEnd!,
-        to: curr.timestampStart!,
+        // El fin de la ventana: en el caso lote (mismo start) el gap real va
+        // del finish anterior al finish actual — con curr.start la ventana
+        // sería negativa y la barra no lo pintaría.
+        to: secondsOfDay(curr.timestampStart!) > secondsOfDay(prev.timestampEnd!)
+          ? curr.timestampStart!
+          : curr.timestampEnd!,
         seconds,
       })
     }

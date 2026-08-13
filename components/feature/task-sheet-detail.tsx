@@ -317,6 +317,8 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   const [isSyncing, startSync] = useTransition()
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null)
   const [showHistory, setShowHistory] = useState(false)
+  // Tooltip de la timeline de pausas: texto + centro del segmento hovereado.
+  const [timelineTip, setTimelineTip] = useState<{ text: string; leftPct: number } | null>(null)
   // Filtro por célula (PM): client-side sobre el array de members — los
   // stats quedan keyed por member_id y no se re-consultan.
   const [celulaFilter, setCelulaFilter] = useState<string>("all")
@@ -880,19 +882,34 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                 </div>
 
                                 {/* Full timeline bar: work (green) + gaps (amber/red).
-                                    Contenedor h-6: cada segmento es un span de 24px de alto
-                                    (área hover cómoda) con la franja visual centrada en h-3. */}
+                                    Tooltip custom (estado React): cada segmento ocupa los 24px
+                                    de alto (hover cómodo) y al pasar el mouse muestra su data
+                                    centrada arriba — no depende del tooltip nativo del browser. */}
                                 {segments.length > 0 ? (
                                   <>
                                     <div className="relative mt-2 h-6 w-full">
+                                      {/* Tooltip flotante (hover del segmento activo) */}
+                                      {timelineTip ? (
+                                        <span
+                                          className="pointer-events-none absolute -top-7 z-20 -translate-x-1/2 rounded-md bg-foreground px-2 py-1 text-[10px] font-medium whitespace-nowrap text-background shadow-md"
+                                          style={{ left: `${Math.min(97, Math.max(3, timelineTip.leftPct))}%` }}
+                                          role="tooltip"
+                                        >
+                                          {timelineTip.text}
+                                        </span>
+                                      ) : null}
+
                                       {segments
                                         .filter((s) => s.type === "work")
                                         .map((s, i) => (
                                           <span
                                             key={`work-${i}`}
-                                            title={s.tooltip}
                                             className="absolute inset-y-0"
                                             style={{ left: `${s.left}%`, width: `${s.width}%` }}
+                                            onMouseEnter={() =>
+                                              setTimelineTip({ text: s.tooltip ?? "", leftPct: s.left + s.width / 2 })
+                                            }
+                                            onMouseLeave={() => setTimelineTip(null)}
                                           >
                                             <span className="absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full bg-green-500/60 dark:bg-green-400/60" />
                                           </span>
@@ -902,13 +919,17 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                         .map((s, i) => (
                                           <span
                                             key={`gap-${i}`}
-                                            title={
-                                              s.gap
-                                                ? `${formatTimeHM(s.gap.from)} → ${formatTimeHM(s.gap.to)} · ${formatElapsed(s.gap.seconds)}`
-                                                : undefined
-                                            }
                                             className="absolute inset-y-0"
                                             style={{ left: `${s.left}%`, width: `${s.width}%` }}
+                                            onMouseEnter={() =>
+                                              setTimelineTip({
+                                                text: s.gap
+                                                  ? `${formatTimeHM(s.gap.from)} → ${formatTimeHM(s.gap.to)} · ${formatElapsed(s.gap.seconds)}`
+                                                  : "",
+                                                leftPct: s.left + s.width / 2,
+                                              })
+                                            }
+                                            onMouseLeave={() => setTimelineTip(null)}
                                           >
                                             <span
                                               className={cn(

@@ -140,8 +140,10 @@ async function main(): Promise<void> {
     // Las filas fuente quedaron copiadas → borrar la copia de la duplicada.
     await db.execute("DELETE FROM task_sheet_members WHERE task_id = ?", [dup.id])
 
-    // task_daily_stats: PK (task, member, date, result). Conflicto → se
-    // suman los counts y se conservan los agregados no nulos.
+    // task_daily_stats: PK (task, member, date, result). Las 3 tareas
+    // sincronizan la MISMA hoja, así que un conflicto significa el mismo
+    // trabajo registrado en ambas — se conserva el snapshot con mayor
+    // count (nunca se suman: duplicaría el conteo).
     const stats = await db.execute("SELECT member_id, date, result FROM task_daily_stats WHERE task_id = ?", [dup.id])
     for (const r of stats.rows) {
       const { member_id, date, result } = r as unknown as { member_id: string; date: string; result: string }
@@ -155,36 +157,54 @@ async function main(): Promise<void> {
       if (Number(ins.rowsAffected) === 1) {
         totals.statsNew += 1
       } else {
+        // Conflicto: quedarse con el snapshot de mayor count.
+        const dupRow = (
+          await db.execute(
+            `SELECT count, avg_elapsed_seconds, min_elapsed_seconds, max_elapsed_seconds, rows_with_elapsed, total_gap_seconds, max_gap_seconds, gap_count, coverage_start, coverage_end
+             FROM task_daily_stats WHERE task_id = ? AND member_id = ? AND date = ? AND result = ?`,
+            [dup.id, member_id, date, result],
+          )
+        ).rows[0] as unknown as {
+          count: number
+          avg_elapsed_seconds: number | null
+          min_elapsed_seconds: number | null
+          max_elapsed_seconds: number | null
+          rows_with_elapsed: number
+          total_gap_seconds: number
+          max_gap_seconds: number
+          gap_count: number
+          coverage_start: string | null
+          coverage_end: string | null
+        }
         await db.execute(
           `UPDATE task_daily_stats SET
-             count = count + (SELECT count FROM task_daily_stats WHERE task_id = ? AND member_id = ? AND date = ? AND result = ?),
-             rows_with_elapsed = rows_with_elapsed + (SELECT rows_with_elapsed FROM task_daily_stats WHERE task_id = ? AND member_id = ? AND date = ? AND result = ?),
-             total_gap_seconds = total_gap_seconds + (SELECT total_gap_seconds FROM task_daily_stats WHERE task_id = ? AND member_id = ? AND date = ? AND result = ?),
-             max_gap_seconds = MAX(max_gap_seconds, (SELECT max_gap_seconds FROM task_daily_stats WHERE task_id = ? AND member_id = ? AND date = ? AND result = ?)),
-             gap_count = gap_count + (SELECT gap_count FROM task_daily_stats WHERE task_id = ? AND member_id = ? AND date = ? AND result = ?),
-             avg_elapsed_seconds = CASE WHEN (SELECT rows_with_elapsed FROM task_daily_stats WHERE task_id = ? AND member_id = ? AND date = ? AND result = ?) + rows_with_elapsed > 0
-                 THEN ((avg_elapsed_seconds * rows_with_elapsed) + ((SELECT avg_elapsed_seconds FROM task_daily_stats WHERE task_id = ? AND member_id = ? AND date = ? AND result = ?) * (SELECT rows_with_elapsed FROM task_daily_stats WHERE task_id = ? AND member_id = ? AND date = ? AND result = ?))) / ((SELECT rows_with_elapsed FROM task_daily_stats WHERE task_id = ? AND member_id = ? AND date = ? AND result = ?) + rows_with_elapsed)
-                 ELSE avg_elapsed_seconds END,
-             min_elapsed_seconds = MIN(min_elapsed_seconds, (SELECT min_elapsed_seconds FROM task_daily_stats WHERE task_id = ? AND member_id = ? AND date = ? AND result = ?)),
-             coverage_start = COALESCE((SELECT coverage_start FROM task_daily_stats WHERE task_id = ? AND member_id = ? AND date = ? AND result = ?), coverage_start),
-             coverage_end = COALESCE((SELECT coverage_end FROM task_daily_stats WHERE task_id = ? AND member_id = ? AND date = ? AND result = ?), coverage_end)
+             count = MAX(count, ?),
+             avg_elapsed_seconds = COALESCE(?, avg_elapsed_seconds),
+             min_elapsed_seconds = MIN(min_elapsed_seconds, ?),
+             max_elapsed_seconds = MAX(max_elapsed_seconds, ?),
+             rows_with_elapsed = MAX(rows_with_elapsed, ?),
+             total_gap_seconds = MAX(total_gap_seconds, ?),
+             max_gap_seconds = MAX(max_gap_seconds, ?),
+             gap_count = MAX(gap_count, ?),
+             coverage_start = COALESCE(coverage_start, ?),
+             coverage_end = COALESCE(coverage_end, ?)
            WHERE task_id = ? AND member_id = ? AND date = ? AND result = ?`,
-          [dup.id, member_id, date, result,
-           dup.id, member_id, date, result,
-           dup.id, member_id, date, result,
-           dup.id, member_id, date, result,
-           dup.id, member_id, date, result,
-           dup.id, member_id, date, result,
-           dup.id, member_id, date, result,
-           dup.id, member_id, date, result,
-           dup.id, member_id, date, result,
-           dup.id, member_id, date, result,
-           dup.id, member_id, date, result,
-           dup.id, member_id, date, result,
-           dup.id, member_id, date, result,
-           dup.id, member_id, date, result,
-           dup.id, member_id, date, result,
-           canonicalId, member_id, date, result],
+          [
+            dupRow.count,
+            dupRow.avg_elapsed_seconds,
+            dupRow.min_elapsed_seconds,
+            dupRow.max_elapsed_seconds,
+            dupRow.rows_with_elapsed,
+            dupRow.total_gap_seconds,
+            dupRow.max_gap_seconds,
+            dupRow.gap_count,
+            dupRow.coverage_start,
+            dupRow.coverage_end,
+            canonicalId,
+            member_id,
+            date,
+            result,
+          ],
         )
         totals.statsMerged += 1
       }

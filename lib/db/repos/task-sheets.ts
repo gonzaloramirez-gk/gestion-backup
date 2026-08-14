@@ -148,14 +148,11 @@ export async function insertSheetRows(
 ): Promise<void> {
   if (rows.length === 0) return
 
-  const dates = [...new Set(rows.map((row) => row.date))]
-  const datePlaceholders = dates.map(() => "?").join(",")
-  await mutate(
-    `DELETE FROM task_sheet_rows WHERE task_id = ? AND date IN (${datePlaceholders})`,
-    [taskId, ...dates],
-  )
-
-  // Batch insert in chunks of 500 to avoid oversized SQL statements.
+  // Modelo inmutable: NUNCA se borran filas. La BD acumula todo lo que la
+  // hoja mostró (aunque después el cliente borre filas, nuestro registro
+  // y los baches calculados sobreviven). El UNIQUE index
+  // (task_id, member_id, date, sort_order) hace que la misma fila vista en
+  // syncs posteriores se ignore (migración 030).
   const CHUNK = 500
   for (let i = 0; i < rows.length; i += CHUNK) {
     const chunk = rows.slice(i, i + CHUNK)
@@ -177,7 +174,7 @@ export async function insertSheetRows(
       )
     }
     await mutate(
-      `INSERT INTO task_sheet_rows (task_id, member_id, date, result, timestamp_start, timestamp_end, elapsed_seconds, sort_order, detail_json, offering_att_valor_decision, rival_att_valor_decision) VALUES ${placeholders}`,
+      `INSERT OR IGNORE INTO task_sheet_rows (task_id, member_id, date, result, timestamp_start, timestamp_end, elapsed_seconds, sort_order, detail_json, offering_att_valor_decision, rival_att_valor_decision) VALUES ${placeholders}`,
       params,
     )
   }
@@ -197,6 +194,19 @@ export async function listAllSheetRows(taskId: string): Promise<TaskSheetRow[]> 
   const rows = await query<TaskSheetRowRow>(
     "SELECT * FROM task_sheet_rows WHERE task_id = ? ORDER BY member_id ASC, date ASC, sort_order ASC",
     [taskId],
+  )
+  return rows.map(toSheetRow)
+}
+
+/**
+ * All rows of a task from a cutoff date onwards (modelo inmutable: los
+ * stats se recalculan desde la BD acumulada, no desde el CSV del último
+ * sync). Usa el índice (task_id, date) de la migración 030.
+ */
+export async function listSheetRowsFromDate(taskId: string, fromDate: string): Promise<TaskSheetRow[]> {
+  const rows = await query<TaskSheetRowRow>(
+    "SELECT * FROM task_sheet_rows WHERE task_id = ? AND date >= ? ORDER BY member_id ASC, date ASC, sort_order ASC",
+    [taskId, fromDate],
   )
   return rows.map(toSheetRow)
 }

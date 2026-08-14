@@ -140,7 +140,7 @@ export default async function MisTareasPage() {
           </div>
         </AppleCard>
       ) : (
-        <ul className="grid gap-5 sm:grid-cols-2">
+        <ul className="grid items-start gap-5 sm:grid-cols-2">
           {assignments.map((assignment) => (
             <TaskCard key={assignment.id} assignment={assignment} />
           ))}

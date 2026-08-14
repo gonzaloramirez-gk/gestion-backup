@@ -17,7 +17,7 @@ import {
   type BankTask,
   type UpdateBankTaskInput,
 } from "@/lib/db/repos/task-bank"
-import { assignMany, listByDate, listForPersonOnDate, type AssignmentWithDetails } from "@/lib/db/repos/task-assignments"
+import { assignMany, listByDate, listForPersonOnDate, unassign, type AssignmentWithDetails } from "@/lib/db/repos/task-assignments"
 import { recordOpen, summaryForDate } from "@/lib/db/repos/task-open-events"
 import { queryOne } from "@/lib/db/query"
 import type { TaskAssignmentRow } from "@/lib/db/schema"
@@ -106,6 +106,23 @@ export async function assignTasks(userId: string, input: AssignTasksInput): Prom
 /** Today's assignments for one person — the /mis-tareas view (today only, ART). */
 export async function todaysForPerson(personId: string): Promise<AssignmentWithDetails[]> {
   return listForPersonOnDate(personId, todayISO())
+}
+
+/**
+ * Quita una asignación por su id. Scope: la asignación debe pertenecer al
+ * supervisor que la pide (assigned_by) — o el PM (solo lectura NO puede;
+ * el PM no pasa por acá porque su vista no tiene controles).
+ */
+export async function unassignTaskForUser(userId: string, assignmentId: string): Promise<boolean> {
+  const row = await queryOne<{ id: string; assigned_by: string }>(
+    "SELECT id, assigned_by FROM task_assignments WHERE id = ?",
+    [assignmentId],
+  )
+  if (!row) return false
+  if (row.assigned_by !== userId) {
+    throw new Error("Esta asignación no fue creada por vos.")
+  }
+  return unassign(assignmentId)
 }
 
 // ---------------------------------------------------------------------------

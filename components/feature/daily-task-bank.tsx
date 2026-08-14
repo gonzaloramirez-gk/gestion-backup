@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, useTransition } from "react"
-import { ExternalLinkIcon, Loader2Icon, PencilIcon, PlusIcon, ShieldIcon, Trash2Icon, UsersIcon } from "lucide-react"
+import { ChevronDownIcon, ExternalLinkIcon, Loader2Icon, PencilIcon, PlusIcon, ShieldIcon, Trash2Icon, UsersIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
@@ -18,6 +18,11 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
@@ -40,6 +45,111 @@ type BankFormState = {
 }
 
 const EMPTY_FORM: BankFormState = { title: "", link: "", description: "", scope: "shared" }
+
+/** Card del banco con la descripción en un acordeón "Criterios". */
+function BankTaskCard({ task, canEdit, isPending, onEdit, onRemove }: {
+  task: BankTask
+  canEdit: boolean
+  isPending: boolean
+  onEdit: (task: BankTask) => void
+  onRemove: (task: BankTask) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const hasCriteria = Boolean(task.description?.trim())
+  return (
+    <li className="flex flex-col gap-3 rounded-2xl border border-foreground/10 bg-card p-4 shadow-sm transition-shadow hover:shadow-md">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <p className="min-w-0 text-sm font-semibold leading-snug text-foreground">{task.title}</p>
+        <Badge
+          variant="outline"
+          className={cn(
+            "shrink-0",
+            task.scope === "shared"
+              ? "bg-sky-500/10 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300"
+              : "bg-violet-500/10 text-violet-700 dark:bg-violet-400/15 dark:text-violet-300",
+          )}
+        >
+          {task.scope === "shared" ? (
+            <UsersIcon className="size-3" aria-hidden />
+          ) : (
+            <ShieldIcon className="size-3" aria-hidden />
+          )}
+          {task.scope === "shared" ? "Compartida" : "Privada"}
+        </Badge>
+      </div>
+
+      {hasCriteria ? (
+        <Collapsible open={open} onOpenChange={setOpen}>
+          <CollapsibleTrigger
+            className="inline-flex w-fit items-center gap-1 rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
+          >
+            <ChevronDownIcon
+              className={cn("size-3.5 transition-transform", open && "rotate-180")}
+              aria-hidden
+            />
+            Criterios
+          </CollapsibleTrigger>
+          <CollapsibleContent className="mt-2">
+            <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
+              {task.description}
+            </p>
+          </CollapsibleContent>
+        </Collapsible>
+      ) : null}
+
+      <div className="mt-auto flex items-center justify-between gap-2 pt-1">
+        <a
+          href={task.link}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+        >
+          <ExternalLinkIcon className="size-3.5" aria-hidden />
+          Abrir
+        </a>
+
+        {canEdit ? (
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Button type="button" variant="ghost" size="xs" onClick={() => onEdit(task)} disabled={isPending}>
+              <PencilIcon className="size-3.5" aria-hidden />
+              Editar
+            </Button>
+            <AlertDialog>
+              <AlertDialogTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="text-destructive hover:text-destructive"
+                    disabled={isPending}
+                  />
+                }
+              >
+                <Trash2Icon className="size-3.5" aria-hidden />
+                Eliminar
+              </AlertDialogTrigger>
+              <AlertDialogContent size="sm">
+                <AlertDialogHeader>
+                  <AlertDialogTitle>¿Eliminar esta tarea del banco?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    También se borran sus asignaciones y el historial de aperturas. No se puede deshacer.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancelar</AlertDialogCancel>
+                  <AlertDialogAction variant="destructive" onClick={() => onRemove(task)}>
+                    Eliminar
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </div>
+        ) : null}
+      </div>
+    </li>
+  )
+}
 
 /**
  * Banco de tareas diarias — tabla + diálogo de alta/edición con toggle de
@@ -146,91 +256,16 @@ export function DailyTaskBank({
         </div>
       ) : (
         <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {tasks.map((task) => {
-            return (
-              <li
-                key={task.id}
-                className="flex flex-col gap-3 rounded-2xl border border-foreground/10 bg-card p-4 shadow-sm transition-shadow hover:shadow-md"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <p className="min-w-0 text-sm font-semibold leading-snug text-foreground">{task.title}</p>
-                  <Badge
-                    variant="outline"
-                    className={cn(
-                      "shrink-0",
-                      task.scope === "shared"
-                        ? "bg-sky-500/10 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300"
-                        : "bg-violet-500/10 text-violet-700 dark:bg-violet-400/15 dark:text-violet-300",
-                    )}
-                  >
-                    {task.scope === "shared" ? (
-                      <UsersIcon className="size-3" aria-hidden />
-                    ) : (
-                      <ShieldIcon className="size-3" aria-hidden />
-                    )}
-                    {task.scope === "shared" ? "Compartida" : "Privada"}
-                  </Badge>
-                </div>
-
-                {task.description ? (
-                  <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
-                    {task.description}
-                  </p>
-                ) : null}
-
-                <div className="mt-auto flex items-center justify-between gap-2 pt-1">
-                  <a
-                    href={task.link}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
-                  >
-                    <ExternalLinkIcon className="size-3.5" aria-hidden />
-                    Abrir
-                  </a>
-
-                  {canEdit ? (
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      <Button type="button" variant="ghost" size="xs" onClick={() => openEdit(task)} disabled={isPending}>
-                        <PencilIcon className="size-3.5" aria-hidden />
-                        Editar
-                      </Button>
-                      <AlertDialog>
-                        <AlertDialogTrigger
-                          render={
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              className="text-destructive hover:text-destructive"
-                              disabled={isPending}
-                            />
-                          }
-                        >
-                          <Trash2Icon className="size-3.5" aria-hidden />
-                          Eliminar
-                        </AlertDialogTrigger>
-                        <AlertDialogContent size="sm">
-                          <AlertDialogHeader>
-                            <AlertDialogTitle>¿Eliminar esta tarea del banco?</AlertDialogTitle>
-                            <AlertDialogDescription>
-                              También se borran sus asignaciones y el historial de aperturas. No se puede deshacer.
-                            </AlertDialogDescription>
-                          </AlertDialogHeader>
-                          <AlertDialogFooter>
-                            <AlertDialogCancel>Cancelar</AlertDialogCancel>
-                            <AlertDialogAction variant="destructive" onClick={() => remove(task)}>
-                              Eliminar
-                            </AlertDialogAction>
-                          </AlertDialogFooter>
-                        </AlertDialogContent>
-                      </AlertDialog>
-                    </div>
-                  ) : null}
-                </div>
-              </li>
-            )
-          })}
+          {tasks.map((task) => (
+            <BankTaskCard
+              key={task.id}
+              task={task}
+              canEdit={canEdit}
+              isPending={isPending}
+              onEdit={openEdit}
+              onRemove={remove}
+            />
+          ))}
         </ul>
       )}
 
@@ -276,14 +311,14 @@ export function DailyTaskBank({
               </Select>
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="bank-description">Descripción (opcional)</Label>
+              <Label htmlFor="bank-description">Criterios / requisitos (opcional)</Label>
               <Textarea
                 id="bank-description"
                 value={form.description}
                 onChange={(e) => setForm({ ...form, description: e.target.value })}
-                rows={2}
-                placeholder="Contexto o instrucciones para la persona"
-                maxLength={400}
+                rows={5}
+                placeholder="Detallá acá los requisitos, pasos o criterios de la tarea (se ven en el desplegable de la card)"
+                maxLength={4000}
               />
             </div>
           </div>

@@ -10,6 +10,7 @@ import {
   celulaByPersonIndex,
   createBankTaskForUser,
   deleteBankTaskForUser,
+  unassignTaskForUser,
   updateBankTaskForUser,
   type CreateBankTaskInput,
 } from "@/lib/services/daily-tasks"
@@ -79,6 +80,19 @@ export async function assignTasksAction(input: {
   const userId = await getCurrentUserId()
   if (!userId) return { ok: false, error: "No autenticado." }
   const result = await runActionResult(() => assignTasks(userId, input))
+  if (result.ok) revalidate()
+  return result
+}
+
+/** Quita una asignación (solo la creó el mismo supervisor). */
+export async function unassignTaskAction(assignmentId: string): Promise<ActionResult<null>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  const result = await runActionResult(async () => {
+    const removed = await unassignTaskForUser(userId, assignmentId)
+    if (!removed) throw new Error("La asignación no existe.")
+    return null
+  })
   if (result.ok) revalidate()
   return result
 }

@@ -85,6 +85,19 @@ export async function listByDate(assignDate: string): Promise<AssignmentWithDeta
   return rows
 }
 
+/**
+ * Quita una asignación (task, person, date). Devuelve false si no existía.
+ * Los eventos de apertura asociados se borran en cascada (FK con ON DELETE
+ * CASCADE — ver 029? no: el evento usa FK simple, así que se borran antes).
+ */
+export async function unassign(assignmentId: string): Promise<boolean> {
+  // Los open events referencian la asignación por FK simple: borrarlos
+  // primero para no chocar con el constraint.
+  await mutate("DELETE FROM task_open_events WHERE assignment_id = ?", [assignmentId])
+  const changes = await mutate("DELETE FROM task_assignments WHERE id = ?", [assignmentId])
+  return changes > 0
+}
+
 /** Today's (or any day's) assignments for one person — the user view. */
 export async function listForPersonOnDate(personId: string, assignDate: string): Promise<AssignmentWithDetails[]> {
   const rows = await query<AssignmentWithDetails>(

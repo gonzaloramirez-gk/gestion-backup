@@ -1,11 +1,12 @@
 "use client"
 
 import { useEffect, useMemo, useState, useTransition } from "react"
-import { CheckCircle2Icon, CircleIcon, ExternalLinkIcon, Loader2Icon, TriangleAlertIcon } from "lucide-react"
+import { CheckCircle2Icon, CircleIcon, ExternalLinkIcon, Loader2Icon, TriangleAlertIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
@@ -15,7 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { getDaySummaryAction } from "@/lib/actions/daily-tasks"
+import { getDaySummaryAction, unassignTaskAction } from "@/lib/actions/daily-tasks"
 import { toArgTime, toArgDate, todayISO } from "@/lib/domain/date"
 import type { DaySummary } from "@/lib/services/daily-tasks"
 import { cn } from "@/lib/utils"
@@ -41,10 +42,24 @@ function UnopenedBadge({ summary }: { summary: DaySummary }) {
  * Resumen en lenguaje simple del día: por asignación "Abrió a las HH:MM" /
  * "No la abrió", conteo de aperturas, y ⚠ cuando el link del banco cambió
  * respecto del snapshot que la persona ve. Filtro por persona + dos
- * columnas (una persona por lado).
+ * columnas (una persona por lado). El supervisor puede DESASIGNAR una
+ * tarea con la X (solo las suyas — el servicio valida assigned_by).
  */
-export function DailyTaskSummary({ summary }: { summary: DaySummary }) {
+export function DailyTaskSummary({ summary, onChanged }: { summary: DaySummary; onChanged?: () => void }) {
   const [filter, setFilter] = useState<string>("all")
+  const [removingId, setRemovingId] = useState<string | null>(null)
+
+  async function unassign(assignmentId: string) {
+    setRemovingId(assignmentId)
+    const result = await unassignTaskAction(assignmentId)
+    setRemovingId(null)
+    if (result.ok) {
+      toast.success("Tarea desasignada")
+      onChanged?.()
+    } else {
+      toast.error(result.error)
+    }
+  }
 
   const people = useMemo(() => {
     const seen = new Map<string, string>()
@@ -112,6 +127,21 @@ export function DailyTaskSummary({ summary }: { summary: DaySummary }) {
                         <ExternalLinkIcon className="size-3" aria-hidden />
                         Abrir
                       </a>
+                      <button
+                        type="button"
+                        onClick={() => unassign(row.assignmentId)}
+                        disabled={removingId === row.assignmentId}
+                        className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+                        title="Desasignar esta tarea"
+                        aria-label={`Desasignar ${row.taskTitle}`}
+                      >
+                        {removingId === row.assignmentId ? (
+                          <Loader2Icon className="size-3 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+                        ) : (
+                          <XIcon className="size-3" aria-hidden />
+                        )}
+                        Quitar
+                      </button>
                     </li>
                   )
                 })}
@@ -217,7 +247,7 @@ export function DailyTaskSummarySection({
           <Loader2Icon className="mb-2 size-4 motion-safe:animate-spin motion-reduce:animate-none text-muted-foreground" aria-hidden />
         ) : null}
       </div>
-      <DailyTaskSummary summary={summary} />
+      <DailyTaskSummary summary={summary} onChanged={() => load(date)} />
     </div>
   )
 }

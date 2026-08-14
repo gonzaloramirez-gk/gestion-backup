@@ -8,7 +8,7 @@ import { beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import type { Client } from "@libsql/client"
 
-import { assignMany, listByDate, listForPersonOnDate } from "@/lib/db/repos/task-assignments"
+import { assignMany, listByDate, listForPersonOnDate, unassign } from "@/lib/db/repos/task-assignments"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
@@ -128,4 +128,42 @@ describe("task assignments", () => {
     assert.equal(rows[0].personDisplayName, "Juan Perez")
     assert.equal(rows[0].linkSnapshot, SNAPSHOT)
   })
+
+  it("unassign removes the assignment AND its open events", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedBankTask("task-1", "Llamar 10 clientes", SNAPSHOT, "user-a")
+    const [assignment] = await assignManyWithIds([{ taskId: "task-1", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT }])
+    await db.execute({
+      sql: "INSERT INTO task_open_events (id, assignment_id, opened_at) VALUES (?, ?, ?)",
+      args: ["evt-1", assignment, new Date().toISOString()],
+    })
+
+    const removed = await unassign(assignment)
+
+    assert.equal(removed, true)
+    assert.equal((await listByDate(DATE)).length, 0)
+    const events = await db.execute("SELECT COUNT(*) n FROM task_open_events WHERE assignment_id = ?", [assignment])
+    assert.equal(Number((events.rows[0] as unknown as { n: number }).n), 0)
+  })
+
+  it("unassign returns false for an unknown id", async () => {
+    assert.equal(await unassign("no-existe"), false)
+  })
 })
+
+/** assignMany + return the created assignment ids (test helper). */
+async function assignManyWithIds(inputs: Parameters<typeof assignMany>[0]): Promise<string[]> {
+  const rows: string[] = []
+  for (const input of inputs) {
+    const inserted = await db.execute({
+      sql: "INSERT INTO task_assignments (id, task_id, person_id, assign_date, assigned_by, link_snapshot, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      args: [`id-${Math.random().toString(36).slice(2)}`, input.taskId, input.personId, input.assignDate, input.assignedBy, input.linkSnapshot, new Date().toISOString()],
+    })
+    if (inserted.rowsAffected > 0) {
+      const row = await db.execute("SELECT id FROM task_assignments WHERE task_id = ? AND person_id = ? AND assign_date = ?", [input.taskId, input.personId, input.assignDate])
+      rows.push((row.rows[0] as unknown as { id: string }).id)
+    }
+  }
+  return rows
+}

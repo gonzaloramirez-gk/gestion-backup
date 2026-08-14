@@ -880,7 +880,12 @@ function buildTaskWindows(rows: TaskSheetRow[]): Map<string, Map<string, TaskWin
   return result
 }
 
-export async function getTaskSheetView(viewer: SheetViewer, taskId: string, celula?: string | null): Promise<TaskSheetView> {
+export async function getTaskSheetView(
+  viewer: SheetViewer,
+  taskId: string,
+  celula?: string | null,
+  options?: { unscoped?: boolean },
+): Promise<TaskSheetView> {
   const task = await getTaskById(taskId)
   if (!task) throw new Error("Tarea no encontrada.")
   if (!task.sheetUrl) throw new Error("La tarea no tiene hoja vinculada.")
@@ -898,9 +903,13 @@ export async function getTaskSheetView(viewer: SheetViewer, taskId: string, celu
   // huérfanos (member borrado → fallback "Miembro eliminado", útil para
   // higiene de datos). Stats/gaps/windows se construyen SOLO sobre los
   // visibleIds; el roster vacío es un empty state válido, no un error.
+  //
+  // `unscoped`: trae TODOS los members y stats de la tarea sin filtrar por
+  // rol — la vista de tarea lo usa para que el cambio de célula sea
+  // 100% client-side (sin round-trip); el cliente aplica el filtro visual.
   const visibleIds = new Set<string>()
   for (const member of globalMembers) {
-    if (viewer.role === "supervisor" && !celula && member.userId !== viewer.id) continue
+    if (!options?.unscoped && viewer.role === "supervisor" && !celula && member.userId !== viewer.id) continue
     if (celula && member.celula !== celula) continue
     visibleIds.add(member.id)
   }
@@ -909,12 +918,15 @@ export async function getTaskSheetView(viewer: SheetViewer, taskId: string, celu
   // su gente; PM sin célula → todos; con célula (cualquier rol) → solo esa
   // célula. La PM sin filtro además conserva los links huérfanos (member
   // borrado → "Miembro eliminado") para higiene de datos; con ?celula= solo
-  // los members reales de esa célula.
-  const viewMembers = (celula
+  // los members reales de esa célula. En modo unscoped se filtran TODOS los
+  // links por visibleIds (que incluye a todos los members reales).
+  const viewMembers = (options?.unscoped
     ? links.filter((link) => visibleIds.has(link.memberId))
-    : viewer.role === "supervisor"
+    : celula
       ? links.filter((link) => visibleIds.has(link.memberId))
-      : links
+      : viewer.role === "supervisor"
+        ? links.filter((link) => visibleIds.has(link.memberId))
+        : links
   ).map((link) => ({
     ...link,
     memberName: memberNameOf(link.memberId),

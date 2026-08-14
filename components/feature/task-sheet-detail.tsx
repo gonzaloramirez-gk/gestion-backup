@@ -127,6 +127,10 @@ type TaskSheetDetailProps = {
   archivedGoalViews?: TaskGoalView[]
   /** PM cross-tenant view: hides sync button and goal creation/edit actions. */
   readOnly?: boolean
+  /** Célula activa por default (client-side filter, sin round-trip). */
+  defaultCelula?: string | null
+  /** Mostrar el selector de células (chips) arriba del detalle. */
+  showCelulaFilter?: boolean
 }
 
 function formatDate(dateISO: string): string {
@@ -313,7 +317,7 @@ function buildTimeline(
   return segments
 }
 
-export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, taskWindows, goalViews, archivedGoalViews = [], readOnly = false }: TaskSheetDetailProps) {
+export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, taskWindows, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false }: TaskSheetDetailProps) {
   const [period, setPeriod] = useState<PeriodId>("daily")
   const [isSyncing, startSync] = useTransition()
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null)
@@ -322,9 +326,10 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   const [timelineTip, setTimelineTip] = useState<{ text: string; leftPct: number } | null>(null)
   // Bache destacado (barra ↔ cards): key "from|to" del bache resaltado.
   const [highlightedGap, setHighlightedGap] = useState<string | null>(null)
-  // Filtro por célula (PM): client-side sobre el array de members — los
-  // stats quedan keyed por member_id y no se re-consultan.
-  const [celulaFilter, setCelulaFilter] = useState<string>("all")
+  // Filtro por célula: 100% client-side sobre el array de members (los
+  // stats quedan keyed por member_id, no se re-consultan). Default = la
+  // célula del viewer (supervisor) o "all" (PM).
+  const [celulaFilter, setCelulaFilter] = useState<string>(defaultCelula ?? "all")
 
   // Rango personalizado: defaults = mes actual (1º día → hoy), inicializados una sola vez.
   const [customStart, setCustomStart] = useState(() => `${todayISO().slice(0, 8)}01`)
@@ -533,6 +538,42 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   // -- Goal form (shared component; task is fixed to this task) ---------------
   return (
     <div className="space-y-6">
+      {/* ===== Filtro por célula (client-side, instantáneo) ===== */}
+      {showCelulaFilter && celulas.length > 1 ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-sm font-medium text-muted-foreground">Célula:</span>
+          {readOnly ? (
+            <button
+              type="button"
+              onClick={() => setCelulaFilter("all")}
+              className={cn(
+                "rounded-full px-3 py-1.5 text-sm font-medium transition-colors",
+                celulaFilter === "all"
+                  ? "bg-foreground text-background"
+                  : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
+              )}
+            >
+              Todas
+            </button>
+          ) : null}
+          {celulas.map((c) => (
+            <button
+              key={c}
+              type="button"
+              onClick={() => setCelulaFilter(c === "—" ? "all" : c)}
+              className={cn(
+                "rounded-full px-3 py-1.5 text-sm font-medium transition-colors",
+                celulaFilter === c
+                  ? "bg-foreground text-background"
+                  : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
+              )}
+            >
+              {c === "—" ? "Sin célula" : c}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
       {/* ===== Header ===== */}
       <AppleCard>
         <AppleCardHeader>

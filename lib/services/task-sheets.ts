@@ -905,13 +905,21 @@ export async function getTaskSheetView(viewer: SheetViewer, taskId: string, celu
     visibleIds.add(member.id)
   }
 
-  const viewMembers = links
-    .filter((link) => viewer.role !== "supervisor" || visibleIds.has(link.memberId))
-    .map((link) => ({
-      ...link,
-      memberName: memberNameOf(link.memberId),
-      celula: byId.get(link.memberId)?.celula ?? null,
-    }))
+  // `visibleIds` ya contiene la lógica por rol: supervisor sin célula → solo
+  // su gente; PM sin célula → todos; con célula (cualquier rol) → solo esa
+  // célula. La PM sin filtro además conserva los links huérfanos (member
+  // borrado → "Miembro eliminado") para higiene de datos; con ?celula= solo
+  // los members reales de esa célula.
+  const viewMembers = (celula
+    ? links.filter((link) => visibleIds.has(link.memberId))
+    : viewer.role === "supervisor"
+      ? links.filter((link) => visibleIds.has(link.memberId))
+      : links
+  ).map((link) => ({
+    ...link,
+    memberName: memberNameOf(link.memberId),
+    celula: byId.get(link.memberId)?.celula ?? null,
+  }))
 
   // Todas las células del roster (sin el filtro del viewer) — el selector
   // de la UI las ofrece todas; el supervisor por default mira la suya.

@@ -14,8 +14,9 @@ import {
   type CreateBankTaskInput,
 } from "@/lib/services/daily-tasks"
 import { getMemberById, type StoredMember } from "@/lib/db/repos/members"
-import { mutate, queryOne } from "@/lib/db/query"
+import { mutate, query, queryOne } from "@/lib/db/query"
 import type { PersonRow } from "@/lib/db/schema"
+import { addDays } from "@/lib/domain/date"
 
 function revalidate(): void {
   revalidatePath("/daily-tasks")
@@ -114,5 +115,62 @@ export async function getDaySummaryAction(
   return runActionResult(async () => {
     const [summary, celulaByPerson] = await Promise.all([buildSummary(assignDate), celulaByPersonIndex()])
     return { summary, celulaByPerson }
+  })
+}
+
+/**
+ * Datos combinados de UNA persona en UNA fecha para el modal del PM:
+ * asistencias (marcas por member) + logs de acceso del día (actividad).
+ */
+export async function getPmUserDayAction(
+  date: string,
+  personId: string,
+): Promise<
+  ActionResult<{
+    personName: string
+    attendance: Array<{ memberId: string; memberName: string; markedAt: string | null }>
+    accessLogs: Array<{ loggedInAt: string; location: string | null; ip: string | null; matched: boolean }>
+  }>
+> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  return runActionResult(async () => {
+    // Members de la persona (para resolver asistencias por member_id).
+    const members = await query<{ id: string; name: string }>(
+      "SELECT m.id, m.name FROM members m WHERE m.person_id = ?",
+      [personId],
+    )
+    const memberIds = members.map((m) => m.id)
+    const attendance = memberIds.length === 0 ? [] : await query<{ member_id: string; marked_at: string | null }>(
+      `SELECT member_id, marked_at FROM attendance WHERE date = ? AND member_id IN (${memberIds.map(() => "?").join(",")}) ORDER BY created_at ASC`,
+      [date, ...memberIds],
+    )
+    const person = await queryOne<{ display_name: string | null }>(
+      "SELECT display_name FROM people WHERE id = ?",
+      [personId],
+    )
+    // Logs de acceso del día ART (12:00 UTC = 09:00 ART boundary).
+    const nextDay = addDays(date, 1)
+    const accessLogs = await query<{ logged_in_at: string; location: string | null; ip: string | null; matched: number }>(
+      `SELECT logged_in_at, location, ip, matched FROM login_logs
+       WHERE person_id = ? AND logged_in_at >= ? AND logged_in_at < ?
+       ORDER BY logged_in_at ASC`,
+      [personId, `${date}T12:00:00.000Z`, `${nextDay}T12:00:00.000Z`],
+    )
+    const memberNameById = new Map(members.map((m) => [m.id, m.name]))
+    return {
+      personName: person?.display_name ?? personId,
+      attendance: attendance.map((a) => ({
+        memberId: a.member_id,
+        memberName: memberNameById.get(a.member_id) ?? "Miembro",
+        markedAt: a.marked_at,
+      })),
+      accessLogs: accessLogs.map((l) => ({
+        loggedInAt: l.logged_in_at,
+        location: l.location,
+        ip: l.ip,
+        matched: l.matched === 1,
+      })),
+    }
   })
 }

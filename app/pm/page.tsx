@@ -1,7 +1,7 @@
 import { UsersIcon } from "lucide-react"
 
 import { PageHeader } from "@/components/layout/page-header"
-import { PmOverviewTable } from "@/components/feature/pm-overview-table"
+import { PmOverviewCards } from "@/components/feature/pm-overview-cards"
 import {
   Empty,
   EmptyContent,
@@ -47,7 +47,7 @@ export default async function PmPage() {
           </EmptyContent>
         </Empty>
       ) : (
-        <PmOverviewTable rows={overview} />
+        <PmOverviewCards rows={overview} />
       )}
     </div>
   )

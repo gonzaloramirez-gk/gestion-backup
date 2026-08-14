@@ -61,6 +61,7 @@ export type TaskAnalytics = {
 // ---------------------------------------------------------------------------
 
 type DailyStatRow = {
+  member_id: string
   date: string
   count: number
   avg_elapsed_seconds: number | null
@@ -84,11 +85,12 @@ function secondsOfDay(timestamp: string | null): number | null {
 /**
  * Serie DIARIA desde task_daily_stats (result = done): un punto por fecha
  * con el total de la tarea, gaps y tiempo promedio. El cliente agrupa por
- * semana para navegar lunes-viernes.
+ * semana para navegar lunes-viernes. `memberIds` opcional recorta a los
+ * members de una célula (analíticas por célula del supervisor).
  */
-async function queryDailySeries(taskId: string): Promise<DailyPoint[]> {
+async function queryDailySeries(taskId: string, memberIds?: Set<string>): Promise<DailyPoint[]> {
   const rows = await query<DailyStatRow>(
-    `SELECT date, count, avg_elapsed_seconds, total_gap_seconds
+    `SELECT member_id, date, count, avg_elapsed_seconds, total_gap_seconds
      FROM task_daily_stats
      WHERE task_id = ? AND result = 'done'
      ORDER BY date ASC`,
@@ -97,6 +99,7 @@ async function queryDailySeries(taskId: string): Promise<DailyPoint[]> {
 
   const byDate = new Map<string, DailyPoint>()
   for (const row of rows) {
+    if (memberIds && !memberIds.has(row.member_id)) continue
     let point = byDate.get(row.date)
     if (!point) {
       point = { date: row.date, doneCount: 0, totalGapSeconds: 0, avgElapsedSeconds: null }
@@ -117,20 +120,21 @@ async function queryDailySeries(taskId: string): Promise<DailyPoint[]> {
 const WORK_START_HOUR = 9
 const WORK_END_HOUR = 17 // inclusive
 
-async function queryHourlyByDate(taskId: string): Promise<Record<string, HourlyRhythm[]>> {
-  const rows = await query<{ date: string; hour: number; starts: number }>(
-    `SELECT date,
+async function queryHourlyByDate(taskId: string, memberIds?: Set<string>): Promise<Record<string, HourlyRhythm[]>> {
+  const rows = await query<{ member_id: string; date: string; hour: number; starts: number }>(
+    `SELECT member_id, date,
             CAST(substr(timestamp_start, 12, 2) AS INTEGER) AS hour,
             COUNT(*) AS starts
      FROM task_sheet_rows
      WHERE task_id = ? AND timestamp_start IS NOT NULL
-     GROUP BY date, hour
+     GROUP BY member_id, date, hour
      ORDER BY date ASC, hour ASC`,
     [taskId],
   )
 
   const byDate = new Map<string, Map<number, number>>()
   for (const row of rows) {
+    if (memberIds && !memberIds.has(row.member_id)) continue
     let byHour = byDate.get(row.date)
     if (!byHour) {
       byHour = new Map()
@@ -151,7 +155,7 @@ async function queryHourlyByDate(taskId: string): Promise<Record<string, HourlyR
 }
 
 /** Cobertura promedio (inicio/fin de jornada) por miembro. */
-async function queryCoverage(taskId: string, memberNameById: Map<string, string>): Promise<CoverageByMember[]> {
+async function queryCoverage(taskId: string, memberNameById: Map<string, string>, memberIds?: Set<string>): Promise<CoverageByMember[]> {
   const rows = await query<{
     member_id: string
     start_sec: number | null
@@ -175,17 +179,19 @@ async function queryCoverage(taskId: string, memberNameById: Map<string, string>
     [taskId],
   )
 
-  return rows.map((row) => ({
-    memberId: row.member_id,
-    memberName: memberNameById.get(row.member_id) ?? "Miembro eliminado",
-    avgStartSeconds: row.start_sec === null ? null : Math.round(row.start_sec),
-    avgEndSeconds: row.end_sec === null ? null : Math.round(row.end_sec),
-    daysWithCoverage: row.days,
-  }))
+  return rows
+    .filter((row) => !memberIds || memberIds.has(row.member_id))
+    .map((row) => ({
+      memberId: row.member_id,
+      memberName: memberNameById.get(row.member_id) ?? "Miembro eliminado",
+      avgStartSeconds: row.start_sec === null ? null : Math.round(row.start_sec),
+      avgEndSeconds: row.end_sec === null ? null : Math.round(row.end_sec),
+      daysWithCoverage: row.days,
+    }))
 }
 
 /** Cobertura cruda día a día: para cada (miembro, fecha) el inicio y fin reales. */
-async function queryDailyCoverage(taskId: string, memberNameById: Map<string, string>): Promise<DailyCoverage[]> {
+async function queryDailyCoverage(taskId: string, memberNameById: Map<string, string>, memberIds?: Set<string>): Promise<DailyCoverage[]> {
   const rows = await query<{
     member_id: string
     date: string
@@ -198,13 +204,15 @@ async function queryDailyCoverage(taskId: string, memberNameById: Map<string, st
      ORDER BY date DESC, member_id ASC`,
     [taskId],
   )
-  return rows.map((row) => ({
-    memberId: row.member_id,
-    memberName: memberNameById.get(row.member_id) ?? "Miembro eliminado",
-    date: row.date,
-    startSeconds: secondsOfDay(row.coverage_start),
-    endSeconds: secondsOfDay(row.coverage_end),
-  }))
+  return rows
+    .filter((row) => !memberIds || memberIds.has(row.member_id))
+    .map((row) => ({
+      memberId: row.member_id,
+      memberName: memberNameById.get(row.member_id) ?? "Miembro eliminado",
+      date: row.date,
+      startSeconds: secondsOfDay(row.coverage_start),
+      endSeconds: secondsOfDay(row.coverage_end),
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -217,19 +225,27 @@ async function queryDailyCoverage(taskId: string, memberNameById: Map<string, st
  * Acepta el roster GLOBAL (GlobalMember) — la cobertura consulta stats de
  * todas las células de la tarea, así que el roster per-tenant dejaría
  * "Miembro eliminado" para la gente de otros supervisores.
+ *
+ * `celula` opcional recorta todas las series a los members de esa célula
+ * (analíticas por célula — default del supervisor: su propia célula).
  */
-export async function getTaskAnalytics(taskId: string, members: Array<{ id: string; name: string }>): Promise<TaskAnalytics> {
+export async function getTaskAnalytics(
+  taskId: string,
+  members: Array<{ id: string; name: string; celula?: string | null }>,
+  celula?: string | null,
+): Promise<TaskAnalytics> {
   const memberNameById = new Map(members.map((m) => [m.id, m.name]))
+  const memberIds = celula ? new Set(members.filter((m) => m.celula === celula).map((m) => m.id)) : undefined
   const [daily, hourlyByDate, coverage, dailyCoverage] = await Promise.all([
-    queryDailySeries(taskId),
-    queryHourlyByDate(taskId),
-    queryCoverage(taskId, memberNameById),
-    queryDailyCoverage(taskId, memberNameById),
+    queryDailySeries(taskId, memberIds),
+    queryHourlyByDate(taskId, memberIds),
+    queryCoverage(taskId, memberNameById, memberIds),
+    queryDailyCoverage(taskId, memberNameById, memberIds),
   ])
 
-  const memberIds = [...new Set(coverage.map((c) => c.memberId))]
+  const memberIdsWithCoverage = [...new Set(coverage.map((c) => c.memberId))]
 
-  return { daily, hourlyByDate, coverage, dailyCoverage, memberIds }
+  return { daily, hourlyByDate, coverage, dailyCoverage, memberIds: memberIdsWithCoverage }
 }
 
 export { secondsOfDay }

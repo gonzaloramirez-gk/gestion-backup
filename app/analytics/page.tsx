@@ -1,4 +1,5 @@
 import { BarChart3Icon } from "lucide-react"
+import Link from "next/link"
 
 import { PageHeader } from "@/components/layout/page-header"
 import { AnalyticsDashboard } from "@/components/feature/analytics-dashboard"
@@ -7,6 +8,7 @@ import { getUserById } from "@/lib/db/repos/users"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { getAllTasks } from "@/lib/services/tasks"
 import { getTaskAnalytics } from "@/lib/services/analytics"
+import { cn } from "@/lib/utils"
 
 export const metadata = {
   title: "Analíticas",
@@ -16,7 +18,7 @@ export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 type Props = {
-  searchParams: Promise<{ task?: string }>
+  searchParams: Promise<{ task?: string; celula?: string }>
 }
 
 /**
@@ -27,7 +29,8 @@ type Props = {
  */
 export default async function AnalyticsPage({ searchParams }: Props) {
   const userId = await requireAuth()
-  const { task: taskParam } = await searchParams
+  const user = await getUserById(userId)
+  const { task: taskParam, celula: celulaParam } = await searchParams
 
   const [tasks, globalMembers] = await Promise.all([getAllTasks(), listMembersGlobalWithPerson()])
   const sheetTasks = tasks.filter((task) => task.sheetUrl)
@@ -37,10 +40,18 @@ export default async function AnalyticsPage({ searchParams }: Props) {
     ? taskParam!
     : (sheetTasks[0]?.id ?? null)
 
+  // Células presentes en el roster global (para el selector). El supervisor
+  // ve SU célula por default; la PM ve todas y puede recortar por célula.
+  const allCelulas = [...new Set(globalMembers.map((m) => m.celula).filter((c): c is string => Boolean(c)))].sort((a, b) =>
+    a.localeCompare(b, "es"),
+  )
+  const defaultCelula = user?.role !== "pm" ? user?.celula ?? null : null
+  const activeCelula = celulaParam && allCelulas.includes(celulaParam) ? celulaParam : defaultCelula
+
   // Resolución GLOBAL de nombres: la cobertura consulta stats de TODAS las
   // células de la tarea (tareas generales) — el roster per-tenant dejaría
   // "Miembro eliminado" para la gente de otros supervisores.
-  const analytics = selectedId ? await getTaskAnalytics(selectedId, globalMembers) : null
+  const analytics = selectedId ? await getTaskAnalytics(selectedId, globalMembers, activeCelula) : null
 
   return (
     <div className="space-y-6">
@@ -58,11 +69,46 @@ export default async function AnalyticsPage({ searchParams }: Props) {
           </p>
         </div>
       ) : (
-        <AnalyticsDashboard
-          tasks={sheetTasks.map((t) => ({ id: t.id, title: t.title }))}
-          selectedTaskId={selectedId!}
-          analytics={analytics}
-        />
+        <>
+          {/* Filtro por célula — default: la célula del supervisor que mira */}
+          {allCelulas.length > 1 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-sm font-medium text-muted-foreground">Célula:</span>
+              {user?.role === "pm" ? (
+                <Link
+                  href={`/analytics?task=${selectedId}`}
+                  className={cn(
+                    "rounded-full px-3 py-1.5 text-sm font-medium transition-colors",
+                    !activeCelula
+                      ? "bg-foreground text-background"
+                      : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
+                  )}
+                >
+                  Todas
+                </Link>
+              ) : null}
+              {allCelulas.map((c) => (
+                <Link
+                  key={c}
+                  href={`/analytics?task=${selectedId}&celula=${encodeURIComponent(c)}`}
+                  className={cn(
+                    "rounded-full px-3 py-1.5 text-sm font-medium transition-colors",
+                    activeCelula === c
+                      ? "bg-foreground text-background"
+                      : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
+                  )}
+                >
+                  {c}
+                </Link>
+              ))}
+            </div>
+          ) : null}
+          <AnalyticsDashboard
+            tasks={sheetTasks.map((t) => ({ id: t.id, title: t.title }))}
+            selectedTaskId={selectedId!}
+            analytics={analytics}
+          />
+        </>
       )}
     </div>
   )

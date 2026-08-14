@@ -1,9 +1,14 @@
 import type { Metadata } from "next"
 import { redirect } from "next/navigation"
-import { ArrowUpRightIcon, CalendarDaysIcon, CheckCheckIcon, CircleHelpIcon, RefreshCwIcon } from "lucide-react"
+import { ArrowUpRightIcon, CalendarDaysIcon, CheckCheckIcon, ChevronDownIcon, CircleHelpIcon, RefreshCwIcon } from "lucide-react"
 
 import { AppleCard, AppleCardDescription, AppleCardTitle } from "@/components/feature/card"
 import { Button } from "@/components/ui/button"
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible"
 import { getPersonSession } from "@/lib/auth"
 import { todaysForPerson } from "@/lib/services/daily-tasks"
 import { markAttendanceForPerson } from "@/lib/services/attendance"
@@ -31,11 +36,14 @@ function formatLongDate(dateISO: string): string {
 /**
  * One task card — a plain form POSTs the open event (same tab keeps the
  * SPA state), then 303s to the link in a NEW tab (target="_blank"): the
- * AppScript opens separately while /mis-tareas stays put.
+ * AppScript opens separately while /mis-tareas stays put. Los criterios
+ * van en un acordeón FUERA del botón (no se puede anidar un interactivo
+ * dentro de otro).
  */
 function TaskCard({ assignment }: { assignment: AssignmentWithDetails }) {
+  const hasCriteria = Boolean(assignment.taskDescription?.trim())
   return (
-    <li className="h-full">
+    <li className="flex h-full flex-col gap-2">
       <form method="POST" action="/api/mis-tareas/open" target="_blank" className="h-full">
         <input type="hidden" name="assignmentId" value={assignment.id} />
         <button
@@ -43,11 +51,6 @@ function TaskCard({ assignment }: { assignment: AssignmentWithDetails }) {
           className="group relative flex h-full w-full cursor-pointer flex-col gap-3 overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-b from-white/[0.08] to-white/[0.02] p-6 text-left shadow-[0_1px_2px_rgba(0,0,0,0.2),0_12px_32px_-12px_rgba(0,0,0,0.5)] backdrop-blur transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/40 hover:from-primary/[0.12] hover:to-white/[0.03] hover:shadow-[0_2px_4px_rgba(0,0,0,0.25),0_20px_48px_-16px_rgba(0,0,0,0.6)] active:scale-[0.99]"
         >
           <span className="text-lg font-semibold tracking-tight text-foreground">{assignment.taskTitle}</span>
-          {assignment.taskDescription ? (
-            <span className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
-              {assignment.taskDescription}
-            </span>
-          ) : null}
 
           <span className="mt-auto inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-sm transition-all duration-200 group-hover:bg-primary/90 group-hover:shadow-md">
             Ver tarea
@@ -55,6 +58,20 @@ function TaskCard({ assignment }: { assignment: AssignmentWithDetails }) {
           </span>
         </button>
       </form>
+
+      {hasCriteria ? (
+        <Collapsible>
+          <CollapsibleTrigger className="group inline-flex w-fit items-center gap-1 rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground">
+            <ChevronDownIcon className="size-3.5 transition-transform group-data-[state=open]:rotate-180" aria-hidden />
+            Criterios
+          </CollapsibleTrigger>
+          <CollapsibleContent className="mt-2 overflow-hidden text-sm leading-relaxed text-muted-foreground">
+            <div className="whitespace-pre-line rounded-2xl border border-foreground/10 bg-background/40 px-4 py-3">
+              {assignment.taskDescription}
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
+      ) : null}
     </li>
   )
 }

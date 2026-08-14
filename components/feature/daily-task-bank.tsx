@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, useTransition } from "react"
-import { ChevronDownIcon, ExternalLinkIcon, Loader2Icon, PencilIcon, PlusIcon, ShieldIcon, Trash2Icon, UsersIcon } from "lucide-react"
+import { ExternalLinkIcon, Loader2Icon, PencilIcon, PlusIcon, ShieldIcon, Trash2Icon, UsersIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
@@ -19,10 +19,13 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible"
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverHeader,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@/components/ui/popover"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
@@ -46,7 +49,7 @@ type BankFormState = {
 
 const EMPTY_FORM: BankFormState = { title: "", link: "", description: "", scope: "shared" }
 
-/** Card del banco con la descripción en un acordeón "Criterios". */
+/** Card del banco con los criterios en un popover (no deforma la grilla). */
 function BankTaskCard({ task, canEdit, isPending, onEdit, onRemove }: {
   task: BankTask
   canEdit: boolean
@@ -54,7 +57,6 @@ function BankTaskCard({ task, canEdit, isPending, onEdit, onRemove }: {
   onEdit: (task: BankTask) => void
   onRemove: (task: BankTask) => void
 }) {
-  const [open, setOpen] = useState(false)
   const hasCriteria = Boolean(task.description?.trim())
   return (
     <li className="flex flex-col gap-3 rounded-2xl border border-foreground/10 bg-card p-4 shadow-sm transition-shadow hover:shadow-md">
@@ -79,22 +81,23 @@ function BankTaskCard({ task, canEdit, isPending, onEdit, onRemove }: {
       </div>
 
       {hasCriteria ? (
-        <Collapsible open={open} onOpenChange={setOpen}>
-          <CollapsibleTrigger
-            className="inline-flex w-fit items-center gap-1 rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
-          >
-            <ChevronDownIcon
-              className={cn("size-3.5 transition-transform", open && "rotate-180")}
-              aria-hidden
-            />
-            Criterios
-          </CollapsibleTrigger>
-          <CollapsibleContent className="mt-2">
-            <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
+        <Popover>
+          <PopoverTrigger
+            render={
+              <span className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground">
+                Criterios
+              </span>
+            }
+          />
+          <PopoverContent align="start" side="bottom" sideOffset={6} className="w-80">
+            <PopoverHeader>
+              <PopoverTitle>{task.title}</PopoverTitle>
+            </PopoverHeader>
+            <PopoverDescription className="whitespace-pre-line leading-relaxed">
               {task.description}
-            </p>
-          </CollapsibleContent>
-        </Collapsible>
+            </PopoverDescription>
+          </PopoverContent>
+        </Popover>
       ) : null}
 
       <div className="mt-auto flex items-center justify-between gap-2 pt-1">

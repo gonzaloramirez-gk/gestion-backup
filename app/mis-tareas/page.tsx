@@ -1,14 +1,17 @@
 import type { Metadata } from "next"
 import { redirect } from "next/navigation"
-import { ArrowUpRightIcon, CalendarDaysIcon, CheckCheckIcon, ChevronDownIcon, CircleHelpIcon, RefreshCwIcon } from "lucide-react"
+import { ArrowUpRightIcon, CalendarDaysIcon, CheckCheckIcon, CircleHelpIcon, RefreshCwIcon } from "lucide-react"
 
 import { AppleCard, AppleCardDescription, AppleCardTitle } from "@/components/feature/card"
 import { Button } from "@/components/ui/button"
 import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible"
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverHeader,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@/components/ui/popover"
 import { getPersonSession } from "@/lib/auth"
 import { todaysForPerson } from "@/lib/services/daily-tasks"
 import { markAttendanceForPerson } from "@/lib/services/attendance"
@@ -37,8 +40,8 @@ function formatLongDate(dateISO: string): string {
  * One task card — a plain form POSTs the open event (same tab keeps the
  * SPA state), then 303s to the link in a NEW tab (target="_blank"): the
  * AppScript opens separately while /mis-tareas stays put. Los criterios
- * van en un acordeón FUERA del botón (no se puede anidar un interactivo
- * dentro de otro).
+ * se ven en un POPOVER (flotante, solo lectura) — no expanden la card ni
+ * deforman la grilla.
  */
 function TaskCard({ assignment }: { assignment: AssignmentWithDetails }) {
   const hasCriteria = Boolean(assignment.taskDescription?.trim())
@@ -60,17 +63,23 @@ function TaskCard({ assignment }: { assignment: AssignmentWithDetails }) {
       </form>
 
       {hasCriteria ? (
-        <Collapsible>
-          <CollapsibleTrigger className="group inline-flex w-fit items-center gap-1 rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground">
-            <ChevronDownIcon className="size-3.5 transition-transform group-data-[state=open]:rotate-180" aria-hidden />
-            Criterios
-          </CollapsibleTrigger>
-          <CollapsibleContent className="mt-2 overflow-hidden text-sm leading-relaxed text-muted-foreground">
-            <div className="whitespace-pre-line rounded-2xl border border-foreground/10 bg-background/40 px-4 py-3">
+        <Popover>
+          <PopoverTrigger
+            render={
+              <span className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground">
+                Criterios
+              </span>
+            }
+          />
+          <PopoverContent align="start" side="bottom" sideOffset={6} className="w-80">
+            <PopoverHeader>
+              <PopoverTitle>{assignment.taskTitle}</PopoverTitle>
+            </PopoverHeader>
+            <PopoverDescription className="whitespace-pre-line leading-relaxed">
               {assignment.taskDescription}
-            </div>
-          </CollapsibleContent>
-        </Collapsible>
+            </PopoverDescription>
+          </PopoverContent>
+        </Popover>
       ) : null}
     </li>
   )

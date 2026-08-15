@@ -53,7 +53,14 @@ export const WORK_HOURS = { startHour: 9, endHour: 18 } as const
  * Días de fin de semana considerados laborables (0 = lunes … 6 = domingo).
  * Si el equipo trabaja los sábados, agregá 5 acá y isWorkTime lo respeta.
  */
-export const WORK_WEEKEND_DAYS: ReadonlyArray<number> = []
+export const WORK_WEEKEND_DAYS: ReadonlyArray<number> = [5, 6]
+
+/**
+ * Ventana reducida del fin de semana (sábado/domingo): 09:00–13:00.
+ * Los sábados el equipo trabaja media jornada; fuera de esta ventana el
+ * sync se saltea (misma regla que WORK_HOURS pero con horario propio).
+ */
+export const WEEKEND_HOURS = { startHour: 9, endHour: 13 } as const
 
 /** Format a Date as an ISO YYYY-MM-DD value in local time. */
 export function isoDate(date: Date): string {
@@ -120,13 +127,18 @@ export function isWorkDay(date: Date): boolean {
 /**
  * Whether `date` falls inside the Argentine work schedule: a work day with
  * the local hour in [startHour, endHour) — 09:00 inclusive, 18:00 exclusive.
+ * El fin de semana laborable (WORK_WEEKEND_DAYS) usa la ventana reducida
+ * WEEKEND_HOURS (09:00–13:00, media jornada del sábado).
  */
 export function isWorkTime(date: Date): boolean {
   if (!isWorkDay(date)) {
     return false
   }
   const hour = toArgHour(date)
-  return hour >= WORK_HOURS.startHour && hour < WORK_HOURS.endHour
+  const weekend = toArgWeekday(date) >= 5
+  const start = weekend ? WEEKEND_HOURS.startHour : WORK_HOURS.startHour
+  const end = weekend ? WEEKEND_HOURS.endHour : WORK_HOURS.endHour
+  return hour >= start && hour < end
 }
 
 /** Format an ISO timestamp as a short "DD/MM, HH:MM" in Argentina time. */

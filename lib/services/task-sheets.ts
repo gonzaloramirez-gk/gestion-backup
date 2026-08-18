@@ -166,8 +166,9 @@ function multiSiteResults(row: Record<string, string | undefined>): Array<SheetR
 
 /**
  * ms de un timestamp de planilla. Acepta ISO 8601 / "YYYY-MM-DD HH:MM:SS"
- * (via new Date) y el formato del cliente "dd/mm/yyyy HH:MM:SS" (naive,
- * construido en UTC para que la resta sea independiente del TZ del server).
+ * (via new Date), el formato del cliente "dd/mm/yyyy HH:MM:SS" (naive,
+ * construido en UTC para que la resta sea independiente del TZ del server)
+ * y "HH:MM:SS a.m./p.m." de Price Validation (naive, sobre el epoch).
  */
 function parseTimestampMs(value: string): number {
   const trimmed = value.trim()
@@ -176,13 +177,23 @@ function parseTimestampMs(value: string): number {
     const [, d, m, y, h, min, s] = eu.map(Number)
     return Date.UTC(y, m - 1, d, h, min, s)
   }
+  // "12:08:34 p.m." — hora local sin fecha (Price Validation). Se compara
+  // sobre el mismo día arbitrario, solo importa la diferencia.
+  const amp = trimmed.match(/^(\d{1,2}):(\d{2}):(\d{2}) ?([ap])\.?m\.?$/i)
+  if (amp) {
+    const [, h, min, s, meridiem] = amp
+    let hour = Number(h)
+    if (meridiem.toLowerCase() === "p" && hour < 12) hour += 12
+    if (meridiem.toLowerCase() === "a" && hour === 12) hour = 0
+    return Date.UTC(2026, 0, 1, hour, Number(min), Number(s))
+  }
   return new Date(trimmed.replace(" ", "T")).getTime()
 }
 
 /**
- * Parse a timestamp string from the sheet (ISO 8601, "YYYY-MM-DD HH:MM:SS"
- * or the client's "dd/mm/yyyy HH:MM:SS"). Returns elapsed seconds or null
- * when unparseable / non-positive.
+ * Parse a timestamp string from the sheet (ISO 8601, "YYYY-MM-DD HH:MM:SS",
+ * the client's "dd/mm/yyyy HH:MM:SS", or Price Validation "HH:MM:SS a.m./p.m.").
+ * Returns elapsed seconds or null when unparseable / non-positive.
  */
 function parseElapsed(startStr: string | undefined, endStr: string | undefined): number | null {
   const start = (startStr ?? "").trim()
@@ -198,11 +209,12 @@ function parseElapsed(startStr: string | undefined, endStr: string | undefined):
 /**
  * Normaliza un timestamp de la planilla a "YYYY-MM-DD HH:MM:SS". La planilla
  * ya entrega la hora local correcta (el desfase UTC-4 se resolvió del lado
- * de la hoja). Acepta ISO 8601, "YYYY-MM-DD HH:MM:SS" y el formato del
- * cliente "dd/mm/yyyy HH:MM:SS". Si el parseo falla, devuelve el original
- * sin tocar.
+ * de la hoja). Acepta ISO 8601, "YYYY-MM-DD HH:MM:SS", el formato del
+ * cliente "dd/mm/yyyy HH:MM:SS" y el de Price Validation "HH:MM:SS a.m./p.m."
+ * (hora local sin fecha → se completa con `date`). Si el parseo falla,
+ * devuelve el original sin tocar.
  */
-function normalizeTimestamp(raw: string | undefined): string | null {
+function normalizeTimestamp(raw: string | undefined, date?: string): string | null {
   if (!raw) return null
   const trimmed = raw.trim()
   if (!trimmed) return null
@@ -211,6 +223,16 @@ function normalizeTimestamp(raw: string | undefined): string | null {
   if (eu) {
     const [, d, m, y, h, min, s] = eu
     return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")} ${h}:${min}:${s}`
+  }
+  // Price Validation: "12:08:34 p.m." / "11:45:45 a.m." — hora local del día
+  // de la fila (Update date). Sin fecha en la celda.
+  const amp = trimmed.match(/^(\d{1,2}):(\d{2}):(\d{2}) ?([ap])\.?m\.?$/i)
+  if (amp && date) {
+    const [, h, min, s, meridiem] = amp
+    let hour = Number(h)
+    if (meridiem.toLowerCase() === "p" && hour < 12) hour += 12
+    if (meridiem.toLowerCase() === "a" && hour === 12) hour = 0
+    return `${date} ${String(hour).padStart(2, "0")}:${min}:${s}`
   }
   // Acepta ISO 8601 ("2025-08-09T05:08:08Z") o "YYYY-MM-DD HH:MM:SS"
   const d = new Date(trimmed.replace(" ", "T"))
@@ -512,8 +534,8 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
         // The sheet already provides Argentina local time — no offset needed.
         const rawTimestampStart = cell(row, "TIMESTAMP_START", "TIMESTAMP_INIT")
         const rawTimestampEnd = cell(row, "TIMESTAMP_END", "TIMESTAMP_FINISH")
-        const timestampStart = normalizeTimestamp(rawTimestampStart)
-        const timestampEnd = normalizeTimestamp(rawTimestampEnd)
+        const timestampStart = normalizeTimestamp(rawTimestampStart, date)
+        const timestampEnd = normalizeTimestamp(rawTimestampEnd, date)
         // Elapsed is a difference — unaffected by the offset.
         const elapsed = parseElapsed(rawTimestampStart, rawTimestampEnd)
 

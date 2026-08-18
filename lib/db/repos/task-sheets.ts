@@ -153,6 +153,10 @@ export async function insertSheetRows(
   // y los baches calculados sobreviven). El UNIQUE index
   // (task_id, member_id, date, sort_order) hace que la misma fila vista en
   // syncs posteriores se ignore (migración 030).
+  //
+  // EXCEPCIÓN: si una fila ya insertada tenía timestamp NULL (el primer
+  // sync no los trajo) y la hoja ahora los tiene, se actualiza — el fix de
+  // parseo AM/PM recupera los tiempos sin perder el histórico.
   const CHUNK = 500
   for (let i = 0; i < rows.length; i += CHUNK) {
     const chunk = rows.slice(i, i + CHUNK)
@@ -177,6 +181,21 @@ export async function insertSheetRows(
       `INSERT OR IGNORE INTO task_sheet_rows (task_id, member_id, date, result, timestamp_start, timestamp_end, elapsed_seconds, sort_order, detail_json, offering_att_valor_decision, rival_att_valor_decision) VALUES ${placeholders}`,
       params,
     )
+    // Backfill de timestamps: filas ya existentes que llegaron SIN hora útil
+    // (NULL, o el formato crudo "HH:MM:SS a.m./p.m." que un sync previo
+    // guardó antes del fix de parseo) y ahora traen hora normalizada →
+    // actualizarlas. El patch de timestamps se detecta por el formato.
+    for (const row of chunk) {
+      if (!row.timestampStart || !row.timestampEnd) continue
+      // Solo tocar la fila si su timestamp NO está en formato normalizado
+      // "YYYY-MM-DD HH:MM:SS" (es decir, NULL o crudo AM/PM).
+      await mutate(
+        `UPDATE task_sheet_rows SET timestamp_start = ?, timestamp_end = ?, elapsed_seconds = ?
+         WHERE task_id = ? AND member_id = ? AND date = ? AND result = ? AND sort_order = ?
+           AND (timestamp_start IS NULL OR timestamp_start NOT LIKE '____-__-__ __:__:__')`,
+        [row.timestampStart, row.timestampEnd, row.elapsedSeconds, taskId, row.memberId, row.date, row.result, row.sortOrder],
+      )
+    }
   }
 }
 

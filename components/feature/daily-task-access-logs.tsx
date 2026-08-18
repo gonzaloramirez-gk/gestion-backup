@@ -187,7 +187,7 @@ export function AccessLogsSection({
                   </span>
                   <span className="inline-flex items-center gap-1 tabular-nums">
                     <GlobeIcon className="size-3" aria-hidden />
-                    {group.first.location ?? group.first.ip ?? "sin IP"}
+                    {group.first.location ? `${group.first.location} · IP ${group.first.ip ?? "—"}` : group.first.ip ?? "sin IP"}
                   </span>
                 </p>
               </div>
@@ -235,7 +235,7 @@ export function AccessLogsSection({
                   </span>
                   <span className="inline-flex items-center gap-1.5 text-xs tabular-nums text-muted-foreground">
                     <GlobeIcon className="size-3.5" aria-hidden />
-                    {entry.location ?? entry.ip ?? "sin IP"}
+                    {entry.location ? `${entry.location} · IP ${entry.ip ?? "—"}` : entry.ip ?? "sin IP"}
                   </span>
                 </li>
               ))}

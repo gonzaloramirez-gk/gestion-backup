@@ -300,7 +300,7 @@ export function DailyTaskPmView({
                         </span>
                         <span className="inline-flex items-center gap-1.5 text-xs tabular-nums text-muted-foreground">
                           <GlobeIcon className="size-3.5" aria-hidden />
-                          {l.location ?? l.ip ?? "sin IP"}
+                          {l.location ? `${l.location} · IP ${l.ip ?? "—"}` : l.ip ?? "sin IP"}
                         </span>
                       </li>
                     ))}

@@ -44,10 +44,37 @@ function UnopenedBadge({ summary }: { summary: DaySummary }) {
  * respecto del snapshot que la persona ve. Filtro por persona + dos
  * columnas (una persona por lado). El supervisor puede DESASIGNAR una
  * tarea con la X (solo las suyas — el servicio valida assigned_by).
+ *
+ * Filtro por célula: default = la del supervisor (defaultCelula); puede
+ * ver otras células con el selector. El PM pasa su propia vista (sin
+ * controles) con filtro por célula.
  */
-export function DailyTaskSummary({ summary, onChanged }: { summary: DaySummary; onChanged?: () => void }) {
-  const [filter, setFilter] = useState<string>("all")
+export function DailyTaskSummary({
+  summary,
+  celulas = [],
+  celulaByPerson = {},
+  defaultCelula = null,
+  onChanged,
+}: {
+  summary: DaySummary
+  celulas?: string[]
+  celulaByPerson?: Record<string, string[]>
+  defaultCelula?: string | null
+  onChanged?: () => void
+}) {
+  const [personFilter, setPersonFilter] = useState<string>("all")
   const [removingId, setRemovingId] = useState<string | null>(null)
+
+  const [celulaFilter, setCelulaFilter] = useState<string>(defaultCelula ?? "all")
+
+  const visibleSummary = useMemo(() => {
+    if (!defaultCelula && celulaFilter === "all") return summary
+    if (celulaFilter === "all") return summary
+    return {
+      ...summary,
+      assignments: summary.assignments.filter((row) => (celulaByPerson[row.personId] ?? []).includes(celulaFilter)),
+    }
+  }, [summary, celulaFilter, celulaByPerson, defaultCelula])
 
   async function unassign(assignmentId: string) {
     setRemovingId(assignmentId)
@@ -63,19 +90,19 @@ export function DailyTaskSummary({ summary, onChanged }: { summary: DaySummary; 
 
   const people = useMemo(() => {
     const seen = new Map<string, string>()
-    for (const row of summary.assignments) {
+    for (const row of visibleSummary.assignments) {
       if (!seen.has(row.personId)) seen.set(row.personId, row.personName)
     }
     return [...seen.entries()].sort((a, b) => a[1].localeCompare(b[1]))
-  }, [summary.assignments])
+  }, [visibleSummary.assignments])
 
-  const visible = filter === "all" ? summary.assignments : summary.assignments.filter((r) => r.personId === filter)
+  const visible = personFilter === "all" ? visibleSummary.assignments : visibleSummary.assignments.filter((r) => r.personId === personFilter)
 
   // Split into two columns by person: left column gets the first half of
   // the people, right column the second half. Each column lists that
   // person's assignments as a small card.
-  const leftPeople = filter === "all" ? people.slice(0, Math.ceil(people.length / 2)) : people
-  const rightPeople = filter === "all" ? people.slice(Math.ceil(people.length / 2)) : []
+  const leftPeople = personFilter === "all" ? people.slice(0, Math.ceil(people.length / 2)) : people
+  const rightPeople = personFilter === "all" ? people.slice(Math.ceil(people.length / 2)) : []
 
   function PersonColumn({ entries }: { entries: Array<[string, string]> }) {
     if (entries.length === 0) return null
@@ -159,20 +186,40 @@ export function DailyTaskSummary({ summary, onChanged }: { summary: DaySummary; 
         <div>
           <AppleCardTitle>Resumen del día · {toArgDate(`${summary.assignDate}T12:00:00`)}</AppleCardTitle>
         </div>
-        <UnopenedBadge summary={summary} />
+        <UnopenedBadge summary={visibleSummary} />
       </AppleCardHeader>
 
-      {summary.assignments.length === 0 ? (
+      {visibleSummary.assignments.length === 0 ? (
         <p className="py-6 text-center text-sm text-muted-foreground">
-          Sin asignaciones para esta fecha.
+          {celulaFilter !== "all" ? `Sin asignaciones para esta fecha en ${celulaFilter}.` : "Sin asignaciones para esta fecha."}
         </p>
       ) : (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-2">
+            {celulas.length > 1 ? (
+              <>
+                <Label htmlFor="summary-celula" className="text-xs text-muted-foreground">
+                  Célula
+                </Label>
+                <Select value={celulaFilter} onValueChange={(value) => setCelulaFilter(value ?? "all")}>
+                  <SelectTrigger id="summary-celula" aria-label="Filtrar por célula" className="w-44">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Todas</SelectItem>
+                    {celulas.map((c) => (
+                      <SelectItem key={c} value={c}>
+                        {c}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </>
+            ) : null}
             <Label htmlFor="summary-person" className="text-xs text-muted-foreground">
-              Filtrar por usuario
+              Usuario
             </Label>
-            <Select value={filter} onValueChange={(value) => setFilter(value ?? "all")} items={[{ value: "all", label: "Todos" }, ...people.map(([id, name]) => ({ value: id, label: name }))]}>
+            <Select value={personFilter} onValueChange={(value) => setPersonFilter(value ?? "all")} items={[{ value: "all", label: "Todos" }, ...people.map(([id, name]) => ({ value: id, label: name }))]}>
               <SelectTrigger id="summary-person" aria-label="Filtrar por usuario" className="w-56">
                 <SelectValue />
               </SelectTrigger>
@@ -204,16 +251,24 @@ export function DailyTaskSummary({ summary, onChanged }: { summary: DaySummary; 
  */
 export function DailyTaskSummarySection({
   initialSummary,
+  celulas = [],
+  defaultCelula = null,
+  initialCelulaByPerson = {},
   onSummaryChange,
   refreshKey = 0,
 }: {
   initialSummary: DaySummary
+  celulas?: string[]
+  defaultCelula?: string | null
+  /** personId → células (del server; se refresca con cada load). */
+  initialCelulaByPerson?: Record<string, string[]>
   onSummaryChange?: (summary: DaySummary) => void
   /** Bump to reload the current date's summary (after an assignment). */
   refreshKey?: number
 }) {
   const [date, setDate] = useState(initialSummary.assignDate || todayISO())
   const [summary, setSummary] = useState(initialSummary)
+  const [celulaByPerson, setCelulaByPerson] = useState<Record<string, string[]>>(initialCelulaByPerson)
   const [isPending, startTransition] = useTransition()
 
   function load(nextDate: string) {
@@ -223,6 +278,7 @@ export function DailyTaskSummarySection({
       const result = await getDaySummaryAction(nextDate)
       if (result.ok) {
         setSummary(result.data.summary)
+        setCelulaByPerson(result.data.celulaByPerson)
         onSummaryChange?.(result.data.summary)
       } else {
         toast.error(result.error)
@@ -247,7 +303,13 @@ export function DailyTaskSummarySection({
           <Loader2Icon className="mb-2 size-4 motion-safe:animate-spin motion-reduce:animate-none text-muted-foreground" aria-hidden />
         ) : null}
       </div>
-      <DailyTaskSummary summary={summary} onChanged={() => load(date)} />
+      <DailyTaskSummary
+        summary={summary}
+        celulas={celulas}
+        celulaByPerson={celulaByPerson}
+        defaultCelula={defaultCelula}
+        onChanged={() => load(date)}
+      />
     </div>
   )
 }

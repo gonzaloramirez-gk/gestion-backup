@@ -54,6 +54,7 @@ export default async function DailyTasksPage() {
       celulas={celulas}
       peopleByCelula={peopleByCelula}
       defaultCelula={user?.celula ?? null}
+      initialCelulaByPerson={celulaByPerson}
     />
   )
 }

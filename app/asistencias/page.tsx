@@ -15,9 +15,11 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { requireAuth } from "@/lib/auth-guard"
+import { getUserById } from "@/lib/db/repos/users"
 import { getMembers } from "@/lib/services/members"
 import { getAttendanceByDate } from "@/lib/services/attendance"
 import { listAccessLogs } from "@/lib/db/repos/login-logs"
+import { celulaByPersonIndex } from "@/lib/services/daily-tasks"
 import { AttendanceFilter } from "@/components/feature/attendance-filter"
 import { isISODate, todayISO } from "@/lib/domain/date"
 
@@ -36,12 +38,17 @@ export default async function AttendancePage({ searchParams }: AttendancePagePro
   const { date: dateParam } = await searchParams
   const selectedDate = typeof dateParam === "string" && isISODate(dateParam) ? dateParam : todayISO()
   const userId = await requireAuth()
-  const [members, marks, accessLogs] = await Promise.all([
+  const user = await getUserById(userId)
+  const [members, marks, accessLogs, celulaByPerson] = await Promise.all([
     getMembers(userId),
     getAttendanceByDate(userId, selectedDate),
     // Logs de acceso del MISMO día seleccionado (quién entró a Mis tareas).
     listAccessLogs({ date: selectedDate }),
+    celulaByPersonIndex(),
   ])
+  // Células presentes en el roster global (selector de los logs de acceso).
+  const celulas = [...new Set(Object.values(celulaByPerson).flat())].sort((a, b) => a.localeCompare(b, "es"))
+  const defaultCelula = user?.celula && celulas.includes(user.celula) ? user.celula : null
 
   return (
     <div className="mx-auto w-full max-w-5xl space-y-6">
@@ -90,7 +97,13 @@ export default async function AttendancePage({ searchParams }: AttendancePagePro
       </section>
 
       {/* Logs de acceso del día — quién entró a Mis tareas, cuándo y desde dónde */}
-      <AccessLogsSection entries={accessLogs} selectedDate={selectedDate} />
+      <AccessLogsSection
+        entries={accessLogs}
+        selectedDate={selectedDate}
+        celulas={celulas}
+        celulaByPerson={celulaByPerson}
+        defaultCelula={defaultCelula}
+      />
     </div>
   )
 }

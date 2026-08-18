@@ -26,7 +26,7 @@ const NAV_ITEMS = [
   { href: "/", label: "Panel", icon: LayoutDashboardIcon, exact: true },
   { href: "/daily-tasks", label: "Tareas diarias", icon: ListChecksIcon },
   { href: "/asistencias", label: "Asistencias", icon: FingerprintIcon },
-  { href: "/tasks", label: "Tareas", icon: CheckSquareIcon },
+  { href: "/tasks", label: "Iniciativas", icon: CheckSquareIcon },
   { href: "/tracking", label: "Seguimiento", icon: MessageSquareTextIcon },
   { href: "/members", label: "Miembros", icon: UsersIcon },
   { href: "/boards", label: "Pizarras", icon: LayoutGridIcon },
@@ -38,7 +38,7 @@ const NAV_ITEMS = [
 /** The PM account has a single purpose: read every supervisor's team. */
 const PM_NAV_ITEMS = [
   { href: "/pm", label: "Supervisores", icon: UsersIcon, exact: true },
-  { href: "/tasks", label: "Tareas", icon: CheckSquareIcon },
+  { href: "/tasks", label: "Iniciativas", icon: CheckSquareIcon },
   { href: "/daily-tasks", label: "Tareas diarias", icon: ListChecksIcon },
 ] as const
 

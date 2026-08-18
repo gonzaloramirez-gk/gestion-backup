@@ -20,12 +20,14 @@ export function DailyTasksClient({
   celulas,
   peopleByCelula,
   defaultCelula,
+  initialCelulaByPerson,
 }: {
   initialSummary: DaySummary
   bankTasks: BankTask[]
   celulas: string[]
   peopleByCelula: Record<string, CelulaPerson[]>
   defaultCelula: string | null
+  initialCelulaByPerson: Record<string, string[]>
 }) {
   const [refreshKey, setRefreshKey] = useState(0)
 
@@ -44,7 +46,13 @@ export function DailyTasksClient({
         defaultCelula={defaultCelula}
         onAssigned={() => setRefreshKey((k) => k + 1)}
       />
-      <DailyTaskSummarySection initialSummary={initialSummary} refreshKey={refreshKey} />
+      <DailyTaskSummarySection
+        initialSummary={initialSummary}
+        celulas={celulas}
+        defaultCelula={defaultCelula}
+        initialCelulaByPerson={initialCelulaByPerson}
+        refreshKey={refreshKey}
+      />
       <DailyTaskBank tasks={bankTasks} />
     </div>
   )

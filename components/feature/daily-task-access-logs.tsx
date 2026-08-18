@@ -24,6 +24,13 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Empty } from "@/components/ui/empty"
 import type { AccessLogGroup } from "@/lib/db/repos/login-logs"
 import { todayISO } from "@/lib/domain/date"
@@ -32,6 +39,12 @@ type AccessLogsProps = {
   entries: AccessLogGroup[]
   /** ART date "YYYY-MM-DD" of the current filter, or null for history. */
   selectedDate: string | null
+  /** Células disponibles para el filtro (del roster global). */
+  celulas?: string[]
+  /** personId → células a las que pertenece (para filtrar). */
+  celulaByPerson?: Record<string, string[]>
+  /** Célula activa por default (la del supervisor). */
+  defaultCelula?: string | null
 }
 
 function formatWhen(iso: string): string {
@@ -55,10 +68,21 @@ function formatFull(iso: string): string {
   })
 }
 
-export function AccessLogsSection({ entries, selectedDate }: AccessLogsProps) {
+export function AccessLogsSection({
+  entries,
+  selectedDate,
+  celulas = [],
+  celulaByPerson = {},
+  defaultCelula = null,
+}: AccessLogsProps) {
   const pathname = usePathname()
   const today = todayISO()
   const [detail, setDetail] = useState<AccessLogGroup | null>(null)
+  const [celulaFilter, setCelulaFilter] = useState<string>(defaultCelula ?? "all")
+
+  const visible = celulaFilter === "all"
+    ? entries
+    : entries.filter((group) => group.personId && (celulaByPerson[group.personId] ?? []).includes(celulaFilter))
 
   return (
     <AppleCard>
@@ -110,13 +134,37 @@ export function AccessLogsSection({ entries, selectedDate }: AccessLogsProps) {
             ) : null}
           </div>
         </div>
+        {celulas.length > 1 ? (
+          <div className="grid gap-1">
+            <Label htmlFor="access-celula" className="text-xs text-muted-foreground">
+              Célula
+            </Label>
+            <Select value={celulaFilter} onValueChange={(value) => setCelulaFilter(value ?? "all")}>
+              <SelectTrigger id="access-celula" aria-label="Filtrar por célula" className="w-44">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Todas</SelectItem>
+                {celulas.map((c) => (
+                  <SelectItem key={c} value={c}>
+                    {c}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        ) : null}
       </div>
 
-      {entries.length === 0 ? (
-        <Empty>Sin accesos registrados{selectedDate ? " para el día seleccionado" : " todavía"}.</Empty>
+      {visible.length === 0 ? (
+        <Empty>
+          {celulaFilter !== "all"
+            ? `Sin accesos de ${celulaFilter}${selectedDate ? " para el día seleccionado" : ""}.`
+            : `Sin accesos registrados${selectedDate ? " para el día seleccionado" : " todavía"}.`}
+        </Empty>
       ) : (
         <ul className="grid gap-3 sm:grid-cols-2">
-          {entries.map((group) => (
+          {visible.map((group) => (
             <li
               key={group.personId ?? group.email}
               className="flex items-center gap-3 rounded-2xl border border-foreground/10 bg-card p-3.5 shadow-sm"

@@ -173,11 +173,11 @@ export function DailyTaskPmView({
             Sin asignaciones para esta fecha{celula ? ` en ${celula}` : ""}.
           </p>
         ) : (
-          <ul className="divide-y divide-foreground/5">
+          <div className="grid gap-4 lg:grid-cols-2">
             {people.map(([personId, personName]) => {
               const rows = filtered.assignments.filter((r) => r.personId === personId)
               return (
-                <li key={personId} className="px-2 py-3 sm:px-3">
+                <div key={personId} className="rounded-2xl border border-foreground/10 bg-card p-4">
                   <button
                     type="button"
                     onClick={() => openDetail(personId, personName)}
@@ -240,10 +240,10 @@ export function DailyTaskPmView({
                       )
                     })}
                   </ul>
-                </li>
+                </div>
               )
             })}
-          </ul>
+          </div>
         )}
       </AppleCard>
 

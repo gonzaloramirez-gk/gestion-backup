@@ -106,6 +106,9 @@ function normalizeDate(value: string | undefined): string | null {
   const raw = (value ?? "").trim()
   if (!raw) return null
   if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10)
+  // "2026-8-18" / "2026-08-18" (Price Validation usa Update date sin padding)
+  const iso = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/)
+  if (iso) return `${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`
   const match = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)
   if (match) return `${match[3]}-${match[2].padStart(2, "0")}-${match[1].padStart(2, "0")}`
   return null
@@ -135,14 +138,30 @@ function classifyResult(value: string | undefined): SheetResult | "omitted" {
   // site, saltado por la plataforma porque el primero ya dio hard match.
   // No es un hard match real: esa fila no se registra en el dashboard.
   if (raw.includes("omitted")) return "omitted"
+  // "not_found" contiene la substring "found" → va ANTES que el check found.
+  if (raw.includes("not_found") || raw.includes("notfound")) return "not_found"
+  // Price Validation: la planilla solo tiene Found / Not_Found.
+  if (raw.includes("found")) return "found"
   // "No_Match" (tag_dataset) es un resultado propio: la plataforma NO encontró
   // el producto. Se distingue de "not_found" (el operador no aparece en la
   // planilla de miembros). Va ANTES del check de hard/soft.
   if (raw.includes("no_match") || raw.includes("no match")) return "no_match"
-  if (raw.includes("not_found") || raw.includes("notfound")) return "not_found"
   if (raw.includes("hard")) return "hard_match"
   if (raw.includes("soft")) return "soft_match"
   return "other"
+}
+
+/**
+ * Planilla de PRICE VALIDATION: 3 columnas RESULTADO_* (Amazon/Temu/Falabella).
+ * Cada columna es un resultado INDEPENDIENTE. Devuelve los 3 resultados
+ * clasificados, o null si la fila/planilla no es de ese tipo.
+ */
+const PRICE_SITES = ["RESULTADO_AMAZON", "RESULTADO_TEMU", "RESULTADO_FALABELLA"] as const
+
+function multiSiteResults(row: Record<string, string | undefined>): Array<SheetResult | "omitted"> | null {
+  const values = PRICE_SITES.map((col) => cell(row, col))
+  if (values.every((v) => v === "")) return null
+  return values.map((v) => classifyResult(v))
 }
 
 /**
@@ -308,7 +327,7 @@ export type TaskSyncSummary = {
   countedRows: number
   unmatchedUsers: Record<string, number>
   byResult: Record<SheetResult, number>
-  byMember: Record<string, { done: number; hardMatch: number; softMatch: number; notFound: number; noMatch: number; other: number }>
+  byMember: Record<string, { done: number; found: number; hardMatch: number; softMatch: number; notFound: number; noMatch: number; other: number }>
   /**
    * Links auto-created by this run (normalized sheet_user → member in the
    * creator's celula). Persisted in task_sheet_members, visible/editable.
@@ -320,6 +339,7 @@ export type TaskSyncSummary = {
 
 const emptyResultCounts = (): Record<SheetResult, number> => ({
   done: 0,
+  found: 0,
   hard_match: 0,
   soft_match: 0,
   not_found: 0,
@@ -328,7 +348,7 @@ const emptyResultCounts = (): Record<SheetResult, number> => ({
 })
 
 function emptyMemberCounts() {
-  return { done: 0, hardMatch: 0, softMatch: 0, notFound: 0, noMatch: 0, other: 0 }
+  return { done: 0, found: 0, hardMatch: 0, softMatch: 0, notFound: 0, noMatch: 0, other: 0 }
 }
 
 /**
@@ -445,11 +465,15 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
         summary.unmatchedUsers[user] = (summary.unmatchedUsers[user] ?? 0) + 1
         continue
       }
+      // Price Validation: 3 columnas RESULTADO_* por fila (sin TASK_STATUS —
+      // todas las filas cuentan como trabajo). Las planillas clásicas exigen
+      // status done/completed.
+      const siteResults = multiSiteResults(row)
       const status = cell(row, "TASK_STATUS", "STATUS").toLowerCase()
       // M6 usa "done"; 1688 (tageo de productos) usa "Completed".
-      if (status !== "done" && status !== "completed") continue
+      if (!siteResults && status !== "done" && status !== "completed") continue
       const date =
-        normalizeDate(cell(row, "FECHA", "TIM_DAY", "SEARCH_DATE", "DATE"))
+        normalizeDate(cell(row, "FECHA", "TIM_DAY", "SEARCH_DATE", "DATE", "UPDATE DATE"))
       if (!date || !isISODate(date)) continue
       // Modelo inmutable: se procesan filas desde el corte en adelante
       // (13/08/2026). Las filas nuevas de días >= corte se insertan y sus
@@ -457,47 +481,66 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
       // se toca (histórico sellado).
       if (date < SYNC_FROM_DATE) continue
 
-      const result = classifyResult(cell(row, "FINAL_RESULT", "DECISION"))
-      // Omitted rows are duplicates the platform skipped: they don't register
-      // in the dashboard at all (no hard match, no done, no detail row).
-      if (result === "omitted") continue
-      summary.countedRows += 1
-      summary.byResult[result] += 1
-      let memberCounts = summary.byMember[memberId]
-      if (!memberCounts) {
-        memberCounts = emptyMemberCounts()
-        summary.byMember[memberId] = memberCounts
+      // Resultados de la fila. Las planillas de PRICE VALIDATION tienen 3
+      // columnas RESULTADO_* (Amazon/Temu/Falabella) y cada una cuenta como
+      // un resultado INDEPENDIENTE para el usuario (2 found + 1 not_found =
+      // 3). Las planillas clásicas (M6/1688) tienen 1 FINAL_RESULT por fila.
+      const results = siteResults ?? [classifyResult(cell(row, "FINAL_RESULT", "DECISION"))]
+      let pushed = false
+      let siteIndex = 0
+      for (const result of results) {
+        // Omitted rows are duplicates the platform skipped: they don't register
+        // in the dashboard at all (no hard match, no done, no detail row).
+        if (result === "omitted") continue
+        summary.countedRows += 1
+        summary.byResult[result] += 1
+        let memberCounts = summary.byMember[memberId]
+        if (!memberCounts) {
+          memberCounts = emptyMemberCounts()
+          summary.byMember[memberId] = memberCounts
+        }
+        if (result === "found") memberCounts.found += 1
+        else if (result === "hard_match") memberCounts.hardMatch += 1
+        else if (result === "soft_match") memberCounts.softMatch += 1
+        else if (result === "not_found") memberCounts.notFound += 1
+        else if (result === "no_match") memberCounts.noMatch += 1
+        else memberCounts.other += 1
+        memberCounts.done += 1
+
+        // Elapsed time from the timestamp columns (TIMESTAMP_START/END, or
+        // tag_dataset's Timestamp_Init/Timestamp_Finish).
+        // The sheet already provides Argentina local time — no offset needed.
+        const rawTimestampStart = cell(row, "TIMESTAMP_START", "TIMESTAMP_INIT")
+        const rawTimestampEnd = cell(row, "TIMESTAMP_END", "TIMESTAMP_FINISH")
+        const timestampStart = normalizeTimestamp(rawTimestampStart)
+        const timestampEnd = normalizeTimestamp(rawTimestampEnd)
+        // Elapsed is a difference — unaffected by the offset.
+        const elapsed = parseElapsed(rawTimestampStart, rawTimestampEnd)
+
+        // En Price Validation la fila del CSV aporta 3 resultados con el
+        // MISMO timestamp (la tarea se hizo una vez, se validó en 3 sites).
+        // Se persisten 3 rows con sortOrder derivado (sortOrder*10+i) para
+        // no chocar con el UNIQUE dedup y que los gaps/timeline no dupliquen
+        // el trabajo (mismo start/end → gap 0).
+        sheetRowsToInsert.push({
+          memberId,
+          date,
+          result,
+          timestampStart: timestampStart,
+          timestampEnd: timestampEnd,
+          elapsedSeconds: elapsed,
+          sortOrder: sortOrder * 10 + siteIndex,
+          detailJson: cell(row, "DETAIL") || null,
+          offeringAttValorDecision: cell(row, "OFFERING_ATT_VALOR_DECISION") || null,
+          rivalAttValorDecision: cell(row, "RIVAL_ATT_VALOR_DECISION") || null,
+        })
+        pushed = true
+        siteIndex += 1
       }
-      if (result === "hard_match") memberCounts.hardMatch += 1
-      else if (result === "soft_match") memberCounts.softMatch += 1
-      else if (result === "not_found") memberCounts.notFound += 1
-      else if (result === "no_match") memberCounts.noMatch += 1
-      else memberCounts.other += 1
-      memberCounts.done += 1
-
-      // Elapsed time from the timestamp columns (TIMESTAMP_START/END, or
-      // tag_dataset's Timestamp_Init/Timestamp_Finish).
-      // The sheet already provides Argentina local time — no offset needed.
-      const rawTimestampStart = cell(row, "TIMESTAMP_START", "TIMESTAMP_INIT")
-      const rawTimestampEnd = cell(row, "TIMESTAMP_END", "TIMESTAMP_FINISH")
-      const timestampStart = normalizeTimestamp(rawTimestampStart)
-      const timestampEnd = normalizeTimestamp(rawTimestampEnd)
-      // Elapsed is a difference — unaffected by the offset.
-      const elapsed = parseElapsed(rawTimestampStart, rawTimestampEnd)
-
-      // Collect individual row for gap calculation and detail accordion.
-      sheetRowsToInsert.push({
-        memberId,
-        date,
-        result,
-        timestampStart: timestampStart,
-        timestampEnd: timestampEnd,
-        elapsedSeconds: elapsed,
-        sortOrder,
-        detailJson: cell(row, "DETAIL") || null,
-        offeringAttValorDecision: cell(row, "OFFERING_ATT_VALOR_DECISION") || null,
-        rivalAttValorDecision: cell(row, "RIVAL_ATT_VALOR_DECISION") || null,
-      })
+      if (!pushed) {
+        // Sin resultados válidos (todos omitted) → esta fila no cuenta.
+        continue
+      }
     }
 
     // Un sync que no cuenta nada es casi siempre un problema de configuración:
@@ -1168,7 +1211,7 @@ export async function rolloverDailyGoals(): Promise<{ archived: number; created:
 
 /** Fills all result buckets so the UI can always render 5 columns. */
 export function resultCountsFor(day: Partial<Record<SheetResult, number>> | undefined): Record<SheetResult, number> {
-  const filled: Record<SheetResult, number> = { done: 0, hard_match: 0, soft_match: 0, not_found: 0, no_match: 0, other: 0 }
+  const filled: Record<SheetResult, number> = { done: 0, found: 0, hard_match: 0, soft_match: 0, not_found: 0, no_match: 0, other: 0 }
   if (!day) return filled
   for (const result of SHEET_RESULTS) {
     filled[result] = day[result] ?? 0

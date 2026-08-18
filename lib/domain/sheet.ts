@@ -14,6 +14,7 @@ export { SHEET_GOAL_TYPES, SHEET_RESULTS }
 
 export const SHEET_RESULT_LABELS: Record<SheetResult, string> = {
   done: "Hechas",
+  found: "Found",
   hard_match: "Hard match",
   soft_match: "Soft match",
   not_found: "Not found",

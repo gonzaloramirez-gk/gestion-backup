@@ -37,7 +37,7 @@ export type UserRow = {
   created_at: string
 }
 
-export const SHEET_RESULTS = ["done", "hard_match", "soft_match", "not_found", "no_match", "other"] as const
+export const SHEET_RESULTS = ["done", "found", "hard_match", "soft_match", "not_found", "no_match", "other"] as const
 export type SheetResult = (typeof SHEET_RESULTS)[number]
 
 export const SHEET_GOAL_TYPES = ["daily", "weekly", "monthly"] as const

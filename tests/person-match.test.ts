@@ -143,7 +143,7 @@ describe("syncTaskSheet auto-match", () => {
     const first = await syncTaskSheet(task.id)
     assert.equal(first.autoMatchedLinks, 0)
     assert.equal(first.countedRows, 1)
-    assert.deepEqual(first.byMember[juan.id], { done: 1, hardMatch: 0, softMatch: 0, notFound: 0, noMatch: 1, other: 0 })
+    assert.deepEqual(first.byMember[juan.id], { done: 1, found: 0, hardMatch: 0, softMatch: 0, notFound: 0, noMatch: 1, other: 0 })
 
     // El supervisor re-mapea jperez → Maria (reemplaza el mapeo entero).
     await replaceTaskSheetMembers(task.id, [{ memberId: maria.id, sheetUser: "jperez" }])
@@ -157,5 +157,35 @@ describe("syncTaskSheet auto-match", () => {
     const links = await listTaskSheetMembers(task.id)
     assert.equal(links.length, 1)
     assert.equal(links[0].memberId, maria.id)
+  })
+
+  it("price validation: one CSV row counts 3 independent site results (found/not_found)", async () => {
+    await seedUser("user-m6", "m6", "M6")
+    const juan = await insertMember("user-m6", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const task = await insertTask("user-m6", { title: "PV", sheetUrl: SHEET_URL })
+
+    // Planilla Price Validation: USER + 3 RESULTADO_* + timestamps. Sin
+    // TASK_STATUS (todas las filas cuentan), fecha en "Update date".
+    const csv = [
+      "USER,UPDATE DATE,RESULTADO_AMAZON,RESULTADO_TEMU,RESULTADO_FALABELLA,TIMESTAMP_START,TIMESTAMP_END",
+      `juan.perez,${todayISO()},Found,Not_Found,Found,${todayISO()} 12:08:34,${todayISO()} 12:13:09`,
+    ].join("\n")
+    stubSheetCsv(csv)
+
+    const summary = await syncTaskSheet(task.id)
+
+    // 2 Found + 1 Not_Found por fila → 3 resultados independientes.
+    assert.equal(summary.countedRows, 3)
+    assert.equal(summary.byResult.found, 2)
+    assert.equal(summary.byResult.not_found, 1)
+    assert.equal(summary.byMember[juan.id]?.found, 2)
+    assert.equal(summary.byMember[juan.id]?.notFound, 1)
+    assert.equal(summary.byMember[juan.id]?.done, 3)
+
+    // Se persistieron 3 rows (una por site) con el mismo timestamp → gaps 0.
+    const stats = await db.execute("SELECT result, count FROM task_daily_stats WHERE task_id = ? ORDER BY result", [task.id])
+    const byResult = new Map((stats.rows as unknown as Array<{ result: string; count: number }>).map((r) => [r.result, r.count]))
+    assert.equal(byResult.get("found"), 2)
+    assert.equal(byResult.get("not_found"), 1)
   })
 })

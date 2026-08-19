@@ -12,7 +12,12 @@ const memoById = cache((userId: string, id: string) => getMemberByIdRepo(userId,
 export type CreateMemberInput = { name: string; role: string; status?: MemberStatus; joinedAt: string; displayColor?: string; notes?: string; email?: string | null }
 export type UpdateMemberInput = { name?: string; role?: string; status?: MemberStatus; joinedAt?: string; displayColor?: string | null; notes?: string | null; email?: string | null }
 
-export async function getMembers(userId: string): Promise<Member[]> { return memoList(userId) }
+export async function getMembers(userId: string): Promise<Member[]> {
+  const members = await memoList(userId)
+  // La plantilla siempre se muestra en orden alfabético (A→Z) por nombre,
+  // sin importar el orden de alta en la DB. Cubre panel, asistencias y miembros.
+  return [...members].sort((a, b) => a.name.localeCompare(b.name, "es"))
+}
 export async function getMember(userId: string, id: string): Promise<Member | undefined> { return memoById(userId, id) }
 
 export async function createMember(userId: string, input: CreateMemberInput): Promise<Member> {

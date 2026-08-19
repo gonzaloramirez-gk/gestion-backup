@@ -327,11 +327,11 @@ function gapBetweenRows(prevEnd: string, currStart: string, currEnd: string): nu
 // ---------------------------------------------------------------------------
 
 /**
- * Umbral FIJO para notificaciones de gaps (25 min). NO usa
+ * Umbral FIJO para notificaciones de gaps (15 min). NO usa
  * task.gapThresholdSeconds (que es el umbral visual por tarea): la señal de
  * bache largo es una regla de negocio propia de la notificación.
  */
-export const NOTIFICATION_GAP_THRESHOLD_SECONDS = 25 * 60
+export const NOTIFICATION_GAP_THRESHOLD_SECONDS = 15 * 60
 
 /** Un gap notificable: ventana from→to y duración efectiva (post-almuerzo). */
 export type SheetGapSignal = {

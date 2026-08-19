@@ -1,7 +1,7 @@
 /**
  * Sheet signal detectors — spec auto-notifications (Fase 1).
  *
- * Cubre: computeSheetGaps (umbral FIJO 1500s, gracia de almuerzo), watermark
+ * Cubre: computeSheetGaps (umbral FIJO 900s, gracia de almuerzo), watermark
  * estable entre syncs (dedupe), routing por célula (owner supervisor + PM,
  * fallback member.userId) y detectSyncError (solo transición ok→error).
  */
@@ -52,7 +52,7 @@ async function countNotifications(): Promise<number> {
 describe("computeSheetGaps — umbral FIJO y gracia de almuerzo", () => {
   const date = "2026-08-10"
 
-  it("gap de 40 min (>1500s) → señal", () => {
+  it("gap de 40 min (>900s) → señal", () => {
     const signals = computeSheetGaps([
       row("m1", date, "2026-08-10 09:00:00", "2026-08-10 09:05:00", 1),
       row("m1", date, "2026-08-10 09:45:00", "2026-08-10 09:50:00", 2),
@@ -63,10 +63,10 @@ describe("computeSheetGaps — umbral FIJO y gracia de almuerzo", () => {
     assert.equal(signals[0].to, "2026-08-10 09:45:00")
   })
 
-  it("gap de 20 min (<1500s) → sin señal", () => {
+  it("gap de 10 min (<900s) → sin señal", () => {
     const signals = computeSheetGaps([
       row("m1", date, "2026-08-10 09:00:00", "2026-08-10 09:05:00", 1),
-      row("m1", date, "2026-08-10 09:25:00", "2026-08-10 09:30:00", 2),
+      row("m1", date, "2026-08-10 09:15:00", "2026-08-10 09:20:00", 2),
     ])
     assert.equal(signals.length, 0)
   })

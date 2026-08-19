@@ -78,3 +78,17 @@ export async function listSupervisorsForPm(): Promise<SupervisorOverview[]> {
      ORDER BY u.username COLLATE NOCASE`,
   )
 }
+
+/**
+ * Supervisores cuya célula coincide con la dada — routing de notificaciones
+ * por célula (Fase auto-notifications): el gap de un miembro se notifica al
+ * supervisor dueño de su célula (fallback: el owner del member row).
+ */
+export async function listSupervisorsByCelula(celula: string | null): Promise<User[]> {
+  if (!celula) return []
+  const rows = await query<UserRow>(
+    "SELECT * FROM users WHERE role = 'supervisor' AND celula = ? ORDER BY username COLLATE NOCASE",
+    [celula],
+  )
+  return rows.map(toUser)
+}

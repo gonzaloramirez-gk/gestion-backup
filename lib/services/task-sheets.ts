@@ -25,10 +25,12 @@ import { cache } from "react"
 
 import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task, TaskWindow, UserRole } from "@/lib/domain"
 import { SHEET_RESULTS } from "@/lib/domain/sheet"
-import { isISODate, todayISO } from "@/lib/domain/date"
+import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, setTaskLastSyncedAt, setTaskSyncError } from "@/lib/db/repos/tasks"
 import { getMemberByPersonGlobal, listMembersGlobalWithPerson, type StoredMember } from "@/lib/db/repos/members"
+import { listSupervisorsByCelula } from "@/lib/db/repos/users"
+import { notify, notificationsEnabled, type NotificationTarget } from "@/lib/services/notifications"
 import { mutate } from "@/lib/db/query"
 import { normalizePersonName } from "@/lib/domain/person"
 import {
@@ -314,6 +316,151 @@ function gapBetweenRows(prevEnd: string, currStart: string, currEnd: string): nu
   return effectiveGapSeconds(prevEnd, currEnd)
 }
 
+// ---------------------------------------------------------------------------
+// Señales de notificación post-sync (auto-notifications, Fase 1)
+//
+// Detectores de planilla: gaps > 25 min y error de sync. Viven ACÁ (junto a
+// gapBetweenRows/effectiveGapSeconds/secondsOfDay) en lugar de en
+// lib/services/notifications.ts — evita un import circular entre los dos
+// servicios y comparte los helpers privados del cálculo de gaps. La capa de
+// entrega (notify + canal in-app) queda en notifications.ts intacta.
+// ---------------------------------------------------------------------------
+
+/**
+ * Umbral FIJO para notificaciones de gaps (25 min). NO usa
+ * task.gapThresholdSeconds (que es el umbral visual por tarea): la señal de
+ * bache largo es una regla de negocio propia de la notificación.
+ */
+export const NOTIFICATION_GAP_THRESHOLD_SECONDS = 25 * 60
+
+/** Un gap notificable: ventana from→to y duración efectiva (post-almuerzo). */
+export type SheetGapSignal = {
+  memberId: string
+  date: string
+  from: string
+  to: string
+  seconds: number
+}
+
+/**
+ * Gaps efectivos > umbral FIJO de notificación sobre rows acumuladas — el
+ * MISMO algoritmo del sync (orden por timestamp_start, gapBetweenRows con
+ * gracia de almuerzo). Reusa rows ya cargadas: cero lecturas extra (sin
+ * N+1). Función pura: no escribe nada.
+ */
+export function computeSheetGaps(allRows: TaskSheetRow[]): SheetGapSignal[] {
+  const byMemberDate = new Map<string, TaskSheetRow[]>()
+  for (const row of allRows) {
+    if (!row.timestampStart || !row.timestampEnd) continue
+    const key = `${row.memberId}|${row.date}`
+    let group = byMemberDate.get(key)
+    if (!group) {
+      group = []
+      byMemberDate.set(key, group)
+    }
+    group.push(row)
+  }
+
+  const signals: SheetGapSignal[] = []
+  for (const [key, group] of byMemberDate) {
+    if (group.length < 2) continue
+    group.sort((a, b) =>
+      a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0,
+    )
+    for (let i = 1; i < group.length; i++) {
+      const prev = group[i - 1]
+      const curr = group[i]
+      const seconds = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!)
+      if (Number.isNaN(seconds) || seconds < NOTIFICATION_GAP_THRESHOLD_SECONDS) continue
+      const from = prev.timestampEnd!
+      // Fin de la ventana: en el caso lote (mismo start) el gap real va del
+      // finish anterior al finish actual — misma regla que buildGapDetails.
+      const to =
+        secondsOfDay(curr.timestampStart!) > secondsOfDay(prev.timestampEnd!)
+          ? curr.timestampStart!
+          : curr.timestampEnd!
+      const [memberId, date] = key.split("|")
+      signals.push({ memberId, date, from, to, seconds })
+    }
+  }
+  return signals
+}
+
+/**
+ * Detecta gaps > 25 min post-sync y notifica al supervisor dueño de la célula
+ * del miembro (fallback: el owner del member) + la PM (scoping D5 — un gap de
+ * otra célula sería ruido). Watermark `gap:{taskId}:{memberId}:{date}:{fromTs}`
+ * con fromTs = `from` de la ventana: estable entre syncs porque las rows son
+ * inmutables → dedupe (un segundo sync no re-notifica). Best-effort: un fallo
+ * aquí jamás rompe el sync.
+ */
+export async function detectSheetGaps(task: Task, allRows: TaskSheetRow[]): Promise<void> {
+  try {
+    if (!notificationsEnabled()) return
+    const signals = computeSheetGaps(allRows)
+    if (signals.length === 0) return
+    const members = await listMembersGlobalWithPerson()
+    const byId = new Map(members.map((m) => [m.id, m]))
+
+    for (const signal of signals) {
+      const member = byId.get(signal.memberId)
+      const ownerIds: string[] = []
+      const supervisors = member?.celula ? await listSupervisorsByCelula(member.celula) : []
+      if (supervisors.length > 0) {
+        ownerIds.push(...supervisors.map((s) => s.id))
+      } else if (member) {
+        ownerIds.push(member.userId)
+      }
+      if (ownerIds.length === 0) continue
+      const targets: NotificationTarget[] = ownerIds.map((userId) => ({ userId }))
+      targets.push({ role: "pm" })
+      await notify({
+        type: "gap",
+        severity: "warning",
+        uniqueKey: `gap:${task.id}:${signal.memberId}:${signal.date}:${signal.from}`,
+        metadata: {
+          taskTitle: task.title,
+          memberName: member?.displayName ?? member?.name ?? "Miembro",
+          celula: member?.celula ?? null,
+          seconds: signal.seconds,
+          from: signal.from,
+          to: signal.to,
+          date: signal.date,
+        },
+        targets,
+      })
+    }
+  } catch {
+    // Fire-and-forget: la detección nunca rompe el sync.
+  }
+}
+
+/**
+ * Señal de sync-error: SOLO en la transición vacío → seteado (el previo de
+ * `lastSyncError` venía vacío). Fallos repetidos ya en estado error no
+ * re-notifican. Targets: creador de la iniciativa + PM (scoping D5).
+ * Best-effort.
+ */
+export async function detectSyncError(
+  task: Task,
+  previousError: string | null | undefined,
+  message: string,
+): Promise<void> {
+  try {
+    if (!notificationsEnabled()) return
+    if (previousError) return // ya estaba en estado error → no re-notificar
+    await notify({
+      type: "sync-error",
+      severity: "warning",
+      uniqueKey: `sync-error:${task.id}:${new Date().toISOString()}`,
+      metadata: { taskTitle: task.title, error: message, hour: toArgTime(new Date()) },
+      targets: [{ userId: task.createdBy }, { role: "pm" }],
+    })
+  } catch {
+    // Fire-and-forget.
+  }
+}
+
 export type ElapsedAccum = {
   sumElapsed: number
   minElapsed: number
@@ -405,9 +552,14 @@ async function autoMatchSheetUser(sheetUser: string): Promise<StoredMember | und
  * Un sync sin filas contadas no es un fallo: se devuelve en `warning`.
  */
 export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
+  // Hoisted FUERA del try: necesitamos el estado previo (lastSyncError) para
+  // la señal de sync-error (transición ok→error) y el task para el payload,
+  // sin re-leer la tarea dentro del catch.
+  const task = await getTaskById(taskId)
+  if (!task) throw new Error("Tarea no encontrada.")
+  const previousSyncError = task.lastSyncError
+
   try {
-    const task = await getTaskById(taskId)
-    if (!task) throw new Error("Tarea no encontrada.")
     if (!task.sheetUrl) throw new Error("La tarea no tiene una hoja vinculada.")
     const exportUrl = toCsvExportUrl(task.sheetUrl)
     if (!exportUrl) throw new Error("La URL no es una planilla de Google Sheets válida.")
@@ -692,6 +844,14 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
 
     await setTaskLastSyncedAt(taskId, new Date().toISOString())
 
+    // Post-sync: gaps > 25 min reutilizando allRows ya cargado (0 lecturas
+    // extra, sin N+1). Fire-and-forget: un fallo jamás rompe el sync.
+    try {
+      await detectSheetGaps(task, allRows)
+    } catch {
+      // Best-effort by design.
+    }
+
     return summary
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -699,6 +859,13 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
       await setTaskSyncError(taskId, message)
     } catch {
       // Persistir el fallo no debe tapar el error original.
+    }
+    // Señal de sync-error: solo transición ok→error (internamente chequea el
+    // previo). Best-effort: nunca tapa el error original que se relanza.
+    try {
+      await detectSyncError(task, previousSyncError, message)
+    } catch {
+      // Fire-and-forget.
     }
     throw error
   }

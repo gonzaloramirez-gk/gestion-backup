@@ -24,8 +24,12 @@ export async function listAttendanceByDate(userId: string, date: string): Promis
 export async function markAttendance(userId: string, memberId: string, date: string, markedAt: string): Promise<Attendance> {
   const existing = await queryOne<AttendanceRow>("SELECT * FROM attendance WHERE user_id = ? AND member_id = ? AND date = ?", [userId, memberId, date])
   if (existing) {
-    await mutate("UPDATE attendance SET marked_at = ? WHERE user_id = ? AND id = ?", [markedAt, userId, existing.id])
-    return { ...toAttendance(existing), markedAt }
+    // Ya hay una marca del día: conservar la PRIMERA (la hora de entrada).
+    // La auto-asistencia al login (markAttendanceForPerson) no debe "correr"
+    // la hora hacia el último login del día — la PM necesita ver a qué hora
+    // entró cada persona, no a qué hora se fue. La edición manual real se
+    // hace borrando y recreando (AttendanceForm), no por este UPDATE.
+    return { ...toAttendance(existing), markedAt: existing.marked_at ?? markedAt }
   }
   const id = randomUUID()
   const createdAt = new Date().toISOString()

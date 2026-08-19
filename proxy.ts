@@ -53,5 +53,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next|favicon).*)"],
+  matcher: ["/((?!_next|favicon|sw.js).*)"],
 }

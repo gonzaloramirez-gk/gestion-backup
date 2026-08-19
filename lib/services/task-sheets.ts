@@ -319,7 +319,7 @@ function gapBetweenRows(prevEnd: string, currStart: string, currEnd: string): nu
 // ---------------------------------------------------------------------------
 // Señales de notificación post-sync (auto-notifications, Fase 1)
 //
-// Detectores de planilla: gaps > 25 min y error de sync. Viven ACÁ (junto a
+// Detectores de planilla: gaps > 15 min y error de sync. Viven ACÁ (junto a
 // gapBetweenRows/effectiveGapSeconds/secondsOfDay) en lugar de en
 // lib/services/notifications.ts — evita un import circular entre los dos
 // servicios y comparte los helpers privados del cálculo de gaps. La capa de
@@ -387,7 +387,7 @@ export function computeSheetGaps(allRows: TaskSheetRow[]): SheetGapSignal[] {
 }
 
 /**
- * Detecta gaps > 25 min post-sync y notifica al supervisor dueño de la célula
+ * Detecta gaps > 15 min post-sync y notifica al supervisor dueño de la célula
  * del miembro (fallback: el owner del member) + la PM (scoping D5 — un gap de
  * otra célula sería ruido). Watermark `gap:{taskId}:{memberId}:{date}:{fromTs}`
  * con fromTs = `from` de la ventana: estable entre syncs porque las rows son
@@ -844,7 +844,7 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
 
     await setTaskLastSyncedAt(taskId, new Date().toISOString())
 
-    // Post-sync: gaps > 25 min reutilizando allRows ya cargado (0 lecturas
+    // Post-sync: gaps > 15 min reutilizando allRows ya cargado (0 lecturas
     // extra, sin N+1). Fire-and-forget: un fallo jamás rompe el sync.
     try {
       await detectSheetGaps(task, allRows)

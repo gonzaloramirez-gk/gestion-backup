@@ -35,6 +35,18 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 - Señales diferidas (poller/EOD): no abrió tareas asignadas, timeoff pendientes, objetivos atrasados, baja actividad — fuera de scope.
 - Cron dedicado para gaps si se confirma Vercel Pro.
 
+### Notificaciones nativas del browser — browser-native-notifications (2026-08-19)
+
+**Qué agrega**: con la pestaña abierta, notificación NATIVA de Chrome/Windows (Notifications API + service worker trivial) cuando llega una notificación nueva, además del toast/badge in-app. NO requiere VAPID ni suscripciones (eso es Fase 2 con pestaña cerrada).
+
+- `public/sw.js` — SW trivial: solo `notificationclick` → focus/openWindow; `skipWaiting()` + `clients.claim()`. Sin listener de push en esta fase.
+- `components/feature/use-native-notifications.ts` — registro lazy del SW (`updateViaCache: "none"`), estado de permiso, feature-detect y preferencia `tracker:desktop-notifications` en localStorage (leída post-hidratación).
+- `lib/domain/notification.ts` — helper puro `newNotificationIds(prevSeen, current)` para el diff por ids (reemplaza el diff por conteo).
+- `components/feature/notifications-bell.tsx` — toggle "Notificaciones de escritorio" en el footer del panel; dispara la notificación nativa solo con `document.visibilityState === "hidden"`, con diff por ids sobre la lista completa (antes del slice), coalescing con tag fijo, y marker multi-pestaña `tracker:last-native-notification` (id:timestamp, TTL 90s).
+- `next.config.ts` — headers `no-cache` para `/sw.js` (que el navegador siempre pida la versión fresca).
+
+**Limitación conocida**: iOS Safari no soporta Notifications API en contexto de página (solo PWA instalada + push, Fase 2) — degrada a toast/badge; el toggle se oculta por feature-detect. Requiere secure context (HTTPS).
+
 ---
 
 ## Feature: central-tasks-global-people (2026-08)

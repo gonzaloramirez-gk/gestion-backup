@@ -23,3 +23,15 @@ export type Notification = {
   readAt: string | null
   createdAt: string
 }
+
+/**
+ * Ids de `current` ausentes en `prevSeen`, preservando el orden de `current`.
+ *
+ * Helper puro (cero deps) para el diff de notificaciones del bell. El baseline
+ * del primer poll es responsabilidad del caller (siembra `seenIds` y no
+ * dispara); acá no hay estado: dado lo ya visto y lo actual, qué es nuevo.
+ */
+export function newNotificationIds(prevSeen: readonly string[], current: readonly string[]): string[] {
+  const seen = new Set(prevSeen)
+  return current.filter((id) => !seen.has(id))
+}

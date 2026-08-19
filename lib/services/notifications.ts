@@ -1,0 +1,252 @@
+/**
+ * Notifications service — entrega y detección de señales (auto-notifications,
+ * Fase 1 in-app).
+ *
+ * - `notify` es la ÚNICA API de entrega: los detectores llaman notify y cada
+ *   canal (in-app hoy; web push en Fase 2) la implementa. Agregar un canal
+ *   NO modifica detectores (contrato de canal, spec user-notifications).
+ * - Idempotencia por `uniqueKey` sufijado por audiencia (`:user:{id}` /
+ *   `:role:{role}`): un re-intento de la misma señal + audiencia no
+ *   re-notifica (INSERT ON CONFLICT DO NOTHING).
+ * - Gating `NOTIFICATIONS_ENABLED` (default true): en false, cero detección
+ *   y cero escrituras.
+ * - Los detectores son best-effort: nunca lanzan — un fallo de detección
+ *   jamás rompe el login ni el sync (fire-and-forget en after()/catch).
+ *
+ * Los detectores de planilla (gaps, sync-error) viven en
+ * `lib/services/task-sheets.ts` junto a `gapBetweenRows`/`effectiveGapSeconds`
+ * (evita un import circular y comparten helpers privados de ese módulo).
+ */
+import { getPersonById } from "@/lib/db/repos/people"
+import {
+  insertIdempotent,
+  listUnread as listUnreadRepo,
+  markRead as markReadRepo,
+  markAllRead as markAllReadRepo,
+} from "@/lib/db/repos/notifications"
+import { listRecentByPerson } from "@/lib/db/repos/login-logs"
+import { toArgTime } from "@/lib/domain/date"
+import type {
+  Notification,
+  NotificationSeverity,
+  NotificationType,
+  UserRole,
+} from "@/lib/domain"
+
+export type { Notification, NotificationSeverity, NotificationType, UserRole }
+
+/** Feature flag — default true; en false cero detección y cero escrituras. */
+export function notificationsEnabled(): boolean {
+  return process.env.NOTIFICATIONS_ENABLED !== "false"
+}
+
+/** Destinatario: un usuario concreto o TODO un rol (una fila por audiencia). */
+export type NotificationTarget = { userId: string } | { role: UserRole }
+
+export type NotificationInput = {
+  type: NotificationType
+  severity: NotificationSeverity
+  /** Payload por tipo de señal (display name, hora, IP, gaps…). */
+  metadata: Record<string, unknown>
+  uniqueKey: string
+  targets: NotificationTarget[]
+}
+
+/**
+ * Contrato de canal — habilita Fase 2 (web push): un `pushChannel`
+ * implementa `deliver` y se agrega al array de `notify`; los detectores
+ * quedan intactos.
+ */
+export type NotificationChannel = {
+  deliver(input: NotificationInput): Promise<void>
+}
+
+/** Canal in-app: persiste UNA fila en `notifications` (INSERT idempotente). */
+export const inAppChannel: NotificationChannel = {
+  async deliver(input) {
+    const target = input.targets[0]
+    if (!target) return
+    await insertIdempotent({
+      recipientUserId: "userId" in target ? target.userId : null,
+      recipientRole: "role" in target ? target.role : null,
+      type: input.type,
+      severity: input.severity,
+      metadata: input.metadata,
+      uniqueKey: input.uniqueKey,
+    })
+  },
+}
+
+/**
+ * Punto de entrada único de entrega. Materializa UNA fila por target con el
+ * uniqueKey sufijado por audiencia y lo pasa por cada canal (default:
+ * in-app). Flag apagado → no-op (cero escrituras).
+ */
+export async function notify(
+  input: NotificationInput,
+  channels: NotificationChannel[] = [inAppChannel],
+): Promise<void> {
+  if (!notificationsEnabled()) return
+  for (const target of input.targets) {
+    const suffix = "userId" in target ? `:user:${target.userId}` : `:role:${target.role}`
+    const perAudience: NotificationInput = {
+      ...input,
+      uniqueKey: `${input.uniqueKey}${suffix}`,
+      targets: [target],
+    }
+    for (const channel of channels) {
+      await channel.deliver(perAudience)
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Capa de servicio (wrappers sobre el repo) — superficie de lectura/marcado
+// ---------------------------------------------------------------------------
+
+export async function listUnread(userId: string, role: UserRole): Promise<Notification[]> {
+  return listUnreadRepo(userId, role)
+}
+
+/** Marca leída una notif propia (usuario o rol); ajeno → no-op. */
+export async function markRead(id: string, userId: string, role: UserRole): Promise<boolean> {
+  return markReadRepo(id, userId, role)
+}
+
+export async function markAllRead(userId: string, role: UserRole): Promise<number> {
+  return markAllReadRepo(userId, role)
+}
+
+// ---------------------------------------------------------------------------
+// Detectores de señales de login (best-effort — jamás bloquean el login)
+// ---------------------------------------------------------------------------
+
+/** Umbral de "login tardío": 12:25 UTC = 09:25 ART (Argentina sin DST). */
+export const LATE_LOGIN_THRESHOLD = { hour: 12, minute: 25 } as const
+
+/** Minutos desde medianoche UTC de un timestamp ISO (-1 si no parsea). */
+function utcMinutesOfDay(iso: string): number {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return -1
+  return d.getUTCHours() * 60 + d.getUTCMinutes()
+}
+
+/** ¿Login después del umbral? (porción horaria UTC de logged_in_at > 12:25). */
+export function isLateLogin(iso: string): boolean {
+  const minutes = utcMinutesOfDay(iso)
+  if (minutes < 0) return false
+  return minutes > LATE_LOGIN_THRESHOLD.hour * 60 + LATE_LOGIN_THRESHOLD.minute
+}
+
+/** Señales de seguridad org-wide: todos los supers + la PM (sin fila por user). */
+const ORG_WIDE_TARGETS: NotificationTarget[] = [{ role: "supervisor" }, { role: "pm" }]
+
+/** Label del payload: display name de la persona, o el fallback (email). */
+async function personLabel(personId: string | null, fallback: string): Promise<string> {
+  if (personId) {
+    const person = await getPersonById(personId)
+    if (person?.displayName) return person.displayName
+  }
+  return fallback
+}
+
+export type LoginSignalsInput = {
+  logId: string
+  personId: string | null
+  email: string
+  matched: boolean
+  matchMethod: "email" | "name" | "none"
+  /** ISO UTC de logged_in_at. */
+  loginAt: string
+  ip: string | null
+}
+
+/**
+ * Detectores de login evaluados en el after() del callback OAuth:
+ * late-login, unmatched (matched=0) e ip-change contra las 4 previas del
+ * mismo person. Fire-and-forget: nunca lanza; gated por el flag.
+ */
+export async function detectLoginSignals(input: LoginSignalsInput): Promise<void> {
+  try {
+    if (!notificationsEnabled()) return
+    const hourART = toArgTime(new Date(input.loginAt))
+    const displayName = await personLabel(input.personId, input.email)
+
+    if (isLateLogin(input.loginAt)) {
+      await notify({
+        type: "late-login",
+        severity: "warning",
+        uniqueKey: `late-login:${input.logId}`,
+        metadata: { displayName, hourART, method: input.matchMethod },
+        targets: ORG_WIDE_TARGETS,
+      })
+    }
+
+    if (!input.matched) {
+      await notify({
+        type: "unmatched",
+        severity: "info",
+        uniqueKey: `unmatched:${input.logId}`,
+        metadata: { email: input.email, hourART, ip: input.ip ?? undefined },
+        targets: ORG_WIDE_TARGETS,
+      })
+    }
+
+    // ip-change: la IP actual no está entre las 4 previas (excluyendo el log
+    // actual) y existe al menos 1 previo (primer login → sin contra qué
+    // comparar → no hay señal).
+    if (input.personId && input.ip) {
+      const prev = await listRecentByPerson(input.personId, 4, input.logId)
+      if (prev.length >= 1 && !prev.some((p) => p.ip === input.ip)) {
+        await notify({
+          type: "ip-change",
+          severity: "warning",
+          uniqueKey: `ip-change:${input.logId}`,
+          metadata: {
+            displayName,
+            newIp: input.ip,
+            previousIps: prev.map((p) => p.ip).filter((x): x is string => Boolean(x)),
+          },
+          targets: ORG_WIDE_TARGETS,
+        })
+      }
+    }
+  } catch {
+    // Fire-and-forget: un fallo de detección jamás rompe el login.
+  }
+}
+
+export type LocationChangeInput = {
+  logId: string
+  personId: string | null
+  /** Location resuelta por geolocate (non-null). */
+  location: string
+}
+
+/**
+ * Segunda pasada del after() de geolocate: si la location no-null no está
+ * entre las 4 previas NO-NULL del mismo person → notifica. Sin historial o
+ * location null → no hay señal. Fire-and-forget.
+ */
+export async function detectLocationChange(input: LocationChangeInput): Promise<void> {
+  try {
+    if (!notificationsEnabled() || !input.personId || !input.location) return
+    const prev = await listRecentByPerson(input.personId, 8, input.logId)
+    const prevLocations = prev
+      .map((p) => p.location)
+      .filter((x): x is string => Boolean(x))
+      .slice(0, 4)
+    if (prevLocations.length === 0) return
+    if (prevLocations.includes(input.location)) return
+    const displayName = await personLabel(input.personId, "Usuario")
+    await notify({
+      type: "location-change",
+      severity: "warning",
+      uniqueKey: `location-change:${input.logId}`,
+      metadata: { displayName, newLocation: input.location, previousLocations: prevLocations },
+      targets: ORG_WIDE_TARGETS,
+    })
+  } catch {
+    // Best-effort.
+  }
+}

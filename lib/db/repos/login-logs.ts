@@ -71,6 +71,29 @@ export async function listUnmatched(limit = 50): Promise<LoginLog[]> {
   return rows.map(toLoginLog)
 }
 
+/**
+ * Últimos logins de una persona (nuevos primero), excluyendo opcionalmente
+ * el log actual. Lo usan los detectores de cambio de IP/location (Fase
+ * auto-notifications): comparan contra las 4 previas del mismo person,
+ * ignorando la fila que está evaluando el after().
+ */
+export async function listRecentByPerson(personId: string, limit = 4, excludeId?: string): Promise<LoginLog[]> {
+  const rows = excludeId
+    ? await query<LoginLogRow>(
+        `SELECT * FROM login_logs
+         WHERE person_id = ? AND id != ?
+         ORDER BY logged_in_at DESC LIMIT ?`,
+        [personId, excludeId, limit],
+      )
+    : await query<LoginLogRow>(
+        `SELECT * FROM login_logs
+         WHERE person_id = ?
+         ORDER BY logged_in_at DESC LIMIT ?`,
+        [personId, limit],
+      )
+  return rows.map(toLoginLog)
+}
+
 /** Login log joined with the person display name (null for unmatched). */
 export type AccessLogEntry = LoginLog & {
   personName: string | null

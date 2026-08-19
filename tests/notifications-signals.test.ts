@@ -1,0 +1,175 @@
+/**
+ * Login/location signal detectors — spec auto-notifications (Fase 1).
+ *
+ * Cubre: late-login (umbral 12:25 UTC), unmatched (matched=0), ip-change
+ * contra las 4 previas del mismo person (excluyendo el log actual), primer
+ * login sin historial → no, flag apagado → cero escrituras, y
+ * detectLocationChange (location null → no; nueva vs 4 previas non-null →
+ * notifica).
+ */
+import { beforeEach, describe, it } from "node:test"
+import assert from "node:assert/strict"
+import type { Client } from "@libsql/client"
+
+import {
+  detectLocationChange,
+  detectLoginSignals,
+  isLateLogin,
+  type LoginSignalsInput,
+} from "@/lib/services/notifications"
+import { insertLog } from "@/lib/db/repos/login-logs"
+import { resetDb, testDb } from "./helpers/db"
+
+let db: Client
+
+beforeEach(async () => {
+  await resetDb()
+  db = await testDb()
+})
+
+async function countNotifications(): Promise<number> {
+  const rows = await db.execute({ sql: "SELECT COUNT(*) AS n FROM notifications" })
+  return Number((rows.rows[0] as unknown as { n: number }).n)
+}
+
+async function allNotifications(): Promise<Array<{ type: string; recipient_user_id: string | null; recipient_role: string | null; unique_key: string; read_at: string | null }>> {
+  const rows = await db.execute({
+    sql: "SELECT type, recipient_user_id, recipient_role, unique_key, read_at FROM notifications ORDER BY created_at ASC",
+  })
+  return rows.rows as unknown as Array<{ type: string; recipient_user_id: string | null; recipient_role: string | null; unique_key: string; read_at: string | null }>
+}
+
+/** Restaura NOTIFICATIONS_ENABLED después de cada manipulación. */
+async function withFlag(value: string | null, fn: () => Promise<void>): Promise<void> {
+  const prev = process.env.NOTIFICATIONS_ENABLED
+  if (value === null) delete process.env.NOTIFICATIONS_ENABLED
+  else process.env.NOTIFICATIONS_ENABLED = value
+  try {
+    await fn()
+  } finally {
+    if (prev === undefined) delete process.env.NOTIFICATIONS_ENABLED
+    else process.env.NOTIFICATIONS_ENABLED = prev
+  }
+}
+
+function loginSignals(overrides: Partial<LoginSignalsInput> = {}): LoginSignalsInput {
+  return {
+    logId: "log-current",
+    personId: "juan.perez",
+    email: "juan.perez@grupokelsoft.com",
+    matched: true,
+    matchMethod: "email",
+    loginAt: "2026-08-12T11:00:00.000Z",
+    ip: "8.8.8.8",
+    ...overrides,
+  }
+}
+
+async function seedPersonAndLogs(ips: string[], locations: Array<string | null>): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO people (id, canonical_name, display_name, created_at) VALUES (?, ?, ?, ?)",
+    args: ["juan.perez", "juan.perez", "Juan Perez", new Date().toISOString()],
+  })
+  for (let i = 0; i < ips.length; i++) {
+    const log = await insertLog({
+      personId: "juan.perez",
+      email: "juan.perez@grupokelsoft.com",
+      loggedInAt: `2026-08-${String(10 - i).padStart(2, "0")}T10:00:00.000Z`,
+      ip: ips[i],
+      userAgent: "test",
+      matched: true,
+    })
+    // Location enrichment es una segunda pasada (updateLocation).
+    if (locations[i] != null) {
+      await db.execute({ sql: "UPDATE login_logs SET location = ? WHERE id = ?", args: [locations[i], log.id] })
+    }
+  }
+}
+
+describe("detectLoginSignals — late-login / unmatched / ip-change", () => {
+  it("isLateLogin: 12:30 UTC → true; 11:00 UTC → false; 12:25 UTC → false", () => {
+    assert.equal(isLateLogin("2026-08-12T12:30:00.000Z"), true)
+    assert.equal(isLateLogin("2026-08-12T11:00:00.000Z"), false)
+    assert.equal(isLateLogin("2026-08-12T12:25:00.000Z"), false)
+  })
+
+  it("login después del umbral (12:30 UTC) → notif late-login a supers y PM", async () => {
+    await seedPersonAndLogs(["1.1.1.1"], [null])
+    await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T12:30:00.000Z", ip: "1.1.1.1" }))
+
+    const all = await allNotifications()
+    assert.equal(all.length, 2)
+    assert.ok(all.every((n) => n.type === "late-login"))
+    assert.deepEqual(all.map((n) => n.recipient_role).sort(), ["pm", "supervisor"])
+  })
+
+  it("login antes del umbral (11:00 UTC) → cero notifs", async () => {
+    await seedPersonAndLogs(["1.1.1.1"], [null])
+    await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T11:00:00.000Z", ip: "1.1.1.1" }))
+    assert.equal(await countNotifications(), 0)
+  })
+
+  it("matched=false → notif unmatched con email, a supers y PM", async () => {
+    await detectLoginSignals(loginSignals({ personId: null, matched: false, matchMethod: "none", email: "ghost@grupokelsoft.com", loginAt: "2026-08-12T11:00:00.000Z" }))
+
+    const all = await allNotifications()
+    assert.equal(all.length, 2)
+    assert.ok(all.every((n) => n.type === "unmatched"))
+  })
+
+  it("ip nueva vs 4 previas → notif ip-change", async () => {
+    await seedPersonAndLogs(["1.1.1.1", "1.1.1.1", "1.1.1.1", "1.1.1.1"], [null, null, null, null])
+    await detectLoginSignals(loginSignals({ ip: "2.2.2.2" }))
+
+    const changes = (await allNotifications()).filter((n) => n.type === "ip-change")
+    assert.equal(changes.length, 2) // sup + pm
+  })
+
+  it("IP repetida entre las 4 previas → NO hay ip-change", async () => {
+    await seedPersonAndLogs(["1.1.1.1", "1.1.1.1", "1.1.1.1", "1.1.1.1"], [null, null, null, null])
+    await detectLoginSignals(loginSignals({ ip: "1.1.1.1" }))
+    assert.equal((await allNotifications()).filter((n) => n.type === "ip-change").length, 0)
+  })
+
+  it("primer login sin historial → NO hay ip-change (no hay contra qué comparar)", async () => {
+    await seedPersonAndLogs([], [])
+    await detectLoginSignals(loginSignals({ ip: "2.2.2.2", loginAt: "2026-08-12T11:00:00.000Z" }))
+    assert.equal((await allNotifications()).filter((n) => n.type === "ip-change").length, 0)
+  })
+
+  it("flag apagado → detectLoginSignals no escribe nada", async () => {
+    await seedPersonAndLogs(["1.1.1.1"], [null])
+    await withFlag("false", async () => {
+      await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T12:30:00.000Z", ip: "2.2.2.2" }))
+    })
+    assert.equal(await countNotifications(), 0)
+  })
+})
+
+describe("detectLocationChange — segunda pasada del geolocate", () => {
+  it("location null → no hay señal", async () => {
+    await seedPersonAndLogs(["1.1.1.1"], [null])
+    await detectLocationChange({ logId: "log-current", personId: "juan.perez", location: "Buenos Aires, Buenos Aires" })
+    assert.equal(await countNotifications(), 0)
+  })
+
+  it("location nueva vs 4 previas no-null → notif location-change", async () => {
+    await seedPersonAndLogs(
+      ["1.1.1.1", "1.1.1.1", "1.1.1.1", "1.1.1.1"],
+      ["Buenos Aires, Buenos Aires", "Buenos Aires, Buenos Aires", "Buenos Aires, Buenos Aires", "Buenos Aires, Buenos Aires"],
+    )
+    await detectLocationChange({ logId: "log-current", personId: "juan.perez", location: "Córdoba, Córdoba" })
+
+    const all = await allNotifications()
+    assert.equal(all.filter((n) => n.type === "location-change").length, 2)
+  })
+
+  it("location repetida entre las previas → NO hay señal", async () => {
+    await seedPersonAndLogs(
+      ["1.1.1.1", "1.1.1.1"],
+      ["Buenos Aires, Buenos Aires", "Buenos Aires, Buenos Aires"],
+    )
+    await detectLocationChange({ logId: "log-current", personId: "juan.perez", location: "Buenos Aires, Buenos Aires" })
+    assert.equal((await allNotifications()).filter((n) => n.type === "location-change").length, 0)
+  })
+})

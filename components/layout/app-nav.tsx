@@ -20,6 +20,7 @@ import {
 import { cn } from "@/lib/utils"
 import { signOutAction } from "@/lib/actions/auth"
 import { Button } from "@/components/ui/button"
+import { NotificationBell } from "@/components/feature/notifications-bell"
 import type { UserRole } from "@/lib/domain"
 
 const NAV_ITEMS = [
@@ -94,6 +95,7 @@ export function AppNav({ username, role }: { username: string; role: UserRole })
 
         <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1.5">
           <span className="mx-0.5 hidden h-4 w-px bg-foreground/10 sm:block" aria-hidden />
+          <NotificationBell />
           <Link
             href="/profile"
             aria-label={`Perfil de ${username}`}

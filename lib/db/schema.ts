@@ -176,6 +176,32 @@ export type LoginLogRow = {
   matched: number
 }
 
+export const NOTIFICATION_TYPES = [
+  "late-login",
+  "unmatched",
+  "ip-change",
+  "location-change",
+  "gap",
+  "sync-error",
+] as const
+export type NotificationType = (typeof NOTIFICATION_TYPES)[number]
+
+export const NOTIFICATION_SEVERITIES = ["info", "warning", "critical"] as const
+export type NotificationSeverity = (typeof NOTIFICATION_SEVERITIES)[number]
+
+export type NotificationRow = {
+  id: string
+  recipient_user_id: string | null
+  recipient_role: UserRole | null
+  type: NotificationType
+  severity: NotificationSeverity
+  /** JSON string — payload por tipo de señal (ver lib/services/notifications). */
+  metadata: string
+  unique_key: string
+  read_at: string | null
+  created_at: string
+}
+
 export type TaskRow = {
   id: string
   /** Creator (audit) — tasks are NOT tenant-owned anymore. */

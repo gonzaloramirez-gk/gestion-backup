@@ -403,6 +403,11 @@ export async function detectSheetGaps(task: Task, allRows: TaskSheetRow[]): Prom
     const byId = new Map(members.map((m) => [m.id, m]))
 
     for (const signal of signals) {
+      // Solo gaps de HOY (ART). detectSheetGaps relee rows acumuladas desde
+      // SYNC_FROM_DATE (incluye días pasados); el watermark evita re-notificar
+      // el mismo gap pero NO la PRIMERA notificación de una fecha vieja — eso
+      // producía un flood de históricos en el primer sync post-deploy.
+      if (signal.date !== todayISO()) continue
       const member = byId.get(signal.memberId)
       const ownerIds: string[] = []
       const supervisors = member?.celula ? await listSupervisorsByCelula(member.celula) : []

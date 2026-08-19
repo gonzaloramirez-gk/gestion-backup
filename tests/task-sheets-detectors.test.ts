@@ -14,6 +14,7 @@ import { insertMember } from "@/lib/db/repos/members"
 import { insertTask } from "@/lib/db/repos/tasks"
 import { insertSheetRows, listAllSheetRows } from "@/lib/db/repos/task-sheets"
 import type { TaskSheetRow } from "@/lib/domain"
+import { todayISO } from "@/lib/domain/date"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
@@ -89,13 +90,14 @@ describe("computeSheetGaps — umbral FIJO y gracia de almuerzo", () => {
 })
 
 describe("detectSheetGaps — routing por célula + watermark estable", () => {
+  const today = todayISO()
   it("notifica al supervisor dueño de la célula + PM, con payload de gap", async () => {
     await seedUser("user-m6", "m6", "M6")
     const member = await insertMember("user-m6", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
     const task = await insertTask("user-m6", { title: "T1", sheetUrl: "https://docs.google.com/spreadsheets/d/x/edit" })
     await insertSheetRows(task.id, [
-      { memberId: member.id, date: "2026-08-10", result: "done", timestampStart: "2026-08-10 09:00:00", timestampEnd: "2026-08-10 09:05:00", elapsedSeconds: 300, sortOrder: 1 },
-      { memberId: member.id, date: "2026-08-10", result: "done", timestampStart: "2026-08-10 09:50:00", timestampEnd: "2026-08-10 09:55:00", elapsedSeconds: 300, sortOrder: 2 },
+      { memberId: member.id, date: today, result: "done", timestampStart: "2026-08-10 09:00:00", timestampEnd: "2026-08-10 09:05:00", elapsedSeconds: 300, sortOrder: 1 },
+      { memberId: member.id, date: today, result: "done", timestampStart: "2026-08-10 09:50:00", timestampEnd: "2026-08-10 09:55:00", elapsedSeconds: 300, sortOrder: 2 },
     ])
 
     await detectSheetGaps(task, await listAllSheetRows(task.id))
@@ -116,8 +118,8 @@ describe("detectSheetGaps — routing por célula + watermark estable", () => {
     const member = await insertMember("user-m6", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
     const task = await insertTask("user-m6", { title: "T1", sheetUrl: "https://docs.google.com/spreadsheets/d/x/edit" })
     const rows = [
-      { memberId: member.id, date: "2026-08-10", result: "done" as const, timestampStart: "2026-08-10 09:00:00", timestampEnd: "2026-08-10 09:05:00", elapsedSeconds: 300, sortOrder: 1 },
-      { memberId: member.id, date: "2026-08-10", result: "done" as const, timestampStart: "2026-08-10 09:50:00", timestampEnd: "2026-08-10 09:55:00", elapsedSeconds: 300, sortOrder: 2 },
+      { memberId: member.id, date: today, result: "done" as const, timestampStart: "2026-08-10 09:00:00", timestampEnd: "2026-08-10 09:05:00", elapsedSeconds: 300, sortOrder: 1 },
+      { memberId: member.id, date: today, result: "done" as const, timestampStart: "2026-08-10 09:50:00", timestampEnd: "2026-08-10 09:55:00", elapsedSeconds: 300, sortOrder: 2 },
     ]
     await insertSheetRows(task.id, rows)
 
@@ -134,8 +136,8 @@ describe("detectSheetGaps — routing por célula + watermark estable", () => {
     const member = await insertMember("user-owner", { name: "Maria", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
     const task = await insertTask("user-owner", { title: "T1", sheetUrl: "https://docs.google.com/spreadsheets/d/x/edit" })
     await insertSheetRows(task.id, [
-      { memberId: member.id, date: "2026-08-10", result: "done", timestampStart: "2026-08-10 09:00:00", timestampEnd: "2026-08-10 09:05:00", elapsedSeconds: 300, sortOrder: 1 },
-      { memberId: member.id, date: "2026-08-10", result: "done", timestampStart: "2026-08-10 09:50:00", timestampEnd: "2026-08-10 09:55:00", elapsedSeconds: 300, sortOrder: 2 },
+      { memberId: member.id, date: today, result: "done", timestampStart: "2026-08-10 09:00:00", timestampEnd: "2026-08-10 09:05:00", elapsedSeconds: 300, sortOrder: 1 },
+      { memberId: member.id, date: today, result: "done", timestampStart: "2026-08-10 09:50:00", timestampEnd: "2026-08-10 09:55:00", elapsedSeconds: 300, sortOrder: 2 },
     ])
 
     await detectSheetGaps(task, await listAllSheetRows(task.id))

@@ -12,6 +12,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@/components/ui/popover"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { getPersonSession } from "@/lib/auth"
 import { todaysForPerson } from "@/lib/services/daily-tasks"
 import { markAttendanceForPerson } from "@/lib/services/attendance"
@@ -43,7 +44,7 @@ function formatLongDate(dateISO: string): string {
  * se ven en un POPOVER (flotante, solo lectura) — no expanden la card ni
  * deforman la grilla.
  */
-function TaskCard({ assignment }: { assignment: AssignmentWithDetails }) {
+function TaskCard({ assignment, position }: { assignment: AssignmentWithDetails; position: number }) {
   const hasCriteria = Boolean(assignment.taskDescription?.trim())
   return (
     <li className="flex h-full flex-col gap-2">
@@ -53,6 +54,9 @@ function TaskCard({ assignment }: { assignment: AssignmentWithDetails }) {
           type="submit"
           className="group relative flex h-full w-full cursor-pointer flex-col gap-3 overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-b from-white/[0.08] to-white/[0.02] p-6 text-left shadow-[0_1px_2px_rgba(0,0,0,0.2),0_12px_32px_-12px_rgba(0,0,0,0.5)] backdrop-blur transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/40 hover:from-primary/[0.12] hover:to-white/[0.03] hover:shadow-[0_2px_4px_rgba(0,0,0,0.25),0_20px_48px_-16px_rgba(0,0,0,0.6)] active:scale-[0.99]"
         >
+          <span className="inline-flex w-fit items-center rounded-full bg-foreground/10 px-2.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
+            {position}°
+          </span>
           <span className="text-lg font-semibold tracking-tight text-foreground">{assignment.taskTitle}</span>
 
           <span className="mt-auto inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-sm transition-all duration-200 group-hover:bg-primary/90 group-hover:shadow-md">
@@ -76,7 +80,9 @@ function TaskCard({ assignment }: { assignment: AssignmentWithDetails }) {
               <PopoverTitle>{assignment.taskTitle}</PopoverTitle>
             </PopoverHeader>
             <PopoverDescription className="whitespace-pre-line leading-relaxed">
-              {assignment.taskDescription}
+              <ScrollArea className="max-h-40">
+                {assignment.taskDescription}
+              </ScrollArea>
             </PopoverDescription>
           </PopoverContent>
         </Popover>
@@ -150,8 +156,8 @@ export default async function MisTareasPage() {
         </AppleCard>
       ) : (
         <ul className="grid items-start gap-5 sm:grid-cols-2">
-          {assignments.map((assignment) => (
-            <TaskCard key={assignment.id} assignment={assignment} />
+          {assignments.map((assignment, i) => (
+            <TaskCard key={assignment.id} assignment={assignment} position={i + 1} />
           ))}
         </ul>
       )}

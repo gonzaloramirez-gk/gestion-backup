@@ -19,7 +19,7 @@ import {
   type MoveDirection,
   type UpdateBankTaskInput,
 } from "@/lib/db/repos/task-bank"
-import { assignMany, listByDate, listForPersonOnDate, unassign, type AssignmentWithDetails } from "@/lib/db/repos/task-assignments"
+import { assignMany, listByDate, listForPersonOnDate, movePersonAssignment, unassign, type AssignmentWithDetails } from "@/lib/db/repos/task-assignments"
 import { recordOpen, summaryForDate } from "@/lib/db/repos/task-open-events"
 import { queryOne } from "@/lib/db/query"
 import type { TaskAssignmentRow } from "@/lib/db/schema"
@@ -136,6 +136,28 @@ export async function unassignTaskForUser(userId: string, assignmentId: string):
     throw new Error("Esta asignación no fue creada por vos.")
   }
   return unassign(assignmentId)
+}
+
+/**
+ * Reorder one assignment up/down within its person+date order. Scope: the
+ * assignment must belong to the acting supervisor (assigned_by), same
+ * criterion as `unassignTaskForUser`. Returns the new ordered list so the
+ * UI can refresh deterministically.
+ */
+export async function reorderPersonAssignmentForUser(
+  userId: string,
+  assignmentId: string,
+  direction: "up" | "down",
+): Promise<AssignmentWithDetails[]> {
+  const row = await queryOne<{ id: string; person_id: string; assign_date: string; assigned_by: string }>(
+    "SELECT id, person_id, assign_date, assigned_by FROM task_assignments WHERE id = ?",
+    [assignmentId],
+  )
+  if (!row) throw new Error("La asignación no existe.")
+  if (row.assigned_by !== userId) {
+    throw new Error("Esta asignación no fue creada por vos.")
+  }
+  return movePersonAssignment(row.person_id, row.assign_date, assignmentId, direction)
 }
 
 // ---------------------------------------------------------------------------

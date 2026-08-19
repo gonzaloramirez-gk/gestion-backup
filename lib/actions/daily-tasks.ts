@@ -10,11 +10,13 @@ import {
   celulaByPersonIndex,
   createBankTaskForUser,
   deleteBankTaskForUser,
+  reorderPersonAssignmentForUser,
   unassignTaskForUser,
   updateBankTaskForUser,
   type CreateBankTaskInput,
 } from "@/lib/services/daily-tasks"
 import { getMemberById, type StoredMember } from "@/lib/db/repos/members"
+import type { AssignmentWithDetails } from "@/lib/db/repos/task-assignments"
 import { mutate, query, queryOne } from "@/lib/db/query"
 import type { PersonRow } from "@/lib/db/schema"
 import { addDays } from "@/lib/domain/date"
@@ -112,6 +114,25 @@ export async function unassignTaskAction(assignmentId: string): Promise<ActionRe
     return null
   })
   if (result.ok) revalidate()
+  return result
+}
+
+/**
+ * Reordena una asignación (↑/↓) dentro del orden de su persona+día. Solo la
+ * puede reordenar el supervisor que la creó (el servicio valida assigned_by).
+ * Devuelve la lista actualizada para que la UI refresque sin recargar.
+ */
+export async function reorderPersonAssignmentAction(
+  assignmentId: string,
+  direction: "up" | "down",
+): Promise<ActionResult<AssignmentWithDetails[]>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  const result = await runActionResult(() => reorderPersonAssignmentForUser(userId, assignmentId, direction))
+  if (result.ok) {
+    revalidatePath("/daily-tasks")
+    revalidatePath("/mis-tareas")
+  }
   return result
 }
 

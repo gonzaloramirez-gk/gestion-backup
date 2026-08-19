@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, useTransition } from "react"
-import { ArrowDownIcon, ArrowUpIcon, ExternalLinkIcon, Loader2Icon, PencilIcon, PlusIcon, ShieldIcon, Trash2Icon, UsersIcon } from "lucide-react"
+import { ExternalLinkIcon, Loader2Icon, PencilIcon, PlusIcon, ShieldIcon, Trash2Icon, UsersIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
@@ -36,7 +36,8 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
-import { createBankTaskAction, deleteBankTaskAction, reorderBankTasksAction, updateBankTaskAction } from "@/lib/actions/daily-tasks"
+import { ScrollArea } from "@/components/ui/scroll-area"
+import { createBankTaskAction, deleteBankTaskAction, updateBankTaskAction } from "@/lib/actions/daily-tasks"
 import type { BankTask } from "@/lib/db/repos/task-bank"
 import { cn } from "@/lib/utils"
 
@@ -56,57 +57,24 @@ function BankTaskCard({
   isPending,
   onEdit,
   onRemove,
-  index,
-  total,
-  onMove,
-  moveState,
 }: {
   task: BankTask
   canEdit: boolean
   isPending: boolean
   onEdit: (task: BankTask) => void
   onRemove: (task: BankTask) => void
-  index: number
-  total: number
-  onMove: (task: BankTask, direction: "up" | "down") => void
-  /** "saving" mientras persiste; "saved" como confirmación efímera. */
-  moveState?: "saving" | "saved"
 }) {
   const hasCriteria = Boolean(task.description?.trim())
-  const isFirst = index === 0
-  const isLast = index === total - 1
-  const single = total <= 1
   return (
     <li className="flex flex-col gap-3 rounded-2xl border border-foreground/10 bg-card p-4 shadow-sm transition-shadow hover:shadow-md">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <p className="min-w-0 text-sm font-semibold leading-snug text-foreground">{task.title}</p>
         <div className="flex shrink-0 items-center gap-1">
-          {canEdit && !single ? (
-            <div className="flex items-center gap-0.5" aria-label="Reordenar">
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                aria-label="Mover arriba"
-                disabled={isFirst || moveState === "saving"}
-                onClick={() => onMove(task, "up")}
-              >
-                <ArrowUpIcon className="size-3.5" aria-hidden />
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                aria-label="Mover abajo"
-                disabled={isLast || moveState === "saving"}
-                onClick={() => onMove(task, "down")}
-              >
-                <ArrowDownIcon className="size-3.5" aria-hidden />
-              </Button>
-            </div>
-          ) : null}
           <Badge
             variant="outline"
+            role="img"
+            title={task.scope === "shared" ? "Compartida" : "Privada"}
+            aria-label={task.scope === "shared" ? "Compartida" : "Privada"}
             className={cn(
               "shrink-0",
               task.scope === "shared"
@@ -119,7 +87,6 @@ function BankTaskCard({
             ) : (
               <ShieldIcon className="size-3" aria-hidden />
             )}
-            {task.scope === "shared" ? "Compartida" : "Privada"}
           </Badge>
         </div>
       </div>
@@ -138,7 +105,9 @@ function BankTaskCard({
               <PopoverTitle>{task.title}</PopoverTitle>
             </PopoverHeader>
             <PopoverDescription className="whitespace-pre-line leading-relaxed">
-              {task.description}
+              <ScrollArea className="max-h-40">
+                {task.description}
+              </ScrollArea>
             </PopoverDescription>
           </PopoverContent>
         </Popover>
@@ -149,23 +118,25 @@ function BankTaskCard({
           href={task.link}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+          aria-label="Abrir"
+          title="Abrir"
+          className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-primary transition-colors hover:bg-primary/10 hover:text-primary"
         >
           <ExternalLinkIcon className="size-3.5" aria-hidden />
-          Abrir
         </a>
 
         {canEdit ? (
           <div className="flex shrink-0 items-center gap-0.5">
-            {moveState === "saving" ? (
-              <span className="text-xs font-medium text-muted-foreground">Guardando…</span>
-            ) : null}
-            {moveState === "saved" ? (
-              <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">Listo</span>
-            ) : null}
-            <Button type="button" variant="ghost" size="xs" onClick={() => onEdit(task)} disabled={isPending}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => onEdit(task)}
+              disabled={isPending}
+              aria-label="Editar"
+              title="Editar"
+            >
               <PencilIcon className="size-3.5" aria-hidden />
-              Editar
             </Button>
             <AlertDialog>
               <AlertDialogTrigger
@@ -173,14 +144,15 @@ function BankTaskCard({
                   <Button
                     type="button"
                     variant="ghost"
-                    size="xs"
+                    size="icon-xs"
                     className="text-destructive hover:text-destructive"
                     disabled={isPending}
+                    aria-label="Eliminar"
+                    title="Eliminar"
                   />
                 }
               >
                 <Trash2Icon className="size-3.5" aria-hidden />
-                Eliminar
               </AlertDialogTrigger>
               <AlertDialogContent size="sm">
                 <AlertDialogHeader>
@@ -220,8 +192,6 @@ export function DailyTaskBank({
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<BankTask | null>(null)
   const [form, setForm] = useState<BankFormState>(EMPTY_FORM)
-  const [movingId, setMovingId] = useState<string | null>(null)
-  const [savedId, setSavedId] = useState<string | null>(null)
 
   function openCreate() {
     setEditing(null)
@@ -283,23 +253,6 @@ export function DailyTaskBank({
     })
   }
 
-  function move(task: BankTask, direction: "up" | "down") {
-    setMovingId(task.id)
-    setSavedId(null)
-    startTransition(async () => {
-      const result = await reorderBankTasksAction(task.id, direction)
-      setMovingId(null)
-      if (result.ok) {
-        setSavedId(task.id)
-        setTimeout(() => {
-          setSavedId((curr) => (curr === task.id ? null : curr))
-        }, 1500)
-      } else {
-        toast.error(result.error)
-      }
-    })
-  }
-
   return (
     <AppleCard>
       <AppleCardHeader>
@@ -328,7 +281,7 @@ export function DailyTaskBank({
         </div>
       ) : (
           <ul className="grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {tasks.map((task, index) => (
+            {tasks.map((task) => (
               <BankTaskCard
                 key={task.id}
                 task={task}
@@ -336,10 +289,6 @@ export function DailyTaskBank({
                 isPending={isPending}
                 onEdit={openEdit}
                 onRemove={remove}
-                index={index}
-                total={tasks.length}
-                onMove={move}
-                moveState={movingId === task.id ? "saving" : savedId === task.id ? "saved" : undefined}
               />
             ))}
           </ul>

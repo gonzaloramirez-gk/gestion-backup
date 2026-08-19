@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useState, useTransition } from "react"
-import { CheckCircle2Icon, CircleIcon, ExternalLinkIcon, Loader2Icon, TriangleAlertIcon, XIcon } from "lucide-react"
+import { ArrowDownIcon, ArrowUpIcon, CheckCircle2Icon, CircleIcon, ExternalLinkIcon, Loader2Icon, TriangleAlertIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
@@ -16,7 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { getDaySummaryAction, unassignTaskAction } from "@/lib/actions/daily-tasks"
+import { getDaySummaryAction, reorderPersonAssignmentAction, unassignTaskAction } from "@/lib/actions/daily-tasks"
 import { toArgTime, toArgDate, todayISO } from "@/lib/domain/date"
 import type { DaySummary } from "@/lib/services/daily-tasks"
 import { cn } from "@/lib/utils"
@@ -64,6 +64,7 @@ export function DailyTaskSummary({
 }) {
   const [personFilter, setPersonFilter] = useState<string>("all")
   const [removingId, setRemovingId] = useState<string | null>(null)
+  const [movingId, setMovingId] = useState<string | null>(null)
 
   const [celulaFilter, setCelulaFilter] = useState<string>(defaultCelula ?? "all")
 
@@ -82,6 +83,17 @@ export function DailyTaskSummary({
     setRemovingId(null)
     if (result.ok) {
       toast.success("Tarea desasignada")
+      onChanged?.()
+    } else {
+      toast.error(result.error)
+    }
+  }
+
+  async function move(assignmentId: string, direction: "up" | "down") {
+    setMovingId(assignmentId)
+    const result = await reorderPersonAssignmentAction(assignmentId, direction)
+    setMovingId(null)
+    if (result.ok) {
       onChanged?.()
     } else {
       toast.error(result.error)
@@ -124,6 +136,38 @@ export function DailyTaskSummary({
                         <CircleIcon className="size-4 shrink-0 text-muted-foreground/40" aria-hidden />
                       )}
                       <span className="min-w-0 flex-1 truncate text-sm text-foreground">{row.taskTitle}</span>
+                      {rows.length > 1 ? (
+                        <span className="inline-flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => move(row.assignmentId, "up")}
+                            disabled={movingId === row.assignmentId}
+                            className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+                            aria-label="Mover arriba"
+                            title="Mover arriba"
+                          >
+                            {movingId === row.assignmentId ? (
+                              <Loader2Icon className="size-3 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+                            ) : (
+                              <ArrowUpIcon className="size-3" aria-hidden />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => move(row.assignmentId, "down")}
+                            disabled={movingId === row.assignmentId}
+                            className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+                            aria-label="Mover abajo"
+                            title="Mover abajo"
+                          >
+                            {movingId === row.assignmentId ? (
+                              <Loader2Icon className="size-3 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+                            ) : (
+                              <ArrowDownIcon className="size-3" aria-hidden />
+                            )}
+                          </button>
+                        </span>
+                      ) : null}
                       {opened ? (
                         <Badge variant="outline" className="bg-green-500/10 text-green-700 dark:bg-green-400/15 dark:text-green-300">
                           Abrió a las {toArgTime(new Date(row.firstOpenedAt!))}
@@ -133,9 +177,6 @@ export function DailyTaskSummary({
                           No la abrió
                         </Badge>
                       )}
-                      <span className="text-xs tabular-nums text-muted-foreground">
-                        {row.opens} apertura{row.opens === 1 ? "" : "s"}
-                      </span>
                       {row.linkChanged ? (
                         <span
                           className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-400/15 dark:text-amber-300"

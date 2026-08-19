@@ -8,7 +8,7 @@ import { beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import type { Client } from "@libsql/client"
 
-import { assignMany, listByDate, listForPersonOnDate, unassign } from "@/lib/db/repos/task-assignments"
+import { assignMany, listByDate, listForPersonOnDate, movePersonAssignment, unassign } from "@/lib/db/repos/task-assignments"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
@@ -149,6 +149,101 @@ describe("task assignments", () => {
 
   it("unassign returns false for an unknown id", async () => {
     assert.equal(await unassign("no-existe"), false)
+  })
+
+  it("assigning 2+ tasks to the same person the same day yields increasing positions (new task at the end)", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedBankTask("task-1", "Tarea 1", SNAPSHOT, "user-a")
+    await seedBankTask("task-2", "Tarea 2", SNAPSHOT, "user-a")
+    await seedBankTask("task-3", "Tarea 3", SNAPSHOT, "user-a")
+
+    await assignMany([
+      { taskId: "task-1", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
+      { taskId: "task-2", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
+      { taskId: "task-3", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
+    ])
+
+    const rows = await listForPersonOnDate("juan.perez", DATE)
+    assert.equal(rows.length, 3)
+    // Assign order = position order: task-1 first, task-3 last.
+    assert.deepEqual(rows.map((r) => r.taskTitle), ["Tarea 1", "Tarea 2", "Tarea 3"])
+    assert.deepEqual(rows.map((r) => r.position), [1, 2, 3])
+  })
+
+  it("listForPersonOnDate returns tasks ordered by position", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedBankTask("task-1", "Tarea 1", SNAPSHOT, "user-a")
+    await seedBankTask("task-2", "Tarea 2", SNAPSHOT, "user-a")
+    await seedBankTask("task-3", "Tarea 3", SNAPSHOT, "user-a")
+
+    const ids = await assignManyWithIds([
+      { taskId: "task-1", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
+      { taskId: "task-2", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
+      { taskId: "task-3", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
+    ])
+
+    // Manually set a deliberate position order independent of assign order.
+    await db.execute({ sql: "UPDATE task_assignments SET position = ? WHERE id = ?", args: [1, ids[2]] })
+    await db.execute({ sql: "UPDATE task_assignments SET position = ? WHERE id = ?", args: [2, ids[0]] })
+    await db.execute({ sql: "UPDATE task_assignments SET position = ? WHERE id = ?", args: [3, ids[1]] })
+
+    const rows = await listForPersonOnDate("juan.perez", DATE)
+    assert.deepEqual(rows.map((r) => r.taskTitle), ["Tarea 3", "Tarea 1", "Tarea 2"])
+  })
+
+  it("movePersonAssignment moves a task down and persists the new order", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedBankTask("task-1", "Tarea 1", SNAPSHOT, "user-a")
+    await seedBankTask("task-2", "Tarea 2", SNAPSHOT, "user-a")
+    await seedBankTask("task-3", "Tarea 3", SNAPSHOT, "user-a")
+
+    await assignMany([
+      { taskId: "task-1", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
+      { taskId: "task-2", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
+      { taskId: "task-3", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
+    ])
+
+    const before = await listForPersonOnDate("juan.perez", DATE)
+    assert.deepEqual(before.map((r) => r.taskTitle), ["Tarea 1", "Tarea 2", "Tarea 3"])
+
+    // Move task-1 down → [Tarea 2, Tarea 1, Tarea 3]
+    const down = await movePersonAssignment("juan.perez", DATE, before[0].id, "down")
+    assert.deepEqual(down.map((r) => r.taskTitle), ["Tarea 2", "Tarea 1", "Tarea 3"])
+
+    // Move task-3 up → [Tarea 2, Tarea 3, Tarea 1]
+    const up = await movePersonAssignment("juan.perez", DATE, down[2].id, "up")
+    assert.deepEqual(up.map((r) => r.taskTitle), ["Tarea 2", "Tarea 3", "Tarea 1"])
+
+    // Persisted: a fresh read matches the reordered list, with dense positions.
+    const persisted = await listForPersonOnDate("juan.perez", DATE)
+    assert.deepEqual(persisted.map((r) => r.taskTitle), ["Tarea 2", "Tarea 3", "Tarea 1"])
+    assert.deepEqual(persisted.map((r) => r.position), [1, 2, 3])
+  })
+
+  it("movePersonAssignment does nothing for a single task or an out-of-range move", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedBankTask("task-1", "Tarea 1", SNAPSHOT, "user-a")
+    await seedBankTask("task-2", "Tarea 2", SNAPSHOT, "user-a")
+    await seedBankTask("task-3", "Tarea 3", SNAPSHOT, "user-a")
+
+    const [single] = await assignManyWithIds([{ taskId: "task-1", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT }])
+    const singleMove = await movePersonAssignment("juan.perez", DATE, single, "down")
+    assert.deepEqual(singleMove.map((r) => r.taskTitle), ["Tarea 1"])
+
+    await assignManyWithIds([
+      { taskId: "task-2", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
+      { taskId: "task-3", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
+    ])
+    // First already at top: moving up is a no-op; last already at bottom: down is a no-op.
+    const [first, , last] = await listForPersonOnDate("juan.perez", DATE)
+    const noUp = await movePersonAssignment("juan.perez", DATE, first.id, "up")
+    const noDown = await movePersonAssignment("juan.perez", DATE, last.id, "down")
+    assert.deepEqual(noUp.map((r) => r.taskTitle), ["Tarea 1", "Tarea 2", "Tarea 3"])
+    assert.deepEqual(noDown.map((r) => r.taskTitle), ["Tarea 1", "Tarea 2", "Tarea 3"])
   })
 })
 

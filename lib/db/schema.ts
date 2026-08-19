@@ -155,6 +155,8 @@ export type TaskAssignmentRow = {
   assigned_by: string
   /** Link frozen at assign time — bank edits never rewrite history. */
   link_snapshot: string
+  /** Ordinal per (person, date) — the person's task order. 0 = sin ordenar (legacy). */
+  position: number
   created_at: string
 }
 

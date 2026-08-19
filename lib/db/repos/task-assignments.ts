@@ -25,6 +25,7 @@ export type Assignment = {
   assignDate: string
   assignedBy: string
   linkSnapshot: string
+  position: number
   createdAt: string
 }
 
@@ -48,10 +49,12 @@ export async function assignMany(inputs: AssignmentInput[]): Promise<{ assigned:
   for (const input of inputs) {
     const id = randomUUID()
     const changes = await mutate(
-      `INSERT INTO task_assignments (id, task_id, person_id, assign_date, assigned_by, link_snapshot, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO task_assignments (id, task_id, person_id, assign_date, assigned_by, link_snapshot, position, created_at)
+       VALUES (?, ?, ?, ?, ?, ?,
+               (SELECT COALESCE(MAX(position), 0) + 1 FROM task_assignments WHERE person_id = ? AND assign_date = ?),
+               ?)
        ON CONFLICT (task_id, person_id, assign_date) DO NOTHING`,
-      [id, input.taskId, input.personId, input.assignDate, input.assignedBy, input.linkSnapshot, new Date().toISOString()],
+      [id, input.taskId, input.personId, input.assignDate, input.assignedBy, input.linkSnapshot, input.personId, input.assignDate, new Date().toISOString()],
     )
     if (changes > 0) assigned += 1
     else skipped += 1
@@ -68,6 +71,7 @@ export async function listByDate(assignDate: string): Promise<AssignmentWithDeta
             a.assign_date AS assignDate,
             a.assigned_by AS assignedBy,
             a.link_snapshot AS linkSnapshot,
+            a.position AS position,
             a.created_at AS createdAt,
             b.title AS taskTitle,
             b.link AS taskLink,
@@ -79,7 +83,7 @@ export async function listByDate(assignDate: string): Promise<AssignmentWithDeta
      JOIN task_bank b ON b.id = a.task_id
      JOIN people p ON p.id = a.person_id
       WHERE a.assign_date = ?
-      ORDER BY p.display_name COLLATE NOCASE, b.position ASC, b.title COLLATE NOCASE`,
+      ORDER BY p.display_name COLLATE NOCASE, a.position ASC, b.title COLLATE NOCASE`,
     [assignDate],
   )
   return rows
@@ -107,6 +111,7 @@ export async function listForPersonOnDate(personId: string, assignDate: string):
             a.assign_date AS assignDate,
             a.assigned_by AS assignedBy,
             a.link_snapshot AS linkSnapshot,
+            a.position AS position,
             a.created_at AS createdAt,
             b.title AS taskTitle,
             b.link AS taskLink,
@@ -118,8 +123,44 @@ export async function listForPersonOnDate(personId: string, assignDate: string):
      JOIN task_bank b ON b.id = a.task_id
      JOIN people p ON p.id = a.person_id
       WHERE a.person_id = ? AND a.assign_date = ?
-      ORDER BY b.position ASC, b.title COLLATE NOCASE`,
+      ORDER BY a.position ASC, a.created_at ASC, b.title COLLATE NOCASE`,
     [personId, assignDate],
   )
   return rows
+}
+
+/**
+ * Reorder one assignment within a person+date's task order (per-person, not
+ * global). Dense-ifies legacy rows (position 0) to 1..N, then swaps the
+ * target assignment one slot up/down and re-reads the list. Returns the
+ * updated, ordered list so the UI can refresh deterministically.
+ */
+export async function movePersonAssignment(
+  personId: string,
+  assignDate: string,
+  assignmentId: string,
+  direction: "up" | "down",
+): Promise<AssignmentWithDetails[]> {
+  const current = await listForPersonOnDate(personId, assignDate)
+  if (current.length < 2) return current
+
+  // Dense-ify: reassign positions 1..N in the current order, so legacy rows
+  // with position 0 don't break the swap or produce duplicate positions.
+  await Promise.all(current.map((row, i) => mutate("UPDATE task_assignments SET position = ? WHERE id = ?", [i + 1, row.id])))
+
+  const index = current.findIndex((row) => row.id === assignmentId)
+  if (index === -1) return current
+
+  let swapWith = -1
+  if (direction === "up" && index > 0) swapWith = index - 1
+  else if (direction === "down" && index < current.length - 1) swapWith = index + 1
+  if (swapWith === -1) return current
+
+  const target = current[index]
+  const neighbor = current[swapWith]
+  // Target takes the neighbor's slot; neighbor takes the target's.
+  await mutate("UPDATE task_assignments SET position = ? WHERE id = ?", [swapWith + 1, target.id])
+  await mutate("UPDATE task_assignments SET position = ? WHERE id = ?", [index + 1, neighbor.id])
+
+  return listForPersonOnDate(personId, assignDate)
 }

@@ -3,6 +3,7 @@ import { cookies } from "next/headers"
 import { NextResponse, type NextRequest } from "next/server"
 
 import { handleOAuthCallback, OAuthRejectedError, StateMismatchError } from "@/lib/services/google-auth"
+import { detectLocationChange, detectLoginSignals } from "@/lib/services/notifications"
 import { geolocate } from "@/lib/services/geolocate"
 import { updateLocation } from "@/lib/db/repos/login-logs"
 import { createPersonSession, PERSON_SESSION_COOKIE } from "@/lib/auth"
@@ -66,14 +67,37 @@ export async function GET(request: NextRequest): Promise<Response> {
   const session = await createPersonSession(result.personId, result.loginAt)
 
   // Best-effort geolocation AFTER the response: a slow/failing ipinfo call
-  // must never block the login redirect (design D7).
+  // must never block the login redirect (design D7). Segunda pasada: si la
+  // location se resuelve, se detecta location-change contra las 4 previas.
   const logId = result.logId
   after(async () => {
     try {
       const location = await geolocate(ip)
-      if (location) await updateLocation(logId, location)
+      if (location) {
+        await updateLocation(logId, location)
+        await detectLocationChange({ logId, personId: result.personId, location })
+      }
     } catch {
       // Best-effort by design — the log row already exists without location.
+    }
+  })
+
+  // Fire-and-forget: detectores de señales de login (late-login, unmatched,
+  // ip-change). Gated por NOTIFICATIONS_ENABLED; un fallo de detección JAMÁS
+  // bloquea el login (after() + try/catch).
+  after(async () => {
+    try {
+      await detectLoginSignals({
+        logId: result.logId,
+        personId: result.personId,
+        email: result.email,
+        matched: result.matched,
+        matchMethod: result.matchMethod,
+        loginAt: result.loginAt,
+        ip,
+      })
+    } catch {
+      // Fire-and-forget by design.
     }
   })
 

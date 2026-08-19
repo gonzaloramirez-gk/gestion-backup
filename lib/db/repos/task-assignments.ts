@@ -78,8 +78,8 @@ export async function listByDate(assignDate: string): Promise<AssignmentWithDeta
      FROM task_assignments a
      JOIN task_bank b ON b.id = a.task_id
      JOIN people p ON p.id = a.person_id
-     WHERE a.assign_date = ?
-     ORDER BY p.display_name COLLATE NOCASE, b.title COLLATE NOCASE`,
+      WHERE a.assign_date = ?
+      ORDER BY p.display_name COLLATE NOCASE, b.position ASC, b.title COLLATE NOCASE`,
     [assignDate],
   )
   return rows
@@ -117,8 +117,8 @@ export async function listForPersonOnDate(personId: string, assignDate: string):
      FROM task_assignments a
      JOIN task_bank b ON b.id = a.task_id
      JOIN people p ON p.id = a.person_id
-     WHERE a.person_id = ? AND a.assign_date = ?
-     ORDER BY b.title COLLATE NOCASE`,
+      WHERE a.person_id = ? AND a.assign_date = ?
+      ORDER BY b.position ASC, b.title COLLATE NOCASE`,
     [personId, assignDate],
   )
   return rows

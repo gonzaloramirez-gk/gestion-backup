@@ -1,0 +1,9 @@
+node_modules
+.next
+.git
+data
+dev-server.log
+*.log
+.env
+.env.*
+.DS_Store

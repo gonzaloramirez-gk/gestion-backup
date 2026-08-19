@@ -18,6 +18,7 @@ import { getMemberById, type StoredMember } from "@/lib/db/repos/members"
 import { mutate, query, queryOne } from "@/lib/db/query"
 import type { PersonRow } from "@/lib/db/schema"
 import { addDays } from "@/lib/domain/date"
+import { reorderBankTasksCore, type ReorderDirection } from "./reorder-core"
 
 function revalidate(): void {
   revalidatePath("/daily-tasks")
@@ -69,6 +70,23 @@ export async function deleteBankTaskAction(id: string): Promise<ActionResult<nul
     return null
   })
   if (result.ok) revalidate()
+  return result
+}
+
+/**
+ * Reordena una tarea del banco (↑/↓) para el supervisor actual. El guard de
+ * rol vive en reorderBankTasksCore (se rechaza PM server-side, no solo en UI),
+ * y la escritura queda acotada al banco visible del supervisor. Tras guardar,
+ * se revalidan ambas páginas para que el nuevo orden fluya a /mis-tareas.
+ */
+export async function reorderBankTasksAction(taskId: string, direction: ReorderDirection): Promise<ActionResult<null>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  const result = await reorderBankTasksCore(userId, taskId, direction)
+  if (result.ok) {
+    revalidatePath("/daily-tasks")
+    revalidatePath("/mis-tareas")
+  }
   return result
 }
 

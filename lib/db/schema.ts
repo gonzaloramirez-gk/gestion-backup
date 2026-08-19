@@ -138,6 +138,8 @@ export type TaskBankRow = {
   link: string
   description: string | null
   scope: TaskBankScope
+  /** Ordinal de orden del banco (orden explícito del supervisor). 0 = sin ordenar. */
+  position: number
   /** users.id of the creator (owner of private tasks). */
   created_by: string
   created_at: string

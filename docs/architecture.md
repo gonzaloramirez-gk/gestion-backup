@@ -5,6 +5,24 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Feature: orden-tareas-diarias (2026-08-19)
+
+**Qué resuelve**: el supervisor asigna tareas diarias, pero el usuario (en `/mis-tareas`) las veía alfabéticas por título. Ahora el supervisor define un ORDEN explícito con botones ↑/↓ en el banco de tareas, y ese orden fluye tal cual a cada persona asignada.
+
+**Qué se implementó**:
+1. **Columna `task_bank.position`** (migración `034_task_bank_position.sql`, `INTEGER NOT NULL DEFAULT 0` + índice `idx_task_bank_position`). Aditiva, auto-aplicada al boot. Las filas legacy en 0 conservan un orden determinista por (`created_at DESC`, `id`).
+2. **Reordenar** — `moveBankTask(userId, taskId, direction)` en `lib/db/repos/task-bank.ts`: swapea `position` con el vecino inmediato en el banco *visible* del supervisor (`scope='shared' OR created_by=?`). Primero/último = no-op. El primer empate en 0 densifica el banco visible a 1..N, luego son swaps puros.
+3. **Lecturas ordenadas** — `listVisibleBankTasks` (`position, created_at DESC, id`), `listForPersonOnDate` (`b.position, b.title COLLATE NOCASE`) y `listByDate` (`display_name, b.position, b.title`). El orden del usuario sale del JOIN, sin escrituras por persona.
+4. **Acción server-side** — `reorderBankTasksAction` (delega al guarda `reorderBankTasksCore`); el PM es rechazado server-side, no solo por `canEdit`. `revalidatePath` de `/daily-tasks` y `/mis-tareas` tras guardar.
+5. **UI** — `components/feature/daily-task-bank.tsx`: botones ↑/↓ por card (deshabilitados en primero/último y en banco de 1), solo desktop, auto-guardado con `useTransition` + indicador "Guardando…/Listo".
+
+### Reglas de negocio
+- **Orden banco-global por supervisor vía `scope`**: `shared` se comparte → dos supers comparten un orden (last-writer-wins, limitación v1 documentada). `private` aísla por `created_by`.
+- **PM no reordena**: rechazado en el server action (REQ-4), no solo por UI.
+- **Legacy `position=0` válido**: sin backfill; el tiebreak mantiene el orden actual hasta el primer movimiento.
+
+---
+
 ## Feature: auto-notifications (2026-08-18)
 
 **Qué resuelve**: el equipo no tenía visibilidad temprana de señales críticas: logins fuera de horario o sin emparejar, cambios de IP/ubicación, baches largos en las planillas y fallos de sync. Ahora una capa base de notificaciones in-app detecta esas 5 señales fire-and-forget y las muestra a supervisores/PM con badge + panel + toast, sin bloquear jamás el login ni el sync.

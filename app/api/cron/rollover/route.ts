@@ -5,10 +5,12 @@ export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 /**
- * Cron endpoint — rollover diario de objetivos (Vercel Cron, 11:00 UTC =
- * 08:00 ART, ver vercel.json). Archiva los objetivos daily vencidos con
- * snapshot de período y crea el reemplazo del día con fechas fijas = hoy,
- * "limpio" hasta el primer sync de las 9am. Protected by CRON_SECRET.
+ * Rollover endpoint — ya NO lo llama Vercel Cron: el worker de la VPS
+ * (scripts/sync-worker.ts) corre rolloverDailyGoals directo contra Turso.
+ * Esta ruta queda como invocación manual/fallback (curl con CRON_SECRET).
+ * Archiva los objetivos daily vencidos con snapshot de período y crea el
+ * reemplazo del día con fechas fijas = hoy, "limpio" hasta el primer sync
+ * de las 9am. Protected by CRON_SECRET.
  *
  * Weekend skip: la hoja solo se actualiza en días hábiles (L-V), así que en
  * sábado/domingo no se crean objetivos que nunca tendrían data (quedarían

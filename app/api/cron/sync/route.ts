@@ -5,9 +5,10 @@ export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 /**
- * Cron endpoint — Vercel Cron hits this (see vercel.json) every 5 minutes.
- * The sync is fully automatic; this route exists only so the scheduler has a
- * URL to call. Protected by CRON_SECRET in production.
+ * Sync endpoint — ya NO lo llama Vercel Cron ni GitHub Actions: el worker de
+ * la VPS (scripts/sync-worker.ts) corre el pipeline directo contra Turso.
+ * Esta ruta queda como invocación manual/fallback (curl con CRON_SECRET).
+ * Protected by CRON_SECRET in production.
  *
  * Work-hour gate: the client only updates the Google sheet during Argentine
  * work hours (Mon–Fri 09:00–18:00, America/Argentina/Buenos_Aires), so the

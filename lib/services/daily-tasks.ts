@@ -13,8 +13,10 @@ import {
   deleteBankTask,
   getVisibleBankTask,
   listVisibleBankTasks,
+  moveBankTask,
   updateBankTask,
   type BankTask,
+  type MoveDirection,
   type UpdateBankTaskInput,
 } from "@/lib/db/repos/task-bank"
 import { assignMany, listByDate, listForPersonOnDate, unassign, type AssignmentWithDetails } from "@/lib/db/repos/task-assignments"
@@ -73,6 +75,17 @@ export async function updateBankTaskForUser(
 /** Scoped delete — false when the task belongs to another supervisor. */
 export async function deleteBankTaskForUser(userId: string, id: string): Promise<boolean> {
   return deleteBankTask(userId, id)
+}
+
+/**
+ * Reorder one bank task up/down for the acting supervisor. The move is scoped
+ * to the caller's visible bank (VISIBLE_WHERE in the repo), so a PM or another
+ * supervisor can never reposition a task they cannot see. Returns the new
+ * visible order so the UI can refresh deterministically.
+ */
+export async function reorderTaskBankForUser(userId: string, taskId: string, direction: MoveDirection): Promise<BankTask[]> {
+  await moveBankTask(userId, taskId, direction)
+  return listVisibleBankTasks(userId)
 }
 
 // ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, useTransition } from "react"
-import { ExternalLinkIcon, Loader2Icon, PencilIcon, PlusIcon, ShieldIcon, Trash2Icon, UsersIcon } from "lucide-react"
+import { ArrowDownIcon, ArrowUpIcon, ExternalLinkIcon, Loader2Icon, PencilIcon, PlusIcon, ShieldIcon, Trash2Icon, UsersIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
@@ -36,7 +36,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
-import { createBankTaskAction, deleteBankTaskAction, updateBankTaskAction } from "@/lib/actions/daily-tasks"
+import { createBankTaskAction, deleteBankTaskAction, reorderBankTasksAction, updateBankTaskAction } from "@/lib/actions/daily-tasks"
 import type { BankTask } from "@/lib/db/repos/task-bank"
 import { cn } from "@/lib/utils"
 
@@ -50,34 +50,78 @@ type BankFormState = {
 const EMPTY_FORM: BankFormState = { title: "", link: "", description: "", scope: "shared" }
 
 /** Card del banco con los criterios en un popover (no deforma la grilla). */
-function BankTaskCard({ task, canEdit, isPending, onEdit, onRemove }: {
+function BankTaskCard({
+  task,
+  canEdit,
+  isPending,
+  onEdit,
+  onRemove,
+  index,
+  total,
+  onMove,
+  moveState,
+}: {
   task: BankTask
   canEdit: boolean
   isPending: boolean
   onEdit: (task: BankTask) => void
   onRemove: (task: BankTask) => void
+  index: number
+  total: number
+  onMove: (task: BankTask, direction: "up" | "down") => void
+  /** "saving" mientras persiste; "saved" como confirmación efímera. */
+  moveState?: "saving" | "saved"
 }) {
   const hasCriteria = Boolean(task.description?.trim())
+  const isFirst = index === 0
+  const isLast = index === total - 1
+  const single = total <= 1
   return (
     <li className="flex flex-col gap-3 rounded-2xl border border-foreground/10 bg-card p-4 shadow-sm transition-shadow hover:shadow-md">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <p className="min-w-0 text-sm font-semibold leading-snug text-foreground">{task.title}</p>
-        <Badge
-          variant="outline"
-          className={cn(
-            "shrink-0",
-            task.scope === "shared"
-              ? "bg-sky-500/10 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300"
-              : "bg-violet-500/10 text-violet-700 dark:bg-violet-400/15 dark:text-violet-300",
-          )}
-        >
-          {task.scope === "shared" ? (
-            <UsersIcon className="size-3" aria-hidden />
-          ) : (
-            <ShieldIcon className="size-3" aria-hidden />
-          )}
-          {task.scope === "shared" ? "Compartida" : "Privada"}
-        </Badge>
+        <div className="flex shrink-0 items-center gap-1">
+          {canEdit && !single ? (
+            <div className="flex items-center gap-0.5" aria-label="Reordenar">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-label="Mover arriba"
+                disabled={isFirst || moveState === "saving"}
+                onClick={() => onMove(task, "up")}
+              >
+                <ArrowUpIcon className="size-3.5" aria-hidden />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-label="Mover abajo"
+                disabled={isLast || moveState === "saving"}
+                onClick={() => onMove(task, "down")}
+              >
+                <ArrowDownIcon className="size-3.5" aria-hidden />
+              </Button>
+            </div>
+          ) : null}
+          <Badge
+            variant="outline"
+            className={cn(
+              "shrink-0",
+              task.scope === "shared"
+                ? "bg-sky-500/10 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300"
+                : "bg-violet-500/10 text-violet-700 dark:bg-violet-400/15 dark:text-violet-300",
+            )}
+          >
+            {task.scope === "shared" ? (
+              <UsersIcon className="size-3" aria-hidden />
+            ) : (
+              <ShieldIcon className="size-3" aria-hidden />
+            )}
+            {task.scope === "shared" ? "Compartida" : "Privada"}
+          </Badge>
+        </div>
       </div>
 
       {hasCriteria ? (
@@ -113,6 +157,12 @@ function BankTaskCard({ task, canEdit, isPending, onEdit, onRemove }: {
 
         {canEdit ? (
           <div className="flex shrink-0 items-center gap-0.5">
+            {moveState === "saving" ? (
+              <span className="text-xs font-medium text-muted-foreground">Guardando…</span>
+            ) : null}
+            {moveState === "saved" ? (
+              <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">Listo</span>
+            ) : null}
             <Button type="button" variant="ghost" size="xs" onClick={() => onEdit(task)} disabled={isPending}>
               <PencilIcon className="size-3.5" aria-hidden />
               Editar
@@ -170,6 +220,8 @@ export function DailyTaskBank({
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<BankTask | null>(null)
   const [form, setForm] = useState<BankFormState>(EMPTY_FORM)
+  const [movingId, setMovingId] = useState<string | null>(null)
+  const [savedId, setSavedId] = useState<string | null>(null)
 
   function openCreate() {
     setEditing(null)
@@ -231,6 +283,23 @@ export function DailyTaskBank({
     })
   }
 
+  function move(task: BankTask, direction: "up" | "down") {
+    setMovingId(task.id)
+    setSavedId(null)
+    startTransition(async () => {
+      const result = await reorderBankTasksAction(task.id, direction)
+      setMovingId(null)
+      if (result.ok) {
+        setSavedId(task.id)
+        setTimeout(() => {
+          setSavedId((curr) => (curr === task.id ? null : curr))
+        }, 1500)
+      } else {
+        toast.error(result.error)
+      }
+    })
+  }
+
   return (
     <AppleCard>
       <AppleCardHeader>
@@ -258,18 +327,22 @@ export function DailyTaskBank({
           </p>
         </div>
       ) : (
-        <ul className="grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {tasks.map((task) => (
-            <BankTaskCard
-              key={task.id}
-              task={task}
-              canEdit={canEdit}
-              isPending={isPending}
-              onEdit={openEdit}
-              onRemove={remove}
-            />
-          ))}
-        </ul>
+          <ul className="grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {tasks.map((task, index) => (
+              <BankTaskCard
+                key={task.id}
+                task={task}
+                canEdit={canEdit}
+                isPending={isPending}
+                onEdit={openEdit}
+                onRemove={remove}
+                index={index}
+                total={tasks.length}
+                onMove={move}
+                moveState={movingId === task.id ? "saving" : savedId === task.id ? "saved" : undefined}
+              />
+            ))}
+          </ul>
       )}
 
       {canEdit && formOpen ? (

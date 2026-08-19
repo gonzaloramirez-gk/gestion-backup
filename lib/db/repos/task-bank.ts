@@ -24,6 +24,7 @@ export type BankTask = {
   link: string
   description: string | null
   scope: TaskBankScope
+  position: number
   createdBy: string
   createdAt: string
   updatedAt: string
@@ -36,6 +37,7 @@ function toBankTask(row: TaskBankRow): BankTask {
     link: row.link,
     description: row.description,
     scope: row.scope,
+    position: row.position,
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -49,10 +51,61 @@ export async function listVisibleBankTasks(userId: string): Promise<BankTask[]> 
   const rows = await query<TaskBankRow>(
     `SELECT * FROM task_bank
      WHERE ${VISIBLE_WHERE}
-     ORDER BY created_at DESC, id ASC`,
+     ORDER BY position ASC, created_at DESC, id ASC`,
     [userId],
   )
   return rows.map(toBankTask)
+}
+
+export type MoveDirection = "up" | "down"
+
+/**
+ * Swap the target task's `position` with its immediate neighbor in the
+ * acting supervisor's *visible* bank (scoped via VISIBLE_WHERE, identical to
+ * listVisibleBankTasks). A move at either end is a no-op. Legacy rows that
+ * share `position = 0` are densified to 1..N once (the first move that hits a
+ * tie), after which every move is a pure two-value swap.
+ */
+export async function moveBankTask(userId: string, taskId: string, direction: MoveDirection): Promise<void> {
+  const ordered = await query<TaskBankRow>(
+    `SELECT * FROM task_bank
+     WHERE ${VISIBLE_WHERE}
+     ORDER BY position ASC, created_at DESC, id ASC`,
+    [userId],
+  )
+  const index = ordered.findIndex((r) => r.id === taskId)
+  if (index === -1) return
+  const neighborIndex = direction === "up" ? index - 1 : index + 1
+  if (neighborIndex < 0 || neighborIndex >= ordered.length) return
+
+  const target = ordered[index]
+  const neighbor = ordered[neighborIndex]
+
+  // Densify the visible bank on a tie (legacy 0 rows) so later swaps stay tight.
+  let positions = ordered.map((r) => r.position)
+  if (target.position === neighbor.position) {
+    positions = ordered.map((_, i) => i + 1)
+    for (let i = 0; i < ordered.length; i++) {
+      await mutate("UPDATE task_bank SET position = ?, updated_at = ? WHERE id = ?", [
+        positions[i],
+        new Date().toISOString(),
+        ordered[i].id,
+      ])
+    }
+  }
+
+  const targetPos = positions[index]
+  const neighborPos = positions[neighborIndex]
+  await mutate("UPDATE task_bank SET position = ?, updated_at = ? WHERE id = ?", [
+    neighborPos,
+    new Date().toISOString(),
+    target.id,
+  ])
+  await mutate("UPDATE task_bank SET position = ?, updated_at = ? WHERE id = ?", [
+    targetPos,
+    new Date().toISOString(),
+    neighbor.id,
+  ])
 }
 
 /** Scoped single-task read — undefined for tasks the user cannot see. */

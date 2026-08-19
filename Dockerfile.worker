@@ -1,0 +1,13 @@
+# Worker de sync (VPS/Dokploy) — daemon que corre scripts/sync-worker.ts.
+# No expone HTTP: no necesita puerto, dominio ni Cloudflare Tunnel.
+FROM node:24-alpine
+
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+RUN npm ci
+
+COPY . .
+
+# tsx resuelve los path aliases de tsconfig ("@/*" → "./*").
+CMD ["npx", "tsx", "scripts/sync-worker.ts"]

@@ -1,0 +1,54 @@
+# openspec/config.yaml
+schema: spec-driven
+
+context: |
+  Project: tracker (internal task/attendance/member tracking app)
+  Stack: Next.js 16.3.0 (CUSTOM/MODIFIED build — read node_modules/next/dist/docs before writing any Next code), React 19.2.8, TypeScript 5, Tailwind CSS 4.3.3, shadcn/ui + @base-ui/react, libSQL/SQLite (@libsql/client).
+  Package manager: npm (no lockfile detected in repo — verify before assuming).
+  Architecture: app/ route segments; components/{feature,layout,ui}; lib/{actions,data,db/repos,domain,services}; hooks/; tests/*.test.ts. Repository pattern (lib/db/repos) + Next server actions (lib/actions). Persistence via additive SQL migrations (lib/db/migrations) + schema.ts.
+  Conventions: docs/architecture.md is a LIVING business-rules doc; every change MUST be recorded there with a date. AGENTS.md mandates reading node_modules/next/dist/docs before coding due to the custom Next version.
+  Style: shadcn-style UI primitives in components/ui; feature components in components/feature.
+
+rules:
+  proposal:
+    - Document the change in docs/architecture.md with a date (project convention)
+    - Include rollback plan for risky changes (DB migrations are additive/reversible)
+  specs:
+    - Use Given/When/Then for scenarios
+    - Use RFC 2119 keywords (MUST, SHALL, SHOULD, MAY)
+  design:
+    - Include sequence diagrams for complex flows
+    - Document architecture decisions with rationale
+    - Account for the CUSTOM Next.js 16 conventions; read node_modules/next/dist/docs
+  tasks:
+    - Group by phase, use hierarchical numbering
+    - Keep tasks completable in one session
+  apply:
+    - Follow existing patterns: server actions in lib/actions, repos in lib/db/repos, domain in lib/domain
+    - Respect shadcn/ui component conventions for components/ui
+    tdd: true
+    test_command: "node --import tsx --test --test-force-exit \"tests/**/*.test.ts\""
+  verify:
+    test_command: "node --import tsx --test --test-force-exit \"tests/**/*.test.ts\""
+    build_command: "next build"
+    coverage_threshold: 0
+  archive:
+    - Warn before merging destructive deltas
+
+testing:
+  strict_tdd: true
+  detected: 2026-08-19
+  runner:
+    command: "node --import tsx --test --test-force-exit \"tests/**/*.test.ts\""
+    framework: "node:test (Node built-in) + tsx"
+  layers:
+    unit: { available: true, tool: "node:test" }
+    integration: { available: true, tool: "node:test (DB-backed, lib/db)" }
+    e2e: { available: false, tool: "—" }
+  coverage:
+    available: false
+    command: "—"
+  quality:
+    linter: { available: true, command: "eslint" }
+    typechecker: { available: true, command: "npx tsc --noEmit" }
+    formatter: { available: false, command: "—" }

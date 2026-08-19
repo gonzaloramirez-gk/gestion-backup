@@ -4,10 +4,11 @@
  * Campana de notificaciones (auto-notifications, Fase 1).
  *
  * Badge con el conteo de no leídas + panel popover (no leídas primero, últimas
- * N). Polling GET /api/notifications cada 30s (patrón sync-watcher, ≤60s
- * spec): cuando el conteo SUBE → toast sonner. Abrir una notif la marca leída
- * (server action) y el badge decrementa. Montado en AppNav — solo sesiones de
- * usuario (supervisor/PM); una persona sin cuenta nunca lo ve.
+ * N). Polling GET /api/notifications cada 60s (patrón sync-watcher; 60s para
+ * cuidar el free tier de Vercel): cuando el conteo SUBE → toast sonner. Abrir
+ * una notif la marca leída (server action) y el badge decrementa. Montado en
+ * AppNav — solo sesiones de usuario (supervisor/PM); una persona sin cuenta
+ * nunca lo ve.
  */
 import { useEffect, useRef, useState } from "react"
 import { BellIcon, CheckCheckIcon } from "lucide-react"
@@ -20,7 +21,7 @@ import { formatArgDateTime } from "@/lib/domain/date"
 import { cn } from "@/lib/utils"
 import type { Notification } from "@/lib/domain"
 
-const POLL_INTERVAL_MS = 30_000
+const POLL_INTERVAL_MS = 60_000
 const MAX_VISIBLE = 20
 
 type NotificationsPayload = { notifications: Notification[]; unreadCount: number }

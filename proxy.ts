@@ -10,6 +10,9 @@ import { NextResponse, type NextRequest } from "next/server"
  *   cookie presence, like the supervisor session below.
  * - /api/auth/* (Google OAuth dance) passes through — same pattern as
  *   /api/cron/* authenticating via its own secret.
+ * - /api/session-status passes through: the Chrome extension authenticates
+ *   with Authorization: Bearer and sends no cookies, so a cookie-based
+ *   redirect would break the API contract (the route returns 200 JSON).
  * - Supervisor area: unchanged — session cookie or /login.
  */
 export function proxy(request: NextRequest) {
@@ -20,6 +23,10 @@ export function proxy(request: NextRequest) {
   // Cron endpoints authenticate via CRON_SECRET header (the route itself
   // returns 401 when it's missing/wrong), not via session cookie.
   const isCron = pathname.startsWith("/api/cron/")
+  // Extension endpoint: the Chrome extension authenticates with
+  // Authorization: Bearer (no cookies), so the proxy must let it through
+  // and let the route decide (it returns 200 JSON, loggedIn true/false).
+  const isSessionStatus = pathname === "/api/session-status"
   // Google OAuth endpoints authenticate via PKCE + state cookies.
   const isOAuth = pathname.startsWith("/api/auth/")
   // Person-area API (open tracking): the route re-validates the person
@@ -41,7 +48,7 @@ export function proxy(request: NextRequest) {
     return NextResponse.next()
   }
 
-  if (!session && !isLogin && !isCron && !isOAuth) {
+  if (!session && !isLogin && !isCron && !isOAuth && !isSessionStatus) {
     return NextResponse.redirect(new URL("/login", request.url))
   }
 

@@ -103,6 +103,32 @@ describe("detectLoginSignals — late-login / unmatched / ip-change", () => {
     assert.deepEqual(all.map((n) => n.recipient_role).sort(), ["pm", "supervisor"])
   })
 
+  it("late-login se scopea por célula: solo el sup de la célula de la persona + PM", async () => {
+    // Sup de M6 (dueño de juan.perez) y sup de M9 (no debe recibir).
+    await db.execute({
+      sql: "INSERT INTO users (id, username, password_hash, role, celula, created_at) VALUES (?, ?, ?, 'supervisor', ?, ?)",
+      args: ["user-m6", "m6", "hash", "M6", new Date().toISOString()],
+    })
+    await db.execute({
+      sql: "INSERT INTO users (id, username, password_hash, role, celula, created_at) VALUES (?, ?, ?, 'supervisor', ?, ?)",
+      args: ["user-m9", "m9", "hash", "M9", new Date().toISOString()],
+    })
+    await seedPersonAndLogs(["1.1.1.1"], [null])
+    // Miembro ligado a la persona juan.perez, en la célula del owner (user-m6 → M6).
+    await db.execute({
+      sql: "INSERT INTO members (id, user_id, person_id, name, role, display_color, status, joined_at, notes, checkin_freq_days, last_checkin_at, next_checkin_at) VALUES (?, ?, ?, ?, '', '#0a84ff', 'active', ?, NULL, 30, NULL, ?)",
+      args: ["member-1", "user-m6", "juan.perez", "Juan Perez", "2026-01-01", "2026-01-01"],
+    })
+    await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T12:30:00.000Z", ip: "1.1.1.1" }))
+
+    const all = await allNotifications()
+    assert.equal(all.length, 2)
+    assert.ok(all.every((n) => n.type === "late-login"))
+    const userRecipients = all.map((n) => n.recipient_user_id).filter((x): x is string => x !== null).sort()
+    assert.deepEqual(userRecipients, ["user-m6"])
+    assert.ok(all.some((n) => n.recipient_role === "pm"))
+  })
+
   it("login antes del umbral (11:00 UTC) → cero notifs", async () => {
     await seedPersonAndLogs(["1.1.1.1"], [null])
     await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T11:00:00.000Z", ip: "1.1.1.1" }))

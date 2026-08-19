@@ -18,6 +18,8 @@
  * (evita un import circular y comparten helpers privados de ese módulo).
  */
 import { getPersonById } from "@/lib/db/repos/people"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { listSupervisorsByCelula } from "@/lib/db/repos/users"
 import {
   insertIdempotent,
   listUnread as listUnreadRepo,
@@ -141,6 +143,42 @@ export function isLateLogin(iso: string): boolean {
 /** Señales de seguridad org-wide: todos los supers + la PM (sin fila por user). */
 const ORG_WIDE_TARGETS: NotificationTarget[] = [{ role: "supervisor" }, { role: "pm" }]
 
+/**
+ * Supervisores dueños de la célula de la persona, para las señales de login
+ * (late-login / ip-change / location-change). Replica el routing por célula de
+ * los gaps: cada supervisor solo recibe las acciones de SUS usuarios, no las
+ * de todos. La persona se resuelve a sus member rows → celula del owner →
+ * listSupervisorsByCelula (fallback: el owner del member). Devuelve null si no
+ * hay célula resoluble (persona sin member) → el caller decide el fallback.
+ */
+async function cellSupervisorTargets(personId: string): Promise<NotificationTarget[] | null> {
+  const members = await listMembersGlobalWithPerson()
+  const matches = members.filter((m) => m.personId === personId)
+  const supervisorIds = new Set<string>()
+  for (const m of matches) {
+    const supervisors = m.celula ? await listSupervisorsByCelula(m.celula) : []
+    if (supervisors.length > 0) {
+      for (const s of supervisors) supervisorIds.add(s.id)
+    } else if (m.userId) {
+      supervisorIds.add(m.userId)
+    }
+  }
+  if (supervisorIds.size === 0) return null
+  const targets: NotificationTarget[] = [...supervisorIds].map((id) => ({ userId: id }))
+  targets.push({ role: "pm" })
+  return targets
+}
+
+/** Targets de una señal de login: célula de la persona + PM, o org-wide si no
+ * se puede atribuir a una célula (persona sin member / unmatched). */
+async function scopedLoginTargets(personId: string | null): Promise<NotificationTarget[]> {
+  if (personId) {
+    const scoped = await cellSupervisorTargets(personId)
+    if (scoped) return scoped
+  }
+  return ORG_WIDE_TARGETS
+}
+
 /** Label del payload: display name de la persona, o el fallback (email). */
 async function personLabel(personId: string | null, fallback: string): Promise<string> {
   if (personId) {
@@ -178,7 +216,7 @@ export async function detectLoginSignals(input: LoginSignalsInput): Promise<void
         severity: "warning",
         uniqueKey: `late-login:${input.logId}`,
         metadata: { displayName, hourART, method: input.matchMethod },
-        targets: ORG_WIDE_TARGETS,
+        targets: await scopedLoginTargets(input.personId),
       })
     }
 
@@ -207,7 +245,7 @@ export async function detectLoginSignals(input: LoginSignalsInput): Promise<void
             newIp: input.ip,
             previousIps: prev.map((p) => p.ip).filter((x): x is string => Boolean(x)),
           },
-          targets: ORG_WIDE_TARGETS,
+          targets: await scopedLoginTargets(input.personId),
         })
       }
     }
@@ -244,7 +282,7 @@ export async function detectLocationChange(input: LocationChangeInput): Promise<
       severity: "warning",
       uniqueKey: `location-change:${input.logId}`,
       metadata: { displayName, newLocation: input.location, previousLocations: prevLocations },
-      targets: ORG_WIDE_TARGETS,
+      targets: await scopedLoginTargets(input.personId),
     })
   } catch {
     // Best-effort.

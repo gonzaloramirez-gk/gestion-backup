@@ -126,6 +126,13 @@ export async function markAllRead(userId: string, role: UserRole): Promise<numbe
 /** Umbral de "login tardío": 12:25 UTC = 09:25 ART (Argentina sin DST). */
 export const LATE_LOGIN_THRESHOLD = { hour: 12, minute: 25 } as const
 
+/**
+ * Corte de notificación de login tardío: 12:00 ART = 15:00 UTC. Después de
+ * esta hora no se notifica — algunos usuarios entran tarde pero ya marcaron
+ * asistencia, y avisar de un login post-mediodía no aporta.
+ */
+export const LATE_LOGIN_CUTOFF_MINUTES_UTC = 15 * 60
+
 /** Minutos desde medianoche UTC de un timestamp ISO (-1 si no parsea). */
 function utcMinutesOfDay(iso: string): number {
   const d = new Date(iso)
@@ -133,11 +140,18 @@ function utcMinutesOfDay(iso: string): number {
   return d.getUTCHours() * 60 + d.getUTCMinutes()
 }
 
-/** ¿Login después del umbral? (porción horaria UTC de logged_in_at > 12:25). */
+/**
+ * ¿Login "notificable" como tardío? Cierto solo si entra en la ventana
+ * (09:25 ART, 12:00 ART): después del umbral de tardío PERO antes del corte
+ * del mediodía. Un login post-12:00 ART no genera notificación.
+ */
 export function isLateLogin(iso: string): boolean {
   const minutes = utcMinutesOfDay(iso)
   if (minutes < 0) return false
-  return minutes > LATE_LOGIN_THRESHOLD.hour * 60 + LATE_LOGIN_THRESHOLD.minute
+  return (
+    minutes > LATE_LOGIN_THRESHOLD.hour * 60 + LATE_LOGIN_THRESHOLD.minute &&
+    minutes < LATE_LOGIN_CUTOFF_MINUTES_UTC
+  )
 }
 
 /** Señales de seguridad org-wide: todos los supers + la PM (sin fila por user). */

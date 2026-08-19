@@ -87,10 +87,15 @@ async function seedPersonAndLogs(ips: string[], locations: Array<string | null>)
 }
 
 describe("detectLoginSignals — late-login / unmatched / ip-change", () => {
-  it("isLateLogin: 12:30 UTC → true; 11:00 UTC → false; 12:25 UTC → false", () => {
+  it("isLateLogin: 12:30 UTC → true; 11:00 UTC → false; 12:25 UTC → false; post-mediodía ART → false", () => {
     assert.equal(isLateLogin("2026-08-12T12:30:00.000Z"), true)
     assert.equal(isLateLogin("2026-08-12T11:00:00.000Z"), false)
     assert.equal(isLateLogin("2026-08-12T12:25:00.000Z"), false)
+    // Corte: 12:00 ART = 15:00 UTC. Dentro de la ventana (11:00 ART) → sí.
+    assert.equal(isLateLogin("2026-08-12T14:00:00.000Z"), true)
+    // A partir del mediodía ART no notifica, sin importar cuán tarde.
+    assert.equal(isLateLogin("2026-08-12T15:00:00.000Z"), false)
+    assert.equal(isLateLogin("2026-08-12T16:00:00.000Z"), false)
   })
 
   it("login después del umbral (12:30 UTC) → notif late-login a supers y PM", async () => {

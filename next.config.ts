@@ -10,6 +10,18 @@ const nextConfig: NextConfig = {
       bodySizeLimit: "40mb",
     },
   },
+  // El service worker nunca debe quedar cacheado viejo: sin headers, /public
+  // se sirve con `public, max-age=0` y el SW podría sobrevivir a deploys.
+  // Combinado con `updateViaCache: "none"` en el registro, el navegador
+  // siempre pide la versión fresca de /sw.js.
+  async headers() {
+    return [
+      {
+        source: "/sw.js",
+        headers: [{ key: "Cache-Control", value: "no-cache, no-store, must-revalidate" }],
+      },
+    ]
+  },
 };
 
 export default nextConfig;

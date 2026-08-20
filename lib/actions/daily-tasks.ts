@@ -93,7 +93,7 @@ export async function reorderBankTasksAction(taskId: string, direction: ReorderD
 }
 
 export async function assignTasksAction(input: {
-  taskId: string
+  taskIds: string[]
   personIds: string[]
   assignDate: string
 }): Promise<ActionResult<{ assigned: number; skipped: number }>> {

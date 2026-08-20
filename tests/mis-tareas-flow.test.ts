@@ -42,7 +42,7 @@ describe("recordPersonOpen (card click → open event)", () => {
     await seedUser("user-a", "alice")
     await seedPerson("juan.perez", "Juan Perez")
     const task = await createBankTaskForUser("user-a", { title: "T", link: LINK, scope: "shared" })
-    await assignTasks("user-a", { taskId: task.id, personIds: ["juan.perez"], assignDate: todayISO() })
+    await assignTasks("user-a", { taskIds: [task.id], personIds: ["juan.perez"], assignDate: todayISO() })
     const [row] = (await db.execute({ sql: "SELECT id FROM task_assignments WHERE task_id = ?", args: [task.id] })).rows as unknown as [
       { id: string },
     ]
@@ -59,7 +59,7 @@ describe("recordPersonOpen (card click → open event)", () => {
     await seedUser("user-a", "alice")
     await seedPerson("juan.perez", "Juan Perez")
     const task = await createBankTaskForUser("user-a", { title: "T", link: LINK, scope: "shared" })
-    await assignTasks("user-a", { taskId: task.id, personIds: ["juan.perez"], assignDate: todayISO() })
+    await assignTasks("user-a", { taskIds: [task.id], personIds: ["juan.perez"], assignDate: todayISO() })
     const [row] = (await db.execute({ sql: "SELECT id FROM task_assignments WHERE task_id = ?", args: [task.id] })).rows as unknown as [
       { id: string },
     ]
@@ -78,7 +78,7 @@ describe("recordPersonOpen (card click → open event)", () => {
     await seedPerson("juan.perez", "Juan Perez")
     const task = await createBankTaskForUser("user-a", { title: "T", link: LINK, scope: "shared" })
     const yesterday = addDays(todayISO(), -1)
-    await assignTasks("user-a", { taskId: task.id, personIds: ["juan.perez"], assignDate: yesterday })
+    await assignTasks("user-a", { taskIds: [task.id], personIds: ["juan.perez"], assignDate: yesterday })
     const [row] = (await db.execute({ sql: "SELECT id FROM task_assignments WHERE task_id = ?", args: [task.id] })).rows as unknown as [
       { id: string },
     ]
@@ -94,7 +94,7 @@ describe("recordPersonOpen (card click → open event)", () => {
     await seedPerson("juan.perez", "Juan Perez")
     await seedPerson("maria.gomez", "Maria Gomez")
     const task = await createBankTaskForUser("user-a", { title: "T", link: LINK, scope: "shared" })
-    await assignTasks("user-a", { taskId: task.id, personIds: ["juan.perez"], assignDate: todayISO() })
+    await assignTasks("user-a", { taskIds: [task.id], personIds: ["juan.perez"], assignDate: todayISO() })
     const [row] = (await db.execute({ sql: "SELECT id FROM task_assignments WHERE task_id = ?", args: [task.id] })).rows as unknown as [
       { id: string },
     ]
@@ -109,7 +109,7 @@ describe("recordPersonOpen (card click → open event)", () => {
     await seedUser("user-a", "alice")
     await seedPerson("juan.perez", "Juan Perez")
     const task = await createBankTaskForUser("user-a", { title: "T", link: LINK, scope: "shared" })
-    await assignTasks("user-a", { taskId: task.id, personIds: ["juan.perez"], assignDate: todayISO() })
+    await assignTasks("user-a", { taskIds: [task.id], personIds: ["juan.perez"], assignDate: todayISO() })
     const [row] = (await db.execute({ sql: "SELECT id FROM task_assignments WHERE task_id = ?", args: [task.id] })).rows as unknown as [
       { id: string },
     ]
@@ -126,8 +126,8 @@ describe("todaysForPerson (spec 5.x — today only, ART date)", () => {
     await seedUser("user-a", "alice")
     await seedPerson("juan.perez", "Juan Perez")
     const task = await createBankTaskForUser("user-a", { title: "T", link: LINK, scope: "shared" })
-    await assignTasks("user-a", { taskId: task.id, personIds: ["juan.perez"], assignDate: addDays(todayISO(), -1) })
-    await assignTasks("user-a", { taskId: task.id, personIds: ["juan.perez"], assignDate: todayISO() })
+    await assignTasks("user-a", { taskIds: [task.id], personIds: ["juan.perez"], assignDate: addDays(todayISO(), -1) })
+    await assignTasks("user-a", { taskIds: [task.id], personIds: ["juan.perez"], assignDate: todayISO() })
 
     const today = await todaysForPerson("juan.perez")
 

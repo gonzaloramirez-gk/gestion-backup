@@ -93,27 +93,44 @@ export async function reorderTaskBankForUser(userId: string, taskId: string, dir
 // ---------------------------------------------------------------------------
 
 export type AssignTasksInput = {
-  taskId: string
+  taskIds: string[]
   personIds: string[]
   assignDate: string
 }
 
 export async function assignTasks(userId: string, input: AssignTasksInput): Promise<{ assigned: number; skipped: number }> {
-  const task = await getVisibleBankTask(userId, input.taskId)
-  if (!task) throw new Error("La tarea no existe o no tenés permiso para asignarla.")
   if (!isISODate(input.assignDate)) throw new Error("La fecha de asignación no es válida.")
   const uniquePersonIds = [...new Set(input.personIds.filter(Boolean))]
   if (uniquePersonIds.length === 0) throw new Error("Elegí al menos una persona.")
-  // Snapshot frozen at assign time (spec 3.x / design D9).
-  return assignMany(
-    uniquePersonIds.map((personId) => ({
-      taskId: task.id,
-      personId,
-      assignDate: input.assignDate,
-      assignedBy: userId,
-      linkSnapshot: task.link,
-    })),
-  )
+  const uniqueTaskIds = [...new Set(input.taskIds.filter(Boolean))]
+  if (uniqueTaskIds.length === 0) throw new Error("Elegí al menos una tarea.")
+
+  // Validar TODAS las tareas primero: si una no es visible, no se asigna
+  // ninguna (evita asignaciones parciales por una tarea inválida).
+  const tasks: BankTask[] = []
+  for (const taskId of uniqueTaskIds) {
+    const task = await getVisibleBankTask(userId, taskId)
+    if (!task) throw new Error("La tarea no existe o no tenés permiso para asignarla.")
+    tasks.push(task)
+  }
+
+  let assigned = 0
+  let skipped = 0
+  for (const task of tasks) {
+    // Snapshot frozen at assign time (spec 3.x / design D9).
+    const result = await assignMany(
+      uniquePersonIds.map((personId) => ({
+        taskId: task.id,
+        personId,
+        assignDate: input.assignDate,
+        assignedBy: userId,
+        linkSnapshot: task.link,
+      })),
+    )
+    assigned += result.assigned
+    skipped += result.skipped
+  }
+  return { assigned, skipped }
 }
 
 /** Today's assignments for one person — the /mis-tareas view (today only, ART). */

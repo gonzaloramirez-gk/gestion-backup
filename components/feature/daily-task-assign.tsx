@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, useTransition } from "react"
-import { CheckIcon, ChevronsUpDownIcon, Loader2Icon, PlusIcon, TriangleAlertIcon, UsersIcon } from "lucide-react"
+import { CheckIcon, ChevronsUpDownIcon, Loader2Icon, PlusIcon, TriangleAlertIcon, UsersIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
@@ -50,7 +50,7 @@ export function DailyTaskAssign({
   onAssigned?: () => void
 }) {
   const [celula, setCelula] = useState(defaultCelula ?? celulas[0] ?? "")
-  const [taskId, setTaskId] = useState(tasks[0]?.id ?? "")
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>(tasks[0] ? [tasks[0].id] : [])
   const [taskQuery, setTaskQuery] = useState("")
   const [selected, setSelected] = useState<string[]>([])
   const [assignDate, setAssignDate] = useState(todayISO())
@@ -68,12 +68,16 @@ export function DailyTaskAssign({
     setSelected(checked ? people.map((p) => p.personId) : [])
   }
 
-  const selectedTaskLabel = tasks.find((t) => t.id === taskId)?.title ?? ""
+  function toggleTask(taskId: string) {
+    setSelectedTaskIds((ids) => (ids.includes(taskId) ? ids.filter((id) => id !== taskId) : [...ids, taskId]))
+  }
+
+  const selectedTasks = tasks.filter((t) => selectedTaskIds.includes(t.id))
   const filteredTasks = tasks.filter((t) => t.title.toLowerCase().includes(taskQuery.trim().toLowerCase()))
 
   function run(personIds: string[], label: string) {
     startTransition(async () => {
-      const result = await assignTasksAction({ taskId, personIds, assignDate })
+      const result = await assignTasksAction({ taskIds: selectedTaskIds, personIds, assignDate })
       if (result.ok) {
         if (result.data.assigned === 0) {
           toast.info("Todas ya estaban asignadas para esa fecha")
@@ -111,9 +115,11 @@ export function DailyTaskAssign({
               <Popover>
                 <PopoverTrigger
                   render={
-                    <Button type="button" variant="outline" role="combobox" aria-label="Seleccionar tarea del banco" className="justify-start font-normal" disabled={isPending}>
+                    <Button type="button" variant="outline" role="combobox" aria-label="Seleccionar tareas del banco" className="justify-start font-normal" disabled={isPending}>
                       <span className="min-w-0 flex-1 truncate text-left">
-                        {selectedTaskLabel || "Buscar tarea del banco..."}
+                        {selectedTasks.length === 0
+                          ? "Seleccionar tareas del banco..."
+                          : `${selectedTasks.length} tarea(s) seleccionada(s)`}
                       </span>
                       <ChevronsUpDownIcon className="size-4 shrink-0 opacity-50" aria-hidden />
                     </Button>
@@ -134,26 +140,47 @@ export function DailyTaskAssign({
                       {filteredTasks.length === 0 ? (
                         <li className="px-2 py-2 text-sm text-muted-foreground">Sin resultados</li>
                       ) : (
-                        filteredTasks.map((t) => (
-                          <li key={t.id}>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setTaskId(t.id)
-                                setTaskQuery("")
-                              }}
-                              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm text-left transition-colors hover:bg-accent hover:text-accent-foreground"
-                            >
-                              <span className="min-w-0 flex-1 truncate">{t.title}</span>
-                              {t.id === taskId ? <CheckIcon className="size-4 shrink-0 text-primary" aria-hidden /> : null}
-                            </button>
-                          </li>
-                        ))
+                        filteredTasks.map((t) => {
+                          const isSelected = selectedTaskIds.includes(t.id)
+                          return (
+                            <li key={t.id}>
+                              <button
+                                type="button"
+                                onClick={() => toggleTask(t.id)}
+                                aria-pressed={isSelected}
+                                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm text-left transition-colors hover:bg-accent hover:text-accent-foreground"
+                              >
+                                <span className="min-w-0 flex-1 truncate">{t.title}</span>
+                                {isSelected ? <CheckIcon className="size-4 shrink-0 text-primary" aria-hidden /> : null}
+                              </button>
+                            </li>
+                          )
+                        })
                       )}
                     </ul>
                   </ScrollArea>
                 </PopoverContent>
               </Popover>
+              {selectedTasks.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5 pt-1" aria-label="Tareas seleccionadas">
+                  {selectedTasks.map((t) => (
+                    <span
+                      key={t.id}
+                      className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary"
+                    >
+                      {t.title}
+                      <button
+                        type="button"
+                        onClick={() => toggleTask(t.id)}
+                        aria-label={`Quitar ${t.title}`}
+                        className="text-primary/70 transition-colors hover:text-primary"
+                      >
+                        <XIcon className="size-3" aria-hidden />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
             </div>
 
             <div className="flex flex-col gap-1.5">
@@ -193,7 +220,7 @@ export function DailyTaskAssign({
               <Button
                 type="button"
                 onClick={() => run(selected, "Asignadas")}
-                disabled={isPending || !taskId || selected.length === 0}
+                disabled={isPending || selectedTaskIds.length === 0 || selected.length === 0}
                 className="flex-1"
               >
                 {isPending ? (
@@ -201,7 +228,7 @@ export function DailyTaskAssign({
                 ) : (
                   <PlusIcon className="size-4" aria-hidden />
                 )}
-                Asignar a {selected.length} persona(s)
+                Asignar {selectedTaskIds.length} tarea(s) a {selected.length} persona(s)
               </Button>
             </div>
           </div>
@@ -219,7 +246,7 @@ export function DailyTaskAssign({
               variant="outline"
               size="sm"
               onClick={() => run(people.map((p) => p.personId), "Asignación a todos")}
-              disabled={isPending || !taskId || people.length === 0}
+              disabled={isPending || selectedTaskIds.length === 0 || people.length === 0}
             >
               <UsersIcon className="size-3.5" aria-hidden />
               Asignar a todos ({people.length})

@@ -43,7 +43,7 @@ describe("buildSummary (plain-language tracking)", () => {
     await seedPerson("juan.perez", "Juan Perez")
     const task = await createBankTaskForUser("user-a", { title: "Llamar 10 clientes", link: LINK, scope: "shared" })
 
-    const { assigned } = await assignTasks("user-a", { taskId: task.id, personIds: ["juan.perez"], assignDate: DATE })
+    const { assigned } = await assignTasks("user-a", { taskIds: [task.id], personIds: ["juan.perez"], assignDate: DATE })
     assert.equal(assigned, 1)
     const assignmentResult = await db.execute({
       sql: "SELECT id FROM task_assignments WHERE task_id = ? AND assign_date = ?",
@@ -73,7 +73,7 @@ describe("buildSummary (plain-language tracking)", () => {
     }
     const task = await createBankTaskForUser("user-a", { title: "Tarea común", link: LINK, scope: "shared" })
     await assignTasks("user-a", {
-      taskId: task.id,
+      taskIds: [task.id],
       personIds: ["juan.perez", "maria.gomez", "carlos.diaz"],
       assignDate: DATE,
     })
@@ -96,7 +96,7 @@ describe("buildSummary (plain-language tracking)", () => {
     await seedUser("user-a", "alice")
     await seedPerson("juan.perez", "Juan Perez")
     const task = await createBankTaskForUser("user-a", { title: "T", link: LINK, scope: "shared" })
-    await assignTasks("user-a", { taskId: task.id, personIds: ["juan.perez"], assignDate: DATE })
+    await assignTasks("user-a", { taskIds: [task.id], personIds: ["juan.perez"], assignDate: DATE })
 
     // Bank link edited AFTER the assignment.
     await updateBankTask("user-a", task.id, { link: "https://script.google.com/new-link" })
@@ -113,7 +113,7 @@ describe("buildSummary (plain-language tracking)", () => {
     await seedUser("user-a", "alice")
     await seedPerson("juan.perez", "Juan Perez")
     const task = await createBankTaskForUser("user-a", { title: "T", link: LINK, scope: "shared" })
-    await assignTasks("user-a", { taskId: task.id, personIds: ["juan.perez"], assignDate: DATE })
+    await assignTasks("user-a", { taskIds: [task.id], personIds: ["juan.perez"], assignDate: DATE })
 
     const summary = await buildSummary(DATE)
 
@@ -127,7 +127,7 @@ describe("assignTasks service (snapshot + scope)", () => {
     await seedPerson("juan.perez", "Juan Perez")
     const task = await createBankTaskForUser("user-a", { title: "T", link: "https://script.google.com/snap-1", scope: "shared" })
 
-    await assignTasks("user-a", { taskId: task.id, personIds: ["juan.perez"], assignDate: DATE })
+    await assignTasks("user-a", { taskIds: [task.id], personIds: ["juan.perez"], assignDate: DATE })
 
     const rows = await db.execute({ sql: "SELECT link_snapshot FROM task_assignments WHERE task_id = ?", args: [task.id] })
     assert.equal((rows.rows[0] as unknown as { link_snapshot: string }).link_snapshot, "https://script.google.com/snap-1")
@@ -140,7 +140,7 @@ describe("assignTasks service (snapshot + scope)", () => {
     const task = await createBankTaskForUser("user-a", { title: "Privada", link: LINK, scope: "private" })
 
     await assert.rejects(
-      () => assignTasks("user-b", { taskId: task.id, personIds: ["juan.perez"], assignDate: DATE }),
+      () => assignTasks("user-b", { taskIds: [task.id], personIds: ["juan.perez"], assignDate: DATE }),
       /permiso/,
     )
   })
@@ -150,7 +150,27 @@ describe("assignTasks service (snapshot + scope)", () => {
     await seedPerson("juan.perez", "Juan Perez")
     const task = await createBankTaskForUser("user-a", { title: "T", link: LINK, scope: "shared" })
 
-    await assert.rejects(() => assignTasks("user-a", { taskId: task.id, personIds: ["juan.perez"], assignDate: "12/08/2026" }), /fecha/)
-    await assert.rejects(() => assignTasks("user-a", { taskId: task.id, personIds: [], assignDate: DATE }), /persona/)
+    await assert.rejects(() => assignTasks("user-a", { taskIds: [task.id], personIds: ["juan.perez"], assignDate: "12/08/2026" }), /fecha/)
+    await assert.rejects(() => assignTasks("user-a", { taskIds: [task.id], personIds: [], assignDate: DATE }), /persona/)
+    await assert.rejects(() => assignTasks("user-a", { taskIds: [], personIds: ["juan.perez"], assignDate: DATE }), /tarea/)
+  })
+
+  it("assigns several tasks at once, in the given order", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    const t1 = await createBankTaskForUser("user-a", { title: "A", link: LINK, scope: "shared" })
+    const t2 = await createBankTaskForUser("user-a", { title: "B", link: LINK, scope: "shared" })
+
+    const { assigned } = await assignTasks("user-a", { taskIds: [t1.id, t2.id], personIds: ["juan.perez"], assignDate: DATE })
+    assert.equal(assigned, 2)
+
+    const rows = await db.execute({
+      sql: `SELECT b.title, a.position
+            FROM task_assignments a JOIN task_bank b ON b.id = a.task_id
+            WHERE a.person_id = ? AND a.assign_date = ? ORDER BY a.position ASC`,
+      args: ["juan.perez", DATE],
+    })
+    const titles = rows.rows.map((r) => (r as unknown as { title: string }).title)
+    assert.deepEqual(titles, ["A", "B"])
   })
 })

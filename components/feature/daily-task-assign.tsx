@@ -88,6 +88,10 @@ export function DailyTaskAssign({
           })
           onAssigned?.()
         }
+        // Limpiar la selección tras asignar: badges de tareas y personas,
+        // para no tener que deseleccionar a mano en la siguiente tanda.
+        setSelectedTaskIds([])
+        setSelected([])
       } else {
         toast.error(result.error)
       }

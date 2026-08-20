@@ -92,7 +92,7 @@ export function AccessLogsSection({
           <AppleCardTitle>Logs de acceso</AppleCardTitle>
         </div>
         <AppleCardDescription>
-          Quién entró a "Mis tareas" y a qué hora — se muestra la primera entrada del día por persona.
+          Quién entró a “Mis tareas” y a qué hora — se muestra la primera entrada del día por persona.
         </AppleCardDescription>
       </AppleCardHeader>
 
@@ -173,14 +173,24 @@ export function AccessLogsSection({
                 <UserRoundIcon className="size-4" aria-hidden />
               </span>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium text-foreground">
-                  {group.personName ?? group.email}
-                  {!group.matched ? (
-                    <Badge variant="outline" className="ml-2 border-amber-500/40 text-amber-600 dark:text-amber-400">
-                      sin emparejar
-                    </Badge>
-                  ) : null}
-                </p>
+                {group.personId ? (
+                  <Link
+                    href={`/asistencias/${group.personId}`}
+                    className="group/name inline-flex max-w-full items-center gap-1 truncate rounded text-sm font-medium text-foreground transition-colors hover:text-primary"
+                    aria-label={`Ver historial de accesos de ${group.personName ?? group.email}`}
+                    title="Ver historial completo de accesos"
+                  >
+                    <span className="truncate">{group.personName ?? group.email}</span>
+                    <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover/name:text-primary" aria-hidden />
+                  </Link>
+                ) : (
+                  <p className="truncate text-sm font-medium text-foreground">{group.personName ?? group.email}</p>
+                )}
+                {!group.matched ? (
+                  <Badge variant="outline" className="ml-2 border-amber-500/40 text-amber-600 dark:text-amber-400">
+                    sin emparejar
+                  </Badge>
+                ) : null}
                 <p className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
                   <span className="inline-flex items-center gap-1 tabular-nums">
                     <MonitorIcon className="size-3" aria-hidden /> {formatWhen(group.first.loggedInAt)}

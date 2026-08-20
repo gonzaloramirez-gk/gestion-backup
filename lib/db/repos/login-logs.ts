@@ -200,3 +200,28 @@ function addDaysUTC(dateISO: string, days: number): string {
   date.setUTCDate(date.getUTCDate() + days)
   return date.toISOString().slice(0, 10)
 }
+
+export type LogPage = {
+  logs: LoginLog[]
+  total: number
+}
+
+/**
+ * Historial PAGINADO de una persona: todos sus logins, del más reciente al
+ * más antiguo. Devuelve la página pedida + el total (para la paginación).
+ * Lo usa la ruta /asistencias/[personId].
+ */
+export async function listLogsByPerson(
+  personId: string,
+  options: { offset: number; limit: number },
+): Promise<LogPage> {
+  const totalRow = await queryOne<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM login_logs WHERE person_id = ?",
+    [personId],
+  )
+  const rows = await query<LoginLogRow>(
+    "SELECT * FROM login_logs WHERE person_id = ? ORDER BY logged_in_at DESC LIMIT ? OFFSET ?",
+    [personId, options.limit, options.offset],
+  )
+  return { logs: rows.map(toLoginLog), total: Number(totalRow?.n ?? 0) }
+}

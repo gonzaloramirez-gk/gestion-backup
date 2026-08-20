@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, useTransition } from "react"
-import { ExternalLinkIcon, Loader2Icon, PencilIcon, PlusIcon, ShieldIcon, Trash2Icon, UsersIcon } from "lucide-react"
+import { ExternalLinkIcon, Loader2Icon, PencilIcon, PlusIcon, SearchIcon, ShieldIcon, Trash2Icon, UsersIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
@@ -18,6 +18,14 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import {
   Popover,
   PopoverContent,
@@ -192,6 +200,9 @@ export function DailyTaskBank({
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<BankTask | null>(null)
   const [form, setForm] = useState<BankFormState>(EMPTY_FORM)
+  const [query, setQuery] = useState("")
+
+  const visibleTasks = tasks.filter((t) => t.title.toLowerCase().includes(query.trim().toLowerCase()))
 
   function openCreate() {
     setEditing(null)
@@ -272,16 +283,29 @@ export function DailyTaskBank({
         ) : null}
       </AppleCardHeader>
 
-      {tasks.length === 0 ? (
+      <div className="relative">
+        <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+        <Input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Buscar tarea..."
+          aria-label="Buscar tarea en el banco"
+          className="h-9 pl-8"
+        />
+      </div>
+
+      {visibleTasks.length === 0 ? (
         <div className="flex flex-col items-center gap-2 py-8 text-center">
           <UsersIcon className="size-6 text-muted-foreground" aria-hidden />
           <p className="text-sm text-muted-foreground">
-            Todavía no hay tareas en el banco — creá la primera.
+            {tasks.length === 0
+              ? "Todavía no hay tareas en el banco — creá la primera."
+              : "No hay tareas que coincidan con tu búsqueda."}
           </p>
         </div>
       ) : (
           <ul className="grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {tasks.map((task) => (
+            {visibleTasks.map((task) => (
               <BankTaskCard
                 key={task.id}
                 task={task}
@@ -294,74 +318,85 @@ export function DailyTaskBank({
           </ul>
       )}
 
-      {canEdit && formOpen ? (
-        <div className="mt-4 space-y-4 rounded-xl border border-foreground/10 p-4">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="bank-title">Título</Label>
-              <Input
-                id="bank-title"
-                value={form.title}
-                onChange={(e) => setForm({ ...form, title: e.target.value })}
-                placeholder="Ej: Llamar 20 clientes del M6"
-                maxLength={120}
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="bank-link">Link de la tarea (AppScript)</Label>
-              <Input
-                id="bank-link"
-                value={form.link}
-                onChange={(e) => setForm({ ...form, link: e.target.value })}
-                placeholder="https://script.google.com/..."
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="bank-scope">Alcance</Label>
-              <Select
-                value={form.scope}
-                onValueChange={(value) => setForm({ ...form, scope: (value as "shared" | "private") ?? "shared" })}
-                items={[
-                  { value: "shared", label: "Compartida — la ve todo supervisor" },
-                  { value: "private", label: "Privada — solo yo" },
-                ]}
-              >
-                <SelectTrigger id="bank-scope" aria-label="Alcance" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="shared">Compartida — la ve todo supervisor</SelectItem>
-                  <SelectItem value="private">Privada — solo yo</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="bank-description">Criterios / requisitos (opcional)</Label>
-              <Textarea
-                id="bank-description"
-                value={form.description}
-                onChange={(e) => setForm({ ...form, description: e.target.value })}
-                rows={5}
-                placeholder="Detallá acá los requisitos, pasos o criterios de la tarea (se ven en el desplegable de la card)"
-                maxLength={4000}
-              />
-            </div>
-          </div>
+      {canEdit ? (
+        <Dialog open={formOpen} onOpenChange={(open) => setFormOpen(open)}>
+          <DialogContent className="sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle>{editing ? "Editar tarea" : "Nueva tarea"}</DialogTitle>
+              <DialogDescription>
+                {editing
+                  ? "Actualizá los datos de la tarea del banco."
+                  : "Agregá una tarea al banco para asignar por día."}
+              </DialogDescription>
+            </DialogHeader>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" onClick={submit} disabled={isPending || !form.title.trim() || !form.link.trim()}>
-              {isPending ? (
-                <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
-              ) : (
-                <PlusIcon className="size-4" aria-hidden />
-              )}
-              {editing ? "Guardar cambios" : "Crear tarea"}
-            </Button>
-            <Button type="button" variant="ghost" size="sm" onClick={() => setFormOpen(false)} disabled={isPending}>
-              Cancelar
-            </Button>
-          </div>
-        </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="bank-title">Título</Label>
+                <Input
+                  id="bank-title"
+                  value={form.title}
+                  onChange={(e) => setForm({ ...form, title: e.target.value })}
+                  placeholder="Ej: Llamar 20 clientes del M6"
+                  maxLength={120}
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="bank-link">Link de la tarea (AppScript)</Label>
+                <Input
+                  id="bank-link"
+                  value={form.link}
+                  onChange={(e) => setForm({ ...form, link: e.target.value })}
+                  placeholder="https://script.google.com/..."
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="bank-scope">Alcance</Label>
+                <Select
+                  value={form.scope}
+                  onValueChange={(value) => setForm({ ...form, scope: (value as "shared" | "private") ?? "shared" })}
+                  items={[
+                    { value: "shared", label: "Compartida — la ve todo supervisor" },
+                    { value: "private", label: "Privada — solo yo" },
+                  ]}
+                >
+                  <SelectTrigger id="bank-scope" aria-label="Alcance" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="shared">Compartida — la ve todo supervisor</SelectItem>
+                    <SelectItem value="private">Privada — solo yo</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="bank-description">Criterios / requisitos (opcional)</Label>
+                <Textarea
+                  id="bank-description"
+                  value={form.description}
+                  onChange={(e) => setForm({ ...form, description: e.target.value })}
+                  rows={5}
+                  placeholder="Detallá acá los requisitos, pasos o criterios de la tarea (se ven en el desplegable de la card)"
+                  maxLength={4000}
+                />
+              </div>
+            </div>
+
+            <DialogFooter>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setFormOpen(false)} disabled={isPending}>
+                Cancelar
+              </Button>
+              <Button type="button" onClick={submit} disabled={isPending || !form.title.trim() || !form.link.trim()}>
+                {isPending ? (
+                  <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+                ) : (
+                  <PlusIcon className="size-4" aria-hidden />
+                )}
+                {editing ? "Guardar cambios" : "Crear tarea"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       ) : null}
     </AppleCard>
   )

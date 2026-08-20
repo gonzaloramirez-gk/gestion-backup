@@ -37,7 +37,6 @@ import {
 import { getDaySummaryAction, getPmUserDayAction } from "@/lib/actions/daily-tasks"
 import { toArgDate, toArgTime, todayISO } from "@/lib/domain/date"
 import type { DaySummary } from "@/lib/services/daily-tasks"
-import { cn } from "@/lib/utils"
 
 type PmUserDayData = {
   personName: string
@@ -105,9 +104,6 @@ export function DailyTaskPmView({
     return [...seen.entries()].sort((a, b) => a[1].localeCompare(b[1]))
   }, [filtered.assignments])
 
-  const unopened = filtered.unopened
-  const allOpened = unopened === 0
-
   return (
     <div className="space-y-4">
       <AppleCard>
@@ -156,16 +152,6 @@ export function DailyTaskPmView({
           <div>
             <AppleCardTitle>Resumen del día · {toArgDate(`${date}T12:00:00`)}</AppleCardTitle>
           </div>
-          <span
-            className={cn(
-              "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums",
-              allOpened
-                ? "bg-green-500/10 text-green-700 dark:bg-green-400/15 dark:text-green-300"
-                : "bg-amber-500/10 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300",
-            )}
-          >
-            {unopened} sin abrir de {filtered.total}
-          </span>
         </AppleCardHeader>
 
         {filtered.assignments.length === 0 ? (

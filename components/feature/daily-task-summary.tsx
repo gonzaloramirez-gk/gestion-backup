@@ -19,24 +19,6 @@ import {
 import { getDaySummaryAction, reorderPersonAssignmentAction, unassignTaskAction } from "@/lib/actions/daily-tasks"
 import { toArgTime, toArgDate, todayISO } from "@/lib/domain/date"
 import type { DaySummary } from "@/lib/services/daily-tasks"
-import { cn } from "@/lib/utils"
-
-/** "N sin abrir de M" con color semántico (verde = todo abierto). */
-function UnopenedBadge({ summary }: { summary: DaySummary }) {
-  const allOpened = summary.unopened === 0
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums",
-        allOpened
-          ? "bg-green-500/10 text-green-700 dark:bg-green-400/15 dark:text-green-300"
-          : "bg-amber-500/10 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300",
-      )}
-    >
-      {summary.unopened} sin abrir de {summary.total}
-    </span>
-  )
-}
 
 /**
  * Resumen en lenguaje simple del día: por asignación "Abrió a las HH:MM" /
@@ -227,7 +209,6 @@ export function DailyTaskSummary({
         <div>
           <AppleCardTitle>Resumen del día · {toArgDate(`${summary.assignDate}T12:00:00`)}</AppleCardTitle>
         </div>
-        <UnopenedBadge summary={visibleSummary} />
       </AppleCardHeader>
 
       {visibleSummary.assignments.length === 0 ? (

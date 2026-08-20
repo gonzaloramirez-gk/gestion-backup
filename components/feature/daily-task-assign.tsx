@@ -1,15 +1,20 @@
 "use client"
 
-import { useMemo, useState, useTransition } from "react"
-import { CheckIcon, Loader2Icon, PlusIcon, TriangleAlertIcon, UsersIcon } from "lucide-react"
+import { useState, useTransition } from "react"
+import { CheckIcon, ChevronsUpDownIcon, Loader2Icon, PlusIcon, TriangleAlertIcon, UsersIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import {
   Select,
   SelectContent,
@@ -46,6 +51,7 @@ export function DailyTaskAssign({
 }) {
   const [celula, setCelula] = useState(defaultCelula ?? celulas[0] ?? "")
   const [taskId, setTaskId] = useState(tasks[0]?.id ?? "")
+  const [taskQuery, setTaskQuery] = useState("")
   const [selected, setSelected] = useState<string[]>([])
   const [assignDate, setAssignDate] = useState(todayISO())
   const [isPending, startTransition] = useTransition()
@@ -62,7 +68,8 @@ export function DailyTaskAssign({
     setSelected(checked ? people.map((p) => p.personId) : [])
   }
 
-  const selectedTask = useMemo(() => tasks.find((t) => t.id === taskId), [tasks, taskId])
+  const selectedTaskLabel = tasks.find((t) => t.id === taskId)?.title ?? ""
+  const filteredTasks = tasks.filter((t) => t.title.toLowerCase().includes(taskQuery.trim().toLowerCase()))
 
   function run(personIds: string[], label: string) {
     startTransition(async () => {
@@ -101,22 +108,52 @@ export function DailyTaskAssign({
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="assign-task">Tarea del banco</Label>
-              <Select
-                value={taskId}
-                onValueChange={(value) => setTaskId(value ?? "")}
-                items={tasks.map((t) => ({ value: t.id, label: t.title }))}
-              >
-                <SelectTrigger id="assign-task" aria-label="Tarea" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {tasks.map((t) => (
-                    <SelectItem key={t.id} value={t.id}>
-                      {t.title}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Popover>
+                <PopoverTrigger
+                  render={
+                    <Button type="button" variant="outline" role="combobox" aria-label="Seleccionar tarea del banco" className="justify-start font-normal" disabled={isPending}>
+                      <span className="min-w-0 flex-1 truncate text-left">
+                        {selectedTaskLabel || "Buscar tarea del banco..."}
+                      </span>
+                      <ChevronsUpDownIcon className="size-4 shrink-0 opacity-50" aria-hidden />
+                    </Button>
+                  }
+                />
+                <PopoverContent align="start" side="bottom" sideOffset={6} className="w-80 p-0">
+                  <div className="border-b border-foreground/10 p-2">
+                    <Input
+                      autoFocus
+                      placeholder="Buscar tarea..."
+                      value={taskQuery}
+                      onChange={(e) => setTaskQuery(e.target.value)}
+                      className="h-8"
+                    />
+                  </div>
+                  <ScrollArea className="max-h-60">
+                    <ul className="p-1">
+                      {filteredTasks.length === 0 ? (
+                        <li className="px-2 py-2 text-sm text-muted-foreground">Sin resultados</li>
+                      ) : (
+                        filteredTasks.map((t) => (
+                          <li key={t.id}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTaskId(t.id)
+                                setTaskQuery("")
+                              }}
+                              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm text-left transition-colors hover:bg-accent hover:text-accent-foreground"
+                            >
+                              <span className="min-w-0 flex-1 truncate">{t.title}</span>
+                              {t.id === taskId ? <CheckIcon className="size-4 shrink-0 text-primary" aria-hidden /> : null}
+                            </button>
+                          </li>
+                        ))
+                      )}
+                    </ul>
+                  </ScrollArea>
+                </PopoverContent>
+              </Popover>
             </div>
 
             <div className="flex flex-col gap-1.5">
@@ -226,15 +263,6 @@ export function DailyTaskAssign({
               ))}
             </ul>
           )}
-
-          {selectedTask ? (
-            <p className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Badge variant="outline" className="bg-foreground/5">
-                snapshot
-              </Badge>
-              Se guarda el link actual de la tarea: {selectedTask.link}
-            </p>
-          ) : null}
         </div>
       )}
     </AppleCard>

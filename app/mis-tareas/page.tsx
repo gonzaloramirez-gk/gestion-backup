@@ -5,13 +5,13 @@ import { ArrowUpRightIcon, CalendarDaysIcon, CheckCheckIcon, CircleHelpIcon, Ref
 import { AppleCard, AppleCardDescription, AppleCardTitle } from "@/components/feature/card"
 import { Button } from "@/components/ui/button"
 import {
-  Popover,
-  PopoverContent,
-  PopoverDescription,
-  PopoverHeader,
-  PopoverTitle,
-  PopoverTrigger,
-} from "@/components/ui/popover"
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { getPersonSession } from "@/lib/auth"
 import { todaysForPerson } from "@/lib/services/daily-tasks"
@@ -67,25 +67,24 @@ function TaskCard({ assignment, position }: { assignment: AssignmentWithDetails;
       </form>
 
       {hasCriteria ? (
-        <Popover>
-          <PopoverTrigger
+        <Dialog>
+          <DialogTrigger
             render={
               <span className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground">
                 Criterios
               </span>
             }
           />
-          <PopoverContent align="start" side="bottom" sideOffset={6} className="w-80">
-            <PopoverHeader>
-              <PopoverTitle>{assignment.taskTitle}</PopoverTitle>
-            </PopoverHeader>
-            <PopoverDescription className="whitespace-pre-line leading-relaxed">
-              <ScrollArea className="max-h-40">
-                {assignment.taskDescription}
-              </ScrollArea>
-            </PopoverDescription>
-          </PopoverContent>
-        </Popover>
+          <DialogContent className="sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle>{assignment.taskTitle}</DialogTitle>
+              <DialogDescription>Criterios / requisitos de la tarea.</DialogDescription>
+            </DialogHeader>
+            <ScrollArea className="max-h-[60vh]">
+              <p className="text-sm leading-relaxed whitespace-pre-line text-foreground">{assignment.taskDescription}</p>
+            </ScrollArea>
+          </DialogContent>
+        </Dialog>
       ) : null}
     </li>
   )

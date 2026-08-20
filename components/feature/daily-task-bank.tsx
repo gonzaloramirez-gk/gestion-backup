@@ -25,15 +25,8 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog"
-import {
-  Popover,
-  PopoverContent,
-  PopoverDescription,
-  PopoverHeader,
-  PopoverTitle,
-  PopoverTrigger,
-} from "@/components/ui/popover"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
@@ -100,25 +93,24 @@ function BankTaskCard({
       </div>
 
       {hasCriteria ? (
-        <Popover>
-          <PopoverTrigger
+        <Dialog>
+          <DialogTrigger
             render={
               <span className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground">
                 Criterios
               </span>
             }
           />
-          <PopoverContent align="start" side="bottom" sideOffset={6} className="w-80">
-            <PopoverHeader>
-              <PopoverTitle>{task.title}</PopoverTitle>
-            </PopoverHeader>
-            <PopoverDescription className="whitespace-pre-line leading-relaxed">
-              <ScrollArea className="max-h-40">
-                {task.description}
-              </ScrollArea>
-            </PopoverDescription>
-          </PopoverContent>
-        </Popover>
+          <DialogContent className="sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle>{task.title}</DialogTitle>
+              <DialogDescription>Criterios / requisitos de la tarea.</DialogDescription>
+            </DialogHeader>
+            <ScrollArea className="max-h-[60vh]">
+              <p className="text-sm leading-relaxed whitespace-pre-line text-foreground">{task.description}</p>
+            </ScrollArea>
+          </DialogContent>
+        </Dialog>
       ) : null}
 
       <div className="mt-auto flex items-center justify-between gap-2 pt-1">
@@ -342,7 +334,7 @@ export function DailyTaskBank({
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="bank-link">Link de la tarea (AppScript)</Label>
+                <Label htmlFor="bank-link">Link de la tarea</Label>
                 <Input
                   id="bank-link"
                   value={form.link}
@@ -376,6 +368,7 @@ export function DailyTaskBank({
                   value={form.description}
                   onChange={(e) => setForm({ ...form, description: e.target.value })}
                   rows={5}
+                  className="max-h-40 overflow-y-auto"
                   placeholder="Detallá acá los requisitos, pasos o criterios de la tarea (se ven en el desplegable de la card)"
                   maxLength={4000}
                 />

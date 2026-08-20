@@ -15,7 +15,7 @@ import { getUserById } from "@/lib/db/repos/users";
 
 export const metadata: Metadata = {
   title: { default: "Tracker", template: "%s · Tracker" },
-  description: "Seguimiento del rendimiento del equipo — miembros, registros, tareas y ausencias.",
+  description: "Gestión Matcheador - Grupo Kelsoft.",
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {

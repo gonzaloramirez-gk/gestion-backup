@@ -50,7 +50,7 @@ export function DailyTaskAssign({
   onAssigned?: () => void
 }) {
   const [celula, setCelula] = useState(defaultCelula ?? celulas[0] ?? "")
-  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>(tasks[0] ? [tasks[0].id] : [])
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([])
   const [taskQuery, setTaskQuery] = useState("")
   const [selected, setSelected] = useState<string[]>([])
   const [assignDate, setAssignDate] = useState(todayISO())

@@ -41,7 +41,7 @@ import {
   insertTaskGoal,
   listAllActiveDailyGoals,
   listAllSheetRows,
-  listSheetRowsFromDate,
+  listSheetRowsByDates,
   listStatsAllTime,
   listStatsInRange,
   listTaskGoals,
@@ -735,127 +735,139 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
 
     // Persist individual rows — insert-only (modelo inmutable): las filas
     // NUNCA se borran; la BD acumula todo lo que la hoja mostró.
-    await insertSheetRows(taskId, sheetRowsToInsert)
+    const { inserted, updated } = await insertSheetRows(taskId, sheetRowsToInsert)
 
     // ---------------------------------------------------------------------
-    // Recalcular stats desde la BD ACUMULADA (no desde el CSV de esta
-    // corrida): counts, elapsed y gaps reflejan el 100% de lo que vimos
-    // desde el corte — aunque el cliente borre filas de la hoja, nuestro
-    // registro (y los baches) sobreviven.
+    // Recalcular stats SOLO de las fechas que este sync pudo cambiar (las
+    // del CSV procesado). Modelo inmutable: las filas nunca se borran, así
+    // que un bucket (member, date, result) solo cambia cuando llegan filas
+    // nuevas — los días sin filas nuevas ya están "sellados" y no se vuelven
+    // a procesar. Si la hoja no cambió (0 insertadas y 0 actualizadas), se
+    // salta TODO el recompute: el tick deja de reprocesar el histórico
+    // completo y pasa a ser un no-op barato.
+    //
+    // El recompute sigue leyendo desde la BD ACUMULADA de esas fechas (no
+    // del CSV), así que si la hoja se reinicia, el histórico sobrevive.
     // ---------------------------------------------------------------------
-    const allRows = await listSheetRowsFromDate(taskId, SYNC_FROM_DATE)
+    const affectedDates = [...new Set(sheetRowsToInsert.map((row) => row.date))].sort()
 
-    const dbCounts = new Map<string, number>()
-    const dbElapsed = new Map<string, ElapsedAccum>()
-    for (const row of allRows) {
-      const result = row.result as SheetResult
-      const key = keyOf(row.memberId, row.date, result)
-      dbCounts.set(key, (dbCounts.get(key) ?? 0) + 1)
-      if (row.timestampStart && row.timestampEnd && row.elapsedSeconds !== null) {
-        accumulateElapsed(dbElapsed, key, row.elapsedSeconds)
-        accumulateElapsed(dbElapsed, keyOf(row.memberId, row.date, "done"), row.elapsedSeconds)
-      }
-    }
+    if (affectedDates.length > 0 && (inserted > 0 || updated > 0)) {
+      const allRows = await listSheetRowsByDates(taskId, affectedDates)
 
-    // Gaps desde las rows acumuladas (mismo algoritmo que el sync: ordenar
-    // por timestamp_start, gap entre consecutivas, excluir almuerzo y gaps
-    // bajo el umbral). La primera fila del día ya está en BD (no se borra),
-    // así que coverage_start es la primera fila con timestamp.
-    type GapAccum = {
-      totalGapSeconds: number
-      maxGapSeconds: number
-      gapCount: number
-      coverageStart: string
-      coverageEnd: string
-    }
-    const gapByKey = new Map<string, GapAccum>()
-
-    const rowsByMemberDate = new Map<string, TaskSheetRow[]>()
-    for (const row of allRows) {
-      const k = `${row.memberId}|${row.date}`
-      let arr = rowsByMemberDate.get(k)
-      if (!arr) {
-        arr = []
-        rowsByMemberDate.set(k, arr)
-      }
-      arr.push(row)
-    }
-
-    for (const [k, groupRows] of rowsByMemberDate) {
-      const timed = groupRows.filter((r) => r.timestampStart && r.timestampEnd)
-      if (timed.length === 0) continue
-      timed.sort((a, b) => (a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0))
-
-      const first = timed[0]
-      const coverageStart = first.timestampStart!
-      if (timed.length < 2) {
-        // Una sola fila: guardar cobertura igual (start=end de esa fila).
-        gapByKey.set(k, { totalGapSeconds: 0, maxGapSeconds: 0, gapCount: 0, coverageStart, coverageEnd: timed[0].timestampEnd! })
-        continue
+      const dbCounts = new Map<string, number>()
+      const dbElapsed = new Map<string, ElapsedAccum>()
+      for (const row of allRows) {
+        const result = row.result as SheetResult
+        const key = keyOf(row.memberId, row.date, result)
+        dbCounts.set(key, (dbCounts.get(key) ?? 0) + 1)
+        if (row.timestampStart && row.timestampEnd && row.elapsedSeconds !== null) {
+          accumulateElapsed(dbElapsed, key, row.elapsedSeconds)
+          accumulateElapsed(dbElapsed, keyOf(row.memberId, row.date, "done"), row.elapsedSeconds)
+        }
       }
 
-      let totalGap = 0
-      let maxGap = 0
-      let gapCount = 0
-      let coverageEnd = timed[0].timestampEnd!
-      for (let i = 1; i < timed.length; i++) {
-        const prev = timed[i - 1]
-        const curr = timed[i]
-        const gapSec = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!)
-        if (Number.isNaN(gapSec) || gapSec < task.gapThresholdSeconds) continue
-        totalGap += gapSec
-        if (gapSec > maxGap) maxGap = gapSec
-        gapCount += 1
-        if (curr.timestampEnd! > coverageEnd) coverageEnd = curr.timestampEnd!
+      // Gaps desde las rows acumuladas (mismo algoritmo que el sync: ordenar
+      // por timestamp_start, gap entre consecutivas, excluir almuerzo y gaps
+      // bajo el umbral). La primera fila del día ya está en BD (no se borra),
+      // así que coverage_start es la primera fila con timestamp.
+      type GapAccum = {
+        totalGapSeconds: number
+        maxGapSeconds: number
+        gapCount: number
+        coverageStart: string
+        coverageEnd: string
       }
-      gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd })
-    }
+      const gapByKey = new Map<string, GapAccum>()
 
-    // Aggregate (memberId, date) totals for the "done" virtual stat.
-    const dateTotals = new Map<string, number>()
-    for (const [key, count] of dbCounts) {
-      const [memberId, date] = key.split("|")
-      const dateKey = `${memberId}|${date}`
-      dateTotals.set(dateKey, (dateTotals.get(dateKey) ?? 0) + count)
-    }
+      const rowsByMemberDate = new Map<string, TaskSheetRow[]>()
+      for (const row of allRows) {
+        const k = `${row.memberId}|${row.date}`
+        let arr = rowsByMemberDate.get(k)
+        if (!arr) {
+          arr = []
+          rowsByMemberDate.set(k, arr)
+        }
+        arr.push(row)
+      }
 
-    // Upsert per-result stats (desde la BD acumulada).
-    for (const [key, count] of dbCounts) {
-      const [memberId, date, result] = key.split("|")
-      await upsertDayStat(taskId, memberId, date, result as SheetResult, count, timeStats(dbElapsed.get(key)))
-    }
+      for (const [k, groupRows] of rowsByMemberDate) {
+        const timed = groupRows.filter((r) => r.timestampStart && r.timestampEnd)
+        if (timed.length === 0) continue
+        timed.sort((a, b) => (a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0))
 
-    // Upsert aggregate "done" rows (so UI tabs and goals see real totals).
-    for (const [dateKey, total] of dateTotals) {
-      const [memberId, date] = dateKey.split("|")
-      const doneKey = keyOf(memberId, date, "done")
-      const gapKey = `${memberId}|${date}`
-      const gap = gapByKey.get(gapKey)
-      await upsertDayStat(
-        taskId,
-        memberId,
-        date,
-        "done",
-        total,
-        timeStats(dbElapsed.get(doneKey)),
-        gap
-          ? { totalGapSeconds: gap.totalGapSeconds, maxGapSeconds: gap.maxGapSeconds, gapCount: gap.gapCount, coverageStart: gap.coverageStart, coverageEnd: gap.coverageEnd }
-          : undefined,
-      )
-    }
+        const first = timed[0]
+        const coverageStart = first.timestampStart!
+        if (timed.length < 2) {
+          // Una sola fila: guardar cobertura igual (start=end de esa fila).
+          gapByKey.set(k, { totalGapSeconds: 0, maxGapSeconds: 0, gapCount: 0, coverageStart, coverageEnd: timed[0].timestampEnd! })
+          continue
+        }
 
-    // (No hay zero-out: los stats son acumulados e inmutables — nunca se
-    // borran buckets porque reflejan lo visto, no lo que la hoja muestra.)
+        let totalGap = 0
+        let maxGap = 0
+        let gapCount = 0
+        let coverageEnd = timed[0].timestampEnd!
+        for (let i = 1; i < timed.length; i++) {
+          const prev = timed[i - 1]
+          const curr = timed[i]
+          const gapSec = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!)
+          if (Number.isNaN(gapSec) || gapSec < task.gapThresholdSeconds) continue
+          totalGap += gapSec
+          if (gapSec > maxGap) maxGap = gapSec
+          gapCount += 1
+          if (curr.timestampEnd! > coverageEnd) coverageEnd = curr.timestampEnd!
+        }
+        gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd })
+      }
+
+      // Aggregate (memberId, date) totals for the "done" virtual stat.
+      const dateTotals = new Map<string, number>()
+      for (const [key, count] of dbCounts) {
+        const [memberId, date] = key.split("|")
+        const dateKey = `${memberId}|${date}`
+        dateTotals.set(dateKey, (dateTotals.get(dateKey) ?? 0) + count)
+      }
+
+      // Upsert per-result stats (desde la BD acumulada de las fechas tocadas).
+      for (const [key, count] of dbCounts) {
+        const [memberId, date, result] = key.split("|")
+        await upsertDayStat(taskId, memberId, date, result as SheetResult, count, timeStats(dbElapsed.get(key)))
+      }
+
+      // Upsert aggregate "done" rows (so UI tabs and goals see real totals).
+      for (const [dateKey, total] of dateTotals) {
+        const [memberId, date] = dateKey.split("|")
+        const doneKey = keyOf(memberId, date, "done")
+        const gapKey = `${memberId}|${date}`
+        const gap = gapByKey.get(gapKey)
+        await upsertDayStat(
+          taskId,
+          memberId,
+          date,
+          "done",
+          total,
+          timeStats(dbElapsed.get(doneKey)),
+          gap
+            ? { totalGapSeconds: gap.totalGapSeconds, maxGapSeconds: gap.maxGapSeconds, gapCount: gap.gapCount, coverageStart: gap.coverageStart, coverageEnd: gap.coverageEnd }
+            : undefined,
+        )
+      }
+
+      // (No hay zero-out: los stats son acumulados e inmutables — nunca se
+      // borran buckets porque reflejan lo visto, no lo que la hoja muestra.)
+
+      // Post-sync: gaps > 15 min sobre las filas de las fechas afectadas.
+      // Sin filas nuevas no hay señales nuevas (el watermark dedupe), así que
+      // la detección vive dentro de este bloque. Fire-and-forget: un fallo
+      // jamás rompe el sync.
+      try {
+        await detectSheetGaps(task, allRows)
+      } catch {
+        // Best-effort by design.
+      }
+    }
 
     await setTaskLastSyncedAt(taskId, new Date().toISOString())
-
-    // Post-sync: gaps > 15 min reutilizando allRows ya cargado (0 lecturas
-    // extra, sin N+1). Fire-and-forget: un fallo jamás rompe el sync.
-    try {
-      await detectSheetGaps(task, allRows)
-    } catch {
-      // Best-effort by design.
-    }
 
     return summary
   } catch (error) {

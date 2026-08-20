@@ -129,6 +129,10 @@ export async function upsertTaskSheetMember(taskId: string, memberId: string, sh
  * Replaces the sheet rows for a task ONLY on the dates present in the batch.
  * Individual rows of previous days (timestamps) survive the daily sheet reset
  * — the history per day is preserved while the sheet only holds today's rows.
+ *
+ * Devuelve cuántas filas INSERTÓ (nuevas) y cuántas ACTUALIZÓ (backfill de
+ * timestamps). El sync lo usa para decidir si algo cambió: si ambos son 0,
+ * la hoja no trajo nada nuevo y el recompute de stats se puede saltar.
  */
 export async function insertSheetRows(
   taskId: string,
@@ -145,8 +149,8 @@ export async function insertSheetRows(
     offeringAttValorDecision?: string | null
     rivalAttValorDecision?: string | null
   }>,
-): Promise<void> {
-  if (rows.length === 0) return
+): Promise<{ inserted: number; updated: number }> {
+  if (rows.length === 0) return { inserted: 0, updated: 0 }
 
   // Modelo inmutable: NUNCA se borran filas. La BD acumula todo lo que la
   // hoja mostró (aunque después el cliente borre filas, nuestro registro
@@ -158,6 +162,8 @@ export async function insertSheetRows(
   // sync no los trajo) y la hoja ahora los tiene, se actualiza — el fix de
   // parseo AM/PM recupera los tiempos sin perder el histórico.
   const CHUNK = 500
+  let inserted = 0
+  let updated = 0
   for (let i = 0; i < rows.length; i += CHUNK) {
     const chunk = rows.slice(i, i + CHUNK)
     const placeholders = chunk.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")
@@ -177,7 +183,7 @@ export async function insertSheetRows(
         row.rivalAttValorDecision ?? null,
       )
     }
-    await mutate(
+    inserted += await mutate(
       `INSERT OR IGNORE INTO task_sheet_rows (task_id, member_id, date, result, timestamp_start, timestamp_end, elapsed_seconds, sort_order, detail_json, offering_att_valor_decision, rival_att_valor_decision) VALUES ${placeholders}`,
       params,
     )
@@ -189,7 +195,7 @@ export async function insertSheetRows(
       if (!row.timestampStart || !row.timestampEnd) continue
       // Solo tocar la fila si su timestamp NO está en formato normalizado
       // "YYYY-MM-DD HH:MM:SS" (es decir, NULL o crudo AM/PM).
-      await mutate(
+      updated += await mutate(
         `UPDATE task_sheet_rows SET timestamp_start = ?, timestamp_end = ?, elapsed_seconds = ?
          WHERE task_id = ? AND member_id = ? AND date = ? AND result = ? AND sort_order = ?
            AND (timestamp_start IS NULL OR timestamp_start NOT LIKE '____-__-__ __:__:__')`,
@@ -197,6 +203,7 @@ export async function insertSheetRows(
       )
     }
   }
+  return { inserted, updated }
 }
 
 /** Lists individual sheet rows for a member on a specific date (sorted by sort_order). */
@@ -226,6 +233,21 @@ export async function listSheetRowsFromDate(taskId: string, fromDate: string): P
   const rows = await query<TaskSheetRowRow>(
     "SELECT * FROM task_sheet_rows WHERE task_id = ? AND date >= ? ORDER BY member_id ASC, date ASC, sort_order ASC",
     [taskId, fromDate],
+  )
+  return rows.map(toSheetRow)
+}
+
+/**
+ * Filas de UNA LISTA de fechas exactas — el recompute incremental del sync
+ * solo relee las fechas que el CSV actual pudo cambiar (no todo el histórico
+ * acumulado desde el corte). Usa el índice (task_id, date) de la migración 030.
+ */
+export async function listSheetRowsByDates(taskId: string, dates: string[]): Promise<TaskSheetRow[]> {
+  if (dates.length === 0) return []
+  const placeholders = dates.map(() => "?").join(",")
+  const rows = await query<TaskSheetRowRow>(
+    `SELECT * FROM task_sheet_rows WHERE task_id = ? AND date IN (${placeholders}) ORDER BY member_id ASC, date ASC, sort_order ASC`,
+    [taskId, ...dates],
   )
   return rows.map(toSheetRow)
 }

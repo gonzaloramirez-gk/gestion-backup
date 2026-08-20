@@ -27,7 +27,7 @@ import {
   markRead as markReadRepo,
   markAllRead as markAllReadRepo,
 } from "@/lib/db/repos/notifications"
-import { listRecentByPerson } from "@/lib/db/repos/login-logs"
+import { listRecentByPerson, hasEarlierLoginToday } from "@/lib/db/repos/login-logs"
 import { toArgTime } from "@/lib/domain/date"
 import type {
   Notification,
@@ -250,13 +250,21 @@ export async function detectLoginSignals(input: LoginSignalsInput): Promise<void
     const displayName = await personLabel(input.personId, input.email)
 
     if (isLateLogin(input.loginAt)) {
-      await notify({
-        type: "late-login",
-        severity: "warning",
-        uniqueKey: `late-login:${input.logId}`,
-        metadata: { displayName, hourART, method: input.matchMethod },
-        targets: await scopedLoginTargets(input.personId),
-      })
+      // El login tardío solo aplica al PRIMER ingreso del día: si la persona
+      // ya entró antes hoy (en horario), un re-ingreso NO debe volver a
+      // notificar como tardío.
+      const alreadyLoggedToday = input.personId
+        ? await hasEarlierLoginToday(input.personId, input.loginAt, input.logId)
+        : false
+      if (!alreadyLoggedToday) {
+        await notify({
+          type: "late-login",
+          severity: "warning",
+          uniqueKey: `late-login:${input.logId}`,
+          metadata: { displayName, hourART, method: input.matchMethod },
+          targets: await scopedLoginTargets(input.personId),
+        })
+      }
     }
 
     if (!input.matched) {

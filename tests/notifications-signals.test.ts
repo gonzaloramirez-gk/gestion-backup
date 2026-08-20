@@ -175,6 +175,33 @@ describe("detectLoginSignals — late-login / unmatched / ip-change", () => {
     })
     assert.equal(await countNotifications(), 0)
   })
+
+  it("re-ingreso el MISMO día → NO notifica late-login (ya entró en horario)", async () => {
+    // seedPersonAndLogs ya crea la persona juan.perez (y logs en días pasados).
+    await seedPersonAndLogs([], [])
+    const prevLog = await insertLog({
+      personId: "juan.perez",
+      email: "juan.perez@grupokelsoft.com",
+      loggedInAt: "2026-08-12T12:15:00.000Z", // 09:15 ART, mismo día ART (>= 12:00 UTC del 12/08)
+      ip: "1.1.1.1",
+      userAgent: "test",
+      matched: true,
+    })
+    // Re-ingreso a las 09:30 ART (12:30 UTC): cae como tardío, pero ya hay
+    // un login previo en la jornada → NO debe notificar.
+    await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T12:30:00.000Z", ip: "1.1.1.1", logId: prevLog.id + "-re" }))
+
+    const all = await allNotifications()
+    assert.equal(all.filter((n) => n.type === "late-login").length, 0)
+  })
+
+  it("primer ingreso tardío del día → SÍ notifica late-login", async () => {
+    // seedPersonAndLogs crea la persona y logs en DÍAS PASADOS (10-08, 09-08...),
+    // así que hoy (12/08) no hay login previo → el primer ingreso tardío notifica.
+    await seedPersonAndLogs([], [])
+    await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T12:30:00.000Z", ip: "1.1.1.1" }))
+    assert.equal((await allNotifications()).filter((n) => n.type === "late-login").length, 2)
+  })
 })
 
 describe("detectLocationChange — segunda pasada del geolocate", () => {

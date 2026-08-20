@@ -3,21 +3,29 @@
 /**
  * Campana de notificaciones (auto-notifications, Fase 1).
  *
- * Badge con el conteo de no leídas + panel popover (no leídas primero, últimas
- * N). Polling GET /api/notifications cada 60s (patrón sync-watcher; 60s para
- * cuidar el free tier de Vercel): cuando el conteo SUBE → toast sonner. Abrir
- * una notif la marca leída (server action) y el badge decrementa. Montado en
- * AppNav — solo sesiones de usuario (supervisor/PM); una persona sin cuenta
- * nunca lo ve.
+ * Badge con el conteo de no leídas + panel popover con dos vistas:
+ *   - "Nuevas": no leídas primero (polling GET /api/notifications cada 60s).
+ *     Abrir una notif la marca leída (server action) y el badge decrementa.
+ *   - "Históricas": TODAS las del supervisor (leídas + no leídas), ordenadas
+ *     por fecha desc y agrupadas por día. Un supervisor solo ve las de los
+ *     usuarios de SUS células (refuerzo server-side por metadata.celula).
+ *
+ * Montado en AppNav — solo sesiones de usuario (supervisor/PM); una persona
+ * sin cuenta nunca lo ve.
  */
 import { useEffect, useRef, useState } from "react"
-import { BellIcon, CheckCheckIcon } from "lucide-react"
+import { BellIcon, CheckCheckIcon, HistoryIcon, Loader2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { Switch } from "@/components/ui/switch"
-import { markAllNotificationsReadAction, markNotificationReadAction } from "@/lib/actions/notifications"
+import {
+  getNotificationHistoryAction,
+  markAllNotificationsReadAction,
+  markNotificationReadAction,
+} from "@/lib/actions/notifications"
 import { formatArgDateTime } from "@/lib/domain/date"
 import { newNotificationIds } from "@/lib/domain/notification"
 import { cn } from "@/lib/utils"
@@ -76,9 +84,68 @@ function descriptionOf(notification: Notification): string {
   }
 }
 
+function NotificationItem({
+  notification,
+  onOpen,
+}: {
+  notification: Notification
+  onOpen?: (id: string) => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onOpen ? () => onOpen(notification.id) : undefined}
+      className={cn(
+        "flex w-full items-start gap-2 rounded-lg px-2 py-2 text-left transition-colors",
+        onOpen ? "hover:bg-foreground/5" : "cursor-default",
+        notification.readAt && "opacity-60",
+      )}
+    >
+      <span className={cn("mt-1.5 size-2 shrink-0 rounded-full", SEVERITY_DOT[notification.severity])} aria-hidden />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium">{titleOf(notification)}</span>
+        <span className="block text-xs text-muted-foreground line-clamp-2">{descriptionOf(notification)}</span>
+        <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground/70">
+          {formatArgDateTime(notification.createdAt)}
+          {notification.readAt ? <CheckCheckIcon className="size-3" aria-hidden /> : null}
+        </span>
+      </span>
+    </button>
+  )
+}
+
+/** Agrupa la lista (ya ordenada por fecha desc) en "Hoy / Ayer / fecha". */
+function groupByDay(list: Notification[]): Array<{ label: string; items: Notification[] }> {
+  const art = (x: Date) => new Date(x.getTime() + 3 * 3600 * 1000)
+  const sameDay = (a: Date, b: Date) =>
+    a.getUTCFullYear() === b.getUTCFullYear() &&
+    a.getUTCMonth() === b.getUTCMonth() &&
+    a.getUTCDate() === b.getUTCDate()
+
+  const groups: Array<{ label: string; items: Notification[] }> = []
+  let lastKey = ""
+  for (const notification of list) {
+    const d = art(new Date(notification.createdAt))
+    const key = d.toDateString()
+    if (key !== lastKey) {
+      lastKey = key
+      let label: string
+      if (sameDay(d, art(new Date()))) label = "Hoy"
+      else if (sameDay(d, art(new Date(Date.now() - 86_400_000)))) label = "Ayer"
+      else label = d.toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long" })
+      groups.push({ label, items: [] })
+    }
+    groups[groups.length - 1].items.push(notification)
+  }
+  return groups
+}
+
 export function NotificationBell() {
   const [notifications, setNotifications] = useState<Notification[]>([])
   const [open, setOpen] = useState(false)
+  const [view, setView] = useState<"nuevas" | "historicas">("nuevas")
+  const [history, setHistory] = useState<Notification[] | null>(null)
+  const [historyLoading, setHistoryLoading] = useState(false)
   const lastCount = useRef<number | null>(null)
   const timer = useRef<ReturnType<typeof setInterval> | null>(null)
   const seenIds = useRef<Set<string> | null>(null)
@@ -108,8 +175,7 @@ export function NotificationBell() {
 
         // Notificación nativa: diff por ids sobre la lista COMPLETA (antes del
         // slice, para no perder ids > MAX_VISIBLE). El primer poll siembra el
-        // baseline sin disparar (evita flood de no leídas viejas). Solo con la
-        // pestaña oculta — la visible ya tiene toast + badge.
+        // baseline sin disparar (evita flood de no leídas viejas).
         const ids = data.notifications.map((n) => n.id)
         if (seenIds.current === null) {
           seenIds.current = new Set(ids)
@@ -158,6 +224,20 @@ export function NotificationBell() {
     }
   }, [])
 
+  async function loadHistory() {
+    if (history !== null || historyLoading) return
+    setHistoryLoading(true)
+    const result = await getNotificationHistoryAction()
+    setHistoryLoading(false)
+    if (result.ok) setHistory(result.data)
+    else toast.error(result.error)
+  }
+
+  function switchView(next: "nuevas" | "historicas") {
+    setView(next)
+    if (next === "historicas") void loadHistory()
+  }
+
   async function openNotification(id: string) {
     await markNotificationReadAction(id)
     setNotifications((prev) => prev.filter((n) => n.id !== id))
@@ -169,6 +249,8 @@ export function NotificationBell() {
     setNotifications([])
     lastCount.current = 0
   }
+
+  const historyGroups = history ? groupByDay(history) : []
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -194,46 +276,83 @@ export function NotificationBell() {
           </Button>
         }
       />
-      <PopoverContent className="w-80 p-0" align="end" sideOffset={8}>
-        <div className="flex items-center justify-between gap-2 px-3 pt-3 pb-1">
-          <span className="text-sm font-medium">Notificaciones</span>
-          {notifications.length > 0 && (
-            <Button type="button" variant="ghost" size="xs" onClick={markAllRead}>
+      <PopoverContent className="w-96 p-0" align="end" sideOffset={8}>
+        <div className="flex items-center justify-between gap-2 border-b border-foreground/10 px-3 pt-2 pb-2">
+          <div className="flex items-center gap-1 rounded-full bg-foreground/5 p-0.5">
+            <button
+              type="button"
+              onClick={() => switchView("nuevas")}
+              className={cn(
+                "rounded-full px-3 py-1 text-xs font-medium transition-colors",
+                view === "nuevas" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Nuevas{notifications.length > 0 ? ` (${notifications.length})` : ""}
+            </button>
+            <button
+              type="button"
+              onClick={() => switchView("historicas")}
+              className={cn(
+                "rounded-full px-3 py-1 text-xs font-medium transition-colors",
+                view === "historicas" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Históricas
+            </button>
+          </div>
+          {view === "nuevas" && notifications.length > 0 ? (
+            <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs" onClick={markAllRead}>
               <CheckCheckIcon className="size-3.5" aria-hidden />
               Marcar todas
             </Button>
-          )}
+          ) : null}
         </div>
-        <div className="max-h-80 overflow-y-auto px-1.5 pb-1.5">
-          {notifications.length === 0 ? (
-            <p className="px-2 py-6 text-center text-sm text-muted-foreground">
+
+        {view === "nuevas" ? (
+          notifications.length === 0 ? (
+            <p className="px-3 py-6 text-center text-sm text-muted-foreground">
               No tenés notificaciones sin leer.
             </p>
           ) : (
-            notifications.map((notification) => (
-              <button
-                key={notification.id}
-                type="button"
-                onClick={() => openNotification(notification.id)}
-                className="flex w-full items-start gap-2 rounded-lg px-2 py-2 text-left transition-colors hover:bg-foreground/5"
-              >
-                <span
-                  className={cn("mt-1.5 size-2 shrink-0 rounded-full", SEVERITY_DOT[notification.severity])}
-                  aria-hidden
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{titleOf(notification)}</span>
-                  <span className="block text-xs text-muted-foreground line-clamp-2">
-                    {descriptionOf(notification)}
-                  </span>
-                  <span className="mt-0.5 block text-[11px] text-muted-foreground/70">
-                    {formatArgDateTime(notification.createdAt)}
-                  </span>
-                </span>
-              </button>
-            ))
-          )}
-        </div>
+            <ScrollArea className="max-h-80">
+              <div className="p-1.5">
+                {notifications.map((notification) => (
+                  <NotificationItem key={notification.id} notification={notification} onOpen={openNotification} />
+                ))}
+              </div>
+            </ScrollArea>
+          )
+        ) : historyLoading ? (
+          <div className="flex justify-center py-8">
+            <Loader2Icon className="size-5 motion-safe:animate-spin motion-reduce:animate-none text-muted-foreground" aria-hidden />
+          </div>
+        ) : history === null || history.length === 0 ? (
+          <div className="px-3 py-8 text-center">
+            <HistoryIcon className="mx-auto size-6 text-muted-foreground" aria-hidden />
+            <p className="mt-2 text-sm text-muted-foreground">Todavía no hay notificaciones históricas.</p>
+          </div>
+        ) : (
+          <ScrollArea className="max-h-96">
+            <div className="p-1.5">
+              {historyGroups.map((group) => (
+                <div key={group.label} className="mb-2">
+                  <p className="flex items-center gap-2 px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    {group.label}
+                    <span className="rounded-full bg-foreground/5 px-1.5 py-px text-[10px] font-medium text-muted-foreground">
+                      {group.items.length}
+                    </span>
+                  </p>
+                  <div className="space-y-0.5">
+                    {group.items.map((notification) => (
+                      <NotificationItem key={notification.id} notification={notification} />
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </ScrollArea>
+        )}
+
         {supported && (
           <div className="flex items-center justify-between gap-2 border-t px-3 py-2">
             <span className="text-xs text-muted-foreground">Notificaciones de escritorio</span>

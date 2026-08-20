@@ -2,7 +2,8 @@
 
 import { getCurrentUserId } from "@/lib/auth"
 import { getUserById } from "@/lib/db/repos/users"
-import { markAllRead, markRead } from "@/lib/services/notifications"
+import { listAllNotifications, markAllRead, markRead } from "@/lib/services/notifications"
+import type { Notification } from "@/lib/domain"
 
 /**
  * Marca una notif como leída. Ownership server-side: solo se marcan las
@@ -31,4 +32,22 @@ export async function markAllNotificationsReadAction(): Promise<{ ok: true } | {
   }
   await markAllRead(userId, user.role)
   return { ok: true }
+}
+
+/**
+ * Históricas del usuario actual (leídas + no leídas), ordenadas por fecha
+ * desc. Reforzado por célula: un supervisor solo ve las notificaciones de
+ * los usuarios de sus células (las role-based se filtran por metadata.celula).
+ */
+export async function getNotificationHistoryAction(): Promise<
+  { ok: true; data: Notification[] } | { ok: false; error: string }
+> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  const user = await getUserById(userId)
+  if (!user || (user.role !== "supervisor" && user.role !== "pm")) {
+    return { ok: false, error: "Acción no permitida." }
+  }
+  const notifications = await listAllNotifications(userId, user.role, user.celula ?? null)
+  return { ok: true, data: notifications }
 }

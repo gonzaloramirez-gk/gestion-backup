@@ -22,6 +22,7 @@ import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { listSupervisorsByCelula } from "@/lib/db/repos/users"
 import {
   insertIdempotent,
+  listAll as listAllRepo,
   listUnread as listUnreadRepo,
   markRead as markReadRepo,
   markAllRead as markAllReadRepo,
@@ -117,6 +118,30 @@ export async function markRead(id: string, userId: string, role: UserRole): Prom
 
 export async function markAllRead(userId: string, role: UserRole): Promise<number> {
   return markAllReadRepo(userId, role)
+}
+
+/**
+ * Refuerzo de scoping por célula (supervisor): una notif recibida por ROL
+ * (recipient_role = 'supervisor') solo se muestra si no declara una célula
+ * (org-wide, ej. unmatched) o si declara la célula del supervisor. Las notif
+ * dirigidas por userId ya llegan solo a los supervisores de la célula
+ * correcta (cellSupervisorTargets en la entrega).
+ */
+function inCellScope(notification: Notification, role: UserRole, userCelula: string | null): boolean {
+  if (role === "pm") return true
+  const declared = typeof notification.metadata.celula === "string" ? notification.metadata.celula : null
+  if (declared === null) return true
+  return userCelula === null || declared === userCelula
+}
+
+/** Históricas (leídas + no leídas) del destinatario, nuevas primero. */
+export async function listAllNotifications(
+  userId: string,
+  role: UserRole,
+  userCelula: string | null,
+): Promise<Notification[]> {
+  const all = await listAllRepo(userId, role)
+  return all.filter((n) => inCellScope(n, role, userCelula))
 }
 
 // ---------------------------------------------------------------------------

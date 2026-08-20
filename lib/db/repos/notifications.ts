@@ -73,6 +73,22 @@ export async function listUnread(userId: string, role: UserRole): Promise<Notifi
 }
 
 /**
+ * TODAS las del destinatario (leídas + no leídas), nuevas primero, con un
+ * límite de seguridad para la vista histórica. Es la fuente del "ver
+ * históricas" del bell.
+ */
+export async function listAll(userId: string, role: UserRole, limit = 500): Promise<Notification[]> {
+  const rows = await query<NotificationRow>(
+    `SELECT * FROM notifications
+     WHERE (recipient_user_id = ? OR recipient_role = ?)
+     ORDER BY created_at DESC
+     LIMIT ?`,
+    [userId, role, limit],
+  )
+  return rows.map(toNotification)
+}
+
+/**
  * Marca leída UNA notif, solo si es propia (user_id = ? OR role = ?) y aún
  * no estaba leída. Devuelve true cuando efectivamente la cambió — marcar una
  * notif ajena es un no-op (ownership).

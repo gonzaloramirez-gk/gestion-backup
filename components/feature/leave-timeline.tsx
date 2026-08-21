@@ -1,10 +1,17 @@
 "use client"
 
-import { useMemo, useState } from "react"
-import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { ChevronLeftIcon, ChevronRightIcon, ClockIcon, UserRoundIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import { todayISO } from "@/lib/domain/date"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import type { Member, TimeOffEntry, TimeOffType } from "@/lib/domain"
 import type { Meeting } from "@/lib/db/repos/meetings"
 
@@ -64,11 +71,19 @@ function formatRange(start: string, end: string): string {
   return `${fmt.format(new Date(`${start}T00:00:00`))} – ${fmt.format(new Date(`${end}T00:00:00`))}`
 }
 
-/** ISO UTC → "HH:MM" en ART (UTC-3). */
+/** ISO UTC → "HH:MM" en ART (UTC-3): se RESTA 3 a la hora UTC. */
 function meetingHour(iso: string): string {
   const d = new Date(iso)
-  const art = new Date(d.getTime() + 3 * 3600 * 1000)
-  return `${pad2(art.getUTCHours())}:${pad2(art.getUTCMinutes())}`
+  const artHour = (d.getUTCHours() - 3 + 24) % 24
+  return `${pad2(artHour)}:${pad2(d.getUTCMinutes())}`
+}
+
+/** Fecha legible + hora ART de un instante ISO (para el modal de reunión). */
+function meetingDateTime(iso: string): string {
+  const d = new Date(iso)
+  const artHour = (d.getUTCHours() - 3 + 24) % 24
+  const dateFmt = new Intl.DateTimeFormat("es-AR", { day: "numeric", month: "short", year: "numeric" })
+  return `${dateFmt.format(d)}, ${pad2(artHour)}:${pad2(d.getUTCMinutes())}`
 }
 
 /**
@@ -89,6 +104,8 @@ export function LeaveTimeline({
     const now = new Date()
     return new Date(now.getFullYear(), now.getMonth(), 1)
   })
+  const [selectedMeeting, setSelectedMeeting] = useState<{ meeting: Meeting; member: Member } | null>(null)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
 
   const year = month.getFullYear()
   const monthIndex = month.getMonth()
@@ -112,6 +129,19 @@ export function LeaveTimeline({
       }
     })
   }, [year, monthIndex, daysInMonth, today])
+
+  // Centrar el scroll horizontal en el día de HOY al montar o cambiar de mes.
+  // El ancho por día es fijo (DAY_WIDTH_REM); el scrollLeft se posiciona en el
+  // día de hoy (menos la columna del miembro), recortado al rango válido.
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const todayDay = Number(today.slice(8, 10))
+    if (Number.isNaN(todayDay)) return
+    const target = (todayDay - 1) * DAY_WIDTH_REM * 16 // rem → px
+    const max = el.scrollWidth - el.clientWidth
+    el.scrollLeft = Math.min(Math.max(target, 0), Math.max(max, 0))
+  }, [month, today])
 
   const entriesByMember = useMemo(() => {
     const map = new Map<string, VisibleEntry[]>()
@@ -177,7 +207,7 @@ export function LeaveTimeline({
         </div>
       </div>
 
-      <div className="overflow-x-auto rounded-xl ring-1 ring-foreground/5">
+      <div ref={scrollRef} className="overflow-x-auto rounded-xl ring-1 ring-foreground/5">
         <div style={{ minWidth: `calc(${MEMBER_COL_REM}rem + ${trackMinWidth})` }}>
           {/* Header: day numbers */}
           <div className="flex border-b border-foreground/5 bg-muted/30">
@@ -294,11 +324,14 @@ export function LeaveTimeline({
                     const startDay = Number(meeting.dateArt.slice(8, 10))
                     const lane = visible.length + index
                     return (
-                      <div
+                      <button
                         key={meeting.googleEventId}
+                        type="button"
+                        onClick={() => setSelectedMeeting({ meeting, member })}
                         title={`${member.name} — Reunión · ${meetingHour(meeting.start)} · ${meeting.title ?? "sin título"}`}
+                        aria-label={`Ver reunión ${meeting.title ?? "sin título"} de ${member.name}`}
                         className={cn(
-                          "absolute flex items-center overflow-hidden rounded-md border px-1.5 text-[10px] font-medium whitespace-nowrap",
+                          "absolute flex cursor-pointer items-center overflow-hidden rounded-md border px-1.5 text-[10px] font-medium whitespace-nowrap text-left transition-colors hover:brightness-95",
                           MEETING_BAR,
                         )}
                         style={{
@@ -309,7 +342,7 @@ export function LeaveTimeline({
                         }}
                       >
                         <span className="truncate">{meeting.title ?? "Reunión"}</span>
-                      </div>
+                      </button>
                     )
                   })}
                 </div>
@@ -339,6 +372,30 @@ export function LeaveTimeline({
           Reunión (Google Calendar)
         </li>
       </ul>
+
+      {/* Modal: detalle de la reunión */}
+      <Dialog open={selectedMeeting !== null} onOpenChange={(open) => !open && setSelectedMeeting(null)}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{selectedMeeting?.meeting.title ?? "Reunión"}</DialogTitle>
+            <DialogDescription>Detalle de la reunión de Google Calendar.</DialogDescription>
+          </DialogHeader>
+          {selectedMeeting ? (
+            <ul className="space-y-2.5">
+              <li className="flex items-center gap-2.5 text-sm">
+                <UserRoundIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="font-medium text-foreground">{selectedMeeting.member.name}</span>
+              </li>
+              <li className="flex items-center gap-2.5 text-sm text-muted-foreground">
+                <ClockIcon className="size-4 shrink-0" aria-hidden />
+                <span className="tabular-nums">
+                  {meetingDateTime(selectedMeeting.meeting.start)} → {meetingHour(selectedMeeting.meeting.end)}
+                </span>
+              </li>
+            </ul>
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

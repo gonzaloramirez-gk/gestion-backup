@@ -12,9 +12,11 @@ import assert from "node:assert/strict"
 import type { Client } from "@libsql/client"
 
 import { refreshMeetingsForPerson, type RefreshResult } from "@/lib/services/google-meetings"
+import { isoToDaySeconds } from "@/lib/services/task-sheets"
 import { listMeetingsByPersonsInRange, listMeetingsByPersonAndDay, replaceMeetingsForDay, type MeetingInput } from "@/lib/db/repos/meetings"
 import { getGoogleRefreshToken, setGoogleRefreshToken } from "@/lib/db/repos/people"
 import { RevokedTokenError } from "@/lib/services/calendar"
+import { todayISO } from "@/lib/domain/date"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
@@ -101,7 +103,7 @@ describe("refreshMeetingsForPerson — orquestación", () => {
     assert.equal(result.meetings, 1)
     assert.deepEqual(result.newEventIds, ["ev-1"])
 
-    const stored = await listMeetingsByPersonAndDay("juan.perez", "2026-08-20")
+    const stored = await listMeetingsByPersonAndDay("juan.perez", todayISO())
     assert.equal(stored.length, 1)
     assert.equal(stored[0].title, "Daily")
   })
@@ -135,6 +137,22 @@ describe("refreshMeetingsForPerson — orquestación", () => {
 
     assert.equal(result.status, "revoked")
     assert.equal(await getGoogleRefreshToken("juan.perez"), null)
+  })
+})
+
+describe("isoToDaySeconds — conversión UTC → ART (bug de timezone)", () => {
+  it("una reunión de 14:15 ART (guardada como 17:15Z) mapea al segmento ART 14:15", () => {
+    // 14:15 ART = 17:15 UTC → segundos del día ART = 14*3600 + 15*60.
+    assert.equal(isoToDaySeconds("2026-08-21T17:15:00.000Z"), 14 * 3600 + 15 * 60)
+  })
+
+  it("una reunión de 00:30 ART (guardada como 03:30Z) mapea al segmento ART 00:30", () => {
+    assert.equal(isoToDaySeconds("2026-08-21T03:30:00.000Z"), 0 * 3600 + 30 * 60)
+  })
+
+  it("una reunión de 23:00 ART (guardada como 02:00Z del día siguiente) mapea al segmento ART 23:00", () => {
+    // 23:00 ART = 02:00Z del día siguiente (ART=UTC-3).
+    assert.equal(isoToDaySeconds("2026-08-22T02:00:00.000Z"), 23 * 3600)
   })
 })
 

@@ -287,11 +287,13 @@ function secondsOfDay(timestamp: string): number {
 export type BusyInterval = { startSec: number; endSec: number }
 
 /** ISO con offset → segundos desde medianoche ART (UTC-3). */
-function isoToDaySeconds(iso: string): number {
+export function isoToDaySeconds(iso: string): number {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return NaN
-  const art = new Date(d.getTime() + 3 * 3600 * 1000)
-  return art.getUTCHours() * 3600 + art.getUTCMinutes() * 60 + art.getUTCSeconds()
+  // ART = UTC-3: para pasar de UTC (instante) a hora ART se RESTA 3.
+  // (getUTCHours - 3 + 24) % 24, minutos/segundos quedan iguales.
+  const artHour = (d.getUTCHours() - 3 + 24) % 24
+  return artHour * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds()
 }
 
 /** Reuniones → busy intervals válidos del día (misma persona/fecha). */

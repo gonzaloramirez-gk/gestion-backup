@@ -5,6 +5,7 @@
  */
 import { mutate, query, queryOne } from "../query"
 import type { PersonRow } from "../schema"
+import { decryptSecret, encryptSecret } from "../../auth/encrypt"
 
 export type Person = {
   id: string
@@ -157,4 +158,42 @@ export async function listCelulas(): Promise<string[]> {
      ORDER BY u.celula COLLATE NOCASE`,
   )
   return rows.map((row) => row.celula)
+}
+
+// ---------------------------------------------------------------------------
+// Google Calendar refresh token (Fase 1 google-calendar-meetings)
+// ---------------------------------------------------------------------------
+
+/**
+ * Guarda (o limpia) el refresh token de Google Calendar de una persona, CIFRADO
+ * en reposo (AES-256-GCM). `null` limpia la vinculación. Marca el timestamp de
+ * vinculación. El token nunca se expone fuera del server.
+ */
+export async function setGoogleRefreshToken(personId: string, refreshToken: string | null): Promise<void> {
+  if (refreshToken === null) {
+    await mutate(
+      "UPDATE people SET google_refresh_token = NULL, google_calendar_linked_at = NULL WHERE id = ?",
+      [personId],
+    )
+    return
+  }
+  await mutate(
+    "UPDATE people SET google_refresh_token = ?, google_calendar_linked_at = ? WHERE id = ?",
+    [encryptSecret(refreshToken), new Date().toISOString(), personId],
+  )
+}
+
+/** Lee y DESCIFRA el refresh token de una persona; null si no está vinculado. */
+export async function getGoogleRefreshToken(personId: string): Promise<string | null> {
+  const row = await queryOne<{ google_refresh_token: string | null }>(
+    "SELECT google_refresh_token FROM people WHERE id = ?",
+    [personId],
+  )
+  if (!row?.google_refresh_token) return null
+  try {
+    return decryptSecret(row.google_refresh_token)
+  } catch {
+    // Payload corrupto o clave inválida → tratar como no vinculado.
+    return null
+  }
 }

@@ -29,6 +29,7 @@ import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, setTaskLastSyncedAt, setTaskSyncError } from "@/lib/db/repos/tasks"
 import { getMemberByPersonGlobal, listMembersGlobalWithPerson, type StoredMember } from "@/lib/db/repos/members"
+import { listMeetingsByPersonsAndDates, type Meeting } from "@/lib/db/repos/meetings"
 import { listSupervisorsByCelula } from "@/lib/db/repos/users"
 import { notify, notificationsEnabled, type NotificationTarget } from "@/lib/services/notifications"
 import { mutate } from "@/lib/db/query"
@@ -276,19 +277,111 @@ function secondsOfDay(timestamp: string): number {
   return Number(match[2]) * 3600 + Number(match[3]) * 60 + Number(match[4])
 }
 
+// ---------------------------------------------------------------------------
+// Exclusión de reuniones de Google Calendar del tiempo muerto (Fase 3
+// google-calendar-meetings). Mismo mecanismo que la gracia de almuerzo: se
+// resta del gap bruto el tramo que cae dentro de una reunión de la persona.
+// ---------------------------------------------------------------------------
+
+/** Tramo "ocupado" (reunión) en segundos del día ART. */
+export type BusyInterval = { startSec: number; endSec: number }
+
+/** ISO con offset → segundos desde medianoche ART (UTC-3). */
+function isoToDaySeconds(iso: string): number {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return NaN
+  const art = new Date(d.getTime() + 3 * 3600 * 1000)
+  return art.getUTCHours() * 3600 + art.getUTCMinutes() * 60 + art.getUTCSeconds()
+}
+
+/** Reuniones → busy intervals válidos del día (misma persona/fecha). */
+function meetingsToBusy(meetings: Meeting[]): BusyInterval[] {
+  const busy: BusyInterval[] = []
+  for (const m of meetings) {
+    const startSec = isoToDaySeconds(m.start)
+    const endSec = isoToDaySeconds(m.end)
+    if (Number.isFinite(startSec) && Number.isFinite(endSec) && endSec > startSec) {
+      busy.push({ startSec, endSec })
+    }
+  }
+  return busy
+}
+
+/**
+ * Superposición total de [fromSec, toSec] con los busy intervals. Los busy se
+ * procesan ordenados y se mergea el cursor para no contar dos veces cuando las
+ * reuniones se solapan entre sí.
+ */
+function overlapWithBusy(fromSec: number, toSec: number, busy: BusyInterval[]): number {
+  if (busy.length === 0) return 0
+  const sorted = [...busy].sort((a, b) => a.startSec - b.startSec)
+  let total = 0
+  let cursor = fromSec
+  for (const b of sorted) {
+    if (b.endSec <= cursor || b.startSec >= toSec) continue
+    const start = Math.max(cursor, b.startSec)
+    const end = Math.min(toSec, b.endSec)
+    total += Math.max(0, end - start)
+    cursor = Math.max(cursor, end)
+  }
+  return total
+}
+
+/**
+ * Índice `memberId|date` → busy intervals de las reuniones de la persona de
+ * ese member. Resuelve member → person_id vía listMembersGlobalWithPerson y
+ * precarga las reuniones por (persona, fecha) en UNA consulta (sin N+1).
+ */
+async function buildBusyIndex(allRows: TaskSheetRow[]): Promise<Map<string, BusyInterval[]>> {
+  const members = await listMembersGlobalWithPerson()
+  const memberToPerson = new Map<string, string>()
+  for (const m of members) {
+    if (m.personId) memberToPerson.set(m.id, m.personId)
+  }
+  const personIds = [
+    ...new Set(allRows.map((r) => memberToPerson.get(r.memberId)).filter((x): x is string => Boolean(x))),
+  ]
+  const dates = [...new Set(allRows.map((r) => r.date))]
+  const meetings = await listMeetingsByPersonsAndDates(personIds, dates)
+
+  const byPersonDate = new Map<string, Meeting[]>()
+  for (const m of meetings) {
+    const key = `${m.personId}|${m.dateArt}`
+    let arr = byPersonDate.get(key)
+    if (!arr) {
+      arr = []
+      byPersonDate.set(key, arr)
+    }
+    arr.push(m)
+  }
+
+  const index = new Map<string, BusyInterval[]>()
+  for (const row of allRows) {
+    const personId = memberToPerson.get(row.memberId)
+    if (!personId) continue
+    const meetingsOf = byPersonDate.get(`${personId}|${row.date}`)
+    if (meetingsOf && meetingsOf.length > 0) {
+      index.set(`${row.memberId}|${row.date}`, meetingsToBusy(meetingsOf))
+    }
+  }
+  return index
+}
+
 /**
  * Gap efectivo entre dos timestamps del MISMO día: al gap bruto se le resta
- * la porción que cae dentro de la ventana de almuerzo con gracia. Devuelve 0
- * cuando el gap cae entero en el almuerzo (ej: tarea 12:55 → 14:01).
+ * la porción que cae dentro de la ventana de almuerzo con gracia Y la que cae
+ * dentro de una reunión de Google Calendar (`busy`). Devuelve 0 cuando el gap
+ * cae entero en almuerzo/reuniones (ej: tarea 12:55 → 14:01).
  */
-function effectiveGapSeconds(fromISO: string, toISO: string): number {
+function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyInterval[] = []): number {
   const fromSec = secondsOfDay(fromISO)
   const toSec = secondsOfDay(toISO)
   if (Number.isNaN(fromSec) || Number.isNaN(toSec)) return NaN
   const rawGap = toSec - fromSec
   if (rawGap <= 0) return 0
   const lunchOverlap = Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC))
-  return Math.max(0, rawGap - lunchOverlap)
+  const meetingOverlap = overlapWithBusy(fromSec, toSec, busy)
+  return Math.max(0, rawGap - lunchOverlap - meetingOverlap)
 }
 
 /**
@@ -301,7 +394,7 @@ function effectiveGapSeconds(fromISO: string, toISO: string): number {
  * operador completó prev en prev.finish y completó curr en curr.finish).
  * Devuelve NaN cuando no se puede calcular; 0 cuando no hay tiempo libre.
  */
-function gapBetweenRows(prevEnd: string, currStart: string, currEnd: string): number {
+function gapBetweenRows(prevEnd: string, currStart: string, currEnd: string, busy: BusyInterval[] = []): number {
   const fromSec = secondsOfDay(prevEnd)
   const startSec = secondsOfDay(currStart)
   const endSec = secondsOfDay(currEnd)
@@ -309,11 +402,11 @@ function gapBetweenRows(prevEnd: string, currStart: string, currEnd: string): nu
 
   if (startSec > fromSec) {
     // Secuencial: el tiempo libre es del fin de la anterior al inicio de la actual.
-    return effectiveGapSeconds(prevEnd, currStart)
+    return effectiveGapSeconds(prevEnd, currStart, busy)
   }
   // Mismo lote: el tiempo libre es entre los finishes (si la actual terminó después).
   if (endSec <= fromSec) return 0
-  return effectiveGapSeconds(prevEnd, currEnd)
+  return effectiveGapSeconds(prevEnd, currEnd, busy)
 }
 
 // ---------------------------------------------------------------------------
@@ -348,7 +441,10 @@ export type SheetGapSignal = {
  * gracia de almuerzo). Reusa rows ya cargadas: cero lecturas extra (sin
  * N+1). Función pura: no escribe nada.
  */
-export function computeSheetGaps(allRows: TaskSheetRow[]): SheetGapSignal[] {
+export function computeSheetGaps(
+  allRows: TaskSheetRow[],
+  busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
+): SheetGapSignal[] {
   const byMemberDate = new Map<string, TaskSheetRow[]>()
   for (const row of allRows) {
     if (!row.timestampStart || !row.timestampEnd) continue
@@ -367,10 +463,11 @@ export function computeSheetGaps(allRows: TaskSheetRow[]): SheetGapSignal[] {
     group.sort((a, b) =>
       a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0,
     )
+    const busy = busyByMemberDate.get(key)
     for (let i = 1; i < group.length; i++) {
       const prev = group[i - 1]
       const curr = group[i]
-      const seconds = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!)
+      const seconds = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!, busy)
       if (Number.isNaN(seconds) || seconds < NOTIFICATION_GAP_THRESHOLD_SECONDS) continue
       const from = prev.timestampEnd!
       // Fin de la ventana: en el caso lote (mismo start) el gap real va del
@@ -397,7 +494,8 @@ export function computeSheetGaps(allRows: TaskSheetRow[]): SheetGapSignal[] {
 export async function detectSheetGaps(task: Task, allRows: TaskSheetRow[]): Promise<void> {
   try {
     if (!notificationsEnabled()) return
-    const signals = computeSheetGaps(allRows)
+    const busyByMemberDate = await buildBusyIndex(allRows)
+    const signals = computeSheetGaps(allRows, busyByMemberDate)
     if (signals.length === 0) return
     const members = await listMembersGlobalWithPerson()
     const byId = new Map(members.map((m) => [m.id, m]))
@@ -754,6 +852,10 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
     if (affectedDates.length > 0 && (inserted > 0 || updated > 0)) {
       const allRows = await listSheetRowsByDates(taskId, affectedDates)
 
+      // Reuniones de Google Calendar de los miembros/fechas afectadas: se
+      // restan del gap (una reunión no es tiempo muerto). 1 query extra.
+      const busyByMemberDate = await buildBusyIndex(allRows)
+
       const dbCounts = new Map<string, number>()
       const dbElapsed = new Map<string, ElapsedAccum>()
       for (const row of allRows) {
@@ -797,6 +899,7 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
 
         const first = timed[0]
         const coverageStart = first.timestampStart!
+        const busy = busyByMemberDate.get(k)
         if (timed.length < 2) {
           // Una sola fila: guardar cobertura igual (start=end de esa fila).
           gapByKey.set(k, { totalGapSeconds: 0, maxGapSeconds: 0, gapCount: 0, coverageStart, coverageEnd: timed[0].timestampEnd! })
@@ -810,7 +913,7 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
         for (let i = 1; i < timed.length; i++) {
           const prev = timed[i - 1]
           const curr = timed[i]
-          const gapSec = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!)
+          const gapSec = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!, busy)
           if (Number.isNaN(gapSec) || gapSec < task.gapThresholdSeconds) continue
           totalGap += gapSec
           if (gapSec > maxGap) maxGap = gapSec
@@ -1000,7 +1103,11 @@ function statsToMatrix(stats: TaskDayStat[]): TaskSheetView["stats"] {
  * queda como ventana [fin de la anterior, inicio de la siguiente]. Se recorta a 5
  * por (miembro, día): la UI decide cuántos mostrar y el payload se mantiene liviano.
  */
-function buildGapDetails(rows: TaskSheetRow[], thresholdSeconds: number): Map<string, Map<string, TaskGapDetail[]>> {
+function buildGapDetails(
+  rows: TaskSheetRow[],
+  thresholdSeconds: number,
+  busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
+): Map<string, Map<string, TaskGapDetail[]>> {
   const byMemberDate = new Map<string, TaskSheetRow[]>()
   for (const row of rows) {
     if (!row.timestampStart || !row.timestampEnd) continue
@@ -1018,13 +1125,14 @@ function buildGapDetails(rows: TaskSheetRow[], thresholdSeconds: number): Map<st
     if (group.length < 2) continue
     group.sort((a, b) => (a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0))
     const gaps: TaskGapDetail[] = []
+    const busy = busyByMemberDate.get(key)
     for (let i = 1; i < group.length; i++) {
       const prev = group[i - 1]
       const curr = group[i]
       // Same lunch-aware + task-threshold gap as the sync: lunch
       // (13:00–14:00 + 5min grace) and gaps under the task's threshold
       // never reach the UI.
-      const seconds = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!)
+      const seconds = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!, busy)
       if (Number.isNaN(seconds) || seconds < thresholdSeconds) continue
       gaps.push({
         from: prev.timestampEnd!,
@@ -1145,6 +1253,9 @@ export async function getTaskSheetView(
     listAllSheetRows(taskId),
   ])
   const rowsForDetail = allRows.filter((row) => visibleIds.has(row.memberId))
+  // Reuniones de Calendar de los miembros visibles (para que la vista de gaps
+  // coincida con la BD — una reunión no es un bache).
+  const busyByMemberDate = await buildBusyIndex(rowsForDetail)
 
   // Build elapsed map: only "done" rows with time data.
   const elapsed = new Map<string, Map<string, DayElapsed>>()
@@ -1182,7 +1293,7 @@ export async function getTaskSheetView(
     stats: statsToMatrix(stats),
     elapsed,
     gaps,
-    gapDetails: buildGapDetails(rowsForDetail, task.gapThresholdSeconds),
+    gapDetails: buildGapDetails(rowsForDetail, task.gapThresholdSeconds, busyByMemberDate),
     taskWindows: buildTaskWindows(rowsForDetail),
     celulas,
   }

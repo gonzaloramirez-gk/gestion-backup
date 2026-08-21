@@ -59,6 +59,10 @@ function titleOf(notification: Notification): string {
       return "Bache largo detectado"
     case "sync-error":
       return "Error de sincronización"
+    case "meeting-new":
+      return "Nueva reunión"
+    case "meeting-now":
+      return "En reunión"
   }
 }
 
@@ -81,6 +85,10 @@ function descriptionOf(notification: Notification): string {
     }
     case "sync-error":
       return `${String(meta.taskTitle ?? "")}: ${String(meta.error ?? "")}`
+    case "meeting-new":
+      return `${String(meta.memberName ?? "")} tiene una reunión programada: ${String(meta.title ?? "sin título")}`
+    case "meeting-now":
+      return `${String(meta.memberName ?? "")} se encuentra en una reunión: ${String(meta.title ?? "sin título")}`
   }
 }
 

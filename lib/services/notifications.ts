@@ -190,7 +190,7 @@ const ORG_WIDE_TARGETS: NotificationTarget[] = [{ role: "supervisor" }, { role: 
  * listSupervisorsByCelula (fallback: el owner del member). Devuelve null si no
  * hay célula resoluble (persona sin member) → el caller decide el fallback.
  */
-async function cellSupervisorTargets(personId: string): Promise<NotificationTarget[] | null> {
+export async function cellSupervisorTargets(personId: string): Promise<NotificationTarget[] | null> {
   const members = await listMembersGlobalWithPerson()
   const matches = members.filter((m) => m.personId === personId)
   const supervisorIds = new Set<string>()
@@ -207,7 +207,6 @@ async function cellSupervisorTargets(personId: string): Promise<NotificationTarg
   targets.push({ role: "pm" })
   return targets
 }
-
 /** Targets de una señal de login: célula de la persona + PM, o org-wide si no
  * se puede atribuir a una célula (persona sin member / unmatched). */
 async function scopedLoginTargets(personId: string | null): Promise<NotificationTarget[]> {

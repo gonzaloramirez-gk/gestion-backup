@@ -20,7 +20,7 @@ import { CodeChallengeMethod, OAuth2Client } from "google-auth-library"
 
 import { safeEqual, sign, verify } from "@/lib/auth"
 import { normalizePersonName } from "@/lib/domain/person"
-import { getPersonByCanonical, getPersonByEmail, upsertGoogleClaims } from "@/lib/db/repos/people"
+import { getPersonByCanonical, getPersonByEmail, setGoogleRefreshToken, upsertGoogleClaims } from "@/lib/db/repos/people"
 import { insertLog } from "@/lib/db/repos/login-logs"
 
 // ---------------------------------------------------------------------------
@@ -80,8 +80,10 @@ export function startOAuthFlow(): OAuthFlow {
   const stateSigned = sign(state)
 
   const authUrl = getOAuthClient().generateAuthUrl({
-    access_type: "online",
-    scope: ["openid", "email", "profile"],
+    // offline: necesario para recibir el refresh_token (Fase 1
+    // google-calendar-meetings) y poder leer el calendario sin re-login.
+    access_type: "offline",
+    scope: ["openid", "email", "profile", "https://www.googleapis.com/auth/calendar.events.readonly"],
     state,
     redirect_uri: getGoogleConfig().redirectUri,
     code_challenge_method: CodeChallengeMethod.S256,
@@ -111,18 +113,19 @@ export type GoogleClaims = {
 }
 
 export type TokenVerifier = (idToken: string) => Promise<GoogleClaims>
-export type TokenExchanger = (code: string, verifier: string) => Promise<{ idToken: string }>
+export type TokenExchanger = (code: string, verifier: string) => Promise<{ idToken: string; refreshToken: string | null }>
 
 /**
  * Server-only code exchange with the PKCE verifier. Returns the id_token
- * (and access_token, unused) from Google's token endpoint.
+ * (and the refresh_token when Google issued one — only the first time the
+ * calendar scope is granted) from Google's token endpoint.
  */
-export async function exchangeGoogleCode(code: string, verifier: string): Promise<{ idToken: string }> {
+export async function exchangeGoogleCode(code: string, verifier: string): Promise<{ idToken: string; refreshToken: string | null }> {
   const { tokens } = await getOAuthClient().getToken({ code, codeVerifier: verifier })
   if (!tokens.id_token) {
     throw new OAuthRejectedError("Google did not return an id_token.")
   }
-  return { idToken: tokens.id_token }
+  return { idToken: tokens.id_token, refreshToken: tokens.refresh_token ?? null }
 }
 
 /**
@@ -249,7 +252,7 @@ export async function handleOAuthCallback(
 
   // 2. Server-only exchange with the PKCE verifier.
   const exchange = deps.exchange ?? exchangeGoogleCode
-  const { idToken } = await exchange(input.code, input.verifier)
+  const { idToken, refreshToken } = await exchange(input.code, input.verifier)
 
   // 3. Verify the id_token (iss/aud/exp via library + hd rule here).
   const verifyToken = deps.verifyToken ?? verifyGoogleIdToken
@@ -262,6 +265,12 @@ export async function handleOAuthCallback(
   // 5. Persist Google claims on the matched person (spec: claims persisted).
   if (match.personId) {
     await upsertGoogleClaims(match.personId, claims)
+    // Fase 1 meetings: Google entrega el refresh_token solo la primera vez
+    // que se aprueba el scope de calendar → se persiste CIFRADO. Los usuarios
+    // ya logueados lo reciben en el siguiente login (re-consentimiento).
+    if (refreshToken) {
+      await setGoogleRefreshToken(match.personId, refreshToken)
+    }
   }
 
   // 6. Login log with the matched flag (matched=0 = supervisor alert).

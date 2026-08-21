@@ -22,7 +22,8 @@
  * Sheets). No hace falta puerto, dominio ni Cloudflare Tunnel.
  */
 import { rolloverDailyGoals, syncAllTaskSheets } from "../lib/services/task-sheets"
-import { isWorkDay, isWorkTime } from "../lib/domain/date"
+import { detectMeetingsNow, refreshAllMeetings } from "../lib/services/google-meetings"
+import { isWorkDay, isWorkTime, toArgHour } from "../lib/domain/date"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
 const ONCE = process.argv.includes("--once")
@@ -79,6 +80,25 @@ async function runRolloverIfDue(now: Date): Promise<void> {
   log(`rollover: ${archived} archivados, ${created} creados (${Date.now() - started}ms)`)
 }
 
+let lastMeetingRefreshHour = -1
+
+/**
+ * Refresca las reuniones de Calendar de todas las personas vinculadas, UNA vez
+ * por hora dentro del horario laboral (guard por hora ART). Los fetch a Google
+ * quedan acotados (~10/día/persona). Best-effort: un fallo no rompe el tick.
+ */
+async function runMeetingRefreshIfDue(now: Date): Promise<void> {
+  if (!isWorkTime(now)) return
+  const hour = toArgHour(now)
+  if (hour === lastMeetingRefreshHour) return
+  lastMeetingRefreshHour = hour
+
+  const started = Date.now()
+  log("meetings: refresh horario")
+  const { refreshed, linked } = await refreshAllMeetings()
+  log(`meetings: ${refreshed} personas, ${linked} con datos (${Date.now() - started}ms)`)
+}
+
 async function tick(): Promise<void> {
   try {
     await runSync()
@@ -90,6 +110,20 @@ async function tick(): Promise<void> {
   } catch (error) {
     // Sin marcar lastRolloverDay: reintenta en el próximo tick.
     log("rollover ERROR:", error instanceof Error ? error.message : error)
+  }
+  try {
+    await runMeetingRefreshIfDue(new Date())
+  } catch (error) {
+    // Best-effort: sin marcar la hora, reintenta en el próximo tick.
+    log("meetings ERROR:", error instanceof Error ? error.message : error)
+  }
+  try {
+    // "En reunión ahora": consulta SOLO la BD local (sin tocar Google), cada
+    // tick. Dedupe por uniqueKey (meeting:now) — un evento notifica una vez.
+    const notified = await detectMeetingsNow()
+    if (notified > 0) log(`meetings: ${notified} "en reunión" notificadas`)
+  } catch (error) {
+    log("meetings-now ERROR:", error instanceof Error ? error.message : error)
   }
 }
 

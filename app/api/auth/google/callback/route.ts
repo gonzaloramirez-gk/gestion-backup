@@ -3,6 +3,7 @@ import { cookies } from "next/headers"
 import { NextResponse, type NextRequest } from "next/server"
 
 import { handleOAuthCallback, OAuthRejectedError, StateMismatchError } from "@/lib/services/google-auth"
+import { refreshMeetingsForPerson } from "@/lib/services/google-meetings"
 import { detectLocationChange, detectLoginSignals } from "@/lib/services/notifications"
 import { geolocate } from "@/lib/services/geolocate"
 import { updateLocation } from "@/lib/db/repos/login-logs"
@@ -96,6 +97,17 @@ export async function GET(request: NextRequest): Promise<Response> {
         loginAt: result.loginAt,
         ip,
       })
+    } catch {
+      // Fire-and-forget by design.
+    }
+  })
+
+  // Fire-and-forget: refresca las reuniones de Calendar de la persona que
+  // acaba de entrar (si tiene calendario vinculado). Best-effort: un fallo de
+  // Google o token revocado JAMÁS bloquea el login.
+  after(async () => {
+    try {
+      if (result.personId) await refreshMeetingsForPerson(result.personId)
     } catch {
       // Fire-and-forget by design.
     }

@@ -1,0 +1,221 @@
+/**
+ * Orquestación de Google Calendar (Fase 2 google-calendar-meetings).
+ *
+ * `refreshMeetingsForPerson` trae las reuniones del día ART de una persona y
+ * las persiste en person_meetings (transaccional, devuelve las nuevas).
+ * `refreshAllMeetings` itera las personas con calendario vinculado (worker
+ * horario). Token revocado → limpia la vinculación + notifica re-vincular.
+ * Todo best-effort: un fallo de Google NUNCA rompe el sync.
+ */
+import { addDays, todayISO } from "@/lib/domain/date"
+import { getGoogleRefreshToken, getPersonById, setGoogleRefreshToken } from "@/lib/db/repos/people"
+import {
+  listMeetingsByPersonsInRange,
+  listMeetingsInWindow,
+  listPersonsWithCalendar,
+  replaceMeetingsForDay,
+  type Meeting,
+  type MeetingInput,
+} from "@/lib/db/repos/meetings"
+import { CalendarRateLimitError, getCalendarAccessToken, listDayEvents, RevokedTokenError } from "@/lib/services/calendar"
+import { cellSupervisorTargets, notify, type NotificationTarget } from "@/lib/services/notifications"
+
+export type RefreshResult = {
+  /** "linked" = había token; "none" = sin calendario vinculado. */
+  status: "linked" | "none" | "revoked" | "error"
+  meetings: number
+  newEventIds: string[]
+}
+
+/** Fecha ART → ISO UTC del inicio/fin de ese día calendario (ART = UTC-3). */
+export function dayWindow(dateArt: string): { timeMin: string; timeMax: string } {
+  return {
+    timeMin: `${dateArt}T03:00:00.000Z`,
+    timeMax: `${addDays(dateArt, 1)}T03:00:00.000Z`,
+  }
+}
+
+/**
+ * Refresca las reuniones del día de una persona con calendario vinculado.
+ * Persiste y devuelve las nuevas (para la notificación de Fase 4).
+ * `deps` permite inyectar listDayEvents/getCalendarAccessToken falsos en
+ * tests (100% offline).
+ */
+export async function refreshMeetingsForPerson(
+  personId: string,
+  deps: {
+    listDayEvents?: typeof listDayEvents
+    getCalendarAccessToken?: typeof getCalendarAccessToken
+  } = {},
+): Promise<RefreshResult> {
+  const listEvents = deps.listDayEvents ?? listDayEvents
+  const getAccessToken = deps.getCalendarAccessToken ?? getCalendarAccessToken
+  const refreshToken = await getGoogleRefreshToken(personId)
+  if (!refreshToken) return { status: "none", meetings: 0, newEventIds: [] }
+
+  try {
+    const accessToken = await getAccessToken(refreshToken)
+    const dateArt = todayISO()
+    const { timeMin, timeMax } = dayWindow(dateArt)
+    const events = await listEvents(accessToken, timeMin, timeMax)
+
+    const inputs: MeetingInput[] = events.map((e) => ({
+      googleEventId: e.id,
+      title: e.title,
+      // Normalizar a ISO UTC: la comparación de ventanas (listMeetingsInWindow)
+      // es textual, así que todos los timestamps deben compartir formato.
+      start: new Date(e.start).toISOString(),
+      end: new Date(e.end).toISOString(),
+      status: e.status,
+    }))
+    const { newEventIds } = await replaceMeetingsForDay(personId, dateArt, inputs)
+    // Notificar las reuniones nuevas (best-effort, no rompe el refresh).
+    await notifyNewMeetings(personId, inputs, newEventIds)
+    return { status: "linked", meetings: inputs.length, newEventIds }
+  } catch (error) {
+    if (error instanceof RevokedTokenError) {
+      // Token revocado: limpiar la vinculación y avisar al supervisor.
+      await setGoogleRefreshToken(personId, null)
+      await notifyCalendarRelink(personId)
+      return { status: "revoked", meetings: 0, newEventIds: [] }
+    }
+    if (error instanceof CalendarRateLimitError) {
+      // 429: best-effort, reintento en el próximo tick. Data previa intacta.
+      return { status: "error", meetings: 0, newEventIds: [] }
+    }
+    throw error
+  }
+}
+
+/** Refresca TODAS las personas con calendario vinculado (worker horario). */
+export async function refreshAllMeetings(): Promise<{ refreshed: number; linked: number }> {
+  const persons = await listPersonsWithCalendar()
+  let linked = 0
+  for (const person of persons) {
+    try {
+      const result = await refreshMeetingsForPerson(person.id)
+      if (result.status === "linked") linked += 1
+    } catch {
+      // Best-effort por persona: un fallo no frena al resto.
+    }
+  }
+  return { refreshed: persons.length, linked }
+}
+
+/**
+ * Reuniones del calendario admin: mapea member → persona → reuniones en un
+ * rango de fechas ART. Devuelve Map<memberId, Meeting[]> (una persona puede
+ * tener varios members en distintas células; todas reciben sus reuniones).
+ */
+export async function listMeetingsByMembers(
+  members: Array<{ id: string; personId: string | null }>,
+  fromDate: string,
+  toDate: string,
+): Promise<Map<string, Meeting[]>> {
+  const personIds = [
+    ...new Set(members.map((m) => m.personId).filter((x): x is string => Boolean(x))),
+  ]
+  const meetings = await listMeetingsByPersonsInRange(personIds, fromDate, toDate)
+
+  const personToMember = new Map<string, string>()
+  for (const m of members) {
+    if (m.personId) personToMember.set(m.personId, m.id)
+  }
+
+  const byMember = new Map<string, Meeting[]>()
+  for (const meeting of meetings) {
+    const memberId = personToMember.get(meeting.personId)
+    if (!memberId) continue
+    let arr = byMember.get(memberId)
+    if (!arr) {
+      arr = []
+      byMember.set(memberId, arr)
+    }
+    arr.push(meeting)
+  }
+  return byMember
+}
+
+/** Notifica al supervisor (célula) + PM que la persona debe re-vincular. */
+async function notifyCalendarRelink(personId: string): Promise<void> {
+  try {
+    const targets = await cellSupervisorTargets(personId)
+    const fallback: NotificationTarget[] = [{ role: "supervisor" }, { role: "pm" }]
+    await notify({
+      type: "sync-error",
+      severity: "warning",
+      uniqueKey: `calendar-relink:${personId}`,
+      metadata: {
+        taskTitle: "Calendario",
+        error: "El acceso al calendario de Google se revocó — pedile que vuelva a iniciar sesión.",
+      },
+      targets: targets ?? fallback,
+    })
+  } catch {
+    // Best-effort: la notificación nunca rompe el refresh.
+  }
+}
+
+/** Display name de la persona (fallback: id). */
+async function personDisplayName(personId: string): Promise<string> {
+  const person = await getPersonById(personId)
+  return person?.displayName ?? personId
+}
+
+/** Targets de reuniones: supervisores de la célula de la persona + PM. */
+async function meetingTargets(personId: string): Promise<NotificationTarget[]> {
+  const scoped = await cellSupervisorTargets(personId)
+  return scoped ?? [{ role: "supervisor" }, { role: "pm" }]
+}
+
+/**
+ * Notifica las reuniones NUEVAS (Fase 4): `{nombre} tiene una reunión
+ * programada: {título}`. Idempotente por uniqueKey (una por evento).
+ */
+async function notifyNewMeetings(personId: string, inputs: MeetingInput[], newEventIds: string[]): Promise<void> {
+  if (newEventIds.length === 0) return
+  const displayName = await personDisplayName(personId)
+  const targets = await meetingTargets(personId)
+  for (const input of inputs) {
+    if (!newEventIds.includes(input.googleEventId)) continue
+    try {
+      await notify({
+        type: "meeting-new",
+        severity: "info",
+        uniqueKey: `meeting:new:${personId}:${input.googleEventId}`,
+        metadata: { memberName: displayName, title: input.title, start: input.start },
+        targets,
+      })
+    } catch {
+      // Best-effort por evento.
+    }
+  }
+}
+
+/**
+ * "Se encuentra en una reunión en este momento" (Fase 4): consulta la BD
+ * local (person_meetings) — SIN tocar Google — por reuniones que caen en
+ * [now, now+5min). Idempotente por uniqueKey: un mismo evento solo notifica
+ * una vez, aunque el tick lo vuelva a ver en varios ciclos.
+ */
+export async function detectMeetingsNow(now: Date = new Date()): Promise<number> {
+  const windowEnd = new Date(now.getTime() + 5 * 60 * 1000)
+  const meetings = await listMeetingsInWindow(windowEnd.toISOString(), now.toISOString())
+  let notified = 0
+  for (const meeting of meetings) {
+    try {
+      const displayName = await personDisplayName(meeting.personId)
+      await notify({
+        type: "meeting-now",
+        severity: "info",
+        uniqueKey: `meeting:now:${meeting.personId}:${meeting.googleEventId}`,
+        metadata: { memberName: displayName, title: meeting.title, start: meeting.start },
+        targets: await meetingTargets(meeting.personId),
+      })
+      notified += 1
+    } catch {
+      // Best-effort por reunión.
+    }
+  }
+  return notified
+}

@@ -127,6 +127,10 @@ export type PersonRow = {
   picture: string | null
   hd: string | null
   locale: string | null
+  /** Google Calendar refresh token, CIFRADO AES-256-GCM (migration 036). Null = calendario no vinculado. */
+  google_refresh_token: string | null
+  /** Cuándo se vinculó/actualizó el calendario por última vez. */
+  google_calendar_linked_at: string | null
 }
 
 export const TASK_BANK_SCOPES = ["shared", "private"] as const
@@ -187,6 +191,8 @@ export const NOTIFICATION_TYPES = [
   "location-change",
   "gap",
   "sync-error",
+  "meeting-new",
+  "meeting-now",
 ] as const
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number]
 
@@ -344,4 +350,18 @@ export type AttendanceRow = {
 export type MigrationRow = {
   version: string
   applied_at: string
+}
+
+/** Reunión de Google Calendar persistida (migration 037) — solo lectura. */
+export type MeetingRow = {
+  id: string
+  person_id: string
+  google_event_id: string
+  title: string | null
+  start: string
+  end: string
+  date_art: string
+  status: string
+  created_at: string
+  updated_at: string
 }

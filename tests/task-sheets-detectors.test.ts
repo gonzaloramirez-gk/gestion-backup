@@ -87,6 +87,59 @@ describe("computeSheetGaps — umbral FIJO y gracia de almuerzo", () => {
     ])
     assert.equal(signals.length, 0)
   })
+
+  it("reunión dentro del gap reduce el tiempo muerto (ya no es señal)", () => {
+    // Gap bruto 09:05→09:45 (40 min). Reunión 09:10–09:40 (30 min) →
+    // efectivo 10 min (<900s) → sin señal.
+    const busy = new Map([[`m1|${date}`, [{ startSec: 9 * 3600 + 10 * 60, endSec: 9 * 3600 + 40 * 60 }]]])
+    const signals = computeSheetGaps(
+      [
+        row("m1", date, "2026-08-10 09:00:00", "2026-08-10 09:05:00", 1),
+        row("m1", date, "2026-08-10 09:45:00", "2026-08-10 09:50:00", 2),
+      ],
+      busy,
+    )
+    assert.equal(signals.length, 0)
+  })
+
+  it("reunión que cubre TODO el gap → gap 0", () => {
+    const busy = new Map([[`m1|${date}`, [{ startSec: 9 * 3600, endSec: 10 * 3600 }]]])
+    const signals = computeSheetGaps(
+      [
+        row("m1", date, "2026-08-10 09:00:00", "2026-08-10 09:05:00", 1),
+        row("m1", date, "2026-08-10 09:45:00", "2026-08-10 09:50:00", 2),
+      ],
+      busy,
+    )
+    assert.equal(signals.length, 0)
+  })
+
+  it("reunión fuera del gap no lo modifica (sigue siendo señal)", () => {
+    // Reunión 11:00–11:30, lejos del gap 09:05–09:45 → efectivo sigue 40 min.
+    const busy = new Map([[`m1|${date}`, [{ startSec: 11 * 3600, endSec: 11 * 3600 + 30 * 60 }]]])
+    const signals = computeSheetGaps(
+      [
+        row("m1", date, "2026-08-10 09:00:00", "2026-08-10 09:05:00", 1),
+        row("m1", date, "2026-08-10 09:45:00", "2026-08-10 09:50:00", 2),
+      ],
+      busy,
+    )
+    assert.equal(signals.length, 1)
+    assert.equal(signals[0].seconds, 40 * 60)
+  })
+
+  it("solapamiento parcial: reunión de 10 min en gap de 40 → efectivo 30 min", () => {
+    const busy = new Map([[`m1|${date}`, [{ startSec: 9 * 3600 + 15 * 60, endSec: 9 * 3600 + 25 * 60 }]]])
+    const signals = computeSheetGaps(
+      [
+        row("m1", date, "2026-08-10 09:00:00", "2026-08-10 09:05:00", 1),
+        row("m1", date, "2026-08-10 09:45:00", "2026-08-10 09:50:00", 2),
+      ],
+      busy,
+    )
+    assert.equal(signals.length, 1)
+    assert.equal(signals[0].seconds, 30 * 60)
+  })
 })
 
 describe("detectSheetGaps — routing por célula + watermark estable", () => {

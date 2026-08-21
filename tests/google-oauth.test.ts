@@ -51,7 +51,7 @@ function claims(overrides: Partial<GoogleClaims> = {}): GoogleClaims {
 }
 
 const deps = {
-  exchange: async () => ({ idToken: "fake-id-token" }),
+  exchange: async () => ({ idToken: "fake-id-token", refreshToken: null }),
   verifyToken: async (_token: string, c: GoogleClaims = claims()) => c,
 }
 
@@ -80,7 +80,8 @@ describe("startOAuthFlow (PKCE + state)", () => {
     assert.ok(url.searchParams.get("code_challenge")!.length >= 43)
     assert.equal(url.searchParams.get("state"), flow.state)
     assert.equal(url.searchParams.get("hd"), "grupokelsoft.com")
-    assert.equal(url.searchParams.get("scope"), "openid email profile")
+    assert.equal(url.searchParams.get("scope"), "openid email profile https://www.googleapis.com/auth/calendar.events.readonly")
+    assert.equal(url.searchParams.get("access_type"), "offline")
   })
 
   it("signs the state so the cookie value verifies back to the URL param", () => {
@@ -202,7 +203,7 @@ describe("handleOAuthCallback", () => {
     let exchangedVerifier: string | null = null
     const captureExchange = async (_code: string, verifier: string) => {
       exchangedVerifier = verifier
-      return { idToken: "fake" }
+      return { idToken: "fake", refreshToken: null }
     }
 
     const input = baseInput()

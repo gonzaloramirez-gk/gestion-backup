@@ -6,6 +6,7 @@ import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { todayISO } from "@/lib/domain/date"
 import type { Member, TimeOffEntry, TimeOffType } from "@/lib/domain"
+import type { Meeting } from "@/lib/db/repos/meetings"
 
 const TYPE_META: Record<TimeOffType, { label: string; bar: string; dot: string }> = {
   vacation: {
@@ -29,6 +30,9 @@ const TYPE_META: Record<TimeOffType, { label: string; bar: string; dot: string }
     dot: "bg-timeoff-holiday",
   },
 }
+
+const MEETING_BAR = "border-sky-400/50 bg-sky-500/15 text-sky-600 dark:text-sky-300"
+const MEETING_DOT = "bg-sky-400"
 
 const DAY_WIDTH_REM = 2.25
 const MEMBER_COL_REM = 11
@@ -60,16 +64,26 @@ function formatRange(start: string, end: string): string {
   return `${fmt.format(new Date(`${start}T00:00:00`))} – ${fmt.format(new Date(`${end}T00:00:00`))}`
 }
 
+/** ISO UTC → "HH:MM" en ART (UTC-3). */
+function meetingHour(iso: string): string {
+  const d = new Date(iso)
+  const art = new Date(d.getTime() + 3 * 3600 * 1000)
+  return `${pad2(art.getUTCHours())}:${pad2(art.getUTCMinutes())}`
+}
+
 /**
  * Resource-timeline leave calendar: members as rows, days of the month as
- * columns, and each absence as a continuous bar across its date range.
+ * columns, and each absence as a continuous bar across its date range. Las
+ * reuniones de Google Calendar se muestran como lanes azules por día.
  */
 export function LeaveTimeline({
   entries,
   members,
+  meetingsByMember,
 }: {
   entries: TimeOffEntry[]
   members: Member[]
+  meetingsByMember?: Map<string, Meeting[]>
 }) {
   const [month, setMonth] = useState(() => {
     const now = new Date()
@@ -204,8 +218,9 @@ export function LeaveTimeline({
           {/* Member rows */}
           {members.map((member) => {
             const visible = entriesByMember.get(member.id) ?? []
+            const memberMeetings = meetingsByMember?.get(member.id) ?? []
             const laneHeight = BAR_HEIGHT_REM + BAR_GAP_REM
-            const rowHeight = Math.max(3.25, visible.length * laneHeight + 0.75)
+            const rowHeight = Math.max(3.25, (visible.length + memberMeetings.length) * laneHeight + 0.75)
             return (
               <div
                 key={member.id}
@@ -273,6 +288,30 @@ export function LeaveTimeline({
                       </div>
                     )
                   })}
+
+                  {/* Meeting bars (lanes azules, después de las ausencias) */}
+                  {memberMeetings.map((meeting, index) => {
+                    const startDay = Number(meeting.dateArt.slice(8, 10))
+                    const lane = visible.length + index
+                    return (
+                      <div
+                        key={meeting.googleEventId}
+                        title={`${member.name} — Reunión · ${meetingHour(meeting.start)} · ${meeting.title ?? "sin título"}`}
+                        className={cn(
+                          "absolute flex items-center overflow-hidden rounded-md border px-1.5 text-[10px] font-medium whitespace-nowrap",
+                          MEETING_BAR,
+                        )}
+                        style={{
+                          left: `${((startDay - 1) / daysInMonth) * 100}%`,
+                          width: `${(1 / daysInMonth) * 100}%`,
+                          top: `${0.5 + lane * laneHeight}rem`,
+                          height: `${BAR_HEIGHT_REM}rem`,
+                        }}
+                      >
+                        <span className="truncate">{meeting.title ?? "Reunión"}</span>
+                      </div>
+                    )
+                  })}
                 </div>
               </div>
             )
@@ -294,6 +333,10 @@ export function LeaveTimeline({
             aria-hidden
           />
           Pendiente de aprobación
+        </li>
+        <li className="flex items-center gap-1.5">
+          <span className={cn("size-2 rounded-full", MEETING_DOT)} aria-hidden />
+          Reunión (Google Calendar)
         </li>
       </ul>
     </div>

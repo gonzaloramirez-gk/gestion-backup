@@ -14,6 +14,7 @@ import {
 import { AppleCard, AppleCardTitle } from "@/components/feature/card"
 import { requireAuth } from "@/lib/auth-guard"
 import { getUserById } from "@/lib/db/repos/users"
+import { listUsersByRole } from "@/lib/db/repos/users"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { getAllTasks } from "@/lib/services/tasks"
 import { getTaskElapsedSummary, listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
@@ -32,10 +33,18 @@ export default async function TasksPage() {
   const userId = await requireAuth()
   const user = await getUserById(userId)
   const isPm = user?.role === "pm"
-  const [tasks, globalMembers] = await Promise.all([getAllTasks(), listMembersGlobalWithPerson()])
+  const [tasks, globalMembers, pmUsers] = await Promise.all([
+    getAllTasks(),
+    listMembersGlobalWithPerson(),
+    listUsersByRole("pm"),
+  ])
+  // Excluir los members de la PM: el selector de planilla lista TODOS los
+  // users/members (cualquier célula, incluidos los supervisores), pero sin la
+  // cuenta de Project Manager.
+  const pmUserIds = new Set(pmUsers.map((pm) => pm.id))
 
-  const ownMemberOptions: MemberOption[] = globalMembers
-    .filter((member) => member.userId === userId)
+  const allMemberOptions: MemberOption[] = globalMembers
+    .filter((member) => !pmUserIds.has(member.userId))
     .map((member) => ({ id: member.id, name: member.displayName ?? member.name }))
   const memberByNameId = new Map(
     globalMembers.map((member) => [member.id, { id: member.id, name: member.displayName ?? member.name }]),
@@ -53,7 +62,7 @@ export default async function TasksPage() {
       const memberIds = links.map((l) => l.memberId)
       const summary = await getTaskElapsedSummary(task.id, memberIds)
       elapsedSummaries.set(task.id, summary.avgElapsedSeconds)
-      const options = new Map(ownMemberOptions.map((o) => [o.id, o]))
+      const options = new Map(allMemberOptions.map((o) => [o.id, o]))
       for (const link of links) {
         const linked = memberByNameId.get(link.memberId)
         if (linked && !options.has(linked.id)) options.set(linked.id, linked)
@@ -73,7 +82,7 @@ export default async function TasksPage() {
       {!isPm ? (
         <AppleCard>
           <AppleCardTitle>Nueva tarea</AppleCardTitle>
-          <TaskForm members={ownMemberOptions} />
+          <TaskForm members={allMemberOptions} />
         </AppleCard>
       ) : null}
 
@@ -99,7 +108,7 @@ export default async function TasksPage() {
               <TaskItem
                 key={task.id}
                 task={task}
-                members={memberOptionsByTask.get(task.id) ?? ownMemberOptions}
+                members={memberOptionsByTask.get(task.id) ?? allMemberOptions}
                 taskSheetMembers={sheetLinks.get(task.id)}
                 avgElapsedSeconds={elapsedSummaries.get(task.id)}
                 readOnly={isPm}

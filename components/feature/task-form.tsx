@@ -1,7 +1,7 @@
 "use client"
 
 import { useRef, useState, useTransition } from "react"
-import { FileSpreadsheetIcon, Loader2Icon, PlusIcon, Trash2Icon } from "lucide-react"
+import { CheckIcon, ChevronsUpDownIcon, FileSpreadsheetIcon, Loader2Icon, PlusIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -9,18 +9,83 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { createTaskAction, updateTaskAction } from "@/lib/actions/tasks"
 import type { Task, TaskSheetMember } from "@/lib/domain"
 
 type MemberRow = {
   memberId: string
   sheetUser: string
+}
+
+/** Selector de miembro de planilla con búsqueda (todos los usuarios, sin PM). */
+function MemberSelect({
+  value,
+  members,
+  label,
+  onChange,
+}: {
+  value: string
+  members: Array<{ id: string; name: string }>
+  label: string
+  onChange: (id: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState("")
+  const selected = members.find((m) => m.id === value)
+  const filtered = members.filter((m) => m.name.toLowerCase().includes(query.trim().toLowerCase()))
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <Button type="button" variant="outline" role="combobox" aria-label={`${label} miembro`} className="w-48 justify-start font-normal" onClick={() => setOpen((o) => !o)}>
+            <span className="min-w-0 flex-1 truncate text-left">{selected?.name ?? "Seleccionar…"}</span>
+            <ChevronsUpDownIcon className="size-4 shrink-0 opacity-50" aria-hidden />
+          </Button>
+        }
+      />
+      <PopoverContent align="start" side="bottom" sideOffset={6} className="w-72 p-0">
+        <div className="border-b border-foreground/10 p-2">
+          <Input
+            autoFocus
+            placeholder="Buscar usuario..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="h-8"
+          />
+        </div>
+        <ScrollArea className="max-h-60">
+          <ul className="p-1">
+            {filtered.length === 0 ? (
+              <li className="px-2 py-2 text-sm text-muted-foreground">Sin resultados</li>
+            ) : (
+              filtered.map((m) => (
+                <li key={m.id}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChange(m.id)
+                      setOpen(false)
+                      setQuery("")
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm text-left transition-colors hover:bg-accent hover:text-accent-foreground"
+                  >
+                    <span className="min-w-0 flex-1 truncate">{m.name}</span>
+                    {m.id === value ? <CheckIcon className="size-4 shrink-0 text-primary" aria-hidden /> : null}
+                  </button>
+                </li>
+              ))
+            )}
+          </ul>
+        </ScrollArea>
+      </PopoverContent>
+    </Popover>
+  )
 }
 
 type TaskFormProps = {
@@ -189,22 +254,12 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
           <div className="space-y-2">
             {rows.map((row, index) => (
               <div key={index} className="flex items-center gap-2">
-                <Select
+                <MemberSelect
                   value={row.memberId}
-                  onValueChange={(value) => updateRow(index, { memberId: value ?? "" })}
-                  items={members.map((member) => ({ value: member.id, label: member.name }))}
-                >
-                  <SelectTrigger className="w-48" aria-label={`Miembro ${index + 1}`}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {members.map((member) => (
-                      <SelectItem key={member.id} value={member.id}>
-                        {member.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  members={members}
+                  label={`Miembro ${index + 1}`}
+                  onChange={(memberId) => updateRow(index, { memberId })}
+                />
                 <Input
                   value={row.sheetUser}
                   onChange={(event) => updateRow(index, { sheetUser: event.target.value })}

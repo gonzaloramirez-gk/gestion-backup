@@ -9,19 +9,22 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { changePasswordAction } from "@/lib/actions/auth"
 import { updateCelulaAction } from "@/lib/actions/profile"
+import { NotificationPrefs } from "@/components/feature/notification-prefs"
 import type { UserRole } from "@/lib/domain"
 
 type ProfileFormProps = {
   username: string
   role: UserRole
   initialCelula: string
+  /** Células disponibles (para las prefs del PM). */
+  celulas?: string[]
 }
 
 /**
  * Profile settings: cell name (shown to the PM) and password change.
  * The cell section is supervisor-only — the PM has no cell of their own.
  */
-export function ProfileForm({ username, role, initialCelula }: ProfileFormProps) {
+export function ProfileForm({ username, role, initialCelula, celulas = [] }: ProfileFormProps) {
   const [celula, setCelula] = useState(initialCelula)
   const [current, setCurrent] = useState("")
   const [newPw, setNewPw] = useState("")
@@ -91,6 +94,8 @@ export function ProfileForm({ username, role, initialCelula }: ProfileFormProps)
           </Button>
         </section>
       ) : null}
+
+      <NotificationPrefs isPm={role === "pm"} celulas={celulas} />
 
       <section aria-labelledby="profile-password-heading" className="space-y-4 rounded-2xl bg-muted/40 p-4">
         <div>

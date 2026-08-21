@@ -92,3 +92,9 @@ export async function listSupervisorsByCelula(celula: string | null): Promise<Us
   )
   return rows.map(toUser)
 }
+
+/** Todos los usuarios de un rol (para aplicar prefs a los targets por rol). */
+export async function listUsersByRole(role: "supervisor" | "pm"): Promise<User[]> {
+  const rows = await query<UserRow>("SELECT * FROM users WHERE role = ?", [role])
+  return rows.map(toUser)
+}

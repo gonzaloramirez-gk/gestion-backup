@@ -28,6 +28,7 @@ import {
   markAllRead as markAllReadRepo,
 } from "@/lib/db/repos/notifications"
 import { listRecentByPerson, hasEarlierLoginToday } from "@/lib/db/repos/login-logs"
+import { getNotificationPrefs, isTypeEnabled } from "@/lib/db/repos/notification-prefs"
 import { toArgTime } from "@/lib/domain/date"
 import type {
   Notification,
@@ -90,7 +91,21 @@ export async function notify(
   channels: NotificationChannel[] = [inAppChannel],
 ): Promise<void> {
   if (!notificationsEnabled()) return
+
+  // Célula declarada en la señal (para el scoping por célula del destinatario
+  // por rol). null para org-wide (unmatched, re-link).
+  const celula = typeof input.metadata?.celula === "string" ? input.metadata.celula : null
+
   for (const target of input.targets) {
+    // Aplicar prefs de userId targets: si el usuario desactivó este tipo en
+    // esta célula, no se materializa su fila individual. Los targets por ROL
+    // no se filtran acá (no tienen un userId): las prefs de rol se aplican en
+    // la lectura (listUnread/listAllNotifications) para no duplicar filas.
+    if ("userId" in target) {
+      const prefs = await getNotificationPrefs(target.userId)
+      if (!isTypeEnabled(prefs, celula, input.type)) continue
+    }
+
     const suffix = "userId" in target ? `:user:${target.userId}` : `:role:${target.role}`
     const perAudience: NotificationInput = {
       ...input,
@@ -108,7 +123,14 @@ export async function notify(
 // ---------------------------------------------------------------------------
 
 export async function listUnread(userId: string, role: UserRole): Promise<Notification[]> {
-  return listUnreadRepo(userId, role)
+  const notifications = await listUnreadRepo(userId, role)
+  const prefs = await getNotificationPrefs(userId)
+  // Filtrar por preferencias: las notif por rol y por userId se ocultan si el
+  // usuario desactivó ese tipo en la célula declarada (o '*', para org-wide).
+  return notifications.filter((n) => {
+    const declared = typeof n.metadata.celula === "string" ? n.metadata.celula : null
+    return isTypeEnabled(prefs, declared, n.type)
+  })
 }
 
 /** Marca leída una notif propia (usuario o rol); ajeno → no-op. */
@@ -141,7 +163,12 @@ export async function listAllNotifications(
   userCelula: string | null,
 ): Promise<Notification[]> {
   const all = await listAllRepo(userId, role)
-  return all.filter((n) => inCellScope(n, role, userCelula))
+  const prefs = await getNotificationPrefs(userId)
+  return all.filter((n) => {
+    if (!inCellScope(n, role, userCelula)) return false
+    const declared = typeof n.metadata.celula === "string" ? n.metadata.celula : null
+    return isTypeEnabled(prefs, declared, n.type)
+  })
 }
 
 // ---------------------------------------------------------------------------

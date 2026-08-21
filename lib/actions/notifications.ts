@@ -2,7 +2,9 @@
 
 import { getCurrentUserId } from "@/lib/auth"
 import { getUserById } from "@/lib/db/repos/users"
+import { getNotificationPrefs, setNotificationPrefs, type PrefsMap } from "@/lib/db/repos/notification-prefs"
 import { listAllNotifications, markAllRead, markRead } from "@/lib/services/notifications"
+import { NOTIFICATION_TYPES, type NotificationType } from "@/lib/db/schema"
 import type { Notification } from "@/lib/domain"
 
 /**
@@ -50,4 +52,41 @@ export async function getNotificationHistoryAction(): Promise<
   }
   const notifications = await listAllNotifications(userId, user.role, user.celula ?? null)
   return { ok: true, data: notifications }
+}
+
+/**
+ * Preferencias de notificación del usuario actual. Devuelve el mapa
+ * célula → tipo → bool, más la lista de tipos y células disponibles.
+ */
+export async function getNotificationPrefsAction(): Promise<
+  | { ok: true; data: { prefs: PrefsMap; types: NotificationType[] } }
+  | { ok: false; error: string }
+> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  const prefs = await getNotificationPrefs(userId)
+  return { ok: true, data: { prefs, types: [...NOTIFICATION_TYPES] } }
+}
+
+/**
+ * Actualiza las prefs de UNA clave de célula (o '*') del usuario actual.
+ * `enabled` por tipo: solo se guardan los que difieren del default ON.
+ */
+export async function updateNotificationPrefsAction(
+  scope: string,
+  toggles: Record<string, boolean>,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+
+  const current = await getNotificationPrefs(userId)
+  // Solo guardar los tipos explícitamente apagados (default ON) para no
+  // inflar el JSON con trues.
+  const off: Record<string, boolean> = {}
+  for (const [type, enabled] of Object.entries(toggles)) {
+    if (NOTIFICATION_TYPES.includes(type as NotificationType) && !enabled) off[type] = false
+  }
+  const next: PrefsMap = { ...current, [scope]: off }
+  await setNotificationPrefs(userId, next)
+  return { ok: true }
 }

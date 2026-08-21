@@ -19,6 +19,7 @@ import {
 } from "@/lib/db/repos/meetings"
 import { CalendarRateLimitError, getCalendarAccessToken, listDayEvents, RevokedTokenError } from "@/lib/services/calendar"
 import { cellSupervisorTargets, notify, type NotificationTarget } from "@/lib/services/notifications"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 
 export type RefreshResult = {
   /** "linked" = había token; "none" = sin calendario vinculado. */
@@ -162,6 +163,12 @@ async function personDisplayName(personId: string): Promise<string> {
   return person?.displayName ?? personId
 }
 
+/** Célula de la persona (para el filtro por célula del PM en las prefs). */
+async function personCelula(personId: string): Promise<string | null> {
+  const members = await listMembersGlobalWithPerson()
+  return members.find((m) => m.personId === personId)?.celula ?? null
+}
+
 /** Targets de reuniones: supervisores de la célula de la persona + PM. */
 async function meetingTargets(personId: string): Promise<NotificationTarget[]> {
   const scoped = await cellSupervisorTargets(personId)
@@ -175,6 +182,7 @@ async function meetingTargets(personId: string): Promise<NotificationTarget[]> {
 async function notifyNewMeetings(personId: string, inputs: MeetingInput[], newEventIds: string[]): Promise<void> {
   if (newEventIds.length === 0) return
   const displayName = await personDisplayName(personId)
+  const celula = await personCelula(personId)
   const targets = await meetingTargets(personId)
   for (const input of inputs) {
     if (!newEventIds.includes(input.googleEventId)) continue
@@ -183,7 +191,7 @@ async function notifyNewMeetings(personId: string, inputs: MeetingInput[], newEv
         type: "meeting-new",
         severity: "info",
         uniqueKey: `meeting:new:${personId}:${input.googleEventId}`,
-        metadata: { memberName: displayName, title: input.title, start: input.start },
+        metadata: { memberName: displayName, title: input.title, start: input.start, celula },
         targets,
       })
     } catch {
@@ -205,11 +213,12 @@ export async function detectMeetingsNow(now: Date = new Date()): Promise<number>
   for (const meeting of meetings) {
     try {
       const displayName = await personDisplayName(meeting.personId)
+      const celula = await personCelula(meeting.personId)
       await notify({
         type: "meeting-now",
         severity: "info",
         uniqueKey: `meeting:now:${meeting.personId}:${meeting.googleEventId}`,
-        metadata: { memberName: displayName, title: meeting.title, start: meeting.start },
+        metadata: { memberName: displayName, title: meeting.title, start: meeting.start, celula },
         targets: await meetingTargets(meeting.personId),
       })
       notified += 1

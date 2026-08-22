@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto"
 
 import { mutate, query, queryOne } from "../query"
 import { getDb } from "../connection"
+import type { Client } from "@libsql/client"
 import type { VacationRequestRow, VacationStatus } from "../schema"
 import { vacationStatus, type VacationDerivedStatus } from "@/lib/domain/vacations"
 
@@ -24,6 +25,47 @@ export class VacationConflictError extends Error {
   constructor() {
     super("Alguien de tu célula ya tiene vacaciones en ese período.")
     this.name = "VacationConflictError"
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Transacción write con retry por SQLITE_BUSY
+// ---------------------------------------------------------------------------
+// libsql NO configura busy_timeout por defecto: si dos writers arrancan
+// transaction("write") al mismo tiempo, el segundo falla con
+// "database is locked" en vez de esperar. El retry acotado preserva la
+// semántica de VR-5: el primer INSERT commitea; el reintento del segundo ve
+// el solapamiento en el NOT EXISTS y recibe VacationConflictError.
+const BUSY_MAX_RETRIES = 6
+const BUSY_BASE_DELAY_MS = 20
+
+function isBusyError(error: unknown): boolean {
+  return error instanceof Error && error.message.includes("database is locked")
+}
+
+function busyDelay(attempt: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, BUSY_BASE_DELAY_MS * (attempt + 1)))
+}
+
+async function withWriteTransaction<T>(
+  fn: (tx: Awaited<ReturnType<Client["transaction"]>>) => Promise<T>,
+): Promise<T> {
+  const client = await getDb()
+  for (let attempt = 0; ; attempt++) {
+    let tx: Awaited<ReturnType<Client["transaction"]>> | null = null
+    try {
+      tx = await client.transaction("write")
+      const result = await fn(tx)
+      await tx.commit()
+      return result
+    } catch (error) {
+      if (tx) await tx.rollback().catch(() => {})
+      if (isBusyError(error) && attempt < BUSY_MAX_RETRIES) {
+        await busyDelay(attempt)
+        continue
+      }
+      throw error
+    }
   }
 }
 
@@ -93,9 +135,7 @@ const SELECT_JOINED = `
  * VacationConflictError (rowsAffected === 0 → perdió la carrera).
  */
 export async function insertVacationRequest(input: NewVacationRequest): Promise<VacationRequest> {
-  const client = await getDb()
-  const tx = await client.transaction("write")
-  try {
+  return withWriteTransaction(async (tx) => {
     const id = randomUUID()
     const now = new Date().toISOString()
     const result = await tx.execute({
@@ -124,17 +164,11 @@ export async function insertVacationRequest(input: NewVacationRequest): Promise<
       ],
     })
     if (Number(result.rowsAffected) === 0) {
-      await tx.rollback()
       throw new VacationConflictError()
     }
     const row = await tx.execute({ sql: `${SELECT_JOINED} WHERE v.id = ?`, args: [id] })
-    await tx.commit()
     return toVacationRequest(row.rows[0] as unknown as JoinedRow)
-  } catch (error) {
-    if (error instanceof VacationConflictError) throw error
-    await tx.rollback()
-    throw error
-  }
+  })
 }
 
 /**
@@ -146,9 +180,7 @@ export async function updateVacationRequestDates(
   id: string,
   input: { startDate: string; endDate: string; blocks: number; celula: string },
 ): Promise<VacationRequest> {
-  const client = await getDb()
-  const tx = await client.transaction("write")
-  try {
+  return withWriteTransaction(async (tx) => {
     const now = new Date().toISOString()
     const result = await tx.execute({
       sql: `UPDATE vacation_requests
@@ -176,20 +208,14 @@ export async function updateVacationRequestDates(
     if (Number(result.rowsAffected) === 0) {
       // Distinguir cancelado vs conflicto para el mensaje correcto.
       const existing = await tx.execute({ sql: `${SELECT_JOINED} WHERE v.id = ?`, args: [id] })
-      await tx.rollback()
       const row = existing.rows[0] as unknown as JoinedRow | undefined
       if (!row) throw new Error("Solicitud no encontrada.")
       if (row.cancelled_at) throw new Error("El pedido fue cancelado.")
       throw new VacationConflictError()
     }
     const row = await tx.execute({ sql: `${SELECT_JOINED} WHERE v.id = ?`, args: [id] })
-    await tx.commit()
     return toVacationRequest(row.rows[0] as unknown as JoinedRow)
-  } catch (error) {
-    if (error instanceof VacationConflictError || error instanceof Error && error.message === "Solicitud no encontrada." || error instanceof Error && error.message === "El pedido fue cancelado.") throw error
-    await tx.rollback()
-    throw error
-  }
+  })
 }
 
 export async function cancelVacationRequest(id: string): Promise<VacationRequest | undefined> {

@@ -82,7 +82,8 @@ export default async function VacationsPage() {
               <div>
                 <AppleCardTitle id="vacations-config-heading">Configuración por persona</AppleCardTitle>
                 <AppleCardDescription>
-                  Antigüedad (años) y máximo de bloques (14 o 21 días). Los 3 bloques requieren 2 años de antigüedad.
+                  Antigüedad (años, dato informativo) y máximo de bloques: 2 por defecto (14 días), hasta 3 (21 días)
+                  para los usuarios a los que se los asignes.
                 </AppleCardDescription>
               </div>
             </AppleCardHeader>

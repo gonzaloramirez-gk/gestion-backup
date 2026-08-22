@@ -6,7 +6,7 @@ import { AppleCard, AppleCardDescription, AppleCardTitle } from "@/components/fe
 const RULES = [
   "Cada pedido es de 1 a 3 bloques de 7 días corridos, de lunes a domingo.",
   "El inicio tiene que ser un lunes. Si el lunes es feriado, el bloque arranca el martes (y si lunes y martes son feriados, el miércoles) — el feriado no consume días.",
-  "Los pedidos de 3 bloques (21 días) requieren al menos 2 años de antigüedad.",
+  "El máximo de bloques lo define tu supervisor o el PM en la configuración: 2 por defecto (14 días), hasta 3 (21 días) para quienes los tengan asignados.",
   "Meses habilitados: octubre y diciembre 2026, y enero a agosto 2027 (noviembre 2026 y mayo 2027 están excluidos).",
   "El bloque puede cruzar de mes, pero como máximo 3 días corridos en el mes siguiente.",
   "No puede haber dos personas de la misma célula de vacaciones al mismo tiempo: si un compañero ya tiene el bloque, tu pedido se rechaza.",

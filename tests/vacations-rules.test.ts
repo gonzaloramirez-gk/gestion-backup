@@ -3,9 +3,9 @@
  *
  * 100% offline (dominio puro, sin DB). Cubre: inicio lunes/válido e inválido,
  * corrección por feriado (lun→mar, lun+mar→mié, puente), feriado en medio,
- * spill de mes ≤ 3 / > 3, meses excluidos siempre inválidos, 2 vs 3 bloques,
- * antigüedad para el 3er bloque, solapamiento de célula, preaviso de 30 días
- * y fechas en el pasado.
+ * spill de mes ≤ 3 / > 3, meses excluidos siempre inválidos, máximo de
+ * bloques SOLO por config (max_blocks; seniority informativo, no gatea),
+ * solapamiento de célula, preaviso de 30 días y fechas en el pasado.
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
@@ -121,34 +121,34 @@ describe("VR-2 — corrección por feriado", () => {
   })
 })
 
-describe("VR-3 — duración y antigüedad", () => {
+describe("VR-3 — duración y máximo por configuración (max_blocks)", () => {
   it("configuración default + 2 bloques (14 días) → válido", () => {
     const result = validate({ startDate: "2026-10-05", blocks: 2, config: DEFAULT_CONFIG })
     assert.equal(result.ok, true)
     assert.equal(result.plan?.endDate, "2026-10-18")
   })
 
-  it("máx configurado en 3 → 3 bloques válido (con antigüedad suficiente)", () => {
-    const config: VacationConfig = { seniorityYears: 2, maxBlocks: 3 }
+  it("max_blocks=3 → 3 bloques válido aunque la antigüedad sea 0 (seniority no gatea)", () => {
+    const config: VacationConfig = { seniorityYears: 0, maxBlocks: 3 }
     const result = validate({ startDate: "2026-10-05", blocks: 3, config })
     assert.equal(result.ok, true)
     assert.equal(result.plan?.endDate, "2026-10-25")
   })
 
-  it("máx configurado en 2 → 3 bloques rechazado (too-many-blocks)", () => {
+  it("max_blocks=2 → 3 bloques rechazado (too-many-blocks)", () => {
     const result = validate({ startDate: "2026-10-05", blocks: 3, config: DEFAULT_CONFIG })
     assert.equal(result.ok, false)
     assert.deepEqual(codes(result), ["too-many-blocks"])
   })
 
-  it("3 bloques sin antigüedad (aunque max_blocks = 3) → rechazado", () => {
-    const config: VacationConfig = { seniorityYears: 0, maxBlocks: 3 }
+  it("seniority_years alto NO habilita 3 bloques si max_blocks=2 (dato informativo)", () => {
+    const config: VacationConfig = { seniorityYears: 10, maxBlocks: 2 }
     const result = validate({ startDate: "2026-10-05", blocks: 3, config })
     assert.equal(result.ok, false)
-    assert.deepEqual(codes(result), ["long-block-seniority"])
+    assert.deepEqual(codes(result), ["too-many-blocks"])
   })
 
-  it("2 bloques no requieren antigüedad", () => {
+  it("2 bloques con max_blocks=3 → válido (sin requisito de antigüedad)", () => {
     const config: VacationConfig = { seniorityYears: 0, maxBlocks: 3 }
     const result = validate({ startDate: "2026-10-05", blocks: 2, config })
     assert.equal(result.ok, true)

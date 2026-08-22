@@ -10,10 +10,11 @@
  *  - Bloques de 7 días lun→dom; inicio lunes o día corrido por feriado.
  *  - Lunes feriado → arranca martes (termina lunes siguiente, 7 días);
  *    lunes Y martes feriados → arranca miércoles. Feriado en medio NO corre.
- *  - Duración default 2 bloques (14 días); máx 3 configurable; 3 bloques
- *    requiere antigüedad ≥ 2 años (interpretación documentada en
- *    apply-progress: el escenario "Default" del spec exige 2 bloques válidos
- *    con configuración default, así que la antigüedad gatea solo el 3er bloque).
+ *  - Duración: 2 bloques (14 días) para todos; algunos usuarios tienen 3
+ *    bloques (21 días) porque el PM/supervisor se los asigna vía la config
+ *    (max_blocks, default 2). El máximo sale SOLO de la config por usuario.
+ *    seniority_years es un dato INFORMATIVO editable por supervisor/PM: no
+ *    gatea ni habilita bloques (regla confirmada por el usuario).
  *  - Meses habilitados 2026-10/12 + 2027-01..08 (excl. nov-2026, may-2027);
  *    spill al mes siguiente ≤ 3 días corridos; meses excluidos/no habilitados
  *    SIEMPRE inválidos aunque el spill sea ≤ 3.
@@ -44,7 +45,6 @@ export type VacationIssueCode =
   | "not-enabled-month"
   | "month-spill"
   | "too-many-blocks"
-  | "long-block-seniority"
   | "cell-overlap"
   | "notice-too-short"
   | "start-in-past"
@@ -198,7 +198,9 @@ export function validateVacationRequest(input: {
     )
   }
 
-  // 3. Bloques: 1..3 y dentro del máximo configurado.
+  // 3. Bloques: 1..3 y dentro del máximo configurado por usuario (max_blocks,
+  //    default 2; 3 solo si el PM/supervisor lo asignó en la config).
+  //    seniority_years NO participa: es informativo (regla confirmada).
   if (!Number.isInteger(input.blocks) || input.blocks < 1 || input.blocks > 3) {
     issues.push(error("too-many-blocks", "Cada pedido tiene que ser de 1 a 3 bloques de 7 días."))
   } else if (input.blocks > input.config.maxBlocks) {
@@ -206,13 +208,6 @@ export function validateVacationRequest(input: {
       error(
         "too-many-blocks",
         `El máximo de bloques para tu configuración es ${input.config.maxBlocks} (cada bloque son 7 días).`,
-      ),
-    )
-  } else if (input.blocks === 3 && input.config.seniorityYears < 2) {
-    issues.push(
-      error(
-        "long-block-seniority",
-        "Para pedir 3 bloques (21 días) necesitás al menos 2 años de antigüedad en el equipo.",
       ),
     )
   }

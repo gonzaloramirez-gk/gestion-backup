@@ -1,4 +1,3 @@
-import Link from "next/link"
 import { CalendarDaysIcon, LogOutIcon, LuggageIcon, SunIcon } from "lucide-react"
 
 import { getPersonSession } from "@/lib/auth"

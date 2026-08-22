@@ -5,7 +5,7 @@ import { getPersonSession } from "@/lib/auth"
 import { getPersonById } from "@/lib/db/repos/people"
 import { signOutPersonAction } from "@/lib/actions/person"
 import { toArgHour } from "@/lib/domain/date"
-import { cn } from "@/lib/utils"
+import { MisTareasNav } from "@/components/feature/mis-tareas-nav"
 
 /** "Buenos días / Buenas tardes / Buenas noches" según la hora ART. */
 function greeting(): string {
@@ -31,9 +31,9 @@ export default async function MisTareasLayout({ children }: { children: React.Re
   const displayName = person?.displayName ?? "Usuario"
 
   const navItems = [
-    { href: "/mis-tareas", label: "Tareas del día", icon: CalendarDaysIcon, active: true },
-    { href: "#", label: "Vacaciones", icon: LuggageIcon, active: false, soon: true },
-    { href: "#", label: "Ausencias", icon: SunIcon, active: false, soon: true },
+    { href: "/mis-tareas", label: "Tareas del día", icon: CalendarDaysIcon },
+    { href: "/mis-tareas/vacaciones", label: "Vacaciones", icon: LuggageIcon },
+    { href: "#", label: "Ausencias", icon: SunIcon, soon: true },
   ]
 
   return (
@@ -71,31 +71,7 @@ export default async function MisTareasLayout({ children }: { children: React.Re
       <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-10 px-4 py-8 sm:px-6 md:flex-row">
         {/* Sidebar */}
         <aside className="shrink-0 md:w-52">
-          <nav aria-label="Navegación" className="flex gap-1 overflow-x-auto md:flex-col md:gap-1">
-            {navItems.map((item) => (
-              <Link
-                key={item.label}
-                href={item.href}
-                aria-disabled={item.soon}
-                className={cn(
-                  "flex shrink-0 items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors",
-                  item.active
-                    ? "bg-foreground text-background shadow-sm"
-                    : item.soon
-                      ? "cursor-not-allowed text-muted-foreground/50"
-                      : "text-muted-foreground hover:bg-foreground/5 hover:text-foreground",
-                )}
-              >
-                <item.icon className="size-4" aria-hidden />
-                {item.label}
-                {item.soon ? (
-                  <span className="ml-auto rounded-full bg-foreground/5 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                    Pronto
-                  </span>
-                ) : null}
-              </Link>
-            ))}
-          </nav>
+          <MisTareasNav items={navItems} />
         </aside>
 
         {/* Main content — separated from the sidebar */}

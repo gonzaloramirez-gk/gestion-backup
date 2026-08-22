@@ -90,15 +90,23 @@ function meetingDateTime(iso: string): string {
  * Resource-timeline leave calendar: members as rows, days of the month as
  * columns, and each absence as a continuous bar across its date range. Las
  * reuniones de Google Calendar se muestran como lanes azules por día.
+ *
+ * `barMeta` (opcional) permite re-mapear el estilo/label de cada barra sin
+ * tocar los call sites existentes (usado por vacation-cell-calendar para
+ * pintar por estado de aprobación). `hideLegend` oculta la leyenda.
  */
 export function LeaveTimeline({
   entries,
   members,
   meetingsByMember,
+  barMeta,
+  hideLegend = false,
 }: {
   entries: TimeOffEntry[]
   members: Member[]
   meetingsByMember?: Map<string, Meeting[]>
+  barMeta?: (entry: TimeOffEntry) => { label: string; bar: string; dot: string }
+  hideLegend?: boolean
 }) {
   const [month, setMonth] = useState(() => {
     const now = new Date()
@@ -296,7 +304,7 @@ export function LeaveTimeline({
 
                   {/* Leave bars */}
                   {visible.map(({ entry, startDay, endDay }, lane) => {
-                    const meta = TYPE_META[entry.type]
+                    const meta = barMeta ? barMeta(entry) : TYPE_META[entry.type]
                     const pending = entry.status === "pending"
                     return (
                       <div
@@ -353,25 +361,27 @@ export function LeaveTimeline({
       </div>
 
       {/* Legend */}
-      <ul className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
-        {Object.entries(TYPE_META).map(([type, meta]) => (
-          <li key={type} className="flex items-center gap-1.5">
-            <span className={cn("size-2 rounded-full", meta.dot)} aria-hidden />
-            {meta.label}
+      {hideLegend ? null : (
+        <ul className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
+          {Object.entries(TYPE_META).map(([type, meta]) => (
+            <li key={type} className="flex items-center gap-1.5">
+              <span className={cn("size-2 rounded-full", meta.dot)} aria-hidden />
+              {meta.label}
+            </li>
+          ))}
+          <li className="flex items-center gap-1.5">
+            <span
+              className="size-2 rounded-sm border border-dashed border-ok-amber bg-ok-amber/10"
+              aria-hidden
+            />
+            Pendiente de aprobación
           </li>
-        ))}
-        <li className="flex items-center gap-1.5">
-          <span
-            className="size-2 rounded-sm border border-dashed border-ok-amber bg-ok-amber/10"
-            aria-hidden
-          />
-          Pendiente de aprobación
-        </li>
-        <li className="flex items-center gap-1.5">
-          <span className={cn("size-2 rounded-full", MEETING_DOT)} aria-hidden />
-          Reunión (Google Calendar)
-        </li>
-      </ul>
+          <li className="flex items-center gap-1.5">
+            <span className={cn("size-2 rounded-full", MEETING_DOT)} aria-hidden />
+            Reunión (Google Calendar)
+          </li>
+        </ul>
+      )}
 
       {/* Modal: detalle de la reunión */}
       <Dialog open={selectedMeeting !== null} onOpenChange={(open) => !open && setSelectedMeeting(null)}>

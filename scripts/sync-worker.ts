@@ -23,7 +23,8 @@
  */
 import { rolloverDailyGoals, syncAllTaskSheets } from "../lib/services/task-sheets"
 import { detectMeetingsNow, refreshAllMeetings } from "../lib/services/google-meetings"
-import { isWorkDay, isWorkTime, toArgHour } from "../lib/domain/date"
+import { refreshHolidaysIfStale } from "../lib/services/holidays"
+import { isWorkDay, isWorkTime, toArgDate, toArgHour } from "../lib/domain/date"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
 const ONCE = process.argv.includes("--once")
@@ -99,6 +100,23 @@ async function runMeetingRefreshIfDue(now: Date): Promise<void> {
   log(`meetings: ${refreshed} personas, ${linked} con datos (${Date.now() - started}ms)`)
 }
 
+let lastHolidayRefreshDay = ""
+
+/**
+ * Cache de feriados: 1x/día ART (el chequeo del meta es barato; el refresh
+ * real descarga 2026/2027 + overrides). Best-effort: la API puede fallar y
+ * el service degrada a fallback sin error (VR-6).
+ */
+async function runHolidayRefreshIfDue(now: Date): Promise<void> {
+  const todayArt = toArgDate(now.toISOString())
+  if (lastHolidayRefreshDay === todayArt) return
+  lastHolidayRefreshDay = todayArt
+
+  const started = Date.now()
+  const { fetched, source } = await refreshHolidaysIfStale()
+  if (fetched) log(`holidays: refresh desde ${source} (${Date.now() - started}ms)`)
+}
+
 async function tick(): Promise<void> {
   try {
     await runSync()
@@ -124,6 +142,11 @@ async function tick(): Promise<void> {
     if (notified > 0) log(`meetings: ${notified} "en reunión" notificadas`)
   } catch (error) {
     log("meetings-now ERROR:", error instanceof Error ? error.message : error)
+  }
+  try {
+    await runHolidayRefreshIfDue(new Date())
+  } catch (error) {
+    log("holidays ERROR:", error instanceof Error ? error.message : error)
   }
 }
 

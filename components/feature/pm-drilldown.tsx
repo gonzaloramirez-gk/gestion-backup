@@ -9,6 +9,7 @@ import {
   ExternalLinkIcon,
   FingerprintIcon,
   LayoutGridIcon,
+  LuggageIcon,
   MessageSquareTextIcon,
   RefreshCwIcon,
   TargetIcon,
@@ -22,6 +23,8 @@ import { StarRating } from "@/components/feature/star-rating"
 import { StatusBadge } from "@/components/feature/status-badge"
 import { TaskGoalList } from "@/components/feature/task-goal-list"
 import { TiptapView } from "@/components/feature/tiptap-view"
+import { VacationApprovals } from "@/components/feature/vacation-approvals"
+import { VacationConfigForm } from "@/components/feature/vacation-config-form"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -36,6 +39,7 @@ import type {
   TimeOffType,
   User,
 } from "@/lib/domain"
+import type { VacationRequest, VacationUserConfig } from "@/lib/services/vacations"
 import { addDays, isISODate, todayISO } from "@/lib/domain/date"
 import type { MemberTrackingSummary } from "@/lib/services/tracking"
 import type { TaskGoalView } from "@/lib/services/task-sheets"
@@ -58,6 +62,7 @@ const TABS = [
   { id: "members", label: "Miembros", icon: UsersIcon },
   { id: "tracking", label: "Seguimientos", icon: MessageSquareTextIcon },
   { id: "calendar", label: "Calendario", icon: CalendarDaysIcon },
+  { id: "vacations", label: "Vacaciones", icon: LuggageIcon },
   { id: "attendance", label: "Asistencias", icon: FingerprintIcon },
   { id: "boards", label: "Pizarras", icon: LayoutGridIcon },
   { id: "goals", label: "Objetivos", icon: TargetIcon },
@@ -75,6 +80,10 @@ type PmDrilldownProps = {
   boards: Board[]
   /** Tareas del supervisor con planilla vinculada + sus objetivos (read-only). */
   taskGoals: Array<{ task: Task; views: TaskGoalView[] }>
+  /** Solicitudes de vacaciones de la célula (tab Vacaciones). */
+  vacations: VacationRequest[]
+  /** Config de vacaciones por member (tab Vacaciones). */
+  vacationConfigs: Record<string, VacationUserConfig>
 }
 
 function formatShortDate(dateISO: string): string {
@@ -136,6 +145,8 @@ export function PmDrilldown({
   attendanceToday,
   boards,
   taskGoals,
+  vacations,
+  vacationConfigs,
 }: PmDrilldownProps) {
   const [tab, setTab] = useState<TabId>("members")
   // Tab Seguimientos: filtro por miembro ("all" = todos, agrupados).
@@ -471,6 +482,59 @@ export function PmDrilldown({
             </ul>
           )}
         </AppleCard>
+      ) : null}
+
+      {tab === "vacations" ? (
+        <div className="space-y-4">
+          <AppleCard>
+            <AppleCardHeader>
+              <div>
+                <AppleCardTitle>Pedidos de vacaciones</AppleCardTitle>
+                <AppleCardDescription>
+                  Aprobación de PM: con la del supervisor, el pedido queda aprobado del todo.
+                </AppleCardDescription>
+              </div>
+            </AppleCardHeader>
+            <VacationApprovals requests={vacations} variant="pm" />
+          </AppleCard>
+
+          <AppleCard>
+            <AppleCardHeader>
+              <div>
+                <AppleCardTitle>Configuración por persona</AppleCardTitle>
+                <AppleCardDescription>
+                  Antigüedad y máximo de bloques (14 o 21 días) — la PM también puede editarlos.
+                </AppleCardDescription>
+              </div>
+            </AppleCardHeader>
+            {summaries.length === 0 ? (
+              <EmptyNote text="Este supervisor no tiene miembros." />
+            ) : (
+              <ul className="divide-y divide-foreground/5">
+                {summaries.map((summary) => {
+                  const config = vacationConfigs[summary.member.id]
+                  if (!config) return null
+                  return (
+                    <li
+                      key={summary.member.id}
+                      className="flex flex-wrap items-center justify-between gap-3 px-2 py-3 sm:px-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-foreground">{summary.member.name}</p>
+                        <p className="truncate text-xs text-muted-foreground">{summary.member.role}</p>
+                      </div>
+                      <VacationConfigForm
+                        memberId={summary.member.id}
+                        memberName={summary.member.name}
+                        config={config}
+                      />
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </AppleCard>
+        </div>
       ) : null}
 
       {tab === "attendance" ? (

@@ -11,6 +11,7 @@ import {
   LayoutGridIcon,
   ListChecksIcon,
   LogOutIcon,
+  LuggageIcon,
   MessageSquareTextIcon,
   TargetIcon,
   UserIcon,
@@ -32,6 +33,7 @@ const NAV_ITEMS = [
   { href: "/tracking", label: "Seguimiento", icon: MessageSquareTextIcon },
   { href: "/boards", label: "Pizarras", icon: LayoutGridIcon },
   { href: "/calendar", label: "Calendario", icon: CalendarDaysIcon },
+  { href: "/vacations", label: "Vacaciones", icon: LuggageIcon },
   { href: "/analytics", label: "Analíticas", icon: BarChart3Icon },
   { href: "/goals", label: "Objetivos", icon: TargetIcon },
 ] as const

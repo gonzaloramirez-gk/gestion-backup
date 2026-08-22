@@ -10,6 +10,7 @@ import { getAttendanceByDate } from "@/lib/services/attendance"
 import { getBoards } from "@/lib/services/boards"
 import { getAllTasks } from "@/lib/services/tasks"
 import { getTaskGoalViews } from "@/lib/services/task-sheets"
+import { getVacationConfig, listVacationsByCelula } from "@/lib/services/vacations"
 import type { TaskGoalView } from "@/lib/services/task-sheets"
 import { todayISO } from "@/lib/domain/date"
 
@@ -37,15 +38,22 @@ export default async function PmSupervisorPage({ params }: Props) {
   if (!supervisor || supervisor.role !== "supervisor") notFound()
 
   const members = await getMembers(userId)
-  const [summaries, metrics, timeOff, attendanceToday, boards, allTasks, goalViews] = await Promise.all([
-    getMemberTrackingSummaries(userId, members),
-    getTrackingMetrics(userId),
-    listAllTimeOff(userId),
-    getAttendanceByDate(userId, todayISO()),
-    getBoards(userId),
-    getAllTasks(),
-    getTaskGoalViews(userId),
-  ])
+  const [summaries, metrics, timeOff, attendanceToday, boards, allTasks, goalViews, vacations, vacationConfigs] =
+    await Promise.all([
+      getMemberTrackingSummaries(userId, members),
+      getTrackingMetrics(userId),
+      listAllTimeOff(userId),
+      getAttendanceByDate(userId, todayISO()),
+      getBoards(userId),
+      getAllTasks(),
+      getTaskGoalViews(userId),
+      // Vacaciones: el dominio de la célula usa users.celula del owner
+      // (fallback: el id del owner, D9).
+      listVacationsByCelula(supervisor.celula ?? userId),
+      Promise.all(
+        members.map(async (member) => [member.id, await getVacationConfig(member.id)] as const),
+      ).then((entries) => Object.fromEntries(entries)),
+    ])
 
   // Tareas centrales: el drilldown muestra las que CREÓ este supervisor
   // (created_by = audit), con sus objetivos agrupados por tarea (payload
@@ -71,6 +79,8 @@ export default async function PmSupervisorPage({ params }: Props) {
       attendanceToday={attendanceToday}
       boards={boards}
       taskGoals={taskGoals}
+      vacations={vacations}
+      vacationConfigs={vacationConfigs}
     />
   )
 }

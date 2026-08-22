@@ -193,6 +193,9 @@ export const NOTIFICATION_TYPES = [
   "sync-error",
   "meeting-new",
   "meeting-now",
+  "vacation-requested",
+  "vacation-approved",
+  "vacation-rejected",
 ] as const
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number]
 
@@ -364,4 +367,41 @@ export type MeetingRow = {
   status: string
   created_at: string
   updated_at: string
+}
+
+export const VACATION_STATUSES = ["pending", "approved", "rejected"] as const
+export type VacationStatus = (typeof VACATION_STATUSES)[number]
+
+/** Solicitud de vacaciones (migration 039) — doble aprobación por columnas. */
+export type VacationRequestRow = {
+  id: string
+  user_id: string
+  member_id: string
+  celula: string
+  start_date: string
+  end_date: string
+  blocks: number
+  status_supervisor: VacationStatus
+  status_pm: VacationStatus
+  rejection_reason: string | null
+  cancelled_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** Config por usuario (migration 040) — antigüedad y máx de bloques. */
+export type VacationUserConfigRow = {
+  member_id: string
+  seniority_years: number
+  max_blocks: number
+  updated_by: string
+  updated_at: string
+}
+
+/** Feriado cacheado (migration 041) — api | override | fallback. */
+export type HolidayRow = {
+  date: string
+  name: string
+  type: string
+  source: "api" | "override" | "fallback"
 }

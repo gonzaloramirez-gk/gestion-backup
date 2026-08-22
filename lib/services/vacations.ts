@@ -1,0 +1,342 @@
+/**
+ * Vacation use cases (VR-1..VR-10) — orquesta domain puro + repos.
+ *
+ * - Persona: request/edit/cancel con ownership por member (D1), reglas del
+ *   rules engine SIEMPRE server-side, guard de 30 días (VR-9, todayISO ART).
+ * - Supervisor de célula: approve/reject — el primero cuenta, el resto no-op
+ *   (VR-7); autorización por users.celula === request.celula (D9), con
+ *   fallback al owner del member cuando la célula es NULL (caso legacy).
+ * - PM: approve/reject con role check (requirePm en la action).
+ * - La race condition de célula la resuelve el repo (INSERT condicional en
+ *   transaction "write"); acá solo está el pre-check de UX (D6).
+ */
+import { cache } from "react"
+
+import type { VacationRequest } from "@/lib/db/repos/vacations"
+import {
+  cancelVacationRequest as cancelRepo,
+  getVacationRequest,
+  insertVacationRequest,
+  listVacationsByCelula as listByCelulaRepo,
+  listVacationsByMember as listByMemberRepo,
+  setVacationApproval,
+  updateVacationRequestDates,
+  VacationConflictError,
+} from "@/lib/db/repos/vacations"
+import { getVacationUserConfig, upsertVacationUserConfig, type VacationUserConfig } from "@/lib/db/repos/vacation-config"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { getUserById, listSupervisorsByCelula } from "@/lib/db/repos/users"
+import { getHolidaysSet } from "@/lib/services/holidays"
+import { validateVacationRequest, noticeIssue } from "@/lib/domain/vacations"
+import { todayISO } from "@/lib/domain/date"
+import { notifyVacationApproved, notifyVacationRejected, notifyVacationRequested } from "@/lib/services/notifications"
+
+const memoByCelula = cache((celula: string) => listByCelulaRepo(celula))
+const memoByMember = cache((memberId: string) => listByMemberRepo(memberId))
+const memoConfig = cache((memberId: string) => getVacationUserConfig(memberId))
+
+export { VacationConflictError }
+export type { VacationRequest }
+export type { VacationUserConfig }
+
+/** Config del usuario con defaults (fila ausente → default de la migración). */
+export async function getVacationConfig(memberId: string): Promise<VacationUserConfig> {
+  return memoConfig(memberId)
+}
+
+/** Member de la persona (id + célula del owner), o undefined si no le pertenece. */
+async function memberOfPerson(personId: string, memberId: string) {
+  const members = await listMembersGlobalWithPerson()
+  const member = members.find((m) => m.id === memberId && m.personId === personId)
+  return member ?? undefined
+}
+
+/** Rango de solicitudes ACTIVAS de la célula (para el pre-check de overlap). */
+async function activeCellRanges(celula: string, excludeId?: string) {
+  const requests = await listByCelulaRepo(celula)
+  return requests
+    .filter((request) => !request.cancelledAt && request.id !== excludeId)
+    .map((request) => ({ start: request.startDate, end: request.endDate }))
+}
+
+/**
+ * Solicitud nueva. `startDate` es el LUNES ANCLA que eligió la persona; el
+ * rules engine aplica la corrección por feriado y el repo persiste el plan
+ * corregido (VR-2).
+ */
+export async function requestVacation(
+  personId: string,
+  input: { memberId: string; startDate: string; blocks: number },
+): Promise<VacationRequest> {
+  const member = await memberOfPerson(personId, input.memberId)
+  if (!member) throw new Error("No estás vinculado a este miembro.")
+
+  const celula = member.celula ?? member.userId
+  const config = await getVacationConfig(input.memberId)
+  const today = todayISO()
+  const [holidays, cellRanges] = await Promise.all([
+    getHolidaysSet(input.startDate, "2027-12-31"),
+    activeCellRanges(celula),
+  ])
+
+  const validation = validateVacationRequest({
+    startDate: input.startDate,
+    blocks: input.blocks,
+    config,
+    cellRanges,
+    holidays,
+    today,
+  })
+  if (!validation.ok || !validation.plan) {
+    const first = validation.issues.find((issue) => issue.severity === "error")
+    throw new Error(first?.message ?? "La solicitud no cumple las reglas de vacaciones.")
+  }
+
+  const request = await insertVacationRequest({
+    userId: member.userId,
+    memberId: input.memberId,
+    celula,
+    startDate: validation.plan.startDate,
+    endDate: validation.plan.endDate,
+    blocks: input.blocks,
+  })
+  await notifyVacationRequested({
+    requestId: request.id,
+    celula,
+    ownerUserId: member.userId,
+    memberName: request.memberName ?? member.name,
+    startDate: request.startDate,
+    endDate: request.endDate,
+  })
+  return request
+}
+
+/**
+ * Edición (D10): cambia fechas/bloques y resetea AMBAS aprobaciones a pending
+ * (re-aprobación). Guard de 30 días contra el inicio ACTUAL del pedido (VR-9).
+ */
+export async function editVacation(
+  personId: string,
+  requestId: string,
+  input: { startDate: string; blocks: number },
+): Promise<VacationRequest> {
+  const request = await getVacationRequest(requestId)
+  if (!request) throw new Error("Solicitud no encontrada.")
+  const member = await memberOfPerson(personId, request.memberId)
+  if (!member) throw new Error("Solo podés editar tus propios pedidos.")
+  if (request.cancelledAt) throw new Error("El pedido fue cancelado.")
+
+  const today = todayISO()
+  const notice = noticeIssue(today, request.startDate)
+  if (notice) throw new Error(notice.message)
+
+  const config = await getVacationConfig(request.memberId)
+  const [holidays, cellRanges] = await Promise.all([
+    getHolidaysSet(input.startDate, "2027-12-31"),
+    activeCellRanges(request.celula, requestId),
+  ])
+  const validation = validateVacationRequest({
+    startDate: input.startDate,
+    blocks: input.blocks,
+    config,
+    cellRanges,
+    holidays,
+    today,
+  })
+  if (!validation.ok || !validation.plan) {
+    const first = validation.issues.find((issue) => issue.severity === "error")
+    throw new Error(first?.message ?? "La solicitud no cumple las reglas de vacaciones.")
+  }
+
+  const updated = await updateVacationRequestDates(requestId, {
+    startDate: validation.plan.startDate,
+    endDate: validation.plan.endDate,
+    blocks: input.blocks,
+    celula: request.celula,
+  })
+  await notifyVacationRequested({
+    requestId: updated.id,
+    celula: updated.celula,
+    ownerUserId: member.userId,
+    memberName: updated.memberName ?? member.name,
+    startDate: updated.startDate,
+    endDate: updated.endDate,
+    edited: true,
+  })
+  return updated
+}
+
+/** Cancelación (VR-9): setea cancelled_at; sale del bloqueo de célula. */
+export async function cancelVacation(personId: string, requestId: string): Promise<void> {
+  const request = await getVacationRequest(requestId)
+  if (!request) throw new Error("Solicitud no encontrada.")
+  const member = await memberOfPerson(personId, request.memberId)
+  if (!member) throw new Error("Solo podés cancelar tus propios pedidos.")
+  if (request.cancelledAt) return // idempotente
+
+  const today = todayISO()
+  const notice = noticeIssue(today, request.startDate)
+  if (notice) throw new Error(notice.message)
+
+  const cancelled = await cancelRepo(requestId)
+  if (!cancelled) throw new Error("Solicitud no encontrada.")
+}
+
+/** Autorización de supervisor de célula (D9). */
+async function assertSupervisorCanAct(userId: string, request: VacationRequest): Promise<void> {
+  const user = await getUserById(userId)
+  if (!user || user.role !== "supervisor") throw new Error("No autorizado.")
+  const isOwnerFallback = request.celula === user.id
+  const isSameCell = user.celula !== null && user.celula === request.celula
+  if (!isSameCell && !isOwnerFallback) throw new Error("No autorizado.")
+}
+
+/** Primer supervisor que aprueba cuenta; el resto es no-op (VR-7). */
+export async function approveVacationSupervisor(userId: string, requestId: string): Promise<VacationRequest> {
+  const request = await getVacationRequest(requestId)
+  if (!request) throw new Error("Solicitud no encontrada.")
+  if (request.cancelledAt) throw new Error("El pedido fue cancelado.")
+  await assertSupervisorCanAct(userId, request)
+
+  if (request.statusSupervisor === "approved") return request // no-op: ya decidió otro
+  if (request.statusSupervisor === "rejected") throw new Error("El pedido ya fue rechazado por el supervisor.")
+
+  const updated = await setVacationApproval(requestId, "status_supervisor", "approved", null)
+  if (!updated) throw new Error("Solicitud no encontrada.")
+  if (updated.status === "approved") {
+    await notifyVacationApproved({
+      requestId: updated.id,
+      celula: updated.celula,
+      ownerUserId: request.userId,
+      memberName: updated.memberName ?? "Miembro",
+      startDate: updated.startDate,
+      endDate: updated.endDate,
+    })
+  }
+  return updated
+}
+
+export async function rejectVacationSupervisor(
+  userId: string,
+  requestId: string,
+  reason?: string,
+): Promise<VacationRequest> {
+  const request = await getVacationRequest(requestId)
+  if (!request) throw new Error("Solicitud no encontrada.")
+  if (request.cancelledAt) throw new Error("El pedido fue cancelado.")
+  await assertSupervisorCanAct(userId, request)
+
+  if (request.statusSupervisor !== "pending") throw new Error("El pedido ya no está pendiente de aprobación.")
+
+  const updated = await setVacationApproval(requestId, "status_supervisor", "rejected", reason ?? null)
+  if (!updated) throw new Error("Solicitud no encontrada.")
+  await notifyVacationRejected({
+    requestId: updated.id,
+    celula: updated.celula,
+    ownerUserId: request.userId,
+    memberName: updated.memberName ?? "Miembro",
+    startDate: updated.startDate,
+    endDate: updated.endDate,
+    reason: reason ?? undefined,
+  })
+  return updated
+}
+
+export async function approveVacationPm(userId: string, requestId: string): Promise<VacationRequest> {
+  const user = await getUserById(userId)
+  if (!user || user.role !== "pm") throw new Error("No autorizado.")
+
+  const request = await getVacationRequest(requestId)
+  if (!request) throw new Error("Solicitud no encontrada.")
+  if (request.cancelledAt) throw new Error("El pedido fue cancelado.")
+  if (request.statusPm === "approved") return request // no-op
+  if (request.statusPm === "rejected") throw new Error("El pedido ya fue rechazado por la PM.")
+
+  const updated = await setVacationApproval(requestId, "status_pm", "approved", null)
+  if (!updated) throw new Error("Solicitud no encontrada.")
+  if (updated.status === "approved") {
+    await notifyVacationApproved({
+      requestId: updated.id,
+      celula: updated.celula,
+      ownerUserId: request.userId,
+      memberName: updated.memberName ?? "Miembro",
+      startDate: updated.startDate,
+      endDate: updated.endDate,
+    })
+  }
+  return updated
+}
+
+export async function rejectVacationPm(userId: string, requestId: string, reason?: string): Promise<VacationRequest> {
+  const user = await getUserById(userId)
+  if (!user || user.role !== "pm") throw new Error("No autorizado.")
+
+  const request = await getVacationRequest(requestId)
+  if (!request) throw new Error("Solicitud no encontrada.")
+  if (request.cancelledAt) throw new Error("El pedido fue cancelado.")
+  if (request.statusPm !== "pending") throw new Error("El pedido ya no está pendiente de aprobación.")
+
+  const updated = await setVacationApproval(requestId, "status_pm", "rejected", reason ?? null)
+  if (!updated) throw new Error("Solicitud no encontrada.")
+  await notifyVacationRejected({
+    requestId: updated.id,
+    celula: updated.celula,
+    ownerUserId: request.userId,
+    memberName: updated.memberName ?? "Miembro",
+    startDate: updated.startDate,
+    endDate: updated.endDate,
+    reason: reason ?? undefined,
+  })
+  return updated
+}
+
+/** Solicitudes de una célula (vistas supervisor/PM y calendario de célula). */
+export async function listVacationsByCelula(celula: string): Promise<VacationRequest[]> {
+  return memoByCelula(celula)
+}
+
+/** Solicitudes propias de un member (vista persona). */
+export async function listVacationsByMember(memberId: string): Promise<VacationRequest[]> {
+  return memoByMember(memberId)
+}
+
+/** Members de una persona (para la vista /mis-tareas/vacaciones). */
+export async function listMembersForPerson(personId: string) {
+  const members = await listMembersGlobalWithPerson()
+  return members.filter((member) => member.personId === personId)
+}
+
+/** Célula de un member (users.celula del owner, fallback: owner id). */
+export async function celulaOfMember(memberId: string): Promise<string> {
+  const members = await listMembersGlobalWithPerson()
+  const member = members.find((m) => m.id === memberId)
+  if (!member) throw new Error("Miembro no encontrado.")
+  return member.celula ?? member.userId
+}
+
+/** Supervisores de una célula (para la UI de aprobación supervisor). */
+export async function supervisorsOfCelula(celula: string): Promise<Array<{ id: string; username: string }>> {
+  const supervisors = await listSupervisorsByCelula(celula)
+  return supervisors.map((user) => ({ id: user.id, username: user.username }))
+}
+
+/** Actualiza config (antigüedad/máx bloques) — supervisor del member o PM. */
+export async function updateVacationConfig(
+  actorId: string,
+  memberId: string,
+  input: { seniorityYears: number; maxBlocks: number },
+): Promise<VacationUserConfig> {
+  const actor = await getUserById(actorId)
+  if (!actor) throw new Error("No autenticado.")
+  const members = await listMembersGlobalWithPerson()
+  const member = members.find((m) => m.id === memberId)
+  if (!member) throw new Error("Miembro no encontrado.")
+
+  const isPm = actor.role === "pm"
+  const isOwner = member.userId === actorId
+  if (!isPm && !isOwner) throw new Error("No autorizado.")
+
+  const seniorityYears = Math.max(0, Math.trunc(Number(input.seniorityYears) || 0))
+  const maxBlocks = Math.min(3, Math.max(2, Math.trunc(Number(input.maxBlocks) || 2)))
+  return upsertVacationUserConfig(memberId, { seniorityYears, maxBlocks, updatedBy: actorId })
+}

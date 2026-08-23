@@ -6,8 +6,12 @@
  * la misma célula). SQLite serializa los writers (transaction "write").
  *
  * Patrón tests/meetings-*: DB SQLite temp-file con migraciones reales.
+ * Optimización: UN solo boot de la DB por archivo + wipe con retry BUSY entre
+ * tests — el boot completo por test hacía a este archivo el más lento de la
+ * suite (y los archivos DB-pesados sufren kills intermitentes del entorno
+ * bajo carga paralela, ver backfill-people/google-oauth).
  */
-import { beforeEach, describe, it } from "node:test"
+import { before, beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import type { Client } from "@libsql/client"
 
@@ -25,12 +29,46 @@ import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
 
-beforeEach(async () => {
+const WIPE_STATEMENTS = [
+  "DELETE FROM vacation_blocks",
+  "DELETE FROM vacation_requests",
+  "DELETE FROM notifications",
+  "DELETE FROM members",
+  "DELETE FROM people",
+]
+
+/**
+ * Wipe con retry por SQLITE_BUSY: el client abre una conexión nueva por cada
+ * transaction() y la conexión previa puede tardar en liberar el lock del
+ * archivo → el DELETE siguiente falla BUSY. Reintento acotado lo absorbe.
+ */
+async function wipeDb(): Promise<void> {
+  for (const sql of WIPE_STATEMENTS) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await db.execute({ sql })
+        break
+      } catch (error) {
+        const busy = error instanceof Error && error.message.includes("database is locked")
+        if (busy && attempt < 20) {
+          await new Promise((resolve) => setTimeout(resolve, 25))
+          continue
+        }
+        throw error
+      }
+    }
+  }
+}
+
+/** Boot único de la DB + cache de feriados "fresco" (sin red). */
+before(async () => {
   await resetDb()
   db = await testDb()
-  // Cache de feriados "fresco" para que el service no toque la red.
   await setHolidayMeta("last_fetch", new Date().toISOString().slice(0, 10))
 })
+
+/** Deja users (gonza/admin) y vuelve las tablas a cero entre tests. */
+beforeEach(wipeDb)
 
 async function seedCell(celula: string, memberIds: string[]): Promise<void> {
   await db.execute({

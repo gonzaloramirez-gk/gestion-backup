@@ -2,9 +2,9 @@
 
 /**
  * Calendario de vacaciones de la célula (VR-8): reutiliza LeaveTimeline
- * mapeando las solicitudes a entradas tipo time-off y pintando cada barra
- * por estado de aprobación (barMeta). Solo ve SU célula (el server page ya
- * filtra); acá no hay datos de otras células.
+ * mapeando CADA BLOQUE de cada solicitud a una entrada tipo time-off (un
+ * pedido multi-bloque pinta N barras) y coloreando por estado de aprobación
+ * (barMeta). Solo ve SU célula (el server page ya filtra).
  */
 import { useMemo } from "react"
 
@@ -14,16 +14,9 @@ import type { VacationRequest } from "@/lib/services/vacations"
 import type { Member, TimeOffEntry } from "@/lib/domain"
 import type { VacationDerivedStatus } from "@/lib/domain/vacations"
 
-function toEntry(request: VacationRequest): TimeOffEntry {
-  return {
-    id: request.id,
-    memberId: request.memberId,
-    startDate: request.startDate,
-    endDate: request.endDate,
-    type: "vacation",
-    status: request.status === "pending" ? "pending" : "approved",
-    createdAt: request.createdAt,
-  }
+/** Id único por bloque dentro del pedido (para el barMeta). */
+function entryId(requestId: string, blockStart: string): string {
+  return `${requestId}:${blockStart}`
 }
 
 export type VacationCellCalendarProps = {
@@ -34,10 +27,27 @@ export type VacationCellCalendarProps = {
 }
 
 export function VacationCellCalendar({ requests, members }: VacationCellCalendarProps) {
-  const entries = useMemo(
-    () => requests.filter((request) => request.status !== "cancelled").map(toEntry),
-    [requests],
-  )
+  const { entries, statusByEntryId } = useMemo(() => {
+    const entries: TimeOffEntry[] = []
+    const statusByEntryId = new Map<string, VacationDerivedStatus>()
+    for (const request of requests) {
+      if (request.status === "cancelled") continue
+      for (const block of request.blocks) {
+        const id = entryId(request.id, block.startDate)
+        entries.push({
+          id,
+          memberId: request.memberId,
+          startDate: block.startDate,
+          endDate: block.endDate,
+          type: "vacation",
+          status: request.status === "pending" ? "pending" : "approved",
+          createdAt: request.createdAt,
+        })
+        statusByEntryId.set(id, request.status)
+      }
+    }
+    return { entries, statusByEntryId }
+  }, [requests])
 
   return (
     <LeaveTimeline
@@ -45,8 +55,7 @@ export function VacationCellCalendar({ requests, members }: VacationCellCalendar
       members={members}
       hideLegend
       barMeta={(entry) => {
-        const source = requests.find((request) => request.id === entry.id)
-        const status: VacationDerivedStatus = source?.status ?? "pending"
+        const status = statusByEntryId.get(entry.id) ?? "pending"
         const meta = VACATION_STATUS_META[status]
         return { label: "Vacaciones", bar: meta.bar, dot: meta.dot }
       }}

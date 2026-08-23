@@ -88,13 +88,20 @@ export function VacationApprovals({ requests, variant = "supervisor" }: Vacation
         <li key={request.id} className="px-2 py-3 sm:px-3">
           <div className="flex flex-wrap items-center gap-2">
             <p className="text-sm font-semibold text-foreground">{request.memberName ?? "Miembro eliminado"}</p>
-            <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-xs text-muted-foreground">
-              {formatShort(request.startDate)} → {formatShort(request.endDate)}
-            </span>
             <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-[11px] text-muted-foreground">
-              {request.blocks} {request.blocks === 1 ? "bloque" : "bloques"}
+              {request.blocks.length} {request.blocks.length === 1 ? "bloque" : "bloques"}
             </span>
           </div>
+          <ul className="mt-1 space-y-1">
+            {request.blocks.map((block, index) => (
+              <li key={block.startDate} className="text-sm text-muted-foreground">
+                {request.blocks.length > 1 ? `Bloque ${index + 1}: ` : ""}
+                <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-xs text-foreground">
+                  {formatShort(block.startDate)} → {formatShort(block.endDate)}
+                </span>
+              </li>
+            ))}
+          </ul>
           <p className="mt-1 text-xs text-muted-foreground">{stageLabel(request)}</p>
 
           <div className="mt-2 flex flex-wrap items-center gap-1.5">

@@ -4,13 +4,13 @@
 import { AppleCard, AppleCardDescription, AppleCardTitle } from "@/components/feature/card"
 
 const RULES = [
-  "Cada pedido es de 1 a 3 bloques de 7 días corridos, de lunes a domingo.",
-  "El inicio tiene que ser un lunes. Si el lunes es feriado, el bloque arranca el martes (y si lunes y martes son feriados, el miércoles) — el feriado no consume días.",
+  "Cada pedido tiene de 1 a 3 bloques de 7 días (lun→dom), CONSECUTIVOS (semanas seguidas) o SALTEADOS (distintas semanas o meses).",
+  "Cada bloque tiene que empezar un lunes. Si el lunes es feriado, el bloque arranca el martes (y si lunes y martes son feriados, el miércoles) — el feriado no consume días.",
   "El máximo de bloques lo define tu supervisor o el PM en la configuración: 2 por defecto (14 días), hasta 3 (21 días) para quienes los tengan asignados.",
   "Meses habilitados: octubre y diciembre 2026, y enero a agosto 2027 (noviembre 2026 y mayo 2027 están excluidos).",
-  "El bloque puede cruzar de mes, pero como máximo 3 días corridos en el mes siguiente.",
-  "No puede haber dos personas de la misma célula de vacaciones al mismo tiempo: si un compañero ya tiene el bloque, tu pedido se rechaza.",
-  "Podés editar o cancelar tu pedido (incluso aprobado) siempre que falten al menos 30 días al inicio.",
+  "Cada bloque puede cruzar de mes, pero como máximo 3 días corridos en el mes siguiente.",
+  "No puede haber dos personas de la misma célula de vacaciones al mismo tiempo: si un compañero ya tiene una semana pedida, tu bloque se rechaza.",
+  "Podés editar o cancelar tu pedido (incluso aprobado) siempre que falten al menos 30 días al inicio de CADA bloque.",
   "Cada pedido necesita la aprobación de un supervisor de tu célula y la del PM.",
 ]
 

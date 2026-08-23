@@ -3,7 +3,9 @@
 /**
  * Mis solicitudes de vacaciones (VR-9, VR-10): estado derivado, motivo de
  * rechazo en pantalla, edición (D10 — re-aprobación) y cancelación con guard
- * de 30 días (todayISO/addDays ART, nunca new Date local).
+ * de 30 días PER-BLOQUE (todayISO/addDays ART, nunca new Date local): el
+ * pedido completo se puede editar/cancelar solo si TODOS sus bloques están
+ * ≥ 30 días out.
  */
 import { useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
@@ -84,19 +86,25 @@ export function VacationRequestList({ requests, memberName, config, holidays, ce
   return (
     <ul className="divide-y divide-foreground/5">
       {requests.map((request) => {
-        const editable = canEditOrCancel(today, request.startDate)
+        // Guard de 30 días per-bloque: todos los bloques deben estar ≥ 30 días out.
+        const editable = request.blocks.every((block) => canEditOrCancel(today, block.startDate))
         const canMutate = editable && request.status !== "cancelled"
         return (
           <li key={request.id} className="px-2 py-3 sm:px-3">
             <div className="flex flex-wrap items-center gap-2">
-              <p className="text-sm font-semibold text-foreground">
-                {formatShort(request.startDate)} → {formatShort(request.endDate)}
-              </p>
               <VacationStatusBadge status={request.status} />
               <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-[11px] text-muted-foreground">
-                {request.blocks} {request.blocks === 1 ? "bloque" : "bloques"}
+                {request.blocks.length} {request.blocks.length === 1 ? "bloque" : "bloques"}
               </span>
             </div>
+            <ul className="mt-1.5 space-y-1">
+              {request.blocks.map((block, index) => (
+                <li key={block.startDate} className="text-sm font-medium text-foreground">
+                  {request.blocks.length > 1 ? `Bloque ${index + 1}: ` : ""}
+                  {formatShort(block.startDate)} → {formatShort(block.endDate)}
+                </li>
+              ))}
+            </ul>
             <p className="mt-1 text-xs text-muted-foreground">{subStatusLabel(request)}</p>
 
             {request.status === "rejected" && request.rejectionReason ? (
@@ -107,7 +115,7 @@ export function VacationRequestList({ requests, memberName, config, holidays, ce
 
             {!editable ? (
               <p className="mt-1.5 text-xs text-amber-700 dark:text-amber-300">
-                Solo podés editar o cancelar con al menos 30 días de anticipación.
+                Solo podés editar o cancelar con al menos 30 días de anticipación a CADA bloque.
               </p>
             ) : null}
 
@@ -138,7 +146,6 @@ export function VacationRequestList({ requests, memberName, config, holidays, ce
                       config={config}
                       holidays={holidays}
                       cellRanges={cellRanges}
-                      initialStartDate={request.startDate}
                       initialBlocks={request.blocks}
                     />
                   </DialogContent>
@@ -157,8 +164,14 @@ export function VacationRequestList({ requests, memberName, config, holidays, ce
                     <AlertDialogHeader>
                       <AlertDialogTitle>¿Cancelar la solicitud?</AlertDialogTitle>
                       <AlertDialogDescription>
-                        Se cancela el pedido del {formatShort(request.startDate)} al {formatShort(request.endDate)}. Esta
-                        acción libera el bloque para el resto de la célula.
+                        Se cancelan los bloques{" "}
+                        {request.blocks.map((block, index) => (
+                          <span key={block.startDate}>
+                            {index > 0 ? " y " : ""}
+                            del {formatShort(block.startDate)} al {formatShort(block.endDate)}
+                          </span>
+                        ))}
+                        . Esta acción libera las semanas para el resto de la célula.
                       </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

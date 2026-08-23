@@ -71,7 +71,7 @@ export default async function VacacionesPage() {
       ])
       const cellRanges = cellRequests
         .filter((request) => !request.cancelledAt)
-        .map((request) => ({ start: request.startDate, end: request.endDate }))
+        .flatMap((request) => request.blocks.map((block) => ({ start: block.startDate, end: block.endDate })))
       return {
         member,
         cellKey,

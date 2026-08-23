@@ -14,6 +14,7 @@ import {
   refreshHolidaysIfStale,
 } from "@/lib/services/holidays"
 import { getAllHolidays, getHolidayMeta } from "@/lib/db/repos/holidays"
+import { todayISO } from "@/lib/domain/date"
 import { resetDb, testDb } from "./helpers/db"
 
 beforeEach(async () => {
@@ -46,8 +47,10 @@ describe("VR-6 — cache diario", () => {
     await refreshHolidaysIfStale({ fetchJson })
     assert.equal(calls, 2) // mismo día → sin fetch
 
+    // El meta se compara con la fecha ART (todayISO), no con la fecha UTC:
+    // entre 21:00 y 00:00 ART las dos divergen y el test sería un flake.
     const lastFetch = await getHolidayMeta(HOLIDAY_META_LAST_FETCH)
-    assert.equal(lastFetch, new Date().toISOString().slice(0, 10))
+    assert.equal(lastFetch, todayISO())
   })
 
   it("force=true ignora el cache del día", async () => {

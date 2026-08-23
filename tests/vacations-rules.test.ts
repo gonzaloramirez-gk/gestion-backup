@@ -1,22 +1,27 @@
 /**
- * Rules engine de vacaciones — escenarios del spec VR-1..VR-6, VR-9.
+ * Rules engine de vacaciones multi-bloque — escenarios del spec VR-1..VR-6,
+ * VR-9 + regla confirmada de bloques consecutivos/salteados.
  *
  * 100% offline (dominio puro, sin DB). Cubre: inicio lunes/válido e inválido,
  * corrección por feriado (lun→mar, lun+mar→mié, puente), feriado en medio,
- * spill de mes ≤ 3 / > 3, meses excluidos siempre inválidos, máximo de
- * bloques SOLO por config (max_blocks; seniority informativo, no gatea),
- * solapamiento de célula, preaviso de 30 días y fechas en el pasado.
+ * spill de mes ≤ 3 / > 3 por BLOQUE, meses excluidos siempre inválidos,
+ * máximo de bloques SOLO por config (max_blocks; seniority informativo, no
+ * gatea), bloques salteados/consecutivos válidos, solapamiento entre bloques
+ * del mismo pedido, solapamiento de célula, preaviso de 30 días per-bloque y
+ * fechas en el pasado.
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 
 import {
+  blocksNoticeIssue,
   canEditOrCancel,
   daysBetween,
   noticeIssue,
   planVacationBlock,
   validateVacationRequest,
   vacationStatus,
+  type VacationBlockInput,
   type VacationConfig,
 } from "@/lib/domain/vacations"
 
@@ -26,15 +31,13 @@ const NO_HOLIDAYS = new Set<string>()
 const DEFAULT_CONFIG: VacationConfig = { seniorityYears: 0, maxBlocks: 2 }
 
 function validate(input: {
-  startDate: string
-  blocks?: number
+  blocks: VacationBlockInput[]
   config?: VacationConfig
   cellRanges?: Array<{ start: string; end: string }>
   holidays?: ReadonlySet<string>
 }) {
   return validateVacationRequest({
-    startDate: input.startDate,
-    blocks: input.blocks ?? 1,
+    blocks: input.blocks,
     config: input.config ?? DEFAULT_CONFIG,
     cellRanges: input.cellRanges ?? [],
     holidays: input.holidays ?? NO_HOLIDAYS,
@@ -46,24 +49,30 @@ function codes(result: ReturnType<typeof validate>): string[] {
   return result.issues.map((issue) => issue.code)
 }
 
+/** Shorthand: un solo bloque. */
+function one(startDate: string, overrides: Omit<Parameters<typeof validate>[0], "blocks"> = {}) {
+  return validate({ ...overrides, blocks: [{ startDate }] })
+}
+
 describe("VR-1 — bloques de 7 días (lun→dom)", () => {
   it("inicio lunes en mes habilitado → aceptado con start lunes y end domingo (7 días)", () => {
-    const result = validate({ startDate: "2026-10-05", blocks: 1 })
+    const result = one("2026-10-05")
     assert.equal(result.ok, true)
-    assert.equal(result.plan?.startDate, "2026-10-05")
-    assert.equal(result.plan?.endDate, "2026-10-11") // domingo
-    assert.equal(result.plan?.reintegrationDate, "2026-10-12")
+    assert.equal(result.plans[0].startDate, "2026-10-05")
+    assert.equal(result.plans[0].endDate, "2026-10-11") // domingo
+    assert.equal(result.plans[0].reintegrationDate, "2026-10-12")
     assert.equal(daysBetween("2026-10-05", "2026-10-11"), 6)
   })
 
   it("inicio que no es lunes (ni día corrido por feriado) → rechazado", () => {
-    const result = validate({ startDate: "2026-10-08" }) // jueves
+    const result = one("2026-10-08") // jueves
     assert.equal(result.ok, false)
     assert.deepEqual(codes(result), ["not-monday"])
+    assert.match(result.issues[0].message, /Bloque 1/)
   })
 
   it("martes sin lunes feriado previo → rechazado (no es corrección)", () => {
-    const result = validate({ startDate: "2026-10-06" }) // martes, lunes 05 normal
+    const result = one("2026-10-06") // martes, lunes 05 normal
     assert.equal(result.ok, false)
     assert.deepEqual(codes(result), ["not-monday"])
   })
@@ -72,128 +81,171 @@ describe("VR-1 — bloques de 7 días (lun→dom)", () => {
 describe("VR-2 — corrección por feriado", () => {
   it("lunes feriado → arranca martes, termina lunes siguiente, reincorporación martes siguiente", () => {
     const holidays = new Set(["2026-12-07"]) // puente de diciembre
-    const result = validate({ startDate: "2026-12-07", holidays })
+    const result = one("2026-12-07", { holidays })
     assert.equal(result.ok, true)
-    assert.equal(result.plan?.startDate, "2026-12-08")
-    assert.equal(result.plan?.endDate, "2026-12-14") // lunes siguiente (7 días)
-    assert.equal(result.plan?.reintegrationDate, "2026-12-15")
-    assert.deepEqual(result.plan?.correction, { monday: "2026-12-07", holidayDates: ["2026-12-07"] })
+    assert.equal(result.plans[0].startDate, "2026-12-08")
+    assert.equal(result.plans[0].endDate, "2026-12-14") // lunes siguiente (7 días)
+    assert.equal(result.plans[0].reintegrationDate, "2026-12-15")
+    assert.deepEqual(result.plans[0].correction, { monday: "2026-12-07", holidayDates: ["2026-12-07"] })
+    // Warning de corrección (no bloquea).
+    assert.ok(codes(result).includes("holiday-correction"))
   })
 
   it("lunes y martes feriados → arranca miércoles", () => {
     const holidays = new Set(["2027-02-08", "2027-02-09"]) // Carnaval 2027
-    const result = validate({ startDate: "2027-02-08", holidays })
+    const result = one("2027-02-08", { holidays })
     assert.equal(result.ok, true)
-    assert.equal(result.plan?.startDate, "2027-02-10")
-    assert.equal(result.plan?.endDate, "2027-02-16")
-    assert.deepEqual(result.plan?.correction?.holidayDates, ["2027-02-08", "2027-02-09"])
+    assert.equal(result.plans[0].startDate, "2027-02-10")
+    assert.equal(result.plans[0].endDate, "2027-02-16")
+    assert.deepEqual(result.plans[0].correction?.holidayDates, ["2027-02-08", "2027-02-09"])
   })
 
   it("puente (tipo 'puente') corre el bloque como día no laborable", () => {
     const holidays = new Set(["2026-12-07"]) // puente turístico
-    const plan = planVacationBlock("2026-12-07", 1, holidays)
+    const plan = planVacationBlock("2026-12-07", holidays)
     assert.equal(plan.startDate, "2026-12-08")
   })
 
   it("feriado en medio del bloque → no corre, mantiene fin domingo", () => {
-    const holidays = new Set(["2026-10-12"]) // feriado dentro del bloque
-    const result = validate({ startDate: "2026-10-05", blocks: 2, holidays })
+    const holidays = new Set(["2026-10-08"]) // jueves dentro del bloque
+    const result = one("2026-10-05", { holidays })
     assert.equal(result.ok, true)
-    assert.equal(result.plan?.startDate, "2026-10-05") // sin corrección
-    assert.equal(result.plan?.endDate, "2026-10-18") // domingo
-    assert.equal(result.plan?.correction, undefined)
+    assert.equal(result.plans[0].startDate, "2026-10-05") // sin corrección
+    assert.equal(result.plans[0].endDate, "2026-10-11") // domingo
+    assert.equal(result.plans[0].correction, undefined)
   })
 
-  it("lunes feriado con 2 bloques → martes + 13 días (14 días corridos)", () => {
-    const holidays = new Set(["2026-12-07"])
-    const result = validate({ startDate: "2026-12-07", blocks: 2, holidays })
-    assert.equal(result.ok, true)
-    assert.equal(result.plan?.startDate, "2026-12-08")
-    assert.equal(result.plan?.endDate, "2026-12-21")
-    assert.equal(daysBetween("2026-12-08", "2026-12-21"), 13)
-  })
-
-  it("un día feriado en un lunes de otra semana no afecta bloques de otras fechas", () => {
-    const holidays = new Set(["2026-10-12"])
-    const result = validate({ startDate: "2026-10-19", holidays })
-    assert.equal(result.ok, true)
-    assert.equal(result.plan?.startDate, "2026-10-19")
+  it("override 2027: Güemes 21/6 y San Martín 16/8 como lunes feriado corren el bloque", () => {
+    const holidays = new Set(["2027-06-21", "2027-08-16"])
+    const guemes = one("2027-06-21", { holidays })
+    assert.equal(guemes.plans[0].startDate, "2027-06-22")
+    const sanMartin = one("2027-08-16", { holidays })
+    assert.equal(sanMartin.plans[0].startDate, "2027-08-17")
   })
 })
 
-describe("VR-3 — duración y máximo por configuración (max_blocks)", () => {
-  it("configuración default + 2 bloques (14 días) → válido", () => {
-    const result = validate({ startDate: "2026-10-05", blocks: 2, config: DEFAULT_CONFIG })
+describe("VR-3 — máximo de bloques por configuración (max_blocks)", () => {
+  it("configuración default + 2 bloques consecutivos (14 días) → válido", () => {
+    const result = validate({ blocks: [{ startDate: "2026-10-05" }, { startDate: "2026-10-12" }] })
     assert.equal(result.ok, true)
-    assert.equal(result.plan?.endDate, "2026-10-18")
+    assert.equal(result.plans[0].endDate, "2026-10-11")
+    assert.equal(result.plans[1].endDate, "2026-10-18")
   })
 
   it("max_blocks=3 → 3 bloques válido aunque la antigüedad sea 0 (seniority no gatea)", () => {
     const config: VacationConfig = { seniorityYears: 0, maxBlocks: 3 }
-    const result = validate({ startDate: "2026-10-05", blocks: 3, config })
+    const result = validate({
+      blocks: [{ startDate: "2026-10-05" }, { startDate: "2026-10-12" }, { startDate: "2026-10-19" }],
+      config,
+    })
     assert.equal(result.ok, true)
-    assert.equal(result.plan?.endDate, "2026-10-25")
+    assert.equal(result.plans.length, 3)
   })
 
   it("max_blocks=2 → 3 bloques rechazado (too-many-blocks)", () => {
-    const result = validate({ startDate: "2026-10-05", blocks: 3, config: DEFAULT_CONFIG })
+    const result = validate({
+      blocks: [{ startDate: "2026-10-05" }, { startDate: "2026-10-12" }, { startDate: "2026-10-19" }],
+    })
     assert.equal(result.ok, false)
     assert.deepEqual(codes(result), ["too-many-blocks"])
   })
 
   it("seniority_years alto NO habilita 3 bloques si max_blocks=2 (dato informativo)", () => {
     const config: VacationConfig = { seniorityYears: 10, maxBlocks: 2 }
-    const result = validate({ startDate: "2026-10-05", blocks: 3, config })
+    const result = validate({
+      blocks: [{ startDate: "2026-10-05" }, { startDate: "2026-10-12" }, { startDate: "2026-10-19" }],
+      config,
+    })
     assert.equal(result.ok, false)
     assert.deepEqual(codes(result), ["too-many-blocks"])
   })
 
-  it("2 bloques con max_blocks=3 → válido (sin requisito de antigüedad)", () => {
-    const config: VacationConfig = { seniorityYears: 0, maxBlocks: 3 }
-    const result = validate({ startDate: "2026-10-05", blocks: 2, config })
-    assert.equal(result.ok, true)
+  it("cero bloques → rechazado", () => {
+    const result = validate({ blocks: [] })
+    assert.equal(result.ok, false)
+    assert.deepEqual(codes(result), ["too-many-blocks"])
   })
 })
 
-describe("VR-4 — meses habilitados y cruce de mes", () => {
-  it("spill de 3 días corridos en mes siguiente habilitado → válido", () => {
-    const result = validate({ startDate: "2026-12-28", blocks: 1 }) // 28/12 → 03/01
+describe("Regla confirmada — bloques salteados", () => {
+  it("dos bloques SALTEADOS (octubre + diciembre) → válido", () => {
+    const result = validate({ blocks: [{ startDate: "2026-10-05" }, { startDate: "2026-12-21" }] })
     assert.equal(result.ok, true)
-    assert.equal(result.plan?.endDate, "2027-01-03")
+    assert.equal(result.plans[0].startDate, "2026-10-05")
+    assert.equal(result.plans[1].startDate, "2026-12-21")
+  })
+
+  it("bloque salteado en mes excluido → inválido aunque el otro sea válido", () => {
+    const result = validate({ blocks: [{ startDate: "2026-10-05" }, { startDate: "2026-11-23" }] })
+    assert.equal(result.ok, false)
+    assert.ok(codes(result).includes("excluded-month"))
+    // El issue identifica el bloque 2.
+    assert.match(result.issues.find((issue) => issue.code === "excluded-month")?.message ?? "", /Bloque 2/)
+  })
+
+  it("cruce de mes > 3 en UN bloque → inválido aunque el otro esté bien", () => {
+    // Bloque 1: lunes 29/03/2027 → termina 04/04 (4 días en abril) → spill.
+    const result = validate({ blocks: [{ startDate: "2027-03-29" }, { startDate: "2027-04-05" }] })
+    assert.equal(result.ok, false)
+    assert.ok(codes(result).includes("month-spill"))
+    assert.match(result.issues.find((issue) => issue.code === "month-spill")?.message ?? "", /Bloque 1/)
+  })
+
+  it("bloques del MISMO pedido que se superponen (corrección por feriado) → rechazado", () => {
+    // Bloque 1 arranca martes 08/12 (lunes 07/12 feriado) y termina lunes
+    // 14/12; el bloque 2 elegido arranca el MISMO lunes 14/12 → se superponen.
+    const holidays = new Set(["2026-12-07"])
+    const result = validate({ blocks: [{ startDate: "2026-12-07" }, { startDate: "2026-12-14" }], holidays })
+    assert.equal(result.ok, false)
+    assert.ok(codes(result).includes("block-overlap"))
+  })
+
+  it("bloques consecutivos adyacentes (fin domingo / inicio lunes siguiente) → no solapan", () => {
+    const result = validate({ blocks: [{ startDate: "2026-10-05" }, { startDate: "2026-10-12" }] })
+    assert.equal(result.ok, true)
+    assert.ok(!codes(result).includes("block-overlap"))
+  })
+})
+
+describe("VR-4 — meses habilitados y cruce de mes (per-bloque)", () => {
+  it("spill de 3 días corridos en mes siguiente habilitado → válido", () => {
+    const result = one("2026-12-28") // 28/12 → 03/01 (3 días en enero)
+    assert.equal(result.ok, true)
+    assert.equal(result.plans[0].endDate, "2027-01-03")
   })
 
   it("spill de más de 3 días → rechazado (month-spill)", () => {
-    const result = validate({ startDate: "2026-12-28", blocks: 2 }) // 28/12 → 10/01 (10 días)
+    const result = one("2027-03-29") // 29/03 → 04/04 (4 días en abril)
     assert.equal(result.ok, false)
     assert.deepEqual(codes(result), ["month-spill"])
   })
 
   it("mes excluido (nov-2026) siempre inválido, aun con spill ≤ 3", () => {
-    const result = validate({ startDate: "2026-10-26", blocks: 1 }) // toca 1 día de nov
+    const result = one("2026-10-26") // toca 1 día de nov
     assert.equal(result.ok, false)
     assert.deepEqual(codes(result), ["excluded-month"])
   })
 
   it("mes excluido (may-2027) siempre inválido, aun con spill ≤ 3", () => {
-    const result = validate({ startDate: "2027-04-26", blocks: 1 }) // toca 2 días de may
+    const result = one("2027-04-26") // toca 2 días de may
     assert.equal(result.ok, false)
     assert.deepEqual(codes(result), ["excluded-month"])
   })
 
   it("bloque que inicia en mes excluido → rechazado", () => {
-    const result = validate({ startDate: "2026-11-23", blocks: 1 })
+    const result = one("2026-11-23")
     assert.equal(result.ok, false)
     assert.deepEqual(codes(result), ["excluded-month"])
   })
 
   it("mes no habilitado (sep-2027+) → rechazado", () => {
-    const result = validate({ startDate: "2027-09-06", blocks: 1 })
+    const result = one("2027-09-06")
     assert.equal(result.ok, false)
     assert.deepEqual(codes(result), ["not-enabled-month"])
   })
 
   it("bloque que toca mes no habilitado (sep-2027) → rechazado aunque el inicio sea válido", () => {
-    const result = validate({ startDate: "2027-08-30", blocks: 1 }) // 30/08 → 05/09
+    const result = one("2027-08-30") // 30/08 → 05/09
     assert.equal(result.ok, false)
     assert.deepEqual(codes(result), ["not-enabled-month"])
   })
@@ -201,31 +253,25 @@ describe("VR-4 — meses habilitados y cruce de mes", () => {
 
 describe("VR-5 — sin solapamiento de célula (pre-check)", () => {
   it("sin pedidos solapados en la célula → aceptado", () => {
-    const result = validate({ startDate: "2026-10-05", cellRanges: [{ start: "2026-09-01", end: "2026-09-30" }] })
+    const result = one("2026-10-05", { cellRanges: [{ start: "2026-09-01", end: "2026-09-30" }] })
     assert.equal(result.ok, true)
   })
 
   it("compañero de la misma célula ya tiene el bloque → rechazado (cell-overlap)", () => {
-    const result = validate({
-      startDate: "2026-10-05",
-      cellRanges: [{ start: "2026-10-07", end: "2026-10-20" }],
-    })
+    const result = one("2026-10-05", { cellRanges: [{ start: "2026-10-07", end: "2026-10-20" }] })
     assert.equal(result.ok, false)
     assert.deepEqual(codes(result), ["cell-overlap"])
   })
 
   it("rango que toca justo el borde (termina el día anterior) → no solapa", () => {
-    const result = validate({
-      startDate: "2026-10-05",
-      cellRanges: [{ start: "2026-09-20", end: "2026-10-04" }],
-    })
+    const result = one("2026-10-05", { cellRanges: [{ start: "2026-09-20", end: "2026-10-04" }] })
     assert.equal(result.ok, true)
   })
 })
 
 describe("VR-9 + edge cases", () => {
   it("fecha de inicio en el pasado → rechazado (start-in-past)", () => {
-    const result = validate({ startDate: "2026-08-01" })
+    const result = one("2026-08-01")
     assert.equal(result.ok, false)
     assert.ok(codes(result).includes("start-in-past"))
   })
@@ -238,18 +284,27 @@ describe("VR-9 + edge cases", () => {
     assert.equal(noticeIssue("2026-08-22", "2026-09-21"), null)
   })
 
+  it("30 días per-bloque: TODOS ≥ 30d → editable; UNO < 30d → bloquea y lo nombra", () => {
+    const blocks = [
+      { startDate: "2026-10-05", endDate: "2026-10-11" },
+      { startDate: "2026-09-01", endDate: "2026-09-07" }, // < 30 días desde 2026-08-22
+    ]
+    const issue = blocksNoticeIssue("2026-08-22", blocks)
+    assert.equal(issue?.code, "notice-too-short")
+    assert.match(issue?.message ?? "", /1 sep/)
+    assert.equal(
+      blocksNoticeIssue("2026-08-22", [
+        { startDate: "2026-10-05", endDate: "2026-10-11" },
+        { startDate: "2026-12-21", endDate: "2026-12-27" },
+      ]),
+      null,
+    )
+  })
+
   it("estado derivado (D3): cancelled → rejected → approved (ambas) → pending", () => {
     assert.equal(vacationStatus({ statusSupervisor: "pending", statusPm: "pending", cancelledAt: "2026-10-01T00:00:00Z" }), "cancelled")
     assert.equal(vacationStatus({ statusSupervisor: "rejected", statusPm: "approved", cancelledAt: null }), "rejected")
     assert.equal(vacationStatus({ statusSupervisor: "approved", statusPm: "approved", cancelledAt: null }), "approved")
     assert.equal(vacationStatus({ statusSupervisor: "approved", statusPm: "pending", cancelledAt: null }), "pending")
-  })
-
-  it("override 2027: Güemes 21/6 y San Martín 16/8 como lunes feriado corren el bloque", () => {
-    const holidays = new Set(["2027-06-21", "2027-08-16"])
-    const guemes = validate({ startDate: "2027-06-21", holidays })
-    assert.equal(guemes.plan?.startDate, "2027-06-22")
-    const sanMartin = validate({ startDate: "2027-08-16", holidays })
-    assert.equal(sanMartin.plan?.startDate, "2027-08-17")
   })
 })

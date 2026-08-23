@@ -2,13 +2,16 @@
  * Vacation use cases (VR-1..VR-10) — orquesta domain puro + repos.
  *
  * - Persona: request/edit/cancel con ownership por member (D1), reglas del
- *   rules engine SIEMPRE server-side, guard de 30 días (VR-9, todayISO ART).
+ *   rules engine SIEMPRE server-side, guard de 30 días PER-BLOQUE (VR-9,
+ *   todayISO ART): cancelar (y editar el pedido completo) exige que TODOS
+ *   los bloques estén ≥ 30 días out.
  * - Supervisor de célula: approve/reject — el primero cuenta, el resto no-op
  *   (VR-7); autorización por users.celula === request.celula (D9), con
  *   fallback al owner del member cuando la célula es NULL (caso legacy).
  * - PM: approve/reject con role check (requirePm en la action).
- * - La race condition de célula la resuelve el repo (INSERT condicional en
- *   transaction "write"); acá solo está el pre-check de UX (D6).
+ * - La race condition de célula la resuelve el repo (INSERT condicional sobre
+ *   TODOS los bloques en transaction "write"); acá solo está el pre-check de
+ *   UX (D6).
  */
 import { cache } from "react"
 
@@ -20,14 +23,14 @@ import {
   listVacationsByCelula as listByCelulaRepo,
   listVacationsByMember as listByMemberRepo,
   setVacationApproval,
-  updateVacationRequestDates,
+  updateVacationRequestBlocks,
   VacationConflictError,
 } from "@/lib/db/repos/vacations"
 import { getVacationUserConfig, upsertVacationUserConfig, type VacationUserConfig } from "@/lib/db/repos/vacation-config"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { getUserById, listSupervisorsByCelula } from "@/lib/db/repos/users"
 import { getHolidaysSet } from "@/lib/services/holidays"
-import { validateVacationRequest, noticeIssue } from "@/lib/domain/vacations"
+import { blocksNoticeIssue, validateVacationRequest, type VacationBlockInput } from "@/lib/domain/vacations"
 import { todayISO } from "@/lib/domain/date"
 import { notifyVacationApproved, notifyVacationRejected, notifyVacationRequested } from "@/lib/services/notifications"
 
@@ -38,6 +41,7 @@ const memoConfig = cache((memberId: string) => getVacationUserConfig(memberId))
 export { VacationConflictError }
 export type { VacationRequest }
 export type { VacationUserConfig }
+export type { VacationBlockInput }
 
 /** Config del usuario con defaults (fila ausente → default de la migración). */
 export async function getVacationConfig(memberId: string): Promise<VacationUserConfig> {
@@ -51,22 +55,28 @@ async function memberOfPerson(personId: string, memberId: string) {
   return member ?? undefined
 }
 
-/** Rango de solicitudes ACTIVAS de la célula (para el pre-check de overlap). */
+/** Rango de solicitudes ACTIVAS de la célula (pre-check por BLOQUE, no envolvente). */
 async function activeCellRanges(celula: string, excludeId?: string) {
   const requests = await listByCelulaRepo(celula)
   return requests
     .filter((request) => !request.cancelledAt && request.id !== excludeId)
-    .map((request) => ({ start: request.startDate, end: request.endDate }))
+    .flatMap((request) => request.blocks.map((block) => ({ start: block.startDate, end: block.endDate })))
+}
+
+/** Rango de feriados a cachear: cubre todos los anclas del pedido. */
+function holidayRange(blocks: VacationBlockInput[]): string {
+  const anchors = blocks.map((block) => block.startDate).sort()
+  return anchors[0] ?? todayISO()
 }
 
 /**
- * Solicitud nueva. `startDate` es el LUNES ANCLA que eligió la persona; el
- * rules engine aplica la corrección por feriado y el repo persiste el plan
- * corregido (VR-2).
+ * Solicitud nueva multi-bloque. Cada `startDate` es el LUNES ANCLA que eligió
+ * la persona; el rules engine aplica la corrección por feriado (VR-2) y el
+ * repo persiste los planes corregidos (consecutivos o salteados).
  */
 export async function requestVacation(
   personId: string,
-  input: { memberId: string; startDate: string; blocks: number },
+  input: { memberId: string; blocks: VacationBlockInput[] },
 ): Promise<VacationRequest> {
   const member = await memberOfPerson(personId, input.memberId)
   if (!member) throw new Error("No estás vinculado a este miembro.")
@@ -75,19 +85,18 @@ export async function requestVacation(
   const config = await getVacationConfig(input.memberId)
   const today = todayISO()
   const [holidays, cellRanges] = await Promise.all([
-    getHolidaysSet(input.startDate, "2027-12-31"),
+    getHolidaysSet(holidayRange(input.blocks), "2027-12-31"),
     activeCellRanges(celula),
   ])
 
   const validation = validateVacationRequest({
-    startDate: input.startDate,
     blocks: input.blocks,
     config,
     cellRanges,
     holidays,
     today,
   })
-  if (!validation.ok || !validation.plan) {
+  if (!validation.ok) {
     const first = validation.issues.find((issue) => issue.severity === "error")
     throw new Error(first?.message ?? "La solicitud no cumple las reglas de vacaciones.")
   }
@@ -96,9 +105,7 @@ export async function requestVacation(
     userId: member.userId,
     memberId: input.memberId,
     celula,
-    startDate: validation.plan.startDate,
-    endDate: validation.plan.endDate,
-    blocks: input.blocks,
+    blocks: validation.plans.map((plan) => ({ startDate: plan.startDate, endDate: plan.endDate })),
   })
   await notifyVacationRequested({
     requestId: request.id,
@@ -112,13 +119,14 @@ export async function requestVacation(
 }
 
 /**
- * Edición (D10): cambia fechas/bloques y resetea AMBAS aprobaciones a pending
- * (re-aprobación). Guard de 30 días contra el inicio ACTUAL del pedido (VR-9).
+ * Edición (D10): reemplaza los bloques y resetea AMBAS aprobaciones a pending
+ * (re-aprobación). Guard de 30 días PER-BLOQUE sobre los bloques ACTUALES
+ * (VR-9): todos deben estar ≥ 30 días out para editar el pedido completo.
  */
 export async function editVacation(
   personId: string,
   requestId: string,
-  input: { startDate: string; blocks: number },
+  input: { memberId: string; blocks: VacationBlockInput[] },
 ): Promise<VacationRequest> {
   const request = await getVacationRequest(requestId)
   if (!request) throw new Error("Solicitud no encontrada.")
@@ -127,31 +135,28 @@ export async function editVacation(
   if (request.cancelledAt) throw new Error("El pedido fue cancelado.")
 
   const today = todayISO()
-  const notice = noticeIssue(today, request.startDate)
+  const notice = blocksNoticeIssue(today, request.blocks)
   if (notice) throw new Error(notice.message)
 
   const config = await getVacationConfig(request.memberId)
   const [holidays, cellRanges] = await Promise.all([
-    getHolidaysSet(input.startDate, "2027-12-31"),
+    getHolidaysSet(holidayRange(input.blocks), "2027-12-31"),
     activeCellRanges(request.celula, requestId),
   ])
   const validation = validateVacationRequest({
-    startDate: input.startDate,
     blocks: input.blocks,
     config,
     cellRanges,
     holidays,
     today,
   })
-  if (!validation.ok || !validation.plan) {
+  if (!validation.ok) {
     const first = validation.issues.find((issue) => issue.severity === "error")
     throw new Error(first?.message ?? "La solicitud no cumple las reglas de vacaciones.")
   }
 
-  const updated = await updateVacationRequestDates(requestId, {
-    startDate: validation.plan.startDate,
-    endDate: validation.plan.endDate,
-    blocks: input.blocks,
+  const updated = await updateVacationRequestBlocks(requestId, {
+    blocks: validation.plans.map((plan) => ({ startDate: plan.startDate, endDate: plan.endDate })),
     celula: request.celula,
   })
   await notifyVacationRequested({
@@ -166,7 +171,10 @@ export async function editVacation(
   return updated
 }
 
-/** Cancelación (VR-9): setea cancelled_at; sale del bloqueo de célula. */
+/**
+ * Cancelación (VR-9, per-bloque): TODOS los bloques deben estar ≥ 30 días
+ * out; setea cancelled_at y el pedido sale del bloqueo de célula.
+ */
 export async function cancelVacation(personId: string, requestId: string): Promise<void> {
   const request = await getVacationRequest(requestId)
   if (!request) throw new Error("Solicitud no encontrada.")
@@ -175,7 +183,7 @@ export async function cancelVacation(personId: string, requestId: string): Promi
   if (request.cancelledAt) return // idempotente
 
   const today = todayISO()
-  const notice = noticeIssue(today, request.startDate)
+  const notice = blocksNoticeIssue(today, request.blocks)
   if (notice) throw new Error(notice.message)
 
   const cancelled = await cancelRepo(requestId)

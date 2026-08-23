@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache"
 
-import type { VacationRequest, VacationUserConfig } from "@/lib/services/vacations"
+import type { VacationRequest, VacationUserConfig, VacationBlockInput } from "@/lib/services/vacations"
 import {
   approveVacationPm,
   approveVacationSupervisor,
@@ -25,7 +25,7 @@ function revalidatePerson(): void {
 // Persona (people) — self-service
 // ---------------------------------------------------------------------------
 
-export type RequestVacationInput = { memberId: string; startDate: string; blocks: number }
+export type RequestVacationInput = { memberId: string; blocks: VacationBlockInput[] }
 
 export async function requestVacationAction(input: RequestVacationInput): Promise<ActionResult<VacationRequest>> {
   const personId = await getCurrentPersonId()

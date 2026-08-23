@@ -1,8 +1,9 @@
 /**
- * Race condition de célula (VR-5) — dos solicitudes simultáneas del mismo
- * bloque de la MISMA célula: gana el primer INSERT, el segundo recibe
- * VacationConflictError. SQLite serializa los writers (transaction "write"),
- * el INSERT condicional es el árbitro final.
+ * Race condition de célula multi-bloque (VR-5) — dos solicitudes simultáneas
+ * que comparten ALGÚN bloque: gana el primer INSERT, el segundo recibe
+ * VacationConflictError. El INSERT condicional cubre TODOS los bloques del
+ * pedido (ningún día de ningún bloque puede solapar un pedido existente de
+ * la misma célula). SQLite serializa los writers (transaction "write").
  *
  * Patrón tests/meetings-*: DB SQLite temp-file con migraciones reales.
  */
@@ -13,11 +14,13 @@ import type { Client } from "@libsql/client"
 import {
   cancelVacationRequest,
   insertVacationRequest,
-  updateVacationRequestDates,
+  updateVacationRequestBlocks,
   VacationConflictError,
   type NewVacationRequest,
+  type VacationBlock,
 } from "@/lib/db/repos/vacations"
 import { setHolidayMeta } from "@/lib/db/repos/holidays"
+import { requestVacation } from "@/lib/services/vacations"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
@@ -46,20 +49,24 @@ async function seedCell(celula: string, memberIds: string[]): Promise<void> {
   }
 }
 
+/** Dos bloques salteados típicos (diciembre 2026). */
+const TWO_BLOCKS: VacationBlock[] = [
+  { startDate: "2026-12-08", endDate: "2026-12-14" },
+  { startDate: "2026-12-21", endDate: "2026-12-27" },
+]
+
 function baseInput(overrides: Partial<NewVacationRequest> = {}): NewVacationRequest {
   return {
     userId: "user-gonza",
     memberId: "member-1",
     celula: "Celula A",
-    startDate: "2026-12-08",
-    endDate: "2026-12-14",
-    blocks: 1,
+    blocks: TWO_BLOCKS,
     ...overrides,
   }
 }
 
-describe("VR-5 — race condition de célula (INSERT condicional)", () => {
-  it("dos inserts simultáneos del mismo bloque → gana 1, el otro VacationConflictError", async () => {
+describe("VR-5 — race condition de célula multi-bloque (INSERT condicional)", () => {
+  it("dos inserts simultáneos con los MISMOS bloques → gana 1, el otro VacationConflictError", async () => {
     await seedCell("Celula A", ["member-1", "member-2"])
 
     const [a, b] = await Promise.allSettled([
@@ -77,15 +84,44 @@ describe("VR-5 — race condition de célula (INSERT condicional)", () => {
     assert.equal(Number((rows.rows[0] as unknown as { n: number }).n), 1)
   })
 
-  it("inserts no solapados de la misma célula → ambos aceptados", async () => {
+  it("el INSERT condicional cubre TODOS los bloques: solapar UNO solo → conflicto", async () => {
     await seedCell("Celula A", ["member-1", "member-2"])
-    const a = await insertVacationRequest(baseInput({ memberId: "member-1", startDate: "2026-12-08", endDate: "2026-12-14" }))
-    const b = await insertVacationRequest(baseInput({ memberId: "member-2", startDate: "2026-12-15", endDate: "2026-12-21" }))
-    assert.equal(a.startDate, "2026-12-08")
-    assert.equal(b.startDate, "2026-12-15")
+    await insertVacationRequest(baseInput({ memberId: "member-1" }))
+
+    // B comparte SOLO el segundo bloque (21-27/12) con A.
+    const b = baseInput({
+      memberId: "member-2",
+      blocks: [
+        { startDate: "2027-01-04", endDate: "2027-01-10" },
+        { startDate: "2026-12-21", endDate: "2026-12-27" },
+      ],
+    })
+    await assert.rejects(
+      () => insertVacationRequest(b),
+      (error: unknown) => error instanceof VacationConflictError,
+    )
   })
 
-  it("células distintas → sin conflicto (mismo rango)", async () => {
+  it("multi-bloque sin solapar NINGÚN día → ambos aceptados", async () => {
+    await seedCell("Celula A", ["member-1", "member-2"])
+    const a = await insertVacationRequest(baseInput({ memberId: "member-1" }))
+    const b = await insertVacationRequest(
+      baseInput({
+        memberId: "member-2",
+        blocks: [
+          { startDate: "2027-01-04", endDate: "2027-01-10" },
+          { startDate: "2027-01-11", endDate: "2027-01-17" },
+        ],
+      }),
+    )
+    assert.equal(a.blocks.length, 2)
+    assert.equal(b.blocks.length, 2)
+    // Envolvente del pedido A.
+    assert.equal(a.startDate, "2026-12-08")
+    assert.equal(a.endDate, "2026-12-27")
+  })
+
+  it("células distintas → sin conflicto (mismos bloques)", async () => {
     await seedCell("Celula A", ["member-1", "member-2"])
     await db.execute({ sql: "UPDATE users SET celula = 'Celula B' WHERE id = 'user-admin'" })
     const a = await insertVacationRequest(baseInput({ memberId: "member-1", celula: "Celula A" }))
@@ -102,41 +138,130 @@ describe("VR-5 — race condition de célula (INSERT condicional)", () => {
     assert.ok(second.id)
   })
 
-  it("edición que solapa otro pedido activo → VacationConflictError (D10)", async () => {
+  it("edición multi-bloque que solapa otro pedido activo → VacationConflictError (D10)", async () => {
     await seedCell("Celula A", ["member-1", "member-2"])
-    const a = await insertVacationRequest(baseInput({ memberId: "member-1", startDate: "2026-12-08", endDate: "2026-12-14" }))
-    await insertVacationRequest(baseInput({ memberId: "member-2", startDate: "2027-01-04", endDate: "2027-01-10" }))
+    const a = await insertVacationRequest(baseInput({ memberId: "member-1" }))
+    await insertVacationRequest(
+      baseInput({
+        memberId: "member-2",
+        blocks: [
+          { startDate: "2027-01-04", endDate: "2027-01-10" },
+          { startDate: "2027-01-11", endDate: "2027-01-17" },
+        ],
+      }),
+    )
 
+    // A edita a un bloque que ya tiene B.
     await assert.rejects(
-      () => updateVacationRequestDates(a.id, { startDate: "2027-01-04", endDate: "2027-01-10", blocks: 1, celula: "Celula A" }),
+      () =>
+        updateVacationRequestBlocks(a.id, {
+          blocks: [
+            { startDate: "2027-01-04", endDate: "2027-01-10" },
+            { startDate: "2027-02-01", endDate: "2027-02-07" },
+          ],
+          celula: "Celula A",
+        }),
       (error: unknown) => error instanceof VacationConflictError,
     )
   })
 
-  it("edición válida resetea ambas aprobaciones a pending (D10)", async () => {
+  it("edición válida reemplaza los bloques y resetea ambas aprobaciones a pending (D10)", async () => {
     await seedCell("Celula A", ["member-1"])
-    const a = await insertVacationRequest(baseInput({ memberId: "member-1", startDate: "2026-12-08", endDate: "2026-12-14" }))
+    const a = await insertVacationRequest(baseInput({ memberId: "member-1" }))
     await db.execute({
       sql: "UPDATE vacation_requests SET status_supervisor = 'approved', status_pm = 'approved' WHERE id = ?",
       args: [a.id],
     })
 
-    const updated = await updateVacationRequestDates(a.id, {
-      startDate: "2027-02-01",
-      endDate: "2027-02-07",
-      blocks: 1,
+    const updated = await updateVacationRequestBlocks(a.id, {
+      blocks: [
+        { startDate: "2027-02-01", endDate: "2027-02-07" },
+        { startDate: "2027-02-08", endDate: "2027-02-14" },
+      ],
       celula: "Celula A",
     })
+    assert.equal(updated.blocks.length, 2)
+    assert.equal(updated.blocks[0].startDate, "2027-02-01")
+    assert.equal(updated.blocks[1].endDate, "2027-02-14")
     assert.equal(updated.startDate, "2027-02-01")
+    assert.equal(updated.endDate, "2027-02-14")
     assert.equal(updated.statusSupervisor, "pending")
     assert.equal(updated.statusPm, "pending")
     assert.equal(updated.status, "pending")
   })
 
-  it("el índice (celula, start_date, end_date) existe y es usado", async () => {
-    const rows = await db.execute({
-      sql: "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_vacation_requests_celula_dates'",
+  it("un pedido no puede repetir el mismo bloque (PK request_id + start_date)", async () => {
+    await seedCell("Celula A", ["member-1"])
+    await assert.rejects(
+      () =>
+        insertVacationRequest(
+          baseInput({
+            memberId: "member-1",
+            blocks: [
+              { startDate: "2026-12-08", endDate: "2026-12-14" },
+              { startDate: "2026-12-08", endDate: "2026-12-14" },
+            ],
+          }),
+        ),
+      /UNIQUE constraint failed|PRIMARY KEY/i,
+    )
+  })
+
+  it("índices multi-bloque presentes; el índice viejo de la request fue reemplazado", async () => {
+    const indexes = await db.execute({
+      sql: "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_vacation_blocks_dates', 'idx_vacation_blocks_request', 'idx_vacation_requests_celula_dates')",
     })
-    assert.equal(rows.rows.length, 1)
+    const names = indexes.rows.map((row) => String((row as unknown as { name: string }).name)).sort()
+    assert.deepEqual(names, ["idx_vacation_blocks_dates", "idx_vacation_blocks_request"])
+  })
+})
+
+describe("Service — requestVacation multi-bloque (integración)", () => {
+  it("persiste los bloques salteados y devuelve el pedido con su envolvente", async () => {
+    await seedCell("Celula A", ["member-1"])
+    // Persona global linkeada al member (D1: ancla persona×célula).
+    await db.execute({
+      sql: "INSERT INTO people (id, canonical_name, display_name, created_at, google_email) VALUES (?, ?, ?, ?, ?)",
+      args: ["person-1", "ana.gomez", "Ana Gómez", new Date().toISOString(), "ana@grupokelsoft.com"],
+    })
+    await db.execute({ sql: "UPDATE members SET person_id = 'person-1' WHERE id = 'member-1'" })
+
+    const request = await requestVacation("person-1", {
+      memberId: "member-1",
+      blocks: [{ startDate: "2026-10-05" }, { startDate: "2026-12-21" }],
+    })
+
+    assert.equal(request.blocks.length, 2)
+    assert.equal(request.blocks[0].startDate, "2026-10-05")
+    assert.equal(request.blocks[0].endDate, "2026-10-11")
+    assert.equal(request.blocks[1].startDate, "2026-12-21")
+    assert.equal(request.blocks[1].endDate, "2026-12-27")
+    // Envolvente.
+    assert.equal(request.startDate, "2026-10-05")
+    assert.equal(request.endDate, "2026-12-27")
+    assert.equal(request.status, "pending")
+
+    const rows = await db.execute({ sql: "SELECT COUNT(*) AS n FROM vacation_blocks" })
+    assert.equal(Number((rows.rows[0] as unknown as { n: number }).n), 2)
+  })
+
+  it("rechaza un pedido con un bloque inválido (mes excluido) sin insertar nada", async () => {
+    await seedCell("Celula A", ["member-1"])
+    await db.execute({
+      sql: "INSERT INTO people (id, canonical_name, display_name, created_at, google_email) VALUES (?, ?, ?, ?, ?)",
+      args: ["person-1", "ana.gomez", "Ana Gómez", new Date().toISOString(), "ana@grupokelsoft.com"],
+    })
+    await db.execute({ sql: "UPDATE members SET person_id = 'person-1' WHERE id = 'member-1'" })
+
+    await assert.rejects(
+      () =>
+        requestVacation("person-1", {
+          memberId: "member-1",
+          blocks: [{ startDate: "2026-10-05" }, { startDate: "2026-11-23" }],
+        }),
+      /excluido/,
+    )
+    const rows = await db.execute({ sql: "SELECT COUNT(*) AS n FROM vacation_requests" })
+    assert.equal(Number((rows.rows[0] as unknown as { n: number }).n), 0)
   })
 })

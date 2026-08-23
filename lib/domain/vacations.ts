@@ -6,19 +6,24 @@
  * con código + mensaje en español + severidad (D8); la action lo usa como
  * árbitro y el form para el preview en vivo.
  *
+ * Modelo MULTI-BLOQUE (regla confirmada): UN pedido contiene 1..max_blocks
+ * bloques de 7 días cada uno, CONSECUTIVOS (semanas adyacentes) o SALTEADOS
+ * (distintas semanas/meses). Cada bloque se valida individualmente (feriado,
+ * meses, cruce de mes) y en conjunto (cantidad máx por config, sin
+ * solapamiento entre bloques del mismo pedido).
+ *
  * Reglas (spec + reglas confirmadas):
- *  - Bloques de 7 días lun→dom; inicio lunes o día corrido por feriado.
+ *  - Cada bloque: 7 días lun→dom; inicio lunes o día corrido por feriado.
  *  - Lunes feriado → arranca martes (termina lunes siguiente, 7 días);
  *    lunes Y martes feriados → arranca miércoles. Feriado en medio NO corre.
- *  - Duración: 2 bloques (14 días) para todos; algunos usuarios tienen 3
- *    bloques (21 días) porque el PM/supervisor se los asigna vía la config
- *    (max_blocks, default 2). El máximo sale SOLO de la config por usuario.
- *    seniority_years es un dato INFORMATIVO editable por supervisor/PM: no
- *    gatea ni habilita bloques (regla confirmada por el usuario).
+ *  - Máximo de bloques SOLO de la config por usuario (max_blocks, default 2;
+ *    3 si el PM/supervisor lo asignó). seniority_years es INFORMATIVO: no
+ *    gatea ni habilita bloques.
  *  - Meses habilitados 2026-10/12 + 2027-01..08 (excl. nov-2026, may-2027);
  *    spill al mes siguiente ≤ 3 días corridos; meses excluidos/no habilitados
- *    SIEMPRE inválidos aunque el spill sea ≤ 3.
- *  - Sin solapamiento de célula (pre-check UX; la DB es el árbitro final).
+ *    SIEMPRE inválidos aunque el spill sea ≤ 3. Aplica por BLOQUE.
+ *  - Sin solapamiento de célula (pre-check UX; la DB es el árbitro final) y
+ *    sin solapamiento entre bloques del MISMO pedido.
  */
 import { addDays, isoDate, todayISO } from "./date"
 
@@ -45,6 +50,7 @@ export type VacationIssueCode =
   | "not-enabled-month"
   | "month-spill"
   | "too-many-blocks"
+  | "block-overlap"
   | "cell-overlap"
   | "notice-too-short"
   | "start-in-past"
@@ -53,12 +59,14 @@ export type VacationIssue = {
   code: VacationIssueCode
   message: string
   severity: "error" | "warning"
+  /** Índice 0-based del bloque al que pertenece el issue (per-bloque). */
+  blockIndex?: number
 }
 
 export type VacationPlan = {
   /** Primer día del bloque (lunes, o martes/miércoles si hubo corrección). */
   startDate: string
-  /** Último día del bloque (start + blocks*7 - 1). */
+  /** Último día del bloque (start + 6). */
   endDate: string
   /** Día de reincorporación (end + 1). */
   reintegrationDate: string
@@ -71,9 +79,13 @@ export type VacationPlan = {
   }
 }
 
+/** Un bloque pedido: el lunes ancla (o día corrido por feriado, server-side). */
+export type VacationBlockInput = { startDate: string }
+
 export type VacationValidation = {
   ok: boolean
-  plan: VacationPlan | null
+  /** Un plan por bloque, en el orden del input (corregido por feriado). */
+  plans: VacationPlan[]
   issues: VacationIssue[]
 }
 
@@ -102,6 +114,12 @@ function monthLabel(month: string): string {
   return MONTH_LABELS[month] ?? month
 }
 
+/** Fecha corta "5 oct" (es-AR) para los mensajes per-bloque. */
+export function shortDate(dateISO: string): string {
+  const [y, m, d] = dateISO.split("-").map(Number)
+  return new Date(y, m - 1, d).toLocaleDateString("es-AR", { day: "numeric", month: "short" })
+}
+
 /** 0 = domingo … 6 = sábado (getDay), 1 = lunes. */
 function weekdayOf(dateISO: string): number {
   const [y, m, d] = dateISO.split("-").map(Number)
@@ -113,7 +131,7 @@ function isMonday(dateISO: string): boolean {
 }
 
 /** Lunes de la semana que contiene la fecha dada. */
-function mondayOf(dateISO: string): string {
+export function mondayOf(dateISO: string): string {
   const [y, m, d] = dateISO.split("-").map(Number)
   const date = new Date(y, m - 1, d)
   const offset = (date.getDay() + 6) % 7 // 0 = lunes
@@ -122,12 +140,12 @@ function mondayOf(dateISO: string): string {
 }
 
 /**
- * Planifica un bloque de `blocks` semanas a partir de un lunes ancla.
- * Corrección por feriado: si el lunes es feriado arranca martes; si lunes Y
- * martes son feriados, arranca miércoles (máx 2 correcciones). El feriado NO
- * consume días: el bloque siempre dura blocks*7 días corridos.
+ * Planifica UN bloque de 7 días a partir de un lunes ancla. Corrección por
+ * feriado: si el lunes es feriado arranca martes; si lunes Y martes son
+ * feriados, arranca miércoles (máx 2 correcciones). El feriado NO consume
+ * días: el bloque siempre dura 7 días corridos.
  */
-export function planVacationBlock(monday: string, blocks: number, holidays: ReadonlySet<string>): VacationPlan {
+export function planVacationBlock(monday: string, holidays: ReadonlySet<string>): VacationPlan {
   let start = monday
   const holidayDates: string[] = []
   // Solo el lunes y el martes pueden correr el inicio (regla lun→mar→mié).
@@ -135,7 +153,7 @@ export function planVacationBlock(monday: string, blocks: number, holidays: Read
     holidayDates.push(start)
     start = addDays(start, 1)
   }
-  const end = addDays(start, blocks * 7 - 1)
+  const end = addDays(start, 6)
   const plan: VacationPlan = {
     startDate: start,
     endDate: end,
@@ -151,13 +169,132 @@ function error(code: VacationIssueCode, message: string): VacationIssue {
   return { code, message, severity: "error" }
 }
 
+/** Envuelve un issue con el prefijo del bloque (para mensajes per-bloque). */
+function blockIssue(index: number, anchor: string, issue: VacationIssue): VacationIssue {
+  return {
+    ...issue,
+    blockIndex: index,
+    message: `Bloque ${index + 1} (${shortDate(anchor)}): ${issue.message}`,
+  }
+}
+
+/** Reglas de UN bloque individual: ancla, feriado, meses, spill. */
+function validateSingleBlock(
+  index: number,
+  input: VacationBlockInput,
+  today: string,
+  holidays: ReadonlySet<string>,
+  cellRanges: VacationRange[],
+): { plan: VacationPlan; issues: VacationIssue[] } {
+  const issues: VacationIssue[] = []
+
+  // 1. Inicio en el pasado.
+  if (input.startDate < today) {
+    issues.push(blockIssue(index, input.startDate, error("start-in-past", "La fecha de inicio no puede ser anterior a hoy.")))
+  }
+
+  // 2. El inicio tiene que ser un lunes (ancla) o un día corrido por feriado.
+  //    - Lunes ancla: siempre válido; si el lunes (o martes) es feriado el
+  //      plan se corre solo (VR-2) y se emite un warning de corrección.
+  //    - No-lunes: solo válido si ES el día corrido del plan.
+  const monday = mondayOf(input.startDate)
+  const plan = planVacationBlock(monday, holidays)
+  if (isMonday(input.startDate)) {
+    if (plan.correction) {
+      issues.push(
+        blockIssue(
+          index,
+          input.startDate,
+          {
+            code: "holiday-correction",
+            message:
+              plan.correction.holidayDates.length > 1
+                ? "El lunes y el martes son feriados: el bloque arranca el miércoles."
+                : "El lunes es feriado: el bloque arranca el martes.",
+            severity: "warning",
+          },
+        ),
+      )
+    }
+  } else if (plan.startDate !== input.startDate) {
+    issues.push(
+      blockIssue(
+        index,
+        input.startDate,
+        error(
+          "not-monday",
+          "El bloque tiene que empezar un lunes (o el martes/miércoles siguiente si el lunes es feriado).",
+        ),
+      ),
+    )
+  }
+
+  // 3. Meses habilitados + cruce de mes (≤ 3 días corridos en el siguiente).
+  const startMonth = plan.startDate.slice(0, 7)
+  const endMonth = plan.endDate.slice(0, 7)
+  if (!ENABLED_MONTHS.includes(startMonth as (typeof ENABLED_MONTHS)[number])) {
+    const excluded = (EXCLUDED_MONTHS as readonly string[]).includes(startMonth)
+    issues.push(
+      blockIssue(
+        index,
+        input.startDate,
+        excluded
+          ? error("excluded-month", `El mes ${monthLabel(startMonth)} está excluido para vacaciones.`)
+          : error("not-enabled-month", `El mes ${monthLabel(startMonth)} no está habilitado para vacaciones.`),
+      ),
+    )
+  }
+  if (endMonth !== startMonth) {
+    if (!ENABLED_MONTHS.includes(endMonth as (typeof ENABLED_MONTHS)[number])) {
+      const excluded = (EXCLUDED_MONTHS as readonly string[]).includes(endMonth)
+      issues.push(
+        blockIssue(
+          index,
+          input.startDate,
+          excluded
+            ? error("excluded-month", `El bloque toca ${monthLabel(endMonth)}, un mes excluido para vacaciones.`)
+            : error("not-enabled-month", `El bloque toca ${monthLabel(endMonth)}, un mes no habilitado.`),
+        ),
+      )
+    } else {
+      const spillDays = Number(plan.endDate.slice(8, 10))
+      if (spillDays > 3) {
+        issues.push(
+          blockIssue(
+            index,
+            input.startDate,
+            error(
+              "month-spill",
+              `El bloque cruza de mes con ${spillDays} días en el mes siguiente; se permiten como máximo 3.`,
+            ),
+          ),
+        )
+      }
+    }
+  }
+
+  // 4. Solapamiento de célula (pre-check de UX — la DB es el árbitro final).
+  const overlap = cellRanges.some((range) => range.start <= plan.endDate && range.end >= plan.startDate)
+  if (overlap) {
+    issues.push(
+      blockIssue(
+        index,
+        input.startDate,
+        error("cell-overlap", "Alguien de tu célula ya tiene vacaciones en ese período."),
+      ),
+    )
+  }
+
+  return { plan, issues }
+}
+
 /**
- * Valida una solicitud de vacaciones (nueva o editada). El input es puro:
- * la fecha de hoy se pasa explícitamente para tests deterministas.
+ * Valida una solicitud de vacaciones multi-bloque (nueva o editada). El
+ * input es puro: la fecha de hoy se pasa explícitamente para tests
+ * deterministas. Cada bloque se valida individualmente y en conjunto.
  */
 export function validateVacationRequest(input: {
-  startDate: string
-  blocks: number
+  blocks: VacationBlockInput[]
   config: VacationConfig
   cellRanges: VacationRange[]
   holidays: ReadonlySet<string>
@@ -166,44 +303,10 @@ export function validateVacationRequest(input: {
   const today = input.today ?? todayISO()
   const issues: VacationIssue[] = []
 
-  // 1. Inicio en el pasado.
-  if (input.startDate < today) {
-    issues.push(error("start-in-past", "La fecha de inicio no puede ser anterior a hoy."))
-  }
-
-  // 2. El inicio tiene que ser un lunes (ancla) o un día corrido por feriado.
-  //    - Lunes ancla: siempre válido; si el lunes (o martes) es feriado el
-  //      plan se corre solo (VR-2) y se emite un warning de corrección.
-  //    - No-lunes: solo válido si ES el día corrido del plan (el lunes de su
-  //      semana era feriado y el plan arranca exactamente en la fecha pedida).
-  const monday = mondayOf(input.startDate)
-  const plan = planVacationBlock(monday, input.blocks, input.holidays)
-  if (isMonday(input.startDate)) {
-    if (plan.correction) {
-      issues.push({
-        code: "holiday-correction",
-        message:
-          plan.correction.holidayDates.length > 1
-            ? "El lunes y el martes son feriados: tu bloque arranca el miércoles."
-            : "El lunes es feriado: tu bloque arranca el martes.",
-        severity: "warning",
-      })
-    }
-  } else if (plan.startDate !== input.startDate) {
-    issues.push(
-      error(
-        "not-monday",
-        "Las vacaciones tienen que empezar un lunes (o el martes/miércoles siguiente si el lunes es feriado).",
-      ),
-    )
-  }
-
-  // 3. Bloques: 1..3 y dentro del máximo configurado por usuario (max_blocks,
-  //    default 2; 3 solo si el PM/supervisor lo asignó en la config).
-  //    seniority_years NO participa: es informativo (regla confirmada).
-  if (!Number.isInteger(input.blocks) || input.blocks < 1 || input.blocks > 3) {
-    issues.push(error("too-many-blocks", "Cada pedido tiene que ser de 1 a 3 bloques de 7 días."))
-  } else if (input.blocks > input.config.maxBlocks) {
+  // 0. Cantidad de bloques: 1..maxBlocks (SOLO config, seniority no gatea).
+  if (input.blocks.length === 0) {
+    issues.push(error("too-many-blocks", "Elegí al menos un bloque de 7 días."))
+  } else if (input.blocks.length > input.config.maxBlocks) {
     issues.push(
       error(
         "too-many-blocks",
@@ -212,51 +315,29 @@ export function validateVacationRequest(input: {
     )
   }
 
-  // 4. Meses habilitados + cruce de mes (≤ 3 días corridos en el siguiente).
-  if (plan.startDate && plan.endDate) {
-    const startMonth = plan.startDate.slice(0, 7)
-    const endMonth = plan.endDate.slice(0, 7)
-    if (!ENABLED_MONTHS.includes(startMonth as (typeof ENABLED_MONTHS)[number])) {
-      const excluded = (EXCLUDED_MONTHS as readonly string[]).includes(startMonth)
-      issues.push(
-        excluded
-          ? error("excluded-month", `El mes ${monthLabel(startMonth)} está excluido para vacaciones.`)
-          : error("not-enabled-month", `El mes ${monthLabel(startMonth)} no está habilitado para vacaciones.`),
-      )
-    }
-    if (endMonth !== startMonth) {
-      if (!ENABLED_MONTHS.includes(endMonth as (typeof ENABLED_MONTHS)[number])) {
-        const excluded = (EXCLUDED_MONTHS as readonly string[]).includes(endMonth)
+  // 1. Validación individual de cada bloque.
+  const plans = input.blocks.map((block, index) => {
+    const { plan, issues: blockIssues } = validateSingleBlock(index, block, today, input.holidays, input.cellRanges)
+    issues.push(...blockIssues)
+    return plan
+  })
+
+  // 2. Sin solapamiento entre bloques del MISMO pedido.
+  for (let i = 0; i < plans.length; i++) {
+    for (let j = i + 1; j < plans.length; j++) {
+      if (plans[i].startDate <= plans[j].endDate && plans[j].startDate <= plans[i].endDate) {
         issues.push(
-          excluded
-            ? error("excluded-month", `El bloque toca ${monthLabel(endMonth)}, un mes excluido para vacaciones.`)
-            : error("not-enabled-month", `El bloque toca ${monthLabel(endMonth)}, un mes no habilitado.`),
+          error(
+            "block-overlap",
+            `Los bloques ${i + 1} y ${j + 1} se superponen: cada bloque tiene que ser una semana distinta.`,
+          ),
         )
-      } else {
-        const spillDays = Number(plan.endDate.slice(8, 10))
-        if (spillDays > 3) {
-          issues.push(
-            error(
-              "month-spill",
-              `El bloque cruza de mes con ${spillDays} días en el mes siguiente; se permiten como máximo 3.`,
-            ),
-          )
-        }
+        break
       }
     }
   }
 
-  // 5. Solapamiento de célula (pre-check de UX — la DB es el árbitro final).
-  if (plan.startDate && plan.endDate) {
-    const overlap = input.cellRanges.some(
-      (range) => range.start <= plan.endDate && range.end >= plan.startDate,
-    )
-    if (overlap) {
-      issues.push(error("cell-overlap", "Alguien de tu célula ya tiene vacaciones en ese período."))
-    }
-  }
-
-  return { ok: issues.every((issue) => issue.severity !== "error"), plan: plan.startDate ? plan : null, issues }
+  return { ok: issues.every((issue) => issue.severity !== "error"), plans, issues }
 }
 
 /**
@@ -285,8 +366,9 @@ export function daysBetween(a: string, b: string): number {
 }
 
 /**
- * Regla de 30 días (VR-9): el dueño puede editar/cancelar solo si faltan
- * ≥ 30 días corridos al inicio (cálculo con fechas ART, nunca new Date local).
+ * Regla de 30 días (VR-9, per-bloque): un bloque se puede editar/cancelar si
+ * faltan ≥ 30 días corridos a su inicio (cálculo con fechas ART, nunca
+ * new Date local).
  */
 export function canEditOrCancel(today: string, startDate: string): boolean {
   return daysBetween(today, startDate) >= 30
@@ -299,4 +381,23 @@ export function noticeIssue(today: string, startDate: string): VacationIssue | n
     message: "Solo podés editar o cancelar con al menos 30 días de anticipación al inicio.",
     severity: "error",
   }
+}
+
+/**
+ * Regla de 30 días sobre TODOS los bloques de un pedido: la cancelación (y
+ * la edición del pedido completo) requiere que TODOS los bloques estén ≥ 30
+ * días out. Devuelve el primer bloque que no cumple (mensaje per-bloque).
+ */
+export function blocksNoticeIssue(today: string, blocks: Array<{ startDate: string; endDate: string }>): VacationIssue | null {
+  for (const block of blocks) {
+    if (!canEditOrCancel(today, block.startDate)) {
+      return {
+        code: "notice-too-short",
+        blockIndex: 0,
+        message: `El bloque del ${shortDate(block.startDate)} está a menos de 30 días: solo podés editar o cancelar con al menos 30 días de anticipación.`,
+        severity: "error",
+      }
+    }
+  }
+  return null
 }

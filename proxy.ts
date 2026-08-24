@@ -34,8 +34,14 @@ export function proxy(request: NextRequest) {
   const isPersonApi = pathname.startsWith("/api/mis-tareas/")
   const isMisTareasLogin = pathname === "/mis-tareas/login"
   const isMisTareas = pathname.startsWith("/mis-tareas")
+  // Dev-only tooling (/dev/*): reachable without a session. The pages 404 in
+  // production, so this exemption is inert on Vercel.
+  const isDevTool = pathname.startsWith("/dev/")
 
   // Person area: login page public; the rest needs a person session.
+  if (isDevTool) {
+    return NextResponse.next()
+  }
   if (isMisTareasLogin) {
     return NextResponse.next()
   }

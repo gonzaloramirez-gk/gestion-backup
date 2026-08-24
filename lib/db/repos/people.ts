@@ -56,6 +56,12 @@ export async function getPersonById(id: string): Promise<Person | undefined> {
   return row ? toPerson(row) : undefined
 }
 
+/** Every person row, ordered by display name (dev-login discoverability). */
+export async function listPeople(): Promise<Person[]> {
+  const rows = await query<PersonRow>("SELECT * FROM people ORDER BY display_name COLLATE NOCASE")
+  return rows.map(toPerson)
+}
+
 /** Google claims persisted onto an existing person row (spec 1.x). */
 export async function upsertGoogleClaims(
   personId: string,

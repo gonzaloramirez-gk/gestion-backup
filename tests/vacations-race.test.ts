@@ -17,6 +17,7 @@ import type { Client } from "@libsql/client"
 
 import {
   cancelVacationRequest,
+  getVacationRequest,
   insertVacationRequest,
   updateVacationRequestBlocks,
   VacationConflictError,
@@ -25,7 +26,7 @@ import {
   type VacationBlock,
 } from "@/lib/db/repos/vacations"
 import { setHolidayMeta } from "@/lib/db/repos/holidays"
-import { requestVacation } from "@/lib/services/vacations"
+import { editVacation, requestVacation } from "@/lib/services/vacations"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
@@ -267,6 +268,86 @@ describe("VR-5 — race condition de célula multi-bloque (INSERT condicional)",
   })
 })
 
+describe("Regla del usuario — corrimiento por feriado no bloquea el lunes siguiente", () => {
+  it("bloque corrido (exclEnd = domingo) + pedido del lunes siguiente → aceptado", async () => {
+    await seedCell("Celula A", ["member-1", "member-2"])
+    // A: semana del lunes 07/12 (feriado) → corre a mar 08/12..lun 14/12;
+    // el lunes 14 (día prestado) NO bloquea → exclEnd = 13/12.
+    await insertVacationRequest(
+      baseInput({
+        memberId: "member-1",
+        blocks: [{ startDate: "2026-12-08", endDate: "2026-12-14", exclEnd: "2026-12-13" }],
+      }),
+    )
+    // B pide la semana del lunes 14/12 → comparte el 14 → aceptado.
+    const b = await insertVacationRequest(
+      baseInput({
+        memberId: "member-2",
+        blocks: [{ startDate: "2026-12-14", endDate: "2026-12-20" }],
+      }),
+    )
+    assert.ok(b.id)
+  })
+
+  it("sin corrimiento (exclEnd ausente = endDate) el día compartido SÍ bloquea", async () => {
+    await seedCell("Celula A", ["member-1", "member-2"])
+    // A: bloque que termina el lunes 14 SIN exclEnd → bloquea el 14 completo.
+    await insertVacationRequest(
+      baseInput({
+        memberId: "member-1",
+        blocks: [{ startDate: "2026-12-08", endDate: "2026-12-14" }],
+      }),
+    )
+    await assert.rejects(
+      () =>
+        insertVacationRequest(
+          baseInput({
+            memberId: "member-2",
+            blocks: [{ startDate: "2026-12-14", endDate: "2026-12-20" }],
+          }),
+        ),
+      (error: unknown) => error instanceof VacationConflictError,
+    )
+  })
+
+  it("service: lunes feriado + pedido del lunes siguiente por otro miembro → aceptado (exclEnd calculado)", async () => {
+    await seedCell("Celula A", ["member-1", "member-2"])
+    // Feriado 07/12 en el cache compartido (la meta ya está "fresca").
+    await db.execute({
+      sql: "INSERT INTO holidays (date, name, type, source) VALUES (?, ?, 'feriado', 'override')",
+      args: ["2026-12-07", "Puente"],
+    })
+    await db.execute({
+      sql: "INSERT INTO people (id, canonical_name, display_name, created_at, google_email) VALUES (?, ?, ?, ?, ?)",
+      args: ["person-1", "ana.gomez", "Ana Gómez", new Date().toISOString(), "ana@grupokelsoft.com"],
+    })
+    await db.execute({ sql: "UPDATE members SET person_id = 'person-1' WHERE id = 'member-1'" })
+    await db.execute({
+      sql: "INSERT INTO people (id, canonical_name, display_name, created_at, google_email) VALUES (?, ?, ?, ?, ?)",
+      args: ["person-2", "lucas.perez", "Lucas Pérez", new Date().toISOString(), "lucas@grupokelsoft.com"],
+    })
+    await db.execute({ sql: "UPDATE members SET person_id = 'person-2' WHERE id = 'member-2'" })
+
+    // A pide la semana del lunes feriado → corre a mar 08/12..lun 14/12.
+    const a = await requestVacation("person-1", {
+      memberId: "member-1",
+      blocks: [{ startDate: "2026-12-07" }],
+    })
+    assert.equal(a.blocks[0].startDate, "2026-12-08")
+    assert.equal(a.blocks[0].exclEnd, "2026-12-13")
+
+    // B pide el lunes siguiente → comparte el 14 (día prestado) → aceptado.
+    const b = await requestVacation("person-2", {
+      memberId: "member-2",
+      blocks: [{ startDate: "2026-12-14" }],
+    })
+    assert.equal(b.blocks[0].startDate, "2026-12-14")
+
+    const rows = await db.execute({ sql: "SELECT COUNT(*) AS n FROM vacation_requests" })
+    assert.equal(Number((rows.rows[0] as unknown as { n: number }).n), 2)
+  })
+})
+
 describe("Service — requestVacation multi-bloque (integración)", () => {
   it("persiste los bloques salteados y devuelve el pedido con su envolvente", async () => {
     await seedCell("Celula A", ["member-1"])
@@ -345,5 +426,101 @@ describe("Service — requestVacation multi-bloque (integración)", () => {
 
     const rows = await db.execute({ sql: "SELECT COUNT(*) AS n FROM vacation_requests" })
     assert.equal(Number((rows.rows[0] as unknown as { n: number }).n), 1)
+  })
+
+  it("dos requestVacation simultáneos de miembros distintos con los MISMOS bloques → gana 1, el otro recibe el mensaje de carrera", async () => {
+    await seedCell("Celula A", ["member-1", "member-2"])
+    await db.execute({
+      sql: "INSERT INTO people (id, canonical_name, display_name, created_at, google_email) VALUES (?, ?, ?, ?, ?)",
+      args: ["person-1", "ana.gomez", "Ana Gómez", new Date().toISOString(), "ana@grupokelsoft.com"],
+    })
+    await db.execute({ sql: "UPDATE members SET person_id = 'person-1' WHERE id = 'member-1'" })
+    await db.execute({
+      sql: "INSERT INTO people (id, canonical_name, display_name, created_at, google_email) VALUES (?, ?, ?, ?, ?)",
+      args: ["person-2", "lucas.perez", "Lucas Pérez", new Date().toISOString(), "lucas@grupokelsoft.com"],
+    })
+    await db.execute({ sql: "UPDATE members SET person_id = 'person-2' WHERE id = 'member-2'" })
+
+    const [a, b] = await Promise.allSettled([
+      requestVacation("person-1", {
+        memberId: "member-1",
+        blocks: [{ startDate: "2026-10-05" }],
+      }),
+      requestVacation("person-2", {
+        memberId: "member-2",
+        blocks: [{ startDate: "2026-10-05" }],
+      }),
+    ])
+
+    assert.equal(a.status, "fulfilled")
+    assert.equal(b.status, "rejected")
+    const reason = b.status === "rejected" ? b.reason : null
+    assert.match(reason?.message ?? "", /justo antes que vos/)
+
+    const rows = await db.execute({ sql: "SELECT COUNT(*) AS n FROM vacation_requests" })
+    assert.equal(Number((rows.rows[0] as unknown as { n: number }).n), 1)
+  })
+})
+
+describe("Service — límite ACUMULADO de bloques (regla confirmada)", () => {
+  /** Persona global linkeada al member (D1) + célula. */
+  async function seedPerson(): Promise<void> {
+    await seedCell("Celula A", ["member-1"])
+    await db.execute({
+      sql: "INSERT INTO people (id, canonical_name, display_name, created_at, google_email) VALUES (?, ?, ?, ?, ?)",
+      args: ["person-1", "ana.gomez", "Ana Gómez", new Date().toISOString(), "ana@grupokelsoft.com"],
+    })
+    await db.execute({ sql: "UPDATE members SET person_id = 'person-1' WHERE id = 'member-1'" })
+  }
+
+  it("requestVacation con 2 bloques activos + 1 nuevo → rechazado con 'Ya tenés 2 semanas pedidas' y nada insertado", async () => {
+    await seedPerson()
+
+    // Primer pedido ACTIVO con 2 bloques (maxBlocks default = 2 → límite completo).
+    const first = await requestVacation("person-1", {
+      memberId: "member-1",
+      blocks: [{ startDate: "2026-10-05" }, { startDate: "2026-12-21" }],
+    })
+    assert.equal(first.blocks.length, 2)
+
+    await assert.rejects(
+      () =>
+        requestVacation("person-1", {
+          memberId: "member-1",
+          blocks: [{ startDate: "2027-01-04" }],
+        }),
+      /Ya tenés 2 semanas pedidas/,
+    )
+    const rows = await db.execute({ sql: "SELECT COUNT(*) AS n FROM vacation_requests" })
+    assert.equal(Number((rows.rows[0] as unknown as { n: number }).n), 1)
+  })
+
+  it("editVacation a más bloques con otro pedido activo → rechazado y el pedido queda intacto (descuenta el propio)", async () => {
+    await seedPerson()
+
+    // A: 1 bloque (oct). B: 1 bloque (dic). maxBlocks default = 2.
+    const a = await requestVacation("person-1", {
+      memberId: "member-1",
+      blocks: [{ startDate: "2026-10-05" }],
+    })
+    await requestVacation("person-1", {
+      memberId: "member-1",
+      blocks: [{ startDate: "2026-12-21" }],
+    })
+
+    // Editar A a 2 bloques: usedBlocks = 1 (solo B; A se descuenta) → 1+2=3 > 2.
+    await assert.rejects(
+      () =>
+        editVacation("person-1", a.id, {
+          memberId: "member-1",
+          blocks: [{ startDate: "2026-10-05" }, { startDate: "2027-01-04" }],
+        }),
+      /Ya tenés 1 semana pedida/,
+    )
+
+    // A quedó intacto con su bloque original.
+    const after = await getVacationRequest(a.id)
+    assert.equal(after?.blocks.length, 1)
+    assert.equal(after?.blocks[0].startDate, "2026-10-05")
   })
 })

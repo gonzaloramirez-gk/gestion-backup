@@ -11,21 +11,21 @@ export const VACATION_STATUS_META: Record<
 > = {
   pending: {
     label: "En revisión",
-    badge: "bg-amber-500/10 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300",
-    bar: "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300",
-    dot: "bg-amber-500",
+    badge: "bg-ok-amber/10 text-ok-amber",
+    bar: "border-ok-amber/40 bg-ok-amber/15 text-ok-amber",
+    dot: "bg-ok-amber",
   },
   approved: {
     label: "Aprobadas",
-    badge: "bg-emerald-500/10 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300",
-    bar: "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
-    dot: "bg-emerald-500",
+    badge: "bg-ok-green/10 text-ok-green",
+    bar: "border-ok-green/40 bg-ok-green/15 text-ok-green",
+    dot: "bg-ok-green",
   },
   rejected: {
     label: "Rechazadas",
-    badge: "bg-red-500/10 text-red-700 dark:bg-red-400/15 dark:text-red-300",
-    bar: "border-red-500/40 bg-red-500/15 text-red-700 dark:text-red-300",
-    dot: "bg-red-500",
+    badge: "bg-ok-red/10 text-ok-red",
+    bar: "border-ok-red/40 bg-ok-red/15 text-ok-red",
+    dot: "bg-ok-red",
   },
   cancelled: {
     label: "Canceladas",

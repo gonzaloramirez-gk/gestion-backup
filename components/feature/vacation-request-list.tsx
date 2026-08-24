@@ -12,6 +12,7 @@ import { useRouter } from "next/navigation"
 import { Loader2Icon, PencilIcon, XCircleIcon } from "lucide-react"
 import { toast } from "sonner"
 
+import { VacationApprovalPath } from "@/components/feature/vacation-approval-path"
 import { VacationStatusBadge } from "@/components/feature/vacation-status"
 import { VacationRequestForm } from "@/components/feature/vacation-request-form"
 import {
@@ -36,19 +37,11 @@ import {
 } from "@/components/ui/dialog"
 import { cancelVacationAction } from "@/lib/actions/vacations"
 import type { VacationRequest } from "@/lib/services/vacations"
-import { canEditOrCancel } from "@/lib/domain/vacations"
-import { todayISO } from "@/lib/domain/date"
+import { canEditOrCancel, mondayOf } from "@/lib/domain/vacations"
 
 function formatShort(dateISO: string): string {
   const [y, m, d] = dateISO.split("-").map(Number)
   return new Date(y, m - 1, d).toLocaleDateString("es-AR", { day: "numeric", month: "short", year: "numeric" })
-}
-
-function subStatusLabel(request: VacationRequest): string {
-  if (request.status === "cancelled") return "Pedido cancelado"
-  const sup = request.statusSupervisor === "approved" ? "supervisor aprobó" : request.statusSupervisor === "rejected" ? "rechazado por supervisor" : "supervisor pendiente"
-  const pm = request.statusPm === "approved" ? "PM aprobó" : request.statusPm === "rejected" ? "rechazado por PM" : "PM pendiente"
-  return `${sup} · ${pm}`
 }
 
 export type VacationRequestListProps = {
@@ -57,13 +50,16 @@ export type VacationRequestListProps = {
   config: { seniorityYears: number; maxBlocks: number }
   holidays: string[]
   cellRanges: Array<{ start: string; end: string }>
+  /** Semanas ya pedidas (activas) del member — para la edición (acumulado). */
+  usedBlocks: number
+  /** Fecha de hoy provista por el server. */
+  today: string
 }
 
-export function VacationRequestList({ requests, memberName, config, holidays, cellRanges }: VacationRequestListProps) {
+export function VacationRequestList({ requests, memberName, config, holidays, cellRanges, usedBlocks, today }: VacationRequestListProps) {
   const router = useRouter()
   const [cancellingId, setCancellingId] = useState<string | null>(null)
   const [isPending, startTransition] = useTransition()
-  const today = todayISO()
 
   function cancel(requestId: string) {
     setCancellingId(requestId)
@@ -94,27 +90,33 @@ export function VacationRequestList({ requests, memberName, config, holidays, ce
             <div className="flex flex-wrap items-center gap-2">
               <VacationStatusBadge status={request.status} />
               <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-[11px] text-muted-foreground">
-                {request.blocks.length} {request.blocks.length === 1 ? "bloque" : "bloques"}
+                {request.blocks.length} {request.blocks.length === 1 ? "semana" : "semanas"}
               </span>
             </div>
             <ul className="mt-1.5 space-y-1">
               {request.blocks.map((block, index) => (
                 <li key={block.startDate} className="text-sm font-medium text-foreground">
-                  {request.blocks.length > 1 ? `Bloque ${index + 1}: ` : ""}
+                  {request.blocks.length > 1 ? `Semana ${index + 1}: ` : ""}
                   {formatShort(block.startDate)} → {formatShort(block.endDate)}
                 </li>
               ))}
             </ul>
-            <p className="mt-1 text-xs text-muted-foreground">{subStatusLabel(request)}</p>
+            <div className="mt-1 text-xs text-muted-foreground">
+              <VacationApprovalPath
+                statusSupervisor={request.statusSupervisor}
+                statusPm={request.statusPm}
+                status={request.status}
+              />
+            </div>
 
             {request.status === "rejected" && request.rejectionReason ? (
-              <p className="mt-1.5 rounded-lg bg-red-500/10 px-2.5 py-1.5 text-xs text-red-700 dark:text-red-300">
+              <p className="mt-1.5 rounded-lg bg-ok-red/10 px-2.5 py-1.5 text-xs text-ok-red">
                 Motivo del rechazo: {request.rejectionReason}
               </p>
             ) : null}
 
             {!editable ? (
-              <p className="mt-1.5 text-xs text-amber-700 dark:text-amber-300">
+              <p className="mt-1.5 text-xs text-ok-amber">
                 Solo podés editar o cancelar con al menos 30 días de anticipación a CADA bloque.
               </p>
             ) : null}
@@ -138,15 +140,15 @@ export function VacationRequestList({ requests, memberName, config, holidays, ce
                       </DialogDescription>
                     </DialogHeader>
                     <VacationRequestForm
-                      mode="edit"
                       requestId={request.id}
+                      initialBlocks={request.blocks.map((block) => mondayOf(block.startDate))}
                       memberId={request.memberId}
                       memberName={memberName}
-                      cellName={request.celula}
                       config={config}
                       holidays={holidays}
                       cellRanges={cellRanges}
-                      initialBlocks={request.blocks}
+                      usedBlocks={usedBlocks - request.blocks.length}
+                      today={today}
                     />
                   </DialogContent>
                 </Dialog>
@@ -164,7 +166,7 @@ export function VacationRequestList({ requests, memberName, config, holidays, ce
                     <AlertDialogHeader>
                       <AlertDialogTitle>¿Cancelar la solicitud?</AlertDialogTitle>
                       <AlertDialogDescription>
-                        Se cancelan los bloques{" "}
+                        Se cancelan las semanas{" "}
                         {request.blocks.map((block, index) => (
                           <span key={block.startDate}>
                             {index > 0 ? " y " : ""}

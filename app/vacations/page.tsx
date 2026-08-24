@@ -58,7 +58,7 @@ export default async function VacationsPage() {
       <PageHeader
         eyebrow="Vacaciones"
         title="Vacaciones"
-        description="Aprobá los pedidos de tu célula y configurá antigüedad y máximo de bloques por persona."
+        description="Aprobá los pedidos de tu célula y configurá antigüedad y máximo de semanas por persona."
       />
 
       <div className="grid items-start gap-6 lg:grid-cols-2">
@@ -82,8 +82,8 @@ export default async function VacationsPage() {
               <div>
                 <AppleCardTitle id="vacations-config-heading">Configuración por persona</AppleCardTitle>
                 <AppleCardDescription>
-                  Antigüedad (años, dato informativo) y máximo de bloques: 2 por defecto (14 días), hasta 3 (21 días)
-                  para los usuarios a los que se los asignes.
+                  Antigüedad (años, dato informativo) y máximo de semanas: 2 por defecto (14 días), hasta 3 (21 días)
+                  para los usuarios a los que se las asignes.
                 </AppleCardDescription>
               </div>
             </AppleCardHeader>

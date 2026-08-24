@@ -56,12 +56,12 @@ export function VacationConfigForm({ memberId, memberName, config }: VacationCon
         />
       </label>
       <label className="space-y-1">
-        <span className="block text-xs font-medium text-muted-foreground">Máx. bloques</span>
+        <span className="block text-xs font-medium text-muted-foreground">Máx. semanas</span>
         <select
           value={maxBlocks}
           onChange={(event) => setMaxBlocks(event.target.value)}
           className="h-8 w-28 rounded-lg border border-foreground/10 bg-background px-2 text-xs text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
-          aria-label={`Máximo de bloques de ${memberName}`}
+          aria-label={`Máximo de semanas de ${memberName}`}
         >
           <option value="2">2 (14 días)</option>
           <option value="3">3 (21 días)</option>

@@ -13,19 +13,13 @@ import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { VacationApprovalPath } from "@/components/feature/vacation-approval-path"
 import { approveVacationAction, approveVacationPmAction, rejectVacationAction, rejectVacationPmAction } from "@/lib/actions/vacations"
 import type { VacationRequest } from "@/lib/services/vacations"
 
 function formatShort(dateISO: string): string {
   const [y, m, d] = dateISO.split("-").map(Number)
   return new Date(y, m - 1, d).toLocaleDateString("es-AR", { day: "numeric", month: "short", year: "numeric" })
-}
-
-function stageLabel(request: VacationRequest): string {
-  const sup =
-    request.statusSupervisor === "approved" ? "Supervisor: aprobado" : request.statusSupervisor === "rejected" ? "Supervisor: rechazado" : "Supervisor: pendiente"
-  const pm = request.statusPm === "approved" ? "PM: aprobado" : request.statusPm === "rejected" ? "PM: rechazado" : "PM: pendiente"
-  return `${sup} · ${pm}`
 }
 
 export type VacationApprovalsProps = {
@@ -102,7 +96,13 @@ export function VacationApprovals({ requests, variant = "supervisor" }: Vacation
               </li>
             ))}
           </ul>
-          <p className="mt-1 text-xs text-muted-foreground">{stageLabel(request)}</p>
+          <div className="mt-1 text-xs text-muted-foreground">
+            <VacationApprovalPath
+              statusSupervisor={request.statusSupervisor}
+              statusPm={request.statusPm}
+              status={request.status}
+            />
+          </div>
 
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             <Input

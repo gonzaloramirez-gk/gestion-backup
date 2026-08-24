@@ -2,15 +2,13 @@ import type { Metadata } from "next"
 import { LuggageIcon } from "lucide-react"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
-import { VacationCellCalendar } from "@/components/feature/vacation-cell-calendar"
-import { VacationRequestForm } from "@/components/feature/vacation-request-form"
+import { VacationPlanner } from "@/components/feature/vacation-planner"
 import { VacationRequestList } from "@/components/feature/vacation-request-list"
 import { VacationRulesCard } from "@/components/feature/vacation-rules-card"
 import { requirePerson } from "@/lib/auth-guard"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { getAllHolidaysCached } from "@/lib/services/holidays"
 import { getVacationConfig, listVacationsByCelula, listVacationsByMember, listMembersForPerson } from "@/lib/services/vacations"
-import type { Member } from "@/lib/domain"
+import { todayISO } from "@/lib/domain/date"
 
 export const metadata: Metadata = {
   title: "Vacaciones",
@@ -19,32 +17,27 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
-/** Miembros de la célula para el timeline (solo lectura del roster global). */
-function membersOfCell(
-  all: Array<{ id: string; name: string; displayName: string | null; userId: string; celula: string | null }>,
-  cellKey: string,
-): Member[] {
-  return all
-    .filter((member) => (member.celula ?? member.userId) === cellKey)
-    .map((member) => ({
-      id: member.id,
-      name: member.displayName ?? member.name,
-      role: "Miembro",
-      status: "active" as const,
-      joinedAt: "",
-    }))
-}
-
 /**
- * /mis-tareas/vacaciones — self-service de vacaciones (VR-8, VR-10).
- * La persona ve SOLO su(s) célula(s): calendario, reglas, sus pedidos y el
- * formulario. Cada miembro linkeado es un dominio de solicitud (D1).
+ * /mis-tareas/vacaciones — self-service de vacaciones v3 (VR-8, VR-10).
+ * Por miembro linkeado: header → reglas → vacation-planner (calendario +
+ * resumen = la ÚNICA superficie de pedido) → lista de pedidos. La persona ve
+ * SOLO su(s) célula(s).
+ *
+ * Wiring v3:
+ * - `usedBlocks` se computa ACÁ server-side (misma lógica que el helper
+ *   activo `activeBlockCount` del service): suma blocks.length de los pedidos
+ *   propios no cancelados → límite ACUMULADO para el preview y el planner.
+ * - `cellRanges` EXCLUYE los pedidos del propio member (request.memberId ===
+ *   member.id) para que el preview nunca marque a la persona contra sí misma
+ *   (fix doble submit).
+ * - `today` (todayISO ART) se pasa al planner → resumen para un preview
+ *   determinista, igual que en la validación server-side.
  */
 export default async function VacacionesPage() {
   const personId = await requirePerson()
   const members = await listMembersForPerson(personId)
-  const allMembers = await listMembersGlobalWithPerson()
   const holidayDates = (await getAllHolidaysCached()).map((holiday) => holiday.date)
+  const today = todayISO()
 
   if (members.length === 0) {
     return (
@@ -69,8 +62,14 @@ export default async function VacacionesPage() {
         listVacationsByMember(member.id),
         getVacationConfig(member.id),
       ])
-      const cellRanges = cellRequests
+      // Límite ACUMULADO (espejo de activeBlockCount del service): semanas de
+      // los pedidos propios activos (no cancelados).
+      const usedBlocks = ownRequests
         .filter((request) => !request.cancelledAt)
+        .reduce((total, request) => total + request.blocks.length, 0)
+      // Pre-check de solapamiento EXCLUYENDO al propio member (doble submit).
+      const cellRanges = cellRequests
+        .filter((request) => !request.cancelledAt && request.memberId !== member.id)
         .flatMap((request) => request.blocks.map((block) => ({ start: block.startDate, end: block.endDate })))
       return {
         member,
@@ -79,6 +78,7 @@ export default async function VacacionesPage() {
         ownRequests,
         config,
         cellRanges,
+        usedBlocks,
       }
     }),
   )
@@ -95,9 +95,7 @@ export default async function VacacionesPage() {
         </div>
       </header>
 
-      <VacationRulesCard />
-
-      {sections.map(({ member, cellKey, cellRequests, ownRequests, config, cellRanges }) => (
+      {sections.map(({ member, cellRequests, ownRequests, config, cellRanges, usedBlocks }) => (
         <section key={member.id} className="space-y-6">
           <header className="flex flex-wrap items-center gap-2">
             <h3 className="text-base font-semibold tracking-tight text-foreground">
@@ -108,56 +106,49 @@ export default async function VacacionesPage() {
             </span>
           </header>
 
+          <VacationRulesCard />
+
           <AppleCard>
             <AppleCardHeader>
               <div>
-                <AppleCardTitle>Vacaciones de mi célula</AppleCardTitle>
+                <AppleCardTitle>Pedir vacaciones</AppleCardTitle>
                 <AppleCardDescription>
-                  Calendario compartido: nadie de la célula puede superponerse con otro pedido.
+                  Elegí tus semanas en el calendario: el plan te muestra las reglas y podés enviarlo directo.
                 </AppleCardDescription>
               </div>
             </AppleCardHeader>
-            <VacationCellCalendar requests={cellRequests} members={membersOfCell(allMembers, cellKey)} />
+            <VacationPlanner
+              memberId={member.id}
+              memberName={member.displayName ?? member.name}
+              cellName={member.celula ?? "sin nombre"}
+              cellRequests={cellRequests}
+              config={config}
+              holidays={holidayDates}
+              cellRanges={cellRanges}
+              usedBlocks={usedBlocks}
+              today={today}
+            />
           </AppleCard>
 
-          <div className="grid items-start gap-6 lg:grid-cols-2">
-            <AppleCard>
-              <AppleCardHeader>
-                <div>
-                  <AppleCardTitle>Mis pedidos</AppleCardTitle>
-                  <AppleCardDescription>
-                    Estado y motivo de cada rechazo. Podés editar o cancelar hasta 30 días antes del inicio.
-                  </AppleCardDescription>
-                </div>
-              </AppleCardHeader>
-              <VacationRequestList
-                requests={ownRequests}
-                memberName={member.displayName ?? member.name}
-                config={config}
-                holidays={holidayDates}
-                cellRanges={cellRanges}
-              />
-            </AppleCard>
-
-            <AppleCard>
-              <AppleCardHeader>
-                <div>
-                  <AppleCardTitle>Nueva solicitud</AppleCardTitle>
-                  <AppleCardDescription>
-                    Elegí un lunes de inicio y la cantidad de bloques: el preview te muestra el plan y las reglas.
-                  </AppleCardDescription>
-                </div>
-              </AppleCardHeader>
-              <VacationRequestForm
-                memberId={member.id}
-                memberName={member.displayName ?? member.name}
-                cellName={member.celula ?? "sin nombre"}
-                config={config}
-                holidays={holidayDates}
-                cellRanges={cellRanges}
-              />
-            </AppleCard>
-          </div>
+          <AppleCard>
+            <AppleCardHeader>
+              <div>
+                <AppleCardTitle>Mis pedidos</AppleCardTitle>
+                <AppleCardDescription>
+                  Estado y motivo de cada rechazo. Podés editar o cancelar hasta 30 días antes del inicio.
+                </AppleCardDescription>
+              </div>
+            </AppleCardHeader>
+            <VacationRequestList
+              requests={ownRequests}
+              memberName={member.displayName ?? member.name}
+              config={config}
+              holidays={holidayDates}
+              cellRanges={cellRanges}
+              usedBlocks={usedBlocks}
+              today={today}
+            />
+          </AppleCard>
         </section>
       ))}
     </div>

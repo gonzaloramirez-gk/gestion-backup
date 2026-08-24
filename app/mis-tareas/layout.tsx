@@ -1,4 +1,4 @@
-import { CalendarDaysIcon, LogOutIcon, LuggageIcon, SunIcon } from "lucide-react"
+import { LogOutIcon } from "lucide-react"
 
 import { getPersonSession } from "@/lib/auth"
 import { getPersonById } from "@/lib/db/repos/people"
@@ -28,12 +28,6 @@ export default async function MisTareasLayout({ children }: { children: React.Re
   const person = session.personId ? await getPersonById(session.personId) : undefined
   const avatar = person?.picture ?? null
   const displayName = person?.displayName ?? "Usuario"
-
-  const navItems = [
-    { href: "/mis-tareas", label: "Tareas del día", icon: CalendarDaysIcon },
-    { href: "/mis-tareas/vacaciones", label: "Vacaciones", icon: LuggageIcon },
-    { href: "#", label: "Ausencias", icon: SunIcon, soon: true },
-  ]
 
   return (
     <div className="flex min-h-screen flex-col bg-background">
@@ -70,7 +64,7 @@ export default async function MisTareasLayout({ children }: { children: React.Re
       <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-10 px-4 py-8 sm:px-6 md:flex-row">
         {/* Sidebar */}
         <aside className="shrink-0 md:w-52">
-          <MisTareasNav items={navItems} />
+          <MisTareasNav />
         </aside>
 
         {/* Main content — separated from the sidebar */}

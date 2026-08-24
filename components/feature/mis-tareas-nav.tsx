@@ -2,23 +2,35 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
+import { CalendarDaysIcon, LuggageIcon, SunIcon } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 
-export type MisTareasNavItem = {
+type NavItem = {
   href: string
   label: string
   icon: LucideIcon
   soon?: boolean
 }
 
+/**
+ * La lista de ítems vive ACÁ, no se pasa desde el server: los íconos de
+ * lucide son forwardRef components (objetos con $$typeof + render) y no se
+ * pueden serializar a través de la frontera Server→Client.
+ */
+const NAV_ITEMS: NavItem[] = [
+  { href: "/mis-tareas", label: "Tareas del día", icon: CalendarDaysIcon },
+  { href: "/mis-tareas/vacaciones", label: "Vacaciones", icon: LuggageIcon },
+  { href: "#", label: "Ausencias", icon: SunIcon, soon: true },
+]
+
 /** Sidebar del mundo mis-tareas: destaca el item según el pathname actual. */
-export function MisTareasNav({ items }: { items: MisTareasNavItem[] }) {
+export function MisTareasNav() {
   const pathname = usePathname()
   return (
     <nav aria-label="Navegación" className="flex gap-1 overflow-x-auto md:flex-col md:gap-1">
-      {items.map((item) => {
+      {NAV_ITEMS.map((item) => {
         const active = item.soon ? false : pathname === item.href || pathname.startsWith(`${item.href}/`)
         return (
           <Link

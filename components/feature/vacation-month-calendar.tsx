@@ -20,6 +20,8 @@ import { ChevronLeftIcon, ChevronRightIcon, InfoIcon } from "lucide-react"
 
 import {
   ENABLED_MONTHS,
+  EXCLUDED_MONTHS,
+  isWeekEnabled,
   mondayOf,
   planVacationBlock,
   shortDate,
@@ -72,14 +74,25 @@ function buildDays(ym: string): CalDay[] {
   return days
 }
 
-/** Una banda = un bloque de una solicitud de la célula, recortado al mes. */
-type Band = {
-  start: string
-  end: string
+/** Segmento de banda recortado a UNA fila del calendario (7 días). */
+type RowSegment = {
+  key: string
+  startIso: string
+  endIso: string
+  /** Índices absolutos en la grilla completa del mes. */
+  startIndex: number
+  endIndex: number
   status: Exclude<VacationDerivedStatus, "cancelled">
   memberName: string
   lane: number
 }
+
+/** Altura de fila de la grilla (min-h-24 = 6rem) — posiciona las bandas. */
+const ROW_HEIGHT_REM = 6
+/** Offset vertical de la primera lane dentro de su fila (debajo del número). */
+const BAND_TOP_REM = 3.05
+/** Separación vertical entre lanes dentro de la misma fila. */
+const BAND_LANE_GAP_REM = 1.35
 
 export type VacationMonthCalendarProps = {
   /** Solicitudes de la célula (los bloques se pintan como bandas). */
@@ -105,14 +118,22 @@ export function VacationMonthCalendar({
   usedBlocks,
   maxBlocks,
 }: VacationMonthCalendarProps) {
-  // Primer mes habilitado >= hoy (si hoy cae en un mes excluido, el siguiente).
+  /**
+   * Meses navegables: habilitados + excluidos (nov-2026 y may-2027 aparecen
+   * porque sus últimos lunes 30/11 y 31/05 terminan en un mes habilitado).
+   */
+  const navMonths = useMemo(() => [...ENABLED_MONTHS, ...EXCLUDED_MONTHS].sort(), [])
+
+  // Primer mes navegable >= hoy (si hoy cae en un mes excluido, el siguiente).
   const [monthIndex, setMonthIndex] = useState(() => {
     const todayMonth = todayISO().slice(0, 7)
-    const index = ENABLED_MONTHS.findIndex((month) => month >= todayMonth)
-    return index === -1 ? ENABLED_MONTHS.length - 1 : index
+    const index = navMonths.findIndex((month) => month >= todayMonth)
+    return index === -1 ? navMonths.length - 1 : index
   })
 
-  const ym = ENABLED_MONTHS[monthIndex]
+  const ym = navMonths[monthIndex]
+  // Mes excluido: TODO el mes se ve gris (solo el lunes del borde queda vivo).
+  const monthExcluded = (EXCLUDED_MONTHS as readonly string[]).includes(ym)
   const days = useMemo(() => buildDays(ym), [ym])
   const holidaysSet = useMemo(() => new Set(holidays), [holidays])
   const selectedSet = useMemo(() => new Set(selectedMondays), [selectedMondays])
@@ -141,33 +162,44 @@ export function VacationMonthCalendar({
     return selectedRange
   }, [selectedMondays, holidaysSet])
 
-  const monthStart = `${ym}-01`
-  const monthEnd = days[days.length - 1].iso
-  const bands = useMemo<Band[]>(() => {
-    const visible: Band[] = []
+  /**
+   * Días cubiertos por vacaciones ACTIVAS de la célula (todos los miembros,
+   * incluido el propio) → dueño por día para deshabilitar y explicar. Cada
+   * bloque bloquea hasta su exclEnd: el corrimiento por feriado NO deshabilita
+   * el lunes siguiente (regla del usuario).
+   */
+  const occupiedOwners = useMemo(() => {
+    const byDay = new Map<string, string>()
     for (const request of cellRequests) {
       if (request.status === "cancelled") continue
+      const name = request.memberName ?? "Miembro"
       for (const block of request.blocks) {
-        const start = block.startDate < monthStart ? monthStart : block.startDate
-        const end = block.endDate > monthEnd ? monthEnd : block.endDate
-        if (start > end) continue
-        visible.push({ start, end, status: request.status, memberName: request.memberName ?? "Miembro", lane: 0 })
+        const end = block.exclEnd ?? block.endDate
+        let cursor = block.startDate
+        while (cursor <= end) {
+          if (!byDay.has(cursor)) byDay.set(cursor, name)
+          cursor = addDays(cursor, 1)
+        }
       }
     }
-    visible.sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end))
-    const lanes: Band[][] = []
-    for (const band of visible) {
-      const laneIndex = lanes.findIndex((lane) => lane[lane.length - 1].end < band.start)
-      if (laneIndex === -1) {
-        band.lane = lanes.length
-        lanes.push([band])
-      } else {
-        band.lane = laneIndex
-        lanes[laneIndex].push(band)
-      }
+    return byDay
+  }, [cellRequests])
+
+  /** Quiénes ocupan la semana de un lunes (plan corregido por feriado). */
+  function occupiedByWeek(monday: string): string[] {
+    const plan = planVacationBlock(monday, holidaysSet)
+    const names = new Set<string>()
+    let cursor = plan.startDate
+    while (cursor <= plan.endDate) {
+      const owner = occupiedOwners.get(cursor)
+      if (owner) names.add(owner)
+      cursor = addDays(cursor, 1)
     }
-    return visible
-  }, [cellRequests, monthStart, monthEnd])
+    return [...names]
+  }
+
+  const monthStart = `${ym}-01`
+  const monthEnd = days[days.length - 1].iso
 
   const dayIndexByIso = useMemo(() => {
     const map = new Map<string, number>()
@@ -175,11 +207,74 @@ export function VacationMonthCalendar({
     return map
   }, [days])
 
-  const totalDays = days.length
+  /**
+   * Segmentos de banda por FILA: cada bloque se recorta a las filas (semanas)
+   * que ocupa y las lanes se apilan DENTRO de cada fila, debajo del número de
+   * día. El posicionamiento global viejo dibujaba TODAS las bandas sobre las
+   * filas de arriba (tapaban los lunes y rompía el clickeo).
+   */
+  const rowSegments = useMemo<RowSegment[][]>(() => {
+    const rowCount = Math.ceil(days.length / 7)
+    const rows: RowSegment[][] = Array.from({ length: rowCount }, () => [])
+    for (const request of cellRequests) {
+      if (request.status === "cancelled") continue
+      for (const block of request.blocks) {
+        const startIso = block.startDate < monthStart ? monthStart : block.startDate
+        const endIso = block.endDate > monthEnd ? monthEnd : block.endDate
+        if (startIso > endIso) continue
+        const startIndex = dayIndexByIso.get(startIso)
+        const endIndex = dayIndexByIso.get(endIso)
+        if (startIndex === undefined || endIndex === undefined) continue
+        const firstRow = Math.floor(startIndex / 7)
+        const lastRow = Math.floor(endIndex / 7)
+        for (let row = firstRow; row <= lastRow; row++) {
+          const segStart = Math.max(startIndex, row * 7)
+          const segEnd = Math.min(endIndex, row * 7 + 6)
+          rows[row].push({
+            key: `${request.id}:${block.startDate}:${row}`,
+            startIso: days[segStart].iso,
+            endIso: days[segEnd].iso,
+            startIndex: segStart,
+            endIndex: segEnd,
+            status: request.status,
+            memberName: request.memberName ?? "Miembro",
+            lane: 0,
+          })
+        }
+      }
+    }
+    // Apilar lanes dentro de cada fila (interval packing por fila).
+    for (const row of rows) {
+      row.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex)
+      const lanes: RowSegment[][] = []
+      for (const segment of row) {
+        const laneIndex = lanes.findIndex((lane) => lane[lane.length - 1].endIndex < segment.startIndex)
+        if (laneIndex === -1) {
+          segment.lane = lanes.length
+          lanes.push([segment])
+        } else {
+          segment.lane = laneIndex
+          lanes[laneIndex].push(segment)
+        }
+      }
+    }
+    return rows
+  }, [cellRequests, monthStart, monthEnd, dayIndexByIso, days])
+
   const correctionNotes = [...corrections.entries()].map(([monday, start]) => ({ monday, start }))
+
+  /** ¿El mes visible tiene semanas ocupadas por la célula? (para el aviso). */
+  const monthOccupied = useMemo(() => {
+    for (const day of occupiedOwners.keys()) {
+      if (day >= monthStart && day <= monthEnd) return true
+    }
+    return false
+  }, [occupiedOwners, monthStart, monthEnd])
 
   function toggle(monday: string) {
     if (atMax && !selectedSet.has(monday)) return
+    if (occupiedByWeek(monday).length > 0 && !selectedSet.has(monday)) return
+    if (!isWeekEnabled(monday, holidaysSet) && !selectedSet.has(monday)) return
     onToggleMonday(monday)
   }
 
@@ -199,8 +294,8 @@ export function VacationMonthCalendar({
           </button>
           <button
             type="button"
-            onClick={() => setMonthIndex((index) => Math.min(ENABLED_MONTHS.length - 1, index + 1))}
-            disabled={monthIndex === ENABLED_MONTHS.length - 1}
+            onClick={() => setMonthIndex((index) => Math.min(navMonths.length - 1, index + 1))}
+            disabled={monthIndex === navMonths.length - 1}
             aria-label="Mes siguiente habilitado"
             className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-ring/50"
           >
@@ -209,9 +304,12 @@ export function VacationMonthCalendar({
         </div>
       </div>
 
-      {usedBlocks > 0 ? (
+      {usedBlocks > 0 || monthOccupied ? (
         <p className="text-xs text-muted-foreground">
-          Ya tenés {usedBlocks} {usedBlocks === 1 ? "semana pedida" : "semanas pedidas"} (máximo {maxBlocks} en total).
+          {usedBlocks > 0
+            ? `Ya tenés ${usedBlocks} ${usedBlocks === 1 ? "semana pedida" : "semanas pedidas"} (máximo ${maxBlocks} en total). `
+            : null}
+          {monthOccupied ? "Las semanas con vacaciones de tu célula están bloqueadas." : null}
         </p>
       ) : null}
 
@@ -230,19 +328,38 @@ export function VacationMonthCalendar({
               const selectedWeek = weekOfDay.get(day.iso)
               const isSelectedMonday = day.isMonday && selectedSet.has(day.iso)
               const isHoliday = holidaysSet.has(day.iso)
-              const isDisabledMonday = day.isMonday && day.inMonth && atMax && !selectedSet.has(day.iso)
-              const clickable = day.isMonday && day.inMonth
+              const weekOccupants = day.isMonday ? occupiedByWeek(day.iso) : []
+              const weekOccupied = weekOccupants.length > 0
+              // Semana en mes excluido que NO toca un mes habilitado (ej. 16/11).
+              const weekExcluded = day.isMonday && !isWeekEnabled(day.iso, holidaysSet)
+              const isDisabledMonday =
+                day.isMonday &&
+                day.inMonth &&
+                !selectedSet.has(day.iso) &&
+                (atMax || weekOccupied || weekExcluded)
+              const clickable = day.isMonday && day.inMonth && !weekExcluded
 
               return (
                 <button
                   key={day.iso}
                   type="button"
                   role="gridcell"
+                  title={
+                    weekOccupied && day.isMonday
+                      ? `Semana ocupada: ${weekOccupants.join(", ")}`
+                      : weekExcluded
+                        ? "Semana no disponible: no toca un mes habilitado"
+                        : undefined
+                  }
                   aria-label={
                     day.isMonday
                       ? selectedSet.has(day.iso)
                         ? `Quitar la semana del ${shortDate(day.iso)}`
-                        : `Elegir la semana del ${shortDate(day.iso)}`
+                        : weekOccupied
+                          ? `Semana del ${shortDate(day.iso)} no disponible (vacaciones de ${weekOccupants.join(", ")})`
+                          : weekExcluded
+                            ? `Semana del ${shortDate(day.iso)} no disponible (mes excluido)`
+                            : `Elegir la semana del ${shortDate(day.iso)}`
                       : shortDate(day.iso)
                   }
                   aria-disabled={!clickable || isDisabledMonday}
@@ -250,21 +367,27 @@ export function VacationMonthCalendar({
                   onClick={() => clickable && toggle(day.iso)}
                   className={cn(
                     "relative flex min-h-24 flex-col items-center pt-2 pb-1.5 ring-inset focus-visible:ring-2 focus-visible:ring-ring/50",
-                    day.isMonday && "cursor-pointer",
+                    day.isMonday && (weekOccupied || weekExcluded) && "cursor-not-allowed",
+                    day.isMonday && !weekOccupied && !weekExcluded && "cursor-pointer",
+                    day.isMonday && day.inMonth && !isDisabledMonday && "hover:bg-foreground/5",
                     !day.inMonth && "opacity-40",
                     isDisabledMonday && "cursor-not-allowed",
                   )}
                 >
                   <span
                     className={cn(
-                      "flex size-7 items-center justify-center rounded-full text-sm tabular-nums transition-colors",
+                      "relative z-10 flex size-7 items-center justify-center rounded-full text-sm tabular-nums transition-colors",
                       selectedWeek
                         ? selectedWeek.corrected
                           ? "bg-ok-amber font-semibold text-white"
                           : "bg-ok-green font-semibold text-white"
                         : day.isMonday
-                          ? "font-medium text-foreground"
-                          : "text-muted-foreground",
+                          ? weekOccupied || weekExcluded
+                            ? "font-medium text-muted-foreground/40"
+                            : "bg-ok-green/10 font-semibold text-foreground"
+                          : monthExcluded
+                            ? "text-muted-foreground/40"
+                            : "text-muted-foreground",
                     )}
                   >
                     {day.day}
@@ -274,7 +397,7 @@ export function VacationMonthCalendar({
                   ) : null}
                   {isSelectedMonday ? (
                     <span
-                      className={cn("mt-1 h-1 w-1 rounded-full", corrections.has(day.iso) ? "bg-ok-amber" : "bg-ok-green")}
+                      className={cn("relative z-10 mt-1 h-1 w-1 rounded-full", corrections.has(day.iso) ? "bg-ok-amber" : "bg-ok-green")}
                       aria-hidden
                     />
                   ) : null}
@@ -283,32 +406,31 @@ export function VacationMonthCalendar({
             })}
           </div>
 
-          {/* Bandas de las vacaciones de la célula (capa decorativa, no captura clicks). */}
+          {/* Bandas por FILA (capa decorativa, nunca captura clicks). */}
           <div className="pointer-events-none absolute inset-0" aria-hidden>
-            {bands.map((band, index) => {
-              const startIndex = dayIndexByIso.get(band.start)
-              const endIndex = dayIndexByIso.get(band.end)
-              if (startIndex === undefined || endIndex === undefined) return null
-              const meta = STATUS_BAND[band.status]
-              return (
-                <div
-                  key={`${band.start}-${band.end}-${band.memberName}-${index}`}
-                  title={`${band.memberName} — ${shortDate(band.start)} → ${shortDate(band.end)}`}
-                  className={cn(
-                    "absolute flex h-[18px] items-center overflow-hidden rounded-md border px-1 text-[10px] font-medium whitespace-nowrap",
-                    meta.bar,
-                  )}
-                  style={{
-                    left: `${(startIndex / totalDays) * 100}%`,
-                    width: `${((endIndex - startIndex + 1) / totalDays) * 100}%`,
-                    top: `${2.25 + band.lane * 1.4}rem`,
-                  }}
-                >
-                  <span className="mr-1 inline-block size-1.5 shrink-0 rounded-full bg-current" aria-hidden />
-                  <span className="truncate">{band.memberName}</span>
-                </div>
-              )
-            })}
+            {rowSegments.map((row, rowIndex) =>
+              row.map((segment) => {
+                const meta = STATUS_BAND[segment.status]
+                return (
+                  <div
+                    key={segment.key}
+                    title={`${segment.memberName} — ${shortDate(segment.startIso)} → ${shortDate(segment.endIso)}`}
+                    className={cn(
+                      "absolute flex h-[18px] items-center overflow-hidden rounded-md border px-1 text-[10px] font-medium whitespace-nowrap",
+                      meta.bar,
+                    )}
+                    style={{
+                      left: `${((segment.startIndex % 7) / 7) * 100}%`,
+                      width: `${((segment.endIndex - segment.startIndex + 1) / 7) * 100}%`,
+                      top: `${rowIndex * ROW_HEIGHT_REM + BAND_TOP_REM + segment.lane * BAND_LANE_GAP_REM}rem`,
+                    }}
+                  >
+                    <span className="mr-1 inline-block size-1.5 shrink-0 rounded-full bg-current" aria-hidden />
+                    <span className="truncate">{segment.memberName}</span>
+                  </div>
+                )
+              }),
+            )}
           </div>
         </div>
       </div>

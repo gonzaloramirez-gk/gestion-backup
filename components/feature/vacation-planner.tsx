@@ -1,14 +1,16 @@
 "use client"
 
 /**
- * Planner de vacaciones (v3) — wrapper cliente dueño del estado compartido.
+ * Planner de vacaciones — wrapper cliente dueño del estado compartido.
  *
  * UN card: `vacation-month-calendar` arriba + `vacation-plan-summary` abajo,
  * y la ÚNICA fuente de verdad de la selección vive ACÁ (`selectedMondays` via
- * useState). Ambos hijos reciben props controladas: el calendario (selected +
- * onToggleMonday + atMax) y el resumen (blocks + onRemoveBlock + submit).
- * `atMax` = semanas elegidas + ya usadas >= maxBlocks. Cuando el resumen
- * confirma una CREACIÓN (onSubmitted), la selección se limpia.
+ * useState). Ambos hijos reciben props controladas.
+ *
+ * SOLO CREACIÓN (feedback de UX: "la edición lo más simple posible — que
+ * eliminen la que tengan y pidan de nuevo"). Editar/cancelar se hace desde el
+ * HISTORIAL (vacation-request-list, botón Cancelar con guard de 30 días); acá
+ * no hay modo edición ni selector de pedidos.
  *
  * Cliente puro: SOLO recibe datos serializables desde el server page.
  */

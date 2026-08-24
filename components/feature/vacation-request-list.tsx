@@ -1,20 +1,19 @@
 "use client"
 
 /**
- * Mis solicitudes de vacaciones (VR-9, VR-10): estado derivado, motivo de
- * rechazo en pantalla, edición (D10 — re-aprobación) y cancelación con guard
- * de 30 días PER-BLOQUE (todayISO/addDays ART, nunca new Date local): el
- * pedido completo se puede editar/cancelar solo si TODOS sus bloques están
- * ≥ 30 días out.
+ * Mis solicitudes de vacaciones — vista de CONSULTA (estado derivado, motivo
+ * de rechazo, camino de aprobación) + CANCELAR con confirmación. La EDICIÓN
+ * se hace sobre el calendario (planner): acá no hay editor aparte (feedback
+ * de UX). Guard de 30 días PER-BLOQUE: cancelar exige TODOS los bloques ≥ 30
+ * días out (todayISO/addDays ART) — el botón queda deshabilitado si no.
  */
 import { useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
-import { Loader2Icon, PencilIcon, XCircleIcon } from "lucide-react"
+import { Loader2Icon, LuggageIcon, XCircleIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { VacationApprovalPath } from "@/components/feature/vacation-approval-path"
 import { VacationStatusBadge } from "@/components/feature/vacation-status"
-import { VacationRequestForm } from "@/components/feature/vacation-request-form"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -27,17 +26,9 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog"
 import { cancelVacationAction } from "@/lib/actions/vacations"
 import type { VacationRequest } from "@/lib/services/vacations"
-import { canEditOrCancel, mondayOf } from "@/lib/domain/vacations"
+import { canEditOrCancel } from "@/lib/domain/vacations"
 
 function formatShort(dateISO: string): string {
   const [y, m, d] = dateISO.split("-").map(Number)
@@ -46,17 +37,11 @@ function formatShort(dateISO: string): string {
 
 export type VacationRequestListProps = {
   requests: VacationRequest[]
-  memberName: string
-  config: { seniorityYears: number; maxBlocks: number }
-  holidays: string[]
-  cellRanges: Array<{ start: string; end: string }>
-  /** Semanas ya pedidas (activas) del member — para la edición (acumulado). */
-  usedBlocks: number
-  /** Fecha de hoy provista por el server. */
+  /** Fecha de hoy provista por el server (guard de 30 días). */
   today: string
 }
 
-export function VacationRequestList({ requests, memberName, config, holidays, cellRanges, usedBlocks, today }: VacationRequestListProps) {
+export function VacationRequestList({ requests, today }: VacationRequestListProps) {
   const router = useRouter()
   const [cancellingId, setCancellingId] = useState<string | null>(null)
   const [isPending, startTransition] = useTransition()
@@ -76,7 +61,15 @@ export function VacationRequestList({ requests, memberName, config, holidays, ce
   }
 
   if (requests.length === 0) {
-    return <p className="px-3 py-6 text-center text-sm text-muted-foreground">Todavía no pediste vacaciones.</p>
+    return (
+      <div className="flex flex-col items-center gap-2 rounded-xl bg-muted/40 px-4 py-8 text-center">
+        <span className="flex size-10 items-center justify-center rounded-full bg-foreground/5 text-muted-foreground/60">
+          <LuggageIcon className="size-5" aria-hidden />
+        </span>
+        <p className="text-sm font-medium text-foreground">Todavía no pediste vacaciones.</p>
+        <p className="text-xs text-muted-foreground">Elegí tus semanas arriba y enviá tu primer pedido.</p>
+      </div>
+    )
   }
 
   return (
@@ -84,79 +77,51 @@ export function VacationRequestList({ requests, memberName, config, holidays, ce
       {requests.map((request) => {
         // Guard de 30 días per-bloque: todos los bloques deben estar ≥ 30 días out.
         const editable = request.blocks.every((block) => canEditOrCancel(today, block.startDate))
-        const canMutate = editable && request.status !== "cancelled"
+        const notCancelled = request.status !== "cancelled"
         return (
-          <li key={request.id} className="px-2 py-3 sm:px-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <VacationStatusBadge status={request.status} />
-              <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-[11px] text-muted-foreground">
-                {request.blocks.length} {request.blocks.length === 1 ? "semana" : "semanas"}
-              </span>
-            </div>
-            <ul className="mt-1.5 space-y-1">
-              {request.blocks.map((block, index) => (
-                <li key={block.startDate} className="text-sm font-medium text-foreground">
-                  {request.blocks.length > 1 ? `Semana ${index + 1}: ` : ""}
-                  {formatShort(block.startDate)} → {formatShort(block.endDate)}
-                </li>
-              ))}
-            </ul>
-            <div className="mt-1 text-xs text-muted-foreground">
-              <VacationApprovalPath
-                statusSupervisor={request.statusSupervisor}
-                statusPm={request.statusPm}
-                status={request.status}
-              />
-            </div>
-
-            {request.status === "rejected" && request.rejectionReason ? (
-              <p className="mt-1.5 rounded-lg bg-ok-red/10 px-2.5 py-1.5 text-xs text-ok-red">
-                Motivo del rechazo: {request.rejectionReason}
-              </p>
-            ) : null}
-
-            {!editable ? (
-              <p className="mt-1.5 text-xs text-ok-amber">
-                Solo podés editar o cancelar con al menos 30 días de anticipación a CADA bloque.
-              </p>
-            ) : null}
-
-            {canMutate ? (
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                <Dialog>
-                  <DialogTrigger
-                    render={
-                      <Button type="button" variant="outline" size="sm" className="cursor-pointer gap-1.5">
-                        <PencilIcon className="size-3.5" aria-hidden />
-                        Editar
-                      </Button>
-                    }
+          <li key={request.id} className="px-1 py-3.5 first:pt-0 last:pb-0">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <ul className="space-y-1">
+                  {request.blocks.map((block, index) => (
+                    <li key={block.startDate} className="text-sm font-semibold text-foreground">
+                      {request.blocks.length > 1 ? `Semana ${index + 1}: ` : ""}
+                      <span className="font-normal text-muted-foreground">
+                        {formatShort(block.startDate)} → {formatShort(block.endDate)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <div className="mt-2">
+                  <VacationApprovalPath
+                    statusSupervisor={request.statusSupervisor}
+                    statusPm={request.statusPm}
+                    status={request.status}
                   />
-                  <DialogContent className="sm:max-w-2xl">
-                    <DialogHeader>
-                      <DialogTitle>Editar solicitud</DialogTitle>
-                      <DialogDescription>
-                        Al editar, el pedido vuelve a quedar en revisión (re-aprobación de supervisor y PM).
-                      </DialogDescription>
-                    </DialogHeader>
-                    <VacationRequestForm
-                      requestId={request.id}
-                      initialBlocks={request.blocks.map((block) => mondayOf(block.startDate))}
-                      memberId={request.memberId}
-                      memberName={memberName}
-                      config={config}
-                      holidays={holidays}
-                      cellRanges={cellRanges}
-                      usedBlocks={usedBlocks - request.blocks.length}
-                      today={today}
-                    />
-                  </DialogContent>
-                </Dialog>
+                </div>
 
+                {request.status === "rejected" && request.rejectionReason ? (
+                  <p className="mt-2 rounded-lg bg-ok-red/10 px-2.5 py-1.5 text-xs text-ok-red">
+                    Motivo del rechazo: {request.rejectionReason}
+                  </p>
+                ) : null}
+
+                {!editable && notCancelled ? (
+                  <p className="mt-2 text-xs text-ok-amber">
+                    Solo podés cancelar con al menos 30 días de anticipación a CADA bloque.
+                  </p>
+                ) : null}
+              </div>
+
+              <VacationStatusBadge status={request.status} className="shrink-0" />
+            </div>
+
+            {notCancelled ? (
+              <div className="mt-2.5 flex flex-wrap justify-end gap-1.5">
                 <AlertDialog>
                   <AlertDialogTrigger
                     render={
-                      <Button type="button" variant="ghost" size="sm" className="cursor-pointer gap-1.5 text-destructive">
+                      <Button type="button" variant="ghost" size="sm" disabled={!editable} className="cursor-pointer gap-1.5 text-destructive disabled:cursor-not-allowed">
                         <XCircleIcon className="size-3.5" aria-hidden />
                         Cancelar
                       </Button>

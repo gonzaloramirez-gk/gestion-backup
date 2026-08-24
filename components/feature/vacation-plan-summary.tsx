@@ -1,16 +1,20 @@
 "use client"
 
 /**
- * Resumen + validación + submit del plan de vacaciones (v3) — la FUENTE ÚNICA
- * del bloque bajo el calendario Y del diálogo de edición (cero duplicación).
+ * Resumen + validación + submit del plan de vacaciones — la FUENTE ÚNICA del
+ * bloque bajo el calendario, en modo CREAR y en modo EDICIÓN (cero duplicación).
  *
- * Recibe las semanas elegidas como props controladas (`blocks` = lunes ancla)
- * — el wrapper dueño del estado las pasa. Corre el rules engine puro
- * (`validateVacationRequest`, importable client-side) para el preview en vivo
- * con usedBlocks (límite acumulado) y muestra los mensajes en español por
+ * Recibe las semanas elegidas como props controladas (`blocks` = lunes ancla).
+ * Corre el rules engine puro (`validateVacationRequest`) para el preview en
+ * vivo con usedBlocks (límite acumulado) y muestra los mensajes en español por
  * bloque. El CTA usa la MISMA server action: `requestVacationAction` (crear) o
- * `editVacationAction` (edición, cuando hay `requestId`); en creación, el éxito
- * llama `onSubmitted()` para que el wrapper limpie la selección.
+ * `editVacationAction` (edición, cuando hay `requestId`); el éxito llama
+ * `onSubmitted()` para que el wrapper limpie la selección / salga de edición.
+ *
+ * El CTA está SIEMPRE visible (deshabilitado con el motivo): con 0 semanas se
+ * ve "Falta al menos una semana", con issues "N ajustes pendientes", y
+ * "Listo para enviar/guardar" cuando todo valida. El estado vacío explica el
+ * modo: crear → tocá un lunes; editar → agregá al menos una semana.
  *
  * Cliente puro: SOLO datos serializables + íconos locales.
  */
@@ -45,9 +49,11 @@ export type VacationPlanSummaryProps = {
   blocks: string[]
   /** Quitar una semana elegida (el wrapper toggla su estado). */
   onRemoveBlock: (monday: string) => void
-  /** Presente → modo edición (usa editVacationAction). */
+  /** Presente → modo edición (usa editVacationAction y copy de edición). */
   requestId?: string
-  /** Éxito en CREACIÓN: el wrapper limpia la selección. */
+  /** Rango del pedido en edición ("5 oct → 11 oct") para el título. */
+  editRange?: string
+  /** Éxito (crear o editar): el wrapper limpia la selección / sale de edición. */
   onSubmitted?: () => void
 }
 
@@ -93,6 +99,7 @@ export function VacationPlanSummary({
   blocks,
   onRemoveBlock,
   requestId,
+  editRange,
   onSubmitted,
 }: VacationPlanSummaryProps) {
   const router = useRouter()
@@ -134,7 +141,7 @@ export function VacationPlanSummary({
         : await requestVacationAction(input)
       if (result.ok) {
         toast.success(requestId ? "Solicitud actualizada — vuelve a quedar en revisión." : "Solicitud enviada.")
-        if (!requestId) onSubmitted?.()
+        onSubmitted?.()
         router.refresh()
       } else {
         setServerError(result.error)
@@ -143,28 +150,33 @@ export function VacationPlanSummary({
     })
   }
 
+  const statusText =
+    errorCount === 0
+      ? requestId
+        ? "Listo para guardar"
+        : "Listo para enviar"
+      : `${errorCount} ${errorCount === 1 ? "ajuste pendiente" : "ajustes pendientes"}`
+
+  // La sección SOLO existe cuando hay semanas elegidas: aparece con una
+  // entrada sutil al seleccionar un lunes (feedback de UX).
+  if (blocks.length === 0) return null
+
   return (
-    <div className="space-y-3 rounded-xl bg-muted/40 p-3 sm:p-4">
+    <div className="space-y-3 rounded-xl bg-muted/40 p-3 duration-200 animate-in fade-in-0 slide-in-from-top-1 sm:p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-medium text-foreground">
-          {requestId ? `Editar pedido de ${memberName}` : `Tu plan (${memberName})`}
+          {requestId ? `Editar pedido (${editRange ?? memberName})` : `Tu plan (${memberName})`}
         </p>
         {requestId ? (
-          <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-[11px] text-muted-foreground">
-            Al editar, vuelve a quedar en revisión
+          <span className="rounded-full bg-ok-amber/10 px-2 py-0.5 text-[11px] font-medium text-ok-amber">
+            Vuelve a quedar en revisión
           </span>
         ) : null}
       </div>
 
-      <div aria-live="polite">
-        {blocks.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            Tu plan está vacío — tocá un lunes en el calendario.
-          </p>
-        ) : (
-          <div className="space-y-3">
-            {/* Issues globales del plan (sin bloque asignado). */}
-            {globalIssues.length > 0 ? <IssueList issues={globalIssues} /> : null}
+      <div aria-live="polite" className="space-y-3">
+        {/* Issues globales del plan (sin bloque asignado). */}
+        {globalIssues.length > 0 ? <IssueList issues={globalIssues} /> : null}
 
             <ul className="space-y-2">
               {plans.map((plan, index) => {
@@ -206,39 +218,35 @@ export function VacationPlanSummary({
                 )
               })}
             </ul>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span
-                role="status"
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium",
-                  errorCount === 0
-                    ? "bg-ok-green/10 text-ok-green"
-                    : "bg-ok-red/10 text-ok-red",
-                )}
-              >
-                <span className={cn("size-1.5 rounded-full bg-current", errorCount > 0 && "animate-pulse")} aria-hidden />
-                {errorCount === 0
-                  ? "Listo para enviar"
-                  : `${errorCount} ${errorCount === 1 ? "ajuste pendiente" : "ajustes pendientes"}`}
-              </span>
-
-              <Button type="button" onClick={submit} disabled={!canSubmit} className="cursor-pointer gap-1.5">
-                {isPending ? (
-                  <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
-                ) : null}
-                {requestId ? "Guardar cambios" : "Enviar solicitud"}
-              </Button>
-            </div>
-
-            {serverError ? (
-              <p className="rounded-lg bg-ok-red/10 px-2.5 py-1.5 text-xs text-ok-red" role="alert">
-                {serverError}
-              </p>
-            ) : null}
-          </div>
-        )}
       </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span
+          role="status"
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium",
+            errorCount === 0
+              ? "bg-ok-green/10 text-ok-green"
+              : "bg-ok-red/10 text-ok-red",
+          )}
+        >
+          <span className={cn("size-1.5 rounded-full bg-current", errorCount > 0 && "animate-pulse")} aria-hidden />
+          {statusText}
+        </span>
+
+        <Button type="button" onClick={submit} disabled={!canSubmit} className="cursor-pointer gap-1.5">
+          {isPending ? (
+            <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+          ) : null}
+          {requestId ? "Guardar cambios" : "Enviar solicitud"}
+        </Button>
+      </div>
+
+      {serverError ? (
+        <p className="rounded-lg bg-ok-red/10 px-2.5 py-1.5 text-xs text-ok-red" role="alert">
+          {serverError}
+        </p>
+      ) : null}
     </div>
   )
 }

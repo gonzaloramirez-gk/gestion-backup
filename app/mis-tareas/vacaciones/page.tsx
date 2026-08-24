@@ -1,7 +1,8 @@
 import type { Metadata } from "next"
 import { LuggageIcon } from "lucide-react"
 
-import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
+import { AppleCard } from "@/components/feature/card"
+import { VacationHowTo } from "@/components/feature/vacation-how-to"
 import { VacationPlanner } from "@/components/feature/vacation-planner"
 import { VacationRequestList } from "@/components/feature/vacation-request-list"
 import { VacationRulesCard } from "@/components/feature/vacation-rules-card"
@@ -48,7 +49,21 @@ export default async function VacacionesPage() {
             Todavía no estás vinculado a ninguna célula. Avisale a tu supervisor para que te vincule.
           </p>
         </header>
-        <VacationRulesCard />
+        <AppleCard className="gap-0">
+          <div>
+            <h4 className="text-sm font-semibold tracking-tight text-foreground">Cómo pedir vacaciones</h4>
+            <div className="mt-3">
+              <VacationHowTo />
+            </div>
+          </div>
+          <div className="my-4 h-px bg-foreground/5" aria-hidden />
+          <div>
+            <h4 className="text-sm font-semibold tracking-tight text-foreground">Reglas de vacaciones</h4>
+            <div className="mt-3">
+              <VacationRulesCard />
+            </div>
+          </div>
+        </AppleCard>
       </div>
     )
   }
@@ -67,10 +82,13 @@ export default async function VacacionesPage() {
       const usedBlocks = ownRequests
         .filter((request) => !request.cancelledAt)
         .reduce((total, request) => total + request.blocks.length, 0)
-      // Pre-check de solapamiento EXCLUYENDO al propio member (doble submit).
+      // Pre-check de solapamiento EXCLUYENDO al propio member (doble submit). Cada
+      // bloque bloquea hasta su exclEnd (corrimiento por feriado libre).
       const cellRanges = cellRequests
         .filter((request) => !request.cancelledAt && request.memberId !== member.id)
-        .flatMap((request) => request.blocks.map((block) => ({ start: block.startDate, end: block.endDate })))
+        .flatMap((request) =>
+          request.blocks.map((block) => ({ start: block.startDate, end: block.exclEnd ?? block.endDate })),
+        )
       return {
         member,
         cellKey,
@@ -96,7 +114,7 @@ export default async function VacacionesPage() {
       </header>
 
       {sections.map(({ member, cellRequests, ownRequests, config, cellRanges, usedBlocks }) => (
-        <section key={member.id} className="space-y-6">
+        <section key={member.id} className="space-y-4">
           <header className="flex flex-wrap items-center gap-2">
             <h3 className="text-base font-semibold tracking-tight text-foreground">
               {member.displayName ?? member.name}
@@ -106,48 +124,51 @@ export default async function VacacionesPage() {
             </span>
           </header>
 
-          <VacationRulesCard />
-
-          <AppleCard>
-            <AppleCardHeader>
-              <div>
-                <AppleCardTitle>Pedir vacaciones</AppleCardTitle>
-                <AppleCardDescription>
-                  Elegí tus semanas en el calendario: el plan te muestra las reglas y podés enviarlo directo.
-                </AppleCardDescription>
+          <AppleCard className="gap-0">
+            <div>
+              <h4 className="text-sm font-semibold tracking-tight text-foreground">Cómo pedir vacaciones</h4>
+              <div className="mt-3">
+                <VacationHowTo />
               </div>
-            </AppleCardHeader>
-            <VacationPlanner
-              memberId={member.id}
-              memberName={member.displayName ?? member.name}
-              cellName={member.celula ?? "sin nombre"}
-              cellRequests={cellRequests}
-              config={config}
-              holidays={holidayDates}
-              cellRanges={cellRanges}
-              usedBlocks={usedBlocks}
-              today={today}
-            />
-          </AppleCard>
+            </div>
 
-          <AppleCard>
-            <AppleCardHeader>
-              <div>
-                <AppleCardTitle>Mis pedidos</AppleCardTitle>
-                <AppleCardDescription>
-                  Estado y motivo de cada rechazo. Podés editar o cancelar hasta 30 días antes del inicio.
-                </AppleCardDescription>
+            <div className="my-4 h-px bg-foreground/5" aria-hidden />
+
+            <div>
+              <VacationPlanner
+                memberId={member.id}
+                memberName={member.displayName ?? member.name}
+                cellName={member.celula ?? "sin nombre"}
+                cellRequests={cellRequests}
+                config={config}
+                holidays={holidayDates}
+                cellRanges={cellRanges}
+                usedBlocks={usedBlocks}
+                today={today}
+              />
+            </div>
+
+            <div className="my-4 h-px bg-foreground/5" aria-hidden />
+
+            <div>
+              <h4 className="text-sm font-semibold tracking-tight text-foreground">Reglas de vacaciones</h4>
+              <div className="mt-3">
+                <VacationRulesCard />
               </div>
-            </AppleCardHeader>
-            <VacationRequestList
-              requests={ownRequests}
-              memberName={member.displayName ?? member.name}
-              config={config}
-              holidays={holidayDates}
-              cellRanges={cellRanges}
-              usedBlocks={usedBlocks}
-              today={today}
-            />
+            </div>
+
+            <div className="my-4 h-px bg-foreground/5" aria-hidden />
+
+            <div>
+              <h4 className="text-sm font-semibold tracking-tight text-foreground">Historial</h4>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Todas tus solicitudes: aprobadas, en revisión, rechazadas y canceladas. Si querés cambiar
+                fechas, cancelá la solicitud (con 30 días o más de anticipación) y pedí de nuevo.
+              </p>
+              <div className="mt-3">
+                <VacationRequestList requests={ownRequests} today={today} />
+              </div>
+            </div>
           </AppleCard>
         </section>
       ))}

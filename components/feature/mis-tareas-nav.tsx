@@ -25,13 +25,23 @@ const NAV_ITEMS: NavItem[] = [
   { href: "#", label: "Ausencias", icon: SunIcon, soon: true },
 ]
 
-/** Sidebar del mundo mis-tareas: destaca el item según el pathname actual. */
+/**
+ * ¿Este item es la sección activa? La raíz "/mis-tareas" solo matchea por
+ * igualdad exacta — si matcheara por prefijo, "/mis-tareas/vacaciones"
+ * pintaría LAS DOS secciones como activas.
+ */
+function isActive(pathname: string, item: NavItem): boolean {
+  if (item.soon) return false
+  return pathname === item.href || (item.href !== "/mis-tareas" && pathname.startsWith(`${item.href}/`))
+}
+
+/** Sidebar del mundo mis-tareas: destaca SOLO el item de la sección actual. */
 export function MisTareasNav() {
   const pathname = usePathname()
   return (
     <nav aria-label="Navegación" className="flex gap-1 overflow-x-auto md:flex-col md:gap-1">
       {NAV_ITEMS.map((item) => {
-        const active = item.soon ? false : pathname === item.href || pathname.startsWith(`${item.href}/`)
+        const active = isActive(pathname, item)
         return (
           <Link
             key={item.label}

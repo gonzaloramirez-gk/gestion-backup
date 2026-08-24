@@ -1,56 +1,61 @@
 /**
- * Reglas escritas de vacaciones (VR-10) — siempre visibles, agrupadas en 3
- * temas con tono didáctico. Vocabulario de UI: "semanas" (el dominio habla de
+ * Reglas escritas de vacaciones (VR-10) — contenido SOLO (la página lo
+ * compone dentro de la card unificada). 3 columnas temáticas con icono y
+ * viñetas cortas; vocabulario de UI: "semanas" (el dominio habla de
  * "bloques").
  */
-import { AppleCard, AppleCardDescription, AppleCardTitle } from "@/components/feature/card"
+import { CalendarDaysIcon, CalendarRangeIcon, ShieldCheckIcon } from "lucide-react"
+import type { LucideIcon } from "lucide-react"
 
-const GROUPS: Array<{ title: string; rules: string[] }> = [
+const GROUPS: Array<{ title: string; icon: LucideIcon; rules: string[] }> = [
   {
     title: "Cuándo podés pedir",
+    icon: CalendarRangeIcon,
     rules: [
-      "Meses habilitados: octubre y diciembre 2026, y enero a agosto 2027 (noviembre 2026 y mayo 2027 están excluidos).",
-      "Cada semana puede cruzar de mes, pero como máximo 3 días corridos en el mes siguiente.",
+      "Habilitados: oct y dic 2026, ene a ago 2027. También el 30 nov 2026 y el 31 may 2027 (terminan en el mes habilitado siguiente).",
+      "Una semana puede empezar en un mes y terminar en el siguiente, sin límite.",
     ],
   },
   {
     title: "Semanas y bloques",
+    icon: CalendarDaysIcon,
     rules: [
-      "Cada pedido tiene de 1 a 3 semanas de 7 días (lun→dom), consecutivas (semanas seguidas) o salteadas (distintas semanas o meses).",
-      "Cada semana tiene que empezar un lunes. Si el lunes es feriado, arranca el martes (y si lunes y martes son feriados, el miércoles) — el feriado no consume días.",
-      "El máximo de semanas lo define tu supervisor o el PM en la configuración: 2 por defecto (14 días), hasta 3 (21 días) para quienes las tengan asignadas.",
-      "No puede haber dos personas de la misma célula de vacaciones al mismo tiempo: si un compañero ya tiene una semana pedida, tu pedido se rechaza.",
+      "Cada pedido tiene 1 o 2 semanas de 7 días (lun→dom): juntas (14 días seguidos) o separadas (dos bloques de 7 días).",
+      "Empiezan un lunes; si es feriado, arrancan el martes (o miércoles si ambos).",
+      "Una persona por semana en la célula: no podés pisar vacaciones de un compañero.",
     ],
   },
   {
     title: "Aprobación y cambios",
+    icon: ShieldCheckIcon,
     rules: [
-      "Cada pedido necesita la aprobación de un supervisor de tu célula y la del PM.",
-      "Podés editar o cancelar tu pedido (incluso aprobado) siempre que falten al menos 30 días al inicio de CADA semana.",
+      "Doble aprobación: un supervisor de tu célula y el PM.",
+      "Podés editar o cancelar (incluso aprobado) con al menos 30 días antes de cada semana.",
     ],
   },
 ]
 
 export function VacationRulesCard() {
   return (
-    <AppleCard>
-      <AppleCardTitle>Reglas de vacaciones</AppleCardTitle>
-      <AppleCardDescription>Leé las reglas antes de pedir: cada rechazo te explica el motivo.</AppleCardDescription>
-      <dl className="space-y-4">
-        {GROUPS.map((group) => (
-          <div key={group.title}>
-            <dt className="mb-1.5 text-sm font-semibold text-foreground">{group.title}</dt>
-            <ul className="space-y-1.5">
-              {group.rules.map((rule) => (
-                <li key={rule} className="flex items-start gap-2.5 text-sm text-muted-foreground">
-                  <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-foreground/30" aria-hidden />
-                  <span>{rule}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
-      </dl>
-    </AppleCard>
+    <dl className="grid gap-6 md:grid-cols-3">
+      {GROUPS.map((group) => (
+        <div key={group.title} className="space-y-2.5">
+          <dt className="flex items-center gap-2 text-sm font-semibold text-foreground">
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-foreground/5 text-foreground">
+              <group.icon className="size-4" aria-hidden />
+            </span>
+            {group.title}
+          </dt>
+          <ul className="space-y-1.5">
+            {group.rules.map((rule) => (
+              <li key={rule} className="flex items-start gap-2 text-[13px] leading-relaxed text-muted-foreground">
+                <span className="mt-[7px] size-1 shrink-0 rounded-full bg-foreground/30" aria-hidden />
+                <span>{rule}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </dl>
   )
 }

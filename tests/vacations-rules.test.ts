@@ -167,6 +167,76 @@ describe("VR-3 — máximo de bloques por configuración (max_blocks)", () => {
   })
 })
 
+describe("Regla confirmada — límite ACUMULADO de bloques (usedBlocks)", () => {
+  // maxBlocks es el TOTAL de semanas del member (todos sus pedidos activos),
+  // no por pedido. usedBlocks = bloques ya pedidos (activos, no cancelados).
+  const today = "2026-10-05"
+
+  it("usedBlocks=2 + 2 bloques con maxBlocks=2 → rechazado con mensaje acumulado", () => {
+    const result = validateVacationRequest({
+      blocks: [{ startDate: "2026-10-05" }, { startDate: "2026-10-12" }],
+      config: { seniorityYears: 0, maxBlocks: 2 },
+      usedBlocks: 2,
+      cellRanges: [],
+      holidays: new Set(),
+      today,
+    })
+    assert.equal(result.ok, false)
+    assert.deepEqual(codes(result), ["too-many-blocks"])
+    // Mensaje del total (semanas, no bloques) cuando ya hay semanas usadas.
+    assert.match(result.issues[0].message, /Ya tenés 2 semanas pedidas/)
+  })
+
+  it("usedBlocks=1 + 1 bloque con maxBlocks=2 → aceptado (1+1 ≤ 2)", () => {
+    const result = validateVacationRequest({
+      blocks: [{ startDate: "2026-10-05" }],
+      config: { seniorityYears: 0, maxBlocks: 2 },
+      usedBlocks: 1,
+      cellRanges: [],
+      holidays: new Set(),
+      today,
+    })
+    assert.equal(result.ok, true)
+  })
+
+  it("usedBlocks=0 + 2 bloques con maxBlocks=2 → aceptado (sin acumular)", () => {
+    const result = validateVacationRequest({
+      blocks: [{ startDate: "2026-10-05" }, { startDate: "2026-10-12" }],
+      config: { seniorityYears: 0, maxBlocks: 2 },
+      usedBlocks: 0,
+      cellRanges: [],
+      holidays: new Set(),
+      today,
+    })
+    assert.equal(result.ok, true)
+  })
+
+  it("maxBlocks=3 con usedBlocks=2 + 2 bloques → rechazado (2+2 > 3)", () => {
+    const result = validateVacationRequest({
+      blocks: [{ startDate: "2026-10-05" }, { startDate: "2026-10-12" }],
+      config: { seniorityYears: 0, maxBlocks: 3 },
+      usedBlocks: 2,
+      cellRanges: [],
+      holidays: new Set(),
+      today,
+    })
+    assert.equal(result.ok, false)
+    assert.deepEqual(codes(result), ["too-many-blocks"])
+  })
+
+  it("maxBlocks=3 con usedBlocks=1 + 2 bloques → aceptado (1+2 ≤ 3)", () => {
+    const result = validateVacationRequest({
+      blocks: [{ startDate: "2026-10-05" }, { startDate: "2026-10-12" }],
+      config: { seniorityYears: 0, maxBlocks: 3 },
+      usedBlocks: 1,
+      cellRanges: [],
+      holidays: new Set(),
+      today,
+    })
+    assert.equal(result.ok, true)
+  })
+})
+
 describe("Regla confirmada — bloques salteados", () => {
   it("dos bloques SALTEADOS (octubre + diciembre) → válido", () => {
     const result = validate({ blocks: [{ startDate: "2026-10-05" }, { startDate: "2026-12-21" }] })

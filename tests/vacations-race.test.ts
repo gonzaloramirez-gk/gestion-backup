@@ -20,6 +20,7 @@ import {
   insertVacationRequest,
   updateVacationRequestBlocks,
   VacationConflictError,
+  VacationOwnConflictError,
   type NewVacationRequest,
   type VacationBlock,
 } from "@/lib/db/repos/vacations"
@@ -118,6 +119,18 @@ describe("VR-5 — race condition de célula multi-bloque (INSERT condicional)",
     assert.ok(reason instanceof VacationConflictError)
     assert.match(reason.message, /ya tiene vacaciones/)
 
+    const rows = await db.execute({ sql: "SELECT COUNT(*) AS n FROM vacation_requests" })
+    assert.equal(Number((rows.rows[0] as unknown as { n: number }).n), 1)
+  })
+
+  it("un segundo pedido del MISMO member que solapa su propio pedido activo → VacationOwnConflictError", async () => {
+    await seedCell("Celula A", ["member-1"])
+    await insertVacationRequest(baseInput({ memberId: "member-1" }))
+
+    await assert.rejects(
+      () => insertVacationRequest(baseInput({ memberId: "member-1" })),
+      (error: unknown) => error instanceof VacationOwnConflictError,
+    )
     const rows = await db.execute({ sql: "SELECT COUNT(*) AS n FROM vacation_requests" })
     assert.equal(Number((rows.rows[0] as unknown as { n: number }).n), 1)
   })
@@ -301,5 +314,36 @@ describe("Service — requestVacation multi-bloque (integración)", () => {
     )
     const rows = await db.execute({ sql: "SELECT COUNT(*) AS n FROM vacation_requests" })
     assert.equal(Number((rows.rows[0] as unknown as { n: number }).n), 0)
+  })
+
+  it("requestVacation del mismo member con un pedido activo solapado → VacationOwnConflictError", async () => {
+    await seedCell("Celula A", ["member-1"])
+    await db.execute({
+      sql: "INSERT INTO people (id, canonical_name, display_name, created_at, google_email) VALUES (?, ?, ?, ?, ?)",
+      args: ["person-1", "ana.gomez", "Ana Gómez", new Date().toISOString(), "ana@grupokelsoft.com"],
+    })
+    await db.execute({ sql: "UPDATE members SET person_id = 'person-1' WHERE id = 'member-1'" })
+
+    // Pedido previo ACTIVO del mismo member (un solo bloque: no toca el límite
+    // acumulado ni el pre-check de célula, que excluye los pedidos propios).
+    await insertVacationRequest({
+      userId: "user-gonza",
+      memberId: "member-1",
+      celula: "Celula A",
+      blocks: [{ startDate: "2026-10-05", endDate: "2026-10-11" }],
+    })
+
+    await assert.rejects(
+      () =>
+        requestVacation("person-1", {
+          memberId: "member-1",
+          blocks: [{ startDate: "2026-10-05" }],
+        }),
+      (error: unknown) =>
+        error instanceof VacationOwnConflictError && /pedido pendiente/.test(error.message),
+    )
+
+    const rows = await db.execute({ sql: "SELECT COUNT(*) AS n FROM vacation_requests" })
+    assert.equal(Number((rows.rows[0] as unknown as { n: number }).n), 1)
   })
 })

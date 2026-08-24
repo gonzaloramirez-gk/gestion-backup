@@ -299,18 +299,25 @@ export function validateVacationRequest(input: {
   cellRanges: VacationRange[]
   holidays: ReadonlySet<string>
   today?: string
+  /** Bloques ya pedidos (activos, no cancelados) por el member — límite ACUMULADO. */
+  usedBlocks?: number
 }): VacationValidation {
   const today = input.today ?? todayISO()
+  const usedBlocks = input.usedBlocks ?? 0
   const issues: VacationIssue[] = []
 
-  // 0. Cantidad de bloques: 1..maxBlocks (SOLO config, seniority no gatea).
+  // 0. Cantidad de bloques ACUMULADA: pedidos + ya usados <= maxBlocks (regla
+  //    confirmada — maxBlocks es el TOTAL de semanas del member, no por
+  //    pedido). SOLO config; seniority no gatea.
   if (input.blocks.length === 0) {
     issues.push(error("too-many-blocks", "Elegí al menos un bloque de 7 días."))
-  } else if (input.blocks.length > input.config.maxBlocks) {
+  } else if (input.blocks.length + usedBlocks > input.config.maxBlocks) {
     issues.push(
       error(
         "too-many-blocks",
-        `El máximo de bloques para tu configuración es ${input.config.maxBlocks} (cada bloque son 7 días).`,
+        usedBlocks > 0
+          ? `Ya tenés ${usedBlocks} ${usedBlocks === 1 ? "semana pedida" : "semanas pedidas"}; el máximo para tu configuración es ${input.config.maxBlocks} (cada semana son 7 días).`
+          : `El máximo de bloques para tu configuración es ${input.config.maxBlocks} (cada bloque son 7 días).`,
       ),
     )
   }

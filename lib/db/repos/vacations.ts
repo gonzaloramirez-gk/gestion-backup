@@ -5,13 +5,27 @@
  * (tabla hija vacation_blocks), consecutivos o salteados. La request guarda
  * start_date/end_date como ENVOLVENTE (min/max) para ordenar y mostrar.
  *
- * Race condition de célula (VR-5): el INSERT es condicional —
- * `INSERT ... SELECT ... WHERE NOT EXISTS` sobre TODOS los bloques del pedido,
- * dentro de una transacción `transaction("write")` (patrón meetings.ts:58).
- * SQLite serializa los writers: si dos miembros de la misma célula insertan
- * bloques que se solapan al mismo tiempo, gana el primer INSERT y el segundo
- * ve rowsAffected === 0 → VacationConflictError. El pre-check del service es
- * solo UX; la DB es el árbitro final.
+ * Race condition de célula (VR-5): el INSERT es condicional — UN statement
+ * atómico `INSERT ... SELECT ... WHERE NOT EXISTS` sobre TODOS los bloques
+ * del pedido (autocommit, SIN transaction). SQLite serializa los writers: si
+ * dos miembros de la misma célula insertan bloques que se solapan al mismo
+ * tiempo, gana el primer statement y el segundo ve rowsAffected === 0. El
+ * pre-check del service es solo UX; la DB es el árbitro final.
+ *
+ * Descubrimiento libsql: `client.transaction("write")` que FALLA con
+ * SQLITE_BUSY deja una CONEXIÓN HUÉRFANA con lock persistente sobre el
+ * archivo (solo la libera el GC → timing inestable). Por eso NO se usa
+ * transaction(): los writes van por statements autocommit (mutate) con retry
+ * BUSY acotado, y un mutex en-memoria (promise queue) serializa los writes
+ * del proceso para que el NOT EXISTS de dos INSERTs concurrentes no evalúe
+ * antes de que el otro escriba (el retry BUSY queda como safety net
+ * multi-proceso).
+ *
+ * Conflicto propio vs ajeno (fix doble submit): cuando el conditional write
+ * pierde, un SELECT autocommit posterior (fuera del mutex, es lectura)
+ * decide si el solapamiento es con un pedido del MISMO member →
+ * VacationOwnConflictError, o de OTRO member de la célula →
+ * VacationConflictError.
  *
  * Los pedidos cancelados (cancelled_at IS NOT NULL) quedan FUERA del bloqueo
  * de célula (D10).
@@ -19,8 +33,7 @@
 import { randomUUID } from "node:crypto"
 
 import { mutate, query } from "../query"
-import { getDb } from "../connection"
-import type { Client } from "@libsql/client"
+import type { InValue } from "@libsql/client"
 import type { VacationRequestRow, VacationStatus } from "../schema"
 import { vacationStatus, type VacationDerivedStatus } from "@/lib/domain/vacations"
 
@@ -32,14 +45,23 @@ export class VacationConflictError extends Error {
   }
 }
 
+/**
+ * Conflicto con el PEDIDO PROPIO (doble submit / edición contra sí mismo): el
+ * conditional write perdió contra UN pedido activo del MISMO member.
+ */
+export class VacationOwnConflictError extends Error {
+  constructor() {
+    super("Ya tenés un pedido pendiente de vacaciones en ese período.")
+    this.name = "VacationOwnConflictError"
+  }
+}
+
 // ---------------------------------------------------------------------------
-// Transacción write con retry por SQLITE_BUSY
+// Escritura con retry BUSY + mutex en-memoria (sin transaction())
 // ---------------------------------------------------------------------------
-// libsql NO configura busy_timeout por defecto: si dos writers arrancan
-// transaction("write") al mismo tiempo, el segundo falla con
-// "database is locked" en vez de esperar. El retry acotado preserva la
-// semántica de VR-5: el primer INSERT commitea; el reintento del segundo ve
-// el solapamiento en el NOT EXISTS y recibe VacationConflictError.
+// libsql NO configura busy_timeout por defecto: dos writers simultáneos hacen
+// que el segundo falle con "database is locked". El retry acotado aplica al
+// statement (mutate), nunca a un transaction que pueda dejar conexión huérfana.
 const BUSY_MAX_RETRIES = 6
 const BUSY_BASE_DELAY_MS = 20
 
@@ -51,19 +73,12 @@ function busyDelay(attempt: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, BUSY_BASE_DELAY_MS * (attempt + 1)))
 }
 
-async function withWriteTransaction<T>(
-  fn: (tx: Awaited<ReturnType<Client["transaction"]>>) => Promise<T>,
-): Promise<T> {
-  const client = await getDb()
+/** Ejecuta un statement de escritura con retry acotado por SQLITE_BUSY. */
+async function mutateWithBusyRetry(sql: string, args: InValue[] = []): Promise<number> {
   for (let attempt = 0; ; attempt++) {
-    let tx: Awaited<ReturnType<Client["transaction"]>> | null = null
     try {
-      tx = await client.transaction("write")
-      const result = await fn(tx)
-      await tx.commit()
-      return result
+      return await mutate(sql, args)
     } catch (error) {
-      if (tx) await tx.rollback().catch(() => {})
       if (isBusyError(error) && attempt < BUSY_MAX_RETRIES) {
         await busyDelay(attempt)
         continue
@@ -71,6 +86,23 @@ async function withWriteTransaction<T>(
       throw error
     }
   }
+}
+
+/**
+ * Mutex en-memoria (promise queue) que serializa los writes del proceso: con
+ * statements autocommit en paralelo, el NOT EXISTS de dos INSERTs concurrentes
+ * puede evaluar ANTES de que el otro escriba → ambos insertan. El retry BUSY
+ * queda como safety net multi-proceso.
+ */
+let writeQueue: Promise<void> = Promise.resolve()
+
+function withWriteMutex<T>(fn: () => Promise<T>): Promise<T> {
+  const result = writeQueue.then(fn, fn)
+  writeQueue = result.then(
+    () => undefined,
+    () => undefined,
+  )
+  return result
 }
 
 export type VacationBlock = { startDate: string; endDate: string }
@@ -181,28 +213,30 @@ function envelope(blocks: VacationBlock[]): { startDate: string; endDate: string
 /**
  * Inserta una solicitud SOLO si ningún día de NINGÚN bloque solapa una
  * solicitud activa (no cancelada) de la misma célula. Devuelve la fila
- * insertada o lanza VacationConflictError (rowsAffected === 0 → perdió la
- * carrera).
+ * insertada o lanza VacationOwnConflictError/VacationConflictError
+ * (rowsAffected === 0 → perdió la carrera).
  */
 export async function insertVacationRequest(input: NewVacationRequest): Promise<VacationRequest> {
-  return withWriteTransaction(async (tx) => {
-    const id = randomUUID()
-    const now = new Date().toISOString()
-    const { startDate, endDate } = envelope(input.blocks)
-    const overlap = overlapPredicate(input.blocks)
+  const id = randomUUID()
+  const now = new Date().toISOString()
+  const { startDate, endDate } = envelope(input.blocks)
+  const overlap = overlapPredicate(input.blocks)
 
-    const result = await tx.execute({
-      sql: `INSERT INTO vacation_requests
-              (id, user_id, member_id, celula, start_date, end_date, blocks,
-               status_supervisor, status_pm, created_at, updated_at)
-            SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?, ?
-            WHERE NOT EXISTS (
-              SELECT 1 FROM vacation_blocks b
-              JOIN vacation_requests v ON v.id = b.request_id
-              WHERE v.celula = ? AND v.cancelled_at IS NULL
-                AND ${overlap.sql}
-            )`,
-      args: [
+  // Un statement atómico (autocommit) dentro del mutex: serializa el write
+  // contra otros INSERT/UPDATE del proceso y conserva la semántica de VR-5.
+  const inserted = await withWriteMutex(async () => {
+    const affected = await mutateWithBusyRetry(
+      `INSERT INTO vacation_requests
+        (id, user_id, member_id, celula, start_date, end_date, blocks,
+         status_supervisor, status_pm, created_at, updated_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?, ?
+       WHERE NOT EXISTS (
+         SELECT 1 FROM vacation_blocks b
+         JOIN vacation_requests v ON v.id = b.request_id
+         WHERE v.celula = ? AND v.cancelled_at IS NULL
+           AND ${overlap.sql}
+       )`,
+      [
         id,
         input.userId,
         input.memberId,
@@ -215,50 +249,71 @@ export async function insertVacationRequest(input: NewVacationRequest): Promise<
         input.celula,
         ...overlap.args,
       ],
-    })
-    if (Number(result.rowsAffected) === 0) {
-      throw new VacationConflictError()
-    }
+    )
+    if (Number(affected) === 0) return false
 
     for (const block of input.blocks) {
-      await tx.execute({
-        sql: "INSERT INTO vacation_blocks (request_id, start_date, end_date) VALUES (?, ?, ?)",
-        args: [id, block.startDate, block.endDate],
-      })
+      await mutateWithBusyRetry(
+        "INSERT INTO vacation_blocks (request_id, start_date, end_date) VALUES (?, ?, ?)",
+        [id, block.startDate, block.endDate],
+      )
     }
-
-    const rows = await tx.execute({ sql: `${SELECT_JOINED} WHERE v.id = ?`, args: [id] })
-    return rowsToVacationRequests(rows.rows as unknown as JoinedBlockRow[])[0]
+    return true
   })
+
+  if (!inserted) {
+    // Diagnóstico own vs ajeno: SELECT autocommit fuera del mutex (es lectura).
+    throw await diagnoseInsertConflict(input)
+  }
+
+  const rows = await query<JoinedBlockRow>(`${SELECT_JOINED} WHERE v.id = ?`, [id])
+  return rowsToVacationRequests(rows)[0]
+}
+
+/** Diagnóstico: el solapamiento es con un pedido del MISMO member o de otro. */
+async function diagnoseInsertConflict(input: NewVacationRequest): Promise<Error> {
+  const overlap = overlapPredicate(input.blocks)
+  const rows = await query<{ member_id: string }>(
+    `SELECT v.member_id
+     FROM vacation_blocks b
+     JOIN vacation_requests v ON v.id = b.request_id
+     WHERE v.celula = ? AND v.cancelled_at IS NULL AND ${overlap.sql}
+     LIMIT 1`,
+    [input.celula, ...overlap.args],
+  )
+  return rows.length > 0 && rows[0].member_id === input.memberId
+    ? new VacationOwnConflictError()
+    : new VacationConflictError()
 }
 
 /**
  * Edición post-aprobación (D10): reemplaza los bloques y resetea AMBAS
  * aprobaciones a pending (re-aprobación) SOLO si ningún bloque nuevo solapa
- * otra solicitud activa de la célula. rowsAffected === 0 → conflicto.
+ * otra solicitud activa de la célula. rowsAffected === 0 → conflicto
+ * (propio o ajeno según el diagnóstico).
  */
 export async function updateVacationRequestBlocks(
   id: string,
   input: { blocks: VacationBlock[]; celula: string },
 ): Promise<VacationRequest> {
-  return withWriteTransaction(async (tx) => {
-    const now = new Date().toISOString()
-    const { startDate, endDate } = envelope(input.blocks)
-    const overlap = overlapPredicate(input.blocks)
+  const now = new Date().toISOString()
+  const { startDate, endDate } = envelope(input.blocks)
+  const overlap = overlapPredicate(input.blocks)
 
-    const result = await tx.execute({
-      sql: `UPDATE vacation_requests
-            SET start_date = ?, end_date = ?, blocks = ?,
-                status_supervisor = 'pending', status_pm = 'pending',
-                rejection_reason = NULL, updated_at = ?
-            WHERE id = ? AND cancelled_at IS NULL
-              AND NOT EXISTS (
-                SELECT 1 FROM vacation_blocks b
-                JOIN vacation_requests v ON v.id = b.request_id
-                WHERE v.id <> ? AND v.celula = ? AND v.cancelled_at IS NULL
-                  AND ${overlap.sql}
-              )`,
-      args: [
+  const updated = await withWriteMutex(async () => {
+    const affected = await mutateWithBusyRetry(
+      `UPDATE vacation_requests
+        SET start_date = ?, end_date = ?, blocks = ?,
+            status_supervisor = 'pending', status_pm = 'pending',
+            rejection_reason = NULL, updated_at = ?
+        WHERE id = ? AND cancelled_at IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM vacation_blocks b
+            JOIN vacation_requests v ON v.id = b.request_id
+            WHERE v.id <> ? AND v.celula = ? AND v.cancelled_at IS NULL
+              AND ${overlap.sql}
+          )`,
+      [
         startDate,
         endDate,
         input.blocks.length,
@@ -268,27 +323,45 @@ export async function updateVacationRequestBlocks(
         input.celula,
         ...overlap.args,
       ],
-    })
-    if (Number(result.rowsAffected) === 0) {
-      // Distinguir cancelado vs conflicto para el mensaje correcto.
-      const existing = await tx.execute({ sql: `${SELECT_JOINED} WHERE v.id = ?`, args: [id] })
-      const row = existing.rows[0] as unknown as JoinedBlockRow | undefined
-      if (!row) throw new Error("Solicitud no encontrada.")
-      if (row.cancelled_at) throw new Error("El pedido fue cancelado.")
-      throw new VacationConflictError()
-    }
+    )
+    if (Number(affected) === 0) return false
 
-    await tx.execute({ sql: "DELETE FROM vacation_blocks WHERE request_id = ?", args: [id] })
+    await mutateWithBusyRetry("DELETE FROM vacation_blocks WHERE request_id = ?", [id])
     for (const block of input.blocks) {
-      await tx.execute({
-        sql: "INSERT INTO vacation_blocks (request_id, start_date, end_date) VALUES (?, ?, ?)",
-        args: [id, block.startDate, block.endDate],
-      })
+      await mutateWithBusyRetry(
+        "INSERT INTO vacation_blocks (request_id, start_date, end_date) VALUES (?, ?, ?)",
+        [id, block.startDate, block.endDate],
+      )
     }
-
-    const rows = await tx.execute({ sql: `${SELECT_JOINED} WHERE v.id = ?`, args: [id] })
-    return rowsToVacationRequests(rows.rows as unknown as JoinedBlockRow[])[0]
+    return true
   })
+
+  if (!updated) {
+    throw await diagnoseUpdateConflict(id, input.celula, input.blocks)
+  }
+
+  const rows = await query<JoinedBlockRow>(`${SELECT_JOINED} WHERE v.id = ?`, [id])
+  return rowsToVacationRequests(rows)[0]
+}
+
+/** Diagnóstico de la edición: no encontrado / cancelado / conflicto propio vs ajeno. */
+async function diagnoseUpdateConflict(id: string, celula: string, blocks: VacationBlock[]): Promise<Error> {
+  const request = await getVacationRequest(id)
+  if (!request) throw new Error("Solicitud no encontrada.")
+  if (request.cancelledAt) throw new Error("El pedido fue cancelado.")
+
+  const overlap = overlapPredicate(blocks)
+  const rows = await query<{ member_id: string }>(
+    `SELECT v.member_id
+     FROM vacation_blocks b
+     JOIN vacation_requests v ON v.id = b.request_id
+     WHERE v.id <> ? AND v.celula = ? AND v.cancelled_at IS NULL AND ${overlap.sql}
+     LIMIT 1`,
+    [id, celula, ...overlap.args],
+  )
+  return rows.length > 0 && rows[0].member_id === request.memberId
+    ? new VacationOwnConflictError()
+    : new VacationConflictError()
 }
 
 export async function cancelVacationRequest(id: string): Promise<VacationRequest | undefined> {

@@ -25,6 +25,7 @@ import {
   setVacationApproval,
   updateVacationRequestBlocks,
   VacationConflictError,
+  VacationOwnConflictError,
 } from "@/lib/db/repos/vacations"
 import { getVacationUserConfig, upsertVacationUserConfig, type VacationUserConfig } from "@/lib/db/repos/vacation-config"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
@@ -38,7 +39,7 @@ const memoByCelula = cache((celula: string) => listByCelulaRepo(celula))
 const memoByMember = cache((memberId: string) => listByMemberRepo(memberId))
 const memoConfig = cache((memberId: string) => getVacationUserConfig(memberId))
 
-export { VacationConflictError }
+export { VacationConflictError, VacationOwnConflictError }
 export type { VacationRequest }
 export type { VacationUserConfig }
 export type { VacationBlockInput }
@@ -55,12 +56,30 @@ async function memberOfPerson(personId: string, memberId: string) {
   return member ?? undefined
 }
 
-/** Rango de solicitudes ACTIVAS de la célula (pre-check por BLOQUE, no envolvente). */
-async function activeCellRanges(celula: string, excludeId?: string) {
+/**
+ * Rango de solicitudes ACTIVAS de la célula (pre-check por BLOQUE, no
+ * envolvente). Excluye los pedidos del PROPIO member (excludeMemberId) para
+ * que el pre-check nunca marque a la persona contra sí misma (fix doble
+ * submit: el pedido propio recién creado aparecía como "de la célula").
+ */
+async function activeCellRanges(celula: string, excludeMemberId?: string) {
   const requests = await listByCelulaRepo(celula)
   return requests
-    .filter((request) => !request.cancelledAt && request.id !== excludeId)
+    .filter((request) => !request.cancelledAt && request.memberId !== excludeMemberId)
     .flatMap((request) => request.blocks.map((block) => ({ start: block.startDate, end: block.endDate })))
+}
+
+/**
+ * Bloques de 7 días que el member ya tiene pedidos y ACTIVOS (no cancelados)
+ * — el límite ACUMULADO de maxBlocks (regla confirmada). Suma `blocks.length`
+ * de todos los pedidos no cancelados; excludeRequestId resta el pedido que se
+ * está editando para que una edición no se bloquee a sí misma.
+ */
+async function activeBlockCount(memberId: string, excludeRequestId?: string): Promise<number> {
+  const requests = await listVacationsByMember(memberId)
+  return requests
+    .filter((request) => !request.cancelledAt && request.id !== excludeRequestId)
+    .reduce((total, request) => total + request.blocks.length, 0)
 }
 
 /** Rango de feriados a cachear: cubre todos los anclas del pedido. */
@@ -84,9 +103,10 @@ export async function requestVacation(
   const celula = member.celula ?? member.userId
   const config = await getVacationConfig(input.memberId)
   const today = todayISO()
+  const usedBlocks = await activeBlockCount(input.memberId)
   const [holidays, cellRanges] = await Promise.all([
     getHolidaysSet(holidayRange(input.blocks), "2027-12-31"),
-    activeCellRanges(celula),
+    activeCellRanges(celula, input.memberId),
   ])
 
   const validation = validateVacationRequest({
@@ -95,6 +115,7 @@ export async function requestVacation(
     cellRanges,
     holidays,
     today,
+    usedBlocks,
   })
   if (!validation.ok) {
     const first = validation.issues.find((issue) => issue.severity === "error")
@@ -139,9 +160,10 @@ export async function editVacation(
   if (notice) throw new Error(notice.message)
 
   const config = await getVacationConfig(request.memberId)
+  const usedBlocks = await activeBlockCount(request.memberId, requestId)
   const [holidays, cellRanges] = await Promise.all([
     getHolidaysSet(holidayRange(input.blocks), "2027-12-31"),
-    activeCellRanges(request.celula, requestId),
+    activeCellRanges(request.celula, request.memberId),
   ])
   const validation = validateVacationRequest({
     blocks: input.blocks,
@@ -149,6 +171,7 @@ export async function editVacation(
     cellRanges,
     holidays,
     today,
+    usedBlocks,
   })
   if (!validation.ok) {
     const first = validation.issues.find((issue) => issue.severity === "error")

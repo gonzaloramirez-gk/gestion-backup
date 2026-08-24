@@ -19,15 +19,16 @@
  *  - Máximo de bloques SOLO de la config por usuario (max_blocks, default 2;
  *    3 si el PM/supervisor lo asignó). seniority_years es INFORMATIVO: no
  *    gatea ni habilita bloques.
- *  - Meses habilitados 2026-10/12 + 2027-01..08 (excl. nov-2026, may-2027);
- *    spill al mes siguiente ≤ 3 días corridos; meses excluidos/no habilitados
- *    SIEMPRE inválidos aunque el spill sea ≤ 3. Aplica por BLOQUE.
+ *  - Meses habilitados 2026-10/12 + 2027-01..08 (excl. nov-2026, may-2027):
+ *    la semana vale si TOCA un mes habilitado (por inicio O por fin) — el
+ *    último lunes de un mes excluido (30/11/2026, 31/05/2027) termina en el
+ *    mes habilitado siguiente y es válido. Mes diferido libre (regla usuario).
  *  - Sin solapamiento de célula (pre-check UX; la DB es el árbitro final) y
  *    sin solapamiento entre bloques del MISMO pedido.
  */
 import { addDays, isoDate, todayISO } from "./date"
 
-/** Meses habilitados para INICIAR (y recibir spill ≤ 3) un bloque. */
+/** Meses habilitados para INICIAR (o terminar) un bloque. */
 export const ENABLED_MONTHS = [
   "2026-10",
   "2026-12",
@@ -40,7 +41,7 @@ export const ENABLED_MONTHS = [
   "2027-08",
 ] as const
 
-/** Meses excluidos: siempre inválidos, aun con spill ≤ 3 (mensaje propio). */
+/** Meses excluidos: la semana debe tocar algún mes habilitado (30/11 y 31/05 valen). */
 export const EXCLUDED_MONTHS = ["2026-11", "2027-05"] as const
 
 export type VacationIssueCode =
@@ -48,7 +49,6 @@ export type VacationIssueCode =
   | "holiday-correction"
   | "excluded-month"
   | "not-enabled-month"
-  | "month-spill"
   | "too-many-blocks"
   | "block-overlap"
   | "cell-overlap"
@@ -140,6 +140,33 @@ export function mondayOf(dateISO: string): string {
 }
 
 /**
+ * Día hasta donde un bloque BLOQUEA a la célula (excl_end): el corrimiento por
+ * feriado mueve el bloque N días adelante y agrega N días al final — esos días
+ * "prestados" NO bloquean al siguiente usuario (regla del usuario: el lunes
+ * siguiente se puede pedir aunque se comparta el día del corrimiento).
+ * Sin corrección → el bloque bloquea hasta su endDate.
+ */
+export function blockConflictEnd(plan: VacationPlan): string {
+  const shiftDays = plan.correction?.holidayDates.length ?? 0
+  return shiftDays === 0 ? plan.endDate : addDays(plan.endDate, -shiftDays)
+}
+
+/**
+ * ¿La semana de este lunes TOCA un mes habilitado (por inicio O por fin)?
+ * Regla de meses actual: nov-2026 y may-2027 son excluidos, pero sus últimos
+ * lunes (30/11, 31/05) terminan en el mes habilitado siguiente y valen.
+ */
+export function isWeekEnabled(monday: string, holidays: ReadonlySet<string> = new Set()): boolean {
+  const plan = planVacationBlock(monday, holidays)
+  const startMonth = plan.startDate.slice(0, 7)
+  const endMonth = plan.endDate.slice(0, 7)
+  return (
+    ENABLED_MONTHS.includes(startMonth as (typeof ENABLED_MONTHS)[number]) ||
+    ENABLED_MONTHS.includes(endMonth as (typeof ENABLED_MONTHS)[number])
+  )
+}
+
+/**
  * Planifica UN bloque de 7 días a partir de un lunes ancla. Corrección por
  * feriado: si el lunes es feriado arranca martes; si lunes Y martes son
  * feriados, arranca miércoles (máx 2 correcciones). El feriado NO consume
@@ -178,7 +205,7 @@ function blockIssue(index: number, anchor: string, issue: VacationIssue): Vacati
   }
 }
 
-/** Reglas de UN bloque individual: ancla, feriado, meses, spill. */
+/** Reglas de UN bloque individual: ancla, feriado, mes de inicio. */
 function validateSingleBlock(
   index: number,
   input: VacationBlockInput,
@@ -229,10 +256,15 @@ function validateSingleBlock(
     )
   }
 
-  // 3. Meses habilitados + cruce de mes (≤ 3 días corridos en el siguiente).
+  // 3. La semana tiene que tocar ALGÚN mes habilitado (por inicio O por fin):
+//    un bloque que arranca en el último lunes de un mes excluido (30/11/2026,
+//    31/05/2027) termina en el mes habilitado siguiente y es válido. El mes
+//    diferido queda libre (regla del usuario).
   const startMonth = plan.startDate.slice(0, 7)
   const endMonth = plan.endDate.slice(0, 7)
-  if (!ENABLED_MONTHS.includes(startMonth as (typeof ENABLED_MONTHS)[number])) {
+  const startEnabled = ENABLED_MONTHS.includes(startMonth as (typeof ENABLED_MONTHS)[number])
+  const endEnabled = ENABLED_MONTHS.includes(endMonth as (typeof ENABLED_MONTHS)[number])
+  if (!startEnabled && !endEnabled) {
     const excluded = (EXCLUDED_MONTHS as readonly string[]).includes(startMonth)
     issues.push(
       blockIssue(
@@ -243,34 +275,6 @@ function validateSingleBlock(
           : error("not-enabled-month", `El mes ${monthLabel(startMonth)} no está habilitado para vacaciones.`),
       ),
     )
-  }
-  if (endMonth !== startMonth) {
-    if (!ENABLED_MONTHS.includes(endMonth as (typeof ENABLED_MONTHS)[number])) {
-      const excluded = (EXCLUDED_MONTHS as readonly string[]).includes(endMonth)
-      issues.push(
-        blockIssue(
-          index,
-          input.startDate,
-          excluded
-            ? error("excluded-month", `El bloque toca ${monthLabel(endMonth)}, un mes excluido para vacaciones.`)
-            : error("not-enabled-month", `El bloque toca ${monthLabel(endMonth)}, un mes no habilitado.`),
-        ),
-      )
-    } else {
-      const spillDays = Number(plan.endDate.slice(8, 10))
-      if (spillDays > 3) {
-        issues.push(
-          blockIssue(
-            index,
-            input.startDate,
-            error(
-              "month-spill",
-              `El bloque cruza de mes con ${spillDays} días en el mes siguiente; se permiten como máximo 3.`,
-            ),
-          ),
-        )
-      }
-    }
   }
 
   // 4. Solapamiento de célula (pre-check de UX — la DB es el árbitro final).
@@ -329,10 +333,16 @@ export function validateVacationRequest(input: {
     return plan
   })
 
-  // 2. Sin solapamiento entre bloques del MISMO pedido.
+  // 2. Sin solapamiento entre bloques del MISMO pedido. Vale la misma regla
+  //    del corrimiento: cada bloque solo "ocupa" (para el choque) hasta su
+  //    blockConflictEnd — el día prestado por feriado se puede compartir con
+  //    el bloque siguiente (ej. lun 12/10 feriado → 13..19 + 19..25 = OK).
   for (let i = 0; i < plans.length; i++) {
     for (let j = i + 1; j < plans.length; j++) {
-      if (plans[i].startDate <= plans[j].endDate && plans[j].startDate <= plans[i].endDate) {
+      if (
+        plans[i].startDate <= blockConflictEnd(plans[j]) &&
+        plans[j].startDate <= blockConflictEnd(plans[i])
+      ) {
         issues.push(
           error(
             "block-overlap",

@@ -31,7 +31,7 @@ import { getVacationUserConfig, upsertVacationUserConfig, type VacationUserConfi
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { getUserById, listSupervisorsByCelula } from "@/lib/db/repos/users"
 import { getHolidaysSet } from "@/lib/services/holidays"
-import { blocksNoticeIssue, validateVacationRequest, type VacationBlockInput } from "@/lib/domain/vacations"
+import { blocksNoticeIssue, blockConflictEnd, validateVacationRequest, type VacationBlockInput } from "@/lib/domain/vacations"
 import { todayISO } from "@/lib/domain/date"
 import { notifyVacationApproved, notifyVacationRejected, notifyVacationRequested } from "@/lib/services/notifications"
 
@@ -66,7 +66,9 @@ async function activeCellRanges(celula: string, excludeMemberId?: string) {
   const requests = await listByCelulaRepo(celula)
   return requests
     .filter((request) => !request.cancelledAt && request.memberId !== excludeMemberId)
-    .flatMap((request) => request.blocks.map((block) => ({ start: block.startDate, end: block.endDate })))
+    .flatMap((request) =>
+      request.blocks.map((block) => ({ start: block.startDate, end: block.exclEnd ?? block.endDate })),
+    )
 }
 
 /**
@@ -126,7 +128,20 @@ export async function requestVacation(
     userId: member.userId,
     memberId: input.memberId,
     celula,
-    blocks: validation.plans.map((plan) => ({ startDate: plan.startDate, endDate: plan.endDate })),
+    blocks: validation.plans.map((plan) => ({
+      startDate: plan.startDate,
+      endDate: plan.endDate,
+      exclEnd: blockConflictEnd(plan),
+    })),
+  }).catch((error) => {
+    // Race de célula (VR-5): el pre-check pasó pero OTRO compañero insertó
+    // en el mismo instante → siempre gana el primero.
+    if (error instanceof VacationConflictError) {
+      throw new Error(
+        "Otro compañero de tu célula pidió esas fechas justo antes que vos — siempre gana el primero. Elegí otras semanas.",
+      )
+    }
+    throw error
   })
   await notifyVacationRequested({
     requestId: request.id,
@@ -179,8 +194,20 @@ export async function editVacation(
   }
 
   const updated = await updateVacationRequestBlocks(requestId, {
-    blocks: validation.plans.map((plan) => ({ startDate: plan.startDate, endDate: plan.endDate })),
+    blocks: validation.plans.map((plan) => ({
+      startDate: plan.startDate,
+      endDate: plan.endDate,
+      exclEnd: blockConflictEnd(plan),
+    })),
     celula: request.celula,
+  }).catch((error) => {
+    // Race de célula en la edición: otro compañero insertó en el mismo instante.
+    if (error instanceof VacationConflictError) {
+      throw new Error(
+        "Otro compañero de tu célula pidió esas fechas justo antes que vos — siempre gana el primero. Elegí otras semanas.",
+      )
+    }
+    throw error
   })
   await notifyVacationRequested({
     requestId: updated.id,

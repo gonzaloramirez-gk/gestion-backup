@@ -105,7 +105,21 @@ function withWriteMutex<T>(fn: () => Promise<T>): Promise<T> {
   return result
 }
 
-export type VacationBlock = { startDate: string; endDate: string }
+export type VacationBlock = {
+  startDate: string
+  endDate: string
+  /**
+   * Último día que el bloque BLOQUEA a la célula (043). Un bloque corrido por
+   * feriado no bloquea los días "prestados" al final (regla del usuario).
+   * Ausente → bloquea hasta endDate (backfill conservador / tests).
+   */
+  exclEnd?: string
+}
+
+/** Día efectivo de bloqueo de célula de un bloque. */
+function blockExclEnd(block: VacationBlock): string {
+  return block.exclEnd ?? block.endDate
+}
 
 export type VacationRequest = {
   id: string
@@ -140,6 +154,7 @@ type JoinedBlockRow = VacationRequestRow & {
   member_name: string | null
   block_start: string | null
   block_end: string | null
+  block_excl_end: string | null
 }
 
 function toVacationRequestHeader(row: VacationRequestRow & { member_name: string | null }): VacationRequest {
@@ -176,7 +191,11 @@ function rowsToVacationRequests(rows: JoinedBlockRow[]): VacationRequest[] {
       byId.set(row.id, request)
     }
     if (row.block_start && row.block_end) {
-      request.blocks.push({ startDate: row.block_start, endDate: row.block_end })
+      request.blocks.push({
+        startDate: row.block_start,
+        endDate: row.block_end,
+        exclEnd: row.block_excl_end ?? undefined,
+      })
     }
   }
   for (const request of byId.values()) {
@@ -186,15 +205,17 @@ function rowsToVacationRequests(rows: JoinedBlockRow[]): VacationRequest[] {
 }
 
 const SELECT_JOINED = `
-  SELECT v.*, m.name AS member_name, b.start_date AS block_start, b.end_date AS block_end
+  SELECT v.*, m.name AS member_name, b.start_date AS block_start, b.end_date AS block_end, b.excl_end AS block_excl_end
   FROM vacation_requests v
   LEFT JOIN members m ON m.id = v.member_id
   LEFT JOIN vacation_blocks b ON b.request_id = v.id`
 
-/** Predicado OR de solapamiento para TODOS los bloques nuevos. */
+/** Predicado OR de solapamiento para TODOS los bloques nuevos. El día de
+ *  bloqueo de cada bloque existente es su excl_end (corrimiento por feriado
+ *  no bloquea los días prestados) — COALESCE para filas sin backfill. */
 function overlapPredicate(blocks: VacationBlock[], alias = "b"): { sql: string; args: string[] } {
   const clauses = blocks.map(
-    () => `(${alias}.start_date <= ? AND ${alias}.end_date >= ?)`,
+    () => `(${alias}.start_date <= ? AND COALESCE(${alias}.excl_end, ${alias}.end_date) >= ?)`,
   )
   return {
     sql: `(${clauses.join(" OR ")})`,
@@ -254,8 +275,8 @@ export async function insertVacationRequest(input: NewVacationRequest): Promise<
 
     for (const block of input.blocks) {
       await mutateWithBusyRetry(
-        "INSERT INTO vacation_blocks (request_id, start_date, end_date) VALUES (?, ?, ?)",
-        [id, block.startDate, block.endDate],
+        "INSERT INTO vacation_blocks (request_id, start_date, end_date, excl_end) VALUES (?, ?, ?, ?)",
+        [id, block.startDate, block.endDate, blockExclEnd(block)],
       )
     }
     return true
@@ -329,8 +350,8 @@ export async function updateVacationRequestBlocks(
     await mutateWithBusyRetry("DELETE FROM vacation_blocks WHERE request_id = ?", [id])
     for (const block of input.blocks) {
       await mutateWithBusyRetry(
-        "INSERT INTO vacation_blocks (request_id, start_date, end_date) VALUES (?, ?, ?)",
-        [id, block.startDate, block.endDate],
+        "INSERT INTO vacation_blocks (request_id, start_date, end_date, excl_end) VALUES (?, ?, ?, ?)",
+        [id, block.startDate, block.endDate, blockExclEnd(block)],
       )
     }
     return true

@@ -20,6 +20,11 @@ import {
 } from "@/lib/db/repos/task-groups"
 import { assignMany } from "@/lib/db/repos/task-assignments"
 import {
+  createGroupCore,
+  deleteGroupCore,
+  updateGroupCore,
+} from "@/lib/actions/task-groups-core"
+import {
   createGroupForUser,
   deleteGroupForUser,
   listGroupsForUser,
@@ -298,5 +303,47 @@ describe("task-groups service", () => {
     const group = await createGroupForUser("user-a", { name: "Mesa 1", personIds: ["juan.perez"] })
     await assert.rejects(() => resolveGroupPersonIds("user-b", group.id), /El grupo no existe o no te pertenece/)
     await assert.rejects(() => resolveGroupPersonIds("user-a", "grupo-fantasma"), /El grupo no existe o no te pertenece/)
+  })
+})
+
+describe("task-groups core — supervisor-only guard", () => {
+  it("rejects a PM on create/update/delete with zero persistence", async () => {
+    await seedUser("user-a", "alice")
+    await seedUser("user-pm", "pmcarlos", "pm")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedMember("m1", "user-a", "juan.perez", "active")
+
+    const created = await createGroupCore("user-pm", { name: "Mesa PM", personIds: ["juan.perez"] })
+    assert.equal(created.ok, false)
+    assert.equal("error" in created && created.error, "Solo los supervisores pueden administrar grupos.")
+
+    const updated = await updateGroupCore("user-pm", "grupo-fantasma", { name: "Robado" })
+    assert.equal(updated.ok, false)
+
+    const deleted = await deleteGroupCore("user-pm", "grupo-fantasma")
+    assert.equal(deleted.ok, false)
+
+    const rows = await db.execute("SELECT COUNT(*) AS n FROM task_groups")
+    assert.equal((rows.rows[0] as unknown as { n: number }).n, 0)
+  })
+
+  it("lets a supervisor create, rename and delete a group through the core", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedMember("m1", "user-a", "juan.perez", "active")
+
+    const created = await createGroupCore("user-a", { name: "Mesa 1", personIds: ["juan.perez"] })
+    assert.equal(created.ok, true)
+    if (!created.ok) return
+    assert.equal(created.data.members.length, 1)
+
+    const renamed = await updateGroupCore("user-a", created.data.id, { name: "Mesa 2" })
+    assert.equal(renamed.ok, true)
+
+    const deleted = await deleteGroupCore("user-a", created.data.id)
+    assert.equal(deleted.ok, true)
+
+    const rows = await db.execute("SELECT COUNT(*) AS n FROM task_groups")
+    assert.equal((rows.rows[0] as unknown as { n: number }).n, 0)
   })
 })

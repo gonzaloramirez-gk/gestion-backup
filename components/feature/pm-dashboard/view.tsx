@@ -4,15 +4,15 @@
  * Vista del bento /pm — client SOLO visual: recibe los datos ya agregados
  * del service (server-first) y renderiza zona roja, KPIs y bloques.
  * Los filtros son un form GET server-first (cambia searchParams → el server
- * re-renderiza con los agregados). El strip de supervisores preserva la
- * navegación al drilldown /pm/[userId].
+ * re-renderiza con los agregados). La navegación por célula (drilldown
+ * /pm/[userId]) vive en el navbar — menú "Células".
  *
  * pm-ui-revamp: entrada escalonada del bento con motion (Apple-like, ease
  * out-expo) y los bloques nuevos de analítica de accesos + tendencia.
  */
 import Link from "next/link"
 import { motion } from "motion/react"
-import { ArrowUpRightIcon, FilterIcon, UsersIcon } from "lucide-react"
+import { FilterIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -60,11 +60,9 @@ type PmDashboardViewProps = {
   filters: PmFilters
   /** Células reales del roster global (para validar/armar el selector). */
   celulas: string[]
-  /** Supervisores con su célula — entrada al drilldown /pm/[userId]. */
-  supervisores: { userId: string; username: string; celula: string | null }[]
 }
 
-export function PmDashboardView({ data, filters, celulas, supervisores }: PmDashboardViewProps) {
+export function PmDashboardView({ data, filters, celulas }: PmDashboardViewProps) {
   return (
     <motion.div variants={BENTO_CONTAINER} initial="hidden" animate="visible" className="space-y-6">
       {/* Filtros fecha/rango + célula (GET → el server re-renderiza) */}
@@ -108,29 +106,6 @@ export function PmDashboardView({ data, filters, celulas, supervisores }: PmDash
           </Button>
         </form>
       </BentoItem>
-
-      {/* Strip de supervisores — drilldown /pm/[userId] preservado */}
-      {supervisores.length > 0 ? (
-        <BentoItem>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <UsersIcon className="size-4 text-muted-foreground" aria-hidden />
-            {supervisores.map((s) => (
-              <Link
-                key={s.userId}
-                href={`/pm/${s.userId}`}
-                className="group inline-flex items-center gap-1 rounded-full border border-foreground/10 bg-foreground/5 px-3 py-1 text-sm font-medium text-foreground transition-colors hover:bg-foreground/10"
-              >
-                {s.username}
-                {s.celula ? <span className="text-xs text-muted-foreground">· {s.celula}</span> : null}
-                <ArrowUpRightIcon
-                  className="size-3 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
-                  aria-hidden
-                />
-              </Link>
-            ))}
-          </div>
-        </BentoItem>
-      ) : null}
 
       <BentoItem>
         <KpiRow kpis={data.kpis} daily={data.ingresos.daily} tasksDaily={data.tasksDaily} />

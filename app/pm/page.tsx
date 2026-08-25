@@ -2,7 +2,6 @@ import { PageHeader } from "@/components/layout/page-header"
 import { PmDashboardView } from "@/components/feature/pm-dashboard/view"
 import { requirePm } from "@/lib/auth-guard"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { listSupervisorsForPm } from "@/lib/db/repos/users"
 import { getPmDashboard } from "@/lib/services/pm-dashboard"
 import { isISODate, todayISO } from "@/lib/domain/date"
 
@@ -22,8 +21,8 @@ type Props = {
  * tardíos, M2 cambio de ubicación, M6 baches), KPIs y bloques por dominio.
  * Los searchParams (desde/hasta/celula) se validan contra isISODate y la
  * lista REAL de células del roster global (patrón app/analytics); cualquier
- * valor inválido cae al default "hoy, todas las células". El drilldown
- * /pm/[userId] queda intacto (links en el strip de supervisores).
+ * valor inválido cae al default "hoy, todas las células". La navegación a
+ * los drilldowns /pm/[userId] vive en el navbar (menú "Células").
  */
 export default async function PmPage({ searchParams }: Props) {
   await requirePm()
@@ -35,10 +34,7 @@ export default async function PmPage({ searchParams }: Props) {
   // Rango inválido (desde > hasta) → default hoy: filtros siempre sanos.
   const [desde, hasta] = desdeParam <= hastaParam ? [desdeParam, hastaParam] : [today, today]
 
-  const [globalMembers, supervisores] = await Promise.all([
-    listMembersGlobalWithPerson(),
-    listSupervisorsForPm(),
-  ])
+  const globalMembers = await listMembersGlobalWithPerson()
   const allCelulas = [
     ...new Set(globalMembers.map((m) => m.celula).filter((c): c is string => Boolean(c))),
   ].sort((a, b) => a.localeCompare(b, "es"))
@@ -57,7 +53,6 @@ export default async function PmPage({ searchParams }: Props) {
         data={data}
         filters={{ desde, hasta, celula }}
         celulas={allCelulas}
-        supervisores={supervisores.map((s) => ({ userId: s.id, username: s.username, celula: s.celula }))}
       />
     </div>
   )

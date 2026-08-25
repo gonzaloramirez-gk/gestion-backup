@@ -129,6 +129,33 @@ describe("task assignments", () => {
     assert.equal(rows[0].linkSnapshot, SNAPSHOT)
   })
 
+  it("listByDate exposes the assigning user's username (assignedByUsername)", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedBankTask("task-1", "Llamar 10 clientes", SNAPSHOT, "user-a")
+    await assignMany([{ taskId: "task-1", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT }])
+
+    const rows = await listByDate(DATE)
+    assert.equal(rows[0].assignedByUsername, "alice")
+  })
+
+  it("listByDate returns null assignedByUsername when assigned_by points to a missing user", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedBankTask("task-1", "Llamar 10 clientes", SNAPSHOT, "user-a")
+    // assigned_by is NOT NULL + FK; disable the FK to simulate a dangling
+    // reference and prove the LEFT JOIN yields null (badge then omitted).
+    await db.execute("PRAGMA foreign_keys = OFF")
+    await db.execute({
+      sql: "INSERT INTO task_assignments (id, task_id, person_id, assign_date, assigned_by, link_snapshot, position, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+      args: ["a-orphan", "task-1", "juan.perez", DATE, "ghost-user", SNAPSHOT, new Date().toISOString()],
+    })
+
+    const rows = await listByDate(DATE)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].assignedByUsername, null)
+  })
+
   it("unassign removes the assignment AND its open events", async () => {
     await seedUser("user-a", "alice")
     await seedPerson("juan.perez", "Juan Perez")

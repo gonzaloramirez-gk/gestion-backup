@@ -101,7 +101,8 @@ export function PmDashboardView({ data, filters, celulas }: PmDashboardViewProps
             <FilterIcon className="size-4" aria-hidden />
             Aplicar
           </Button>
-          <Button variant="ghost" size="sm" render={<Link href="/pm" />}>
+          {/* nativeButton=false: render es un <Link>, no un <button> nativo (base-ui). */}
+          <Button variant="ghost" size="sm" nativeButton={false} render={<Link href="/pm" />}>
             Hoy
           </Button>
         </form>

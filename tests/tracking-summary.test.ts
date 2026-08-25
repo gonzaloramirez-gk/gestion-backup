@@ -119,6 +119,36 @@ describe("buildSummary (plain-language tracking)", () => {
 
     assert.equal(summary.assignments[0].linkChanged, false)
   })
+
+  it("exposes the assigner's username via assignedByName", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    const task = await createBankTaskForUser("user-a", { title: "T", link: LINK, scope: "shared" })
+    await assignTasks("user-a", { taskIds: [task.id], personIds: ["juan.perez"], assignDate: DATE })
+
+    const summary = await buildSummary(DATE)
+    const row = summary.assignments[0]
+    assert.equal(row.assignedBy, "user-a")
+    assert.equal(row.assignedByName, "alice")
+  })
+
+  it("exposes null assignedByName when assigned_by points to a missing user", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    const task = await createBankTaskForUser("user-a", { title: "T", link: LINK, scope: "shared" })
+    // assigned_by is NOT NULL + FK, so a deleted user is unreachable via normal
+    // SQL. Disable the FK check to simulate the dangling reference and prove
+    // the LEFT JOIN yields null (badge is then omitted).
+    await db.execute("PRAGMA foreign_keys = OFF")
+    await db.execute({
+      sql: "INSERT INTO task_assignments (id, task_id, person_id, assign_date, assigned_by, link_snapshot, position, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+      args: ["orphan", task.id, "juan.perez", DATE, "ghost-user", LINK, new Date().toISOString()],
+    })
+
+    const summary = await buildSummary(DATE)
+    const row = summary.assignments[0]
+    assert.equal(row.assignedByName, null)
+  })
 })
 
 describe("assignTasks service (snapshot + scope)", () => {

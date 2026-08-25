@@ -248,6 +248,10 @@ export type AssignmentSummary = {
   /** Earliest open (ART); null = never opened. */
   firstOpenedAt: string | null
   opens: number
+  /** user.id of whoever assigned this task. */
+  assignedBy: string
+  /** Username of the assigner; null when the user no longer exists. */
+  assignedByName: string | null
 }
 
 export type DaySummary = {
@@ -276,6 +280,8 @@ export async function buildSummary(assignDate: string): Promise<DaySummary> {
     linkChanged: a.linkSnapshot !== a.taskLink,
     firstOpenedAt: trackingByAssignment.get(a.id)?.firstOpenedAt ?? null,
     opens: trackingByAssignment.get(a.id)?.opens ?? 0,
+    assignedBy: a.assignedBy,
+    assignedByName: a.assignedByUsername,
   }))
 
   return {

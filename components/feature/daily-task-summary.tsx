@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useState, useTransition } from "react"
-import { ArrowDownIcon, ArrowUpIcon, CheckCircle2Icon, CircleIcon, ExternalLinkIcon, Loader2Icon, TriangleAlertIcon, XIcon } from "lucide-react"
+import { ArrowDownIcon, ArrowUpIcon, CheckCircle2Icon, CircleIcon, ExternalLinkIcon, Loader2Icon, TriangleAlertIcon, UserRoundIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
@@ -16,6 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { getDaySummaryAction, reorderPersonAssignmentAction, unassignTaskAction } from "@/lib/actions/daily-tasks"
 import { toArgTime, toArgDate, todayISO } from "@/lib/domain/date"
 import type { DaySummary } from "@/lib/services/daily-tasks"
@@ -172,9 +173,19 @@ export function DailyTaskSummary({
                         </span>
                       ) : null}
                       {row.assignedByName && row.assignedBy !== currentUsername ? (
-                        <Badge variant="outline" className="text-muted-foreground">
-                          asignado por {row.assignedByName}
-                        </Badge>
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <span
+                                className="inline-flex items-center text-muted-foreground/60 transition-colors hover:text-muted-foreground"
+                                aria-label={`Asignado por ${row.assignedByName}`}
+                              />
+                            }
+                          >
+                            <UserRoundIcon className="size-3.5" aria-hidden />
+                          </TooltipTrigger>
+                          <TooltipContent>Asignado por {row.assignedByName}</TooltipContent>
+                        </Tooltip>
                       ) : null}
                       <a
                         href={row.linkSnapshot}

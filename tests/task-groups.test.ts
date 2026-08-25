@@ -9,6 +9,15 @@ import { beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import type { Client } from "@libsql/client"
 
+import {
+  createGroup,
+  deleteGroup,
+  getGroupWithMembers,
+  listGroupsForOwner,
+  resolveGroupActivePersonIds,
+  setGroupMembers,
+  updateGroupName,
+} from "@/lib/db/repos/task-groups"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
@@ -84,5 +93,108 @@ describe("migration 039 — task_groups schema", () => {
     )
     const rows = await db.execute("SELECT COUNT(*) AS n FROM task_groups")
     assert.equal((rows.rows[0] as unknown as { n: number }).n, 2)
+  })
+})
+
+describe("task-groups repo", () => {
+  it("creates a group and lists it with its members", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedPerson("maria.gomez", "Maria Gomez")
+
+    const groupId = await createGroup("user-a", "Mesa 1")
+    await setGroupMembers("user-a", groupId, ["juan.perez", "maria.gomez"])
+
+    const groups = await listGroupsForOwner("user-a")
+    assert.equal(groups.length, 1)
+    assert.equal(groups[0].name, "Mesa 1")
+    assert.deepEqual(
+      groups[0].members.map((m) => m.personId).sort(),
+      ["juan.perez", "maria.gomez"],
+    )
+    assert.equal(groups[0].members[0].displayName.length > 0, true)
+  })
+
+  it("scopes listing and reads to the owner — another owner sees nothing", async () => {
+    await seedUser("user-a", "alice")
+    await seedUser("user-b", "bob")
+    await seedPerson("juan.perez", "Juan Perez")
+
+    const aId = await createGroup("user-a", "Solo de Alice")
+    await setGroupMembers("user-a", aId, ["juan.perez"])
+    await createGroup("user-b", "Solo de Bob")
+
+    const a = await listGroupsForOwner("user-a")
+    const b = await listGroupsForOwner("user-b")
+    assert.deepEqual(a.map((g) => g.name), ["Solo de Alice"])
+    assert.deepEqual(b.map((g) => g.name), ["Solo de Bob"])
+
+    assert.equal(await getGroupWithMembers("user-b", aId), undefined)
+    assert.equal((await getGroupWithMembers("user-a", aId))?.name, "Solo de Alice")
+  })
+
+  it("updateGroupName renames only owned groups and reports foreign groups as false", async () => {
+    await seedUser("user-a", "alice")
+    await seedUser("user-b", "bob")
+    const groupId = await createGroup("user-a", "Viejo nombre")
+
+    assert.equal(await updateGroupName("user-a", groupId, "Nuevo nombre"), true)
+    assert.equal((await getGroupWithMembers("user-a", groupId))?.name, "Nuevo nombre")
+    assert.equal(await updateGroupName("user-b", groupId, "Robado"), false)
+    assert.equal((await getGroupWithMembers("user-a", groupId))?.name, "Nuevo nombre")
+  })
+
+  it("setGroupMembers replaces the set — removed members vanish, duplicates never insert twice", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedPerson("maria.gomez", "Maria Gomez")
+    await seedPerson("carlos.diaz", "Carlos Diaz")
+
+    const groupId = await createGroup("user-a", "Mesa 1")
+    await setGroupMembers("user-a", groupId, ["juan.perez", "maria.gomez"])
+    // Replace: drop maria, add carlos + juan (duplicate of an existing member).
+    await setGroupMembers("user-a", groupId, ["juan.perez", "carlos.diaz", "juan.perez"])
+
+    const group = await getGroupWithMembers("user-a", groupId)
+    assert.deepEqual(
+      group?.members.map((m) => m.personId).sort(),
+      ["carlos.diaz", "juan.perez"],
+    )
+  })
+
+  it("deleteGroup cascades to members and refuses foreign groups", async () => {
+    await seedUser("user-a", "alice")
+    await seedUser("user-b", "bob")
+    await seedPerson("juan.perez", "Juan Perez")
+    const groupId = await createGroup("user-a", "Mesa 1")
+    await setGroupMembers("user-a", groupId, ["juan.perez"])
+
+    assert.equal(await deleteGroup("user-b", groupId), false)
+    const stillThere = await db.execute({ sql: "SELECT COUNT(*) AS n FROM task_group_members WHERE group_id = ?", args: [groupId] })
+    assert.equal((stillThere.rows[0] as unknown as { n: number }).n, 1)
+
+    assert.equal(await deleteGroup("user-a", groupId), true)
+    assert.equal(await getGroupWithMembers("user-a", groupId), undefined)
+    const members = await db.execute({ sql: "SELECT COUNT(*) AS n FROM task_group_members WHERE group_id = ?", args: [groupId] })
+    assert.equal((members.rows[0] as unknown as { n: number }).n, 0)
+  })
+
+  it("resolveGroupActivePersonIds returns DISTINCT active persons only", async () => {
+    await seedUser("user-a", "alice")
+    await seedUser("user-b", "bob")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedPerson("maria.gomez", "Maria Gomez")
+    await seedPerson("carlos.diaz", "Carlos Diaz")
+    // juan active in TWO celulas (two member rows under different users) → DISTINCT keeps one.
+    await seedMember("m1", "user-a", "juan.perez", "active")
+    await seedMember("m2", "user-b", "juan.perez", "active")
+    await seedMember("m3", "user-a", "maria.gomez", "active")
+    await seedMember("m4", "user-a", "carlos.diaz", "recess")
+
+    const groupId = await createGroup("user-a", "Mesa 1")
+    await setGroupMembers("user-a", groupId, ["juan.perez", "maria.gomez", "carlos.diaz"])
+
+    const active = await resolveGroupActivePersonIds("user-a", groupId)
+    assert.deepEqual(active.sort(), ["juan.perez", "maria.gomez"])
   })
 })

@@ -85,13 +85,7 @@ export function DailyTaskAssign({
     ? groups.find((g) => g.id === effectiveSource.value)?.members ?? []
     : peopleByCelula[effectiveSource.value] ?? []
   const selectedGroup = effectiveSource.kind === "group" ? groups.find((g) => g.id === effectiveSource.value) : undefined
-  // Groups are shared across supervisors: show the owner when it is not me.
-  const groupLabel = selectedGroup
-    ? selectedGroup.ownerUsername && selectedGroup.ownerUsername !== currentUsername
-      ? `${selectedGroup.name} (${selectedGroup.ownerUsername})`
-      : selectedGroup.name
-    : ""
-  const sourceLabel = effectiveSource.kind === "group" ? groupLabel : effectiveSource.value
+  const sourceLabel = effectiveSource.kind === "group" ? selectedGroup?.name ?? "" : effectiveSource.value
 
   const allSelected = people.length > 0 && selected.length === people.length
 
@@ -256,7 +250,7 @@ export function DailyTaskAssign({
                   }}
                 >
                   <SelectTrigger id="assign-source" aria-label="Célula o grupo" className="w-full">
-                    {effectiveSource.kind === "group" ? `Grupo: ${groupLabel}` : effectiveSource.value}
+                    {effectiveSource.kind === "group" ? `Grupo: ${sourceLabel}` : effectiveSource.value}
                   </SelectTrigger>
                   <SelectContent>
                     <div className="px-1.5 py-1 text-xs text-muted-foreground">Células</div>
@@ -268,15 +262,11 @@ export function DailyTaskAssign({
                     {groups.length > 0 ? (
                       <>
                         <div className="px-1.5 py-1 text-xs text-muted-foreground">Grupos</div>
-                        {groups.map((g) => {
-                          const shared = g.ownerUsername && g.ownerUsername !== currentUsername ? ` (${g.ownerUsername})` : ""
-                          return (
-                            <SelectItem key={g.id} value={g.id} label={`Grupo: ${g.name}${shared}`}>
-                              Grupo: {g.name}
-                              {shared}
-                            </SelectItem>
-                          )
-                        })}
+                        {groups.map((g) => (
+                          <SelectItem key={g.id} value={g.id} label={`Grupo: ${g.name}`}>
+                            Grupo: {g.name}
+                          </SelectItem>
+                        ))}
                       </>
                     ) : null}
                   </SelectContent>

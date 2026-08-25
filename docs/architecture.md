@@ -5,6 +5,32 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Feature: task-groups (2026-08-25)
+
+**Qué resuelve**: el supervisor asigna hoy persona por persona; quería agrupamientos preguardados con nombre, cross-célula, para asignar eligiendo el grupo igual que hoy elige la célula. Prioridad: facilidad de uso.
+
+**Qué se implementó**:
+1. **Dos tablas owner-scoped** (migración `039_task_groups.sql`): `task_groups(id, name, owner_user_id REFERENCES users, created_at, UNIQUE(owner_user_id, name))` + `task_group_members(group_id REFERENCES task_groups ON DELETE CASCADE, person_id REFERENCES people, UNIQUE(group_id, person_id))` + 2 índices. Aditiva, auto-aplicada al boot.
+2. **Repo** (`lib/db/repos/task-groups.ts`): `createGroup`, `listGroupsForOwner`, `getGroupWithMembers`, `updateGroupName`, `setGroupMembers` (replace DELETE+INSERT con UNIQUE + ON CONFLICT DO NOTHING), `deleteGroup` (CASCADE), `resolveGroupActivePersonIds` (DISTINCT activos vía `members.status='active'`). TODAS filtran por `owner_user_id`.
+3. **Servicio** (`lib/services/task-groups.ts`): invariantes — nombre no vacío, UNIQUE por owner (con catch de race UNIQUE), ≥1 miembro real (`getPersonById`), `resolveGroupPersonIds` (ownership → "no tiene miembros activos").
+4. **Core + acciones** (`lib/actions/task-groups-core.ts` + `lib/actions/daily-tasks.ts`): `createGroupCore/updateGroupCore/deleteGroupCore` con guard server-side "Solo los supervisores pueden administrar grupos"; `createGroupAction/updateGroupAction/deleteGroupAction` + `assignTasksAction(groupId?)` con `revalidatePath("/daily-tasks")`.
+5. **Asignación por grupo** (en `assignTasks`): si viene `groupId`, resuelve los personIds activos del grupo (snapshot) y asigna por el flujo existente, idempotente (ON CONFLICT DO NOTHING). El grupo NO se referencia en `task_assignments` → borrar grupo no toca asignaciones previas.
+6. **Badge "asignado por X"**: `listByDate` hace LEFT JOIN `users` para `assignedByUsername`; `buildSummary` mapea `assignedBy`/`assignedByName`. En la vista supervisor se oculta en filas propias (`row.assignedBy !== currentUsername`); en la vista PM siempre se muestra; se omite si el usuario que asignó ya no existe.
+7. **UI** (`daily-task-assign.tsx`, `task-group-dialog.tsx`, `daily-task-summary.tsx`, `daily-task-pm-view.tsx`): selector célula|grupo con optgroups, botón "Nuevo grupo" (PlusIcon) y edición (PencilIcon) desde el selector; dialog de crear/editar/borrar con checkboxes sobre la lista global de personas; badge outline en el resumen.
+
+### Reglas de negocio
+- **Owner-scoped**: cada supervisor ve y administra SOLO sus grupos; PM sin CRUD (rechazado server-side en todas las acciones).
+- **Nombre UNIQUE por owner**: dos supers pueden usar el mismo nombre; duplicado propio → "Ya existe un grupo con ese nombre".
+- **Snapshot al asignar**: `assignTasks` resuelve los miembros ACTIVOS del grupo en el momento de asignar; grupo vacío de activos → error y cero asignaciones. Borrar/editar el grupo no altera asignaciones pasadas.
+- **Sin group_id en v1**: las asignaciones por grupo son indistinguibles de las manuales (evolución futura opcional).
+- **Badge propio oculto / PM siempre**: el supervisor no ve "asignado por él"; el PM ve el de todos.
+- **Sin cache() de grupos**: un solo call site por request; `revalidatePath` refresca tras CRUD.
+
+### Pendientes conocidos
+- (ninguno bloqueante)
+
+---
+
 ## Feature: orden-tareas-diarias (2026-08-19)
 
 **Qué resuelve**: el supervisor asigna tareas diarias, pero el usuario (en `/mis-tareas`) las veía alfabéticas por título. Ahora el supervisor define un ORDEN explícito con botones ↑/↓ en el banco de tareas, y ese orden fluye tal cual a cada persona asignada.

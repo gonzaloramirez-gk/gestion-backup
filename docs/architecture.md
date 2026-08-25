@@ -5,6 +5,29 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Feature: pm-ui-revamp (2026-08-25)
+
+**Qué resuelve**: el bento /pm funcionaba pero su capa visual era plana (recharts con colores hardcodeados, logs con un contador de "re-ingresos" descartado por el usuario y cero analítica de accesos). Ahora /pm es una capa visual estilo Apple: mono-charts Amicro animados, entrada escalonada del bento, navbar PM con indicador activo que se desliza, lista plana de TODOS los accesos y 3 analíticas nuevas de "cómo vienen los usuarios".
+
+**Qué se implementó**:
+1. **Service extendido al mínimo** (`lib/services/pm-dashboard.ts`): +`accessByHour` (SIEMPRE 24 buckets {hour,count} ART 0..23) y +`accessByGeo` ({location,count} desc por conteo, empate alfabético; sin ubicación no figura), derivados de las MISMAS `accessRows` matched=1 que alimentan `accessLogs` (una sola pasada en JS; respetan el filtro de célula). `queryAccessRows` LIMIT 200→2000 (constante `ACCESS_ROWS_LIMIT`) para no subcontar períodos largos. `ChartSpec` salió del service → vive en el adaptador de charts (el server ya no acopla a recharts). M1/M2/M6/KPIs intactos.
+2. **Mono-charts vendored** (`components/ui/mono-rounded-{line,bar,area,donut,stacked-bar,kpi}.tsx`): fuentes oficiales de Amicro reescritas como núcleo de chart — sin chrome del sitio demo, sin dependencias upstream inexistentes (`DitherChartTooltipContent`, `useIsMobile`) y con colores vía tokens CSS (theme-agnostic). Cada uno acepta `data` tipado + `colors?[]`; area/stacked usan series declarativas `{key,label}`. Tooltip compartido: `mono-chart-tooltip.tsx`. El CLI `npx @subhanhq/amicro add` está roto arriba (paquete publicado sin bin) — se vendorizó desde el repo.
+3. **Wrapper declarativo** (`components/feature/pm-dashboard/mono-charts.tsx`): `PmChart({spec})` union por `kind: line | bar | donut` + constantes semánticas `PM_SEMANTIC = { onTime: "#22c55e", late: "#ef4444" }` — los ÚNICOS colores no monocromos del dashboard.
+4. **Bloques** (`blocks.tsx`): ingresos por día vía stacked-bar semántico + ranking de tardes por célula (bar); `LogsBlock` aplana `AccessLogGroup[]` en UI a lista plana cronológica de TODOS los entries (persona/hora/IP/ubicación, más recientes primero) SIN badge ni contador de re-ingreso; nuevos `AccessHourBlock` (bar), `AccessGeoBlock` (donut) y `PuntualidadTrendBlock` (línea verde sobre % a horario diario de `ingresos.daily`). `chart-kit.tsx` ELIMINADO (`recharts` queda como dep: lo usan analytics-dashboard, chart.tsx, rating-evolution y sparkline).
+5. **KPIs** (`kpi-row.tsx`): tarjetas stat+sparkline vía `mono-rounded-kpi`; sparklines derivadas de `ingresos.daily` (puntualidad) y `tasksDaily` (asignadas/sin abrir). Monocromo salvo semánticos (puntualidad verde, baches rojos).
+6. **Bento animado** (`view.tsx`): contenedor motion con entrada escalonada (`staggerChildren` 0.06s, ease out-expo); fila nueva histograma horario ancho + donut geo.
+7. **Navbar PM** (`app-nav.tsx`): raíl PM propio estilo Apple — tipografía refinada (tracking-tight), pill activo que se desliza entre ítems con `layoutId` de motion (spring) y micro-interacción al presionar; el foco de teclado aplica la MISMA respuesta visual que hover. Los demás roles mantienen el raíl clásico.
+
+### Reglas de negocio
+- **Analítica de accesos ≠ M1**: la distribución horaria cuenta TODOS los accesos matched=1 (los re-ingresos SÍ suman); M1/puntualidad siguen contando solo el PRIMER ingreso de la jornada ART. Los buckets respetan el filtro de célula.
+- **Lista plana**: el service sigue exponiendo `AccessLogGroup[]` (no rompe tests ni drilldowns); el aplanado a entries es responsabilidad exclusiva de la UI.
+- **Colores**: monocromo por defecto (tokens del tema); color solo si es semántico del dominio puntualidad (verde a-horario / rojo tarde).
+
+### Pendientes conocidos
+- El CLI npm de Amicro sigue sin `bin`: nuevos componentes mono-* se vendorizan a mano desde el repo oficial.
+
+---
+
 ## Feature: pm-dashboard-rework (2026-08-25)
 
 **Qué resuelve**: el PM entraba célula por célula y tab por tab para ver ingresos, accesos y baches. Ahora /pm es UNA vista macro tipo bento con toda la información operativa de todas las células, priorizando lo que está mal (zona roja M1/M2/M6). El drilldown /pm/[userId] queda intacto.

@@ -24,6 +24,7 @@ import { recordOpen, summaryForDate } from "@/lib/db/repos/task-open-events"
 import { queryOne } from "@/lib/db/query"
 import type { TaskAssignmentRow } from "@/lib/db/schema"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { resolveGroupPersonIds } from "@/lib/services/task-groups"
 import { todayISO, toArgDate } from "@/lib/domain/date"
 import { isISODate } from "@/lib/domain/date"
 
@@ -96,11 +97,19 @@ export type AssignTasksInput = {
   taskIds: string[]
   personIds: string[]
   assignDate: string
+  /**
+   * Assign via a saved group (design D10): when present, the group's ACTIVE
+   * personIds are resolved server-side at assign time and take priority
+   * over `personIds`. The assignment flow below stays untouched — the group
+   * is just an alternative person source (snapshot, no group_id stored).
+   */
+  groupId?: string
 }
 
 export async function assignTasks(userId: string, input: AssignTasksInput): Promise<{ assigned: number; skipped: number }> {
   if (!isISODate(input.assignDate)) throw new Error("La fecha de asignación no es válida.")
-  const uniquePersonIds = [...new Set(input.personIds.filter(Boolean))]
+  const personIds = input.groupId ? await resolveGroupPersonIds(userId, input.groupId) : input.personIds
+  const uniquePersonIds = [...new Set(personIds.filter(Boolean))]
   if (uniquePersonIds.length === 0) throw new Error("Elegí al menos una persona.")
   const uniqueTaskIds = [...new Set(input.taskIds.filter(Boolean))]
   if (uniqueTaskIds.length === 0) throw new Error("Elegí al menos una tarea.")

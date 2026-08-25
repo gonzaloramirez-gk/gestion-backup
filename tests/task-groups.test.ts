@@ -19,6 +19,7 @@ import {
   updateGroupName,
 } from "@/lib/db/repos/task-groups"
 import { assignMany } from "@/lib/db/repos/task-assignments"
+import { assignTasks } from "@/lib/services/daily-tasks"
 import {
   createGroupCore,
   deleteGroupCore,
@@ -344,6 +345,72 @@ describe("task-groups core — supervisor-only guard", () => {
     assert.equal(deleted.ok, true)
 
     const rows = await db.execute("SELECT COUNT(*) AS n FROM task_groups")
+    assert.equal((rows.rows[0] as unknown as { n: number }).n, 0)
+  })
+})
+
+describe("assignTasks with groupId (design D10)", () => {
+  it("assigns the group's ACTIVE personIds, ignoring inactive members", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedPerson("maria.gomez", "Maria Gomez")
+    await seedPerson("carlos.diaz", "Carlos Diaz")
+    await seedMember("m1", "user-a", "juan.perez", "active")
+    await seedMember("m2", "user-a", "maria.gomez", "active")
+    await seedMember("m3", "user-a", "carlos.diaz", "recess")
+    await db.execute({
+      sql: "INSERT INTO task_bank (id, title, link, scope, created_by, created_at, updated_at) VALUES (?, ?, ?, 'shared', ?, ?, ?)",
+      args: ["task-1", "Llamar clientes", "https://x", "user-a", new Date().toISOString(), new Date().toISOString()],
+    })
+    const group = await createGroupForUser("user-a", { name: "Mesa 1", personIds: ["juan.perez", "maria.gomez", "carlos.diaz"] })
+
+    const result = await assignTasks("user-a", { taskIds: ["task-1"], personIds: [], assignDate: "2026-08-25", groupId: group.id })
+
+    assert.deepEqual(result, { assigned: 2, skipped: 0 })
+    const rows = await db.execute({
+      sql: "SELECT person_id AS personId FROM task_assignments WHERE task_id = 'task-1' AND assign_date = '2026-08-25' ORDER BY person_id",
+    })
+    assert.deepEqual(
+      rows.rows.map((r) => (r as unknown as { personId: string }).personId),
+      ["juan.perez", "maria.gomez"],
+    )
+  })
+
+  it("re-assigning the same group the same day does not duplicate", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedMember("m1", "user-a", "juan.perez", "active")
+    await db.execute({
+      sql: "INSERT INTO task_bank (id, title, link, scope, created_by, created_at, updated_at) VALUES (?, ?, ?, 'shared', ?, ?, ?)",
+      args: ["task-1", "Llamar clientes", "https://x", "user-a", new Date().toISOString(), new Date().toISOString()],
+    })
+    const group = await createGroupForUser("user-a", { name: "Mesa 1", personIds: ["juan.perez"] })
+
+    const first = await assignTasks("user-a", { taskIds: ["task-1"], personIds: [], assignDate: "2026-08-25", groupId: group.id })
+    const second = await assignTasks("user-a", { taskIds: ["task-1"], personIds: [], assignDate: "2026-08-25", groupId: group.id })
+
+    assert.deepEqual(first, { assigned: 1, skipped: 0 })
+    assert.deepEqual(second, { assigned: 0, skipped: 1 })
+    const rows = await db.execute({ sql: "SELECT COUNT(*) AS n FROM task_assignments WHERE task_id = 'task-1' AND assign_date = '2026-08-25'" })
+    assert.equal((rows.rows[0] as unknown as { n: number }).n, 1)
+  })
+
+  it("rejects another owner's group with zero assignments created", async () => {
+    await seedUser("user-a", "alice")
+    await seedUser("user-b", "bob")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedMember("m1", "user-a", "juan.perez", "active")
+    await db.execute({
+      sql: "INSERT INTO task_bank (id, title, link, scope, created_by, created_at, updated_at) VALUES (?, ?, ?, 'shared', ?, ?, ?)",
+      args: ["task-1", "Llamar clientes", "https://x", "user-a", new Date().toISOString(), new Date().toISOString()],
+    })
+    const group = await createGroupForUser("user-a", { name: "Mesa 1", personIds: ["juan.perez"] })
+
+    await assert.rejects(
+      () => assignTasks("user-b", { taskIds: ["task-1"], personIds: [], assignDate: "2026-08-25", groupId: group.id }),
+      /El grupo no existe o no te pertenece/,
+    )
+    const rows = await db.execute("SELECT COUNT(*) AS n FROM task_assignments")
     assert.equal((rows.rows[0] as unknown as { n: number }).n, 0)
   })
 })

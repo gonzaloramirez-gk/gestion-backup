@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, useTransition } from "react"
-import { Loader2Icon, Trash2Icon, TriangleAlertIcon } from "lucide-react"
+import { Loader2Icon, SearchIcon, Trash2Icon, TriangleAlertIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -46,6 +46,7 @@ export function TaskGroupDialog({
 }: TaskGroupDialogProps) {
   const [name, setName] = useState("")
   const [selected, setSelected] = useState<string[]>([])
+  const [query, setQuery] = useState("")
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [isPending, startTransition] = useTransition()
 
@@ -59,9 +60,19 @@ export function TaskGroupDialog({
     if (open) {
       setName(initialGroup?.name ?? "")
       setSelected(initialGroup?.members.map((m) => m.personId) ?? [])
+      setQuery("")
       setConfirmDelete(false)
     }
   }
+
+  const filteredPeople = globalPeople.filter((p) => {
+    const q = query.trim().toLowerCase()
+    if (!q) return true
+    return (
+      p.displayName.toLowerCase().includes(q) ||
+      (p.email ?? "").toLowerCase().includes(q)
+    )
+  })
 
   function togglePerson(personId: string, checked: boolean) {
     setSelected(checked ? [...selected, personId] : selected.filter((id) => id !== personId))
@@ -135,32 +146,51 @@ export function TaskGroupDialog({
                 No hay personas disponibles.
               </p>
             ) : (
-              <ScrollArea className="max-h-60 rounded-lg border border-foreground/10 p-1">
-                <ul className="space-y-1">
-                  {globalPeople.map((person) => (
-                    <li key={person.personId}>
-                      <label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-foreground/5">
-                        <Checkbox
-                          checked={selected.includes(person.personId)}
-                          onCheckedChange={(checked) => togglePerson(person.personId, checked === true)}
-                          disabled={isPending}
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate font-medium text-foreground">{person.displayName}</span>
-                          {person.email ? (
-                            <span className="block truncate text-xs text-muted-foreground">{person.email}</span>
-                          ) : (
-                            <span className="flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400">
-                              <TriangleAlertIcon className="size-3" aria-hidden />
-                              sin email — emparejá por nombre
+              <>
+                <div className="relative">
+                  <SearchIcon
+                    className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+                    aria-hidden
+                  />
+                  <Input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Buscar miembro..."
+                    className="pl-8"
+                    disabled={isPending}
+                  />
+                </div>
+                <ScrollArea className="max-h-60 rounded-lg border border-foreground/10 p-1">
+                  {filteredPeople.length === 0 ? (
+                    <p className="px-2 py-2 text-sm text-muted-foreground">Sin resultados</p>
+                  ) : (
+                    <ul className="space-y-1">
+                      {filteredPeople.map((person) => (
+                        <li key={person.personId}>
+                          <label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-foreground/5">
+                            <Checkbox
+                              checked={selected.includes(person.personId)}
+                              onCheckedChange={(checked) => togglePerson(person.personId, checked === true)}
+                              disabled={isPending}
+                            />
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate font-medium text-foreground">{person.displayName}</span>
+                              {person.email ? (
+                                <span className="block truncate text-xs text-muted-foreground">{person.email}</span>
+                              ) : (
+                                <span className="flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400">
+                                  <TriangleAlertIcon className="size-3" aria-hidden />
+                                  sin email — emparejá por nombre
+                                </span>
+                              )}
                             </span>
-                          )}
-                        </span>
-                      </label>
-                    </li>
-                  ))}
-                </ul>
-              </ScrollArea>
+                          </label>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </ScrollArea>
+              </>
             )}
           </div>
         </div>

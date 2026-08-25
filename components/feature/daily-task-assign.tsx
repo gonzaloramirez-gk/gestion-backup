@@ -20,7 +20,6 @@ import {
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from "@/components/ui/select"
 import { assignTasksAction } from "@/lib/actions/daily-tasks"
 import type { BankTask } from "@/lib/db/repos/task-bank"
@@ -244,7 +243,9 @@ export function DailyTaskAssign({
                   }}
                 >
                   <SelectTrigger id="assign-source" aria-label="Célula o grupo" className="w-full">
-                    <SelectValue />
+                    {effectiveSource.kind === "group"
+                      ? `Grupo: ${groups.find((g) => g.id === effectiveSource.value)?.name ?? ""}`
+                      : effectiveSource.value}
                   </SelectTrigger>
                   <SelectContent>
                     <div className="px-1.5 py-1 text-xs text-muted-foreground">Células</div>
@@ -257,7 +258,7 @@ export function DailyTaskAssign({
                       <>
                         <div className="px-1.5 py-1 text-xs text-muted-foreground">Grupos</div>
                         {groups.map((g) => (
-                          <SelectItem key={g.id} value={g.id}>
+                          <SelectItem key={g.id} value={g.id} label={`Grupo: ${g.name}`}>
                             Grupo: {g.name}
                           </SelectItem>
                         ))}

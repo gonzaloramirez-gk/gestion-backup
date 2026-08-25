@@ -1,7 +1,9 @@
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { DashboardChart, type ChartSpec } from "./chart-kit"
+import { MonoRoundedAreaChart } from "@/components/ui/mono-rounded-area"
+import { MonoRoundedStackedBarChart } from "@/components/ui/mono-rounded-stacked-bar"
+import { PmChart, PM_SEMANTIC } from "./mono-charts"
 import type { PmDashboardData } from "@/lib/services/pm-dashboard"
 
 /** Hora ART (HH:MM) de un ISO — misma TZ que el server (sin DST). */
@@ -14,6 +16,11 @@ const argTimeFormatter = new Intl.DateTimeFormat("en-GB", {
 
 function argTime(iso: string): string {
   return argTimeFormatter.format(new Date(iso))
+}
+
+/** Etiqueta corta de fecha para ejes ("2026-08-12" → "08/12"). */
+function dayLabel(dateISO: string): string {
+  return dateISO.slice(5).replace("-", "/")
 }
 
 function CelulaBadge({ celula }: { celula: string | null }) {
@@ -39,43 +46,50 @@ function BlockCard({
     <Card className={className}>
       <CardHeader>
         <CardTitle>{title}</CardTitle>
-        {subtitle ? <p className="text-xs text-muted-foreground">{subtitle}</p> : null}
+        {subtitle ? <p className="text-xs font-normal text-muted-foreground">{subtitle}</p> : null}
       </CardHeader>
       <CardContent>{children}</CardContent>
     </Card>
   )
 }
 
+function EmptyHint({ children }: { children: React.ReactNode }) {
+  return <p className="py-8 text-center text-sm text-muted-foreground">{children}</p>
+}
+
 // ---------------------------------------------------------------------------
-// Ingresos: on-time vs tarde por día (stacked-bar) + tasa por célula (ranking)
+// Ingresos: on-time vs tarde por día (stacked-bar) + tasa por célula (bar)
 // ---------------------------------------------------------------------------
 
 export function IngresosBlock({ ingresos }: { ingresos: PmDashboardData["ingresos"] }) {
-  const dailySpec: ChartSpec = {
-    kind: "stacked-bar",
-    data: ingresos.daily.map((d) => ({ date: d.date, onTime: d.onTime, late: d.late })),
-    xKey: "date",
-    series: [
-      { key: "onTime", label: "A horario", color: "#22c55e" },
-      { key: "late", label: "Tarde", color: "#ef4444" },
-    ],
-  }
-  const tasaSpec: ChartSpec = {
-    kind: "bar-ranking",
-    data: ingresos.byCelula.map((c) => ({ label: c.celula ?? "Sin célula", value: c.latePct })),
-    color: "#f59e0b",
-  }
-
   return (
     <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-      <BlockCard title="Ingresos por día" subtitle="Primeros ingresos: a horario (≤ 09:25 ART) vs tarde. Re-ingresos no cuentan.">
-        <DashboardChart spec={dailySpec} />
+      <BlockCard
+        title="Ingresos por día"
+        subtitle="Primeros ingresos: a horario (≤ 09:25 ART) vs tarde. Re-ingresos no cuentan."
+      >
+        <MonoRoundedStackedBarChart
+          data={ingresos.daily.map((d) => ({ date: dayLabel(d.date), onTime: d.onTime, late: d.late }))}
+          xKey="date"
+          series={[
+            { key: "onTime", label: "A horario" },
+            { key: "late", label: "Tarde" },
+          ]}
+          colors={[PM_SEMANTIC.onTime, PM_SEMANTIC.late]}
+          height={240}
+        />
       </BlockCard>
-      <BlockCard title="Tasa de tardes por célula" subtitle="Porcentaje de primeros ingresos tardíos en el período.">
+      <BlockCard title="Tardes por célula" subtitle="Porcentaje de primeros ingresos tardíos en el período.">
         {ingresos.byCelula.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Sin ingresos en el período.</p>
+          <EmptyHint>Sin ingresos en el período.</EmptyHint>
         ) : (
-          <DashboardChart spec={tasaSpec} />
+          <PmChart
+            spec={{
+              kind: "bar",
+              data: ingresos.byCelula.map((c) => ({ label: c.celula ?? "Sin célula", value: c.latePct })),
+            }}
+            height={240}
+          />
         )}
       </BlockCard>
     </div>
@@ -83,36 +97,137 @@ export function IngresosBlock({ ingresos }: { ingresos: PmDashboardData["ingreso
 }
 
 // ---------------------------------------------------------------------------
-// Tareas diarias: asignadas / abiertas / sin abrir (area)
+// Analítica de accesos: histograma horario (bar) + ubicaciones (donut)
 // ---------------------------------------------------------------------------
 
-export function TareasDiariasBlock({ tasksDaily }: { tasksDaily: PmDashboardData["tasksDaily"] }) {
-  const spec: ChartSpec = {
-    kind: "area",
-    data: tasksDaily.map((d) => ({ date: d.date, assigned: d.assigned, opened: d.opened, unopened: d.unopened })),
-    xKey: "date",
-    series: [
-      { key: "assigned", label: "Asignadas", color: "#3b82f6" },
-      { key: "opened", label: "Abiertas", color: "#22c55e" },
-      { key: "unopened", label: "Sin abrir", color: "#f59e0b" },
-    ],
-  }
+export function AccessHourBlock({
+  accessByHour,
+  className,
+}: {
+  accessByHour: PmDashboardData["accessByHour"]
+  className?: string
+}) {
   return (
-    <BlockCard title="Tareas diarias" subtitle="Asignadas por día, abiertas al menos una vez y sin abrir.">
-      <DashboardChart spec={spec} />
+    <BlockCard
+      title="Accesos por hora"
+      subtitle="Volumen de accesos por hora ART del período (los re-ingresos cuentan)."
+      className={className}
+    >
+      <PmChart
+        spec={{
+          kind: "bar",
+          data: accessByHour.map((b) => ({ label: String(b.hour).padStart(2, "0"), value: b.count })),
+        }}
+        height={220}
+      />
+    </BlockCard>
+  )
+}
+
+export function AccessGeoBlock({ accessByGeo }: { accessByGeo: PmDashboardData["accessByGeo"] }) {
+  return (
+    <BlockCard title="Accesos por ubicación" subtitle="Distribución geográfica de los accesos del período.">
+      {accessByGeo.length === 0 ? (
+        <EmptyHint>Sin accesos con ubicación en el período.</EmptyHint>
+      ) : (
+        <PmChart
+          spec={{
+            kind: "donut",
+            data: accessByGeo.map((g) => ({ name: g.location, value: g.count })),
+          }}
+          height={220}
+        />
+      )}
     </BlockCard>
   )
 }
 
 // ---------------------------------------------------------------------------
-// Logs de acceso: persona, hora, IP, ubicación y re-ingresos (solo matched=1)
+// Tendencia de puntualidad: % de primeros ingresos a horario por día (línea)
 // ---------------------------------------------------------------------------
 
-export function LogsBlock({ accessLogs }: { accessLogs: PmDashboardData["accessLogs"] }) {
+export function PuntualidadTrendBlock({ ingresos }: { ingresos: PmDashboardData["ingresos"] }) {
+  const points = ingresos.daily
+    .filter((d) => d.onTime + d.late > 0)
+    .map((d) => ({ label: dayLabel(d.date), value: Math.round((d.onTime / (d.onTime + d.late)) * 100) }))
+
   return (
-    <BlockCard title="Logs de acceso" subtitle="Solo accesos emparejados (matched=1); sin emparejar no sirve en esta vista.">
-      {accessLogs.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Sin accesos en el período.</p>
+    <BlockCard title="Tendencia de puntualidad" subtitle="Porcentaje de primeros ingresos a horario por día.">
+      {points.length === 0 ? (
+        <EmptyHint>Sin primeros ingresos en el período.</EmptyHint>
+      ) : (
+        <PmChart spec={{ kind: "line", data: points, colors: [PM_SEMANTIC.onTime] }} height={240} />
+      )}
+    </BlockCard>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Tareas diarias: asignadas / abiertas / sin abrir (áreas superpuestas)
+// ---------------------------------------------------------------------------
+
+export function TareasDiariasBlock({ tasksDaily }: { tasksDaily: PmDashboardData["tasksDaily"] }) {
+  return (
+    <BlockCard title="Tareas diarias" subtitle="Asignadas por día, abiertas al menos una vez y sin abrir.">
+      <MonoRoundedAreaChart
+        data={tasksDaily.map((d) => ({
+          date: dayLabel(d.date),
+          asignadas: d.assigned,
+          abiertas: d.opened,
+          "sin abrir": d.unopened,
+        }))}
+        xKey="date"
+        series={[
+          { key: "asignadas", label: "Asignadas" },
+          { key: "abiertas", label: "Abiertas" },
+          { key: "sin abrir", label: "Sin abrir" },
+        ]}
+        height={240}
+      />
+    </BlockCard>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Logs de acceso: lista plana cronológica de TODOS los entries (solo matched=1)
+// ---------------------------------------------------------------------------
+
+type FlatLogRow = {
+  key: string
+  person: string
+  unmatched: boolean
+  at: string
+  ip: string | null
+  location: string | null
+}
+
+/**
+ * Lista plana de accesos: se aplana AccessLogGroup[] acá en la UI (design
+ * pm-ui-revamp — el service sigue exponendo grupos); cada fila es UN entry
+ * con hora/IP/ubicación. SIN badge ni contador de re-ingreso (métrica
+ * descartada). Orden: más recientes primero (vista operativa).
+ */
+export function LogsBlock({ accessLogs }: { accessLogs: PmDashboardData["accessLogs"] }) {
+  const rows: FlatLogRow[] = accessLogs
+    .flatMap((group) =>
+      group.entries.map((entry, i) => ({
+        key: `${group.personId ?? group.email}-${entry.id}-${i}`,
+        person: group.personName ?? group.email,
+        unmatched: group.personId === null,
+        at: entry.loggedInAt,
+        ip: entry.ip,
+        location: entry.location,
+      })),
+    )
+    .sort((a, b) => b.at.localeCompare(a.at))
+
+  return (
+    <BlockCard
+      title="Logs de acceso"
+      subtitle="Todos los accesos emparejados del período, del más reciente al más viejo."
+    >
+      {rows.length === 0 ? (
+        <EmptyHint>Sin accesos en el período.</EmptyHint>
       ) : (
         <Table>
           <TableHeader>
@@ -121,22 +236,18 @@ export function LogsBlock({ accessLogs }: { accessLogs: PmDashboardData["accessL
               <TableHead>Hora</TableHead>
               <TableHead>IP</TableHead>
               <TableHead>Ubicación</TableHead>
-              <TableHead className="text-right">Re-ingresos</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {accessLogs.map((group) => (
-              <TableRow key={group.personId ?? group.email}>
+            {rows.map((row) => (
+              <TableRow key={row.key}>
                 <TableCell className="font-medium text-foreground">
-                  {group.personName ?? group.email}
-                  {group.personId === null ? <span className="ml-1 text-xs text-muted-foreground">(sin emparejar)</span> : null}
+                  {row.person}
+                  {row.unmatched ? <span className="ml-1 text-xs text-muted-foreground">(sin emparejar)</span> : null}
                 </TableCell>
-                <TableCell className="tabular-nums">{argTime(group.first.loggedInAt)}</TableCell>
-                <TableCell className="font-mono text-xs">{group.first.ip ?? "—"}</TableCell>
-                <TableCell className="max-w-40 truncate text-muted-foreground">{group.first.location ?? "—"}</TableCell>
-                <TableCell className="text-right">
-                  {group.total > 1 ? <Badge variant="secondary">{group.total - 1}</Badge> : <span className="text-xs text-muted-foreground">—</span>}
-                </TableCell>
+                <TableCell className="tabular-nums">{argTime(row.at)}</TableCell>
+                <TableCell className="font-mono text-xs">{row.ip ?? "—"}</TableCell>
+                <TableCell className="max-w-40 truncate text-muted-foreground">{row.location ?? "—"}</TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -154,7 +265,7 @@ export function IniciativasBlock({ iniciativas }: { iniciativas: PmDashboardData
   return (
     <BlockCard title="Iniciativas" subtitle="Tareas con planilla vinculada y cantidad de 'done' por día.">
       {iniciativas.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Sin iniciativas con actividad en el período.</p>
+        <EmptyHint>Sin iniciativas con actividad en el período.</EmptyHint>
       ) : (
         <Table>
           <TableHeader>
@@ -197,7 +308,7 @@ export function BachesBlock({ baches }: { baches: PmDashboardData["baches"] }) {
   return (
     <BlockCard title="Baches agrupados" subtitle="Minutos sobre el umbral por día, tarea y célula.">
       {baches.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Sin baches en el período.</p>
+        <EmptyHint>Sin baches en el período.</EmptyHint>
       ) : (
         <Table>
           <TableHeader>

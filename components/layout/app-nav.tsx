@@ -2,6 +2,8 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
+import { motion } from "motion/react"
+import type { LucideIcon } from "lucide-react"
 import {
   BarChart3Icon,
   CalendarDaysIcon,
@@ -47,12 +49,57 @@ function isActive(pathname: string, href: string, exact?: boolean) {
   return exact ? pathname === href : pathname === href || pathname.startsWith(`${href}/`)
 }
 
+/** Link animable para el raíl PM (micro-interacción al presionar). */
+const MotionLink = motion.create(Link)
+
+/**
+ * Ítem del raíl PM estilo Apple: tipografía refinada, pill translúcido que
+ * se desliza al ítem activo (motion layoutId) y foco teclado con la MISMA
+ * respuesta visual que hover (accesible).
+ */
+function PmNavItem({
+  item,
+  active,
+}: {
+  item: { href: string; label: string; icon: LucideIcon }
+  active: boolean
+}) {
+  return (
+    <MotionLink
+      href={item.href}
+      aria-label={item.label}
+      aria-current={active ? "page" : undefined}
+      title={item.label}
+      whileTap={{ scale: 0.95 }}
+      className={cn(
+        "relative isolate flex shrink-0 items-center gap-2 rounded-full px-3.5 py-2",
+        "text-sm font-medium tracking-tight outline-none",
+        "transition-colors duration-200",
+        // Hover y foco comparten la MISMA micro-interacción (spec R-navbar).
+        "hover:bg-foreground/5 hover:text-foreground",
+        "focus-visible:bg-foreground/5 focus-visible:text-foreground",
+        active ? "text-foreground" : "text-muted-foreground",
+      )}
+    >
+      {active ? (
+        <motion.span
+          layoutId="pm-nav-active-pill"
+          className="absolute inset-0 -z-10 rounded-full bg-foreground/8 shadow-sm shadow-foreground/5 ring-1 ring-foreground/10"
+          transition={{ type: "spring", stiffness: 420, damping: 34 }}
+        />
+      ) : null}
+      <item.icon className="size-4" aria-hidden="true" />
+      <span className="hidden md:inline">{item.label}</span>
+    </MotionLink>
+  )
+}
+
 /**
  * Barra de navegación estilo iOS (pill flotante con glassmorphism).
  *
- * Raíl más ALTO (no más ancho) para que los 9 items con labels entren en
- * max-w-6xl: labels visibles desde lg. Debajo de lg el raíl es compacto
- * (solo iconos) y el scroll horizontal queda como fallback extremo.
+ * Raíl más ALTO (no más ancho): labels visibles desde lg. Debajo de lg el
+ * raíl es compacto (solo iconos). La cuenta PM usa su propio raíl Apple
+ * con indicador activo animado; los demás roles mantienen el clásico.
  */
 export function AppNav({ username, role }: { username: string; role: UserRole }) {
   const pathname = usePathname()
@@ -68,11 +115,14 @@ export function AppNav({ username, role }: { username: string; role: UserRole })
           className={cn(
             "flex min-w-0 flex-1 items-center gap-0.5 sm:gap-1",
             // PM: los pocos items centrados en el pill.
-            role === "pm" ? "justify-center" : "justify-start",
+            role === "pm" ? "justify-center gap-1 sm:gap-1.5" : "justify-start",
           )}
         >
           {items.map((item) => {
             const active = isActive(pathname, item.href, "exact" in item && item.exact)
+            if (role === "pm") {
+              return <PmNavItem key={item.href} item={item} active={active} />
+            }
             return (
               <Link
                 key={item.href}

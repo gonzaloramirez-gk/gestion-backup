@@ -237,9 +237,13 @@ export function DailyTaskAssign({
                   value={effectiveSource.value}
                   onValueChange={(value) => {
                     const group = groups.find((g) => g.id === value)
-                    if (group) setSource({ kind: "group", value: group.id })
-                    else setSource({ kind: "celula", value: value ?? "" })
-                    setSelected([])
+                    if (group) {
+                      setSource({ kind: "group", value: group.id })
+                      setSelected(group.members.map((m) => m.personId))
+                    } else {
+                      setSource({ kind: "celula", value: value ?? "" })
+                      setSelected([])
+                    }
                   }}
                 >
                   <SelectTrigger id="assign-source" aria-label="Célula o grupo" className="w-full">
@@ -313,7 +317,7 @@ export function DailyTaskAssign({
             <p className="text-sm font-medium text-foreground">
               Personas de <span className="font-semibold">{sourceLabel || "—"}</span>
             </p>
-            {effectiveSource.kind === "celula" ? (
+            {people.length > 0 ? (
               <label className="flex items-center gap-1.5 text-sm">
                 <Checkbox checked={allSelected} onCheckedChange={(checked) => toggleAll(checked === true)} />
                 Seleccionar todas

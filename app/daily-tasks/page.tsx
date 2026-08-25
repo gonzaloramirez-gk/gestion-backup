@@ -9,7 +9,7 @@ import {
   celulaByPersonIndex,
   listBankTasks,
 } from "@/lib/services/daily-tasks"
-import { listGroupsForUser } from "@/lib/services/task-groups"
+import { listGroups } from "@/lib/services/task-groups"
 import { todayISO } from "@/lib/domain/date"
 
 export const metadata = {
@@ -46,7 +46,7 @@ export default async function DailyTasksPage() {
     Promise.all(celulas.map(async (celula) => [celula, await listPersonsByCelula(celula)] as const)).then((entries) =>
       Object.fromEntries(entries),
     ),
-    listGroupsForUser(userId),
+    listGroups(),
   ])
 
   // Global person list for the group dialog: every person across all celulas,

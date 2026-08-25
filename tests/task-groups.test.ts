@@ -13,7 +13,6 @@ import {
   createGroup,
   deleteGroup,
   getGroupWithMembers,
-  listGroupsForOwner,
   resolveGroupActivePersonIds,
   setGroupMembers,
   updateGroupName,
@@ -28,7 +27,7 @@ import {
 import {
   createGroupForUser,
   deleteGroupForUser,
-  listGroupsForUser,
+  listGroups,
   resolveGroupPersonIds,
   updateGroupForUser,
 } from "@/lib/services/task-groups"
@@ -119,7 +118,7 @@ describe("task-groups repo", () => {
     const groupId = await createGroup("user-a", "Mesa 1")
     await setGroupMembers("user-a", groupId, ["juan.perez", "maria.gomez"])
 
-    const groups = await listGroupsForOwner("user-a")
+    const groups = await listGroups()
     assert.equal(groups.length, 1)
     assert.equal(groups[0].name, "Mesa 1")
     assert.deepEqual(
@@ -129,7 +128,7 @@ describe("task-groups repo", () => {
     assert.equal(groups[0].members[0].displayName.length > 0, true)
   })
 
-  it("scopes listing and reads to the owner — another owner sees nothing", async () => {
+  it("lists ALL groups with owner info — shared across supervisors (only CRUD reads stay owner-scoped)", async () => {
     await seedUser("user-a", "alice")
     await seedUser("user-b", "bob")
     await seedPerson("juan.perez", "Juan Perez")
@@ -138,11 +137,16 @@ describe("task-groups repo", () => {
     await setGroupMembers("user-a", aId, ["juan.perez"])
     await createGroup("user-b", "Solo de Bob")
 
-    const a = await listGroupsForOwner("user-a")
-    const b = await listGroupsForOwner("user-b")
-    assert.deepEqual(a.map((g) => g.name), ["Solo de Alice"])
-    assert.deepEqual(b.map((g) => g.name), ["Solo de Bob"])
+    const groups = await listGroups()
+    assert.deepEqual(groups.map((g) => g.name).sort(), ["Solo de Alice", "Solo de Bob"])
+    const alice = groups.find((g) => g.name === "Solo de Alice")
+    assert.equal(alice?.ownerUserId, "user-a")
+    assert.equal(alice?.ownerUsername, "alice")
+    const bob = groups.find((g) => g.name === "Solo de Bob")
+    assert.equal(bob?.ownerUserId, "user-b")
+    assert.equal(bob?.ownerUsername, "bob")
 
+    // CRUD reads remain owner-scoped: another supervisor cannot read/mutate.
     assert.equal(await getGroupWithMembers("user-b", aId), undefined)
     assert.equal((await getGroupWithMembers("user-a", aId))?.name, "Solo de Alice")
   })
@@ -208,13 +212,13 @@ describe("task-groups repo", () => {
     const groupId = await createGroup("user-a", "Mesa 1")
     await setGroupMembers("user-a", groupId, ["juan.perez", "maria.gomez", "carlos.diaz"])
 
-    const active = await resolveGroupActivePersonIds("user-a", groupId)
+    const active = await resolveGroupActivePersonIds(groupId)
     assert.deepEqual(active.sort(), ["juan.perez", "maria.gomez"])
   })
 })
 
 describe("task-groups service", () => {
-  it("creates a group happy path — name + members visible via listGroupsForUser", async () => {
+  it("creates a group happy path — name + members visible via listGroups", async () => {
     await seedUser("user-a", "alice")
     await seedPerson("juan.perez", "Juan Perez")
     await seedPerson("maria.gomez", "Maria Gomez")
@@ -222,12 +226,13 @@ describe("task-groups service", () => {
     const group = await createGroupForUser("user-a", { name: "  Mesa 1  ", personIds: ["juan.perez", "juan.perez", "maria.gomez"] })
 
     assert.equal(group.name, "Mesa 1")
-    const groups = await listGroupsForUser("user-a")
+    const groups = await listGroups()
     assert.equal(groups.length, 1)
     assert.deepEqual(
       groups[0].members.map((m) => m.personId).sort(),
       ["juan.perez", "maria.gomez"],
     )
+    assert.equal(groups[0].ownerUsername, "alice")
   })
 
   it("rejects an empty name, a member-less group and a nonexistent person", async () => {
@@ -270,7 +275,7 @@ describe("task-groups service", () => {
     assert.equal(assigned, 2)
 
     await updateGroupForUser("user-a", group.id, { name: "Mesa 2", personIds: ["carlos.diaz"] })
-    const updated = await listGroupsForUser("user-a")
+    const updated = await listGroups()
     assert.equal(updated[0].name, "Mesa 2")
     assert.deepEqual(updated[0].members.map((m) => m.personId), ["carlos.diaz"])
 
@@ -289,21 +294,21 @@ describe("task-groups service", () => {
     await seedMember("m3", "user-a", "carlos.diaz", "recess")
 
     const group = await createGroupForUser("user-a", { name: "Mesa 1", personIds: ["juan.perez", "maria.gomez", "carlos.diaz"] })
-    assert.deepEqual((await resolveGroupPersonIds("user-a", group.id)).sort(), ["juan.perez", "maria.gomez"])
+    assert.deepEqual((await resolveGroupPersonIds(group.id)).sort(), ["juan.perez", "maria.gomez"])
 
     const allInactive = await createGroupForUser("user-a", { name: "Mesa 2", personIds: ["carlos.diaz"] })
-    await assert.rejects(() => resolveGroupPersonIds("user-a", allInactive.id), /El grupo no tiene miembros activos/)
+    await assert.rejects(() => resolveGroupPersonIds(allInactive.id), /El grupo no tiene miembros activos/)
   })
 
-  it("resolveGroupPersonIds rejects a group that is not the caller's", async () => {
+  it("resolveGroupPersonIds resolves a foreign group (shared) and rejects a missing one", async () => {
     await seedUser("user-a", "alice")
     await seedUser("user-b", "bob")
     await seedPerson("juan.perez", "Juan Perez")
     await seedMember("m1", "user-a", "juan.perez", "active")
 
     const group = await createGroupForUser("user-a", { name: "Mesa 1", personIds: ["juan.perez"] })
-    await assert.rejects(() => resolveGroupPersonIds("user-b", group.id), /El grupo no existe o no te pertenece/)
-    await assert.rejects(() => resolveGroupPersonIds("user-a", "grupo-fantasma"), /El grupo no existe o no te pertenece/)
+    assert.deepEqual(await resolveGroupPersonIds(group.id), ["juan.perez"])
+    await assert.rejects(() => resolveGroupPersonIds("grupo-fantasma"), /El grupo no existe/)
   })
 })
 
@@ -395,7 +400,7 @@ describe("assignTasks with groupId (design D10)", () => {
     assert.equal((rows.rows[0] as unknown as { n: number }).n, 1)
   })
 
-  it("rejects another owner's group with zero assignments created", async () => {
+  it("assigns by another owner's group — groups are shared for assignment", async () => {
     await seedUser("user-a", "alice")
     await seedUser("user-b", "bob")
     await seedPerson("juan.perez", "Juan Perez")
@@ -406,11 +411,14 @@ describe("assignTasks with groupId (design D10)", () => {
     })
     const group = await createGroupForUser("user-a", { name: "Mesa 1", personIds: ["juan.perez"] })
 
-    await assert.rejects(
-      () => assignTasks("user-b", { taskIds: ["task-1"], personIds: [], assignDate: "2026-08-25", groupId: group.id }),
-      /El grupo no existe o no te pertenece/,
+    const result = await assignTasks("user-b", { taskIds: ["task-1"], personIds: [], assignDate: "2026-08-25", groupId: group.id })
+    assert.deepEqual(result, { assigned: 1, skipped: 0 })
+    const rows = await db.execute({
+      sql: "SELECT assigned_by AS assignedBy FROM task_assignments WHERE task_id = 'task-1' AND assign_date = '2026-08-25'",
+    })
+    assert.deepEqual(
+      rows.rows.map((r) => (r as unknown as { assignedBy: string }).assignedBy),
+      ["user-b"],
     )
-    const rows = await db.execute("SELECT COUNT(*) AS n FROM task_assignments")
-    assert.equal((rows.rows[0] as unknown as { n: number }).n, 0)
   })
 })

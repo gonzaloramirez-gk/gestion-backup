@@ -1,17 +1,20 @@
 /**
  * Task groups service — use cases over the task-groups repo.
  *
- * Invariants live here (design D3/D10): ownership checks, non-empty unique
- * names, ≥1 real member, and active-person resolution at assign time. The
- * repo stays pure SQL + scoping; this layer adds the user-facing rules.
+ * Invariants live here (design D3/D10): ownership checks for CRUD (only the
+ * owner mutates), non-empty unique names, ≥1 real member, and active-person
+ * resolution at assign time. Groups are SHARED for reading and assignment:
+ * every supervisor can list and assign by every group; only the owner
+ * renames/edits/deletes. The repo stays pure SQL + scoping; this layer adds
+ * the user-facing rules.
  */
 import { queryOne } from "@/lib/db/query"
 import { getPersonById } from "@/lib/db/repos/people"
 import {
   createGroup,
   deleteGroup,
+  getGroupById,
   getGroupWithMembers,
-  listGroupsForOwner,
   resolveGroupActivePersonIds,
   setGroupMembers,
   updateGroupName,
@@ -95,20 +98,19 @@ export async function deleteGroupForUser(userId: string, groupId: string): Promi
   return deleteGroup(userId, groupId)
 }
 
-/** Every group of the owner — selector + edit dialog props (page.tsx). */
-export async function listGroupsForUser(userId: string): Promise<GroupWithMembers[]> {
-  return listGroupsForOwner(userId)
-}
+/** Every group with its owner — shared selector + edit dialog props (page.tsx). */
+export { listGroups } from "@/lib/db/repos/task-groups"
 
 /**
- * Snapshot the ACTIVE personIds of an owned group at assign time (design
- * D10). Ownership first; then require at least one active member — assigning
- * a group whose people are all inactive must fail without assigning anything.
+ * Snapshot the ACTIVE personIds of a group at assign time (design D10).
+ * Shared: any supervisor can assign by any group; only existence is checked.
+ * Require at least one active member — assigning a group whose people are
+ * all inactive must fail without assigning anything.
  */
-export async function resolveGroupPersonIds(userId: string, groupId: string): Promise<string[]> {
-  const group = await getGroupWithMembers(userId, groupId)
-  if (!group) throw new Error("El grupo no existe o no te pertenece.")
-  const activePersonIds = await resolveGroupActivePersonIds(userId, groupId)
+export async function resolveGroupPersonIds(groupId: string): Promise<string[]> {
+  const group = await getGroupById(groupId)
+  if (!group) throw new Error("El grupo no existe.")
+  const activePersonIds = await resolveGroupActivePersonIds(groupId)
   if (activePersonIds.length === 0) throw new Error("El grupo no tiene miembros activos.")
   return activePersonIds
 }

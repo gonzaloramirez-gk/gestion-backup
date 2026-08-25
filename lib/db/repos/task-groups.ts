@@ -1,11 +1,12 @@
 /**
- * Task groups repository — supervisor-owned reusable person groups for
- * /daily-tasks (migration 039).
+ * Task groups repository — reusable person groups for /daily-tasks
+ * (migration 039).
  *
- * Owner-scoped like the members repo: EVERY query filters by
- * `owner_user_id = ?`, so a supervisor can never read or mutate another
- * supervisor's groups. Members are global people (people.id) — groups are
- * cross-celula by design.
+ * Groups are SHARED for reading and assignment: every supervisor sees every
+ * group (with its owner) and can assign by any of them. Only the owner can
+ * mutate a group: create/rename/members/delete queries are owner-scoped, so
+ * a supervisor can never touch another supervisor's groups. Members are
+ * global people (people.id) — groups are cross-celula by design.
  */
 import { randomUUID } from "node:crypto"
 
@@ -15,24 +16,47 @@ import type { CelulaPerson } from "./people"
 export type GroupWithMembers = {
   id: string
   name: string
+  ownerUserId: string
+  ownerUsername: string | null
   members: CelulaPerson[]
 }
 
 type GroupMemberRow = {
   id: string
   name: string
+  ownerUserId: string
+  ownerUsername: string | null
   personId: string | null
   displayName: string | null
   canonicalName: string | null
   email: string | null
 }
 
+const GROUP_SELECT = `SELECT g.id,
+            g.name,
+            g.owner_user_id AS ownerUserId,
+            u.username AS ownerUsername,
+            p.id AS personId,
+            p.display_name AS displayName,
+            p.canonical_name AS canonicalName,
+            p.google_email AS email
+     FROM task_groups g
+     LEFT JOIN users u ON u.id = g.owner_user_id
+     LEFT JOIN task_group_members tgm ON tgm.group_id = g.id
+     LEFT JOIN people p ON p.id = tgm.person_id`
+
 function toGroups(rows: GroupMemberRow[]): GroupWithMembers[] {
   const byGroup = new Map<string, GroupWithMembers>()
   for (const row of rows) {
     let group = byGroup.get(row.id)
     if (!group) {
-      group = { id: row.id, name: row.name, members: [] }
+      group = {
+        id: row.id,
+        name: row.name,
+        ownerUserId: row.ownerUserId,
+        ownerUsername: row.ownerUsername,
+        members: [],
+      }
       byGroup.set(row.id, group)
     }
     if (row.personId && row.displayName && row.canonicalName) {
@@ -57,40 +81,21 @@ export async function createGroup(ownerUserId: string, name: string): Promise<st
   return id
 }
 
-/** Every group of the owner with its members, ordered by name. */
-export async function listGroupsForOwner(ownerUserId: string): Promise<GroupWithMembers[]> {
-  const rows = await query<GroupMemberRow>(
-    `SELECT g.id,
-            g.name,
-            p.id AS personId,
-            p.display_name AS displayName,
-            p.canonical_name AS canonicalName,
-            p.google_email AS email
-     FROM task_groups g
-     LEFT JOIN task_group_members tgm ON tgm.group_id = g.id
-     LEFT JOIN people p ON p.id = tgm.person_id
-     WHERE g.owner_user_id = ?
-     ORDER BY g.name COLLATE NOCASE`,
-    [ownerUserId],
-  )
+/** Every group with its members and owner, ordered by name — shared view. */
+export async function listGroups(): Promise<GroupWithMembers[]> {
+  const rows = await query<GroupMemberRow>(`${GROUP_SELECT} ORDER BY g.name COLLATE NOCASE`)
   return toGroups(rows)
 }
 
-/** One owned group with its members; undefined when it is not the owner's. */
+/** One group with its members; undefined when the id does not exist. */
+export async function getGroupById(groupId: string): Promise<GroupWithMembers | undefined> {
+  const rows = await query<GroupMemberRow>(`${GROUP_SELECT} WHERE g.id = ?`, [groupId])
+  return toGroups(rows)[0]
+}
+
+/** One OWNED group with its members; undefined when it is not the owner's. */
 export async function getGroupWithMembers(ownerUserId: string, groupId: string): Promise<GroupWithMembers | undefined> {
-  const rows = await query<GroupMemberRow>(
-    `SELECT g.id,
-            g.name,
-            p.id AS personId,
-            p.display_name AS displayName,
-            p.canonical_name AS canonicalName,
-            p.google_email AS email
-     FROM task_groups g
-     LEFT JOIN task_group_members tgm ON tgm.group_id = g.id
-     LEFT JOIN people p ON p.id = tgm.person_id
-     WHERE g.id = ? AND g.owner_user_id = ?`,
-    [groupId, ownerUserId],
-  )
+  const rows = await query<GroupMemberRow>(`${GROUP_SELECT} WHERE g.id = ? AND g.owner_user_id = ?`, [groupId, ownerUserId])
   return toGroups(rows)[0]
 }
 
@@ -136,19 +141,18 @@ export async function deleteGroup(ownerUserId: string, groupId: string): Promise
 }
 
 /**
- * Active personIds of an owned group, resolved at assign time: a person
- * counts when she has AT LEAST ONE active member row anywhere (design D2 —
- * the same universe as the assign selector). DISTINCT: multiple member rows
- * never duplicate the person.
+ * Active personIds of a group, resolved at assign time: a person counts
+ * when she has AT LEAST ONE active member row anywhere (design D2 — the
+ * same universe as the assign selector). Shared: any supervisor can resolve
+ * any group. DISTINCT: multiple member rows never duplicate the person.
  */
-export async function resolveGroupActivePersonIds(ownerUserId: string, groupId: string): Promise<string[]> {
+export async function resolveGroupActivePersonIds(groupId: string): Promise<string[]> {
   const rows = await query<{ personId: string }>(
     `SELECT DISTINCT tgm.person_id AS personId
      FROM task_group_members tgm
-     JOIN task_groups g ON g.id = tgm.group_id AND g.owner_user_id = ?
      JOIN members m ON m.person_id = tgm.person_id
      WHERE tgm.group_id = ? AND m.status = 'active'`,
-    [ownerUserId, groupId],
+    [groupId],
   )
   return rows.map((row) => row.personId)
 }

@@ -108,7 +108,7 @@ export type AssignTasksInput = {
 
 export async function assignTasks(userId: string, input: AssignTasksInput): Promise<{ assigned: number; skipped: number }> {
   if (!isISODate(input.assignDate)) throw new Error("La fecha de asignación no es válida.")
-  const personIds = input.groupId ? await resolveGroupPersonIds(userId, input.groupId) : input.personIds
+  const personIds = input.groupId ? await resolveGroupPersonIds(input.groupId) : input.personIds
   const uniquePersonIds = [...new Set(personIds.filter(Boolean))]
   if (uniquePersonIds.length === 0) throw new Error("Elegí al menos una persona.")
   const uniqueTaskIds = [...new Set(input.taskIds.filter(Boolean))]

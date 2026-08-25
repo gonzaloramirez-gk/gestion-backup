@@ -53,6 +53,7 @@ export function DailyTasksClient({
         defaultCelula={defaultCelula}
         groups={groups}
         globalPeople={globalPeople}
+        currentUsername={currentUsername}
         onAssigned={() => setRefreshKey((k) => k + 1)}
       />
       <DailyTaskSummarySection

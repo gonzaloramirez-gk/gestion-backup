@@ -18,6 +18,12 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 6. **Badge "asignado por X"**: `listByDate` hace LEFT JOIN `users` para `assignedByUsername`; `buildSummary` mapea `assignedBy`/`assignedByName`. En la vista supervisor se oculta en filas propias (`row.assignedBy !== currentUsername`); en la vista PM siempre se muestra; se omite si el usuario que asignó ya no existe.
 7. **UI** (`daily-task-assign.tsx`, `task-group-dialog.tsx`, `daily-task-summary.tsx`, `daily-task-pm-view.tsx`): selector célula|grupo con optgroups, botón "Nuevo grupo" (PlusIcon) y edición (PencilIcon) desde el selector; dialog de crear/editar/borrar con checkboxes sobre la lista global de personas; badge outline en el resumen.
 
+### Actualización (2026-08-25): grupos compartidos + ajustes UX
+- **Grupos COMPARTIDOS para lectura/asignación**: todos los supervisores ven todos los grupos en el selector (con `ownerUsername` vía JOIN `users`) y pueden asignar por cualquier grupo (`listGroups`, `getGroupById`, `resolveGroupActivePersonIds(groupId)` sin scoping de owner). El CRUD sigue owner-scoped: `getGroupWithMembers`, `updateGroupName`, `setGroupMembers`, `deleteGroup` filtran por `owner_user_id` — solo el dueño edita/borra. En el selector, los grupos ajenos muestran `(owner)` y el botón de editar (PencilIcon) aparece solo en grupos propios.
+- **Badge sutil**: "asignado por X" pasó de badge de texto a un icono (`UserRoundIcon`) con tooltip — el nombre aparece al hover; se mantiene oculto en asignaciones propias y visible siempre en la vista PM.
+- **Buscador de miembros** en el dialog de crear/editar grupo (filtra por nombre o email).
+- **Preselección al elegir grupo**: al seleccionar un grupo se marcan automáticamente todos sus miembros (se pueden desmarcar antes de asignar).
+
 ### Reglas de negocio
 - **Owner-scoped**: cada supervisor ve y administra SOLO sus grupos; PM sin CRUD (rechazado server-side en todas las acciones).
 - **Nombre UNIQUE por owner**: dos supers pueden usar el mismo nombre; duplicado propio → "Ya existe un grupo con ese nombre".

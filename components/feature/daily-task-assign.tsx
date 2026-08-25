@@ -45,6 +45,7 @@ export function DailyTaskAssign({
   defaultCelula,
   groups,
   globalPeople,
+  currentUsername,
   canEdit = true,
   onAssigned,
 }: {
@@ -54,6 +55,7 @@ export function DailyTaskAssign({
   defaultCelula: string | null
   groups: GroupWithMembers[]
   globalPeople: CelulaPerson[]
+  currentUsername: string | null
   canEdit?: boolean
   /** Fired after a successful assignment so the summary can refresh. */
   onAssigned?: () => void
@@ -82,7 +84,14 @@ export function DailyTaskAssign({
   const people = effectiveSource.kind === "group"
     ? groups.find((g) => g.id === effectiveSource.value)?.members ?? []
     : peopleByCelula[effectiveSource.value] ?? []
-  const sourceLabel = effectiveSource.kind === "group" ? groups.find((g) => g.id === effectiveSource.value)?.name ?? "" : effectiveSource.value
+  const selectedGroup = effectiveSource.kind === "group" ? groups.find((g) => g.id === effectiveSource.value) : undefined
+  // Groups are shared across supervisors: show the owner when it is not me.
+  const groupLabel = selectedGroup
+    ? selectedGroup.ownerUsername && selectedGroup.ownerUsername !== currentUsername
+      ? `${selectedGroup.name} (${selectedGroup.ownerUsername})`
+      : selectedGroup.name
+    : ""
+  const sourceLabel = effectiveSource.kind === "group" ? groupLabel : effectiveSource.value
 
   const allSelected = people.length > 0 && selected.length === people.length
 
@@ -247,9 +256,7 @@ export function DailyTaskAssign({
                   }}
                 >
                   <SelectTrigger id="assign-source" aria-label="Célula o grupo" className="w-full">
-                    {effectiveSource.kind === "group"
-                      ? `Grupo: ${groups.find((g) => g.id === effectiveSource.value)?.name ?? ""}`
-                      : effectiveSource.value}
+                    {effectiveSource.kind === "group" ? `Grupo: ${groupLabel}` : effectiveSource.value}
                   </SelectTrigger>
                   <SelectContent>
                     <div className="px-1.5 py-1 text-xs text-muted-foreground">Células</div>
@@ -261,22 +268,26 @@ export function DailyTaskAssign({
                     {groups.length > 0 ? (
                       <>
                         <div className="px-1.5 py-1 text-xs text-muted-foreground">Grupos</div>
-                        {groups.map((g) => (
-                          <SelectItem key={g.id} value={g.id} label={`Grupo: ${g.name}`}>
-                            Grupo: {g.name}
-                          </SelectItem>
-                        ))}
+                        {groups.map((g) => {
+                          const shared = g.ownerUsername && g.ownerUsername !== currentUsername ? ` (${g.ownerUsername})` : ""
+                          return (
+                            <SelectItem key={g.id} value={g.id} label={`Grupo: ${g.name}${shared}`}>
+                              Grupo: {g.name}
+                              {shared}
+                            </SelectItem>
+                          )
+                        })}
                       </>
                     ) : null}
                   </SelectContent>
                 </Select>
-                {effectiveSource.kind === "group" ? (
+                {selectedGroup && selectedGroup.ownerUsername === currentUsername ? (
                   <Button
                     type="button"
                     variant="outline"
                     size="icon-sm"
                     aria-label="Editar grupo"
-                    onClick={() => setGroupDialog({ open: true, mode: "edit", group: groups.find((g) => g.id === effectiveSource.value) })}
+                    onClick={() => setGroupDialog({ open: true, mode: "edit", group: selectedGroup })}
                   >
                     <PencilIcon className="size-4" aria-hidden />
                   </Button>

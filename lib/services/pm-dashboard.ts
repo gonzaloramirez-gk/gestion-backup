@@ -17,7 +17,7 @@ import { query, queryOne } from "@/lib/db/query"
 import type { AccessLogEntry, AccessLogGroup } from "@/lib/db/repos/login-logs"
 import { LATE_LOGIN_THRESHOLD } from "@/lib/services/notifications"
 import { celulaByPersonIndex } from "@/lib/services/daily-tasks"
-import { addDays, eachDateInRange, toArgTime, utcMinutesOfDay } from "@/lib/domain/date"
+import { addDays, eachDateInRange, toArgHour, toArgTime, utcMinutesOfDay } from "@/lib/domain/date"
 import { LOCATION_HISTORY_WINDOW, isLocationChange, previousLocations } from "@/lib/domain/location"
 
 // ---------------------------------------------------------------------------
@@ -85,26 +85,16 @@ export type PmDashboardData = {
   tasksDaily: { date: string; assigned: number; opened: number; unopened: number }[]
   /** Logs de acceso del período, solo matched=1 (el unmatched no sirve). */
   accessLogs: AccessLogGroup[]
+  /** Distribución horaria ART de los accesos: SIEMPRE 24 buckets (0..23),
+   * derivados de las mismas rows que accessLogs (re-ingresos cuentan). */
+  accessByHour: { hour: number; count: number }[]
+  /** Ranking de ubicaciones de acceso (desc por conteo, empate alfabético);
+   * los accesos sin ubicación no figuran. */
+  accessByGeo: { location: string; count: number }[]
   iniciativas: { taskId: string; title: string; celula: string | null; doneByDay: { date: string; done: number }[] }[]
   /** Baches agrupados por (día, tarea, célula). */
   baches: { date: string; taskId: string; title: string; celula: string | null; gapSeconds: number }[]
 }
-
-/** Spec config-driven de chart-kit (design D4) — render recharts unificado. */
-export type ChartSpec =
-  | {
-      kind: "stacked-bar"
-      data: Record<string, string | number>[]
-      xKey: string
-      series: { key: string; label: string; color: string }[]
-    }
-  | {
-      kind: "area"
-      data: Record<string, string | number>[]
-      xKey: string
-      series: { key: string; label: string; color: string }[]
-    }
-  | { kind: "bar-ranking"; data: { label: string; value: number }[]; color?: string }
 
 // ---------------------------------------------------------------------------
 // Umbrales
@@ -160,7 +150,11 @@ async function queryLocationWindow(): Promise<WindowRow[]> {
   )
 }
 
-/** Filas de login del período (matched=1), asc — para agrupar logs de acceso. */
+/** Filas de login del período (matched=1), asc — para agrupar logs de acceso
+ * y derivar la analítica horaria/geo. El límite alto (2000) evita subcontar
+ * períodos largos sin paginar (design pm-ui-revamp). */
+const ACCESS_ROWS_LIMIT = 2000
+
 async function queryAccessRows(bounds: [string, string]): Promise<AccessLogEntry[]> {
   const rows = await query<{
     id: string
@@ -179,7 +173,7 @@ async function queryAccessRows(bounds: [string, string]): Promise<AccessLogEntry
      LEFT JOIN people p ON p.id = l.person_id
      WHERE l.matched = 1 AND l.logged_in_at >= ? AND l.logged_in_at < ?
      ORDER BY l.logged_in_at ASC
-     LIMIT 200`,
+     LIMIT ${ACCESS_ROWS_LIMIT}`,
     bounds,
   )
   return rows.map((r) => ({
@@ -372,14 +366,22 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
     })
   }
 
-  // ---- Logs de acceso (matched=1, agrupados por persona) ----
+  // ---- Logs de acceso (matched=1, agrupados por persona) + analítica ----
   const byAccessKey = new Map<string, AccessLogEntry[]>()
+  const hourBuckets = new Array<number>(24).fill(0)
+  const geoCounts = new Map<string, number>()
   for (const entry of accessRows) {
     if (!inFilter(entry.personId)) continue
     const key = entry.personId ?? `email:${entry.email.toLowerCase()}`
     const list = byAccessKey.get(key)
     if (list) list.push(entry)
     else byAccessKey.set(key, [entry])
+    // Analítica horaria ART: misma TZ que el resto del service; los
+    // re-ingresos cuentan (a diferencia de M1, acá es volumen de accesos).
+    hourBuckets[toArgHour(new Date(entry.loggedInAt))] += 1
+    if (entry.location) {
+      geoCounts.set(entry.location, (geoCounts.get(entry.location) ?? 0) + 1)
+    }
   }
   const accessLogs: AccessLogGroup[] = [...byAccessKey.values()].map((entries) => {
     const first = entries[0]
@@ -394,6 +396,11 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
     }
   })
   accessLogs.sort((a, b) => b.first.loggedInAt.localeCompare(a.first.loggedInAt))
+
+  const accessByHour = hourBuckets.map((count, hour) => ({ hour, count }))
+  const accessByGeo = [...geoCounts.entries()]
+    .map(([location, count]) => ({ location, count }))
+    .sort((a, b) => b.count - a.count || a.location.localeCompare(b.location, "es"))
 
   // ---- Asignaciones (tareas diarias + KPIs) ----
   const byAssignDate = new Map<string, { assigned: number; opened: number }>()
@@ -474,6 +481,8 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
     ingresos: { daily: ingresosDaily, byCelula: ingresosByCelula },
     tasksDaily,
     accessLogs,
+    accessByHour,
+    accessByGeo,
     iniciativas,
     baches,
   }

@@ -6,8 +6,9 @@
  * re-ingresos no cuentan), M2 (ubicación nueva vs 4 previas non-null;
  * sin historial → no figura), M6 (SUM total_gap_seconds > 0 figura con
  * minutos /60; SUM 0 no), puntualidad %, logs de acceso solo matched=1,
- * bucket "Sin célula" solo para matcheados sin célula, filtro por célula
- * y KPIs.
+ * bucket "Sin célula" solo para matcheados sin célula, filtro por célula,
+ * KPIs y la analítica de accesos pm-ui-revamp (accessByHour 24 buckets
+ * ART, accessByGeo por ubicación, LIMIT 2000 sin truncar).
  *
  * RED primero (sdd-apply): estos tests se escriben ANTES que el service
  * lib/services/pm-dashboard.ts.
@@ -461,5 +462,98 @@ describe("KPIs, logs de acceso y buckets", () => {
     assert.deepEqual(data.tasksDaily, [{ date: "2026-08-12", assigned: 1, opened: 1, unopened: 0 }])
     assert.deepEqual(data.accessLogs.map((g) => g.personId), ["pedro.lopez"])
     assert.deepEqual(data.ingresos.byCelula, [{ celula: "M9", latePct: 100 }])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Analítica de accesos — horaria, geo y LIMIT (spec pm-ui-revamp R-analytics)
+// ---------------------------------------------------------------------------
+
+describe("Analítica de accesos — accessByHour / accessByGeo", () => {
+  it("accessByHour: SIEMPRE 24 buckets (0..23) con el conteo ART de accessRows matched=1", async () => {
+    await seedMainFixture()
+    const data = await getPmDashboard(filters())
+
+    // Horas ART del fixture: ana 09, juan 10/12/14, luis 10, pedro 13
+    // → {9:1, 10:2, 12:1, 13:1, 14:1}; ghost matched=0 excluido.
+    const byHour = data.accessByHour
+    assert.deepEqual(
+      byHour.map((b) => b.hour),
+      Array.from({ length: 24 }, (_, h) => h),
+    )
+    const nonEmpty = byHour.filter((b) => b.count > 0)
+    assert.deepEqual(
+      nonEmpty.map((b) => ({ hour: b.hour, count: b.count })),
+      [
+        { hour: 9, count: 1 },
+        { hour: 10, count: 2 },
+        { hour: 12, count: 1 },
+        { hour: 13, count: 1 },
+        { hour: 14, count: 1 },
+      ],
+    )
+    // Los re-ingresos de juan SÍ cuentan acá (a diferencia de M1).
+    assert.equal(byHour.reduce((s, b) => s + b.count, 0), 6)
+  })
+
+  it("accessByHour respeta el filtro por célula (M9 → solo pedro)", async () => {
+    await seedMainFixture()
+    const data = await getPmDashboard(filters({ celula: "M9" }))
+
+    assert.equal(data.accessByHour.reduce((s, b) => s + b.count, 0), 1)
+    assert.equal(data.accessByHour.find((b) => b.hour === 13)?.count, 1) // pedro 16Z = 13 ART
+    assert.equal(data.accessByHour.find((b) => b.hour === 9)?.count, 0) // ana es M6
+  })
+
+  it("accessByGeo: agrupa por ubicación desc; sin ubicación no figura; ghost excluido", async () => {
+    await seedUser(db, "user-m6", "m6", "M6")
+    await seedPerson(db, "juan.perez", "Juan Perez")
+    await seedPerson(db, "ana.gomez", "Ana Gomez")
+    await seedMember(db, "member-juan", "user-m6", "juan.perez", "Juan Perez")
+
+    await seedLogin(db, { personId: "juan.perez", at: "2026-08-12T13:00:00.000Z", location: "Salta, Salta" })
+    await seedLogin(db, { personId: "juan.perez", at: "2026-08-12T15:00:00.000Z", location: null }) // sin ubicación
+    await seedLogin(db, { personId: "juan.perez", at: "2026-08-12T17:00:00.000Z", location: "Salta, Salta" })
+    await seedLogin(db, { personId: "ana.gomez", at: "2026-08-12T12:00:00.000Z", location: "Buenos Aires, Buenos Aires" })
+    await seedLogin(db, { personId: null, at: "2026-08-12T14:00:00.000Z", matched: false, email: "ghost@grupokelsoft.com" })
+
+    const data = await getPmDashboard(filters())
+    // Salta x2 primero; empate 1-1 → orden alfabético estable. El login sin
+    // ubicación suma en horaria pero no en geo; el ghost no figura.
+    assert.deepEqual(data.accessByGeo, [
+      { location: "Salta, Salta", count: 2 },
+      { location: "Buenos Aires, Buenos Aires", count: 1 },
+    ])
+    // Horaria: 3 de juan + 1 de ana = 4 (la sin ubicación TAMBIÉN cuenta).
+    assert.equal(data.accessByHour.reduce((s, b) => s + b.count, 0), 4)
+    assert.ok(!data.accessByGeo.some((g) => g.location.includes("ghost")))
+  })
+})
+
+describe("Analítica de accesos — LIMIT 2000", () => {
+  it("205 accesos del período no se truncan: entries completos y analítica íntegra", async () => {
+    await seedUser(db, "user-m6", "m6", "M6")
+    await seedPerson(db, "juan.perez", "Juan Perez")
+    await seedMember(db, "member-juan", "user-m6", "juan.perez", "Juan Perez")
+
+    // 205 logins entre 10:00 y 13:24 ART — el LIMIT viejo (200) truncaba.
+    for (let i = 0; i < 205; i++) {
+      const hh = String(13 + Math.floor(i / 60)).padStart(2, "0")
+      const mm = String(i % 60).padStart(2, "0")
+      await seedLogin(db, {
+        personId: "juan.perez",
+        at: `2026-08-12T${hh}:${mm}:00.000Z`,
+        location: "Salta, Salta",
+      })
+    }
+
+    const data = await getPmDashboard(filters())
+    const juan = data.accessLogs.find((g) => g.personId === "juan.perez")
+    assert.ok(juan)
+    assert.equal(juan.total, 205)
+    assert.equal(juan.entries.length, 205)
+    // La analítica se deriva de las MISMAS rows: nada truncado.
+    assert.equal(data.accessByHour.reduce((s, b) => s + b.count, 0), 205)
+    assert.deepEqual(data.accessByGeo, [{ location: "Salta, Salta", count: 205 }])
   })
 })

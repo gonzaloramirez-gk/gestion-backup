@@ -18,7 +18,22 @@ import {
   YAxis,
 } from "recharts"
 
-import type { ChartSpec } from "@/lib/services/pm-dashboard"
+/** Spec config-driven del adaptador recharts (design D4) — vive ACÁ y no en
+ * el service: describe QUÉ graficar sin acoplar el server a recharts. */
+export type ChartSpec =
+  | {
+      kind: "stacked-bar"
+      data: Record<string, string | number>[]
+      xKey: string
+      series: { key: string; label: string; color: string }[]
+    }
+  | {
+      kind: "area"
+      data: Record<string, string | number>[]
+      xKey: string
+      series: { key: string; label: string; color: string }[]
+    }
+  | { kind: "bar-ranking"; data: { label: string; value: number }[]; color?: string }
 
 const CHART_STROKE = "var(--border, rgba(128,128,128,0.2))"
 const AXIS_TICK = { fontSize: 11, fill: "var(--muted-foreground, #8a8a8a)" }

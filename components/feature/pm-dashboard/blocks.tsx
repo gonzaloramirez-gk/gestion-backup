@@ -1,8 +1,8 @@
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { DashboardChart } from "./chart-kit"
-import type { ChartSpec, PmDashboardData } from "@/lib/services/pm-dashboard"
+import { DashboardChart, type ChartSpec } from "./chart-kit"
+import type { PmDashboardData } from "@/lib/services/pm-dashboard"
 
 /** Hora ART (HH:MM) de un ISO — misma TZ que el server (sin DST). */
 const argTimeFormatter = new Intl.DateTimeFormat("en-GB", {

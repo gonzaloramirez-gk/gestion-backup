@@ -5,6 +5,31 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Feature: pm-dashboard-rework (2026-08-25)
+
+**Qué resuelve**: el PM entraba célula por célula y tab por tab para ver ingresos, accesos y baches. Ahora /pm es UNA vista macro tipo bento con toda la información operativa de todas las células, priorizando lo que está mal (zona roja M1/M2/M6). El drilldown /pm/[userId] queda intacto.
+
+**Qué se implementó**:
+1. **Dominio puro M2** (`lib/domain/location.ts`): `LOCATION_HISTORY_WINDOW=8`, `LOCATION_PREVIOUS_COUNT=4`, `previousLocations(history)` (filtra non-null, slice 4) e `isLocationChange(prev, current)` (≥1 previa y no incluida). `detectLocationChange` (notifications.ts) se refactorizó para usarlos — el dashboard evalúa la MISMA regla como lectura (cero drift, design D1). `utcMinutesOfDay` se movió a `lib/domain/date.ts` (fuente única para M1 sin cutoff).
+2. **Service de agregados** (`lib/services/pm-dashboard.ts`): `getPmDashboard(filters)` — un contrato que orquesta en `Promise.all` consultas SQL read-only por bloque (patrón analytics.ts). Nada de matrices completas. Mapeo persona→célula con `celulaByPersonIndex` (design D2).
+3. **Página server-first** (`app/pm/page.tsx`): force-dynamic + nodejs + `requirePm()`; searchParams `desde/hasta/celula` validados con `isISODate` + lista real de células (patrón app/analytics); default hoy, todas las células; rango inválido → default.
+4. **Componentes client solo visuales** (`components/feature/pm-dashboard/`): `view.tsx` (bento + filtros GET + strip de supervisores → drilldown), `alert-cards.tsx` (zona roja), `kpi-row.tsx`, `blocks.tsx` (ingresos, tareas-diarias, logs, iniciativas, baches) y `chart-kit.tsx` (`DashboardChart({spec})` config-driven sobre recharts ^3.8: stacked-bar | area | bar-ranking; tablas sin recharts). `PmOverviewCards` se ELIMINÓ del tree (dead code — `git revert` restaura page.tsx en ambos casos; `getPmOverview`/lib/services/pm.ts quedan intactos).
+5. **Tests**: `tests/location-rule.test.ts` (unit, dominio puro) + `tests/pm-dashboard.test.ts` (integración con testDb, seed SQL directo: users/células, members, people, login_logs, attendance, tasks+stats, assignments+open_events).
+
+### Reglas de negocio
+
+- **M1 — logins tardíos**: TODOS los primeros ingresos del día posteriores a 09:25 ART (12:25 UTC), por persona y célula, SIN `LATE_LOGIN_CUTOFF` (12:00 ART) — superficie de revisión, no alerta. Solo el PRIMER ingreso de la jornada ART cuenta (re-ingresos no generan filas ni cuentan para puntualidad). Puntualidad = % de primeros ingresos ≤ 09:25 ART.
+- **M2 — cambio de ubicación**: la ubicación actual (último login del período) no está entre las 4 previas non-null de la ventana de 8 logins → figura. Sin historial previo → no figura. Evaluación como lectura (sin escribir eventos).
+- **M6 — baches**: `SUM(total_gap_seconds)` de `task_daily_stats` result='done' por iniciativa; el sync ya acumula solo gaps ≥ `gap_threshold_seconds` (task-sheets.ts) → figura si SUM > 0; minutos = total_gap_seconds/60.
+- **Día ART**: jornada [D 12:00 UTC, D+1 12:00 UTC) — misma convención que listAccessLogs/hasEarlierLoginToday; `date(logged_in_at, '-12 hours')` en SQL (libsql parsea el sufijo Z).
+- **Filtro célula centralizado**: persona en célula X ⇔ `celulaByPersonIndex()[personId]?.includes(X)`; sin personId o sin member → bucket "Sin célula". Los logs de acceso filtran matched=1 (sin emparejar no sirve en esta vista).
+- **KPIs**: activos (members active), presentes (asistencia en la fecha `hasta`, default hoy), asignadas/sin abrir (task_assignments ± task_open_events del período), baches del período (SUM gaps/60).
+
+### Pendientes conocidos
+- (ninguno bloqueante)
+
+---
+
 ## Feature: task-groups (2026-08-25)
 
 **Qué resuelve**: el supervisor asigna hoy persona por persona; quería agrupamientos preguardados con nombre, cross-célula, para asignar eligiendo el grupo igual que hoy elige la célula. Prioridad: facilidad de uso.

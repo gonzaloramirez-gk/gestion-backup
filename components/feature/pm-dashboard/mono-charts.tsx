@@ -30,8 +30,11 @@ export const PM_SEMANTIC = {
 export type PmChartSpec =
   /** Línea simple — tendencia de puntualidad (% a horario por día). */
   | { kind: "line"; data: MonoLinePoint[]; colors?: string[] }
-  /** Barras píldora — histograma horario o ranking por célula. */
-  | { kind: "bar"; data: MonoBarPoint[]; colors?: string[] }
+  /**
+   * Barras píldora — histograma horario o ranking por célula. `layout:
+   * "horizontal"` para rankings con labels largos (títulos de iniciativa).
+   */
+  | { kind: "bar"; data: MonoBarPoint[]; colors?: string[]; layout?: "vertical" | "horizontal" }
   /** Donut — distribución geográfica de accesos. */
   | { kind: "donut"; data: MonoDonutSegment[]; colors?: string[] }
 
@@ -45,7 +48,7 @@ export function PmChart({ spec, height }: PmChartProps) {
     case "line":
       return <MonoRoundedLineChart data={spec.data} colors={spec.colors} height={height} />
     case "bar":
-      return <MonoRoundedBarChart data={spec.data} colors={spec.colors} height={height} />
+      return <MonoRoundedBarChart data={spec.data} colors={spec.colors} layout={spec.layout} height={height} />
     case "donut":
       return <MonoRoundedDonutChart data={spec.data} colors={spec.colors} height={height} />
   }

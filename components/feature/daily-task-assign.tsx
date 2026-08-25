@@ -1,7 +1,7 @@
 "use client"
 
-import { useState, useTransition } from "react"
-import { CheckIcon, ChevronsUpDownIcon, Loader2Icon, PlusIcon, TriangleAlertIcon, UsersIcon, XIcon } from "lucide-react"
+import { useEffect, useState, useTransition } from "react"
+import { CheckIcon, ChevronsUpDownIcon, Loader2Icon, PencilIcon, PlusIcon, TriangleAlertIcon, UsersIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
@@ -25,19 +25,27 @@ import {
 import { assignTasksAction } from "@/lib/actions/daily-tasks"
 import type { BankTask } from "@/lib/db/repos/task-bank"
 import type { CelulaPerson } from "@/lib/db/repos/people"
+import type { GroupWithMembers } from "@/lib/db/repos/task-groups"
 import { todayISO } from "@/lib/domain/date"
 import { cn } from "@/lib/utils"
+import { TaskGroupDialog } from "@/components/feature/task-group-dialog"
+
+type Source = { kind: "celula" | "group"; value: string }
 
 /**
- * Asignación por día — switcher de célula (se puede asignar a personas de
- * OTRA célula, spec 3.2), selector de tarea del banco, personas (una, varias
- * o TODAS) y fecha. El snapshot del link se congela al asignar (spec 3.x).
+ * Asignación por día — switcher de célula/grupo (spec 3.x / design D7): el
+ * selector ofrece optgroups "Células | Grupos"; al elegir un grupo se expande
+ * su snapshot de miembros activos y se asigna por el flujo existente vía
+ * `groupId` (idempotente, ON CONFLICT DO NOTHING). El dialog de grupo permite
+ * crear/editar sin salir de la vista de asignación.
  */
 export function DailyTaskAssign({
   tasks,
   celulas,
   peopleByCelula,
   defaultCelula,
+  groups,
+  globalPeople,
   canEdit = true,
   onAssigned,
 }: {
@@ -45,18 +53,27 @@ export function DailyTaskAssign({
   celulas: string[]
   peopleByCelula: Record<string, CelulaPerson[]>
   defaultCelula: string | null
+  groups: GroupWithMembers[]
+  globalPeople: CelulaPerson[]
   canEdit?: boolean
   /** Fired after a successful assignment so the summary can refresh. */
   onAssigned?: () => void
 }) {
-  const [celula, setCelula] = useState(defaultCelula ?? celulas[0] ?? "")
+  const [source, setSource] = useState<Source>({ kind: "celula", value: defaultCelula ?? celulas[0] ?? "" })
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([])
   const [taskQuery, setTaskQuery] = useState("")
   const [selected, setSelected] = useState<string[]>([])
   const [assignDate, setAssignDate] = useState(todayISO())
   const [isPending, startTransition] = useTransition()
+  const [groupDialog, setGroupDialog] = useState<{ open: boolean; mode: "create" | "edit"; group?: GroupWithMembers }>({
+    open: false,
+    mode: "create",
+  })
 
-  const people = peopleByCelula[celula] ?? []
+  const people = source.kind === "group"
+    ? groups.find((g) => g.id === source.value)?.members ?? []
+    : peopleByCelula[source.value] ?? []
+  const sourceLabel = source.kind === "group" ? groups.find((g) => g.id === source.value)?.name ?? "" : source.value
 
   const allSelected = people.length > 0 && selected.length === people.length
 
@@ -75,9 +92,17 @@ export function DailyTaskAssign({
   const selectedTasks = tasks.filter((t) => selectedTaskIds.includes(t.id))
   const filteredTasks = tasks.filter((t) => t.title.toLowerCase().includes(taskQuery.trim().toLowerCase()))
 
-  function run(personIds: string[], label: string) {
+  function run(label: string, overridePersonIds?: string[]) {
     startTransition(async () => {
-      const result = await assignTasksAction({ taskIds: selectedTaskIds, personIds, assignDate })
+      // Group mode: the service resolves the group's active members at assign
+      // time (design D10); per-person selection is ignored.
+      const personIds = source.kind === "group" ? [] : (overridePersonIds ?? selected)
+      const result = await assignTasksAction({
+        taskIds: selectedTaskIds,
+        personIds,
+        assignDate,
+        ...(source.kind === "group" ? { groupId: source.value } : {}),
+      })
       if (result.ok) {
         if (result.data.assigned === 0) {
           toast.info("Todas ya estaban asignadas para esa fecha")
@@ -88,8 +113,7 @@ export function DailyTaskAssign({
           })
           onAssigned?.()
         }
-        // Limpiar la selección tras asignar: badges de tareas y personas,
-        // para no tener que deseleccionar a mano en la siguiente tanda.
+        // Limpiar la selección tras asignar para no deseleccionar a mano.
         setSelectedTaskIds([])
         setSelected([])
       } else {
@@ -97,6 +121,14 @@ export function DailyTaskAssign({
       }
     })
   }
+
+  // If the selected group was deleted (e.g. from the edit dialog), fall back to
+  // the default celula instead of pointing at a missing id.
+  useEffect(() => {
+    if (source.kind === "group" && !groups.some((g) => g.id === source.value)) {
+      setSource({ kind: "celula", value: defaultCelula ?? celulas[0] ?? "" })
+    }
+  }, [groups, source, defaultCelula, celulas])
 
   return (
     <AppleCard>
@@ -198,33 +230,68 @@ export function DailyTaskAssign({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="assign-celula">Célula</Label>
-              <Select
-                value={celula}
-                onValueChange={(value) => {
-                  setCelula(value ?? "")
-                  setSelected([])
-                }}
-                items={celulas.map((c) => ({ value: c, label: c }))}
-              >
-                <SelectTrigger id="assign-celula" aria-label="Célula" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {celulas.map((c) => (
-                    <SelectItem key={c} value={c}>
-                      {c}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Label htmlFor="assign-source">Célula o grupo</Label>
+              <div className="flex items-center gap-2">
+                <Select
+                  value={source.value}
+                  onValueChange={(value) => {
+                    const group = groups.find((g) => g.id === value)
+                    if (group) setSource({ kind: "group", value: group.id })
+                    else setSource({ kind: "celula", value: value ?? "" })
+                    setSelected([])
+                  }}
+                >
+                  <SelectTrigger id="assign-source" aria-label="Célula o grupo" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <div className="px-1.5 py-1 text-xs text-muted-foreground">Células</div>
+                    {celulas.map((c) => (
+                      <SelectItem key={c} value={c}>
+                        {c}
+                      </SelectItem>
+                    ))}
+                    {groups.length > 0 ? (
+                      <>
+                        <div className="px-1.5 py-1 text-xs text-muted-foreground">Grupos</div>
+                        {groups.map((g) => (
+                          <SelectItem key={g.id} value={g.id}>
+                            Grupo: {g.name}
+                          </SelectItem>
+                        ))}
+                      </>
+                    ) : null}
+                  </SelectContent>
+                </Select>
+                {source.kind === "group" ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-sm"
+                    aria-label="Editar grupo"
+                    onClick={() => setGroupDialog({ open: true, mode: "edit", group: groups.find((g) => g.id === source.value) })}
+                  >
+                    <PencilIcon className="size-4" aria-hidden />
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-sm"
+                    aria-label="Nuevo grupo"
+                    onClick={() => setGroupDialog({ open: true, mode: "create" })}
+                  >
+                    <PlusIcon className="size-4" aria-hidden />
+                  </Button>
+                )}
+              </div>
             </div>
 
             <div className="flex items-end gap-2">
               <Button
                 type="button"
-                onClick={() => run(selected, "Asignadas")}
-                disabled={isPending || selectedTaskIds.length === 0 || selected.length === 0}
+                onClick={() => run("Asignadas")}
+                disabled={isPending || selectedTaskIds.length === 0 || (source.kind === "celula" && selected.length === 0)}
                 className="flex-1"
               >
                 {isPending ? (
@@ -232,24 +299,28 @@ export function DailyTaskAssign({
                 ) : (
                   <PlusIcon className="size-4" aria-hidden />
                 )}
-                Asignar {selectedTaskIds.length} tarea(s) a {selected.length} persona(s)
+                {source.kind === "group"
+                  ? `Asignar ${selectedTaskIds.length} tarea(s) al grupo`
+                  : `Asignar ${selectedTaskIds.length} tarea(s) a ${selected.length} persona(s)`}
               </Button>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-foreground/5 pt-3">
             <p className="text-sm font-medium text-foreground">
-              Personas de <span className="font-semibold">{celula || "—"}</span>
+              Personas de <span className="font-semibold">{sourceLabel || "—"}</span>
             </p>
-            <label className="flex items-center gap-1.5 text-sm">
-              <Checkbox checked={allSelected} onCheckedChange={(checked) => toggleAll(checked === true)} />
-              Seleccionar todas
-            </label>
+            {source.kind === "celula" ? (
+              <label className="flex items-center gap-1.5 text-sm">
+                <Checkbox checked={allSelected} onCheckedChange={(checked) => toggleAll(checked === true)} />
+                Seleccionar todas
+              </label>
+            ) : null}
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => run(people.map((p) => p.personId), "Asignación a todos")}
+              onClick={() => run("Asignación a todos", people.map((p) => p.personId))}
               disabled={isPending || selectedTaskIds.length === 0 || people.length === 0}
             >
               <UsersIcon className="size-3.5" aria-hidden />
@@ -259,7 +330,9 @@ export function DailyTaskAssign({
 
           {people.length === 0 ? (
             <p className="rounded-lg bg-foreground/5 px-3 py-2 text-xs text-muted-foreground">
-              Esta célula no tiene personas activas vinculadas (members.person_id).
+              {source.kind === "group"
+                ? "Este grupo no tiene miembros activos vinculados."
+                : "Esta célula no tiene personas activas vinculadas (members.person_id)."}
             </p>
           ) : (
             <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -296,6 +369,15 @@ export function DailyTaskAssign({
           )}
         </div>
       )}
+
+      <TaskGroupDialog
+        open={groupDialog.open}
+        onOpenChange={(open) => setGroupDialog((d) => ({ ...d, open }))}
+        mode={groupDialog.mode}
+        initialGroup={groupDialog.group}
+        globalPeople={globalPeople}
+        onSaved={() => setGroupDialog((d) => ({ ...d, open: false }))}
+      />
     </AppleCard>
   )
 }

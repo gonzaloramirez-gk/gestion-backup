@@ -210,6 +210,11 @@ export function DailyTaskPmView({
                               link cambiado
                             </span>
                           ) : null}
+                          {row.assignedByName ? (
+                            <Badge variant="outline" className="text-muted-foreground">
+                              asignado por {row.assignedByName}
+                            </Badge>
+                          ) : null}
                           <a
                             href={row.linkSnapshot}
                             target="_blank"

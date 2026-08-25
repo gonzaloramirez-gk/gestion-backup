@@ -18,6 +18,14 @@ import {
   setGroupMembers,
   updateGroupName,
 } from "@/lib/db/repos/task-groups"
+import { assignMany } from "@/lib/db/repos/task-assignments"
+import {
+  createGroupForUser,
+  deleteGroupForUser,
+  listGroupsForUser,
+  resolveGroupPersonIds,
+  updateGroupForUser,
+} from "@/lib/services/task-groups"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
@@ -196,5 +204,99 @@ describe("task-groups repo", () => {
 
     const active = await resolveGroupActivePersonIds("user-a", groupId)
     assert.deepEqual(active.sort(), ["juan.perez", "maria.gomez"])
+  })
+})
+
+describe("task-groups service", () => {
+  it("creates a group happy path — name + members visible via listGroupsForUser", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedPerson("maria.gomez", "Maria Gomez")
+
+    const group = await createGroupForUser("user-a", { name: "  Mesa 1  ", personIds: ["juan.perez", "juan.perez", "maria.gomez"] })
+
+    assert.equal(group.name, "Mesa 1")
+    const groups = await listGroupsForUser("user-a")
+    assert.equal(groups.length, 1)
+    assert.deepEqual(
+      groups[0].members.map((m) => m.personId).sort(),
+      ["juan.perez", "maria.gomez"],
+    )
+  })
+
+  it("rejects an empty name, a member-less group and a nonexistent person", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+
+    await assert.rejects(() => createGroupForUser("user-a", { name: "   ", personIds: ["juan.perez"] }), /nombre del grupo es obligatorio/)
+    await assert.rejects(() => createGroupForUser("user-a", { name: "Mesa 1", personIds: [] }), /Elegí al menos una persona/)
+    await assert.rejects(() => createGroupForUser("user-a", { name: "Mesa 1", personIds: ["fantasma"] }), /La persona fantasma no existe/)
+  })
+
+  it("rejects a duplicate name for the same owner but allows it across owners", async () => {
+    await seedUser("user-a", "alice")
+    await seedUser("user-b", "bob")
+    await seedPerson("juan.perez", "Juan Perez")
+
+    await createGroupForUser("user-a", { name: "Mesa 1", personIds: ["juan.perez"] })
+    await assert.rejects(() => createGroupForUser("user-a", { name: "Mesa 1", personIds: ["juan.perez"] }), /Ya existe un grupo con ese nombre/)
+
+    const b = await createGroupForUser("user-b", { name: "Mesa 1", personIds: ["juan.perez"] })
+    assert.equal(b.name, "Mesa 1")
+  })
+
+  it("updateGroupForUser renames and replaces members; deleteGroupForUser leaves assignments intact", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedPerson("maria.gomez", "Maria Gomez")
+    await seedPerson("carlos.diaz", "Carlos Diaz")
+    await db.execute({
+      sql: "INSERT INTO task_bank (id, title, link, scope, created_by, created_at, updated_at) VALUES (?, ?, ?, 'shared', ?, ?, ?)",
+      args: ["task-1", "Llamar clientes", "https://x", "user-a", new Date().toISOString(), new Date().toISOString()],
+    })
+
+    const group = await createGroupForUser("user-a", { name: "Mesa 1", personIds: ["juan.perez", "maria.gomez"] })
+    // Assignments created BEFORE the group changes/deletion.
+    const { assigned } = await assignMany([
+      { taskId: "task-1", personId: "juan.perez", assignDate: "2026-08-25", assignedBy: "user-a", linkSnapshot: "https://x" },
+      { taskId: "task-1", personId: "maria.gomez", assignDate: "2026-08-25", assignedBy: "user-a", linkSnapshot: "https://x" },
+    ])
+    assert.equal(assigned, 2)
+
+    await updateGroupForUser("user-a", group.id, { name: "Mesa 2", personIds: ["carlos.diaz"] })
+    const updated = await listGroupsForUser("user-a")
+    assert.equal(updated[0].name, "Mesa 2")
+    assert.deepEqual(updated[0].members.map((m) => m.personId), ["carlos.diaz"])
+
+    assert.equal(await deleteGroupForUser("user-a", group.id), true)
+    const remaining = await db.execute({ sql: "SELECT COUNT(*) AS n FROM task_assignments WHERE assign_date = '2026-08-25'" })
+    assert.equal((remaining.rows[0] as unknown as { n: number }).n, 2)
+  })
+
+  it("resolveGroupPersonIds filters inactive members and errors when none remain active", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedPerson("maria.gomez", "Maria Gomez")
+    await seedPerson("carlos.diaz", "Carlos Diaz")
+    await seedMember("m1", "user-a", "juan.perez", "active")
+    await seedMember("m2", "user-a", "maria.gomez", "active")
+    await seedMember("m3", "user-a", "carlos.diaz", "recess")
+
+    const group = await createGroupForUser("user-a", { name: "Mesa 1", personIds: ["juan.perez", "maria.gomez", "carlos.diaz"] })
+    assert.deepEqual((await resolveGroupPersonIds("user-a", group.id)).sort(), ["juan.perez", "maria.gomez"])
+
+    const allInactive = await createGroupForUser("user-a", { name: "Mesa 2", personIds: ["carlos.diaz"] })
+    await assert.rejects(() => resolveGroupPersonIds("user-a", allInactive.id), /El grupo no tiene miembros activos/)
+  })
+
+  it("resolveGroupPersonIds rejects a group that is not the caller's", async () => {
+    await seedUser("user-a", "alice")
+    await seedUser("user-b", "bob")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedMember("m1", "user-a", "juan.perez", "active")
+
+    const group = await createGroupForUser("user-a", { name: "Mesa 1", personIds: ["juan.perez"] })
+    await assert.rejects(() => resolveGroupPersonIds("user-b", group.id), /El grupo no existe o no te pertenece/)
+    await assert.rejects(() => resolveGroupPersonIds("user-a", "grupo-fantasma"), /El grupo no existe o no te pertenece/)
   })
 })

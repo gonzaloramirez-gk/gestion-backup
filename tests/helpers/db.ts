@@ -15,11 +15,18 @@
  * Why a NEW file per call instead of deleting one: on Windows the native
  * binding releases the file only after GC of stale transaction handles, so
  * mid-process deletion races with the OS lock. Fresh files sidestep that;
- * leftover files are removed best-effort at process exit (and temp-dir
- * cleanup takes care of stragglers).
+ * leftover files are removed by the OS temp-dir cleanup.
+ *
+ * Teardown (Windows gotcha): the libsql NATIVE binding intermittently crashes
+ * (0xC0000005 access violation) when Node finalizes its open client handle at
+ * process shutdown. `npm test` therefore runs with `--test-force-exit`, which
+ * terminates the process right after the run (after the after-hook closes the
+ * client) and SKIPS that finalization pass — no crash. A plain `await
+ * close()` in the after-hook is enough; we never force a manual GC (that would
+ * finalize the handle while alive and crash too). Leftover temp files are
+ * reaped by the OS temp-dir cleanup.
  */
 import { randomUUID } from "node:crypto"
-import { rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after } from "node:test"
@@ -32,18 +39,6 @@ const globalForTracker = globalThis as typeof globalThis & {
 }
 
 let lastDbFile: string | null = null
-
-/** Best-effort cleanup of the temp DB when the test process exits. */
-process.on("exit", () => {
-  if (!lastDbFile) return
-  try {
-    for (const suffix of ["", "-wal", "-shm"]) {
-      rmSync(`${lastDbFile}${suffix}`, { force: true })
-    }
-  } catch {
-    // Temp dir cleanup handles stragglers; nothing to do here.
-  }
-})
 
 /** Fresh temp-file client with migrations + default users applied. */
 export async function testDb(): Promise<Client> {
@@ -63,8 +58,15 @@ export async function resetDb(): Promise<void> {
   delete globalForTracker.__trackerDatabase
 }
 
-// Close the last client before the process exits: the native libsql handle
-// keeps the event loop busy (and can fail the file at teardown) otherwise.
+// Close the last client. We rely on `npm test`'s `--test-force-exit` to
+// terminate the process immediately after the run: that skips Node's native
+// finalization pass, which otherwise intermittently crashes the libsql
+// Windows binding (0xC0000005) when it collects the open client handle. A
+// plain await close() here is safe; the hard exit avoids the finalizer race.
 after(async () => {
-  await resetDb()
+  try {
+    await resetDb()
+  } catch {
+    // Best-effort teardown; a stale handle is released at process exit.
+  }
 })

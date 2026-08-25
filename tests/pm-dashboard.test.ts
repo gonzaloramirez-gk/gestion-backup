@@ -297,6 +297,44 @@ describe("M2 — cambio de ubicación", () => {
     assert.ok(!data.redZone.locationChanges.some((r) => r.personId === "ana.gomez"))
     assert.ok(!data.redZone.locationChanges.some((r) => r.personId === "pedro.lopez"))
   })
+
+  it("la 8ª previa non-null contiene la ubicación actual → NO figura (window exacto del detector)", async () => {
+    await seedUser(db, "user-m6", "m6", "M6")
+    await seedPerson(db, "juan.perez", "Juan Perez")
+    await seedPerson(db, "ana.gomez", "Ana Gomez")
+    await seedMember(db, "member-juan", "user-m6", "juan.perez", "Juan Perez")
+    await seedMember(db, "member-ana", "user-m6", "ana.gomez", "Ana Gomez")
+
+    // Juan: 8 previas donde SOLO 3 de las 7 más recientes son non-null y la
+    // 8ª (la más antigua del window) es non-null con la ubicación actual.
+    // Con window de 7 previas sería un falso positivo; con las 8 previas
+    // exactas del detector, la actual SÍ está entre las 4 previas → no figura.
+    const prevs: Array<{ at: string; location: string | null }> = [
+      { at: "2026-08-11T10:00:00.000Z", location: "Salta, Salta" },
+      { at: "2026-08-11T09:00:00.000Z", location: "Córdoba, Córdoba" },
+      { at: "2026-08-10T15:00:00.000Z", location: "Rosario, Santa Fe" },
+      { at: "2026-08-10T14:00:00.000Z", location: null },
+      { at: "2026-08-10T13:00:00.000Z", location: null },
+      { at: "2026-08-10T12:00:00.000Z", location: null },
+      { at: "2026-08-09T12:00:00.000Z", location: null },
+      { at: "2026-08-09T10:00:00.000Z", location: "Buenos Aires, Buenos Aires" },
+    ]
+    for (const p of prevs) {
+      await seedLogin(db, { personId: "juan.perez", at: p.at, location: p.location })
+    }
+    await seedLogin(db, { personId: "juan.perez", at: "2026-08-12T13:00:00.000Z", location: "Buenos Aires, Buenos Aires" })
+
+    // Control: ana con 4 previas distintas → SÍ figura (la comparación corre).
+    for (const at of ["2026-08-11T10:00:00.000Z", "2026-08-10T10:00:00.000Z", "2026-08-09T10:00:00.000Z", "2026-08-08T10:00:00.000Z"]) {
+      await seedLogin(db, { personId: "ana.gomez", at, location: "Salta, Salta" })
+    }
+    await seedLogin(db, { personId: "ana.gomez", at: "2026-08-12T12:00:00.000Z", location: "Córdoba, Córdoba" })
+
+    const data = await getPmDashboard(filters())
+    assert.equal(data.redZone.locationChanges.length, 1)
+    assert.equal(data.redZone.locationChanges[0].personId, "ana.gomez")
+    assert.ok(!data.redZone.locationChanges.some((r) => r.personId === "juan.perez"))
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -319,11 +357,12 @@ describe("M6 — baches por iniciativa", () => {
 
     const data = await getPmDashboard(filters({ desde: "2026-08-11", hasta: "2026-08-12" }))
 
-    // Zona roja: solo la iniciativa con SUM > 0; minutos = 5400/60 = 90.
+    // Zona roja: solo la iniciativa con SUM > 0; minutos = 5400/60 = 90;
+    // la célula es la REAL del creador (user-m6 → M6), no "Sin célula".
     assert.equal(data.redZone.gaps.length, 1)
     assert.deepEqual(
-      { taskId: data.redZone.gaps[0].taskId, title: data.redZone.gaps[0].title, gapSeconds: data.redZone.gaps[0].gapSeconds, gapMinutes: data.redZone.gaps[0].gapMinutes },
-      { taskId: "task-m6", title: "Task M6", gapSeconds: 5400, gapMinutes: 90 },
+      { taskId: data.redZone.gaps[0].taskId, title: data.redZone.gaps[0].title, celula: data.redZone.gaps[0].celula, gapSeconds: data.redZone.gaps[0].gapSeconds, gapMinutes: data.redZone.gaps[0].gapMinutes },
+      { taskId: "task-m6", title: "Task M6", celula: "M6", gapSeconds: 5400, gapMinutes: 90 },
     )
     assert.equal(data.kpis.bachesMinutos, 90)
 
@@ -336,8 +375,11 @@ describe("M6 — baches por iniciativa", () => {
       ],
     )
 
-    // Iniciativas: ambas tasks con planilla, con done por día.
+    // Iniciativas: ambas tasks con planilla, con done por día y la célula
+    // real del creador (user-m6 → M6).
     const iniciativas = new Map(data.iniciativas.map((i) => [i.taskId, i]))
+    assert.equal(iniciativas.get("task-m6")?.celula, "M6")
+    assert.equal(iniciativas.get("task-zero")?.celula, "M6")
     assert.deepEqual(iniciativas.get("task-m6")?.doneByDay, [
       { date: "2026-08-11", done: 10 },
       { date: "2026-08-12", done: 8 },
@@ -390,8 +432,11 @@ describe("KPIs, logs de acceso y buckets", () => {
     assert.equal(luis.personName, "Luis Rey")
     assert.equal(luis.matched, true)
 
-    // Iniciativas: task-a (con baches) y task-zero (sin baches).
+    // Iniciativas: task-a (con baches) y task-zero (sin baches), con la
+    // célula real del creador (M6).
     const iniciativas = new Map(data.iniciativas.map((i) => [i.taskId, i]))
+    assert.equal(iniciativas.get("task-a")?.celula, "M6")
+    assert.equal(iniciativas.get("task-zero")?.celula, "M6")
     assert.deepEqual(iniciativas.get("task-a")?.doneByDay, [{ date: "2026-08-12", done: 8 }])
     assert.deepEqual(iniciativas.get("task-zero")?.doneByDay, [{ date: "2026-08-12", done: 2 }])
     assert.ok(!iniciativas.has("task-b")) // sin planilla → no es iniciativa

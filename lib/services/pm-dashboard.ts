@@ -53,7 +53,8 @@ export type LocationChangeRow = {
 export type GapRow = {
   taskId: string
   title: string
-  /** null = sin filtro de célula (todas). */
+  /** Célula REAL de la iniciativa (task.created_by → users.celula);
+   * null solo si el creador no tiene célula (R5 — bucket "Sin célula"). */
   celula: string | null
   gapSeconds: number
   gapMinutes: number
@@ -137,8 +138,10 @@ async function queryFirstLogins(bounds: [string, string]): Promise<FirstLoginRow
 type WindowRow = { personId: string; loggedInAt: string; location: string | null; personName: string | null; rn: number }
 
 /**
- * Últimos LOCATION_HISTORY_WINDOW logins por persona (desc) — réplica exacta
- * del window del detector de location-change (design D1).
+ * Login actual + LOCATION_HISTORY_WINDOW previas por persona (desc) —
+ * réplica exacta del window del detector de location-change
+ * (listRecentByPerson(personId, 8, logId)): tras descartar el login actual
+ * en JS quedan EXACTAMENTE 8 previas (design D1).
  */
 async function queryLocationWindow(): Promise<WindowRow[]> {
   return query<WindowRow>(
@@ -151,7 +154,9 @@ async function queryLocationWindow(): Promise<WindowRow[]> {
        WHERE l.matched = 1 AND l.person_id IS NOT NULL
      )
      WHERE rn <= ?`,
-    [LOCATION_HISTORY_WINDOW],
+    // El detector compara contra 8 previas EXCLUYENDO el log actual, así que
+    // la ventana trae actual + 8 (9 filas) y el slice(1) deja las 8 previas.
+    [LOCATION_HISTORY_WINDOW + 1],
   )
 }
 
@@ -231,19 +236,24 @@ type GapStatRow = {
   doneCount: number
   title: string
   sheetUrl: string | null
+  /** Célula del MEMBER (fila de stats) — granularidad del bloque baches. */
   celula: string | null
+  /** Célula del CREADOR de la tarea (task.created_by → users.celula) — la
+   * célula real de la iniciativa para la zona roja y el bloque iniciativas. */
+  taskCelula: string | null
 }
 
-/** Stats 'done' del período con la célula del member (null = member sin célula). */
+/** Stats 'done' del período con la célula del member y la del creador. */
 async function queryGapStats(desde: string, hasta: string): Promise<GapStatRow[]> {
   return query<GapStatRow>(
     `SELECT tds.task_id AS taskId, tds.date AS date, tds.member_id AS memberId,
             tds.total_gap_seconds AS gapSeconds, tds.count AS doneCount,
-            t.title, t.sheet_url AS sheetUrl, u.celula AS celula
+            t.title, t.sheet_url AS sheetUrl, u.celula AS celula, cu.celula AS taskCelula
      FROM task_daily_stats tds
      JOIN tasks t ON t.id = tds.task_id
      LEFT JOIN members m ON m.id = tds.member_id
      LEFT JOIN users u ON u.id = m.user_id
+     LEFT JOIN users cu ON cu.id = t.created_by
      WHERE tds.result = 'done' AND tds.date >= ? AND tds.date <= ?`,
     [desde, hasta],
   )
@@ -350,6 +360,7 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
     // dentro del rango consultado.
     if (current.loggedInAt < bounds[0] || current.loggedInAt >= bounds[1]) continue
     if (!current.location) continue
+    // slice(1) descarta el login actual → quedan las 8 previas del detector.
     const prev = previousLocations(rows.slice(1).map((r) => r.location))
     if (!isLocationChange(prev, current.location)) continue
     locationChanges.push({
@@ -403,7 +414,7 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
   })
 
   // ---- M6 + baches + iniciativas (una pasada sobre gapStats) ----
-  const gapByTask = new Map<string, { title: string; sum: number }>()
+  const gapByTask = new Map<string, { title: string; celula: string | null; sum: number }>()
   const baches: PmDashboardData["baches"] = []
   const iniciativasMap = new Map<string, { taskId: string; title: string; celula: string | null; doneByDay: Map<string, number> }>()
   let bachesSeconds = 0
@@ -413,7 +424,10 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
     if (row.sheetUrl) {
       let ini = iniciativasMap.get(row.taskId)
       if (!ini) {
-        ini = { taskId: row.taskId, title: row.title, celula: celula ?? null, doneByDay: new Map() }
+        // Célula REAL de la iniciativa: la del supervisor creador
+        // (task.created_by → users.celula); null solo si el creador no
+        // tiene célula — el bucket "Sin célula" no se usa sin motivo (R5).
+        ini = { taskId: row.taskId, title: row.title, celula: row.taskCelula, doneByDay: new Map() }
         iniciativasMap.set(row.taskId, ini)
       }
       ini.doneByDay.set(row.date, (ini.doneByDay.get(row.date) ?? 0) + Number(row.doneCount))
@@ -421,7 +435,7 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
     if (Number(row.gapSeconds) > 0) {
       bachesSeconds += Number(row.gapSeconds)
       baches.push({ date: row.date, taskId: row.taskId, title: row.title, celula: row.celula, gapSeconds: Number(row.gapSeconds) })
-      const agg = gapByTask.get(row.taskId) ?? { title: row.title, sum: 0 }
+      const agg = gapByTask.get(row.taskId) ?? { title: row.title, celula: row.taskCelula, sum: 0 }
       agg.sum += Number(row.gapSeconds)
       gapByTask.set(row.taskId, agg)
     }
@@ -429,7 +443,7 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
   const gaps: GapRow[] = [...gapByTask.entries()].map(([taskId, agg]) => ({
     taskId,
     title: agg.title,
-    celula: celula ?? null,
+    celula: agg.celula,
     gapSeconds: agg.sum,
     gapMinutes: Math.round(agg.sum / 60),
   }))

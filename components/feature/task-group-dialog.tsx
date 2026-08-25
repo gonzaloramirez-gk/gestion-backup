@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState, useTransition } from "react"
+import { useState, useTransition } from "react"
 import { Loader2Icon, Trash2Icon, TriangleAlertIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -49,18 +49,19 @@ export function TaskGroupDialog({
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [isPending, startTransition] = useTransition()
 
-  // Re-sync the form whenever the dialog (re)opens for a target.
-  useEffect(() => {
-    if (!open) return
-    if (mode === "edit" && initialGroup) {
-      setName(initialGroup.name)
-      setSelected(initialGroup.members.map((m) => m.personId))
-    } else {
-      setName("")
-      setSelected([])
+  // Re-sync the form whenever the dialog (re)opens for a target. Adjusted
+  // during render (React docs pattern — "storing information from previous
+  // renders", not an effect): setState is conditional on the open prop
+  // changing, so React re-renders before committing.
+  const [prevOpen, setPrevOpen] = useState(open)
+  if (open !== prevOpen) {
+    setPrevOpen(open)
+    if (open) {
+      setName(initialGroup?.name ?? "")
+      setSelected(initialGroup?.members.map((m) => m.personId) ?? [])
+      setConfirmDelete(false)
     }
-    setConfirmDelete(false)
-  }, [open, mode, initialGroup])
+  }
 
   function togglePerson(personId: string, checked: boolean) {
     setSelected(checked ? [...selected, personId] : selected.filter((id) => id !== personId))

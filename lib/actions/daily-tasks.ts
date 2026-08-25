@@ -17,10 +17,17 @@ import {
 } from "@/lib/services/daily-tasks"
 import { getMemberById, type StoredMember } from "@/lib/db/repos/members"
 import type { AssignmentWithDetails } from "@/lib/db/repos/task-assignments"
+import type { GroupWithMembers } from "@/lib/db/repos/task-groups"
 import { mutate, query, queryOne } from "@/lib/db/query"
 import type { PersonRow } from "@/lib/db/schema"
 import { addDays } from "@/lib/domain/date"
 import { reorderBankTasksCore, type ReorderDirection } from "./reorder-core"
+import {
+  createGroupCore,
+  deleteGroupCore,
+  updateGroupCore,
+} from "./task-groups-core"
+import type { CreateGroupInput, UpdateGroupPatch } from "@/lib/services/task-groups"
 
 function revalidate(): void {
   revalidatePath("/daily-tasks")
@@ -96,10 +103,44 @@ export async function assignTasksAction(input: {
   taskIds: string[]
   personIds: string[]
   assignDate: string
+  groupId?: string
 }): Promise<ActionResult<{ assigned: number; skipped: number }>> {
   const userId = await getCurrentUserId()
   if (!userId) return { ok: false, error: "No autenticado." }
   const result = await runActionResult(() => assignTasks(userId, input))
+  if (result.ok) revalidate()
+  return result
+}
+
+/**
+ * Grupo CRUD — wrappers delgados sobre task-groups-core (guard de rol
+ * server-side testeable) + revalidatePath("/daily-tasks") para que las props
+ * del server (grupos del selector) se refresquen tras cada cambio.
+ */
+
+/** Crea un grupo con nombre + miembros; devuelve el grupo persistido. */
+export async function createGroupAction(input: CreateGroupInput): Promise<ActionResult<GroupWithMembers>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  const result = await createGroupCore(userId, input)
+  if (result.ok) revalidate()
+  return result
+}
+
+/** Renombra y/o reemplaza miembros de un grupo propio. */
+export async function updateGroupAction(groupId: string, patch: UpdateGroupPatch): Promise<ActionResult<null>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  const result = await updateGroupCore(userId, groupId, patch)
+  if (result.ok) revalidate()
+  return result
+}
+
+/** Borra un grupo propio (CASCADE a miembros; asignaciones intactas). */
+export async function deleteGroupAction(groupId: string): Promise<ActionResult<null>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  const result = await deleteGroupCore(userId, groupId)
   if (result.ok) revalidate()
   return result
 }

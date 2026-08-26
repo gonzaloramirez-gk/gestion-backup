@@ -6,8 +6,8 @@ import type { VacationRequest, VacationUserConfig, VacationBlockInput } from "@/
 import {
   approveVacationPm,
   approveVacationSupervisor,
-  cancelVacation,
-  editVacation,
+  cancelVacationSupervisor,
+  editVacationSupervisor,
   rejectVacationPm,
   rejectVacationSupervisor,
   requestVacation,
@@ -22,7 +22,7 @@ function revalidatePerson(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Persona (people) — self-service
+// Persona (people) — solo CREACIÓN (los cambios los hace el supervisor)
 // ---------------------------------------------------------------------------
 
 export type RequestVacationInput = { memberId: string; blocks: VacationBlockInput[] }
@@ -38,36 +38,10 @@ export async function requestVacationAction(input: RequestVacationInput): Promis
   return result
 }
 
-export async function editVacationAction(
-  requestId: string,
-  input: RequestVacationInput,
-): Promise<ActionResult<VacationRequest>> {
-  const personId = await getCurrentPersonId()
-  if (!personId) return { ok: false, error: "No autenticado." }
-  const result = await runActionResult(() => editVacation(personId, requestId, input))
-  if (result.ok) {
-    revalidatePerson()
-    revalidatePath("/vacations")
-  }
-  return result
-}
-
-export async function cancelVacationAction(requestId: string): Promise<ActionResult<null>> {
-  const personId = await getCurrentPersonId()
-  if (!personId) return { ok: false, error: "No autenticado." }
-  const result = await runActionResult(async () => {
-    await cancelVacation(personId, requestId)
-    return null
-  })
-  if (result.ok) {
-    revalidatePerson()
-    revalidatePath("/vacations")
-  }
-  return result
-}
-
 // ---------------------------------------------------------------------------
-// Supervisor de célula — aprobación (el primero cuenta, el resto no-op)
+// Supervisor de célula — aprobación + edición/cancelación (sin guard de 30
+// días: el supervisor gestiona la célula; el primero que aprueba cuenta, el
+// resto no-op)
 // ---------------------------------------------------------------------------
 
 export async function approveVacationAction(requestId: string): Promise<ActionResult<VacationRequest>> {
@@ -88,6 +62,31 @@ export async function rejectVacationAction(
   const userId = await getCurrentUserId()
   if (!userId) return { ok: false, error: "No autenticado." }
   const result = await runActionResult(() => rejectVacationSupervisor(userId, requestId, reason))
+  if (result.ok) {
+    revalidatePath("/vacations")
+    revalidatePath("/mis-tareas/vacaciones")
+  }
+  return result
+}
+
+export async function cancelVacationSupervisorAction(requestId: string): Promise<ActionResult<null>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  const result = await runActionResult(() => cancelVacationSupervisor(userId, requestId).then(() => null))
+  if (result.ok) {
+    revalidatePath("/vacations")
+    revalidatePath("/mis-tareas/vacaciones")
+  }
+  return result
+}
+
+export async function editVacationSupervisorAction(
+  requestId: string,
+  blocks: VacationBlockInput[],
+): Promise<ActionResult<VacationRequest>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  const result = await runActionResult(() => editVacationSupervisor(userId, requestId, blocks))
   if (result.ok) {
     revalidatePath("/vacations")
     revalidatePath("/mis-tareas/vacaciones")

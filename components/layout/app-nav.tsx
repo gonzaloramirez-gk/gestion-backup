@@ -13,7 +13,6 @@ import {
   LogOutIcon,
   LuggageIcon,
   MessageSquareTextIcon,
-  TargetIcon,
   UserIcon,
   UsersIcon,
 } from "lucide-react"
@@ -35,7 +34,6 @@ const NAV_ITEMS = [
   { href: "/calendar", label: "Calendario", icon: CalendarDaysIcon },
   { href: "/vacations", label: "Vacaciones", icon: LuggageIcon },
   { href: "/analytics", label: "Analíticas", icon: BarChart3Icon },
-  { href: "/goals", label: "Objetivos", icon: TargetIcon },
 ] as const
 
 /** The PM account has a single purpose: read every supervisor's team. */
@@ -52,7 +50,7 @@ function isActive(pathname: string, href: string, exact?: boolean) {
 /**
  * Barra de navegación estilo iOS (pill flotante con glassmorphism).
  *
- * Raíl más ALTO (no más ancho) para que los 9 items con labels entren en
+ * Raíl más ALTO (no más ancho) para que todos los items con labels entren en
  * max-w-6xl: labels visibles desde lg. Debajo de lg el raíl es compacto
  * (solo iconos) y el scroll horizontal queda como fallback extremo.
  */

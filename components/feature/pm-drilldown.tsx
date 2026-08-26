@@ -503,7 +503,7 @@ export function PmDrilldown({
               <div>
                 <AppleCardTitle>Configuración por persona</AppleCardTitle>
                 <AppleCardDescription>
-                  Antigüedad y máximo de semanas (14 o 21 días) — la PM también puede editarlos.
+                  Máximo de semanas (14 o 21 días) — la PM también puede editarlo.
                 </AppleCardDescription>
               </div>
             </AppleCardHeader>

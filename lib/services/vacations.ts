@@ -1,13 +1,15 @@
 /**
  * Vacation use cases (VR-1..VR-10) — orquesta domain puro + repos.
  *
- * - Persona: request/edit/cancel con ownership por member (D1), reglas del
- *   rules engine SIEMPRE server-side, guard de 30 días PER-BLOQUE (VR-9,
- *   todayISO ART): cancelar (y editar el pedido completo) exige que TODOS
- *   los bloques estén ≥ 30 días out.
+ * - Persona: SOLO CREA (decisión con la PM — ya no edita ni cancela). El
+ *   rules engine valida SIEMPRE server-side y el guard de 30 días PER-BLOQUE
+ *   (VR-9, todayISO ART) sigue vigente en su camino (editVacation/
+ *   cancelVacation, usados por tests/regresión).
  * - Supervisor de célula: approve/reject — el primero cuenta, el resto no-op
  *   (VR-7); autorización por users.celula === request.celula (D9), con
  *   fallback al owner del member cuando la célula es NULL (caso legacy).
+ *   ADEMÁS edita/cancela pedidos (el supervisor gestiona la célula): SIN
+ *   guard de 30 días — blocksNoticeIssue NO aplica en su camino.
  * - PM: approve/reject con role check (requirePm en la action).
  * - La race condition de célula la resuelve el repo (INSERT condicional sobre
  *   TODOS los bloques en transaction "write"); acá solo está el pre-check de
@@ -238,6 +240,84 @@ export async function cancelVacation(personId: string, requestId: string): Promi
 
   const cancelled = await cancelRepo(requestId)
   if (!cancelled) throw new Error("Solicitud no encontrada.")
+}
+
+/**
+ * Cancelación por el SUPERVISOR de la célula (D9) — el supervisor gestiona la
+ * célula: SIN guard de 30 días, puede cancelar en cualquier momento.
+ * Idempotente: un pedido ya cancelado no vuelve a tocarse.
+ */
+export async function cancelVacationSupervisor(userId: string, requestId: string): Promise<void> {
+  const request = await getVacationRequest(requestId)
+  if (!request) throw new Error("Solicitud no encontrada.")
+  await assertSupervisorCanAct(userId, request)
+  if (request.cancelledAt) return // idempotente
+
+  const cancelled = await cancelRepo(requestId)
+  if (!cancelled) throw new Error("Solicitud no encontrada.")
+}
+
+/**
+ * Edición por el SUPERVISOR de la célula (D9): reemplaza los bloques y
+ * resetea AMBAS aprobaciones a pending (re-aprobación). SIN guard de 30 días
+ * (override de blocksNoticeIssue: el supervisor gestiona la célula); el resto
+ * de las reglas del rules engine se validan igual que en editVacation.
+ */
+export async function editVacationSupervisor(
+  userId: string,
+  requestId: string,
+  blocks: VacationBlockInput[],
+): Promise<VacationRequest> {
+  const request = await getVacationRequest(requestId)
+  if (!request) throw new Error("Solicitud no encontrada.")
+  await assertSupervisorCanAct(userId, request)
+  if (request.cancelledAt) throw new Error("El pedido fue cancelado.")
+
+  const config = await getVacationConfig(request.memberId)
+  const usedBlocks = await activeBlockCount(request.memberId, requestId)
+  const [holidays, cellRanges] = await Promise.all([
+    getHolidaysSet(holidayRange(blocks), "2027-12-31"),
+    activeCellRanges(request.celula, request.memberId),
+  ])
+  const validation = validateVacationRequest({
+    blocks,
+    config,
+    cellRanges,
+    holidays,
+    today: todayISO(),
+    usedBlocks,
+  })
+  if (!validation.ok) {
+    const first = validation.issues.find((issue) => issue.severity === "error")
+    throw new Error(first?.message ?? "La solicitud no cumple las reglas de vacaciones.")
+  }
+
+  const updated = await updateVacationRequestBlocks(requestId, {
+    blocks: validation.plans.map((plan) => ({
+      startDate: plan.startDate,
+      endDate: plan.endDate,
+      exclEnd: blockConflictEnd(plan),
+    })),
+    celula: request.celula,
+  }).catch((error) => {
+    // Race de célula en la edición: otro compañero insertó en el mismo instante.
+    if (error instanceof VacationConflictError) {
+      throw new Error(
+        "Otro compañero de tu célula pidió esas fechas justo antes que vos — siempre gana el primero. Elegí otras semanas.",
+      )
+    }
+    throw error
+  })
+  await notifyVacationRequested({
+    requestId: updated.id,
+    celula: updated.celula,
+    ownerUserId: request.userId,
+    memberName: updated.memberName ?? "Miembro",
+    startDate: updated.startDate,
+    endDate: updated.endDate,
+    edited: true,
+  })
+  return updated
 }
 
 /** Autorización de supervisor de célula (D9). */

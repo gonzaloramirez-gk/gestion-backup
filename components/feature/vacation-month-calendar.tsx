@@ -12,6 +12,15 @@
  * onToggleMonday como props controladas). Cuando atMax (semanas pedidas + ya
  * usadas >= max), los lunes no elegidos se deshabilitan.
  *
+ * Con `readOnly` (vista supervisor /vacations) es PURE DISPLAY: las celdas se
+ * renderizan como divs sin clickeo ni focus (toggle no-op), el hint de
+ * "semanas pedidas" se omite y los lunes se anuncian solo con su fecha; las
+ * bandas por fila, feriados, leyenda y navegación de meses se mantienen.
+ *
+ * La planificación del preview es SECUENCIAL (planVacationBlocks): si un lunes
+ * ancla cae dentro del rango REAL del bloque anterior (corrido por feriado),
+ * el bloque continúa al día siguiente y se avisa con una nota amber.
+ *
  * Cliente puro: SOLO recibe datos serializables. Los íconos viven acá dentro
  * (nunca se pasan componentes a través de la frontera Server→Client).
  */
@@ -24,6 +33,7 @@ import {
   isWeekEnabled,
   mondayOf,
   planVacationBlock,
+  planVacationBlocks,
   shortDate,
   type VacationDerivedStatus,
 } from "@/lib/domain/vacations"
@@ -101,12 +111,18 @@ export type VacationMonthCalendarProps = {
   holidays: string[]
   /** Lunes ancla seleccionados (controlado por el wrapper). */
   selectedMondays: string[]
-  onToggleMonday: (monday: string) => void
+  /**
+   * Callback de toggle — OPCIONAL: en readOnly (vista supervisor) no se pasa
+   * desde el server (los handlers no cruzan la frontera Server→Client).
+   */
+  onToggleMonday?: (monday: string) => void
   /** true cuando selectedMondays.length + usedBlocks >= maxBlocks. */
   atMax: boolean
   /** Semanas ya pedidas (para el hint "Ya tenés N semanas pedidas"). */
   usedBlocks: number
   maxBlocks: number
+  /** Modo PURE DISPLAY (vista supervisor): sin selección ni affordances. */
+  readOnly?: boolean
 }
 
 export function VacationMonthCalendar({
@@ -117,6 +133,7 @@ export function VacationMonthCalendar({
   atMax,
   usedBlocks,
   maxBlocks,
+  readOnly = false,
 }: VacationMonthCalendarProps) {
   /**
    * Meses navegables: habilitados + excluidos (nov-2026 y may-2027 aparecen
@@ -138,29 +155,48 @@ export function VacationMonthCalendar({
   const holidaysSet = useMemo(() => new Set(holidays), [holidays])
   const selectedSet = useMemo(() => new Set(selectedMondays), [selectedMondays])
 
+  /**
+   * Plan final por ancla, SECUENCIAL (planVacationBlocks): el corrimiento por
+   * feriado y la continuación consecutiva se resuelven en orden — si el plan
+   * de un ancla cae dentro del rango REAL del bloque anterior, arranca el día
+   * después de que termina el anterior.
+   */
+  const plans = useMemo(() => planVacationBlocks(selectedMondays, holidaysSet), [selectedMondays, holidaysSet])
+
   /** lunes ancla seleccionado → inicio corregido por feriado (si hubo). */
   const corrections = useMemo(() => {
     const map = new Map<string, string>()
-    for (const monday of selectedMondays) {
-      const plan = planVacationBlock(monday, holidaysSet)
-      if (plan.correction) map.set(monday, plan.startDate)
-    }
+    plans.forEach((plan, index) => {
+      if (plan.correction) map.set(selectedMondays[index], plan.startDate)
+    })
     return map
-  }, [selectedMondays, holidaysSet])
+  }, [plans, selectedMondays])
 
-  /** Días que caen dentro de una semana seleccionada (bloque real corregido). */
+  /** lunes ancla seleccionado → bloque continuado tras el anterior (rango real). */
+  const continuations = useMemo(() => {
+    const map = new Map<string, { startDate: string; endDate: string }>()
+    plans.forEach((plan, index) => {
+      if (plan.continuation) map.set(selectedMondays[index], { startDate: plan.startDate, endDate: plan.endDate })
+    })
+    return map
+  }, [plans, selectedMondays])
+
+  /** Días que caen dentro de una semana seleccionada (rango REAL del plan final). */
   const weekOfDay = useMemo(() => {
-    const selectedRange = new Map<string, { monday: string; corrected: boolean }>()
-    for (const monday of selectedMondays) {
-      const plan = planVacationBlock(monday, holidaysSet)
+    const selectedRange = new Map<string, { monday: string; corrected: boolean; continued: boolean }>()
+    plans.forEach((plan, index) => {
       let cursor = plan.startDate
       while (cursor <= plan.endDate) {
-        selectedRange.set(cursor, { monday, corrected: Boolean(plan.correction) })
+        selectedRange.set(cursor, {
+          monday: selectedMondays[index],
+          corrected: Boolean(plan.correction),
+          continued: Boolean(plan.continuation),
+        })
         cursor = addDays(cursor, 1)
       }
-    }
+    })
     return selectedRange
-  }, [selectedMondays, holidaysSet])
+  }, [plans, selectedMondays])
 
   /**
    * Días cubiertos por vacaciones ACTIVAS de la célula (todos los miembros,
@@ -262,6 +298,11 @@ export function VacationMonthCalendar({
   }, [cellRequests, monthStart, monthEnd, dayIndexByIso, days])
 
   const correctionNotes = [...corrections.entries()].map(([monday, start]) => ({ monday, start }))
+  const continuationNotes = [...continuations.entries()].map(([monday, range]) => ({
+    monday,
+    startDate: range.startDate,
+    endDate: range.endDate,
+  }))
 
   /** ¿El mes visible tiene semanas ocupadas por la célula? (para el aviso). */
   const monthOccupied = useMemo(() => {
@@ -272,10 +313,11 @@ export function VacationMonthCalendar({
   }, [occupiedOwners, monthStart, monthEnd])
 
   function toggle(monday: string) {
+    if (readOnly) return // display puro: nunca se selecciona
     if (atMax && !selectedSet.has(monday)) return
     if (occupiedByWeek(monday).length > 0 && !selectedSet.has(monday)) return
     if (!isWeekEnabled(monday, holidaysSet) && !selectedSet.has(monday)) return
-    onToggleMonday(monday)
+    onToggleMonday?.(monday)
   }
 
   return (
@@ -304,9 +346,9 @@ export function VacationMonthCalendar({
         </div>
       </div>
 
-      {usedBlocks > 0 || monthOccupied ? (
+      {(!readOnly && usedBlocks > 0) || monthOccupied ? (
         <p className="text-xs text-muted-foreground">
-          {usedBlocks > 0
+          {!readOnly && usedBlocks > 0
             ? `Ya tenés ${usedBlocks} ${usedBlocks === 1 ? "semana pedida" : "semanas pedidas"} (máximo ${maxBlocks} en total). `
             : null}
           {monthOccupied ? "Las semanas con vacaciones de tu célula están bloqueadas." : null}
@@ -337,12 +379,15 @@ export function VacationMonthCalendar({
                 day.inMonth &&
                 !selectedSet.has(day.iso) &&
                 (atMax || weekOccupied || weekExcluded)
-              const clickable = day.isMonday && day.inMonth && !weekExcluded
+              // readOnly: nada es clickeable (display puro).
+              const clickable = !readOnly && day.isMonday && day.inMonth && !weekExcluded
+              // readOnly: celdas como divs (sin clickeo ni focus); si no,
+              // botones con las affordances de siempre.
+              const CellTag = readOnly ? "div" : "button"
 
               return (
-                <button
+                <CellTag
                   key={day.iso}
-                  type="button"
                   role="gridcell"
                   title={
                     weekOccupied && day.isMonday
@@ -353,25 +398,33 @@ export function VacationMonthCalendar({
                   }
                   aria-label={
                     day.isMonday
-                      ? selectedSet.has(day.iso)
-                        ? `Quitar la semana del ${shortDate(day.iso)}`
-                        : weekOccupied
-                          ? `Semana del ${shortDate(day.iso)} no disponible (vacaciones de ${weekOccupants.join(", ")})`
-                          : weekExcluded
-                            ? `Semana del ${shortDate(day.iso)} no disponible (mes excluido)`
-                            : `Elegir la semana del ${shortDate(day.iso)}`
+                      ? readOnly
+                        ? shortDate(day.iso)
+                        : selectedSet.has(day.iso)
+                          ? `Quitar la semana del ${shortDate(day.iso)}`
+                          : weekOccupied
+                            ? `Semana del ${shortDate(day.iso)} no disponible (vacaciones de ${weekOccupants.join(", ")})`
+                            : weekExcluded
+                              ? `Semana del ${shortDate(day.iso)} no disponible (mes excluido)`
+                              : `Elegir la semana del ${shortDate(day.iso)}`
                       : shortDate(day.iso)
                   }
-                  aria-disabled={!clickable || isDisabledMonday}
-                  disabled={!clickable || isDisabledMonday}
-                  onClick={() => clickable && toggle(day.iso)}
+                  aria-disabled={readOnly ? undefined : !clickable || isDisabledMonday}
+                  {...(!readOnly
+                    ? {
+                        type: "button" as const,
+                        disabled: !clickable || isDisabledMonday,
+                        onClick: () => clickable && toggle(day.iso),
+                        tabIndex: 0,
+                      }
+                    : { tabIndex: -1 })}
                   className={cn(
                     "relative flex min-h-24 flex-col items-center pt-2 pb-1.5 ring-inset focus-visible:ring-2 focus-visible:ring-ring/50",
-                    day.isMonday && (weekOccupied || weekExcluded) && "cursor-not-allowed",
-                    day.isMonday && !weekOccupied && !weekExcluded && "cursor-pointer",
-                    day.isMonday && day.inMonth && !isDisabledMonday && "hover:bg-foreground/5",
+                    !readOnly && day.isMonday && (weekOccupied || weekExcluded) && "cursor-not-allowed",
+                    !readOnly && day.isMonday && !weekOccupied && !weekExcluded && "cursor-pointer",
+                    !readOnly && day.isMonday && day.inMonth && !isDisabledMonday && "hover:bg-foreground/5",
                     !day.inMonth && "opacity-40",
-                    isDisabledMonday && "cursor-not-allowed",
+                    !readOnly && isDisabledMonday && "cursor-not-allowed",
                   )}
                 >
                   <span
@@ -397,11 +450,14 @@ export function VacationMonthCalendar({
                   ) : null}
                   {isSelectedMonday ? (
                     <span
-                      className={cn("relative z-10 mt-1 h-1 w-1 rounded-full", corrections.has(day.iso) ? "bg-ok-amber" : "bg-ok-green")}
+                      className={cn(
+                        "relative z-10 mt-1 h-1 w-1 rounded-full",
+                        corrections.has(day.iso) || continuations.has(day.iso) ? "bg-ok-amber" : "bg-ok-green",
+                      )}
                       aria-hidden
                     />
                   ) : null}
-                </button>
+                </CellTag>
               )
             })}
           </div>
@@ -435,13 +491,22 @@ export function VacationMonthCalendar({
         </div>
       </div>
 
-      {correctionNotes.length > 0 ? (
+      {correctionNotes.length > 0 || continuationNotes.length > 0 ? (
         <ul className="space-y-1">
           {correctionNotes.map((note) => (
             <li key={note.monday} className="flex items-start gap-1.5 text-xs text-ok-amber">
               <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
               <span>
                 El lunes {shortDate(note.monday)} es feriado: el bloque arranca el {shortDate(note.start)}.
+              </span>
+            </li>
+          ))}
+          {continuationNotes.map((note) => (
+            <li key={note.monday} className="flex items-start gap-1.5 text-xs text-ok-amber">
+              <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+              <span>
+                El lunes {shortDate(note.monday)} cae dentro de tu semana anterior: el bloque continúa desde{" "}
+                {shortDate(note.startDate)} hasta {shortDate(note.endDate)}.
               </span>
             </li>
           ))}

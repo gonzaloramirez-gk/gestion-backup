@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Stepper visual de la doble aprobación (VR-7): "Supervisor → PM → Aprobado".
+ * Stepper visual de la doble aprobación (VR-7): "Supervisor → PM → Confirmado".
  * Muestra en qué va cada columna (approved / rejected / pending) y el estado
  * final derivado (D3). Se usa en la lista de pedidos de la persona y donde se
  * muestra el estado de UN pedido.
@@ -55,7 +55,12 @@ export type VacationApprovalPathProps = {
 
 export function VacationApprovalPath({ statusSupervisor, statusPm, status }: VacationApprovalPathProps) {
   const finalState: StageState = status === "approved" ? "approved" : status === "rejected" ? "rejected" : "pending"
-  const finalLabel = status === "cancelled" ? "Cancelado" : status === "approved" ? "Aprobado" : status === "rejected" ? "Rechazado" : "En revisión"
+  const finalLabel =
+    status === "cancelled"
+      ? "Cancelado"
+      : status === "rejected"
+        ? "Rechazado"
+        : "Confirmado"
 
   return (
     <div className="flex flex-wrap items-center gap-x-1 gap-y-1 text-xs text-muted-foreground">

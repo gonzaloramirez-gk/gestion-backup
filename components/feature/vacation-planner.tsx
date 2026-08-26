@@ -7,10 +7,9 @@
  * y la ÚNICA fuente de verdad de la selección vive ACÁ (`selectedMondays` via
  * useState). Ambos hijos reciben props controladas.
  *
- * SOLO CREACIÓN (feedback de UX: "la edición lo más simple posible — que
- * eliminen la que tengan y pidan de nuevo"). Editar/cancelar se hace desde el
- * HISTORIAL (vacation-request-list, botón Cancelar con guard de 30 días); acá
- * no hay modo edición ni selector de pedidos.
+ * SOLO CREACIÓN (decisión con la PM: la persona ya no edita ni cancela — los
+ * cambios los hace el SUPERVISOR desde /vacations, vacation-approvals). Acá no
+ * hay modo edición ni selector de pedidos.
  *
  * Cliente puro: SOLO recibe datos serializables desde el server page.
  */

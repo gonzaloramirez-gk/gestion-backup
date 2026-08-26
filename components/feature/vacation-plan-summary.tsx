@@ -2,21 +2,26 @@
 
 /**
  * Resumen + validación + submit del plan de vacaciones — la FUENTE ÚNICA del
- * bloque bajo el calendario, en modo CREAR y en modo EDICIÓN (cero duplicación).
+ * bloque bajo el calendario, SOLO en modo CREAR (la edición la maneja el
+ * supervisor desde /vacations, decisión con la PM).
  *
  * Recibe las semanas elegidas como props controladas (`blocks` = lunes ancla).
  * Corre el rules engine puro (`validateVacationRequest`) para el preview en
  * vivo con usedBlocks (límite acumulado) y muestra los mensajes en español por
- * bloque. El CTA usa la MISMA server action: `requestVacationAction` (crear) o
- * `editVacationAction` (edición, cuando hay `requestId`); el éxito llama
- * `onSubmitted()` para que el wrapper limpie la selección / salga de edición.
+ * bloque. El CTA usa SIEMPRE la MISMA server action: `requestVacationAction`
+ * (creación); el éxito llama `onSubmitted()` para que el wrapper limpie la
+ * selección.
  *
  * El CTA está SIEMPRE visible (deshabilitado con el motivo): con 0 semanas se
  * ve "Falta al menos una semana", con issues "N ajustes pendientes", y
- * "Listo para enviar/guardar" cuando todo valida. El estado vacío explica el
- * modo: crear → tocá un lunes; editar → agregá al menos una semana.
+ * "Listo para enviar" cuando todo valida.
  *
  * Cliente puro: SOLO datos serializables + íconos locales.
+ *
+ * Los planes del preview salen del MISMO planificador secuencial que el server
+ * (planVacationBlocks): si un ancla cae dentro del rango REAL del bloque
+ * anterior (corrido por feriado), el bloque continúa al día siguiente y se
+ * avisa con una nota amber — el preview coincide con lo que valida la action.
  */
 import { useMemo, useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
@@ -24,9 +29,9 @@ import { Loader2Icon, Trash2Icon, TriangleAlertIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
-import { editVacationAction, requestVacationAction } from "@/lib/actions/vacations"
+import { requestVacationAction } from "@/lib/actions/vacations"
 import {
-  planVacationBlock,
+  planVacationBlocks,
   shortDate,
   validateVacationRequest,
   type VacationIssue,
@@ -49,11 +54,7 @@ export type VacationPlanSummaryProps = {
   blocks: string[]
   /** Quitar una semana elegida (el wrapper toggla su estado). */
   onRemoveBlock: (monday: string) => void
-  /** Presente → modo edición (usa editVacationAction y copy de edición). */
-  requestId?: string
-  /** Rango del pedido en edición ("5 oct → 11 oct") para el título. */
-  editRange?: string
-  /** Éxito (crear o editar): el wrapper limpia la selección / sale de edición. */
+  /** Éxito: el wrapper limpia la selección. */
   onSubmitted?: () => void
 }
 
@@ -98,8 +99,6 @@ export function VacationPlanSummary({
   today,
   blocks,
   onRemoveBlock,
-  requestId,
-  editRange,
   onSubmitted,
 }: VacationPlanSummaryProps) {
   const router = useRouter()
@@ -109,7 +108,7 @@ export function VacationPlanSummary({
   const holidaysSet = useMemo(() => new Set(holidays), [holidays])
 
   const plans = useMemo(
-    () => blocks.map((monday) => planVacationBlock(monday, holidaysSet)),
+    () => planVacationBlocks(blocks, holidaysSet),
     [blocks, holidaysSet],
   )
 
@@ -136,11 +135,9 @@ export function VacationPlanSummary({
     setServerError(null)
     startTransition(async () => {
       const input = { memberId, blocks: blocks.map((startDate) => ({ startDate })) }
-      const result = requestId
-        ? await editVacationAction(requestId, input)
-        : await requestVacationAction(input)
+      const result = await requestVacationAction(input)
       if (result.ok) {
-        toast.success(requestId ? "Solicitud actualizada — vuelve a quedar en revisión." : "Solicitud enviada.")
+        toast.success("Solicitud enviada.")
         onSubmitted?.()
         router.refresh()
       } else {
@@ -152,9 +149,7 @@ export function VacationPlanSummary({
 
   const statusText =
     errorCount === 0
-      ? requestId
-        ? "Listo para guardar"
-        : "Listo para enviar"
+      ? "Listo para enviar"
       : `${errorCount} ${errorCount === 1 ? "ajuste pendiente" : "ajustes pendientes"}`
 
   // La sección SOLO existe cuando hay semanas elegidas: aparece con una
@@ -163,61 +158,58 @@ export function VacationPlanSummary({
 
   return (
     <div className="space-y-3 rounded-xl bg-muted/40 p-3 duration-200 animate-in fade-in-0 slide-in-from-top-1 sm:p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm font-medium text-foreground">
-          {requestId ? `Editar pedido (${editRange ?? memberName})` : `Tu plan (${memberName})`}
-        </p>
-        {requestId ? (
-          <span className="rounded-full bg-ok-amber/10 px-2 py-0.5 text-[11px] font-medium text-ok-amber">
-            Vuelve a quedar en revisión
-          </span>
-        ) : null}
-      </div>
+      <p className="text-sm font-medium text-foreground">Tu plan ({memberName})</p>
 
       <div aria-live="polite" className="space-y-3">
         {/* Issues globales del plan (sin bloque asignado). */}
         {globalIssues.length > 0 ? <IssueList issues={globalIssues} /> : null}
 
             <ul className="space-y-2">
-              {plans.map((plan, index) => {
-                const monday = blocks[index]
-                const blockIssues = validation.issues.filter((issue) => issue.blockIndex === index)
-                return (
-                  <li key={monday} className="space-y-1.5 rounded-lg bg-background/60 p-2.5 ring-1 ring-foreground/5">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="text-sm font-medium text-foreground">
-                          Semana {index + 1}: {shortDate(plan.startDate)} → {shortDate(plan.endDate)}
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          Reincorporación: {formatLong(plan.reintegrationDate)}
-                        </p>
-                        {plan.correction ? (
-                          <p className="text-xs text-ok-amber">
-                            {plan.correction.holidayDates.length > 1
-                              ? "Lunes y martes feriados: el bloque arranca el miércoles."
-                              : "Lunes feriado: el bloque arranca el martes."}{" "}
-                            El feriado no consume días.
-                          </p>
-                        ) : null}
-                      </div>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="cursor-pointer gap-1 text-muted-foreground hover:text-destructive"
-                        onClick={() => onRemoveBlock(monday)}
-                        aria-label={`Quitar la semana del ${shortDate(monday)}`}
-                      >
-                        <Trash2Icon className="size-3.5" aria-hidden />
-                        Quitar
-                      </Button>
-                    </div>
-                    {blockIssues.length > 0 ? <IssueList issues={blockIssues} /> : null}
-                  </li>
-                )
-              })}
-            </ul>
+          {plans.map((plan, index) => {
+            const monday = blocks[index]
+            const blockIssues = validation.issues.filter((issue) => issue.blockIndex === index)
+            return (
+              <li key={monday} className="space-y-1.5 rounded-lg bg-background/60 p-2.5 ring-1 ring-foreground/5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-sm font-medium text-foreground">
+                      Semana {index + 1}: {shortDate(plan.startDate)} → {shortDate(plan.endDate)}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Reincorporación: {formatLong(plan.reintegrationDate)}
+                    </p>
+                    {plan.correction ? (
+                      <p className="text-xs text-ok-amber">
+                        {plan.correction.holidayDates.length > 1
+                          ? "Lunes y martes feriados: el bloque arranca el miércoles."
+                          : "Lunes feriado: el bloque arranca el martes."}{" "}
+                        El feriado no consume días.
+                      </p>
+                    ) : null}
+                    {plan.continuation ? (
+                      <p className="text-xs text-ok-amber">
+                        El lunes elegido cae dentro de tu semana anterior: el bloque arranca el{" "}
+                        {shortDate(plan.startDate)}.
+                      </p>
+                    ) : null}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="cursor-pointer gap-1 text-muted-foreground hover:text-destructive"
+                    onClick={() => onRemoveBlock(monday)}
+                    aria-label={`Quitar la semana del ${shortDate(monday)}`}
+                  >
+                    <Trash2Icon className="size-3.5" aria-hidden />
+                    Quitar
+                  </Button>
+                </div>
+                {blockIssues.length > 0 ? <IssueList issues={blockIssues} /> : null}
+              </li>
+            )
+          })}
+        </ul>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -238,7 +230,7 @@ export function VacationPlanSummary({
           {isPending ? (
             <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
           ) : null}
-          {requestId ? "Guardar cambios" : "Enviar solicitud"}
+          Enviar solicitud
         </Button>
       </div>
 

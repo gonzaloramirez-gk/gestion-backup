@@ -1,0 +1,313 @@
+/**
+ * Política de cambios (decisión con la PM): la persona ya NO edita ni cancela
+ * sus pedidos — el SUPERVISOR de la célula lo hace (D9). Estos tests cubren
+ * cancelVacationSupervisor + editVacationSupervisor:
+ *   1. El supervisor cancela un pedido de su célula → cancelled y libera las
+ *      semanas para el resto de la célula.
+ *   2. La cancelación es idempotente (segunda llamada no-op).
+ *   3. SIN guard de 30 días para el supervisor (bloque a menos de 30 días).
+ *   4. Supervisor de OTRA célula no puede cancelar ("No autorizado.").
+ *   5. La edición del supervisor persiste las fechas nuevas, resetea AMBAS
+ *      aprobaciones a pending (re-aprobación) y notifica el camino edited.
+ *   6. La edición del supervisor también funciona SIN guard de 30 días.
+ *   7. La edición del supervisor rechaza solapamiento de célula (pre-check de
+ *      validación o VacationConflictError del repo — ambos deterministas en
+ *      el resultado: el pedido queda intacto).
+ *   8. Supervisor de OTRA célula no puede editar ("No autorizado.").
+ *   9. Regresión: editVacation/cancelVacation de la persona SIGUEN con el
+ *      guard de 30 días (VR-9 se mantiene en el camino de la persona).
+ *
+ * Patrón vacations-approval.test.ts: UN solo boot de DB + wipe con retry BUSY
+ * entre tests (evita el kill del entorno bajo carga paralela).
+ */
+import { before, beforeEach, describe, it } from "node:test"
+import assert from "node:assert/strict"
+import type { Client } from "@libsql/client"
+
+import { setHolidayMeta } from "@/lib/db/repos/holidays"
+import { getVacationRequest, insertVacationRequest } from "@/lib/db/repos/vacations"
+import {
+  approveVacationPm,
+  approveVacationSupervisor,
+  cancelVacation,
+  cancelVacationSupervisor,
+  editVacation,
+  editVacationSupervisor,
+  requestVacation,
+} from "@/lib/services/vacations"
+import { addDays, todayISO } from "@/lib/domain/date"
+import { canEditOrCancel, mondayOf } from "@/lib/domain/vacations"
+import { resetDb, testDb } from "./helpers/db"
+
+let db: Client
+
+const WIPE_STATEMENTS = [
+  "DELETE FROM vacation_blocks",
+  "DELETE FROM vacation_requests",
+  "DELETE FROM notifications",
+  "DELETE FROM members",
+  "DELETE FROM people",
+]
+
+/** Wipe con retry por SQLITE_BUSY (el client abre conexión por transaction). */
+async function wipeDb(): Promise<void> {
+  for (const sql of WIPE_STATEMENTS) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await db.execute({ sql })
+        break
+      } catch (error) {
+        const busy = error instanceof Error && error.message.includes("database is locked")
+        if (busy && attempt < 20) {
+          await new Promise((resolve) => setTimeout(resolve, 25))
+          continue
+        }
+        throw error
+      }
+    }
+  }
+}
+
+before(async () => {
+  await resetDb()
+  db = await testDb()
+  // Cache de feriados "fresco" para que el service no toque la red.
+  await setHolidayMeta("last_fetch", new Date().toISOString().slice(0, 10))
+})
+
+beforeEach(wipeDb)
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+/** Célula del supervisor default (user-gonza) + members con persona global. */
+async function seedCell(celula: string | null, memberIds: string[]): Promise<void> {
+  await db.execute({
+    sql: celula ? "UPDATE users SET celula = ? WHERE id = 'user-gonza'" : "UPDATE users SET celula = NULL WHERE id = 'user-gonza'",
+    args: celula ? [celula] : [],
+  })
+  const now = new Date().toISOString()
+  for (const id of memberIds) {
+    await db.execute({
+      sql: `INSERT INTO members
+              (id, user_id, name, role, display_color, status, joined_at, notes,
+               checkin_freq_days, last_checkin_at, next_checkin_at)
+            VALUES (?, 'user-gonza', ?, 'Miembro', '#0a84ff', 'active', ?, NULL, 30, NULL, ?)`,
+      args: [id, id, now, now],
+    })
+    await db.execute({
+      sql: "INSERT INTO people (id, canonical_name, display_name, created_at, google_email) VALUES (?, ?, ?, ?, ?)",
+      args: [id, `persona.${id}`, `Persona ${id}`, now, `${id}@grupokelsoft.com`],
+    })
+    await db.execute({ sql: "UPDATE members SET person_id = ? WHERE id = ?", args: [id, id] })
+  }
+}
+
+/** Supervisor extra (idempotente entre tests). */
+async function seedSupervisor(id: string, username: string, celula: string | null): Promise<void> {
+  await db.execute({
+    sql: `INSERT INTO users (id, username, password_hash, role, celula, created_at)
+          VALUES (?, ?, 'test-hash', 'supervisor', ?, ?)
+          ON CONFLICT (id) DO UPDATE SET celula = excluded.celula`,
+    args: [id, username, celula, new Date().toISOString()],
+  })
+}
+
+/** Solicitud estándar de member-1 en Celula A (un bloque, enero 2027). */
+async function seedRequest(): Promise<{ id: string }> {
+  const request = await requestVacation("member-1", {
+    memberId: "member-1",
+    blocks: [{ startDate: "2027-01-04" }],
+  })
+  return { id: request.id }
+}
+
+/**
+ * Solicitud directa por repo con un bloque a MENOS de 30 días de hoy (el
+ * service la rechazaría por el guard de la persona; el repo no valida).
+ */
+async function seedNearRequest(): Promise<{ id: string; startDate: string }> {
+  const startDate = mondayOf(addDays(todayISO(), 7)) // a 1..7 días de hoy
+  const request = await insertVacationRequest({
+    userId: "user-gonza",
+    memberId: "member-1",
+    celula: "Celula A",
+    blocks: [{ startDate, endDate: addDays(startDate, 6) }],
+  })
+  return { id: request.id, startDate }
+}
+
+/** Cantidad de notificaciones del pedido para una etapa (uniqueKey LIKE). */
+async function countNotifications(requestId: string, stage: string): Promise<number> {
+  const rows = await db.execute({
+    sql: "SELECT COUNT(*) AS n FROM notifications WHERE unique_key LIKE ?",
+    args: [`vacation:${requestId}:${stage}%`],
+  })
+  return Number((rows.rows[0] as unknown as { n: number }).n)
+}
+
+// ---------------------------------------------------------------------------
+// Cancelación por el supervisor
+// ---------------------------------------------------------------------------
+
+describe("cancelVacationSupervisor — el supervisor cancela pedidos de su célula", () => {
+  it("cancela un pedido de su célula → status cancelled y libera las semanas", async () => {
+    await seedCell("Celula A", ["member-1", "member-2"])
+    const { id } = await seedRequest()
+
+    await cancelVacationSupervisor("user-gonza", id)
+
+    const persisted = await getVacationRequest(id)
+    assert.equal(persisted?.status, "cancelled")
+    assert.ok(persisted?.cancelledAt)
+
+    // La célula queda libre: otro member puede pedir las mismas fechas.
+    const second = await requestVacation("member-2", {
+      memberId: "member-2",
+      blocks: [{ startDate: "2027-01-04" }],
+    })
+    assert.equal(second.status, "pending")
+  })
+
+  it("es idempotente: la segunda cancelación no cambia nada", async () => {
+    await seedCell("Celula A", ["member-1"])
+    const { id } = await seedRequest()
+
+    await cancelVacationSupervisor("user-gonza", id)
+    await cancelVacationSupervisor("user-gonza", id) // no-op, sin throw
+
+    const persisted = await getVacationRequest(id)
+    assert.equal(persisted?.status, "cancelled")
+  })
+
+  it("cancela SIN guard de 30 días (bloque a menos de 30 días de hoy)", async () => {
+    await seedCell("Celula A", ["member-1"])
+    const { id, startDate } = await seedNearRequest()
+    assert.equal(canEditOrCancel(todayISO(), startDate), false) // < 30 días
+
+    await cancelVacationSupervisor("user-gonza", id)
+
+    const persisted = await getVacationRequest(id)
+    assert.equal(persisted?.status, "cancelled")
+  })
+
+  it("un supervisor de OTRA célula no puede cancelar (No autorizado) y nada cambia", async () => {
+    await seedCell("Celula A", ["member-1"])
+    await seedSupervisor("user-sup2", "sup2", "Celula B")
+    const { id } = await seedRequest()
+
+    await assert.rejects(
+      () => cancelVacationSupervisor("user-sup2", id),
+      /No autorizado/,
+    )
+    const persisted = await getVacationRequest(id)
+    assert.equal(persisted?.status, "pending")
+    assert.equal(persisted?.cancelledAt, null)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Edición por el supervisor
+// ---------------------------------------------------------------------------
+
+describe("editVacationSupervisor — el supervisor edita pedidos de su célula", () => {
+  it("persiste las fechas nuevas, resetea ambas aprobaciones a pending y notifica el camino edited", async () => {
+    await seedCell("Celula A", ["member-1"])
+    const request = await requestVacation("member-1", {
+      memberId: "member-1",
+      blocks: [{ startDate: "2027-01-04" }],
+    })
+    await approveVacationSupervisor("user-gonza", request.id)
+    await approveVacationPm("user-admin", request.id)
+    assert.equal((await getVacationRequest(request.id))?.status, "approved")
+
+    const updated = await editVacationSupervisor("user-gonza", request.id, [{ startDate: "2027-03-01" }])
+
+    assert.equal(updated.blocks.length, 1)
+    assert.equal(updated.blocks[0].startDate, "2027-03-01")
+    assert.equal(updated.statusSupervisor, "pending") // re-aprobación
+    assert.equal(updated.statusPm, "pending")
+    assert.equal(updated.status, "pending")
+    // Notificación del camino edited (uniqueKey vacation:<id>:requested:edit).
+    assert.ok((await countNotifications(request.id, "requested")) > 0)
+  })
+
+  it("edita SIN guard de 30 días (bloque a menos de 30 días de hoy)", async () => {
+    await seedCell("Celula A", ["member-1"])
+    const { id, startDate } = await seedNearRequest()
+    assert.equal(canEditOrCancel(todayISO(), startDate), false) // < 30 días
+
+    const updated = await editVacationSupervisor("user-gonza", id, [{ startDate: "2027-03-01" }])
+
+    assert.equal(updated.blocks[0].startDate, "2027-03-01")
+    assert.equal(updated.status, "pending")
+  })
+
+  it("rechaza el solapamiento de célula (el pedido queda intacto)", async () => {
+    await seedCell("Celula A", ["member-1", "member-2"])
+    const a = await requestVacation("member-1", {
+      memberId: "member-1",
+      blocks: [{ startDate: "2027-02-01" }],
+    })
+    // B ya tiene la semana del 04/01 en la misma célula.
+    await insertVacationRequest({
+      userId: "user-gonza",
+      memberId: "member-2",
+      celula: "Celula A",
+      blocks: [{ startDate: "2027-01-04", endDate: "2027-01-10" }],
+    })
+
+    await assert.rejects(
+      () => editVacationSupervisor("user-gonza", a.id, [{ startDate: "2027-01-04" }]),
+      (error: unknown) => error instanceof Error && /ya tiene vacaciones|justo antes que vos/.test(error.message),
+    )
+    const persisted = await getVacationRequest(a.id)
+    assert.equal(persisted?.blocks.length, 1)
+    assert.equal(persisted?.blocks[0].startDate, "2027-02-01")
+  })
+
+  it("un supervisor de OTRA célula no puede editar (No autorizado) y nada cambia", async () => {
+    await seedCell("Celula A", ["member-1"])
+    await seedSupervisor("user-sup2", "sup2", "Celula B")
+    const { id } = await seedRequest()
+
+    await assert.rejects(
+      () => editVacationSupervisor("user-sup2", id, [{ startDate: "2027-03-01" }]),
+      /No autorizado/,
+    )
+    const persisted = await getVacationRequest(id)
+    assert.equal(persisted?.blocks[0].startDate, "2027-01-04")
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Regresión — la persona conserva el guard de 30 días (VR-9)
+// ---------------------------------------------------------------------------
+
+describe("regresión — el camino de la persona mantiene el guard de 30 días", () => {
+  it("editVacation/cancelVacation rechazan un bloque a menos de 30 días", async () => {
+    await seedCell("Celula A", ["member-1"])
+    const { id, startDate } = await seedNearRequest()
+    assert.equal(canEditOrCancel(todayISO(), startDate), false) // < 30 días
+
+    await assert.rejects(
+      () => cancelVacation("member-1", id),
+      /30 días/,
+    )
+    await assert.rejects(
+      () =>
+        editVacation("member-1", id, {
+          memberId: "member-1",
+          blocks: [{ startDate: "2027-03-01" }],
+        }),
+      /30 días/,
+    )
+
+    // El pedido sigue activo y sin cambios.
+    const persisted = await getVacationRequest(id)
+    assert.equal(persisted?.status, "pending")
+    assert.equal(persisted?.cancelledAt, null)
+    assert.equal(persisted?.blocks[0].startDate, startDate)
+  })
+})

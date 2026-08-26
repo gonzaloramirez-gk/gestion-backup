@@ -1,9 +1,9 @@
 "use client"
 
 /**
- * Config de vacaciones por usuario (VR-3): antigüedad (años) y máximo de
- * bloques (2..3). No hay fuente externa de antigüedad — supervisor/PM la
- * editan a mano dentro del módulo (regla confirmada).
+ * Config de vacaciones por usuario (VR-3): máximo de bloques (2..3). La
+ * antigüedad se dejó de editar (no aporta a las reglas; el máximo se asigna
+ * a mano) y se conserva tal cual estaba guardada.
  */
 import { useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
@@ -11,7 +11,6 @@ import { Loader2Icon, SaveIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { updateVacationConfigAction } from "@/lib/actions/vacations"
 import type { VacationUserConfig } from "@/lib/services/vacations"
 
@@ -24,14 +23,16 @@ export type VacationConfigFormProps = {
 export function VacationConfigForm({ memberId, memberName, config }: VacationConfigFormProps) {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
-  const [seniorityYears, setSeniorityYears] = useState(String(config.seniorityYears))
   const [maxBlocks, setMaxBlocks] = useState(String(config.maxBlocks))
 
   function save() {
-    const seniority = Math.max(0, Math.trunc(Number(seniorityYears) || 0))
     const max = Math.min(3, Math.max(2, Math.trunc(Number(maxBlocks) || 2)))
     startTransition(async () => {
-      const result = await updateVacationConfigAction(memberId, { seniorityYears: seniority, maxBlocks: max })
+      const result = await updateVacationConfigAction(memberId, {
+        // La antigüedad ya no se edita: se conserva el valor almacenado.
+        seniorityYears: config.seniorityYears,
+        maxBlocks: max,
+      })
       if (result.ok) {
         toast.success("Configuración guardada.")
         router.refresh()
@@ -43,18 +44,6 @@ export function VacationConfigForm({ memberId, memberName, config }: VacationCon
 
   return (
     <div className="flex flex-wrap items-end gap-2">
-      <label className="space-y-1">
-        <span className="block text-xs font-medium text-muted-foreground">Antigüedad (años)</span>
-        <Input
-          type="number"
-          min={0}
-          max={60}
-          value={seniorityYears}
-          onChange={(event) => setSeniorityYears(event.target.value)}
-          className="h-8 w-24 text-xs"
-          aria-label={`Antigüedad en años de ${memberName}`}
-        />
-      </label>
       <label className="space-y-1">
         <span className="block text-xs font-medium text-muted-foreground">Máx. semanas</span>
         <select

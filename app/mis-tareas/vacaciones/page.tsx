@@ -1,22 +1,27 @@
-import type { Metadata } from "next"
-import { LuggageIcon } from "lucide-react"
+import type { Metadata } from "next";
+import { LuggageIcon } from "lucide-react";
 
-import { AppleCard } from "@/components/feature/card"
-import { VacationHowTo } from "@/components/feature/vacation-how-to"
-import { VacationPlanner } from "@/components/feature/vacation-planner"
-import { VacationRequestList } from "@/components/feature/vacation-request-list"
-import { VacationRulesCard } from "@/components/feature/vacation-rules-card"
-import { requirePerson } from "@/lib/auth-guard"
-import { getAllHolidaysCached } from "@/lib/services/holidays"
-import { getVacationConfig, listVacationsByCelula, listVacationsByMember, listMembersForPerson } from "@/lib/services/vacations"
-import { todayISO } from "@/lib/domain/date"
+import { AppleCard } from "@/components/feature/card";
+import { VacationHowTo } from "@/components/feature/vacation-how-to";
+import { VacationPlanner } from "@/components/feature/vacation-planner";
+import { VacationRequestList } from "@/components/feature/vacation-request-list";
+import { VacationRulesCard } from "@/components/feature/vacation-rules-card";
+import { requirePerson } from "@/lib/auth-guard";
+import { getAllHolidaysCached } from "@/lib/services/holidays";
+import {
+  getVacationConfig,
+  listVacationsByCelula,
+  listVacationsByMember,
+  listMembersForPerson,
+} from "@/lib/services/vacations";
+import { todayISO } from "@/lib/domain/date";
 
 export const metadata: Metadata = {
   title: "Vacaciones",
-}
+};
 
-export const dynamic = "force-dynamic"
-export const runtime = "nodejs"
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
 /**
  * /mis-tareas/vacaciones — self-service de vacaciones v3 (VR-8, VR-10).
@@ -35,60 +40,77 @@ export const runtime = "nodejs"
  *   determinista, igual que en la validación server-side.
  */
 export default async function VacacionesPage() {
-  const personId = await requirePerson()
-  const members = await listMembersForPerson(personId)
-  const holidayDates = (await getAllHolidaysCached()).map((holiday) => holiday.date)
-  const today = todayISO()
+  const personId = await requirePerson();
+  const members = await listMembersForPerson(personId);
+  const holidayDates = (await getAllHolidaysCached()).map(
+    (holiday) => holiday.date,
+  );
+  const today = todayISO();
 
   if (members.length === 0) {
     return (
       <div className="space-y-6">
         <header>
-          <h2 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">Vacaciones</h2>
+          <h2 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+            Vacaciones
+          </h2>
           <p className="mt-1.5 text-sm text-muted-foreground">
-            Todavía no estás vinculado a ninguna célula. Avisale a tu supervisor para que te vincule.
+            Todavía no estás vinculado a ninguna célula. Avisale a tu supervisor
+            para que te vincule.
           </p>
         </header>
         <AppleCard className="gap-0">
           <div>
-            <h4 className="text-sm font-semibold tracking-tight text-foreground">Cómo pedir vacaciones</h4>
+            <h4 className="text-sm font-semibold tracking-tight text-foreground">
+              Cómo pedir vacaciones
+            </h4>
             <div className="mt-3">
               <VacationHowTo />
             </div>
           </div>
           <div className="my-4 h-px bg-foreground/5" aria-hidden />
           <div>
-            <h4 className="text-sm font-semibold tracking-tight text-foreground">Reglas de vacaciones</h4>
+            <h4 className="text-sm font-semibold tracking-tight text-foreground">
+              Reglas de vacaciones
+            </h4>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Todo lo que tenés que saber antes de pedir tus vacaciones.
+            </p>
             <div className="mt-3">
               <VacationRulesCard />
             </div>
           </div>
         </AppleCard>
       </div>
-    )
+    );
   }
 
   // Precomputar los datos de cada miembro (los servicios están memoizados).
   const sections = await Promise.all(
     members.map(async (member) => {
-      const cellKey = member.celula ?? member.userId
+      const cellKey = member.celula ?? member.userId;
       const [cellRequests, ownRequests, config] = await Promise.all([
         listVacationsByCelula(cellKey),
         listVacationsByMember(member.id),
         getVacationConfig(member.id),
-      ])
+      ]);
       // Límite ACUMULADO (espejo de activeBlockCount del service): semanas de
       // los pedidos propios activos (no cancelados).
       const usedBlocks = ownRequests
         .filter((request) => !request.cancelledAt)
-        .reduce((total, request) => total + request.blocks.length, 0)
+        .reduce((total, request) => total + request.blocks.length, 0);
       // Pre-check de solapamiento EXCLUYENDO al propio member (doble submit). Cada
       // bloque bloquea hasta su exclEnd (corrimiento por feriado libre).
       const cellRanges = cellRequests
-        .filter((request) => !request.cancelledAt && request.memberId !== member.id)
-        .flatMap((request) =>
-          request.blocks.map((block) => ({ start: block.startDate, end: block.exclEnd ?? block.endDate })),
+        .filter(
+          (request) => !request.cancelledAt && request.memberId !== member.id,
         )
+        .flatMap((request) =>
+          request.blocks.map((block) => ({
+            start: block.startDate,
+            end: block.exclEnd ?? block.endDate,
+          })),
+        );
       return {
         member,
         cellKey,
@@ -97,81 +119,98 @@ export default async function VacacionesPage() {
         config,
         cellRanges,
         usedBlocks,
-      }
+      };
     }),
-  )
+  );
 
   return (
     <div className="space-y-8">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">Vacaciones</h2>
-          <p className="mt-1.5 inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-            <LuggageIcon className="size-4" aria-hidden />
-            Pedí, editá o cancelá tus vacaciones — cada pedido necesita la aprobación de tu supervisor y del PM.
-          </p>
+          <h2 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+            Solicitud de vacaciones
+          </h2>
         </div>
       </header>
 
-      {sections.map(({ member, cellRequests, ownRequests, config, cellRanges, usedBlocks }) => (
-        <section key={member.id} className="space-y-4">
-          <header className="flex flex-wrap items-center gap-2">
-            <h3 className="text-base font-semibold tracking-tight text-foreground">
-              {member.displayName ?? member.name}
-            </h3>
-            <span className="rounded-full bg-foreground/5 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-              Célula: {member.celula ?? "sin nombre"}
-            </span>
-          </header>
+      {sections.map(
+        ({
+          member,
+          cellRequests,
+          ownRequests,
+          config,
+          cellRanges,
+          usedBlocks,
+        }) => (
+          <section key={member.id} className="space-y-4">
+            <header className="flex flex-wrap items-center gap-2">
+              <h3 className="text-base font-semibold tracking-tight text-foreground">
+                {member.displayName ?? member.name}
+              </h3>
+              <span className="rounded-full bg-foreground/5 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+                {member.celula ?? "sin nombre"}
+              </span>
+            </header>
 
-          <AppleCard className="gap-0">
-            <div>
-              <h4 className="text-sm font-semibold tracking-tight text-foreground">Cómo pedir vacaciones</h4>
-              <div className="mt-3">
-                <VacationHowTo />
+            <AppleCard className="gap-0">
+              <div>
+                <h4 className="text-sm font-semibold tracking-tight text-foreground">
+                  Cómo pedir vacaciones
+                </h4>
+                <div className="mt-3">
+                  <VacationHowTo />
+                </div>
               </div>
-            </div>
 
-            <div className="my-4 h-px bg-foreground/5" aria-hidden />
+              <div className="my-4 h-px bg-foreground/5" aria-hidden />
 
-            <div>
-              <VacationPlanner
-                memberId={member.id}
-                memberName={member.displayName ?? member.name}
-                cellName={member.celula ?? "sin nombre"}
-                cellRequests={cellRequests}
-                config={config}
-                holidays={holidayDates}
-                cellRanges={cellRanges}
-                usedBlocks={usedBlocks}
-                today={today}
-              />
-            </div>
-
-            <div className="my-4 h-px bg-foreground/5" aria-hidden />
-
-            <div>
-              <h4 className="text-sm font-semibold tracking-tight text-foreground">Reglas de vacaciones</h4>
-              <div className="mt-3">
-                <VacationRulesCard />
+              <div>
+                <VacationPlanner
+                  memberId={member.id}
+                  memberName={member.displayName ?? member.name}
+                  cellName={member.celula ?? "sin nombre"}
+                  cellRequests={cellRequests}
+                  config={config}
+                  holidays={holidayDates}
+                  cellRanges={cellRanges}
+                  usedBlocks={usedBlocks}
+                  today={today}
+                />
               </div>
-            </div>
 
-            <div className="my-4 h-px bg-foreground/5" aria-hidden />
+              <div className="my-4 h-px bg-foreground/5" aria-hidden />
 
-            <div>
-              <h4 className="text-sm font-semibold tracking-tight text-foreground">Historial</h4>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                Todas tus solicitudes: aprobadas, en revisión, rechazadas y canceladas. Si querés cambiar
-                fechas, cancelá la solicitud (con 30 días o más de anticipación) y pedí de nuevo.
-              </p>
-              <div className="mt-3">
-                <VacationRequestList requests={ownRequests} today={today} />
+              <div>
+                <h4 className="text-sm font-semibold tracking-tight text-foreground">
+                  Reglas de vacaciones
+                </h4>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Todo lo que tenés que saber antes de pedir tus vacaciones.
+                </p>
+                <div className="mt-3">
+                  <VacationRulesCard />
+                </div>
               </div>
-            </div>
-          </AppleCard>
-        </section>
-      ))}
+
+              <div className="my-4 h-px bg-foreground/5" aria-hidden />
+
+              <div>
+                <h4 className="text-sm font-semibold tracking-tight text-foreground">
+                  Historial
+                </h4>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Todas tus solicitudes: aprobadas, en revisión, rechazadas y
+                  canceladas. ¿Cambios de fechas o cancelación? Avisale a tu
+                  supervisor.
+                </p>
+                <div className="mt-3">
+                  <VacationRequestList requests={ownRequests} />
+                </div>
+              </div>
+            </AppleCard>
+          </section>
+        ),
+      )}
     </div>
-  )
+  );
 }

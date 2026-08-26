@@ -3,8 +3,13 @@
  * lo compone dentro de la card unificada). Estilo Apple: pasos con badge
  * numerado + icono, título semibold y una línea de descripción.
  */
-import { CalendarDaysIcon, ListChecksIcon, PencilLineIcon, SendIcon } from "lucide-react"
-import type { LucideIcon } from "lucide-react"
+import {
+  CalendarDaysIcon,
+  ListChecksIcon,
+  MessageSquareTextIcon,
+  SendIcon,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 
 const STEPS: Array<{ icon: LucideIcon; title: string; text: string }> = [
   {
@@ -23,11 +28,11 @@ const STEPS: Array<{ icon: LucideIcon; title: string; text: string }> = [
     text: "Lo aprueban un supervisor de tu célula y el PM. Seguís el estado en Mis pedidos.",
   },
   {
-    icon: PencilLineIcon,
-    title: "Editá o cancelá",
-    text: "Hasta 30 días antes del inicio de cada semana, incluso si ya está aprobado.",
+    icon: MessageSquareTextIcon,
+    title: "Cambios: avisá a tu supervisor",
+    text: "Para editar fechas o cancelar un pedido, avisale a tu supervisor con 30 días o más de anticipación como mínimo.",
   },
-]
+];
 
 export function VacationHowTo() {
   return (
@@ -44,11 +49,15 @@ export function VacationHowTo() {
             </span>
           </span>
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-foreground">{step.title}</p>
-            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{step.text}</p>
+            <p className="text-sm font-semibold text-foreground">
+              {step.title}
+            </p>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              {step.text}
+            </p>
           </div>
         </li>
       ))}
     </ol>
-  )
+  );
 }

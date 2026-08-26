@@ -25,6 +25,11 @@
  *    mes habilitado siguiente y es válido. Mes diferido libre (regla usuario).
  *  - Sin solapamiento de célula (pre-check UX; la DB es el árbitro final) y
  *    sin solapamiento entre bloques del MISMO pedido.
+ *  - Continuación consecutiva: si el plan de un ancla lunes se superpone con el
+ *    rango REAL del bloque anterior (p.ej. el anterior se corrió por feriado y
+ *    el ancla siguiente cae dentro de su semana), el bloque CONTINÚA el día
+ *    después de que termina el anterior (start = prev.end + 1, end = start + 6)
+ *    con `continuation.previousEndDate` — nunca se solapan días reales.
  */
 import { addDays, isoDate, todayISO } from "./date"
 
@@ -76,6 +81,16 @@ export type VacationPlan = {
     monday: string
     /** Fechas feriadas que corrieron el inicio. */
     holidayDates: string[]
+  }
+  /**
+   * Presente cuando el bloque CONTINÚA tras el bloque anterior: el plan del
+   * ancla se superponía con el rango REAL del anterior (p.ej. corrió por
+   * feriado) y este bloque arranca el día después de que termina el anterior.
+   * NO es una corrección por feriado.
+   */
+  continuation?: {
+    /** Fin REAL del bloque anterior (este bloque arranca el día siguiente). */
+    previousEndDate: string
   }
 }
 
@@ -192,6 +207,39 @@ export function planVacationBlock(monday: string, holidays: ReadonlySet<string>)
   return plan
 }
 
+/**
+ * Planifica N bloques en orden (anclas lunes). Continuación consecutiva:
+ * si el plan de un ancla se superpone con el rango REAL del bloque anterior
+ * (p.ej. el anterior se corrió por feriado y el ancla siguiente cae dentro),
+ * el bloque arranca el día después de que termina el anterior (start = prev.end + 1,
+ * end = start + 6) y lleva `continuation.previousEndDate`. Sin superposición,
+ * cada bloque es planVacationBlock(anchor) puro.
+ */
+export function planVacationBlocks(anchors: string[], holidays: ReadonlySet<string>): VacationPlan[] {
+  const plans: VacationPlan[] = []
+  anchors.forEach((anchor, index) => {
+    const plan = planVacationBlock(anchor, holidays)
+    const prev = plans[index - 1]
+    // Un MISMO lunes repetido no es intención consecutiva: es la misma semana
+    // (el check de block-overlap la rechaza, como siempre). La continuación
+    // aplica a un ancla NUEVO cuya semana cae dentro del rango REAL del
+    // bloque anterior.
+    if (prev && anchor !== anchors[index - 1] && plan.startDate <= prev.endDate) {
+      const startDate = addDays(prev.endDate, 1)
+      const endDate = addDays(startDate, 6)
+      plans.push({
+        startDate,
+        endDate,
+        reintegrationDate: addDays(endDate, 1),
+        continuation: { previousEndDate: prev.endDate },
+      })
+    } else {
+      plans.push(plan)
+    }
+  })
+  return plans
+}
+
 function error(code: VacationIssueCode, message: string): VacationIssue {
   return { code, message, severity: "error" }
 }
@@ -205,14 +253,19 @@ function blockIssue(index: number, anchor: string, issue: VacationIssue): Vacati
   }
 }
 
-/** Reglas de UN bloque individual: ancla, feriado, mes de inicio. */
+/**
+ * Reglas de UN bloque individual: ancla, feriado, mes de inicio. El plan
+ * FINAL (ya corrido por feriado o por continuación consecutiva) llega como
+ * parámetro: los checks de mes y célula corren sobre el rango REAL del bloque.
+ */
 function validateSingleBlock(
   index: number,
   input: VacationBlockInput,
+  plan: VacationPlan,
   today: string,
   holidays: ReadonlySet<string>,
   cellRanges: VacationRange[],
-): { plan: VacationPlan; issues: VacationIssue[] } {
+): VacationIssue[] {
   const issues: VacationIssue[] = []
 
   // 1. Inicio en el pasado.
@@ -223,11 +276,10 @@ function validateSingleBlock(
   // 2. El inicio tiene que ser un lunes (ancla) o un día corrido por feriado.
   //    - Lunes ancla: siempre válido; si el lunes (o martes) es feriado el
   //      plan se corre solo (VR-2) y se emite un warning de corrección.
-  //    - No-lunes: solo válido si ES el día corrido del plan.
-  const monday = mondayOf(input.startDate)
-  const plan = planVacationBlock(monday, holidays)
+  //    - No-lunes: solo válido si ES el día corrido del plan del ancla.
+  const anchorPlan = planVacationBlock(mondayOf(input.startDate), holidays)
   if (isMonday(input.startDate)) {
-    if (plan.correction) {
+    if (anchorPlan.correction) {
       issues.push(
         blockIssue(
           index,
@@ -235,7 +287,7 @@ function validateSingleBlock(
           {
             code: "holiday-correction",
             message:
-              plan.correction.holidayDates.length > 1
+              anchorPlan.correction.holidayDates.length > 1
                 ? "El lunes y el martes son feriados: el bloque arranca el miércoles."
                 : "El lunes es feriado: el bloque arranca el martes.",
             severity: "warning",
@@ -243,7 +295,7 @@ function validateSingleBlock(
         ),
       )
     }
-  } else if (plan.startDate !== input.startDate) {
+  } else if (anchorPlan.startDate !== input.startDate) {
     issues.push(
       blockIssue(
         index,
@@ -259,7 +311,8 @@ function validateSingleBlock(
   // 3. La semana tiene que tocar ALGÚN mes habilitado (por inicio O por fin):
 //    un bloque que arranca en el último lunes de un mes excluido (30/11/2026,
 //    31/05/2027) termina en el mes habilitado siguiente y es válido. El mes
-//    diferido queda libre (regla del usuario).
+//    diferido queda libre (regla del usuario). Se valida sobre el plan FINAL:
+//    un bloque corrido (feriado o continuación) valida su mes REAL.
   const startMonth = plan.startDate.slice(0, 7)
   const endMonth = plan.endDate.slice(0, 7)
   const startEnabled = ENABLED_MONTHS.includes(startMonth as (typeof ENABLED_MONTHS)[number])
@@ -278,6 +331,7 @@ function validateSingleBlock(
   }
 
   // 4. Solapamiento de célula (pre-check de UX — la DB es el árbitro final).
+  //    Corre sobre el rango REAL del plan final (corrido o continuado).
   const overlap = cellRanges.some((range) => range.start <= plan.endDate && range.end >= plan.startDate)
   if (overlap) {
     issues.push(
@@ -289,13 +343,16 @@ function validateSingleBlock(
     )
   }
 
-  return { plan, issues }
+  return issues
 }
 
 /**
  * Valida una solicitud de vacaciones multi-bloque (nueva o editada). El
  * input es puro: la fecha de hoy se pasa explícitamente para tests
- * deterministas. Cada bloque se valida individualmente y en conjunto.
+ * deterministas. Cada bloque se valida individualmente y en conjunto; los
+ * planes FINALES salen del planificador secuencial (planVacationBlocks):
+ * corrección por feriado + continuación consecutiva cuando un ancla lunes
+ * cae dentro del rango REAL del bloque anterior.
  */
 export function validateVacationRequest(input: {
   blocks: VacationBlockInput[]
@@ -326,11 +383,16 @@ export function validateVacationRequest(input: {
     )
   }
 
-  // 1. Validación individual de cada bloque.
-  const plans = input.blocks.map((block, index) => {
-    const { plan, issues: blockIssues } = validateSingleBlock(index, block, today, input.holidays, input.cellRanges)
-    issues.push(...blockIssues)
-    return plan
+  // 1. Validación individual de cada bloque. Los planes FINALES (corridos por
+  //    feriado o continuados tras el bloque anterior) salen del planificador
+  //    secuencial — la misma fuente que el preview del form — y cada bloque se
+  //    valida contra su rango REAL.
+  const plans = planVacationBlocks(
+    input.blocks.map((block) => block.startDate),
+    input.holidays,
+  )
+  input.blocks.forEach((block, index) => {
+    issues.push(...validateSingleBlock(index, block, plans[index], today, input.holidays, input.cellRanges))
   })
 
   // 2. Sin solapamiento entre bloques del MISMO pedido. Vale la misma regla

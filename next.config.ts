@@ -1,6 +1,16 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // Modo dev detrás de un proxy (Dokploy/Traefik): next dev bloquea por
+  // seguridad los recursos de desarrollo cuando el Origin no es localhost
+  // ("Blocked cross-origin request to Next.js dev resource"). ALLOWED_DEV_ORIGINS
+  // es una lista de HOSTNAMES separada por comas (admite wildcards, p.ej.
+  // "*.sslip.io") que Next permite en dev. Solo aplica en desarrollo.
+  allowedDevOrigins: process.env.ALLOWED_DEV_ORIGINS
+    ? process.env.ALLOWED_DEV_ORIGINS.split(",")
+        .map((origin) => origin.trim())
+        .filter(Boolean)
+    : [],
   experimental: {
     serverActions: {
       // Boards can embed pasted images as base64 data URLs, which easily

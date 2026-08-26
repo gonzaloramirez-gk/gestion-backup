@@ -360,17 +360,19 @@ function EditVacationDialogContent({
       </div>
 
       <AlertDialogFooter className="items-center">
-        <AlertDialogCancel>Volver</AlertDialogCancel>
+        {/* Estado abajo a la IZQUIERDA (mr-auto): los botones quedan a la derecha. */}
         <span
           role="status"
           className={cn(
-            "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium",
-            errorCount === 0 ? "bg-ok-green/10 text-ok-green" : "bg-ok-red/10 text-ok-red",
+            "inline-flex items-center gap-1.5 rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-medium text-muted-foreground sm:mr-auto",
+            errorCount === 0 && "bg-ok-green/10 text-ok-green",
+            errorCount > 0 && "bg-ok-red/10 text-ok-red",
           )}
         >
           <span className={cn("size-1.5 rounded-full bg-current", errorCount > 0 && "animate-pulse")} aria-hidden />
           {statusText}
         </span>
+        <AlertDialogCancel>Volver</AlertDialogCancel>
         <AlertDialogAction onClick={onSave} disabled={!canSave} className="cursor-pointer gap-1.5">
           {isPending ? (
             <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />

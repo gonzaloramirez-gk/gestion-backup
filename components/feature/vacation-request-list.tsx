@@ -1,10 +1,11 @@
 "use client"
 
 /**
- * Mis solicitudes de vacaciones — vista de CONSULTA (estado derivado, motivo
- * de rechazo, camino de aprobación). Puro HISTORIAL: la persona ya no edita
- * ni cancela (decisión con la PM) — los cambios los hace el supervisor desde
- * /vacations (vacation-approvals).
+ * Mis solicitudes de vacaciones — vista de CONSULTA (estado derivado, camino
+ * de aprobación). Puro HISTORIAL: la persona ya no edita ni cancela (decisión
+ * con la PM) — los cambios los hace el supervisor desde /vacations
+ * (vacation-approvals). No hay rechazo: el único resultado no aprobado es
+ * cancelado (los pedidos rechazados legacy se migraron a cancelados, 045).
  */
 import { LuggageIcon } from "lucide-react"
 
@@ -57,12 +58,6 @@ export function VacationRequestList({ requests }: VacationRequestListProps) {
                   status={request.status}
                 />
               </div>
-
-              {request.status === "rejected" && request.rejectionReason ? (
-                <p className="mt-2 rounded-lg bg-ok-red/10 px-2.5 py-1.5 text-xs text-ok-red">
-                  Motivo del rechazo: {request.rejectionReason}
-                </p>
-              ) : null}
             </div>
 
             <VacationStatusBadge status={request.status} className="shrink-0" />

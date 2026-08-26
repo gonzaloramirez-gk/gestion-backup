@@ -6,10 +6,9 @@ import type { VacationRequest, VacationUserConfig, VacationBlockInput } from "@/
 import {
   approveVacationPm,
   approveVacationSupervisor,
+  cancelVacationPm,
   cancelVacationSupervisor,
   editVacationSupervisor,
-  rejectVacationPm,
-  rejectVacationSupervisor,
   requestVacation,
   updateVacationConfig,
 } from "@/lib/services/vacations"
@@ -39,29 +38,16 @@ export async function requestVacationAction(input: RequestVacationInput): Promis
 }
 
 // ---------------------------------------------------------------------------
-// Supervisor de célula — aprobación + edición/cancelación (sin guard de 30
-// días: el supervisor gestiona la célula; el primero que aprueba cuenta, el
-// resto no-op)
+// Supervisor de célula — aprobación + edición/cancelación (sin rechazo: el
+// único resultado no aprobado es CANCELADO; sin guard de 30 días para
+// cancelar: el supervisor gestiona la célula; el primero que aprueba cuenta,
+// el resto no-op)
 // ---------------------------------------------------------------------------
 
 export async function approveVacationAction(requestId: string): Promise<ActionResult<VacationRequest>> {
   const userId = await getCurrentUserId()
   if (!userId) return { ok: false, error: "No autenticado." }
   const result = await runActionResult(() => approveVacationSupervisor(userId, requestId))
-  if (result.ok) {
-    revalidatePath("/vacations")
-    revalidatePath("/mis-tareas/vacaciones")
-  }
-  return result
-}
-
-export async function rejectVacationAction(
-  requestId: string,
-  reason?: string,
-): Promise<ActionResult<VacationRequest>> {
-  const userId = await getCurrentUserId()
-  if (!userId) return { ok: false, error: "No autenticado." }
-  const result = await runActionResult(() => rejectVacationSupervisor(userId, requestId, reason))
   if (result.ok) {
     revalidatePath("/vacations")
     revalidatePath("/mis-tareas/vacaciones")
@@ -95,7 +81,8 @@ export async function editVacationSupervisorAction(
 }
 
 // ---------------------------------------------------------------------------
-// PM — aprobación en el drilldown
+// PM — aprobación + cancelación (sin rechazo: el único resultado no aprobado
+// es CANCELADO; la PM cancela pedidos de cualquier célula, cross-tenant)
 // ---------------------------------------------------------------------------
 
 export async function approveVacationPmAction(requestId: string): Promise<ActionResult<VacationRequest>> {
@@ -109,15 +96,14 @@ export async function approveVacationPmAction(requestId: string): Promise<Action
   return result
 }
 
-export async function rejectVacationPmAction(
-  requestId: string,
-  reason?: string,
-): Promise<ActionResult<VacationRequest>> {
+export async function cancelVacationPmAction(requestId: string): Promise<ActionResult<null>> {
   const userId = await getCurrentUserId()
   if (!userId) return { ok: false, error: "No autenticado." }
-  const result = await runActionResult(() => rejectVacationPm(userId, requestId, reason))
+  const result = await runActionResult(() => cancelVacationPm(userId, requestId).then(() => null))
   if (result.ok) {
     revalidatePath("/pm")
+    revalidatePath("/pm/vacations")
+    revalidatePath("/vacations")
     revalidatePath("/mis-tareas/vacaciones")
   }
   return result

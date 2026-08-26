@@ -199,9 +199,8 @@ export default async function VacacionesPage() {
                   Historial
                 </h4>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  Todas tus solicitudes: aprobadas, en revisión, rechazadas y
-                  canceladas. ¿Cambios de fechas o cancelación? Avisale a tu
-                  supervisor.
+                  Todas tus solicitudes: aprobadas, en revisión y canceladas.
+                  ¿Cambios de fechas o cancelación? Avisale a tu supervisor.
                 </p>
                 <div className="mt-3">
                   <VacationRequestList requests={ownRequests} />

@@ -88,7 +88,7 @@ export function PmVacationsView({ cells, requestsByCell, holidays }: PmVacations
           <div>
             <AppleCardTitle id="pm-vacations-approvals-heading">Solicitudes de la célula</AppleCardTitle>
             <AppleCardDescription>
-              Todas las solicitudes de la célula: aprobá o rechazá las pendientes de tu columna.
+              Todas las solicitudes de la célula: aprobá o cancelá las pendientes de tu columna.
             </AppleCardDescription>
           </div>
         </AppleCardHeader>

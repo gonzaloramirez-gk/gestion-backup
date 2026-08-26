@@ -209,11 +209,15 @@ export function planVacationBlock(monday: string, holidays: ReadonlySet<string>)
 
 /**
  * Planifica N bloques en orden (anclas lunes). Continuación consecutiva:
- * si el plan de un ancla se superpone con el rango REAL del bloque anterior
- * (p.ej. el anterior se corrió por feriado y el ancla siguiente cae dentro),
- * el bloque arranca el día después de que termina el anterior (start = prev.end + 1,
- * end = start + 6) y lleva `continuation.previousEndDate`. Sin superposición,
- * cada bloque es planVacationBlock(anchor) puro.
+ * si el plan de un ancla SE SOLAPA de verdad con el rango REAL del bloque
+ * anterior (overlap en ambos sentidos — p.ej. el anterior se corrió por
+ * feriado y el ancla siguiente cae dentro), el bloque arranca el día después
+ * de que termina el anterior (start = prev.end + 1, end = start + 6) y lleva
+ * `continuation.previousEndDate`. Sin superposición, cada bloque es
+ * planVacationBlock(anchor) puro. Una semana ANTERIOR a la del bloque previo
+ * NO se corre: pedir primero el lunes 30/08 y después el lunes 23/08 deja los
+ * dos pedidos como fueron elegidos (el one-sided check los apilaba en
+ * septiembre).
  */
 export function planVacationBlocks(anchors: string[], holidays: ReadonlySet<string>): VacationPlan[] {
   const plans: VacationPlan[] = []
@@ -222,9 +226,10 @@ export function planVacationBlocks(anchors: string[], holidays: ReadonlySet<stri
     const prev = plans[index - 1]
     // Un MISMO lunes repetido no es intención consecutiva: es la misma semana
     // (el check de block-overlap la rechaza, como siempre). La continuación
-    // aplica a un ancla NUEVO cuya semana cae dentro del rango REAL del
-    // bloque anterior.
-    if (prev && anchor !== anchors[index - 1] && plan.startDate <= prev.endDate) {
+    // aplica a un ancla NUEVO cuya semana SOLAPA el rango REAL del bloque
+    // anterior — overlap bilateral, no basta con "arranca antes del fin del
+    // anterior" (eso apilaba semanas anteriores al bloque previo).
+    if (prev && anchor !== anchors[index - 1] && plan.startDate <= prev.endDate && prev.startDate <= plan.endDate) {
       const startDate = addDays(prev.endDate, 1)
       const endDate = addDays(startDate, 6)
       plans.push({

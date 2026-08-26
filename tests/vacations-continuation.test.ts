@@ -92,6 +92,24 @@ describe("Continuación consecutiva tras corrimiento por feriado", () => {
     assert.equal(result.plans[1].continuation, undefined)
   })
 
+  it("ancla ANTERIOR al bloque previo no se corre (overlap bilateral): 30/08 + 23/08 quedan como elegidos", () => {
+    // Bloque 1: lunes 30/08/2027 → 05/09. Bloque 2: lunes 23/08 → 29/08.
+    // El one-sided check corría el bloque 2 a septiembre ("mes no habilitado").
+    const result = validate({
+      blocks: [{ startDate: "2027-08-30" }, { startDate: "2027-08-23" }],
+      holidays: new Set<string>(),
+    })
+    assert.equal(result.ok, true)
+    assert.equal(result.plans[0].startDate, "2027-08-30")
+    assert.equal(result.plans[0].endDate, "2027-09-05")
+    assert.equal(result.plans[0].continuation, undefined)
+    assert.equal(result.plans[1].startDate, "2027-08-23")
+    assert.equal(result.plans[1].endDate, "2027-08-29")
+    assert.equal(result.plans[1].continuation, undefined)
+    assert.ok(!codes(result).includes("block-overlap"))
+    assert.ok(!codes(result).includes("not-enabled-month"))
+  })
+
   it("cadena de tres: 10..16 → 17..23 → 24..30 (el tercero también continúa)", () => {
     const result = validate({
       blocks: [{ startDate: "2027-02-08" }, { startDate: "2027-02-15" }, { startDate: "2027-02-22" }],

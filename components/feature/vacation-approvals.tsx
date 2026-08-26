@@ -6,14 +6,21 @@
  * las dos aprobaciones (supervisor + PM) para que el supervisor sepa si falta
  * la PM.
  *
+ * EL RECHAZO FUE ELIMINADO como resultado (decisión con la PM): el único
+ * resultado no aprobado es CANCELADO — libera las semanas de la célula y no
+ * cuenta contra el máximo del usuario (la migración 045 convirtió los
+ * rechazados existentes). Por eso los únicos controles son Aprobar (la
+ * columna de cada rol) y Cancelar (ambos roles, sobre pedidos vivos).
+ *
  * layout="pending" (default): SOLO los pendientes en lista vertical (el PM
- * drilldown usa variant="pm" + pending). layout="all" (supervisor, /vacations):
- * TODAS las solicitudes (pendientes + decididas) en grilla de 2 columnas, con
- * badge de estado, motivo de rechazo y los controles de aprobación SOLO para
- * lo que sigue pendiente del supervisor. ADEMÁS, en pending/approved, el
- * supervisor puede EDITAR o CANCELAR el pedido (la persona ya no — los cambios
- * los hace el supervisor, decisión con la PM): editar resetea ambas
- * aprobaciones a pending (re-aprobación); cancelar libera las semanas. El
+ * drilldown usa variant="pm" + pending). layout="all" (supervisor /vacations
+ * y PM /pm/vacations): TODAS las solicitudes agrupadas SIEMPRE por miembro —
+ * grupos en orden alfabético (es); dentro de cada grupo pending → approved →
+ * rejected (legacy) → cancelled, y por fecha de creación descendente — en
+ * grilla de 2 columnas, con badge de estado y los controles de aprobación
+ * SOLO para lo que sigue pendiente de la columna de cada rol. ADEMÁS, en
+ * pending/approved, el SUPERVISOR puede EDITAR el pedido (resetea ambas
+ * aprobaciones a pending — re-aprobación); cancelar libera las semanas. El
  * dialog de edición (layout="all") usa un calendario shadcn DESPLEGABLE por
  * semana (solo lunes, ventana oct-2026..ago-2027, ≥30 días) y valida EN VIVO
  * con el MISMO rules engine que el server (validateVacationRequest +
@@ -22,7 +29,7 @@
  */
 import { useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
-import { CalendarDaysIcon, CheckIcon, ChevronDownIcon, Loader2Icon, PencilIcon, TriangleAlertIcon, XCircleIcon, XIcon } from "lucide-react"
+import { CalendarDaysIcon, CheckIcon, ChevronDownIcon, Loader2Icon, PencilIcon, TriangleAlertIcon, XCircleIcon } from "lucide-react"
 import { es } from "date-fns/locale"
 import { toast } from "sonner"
 
@@ -39,24 +46,23 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Calendar } from "@/components/ui/calendar"
-import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { VacationApprovalPath } from "@/components/feature/vacation-approval-path"
 import { VacationStatusBadge } from "@/components/feature/vacation-status"
 import {
   approveVacationAction,
   approveVacationPmAction,
+  cancelVacationPmAction,
   cancelVacationSupervisorAction,
   editVacationSupervisorAction,
-  rejectVacationAction,
-  rejectVacationPmAction,
 } from "@/lib/actions/vacations"
 import type { VacationRequest, VacationUserConfig } from "@/lib/services/vacations"
 import { isoDate, todayISO } from "@/lib/domain/date"
 import {
   canEditOrCancel,
-  EXCLUDED_MONTHS,
+  isWeekEnabled,
   mondayOf,
+  planVacationBlock,
   planVacationBlocks,
   shortDate,
   validateVacationRequest,
@@ -81,7 +87,7 @@ function anchorDatesOf(request: VacationRequest): string[] {
   return request.blocks.map((block) => mondayOf(block.startDate))
 }
 
-/** Prioridad de orden en layout="all": pending → approved → rejected → cancelled. */
+/** Prioridad de orden en layout="all": pending → approved → rejected (legacy) → cancelled. */
 const STATUS_PRIORITY: Record<VacationRequest["status"], number> = {
   pending: 0,
   approved: 1,
@@ -209,13 +215,27 @@ function EditVacationDialogContent({
     return new Date(y, m - 1, d)
   })
   /** Día deshabilitado (true = no seleccionable): TODO excepto lunes ancla,
-   *  dentro de la ventana, en mes habilitado y ≥30 días de hoy. */
+   *  dentro de la ventana, en mes habilitado y ≥30 días de hoy. Además, un
+   *  lunes YA ASIGNADO a un bloque del pedido no se puede volver a elegir —
+   *  igual que el flujo del usuario no deja tocar una semana ya pedida — y
+   *  una semana ocupada por OTRO miembro de la célula tampoco (mismo rango
+   *  del engine: plan corregido por feriado vs exclEnd del otro pedido). La
+   *  validación en vivo sigue como red de seguridad.
+   */
   function isDayDisabled(date: Date): boolean {
     const iso = isoDate(date)
+    if (anchors.includes(iso)) return true // ya asignado a otro bloque
     if (iso < "2026-10-01" || iso > "2027-08-31") return true
-    const month = iso.slice(0, 7)
-    if ((EXCLUDED_MONTHS as readonly string[]).includes(month)) return true
+    // La semana vale si TOCA un mes habilitado por inicio O por fin: los
+    // últimos lunes de meses excluidos (30/11/2026, 31/05/2027) y los bloques
+    // que arrancan en habilitado y terminan en excluido (26/04 → 02/05) SÍ
+    // son válidos (isWeekEnabled aplica la regla real del engine).
+    if (!isWeekEnabled(iso, holidaysSet)) return true
     if (date.getDay() !== 1) return true // solo lunes ancla
+    // Semana ocupada por la célula (otros miembros) → no seleccionable.
+    const plan = planVacationBlock(iso, holidaysSet)
+    const occupied = cellRanges.some((range) => range.start <= plan.endDate && range.end >= plan.startDate)
+    if (occupied) return true
     return !canEditOrCancel(todayValue, iso) // ≥ 30 días de anticipación
   }
 
@@ -274,8 +294,25 @@ function EditVacationDialogContent({
                     disabled={isDayDisabled}
                     startMonth={minDate}
                     endMonth={maxDate}
-                    modifiers={{ holiday: holidayDates }}
-                    modifiersClassNames={{ holiday: "text-ok-red font-semibold" }}
+                    modifiers={{
+                      holiday: holidayDates,
+                      // Rango REAL del bloque (corrido por feriado/continuación):
+                      // los días que ocupa la vacación se pintan de verde claro,
+                      // como el calendario del usuario.
+                      selectedWeek: (date) =>
+                        Boolean(plan && isoDate(date) >= plan.startDate && isoDate(date) <= plan.endDate),
+                      // Hover suave verde SOLO en días habilitados.
+                      hoverable: (date) => !isDayDisabled(date),
+                    }}
+                    modifiersClassNames={{
+                      holiday: "text-ok-red font-semibold",
+                      // Día seleccionado: simple — borde verde + fondo claro +
+                      // número verde (nada del primary oscuro del tema). El
+                      // !important va como SUFIJO (sintaxis Tailwind v4).
+                      selected: "border! border-ok-green! bg-ok-green/10! text-ok-green!",
+                      selectedWeek: "bg-ok-green/10 text-ok-green",
+                      hoverable: "hover:bg-ok-green/10! hover:text-ok-green!",
+                    }}
                   />
                 </PopoverContent>
               </Popover>
@@ -370,7 +407,6 @@ export function VacationApprovals({
 }: VacationApprovalsProps) {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
-  const [reasonByRequest, setReasonByRequest] = useState<Record<string, string>>({})
   const [editOpenByRequest, setEditOpenByRequest] = useState<Record<string, boolean>>({})
   const [datesByRequest, setDatesByRequest] = useState<Record<string, string[]>>({})
   const [editErrorByRequest, setEditErrorByRequest] = useState<Record<string, string>>({})
@@ -389,19 +425,6 @@ export function VacationApprovals({
             ? "Aprobación de PM registrada."
             : "Solicitud aprobada (si la PM ya aprobó, queda aprobada del todo).",
         )
-        router.refresh()
-      } else {
-        toast.error(result.error)
-      }
-    })
-  }
-
-  function reject(requestId: string) {
-    const reason = reasonByRequest[requestId]?.trim() || undefined
-    startTransition(async () => {
-      const result = isPm ? await rejectVacationPmAction(requestId, reason) : await rejectVacationAction(requestId, reason)
-      if (result.ok) {
-        toast.success("Solicitud rechazada.")
         router.refresh()
       } else {
         toast.error(result.error)
@@ -446,9 +469,13 @@ export function VacationApprovals({
     setDatesByRequest((prev) => ({ ...prev, [request.id]: [...current, ""] }))
   }
 
-  function cancelSupervisor(request: VacationRequest) {
+  // La cancelación es de AMBOS roles: el supervisor usa su acción de célula y
+  // la PM la suya (cross-tenant) — el resultado es el mismo: libera semanas.
+  const cancel = isPm ? cancelVacationPmAction : cancelVacationSupervisorAction
+
+  function cancelRequest(request: VacationRequest) {
     startTransition(async () => {
-      const result = await cancelVacationSupervisorAction(request.id)
+      const result = await cancel(request.id)
       if (result.ok) {
         toast.success("Solicitud cancelada.")
         router.refresh()
@@ -481,8 +508,9 @@ export function VacationApprovals({
     })
   }
 
-  // Grilla completa (solo vista supervisor): TODAS las solicitudes, ordenadas
-  // por estado (pendientes primero) y luego por fecha de creación descendente.
+  // Grilla completa (layout="all"): TODAS las solicitudes, agrupadas SIEMPRE
+  // por miembro. Dentro de cada grupo: orden por estado (pendientes primero)
+  // y luego por fecha de creación descendente; los grupos en orden alfabético.
   if (layout === "all") {
     const sorted = [...requests].sort((a, b) => {
       const byPriority = STATUS_PRIORITY[a.status] - STATUS_PRIORITY[b.status]
@@ -498,159 +526,167 @@ export function VacationApprovals({
       )
     }
 
+    // Agrupa por nombre de miembro (los miembros eliminados van a su propio
+    // grupo "Miembro eliminado"); los grupos se ordenan alfabéticamente (es).
+    const groups = new Map<string, VacationRequest[]>()
+    for (const request of sorted) {
+      const name = request.memberName ?? "Miembro eliminado"
+      const list = groups.get(name)
+      if (list) list.push(request)
+      else groups.set(name, [request])
+    }
+    const groupNames = [...groups.keys()].sort((a, b) => a.localeCompare(b, "es"))
+
     return (
-      <div className="grid gap-3 sm:grid-cols-2">
-        {sorted.map((request) => {
-          // Cada rol decide SOLO lo que sigue pendiente de su columna:
-          // el supervisor la suya, la PM la suya (layout="all" es compartido).
-          const actionable =
-            request.status === "pending" &&
-            !request.cancelledAt &&
-            (isPm ? request.statusPm === "pending" : request.statusSupervisor === "pending")
-          // Solo el SUPERVISOR edita/cancela pedidos vivos (no rechazados ni
-          // cancelados); la PM en layout="all" solo aprueba/rechaza su columna.
-          const manageable = variant === "supervisor" && (request.status === "pending" || request.status === "approved")
+      <div className="grid items-start gap-3 sm:grid-cols-2">
+        {groupNames.map((name) => {
+          const group = groups.get(name)!
           return (
-            <article key={request.id} className="rounded-xl ring-1 ring-foreground/5 p-3">
+            <div key={name} className="rounded-xl p-3 ring-1 ring-foreground/5">
+              {/* Header de la card = el MIEMBRO; sus pedidos viven adentro. */}
               <div className="flex flex-wrap items-center gap-2">
-                <p className="text-sm font-semibold text-foreground">{request.memberName ?? "Miembro eliminado"}</p>
+                <p className="text-sm font-semibold text-foreground">{name}</p>
                 <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-[11px] text-muted-foreground">
-                  {request.blocks.length} {request.blocks.length === 1 ? "bloque" : "bloques"}
+                  {group.length} {group.length === 1 ? "pedido" : "pedidos"}
                 </span>
-                <VacationStatusBadge status={request.status} className="ml-auto shrink-0" />
               </div>
-              <ul className="mt-1 space-y-1">
-                {request.blocks.map((block, index) => (
-                  <li key={block.startDate} className="text-sm text-muted-foreground">
-                    {request.blocks.length > 1 ? `Bloque ${index + 1}: ` : ""}
-                    <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-xs text-foreground">
-                      {formatShort(block.startDate)} → {formatShort(block.endDate)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              <div className="mt-1 text-xs text-muted-foreground">
-                <VacationApprovalPath
-                  statusSupervisor={request.statusSupervisor}
-                  statusPm={request.statusPm}
-                  status={request.status}
-                />
-              </div>
-
-              {request.status === "rejected" && request.rejectionReason ? (
-                <p className="mt-2 rounded-lg bg-ok-red/10 px-2.5 py-1.5 text-xs text-ok-red">
-                  Motivo del rechazo: {request.rejectionReason}
-                </p>
-              ) : null}
-
-              {actionable ? (
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <Input
-                    type="text"
-                    placeholder="Motivo del rechazo (opcional)"
-                    value={reasonByRequest[request.id] ?? ""}
-                    onChange={(event) => setReasonByRequest((prev) => ({ ...prev, [request.id]: event.target.value }))}
-                    className="h-8 w-full max-w-64 text-xs"
-                    aria-label={`Motivo de rechazo para ${request.memberName ?? "el miembro"}`}
-                  />
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="cursor-pointer gap-1.5"
-                    disabled={isPending}
-                    onClick={() => approve(request.id)}
-                  >
-                    {isPending ? <Loader2Icon className="size-3.5 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden /> : <CheckIcon className="size-3.5" aria-hidden />}
-                    Aprobar
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="cursor-pointer gap-1.5 text-destructive"
-                    disabled={isPending}
-                    onClick={() => reject(request.id)}
-                  >
-                    <XIcon className="size-3.5" aria-hidden />
-                    Rechazar
-                  </Button>
-                </div>
-              ) : null}
-
-              {manageable ? (
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <AlertDialog
-                    open={!!editOpenByRequest[request.id]}
-                    onOpenChange={(open) => (open ? openEdit(request) : closeEdit(request.id))}
-                  >
-                    <AlertDialogTrigger
-                      render={
-                        <Button type="button" variant="outline" size="sm" className="cursor-pointer gap-1.5">
-                          <PencilIcon className="size-3.5" aria-hidden />
-                          Editar
-                        </Button>
-                      }
-                    />
-                    <AlertDialogContent>
-                      <EditVacationDialogContent
-                        request={request}
-                        requests={requests}
-                        dates={datesByRequest[request.id] ?? anchorDatesOf(request)}
-                        isPending={isPending}
-                        editError={editErrorByRequest[request.id] ?? ""}
-                        holidays={holidays}
-                        today={today}
-                        configsByMemberId={configsByMemberId}
-                        maxBlocks={configsByMemberId?.[request.memberId]?.maxBlocks ?? 2}
-                        onChangeDate={(index, value) => changeDate(request, index, value)}
-                        onRemoveBlock={(index) => removeBlock(request, index)}
-                        onAddBlock={() => addBlock(request)}
-                        onSave={() => saveEdit(request)}
-                      />
-                    </AlertDialogContent>
-                  </AlertDialog>
-
-                  <AlertDialog>
-                    <AlertDialogTrigger
-                      render={
-                        <Button type="button" variant="ghost" size="sm" className="cursor-pointer gap-1.5 text-destructive">
-                          <XCircleIcon className="size-3.5" aria-hidden />
-                          Cancelar
-                        </Button>
-                      }
-                    />
-                    <AlertDialogContent>
-                      <AlertDialogHeader>
-                        <AlertDialogTitle>¿Cancelar la solicitud?</AlertDialogTitle>
-                        <AlertDialogDescription>
-                          Se cancelan las semanas{" "}
-                          {request.blocks.map((block, index) => (
-                            <span key={block.startDate}>
-                              {index > 0 ? " y " : ""}
-                              del {formatShort(block.startDate)} al {formatShort(block.endDate)}
+              <div className="mt-2 divide-y divide-foreground/5">
+                {group.map((request) => {
+                  // Cada rol decide SOLO lo que sigue pendiente de su columna:
+                  // el supervisor la suya, la PM la suya (layout="all" es compartido).
+                  const actionable =
+                    request.status === "pending" &&
+                    !request.cancelledAt &&
+                    (isPm ? request.statusPm === "pending" : request.statusSupervisor === "pending")
+                  // Solo el SUPERVISOR EDITA pedidos vivos (pending/approved);
+                  // CANCELAR está disponible para AMBOS roles (la PM también
+                  // cancela pedidos de cualquier célula; el rechazo se eliminó).
+                  const editable =
+                    variant === "supervisor" && (request.status === "pending" || request.status === "approved")
+                  const cancellable = request.status === "pending" || request.status === "approved"
+                  return (
+                    <div key={request.id} className="py-2.5 first:pt-0.5 last:pb-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-[11px] text-muted-foreground">
+                          {request.blocks.length} {request.blocks.length === 1 ? "bloque" : "bloques"}
+                        </span>
+                        <VacationStatusBadge status={request.status} className="ml-auto shrink-0" />
+                      </div>
+                      <ul className="mt-1 space-y-1">
+                        {request.blocks.map((block, index) => (
+                          <li key={block.startDate} className="text-sm text-muted-foreground">
+                            {request.blocks.length > 1 ? `Bloque ${index + 1}: ` : ""}
+                            <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-xs text-foreground">
+                              {formatShort(block.startDate)} → {formatShort(block.endDate)}
                             </span>
-                          ))}
-                          . Libera las semanas para el resto de la célula.
-                        </AlertDialogDescription>
-                      </AlertDialogHeader>
-                      <AlertDialogFooter>
-                        <AlertDialogCancel>Volver</AlertDialogCancel>
-                        <AlertDialogAction
-                          onClick={() => cancelSupervisor(request)}
-                          disabled={isPending}
-                          className="cursor-pointer gap-1.5 bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                        >
-                          {isPending ? (
-                            <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="mt-1 text-xs text-muted-foreground">
+                        <VacationApprovalPath
+                          statusSupervisor={request.statusSupervisor}
+                          statusPm={request.statusPm}
+                          status={request.status}
+                        />
+                      </div>
+
+                      {actionable ? (
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="cursor-pointer gap-1.5"
+                            disabled={isPending}
+                            onClick={() => approve(request.id)}
+                          >
+                            {isPending ? <Loader2Icon className="size-3.5 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden /> : <CheckIcon className="size-3.5" aria-hidden />}
+                            Aprobar
+                          </Button>
+                        </div>
+                      ) : null}
+
+                      {editable || cancellable ? (
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          {editable ? (
+                            <AlertDialog
+                              open={!!editOpenByRequest[request.id]}
+                              onOpenChange={(open) => (open ? openEdit(request) : closeEdit(request.id))}
+                            >
+                              <AlertDialogTrigger
+                                render={
+                                  <Button type="button" variant="outline" size="sm" className="cursor-pointer gap-1.5">
+                                    <PencilIcon className="size-3.5" aria-hidden />
+                                    Editar
+                                  </Button>
+                                }
+                              />
+                              <AlertDialogContent>
+                                <EditVacationDialogContent
+                                  request={request}
+                                  requests={requests}
+                                  dates={datesByRequest[request.id] ?? anchorDatesOf(request)}
+                                  isPending={isPending}
+                                  editError={editErrorByRequest[request.id] ?? ""}
+                                  holidays={holidays}
+                                  today={today}
+                                  configsByMemberId={configsByMemberId}
+                                  maxBlocks={configsByMemberId?.[request.memberId]?.maxBlocks ?? 2}
+                                  onChangeDate={(index, value) => changeDate(request, index, value)}
+                                  onRemoveBlock={(index) => removeBlock(request, index)}
+                                  onAddBlock={() => addBlock(request)}
+                                  onSave={() => saveEdit(request)}
+                                />
+                              </AlertDialogContent>
+                            </AlertDialog>
                           ) : null}
-                          Cancelar solicitud
-                        </AlertDialogAction>
-                      </AlertDialogFooter>
-                    </AlertDialogContent>
-                  </AlertDialog>
-                </div>
-              ) : null}
-            </article>
+
+                          {cancellable ? (
+                            <AlertDialog>
+                              <AlertDialogTrigger
+                                render={
+                                  <Button type="button" variant="ghost" size="sm" className="cursor-pointer gap-1.5 text-destructive">
+                                    <XCircleIcon className="size-3.5" aria-hidden />
+                                    Cancelar
+                                  </Button>
+                                }
+                              />
+                              <AlertDialogContent>
+                                <AlertDialogHeader>
+                                  <AlertDialogTitle>¿Cancelar la solicitud?</AlertDialogTitle>
+                                  <AlertDialogDescription>
+                                    Se cancelan las semanas{" "}
+                                    {request.blocks.map((block, index) => (
+                                      <span key={block.startDate}>
+                                        {index > 0 ? " y " : ""}
+                                        del {formatShort(block.startDate)} al {formatShort(block.endDate)}
+                                      </span>
+                                    ))}
+                                    . Libera las semanas para el resto de la célula.
+                                  </AlertDialogDescription>
+                                </AlertDialogHeader>
+                                <AlertDialogFooter>
+                                  <AlertDialogCancel>Volver</AlertDialogCancel>
+                                  <AlertDialogAction
+                                    onClick={() => cancelRequest(request)}
+                                    disabled={isPending}
+                                    className="cursor-pointer gap-1.5 bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                                  >
+                                    {isPending ? (
+                                      <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+                                    ) : null}
+                                    Cancelar solicitud
+                                  </AlertDialogAction>
+                                </AlertDialogFooter>
+                              </AlertDialogContent>
+                            </AlertDialog>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
           )
         })}
       </div>
@@ -694,14 +730,6 @@ export function VacationApprovals({
           </div>
 
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <Input
-              type="text"
-              placeholder="Motivo del rechazo (opcional)"
-              value={reasonByRequest[request.id] ?? ""}
-              onChange={(event) => setReasonByRequest((prev) => ({ ...prev, [request.id]: event.target.value }))}
-              className="h-8 w-full max-w-64 text-xs"
-              aria-label={`Motivo de rechazo para ${request.memberName ?? "el miembro"}`}
-            />
             <Button
               type="button"
               size="sm"
@@ -712,17 +740,44 @@ export function VacationApprovals({
               {isPending ? <Loader2Icon className="size-3.5 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden /> : <CheckIcon className="size-3.5" aria-hidden />}
               Aprobar
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="cursor-pointer gap-1.5 text-destructive"
-              disabled={isPending}
-              onClick={() => reject(request.id)}
-            >
-              <XIcon className="size-3.5" aria-hidden />
-              Rechazar
-            </Button>
+            <AlertDialog>
+              <AlertDialogTrigger
+                render={
+                  <Button type="button" variant="ghost" size="sm" className="cursor-pointer gap-1.5 text-destructive">
+                    <XCircleIcon className="size-3.5" aria-hidden />
+                    Cancelar
+                  </Button>
+                }
+              />
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>¿Cancelar la solicitud?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    Se cancelan las semanas{" "}
+                    {request.blocks.map((block, index) => (
+                      <span key={block.startDate}>
+                        {index > 0 ? " y " : ""}
+                        del {formatShort(block.startDate)} al {formatShort(block.endDate)}
+                      </span>
+                    ))}
+                    . Libera las semanas para el resto de la célula.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Volver</AlertDialogCancel>
+                  <AlertDialogAction
+                    onClick={() => cancelRequest(request)}
+                    disabled={isPending}
+                    className="cursor-pointer gap-1.5 bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                  >
+                    {isPending ? (
+                      <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+                    ) : null}
+                    Cancelar solicitud
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
           </div>
         </li>
       ))}

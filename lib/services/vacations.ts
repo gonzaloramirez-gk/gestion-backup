@@ -5,13 +5,16 @@
  *   rules engine valida SIEMPRE server-side y el guard de 30 días PER-BLOQUE
  *   (VR-9, todayISO ART) sigue vigente en su camino (editVacation/
  *   cancelVacation, usados por tests/regresión).
- * - Supervisor de célula: approve/reject — el primero cuenta, el resto no-op
- *   (VR-7); autorización por users.celula === request.celula (D9), con
- *   fallback al owner del member cuando la célula es NULL (caso legacy).
- *   ADEMÁS edita/cancela pedidos (el supervisor gestiona la célula): la
- *   cancelación SIN guard de 30 días; la edición SÍ (guard sobre las fechas
- *   nuevas).
- * - PM: approve/reject con role check (requirePm en la action).
+ * - Supervisor de célula: approve/cancel — el primero que aprueba cuenta, el
+ *   resto no-op (VR-7); autorización por users.celula === request.celula
+ *   (D9), con fallback al owner del member cuando la célula es NULL (caso
+ *   legacy). ADEMÁS edita/cancela pedidos (el supervisor gestiona la célula):
+ *   la cancelación SIN guard de 30 días; la edición SÍ (guard sobre las
+ *   fechas nuevas).
+ * - PM: approve/cancel con role check (requirePm en la action). El RECHAZO
+ *   fue ELIMINADO como resultado (decisión con la PM): el único resultado no
+ *   aprobado es CANCELADO — libera las semanas y no cuenta contra el máximo
+ *   del usuario (migración 045 convirtió los rechazados existentes).
  * - La race condition de célula la resuelve el repo (INSERT condicional sobre
  *   TODOS los bloques en transaction "write"); acá solo está el pre-check de
  *   UX (D6).
@@ -259,6 +262,25 @@ export async function cancelVacationSupervisor(userId: string, requestId: string
 }
 
 /**
+ * Cancelación por la PM (cross-tenant): la PM también puede cancelar un
+ * pedido de cualquier célula — libera las semanas de la célula y no cuenta
+ * contra el máximo del usuario. Idempotente: un pedido ya cancelado no
+ * vuelve a tocarse. SIN guard de 30 días como el supervisor (la gestión la
+ * hace cualquiera de los dos roles).
+ */
+export async function cancelVacationPm(userId: string, requestId: string): Promise<void> {
+  const user = await getUserById(userId)
+  if (!user || user.role !== "pm") throw new Error("No autorizado.")
+
+  const request = await getVacationRequest(requestId)
+  if (!request) throw new Error("Solicitud no encontrada.")
+  if (request.cancelledAt) return // idempotente
+
+  const cancelled = await cancelRepo(requestId)
+  if (!cancelled) throw new Error("Solicitud no encontrada.")
+}
+
+/**
  * Edición por el SUPERVISOR de la célula (D9): reemplaza los bloques y
  * resetea AMBAS aprobaciones a pending (re-aprobación). Guard de 30 días
  * sobre las fechas NUEVAS (ninguna puede empezar a menos de 30 días de hoy —
@@ -367,6 +389,8 @@ export async function approveVacationSupervisor(userId: string, requestId: strin
   return updated
 }
 
+// Ya no hay UI que lo use — el rechazo fue reemplazado por cancelación
+// (migración 045); se mantiene por compatibilidad/tests.
 export async function rejectVacationSupervisor(
   userId: string,
   requestId: string,
@@ -418,6 +442,8 @@ export async function approveVacationPm(userId: string, requestId: string): Prom
   return updated
 }
 
+// Ya no hay UI que lo use — el rechazo fue reemplazado por cancelación
+// (migración 045); se mantiene por compatibilidad/tests.
 export async function rejectVacationPm(userId: string, requestId: string, reason?: string): Promise<VacationRequest> {
   const user = await getUserById(userId)
   if (!user || user.role !== "pm") throw new Error("No autorizado.")

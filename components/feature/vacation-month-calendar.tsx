@@ -174,6 +174,30 @@ export function VacationMonthCalendar({
   const selectedSet = useMemo(() => new Set(selectedMondays), [selectedMondays])
 
   /**
+   * Atajo "Ver próxima" (solo lectura — vistas supervisor/PM): el bloque no
+   * cancelado con el día relevante más cercano a hoy (futuro, o en curso).
+   * Navega directo al mes que importa sin recorrer meses uno por uno.
+   */
+  const nextVacationMonth = useMemo(() => {
+    if (!readOnly) return undefined
+    const today = todayISO()
+    let bestDay: string | undefined
+    for (const request of cellRequests) {
+      if (request.status === "cancelled") continue
+      for (const block of request.blocks) {
+        if ((block.exclEnd ?? block.endDate) < today) continue
+        // En curso → hoy; futura → su inicio.
+        const relevant = block.startDate > today ? block.startDate : today
+        if (!bestDay || relevant < bestDay) bestDay = relevant
+      }
+    }
+    return bestDay?.slice(0, 7)
+  }, [cellRequests, readOnly])
+  const showNextShortcut = Boolean(
+    nextVacationMonth && navMonths.includes(nextVacationMonth as (typeof navMonths)[number]) && ym !== nextVacationMonth,
+  )
+
+  /**
    * Plan final por ancla, SECUENCIAL (planVacationBlocks): el corrimiento por
    * feriado y la continuación consecutiva se resuelven en orden — si el plan
    * de un ancla cae dentro del rango REAL del bloque anterior, arranca el día
@@ -342,7 +366,17 @@ export function VacationMonthCalendar({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-base font-semibold text-foreground capitalize">{monthLabel(ym)}</p>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
+          {showNextShortcut ? (
+            <button
+              type="button"
+              onClick={() => setMonthIndex(navMonths.indexOf(nextVacationMonth! as (typeof navMonths)[number]))}
+              className="cursor-pointer rounded-full bg-ok-green/10 px-2.5 py-1 text-xs font-medium text-ok-green transition-colors hover:bg-ok-green/20 focus-visible:ring-2 focus-visible:ring-ring/50"
+              aria-label="Ir al mes de la próxima vacación de la célula"
+            >
+              Ver próxima
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => setMonthIndex((index) => Math.max(0, index - 1))}

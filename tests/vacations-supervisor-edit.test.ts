@@ -19,6 +19,9 @@
  *   8. Supervisor de OTRA célula no puede editar ("No autorizado.").
  *   9. Regresión: editVacation/cancelVacation de la persona SIGUEN con el
  *      guard de 30 días (VR-9 se mantiene en el camino de la persona).
+ *  10. cancelVacationPm (política sin rechazo, decisión con la PM): la PM
+ *      cancela pedidos de CUALQUIER célula (cross-tenant, idempotente) y un
+ *      supervisor no puede usar la acción de PM ("No autorizado.").
  *
  * Patrón vacations-approval.test.ts: UN solo boot de DB + wipe con retry BUSY
  * entre tests (evita el kill del entorno bajo carga paralela).
@@ -33,6 +36,7 @@ import {
   approveVacationPm,
   approveVacationSupervisor,
   cancelVacation,
+  cancelVacationPm,
   cancelVacationSupervisor,
   editVacation,
   editVacationSupervisor,
@@ -352,6 +356,41 @@ describe("editVacationSupervisor — el supervisor edita pedidos de su célula",
     assert.equal(updated.blocks[1].startDate, "2027-02-17")
     assert.equal(updated.blocks[1].endDate, "2027-02-23")
     assert.equal(updated.status, "pending") // re-aprobación
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Cancelación por la PM (política sin rechazo, decisión con la PM)
+// ---------------------------------------------------------------------------
+
+describe("cancelVacationPm — la PM cancela pedidos de cualquier célula (cross-tenant)", () => {
+  it("cancela un pedido de cualquier célula → status cancelled; idempotente", async () => {
+    await seedCell("Celula A", ["member-1"])
+    const { id } = await seedRequest()
+
+    await cancelVacationPm("user-admin", id)
+
+    const persisted = await getVacationRequest(id)
+    assert.equal(persisted?.status, "cancelled")
+    assert.ok(persisted?.cancelledAt)
+
+    // Idempotente: la segunda cancelación no cambia nada (sin throw).
+    await cancelVacationPm("user-admin", id)
+    const after = await getVacationRequest(id)
+    assert.equal(after?.status, "cancelled")
+  })
+
+  it("rechaza a un supervisor (No autorizado) y nada cambia", async () => {
+    await seedCell("Celula A", ["member-1"])
+    const { id } = await seedRequest()
+
+    await assert.rejects(
+      () => cancelVacationPm("user-gonza", id),
+      /No autorizado/,
+    )
+    const persisted = await getVacationRequest(id)
+    assert.equal(persisted?.status, "pending")
+    assert.equal(persisted?.cancelledAt, null)
   })
 })
 

@@ -1,7 +1,7 @@
 import { after } from "next/server"
 import { cookies } from "next/headers"
 import { NextResponse, type NextRequest } from "next/server"
-import { getAppUrl } from "@/lib/app-url"
+
 import { handleOAuthCallback, OAuthRejectedError, StateMismatchError } from "@/lib/services/google-auth"
 import { refreshMeetingsForPerson } from "@/lib/services/google-meetings"
 import { detectLocationChange, detectLoginSignals } from "@/lib/services/notifications"
@@ -114,8 +114,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   })
 
   // Set the session cookie ON the redirect response — guaranteed delivery.
-  // Detrás de un proxy (Dokploy/Traefik) el Host puede no ser el público.
-  const response = NextResponse.redirect(new URL("/mis-tareas", getAppUrl() ?? request.url), 303)
+  const response = NextResponse.redirect(new URL("/mis-tareas", request.url), 303)
   response.cookies.set(PERSON_SESSION_COOKIE, session.token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",

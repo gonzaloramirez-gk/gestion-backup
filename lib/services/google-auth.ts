@@ -18,7 +18,6 @@
 import { createHash, randomBytes } from "node:crypto"
 import { CodeChallengeMethod, OAuth2Client } from "google-auth-library"
 
-import { getAppUrl } from "@/lib/app-url"
 import { safeEqual, sign, verify } from "@/lib/auth"
 import { normalizePersonName } from "@/lib/domain/person"
 import { getPersonByCanonical, getPersonByEmail, setGoogleRefreshToken, upsertGoogleClaims } from "@/lib/db/repos/people"
@@ -43,9 +42,7 @@ export function getGoogleConfig(): {
   return {
     clientId: clientId || "tracker-dev-client-id",
     clientSecret: clientSecret || "tracker-dev-client-secret",
-    redirectUri:
-      redirectUri ||
-      `${getAppUrl() ?? "http://localhost:3000"}/api/auth/google/callback`,
+    redirectUri: redirectUri || "http://localhost:3000/api/auth/google/callback",
     hostedDomain: process.env.GOOGLE_HOSTED_DOMAIN || "grupokelsoft.com",
   }
 }

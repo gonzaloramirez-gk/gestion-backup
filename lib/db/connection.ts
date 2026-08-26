@@ -78,10 +78,29 @@ async function ensureDefaultPm(client: Client): Promise<void> {
   })
 }
 
+/**
+ * Dev/testing-only: limpia TODOS los datos de vacaciones en cada boot —
+ * pedidos, bloques, configuración por usuario y sus notificaciones. Opt-in
+ * por env (WIPE_VACATIONS_ON_BOOT=true) y NUNCA corre en producción: el
+ * entorno de testing arranca con la pizarra de vacaciones limpia en cada
+ * reinicio del contenedor, manteniendo usuarios/members/personas intactos.
+ */
+async function wipeVacationsOnBoot(client: Client): Promise<void> {
+  if (process.env.NODE_ENV === "production") return
+  if (process.env.WIPE_VACATIONS_ON_BOOT !== "true") return
+  await client.execute("DELETE FROM vacation_blocks")
+  await client.execute("DELETE FROM vacation_requests")
+  await client.execute("DELETE FROM vacation_user_config")
+  await client.execute("DELETE FROM notifications WHERE unique_key LIKE 'vacation:%'")
+  console.log("[tracker] WIPE_VACATIONS_ON_BOOT: datos de vacaciones limpiados (solo testing).")
+}
+
 async function init(): Promise<Client> {
   const client = createClient(clientConfig())
   try {
     await migrate(client)
+    // Dev/testing: pizarra de vacaciones limpia en cada boot (opt-in).
+    await wipeVacationsOnBoot(client)
     // Global people identity: links members to people rows by normalized
     // name (idempotent; skips once the people table is converged).
     await backfillPeople(client)

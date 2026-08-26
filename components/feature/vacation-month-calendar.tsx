@@ -17,6 +17,12 @@
  * "semanas pedidas" se omite y los lunes se anuncian solo con su fecha; las
  * bandas por fila, feriados, leyenda y navegación de meses se mantienen.
  *
+ * Con `compact` (dialog de edición del supervisor) las celdas son bajas y las
+ * bandas compactas (mismo mes navegable, misma lógica de selección). Con
+ * `initialMonth` (YYYY-MM) el calendario abre en ese mes si está en
+ * navMonths — el mes del primer bloque — en vez del default "primer mes
+ * navegable >= hoy".
+ *
  * La planificación del preview es SECUENCIAL (planVacationBlocks): si un lunes
  * ancla cae dentro del rango REAL del bloque anterior (corrido por feriado),
  * el bloque continúa al día siguiente y se avisa con una nota amber.
@@ -97,13 +103,6 @@ type RowSegment = {
   lane: number
 }
 
-/** Altura de fila de la grilla (min-h-24 = 6rem) — posiciona las bandas. */
-const ROW_HEIGHT_REM = 6
-/** Offset vertical de la primera lane dentro de su fila (debajo del número). */
-const BAND_TOP_REM = 3.05
-/** Separación vertical entre lanes dentro de la misma fila. */
-const BAND_LANE_GAP_REM = 1.35
-
 export type VacationMonthCalendarProps = {
   /** Solicitudes de la célula (los bloques se pintan como bandas). */
   cellRequests: VacationRequest[]
@@ -123,6 +122,10 @@ export type VacationMonthCalendarProps = {
   maxBlocks: number
   /** Modo PURE DISPLAY (vista supervisor): sin selección ni affordances. */
   readOnly?: boolean
+  /** Dialog de edición del supervisor: celdas bajas y bandas compactas. */
+  compact?: boolean
+  /** Mes de apertura (YYYY-MM) si está en navMonths — en vez del default. */
+  initialMonth?: string
 }
 
 export function VacationMonthCalendar({
@@ -134,15 +137,30 @@ export function VacationMonthCalendar({
   usedBlocks,
   maxBlocks,
   readOnly = false,
+  compact = false,
+  initialMonth,
 }: VacationMonthCalendarProps) {
+  /**
+   * Alturas de la grilla — compactas (dialog de edición del supervisor) o
+   * normales — posicionan las bandas dentro de cada fila.
+   */
+  const ROW_HEIGHT_REM = compact ? 4 : 6
+  const BAND_TOP_REM = compact ? 2.2 : 3.05
+  const BAND_LANE_GAP_REM = compact ? 0.6 : 1.35
+
   /**
    * Meses navegables: habilitados + excluidos (nov-2026 y may-2027 aparecen
    * porque sus últimos lunes 30/11 y 31/05 terminan en un mes habilitado).
    */
   const navMonths = useMemo(() => [...ENABLED_MONTHS, ...EXCLUDED_MONTHS].sort(), [])
 
-  // Primer mes navegable >= hoy (si hoy cae en un mes excluido, el siguiente).
+  // Abre en `initialMonth` (mes del primer bloque) si está en navMonths; si
+  // no, en el primer mes navegable >= hoy (si hoy cae en un mes excluido, el
+  // siguiente).
   const [monthIndex, setMonthIndex] = useState(() => {
+    if (initialMonth && navMonths.includes(initialMonth as (typeof navMonths)[number])) {
+      return navMonths.indexOf(initialMonth as (typeof navMonths)[number])
+    }
     const todayMonth = todayISO().slice(0, 7)
     const index = navMonths.findIndex((month) => month >= todayMonth)
     return index === -1 ? navMonths.length - 1 : index
@@ -419,7 +437,8 @@ export function VacationMonthCalendar({
                       }
                     : { tabIndex: -1 })}
                   className={cn(
-                    "relative flex min-h-24 flex-col items-center pt-2 pb-1.5 ring-inset focus-visible:ring-2 focus-visible:ring-ring/50",
+                    "relative flex flex-col items-center ring-inset focus-visible:ring-2 focus-visible:ring-ring/50",
+                    compact ? "min-h-16 pt-1.5 pb-1" : "min-h-24 pt-2 pb-1.5",
                     !readOnly && day.isMonday && (weekOccupied || weekExcluded) && "cursor-not-allowed",
                     !readOnly && day.isMonday && !weekOccupied && !weekExcluded && "cursor-pointer",
                     !readOnly && day.isMonday && day.inMonth && !isDisabledMonday && "hover:bg-foreground/5",

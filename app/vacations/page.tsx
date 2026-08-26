@@ -12,6 +12,7 @@ import { getUserById } from "@/lib/db/repos/users"
 import { getMembers } from "@/lib/services/members"
 import { getAllHolidaysCached } from "@/lib/services/holidays"
 import { getVacationConfig, listVacationsByCelula } from "@/lib/services/vacations"
+import { todayISO } from "@/lib/domain/date"
 
 export const metadata: Metadata = {
   title: "Vacaciones",
@@ -46,6 +47,9 @@ export default async function VacationsPage() {
   const memberConfigs = await Promise.all(
     members.map(async (member) => ({ member, config: await getVacationConfig(member.id) })),
   )
+
+  const today = todayISO()
+  const configsByMemberId = Object.fromEntries(memberConfigs.map(({ member, config }) => [member.id, config]))
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6">
@@ -87,7 +91,13 @@ export default async function VacationsPage() {
             </AppleCardDescription>
           </div>
         </AppleCardHeader>
-        <VacationApprovals requests={requests} layout="all" />
+        <VacationApprovals
+          requests={requests}
+          layout="all"
+          holidays={holidayDates}
+          today={today}
+          configsByMemberId={configsByMemberId}
+        />
       </AppleCard>
 
       <AppleCard>

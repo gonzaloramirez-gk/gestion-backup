@@ -55,6 +55,7 @@ const PM_NAV_ITEMS = [
   { href: "/pm", label: "Supervisores", icon: UsersIcon, exact: true },
   { href: "/tasks", label: "Iniciativas", icon: CheckSquareIcon },
   { href: "/daily-tasks", label: "Tareas diarias", icon: ListChecksIcon },
+  { href: "/pm/vacations", label: "Vacaciones", icon: LuggageIcon },
 ] as const
 
 function isActive(pathname: string, href: string, exact?: boolean) {

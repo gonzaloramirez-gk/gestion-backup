@@ -8,8 +8,9 @@
  * - Supervisor de célula: approve/reject — el primero cuenta, el resto no-op
  *   (VR-7); autorización por users.celula === request.celula (D9), con
  *   fallback al owner del member cuando la célula es NULL (caso legacy).
- *   ADEMÁS edita/cancela pedidos (el supervisor gestiona la célula): SIN
- *   guard de 30 días — blocksNoticeIssue NO aplica en su camino.
+ *   ADEMÁS edita/cancela pedidos (el supervisor gestiona la célula): la
+ *   cancelación SIN guard de 30 días; la edición SÍ (guard sobre las fechas
+ *   nuevas).
  * - PM: approve/reject con role check (requirePm en la action).
  * - La race condition de célula la resuelve el repo (INSERT condicional sobre
  *   TODOS los bloques en transaction "write"); acá solo está el pre-check de
@@ -259,9 +260,10 @@ export async function cancelVacationSupervisor(userId: string, requestId: string
 
 /**
  * Edición por el SUPERVISOR de la célula (D9): reemplaza los bloques y
- * resetea AMBAS aprobaciones a pending (re-aprobación). SIN guard de 30 días
- * (override de blocksNoticeIssue: el supervisor gestiona la célula); el resto
- * de las reglas del rules engine se validan igual que en editVacation.
+ * resetea AMBAS aprobaciones a pending (re-aprobación). Guard de 30 días
+ * sobre las fechas NUEVAS (ninguna puede empezar a menos de 30 días de hoy —
+ * regla del usuario confirmada); el resto de las reglas del rules engine se
+ * validan igual que en editVacation.
  */
 export async function editVacationSupervisor(
   userId: string,
@@ -279,14 +281,25 @@ export async function editVacationSupervisor(
     getHolidaysSet(holidayRange(blocks), "2027-12-31"),
     activeCellRanges(request.celula, request.memberId),
   ])
+  const today = todayISO()
   const validation = validateVacationRequest({
     blocks,
     config,
     cellRanges,
     holidays,
-    today: todayISO(),
+    today,
     usedBlocks,
   })
+  // Guard de 30 días sobre las fechas NUEVAS: el supervisor puede editar,
+  // pero NINGUNA fecha nueva puede empezar a menos de 30 días de hoy (regla
+  // del usuario confirmada). Corre sobre el inicio REAL planificado (ya
+  // corrido por feriado/continuación) y ANTES del chequeo .ok — el guard es
+  // la regla dura, mismo criterio que el camino de la persona (editVacation).
+  const notice = blocksNoticeIssue(
+    today,
+    validation.plans.map((plan) => ({ startDate: plan.startDate, endDate: plan.endDate })),
+  )
+  if (notice) throw new Error(notice.message)
   if (!validation.ok) {
     const first = validation.issues.find((issue) => issue.severity === "error")
     throw new Error(first?.message ?? "La solicitud no cumple las reglas de vacaciones.")

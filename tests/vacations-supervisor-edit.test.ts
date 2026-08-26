@@ -5,11 +5,14 @@
  *   1. El supervisor cancela un pedido de su célula → cancelled y libera las
  *      semanas para el resto de la célula.
  *   2. La cancelación es idempotente (segunda llamada no-op).
- *   3. SIN guard de 30 días para el supervisor (bloque a menos de 30 días).
+ *   3. La cancelación del supervisor es SIN guard de 30 días (gestiona la
+ *      célula y libera semanas en cualquier momento).
  *   4. Supervisor de OTRA célula no puede cancelar ("No autorizado.").
  *   5. La edición del supervisor persiste las fechas nuevas, resetea AMBAS
  *      aprobaciones a pending (re-aprobación) y notifica el camino edited.
- *   6. La edición del supervisor también funciona SIN guard de 30 días.
+ *   6. La edición del supervisor SÍ tiene guard de 30 días sobre las fechas
+ *      nuevas: rechaza un inicio a menos de 30 días (pedido intacto) y acepta
+ *      inicios con 30+ días de antelación.
  *   7. La edición del supervisor rechaza solapamiento de célula (pre-check de
  *      validación o VacationConflictError del repo — ambos deterministas en
  *      el resultado: el pedido queda intacto).
@@ -36,7 +39,7 @@ import {
   requestVacation,
 } from "@/lib/services/vacations"
 import { addDays, todayISO } from "@/lib/domain/date"
-import { canEditOrCancel, mondayOf } from "@/lib/domain/vacations"
+import { canEditOrCancel, isWeekEnabled, mondayOf } from "@/lib/domain/vacations"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
@@ -147,6 +150,22 @@ async function countNotifications(requestId: string, stage: string): Promise<num
   return Number((rows.rows[0] as unknown as { n: number }).n)
 }
 
+/**
+ * Primer lunes ≥ 60 días de hoy que toca un mes HABILITADO (isWeekEnabled):
+ * el rules engine rechaza un mes no habilitado, así que el caso feliz del
+ * guard de 30 días se prueba contra un mes válido — determinista en cualquier
+ * fecha de corrida (nov y may están excluidos, pero sus últimos lunes tocan
+ * el mes habilitado siguiente).
+ */
+function farEnabledMonday(): string {
+  const start = mondayOf(addDays(todayISO(), 60))
+  for (let i = 0; i < 12; i++) {
+    const monday = addDays(start, i * 7)
+    if (isWeekEnabled(monday)) return monday
+  }
+  throw new Error("No hay lunes habilitado ≥ 60 días de hoy (revisar ENABLED_MONTHS).")
+}
+
 // ---------------------------------------------------------------------------
 // Cancelación por el supervisor
 // ---------------------------------------------------------------------------
@@ -233,14 +252,30 @@ describe("editVacationSupervisor — el supervisor edita pedidos de su célula",
     assert.ok((await countNotifications(request.id, "requested")) > 0)
   })
 
-  it("edita SIN guard de 30 días (bloque a menos de 30 días de hoy)", async () => {
+  it("rechaza la edición a una fecha a menos de 30 días (el pedido queda intacto)", async () => {
     await seedCell("Celula A", ["member-1"])
-    const { id, startDate } = await seedNearRequest()
-    assert.equal(canEditOrCancel(todayISO(), startDate), false) // < 30 días
+    const { id } = await seedRequest()
+    const nearStart = mondayOf(addDays(todayISO(), 7)) // a 1..7 días de hoy
 
-    const updated = await editVacationSupervisor("user-gonza", id, [{ startDate: "2027-03-01" }])
+    await assert.rejects(
+      () => editVacationSupervisor("user-gonza", id, [{ startDate: nearStart }]),
+      /30 días/,
+    )
 
-    assert.equal(updated.blocks[0].startDate, "2027-03-01")
+    const persisted = await getVacationRequest(id)
+    assert.equal(persisted?.blocks[0].startDate, "2027-01-04")
+    assert.equal(persisted?.status, "pending")
+  })
+
+  it("edita a una fecha con 30 días o más de antelación → ok", async () => {
+    await seedCell("Celula A", ["member-1"])
+    const { id } = await seedRequest()
+    const farStart = farEnabledMonday() // ≥ 60 días y en un mes habilitado
+    assert.equal(canEditOrCancel(todayISO(), farStart), true)
+
+    const updated = await editVacationSupervisor("user-gonza", id, [{ startDate: farStart }])
+
+    assert.equal(updated.blocks[0].startDate, farStart)
     assert.equal(updated.status, "pending")
   })
 
@@ -278,6 +313,45 @@ describe("editVacationSupervisor — el supervisor edita pedidos de su célula",
     )
     const persisted = await getVacationRequest(id)
     assert.equal(persisted?.blocks[0].startDate, "2027-01-04")
+  })
+
+  it("edita un pedido con bloques corridos/continuados usando las ANCLAS recuperadas (mondayOf) → persiste los mismos rangos reales", async () => {
+    await seedCell("Celula A", ["member-1"])
+    // Carnaval 2027: lun 08/02 y mar 09/02 feriados (override, sin red).
+    await db.execute({
+      sql: "INSERT INTO holidays (date, name, type, source) VALUES (?, ?, 'feriado', 'override')",
+      args: ["2027-02-08", "Carnaval"],
+    })
+    await db.execute({
+      sql: "INSERT INTO holidays (date, name, type, source) VALUES (?, ?, 'feriado', 'override')",
+      args: ["2027-02-09", "Carnaval"],
+    })
+
+    // El service aplica corrección (10..16) + continuación (17..23): la DB
+    // guarda los INICIOS REALES (miércoles 10 y 17), no las anclas.
+    const request = await requestVacation("member-1", {
+      memberId: "member-1",
+      blocks: [{ startDate: "2027-02-08" }, { startDate: "2027-02-15" }],
+    })
+    const before = await getVacationRequest(request.id)
+    assert.equal(before?.blocks[0].startDate, "2027-02-10")
+    assert.equal(before?.blocks[1].startDate, "2027-02-17")
+
+    // El dialog del supervisor envía las ANCLAS recuperadas con mondayOf del
+    // inicio almacenado — la MISMA forma que el flujo del usuario.
+    const anchors = before!.blocks.map((block) => mondayOf(block.startDate))
+    assert.deepEqual(anchors, ["2027-02-08", "2027-02-15"])
+
+    const updated = await editVacationSupervisor(
+      "user-gonza",
+      request.id,
+      anchors.map((startDate) => ({ startDate })),
+    )
+    assert.equal(updated.blocks[0].startDate, "2027-02-10")
+    assert.equal(updated.blocks[0].endDate, "2027-02-16")
+    assert.equal(updated.blocks[1].startDate, "2027-02-17")
+    assert.equal(updated.blocks[1].endDate, "2027-02-23")
+    assert.equal(updated.status, "pending") // re-aprobación
   })
 })
 

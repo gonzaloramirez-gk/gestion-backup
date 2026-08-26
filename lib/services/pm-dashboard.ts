@@ -14,6 +14,7 @@
  * lexicográfica sobre el ISO (SQLite parsea el sufijo Z en date()).
  */
 import { query, queryOne } from "@/lib/db/query"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import type { AccessLogEntry, AccessLogGroup } from "@/lib/db/repos/login-logs"
 import { LATE_LOGIN_THRESHOLD } from "@/lib/services/notifications"
 import { celulaByPersonIndex } from "@/lib/services/daily-tasks"
@@ -60,6 +61,39 @@ export type GapRow = {
   gapMinutes: number
 }
 
+/**
+ * Umbral de "bache largo": vive en dominio puro (lib/domain/baches) para que
+ * la UI lo importe sin arrastrar el service al cliente. Re-exportado por
+ * compatibilidad con quien ya lo consumía desde acá.
+ */
+import { LONG_BACHE_MINUTES } from "@/lib/domain/baches"
+export { LONG_BACHE_MINUTES }
+
+/** Persona afectada por baches dentro de una iniciativa. */
+export type GapMemberLeader = {
+  memberId: string
+  personName: string
+  celula: string | null
+  /** Minutos totales sobre el umbral en el período. */
+  minutes: number
+  /** Jornadas (miembro-día) con al menos un bache. */
+  bacheDays: number
+  /** Jornadas con bache largo (≥ LONG_BACHE_MINUTES acumulados). */
+  longBacheDays: number
+}
+
+/** Una iniciativa vista "para adentro": quiénes concentran el tiempo inactivo. */
+export type GapInitiativeInsight = {
+  taskId: string
+  title: string
+  celula: string | null
+  totalMinutes: number
+  bacheDays: number
+  longBacheDays: number
+  /** Personas ordenadas por minutos desc. */
+  leaders: GapMemberLeader[]
+}
+
 export type PmDashboardData = {
   kpis: {
     activos: number
@@ -94,6 +128,8 @@ export type PmDashboardData = {
   iniciativas: { taskId: string; title: string; celula: string | null; doneByDay: { date: string; done: number }[] }[]
   /** Baches agrupados por (día, tarea, célula). */
   baches: { date: string; taskId: string; title: string; celula: string | null; gapSeconds: number }[]
+  /** Analítica de baches por iniciativa: quiénes concentran el tiempo inactivo. */
+  gapInsights: GapInitiativeInsight[]
 }
 
 // ---------------------------------------------------------------------------
@@ -280,15 +316,17 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
     return (celulaIndex[personId] ?? []).includes(celula)
   }
 
-  const [firstRows, windowRows, accessRows, activos, presentesHoy, assignmentRows, gapStats] = await Promise.all([
-    queryFirstLogins(bounds),
-    queryLocationWindow(),
-    queryAccessRows(bounds),
-    queryActivos(celula),
-    queryPresentesHoy(hasta, celula),
-    queryAssignments(desde, hasta),
-    queryGapStats(desde, hasta),
-  ])
+  const [firstRows, windowRows, accessRows, activos, presentesHoy, assignmentRows, gapStats, roster] =
+    await Promise.all([
+      queryFirstLogins(bounds),
+      queryLocationWindow(),
+      queryAccessRows(bounds),
+      queryActivos(celula),
+      queryPresentesHoy(hasta, celula),
+      queryAssignments(desde, hasta),
+      queryGapStats(desde, hasta),
+      listMembersGlobalWithPerson(),
+    ])
 
   // ---- M1 + puntualidad + ingresos (una sola pasada sobre firstRows) ----
   const lateLogins: LateLoginRow[] = []
@@ -422,6 +460,7 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
 
   // ---- M6 + baches + iniciativas (una pasada sobre gapStats) ----
   const gapByTask = new Map<string, { title: string; celula: string | null; sum: number }>()
+  const memberAggByTask = new Map<string, Map<string, { minutes: number; bacheDays: number; longDays: number }>>()
   const baches: PmDashboardData["baches"] = []
   const iniciativasMap = new Map<string, { taskId: string; title: string; celula: string | null; doneByDay: Map<string, number> }>()
   let bachesSeconds = 0
@@ -445,6 +484,18 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
       const agg = gapByTask.get(row.taskId) ?? { title: row.title, celula: row.taskCelula, sum: 0 }
       agg.sum += Number(row.gapSeconds)
       gapByTask.set(row.taskId, agg)
+
+      // Desglose por persona para gapInsights (jornada = miembro-día).
+      let membersAgg = memberAggByTask.get(row.taskId)
+      if (!membersAgg) {
+        membersAgg = new Map()
+        memberAggByTask.set(row.taskId, membersAgg)
+      }
+      const member = membersAgg.get(row.memberId) ?? { minutes: 0, bacheDays: 0, longDays: 0 }
+      member.minutes += Number(row.gapSeconds) / 60
+      member.bacheDays += 1
+      if (Number(row.gapSeconds) >= LONG_BACHE_MINUTES * 60) member.longDays += 1
+      membersAgg.set(row.memberId, member)
     }
   }
   const gaps: GapRow[] = [...gapByTask.entries()].map(([taskId, agg]) => ({
@@ -468,6 +519,37 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
     }))
     .sort((a, b) => a.title.localeCompare(b.title, "es"))
 
+  // ---- Baches "para adentro": por iniciativa → quiénes concentran minutos ----
+  const nameByMemberId = new Map(roster.map((member) => [member.id, { name: member.name, celula: member.celula ?? null }]))
+  const gapInsights: GapInitiativeInsight[] = [...memberAggByTask.entries()]
+    .map(([taskId, members]) => {
+      const meta = gapByTask.get(taskId)
+      // Se descartan miembros que ya no existen en el roster (miembros
+      // borrados): sus stats quedaron en task_daily_stats y serían ruido
+      // "Miembro eliminado" en el donut y el ranking.
+      const leaders = [...members.entries()]
+        .filter(([memberId]) => nameByMemberId.has(memberId))
+        .map(([memberId, agg]) => ({
+          memberId,
+          personName: nameByMemberId.get(memberId)!.name,
+          celula: nameByMemberId.get(memberId)!.celula,
+          minutes: Math.round(agg.minutes),
+          bacheDays: agg.bacheDays,
+          longBacheDays: agg.longDays,
+        }))
+        .sort((a, b) => b.minutes - a.minutes)
+      return {
+        taskId,
+        title: meta?.title ?? "",
+        celula: meta?.celula ?? null,
+        totalMinutes: Math.round((meta?.sum ?? 0) / 60),
+        bacheDays: leaders.reduce((sum, leader) => sum + leader.bacheDays, 0),
+        longBacheDays: leaders.reduce((sum, leader) => sum + leader.longBacheDays, 0),
+        leaders,
+      }
+    })
+    .sort((a, b) => b.totalMinutes - a.totalMinutes)
+
   return {
     kpis: {
       activos,
@@ -485,5 +567,6 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
     accessByGeo,
     iniciativas,
     baches,
+    gapInsights,
   }
 }

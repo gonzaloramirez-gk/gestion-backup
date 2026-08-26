@@ -237,13 +237,13 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
           <Input
             id={`task-gap-${formKey}`}
             type="number"
-            min={1}
+            min={10}
             value={gapThreshold}
             onChange={(event) => setGapThreshold(event.target.value)}
             className="w-32"
           />
           <p className="text-xs text-muted-foreground">
-            Gaps menores a este tiempo no se cuentan como baches. Default: 2 min (planillas de ritmo rápido, usá 1).
+            Mínimo global: 10 min (menos es ritmo normal de trabajo). Este umbral solo aplica si es mayor a 10.
           </p>
         </div>
       ) : null}

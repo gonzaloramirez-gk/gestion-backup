@@ -35,8 +35,13 @@ export type PmChartSpec =
    * "horizontal"` para rankings con labels largos (títulos de iniciativa).
    */
   | { kind: "bar"; data: MonoBarPoint[]; colors?: string[]; layout?: "vertical" | "horizontal" }
-  /** Donut — distribución geográfica de accesos. */
-  | { kind: "donut"; data: MonoDonutSegment[]; colors?: string[] }
+  /** Donut — distribución geográfica de accesos o baches por persona. */
+  | {
+      kind: "donut"
+      data: MonoDonutSegment[]
+      colors?: string[]
+      onSegmentClick?: (segment: MonoDonutSegment, index: number) => void
+    }
 
 interface PmChartProps {
   spec: PmChartSpec
@@ -50,7 +55,14 @@ export function PmChart({ spec, height }: PmChartProps) {
     case "bar":
       return <MonoRoundedBarChart data={spec.data} colors={spec.colors} layout={spec.layout} height={height} />
     case "donut":
-      return <MonoRoundedDonutChart data={spec.data} colors={spec.colors} height={height} />
+      return (
+        <MonoRoundedDonutChart
+          data={spec.data}
+          colors={spec.colors}
+          onSegmentClick={spec.onSegmentClick}
+          height={height}
+        />
+      )
   }
 }
 

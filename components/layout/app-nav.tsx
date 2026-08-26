@@ -28,7 +28,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
@@ -167,9 +166,13 @@ function CellsMenu({ celulas }: { celulas: NavCelula[] }) {
         sideOffset={8}
         className="max-h-(--available-height) w-64 overflow-y-auto rounded-2xl bg-popover/90 p-1.5 shadow-xl shadow-foreground/10 backdrop-blur-xl"
       >
-        <DropdownMenuLabel className="px-2 py-1.5 text-[11px] uppercase tracking-wider">
+        {/* Div decorativo — GroupLabel de base-ui exige contexto Menu.Group. */}
+        <div
+          role="presentation"
+          className="px-2 py-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+        >
           Células · drilldown
-        </DropdownMenuLabel>
+        </div>
         {celulas.map((celula) => {
           const cellActive = pathname.startsWith(`/pm/${celula.userId}`)
           const supervisor = prettyName(celula.username)

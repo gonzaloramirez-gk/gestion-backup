@@ -34,6 +34,8 @@ import { insertSheetRows, replaceTaskSheetMembers, upsertDayStat } from "../lib/
 import { mutate, queryOne } from "../lib/db/query"
 import { todayISO } from "../lib/domain/date"
 import { normalizePersonName } from "../lib/domain/person"
+import { gapBetweenRows } from "../lib/services/task-sheets"
+import { BACHE_MIN_SECONDS } from "../lib/domain/baches"
 
 // ---------------------------------------------------------------------------
 // Config
@@ -197,8 +199,11 @@ async function main() {
           if (!firstTs) firstTs = ts
           lastTs = te
           if (prevEnd) {
-            const gap = (new Date(ts).getTime() - new Date(prevEnd).getTime()) / 1000
-            if (gap > 0) {
+            // Mismo criterio que el sync y el modal de baches: gap efectivo
+            // (gracia de almuerzo restada) y piso global de 10 min. Así el
+            // total_gap_seconds sembrado coincide con el recálculo vivo.
+            const gap = gapBetweenRows(prevEnd, ts, te, [])
+            if (!Number.isNaN(gap) && gap >= BACHE_MIN_SECONDS) {
               totalGap += gap
               maxGap = Math.max(maxGap, gap)
               gapCount += 1

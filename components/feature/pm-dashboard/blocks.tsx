@@ -1,10 +1,18 @@
+import { useState } from "react"
+import { ChevronLeftIcon, ChevronRightIcon, SearchIcon } from "lucide-react"
+
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { MonoRoundedAreaChart } from "@/components/ui/mono-rounded-area"
 import { MonoRoundedStackedBarChart } from "@/components/ui/mono-rounded-stacked-bar"
+import { AccessDayDialog } from "./detail-dialogs"
 import { PmChart, PM_SEMANTIC } from "./mono-charts"
 import type { PmDashboardData } from "@/lib/services/pm-dashboard"
+
+const PAGE_SIZE = 8
 
 /** Hora ART (HH:MM) de un ISO — misma TZ que el server (sin DST). */
 const argTimeFormatter = new Intl.DateTimeFormat("en-GB", {
@@ -16,6 +24,27 @@ const argTimeFormatter = new Intl.DateTimeFormat("en-GB", {
 
 function argTime(iso: string): string {
   return argTimeFormatter.format(new Date(iso))
+}
+
+/**
+ * Jornada ART de un ISO — la app corta el día a las 12:00 UTC (09:00 ART),
+ * misma convención que login-logs/hasEarlierLoginToday: restar 12h al ISO
+ * y tomar la fecha.
+ */
+function artDayOf(iso: string): string {
+  return new Date(new Date(iso).getTime() - 12 * 60 * 60 * 1000).toISOString().slice(0, 10)
+}
+
+/** "2026-08-25" → "lun 25 ago" para el selector de día. */
+const dayFormatter = new Intl.DateTimeFormat("es-AR", {
+  weekday: "short",
+  day: "2-digit",
+  month: "short",
+  timeZone: "UTC",
+})
+
+function formatDay(dateISO: string): string {
+  return dayFormatter.format(new Date(`${dateISO}T12:00:00Z`))
 }
 
 /** Etiqueta corta de fecha para ejes ("2026-08-12" → "08/12"). */
@@ -63,7 +92,7 @@ function EmptyHint({ children }: { children: React.ReactNode }) {
 
 export function IngresosBlock({ ingresos }: { ingresos: PmDashboardData["ingresos"] }) {
   return (
-    <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
       <BlockCard
         title="Ingresos por día"
         subtitle="Primeros ingresos: a horario (≤ 09:25 ART) vs tarde. Re-ingresos no cuentan."
@@ -189,71 +218,262 @@ export function TareasDiariasBlock({ tasksDaily }: { tasksDaily: PmDashboardData
 }
 
 // ---------------------------------------------------------------------------
-// Logs de acceso: lista plana cronológica de TODOS los entries (solo matched=1)
+// Logs de acceso: primer acceso de CADA persona POR DÍA (matched=1),
+// con navegación de día, buscador y paginado — todo client-side sobre
+// accessLogs (el service sigue exponendo AccessLogGroup[]).
 // ---------------------------------------------------------------------------
 
-type FlatLogRow = {
+type FirstAccessRow = {
   key: string
+  personId: string | null
   person: string
-  unmatched: boolean
+  email: string
   at: string
+  artDay: string
   ip: string | null
   location: string | null
 }
 
+function buildFirstAccessRows(accessLogs: PmDashboardData["accessLogs"]): {
+  rowsByDayDesc: { day: string; rows: FirstAccessRow[] }[]
+  totalRows: number
+} {
+  // Primer acceso por (jornada ART, persona): conservamos el más temprano.
+  const firstByKey = new Map<string, FirstAccessRow>()
+  for (const group of accessLogs) {
+    const person = group.personName ?? group.email
+    for (const entry of group.entries) {
+      const day = artDayOf(entry.loggedInAt)
+      const key = `${day}|${group.personId ?? group.email.toLowerCase()}`
+      const existing = firstByKey.get(key)
+      if (!existing || entry.loggedInAt < existing.at) {
+        firstByKey.set(key, {
+          key: `${key}-${entry.id}`,
+          personId: group.personId,
+          person,
+          email: group.email,
+          at: entry.loggedInAt,
+          artDay: day,
+          ip: entry.ip,
+          location: entry.location,
+        })
+      }
+    }
+  }
+
+  const byDay = new Map<string, FirstAccessRow[]>()
+  for (const row of firstByKey.values()) {
+    const list = byDay.get(row.artDay)
+    if (list) list.push(row)
+    else byDay.set(row.artDay, [row])
+  }
+  const rowsByDayDesc = [...byDay.entries()]
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([day, list]) => ({
+      day,
+      rows: list.sort((a, b) => a.at.localeCompare(b.at)),
+    }))
+
+  return { rowsByDayDesc, totalRows: firstByKey.size }
+}
+
+function initialsOf(name: string): string {
+  return name
+    .split(" ")
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("")
+}
+
 /**
- * Lista plana de accesos: se aplana AccessLogGroup[] acá en la UI (design
- * pm-ui-revamp — el service sigue exponendo grupos); cada fila es UN entry
- * con hora/IP/ubicación. SIN badge ni contador de re-ingreso (métrica
- * descartada). Orden: más recientes primero (vista operativa).
+ * Logs de acceso operativos: un día a la vez, UNA fila por persona (su
+ * PRIMER acceso/jornada), buscador por persona/IP/ubicación y paginado.
+ * Click en una fila → respaldo: todos los accesos de esa persona ese día.
  */
 export function LogsBlock({ accessLogs }: { accessLogs: PmDashboardData["accessLogs"] }) {
-  const rows: FlatLogRow[] = accessLogs
-    .flatMap((group) =>
-      group.entries.map((entry, i) => ({
-        key: `${group.personId ?? group.email}-${entry.id}-${i}`,
-        person: group.personName ?? group.email,
-        unmatched: group.personId === null,
-        at: entry.loggedInAt,
-        ip: entry.ip,
-        location: entry.location,
-      })),
+  const { rowsByDayDesc, totalRows } = buildFirstAccessRows(accessLogs)
+
+  const [dayIndex, setDayIndex] = useState(0)
+  const [query, setQuery] = useState("")
+  const [page, setPage] = useState(0)
+  const [selected, setSelected] = useState<{ personId: string | null; person: string; day: string } | null>(null)
+
+  if (totalRows === 0) {
+    return (
+      <BlockCard title="Primeros accesos" subtitle="Primer ingreso de cada persona por jornada.">
+        <EmptyHint>Sin accesos en el período.</EmptyHint>
+      </BlockCard>
     )
-    .sort((a, b) => b.at.localeCompare(a.at))
+  }
+
+  const safeIndex = Math.min(dayIndex, rowsByDayDesc.length - 1)
+  const current = rowsByDayDesc[safeIndex]
+  const queryLower = query.trim().toLowerCase()
+  const filtered = queryLower
+    ? current.rows.filter((row) =>
+        [row.person, row.email, row.ip ?? "", row.location ?? ""].some((field) =>
+          field.toLowerCase().includes(queryLower),
+        ),
+      )
+    : current.rows
+
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const safePage = Math.min(page, pageCount - 1)
+  const visible = filtered.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE)
+
+  const selectedEntries = (() => {
+    if (!selected) return []
+    const group = accessLogs.find(
+      (g) => (g.personId ?? `email:${g.email.toLowerCase()}`) === (selected.personId ?? `email:${selected.person.toLowerCase()}`),
+    )
+    if (!group) return []
+    return group.entries
+      .filter((entry) => artDayOf(entry.loggedInAt) === selected.day)
+      .sort((a, b) => a.loggedInAt.localeCompare(b.loggedInAt))
+  })()
 
   return (
-    <BlockCard
-      title="Logs de acceso"
-      subtitle="Todos los accesos emparejados del período, del más reciente al más viejo."
-    >
-      {rows.length === 0 ? (
-        <EmptyHint>Sin accesos en el período.</EmptyHint>
-      ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Persona</TableHead>
-              <TableHead>Hora</TableHead>
-              <TableHead>IP</TableHead>
-              <TableHead>Ubicación</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((row) => (
-              <TableRow key={row.key}>
-                <TableCell className="font-medium text-foreground">
-                  {row.person}
-                  {row.unmatched ? <span className="ml-1 text-xs text-muted-foreground">(sin emparejar)</span> : null}
-                </TableCell>
-                <TableCell className="tabular-nums">{argTime(row.at)}</TableCell>
-                <TableCell className="font-mono text-xs">{row.ip ?? "—"}</TableCell>
-                <TableCell className="max-w-40 truncate text-muted-foreground">{row.location ?? "—"}</TableCell>
-              </TableRow>
+    <>
+      <BlockCard
+        title="Primeros accesos"
+        subtitle="Primer ingreso de cada persona por jornada — click en una fila para ver sus accesos."
+      >
+        {/* Navegación de día + buscador */}
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="size-8"
+            aria-label="Día anterior"
+            disabled={safeIndex >= rowsByDayDesc.length - 1}
+            onClick={() => {
+              setDayIndex(safeIndex + 1)
+              setPage(0)
+            }}
+          >
+            <ChevronLeftIcon className="size-4" aria-hidden />
+          </Button>
+          <span className="inline-flex min-w-28 items-center justify-center gap-1.5 text-sm font-semibold text-foreground">
+            {formatDay(current.day)}
+            <Badge variant="secondary" className="tabular-nums">
+              {filtered.length}
+            </Badge>
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="size-8"
+            aria-label="Día siguiente"
+            disabled={safeIndex === 0}
+            onClick={() => {
+              setDayIndex(safeIndex - 1)
+              setPage(0)
+            }}
+          >
+            <ChevronRightIcon className="size-4" aria-hidden />
+          </Button>
+          <div className="relative ml-auto">
+            <SearchIcon
+              className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+              aria-hidden
+            />
+            <Input
+              type="search"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value)
+                setPage(0)
+              }}
+              placeholder="Persona, IP o ubicación…"
+              aria-label="Buscar en accesos del día"
+              className="h-8 w-56 pl-8 text-sm"
+            />
+          </div>
+        </div>
+
+        {filtered.length === 0 ? (
+          <EmptyHint>Nadie coincide con “{query.trim()}” este día.</EmptyHint>
+        ) : (
+          <ul className="divide-y divide-foreground/5">
+            {visible.map((row) => (
+              <li key={row.key}>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelected({ personId: row.personId, person: row.email, day: row.artDay })
+                  }
+                  className="flex w-full items-center gap-3 rounded-xl px-1 py-2.5 text-left transition-colors hover:bg-muted/40"
+                >
+                  <span
+                    className="flex size-9 shrink-0 items-center justify-center rounded-full bg-foreground/8 text-[11px] font-semibold text-foreground/80"
+                    aria-hidden
+                  >
+                    {initialsOf(row.person)}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium text-foreground">{row.person}</span>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {row.ip ?? "—"}
+                      <span className="mx-1.5 text-foreground/20">·</span>
+                      {row.location ?? "—"}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground">
+                    {argTime(row.at)}
+                  </span>
+                </button>
+              </li>
             ))}
-          </TableBody>
-        </Table>
-      )}
-    </BlockCard>
+          </ul>
+        )}
+
+        {/* Paginado */}
+        {pageCount > 1 || filtered.length !== totalRows ? (
+          <div className="mt-3 flex items-center justify-between border-t border-foreground/5 pt-2.5">
+            <p className="text-[11px] tabular-nums text-muted-foreground">
+              Página {safePage + 1} de {pageCount} · {filtered.length} persona(s) este día
+            </p>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2.5"
+                disabled={safePage === 0}
+                onClick={() => setPage(safePage - 1)}
+              >
+                <ChevronLeftIcon className="size-3.5" aria-hidden />
+                Anterior
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2.5"
+                disabled={safePage >= pageCount - 1}
+                onClick={() => setPage(safePage + 1)}
+              >
+                Siguiente
+                <ChevronRightIcon className="size-3.5" aria-hidden />
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </BlockCard>
+
+      <AccessDayDialog
+        open={selected !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelected(null)
+        }}
+        title={accessLogs.find((g) => g.personId === selected?.personId)?.personName ?? selected?.person ?? ""}
+        subtitle={selected ? `Todos sus accesos del ${selected.day}` : undefined}
+        entries={selectedEntries}
+      />
+    </>
   )
 }
 
@@ -301,40 +521,5 @@ export function IniciativasBlock({ iniciativas }: { iniciativas: PmDashboardData
 }
 
 // ---------------------------------------------------------------------------
-// Baches agrupados por (día, tarea, célula)
+// Iniciativas: tasks con planilla y su done por día
 // ---------------------------------------------------------------------------
-
-export function BachesBlock({ baches }: { baches: PmDashboardData["baches"] }) {
-  return (
-    <BlockCard title="Baches agrupados" subtitle="Minutos sobre el umbral por día, tarea y célula.">
-      {baches.length === 0 ? (
-        <EmptyHint>Sin baches en el período.</EmptyHint>
-      ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Fecha</TableHead>
-              <TableHead>Tarea</TableHead>
-              <TableHead>Célula</TableHead>
-              <TableHead className="text-right">Minutos</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {baches.map((b, i) => (
-              <TableRow key={`${b.date}-${b.taskId}-${i}`}>
-                <TableCell className="tabular-nums text-muted-foreground">{b.date}</TableCell>
-                <TableCell className="font-medium text-foreground">{b.title}</TableCell>
-                <TableCell>
-                  <CelulaBadge celula={b.celula} />
-                </TableCell>
-                <TableCell className="text-right font-bold tabular-nums text-destructive">
-                  {Math.round(b.gapSeconds / 60)}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      )}
-    </BlockCard>
-  )
-}

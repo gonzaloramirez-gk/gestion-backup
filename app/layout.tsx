@@ -63,7 +63,11 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                   <CommandPaletteProvider members={members} tasks={tasks} />
                 </>
               ) : null}
-              <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-5xl flex-1 px-4 py-8 outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-6 lg:px-8">
+              <main
+                id="main-content"
+                tabIndex={-1}
+                className={`mx-auto w-full ${role === "pm" ? "max-w-7xl" : "max-w-5xl"} flex-1 px-4 py-8 outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-6 lg:px-8`}
+              >
                 {children}
               </main>
             </>

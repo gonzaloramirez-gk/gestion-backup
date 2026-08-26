@@ -17,6 +17,8 @@ interface MonoRoundedDonutChartProps {
   /** Un color por segmento (en orden); default rampa de opacidad mono. */
   colors?: string[]
   height?: number
+  /** Click en un segmento (backing data de la zona roja). */
+  onSegmentClick?: (segment: MonoDonutSegment, index: number) => void
 }
 
 /** Rampa mono decreciente (ADN del demo original) para N segmentos. */
@@ -25,7 +27,7 @@ function monoRamp(index: number, total: number): string {
   return `color-mix(in srgb, var(--foreground) ${Math.round(opacity * 100)}%, transparent)`
 }
 
-export function MonoRoundedDonutChart({ data, colors, height = 220 }: MonoRoundedDonutChartProps) {
+export function MonoRoundedDonutChart({ data, colors, height = 220, onSegmentClick }: MonoRoundedDonutChartProps) {
   const [hoverIndex, setHoverIndex] = useState<number | null>(null)
   const total = data.reduce((acc, seg) => acc + seg.value, 0)
 
@@ -55,11 +57,12 @@ export function MonoRoundedDonutChart({ data, colors, height = 220 }: MonoRounde
                 fill={colors?.[index] ?? monoRamp(index, data.length)}
                 stroke="var(--card)"
                 strokeWidth={2}
+                onClick={() => onSegmentClick?.(seg, index)}
                 style={{
                   transform: hoverIndex === index ? "scale(1.05)" : "scale(1)",
                   transformOrigin: "center center",
                   transition: "transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)",
-                  cursor: "pointer",
+                  cursor: onSegmentClick ? "pointer" : "default",
                 }}
               />
             ))}

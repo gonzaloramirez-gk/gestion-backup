@@ -5,6 +5,23 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Feature: pm-dashboard-backing (2026-08-25)
+
+**Qué resuelve**: cada métrica del bento /pm ahora tiene respaldo (backing data) con un modal: baches por persona e iniciativa con ventanas de→hasta reales, y accesos del día de una persona desde logins tardíos y primeros accesos.
+
+**Qué se implementó**:
+1. **`lib/actions/pm-dashboard.ts`** (server action on-demand): `getBacheWindowsAction(taskId, memberId, desde, hasta)` reconstruye las ventanas de bache desde `task_sheet_rows` con el MISMO criterio del sync (gap entre inicio y siguiente ≥ umbral, parseo naive UTC que cancela offsets). Carga solo al abrir el modal — nunca en el render del dashboard.
+2. **`components/feature/pm-dashboard/detail-dialogs.tsx`**: `BachePersonDialog` (ventanas fecha/de→hasta/minutos, badge "Bache largo") y `AccessDayDialog` (todos los accesos de una persona un día, client-side desde `accessLogs`).
+3. **Donut clickeable**: `mono-rounded-donut.tsx` acepta `onSegmentClick` (passthrough por `PmChart`); las filas del top-5 de baches, de logins tardíos y de primeros accesos también abren su respaldo.
+4. **`gapInsights` en el service**: desglose por iniciativa → persona (minutos, jornadas con bache, jornadas con bache largo) derivado de la misma pasada sobre `gapStats`; nombres resueltos con el roster global.
+
+### Reglas de negocio
+- **Bache mínimo = 10 min** (PISO GLOBAL, `lib/domain/baches.ts`): un bache es una desconexión de AL MENOS 10 min entre tareas consecutivas — los gaps de 2-3 min son el ritmo normal de trabajo. Aplica en el sync (cálculo de `total_gap_seconds`) y en la reconstrucción de ventanas; el umbral por tarea (`gapThresholdSeconds`) solo aplica si es MAYOR a 10 min. El umbral FIJO de notificaciones (15 min) es otra regla y no cambia.
+- **Bache largo = jornada con ≥ 30 min acumulados** (`LONG_BACHE_MINUTES`, mismo archivo de dominio).
+- **Arquitectura cliente**: los componentes client SOLO importan tipos del service — cualquier import de valor arrastra `@/lib/db/query` → `node:fs` → panic de Turbopack en build. Las constantes compartidas viven en `lib/domain/`.
+
+---
+
 ## Feature: pm-ui-revamp (2026-08-25)
 
 **Qué resuelve**: el bento /pm funcionaba pero su capa visual era plana (recharts con colores hardcodeados, logs con un contador de "re-ingresos" descartado por el usuario y cero analítica de accesos). Ahora /pm es una capa visual estilo Apple: mono-charts Amicro animados, entrada escalonada del bento, navbar PM con indicador activo que se desliza, lista plana de TODOS los accesos y 3 analíticas nuevas de "cómo vienen los usuarios".

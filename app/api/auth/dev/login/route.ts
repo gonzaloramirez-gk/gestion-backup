@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server"
 
+import { getAppUrl } from "@/lib/app-url"
 import { createPersonSession, PERSON_SESSION_COOKIE } from "@/lib/auth"
 import { getPersonById, listPeople } from "@/lib/db/repos/people"
 
@@ -57,8 +58,9 @@ export async function GET(request: NextRequest): Promise<Response> {
   const target = rawRedirect?.startsWith("/") ? rawRedirect : "/mis-tareas"
 
   // Same pattern as the Google callback: set the cookie directly on the
-  // redirect response for guaranteed delivery.
-  const response = NextResponse.redirect(new URL(target, request.url), 303)
+  // redirect response for guaranteed delivery. Detrás de un proxy (Dokploy/
+  // Traefik) el Host puede no ser el público → APP_URL manda.
+  const response = NextResponse.redirect(new URL(target, getAppUrl() ?? request.url), 303)
   response.cookies.set(PERSON_SESSION_COOKIE, session.token, {
     httpOnly: true,
     // Dev-only route (404 in production), so secure is never relevant here.

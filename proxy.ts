@@ -1,5 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server"
 
+import { getAppUrl } from "@/lib/app-url"
+
 /**
  * Proxy gates:
  *
@@ -49,17 +51,17 @@ export function proxy(request: NextRequest) {
     // Con person_session válida la ruta de persona pasa directo; sin ella,
     // al login de persona. NUNCA cae al gate de supervisores (/login).
     if (!personSession) {
-      return NextResponse.redirect(new URL("/mis-tareas/login", request.url))
+      return NextResponse.redirect(new URL("/mis-tareas/login", getAppUrl() ?? request.url))
     }
     return NextResponse.next()
   }
 
   if (!session && !isLogin && !isCron && !isOAuth && !isSessionStatus) {
-    return NextResponse.redirect(new URL("/login", request.url))
+    return NextResponse.redirect(new URL("/login", getAppUrl() ?? request.url))
   }
 
   if (session && isLogin) {
-    return NextResponse.redirect(new URL("/", request.url))
+    return NextResponse.redirect(new URL("/", getAppUrl() ?? request.url))
   }
 
   return NextResponse.next()

@@ -1,0 +1,559 @@
+/**
+ * PM dashboard — agregados del bento /pm (spec pm-dashboard, design
+ * pm-dashboard-rework).
+ *
+ * Cubre: M1 (primer ingreso tardío > 09:25 ART, SIN LATE_LOGIN_CUTOFF,
+ * re-ingresos no cuentan), M2 (ubicación nueva vs 4 previas non-null;
+ * sin historial → no figura), M6 (SUM total_gap_seconds > 0 figura con
+ * minutos /60; SUM 0 no), puntualidad %, logs de acceso solo matched=1,
+ * bucket "Sin célula" solo para matcheados sin célula, filtro por célula,
+ * KPIs y la analítica de accesos pm-ui-revamp (accessByHour 24 buckets
+ * ART, accessByGeo por ubicación, LIMIT 2000 sin truncar).
+ *
+ * RED primero (sdd-apply): estos tests se escriben ANTES que el service
+ * lib/services/pm-dashboard.ts.
+ */
+import { beforeEach, describe, it } from "node:test"
+import assert from "node:assert/strict"
+import type { Client } from "@libsql/client"
+
+import { getPmDashboard, type PmFilters } from "@/lib/services/pm-dashboard"
+import { insertLog, updateLocation } from "@/lib/db/repos/login-logs"
+import { resetDb, testDb } from "./helpers/db"
+
+let db: Client
+
+beforeEach(async () => {
+  await resetDb()
+  db = await testDb()
+})
+
+// ---------------------------------------------------------------------------
+// Seeds (SQL directo sobre el schema real)
+// ---------------------------------------------------------------------------
+
+async function seedUser(db: Client, id: string, username: string, celula: string | null): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO users (id, username, password_hash, role, celula, created_at) VALUES (?, ?, ?, 'supervisor', ?, ?)",
+    args: [id, username, "hash", celula, new Date().toISOString()],
+  })
+}
+
+async function seedPerson(db: Client, id: string, displayName: string): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO people (id, canonical_name, display_name, created_at) VALUES (?, ?, ?, ?)",
+    args: [id, id, displayName, new Date().toISOString()],
+  })
+}
+
+async function seedMember(
+  db: Client,
+  id: string,
+  userId: string,
+  personId: string | null,
+  name: string,
+  status = "active",
+): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO members (id, user_id, person_id, name, role, display_color, status, joined_at, notes, checkin_freq_days, last_checkin_at, next_checkin_at) VALUES (?, ?, ?, ?, '', '#0a84ff', ?, ?, NULL, 30, NULL, ?)",
+    args: [id, userId, personId, name, status, "2026-01-01", "2026-01-01"],
+  })
+}
+
+type SeedLogin = {
+  personId: string | null
+  at: string
+  ip?: string
+  location?: string | null
+  matched?: boolean
+  email?: string
+}
+
+async function seedLogin(db: Client, input: SeedLogin): Promise<void> {
+  const log = await insertLog({
+    personId: input.personId,
+    email: input.email ?? "persona@grupokelsoft.com",
+    loggedInAt: input.at,
+    ip: input.ip ?? "1.1.1.1",
+    userAgent: "test",
+    matched: input.matched ?? true,
+  })
+  if (input.location != null) {
+    await updateLocation(log.id, input.location)
+  }
+}
+
+async function seedAttendance(db: Client, userId: string, memberId: string, date: string): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO attendance (id, user_id, member_id, date, marked_at, created_at) VALUES (?, ?, ?, ?, '09:00', ?)",
+    args: [`att-${userId}-${memberId}-${date}`, userId, memberId, date, new Date().toISOString()],
+  })
+}
+
+async function seedTask(
+  db: Client,
+  id: string,
+  title: string,
+  opts: { createdBy?: string; sheetUrl?: string | null } = {},
+): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO tasks (id, created_by, title, description, priority, status, due_date, completed_at, sheet_url, last_synced_at, last_sync_error, gap_threshold_seconds, created_at) VALUES (?, ?, ?, NULL, 'medium', 'queued', NULL, NULL, ?, NULL, NULL, 120, ?)",
+    args: [id, opts.createdBy ?? "user-m6", title, opts.sheetUrl ?? null, new Date().toISOString()],
+  })
+}
+
+async function seedDailyStat(
+  db: Client,
+  taskId: string,
+  memberId: string,
+  date: string,
+  gapSeconds: number,
+  count = 1,
+): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO task_daily_stats (task_id, member_id, date, result, count, avg_elapsed_seconds, min_elapsed_seconds, max_elapsed_seconds, rows_with_elapsed, total_gap_seconds, max_gap_seconds, gap_count, coverage_start, coverage_end) VALUES (?, ?, ?, 'done', ?, NULL, NULL, NULL, 0, ?, 0, 0, NULL, NULL)",
+    args: [taskId, memberId, date, count, gapSeconds],
+  })
+}
+
+async function seedAssignment(db: Client, id: string, taskId: string, personId: string, assignDate: string): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO task_assignments (id, task_id, person_id, assign_date, assigned_by, link_snapshot, created_at) VALUES (?, ?, ?, ?, 'user-m6', 'https://link.test', ?)",
+    args: [id, taskId, personId, assignDate, new Date().toISOString()],
+  })
+}
+
+/** task_assignments.task_id → task_bank(id): el banco es la FK real. */
+async function seedBankTask(db: Client, id: string, title: string): Promise<void> {
+  const now = new Date().toISOString()
+  await db.execute({
+    sql: "INSERT INTO task_bank (id, title, link, description, scope, created_by, created_at, updated_at) VALUES (?, ?, 'https://link.test', NULL, 'shared', 'user-m6', ?, ?)",
+    args: [id, title, now, now],
+  })
+}
+
+async function seedOpenEvent(db: Client, assignmentId: string, openedAt: string): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO task_open_events (id, assignment_id, opened_at, ip, user_agent) VALUES (?, ?, ?, '1.1.1.1', 'test')",
+    args: [`ev-${assignmentId}-${openedAt}`, assignmentId, openedAt],
+  })
+}
+
+function filters(overrides: Partial<PmFilters> = {}): PmFilters {
+  return { desde: "2026-08-12", hasta: "2026-08-12", celula: null, ...overrides }
+}
+
+/**
+ * Fixture principal: 2 células (M6/M9), una persona matcheada SIN member
+ * (luis.rey → bucket "Sin célula"), un login unmatched (ghost → excluido),
+ * tareas con planilla (task-a con baches; task-zero con SUM 0), asignaciones
+ * y asistencia.
+ */
+async function seedMainFixture(): Promise<void> {
+  await seedUser(db, "user-m6", "m6", "M6")
+  await seedUser(db, "user-m9", "m9", "M9")
+  await seedPerson(db, "juan.perez", "Juan Perez")
+  await seedPerson(db, "ana.gomez", "Ana Gomez")
+  await seedPerson(db, "pedro.lopez", "Pedro Lopez")
+  await seedPerson(db, "luis.rey", "Luis Rey")
+  await seedMember(db, "member-juan", "user-m6", "juan.perez", "Juan Perez")
+  await seedMember(db, "member-ana", "user-m6", "ana.gomez", "Ana Gomez")
+  await seedMember(db, "member-pedro", "user-m9", "pedro.lopez", "Pedro Lopez")
+  await seedMember(db, "member-recess", "user-m6", null, "En Receso", "recess")
+
+  // Logins del 12/08 (jornada ART 2026-08-12): juan entra 10:00 ART y
+  // re-ingresa 2 veces; ana a horario; pedro post-mediodía ART (sin cutoff);
+  // luis.rey sin member; ghost sin emparejar (matched=0).
+  await seedLogin(db, { personId: "juan.perez", at: "2026-08-12T13:00:00.000Z", location: "Salta, Salta" })
+  await seedLogin(db, { personId: "juan.perez", at: "2026-08-12T15:00:00.000Z", location: "Salta, Salta" })
+  await seedLogin(db, { personId: "juan.perez", at: "2026-08-12T17:00:00.000Z", location: "Salta, Salta" })
+  await seedLogin(db, { personId: "ana.gomez", at: "2026-08-12T12:00:00.000Z", location: "Buenos Aires, Buenos Aires" })
+  await seedLogin(db, { personId: "pedro.lopez", at: "2026-08-12T16:00:00.000Z", location: "Córdoba, Córdoba" })
+  await seedLogin(db, { personId: "luis.rey", at: "2026-08-12T13:30:00.000Z", location: "Neuquén, Neuquén" })
+  await seedLogin(db, { personId: null, at: "2026-08-12T14:00:00.000Z", matched: false, email: "ghost@grupokelsoft.com" })
+
+  await seedAttendance(db, "user-m6", "member-juan", "2026-08-12")
+  await seedAttendance(db, "user-m6", "member-ana", "2026-08-12")
+  await seedAttendance(db, "user-m9", "member-pedro", "2026-08-12")
+
+  await seedTask(db, "task-a", "Tarea A", { sheetUrl: "https://docs.google.com/spreadsheets/d/aaa" })
+  await seedTask(db, "task-b", "Tarea B", { createdBy: "user-m9", sheetUrl: null })
+  await seedTask(db, "task-zero", "Tarea Cero", { sheetUrl: "https://docs.google.com/spreadsheets/d/zzz" })
+  await seedDailyStat(db, "task-a", "member-juan", "2026-08-11", 3000, 10)
+  await seedDailyStat(db, "task-a", "member-juan", "2026-08-12", 2400, 8)
+  await seedDailyStat(db, "task-zero", "member-ana", "2026-08-12", 0, 2)
+
+  await seedBankTask(db, "task-a", "Tarea A")
+  await seedBankTask(db, "task-b", "Tarea B")
+  await seedBankTask(db, "task-zero", "Tarea Cero")
+  await seedAssignment(db, "asg-1", "task-a", "juan.perez", "2026-08-12")
+  await seedAssignment(db, "asg-2", "task-a", "ana.gomez", "2026-08-12")
+  await seedAssignment(db, "asg-3", "task-b", "pedro.lopez", "2026-08-12")
+  await seedAssignment(db, "asg-4", "task-a", "luis.rey", "2026-08-12")
+  await seedOpenEvent(db, "asg-1", "2026-08-12T13:10:00.000Z")
+  await seedOpenEvent(db, "asg-1", "2026-08-12T14:05:00.000Z")
+  await seedOpenEvent(db, "asg-3", "2026-08-12T16:30:00.000Z")
+}
+
+// ---------------------------------------------------------------------------
+// M1 — logins tardíos (task 2.1)
+// ---------------------------------------------------------------------------
+
+describe("M1 — logins tardíos", () => {
+  it("primer ingreso 10:00 ART figura; post-12:00 ART figura (sin cutoff); 09:00 ART no; re-ingresos no suman", async () => {
+    await seedMainFixture()
+    const data = await getPmDashboard(filters())
+
+    const late = data.redZone.lateLogins
+    assert.equal(late.length, 3)
+    const byPerson = new Map(late.map((r) => [r.personId, r]))
+    // Juan: primer ingreso 13:00 UTC = 10:00 ART → tarde, UNA sola fila pese
+    // a los 2 re-ingresos posteriores.
+    assert.deepEqual(
+      { time: byPerson.get("juan.perez")?.time, celula: byPerson.get("juan.perez")?.celula, date: byPerson.get("juan.perez")?.date },
+      { time: "10:00", celula: "M6", date: "2026-08-12" },
+    )
+    // Pedro: 16:00 UTC = 13:00 ART — después del cutoff del detector (12:00
+    // ART) pero el dashboard lista sin cutoff (superficie de revisión).
+    assert.equal(byPerson.get("pedro.lopez")?.time, "13:00")
+    assert.equal(byPerson.get("pedro.lopez")?.celula, "M9")
+    // Luis: matcheado sin member → figura con célula null (bucket Sin célula).
+    assert.equal(byPerson.get("luis.rey")?.celula, null)
+    // Ana (12:00 UTC = 09:00 ART) → a horario, no figura.
+    assert.ok(!byPerson.has("ana.gomez"))
+  })
+
+  it("puntualidad 8 a horario / 2 tarde → 80%", async () => {
+    await seedUser(db, "user-m6", "m6", "M6")
+    for (let i = 1; i <= 10; i++) {
+      const id = `persona-${i}`
+      await seedPerson(db, id, `Persona ${i}`)
+      await seedMember(db, `member-${id}`, "user-m6", id, `Persona ${i}`)
+      // 8 personas a horario (12:00 UTC = 09:00 ART), 2 tarde (13:00 UTC).
+      await seedLogin(db, {
+        personId: id,
+        at: i <= 8 ? "2026-08-12T12:00:00.000Z" : "2026-08-12T13:00:00.000Z",
+        location: "Buenos Aires, Buenos Aires",
+      })
+    }
+    const data = await getPmDashboard(filters())
+    assert.equal(data.kpis.puntualidadPct, 80)
+    assert.deepEqual(data.ingresos.daily, [{ date: "2026-08-12", onTime: 8, late: 2 }])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// M2 — cambio de ubicación (task 2.2)
+// ---------------------------------------------------------------------------
+
+describe("M2 — cambio de ubicación", () => {
+  it("ubicación nueva vs 4 previas non-null figura; conocida no; sin historial no", async () => {
+    await seedUser(db, "user-m6", "m6", "M6")
+    await seedPerson(db, "juan.perez", "Juan Perez")
+    await seedPerson(db, "ana.gomez", "Ana Gomez")
+    await seedPerson(db, "pedro.lopez", "Pedro Lopez")
+    await seedMember(db, "member-juan", "user-m6", "juan.perez", "Juan Perez")
+    await seedMember(db, "member-ana", "user-m6", "ana.gomez", "Ana Gomez")
+    await seedMember(db, "member-pedro", "user-m6", "pedro.lopez", "Pedro Lopez")
+
+    // Juan: 8 logins previos (ventana del detector) con 2 null — las 4
+    // previas non-null desc son [BA, Rosario, BA, Córdoba]. Actual: Salta.
+    const prevs: Array<{ at: string; location: string | null }> = [
+      { at: "2026-08-11T10:00:00.000Z", location: "Buenos Aires, Buenos Aires" },
+      { at: "2026-08-11T09:00:00.000Z", location: "Rosario, Santa Fe" },
+      { at: "2026-08-10T15:00:00.000Z", location: "Buenos Aires, Buenos Aires" },
+      { at: "2026-08-10T14:00:00.000Z", location: "Córdoba, Córdoba" },
+      { at: "2026-08-10T13:00:00.000Z", location: null },
+      { at: "2026-08-10T12:00:00.000Z", location: "Buenos Aires, Buenos Aires" },
+      { at: "2026-08-09T12:00:00.000Z", location: null },
+      { at: "2026-08-09T10:00:00.000Z", location: "Buenos Aires, Buenos Aires" },
+    ]
+    for (const p of prevs) {
+      await seedLogin(db, { personId: "juan.perez", at: p.at, location: p.location })
+    }
+    await seedLogin(db, { personId: "juan.perez", at: "2026-08-12T13:00:00.000Z", location: "Salta, Salta" })
+
+    // Ana: 4 previas BA + actual BA → conocida.
+    for (const at of ["2026-08-11T10:00:00.000Z", "2026-08-10T10:00:00.000Z", "2026-08-09T10:00:00.000Z", "2026-08-08T10:00:00.000Z"]) {
+      await seedLogin(db, { personId: "ana.gomez", at, location: "Buenos Aires, Buenos Aires" })
+    }
+    await seedLogin(db, { personId: "ana.gomez", at: "2026-08-12T12:00:00.000Z", location: "Buenos Aires, Buenos Aires" })
+
+    // Pedro: UN solo login (sin historial) → no hay contra qué comparar.
+    await seedLogin(db, { personId: "pedro.lopez", at: "2026-08-12T16:00:00.000Z", location: "Córdoba, Córdoba" })
+
+    const data = await getPmDashboard(filters())
+    assert.equal(data.redZone.locationChanges.length, 1)
+    const juan = data.redZone.locationChanges[0]
+    assert.deepEqual(
+      { personId: juan.personId, personName: juan.personName, celula: juan.celula, location: juan.location },
+      { personId: "juan.perez", personName: "Juan Perez", celula: "M6", location: "Salta, Salta" },
+    )
+    assert.deepEqual(juan.previousLocations, [
+      "Buenos Aires, Buenos Aires",
+      "Rosario, Santa Fe",
+      "Buenos Aires, Buenos Aires",
+      "Córdoba, Córdoba",
+    ])
+    assert.ok(!data.redZone.locationChanges.some((r) => r.personId === "ana.gomez"))
+    assert.ok(!data.redZone.locationChanges.some((r) => r.personId === "pedro.lopez"))
+  })
+
+  it("la 8ª previa non-null contiene la ubicación actual → NO figura (window exacto del detector)", async () => {
+    await seedUser(db, "user-m6", "m6", "M6")
+    await seedPerson(db, "juan.perez", "Juan Perez")
+    await seedPerson(db, "ana.gomez", "Ana Gomez")
+    await seedMember(db, "member-juan", "user-m6", "juan.perez", "Juan Perez")
+    await seedMember(db, "member-ana", "user-m6", "ana.gomez", "Ana Gomez")
+
+    // Juan: 8 previas donde SOLO 3 de las 7 más recientes son non-null y la
+    // 8ª (la más antigua del window) es non-null con la ubicación actual.
+    // Con window de 7 previas sería un falso positivo; con las 8 previas
+    // exactas del detector, la actual SÍ está entre las 4 previas → no figura.
+    const prevs: Array<{ at: string; location: string | null }> = [
+      { at: "2026-08-11T10:00:00.000Z", location: "Salta, Salta" },
+      { at: "2026-08-11T09:00:00.000Z", location: "Córdoba, Córdoba" },
+      { at: "2026-08-10T15:00:00.000Z", location: "Rosario, Santa Fe" },
+      { at: "2026-08-10T14:00:00.000Z", location: null },
+      { at: "2026-08-10T13:00:00.000Z", location: null },
+      { at: "2026-08-10T12:00:00.000Z", location: null },
+      { at: "2026-08-09T12:00:00.000Z", location: null },
+      { at: "2026-08-09T10:00:00.000Z", location: "Buenos Aires, Buenos Aires" },
+    ]
+    for (const p of prevs) {
+      await seedLogin(db, { personId: "juan.perez", at: p.at, location: p.location })
+    }
+    await seedLogin(db, { personId: "juan.perez", at: "2026-08-12T13:00:00.000Z", location: "Buenos Aires, Buenos Aires" })
+
+    // Control: ana con 4 previas distintas → SÍ figura (la comparación corre).
+    for (const at of ["2026-08-11T10:00:00.000Z", "2026-08-10T10:00:00.000Z", "2026-08-09T10:00:00.000Z", "2026-08-08T10:00:00.000Z"]) {
+      await seedLogin(db, { personId: "ana.gomez", at, location: "Salta, Salta" })
+    }
+    await seedLogin(db, { personId: "ana.gomez", at: "2026-08-12T12:00:00.000Z", location: "Córdoba, Córdoba" })
+
+    const data = await getPmDashboard(filters())
+    assert.equal(data.redZone.locationChanges.length, 1)
+    assert.equal(data.redZone.locationChanges[0].personId, "ana.gomez")
+    assert.ok(!data.redZone.locationChanges.some((r) => r.personId === "juan.perez"))
+  })
+})
+
+// ---------------------------------------------------------------------------
+// M6 — baches por iniciativa (task 2.3)
+// ---------------------------------------------------------------------------
+
+describe("M6 — baches por iniciativa", () => {
+  it("SUM 5400s → figura con 90 minutos; SUM 0 → no figura", async () => {
+    await seedUser(db, "user-m6", "m6", "M6")
+    await seedPerson(db, "juan.perez", "Juan Perez")
+    await seedPerson(db, "ana.gomez", "Ana Gomez")
+    await seedMember(db, "member-juan", "user-m6", "juan.perez", "Juan Perez")
+    await seedMember(db, "member-ana", "user-m6", "ana.gomez", "Ana Gomez")
+
+    await seedTask(db, "task-m6", "Task M6", { sheetUrl: "https://docs.google.com/spreadsheets/d/m6" })
+    await seedTask(db, "task-zero", "Task Cero", { sheetUrl: "https://docs.google.com/spreadsheets/d/zero" })
+    await seedDailyStat(db, "task-m6", "member-juan", "2026-08-11", 3000, 10)
+    await seedDailyStat(db, "task-m6", "member-juan", "2026-08-12", 2400, 8)
+    await seedDailyStat(db, "task-zero", "member-ana", "2026-08-12", 0, 2)
+
+    const data = await getPmDashboard(filters({ desde: "2026-08-11", hasta: "2026-08-12" }))
+
+    // Zona roja: solo la iniciativa con SUM > 0; minutos = 5400/60 = 90;
+    // la célula es la REAL del creador (user-m6 → M6), no "Sin célula".
+    assert.equal(data.redZone.gaps.length, 1)
+    assert.deepEqual(
+      { taskId: data.redZone.gaps[0].taskId, title: data.redZone.gaps[0].title, celula: data.redZone.gaps[0].celula, gapSeconds: data.redZone.gaps[0].gapSeconds, gapMinutes: data.redZone.gaps[0].gapMinutes },
+      { taskId: "task-m6", title: "Task M6", celula: "M6", gapSeconds: 5400, gapMinutes: 90 },
+    )
+    assert.equal(data.kpis.bachesMinutos, 90)
+
+    // Baches agrupados (día/tarea/célula): una fila por día con gap.
+    assert.deepEqual(
+      data.baches.map((b) => ({ date: b.date, taskId: b.taskId, gapSeconds: b.gapSeconds })),
+      [
+        { date: "2026-08-11", taskId: "task-m6", gapSeconds: 3000 },
+        { date: "2026-08-12", taskId: "task-m6", gapSeconds: 2400 },
+      ],
+    )
+
+    // Iniciativas: ambas tasks con planilla, con done por día y la célula
+    // real del creador (user-m6 → M6).
+    const iniciativas = new Map(data.iniciativas.map((i) => [i.taskId, i]))
+    assert.equal(iniciativas.get("task-m6")?.celula, "M6")
+    assert.equal(iniciativas.get("task-zero")?.celula, "M6")
+    assert.deepEqual(iniciativas.get("task-m6")?.doneByDay, [
+      { date: "2026-08-11", done: 10 },
+      { date: "2026-08-12", done: 8 },
+    ])
+    assert.deepEqual(iniciativas.get("task-zero")?.doneByDay, [{ date: "2026-08-12", done: 2 }])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// KPIs, logs de acceso, buckets y filtro célula (task 2.4)
+// ---------------------------------------------------------------------------
+
+describe("KPIs, logs de acceso y buckets", () => {
+  it("KPIs y bloques del fixture principal (sin filtro)", async () => {
+    await seedMainFixture()
+    const data = await getPmDashboard(filters())
+
+    // KPIs: 3 activos (recess no), 3 presentes, 4 asignadas, 2 sin abrir,
+    // baches del período = 2400s/60 = 40 min, puntualidad 1/4 = 25%.
+    assert.deepEqual(data.kpis, {
+      activos: 3,
+      presentesHoy: 3,
+      puntualidadPct: 25,
+      asignadas: 4,
+      sinAbrir: 2,
+      bachesMinutos: 40,
+    })
+
+    // Tareas diarias: 08-12 con 4 asignadas, 2 abiertas, 2 sin abrir.
+    assert.deepEqual(data.tasksDaily, [{ date: "2026-08-12", assigned: 4, opened: 2, unopened: 2 }])
+
+    // Ingresos por célula: M6 50% (1 de 2 tarde), M9 100%, Sin célula 100%.
+    const byCelula = new Map(data.ingresos.byCelula.map((c) => [c.celula, c.latePct]))
+    assert.equal(byCelula.get("M6"), 50)
+    assert.equal(byCelula.get("M9"), 100)
+    assert.equal(byCelula.get(null), 100)
+    assert.deepEqual(data.ingresos.daily, [{ date: "2026-08-12", onTime: 1, late: 3 }])
+
+    // Logs de acceso: solo matched=1 (ghost excluido); re-ingresos visibles
+    // (juan total 3); persona matcheada sin member entra al bucket.
+    assert.equal(data.accessLogs.length, 4)
+    assert.ok(!data.accessLogs.some((g) => g.email === "ghost@grupokelsoft.com"))
+    const juan = data.accessLogs.find((g) => g.personId === "juan.perez")
+    assert.ok(juan)
+    assert.equal(juan.total, 3)
+    assert.equal(juan.entries.length, 3)
+    assert.equal(juan.entries[0].loggedInAt, "2026-08-12T13:00:00.000Z")
+    const luis = data.accessLogs.find((g) => g.personId === "luis.rey")
+    assert.ok(luis)
+    assert.equal(luis.personName, "Luis Rey")
+    assert.equal(luis.matched, true)
+
+    // Iniciativas: task-a (con baches) y task-zero (sin baches), con la
+    // célula real del creador (M6).
+    const iniciativas = new Map(data.iniciativas.map((i) => [i.taskId, i]))
+    assert.equal(iniciativas.get("task-a")?.celula, "M6")
+    assert.equal(iniciativas.get("task-zero")?.celula, "M6")
+    assert.deepEqual(iniciativas.get("task-a")?.doneByDay, [{ date: "2026-08-12", done: 8 }])
+    assert.deepEqual(iniciativas.get("task-zero")?.doneByDay, [{ date: "2026-08-12", done: 2 }])
+    assert.ok(!iniciativas.has("task-b")) // sin planilla → no es iniciativa
+  })
+
+  it("filtro por célula M9: todos los bloques reflejan solo M9", async () => {
+    await seedMainFixture()
+    const data = await getPmDashboard(filters({ celula: "M9" }))
+
+    assert.deepEqual(
+      data.redZone.lateLogins.map((r) => r.personId),
+      ["pedro.lopez"],
+    )
+    assert.deepEqual(data.redZone.gaps, []) // task-a es de M6
+    assert.deepEqual(data.baches, [])
+    assert.equal(data.kpis.activos, 1)
+    assert.equal(data.kpis.presentesHoy, 1)
+    assert.equal(data.kpis.puntualidadPct, 0)
+    assert.equal(data.kpis.asignadas, 1)
+    assert.equal(data.kpis.sinAbrir, 0)
+    assert.equal(data.kpis.bachesMinutos, 0)
+    assert.deepEqual(data.tasksDaily, [{ date: "2026-08-12", assigned: 1, opened: 1, unopened: 0 }])
+    assert.deepEqual(data.accessLogs.map((g) => g.personId), ["pedro.lopez"])
+    assert.deepEqual(data.ingresos.byCelula, [{ celula: "M9", latePct: 100 }])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Analítica de accesos — horaria, geo y LIMIT (spec pm-ui-revamp R-analytics)
+// ---------------------------------------------------------------------------
+
+describe("Analítica de accesos — accessByHour / accessByGeo", () => {
+  it("accessByHour: SIEMPRE 24 buckets (0..23) con el conteo ART de accessRows matched=1", async () => {
+    await seedMainFixture()
+    const data = await getPmDashboard(filters())
+
+    // Horas ART del fixture: ana 09, juan 10/12/14, luis 10, pedro 13
+    // → {9:1, 10:2, 12:1, 13:1, 14:1}; ghost matched=0 excluido.
+    const byHour = data.accessByHour
+    assert.deepEqual(
+      byHour.map((b) => b.hour),
+      Array.from({ length: 24 }, (_, h) => h),
+    )
+    const nonEmpty = byHour.filter((b) => b.count > 0)
+    assert.deepEqual(
+      nonEmpty.map((b) => ({ hour: b.hour, count: b.count })),
+      [
+        { hour: 9, count: 1 },
+        { hour: 10, count: 2 },
+        { hour: 12, count: 1 },
+        { hour: 13, count: 1 },
+        { hour: 14, count: 1 },
+      ],
+    )
+    // Los re-ingresos de juan SÍ cuentan acá (a diferencia de M1).
+    assert.equal(byHour.reduce((s, b) => s + b.count, 0), 6)
+  })
+
+  it("accessByHour respeta el filtro por célula (M9 → solo pedro)", async () => {
+    await seedMainFixture()
+    const data = await getPmDashboard(filters({ celula: "M9" }))
+
+    assert.equal(data.accessByHour.reduce((s, b) => s + b.count, 0), 1)
+    assert.equal(data.accessByHour.find((b) => b.hour === 13)?.count, 1) // pedro 16Z = 13 ART
+    assert.equal(data.accessByHour.find((b) => b.hour === 9)?.count, 0) // ana es M6
+  })
+
+  it("accessByGeo: agrupa por ubicación desc; sin ubicación no figura; ghost excluido", async () => {
+    await seedUser(db, "user-m6", "m6", "M6")
+    await seedPerson(db, "juan.perez", "Juan Perez")
+    await seedPerson(db, "ana.gomez", "Ana Gomez")
+    await seedMember(db, "member-juan", "user-m6", "juan.perez", "Juan Perez")
+
+    await seedLogin(db, { personId: "juan.perez", at: "2026-08-12T13:00:00.000Z", location: "Salta, Salta" })
+    await seedLogin(db, { personId: "juan.perez", at: "2026-08-12T15:00:00.000Z", location: null }) // sin ubicación
+    await seedLogin(db, { personId: "juan.perez", at: "2026-08-12T17:00:00.000Z", location: "Salta, Salta" })
+    await seedLogin(db, { personId: "ana.gomez", at: "2026-08-12T12:00:00.000Z", location: "Buenos Aires, Buenos Aires" })
+    await seedLogin(db, { personId: null, at: "2026-08-12T14:00:00.000Z", matched: false, email: "ghost@grupokelsoft.com" })
+
+    const data = await getPmDashboard(filters())
+    // Salta x2 primero; empate 1-1 → orden alfabético estable. El login sin
+    // ubicación suma en horaria pero no en geo; el ghost no figura.
+    assert.deepEqual(data.accessByGeo, [
+      { location: "Salta, Salta", count: 2 },
+      { location: "Buenos Aires, Buenos Aires", count: 1 },
+    ])
+    // Horaria: 3 de juan + 1 de ana = 4 (la sin ubicación TAMBIÉN cuenta).
+    assert.equal(data.accessByHour.reduce((s, b) => s + b.count, 0), 4)
+    assert.ok(!data.accessByGeo.some((g) => g.location.includes("ghost")))
+  })
+})
+
+describe("Analítica de accesos — LIMIT 2000", () => {
+  it("205 accesos del período no se truncan: entries completos y analítica íntegra", async () => {
+    await seedUser(db, "user-m6", "m6", "M6")
+    await seedPerson(db, "juan.perez", "Juan Perez")
+    await seedMember(db, "member-juan", "user-m6", "juan.perez", "Juan Perez")
+
+    // 205 logins entre 10:00 y 13:24 ART — el LIMIT viejo (200) truncaba.
+    for (let i = 0; i < 205; i++) {
+      const hh = String(13 + Math.floor(i / 60)).padStart(2, "0")
+      const mm = String(i % 60).padStart(2, "0")
+      await seedLogin(db, {
+        personId: "juan.perez",
+        at: `2026-08-12T${hh}:${mm}:00.000Z`,
+        location: "Salta, Salta",
+      })
+    }
+
+    const data = await getPmDashboard(filters())
+    const juan = data.accessLogs.find((g) => g.personId === "juan.perez")
+    assert.ok(juan)
+    assert.equal(juan.total, 205)
+    assert.equal(juan.entries.length, 205)
+    // La analítica se deriva de las MISMAS rows: nada truncado.
+    assert.equal(data.accessByHour.reduce((s, b) => s + b.count, 0), 205)
+    assert.deepEqual(data.accessByGeo, [{ location: "Salta, Salta", count: 205 }])
+  })
+})

@@ -37,6 +37,8 @@ export type AssignmentWithDetails = Assignment & {
   taskScope: string
   personName: string
   personDisplayName: string
+  /** Username of the supervisor who assigned the task (null if user was deleted / assigned_by is null). */
+  assignedByUsername: string | null
 }
 
 /**
@@ -78,10 +80,12 @@ export async function listByDate(assignDate: string): Promise<AssignmentWithDeta
             b.description AS taskDescription,
             b.scope AS taskScope,
             p.display_name AS personDisplayName,
-            p.canonical_name AS personName
+            p.canonical_name AS personName,
+            u.username AS assignedByUsername
      FROM task_assignments a
      JOIN task_bank b ON b.id = a.task_id
      JOIN people p ON p.id = a.person_id
+     LEFT JOIN users u ON u.id = a.assigned_by
       WHERE a.assign_date = ?
       ORDER BY p.display_name COLLATE NOCASE, a.position ASC, b.title COLLATE NOCASE`,
     [assignDate],

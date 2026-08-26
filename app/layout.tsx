@@ -11,7 +11,7 @@ import { CommandPaletteProvider } from "@/components/feature/command-palette-pro
 import { getCurrentUserId } from "@/lib/auth";
 import { getMembers } from "@/lib/services/members";
 import { getAllTasks } from "@/lib/services/tasks";
-import { getUserById } from "@/lib/db/repos/users";
+import { getUserById, listSupervisorsForPm } from "@/lib/db/repos/users";
 
 export const metadata: Metadata = {
   title: { default: "Tracker", template: "%s · Tracker" },
@@ -28,13 +28,18 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   let role: "supervisor" | "pm" = "supervisor"
   let members: Awaited<ReturnType<typeof getMembers>> = []
   let tasks: Awaited<ReturnType<typeof getAllTasks>> = []
+  // Células del PM para el navbar (drilldown /pm/[userId] desde cualquier página).
+  let pmCelulas: { userId: string; username: string; celula: string | null }[] = []
 
   if (userId) {
     const user = await getUserById(userId)
     username = user?.username ?? "Usuario"
     role = user?.role ?? "supervisor"
     // The PM has no roster of their own — skip preloading tenant data.
-    if (user?.role !== "pm") {
+    if (user?.role === "pm") {
+      const supervisors = await listSupervisorsForPm()
+      pmCelulas = supervisors.map((s) => ({ userId: s.id, username: s.username, celula: s.celula }))
+    } else {
       ;[members, tasks] = await Promise.all([getMembers(userId), getAllTasks()])
     }
   }
@@ -54,11 +59,15 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                   <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-background focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-foreground focus:ring-2 focus:ring-ring">
                     Saltar al contenido principal
                   </a>
-                  <AppNav username={username} role={role} />
+                  <AppNav username={username} role={role} celulas={pmCelulas} />
                   <CommandPaletteProvider members={members} tasks={tasks} />
                 </>
               ) : null}
-              <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-5xl flex-1 px-4 py-8 outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-6 lg:px-8">
+              <main
+                id="main-content"
+                tabIndex={-1}
+                className={`mx-auto w-full ${role === "pm" ? "max-w-7xl" : "max-w-5xl"} flex-1 px-4 py-8 outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-6 lg:px-8`}
+              >
                 {children}
               </main>
             </>

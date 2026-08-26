@@ -1,16 +1,16 @@
-import type { ReactNode } from "react"
+import type { ReactNode } from "react";
 
 type PageHeaderProps = {
-  title: string
-  description?: ReactNode
-  eyebrow?: string
-  actions?: ReactNode
-}
+  title: string;
+  description?: ReactNode;
+  eyebrow?: string;
+  actions?: ReactNode;
+};
 
 /**
  * Consistent section header used by every capability page.
  */
-export function PageHeader({ title, description, eyebrow, actions }: PageHeaderProps) {
+export function PageHeader({ title, eyebrow, actions }: PageHeaderProps) {
   return (
     <div className="mb-8 flex flex-col gap-1">
       {eyebrow ? (
@@ -23,14 +23,11 @@ export function PageHeader({ title, description, eyebrow, actions }: PageHeaderP
           <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
             {title}
           </h1>
-          {description ? (
-            <p className="mt-1.5 max-w-2xl text-sm text-muted-foreground sm:text-base">
-              {description}
-            </p>
-          ) : null}
         </div>
-        {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
+        {actions ? (
+          <div className="flex shrink-0 items-center gap-2">{actions}</div>
+        ) : null}
       </div>
     </div>
-  )
+  );
 }

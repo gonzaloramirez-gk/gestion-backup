@@ -9,6 +9,7 @@ import { DailyTaskSummarySection } from "@/components/feature/daily-task-summary
 import type { DaySummary } from "@/lib/services/daily-tasks"
 import type { BankTask } from "@/lib/db/repos/task-bank"
 import type { CelulaPerson } from "@/lib/db/repos/people"
+import type { GroupWithMembers } from "@/lib/db/repos/task-groups"
 
 /**
  * Supervisor daily-tasks client: wires "assign" → summary refresh so the
@@ -21,6 +22,9 @@ export function DailyTasksClient({
   peopleByCelula,
   defaultCelula,
   initialCelulaByPerson,
+  groups,
+  globalPeople,
+  currentUsername,
 }: {
   initialSummary: DaySummary
   bankTasks: BankTask[]
@@ -28,6 +32,9 @@ export function DailyTasksClient({
   peopleByCelula: Record<string, CelulaPerson[]>
   defaultCelula: string | null
   initialCelulaByPerson: Record<string, string[]>
+  groups: GroupWithMembers[]
+  globalPeople: CelulaPerson[]
+  currentUsername: string | null
 }) {
   const [refreshKey, setRefreshKey] = useState(0)
 
@@ -44,6 +51,9 @@ export function DailyTasksClient({
         celulas={celulas}
         peopleByCelula={peopleByCelula}
         defaultCelula={defaultCelula}
+        groups={groups}
+        globalPeople={globalPeople}
+        currentUsername={currentUsername}
         onAssigned={() => setRefreshKey((k) => k + 1)}
       />
       <DailyTaskSummarySection
@@ -51,6 +61,7 @@ export function DailyTasksClient({
         celulas={celulas}
         defaultCelula={defaultCelula}
         initialCelulaByPerson={initialCelulaByPerson}
+        currentUsername={currentUsername}
         refreshKey={refreshKey}
       />
       <DailyTaskBank tasks={bankTasks} />

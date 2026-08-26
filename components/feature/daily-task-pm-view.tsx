@@ -34,6 +34,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { getDaySummaryAction, getPmUserDayAction } from "@/lib/actions/daily-tasks"
 import { toArgDate, toArgTime, todayISO } from "@/lib/domain/date"
 import type { DaySummary } from "@/lib/services/daily-tasks"
@@ -209,6 +210,21 @@ export function DailyTaskPmView({
                               <TriangleAlertIcon className="size-3" aria-hidden />
                               link cambiado
                             </span>
+                          ) : null}
+                          {row.assignedByName ? (
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <span
+                                    className="inline-flex items-center text-muted-foreground/60 transition-colors hover:text-muted-foreground"
+                                    aria-label={`Asignado por ${row.assignedByName}`}
+                                  />
+                                }
+                              >
+                                <UserRoundIcon className="size-3.5" aria-hidden />
+                              </TooltipTrigger>
+                              <TooltipContent>Asignado por {row.assignedByName}</TooltipContent>
+                            </Tooltip>
                           ) : null}
                           <a
                             href={row.linkSnapshot}

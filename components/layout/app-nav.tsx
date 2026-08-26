@@ -1,11 +1,15 @@
 "use client"
 
 import Link from "next/link"
-import { usePathname } from "next/navigation"
+import { usePathname, useRouter } from "next/navigation"
+import { motion } from "motion/react"
+import type { LucideIcon } from "lucide-react"
 import {
+  ArrowUpRightIcon,
   BarChart3Icon,
   CalendarDaysIcon,
   CheckSquareIcon,
+  ChevronDownIcon,
   FingerprintIcon,
   LayoutDashboardIcon,
   LayoutGridIcon,
@@ -20,8 +24,18 @@ import {
 import { cn } from "@/lib/utils"
 import { signOutAction } from "@/lib/actions/auth"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { NotificationBell } from "@/components/feature/notifications-bell"
 import type { UserRole } from "@/lib/domain"
+
+/** Célula del PM para el menú del navbar (drilldown /pm/[userId]). */
+export type NavCelula = { userId: string; username: string; celula: string | null }
 
 const NAV_ITEMS = [
   { href: "/", label: "Panel", icon: LayoutDashboardIcon, exact: true },
@@ -47,14 +61,180 @@ function isActive(pathname: string, href: string, exact?: boolean) {
   return exact ? pathname === href : pathname === href || pathname.startsWith(`${href}/`)
 }
 
+/** "nombre.apellido@dominio" → "Nombre Apellido". */
+function prettyName(username: string): string {
+  return username
+    .split("@")[0]
+    .replace(/[._-]/g, " ")
+    .replace(/\b\w/g, (char) => char.toUpperCase())
+}
+
+function initialsOf(name: string): string {
+  return name
+    .split(" ")
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("")
+}
+
+/** Link animable para el raíl PM (micro-interacción al presionar). */
+const MotionLink = motion.create(Link)
+
+/**
+ * Ítem del raíl PM estilo Apple: tipografía refinada, pill translúcido que
+ * se desliza al ítem activo (motion layoutId) y foco teclado con la MISMA
+ * respuesta visual que hover (accesible).
+ */
+function PmNavItem({
+  item,
+  active,
+}: {
+  item: { href: string; label: string; icon: LucideIcon }
+  active: boolean
+}) {
+  return (
+    <MotionLink
+      href={item.href}
+      aria-label={item.label}
+      aria-current={active ? "page" : undefined}
+      title={item.label}
+      whileTap={{ scale: 0.95 }}
+      className={cn(
+        "relative isolate flex shrink-0 items-center gap-2 rounded-full px-3.5 py-2",
+        "text-sm font-medium tracking-tight outline-none",
+        "transition-colors duration-200",
+        // Hover y foco comparten la MISMA micro-interacción (spec R-navbar).
+        "hover:bg-foreground/5 hover:text-foreground",
+        "focus-visible:bg-foreground/5 focus-visible:text-foreground",
+        active ? "text-foreground" : "text-muted-foreground",
+      )}
+    >
+      {active ? (
+        <motion.span
+          layoutId="pm-nav-active-pill"
+          className="absolute inset-0 -z-10 rounded-full bg-foreground/8 shadow-sm shadow-foreground/5 ring-1 ring-foreground/10"
+          transition={{ type: "spring", stiffness: 420, damping: 34 }}
+        />
+      ) : null}
+      <item.icon className="size-4" aria-hidden="true" />
+      <span className="hidden md:inline">{item.label}</span>
+    </MotionLink>
+  )
+}
+
+/**
+ * Menú "Células" del raíl PM — el acceso a los drilldowns /pm/[userId]
+ * vive en el navbar. El trigger comparte el layoutId del pill activo:
+ * al entrar a una célula, la píldora se desliza desde el ítem del raíl
+ * hasta el trigger y muestra el nombre de esa célula.
+ */
+function CellsMenu({ celulas }: { celulas: NavCelula[] }) {
+  const pathname = usePathname()
+  const router = useRouter()
+  const active = celulas.find((celula) => pathname.startsWith(`/pm/${celula.userId}`)) ?? null
+  const triggerLabel = active
+    ? active.celula ?? prettyName(active.username)
+    : "Células"
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        aria-label={active ? `Célula ${triggerLabel}` : "Ver células"}
+        className={cn(
+          "relative isolate flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 outline-none",
+          "text-sm font-medium tracking-tight transition-colors duration-200",
+          "hover:bg-foreground/5 hover:text-foreground focus-visible:bg-foreground/5 focus-visible:text-foreground",
+          "data-[popup-open]:bg-foreground/5 data-[popup-open]:text-foreground",
+          active ? "text-foreground" : "text-muted-foreground",
+        )}
+      >
+        {active ? (
+          <motion.span
+            layoutId="pm-nav-active-pill"
+            className="absolute inset-0 -z-10 rounded-full bg-foreground/8 shadow-sm shadow-foreground/5 ring-1 ring-foreground/10"
+            transition={{ type: "spring", stiffness: 420, damping: 34 }}
+          />
+        ) : null}
+        <LayoutGridIcon className="size-4" aria-hidden="true" />
+        <span className="hidden md:inline">{triggerLabel}</span>
+        <ChevronDownIcon className="size-3 opacity-60" aria-hidden="true" />
+      </DropdownMenuTrigger>
+
+      <DropdownMenuContent
+        align="center"
+        sideOffset={8}
+        className="max-h-(--available-height) w-64 overflow-y-auto rounded-2xl bg-popover/90 p-1.5 shadow-xl shadow-foreground/10 backdrop-blur-xl"
+      >
+        {/* Div decorativo — GroupLabel de base-ui exige contexto Menu.Group. */}
+        <div
+          role="presentation"
+          className="px-2 py-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+        >
+          Células · drilldown
+        </div>
+        {celulas.map((celula) => {
+          const cellActive = pathname.startsWith(`/pm/${celula.userId}`)
+          const supervisor = prettyName(celula.username)
+          const label = celula.celula ?? supervisor
+          return (
+            <DropdownMenuItem
+              key={celula.userId}
+              onClick={() => router.push(`/pm/${celula.userId}`)}
+              className="group/cell gap-2.5 rounded-xl px-2 py-2"
+            >
+              <span
+                className={cn(
+                  "flex size-7 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold",
+                  cellActive ? "bg-foreground text-background" : "bg-foreground/8 text-foreground/80",
+                )}
+                aria-hidden
+              >
+                {initialsOf(label)}
+              </span>
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate text-sm font-medium text-foreground">{label}</span>
+                <span className="truncate text-xs text-muted-foreground">{supervisor}</span>
+              </span>
+              {cellActive ? (
+                <span className="shrink-0 rounded-full bg-foreground/8 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  Actual
+                </span>
+              ) : (
+                <ArrowUpRightIcon className="ml-auto size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/cell:opacity-100" />
+              )}
+            </DropdownMenuItem>
+          )
+        })}
+        <DropdownMenuSeparator className="-mx-1.5" />
+        <DropdownMenuItem
+          onClick={() => router.push("/pm")}
+          className="rounded-xl px-2 py-2 text-xs text-muted-foreground"
+        >
+          Ver dashboard completo
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 /**
  * Barra de navegación estilo iOS (pill flotante con glassmorphism).
  *
- * Raíl más ALTO (no más ancho) para que todos los items con labels entren en
- * max-w-6xl: labels visibles desde lg. Debajo de lg el raíl es compacto
- * (solo iconos) y el scroll horizontal queda como fallback extremo.
+ * Raíl más ALTO (no más ancho): labels visibles desde lg. Debajo de lg el
+ * raíl es compacto (solo iconos). La cuenta PM usa su propio raíl Apple
+ * con indicador activo animado; los demás roles mantienen el clásico.
  */
-export function AppNav({ username, role }: { username: string; role: UserRole }) {
+export function AppNav({
+  username,
+  role,
+  celulas = [],
+}: {
+  username: string
+  role: UserRole
+  /** Solo PM: células para el menú de drilldowns del navbar. */
+  celulas?: NavCelula[]
+}) {
   const pathname = usePathname()
   const items = role === "pm" ? PM_NAV_ITEMS : NAV_ITEMS
 
@@ -68,11 +248,14 @@ export function AppNav({ username, role }: { username: string; role: UserRole })
           className={cn(
             "flex min-w-0 flex-1 items-center gap-0.5 sm:gap-1",
             // PM: los pocos items centrados en el pill.
-            role === "pm" ? "justify-center" : "justify-start",
+            role === "pm" ? "justify-center gap-1 sm:gap-1.5" : "justify-start",
           )}
         >
           {items.map((item) => {
             const active = isActive(pathname, item.href, "exact" in item && item.exact)
+            if (role === "pm") {
+              return <PmNavItem key={item.href} item={item} active={active} />
+            }
             return (
               <Link
                 key={item.href}
@@ -91,6 +274,13 @@ export function AppNav({ username, role }: { username: string; role: UserRole })
               </Link>
             )
           })}
+
+          {role === "pm" && celulas.length > 0 ? (
+            <>
+              <span className="mx-1 hidden h-4 w-px bg-foreground/10 sm:block" aria-hidden />
+              <CellsMenu celulas={celulas} />
+            </>
+          ) : null}
         </div>
 
         <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1.5">

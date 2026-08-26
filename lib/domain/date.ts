@@ -141,6 +141,13 @@ export function isWorkTime(date: Date): boolean {
   return hour >= start && hour < end
 }
 
+/** Minutos desde medianoche UTC de un timestamp ISO (-1 si no parsea). */
+export function utcMinutesOfDay(iso: string): number {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return -1
+  return d.getUTCHours() * 60 + d.getUTCMinutes()
+}
+
 /** Format an ISO timestamp as a short "DD/MM, HH:MM" in Argentina time. */
 export function formatArgDateTime(iso: string): string {
   const date = new Date(iso)

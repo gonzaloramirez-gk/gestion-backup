@@ -3,12 +3,13 @@ import { DailyTasksClient } from "@/components/feature/daily-tasks-client"
 import { DailyTaskPmView } from "@/components/feature/daily-task-pm-view"
 import { requireAuth } from "@/lib/auth-guard"
 import { getUserById } from "@/lib/db/repos/users"
-import { listCelulas, listPersonsByCelula } from "@/lib/db/repos/people"
+import { listCelulas, listPersonsByCelula, type CelulaPerson } from "@/lib/db/repos/people"
 import {
   buildSummary,
   celulaByPersonIndex,
   listBankTasks,
 } from "@/lib/services/daily-tasks"
+import { listGroups } from "@/lib/services/task-groups"
 import { todayISO } from "@/lib/domain/date"
 
 export const metadata = {
@@ -40,12 +41,24 @@ export default async function DailyTasksPage() {
     )
   }
 
-  const [bankTasks, peopleByCelula] = await Promise.all([
+  const [bankTasks, peopleByCelula, groups] = await Promise.all([
     listBankTasks(userId),
     Promise.all(celulas.map(async (celula) => [celula, await listPersonsByCelula(celula)] as const)).then((entries) =>
       Object.fromEntries(entries),
     ),
+    listGroups(),
   ])
+
+  // Global person list for the group dialog: every person across all celulas,
+  // deduped by personId. Reuses CelulaPerson (carries email for the "sin email"
+  // warning) — zero extra queries (design D8).
+  const globalPeople = Object.values(peopleByCelula)
+    .flat()
+    .reduce<CelulaPerson[]>((acc, person) => {
+      if (!acc.some((p) => p.personId === person.personId)) acc.push(person)
+      return acc
+    }, [])
+  const currentUsername = user?.username ?? null
 
   return (
     <DailyTasksClient
@@ -55,6 +68,9 @@ export default async function DailyTasksPage() {
       peopleByCelula={peopleByCelula}
       defaultCelula={user?.celula ?? null}
       initialCelulaByPerson={celulaByPerson}
+      groups={groups}
+      globalPeople={globalPeople}
+      currentUsername={currentUsername}
     />
   )
 }

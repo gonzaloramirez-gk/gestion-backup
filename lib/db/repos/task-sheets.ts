@@ -152,11 +152,47 @@ export async function insertSheetRows(
 ): Promise<{ inserted: number; updated: number }> {
   if (rows.length === 0) return { inserted: 0, updated: 0 }
 
+  // Dedup por CONTENIDO (a nivel de app): la misma fila física de la planilla
+  // re-leída en OTRA posición (sort_order distinto — ediciones/reordenes de la
+  // hoja, o el cambio de esquema de 030) no debe re-insertarse. El UNIQUE por
+  // posición (030) no alcanza porque la posición cambia. NO se usa un UNIQUE
+  // por contenido en SQL porque Price Validation persiste N resultados de la
+  // MISMA fila con timestamps y resultado idénticos (solo difieren en
+  // sort_order): todos deben insertarse en la misma corrida, y el pre-chequeo
+  // corre antes del batch, así no colapsa esa misma corrida.
+  const existingRows = await query<{
+    task_id: string
+    member_id: string
+    date: string
+    result: string
+    timestamp_start: string | null
+    timestamp_end: string | null
+    elapsed_seconds: number | null
+    detail_json: string | null
+    offering_att_valor_decision: string | null
+    rival_att_valor_decision: string | null
+  }>(
+    `SELECT task_id, member_id, date, result, timestamp_start, timestamp_end,
+            elapsed_seconds, detail_json, offering_att_valor_decision, rival_att_valor_decision
+     FROM task_sheet_rows WHERE task_id = ?`,
+    [taskId],
+  )
+  const knownKeys = new Set(
+    existingRows.map(
+      (r) =>
+        `${r.task_id}|${r.member_id}|${r.date}|${r.result}|${r.timestamp_start ?? ""}|${r.timestamp_end ?? ""}|${r.elapsed_seconds ?? -1}|${r.detail_json ?? ""}|${r.offering_att_valor_decision ?? ""}|${r.rival_att_valor_decision ?? ""}`,
+    ),
+  )
+  const newRows = rows.filter((row) => {
+    const key =
+      `${taskId}|${row.memberId}|${row.date}|${row.result}|${row.timestampStart ?? ""}|${row.timestampEnd ?? ""}|${row.elapsedSeconds ?? -1}|${row.detailJson ?? ""}|${row.offeringAttValorDecision ?? ""}|${row.rivalAttValorDecision ?? ""}`
+    return !knownKeys.has(key)
+  })
+
   // Modelo inmutable: NUNCA se borran filas. La BD acumula todo lo que la
   // hoja mostró (aunque después el cliente borre filas, nuestro registro
-  // y los baches calculados sobreviven). El UNIQUE index
-  // (task_id, member_id, date, sort_order) hace que la misma fila vista en
-  // syncs posteriores se ignore (migración 030).
+  // y los baches calculados sobreviven). INSERT OR IGNORE queda como red de
+  // seguridad para la misma posición (migración 030).
   //
   // EXCEPCIÓN: si una fila ya insertada tenía timestamp NULL (el primer
   // sync no los trajo) y la hoja ahora los tiene, se actualiza — el fix de
@@ -164,8 +200,8 @@ export async function insertSheetRows(
   const CHUNK = 500
   let inserted = 0
   let updated = 0
-  for (let i = 0; i < rows.length; i += CHUNK) {
-    const chunk = rows.slice(i, i + CHUNK)
+  for (let i = 0; i < newRows.length; i += CHUNK) {
+    const chunk = newRows.slice(i, i + CHUNK)
     const placeholders = chunk.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")
     const params: Array<string | number | null> = []
     for (const row of chunk) {
@@ -187,10 +223,13 @@ export async function insertSheetRows(
       `INSERT OR IGNORE INTO task_sheet_rows (task_id, member_id, date, result, timestamp_start, timestamp_end, elapsed_seconds, sort_order, detail_json, offering_att_valor_decision, rival_att_valor_decision) VALUES ${placeholders}`,
       params,
     )
-    // Backfill de timestamps: filas ya existentes que llegaron SIN hora útil
-    // (NULL, o el formato crudo "HH:MM:SS a.m./p.m." que un sync previo
-    // guardó antes del fix de parseo) y ahora traen hora normalizada →
-    // actualizarlas. El patch de timestamps se detecta por el formato.
+  }
+  // Backfill de timestamps sobre TODAS las filas (incluidas las ya
+  // existentes): filas que llegaron SIN hora útil (NULL, o el formato crudo
+  // "HH:MM:SS a.m./p.m." de un sync previo) y ahora traen hora normalizada →
+  // actualizarlas. El patch se detecta por el formato.
+  for (let i = 0; i < rows.length; i += CHUNK) {
+    const chunk = rows.slice(i, i + CHUNK)
     for (const row of chunk) {
       if (!row.timestampStart || !row.timestampEnd) continue
       // Solo tocar la fila si su timestamp NO está en formato normalizado
@@ -275,11 +314,13 @@ export async function upsertDayStat(
     gapCount: number
     coverageStart: string | null
     coverageEnd: string | null
+    /** JSON array of {from, to, seconds} per gap — leído por el modal PM. */
+    gapWindowsJson?: string | null
   },
 ): Promise<void> {
   await mutate(
-    `INSERT INTO task_daily_stats (task_id, member_id, date, result, count, avg_elapsed_seconds, min_elapsed_seconds, max_elapsed_seconds, rows_with_elapsed, total_gap_seconds, max_gap_seconds, gap_count, coverage_start, coverage_end)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO task_daily_stats (task_id, member_id, date, result, count, avg_elapsed_seconds, min_elapsed_seconds, max_elapsed_seconds, rows_with_elapsed, total_gap_seconds, max_gap_seconds, gap_count, coverage_start, coverage_end, gap_windows_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (task_id, member_id, date, result) DO UPDATE SET
        count = excluded.count,
        avg_elapsed_seconds = excluded.avg_elapsed_seconds,
@@ -290,7 +331,8 @@ export async function upsertDayStat(
        max_gap_seconds = excluded.max_gap_seconds,
        gap_count = excluded.gap_count,
        coverage_start = excluded.coverage_start,
-       coverage_end = excluded.coverage_end`,
+       coverage_end = excluded.coverage_end,
+       gap_windows_json = excluded.gap_windows_json`,
     [
       taskId,
       memberId,
@@ -306,6 +348,7 @@ export async function upsertDayStat(
       gapStats?.gapCount ?? 0,
       gapStats?.coverageStart ?? null,
       gapStats?.coverageEnd ?? null,
+      gapStats?.gapWindowsJson ?? null,
     ],
   )
 }

@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useState, useTransition } from "react"
-import { ArrowDownIcon, ArrowUpIcon, CheckCircle2Icon, CircleIcon, ExternalLinkIcon, Loader2Icon, TriangleAlertIcon, XIcon } from "lucide-react"
+import { ArrowDownIcon, ArrowUpIcon, CheckCircle2Icon, CircleIcon, ExternalLinkIcon, Loader2Icon, TriangleAlertIcon, UserRoundIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
@@ -16,6 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { getDaySummaryAction, reorderPersonAssignmentAction, unassignTaskAction } from "@/lib/actions/daily-tasks"
 import { toArgTime, toArgDate, todayISO } from "@/lib/domain/date"
 import type { DaySummary } from "@/lib/services/daily-tasks"
@@ -36,12 +37,15 @@ export function DailyTaskSummary({
   celulas = [],
   celulaByPerson = {},
   defaultCelula = null,
+  currentUsername = null,
   onChanged,
 }: {
   summary: DaySummary
   celulas?: string[]
   celulaByPerson?: Record<string, string[]>
   defaultCelula?: string | null
+  /** Viewer's username — hides the "asignado por X" badge on the viewer's own rows. */
+  currentUsername?: string | null
   onChanged?: () => void
 }) {
   const [personFilter, setPersonFilter] = useState<string>("all")
@@ -168,6 +172,21 @@ export function DailyTaskSummary({
                           link cambiado
                         </span>
                       ) : null}
+                      {row.assignedByName && row.assignedBy !== currentUsername ? (
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <span
+                                className="inline-flex items-center text-muted-foreground/60 transition-colors hover:text-muted-foreground"
+                                aria-label={`Asignado por ${row.assignedByName}`}
+                              />
+                            }
+                          >
+                            <UserRoundIcon className="size-3.5" aria-hidden />
+                          </TooltipTrigger>
+                          <TooltipContent>Asignado por {row.assignedByName}</TooltipContent>
+                        </Tooltip>
+                      ) : null}
                       <a
                         href={row.linkSnapshot}
                         target="_blank"
@@ -276,16 +295,16 @@ export function DailyTaskSummarySection({
   celulas = [],
   defaultCelula = null,
   initialCelulaByPerson = {},
+  currentUsername = null,
   onSummaryChange,
   refreshKey = 0,
 }: {
   initialSummary: DaySummary
   celulas?: string[]
   defaultCelula?: string | null
-  /** personId → células (del server; se refresca con cada load). */
   initialCelulaByPerson?: Record<string, string[]>
+  currentUsername?: string | null
   onSummaryChange?: (summary: DaySummary) => void
-  /** Bump to reload the current date's summary (after an assignment). */
   refreshKey?: number
 }) {
   const [date, setDate] = useState(initialSummary.assignDate || todayISO())
@@ -330,6 +349,7 @@ export function DailyTaskSummarySection({
         celulas={celulas}
         celulaByPerson={celulaByPerson}
         defaultCelula={defaultCelula}
+        currentUsername={currentUsername}
         onChanged={() => load(date)}
       />
     </div>

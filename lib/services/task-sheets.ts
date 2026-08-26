@@ -26,6 +26,7 @@ import { cache } from "react"
 import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task, TaskWindow, UserRole } from "@/lib/domain"
 import { SHEET_RESULTS } from "@/lib/domain/sheet"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
+import { BACHE_MIN_SECONDS } from "@/lib/domain/baches"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, setTaskLastSyncedAt, setTaskSyncError } from "@/lib/db/repos/tasks"
 import { getMemberByPersonGlobal, listMembersGlobalWithPerson, type StoredMember } from "@/lib/db/repos/members"
@@ -271,7 +272,7 @@ export const MIN_GAP_SECONDS = 2 * 60
 export const SYNC_FROM_DATE = "2026-08-13"
 
 /** "YYYY-MM-DD HH:MM:SS" → segundos dentro del día (naive, sin TZ). */
-function secondsOfDay(timestamp: string): number {
+export function secondsOfDay(timestamp: string): number {
   const match = timestamp.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}):(\d{2})$/)
   if (!match) return NaN
   return Number(match[2]) * 3600 + Number(match[3]) * 60 + Number(match[4])
@@ -334,7 +335,9 @@ function overlapWithBusy(fromSec: number, toSec: number, busy: BusyInterval[]): 
  * ese member. Resuelve member → person_id vía listMembersGlobalWithPerson y
  * precarga las reuniones por (persona, fecha) en UNA consulta (sin N+1).
  */
-async function buildBusyIndex(allRows: TaskSheetRow[]): Promise<Map<string, BusyInterval[]>> {
+export async function buildBusyIndex(
+  allRows: Array<Pick<TaskSheetRow, "memberId" | "date">>,
+): Promise<Map<string, BusyInterval[]>> {
   const members = await listMembersGlobalWithPerson()
   const memberToPerson = new Map<string, string>()
   for (const m of members) {
@@ -375,7 +378,7 @@ async function buildBusyIndex(allRows: TaskSheetRow[]): Promise<Map<string, Busy
  * dentro de una reunión de Google Calendar (`busy`). Devuelve 0 cuando el gap
  * cae entero en almuerzo/reuniones (ej: tarea 12:55 → 14:01).
  */
-function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyInterval[] = []): number {
+export function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyInterval[] = []): number {
   const fromSec = secondsOfDay(fromISO)
   const toSec = secondsOfDay(toISO)
   if (Number.isNaN(fromSec) || Number.isNaN(toSec)) return NaN
@@ -396,7 +399,7 @@ function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyInterval[
  * operador completó prev en prev.finish y completó curr en curr.finish).
  * Devuelve NaN cuando no se puede calcular; 0 cuando no hay tiempo libre.
  */
-function gapBetweenRows(prevEnd: string, currStart: string, currEnd: string, busy: BusyInterval[] = []): number {
+export function gapBetweenRows(prevEnd: string, currStart: string, currEnd: string, busy: BusyInterval[] = []): number {
   const fromSec = secondsOfDay(prevEnd)
   const startSec = secondsOfDay(currStart)
   const endSec = secondsOfDay(currEnd)
@@ -880,6 +883,8 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
         gapCount: number
         coverageStart: string
         coverageEnd: string
+        /** Ventana de cada gap (fin→inicio, o finish→finish en lote). */
+        gaps: Array<{ from: string; to: string; seconds: number }>
       }
       const gapByKey = new Map<string, GapAccum>()
 
@@ -904,25 +909,36 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
         const busy = busyByMemberDate.get(k)
         if (timed.length < 2) {
           // Una sola fila: guardar cobertura igual (start=end de esa fila).
-          gapByKey.set(k, { totalGapSeconds: 0, maxGapSeconds: 0, gapCount: 0, coverageStart, coverageEnd: timed[0].timestampEnd! })
+          gapByKey.set(k, { totalGapSeconds: 0, maxGapSeconds: 0, gapCount: 0, coverageStart, coverageEnd: timed[0].timestampEnd!, gaps: [] })
           continue
         }
 
         let totalGap = 0
         let maxGap = 0
         let gapCount = 0
+        const gaps: Array<{ from: string; to: string; seconds: number }> = []
         let coverageEnd = timed[0].timestampEnd!
         for (let i = 1; i < timed.length; i++) {
           const prev = timed[i - 1]
           const curr = timed[i]
           const gapSec = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!, busy)
-          if (Number.isNaN(gapSec) || gapSec < task.gapThresholdSeconds) continue
+          // Piso GLOBAL de 10 min (regla de negocio, lib/domain/baches): los
+          // gaps de 2-3 min son ritmo normal de trabajo. El umbral por tarea
+          // solo aplica cuando es MAYOR al piso.
+          if (Number.isNaN(gapSec) || gapSec < Math.max(task.gapThresholdSeconds, BACHE_MIN_SECONDS)) continue
           totalGap += gapSec
           if (gapSec > maxGap) maxGap = gapSec
           gapCount += 1
+          // Fin de la ventana: caso lote (mismo start) el gap real va del
+          // finish anterior al finish actual — misma regla que buildGapDetails.
+          const to =
+            secondsOfDay(curr.timestampStart!) > secondsOfDay(prev.timestampEnd!)
+              ? curr.timestampStart!
+              : curr.timestampEnd!
+          gaps.push({ from: prev.timestampEnd!, to, seconds: gapSec })
           if (curr.timestampEnd! > coverageEnd) coverageEnd = curr.timestampEnd!
         }
-        gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd })
+        gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd, gaps })
       }
 
       // Aggregate (memberId, date) totals for the "done" virtual stat.
@@ -953,7 +969,14 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
           total,
           timeStats(dbElapsed.get(doneKey)),
           gap
-            ? { totalGapSeconds: gap.totalGapSeconds, maxGapSeconds: gap.maxGapSeconds, gapCount: gap.gapCount, coverageStart: gap.coverageStart, coverageEnd: gap.coverageEnd }
+            ? {
+                totalGapSeconds: gap.totalGapSeconds,
+                maxGapSeconds: gap.maxGapSeconds,
+                gapCount: gap.gapCount,
+                coverageStart: gap.coverageStart,
+                coverageEnd: gap.coverageEnd,
+                gapWindowsJson: JSON.stringify(gap.gaps),
+              }
             : undefined,
         )
       }
@@ -1132,10 +1155,10 @@ function buildGapDetails(
       const prev = group[i - 1]
       const curr = group[i]
       // Same lunch-aware + task-threshold gap as the sync: lunch
-      // (13:00–14:00 + 5min grace) and gaps under the task's threshold
-      // never reach the UI.
+      // (13:00–14:00 + 5min grace) y gaps bajo el piso GLOBAL de 10 min
+      // (o el umbral de la tarea, si es mayor) nunca llegan a la UI.
       const seconds = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!, busy)
-      if (Number.isNaN(seconds) || seconds < thresholdSeconds) continue
+      if (Number.isNaN(seconds) || seconds < Math.max(thresholdSeconds, BACHE_MIN_SECONDS)) continue
       gaps.push({
         from: prev.timestampEnd!,
         // El fin de la ventana: en el caso lote (mismo start) el gap real va

@@ -29,7 +29,8 @@ import {
 } from "@/lib/db/repos/notifications"
 import { listRecentByPerson, hasEarlierLoginToday } from "@/lib/db/repos/login-logs"
 import { getNotificationPrefs, isTypeEnabled } from "@/lib/db/repos/notification-prefs"
-import { toArgTime } from "@/lib/domain/date"
+import { toArgTime, utcMinutesOfDay } from "@/lib/domain/date"
+import { LOCATION_HISTORY_WINDOW, isLocationChange, previousLocations } from "@/lib/domain/location"
 import type {
   Notification,
   NotificationSeverity,
@@ -278,13 +279,6 @@ export const LATE_LOGIN_THRESHOLD = { hour: 12, minute: 25 } as const
  */
 export const LATE_LOGIN_CUTOFF_MINUTES_UTC = 15 * 60
 
-/** Minutos desde medianoche UTC de un timestamp ISO (-1 si no parsea). */
-function utcMinutesOfDay(iso: string): number {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return -1
-  return d.getUTCHours() * 60 + d.getUTCMinutes()
-}
-
 /**
  * ¿Login "notificable" como tardío? Cierto solo si entra en la ventana
  * (09:25 ART, 12:00 ART): después del umbral de tardío PERO antes del corte
@@ -430,18 +424,15 @@ export type LocationChangeInput = {
 /**
  * Segunda pasada del after() de geolocate: si la location no-null no está
  * entre las 4 previas NO-NULL del mismo person → notifica. Sin historial o
- * location null → no hay señal. Fire-and-forget.
+ * location null → no hay señal. Fire-and-forget. La regla de comparación
+ * vive en lib/domain/location (compartida con el dashboard /pm — design D1).
  */
 export async function detectLocationChange(input: LocationChangeInput): Promise<void> {
   try {
     if (!notificationsEnabled() || !input.personId || !input.location) return
-    const prev = await listRecentByPerson(input.personId, 8, input.logId)
-    const prevLocations = prev
-      .map((p) => p.location)
-      .filter((x): x is string => Boolean(x))
-      .slice(0, 4)
-    if (prevLocations.length === 0) return
-    if (prevLocations.includes(input.location)) return
+    const prev = await listRecentByPerson(input.personId, LOCATION_HISTORY_WINDOW, input.logId)
+    const prevLocations = previousLocations(prev.map((p) => p.location))
+    if (!isLocationChange(prevLocations, input.location)) return
     const displayName = await personLabel(input.personId, "Usuario")
     await notify({
       type: "location-change",

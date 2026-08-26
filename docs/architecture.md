@@ -5,6 +5,103 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Feature: pm-dashboard-backing (2026-08-25)
+
+**Qué resuelve**: cada métrica del bento /pm ahora tiene respaldo (backing data) con un modal: baches por persona e iniciativa con ventanas de→hasta reales, y accesos del día de una persona desde logins tardíos y primeros accesos.
+
+**Qué se implementó**:
+1. **`lib/actions/pm-dashboard.ts`** (server action on-demand): `getBacheWindowsAction(taskId, memberId, desde, hasta)` reconstruye las ventanas de bache desde `task_sheet_rows` con el MISMO criterio del sync (gap entre inicio y siguiente ≥ umbral, parseo naive UTC que cancela offsets). Carga solo al abrir el modal — nunca en el render del dashboard.
+2. **`components/feature/pm-dashboard/detail-dialogs.tsx`**: `BachePersonDialog` (ventanas fecha/de→hasta/minutos, badge "Bache largo") y `AccessDayDialog` (todos los accesos de una persona un día, client-side desde `accessLogs`).
+3. **Donut clickeable**: `mono-rounded-donut.tsx` acepta `onSegmentClick` (passthrough por `PmChart`); las filas del top-5 de baches, de logins tardíos y de primeros accesos también abren su respaldo.
+4. **`gapInsights` en el service**: desglose por iniciativa → persona (minutos, jornadas con bache, jornadas con bache largo) derivado de la misma pasada sobre `gapStats`; nombres resueltos con el roster global.
+
+### Reglas de negocio
+- **Bache mínimo = 10 min** (PISO GLOBAL, `lib/domain/baches.ts`): un bache es una desconexión de AL MENOS 10 min entre tareas consecutivas — los gaps de 2-3 min son el ritmo normal de trabajo. Aplica en el sync (cálculo de `total_gap_seconds`) y en la reconstrucción de ventanas; el umbral por tarea (`gapThresholdSeconds`) solo aplica si es MAYOR a 10 min. El umbral FIJO de notificaciones (15 min) es otra regla y no cambia.
+- **Bache largo = jornada con ≥ 30 min acumulados** (`LONG_BACHE_MINUTES`, mismo archivo de dominio).
+- **Arquitectura cliente**: los componentes client SOLO importan tipos del service — cualquier import de valor arrastra `@/lib/db/query` → `node:fs` → panic de Turbopack en build. Las constantes compartidas viven en `lib/domain/`.
+
+---
+
+## Feature: pm-ui-revamp (2026-08-25)
+
+**Qué resuelve**: el bento /pm funcionaba pero su capa visual era plana (recharts con colores hardcodeados, logs con un contador de "re-ingresos" descartado por el usuario y cero analítica de accesos). Ahora /pm es una capa visual estilo Apple: mono-charts Amicro animados, entrada escalonada del bento, navbar PM con indicador activo que se desliza, lista plana de TODOS los accesos y 3 analíticas nuevas de "cómo vienen los usuarios".
+
+**Qué se implementó**:
+1. **Service extendido al mínimo** (`lib/services/pm-dashboard.ts`): +`accessByHour` (SIEMPRE 24 buckets {hour,count} ART 0..23) y +`accessByGeo` ({location,count} desc por conteo, empate alfabético; sin ubicación no figura), derivados de las MISMAS `accessRows` matched=1 que alimentan `accessLogs` (una sola pasada en JS; respetan el filtro de célula). `queryAccessRows` LIMIT 200→2000 (constante `ACCESS_ROWS_LIMIT`) para no subcontar períodos largos. `ChartSpec` salió del service → vive en el adaptador de charts (el server ya no acopla a recharts). M1/M2/M6/KPIs intactos.
+2. **Mono-charts vendored** (`components/ui/mono-rounded-{line,bar,area,donut,stacked-bar,kpi}.tsx`): fuentes oficiales de Amicro reescritas como núcleo de chart — sin chrome del sitio demo, sin dependencias upstream inexistentes (`DitherChartTooltipContent`, `useIsMobile`) y con colores vía tokens CSS (theme-agnostic). Cada uno acepta `data` tipado + `colors?[]`; area/stacked usan series declarativas `{key,label}`. Tooltip compartido: `mono-chart-tooltip.tsx`. El CLI `npx @subhanhq/amicro add` está roto arriba (paquete publicado sin bin) — se vendorizó desde el repo.
+3. **Wrapper declarativo** (`components/feature/pm-dashboard/mono-charts.tsx`): `PmChart({spec})` union por `kind: line | bar | donut` + constantes semánticas `PM_SEMANTIC = { onTime: "#22c55e", late: "#ef4444" }` — los ÚNICOS colores no monocromos del dashboard.
+4. **Bloques** (`blocks.tsx`): ingresos por día vía stacked-bar semántico + ranking de tardes por célula (bar); `LogsBlock` aplana `AccessLogGroup[]` en UI a lista plana cronológica de TODOS los entries (persona/hora/IP/ubicación, más recientes primero) SIN badge ni contador de re-ingreso; nuevos `AccessHourBlock` (bar), `AccessGeoBlock` (donut) y `PuntualidadTrendBlock` (línea verde sobre % a horario diario de `ingresos.daily`). `chart-kit.tsx` ELIMINADO (`recharts` queda como dep: lo usan analytics-dashboard, chart.tsx, rating-evolution y sparkline).
+5. **KPIs** (`kpi-row.tsx`): tarjetas stat+sparkline vía `mono-rounded-kpi`; sparklines derivadas de `ingresos.daily` (puntualidad) y `tasksDaily` (asignadas/sin abrir). Monocromo salvo semánticos (puntualidad verde, baches rojos).
+6. **Bento animado** (`view.tsx`): contenedor motion con entrada escalonada (`staggerChildren` 0.06s, ease out-expo); fila nueva histograma horario ancho + donut geo.
+7. **Navbar PM** (`app-nav.tsx`): raíl PM propio estilo Apple — tipografía refinada (tracking-tight), pill activo que se desliza entre ítems con `layoutId` de motion (spring) y micro-interacción al presionar; el foco de teclado aplica la MISMA respuesta visual que hover. Los demás roles mantienen el raíl clásico.
+
+### Reglas de negocio
+- **Analítica de accesos ≠ M1**: la distribución horaria cuenta TODOS los accesos matched=1 (los re-ingresos SÍ suman); M1/puntualidad siguen contando solo el PRIMER ingreso de la jornada ART. Los buckets respetan el filtro de célula.
+- **Lista plana**: el service sigue exponiendo `AccessLogGroup[]` (no rompe tests ni drilldowns); el aplanado a entries es responsabilidad exclusiva de la UI.
+- **Colores**: monocromo por defecto (tokens del tema); color solo si es semántico del dominio puntualidad (verde a-horario / rojo tarde).
+
+### Pendientes conocidos
+- El CLI npm de Amicro sigue sin `bin`: nuevos componentes mono-* se vendorizan a mano desde el repo oficial.
+
+---
+
+## Feature: pm-dashboard-rework (2026-08-25)
+
+**Qué resuelve**: el PM entraba célula por célula y tab por tab para ver ingresos, accesos y baches. Ahora /pm es UNA vista macro tipo bento con toda la información operativa de todas las células, priorizando lo que está mal (zona roja M1/M2/M6). El drilldown /pm/[userId] queda intacto.
+
+**Qué se implementó**:
+1. **Dominio puro M2** (`lib/domain/location.ts`): `LOCATION_HISTORY_WINDOW=8`, `LOCATION_PREVIOUS_COUNT=4`, `previousLocations(history)` (filtra non-null, slice 4) e `isLocationChange(prev, current)` (≥1 previa y no incluida). `detectLocationChange` (notifications.ts) se refactorizó para usarlos — el dashboard evalúa la MISMA regla como lectura (cero drift, design D1). `utcMinutesOfDay` se movió a `lib/domain/date.ts` (fuente única para M1 sin cutoff).
+2. **Service de agregados** (`lib/services/pm-dashboard.ts`): `getPmDashboard(filters)` — un contrato que orquesta en `Promise.all` consultas SQL read-only por bloque (patrón analytics.ts). Nada de matrices completas. Mapeo persona→célula con `celulaByPersonIndex` (design D2).
+3. **Página server-first** (`app/pm/page.tsx`): force-dynamic + nodejs + `requirePm()`; searchParams `desde/hasta/celula` validados con `isISODate` + lista real de células (patrón app/analytics); default hoy, todas las células; rango inválido → default.
+4. **Componentes client solo visuales** (`components/feature/pm-dashboard/`): `view.tsx` (bento + filtros GET + strip de supervisores → drilldown), `alert-cards.tsx` (zona roja), `kpi-row.tsx`, `blocks.tsx` (ingresos, tareas-diarias, logs, iniciativas, baches) y `chart-kit.tsx` (`DashboardChart({spec})` config-driven sobre recharts ^3.8: stacked-bar | area | bar-ranking; tablas sin recharts). `PmOverviewCards` se ELIMINÓ del tree (dead code — `git revert` restaura page.tsx en ambos casos; `getPmOverview`/lib/services/pm.ts quedan intactos).
+5. **Tests**: `tests/location-rule.test.ts` (unit, dominio puro) + `tests/pm-dashboard.test.ts` (integración con testDb, seed SQL directo: users/células, members, people, login_logs, attendance, tasks+stats, assignments+open_events).
+
+### Reglas de negocio
+
+- **M1 — logins tardíos**: TODOS los primeros ingresos del día posteriores a 09:25 ART (12:25 UTC), por persona y célula, SIN `LATE_LOGIN_CUTOFF` (12:00 ART) — superficie de revisión, no alerta. Solo el PRIMER ingreso de la jornada ART cuenta (re-ingresos no generan filas ni cuentan para puntualidad). Puntualidad = % de primeros ingresos ≤ 09:25 ART.
+- **M2 — cambio de ubicación**: la ubicación actual (último login del período) no está entre las 4 previas non-null de la ventana de 8 logins → figura. Sin historial previo → no figura. Evaluación como lectura (sin escribir eventos).
+- **M6 — baches**: `SUM(total_gap_seconds)` de `task_daily_stats` result='done' por iniciativa; el sync ya acumula solo gaps ≥ `gap_threshold_seconds` (task-sheets.ts) → figura si SUM > 0; minutos = total_gap_seconds/60.
+- **Día ART**: jornada [D 12:00 UTC, D+1 12:00 UTC) — misma convención que listAccessLogs/hasEarlierLoginToday; `date(logged_in_at, '-12 hours')` en SQL (libsql parsea el sufijo Z).
+- **Filtro célula centralizado**: persona en célula X ⇔ `celulaByPersonIndex()[personId]?.includes(X)`; sin personId o sin member → bucket "Sin célula". Los logs de acceso filtran matched=1 (sin emparejar no sirve en esta vista).
+- **KPIs**: activos (members active), presentes (asistencia en la fecha `hasta`, default hoy), asignadas/sin abrir (task_assignments ± task_open_events del período), baches del período (SUM gaps/60).
+
+### Pendientes conocidos
+- (ninguno bloqueante)
+
+---
+
+## Feature: task-groups (2026-08-25)
+
+**Qué resuelve**: el supervisor asigna hoy persona por persona; quería agrupamientos preguardados con nombre, cross-célula, para asignar eligiendo el grupo igual que hoy elige la célula. Prioridad: facilidad de uso.
+
+**Qué se implementó**:
+1. **Dos tablas owner-scoped** (migración `039_task_groups.sql`): `task_groups(id, name, owner_user_id REFERENCES users, created_at, UNIQUE(owner_user_id, name))` + `task_group_members(group_id REFERENCES task_groups ON DELETE CASCADE, person_id REFERENCES people, UNIQUE(group_id, person_id))` + 2 índices. Aditiva, auto-aplicada al boot.
+2. **Repo** (`lib/db/repos/task-groups.ts`): `createGroup`, `listGroupsForOwner`, `getGroupWithMembers`, `updateGroupName`, `setGroupMembers` (replace DELETE+INSERT con UNIQUE + ON CONFLICT DO NOTHING), `deleteGroup` (CASCADE), `resolveGroupActivePersonIds` (DISTINCT activos vía `members.status='active'`). TODAS filtran por `owner_user_id`.
+3. **Servicio** (`lib/services/task-groups.ts`): invariantes — nombre no vacío, UNIQUE por owner (con catch de race UNIQUE), ≥1 miembro real (`getPersonById`), `resolveGroupPersonIds` (ownership → "no tiene miembros activos").
+4. **Core + acciones** (`lib/actions/task-groups-core.ts` + `lib/actions/daily-tasks.ts`): `createGroupCore/updateGroupCore/deleteGroupCore` con guard server-side "Solo los supervisores pueden administrar grupos"; `createGroupAction/updateGroupAction/deleteGroupAction` + `assignTasksAction(groupId?)` con `revalidatePath("/daily-tasks")`.
+5. **Asignación por grupo** (en `assignTasks`): si viene `groupId`, resuelve los personIds activos del grupo (snapshot) y asigna por el flujo existente, idempotente (ON CONFLICT DO NOTHING). El grupo NO se referencia en `task_assignments` → borrar grupo no toca asignaciones previas.
+6. **Badge "asignado por X"**: `listByDate` hace LEFT JOIN `users` para `assignedByUsername`; `buildSummary` mapea `assignedBy`/`assignedByName`. En la vista supervisor se oculta en filas propias (`row.assignedBy !== currentUsername`); en la vista PM siempre se muestra; se omite si el usuario que asignó ya no existe.
+7. **UI** (`daily-task-assign.tsx`, `task-group-dialog.tsx`, `daily-task-summary.tsx`, `daily-task-pm-view.tsx`): selector célula|grupo con optgroups, botón "Nuevo grupo" (PlusIcon) y edición (PencilIcon) desde el selector; dialog de crear/editar/borrar con checkboxes sobre la lista global de personas; badge outline en el resumen.
+
+### Actualización (2026-08-25): grupos compartidos + ajustes UX
+- **Grupos COMPARTIDOS para lectura/asignación**: todos los supervisores ven todos los grupos en el selector (con `ownerUsername` vía JOIN `users`) y pueden asignar por cualquier grupo (`listGroups`, `getGroupById`, `resolveGroupActivePersonIds(groupId)` sin scoping de owner). El CRUD sigue owner-scoped: `getGroupWithMembers`, `updateGroupName`, `setGroupMembers`, `deleteGroup` filtran por `owner_user_id` — solo el dueño edita/borra. En el selector, los grupos ajenos muestran `(owner)` y el botón de editar (PencilIcon) aparece solo en grupos propios.
+- **Badge sutil**: "asignado por X" pasó de badge de texto a un icono (`UserRoundIcon`) con tooltip — el nombre aparece al hover; se mantiene oculto en asignaciones propias y visible siempre en la vista PM.
+- **Buscador de miembros** en el dialog de crear/editar grupo (filtra por nombre o email).
+- **Preselección al elegir grupo**: al seleccionar un grupo se marcan automáticamente todos sus miembros (se pueden desmarcar antes de asignar).
+
+### Reglas de negocio
+- **Owner-scoped**: cada supervisor ve y administra SOLO sus grupos; PM sin CRUD (rechazado server-side en todas las acciones).
+- **Nombre UNIQUE por owner**: dos supers pueden usar el mismo nombre; duplicado propio → "Ya existe un grupo con ese nombre".
+- **Snapshot al asignar**: `assignTasks` resuelve los miembros ACTIVOS del grupo en el momento de asignar; grupo vacío de activos → error y cero asignaciones. Borrar/editar el grupo no altera asignaciones pasadas.
+- **Sin group_id en v1**: las asignaciones por grupo son indistinguibles de las manuales (evolución futura opcional).
+- **Badge propio oculto / PM siempre**: el supervisor no ve "asignado por él"; el PM ve el de todos.
+- **Sin cache() de grupos**: un solo call site por request; `revalidatePath` refresca tras CRUD.
+
+### Pendientes conocidos
+- (ninguno bloqueante)
+
+---
+
 ## Feature: orden-tareas-diarias (2026-08-19)
 
 **Qué resuelve**: el supervisor asigna tareas diarias, pero el usuario (en `/mis-tareas`) las veía alfabéticas por título. Ahora el supervisor define un ORDEN explícito con botones ↑/↓ en el banco de tareas, y ese orden fluye tal cual a cada persona asignada.

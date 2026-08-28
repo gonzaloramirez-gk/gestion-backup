@@ -105,8 +105,15 @@ type RowSegment = {
 }
 
 export type VacationMonthCalendarProps = {
-  /** Solicitudes de la célula (los bloques se pintan como bandas). */
-  cellRequests: VacationRequest[]
+  /**
+   * Solicitudes de la célula (los bloques se pintan como bandas). Tipo
+   * estructural MÍNIMO (id/status/blocks/memberName): el calendario acepta
+   * tanto VacationRequest de miembros como vacaciones de supervisores
+   * mapeadas a esta forma (vista Supers de la PM).
+   */
+  cellRequests: Array<
+    Pick<VacationRequest, "id" | "status" | "blocks" | "memberName">
+  >
   /** Fechas feriadas (YYYY-MM-DD) — se marcan con un punto. */
   holidays: string[]
   /** Lunes ancla seleccionados (controlado por el wrapper). */

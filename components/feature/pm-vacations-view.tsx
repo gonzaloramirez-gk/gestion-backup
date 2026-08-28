@@ -382,7 +382,14 @@ export function PmVacationsView({
         const supervisorGroups = [...groups.entries()].sort(([a], [b]) =>
           (supervisorNames[a] ?? a).localeCompare(supervisorNames[b] ?? b, "es"),
         )
-        return { cell, supervisorGroups }
+        // Forma mínima que consume el calendario (id/status/blocks/memberName).
+        const calendarRequests = requests.map((request) => ({
+          id: request.id,
+          status: request.status,
+          blocks: request.blocks,
+          memberName: supervisorNames[request.userId] ?? "Supervisor",
+        }))
+        return { cell, supervisorGroups, calendarRequests }
       })
       .filter((entry) => entry.supervisorGroups.length > 0)
   }, [cells, supervisorRequestsByCell, supervisorNames])
@@ -448,12 +455,26 @@ export function PmVacationsView({
             </p>
           ) : (
             <div className="flex flex-col gap-5">
-              {supersByCell.map(({ cell, supervisorGroups }) => (
+              {supersByCell.map(({ cell, supervisorGroups, calendarRequests }) => (
                 <section key={cell.cellKey} aria-label={cell.label}>
                   <h4 className="mb-2 text-xs font-semibold tracking-wide uppercase text-muted-foreground capitalize">
                     {cell.label}
                   </h4>
-                  <div className="grid items-start gap-3 sm:grid-cols-2">
+
+                  {/* Calendario de vacaciones de supervisores de la célula. */}
+                  <VacationMonthCalendar
+                    key={`supers-${cell.cellKey}`}
+                    compact
+                    readOnly
+                    cellRequests={calendarRequests}
+                    holidays={holidayDates}
+                    selectedMondays={[]}
+                    atMax={false}
+                    usedBlocks={0}
+                    maxBlocks={0}
+                  />
+
+                  <div className="mt-3 grid items-start gap-3 sm:grid-cols-2">
                     {supervisorGroups.map(([supervisorId, requests]) => (
                       <SupervisorVacationCard
                         key={supervisorId}

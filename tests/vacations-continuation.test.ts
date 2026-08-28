@@ -136,18 +136,16 @@ describe("Continuación consecutiva tras corrimiento por feriado", () => {
     assert.equal(result.plans[1].continuation, undefined)
   })
 
-  it("cell-overlap corre sobre el rango REAL: el bloque continuado 17..23 NO toca 15..16", () => {
+  it("cell-overlap corre sobre el rango de bloqueo (exclEnd): 15..16 es día prestado del bloque 0", () => {
     const result = validate({
       blocks: [{ startDate: "2027-02-08" }, { startDate: "2027-02-15" }],
       holidays: HOLIDAYS_CARNIVAL,
       cellRanges: [{ start: "2027-02-15", end: "2027-02-16" }],
     })
-    // Sin el corrimiento, el plan 15..21 habría chocado con 15..16. Con la
-    // continuación, el bloque 1 (17..23) no toca la celda → sin cell-overlap
-    // para el bloque 1 (el pre-check es per-bloque).
-    assert.ok(!result.issues.some((issue) => issue.blockIndex === 1 && issue.code === "cell-overlap"))
-    // El bloque 0 (rango real 10..16) SÍ toca 15..16 → el pre-check lo marca.
-    assert.ok(result.issues.some((issue) => issue.blockIndex === 0 && issue.code === "cell-overlap"))
+    // El bloque 0 (10..16 corrido por feriado) solo BLOQUEA hasta su exclEnd
+    // (14): 15..16 son días prestados → no choca contra la celda. El bloque 1
+    // continuado (17..23) tampoco toca 15..16 → sin cell-overlap en ninguno.
+    assert.ok(!result.issues.some((issue) => issue.code === "cell-overlap"))
   })
 
   it("cell-overlap se sigue detectando sobre el rango REAL del bloque continuado", () => {
@@ -160,5 +158,31 @@ describe("Continuación consecutiva tras corrimiento por feriado", () => {
     const firstError = result.issues.find((issue) => issue.severity === "error")
     assert.equal(firstError?.code, "cell-overlap")
     assert.equal(firstError?.blockIndex, 1)
+  })
+
+  it("salvedad: bloque corrido por feriado NO choca por sus días prestados", () => {
+    // A pide la semana del 15/02 (15..21). B quiere el lunes 08/02 (feriado
+    // lun+mar) → plan 10..16: los días 15 y 16 son "prestados" del corrimiento
+    // y no bloquean — la superposición es la salvedad, B puede pedir.
+    const result = validate({
+      blocks: [{ startDate: "2027-02-08" }],
+      holidays: HOLIDAYS_CARNIVAL,
+      cellRanges: [{ start: "2027-02-15", end: "2027-02-21" }],
+    })
+    assert.equal(result.ok, true)
+    assert.equal(result.plans[0].startDate, "2027-02-10")
+    assert.equal(result.plans[0].endDate, "2027-02-16")
+    assert.ok(!result.issues.some((issue) => issue.code === "cell-overlap"))
+  })
+
+  it("sin salvedad: el solapamiento REAL de un bloque corrido sigue bloqueado", () => {
+    // Otro miembro tiene 12..14 (dentro del rango de bloqueo real 10..14).
+    const result = validate({
+      blocks: [{ startDate: "2027-02-08" }],
+      holidays: HOLIDAYS_CARNIVAL,
+      cellRanges: [{ start: "2027-02-12", end: "2027-02-14" }],
+    })
+    assert.equal(result.ok, false)
+    assert.ok(result.issues.some((issue) => issue.code === "cell-overlap"))
   })
 })

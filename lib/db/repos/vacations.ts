@@ -211,15 +211,17 @@ const SELECT_JOINED = `
   LEFT JOIN vacation_blocks b ON b.request_id = v.id`
 
 /** Predicado OR de solapamiento para TODOS los bloques nuevos. El día de
- *  bloqueo de cada bloque existente es su excl_end (corrimiento por feriado
- *  no bloquea los días prestados) — COALESCE para filas sin backfill. */
+ *  bloqueo es SIEMPRE el excl_end — tanto el del bloque existente (corrimiento
+ *  por feriado no bloquea los días prestados) como el del bloque NUEVO
+ *  (salvedad espejo: un bloque corrido por feriado no choca por sus días
+ *  prestados) — COALESCE para filas sin backfill. */
 function overlapPredicate(blocks: VacationBlock[], alias = "b"): { sql: string; args: string[] } {
   const clauses = blocks.map(
     () => `(${alias}.start_date <= ? AND COALESCE(${alias}.excl_end, ${alias}.end_date) >= ?)`,
   )
   return {
     sql: `(${clauses.join(" OR ")})`,
-    args: blocks.flatMap((block) => [block.endDate, block.startDate]),
+    args: blocks.flatMap((block) => [block.exclEnd ?? block.endDate, block.startDate]),
   }
 }
 

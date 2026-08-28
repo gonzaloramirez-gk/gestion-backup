@@ -336,8 +336,14 @@ function validateSingleBlock(
   }
 
   // 4. Solapamiento de célula (pre-check de UX — la DB es el árbitro final).
-  //    Corre sobre el rango REAL del plan final (corrido o continuado).
-  const overlap = cellRanges.some((range) => range.start <= plan.endDate && range.end >= plan.startDate)
+  //    Corre sobre el rango REAL del plan final (corrido o continuado) PERO
+  //    con el mismo criterio exclEnd de los pedidos existentes: un bloque
+  //    corrido por feriado NO bloquea sus días prestados (salvedad — p.ej.
+  //    carnaval 08/02: el bloque 10..16 deja libres 15 y 16 aunque toquen la
+  //    semana de otro).
+  const overlap = cellRanges.some(
+    (range) => range.start <= blockConflictEnd(plan) && range.end >= plan.startDate,
+  )
   if (overlap) {
     issues.push(
       blockIssue(

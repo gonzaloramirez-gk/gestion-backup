@@ -34,6 +34,7 @@ import { useMemo, useState } from "react"
 import { ChevronLeftIcon, ChevronRightIcon, InfoIcon } from "lucide-react"
 
 import {
+  blockConflictEnd,
   ENABLED_MONTHS,
   EXCLUDED_MONTHS,
   isWeekEnabled,
@@ -263,12 +264,15 @@ export function VacationMonthCalendar({
     return byDay
   }, [cellRequests])
 
-  /** Quiénes ocupan la semana de un lunes (plan corregido por feriado). */
+  /** Quiénes ocupan la semana de un lunes (plan corregido por feriado). La
+   *  ocupación se mira hasta blockConflictEnd del plan: los días prestados por
+   *  el corrimiento no bloquean (salvedad — un lunes feriado sigue siendo
+   *  seleccionable aunque sus días prestados toquen la semana de otro). */
   function occupiedByWeek(monday: string): string[] {
     const plan = planVacationBlock(monday, holidaysSet)
     const names = new Set<string>()
     let cursor = plan.startDate
-    while (cursor <= plan.endDate) {
+    while (cursor <= blockConflictEnd(plan)) {
       const owner = occupiedOwners.get(cursor)
       if (owner) names.add(owner)
       cursor = addDays(cursor, 1)

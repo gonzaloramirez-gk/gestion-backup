@@ -357,6 +357,37 @@ describe("editVacationSupervisor — el supervisor edita pedidos de su célula",
     assert.equal(updated.blocks[1].endDate, "2027-02-23")
     assert.equal(updated.status, "pending") // re-aprobación
   })
+
+  it("salvedad de feriado en integración: A pide 15+22/02 y B pide el lunes 08/02 (feriado) → ambos entran", async () => {
+    await seedCell("Celula A", ["member-1", "member-2"])
+    // Carnaval 2027: lun 08/02 y mar 09/02 feriados (override, sin red).
+    // OR IGNORE: otro test del archivo ya pudo insertarlos.
+    await db.execute({
+      sql: "INSERT OR IGNORE INTO holidays (date, name, type, source) VALUES (?, ?, 'feriado', 'override')",
+      args: ["2027-02-08", "Carnaval"],
+    })
+    await db.execute({
+      sql: "INSERT OR IGNORE INTO holidays (date, name, type, source) VALUES (?, ?, 'feriado', 'override')",
+      args: ["2027-02-09", "Carnaval"],
+    })
+
+    const a = await requestVacation("member-1", {
+      memberId: "member-1",
+      blocks: [{ startDate: "2027-02-15" }, { startDate: "2027-02-22" }],
+    })
+    assert.equal(a.status, "pending")
+
+    // B: el lunes 08 es feriado → bloque 10..16. Los días 15/16 (prestados)
+    // tocan la semana de A pero NO bloquean (salvedad del corrimiento).
+    const b = await requestVacation("member-2", {
+      memberId: "member-2",
+      blocks: [{ startDate: "2027-02-08" }],
+    })
+    assert.equal(b.status, "pending")
+    assert.equal(b.blocks[0].startDate, "2027-02-10")
+    assert.equal(b.blocks[0].endDate, "2027-02-16")
+    assert.equal(b.blocks[0].exclEnd, "2027-02-14")
+  })
 })
 
 // ---------------------------------------------------------------------------

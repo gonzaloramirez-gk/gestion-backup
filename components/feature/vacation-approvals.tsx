@@ -59,6 +59,7 @@ import {
 import type { VacationRequest, VacationUserConfig } from "@/lib/services/vacations"
 import { isoDate, todayISO } from "@/lib/domain/date"
 import {
+  blockConflictEnd,
   canEditOrCancel,
   isWeekEnabled,
   mondayOf,
@@ -232,9 +233,13 @@ function EditVacationDialogContent({
     // son válidos (isWeekEnabled aplica la regla real del engine).
     if (!isWeekEnabled(iso, holidaysSet)) return true
     if (date.getDay() !== 1) return true // solo lunes ancla
-    // Semana ocupada por la célula (otros miembros) → no seleccionable.
+    // Semana ocupada por la célula (otros miembros) → no seleccionable. Los
+    // días prestados por el corrimiento de feriado no cuentan (salvedad:
+    // blockConflictEnd, mismo criterio que el engine y la DB).
     const plan = planVacationBlock(iso, holidaysSet)
-    const occupied = cellRanges.some((range) => range.start <= plan.endDate && range.end >= plan.startDate)
+    const occupied = cellRanges.some(
+      (range) => range.start <= blockConflictEnd(plan) && range.end >= plan.startDate,
+    )
     if (occupied) return true
     return !canEditOrCancel(todayValue, iso) // ≥ 30 días de anticipación
   }

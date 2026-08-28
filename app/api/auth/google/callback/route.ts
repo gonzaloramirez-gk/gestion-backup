@@ -3,6 +3,7 @@ import { cookies } from "next/headers"
 import { NextResponse, type NextRequest } from "next/server"
 
 import { handleOAuthCallback, OAuthRejectedError, StateMismatchError } from "@/lib/services/google-auth"
+import { normalizeIp } from "@/lib/ip"
 import { refreshMeetingsForPerson } from "@/lib/services/google-meetings"
 import { detectLocationChange, detectLoginSignals } from "@/lib/services/notifications"
 import { geolocate } from "@/lib/services/geolocate"
@@ -45,7 +46,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   }
 
   const forwarded = request.headers.get("x-forwarded-for")
-  const ip = forwarded?.split(",")[0]?.trim() || request.headers.get("x-real-ip")
+  const ip = normalizeIp(forwarded?.split(",")[0]?.trim() || request.headers.get("x-real-ip"))
   const userAgent = request.headers.get("user-agent")
 
   let result

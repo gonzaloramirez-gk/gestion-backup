@@ -7,6 +7,10 @@ import { requirePm } from "@/lib/auth-guard"
 import { listSupervisorsForPm } from "@/lib/db/repos/users"
 import { getAllHolidaysCached } from "@/lib/services/holidays"
 import { listVacationsByCelula } from "@/lib/services/vacations"
+import {
+  getSupervisorVacationConfig,
+  listSupervisorVacationsByCelula,
+} from "@/lib/services/supervisor-vacations"
 
 export const metadata: Metadata = {
   title: "Vacaciones",
@@ -44,6 +48,20 @@ export default async function PmVacationsPage() {
     await Promise.all(cells.map(async (cell) => [cell.cellKey, await listVacationsByCelula(cell.cellKey)] as const)),
   )
 
+  // Vacaciones de supervisores por célula (solo PM + supervisores las ven) +
+  // nombres y config de máx de bloques por supervisor para la card del PM.
+  const supervisorRequestsByCell = Object.fromEntries(
+    await Promise.all(
+      cells.map(async (cell) => [cell.cellKey, await listSupervisorVacationsByCelula(cell.cellKey)] as const),
+    ),
+  )
+  const supervisorNames = Object.fromEntries(supervisors.map((sup) => [sup.id, sup.username]))
+  const supervisorConfigs = Object.fromEntries(
+    await Promise.all(
+      supervisors.map(async (sup) => [sup.id, (await getSupervisorVacationConfig(sup.id)).maxBlocks] as const),
+    ),
+  )
+
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6">
       <PageHeader
@@ -57,7 +75,14 @@ export default async function PmVacationsPage() {
           <p className="px-3 py-6 text-center text-sm text-muted-foreground">No hay supervisores registrados.</p>
         </AppleCard>
       ) : (
-        <PmVacationsView cells={cells} requestsByCell={requestsByCell} holidays={holidays} />
+        <PmVacationsView
+          cells={cells}
+          requestsByCell={requestsByCell}
+          holidays={holidays}
+          supervisorRequestsByCell={supervisorRequestsByCell}
+          supervisorNames={supervisorNames}
+          supervisorConfigs={supervisorConfigs}
+        />
       )}
     </div>
   )

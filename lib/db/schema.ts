@@ -405,3 +405,33 @@ export type HolidayRow = {
   type: string
   source: "api" | "override" | "fallback" | "manual"
 }
+
+export const SUPERVISOR_VACATION_STATUSES = ["pending", "approved", "cancelled"] as const
+export type SupervisorVacationStatus = (typeof SUPERVISOR_VACATION_STATUSES)[number]
+
+/** Vacaciones de supervisores (migration 047) — sin rechazo: pending | approved | cancelled. */
+export type SupervisorVacationRequestRow = {
+  id: string
+  user_id: string
+  celula: string
+  status: SupervisorVacationStatus
+  cancelled_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** Bloque de 7 días de una vacación de supervisor (migration 047). */
+export type SupervisorVacationBlockRow = {
+  request_id: string
+  start_date: string
+  end_date: string
+  excl_end: string | null
+}
+
+/** Config por supervisor (migration 047) — máx de bloques (2 default, 3 a elección de la PM). */
+export type SupervisorVacationConfigRow = {
+  user_id: string
+  max_blocks: number
+  updated_by: string
+  updated_at: string
+}

@@ -22,12 +22,13 @@
  */
 import { useMemo, useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
-import { PencilIcon, PlusIcon, XCircleIcon } from "lucide-react"
+import { CheckIcon, Loader2Icon, PencilIcon, PlusIcon, XCircleIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { VacationApprovals } from "@/components/feature/vacation-approvals"
 import { VacationMonthCalendar } from "@/components/feature/vacation-month-calendar"
+import { VacationStatusBadge } from "@/components/feature/vacation-status"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -37,13 +38,21 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
+  AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { removeHolidayAction, upsertHolidayAction } from "@/lib/actions/holidays"
+import {
+  approveSupervisorVacationAction,
+  cancelSupervisorVacationAction,
+  updateSupervisorVacationConfigAction,
+} from "@/lib/actions/supervisor-vacations"
 import type { Holiday } from "@/lib/domain"
 import type { VacationRequest } from "@/lib/services/vacations"
+import type { SupervisorVacationRequest } from "@/lib/services/supervisor-vacations"
 import { cn } from "@/lib/utils"
 
 export type PmVacationsViewProps = {
@@ -53,6 +62,12 @@ export type PmVacationsViewProps = {
   requestsByCell: Record<string, VacationRequest[]>
   /** Feriados completos (api + overrides + manuales) para el calendario y la card. */
   holidays: Holiday[]
+  /** Vacaciones de supervisores por cellKey (solo PM + supervisores las ven). */
+  supervisorRequestsByCell: Record<string, SupervisorVacationRequest[]>
+  /** Nombre de usuario por supervisor (userId → username) para la card. */
+  supervisorNames: Record<string, string>
+  /** Máx de bloques por supervisor (userId → maxBlocks) para el select. */
+  supervisorConfigs: Record<string, number>
 }
 
 /** Diálogo abierto de la card de feriados (uno a la vez, controlado). */
@@ -66,6 +81,12 @@ type HolidayDialogState =
 function formatDay(dateISO: string): string {
   const [y, m, d] = dateISO.split("-").map(Number)
   return new Date(y, m - 1, d).toLocaleDateString("es-AR", { day: "numeric", month: "short" })
+}
+
+/** Fecha "8 feb. 2027" (es-AR) para los rangos de la card de supervisores. */
+function formatShort(dateISO: string): string {
+  const [y, m, d] = dateISO.split("-").map(Number)
+  return new Date(y, m - 1, d).toLocaleDateString("es-AR", { day: "numeric", month: "short", year: "numeric" })
 }
 
 /** Etiqueta de mes "febrero de 2027" (es-AR) desde una clave "2027-02". */
@@ -93,7 +114,14 @@ function SourceBadge({ source }: { source: Holiday["source"] }) {
   return null
 }
 
-export function PmVacationsView({ cells, requestsByCell, holidays }: PmVacationsViewProps) {
+export function PmVacationsView({
+  cells,
+  requestsByCell,
+  holidays,
+  supervisorRequestsByCell,
+  supervisorNames,
+  supervisorConfigs,
+}: PmVacationsViewProps) {
   // Célula activa — default: la primera (el server garantiza cells no vacío).
   const [cellKey, setCellKey] = useState(cells[0]?.cellKey ?? "")
   // Diálogo abierto de feriados + inputs del borrador (create/edit).
@@ -161,6 +189,60 @@ export function PmVacationsView({ cells, requestsByCell, holidays }: PmVacations
     })
   }
 
+  // -------------------------------------------------------------------------
+  // Vacaciones de supervisores (aprobación SOLO PM — decisión con el usuario)
+  // -------------------------------------------------------------------------
+
+  function approveSupervisor(requestId: string) {
+    startTransition(async () => {
+      const result = await approveSupervisorVacationAction(requestId)
+      if (result.ok) {
+        toast.success("Vacaciones de supervisor aprobadas.")
+        router.refresh()
+      } else {
+        toast.error(result.error)
+      }
+    })
+  }
+
+  function cancelSupervisor(requestId: string) {
+    startTransition(async () => {
+      const result = await cancelSupervisorVacationAction(requestId)
+      if (result.ok) {
+        toast.success("Solicitud cancelada.")
+        router.refresh()
+      } else {
+        toast.error(result.error)
+      }
+    })
+  }
+
+  function updateMaxBlocks(supervisorId: string, value: string) {
+    startTransition(async () => {
+      const result = await updateSupervisorVacationConfigAction(supervisorId, Number(value))
+      if (result.ok) {
+        toast.success("Configuración actualizada.")
+        router.refresh()
+      } else {
+        toast.error(result.error)
+      }
+    })
+  }
+
+  // Pedidos de la célula activa, agrupados por supervisor (solo PM + supervisores).
+  const bySupervisor = useMemo(() => {
+    const requests = supervisorRequestsByCell[cellKey] ?? []
+    const groups = new Map<string, SupervisorVacationRequest[]>()
+    for (const request of requests) {
+      const list = groups.get(request.userId)
+      if (list) list.push(request)
+      else groups.set(request.userId, [request])
+    }
+    return [...groups.entries()].sort(([a], [b]) =>
+      (supervisorNames[a] ?? a).localeCompare(supervisorNames[b] ?? b, "es"),
+    )
+  }, [cellKey, supervisorRequestsByCell, supervisorNames])
+
   return (
     <div className="space-y-6">
       <AppleCard>
@@ -217,6 +299,143 @@ export function PmVacationsView({ cells, requestsByCell, holidays }: PmVacations
           </div>
         </AppleCardHeader>
         <VacationApprovals requests={requestsByCell[cellKey] ?? []} variant="pm" layout="all" />
+      </AppleCard>
+
+      <AppleCard>
+        <AppleCardHeader>
+          <div>
+            <AppleCardTitle id="pm-vacations-supervisors-heading">Vacaciones de supervisores</AppleCardTitle>
+            <AppleCardDescription>
+              Las aprueba la PM; no bloquean a los miembros. Solo la PM y los supervisores ven estos pedidos.
+            </AppleCardDescription>
+          </div>
+        </AppleCardHeader>
+
+        {bySupervisor.length === 0 ? (
+          <p className="px-3 py-6 text-center text-sm text-muted-foreground">
+            No hay vacaciones de supervisores en esta célula.
+          </p>
+        ) : (
+          <div className="grid items-start gap-3 sm:grid-cols-2">
+            {bySupervisor.map(([supervisorId, requests]) => {
+              const name = supervisorNames[supervisorId] ?? "Supervisor"
+              const maxBlocks = supervisorConfigs[supervisorId] ?? 2
+              return (
+                <div key={supervisorId} className="rounded-xl p-3 ring-1 ring-foreground/5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-sm font-semibold text-foreground">{name}</p>
+                    <Select
+                      value={String(maxBlocks)}
+                      onValueChange={(value) => updateMaxBlocks(supervisorId, value ?? "2")}
+                    >
+                      <SelectTrigger
+                        aria-label={`Máximo de semanas de ${name}`}
+                        size="sm"
+                        className="h-7 gap-1 px-2 text-xs"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="2">Máx. 2 semanas</SelectItem>
+                        <SelectItem value="3">Máx. 3 semanas</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-[11px] text-muted-foreground">
+                      {requests.length} {requests.length === 1 ? "pedido" : "pedidos"}
+                    </span>
+                  </div>
+
+                  <div className="mt-2 divide-y divide-foreground/5">
+                    {requests.map((request) => {
+                      const pending = request.status === "pending"
+                      const cancellable = request.status === "pending" || request.status === "approved"
+                      return (
+                        <div key={request.id} className="py-2.5 first:pt-0.5 last:pb-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-[11px] text-muted-foreground">
+                              {request.blocks.length} {request.blocks.length === 1 ? "bloque" : "bloques"}
+                            </span>
+                            <VacationStatusBadge status={request.status} className="ml-auto shrink-0" />
+                          </div>
+                          <ul className="mt-1 space-y-1">
+                            {request.blocks.map((block, index) => (
+                              <li key={block.startDate} className="text-sm text-muted-foreground">
+                                {request.blocks.length > 1 ? `Bloque ${index + 1}: ` : ""}
+                                <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-xs text-foreground">
+                                  {formatShort(block.startDate)} → {formatShort(block.endDate)}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            {pending ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                className="cursor-pointer gap-1.5"
+                                disabled={isPending}
+                                onClick={() => approveSupervisor(request.id)}
+                              >
+                                {isPending ? (
+                                  <Loader2Icon className="size-3.5 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+                                ) : (
+                                  <CheckIcon className="size-3.5" aria-hidden />
+                                )}
+                                Aprobar
+                              </Button>
+                            ) : null}
+
+                            {cancellable ? (
+                              <AlertDialog>
+                                <AlertDialogTrigger
+                                  render={
+                                    <Button type="button" variant="ghost" size="sm" className="cursor-pointer gap-1.5 text-destructive">
+                                      <XCircleIcon className="size-3.5" aria-hidden />
+                                      Cancelar
+                                    </Button>
+                                  }
+                                />
+                                <AlertDialogContent>
+                                  <AlertDialogHeader>
+                                    <AlertDialogTitle>¿Cancelar las vacaciones de {name}?</AlertDialogTitle>
+                                    <AlertDialogDescription>
+                                      Se cancelan las semanas{" "}
+                                      {request.blocks.map((block, index) => (
+                                        <span key={block.startDate}>
+                                          {index > 0 ? " y " : ""}
+                                          del {formatShort(block.startDate)} al {formatShort(block.endDate)}
+                                        </span>
+                                      ))}
+                                      . Libera las semanas para el resto de los supervisores de la célula.
+                                    </AlertDialogDescription>
+                                  </AlertDialogHeader>
+                                  <AlertDialogFooter>
+                                    <AlertDialogCancel>Volver</AlertDialogCancel>
+                                    <AlertDialogAction
+                                      onClick={() => cancelSupervisor(request.id)}
+                                      disabled={isPending}
+                                      className="cursor-pointer gap-1.5 bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                                    >
+                                      {isPending ? (
+                                        <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+                                      ) : null}
+                                      Cancelar solicitud
+                                    </AlertDialogAction>
+                                  </AlertDialogFooter>
+                                </AlertDialogContent>
+                              </AlertDialog>
+                            ) : null}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
       </AppleCard>
 
       <AppleCard>

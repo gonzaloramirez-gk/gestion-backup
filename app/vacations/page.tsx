@@ -4,6 +4,7 @@ import { LuggageIcon } from "lucide-react"
 
 import { PageHeader } from "@/components/layout/page-header"
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
+import { SupervisorVacationPlanner } from "@/components/feature/supervisor-vacation-planner"
 import { VacationApprovals } from "@/components/feature/vacation-approvals"
 import { VacationMonthCalendar } from "@/components/feature/vacation-month-calendar"
 import { VacationConfigForm } from "@/components/feature/vacation-config-form"
@@ -12,6 +13,11 @@ import { getUserById } from "@/lib/db/repos/users"
 import { getMembers } from "@/lib/services/members"
 import { getAllHolidaysCached } from "@/lib/services/holidays"
 import { getVacationConfig, listVacationsByCelula } from "@/lib/services/vacations"
+import {
+  getSupervisorVacationConfig,
+  listSupervisorVacationsByCelula,
+  listSupervisorVacationsByUser,
+} from "@/lib/services/supervisor-vacations"
 import { todayISO } from "@/lib/domain/date"
 
 export const metadata: Metadata = {
@@ -36,11 +42,23 @@ export default async function VacationsPage() {
   const user = await getUserById(userId)
   if (!user || user.role !== "supervisor") redirect("/")
 
-  const cellKey = user.celula ?? userId
+const cellKey = user.celula ?? userId
   const [requests, members] = await Promise.all([
     listVacationsByCelula(cellKey),
     getMembers(userId),
   ])
+
+  // Vacaciones propias del supervisor (self-service) + ocupación de OTROS
+  // supervisores de la célula para el preview del planner.
+  const [mySupervisorRequests, supervisorCellRequests, supervisorConfig] = await Promise.all([
+    listSupervisorVacationsByUser(userId),
+    listSupervisorVacationsByCelula(cellKey),
+    getSupervisorVacationConfig(userId),
+  ])
+  const otherSupervisorRequests = supervisorCellRequests.filter((request) => request.userId !== userId)
+  const supervisorUsedBlocks = mySupervisorRequests
+    .filter((request) => request.status !== "cancelled")
+    .reduce((total, request) => total + request.blocks.length, 0)
 
   const holidayDates = (await getAllHolidaysCached()).map((holiday) => holiday.date)
 
@@ -58,6 +76,28 @@ export default async function VacationsPage() {
         title="Vacaciones"
         description="Calendario de tu célula, aprobación de pedidos y configuración de bloques por persona."
       />
+
+<AppleCard>
+        <AppleCardHeader>
+          <div>
+            <AppleCardTitle id="vacations-self-heading">Mis vacaciones</AppleCardTitle>
+            <AppleCardDescription>
+              Pedí tus vacaciones como supervisor — las aprueba la PM. Tus pedidos solo los ven supervisores y la PM.
+            </AppleCardDescription>
+          </div>
+        </AppleCardHeader>
+        <SupervisorVacationPlanner
+          userId={userId}
+          cellName={user.celula ?? "Sin célula definida"}
+          cellRequests={requests}
+          supervisorRequests={otherSupervisorRequests}
+          myRequests={mySupervisorRequests}
+          config={{ maxBlocks: supervisorConfig.maxBlocks }}
+          holidays={holidayDates}
+          usedBlocks={supervisorUsedBlocks}
+          today={today}
+        />
+      </AppleCard>
 
       <AppleCard>
         <AppleCardHeader>

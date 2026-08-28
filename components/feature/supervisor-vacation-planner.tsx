@@ -41,7 +41,6 @@ import { cn } from "@/lib/utils"
 
 export type SupervisorVacationPlannerProps = {
   userId: string
-  cellName: string
   /** Vacaciones de MIEMBROS de la célula (bandas — solo display; ver header). */
   cellRequests: VacationRequest[]
   /** Pedidos ACTIVOS de OTROS supervisores de la célula (ocupación del preview). */
@@ -95,7 +94,6 @@ function formatShort(dateISO: string): string {
 }
 
 export function SupervisorVacationPlanner({
-  cellName,
   supervisorRequests,
   myRequests,
   config,
@@ -186,12 +184,8 @@ export function SupervisorVacationPlanner({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm font-medium text-foreground">Elegí tus semanas</p>
-        <p className="text-xs text-muted-foreground">
-          Cada semana son 7 días (lun→dom), empezando un lunes. Célula: {cellName}.
-        </p>
-      </div>
+      {/* Sin encabezado a propósito (decisión con el usuario): solo calendario +
+          preview + Mis pedidos. */}
 
       {/* Sin bandas de miembros a propósito (decisión con el usuario): el
           calendario interactivo deshabilita las semanas ocupadas por

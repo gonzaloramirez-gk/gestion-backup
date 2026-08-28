@@ -77,28 +77,6 @@ const cellKey = user.celula ?? userId
         description="Calendario de tu célula, aprobación de pedidos y configuración de bloques por persona."
       />
 
-<AppleCard>
-        <AppleCardHeader>
-          <div>
-            <AppleCardTitle id="vacations-self-heading">Mis vacaciones</AppleCardTitle>
-            <AppleCardDescription>
-              Pedí tus vacaciones como supervisor — las aprueba la PM. Tus pedidos solo los ven supervisores y la PM.
-            </AppleCardDescription>
-          </div>
-        </AppleCardHeader>
-        <SupervisorVacationPlanner
-          userId={userId}
-          cellName={user.celula ?? "Sin célula definida"}
-          cellRequests={requests}
-          supervisorRequests={otherSupervisorRequests}
-          myRequests={mySupervisorRequests}
-          config={{ maxBlocks: supervisorConfig.maxBlocks }}
-          holidays={holidayDates}
-          usedBlocks={supervisorUsedBlocks}
-          today={today}
-        />
-      </AppleCard>
-
       <AppleCard>
         <AppleCardHeader>
           <div>
@@ -168,6 +146,26 @@ const cellKey = user.celula ?? userId
             ))}
           </div>
         )}
+      </AppleCard>
+
+      {/* Mis vacaciones: al FINAL de todo (decisión con el usuario) — solo
+          calendario + Mis pedidos, sin encabezados. */}
+      <AppleCard>
+        <AppleCardHeader>
+          <div>
+            <AppleCardTitle id="vacations-self-heading">Mis vacaciones</AppleCardTitle>
+          </div>
+        </AppleCardHeader>
+        <SupervisorVacationPlanner
+          userId={userId}
+          cellRequests={requests}
+          supervisorRequests={otherSupervisorRequests}
+          myRequests={mySupervisorRequests}
+          config={{ maxBlocks: supervisorConfig.maxBlocks }}
+          holidays={holidayDates}
+          usedBlocks={supervisorUsedBlocks}
+          today={today}
+        />
       </AppleCard>
     </div>
   )

@@ -114,6 +114,142 @@ function SourceBadge({ source }: { source: Holiday["source"] }) {
   return null
 }
 
+/** Card de un supervisor en la pill "Supers": nombre + máx. semanas + pedidos
+ *  con Aprobar/Cancelar (solo PM — decisión con el usuario). */
+function SupervisorVacationCard({
+  supervisorId,
+  name,
+  maxBlocks,
+  requests,
+  isPending,
+  onApprove,
+  onCancel,
+  onMaxBlocksChange,
+}: {
+  supervisorId: string
+  name: string
+  maxBlocks: number
+  requests: SupervisorVacationRequest[]
+  isPending: boolean
+  onApprove: (requestId: string) => void
+  onCancel: (requestId: string) => void
+  onMaxBlocksChange: (supervisorId: string, value: string) => void
+}) {
+  return (
+    <div className="rounded-xl p-3 ring-1 ring-foreground/5">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-sm font-semibold text-foreground">{name}</p>
+        <Select
+          value={String(maxBlocks)}
+          onValueChange={(value) => onMaxBlocksChange(supervisorId, value ?? "2")}
+        >
+          <SelectTrigger
+            aria-label={`Máximo de semanas de ${name}`}
+            size="sm"
+            className="h-7 gap-1 px-2 text-xs"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="2">Máx. 2 semanas</SelectItem>
+            <SelectItem value="3">Máx. 3 semanas</SelectItem>
+          </SelectContent>
+        </Select>
+        <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-[11px] text-muted-foreground">
+          {requests.length} {requests.length === 1 ? "pedido" : "pedidos"}
+        </span>
+      </div>
+
+      <div className="mt-2 divide-y divide-foreground/5">
+        {requests.map((request) => {
+          const pending = request.status === "pending"
+          const cancellable = request.status === "pending" || request.status === "approved"
+          return (
+            <div key={request.id} className="py-2.5 first:pt-0.5 last:pb-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-[11px] text-muted-foreground">
+                  {request.blocks.length} {request.blocks.length === 1 ? "bloque" : "bloques"}
+                </span>
+                <VacationStatusBadge status={request.status} className="ml-auto shrink-0" />
+              </div>
+              <ul className="mt-1 space-y-1">
+                {request.blocks.map((block, index) => (
+                  <li key={block.startDate} className="text-sm text-muted-foreground">
+                    {request.blocks.length > 1 ? `Bloque ${index + 1}: ` : ""}
+                    <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-xs text-foreground">
+                      {formatShort(block.startDate)} → {formatShort(block.endDate)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {pending ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="cursor-pointer gap-1.5"
+                    disabled={isPending}
+                    onClick={() => onApprove(request.id)}
+                  >
+                    {isPending ? (
+                      <Loader2Icon className="size-3.5 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+                    ) : (
+                      <CheckIcon className="size-3.5" aria-hidden />
+                    )}
+                    Aprobar
+                  </Button>
+                ) : null}
+
+                {cancellable ? (
+                  <AlertDialog>
+                    <AlertDialogTrigger
+                      render={
+                        <Button type="button" variant="ghost" size="sm" className="cursor-pointer gap-1.5 text-destructive">
+                          <XCircleIcon className="size-3.5" aria-hidden />
+                          Cancelar
+                        </Button>
+                      }
+                    />
+                    <AlertDialogContent>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle>¿Cancelar las vacaciones de {name}?</AlertDialogTitle>
+                        <AlertDialogDescription>
+                          Se cancelan las semanas{" "}
+                          {request.blocks.map((block, index) => (
+                            <span key={block.startDate}>
+                              {index > 0 ? " y " : ""}
+                              del {formatShort(block.startDate)} al {formatShort(block.endDate)}
+                            </span>
+                          ))}
+                          . Libera las semanas para el resto de los supervisores de la célula.
+                        </AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel>Volver</AlertDialogCancel>
+                        <AlertDialogAction
+                          onClick={() => onCancel(request.id)}
+                          disabled={isPending}
+                          className="cursor-pointer gap-1.5 bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                        >
+                          {isPending ? (
+                            <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+                          ) : null}
+                          Cancelar solicitud
+                        </AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
+                ) : null}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 export function PmVacationsView({
   cells,
   requestsByCell,
@@ -124,6 +260,8 @@ export function PmVacationsView({
 }: PmVacationsViewProps) {
   // Célula activa — default: la primera (el server garantiza cells no vacío).
   const [cellKey, setCellKey] = useState(cells[0]?.cellKey ?? "")
+  // Pill "Supers": vista de vacaciones de supervisores (todas las células).
+  const [supersActive, setSupersActive] = useState(false)
   // Diálogo abierto de feriados + inputs del borrador (create/edit).
   const [dialog, setDialog] = useState<HolidayDialogState>(null)
   const [draftDate, setDraftDate] = useState("")
@@ -229,214 +367,147 @@ export function PmVacationsView({
     })
   }
 
-  // Pedidos de la célula activa, agrupados por supervisor (solo PM + supervisores).
-  const bySupervisor = useMemo(() => {
-    const requests = supervisorRequestsByCell[cellKey] ?? []
-    const groups = new Map<string, SupervisorVacationRequest[]>()
-    for (const request of requests) {
-      const list = groups.get(request.userId)
-      if (list) list.push(request)
-      else groups.set(request.userId, [request])
-    }
-    return [...groups.entries()].sort(([a], [b]) =>
-      (supervisorNames[a] ?? a).localeCompare(supervisorNames[b] ?? b, "es"),
-    )
-  }, [cellKey, supervisorRequestsByCell, supervisorNames])
+  // Vacaciones de supervisores (pill "Supers"): agrupadas por CÉLULA y dentro
+  // por supervisor — solo PM + supervisores las ven (decisión con el usuario).
+  const supersByCell = useMemo(() => {
+    return cells
+      .map((cell) => {
+        const requests = supervisorRequestsByCell[cell.cellKey] ?? []
+        const groups = new Map<string, SupervisorVacationRequest[]>()
+        for (const request of requests) {
+          const list = groups.get(request.userId)
+          if (list) list.push(request)
+          else groups.set(request.userId, [request])
+        }
+        const supervisorGroups = [...groups.entries()].sort(([a], [b]) =>
+          (supervisorNames[a] ?? a).localeCompare(supervisorNames[b] ?? b, "es"),
+        )
+        return { cell, supervisorGroups }
+      })
+      .filter((entry) => entry.supervisorGroups.length > 0)
+  }, [cells, supervisorRequestsByCell, supervisorNames])
 
   return (
     <div className="space-y-6">
-      <AppleCard>
-        <AppleCardHeader>
-          <div>
-            <AppleCardTitle id="pm-vacations-cell-calendar-heading">Calendario de la célula</AppleCardTitle>
-            <AppleCardDescription>{selectedCell.label}</AppleCardDescription>
-          </div>
-        </AppleCardHeader>
+      {/* Selector: células + pill "Supers" (vacaciones de supervisores). */}
+      <div role="tablist" aria-label="Vistas de vacaciones" className="flex flex-wrap gap-1.5">
+        {cells.map((cell) => {
+          const active = !supersActive && cell.cellKey === cellKey
+          return (
+            <button
+              key={cell.cellKey}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => {
+                setSupersActive(false)
+                setCellKey(cell.cellKey)
+              }}
+              className={cn(
+                "cursor-pointer rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
+                active
+                  ? "bg-foreground text-background"
+                  : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
+              )}
+            >
+              {cell.label}
+            </button>
+          )
+        })}
+        <span className="mx-1 hidden h-4 w-px self-center bg-foreground/10 sm:block" aria-hidden />
+        <button
+          type="button"
+          role="tab"
+          aria-selected={supersActive}
+          onClick={() => setSupersActive(true)}
+          className={cn(
+            "cursor-pointer rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
+            supersActive
+              ? "bg-foreground text-background"
+              : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
+          )}
+        >
+          Supers
+        </button>
+      </div>
 
-        {/* Selector de células por píldoras (patrón Apple, como las tabs de raíl). */}
-        <div role="tablist" aria-label="Células" className="flex flex-wrap gap-1.5">
-          {cells.map((cell) => {
-            const active = cell.cellKey === cellKey
-            return (
-              <button
-                key={cell.cellKey}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setCellKey(cell.cellKey)}
-                className={cn(
-                  "cursor-pointer rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
-                  active
-                    ? "bg-foreground text-background"
-                    : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
-                )}
-              >
-                {cell.label}
-              </button>
-            )
-          })}
-        </div>
+      {supersActive ? (
+        <AppleCard>
+          <AppleCardHeader>
+            <div>
+              <AppleCardTitle id="pm-vacations-supers-heading">Vacaciones de supervisores</AppleCardTitle>
+              <AppleCardDescription>
+                Las aprueba la PM; no bloquean a los miembros. Solo la PM y los supervisores ven estos pedidos.
+              </AppleCardDescription>
+            </div>
+          </AppleCardHeader>
 
-        <VacationMonthCalendar
-          key={cellKey}
-          readOnly
-          cellRequests={requestsByCell[cellKey] ?? []}
-          holidays={holidayDates}
-          selectedMondays={[]}
-          atMax={false}
-          usedBlocks={0}
-          maxBlocks={0}
-        />
-      </AppleCard>
-
-      <AppleCard>
-        <AppleCardHeader>
-          <div>
-            <AppleCardTitle id="pm-vacations-approvals-heading">Solicitudes de la célula</AppleCardTitle>
-            <AppleCardDescription>
-              Todas las solicitudes de la célula: aprobá o cancelá las pendientes de tu columna.
-            </AppleCardDescription>
-          </div>
-        </AppleCardHeader>
-        <VacationApprovals requests={requestsByCell[cellKey] ?? []} variant="pm" layout="all" />
-      </AppleCard>
-
-      <AppleCard>
-        <AppleCardHeader>
-          <div>
-            <AppleCardTitle id="pm-vacations-supervisors-heading">Vacaciones de supervisores</AppleCardTitle>
-            <AppleCardDescription>
-              Las aprueba la PM; no bloquean a los miembros. Solo la PM y los supervisores ven estos pedidos.
-            </AppleCardDescription>
-          </div>
-        </AppleCardHeader>
-
-        {bySupervisor.length === 0 ? (
-          <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-            No hay vacaciones de supervisores en esta célula.
-          </p>
-        ) : (
-          <div className="grid items-start gap-3 sm:grid-cols-2">
-            {bySupervisor.map(([supervisorId, requests]) => {
-              const name = supervisorNames[supervisorId] ?? "Supervisor"
-              const maxBlocks = supervisorConfigs[supervisorId] ?? 2
-              return (
-                <div key={supervisorId} className="rounded-xl p-3 ring-1 ring-foreground/5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-sm font-semibold text-foreground">{name}</p>
-                    <Select
-                      value={String(maxBlocks)}
-                      onValueChange={(value) => updateMaxBlocks(supervisorId, value ?? "2")}
-                    >
-                      <SelectTrigger
-                        aria-label={`Máximo de semanas de ${name}`}
-                        size="sm"
-                        className="h-7 gap-1 px-2 text-xs"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="2">Máx. 2 semanas</SelectItem>
-                        <SelectItem value="3">Máx. 3 semanas</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-[11px] text-muted-foreground">
-                      {requests.length} {requests.length === 1 ? "pedido" : "pedidos"}
-                    </span>
+          {supersByCell.length === 0 ? (
+            <p className="px-3 py-6 text-center text-sm text-muted-foreground">
+              No hay vacaciones de supervisores.
+            </p>
+          ) : (
+            <div className="flex flex-col gap-5">
+              {supersByCell.map(({ cell, supervisorGroups }) => (
+                <section key={cell.cellKey} aria-label={cell.label}>
+                  <h4 className="mb-2 text-xs font-semibold tracking-wide uppercase text-muted-foreground capitalize">
+                    {cell.label}
+                  </h4>
+                  <div className="grid items-start gap-3 sm:grid-cols-2">
+                    {supervisorGroups.map(([supervisorId, requests]) => (
+                      <SupervisorVacationCard
+                        key={supervisorId}
+                        supervisorId={supervisorId}
+                        name={supervisorNames[supervisorId] ?? "Supervisor"}
+                        maxBlocks={supervisorConfigs[supervisorId] ?? 2}
+                        requests={requests}
+                        isPending={isPending}
+                        onApprove={approveSupervisor}
+                        onCancel={cancelSupervisor}
+                        onMaxBlocksChange={updateMaxBlocks}
+                      />
+                    ))}
                   </div>
+                </section>
+              ))}
+            </div>
+          )}
+        </AppleCard>
+      ) : (
+        <>
+          <AppleCard>
+            <AppleCardHeader>
+              <div>
+                <AppleCardTitle id="pm-vacations-cell-calendar-heading">Calendario de la célula</AppleCardTitle>
+                <AppleCardDescription>{selectedCell.label}</AppleCardDescription>
+              </div>
+            </AppleCardHeader>
 
-                  <div className="mt-2 divide-y divide-foreground/5">
-                    {requests.map((request) => {
-                      const pending = request.status === "pending"
-                      const cancellable = request.status === "pending" || request.status === "approved"
-                      return (
-                        <div key={request.id} className="py-2.5 first:pt-0.5 last:pb-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-[11px] text-muted-foreground">
-                              {request.blocks.length} {request.blocks.length === 1 ? "bloque" : "bloques"}
-                            </span>
-                            <VacationStatusBadge status={request.status} className="ml-auto shrink-0" />
-                          </div>
-                          <ul className="mt-1 space-y-1">
-                            {request.blocks.map((block, index) => (
-                              <li key={block.startDate} className="text-sm text-muted-foreground">
-                                {request.blocks.length > 1 ? `Bloque ${index + 1}: ` : ""}
-                                <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-xs text-foreground">
-                                  {formatShort(block.startDate)} → {formatShort(block.endDate)}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
+            <VacationMonthCalendar
+              key={cellKey}
+              readOnly
+              cellRequests={requestsByCell[cellKey] ?? []}
+              holidays={holidayDates}
+              selectedMondays={[]}
+              atMax={false}
+              usedBlocks={0}
+              maxBlocks={0}
+            />
+          </AppleCard>
 
-                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                            {pending ? (
-                              <Button
-                                type="button"
-                                size="sm"
-                                className="cursor-pointer gap-1.5"
-                                disabled={isPending}
-                                onClick={() => approveSupervisor(request.id)}
-                              >
-                                {isPending ? (
-                                  <Loader2Icon className="size-3.5 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
-                                ) : (
-                                  <CheckIcon className="size-3.5" aria-hidden />
-                                )}
-                                Aprobar
-                              </Button>
-                            ) : null}
-
-                            {cancellable ? (
-                              <AlertDialog>
-                                <AlertDialogTrigger
-                                  render={
-                                    <Button type="button" variant="ghost" size="sm" className="cursor-pointer gap-1.5 text-destructive">
-                                      <XCircleIcon className="size-3.5" aria-hidden />
-                                      Cancelar
-                                    </Button>
-                                  }
-                                />
-                                <AlertDialogContent>
-                                  <AlertDialogHeader>
-                                    <AlertDialogTitle>¿Cancelar las vacaciones de {name}?</AlertDialogTitle>
-                                    <AlertDialogDescription>
-                                      Se cancelan las semanas{" "}
-                                      {request.blocks.map((block, index) => (
-                                        <span key={block.startDate}>
-                                          {index > 0 ? " y " : ""}
-                                          del {formatShort(block.startDate)} al {formatShort(block.endDate)}
-                                        </span>
-                                      ))}
-                                      . Libera las semanas para el resto de los supervisores de la célula.
-                                    </AlertDialogDescription>
-                                  </AlertDialogHeader>
-                                  <AlertDialogFooter>
-                                    <AlertDialogCancel>Volver</AlertDialogCancel>
-                                    <AlertDialogAction
-                                      onClick={() => cancelSupervisor(request.id)}
-                                      disabled={isPending}
-                                      className="cursor-pointer gap-1.5 bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                                    >
-                                      {isPending ? (
-                                        <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
-                                      ) : null}
-                                      Cancelar solicitud
-                                    </AlertDialogAction>
-                                  </AlertDialogFooter>
-                                </AlertDialogContent>
-                              </AlertDialog>
-                            ) : null}
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </AppleCard>
+          <AppleCard>
+            <AppleCardHeader>
+              <div>
+                <AppleCardTitle id="pm-vacations-approvals-heading">Solicitudes de la célula</AppleCardTitle>
+                <AppleCardDescription>
+                  Todas las solicitudes de la célula: aprobá o cancelá las pendientes de tu columna.
+                </AppleCardDescription>
+              </div>
+            </AppleCardHeader>
+            <VacationApprovals requests={requestsByCell[cellKey] ?? []} variant="pm" layout="all" />
+          </AppleCard>
+        </>
+      )}
 
       <AppleCard>
         <AppleCardHeader>

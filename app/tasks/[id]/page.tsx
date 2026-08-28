@@ -1,8 +1,10 @@
 import { redirect } from "next/navigation"
+import { ArchiveIcon } from "lucide-react"
 
 import { PageHeader } from "@/components/layout/page-header"
 import { SyncWatcher } from "@/components/feature/sync-watcher"
 import { TaskSheetDetail } from "@/components/feature/task-sheet-detail"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { requireAuth } from "@/lib/auth-guard"
 import { getUserById } from "@/lib/db/repos/users"
 import { getTask } from "@/lib/services/tasks"
@@ -77,6 +79,16 @@ export default async function TaskDetailPage({ params, searchParams }: Props) {
         title="Conteos de la planilla"
         description={`Importados automáticamente desde la hoja vinculada a "${fullView.task.title}".`}
       />
+
+      {fullView.task.archivedAt ? (
+        <Alert>
+          <ArchiveIcon className="size-4" aria-hidden />
+          <AlertTitle>Iniciativa archivada</AlertTitle>
+          <AlertDescription>
+            No se sincroniza. El historial se conserva.
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
       <TaskSheetDetail
         task={fullView.task}

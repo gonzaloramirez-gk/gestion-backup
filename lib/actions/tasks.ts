@@ -3,23 +3,29 @@
 import { revalidatePath } from "next/cache"
 
 import {
+  archiveTask,
   createTask,
   deleteTask,
   getTask,
   toggleTaskDone,
+  unarchiveTask,
   updateTask,
   type CreateTaskInput,
   type UpdateTaskInput,
 } from "@/lib/services/tasks"
 import {
+  analyzeTaskSheet,
   archiveTaskGoal,
   assertTaskSheetInput,
   createTaskGoal,
   deleteTaskGoal,
   getTaskSheetMembers,
+  parseSheetUrl,
+  suggestColumnMap,
   syncTaskSheet,
   updateTaskGoal,
   type CreateTaskGoalInput,
+  type SheetColumnMapSuggestion,
   type TaskSyncSummary,
   type UpdateTaskGoalInput,
 } from "@/lib/services/task-sheets"
@@ -104,8 +110,40 @@ export async function syncTaskSheetAction(taskId: string): Promise<ActionResult<
     const task = await getTask(taskId)
     if (!task) throw new Error("Tarea no encontrada.")
     if (!task.sheetUrl) throw new Error("La tarea no tiene una hoja vinculada.")
+    if (task.archivedAt) throw new Error("Iniciativa archivada — desarchivala para sincronizar.")
     return syncTaskSheet(taskId)
   })
+  if (result.ok) revalidate(taskId)
+  return result
+}
+
+/** Análisis de la hoja (botón "Analizar" del form): headers + sugerencia de mapa. NO persiste nada. */
+export async function analyzeTaskSheetAction(
+  sheetUrl: string,
+): Promise<ActionResult<{ headers: string[]; suggestion: SheetColumnMapSuggestion }>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  return runActionResult(async () => {
+    if (!parseSheetUrl(sheetUrl)) throw new Error("La URL no es una planilla de Google Sheets válida.")
+    const { headers } = await analyzeTaskSheet(sheetUrl)
+    return { headers, suggestion: suggestColumnMap(headers) }
+  })
+}
+
+/** Archiva una iniciativa (solo supervisores): deja de sincronizarse, conserva el historial. */
+export async function archiveTaskAction(taskId: string): Promise<ActionResult<Task>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  const result = await runActionResult(() => archiveTask(userId, taskId))
+  if (result.ok) revalidate(taskId)
+  return result
+}
+
+/** Desarchiva una iniciativa (solo supervisores): vuelve al sync normal. */
+export async function unarchiveTaskAction(taskId: string): Promise<ActionResult<Task>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  const result = await runActionResult(() => unarchiveTask(userId, taskId))
   if (result.ok) revalidate(taskId)
   return result
 }

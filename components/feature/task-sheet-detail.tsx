@@ -599,7 +599,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
               </span>
             </AppleCardDescription>
           </div>
-          {!readOnly ? (
+          {!readOnly && !task.archivedAt ? (
             <Button type="button" variant="outline" onClick={syncNow} disabled={isSyncing}>
               {isSyncing ? (
                 <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />

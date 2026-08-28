@@ -232,6 +232,10 @@ export type TaskRow = {
   last_sync_error: string | null
   /** Umbral mínimo (segundos) para contar un bache — por tarea (migración 029). */
   gap_threshold_seconds: number
+  /** Iniciativa archivada (ISO): no se sincroniza, el historial se conserva (migración 048). */
+  archived_at: string | null
+  /** Mapa de columnas de la hoja (JSON crudo; lo parsea el servicio — migración 048). */
+  sheet_column_map: string | null
   created_at: string
 }
 

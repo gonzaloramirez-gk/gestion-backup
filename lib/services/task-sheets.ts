@@ -93,6 +93,101 @@ export function normalizeSheetUrl(url: string | undefined | null): string | null
 // Fetch + parse
 // ---------------------------------------------------------------------------
 
+/** Normaliza un header de CSV para el fuzzy match (lowercase + espacios → _). */
+function normalizeHeaderToken(header: string): string {
+  return header.trim().toLowerCase().replace(/\s+/g, "_")
+}
+
+/**
+ * Sugiere el mapa de columnas para una hoja analizada, case-insensitive y
+ * fuzzy: gana la coincidencia EXACTA de un header con un alias; si no, el
+ * primer header que CONTIENE el token del alias. `results` junta TODOS los
+ * headers que matchean cualquier alias de resultado (multi-site: Amazon +
+ * Temu + Falabella, y cualquier otro). Sin match → null.
+ */
+export function suggestColumnMap(headers: string[]): SheetColumnMapSuggestion {
+  const suggest = (aliases: readonly string[]): string | null => {
+    const normalized = headers.map((h) => normalizeHeaderToken(h))
+    for (const alias of aliases) {
+      const aliasToken = normalizeHeaderToken(alias)
+      const exactIndex = normalized.indexOf(aliasToken)
+      if (exactIndex !== -1) return headers[exactIndex]
+    }
+    for (const alias of aliases) {
+      const aliasToken = normalizeHeaderToken(alias)
+      const partial = headers.find((h) => normalizeHeaderToken(h).includes(aliasToken))
+      if (partial) return partial
+    }
+    return null
+  }
+
+  const resultTokens = [...RESULT_ALIASES, ...PRICE_SITES].map((alias) => normalizeHeaderToken(alias))
+  // OFFERING_ATT_VALOR_DECISION / RIVAL_ATT_VALOR_DECISION contienen el token
+  // "decision" (alias de resultado clásico): NO son columnas de resultado.
+  const excludedTokens = [...OFFERING_ALIASES, ...RIVAL_ALIASES].map((alias) => normalizeHeaderToken(alias))
+  const results: string[] = []
+  for (const header of headers) {
+    const token = normalizeHeaderToken(header)
+    const matched = resultTokens.some((alias) => token === alias || token.includes(alias))
+    if (!matched) continue
+    if (excludedTokens.some((excluded) => token === excluded || token.includes(excluded))) continue
+    results.push(header)
+  }
+
+  return {
+    user: suggest(USER_ALIASES),
+    date: suggest(DATE_ALIASES),
+    status: suggest(STATUS_ALIASES),
+    results,
+    timestampStart: suggest(TIMESTAMP_START_ALIASES),
+    timestampEnd: suggest(TIMESTAMP_END_ALIASES),
+    detail: suggest(DETAIL_ALIASES),
+    offeringAtt: suggest(OFFERING_ALIASES),
+    rivalAtt: suggest(RIVAL_ALIASES),
+  }
+}
+
+/**
+ * Analiza la hoja de una URL (botón "Analizar" del form): descarga el CSV
+ * público con el mismo fetch/timeout que el sync y devuelve los headers en
+ * orden de planilla. No persiste nada.
+ */
+export async function analyzeTaskSheet(sheetUrl: string): Promise<{ headers: string[] }> {
+  const exportUrl = toCsvExportUrl(sheetUrl)
+  if (!exportUrl) throw new Error("La URL no es una planilla de Google Sheets válida.")
+  const csv = await fetchSheetCsv(exportUrl)
+  const records = parse(csv, {
+    columns: true,
+    trim: true,
+    skip_empty_lines: true,
+    skip_records_with_error: true,
+    relax_column_count: true,
+    bom: true,
+  }) as Array<Record<string, string | undefined>>
+  return { headers: records.length > 0 ? Object.keys(records[0]) : [] }
+}
+
+/**
+ * Valida los roles REQUERIDOS del mapa por tarea: usuario, fecha y al menos
+ * un resultado. Con `csvHeaders` chequea además que las columnas mapeadas
+ * existan en la hoja (case-insensitive). Error claro → el catch del sync lo
+ * persiste en last_sync_error.
+ */
+function assertMappedRequiredColumns(map: SheetColumnMap, csvHeaders?: string[]): void {
+  const hasRole = (value: string | null | undefined): boolean => Boolean(value?.trim())
+  if (!hasRole(map.user) || !hasRole(map.date) || !(map.results.some((r) => r.trim()))) {
+    throw new Error("La iniciativa no tiene mapeadas las columnas requeridas (usuario, fecha, resultado).")
+  }
+  if (csvHeaders) {
+    const normalizedHeaders = csvHeaders.map((h) => normalizeHeaderToken(h))
+    const present = (column: string | null | undefined): boolean =>
+      Boolean(column && normalizedHeaders.includes(normalizeHeaderToken(column)))
+    if (!present(map.user) || !present(map.date) || !map.results.some((r) => present(r))) {
+      throw new Error("La iniciativa no tiene mapeadas las columnas requeridas (usuario, fecha, resultado).")
+    }
+  }
+}
+
 async function fetchSheetCsv(url: string): Promise<string> {
   const response = await fetch(url, {
     signal: AbortSignal.timeout(30_000),
@@ -118,20 +213,113 @@ function normalizeDate(value: string | undefined): string | null {
   return null
 }
 
+// ---------------------------------------------------------------------------
+// Aliases de columnas legacy (formato fijo del cliente) + mapa por tarea
+// ---------------------------------------------------------------------------
+
+/**
+ * Grupos de aliases usados por el parsing legacy (`cell`) y por el sugerido
+ * de columnas (`suggestColumnMap`). Los formatos del cliente usan mayúsculas
+ * distintas (USER/USER_ID, TASK_STATUS/STATUS, FECHA/TIM_DAY/SEARCH_DATE,
+ * DETAIL) y nunca cambian. NO renombrar: son los strings exactos de los
+ * call sites históricos de `cell()`.
+ */
+export const USER_ALIASES = ["USER", "USER_ID"] as const
+export const DATE_ALIASES = ["FECHA", "TIM_DAY", "SEARCH_DATE", "DATE", "UPDATE DATE"] as const
+export const STATUS_ALIASES = ["TASK_STATUS", "STATUS"] as const
+export const RESULT_ALIASES = ["FINAL_RESULT", "DECISION"] as const
+export const TIMESTAMP_START_ALIASES = ["TIMESTAMP_START", "TIMESTAMP_INIT"] as const
+export const TIMESTAMP_END_ALIASES = ["TIMESTAMP_END", "TIMESTAMP_FINISH"] as const
+export const DETAIL_ALIASES = ["DETAIL"] as const
+export const OFFERING_ALIASES = ["OFFERING_ATT_VALOR_DECISION"] as const
+export const RIVAL_ALIASES = ["RIVAL_ATT_VALOR_DECISION"] as const
+
+/**
+ * Planilla de PRICE VALIDATION: 3 columnas RESULTADO_* (Amazon/Temu/Falabella).
+ * Cada columna es un resultado INDEPENDIENTE. Devuelve los 3 resultados
+ * clasificados, o null si la fila/planilla no es de ese tipo.
+ */
+export const PRICE_SITES = ["RESULTADO_AMAZON", "RESULTADO_TEMU", "RESULTADO_FALABELLA"] as const
+
+/**
+ * Mapa de columnas REALES de la hoja por rol (migración 048). Persistido como
+ * JSON en tasks.sheet_column_map; lo parsea el servicio. `null` en un rol =
+ * no usar esa columna (semántica legacy del rol cuando NO hay mapa).
+ */
+export type SheetColumnMap = {
+  user: string | null
+  date: string | null
+  status: string | null
+  results: string[]
+  timestampStart: string | null
+  timestampEnd: string | null
+  detail: string | null
+  offeringAtt: string | null
+  rivalAtt: string | null
+}
+
+/** Sugerencia de `suggestColumnMap` — misma forma que SheetColumnMap. */
+export type SheetColumnMapSuggestion = SheetColumnMap
+
+/** JSON de tasks.sheet_column_map → SheetColumnMap; JSON inválido → null (legacy). */
+export function parseSheetColumnMap(json: string | null | undefined): SheetColumnMap | null {
+  if (!json) return null
+  try {
+    const parsed = JSON.parse(json) as Partial<SheetColumnMap>
+    if (!parsed || typeof parsed !== "object") return null
+    return {
+      user: typeof parsed.user === "string" ? parsed.user : null,
+      date: typeof parsed.date === "string" ? parsed.date : null,
+      status: typeof parsed.status === "string" ? parsed.status : null,
+      results: Array.isArray(parsed.results) ? parsed.results.filter((r): r is string => typeof r === "string") : [],
+      timestampStart: typeof parsed.timestampStart === "string" ? parsed.timestampStart : null,
+      timestampEnd: typeof parsed.timestampEnd === "string" ? parsed.timestampEnd : null,
+      detail: typeof parsed.detail === "string" ? parsed.detail : null,
+      offeringAtt: typeof parsed.offeringAtt === "string" ? parsed.offeringAtt : null,
+      rivalAtt: typeof parsed.rivalAtt === "string" ? parsed.rivalAtt : null,
+    }
+  } catch {
+    return null
+  }
+}
+
 /**
  * Lee una celda del CSV probando varios nombres de columna, case-insensitive.
  * Los formatos del cliente usan mayúsculas distintas (USER/USER_ID,
  * TASK_STATUS/STATUS, FECHA/TIM_DAY/SEARCH_DATE, DETAIL) y nunca cambian.
  */
 function cell(row: Record<string, string | undefined>, ...names: string[]): string {
+  return cellFromMap(lowerKeyMap(row), ...names)
+}
+
+/** Índice case-insensitive de las claves de una fila del CSV. */
+function lowerKeyMap(row: Record<string, string | undefined>): Map<string, string | undefined> {
   const lowerToValue = new Map<string, string | undefined>()
   for (const key of Object.keys(row)) {
     lowerToValue.set(key.toLowerCase(), row[key])
   }
+  return lowerToValue
+}
+
+/** Celda por aliases sobre un índice ya construido (evita rebuilds por celda). */
+function cellFromMap(lower: Map<string, string | undefined>, ...names: string[]): string {
   for (const name of names) {
-    const value = lowerToValue.get(name.toLowerCase())
+    const value = lower.get(name.toLowerCase())
     if (value !== undefined && value.trim() !== "") return value.trim()
   }
+  return ""
+}
+
+/**
+ * Celda por columna REAL del mapa por tarea (case-insensitive). Mismo
+ * mecanismo que `cell`, pero con el nombre de columna guardado en el mapa.
+ * Columna ausente/vacía → "" (rol opcional ausente se saltea; los roles
+ * requeridos se validan antes del loop).
+ */
+function cellFromColumn(lower: Map<string, string | undefined>, columnName: string | null | undefined): string {
+  if (!columnName) return ""
+  const value = lower.get(columnName.trim().toLowerCase())
+  if (value !== undefined && value.trim() !== "") return value.trim()
   return ""
 }
 
@@ -160,8 +348,6 @@ function classifyResult(value: string | undefined): SheetResult | "omitted" {
  * Cada columna es un resultado INDEPENDIENTE. Devuelve los 3 resultados
  * clasificados, o null si la fila/planilla no es de ese tipo.
  */
-const PRICE_SITES = ["RESULTADO_AMAZON", "RESULTADO_TEMU", "RESULTADO_FALABELLA"] as const
-
 function multiSiteResults(row: Record<string, string | undefined>): Array<SheetResult | "omitted"> | null {
   const values = PRICE_SITES.map((col) => cell(row, col))
   if (values.every((v) => v === "")) return null
@@ -612,6 +798,8 @@ export type TaskSyncSummary = {
   autoMatchedLinks: number
   /** Advertencia no fatal (ej. la planilla no tenía filas contables). */
   warning?: string
+  /** Iniciativa archivada: el sync no corrió (guard de archivo). */
+  skipped?: boolean
 }
 
 const emptyResultCounts = (): Record<SheetResult, number> => ({
@@ -665,6 +853,21 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
   // sin re-leer la tarea dentro del catch.
   const task = await getTaskById(taskId)
   if (!task) throw new Error("Tarea no encontrada.")
+  // Iniciativa archivada: no se sincroniza (el cron la excluye por query;
+  // este guard cubre el sync manual y cualquier carrera). El historial se
+  // conserva intacto.
+  if (task.archivedAt) {
+    return {
+      taskId,
+      totalRows: 0,
+      countedRows: 0,
+      unmatchedUsers: {},
+      byResult: emptyResultCounts(),
+      byMember: {},
+      autoMatchedLinks: 0,
+      skipped: true,
+    }
+  }
   const previousSyncError = task.lastSyncError
 
   try {
@@ -700,6 +903,19 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
       autoMatchedLinks: 0,
     }
 
+    // Mapa de columnas por tarea (migración 048): cuando existe, los roles se
+    // resuelven contra las columnas REALES de la hoja en vez de los aliases
+    // legacy. Los roles requeridos (usuario/fecha/al menos un resultado) se
+    // validan antes de procesar filas: si faltan, el sync falla con un error
+    // claro que se persiste en last_sync_error.
+    const columnMap = parseSheetColumnMap(task.sheetColumnMap)
+    if (columnMap) {
+      // Hoja vacía → no hay headers que verificar (el warning de filas vacías
+      // ya cubre ese caso; acá solo se valida contra headers reales).
+      const csvHeaders = rows.length > 0 ? Object.keys(rows[0]) : undefined
+      assertMappedRequiredColumns(columnMap, csvHeaders)
+    }
+
     const keyOf = (memberId: string, date: string, result: SheetResult) => `${memberId}|${date}|${result}`
 
     // Individual rows to persist (for gap calculation and detail views).
@@ -721,7 +937,10 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
     let sortOrder = 0
     for (const row of rows) {
       sortOrder += 1
-      const user = cell(row, "USER", "USER_ID")
+      // Índice case-insensitive de la fila: se construye UNA vez y lo usan
+      // todas las resoluciones (aliases legacy o columnas del mapa).
+      const lower = lowerKeyMap(row)
+      const user = columnMap ? cellFromColumn(lower, columnMap.user) : cellFromMap(lower, ...USER_ALIASES)
       if (!user) continue
       // Alias manual (trim + lowercase) siempre gana; si no hay, auto-match
       // por persona global (todas las células). El link auto-creado se
@@ -747,15 +966,33 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
         summary.unmatchedUsers[user] = (summary.unmatchedUsers[user] ?? 0) + 1
         continue
       }
-      // Price Validation: 3 columnas RESULTADO_* por fila (sin TASK_STATUS —
-      // todas las filas cuentan como trabajo). Las planillas clásicas exigen
-      // status done/completed.
-      const siteResults = multiSiteResults(row)
-      const status = cell(row, "TASK_STATUS", "STATUS").toLowerCase()
+      // Gate de estado + modo multi-resultado:
+      // - Con mapa: results.length > 1 → multi-site genérico (cada columna de
+      //   resultado cuenta INDEPENDIENTE, sin gate de estado — espejo del modo
+      //   PRICE_SITES actual); 1 resultado → modo clásico con gate SOLO si la
+      //   columna de estado está mapeada (ausente → todas las filas cuentan).
+      // - Legacy: PRICE_SITES (3 columnas RESULTADO_*) → multi-site; el resto
+      //   exige status done/completed.
+      let multiResults: Array<SheetResult | "omitted"> | null = null
+      let statusValue = ""
+      let classicGate = true
+      if (columnMap) {
+        if (columnMap.results.length > 1) {
+          const values = columnMap.results.map((col) => cellFromColumn(lower, col))
+          if (!values.every((v) => v === "")) multiResults = values.map((v) => classifyResult(v))
+        }
+        statusValue = cellFromColumn(lower, columnMap.status).toLowerCase()
+        classicGate = columnMap.results.length === 1 && columnMap.status !== null
+      } else {
+        multiResults = multiSiteResults(row)
+        statusValue = cellFromMap(lower, ...STATUS_ALIASES).toLowerCase()
+        classicGate = multiResults === null
+      }
       // M6 usa "done"; 1688 (tageo de productos) usa "Completed".
-      if (!siteResults && status !== "done" && status !== "completed") continue
-      const date =
-        normalizeDate(cell(row, "FECHA", "TIM_DAY", "SEARCH_DATE", "DATE", "UPDATE DATE"))
+      if (classicGate && statusValue !== "done" && statusValue !== "completed") continue
+      const date = normalizeDate(
+        columnMap ? cellFromColumn(lower, columnMap.date) : cellFromMap(lower, ...DATE_ALIASES),
+      )
       if (!date || !isISODate(date)) continue
       // Modelo inmutable: se procesan filas desde el corte en adelante
       // (13/08/2026). Las filas nuevas de días >= corte se insertan y sus
@@ -767,7 +1004,11 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
       // columnas RESULTADO_* (Amazon/Temu/Falabella) y cada una cuenta como
       // un resultado INDEPENDIENTE para el usuario (2 found + 1 not_found =
       // 3). Las planillas clásicas (M6/1688) tienen 1 FINAL_RESULT por fila.
-      const results = siteResults ?? [classifyResult(cell(row, "FINAL_RESULT", "DECISION"))]
+      // Con mapa por tarea: multi-resultado mapeado o la columna única del
+      // rol result.
+      const results =
+        multiResults ??
+        [classifyResult(columnMap ? cellFromColumn(lower, columnMap.results[0] ?? null) : cellFromMap(lower, ...RESULT_ALIASES))]
       let pushed = false
       let siteIndex = 0
       for (const result of results) {
@@ -792,8 +1033,12 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
         // Elapsed time from the timestamp columns (TIMESTAMP_START/END, or
         // tag_dataset's Timestamp_Init/Timestamp_Finish).
         // The sheet already provides Argentina local time — no offset needed.
-        const rawTimestampStart = cell(row, "TIMESTAMP_START", "TIMESTAMP_INIT")
-        const rawTimestampEnd = cell(row, "TIMESTAMP_END", "TIMESTAMP_FINISH")
+        const rawTimestampStart = columnMap
+          ? cellFromColumn(lower, columnMap.timestampStart)
+          : cellFromMap(lower, ...TIMESTAMP_START_ALIASES)
+        const rawTimestampEnd = columnMap
+          ? cellFromColumn(lower, columnMap.timestampEnd)
+          : cellFromMap(lower, ...TIMESTAMP_END_ALIASES)
         const timestampStart = normalizeTimestamp(rawTimestampStart, date)
         const timestampEnd = normalizeTimestamp(rawTimestampEnd, date)
         // Elapsed is a difference — unaffected by the offset.
@@ -812,9 +1057,13 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
           timestampEnd: timestampEnd,
           elapsedSeconds: elapsed,
           sortOrder: sortOrder * 10 + siteIndex,
-          detailJson: cell(row, "DETAIL") || null,
-          offeringAttValorDecision: cell(row, "OFFERING_ATT_VALOR_DECISION") || null,
-          rivalAttValorDecision: cell(row, "RIVAL_ATT_VALOR_DECISION") || null,
+          detailJson: columnMap ? cellFromColumn(lower, columnMap.detail) || null : cellFromMap(lower, ...DETAIL_ALIASES) || null,
+          offeringAttValorDecision: columnMap
+            ? cellFromColumn(lower, columnMap.offeringAtt) || null
+            : cellFromMap(lower, ...OFFERING_ALIASES) || null,
+          rivalAttValorDecision: columnMap
+            ? cellFromColumn(lower, columnMap.rivalAtt) || null
+            : cellFromMap(lower, ...RIVAL_ALIASES) || null,
         })
         pushed = true
         siteIndex += 1

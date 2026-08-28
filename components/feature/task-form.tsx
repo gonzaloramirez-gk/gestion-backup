@@ -14,8 +14,17 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { createTaskAction, updateTaskAction } from "@/lib/actions/tasks"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import { analyzeTaskSheetAction, createTaskAction, updateTaskAction } from "@/lib/actions/tasks"
+import { cn } from "@/lib/utils"
 import type { Task, TaskSheetMember } from "@/lib/domain"
+import type { SheetColumnMap } from "@/lib/services/task-sheets"
 
 type MemberRow = {
   memberId: string
@@ -88,6 +97,100 @@ function MemberSelect({
   )
 }
 
+/** Column map state (same shape as the persisted SheetColumnMap). */
+type ColumnMapState = SheetColumnMap
+
+const EMPTY_COLUMN_MAP: ColumnMapState = {
+  user: null,
+  date: null,
+  status: null,
+  results: [],
+  timestampStart: null,
+  timestampEnd: null,
+  detail: null,
+  offeringAtt: null,
+  rivalAtt: null,
+}
+
+/** JSON de tasks.sheet_column_map → estado del form (prefill al editar). */
+function parseStoredColumnMap(json: string | null | undefined): ColumnMapState | null {
+  if (!json) return null
+  try {
+    const parsed = JSON.parse(json) as Partial<ColumnMapState>
+    if (!parsed || typeof parsed !== "object") return null
+    return {
+      user: typeof parsed.user === "string" ? parsed.user : null,
+      date: typeof parsed.date === "string" ? parsed.date : null,
+      status: typeof parsed.status === "string" ? parsed.status : null,
+      results: Array.isArray(parsed.results) ? parsed.results.filter((r): r is string => typeof r === "string") : [],
+      timestampStart: typeof parsed.timestampStart === "string" ? parsed.timestampStart : null,
+      timestampEnd: typeof parsed.timestampEnd === "string" ? parsed.timestampEnd : null,
+      detail: typeof parsed.detail === "string" ? parsed.detail : null,
+      offeringAtt: typeof parsed.offeringAtt === "string" ? parsed.offeringAtt : null,
+      rivalAtt: typeof parsed.rivalAtt === "string" ? parsed.rivalAtt : null,
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Roles de columna de la hoja (excluye Resultado, que es multi-select). */
+type SingleRoleKey = Exclude<keyof ColumnMapState, "results">
+const ROLE_ROWS: Array<{ key: SingleRoleKey; label: string; required?: boolean }> = [
+  { key: "user", label: "Usuario", required: true },
+  { key: "date", label: "Fecha", required: true },
+  { key: "status", label: "Estado" },
+  { key: "timestampStart", label: "Time start" },
+  { key: "timestampEnd", label: "Time end" },
+  { key: "detail", label: "Detalle" },
+  { key: "offeringAtt", label: "Offer att" },
+  { key: "rivalAtt", label: "Rival att" },
+]
+
+/** Select de una columna de la hoja para un rol del mapa ("— no usar —" = null). */
+function RoleSelect({
+  label,
+  required,
+  value,
+  headers,
+  onChange,
+}: {
+  label: string
+  required?: boolean
+  value: string | null
+  headers: string[]
+  onChange: (value: string | null) => void
+}) {
+  // El valor guardado puede no estar entre los headers (mapa preexistente
+  // sin re-analizar): se agrega como opción para que el Select lo muestre.
+  const options = [...new Set([...(value ? [value] : []), ...headers])]
+  return (
+    <div className="grid grid-cols-[140px_1fr] items-center gap-2">
+      <Label className="text-sm font-medium">
+        {label}
+        {required ? <span className="text-destructive"> *</span> : null}
+      </Label>
+      <Select
+        value={value ?? ""}
+        onValueChange={(next) => onChange(next === "" ? null : next)}
+        items={options.map((option) => ({ value: option, label: option }))}
+      >
+        <SelectTrigger className="w-full" aria-label={label}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="">— no usar —</SelectItem>
+          {options.map((option) => (
+            <SelectItem key={option} value={option}>
+              {option}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  )
+}
+
 type TaskFormProps = {
   /** Select options: own members ∪ already-linked on the task. */
   members: Array<{ id: string; name: string }>
@@ -118,6 +221,13 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
     }
     return [{ memberId: members[0]?.id ?? "", sheetUser: "" }]
   })
+  // Mapa de columnas de la hoja: se llena con "Analizar" (sugerencia) o con
+  // el mapa ya guardado de la tarea (edición — sin re-analizar).
+  const [headers, setHeaders] = useState<string[] | null>(null)
+  const [columnMap, setColumnMap] = useState<ColumnMapState | null>(() =>
+    task ? parseStoredColumnMap(task.sheetColumnMap) : null,
+  )
+  const [analyzing, setAnalyzing] = useState(false)
   const formRef = useRef<HTMLFormElement>(null)
   const formKey = task?.id ?? "create"
   const titleId = `task-title-${formKey}`
@@ -127,6 +237,42 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
     setRows((current) => current.map((row, i) => (i === index ? { ...row, ...patch } : row)))
   }
 
+  function updateRole(key: SingleRoleKey, value: string | null) {
+    setColumnMap((current) => ({ ...(current ?? EMPTY_COLUMN_MAP), [key]: value }))
+  }
+
+  function toggleResultHeader(header: string) {
+    setColumnMap((current) => {
+      const base = current ?? EMPTY_COLUMN_MAP
+      if (base.results.includes(header)) {
+        return { ...base, results: base.results.filter((r) => r !== header) }
+      }
+      // Máximo 3 columnas de resultado (multi-site).
+      if (base.results.length >= 3) return base
+      return { ...base, results: [...base.results, header] }
+    })
+  }
+
+  async function analyze() {
+    const url = sheetUrl.trim()
+    if (!url) {
+      toast.error("Pegá la URL de la planilla primero.")
+      return
+    }
+    setAnalyzing(true)
+    try {
+      const result = await analyzeTaskSheetAction(url)
+      if (!result.ok) {
+        toast.error(result.error)
+        return
+      }
+      setHeaders(result.data.headers)
+      setColumnMap(result.data.suggestion)
+    } finally {
+      setAnalyzing(false)
+    }
+  }
+
   function submit(formData: FormData) {
     const title = String(formData.get("title") ?? "")
     const description = String(formData.get("description") ?? "") || undefined
@@ -134,6 +280,10 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
     const gapMinutes = Number(gapThreshold)
     const gapThresholdSeconds = Number.isFinite(gapMinutes) && gapMinutes > 0 ? gapMinutes * 60 : 120
     const sheetMembers = rows.filter((row) => row.memberId && row.sheetUser.trim())
+    // Mapa de columnas: se envía solo cuando hay hoja y hay algún rol mapeado
+    // (sin mapeo → null: legacy / limpiar el mapa guardado).
+    const sheetColumnMap =
+      url && columnMap && (columnMap.user || columnMap.date || columnMap.results.length > 0) ? columnMap : null
 
     startTransition(async () => {
       const result = task
@@ -143,8 +293,9 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
             sheetUrl: url,
             sheetMembers,
             gapThresholdSeconds,
+            sheetColumnMap,
           })
-        : await createTaskAction({ title, description, sheetUrl: url, sheetMembers, gapThresholdSeconds })
+        : await createTaskAction({ title, description, sheetUrl: url, sheetMembers, gapThresholdSeconds, sheetColumnMap })
       if (!result.ok) {
         toast.error(result.error)
         return
@@ -222,14 +373,102 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
           (filas con estado <span className="font-medium text-foreground">done</span>, con
           desglose por resultado).
         </p>
-        <Input
-          id={`task-sheet-${formKey}`}
-          value={sheetUrl}
-          onChange={(event) => setSheetUrl(event.target.value)}
-          placeholder="https://docs.google.com/spreadsheets/d/…"
-          inputMode="url"
-        />
+        <div className="flex items-center gap-2">
+          <Input
+            id={`task-sheet-${formKey}`}
+            value={sheetUrl}
+            onChange={(event) => {
+              setSheetUrl(event.target.value)
+              // La URL cambió: el análisis previo ya no corresponde (el mapa
+              // guardado de la tarea se conserva hasta re-analizar/guardar).
+              setHeaders(null)
+            }}
+            placeholder="https://docs.google.com/spreadsheets/d/…"
+            inputMode="url"
+            className="flex-1"
+          />
+          <Button
+            type="button"
+            variant="outline"
+            onClick={analyze}
+            disabled={analyzing || !sheetUrl.trim()}
+            aria-label="Analizar planilla"
+          >
+            {analyzing ? (
+              <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+            ) : (
+              <FileSpreadsheetIcon className="size-4" aria-hidden />
+            )}
+            Analizar
+          </Button>
+        </div>
       </div>
+
+      {hasSheet && (headers !== null || columnMap !== null) ? (
+        <div className="space-y-2 border-t border-foreground/5 pt-3">
+          <Label className="text-sm font-semibold">Columnas de la planilla</Label>
+          <p className="text-xs text-muted-foreground">
+            Mapeá qué columna cumple cada rol. Requeridas para el seguimiento: Usuario, Fecha y al menos un
+            Resultado. Estado y timestamps mejoran el seguimiento (modo clásico y brechas).
+          </p>
+          <div className="space-y-2">
+            {ROLE_ROWS.slice(0, 2).map((role) => (
+              <RoleSelect
+                key={role.key}
+                label={role.label}
+                required={role.required}
+                value={columnMap?.[role.key] ?? null}
+                headers={headers ?? []}
+                onChange={(value) => updateRole(role.key, value)}
+              />
+            ))}
+
+            {/* Resultado: multi-select por chips (hasta 3 columnas). */}
+            <div className="grid grid-cols-[140px_1fr] items-start gap-2">
+              <Label className="pt-1 text-sm font-medium">
+                Resultado<span className="text-destructive"> *</span>
+              </Label>
+              <div className="flex flex-wrap gap-1.5">
+                {(headers ?? []).map((header) => {
+                  const selected = columnMap?.results.includes(header) ?? false
+                  const disabled = !selected && (columnMap?.results.length ?? 0) >= 3
+                  return (
+                    <button
+                      key={header}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => toggleResultHeader(header)}
+                      className={cn(
+                        "rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                        selected
+                          ? "border-transparent bg-foreground text-background"
+                          : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
+                        disabled && "cursor-not-allowed opacity-40",
+                      )}
+                    >
+                      {header}
+                    </button>
+                  )
+                })}
+                {(headers ?? []).length === 0 ? (
+                  <span className="text-xs text-muted-foreground">La planilla no devolvió columnas.</span>
+                ) : null}
+              </div>
+            </div>
+
+            {ROLE_ROWS.slice(2).map((role) => (
+              <RoleSelect
+                key={role.key}
+                label={role.label}
+                required={role.required}
+                value={columnMap?.[role.key] ?? null}
+                headers={headers ?? []}
+                onChange={(value) => updateRole(role.key, value)}
+              />
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       {hasSheet ? (
         <div className="space-y-1.5">

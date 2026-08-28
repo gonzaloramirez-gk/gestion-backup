@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server"
 
 import { getPersonSession } from "@/lib/auth"
+import { normalizeIp } from "@/lib/ip"
 import { recordPersonOpen } from "@/lib/services/daily-tasks"
 
 export const dynamic = "force-dynamic"
@@ -26,7 +27,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   const assignmentId = String(formData.get("assignmentId") ?? "")
 
   const forwarded = request.headers.get("x-forwarded-for")
-  const ip = forwarded?.split(",")[0]?.trim() || request.headers.get("x-real-ip")
+  const ip = normalizeIp(forwarded?.split(",")[0]?.trim() || request.headers.get("x-real-ip"))
   const userAgent = request.headers.get("user-agent")
 
   const outcome = await recordPersonOpen(session.personId, assignmentId, { ip, userAgent })

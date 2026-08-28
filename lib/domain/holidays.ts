@@ -12,8 +12,8 @@ export type Holiday = {
   name: string
   /** 'feriado' | 'puente' | 'inamovible' | 'trasladable' … */
   type: string
-  /** 'api' | 'override' | 'fallback' */
-  source: "api" | "override" | "fallback"
+  /** 'api' | 'override' | 'fallback' | 'manual' (manual = creado/editado por la PM). */
+  source: "api" | "override" | "fallback" | "manual"
 }
 
 /**

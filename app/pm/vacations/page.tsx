@@ -24,6 +24,9 @@ export const runtime = "nodejs"
  * fallback legacy a su id); un selector por píldoras cambia la célula
  * activa (default: la primera). El PM NO edita ni cancela pedidos — solo
  * aprueba/rechaza su columna (Edit/Cancel queda en manos del supervisor).
+ * Además recibe la card "Feriados" (vista completa por mes) donde SÍ puede
+ * crear/editar/cancelar feriados (source 'manual' + holiday_removals, ver
+ * lib/actions/holidays.ts).
  */
 export default async function PmVacationsPage() {
   await requirePm()
@@ -40,7 +43,6 @@ export default async function PmVacationsPage() {
   const requestsByCell = Object.fromEntries(
     await Promise.all(cells.map(async (cell) => [cell.cellKey, await listVacationsByCelula(cell.cellKey)] as const)),
   )
-  const holidayDates = holidays.map((holiday) => holiday.date)
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6">
@@ -55,7 +57,7 @@ export default async function PmVacationsPage() {
           <p className="px-3 py-6 text-center text-sm text-muted-foreground">No hay supervisores registrados.</p>
         </AppleCard>
       ) : (
-        <PmVacationsView cells={cells} requestsByCell={requestsByCell} holidays={holidayDates} />
+        <PmVacationsView cells={cells} requestsByCell={requestsByCell} holidays={holidays} />
       )}
     </div>
   )

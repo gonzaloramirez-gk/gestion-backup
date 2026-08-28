@@ -8,11 +8,22 @@
  *   SIEMPRE después de cada fetch y pisan lo que devuelva la API.
  * - Fallo de la API → dataset local (FALLBACK_DATASET, source 'fallback'):
  *   el usuario nunca ve un error (VR-6).
+ * - La PM puede crear/editar/cancelar feriados (source 'manual' + tabla
+ *   holiday_removals); el sync diario respeta ambos: no reinserta fechas
+ *   canceladas ni pisa feriados manuales.
  * - `deps.fetchJson` inyectable para tests 100% offline (patrón
  *   google-meetings.ts).
  */
 import { FALLBACK_DATASET, OVERRIDES_2027, type Holiday } from "@/lib/domain/holidays"
-import { getAllHolidays, getHolidayMeta, getHolidaysByRange, setHolidayMeta, upsertHolidays } from "@/lib/db/repos/holidays"
+import {
+  getAllHolidays,
+  getHolidayMeta,
+  getHolidaysByRange,
+  listHolidayRemovals,
+  listManualHolidayDates,
+  setHolidayMeta,
+  upsertHolidays,
+} from "@/lib/db/repos/holidays"
 import { todayISO } from "@/lib/domain/date"
 
 export const HOLIDAY_META_LAST_FETCH = "last_fetch"
@@ -70,8 +81,18 @@ export async function refreshHolidaysIfStale(
     fromApi = FALLBACK_DATASET
   }
 
+  // La PM puede cancelar feriados (holiday_removals) o crear/editarlos
+  // (source 'manual'): el sync respeta ambos — los cancelados no vuelven y
+  // los manuales no se pisan con lo que traiga la API o el override.
+  const [removed, manualDates] = await Promise.all([listHolidayRemovals(), listManualHolidayDates()])
+  const removedSet = new Set(removed)
+  const manualSet = new Set(manualDates)
+  const toUpsert = [...fromApi, ...OVERRIDES_2027].filter(
+    (holiday) => !removedSet.has(holiday.date) && !manualSet.has(holiday.date),
+  )
+
   // Overrides SIEMPRE después del fetch: pisan api/fallback (regla confirmada).
-  await upsertHolidays([...fromApi, ...OVERRIDES_2027])
+  await upsertHolidays(toUpsert)
   await setHolidayMeta(HOLIDAY_META_LAST_FETCH, today)
   return { fetched: true, source }
 }

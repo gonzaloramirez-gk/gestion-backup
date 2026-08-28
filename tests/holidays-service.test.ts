@@ -13,7 +13,13 @@ import {
   isHoliday,
   refreshHolidaysIfStale,
 } from "@/lib/services/holidays"
-import { getAllHolidays, getHolidayMeta } from "@/lib/db/repos/holidays"
+import {
+  addHolidayRemoval,
+  getAllHolidays,
+  getHolidayMeta,
+  removeHoliday,
+  upsertHolidays,
+} from "@/lib/db/repos/holidays"
 import { todayISO } from "@/lib/domain/date"
 import { resetDb, testDb } from "./helpers/db"
 
@@ -26,6 +32,7 @@ beforeEach(async () => {
 function apiPayload(year: string): Array<{ fecha: string; tipo: string; nombre: string }> {
   if (year === "2027") {
     return [
+      { fecha: "2027-02-08", tipo: "inamovible", nombre: "Carnaval" },
       { fecha: "2027-06-17", tipo: "trasladable", nombre: "Paso a la Inmortalidad del General Martín Güemes" },
       { fecha: "2027-08-17", tipo: "trasladable", nombre: "Paso a la Inmortalidad del Gral. José de San Martín" },
     ]
@@ -127,5 +134,58 @@ describe("VR-6 — fallo de la API → fallback local", () => {
     assert.ok(set.has("2027-06-17"))
     assert.ok(set.has("2027-06-21"))
     assert.equal(set.has("2027-07-01"), false)
+  })
+})
+
+describe("VR-6 — feriados de la PM (manual + cancelaciones)", () => {
+  it("un feriado cancelado por la PM no vuelve con el refresh", async () => {
+    // Seed: Carnaval 8/2 estaba en cache (source api) y la PM lo canceló
+    // (removeHoliday + addHolidayRemoval, el flujo de removeHolidayAction).
+    await upsertHolidays([{ date: "2027-02-08", name: "Carnaval", type: "inamovible", source: "api" }])
+    await removeHoliday("2027-02-08")
+    await addHolidayRemoval("2027-02-08")
+
+    await refreshHolidaysIfStale({ fetchJson: async () => apiPayload("2027") })
+
+    const all = await getAllHolidays()
+    assert.equal(
+      all.some((holiday) => holiday.date === "2027-02-08"),
+      false,
+      "la fecha cancelada no se reinserta pese a que la API la devuelve",
+    )
+  })
+
+  it("un feriado manual sobrevive al refresh (el override no lo pisa)", async () => {
+    // 2027-06-21 también está en OVERRIDES_2027: sin protección el override
+    // pisaría el nombre/source manuales.
+    await upsertHolidays([{ date: "2027-06-21", name: "Feriado propio del equipo", type: "feriado", source: "manual" }])
+
+    await refreshHolidaysIfStale({ fetchJson: async () => apiPayload("2027") })
+
+    const all = await getAllHolidays()
+    const guemes = all.find((holiday) => holiday.date === "2027-06-21")
+    assert.ok(guemes, "el feriado manual sigue presente")
+    assert.equal(guemes.source, "manual")
+    assert.equal(guemes.name, "Feriado propio del equipo")
+  })
+
+  it("agregar un feriado manual y después cancelarlo → no reaparece", async () => {
+    await upsertHolidays([{ date: "2027-02-08", name: "Feriado puente", type: "feriado", source: "manual" }])
+    await refreshHolidaysIfStale({ fetchJson: async () => apiPayload("2027") })
+    assert.ok(
+      (await getAllHolidays()).some((holiday) => holiday.date === "2027-02-08"),
+      "el feriado manual existe tras el primer refresh",
+    )
+
+    await removeHoliday("2027-02-08")
+    await addHolidayRemoval("2027-02-08")
+    // force=true: el meta del día ya quedó seteado en el refresh anterior.
+    await refreshHolidaysIfStale({ fetchJson: async () => apiPayload("2027") }, true)
+
+    assert.equal(
+      (await getAllHolidays()).some((holiday) => holiday.date === "2027-02-08"),
+      false,
+      "la fecha cancelada no reaparece tras el segundo refresh",
+    )
   })
 })

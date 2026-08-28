@@ -398,10 +398,10 @@ export type VacationUserConfigRow = {
   updated_at: string
 }
 
-/** Feriado cacheado (migration 041) — api | override | fallback. */
+/** Feriado cacheado (migration 041) — api | override | fallback | manual. */
 export type HolidayRow = {
   date: string
   name: string
   type: string
-  source: "api" | "override" | "fallback"
+  source: "api" | "override" | "fallback" | "manual"
 }

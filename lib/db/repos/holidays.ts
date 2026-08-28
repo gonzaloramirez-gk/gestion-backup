@@ -2,10 +2,13 @@
  * Holidays repository — cache SQLite compartido de feriados argentinos
  * (migration 041). Upsert por fecha (la API es la fuente, los overrides y el
  * fallback la pisan), lectura por rango y meta del cache (last_fetch ART).
+ * La PM puede cancelar feriados (holiday_removals, migration 046) y crear o
+ * editar con source 'manual' — el sync diario respeta ambos (ver service).
  */
 import { mutate, query, queryOne } from "../query"
 import type { HolidayRow } from "../schema"
 import type { Holiday } from "@/lib/domain"
+import { todayISO } from "@/lib/domain/date"
 
 function toHoliday(row: HolidayRow): Holiday {
   return {
@@ -54,4 +57,31 @@ export async function setHolidayMeta(key: string, value: string): Promise<void> 
     "INSERT INTO holidays_cache_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
     [key, value],
   )
+}
+
+/** Borra un feriado de la tabla (cancelación de la PM). */
+export async function removeHoliday(date: string): Promise<void> {
+  await mutate("DELETE FROM holidays WHERE date = ?", [date])
+}
+
+/** Registra la fecha como cancelada: el sync diario no la vuelve a insertar. */
+export async function addHolidayRemoval(date: string): Promise<void> {
+  await mutate("INSERT OR IGNORE INTO holiday_removals (date, removed_at) VALUES (?, ?)", [date, todayISO()])
+}
+
+/** Quita la cancelación (al crear/editar manualmente un feriado en esa fecha). */
+export async function clearHolidayRemoval(date: string): Promise<void> {
+  await mutate("DELETE FROM holiday_removals WHERE date = ?", [date])
+}
+
+/** Fechas canceladas por la PM (holiday_removals). */
+export async function listHolidayRemovals(): Promise<string[]> {
+  const rows = await query<{ date: string }>("SELECT date FROM holiday_removals")
+  return rows.map((row) => row.date)
+}
+
+/** Fechas con feriado manual (source 'manual') — el sync no las pisa. */
+export async function listManualHolidayDates(): Promise<string[]> {
+  const rows = await query<{ date: string }>("SELECT date FROM holidays WHERE source = 'manual'")
+  return rows.map((row) => row.date)
 }

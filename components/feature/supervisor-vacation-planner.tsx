@@ -41,8 +41,14 @@ import { cn } from "@/lib/utils"
 
 export type SupervisorVacationPlannerProps = {
   userId: string
-  /** Vacaciones de MIEMBROS de la célula (bandas — solo display; ver header). */
-  cellRequests: VacationRequest[]
+  /**
+   * Vacaciones de SUPERVISORES de la célula (otros + propias) en la forma
+   * mínima del calendario: bandas por estado (aprobada verde / en revisión
+   * ámbar) y semanas ocupadas DESHABILITADAS (los supervisores se bloquean
+   * entre ellos — regla confirmada). Los MIEMBROS no entran: no bloquean al
+   * supervisor ni son bloqueados por él.
+   */
+  cellRequests: Array<Pick<VacationRequest, "id" | "status" | "blocks" | "memberName">>
   /** Pedidos ACTIVOS de OTROS supervisores de la célula (ocupación del preview). */
   supervisorRequests: SupervisorVacationRequest[]
   /** Pedidos propios del supervisor (lista "Mis pedidos"). */
@@ -94,6 +100,7 @@ function formatShort(dateISO: string): string {
 }
 
 export function SupervisorVacationPlanner({
+  cellRequests,
   supervisorRequests,
   myRequests,
   config,
@@ -187,12 +194,12 @@ export function SupervisorVacationPlanner({
       {/* Sin encabezado a propósito (decisión con el usuario): solo calendario +
           preview + Mis pedidos. */}
 
-      {/* Sin bandas de miembros a propósito (decisión con el usuario): el
-          calendario interactivo deshabilita las semanas ocupadas por
-          cellRequests y los miembros NO bloquean al supervisor. La ocupación
-          entre supervisores la muestra el preview de abajo. */}
+      {/* Bandas de vacaciones de SUPERVISORES (otros + propias): muestran el
+          estado (aprobada verde / en revisión ámbar) y las semanas ocupadas
+          por supervisores quedan deshabilitadas (se bloquean entre ellos).
+          Los miembros no entran (no bloquean al supervisor). */}
       <VacationMonthCalendar
-        cellRequests={[]}
+        cellRequests={cellRequests}
         holidays={holidays}
         selectedMondays={selectedMondays}
         onToggleMonday={toggleMonday}

@@ -56,6 +56,15 @@ const cellKey = user.celula ?? userId
     getSupervisorVacationConfig(userId),
   ])
   const otherSupervisorRequests = supervisorCellRequests.filter((request) => request.userId !== userId)
+  // Forma mínima del calendario del planner: TODAS las vacaciones de
+  // supervisores de la célula (propias = "Vos", resto = username) — bandas
+  // por estado + semanas ocupadas deshabilitadas (se bloquean entre ellos).
+  const plannerCellRequests = supervisorCellRequests.map((request) => ({
+    id: request.id,
+    status: request.status,
+    blocks: request.blocks,
+    memberName: request.userId === userId ? "Vos" : (user.username ?? "Supervisor"),
+  }))
   const supervisorUsedBlocks = mySupervisorRequests
     .filter((request) => request.status !== "cancelled")
     .reduce((total, request) => total + request.blocks.length, 0)
@@ -158,7 +167,7 @@ const cellKey = user.celula ?? userId
         </AppleCardHeader>
         <SupervisorVacationPlanner
           userId={userId}
-          cellRequests={requests}
+          cellRequests={plannerCellRequests}
           supervisorRequests={otherSupervisorRequests}
           myRequests={mySupervisorRequests}
           config={{ maxBlocks: supervisorConfig.maxBlocks }}

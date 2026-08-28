@@ -185,6 +185,26 @@ function assertMappedRequiredColumns(map: SheetColumnMap, csvHeaders?: string[])
     if (!present(map.user) || !present(map.date) || !map.results.some((r) => present(r))) {
       throw new Error("La iniciativa no tiene mapeadas las columnas requeridas (usuario, fecha, resultado).")
     }
+    // Validación de TODAS las columnas mapeadas (incluidas las opcionales):
+    // una columna que no existe en la hoja produce valores vacíos en silencio
+    // (p.ej. status = "" → cero filas contadas sin explicación). Fallo duro
+    // con el nombre exacto para que el supervisor la corrija en el mapeo.
+    const allRoles: Array<[string, string | null | undefined]> = [
+      ["usuario", map.user],
+      ["fecha", map.date],
+      ["estado", map.status],
+      ["time start", map.timestampStart],
+      ["time end", map.timestampEnd],
+      ["detalle", map.detail],
+      ["offer att", map.offeringAtt],
+      ["rival att", map.rivalAtt],
+      ...map.results.map((result) => ["resultado", result] as [string, string]),
+    ]
+    for (const [role, column] of allRoles) {
+      if (column && !present(column)) {
+        throw new Error(`La columna "${column}" mapeada como ${role} no existe en la planilla (¿cambió el nombre?).`)
+      }
+    }
   }
 }
 

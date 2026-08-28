@@ -194,6 +194,19 @@ describe("syncTaskSheet con mapa de columnas", () => {
     assert.match(reloaded?.lastSyncError ?? "", /requeridas/)
   })
 
+  it("mapa con columna OPCIONAL ausente (status mapeado que no existe) → error con el nombre de la columna", async () => {
+    const { taskId } = await seedTaskWithMember()
+    // El status mapeado apunta a un header que la hoja NO tiene: antes el
+    // gate clásico veía "" en todas las filas → cero contadas sin explicación.
+    await updateTaskSheetColumnMap(taskId, JSON.stringify({ ...mappedMap, status: "Estado que no existe" }))
+    stubSheetCsv(MAPPED_CSV)
+
+    await assert.rejects(() => syncTaskSheet(taskId), /Estado que no existe/)
+    const reloaded = await getTaskById(taskId)
+    assert.match(reloaded?.lastSyncError ?? "", /Estado que no existe/)
+    assert.equal((await listAllSheetRows(taskId)).length, 0)
+  })
+
   it("regresión: tarea SIN mapa sigue sincronizando con los aliases hardcodeados", async () => {
     const { taskId, memberId } = await seedTaskWithMember()
     stubSheetCsv(LEGACY_CSV)

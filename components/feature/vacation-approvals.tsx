@@ -60,9 +60,9 @@ import type { VacationRequest, VacationUserConfig } from "@/lib/services/vacatio
 import { isoDate, todayISO } from "@/lib/domain/date"
 import {
   blockConflictEnd,
-  canEditOrCancel,
   isWeekEnabled,
   mondayOf,
+  noticeBlocked,
   planVacationBlock,
   planVacationBlocks,
   shortDate,
@@ -193,7 +193,7 @@ function EditVacationDialogContent({
   // deshabilita esas fechas).
   const noticeIssues = plans
     .map((plan, index) => ({ plan, index }))
-    .filter(({ plan }) => !canEditOrCancel(todayValue, plan.startDate))
+    .filter(({ plan }) => noticeBlocked(todayValue, plan.startDate))
     .map(
       ({ plan, index }): VacationIssue => ({
         code: "notice-too-short",
@@ -241,7 +241,7 @@ function EditVacationDialogContent({
       (range) => range.start <= blockConflictEnd(plan) && range.end >= plan.startDate,
     )
     if (occupied) return true
-    return !canEditOrCancel(todayValue, iso) // ≥ 30 días de anticipación
+    return noticeBlocked(todayValue, iso) // ≥ 30 días de anticipación
   }
 
   return (

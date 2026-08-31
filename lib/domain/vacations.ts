@@ -49,6 +49,27 @@ export const ENABLED_MONTHS = [
 /** Meses excluidos: la semana debe tocar algún mes habilitado (30/11 y 31/05 valen). */
 export const EXCLUDED_MONTHS = ["2026-11", "2027-05"] as const
 
+/** Antelación mínima para pedir/editar/cancelar vacaciones (días corridos). */
+export const NOTICE_DAYS = 30
+
+/**
+ * Excepción de octubre (regla confirmada): durante OCTUBRE no se exige la
+ * antelación de 30 días — es el mes de planificación del año siguiente.
+ * Aplica a pedidos NUEVOS, edición de fechas y cancelación por igual.
+ */
+export function noticeWaived(today: string): boolean {
+  return today.slice(5, 7) === "10"
+}
+
+/**
+ * ¿La antelación de 30 días BLOQUEA este inicio? Única fuente de verdad para
+ * el engine y para la UI (calendario deshabilita, preview muestra el issue):
+ * false solo cuando el mes de hoy es octubre (excepción) o faltan ≥ 30 días.
+ */
+export function noticeBlocked(today: string, startDate: string): boolean {
+  return !noticeWaived(today) && !canEditOrCancel(today, startDate)
+}
+
 export type VacationIssueCode =
   | "not-monday"
   | "holiday-correction"
@@ -278,6 +299,21 @@ function validateSingleBlock(
     issues.push(blockIssue(index, input.startDate, error("start-in-past", "La fecha de inicio no puede ser anterior a hoy.")))
   }
 
+  // 1b. Antelación de 30 días (regla confirmada): el inicio REAL del plan
+  //     tiene que estar ≥ 30 días corridos desde hoy, salvo excepción de
+  //     octubre (noticeWaived). Aplica a pedidos nuevos y a fechas nuevas de
+  //     una edición — el mismo guard que edit/cancel (VR-9) pero sobre lo
+  //     que se está pidiendo ahora.
+  if (noticeBlocked(today, plan.startDate)) {
+    issues.push(
+      blockIssue(
+        index,
+        input.startDate,
+        error("notice-too-short", "Debe empezar con al menos 30 días de anticipación."),
+      ),
+    )
+  }
+
   // 2. El inicio tiene que ser un lunes (ancla) o un día corrido por feriado.
   //    - Lunes ancla: siempre válido; si el lunes (o martes) es feriado el
   //      plan se corre solo (VR-2) y se emite un warning de corrección.
@@ -461,11 +497,11 @@ export function daysBetween(a: string, b: string): number {
  * new Date local).
  */
 export function canEditOrCancel(today: string, startDate: string): boolean {
-  return daysBetween(today, startDate) >= 30
+  return daysBetween(today, startDate) >= NOTICE_DAYS
 }
 
 export function noticeIssue(today: string, startDate: string): VacationIssue | null {
-  if (canEditOrCancel(today, startDate)) return null
+  if (noticeWaived(today) || canEditOrCancel(today, startDate)) return null
   return {
     code: "notice-too-short",
     message: "Solo podés editar o cancelar con al menos 30 días de anticipación al inicio.",
@@ -477,8 +513,10 @@ export function noticeIssue(today: string, startDate: string): VacationIssue | n
  * Regla de 30 días sobre TODOS los bloques de un pedido: la cancelación (y
  * la edición del pedido completo) requiere que TODOS los bloques estén ≥ 30
  * días out. Devuelve el primer bloque que no cumple (mensaje per-bloque).
+ * En octubre (noticeWaived) la antelación no se exige.
  */
 export function blocksNoticeIssue(today: string, blocks: Array<{ startDate: string; endDate: string }>): VacationIssue | null {
+  if (noticeWaived(today)) return null
   for (const block of blocks) {
     if (!canEditOrCancel(today, block.startDate)) {
       return {

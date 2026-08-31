@@ -15,7 +15,7 @@ const STEPS: Array<{ icon: LucideIcon; title: string; text: string }> = [
   {
     icon: CalendarDaysIcon,
     title: "Elegí tus semanas",
-    text: "Tocá un lunes en el calendario para sumar una semana de 7 días (lun→dom).",
+    text: "Tocá un lunes en el calendario para sumar una semana de 7 días (lun→dom). Las semanas a menos de 30 días no están disponibles, salvo en octubre.",
   },
   {
     icon: ListChecksIcon,

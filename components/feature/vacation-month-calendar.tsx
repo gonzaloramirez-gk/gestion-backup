@@ -39,6 +39,7 @@ import {
   EXCLUDED_MONTHS,
   isWeekEnabled,
   mondayOf,
+  noticeBlocked,
   planVacationBlock,
   planVacationBlocks,
   shortDate,
@@ -437,11 +438,14 @@ export function VacationMonthCalendar({
               const weekOccupied = weekOccupants.length > 0
               // Semana en mes excluido que NO toca un mes habilitado (ej. 16/11).
               const weekExcluded = day.isMonday && !isWeekEnabled(day.iso, holidaysSet)
+              // Semana a menos de 30 días de antelación (regla confirmada; salvo
+              // excepción de octubre: noticeWaived). MISMA función que el engine.
+              const tooSoon = day.isMonday && noticeBlocked(todayISO(), day.iso)
               const isDisabledMonday =
                 day.isMonday &&
                 day.inMonth &&
                 !selectedSet.has(day.iso) &&
-                (atMax || weekOccupied || weekExcluded)
+                (atMax || weekOccupied || weekExcluded || tooSoon)
               // readOnly: nada es clickeable (display puro).
               const clickable = !readOnly && day.isMonday && day.inMonth && !weekExcluded
               // readOnly: celdas como divs (sin clickeo ni focus); si no,
@@ -457,7 +461,9 @@ export function VacationMonthCalendar({
                       ? `Semana ocupada: ${weekOccupants.join(", ")}`
                       : weekExcluded
                         ? "Semana no disponible: no toca un mes habilitado"
-                        : undefined
+                        : tooSoon
+                          ? "Semana no disponible: se necesitan al menos 30 días de anticipación"
+                          : undefined
                   }
                   aria-label={
                     day.isMonday
@@ -469,7 +475,9 @@ export function VacationMonthCalendar({
                             ? `Semana del ${shortDate(day.iso)} no disponible (vacaciones de ${weekOccupants.join(", ")})`
                             : weekExcluded
                               ? `Semana del ${shortDate(day.iso)} no disponible (mes excluido)`
-                              : `Elegir la semana del ${shortDate(day.iso)}`
+                              : tooSoon
+                                ? `Semana del ${shortDate(day.iso)} no disponible (menos de 30 días de anticipación)`
+                                : `Elegir la semana del ${shortDate(day.iso)}`
                       : shortDate(day.iso)
                   }
                   aria-disabled={readOnly ? undefined : !clickable || isDisabledMonday}
@@ -484,7 +492,7 @@ export function VacationMonthCalendar({
                   className={cn(
                     "relative flex flex-col items-center ring-inset focus-visible:ring-2 focus-visible:ring-ring/50",
                     compact ? "min-h-16 pt-1.5 pb-1" : "min-h-24 pt-2 pb-1.5",
-                    !readOnly && day.isMonday && (weekOccupied || weekExcluded) && "cursor-not-allowed",
+                    !readOnly && day.isMonday && (weekOccupied || weekExcluded || tooSoon) && "cursor-not-allowed",
                     !readOnly && day.isMonday && !weekOccupied && !weekExcluded && "cursor-pointer",
                     !readOnly && day.isMonday && day.inMonth && !isDisabledMonday && "hover:bg-foreground/5",
                     !day.inMonth && "opacity-40",

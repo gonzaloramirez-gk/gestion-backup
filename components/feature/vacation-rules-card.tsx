@@ -19,6 +19,7 @@ const GROUPS: Array<{ title: string; icon: LucideIcon; rules: string[] }> = [
       "Octubre y diciembre de 2026, y de enero a agosto de 2027.",
       "También valen el 30/11/2026 y el 31/05/2027: terminan en el mes habilitado siguiente.",
       "Una semana puede empezar en un mes y terminar en el siguiente.",
+      "Los pedidos se hacen con al menos 30 días de anticipación (en octubre podés planificar sin ese límite).",
     ],
   },
   {

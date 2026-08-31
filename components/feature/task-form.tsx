@@ -5,6 +5,7 @@ import { CheckIcon, ChevronsUpDownIcon, FileSpreadsheetIcon, Loader2Icon, PlusIc
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
@@ -105,6 +106,7 @@ const EMPTY_COLUMN_MAP: ColumnMapState = {
   date: null,
   status: null,
   results: [],
+  combineResults: false,
   timestampStart: null,
   timestampEnd: null,
   detail: null,
@@ -123,6 +125,7 @@ function parseStoredColumnMap(json: string | null | undefined): ColumnMapState |
       date: typeof parsed.date === "string" ? parsed.date : null,
       status: typeof parsed.status === "string" ? parsed.status : null,
       results: Array.isArray(parsed.results) ? parsed.results.filter((r): r is string => typeof r === "string") : [],
+      combineResults: parsed.combineResults === true,
       timestampStart: typeof parsed.timestampStart === "string" ? parsed.timestampStart : null,
       timestampEnd: typeof parsed.timestampEnd === "string" ? parsed.timestampEnd : null,
       detail: typeof parsed.detail === "string" ? parsed.detail : null,
@@ -134,8 +137,8 @@ function parseStoredColumnMap(json: string | null | undefined): ColumnMapState |
   }
 }
 
-/** Roles de columna de la hoja (excluye Resultado, que es multi-select). */
-type SingleRoleKey = Exclude<keyof ColumnMapState, "results">
+/** Roles de columna de la hoja (excluye Resultado, que es multi-select, y el toggle COMBINAR). */
+type SingleRoleKey = Exclude<keyof ColumnMapState, "results" | "combineResults">
 const ROLE_ROWS: Array<{ key: SingleRoleKey; label: string; required?: boolean }> = [
   { key: "user", label: "Usuario", required: true },
   { key: "date", label: "Fecha", required: true },
@@ -245,12 +248,18 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
     setColumnMap((current) => {
       const base = current ?? EMPTY_COLUMN_MAP
       if (base.results.includes(header)) {
-        return { ...base, results: base.results.filter((r) => r !== header) }
+        const results = base.results.filter((r) => r !== header)
+        // El modo COMBINAR requiere ≥2 columnas: al quedar menos, se apaga.
+        return { ...base, results, combineResults: results.length >= 2 ? base.combineResults : false }
       }
       // Máximo 3 columnas de resultado (multi-site).
       if (base.results.length >= 3) return base
       return { ...base, results: [...base.results, header] }
     })
+  }
+
+  function toggleCombineResults(enabled: boolean) {
+    setColumnMap((current) => ({ ...(current ?? EMPTY_COLUMN_MAP), combineResults: enabled }))
   }
 
   async function analyze() {
@@ -455,6 +464,26 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
                 ) : null}
               </div>
             </div>
+
+            {/* Modo COMBINAR: solo tiene sentido con ≥2 columnas de resultado.
+                Cada fila cuenta 1 vez con el valor compuesto (join "+" crudo). */}
+            {(columnMap?.results.length ?? 0) >= 2 ? (
+              <div className="grid grid-cols-[140px_1fr] items-start gap-2">
+                <div />
+                <label className="flex items-start gap-2 text-sm">
+                  <Checkbox
+                    checked={columnMap?.combineResults ?? false}
+                    onCheckedChange={(checked) => toggleCombineResults(checked === true)}
+                    aria-label="Combinar resultados"
+                    className="mt-0.5"
+                  />
+                  <span className="text-muted-foreground">
+                    Combinar resultados (cada fila cuenta 1 vez con el valor compuesto, ej.{" "}
+                    <span className="font-medium text-foreground">match+not_found</span>)
+                  </span>
+                </label>
+              </div>
+            ) : null}
 
             {ROLE_ROWS.slice(2).map((role) => (
               <RoleSelect

@@ -14,6 +14,11 @@
  *   not_found / other. "Omitted_Hard_Match" NO cuenta: es un duplicado del
  *   mismo producto en otro site que la plataforma saltó porque el primero ya
  *   dio hard match (el hard match se cuenta una sola vez, en la fila real).
+ * - Modos con mapa por tarea: clásico (1 resultado + gate de estado),
+ *   multi-site independiente (N resultados, cada columna cuenta aparte, sin
+ *   gate) y COMBINAR (combineResults: cada fila cuenta UNA vez con el valor
+ *   compuesto crudo de todas las columnas — join "+" lowercase, ej.
+ *   "match+not_found" — + gate de estado clásico).
  * - Los usuarios sin miembro mapeado se cuentan como "sin mapear" (no se
  *   pierden: aparecen en el resumen del sync).
  * - Los conteos se hacen UPSERT absoluto por (tarea, miembro, fecha,
@@ -121,7 +126,7 @@ export function suggestColumnMap(headers: string[]): SheetColumnMapSuggestion {
     return null
   }
 
-  const resultTokens = [...RESULT_ALIASES, ...PRICE_SITES].map((alias) => normalizeHeaderToken(alias))
+  const resultTokens = [...RESULT_ALIASES, ...PRICE_SITES, "RESULT_"].map((alias) => normalizeHeaderToken(alias))
   // OFFERING_ATT_VALOR_DECISION / RIVAL_ATT_VALOR_DECISION contienen el token
   // "decision" (alias de resultado clásico): NO son columnas de resultado.
   const excludedTokens = [...OFFERING_ALIASES, ...RIVAL_ALIASES].map((alias) => normalizeHeaderToken(alias))
@@ -139,6 +144,9 @@ export function suggestColumnMap(headers: string[]): SheetColumnMapSuggestion {
     date: suggest(DATE_ALIASES),
     status: suggest(STATUS_ALIASES),
     results,
+    // Multi-resultado → se sugiere COMBINAR por defecto (cada fila cuenta 1
+    // vez con el valor compuesto; el supervisor puede apagarlo en el form).
+    combineResults: results.length >= 2,
     timestampStart: suggest(TIMESTAMP_START_ALIASES),
     timestampEnd: suggest(TIMESTAMP_END_ALIASES),
     detail: suggest(DETAIL_ALIASES),
@@ -228,8 +236,18 @@ function normalizeDate(value: string | undefined): string | null {
   // "2026-8-18" / "2026-08-18" (Price Validation usa Update date sin padding)
   const iso = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/)
   if (iso) return `${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`
-  const match = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)
+  // "28/8/2026" o "28/8/2026 9:20:55" / "28/08/2026 09:20:55 AM" (TIM_DAY de
+  // algunas planillas trae fecha + hora): se toma solo la parte de la fecha.
+  const match = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[\sT].*)?$/)
   if (match) return `${match[3]}-${match[2].padStart(2, "0")}-${match[1].padStart(2, "0")}`
+  // "46262" — serial de fecha de Excel/Sheets (46262 = 28/08/2026): la hoja
+  // muestra "28/08/2026 09:20:55" pero el CSV exporta la fecha como número.
+  // Base 1899-12-30 (sistema 1900 con el quirk del 29/02/1900) + serial días.
+  const serial = raw.match(/^(\d{4,5})(?:\.\d+)?$/)
+  if (serial) {
+    const date = new Date(Date.UTC(1899, 11, 30) + Number(serial[1]) * 86_400_000)
+    return date.toISOString().slice(0, 10)
+  }
   return null
 }
 
@@ -271,6 +289,13 @@ export type SheetColumnMap = {
   date: string | null
   status: string | null
   results: string[]
+  /**
+   * Modo COMBINAR (true): cada fila cuenta UNA vez con el valor compuesto
+   * crudo de todas las columnas de resultado (join "+" lowercase, ej.
+   * "match+not_found") y el gate de estado clásico aplica (status mapeado →
+   * solo done/Completed; ausente → todas las filas cuentan).
+   */
+  combineResults?: boolean
   timestampStart: string | null
   timestampEnd: string | null
   detail: string | null
@@ -292,6 +317,7 @@ export function parseSheetColumnMap(json: string | null | undefined): SheetColum
       date: typeof parsed.date === "string" ? parsed.date : null,
       status: typeof parsed.status === "string" ? parsed.status : null,
       results: Array.isArray(parsed.results) ? parsed.results.filter((r): r is string => typeof r === "string") : [],
+      combineResults: parsed.combineResults === true,
       timestampStart: typeof parsed.timestampStart === "string" ? parsed.timestampStart : null,
       timestampEnd: typeof parsed.timestampEnd === "string" ? parsed.timestampEnd : null,
       detail: typeof parsed.detail === "string" ? parsed.detail : null,
@@ -809,7 +835,12 @@ export type TaskSyncSummary = {
   totalRows: number
   countedRows: number
   unmatchedUsers: Record<string, number>
-  byResult: Record<SheetResult, number>
+  /**
+   * Conteos por resultado. En modo COMBINAR la clave es el valor compuesto
+   * crudo (ej. "match+not_found"), que no está en SheetResult — por eso las
+   * claves son string y no SheetResult.
+   */
+  byResult: Record<string, number>
   byMember: Record<string, { done: number; found: number; hardMatch: number; softMatch: number; notFound: number; noMatch: number; other: number }>
   /**
    * Links auto-created by this run (normalized sheet_user → member in the
@@ -822,7 +853,7 @@ export type TaskSyncSummary = {
   skipped?: boolean
 }
 
-const emptyResultCounts = (): Record<SheetResult, number> => ({
+const emptyResultCounts = (): Record<string, number> => ({
   done: 0,
   found: 0,
   hard_match: 0,
@@ -942,7 +973,8 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
     type SheetRowInput = {
       memberId: string
       date: string
-      result: SheetResult
+      /** Resultado clasificado, o el compuesto crudo del modo COMBINAR (ej. "match+not_found"). */
+      result: string
       timestampStart: string | null
       timestampEnd: string | null
       elapsedSeconds: number | null
@@ -954,6 +986,22 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
     }
     const sheetRowsToInsert: SheetRowInput[] = []
 
+    // Motivos de descarte por fila (para el warning diagnóstico cuando el
+    // sync no cuenta nada): el mensaje genérico no ayuda a configurar la
+    // planilla — este desglose sí (miembros, estado, fecha, corte, resultados).
+    const skipReasons = {
+      noUser: 0,
+      unmatched: 0,
+      status: 0,
+      combineEmpty: 0,
+      date: 0,
+      cutoff: 0,
+      omitted: 0,
+    }
+    const unmatchedExamples: string[] = []
+    /** Primer valor crudo de fecha inválida (para el diagnóstico). */
+    let invalidDateExample: string | undefined
+
     let sortOrder = 0
     for (const row of rows) {
       sortOrder += 1
@@ -961,7 +1009,10 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
       // todas las resoluciones (aliases legacy o columnas del mapa).
       const lower = lowerKeyMap(row)
       const user = columnMap ? cellFromColumn(lower, columnMap.user) : cellFromMap(lower, ...USER_ALIASES)
-      if (!user) continue
+      if (!user) {
+        skipReasons.noUser += 1
+        continue
+      }
       // Alias manual (trim + lowercase) siempre gana; si no hay, auto-match
       // por persona global (todas las células). El link auto-creado se
       // persiste (visible/editable en la UI) y se cachea para esta corrida.
@@ -983,10 +1034,17 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
         }
       }
       if (!memberId) {
+        skipReasons.unmatched += 1
+        if (unmatchedExamples.length < 3 && !unmatchedExamples.includes(user)) unmatchedExamples.push(user)
         summary.unmatchedUsers[user] = (summary.unmatchedUsers[user] ?? 0) + 1
         continue
       }
-      // Gate de estado + modo multi-resultado:
+      // Gate de estado + modo de resultado:
+      // - Modo COMBINAR (combineResults): cada fila cuenta UNA vez con el
+      //   valor compuesto crudo de TODAS las columnas de resultado (join "+"
+      //   lowercase, en orden de mapa, ej. "match+not_found") y el gate de
+      //   estado clásico aplica cuando la columna de estado está mapeada
+      //   (ausente → todas las filas cuentan — espejo del clásico).
       // - Con mapa: results.length > 1 → multi-site genérico (cada columna de
       //   resultado cuenta INDEPENDIENTE, sin gate de estado — espejo del modo
       //   PRICE_SITES actual); 1 resultado → modo clásico con gate SOLO si la
@@ -996,29 +1054,66 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
       let multiResults: Array<SheetResult | "omitted"> | null = null
       let statusValue = ""
       let classicGate = true
+      // Valor compuesto del modo COMBINAR: null = fila descartada (todas las
+      // columnas de resultado vacías o alguna clasificada "omitted").
+      let combineResult: string | null = null
       if (columnMap) {
-        if (columnMap.results.length > 1) {
-          const values = columnMap.results.map((col) => cellFromColumn(lower, col))
-          if (!values.every((v) => v === "")) multiResults = values.map((v) => classifyResult(v))
+        if (columnMap.combineResults === true) {
+          multiResults = null
+          statusValue = cellFromColumn(lower, columnMap.status).toLowerCase()
+          classicGate = columnMap.status !== null
+          const rawValues = columnMap.results.map((col) => cellFromColumn(lower, col))
+          const anyOmitted = rawValues.some((value) => classifyResult(value) === "omitted")
+          if (rawValues.some((value) => value !== "") && !anyOmitted) {
+            combineResult = rawValues
+              .filter((value) => value !== "")
+              .map((value) => value.toLowerCase())
+              .join("+")
+          }
+        } else {
+          if (columnMap.results.length > 1) {
+            const values = columnMap.results.map((col) => cellFromColumn(lower, col))
+            if (!values.every((v) => v === "")) multiResults = values.map((v) => classifyResult(v))
+          }
+          statusValue = cellFromColumn(lower, columnMap.status).toLowerCase()
+          classicGate = columnMap.results.length === 1 && columnMap.status !== null
         }
-        statusValue = cellFromColumn(lower, columnMap.status).toLowerCase()
-        classicGate = columnMap.results.length === 1 && columnMap.status !== null
       } else {
         multiResults = multiSiteResults(row)
         statusValue = cellFromMap(lower, ...STATUS_ALIASES).toLowerCase()
         classicGate = multiResults === null
       }
       // M6 usa "done"; 1688 (tageo de productos) usa "Completed".
-      if (classicGate && statusValue !== "done" && statusValue !== "completed") continue
+      if (classicGate && statusValue !== "done" && statusValue !== "completed") {
+        skipReasons.status += 1
+        continue
+      }
+      // Modo COMBINAR: sin valor compuesto (todas las columnas vacías o alguna
+      // con valor "omitted") la fila se descarta entera — espejo del multi-site.
+      if (columnMap?.combineResults === true && combineResult === null) {
+        skipReasons.combineEmpty += 1
+        continue
+      }
       const date = normalizeDate(
         columnMap ? cellFromColumn(lower, columnMap.date) : cellFromMap(lower, ...DATE_ALIASES),
       )
-      if (!date || !isISODate(date)) continue
+      if (!date || !isISODate(date)) {
+        skipReasons.date += 1
+        if (invalidDateExample === undefined) {
+          invalidDateExample = columnMap
+            ? cellFromColumn(lower, columnMap.date)
+            : cellFromMap(lower, ...DATE_ALIASES)
+        }
+        continue
+      }
       // Modelo inmutable: se procesan filas desde el corte en adelante
       // (13/08/2026). Las filas nuevas de días >= corte se insertan y sus
       // stats se recalculan desde la BD acumulada; lo anterior al corte no
       // se toca (histórico sellado).
-      if (date < SYNC_FROM_DATE) continue
+      if (date < SYNC_FROM_DATE) {
+        skipReasons.cutoff += 1
+        continue
+      }
 
       // Resultados de la fila. Las planillas de PRICE VALIDATION tienen 3
       // columnas RESULTADO_* (Amazon/Temu/Falabella) y cada una cuenta como
@@ -1026,17 +1121,24 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
       // 3). Las planillas clásicas (M6/1688) tienen 1 FINAL_RESULT por fila.
       // Con mapa por tarea: multi-resultado mapeado o la columna única del
       // rol result.
-      const results =
-        multiResults ??
-        [classifyResult(columnMap ? cellFromColumn(lower, columnMap.results[0] ?? null) : cellFromMap(lower, ...RESULT_ALIASES))]
+      const results: string[] =
+        combineResult !== null
+          ? [combineResult]
+          : multiResults ??
+            [classifyResult(columnMap ? cellFromColumn(lower, columnMap.results[0] ?? null) : cellFromMap(lower, ...RESULT_ALIASES))]
       let pushed = false
       let siteIndex = 0
       for (const result of results) {
         // Omitted rows are duplicates the platform skipped: they don't register
         // in the dashboard at all (no hard match, no done, no detail row).
-        if (result === "omitted") continue
+        if (result === "omitted") {
+          skipReasons.omitted += 1
+          continue
+        }
         summary.countedRows += 1
-        summary.byResult[result] += 1
+        // Clave compuesta del modo COMBINAR: no está pre-sembrada en
+        // emptyResultCounts → inicializar antes de sumar.
+        summary.byResult[result] = (summary.byResult[result] ?? 0) + 1
         let memberCounts = summary.byMember[memberId]
         if (!memberCounts) {
           memberCounts = emptyMemberCounts()
@@ -1094,15 +1196,38 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
       }
     }
 
-    // Un sync que no cuenta nada es casi siempre un problema de configuración:
+// Un sync que no cuenta nada es casi siempre un problema de configuración:
     // se avisa en la UI (warning) sin marcar la tarea como fallida. Con el
     // modelo inmutable, un sync sin filas nuevas es normal si la hoja se
-    // reinició — solo avisamos cuando NO hay data acumulada desde el corte.
+    // reinició - solo avisamos cuando NO hay data acumulada desde el corte.
     if (summary.countedRows === 0 && sheetRowsToInsert.length === 0) {
-      summary.warning =
-        summary.totalRows === 0
-          ? "La planilla no devolvió filas: comprueba que sea pública y tenga datos."
-          : "La planilla no tiene filas contadas: comprueba que los miembros estén mapeados y que las filas tengan estado 'done'/'Completed'."
+      if (summary.totalRows === 0) {
+        summary.warning =
+          "La planilla no devolvió filas: comprueba que sea pública y tenga datos."
+      } else {
+        // Desglose de motivos: cada razón con su conteo (solo las no cero).
+        const reasons: string[] = []
+        if (skipReasons.noUser > 0) reasons.push(`${skipReasons.noUser} sin valor de usuario`)
+        if (skipReasons.unmatched > 0) {
+          const examples =
+            unmatchedExamples.length > 0 ? ` (ej. ${unmatchedExamples.join(", ")})` : ""
+          reasons.push(`${skipReasons.unmatched} sin miembro mapeado${examples}`)
+        }
+        if (skipReasons.status > 0)
+          reasons.push(`${skipReasons.status} con estado distinto de 'done'/'Completed'`)
+        if (skipReasons.combineEmpty > 0) reasons.push(`${skipReasons.combineEmpty} sin valor de resultado`)
+        if (skipReasons.date > 0) {
+          reasons.push(
+            `${skipReasons.date} con fecha inválida${invalidDateExample ? ` (ej. "${invalidDateExample}")` : ""}`,
+          )
+        }
+        if (skipReasons.cutoff > 0) reasons.push(`${skipReasons.cutoff} anteriores al corte`)
+        if (skipReasons.omitted > 0) reasons.push(`${skipReasons.omitted} omitidas`)
+        summary.warning =
+          reasons.length > 0
+            ? `La planilla no tiene filas contadas (${summary.totalRows} filas). Motivos: ${reasons.join("; ")}.`
+            : "La planilla no tiene filas contadas: comprueba que los miembros estén mapeados y que las filas tengan estado 'done'/'Completed'."
+      }
     }
 
     // Persist individual rows — insert-only (modelo inmutable): las filas

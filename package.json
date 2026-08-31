@@ -10,11 +10,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --import tsx --test --test-force-exit \"tests/**/*.test.ts\"",
-    "db:reset": "tsx scripts/db-reset.ts",
-    "db:seed": "tsx scripts/db-seed.ts",
-    "db:clear-tasks": "tsx scripts/db-clear-tasks.ts",
-    "sheet:peek": "tsx scripts/sheet-peek.ts"
+    "test": "node --import tsx --test --test-force-exit \"tests/**/*.test.ts\""
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",

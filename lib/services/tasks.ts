@@ -33,7 +33,8 @@ export async function getArchivedTasks(): Promise<Task[]> { return memoArchivedL
  * Normaliza + valida el mapa de columnas del form → JSON crudo para
  * tasks.sheet_column_map. `null`/`undefined` limpian (legacy). Roles
  * requeridos: usuario, fecha y al menos un resultado; el resto son
- * opcionales (string | null).
+ * opcionales (string | null). `combineResults` es opcional (boolean,
+ * default false): define el modo COMBINAR del sync.
  */
 export function sheetColumnMapToJson(map: SheetColumnMap | null | undefined): string | null {
   if (map === null || map === undefined) return null
@@ -53,6 +54,7 @@ export function sheetColumnMapToJson(map: SheetColumnMap | null | undefined): st
     detail: optional(map.detail),
     offeringAtt: optional(map.offeringAtt),
     rivalAtt: optional(map.rivalAtt),
+    combineResults: map.combineResults === true,
   })
 }
 

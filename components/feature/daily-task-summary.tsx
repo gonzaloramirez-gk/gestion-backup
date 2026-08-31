@@ -101,6 +101,20 @@ export function DailyTaskSummary({
     return null
   }, [scope, groups])
 
+  /**
+   * Items for the scope Select: base-ui resolves the trigger label from the
+   * `items` prop (the children only render the popup), so values like
+   * `celula:X` / `group:<id>` need their human labels here.
+   */
+  const scopeItems = useMemo(
+    () => [
+      { value: "all", label: "Todas" },
+      ...celulas.map((c) => ({ value: `celula:${c}`, label: c })),
+      ...groups.map((g) => ({ value: `group:${g.id}`, label: g.name })),
+    ],
+    [celulas, groups],
+  )
+
   async function unassign(assignmentId: string) {
     setRemovingId(assignmentId)
     const result = await unassignTaskAction(assignmentId)
@@ -280,7 +294,7 @@ export function DailyTaskSummary({
                 <Label htmlFor="summary-scope" className="text-xs text-muted-foreground">
                   Célula / Grupo
                 </Label>
-                <Select value={scope} onValueChange={(value) => setScope(value ?? "all")}>
+                <Select value={scope} onValueChange={(value) => setScope(value ?? "all")} items={scopeItems}>
                   <SelectTrigger id="summary-scope" aria-label="Filtrar por célula o grupo" className="w-56">
                     <SelectValue />
                   </SelectTrigger>

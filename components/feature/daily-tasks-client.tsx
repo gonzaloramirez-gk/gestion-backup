@@ -61,6 +61,7 @@ export function DailyTasksClient({
         celulas={celulas}
         defaultCelula={defaultCelula}
         initialCelulaByPerson={initialCelulaByPerson}
+        groups={groups}
         currentUsername={currentUsername}
         refreshKey={refreshKey}
       />

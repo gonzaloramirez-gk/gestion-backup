@@ -12,13 +12,16 @@ import { Label } from "@/components/ui/label"
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { getDaySummaryAction, reorderPersonAssignmentAction, unassignTaskAction } from "@/lib/actions/daily-tasks"
 import { toArgTime, toArgDate, todayISO } from "@/lib/domain/date"
+import type { GroupWithMembers } from "@/lib/db/repos/task-groups"
 import type { DaySummary } from "@/lib/services/daily-tasks"
 
 /**
@@ -29,7 +32,10 @@ import type { DaySummary } from "@/lib/services/daily-tasks"
  * tarea con la X (solo las suyas — el servicio valida assigned_by).
  *
  * Filtro por célula: default = la del supervisor (defaultCelula); puede
- * ver otras células con el selector. El PM pasa su propia vista (sin
+ * ver otras células con el selector. El mismo desplegable incluye los
+ * GRUPOS creados (sección "Grupos"): elegir uno filtra el resumen a las
+ * asignaciones de todos sus miembros (los grupos son cross-célula, por lo
+ * que reemplazan el filtro de célula). El PM pasa su propia vista (sin
  * controles) con filtro por célula.
  */
 export function DailyTaskSummary({
@@ -37,6 +43,7 @@ export function DailyTaskSummary({
   celulas = [],
   celulaByPerson = {},
   defaultCelula = null,
+  groups = [],
   currentUsername = null,
   onChanged,
 }: {
@@ -44,6 +51,7 @@ export function DailyTaskSummary({
   celulas?: string[]
   celulaByPerson?: Record<string, string[]>
   defaultCelula?: string | null
+  groups?: GroupWithMembers[]
   /** Viewer's username — hides the "asignado por X" badge on the viewer's own rows. */
   currentUsername?: string | null
   onChanged?: () => void
@@ -52,16 +60,46 @@ export function DailyTaskSummary({
   const [removingId, setRemovingId] = useState<string | null>(null)
   const [movingId, setMovingId] = useState<string | null>(null)
 
-  const [celulaFilter, setCelulaFilter] = useState<string>(defaultCelula ?? "all")
+  // Unified scope filter: "all" | "celula:<name>" | "group:<id>".
+  const [scope, setScope] = useState<string>(defaultCelula ? `celula:${defaultCelula}` : "all")
+
+  const groupMemberIds = useMemo(() => {
+    const map = new Map<string, string[]>()
+    for (const group of groups) {
+      map.set(group.id, group.members.map((m) => m.personId))
+    }
+    return map
+  }, [groups])
 
   const visibleSummary = useMemo(() => {
-    if (!defaultCelula && celulaFilter === "all") return summary
-    if (celulaFilter === "all") return summary
-    return {
-      ...summary,
-      assignments: summary.assignments.filter((row) => (celulaByPerson[row.personId] ?? []).includes(celulaFilter)),
+    if (scope === "all") return summary
+    if (scope.startsWith("celula:")) {
+      const celula = scope.slice("celula:".length)
+      return {
+        ...summary,
+        assignments: summary.assignments.filter((row) => (celulaByPerson[row.personId] ?? []).includes(celula)),
+      }
     }
-  }, [summary, celulaFilter, celulaByPerson, defaultCelula])
+    if (scope.startsWith("group:")) {
+      const memberIds = groupMemberIds.get(scope.slice("group:".length)) ?? []
+      return {
+        ...summary,
+        assignments: summary.assignments.filter((row) => memberIds.includes(row.personId)),
+      }
+    }
+    return summary
+  }, [summary, scope, celulaByPerson, groupMemberIds])
+
+  /** Human label of the active scope for the empty-state message. */
+  const scopeName = useMemo(() => {
+    if (scope === "all") return null
+    if (scope.startsWith("celula:")) return scope.slice("celula:".length)
+    if (scope.startsWith("group:")) {
+      const group = groups.find((g) => g.id === scope.slice("group:".length))
+      return group ? `el grupo ${group.name}` : null
+    }
+    return null
+  }, [scope, groups])
 
   async function unassign(assignmentId: string) {
     setRemovingId(assignmentId)
@@ -232,27 +270,37 @@ export function DailyTaskSummary({
 
       {visibleSummary.assignments.length === 0 ? (
         <p className="py-6 text-center text-sm text-muted-foreground">
-          {celulaFilter !== "all" ? `Sin asignaciones para esta fecha en ${celulaFilter}.` : "Sin asignaciones para esta fecha."}
+          {scopeName ? `Sin asignaciones para esta fecha en ${scopeName}.` : "Sin asignaciones para esta fecha."}
         </p>
       ) : (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-2">
-            {celulas.length > 1 ? (
+            {celulas.length > 1 || groups.length > 0 ? (
               <>
-                <Label htmlFor="summary-celula" className="text-xs text-muted-foreground">
-                  Célula
+                <Label htmlFor="summary-scope" className="text-xs text-muted-foreground">
+                  Célula / Grupo
                 </Label>
-                <Select value={celulaFilter} onValueChange={(value) => setCelulaFilter(value ?? "all")}>
-                  <SelectTrigger id="summary-celula" aria-label="Filtrar por célula" className="w-44">
+                <Select value={scope} onValueChange={(value) => setScope(value ?? "all")}>
+                  <SelectTrigger id="summary-scope" aria-label="Filtrar por célula o grupo" className="w-56">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">Todas</SelectItem>
                     {celulas.map((c) => (
-                      <SelectItem key={c} value={c}>
+                      <SelectItem key={`celula:${c}`} value={`celula:${c}`}>
                         {c}
                       </SelectItem>
                     ))}
+                    {groups.length > 0 ? (
+                      <SelectGroup>
+                        <SelectLabel>Grupos</SelectLabel>
+                        {groups.map((g) => (
+                          <SelectItem key={`group:${g.id}`} value={`group:${g.id}`}>
+                            {g.name}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    ) : null}
                   </SelectContent>
                 </Select>
               </>
@@ -295,6 +343,7 @@ export function DailyTaskSummarySection({
   celulas = [],
   defaultCelula = null,
   initialCelulaByPerson = {},
+  groups = [],
   currentUsername = null,
   onSummaryChange,
   refreshKey = 0,
@@ -303,6 +352,7 @@ export function DailyTaskSummarySection({
   celulas?: string[]
   defaultCelula?: string | null
   initialCelulaByPerson?: Record<string, string[]>
+  groups?: GroupWithMembers[]
   currentUsername?: string | null
   onSummaryChange?: (summary: DaySummary) => void
   refreshKey?: number
@@ -349,6 +399,7 @@ export function DailyTaskSummarySection({
         celulas={celulas}
         celulaByPerson={celulaByPerson}
         defaultCelula={defaultCelula}
+        groups={groups}
         currentUsername={currentUsername}
         onChanged={() => load(date)}
       />

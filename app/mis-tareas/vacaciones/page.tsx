@@ -64,11 +64,11 @@ export default async function VacacionesPage() {
       />
       <div>
         <p className="text-sm font-medium text-foreground">
-          Las vacaciones pueden cambiar
+          Los feriados pueden estar sujetos a cambios
         </p>
         <p className="mt-0.5 text-sm text-muted-foreground">
-          Todavía no está publicado el boletín oficial de vacaciones, así que
-          las fechas están sujetas a cambios.
+          Todavía no se ha publicado el boletín oficial de feriados, por lo que
+          las fechas indicadas están sujetas a posibles cambios.
         </p>
       </div>
     </div>

@@ -27,6 +27,7 @@ import {
   getSupervisorVacationConfig as getConfigRepo,
   getSupervisorVacationRequest,
   insertSupervisorVacationRequest,
+  listAllSupervisorVacations as listAllRepo,
   listSupervisorVacationsByCelula as listByCelulaRepo,
   listSupervisorVacationsByUser as listByUserRepo,
   setSupervisorVacationStatus,
@@ -47,14 +48,15 @@ export async function getSupervisorVacationConfig(userId: string): Promise<{ max
 }
 
 /**
- * Rango de solicitudes ACTIVAS de OTROS supervisores de la célula (pre-check
- * por BLOQUE). Excluye los pedidos del PROPIO supervisor (excludeUserId) para
- * que el pre-check nunca marque a la persona contra sí misma — misma semántica
- * que activeCellRanges del dominio de miembros, pero SOLO entre supervisores:
- * los pedidos de miembros no entran (decisión con el usuario).
+ * Rango de solicitudes ACTIVAS de OTROS supervisores (de CUALQUIER célula —
+ * supercélula global: los supervisores se validan entre sí sin importar su
+ * célula). Excluye los pedidos del PROPIO supervisor (excludeUserId) para
+ * que el pre-check nunca marque a la persona contra sí misma — misma
+ * semántica que activeCellRanges del dominio de miembros, pero SOLO entre
+ * supervisores: los pedidos de miembros no entran (decisión con el usuario).
  */
-async function activeSupervisorCellRanges(celula: string, excludeUserId?: string) {
-  const requests = await listByCelulaRepo(celula)
+async function activeSupervisorRanges(excludeUserId?: string) {
+  const requests = await listAllRepo()
   return requests
     .filter((request) => request.status !== "cancelled" && request.userId !== excludeUserId)
     .flatMap((request) =>
@@ -79,8 +81,10 @@ function holidayRange(blocks: VacationBlockInput[]): string {
 /**
  * Solicitud nueva multi-bloque del PROPIO supervisor (self-service). Mismo
  * rules engine que el flujo de miembros: corrección por feriado, continuación
- * consecutiva, meses habilitados, máx de bloques ACUMULADO y colisión de
- * célula — pero la colisión corre SOLO contra otros supervisores de la célula.
+ * consecutiva, meses habilitados, máx de bloques ACUMULADO y colisión — pero
+ * la colisión corre SOLO contra OTROS supervisores (de CUALQUIER célula: la
+ * supercélula de supervisores es global; los miembros no bloquean al
+ * supervisor ni son bloqueados por él).
  */
 export async function requestSupervisorVacation(
   userId: string,
@@ -95,7 +99,7 @@ export async function requestSupervisorVacation(
   const usedBlocks = await activeSupervisorBlockCount(userId)
   const [holidays, cellRanges] = await Promise.all([
     getHolidaysSet(holidayRange(blocks), "2027-12-31"),
-    activeSupervisorCellRanges(celula, userId),
+    activeSupervisorRanges(userId),
   ])
 
   const validation = validateVacationRequest({
@@ -120,11 +124,11 @@ export async function requestSupervisorVacation(
       exclEnd: blockConflictEnd(plan),
     })),
   }).catch((error) => {
-    // Race de célula (VR-5): el pre-check pasó pero OTRO supervisor insertó
-    // en el mismo instante → siempre gana el primero.
+    // Race de supercélula (VR-5 global): el pre-check pasó pero OTRO
+    // supervisor insertó en el mismo instante → siempre gana el primero.
     if (error instanceof VacationConflictError) {
       throw new Error(
-        "Otro supervisor de tu célula pidió esas fechas justo antes que vos — siempre gana el primero. Elegí otras semanas.",
+        "Otro supervisor pidió esas fechas justo antes que vos — siempre gana el primero. Elegí otras semanas.",
       )
     }
     throw error
@@ -169,9 +173,14 @@ export async function cancelSupervisorVacation(userId: string, requestId: string
   if (!updated) throw new Error("Solicitud no encontrada.")
 }
 
-/** Solicitudes de supervisores de una célula (vistas supervisor/PM). */
+/** Solicitudes de supervisores de una célula (vista PM, agrupada por célula). */
 export async function listSupervisorVacationsByCelula(celula: string): Promise<SupervisorVacationRequest[]> {
   return listByCelulaRepo(celula)
+}
+
+/** TODAS las solicitudes de supervisores, de cualquier célula (supercélula global). */
+export async function listAllSupervisorVacations(): Promise<SupervisorVacationRequest[]> {
+  return listAllRepo()
 }
 
 /** Solicitudes propias de un supervisor (su vista /vacations). */

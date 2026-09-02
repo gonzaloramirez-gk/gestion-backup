@@ -22,7 +22,8 @@
  * Conflicto propio vs ajeno (fix doble submit): cuando el conditional write
  * pierde, un SELECT autocommit posterior decide si el solapamiento es con un
  * pedido del MISMO supervisor → VacationOwnConflictError, o de OTRO supervisor
- * de la célula → VacationConflictError (clases reutilizadas de ./vacations).
+ * (de CUALQUIER célula — la supercélula de supervisores es GLOBAL) →
+ * VacationConflictError (clases reutilizadas de ./vacations).
  */
 import { randomUUID } from "node:crypto"
 
@@ -186,9 +187,11 @@ function overlapPredicate(blocks: SupervisorVacationBlock[], alias = "b"): { sql
 
 /**
  * Inserta una solicitud SOLO si ningún día de NINGÚN bloque solapa una
- * solicitud ACTIVA (status != 'cancelled') de la misma célula de supervisores.
- * Devuelve la fila insertada o lanza VacationOwnConflictError /
- * VacationConflictError (rowsAffected === 0 → perdió la carrera).
+ * solicitud ACTIVA (status != 'cancelled') de CUALQUIER supervisor (dominio
+ * GLOBAL: los supervisores se bloquean entre sí sin importar la célula —
+ * "supercélula de supervisores", decisión con el usuario). Devuelve la fila
+ * insertada o lanza VacationOwnConflictError / VacationConflictError
+ * (rowsAffected === 0 → perdió la carrera).
  */
 export async function insertSupervisorVacationRequest(input: NewSupervisorVacationRequest): Promise<SupervisorVacationRequest> {
   const id = randomUUID()
@@ -205,10 +208,10 @@ export async function insertSupervisorVacationRequest(input: NewSupervisorVacati
        WHERE NOT EXISTS (
          SELECT 1 FROM vacation_supervisor_blocks b
          JOIN vacation_supervisor_requests r ON r.id = b.request_id
-         WHERE r.celula = ? AND r.status != 'cancelled'
+         WHERE r.status != 'cancelled'
            AND ${overlap.sql}
        )`,
-      [id, input.userId, input.celula, now, now, input.celula, ...overlap.args],
+      [id, input.userId, input.celula, now, now, ...overlap.args],
     )
     if (Number(affected) === 0) return false
 
@@ -237,9 +240,9 @@ async function diagnoseInsertConflict(input: NewSupervisorVacationRequest): Prom
     `SELECT r.user_id
      FROM vacation_supervisor_blocks b
      JOIN vacation_supervisor_requests r ON r.id = b.request_id
-     WHERE r.celula = ? AND r.status != 'cancelled' AND ${overlap.sql}
+     WHERE r.status != 'cancelled' AND ${overlap.sql}
      LIMIT 1`,
-    [input.celula, ...overlap.args],
+    [...overlap.args],
   )
   return rows.length > 0 && rows[0].user_id === input.userId
     ? new VacationOwnConflictError()
@@ -281,6 +284,18 @@ export async function listSupervisorVacationsByCelula(celula: string): Promise<S
   const rows = await query<JoinedSupervisorRow>(
     `${SELECT_SUPERVISOR_JOINED} WHERE r.celula = ? ORDER BY r.created_at ASC, r.id ASC`,
     [celula],
+  )
+  return rowsToSupervisorRequests(rows)
+}
+
+/**
+ * TODAS las solicitudes de supervisores, de CUALQUIER célula (supercélula
+ * global: los supervisores se ven y se bloquean entre sí sin importar su
+ * célula). Orden por creación, mismo shape que el listado por célula.
+ */
+export async function listAllSupervisorVacations(): Promise<SupervisorVacationRequest[]> {
+  const rows = await query<JoinedSupervisorRow>(
+    `${SELECT_SUPERVISOR_JOINED} ORDER BY r.created_at ASC, r.id ASC`,
   )
   return rowsToSupervisorRequests(rows)
 }

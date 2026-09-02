@@ -8,13 +8,14 @@
  *
  * Diferencias con el planner de miembros (decisiones confirmadas):
  *  - cellRanges del preview = SOLO los pedidos ACTIVOS de OTROS supervisores
- *    de la célula: la colisión de célula corre únicamente entre vacaciones de
- *    supervisores. Las vacaciones de MIEMBROS no bloquean al supervisor ni
- *    son bloqueadas por él — por eso el calendario NO recibe bandas de
- *    miembros (cellRequests vacío): el calendario interactivo deshabilita las
- *    semanas ocupadas por cellRequests y eso contradiría la decisión. Las
- *    bandas de miembros siguen visibles en la card readOnly "Calendario de la
- *    célula" de la misma página.
+ *    (de CUALQUIER célula — supercélula GLOBAL: los supervisores se ven y se
+ *    bloquean entre ellos sin importar su célula). Las vacaciones de MIEMBROS
+ *    no bloquean al supervisor ni son bloqueadas por él — por eso el
+ *    calendario NO recibe bandas de miembros (cellRequests solo trae
+ *    supervisores): el calendario interactivo deshabilita las semanas
+ *    ocupadas por cellRequests y eso contradiría la decisión. Las bandas de
+ *    miembros siguen visibles en la card readOnly "Calendario de la célula"
+ *    de la misma página.
  *  - usedBlocks = bloques ACTIVOS propios (límite acumulado de max_blocks).
  *  - Los pedidos propios se listan abajo ("Mis pedidos") con su badge.
  *
@@ -42,14 +43,15 @@ import { cn } from "@/lib/utils"
 export type SupervisorVacationPlannerProps = {
   userId: string
   /**
-   * Vacaciones de SUPERVISORES de la célula (otros + propias) en la forma
-   * mínima del calendario: bandas por estado (aprobada verde / en revisión
-   * ámbar) y semanas ocupadas DESHABILITADAS (los supervisores se bloquean
-   * entre ellos — regla confirmada). Los MIEMBROS no entran: no bloquean al
-   * supervisor ni son bloqueados por él.
+   * Vacaciones de TODOS los supervisores (otras + propias, de cualquier
+   * célula — supercélula global) en la forma mínima del calendario: bandas
+   * por estado (aprobada verde / en revisión ámbar) y semanas ocupadas
+   * DESHABILITADAS (los supervisores se bloquean entre ellos — regla
+   * confirmada). Los MIEMBROS no entran: no bloquean al supervisor ni son
+   * bloqueados por él.
    */
   cellRequests: Array<Pick<VacationRequest, "id" | "status" | "blocks" | "memberName">>
-  /** Pedidos ACTIVOS de OTROS supervisores de la célula (ocupación del preview). */
+  /** Pedidos ACTIVOS de OTROS supervisores (ocupación global del preview). */
   supervisorRequests: SupervisorVacationRequest[]
   /** Pedidos propios del supervisor (lista "Mis pedidos"). */
   myRequests: SupervisorVacationRequest[]

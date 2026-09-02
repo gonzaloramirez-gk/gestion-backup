@@ -15,7 +15,7 @@ import { getAllHolidaysCached } from "@/lib/services/holidays"
 import { getVacationConfig, listVacationsByCelula } from "@/lib/services/vacations"
 import {
   getSupervisorVacationConfig,
-  listSupervisorVacationsByCelula,
+  listAllSupervisorVacations,
   listSupervisorVacationsByUser,
 } from "@/lib/services/supervisor-vacations"
 import { todayISO } from "@/lib/domain/date"
@@ -48,22 +48,38 @@ const cellKey = user.celula ?? userId
     getMembers(userId),
   ])
 
-  // Vacaciones propias del supervisor (self-service) + ocupación de OTROS
-  // supervisores de la célula para el preview del planner.
+  // Vacaciones propias del supervisor (self-service) + ocupación de TODOS los
+  // OTROS supervisores (supercélula GLOBAL: se ven y se bloquean entre ellos
+  // sin importar la célula — decisión con el usuario) para el preview del
+  // planner. Los MIEMBROS no entran (no bloquean al supervisor).
   const [mySupervisorRequests, supervisorCellRequests, supervisorConfig] = await Promise.all([
     listSupervisorVacationsByUser(userId),
-    listSupervisorVacationsByCelula(cellKey),
+    listAllSupervisorVacations(),
     getSupervisorVacationConfig(userId),
   ])
   const otherSupervisorRequests = supervisorCellRequests.filter((request) => request.userId !== userId)
+  // Resolver el username real por userId (el JOIN del repo no trae username —
+  // todas las bandas ajenas llevarían el nombre del propio usuario si se usara
+  // user.username). El nombre incluye la célula de origen para distinguirlos.
+  const supervisorNames = new Map(
+    (
+      await Promise.all(
+        [...new Set(supervisorCellRequests.map((request) => request.userId))].map(async (id) => [
+          id,
+          (await getUserById(id))?.username ?? "Supervisor",
+        ]),
+      )
+    ).map(([id, username]) => [id, username]),
+  )
   // Forma mínima del calendario del planner: TODAS las vacaciones de
-  // supervisores de la célula (propias = "Vos", resto = username) — bandas
+  // supervisores (propias = "Vos", resto = "username (Celula X)") — bandas
   // por estado + semanas ocupadas deshabilitadas (se bloquean entre ellos).
   const plannerCellRequests = supervisorCellRequests.map((request) => ({
     id: request.id,
     status: request.status,
     blocks: request.blocks,
-    memberName: request.userId === userId ? "Vos" : (user.username ?? "Supervisor"),
+    memberName:
+      request.userId === userId ? "Vos" : `${supervisorNames.get(request.userId) ?? "Supervisor"} (${request.celula})`,
   }))
   const supervisorUsedBlocks = mySupervisorRequests
     .filter((request) => request.status !== "cancelled")

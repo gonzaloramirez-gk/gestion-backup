@@ -58,12 +58,17 @@ export default async function VacacionesPage() {
   // a propósito: llama la atención sin gritar (aviso informativo, no error).
   const bulletinBanner = (
     <div className="flex items-start gap-3 rounded-xl bg-amber-500/10 p-4 ring-1 ring-amber-500/25">
-      <CalendarClockIcon className="mt-0.5 size-4 shrink-0 text-amber-600/80 dark:text-amber-400/80" aria-hidden />
+      <CalendarClockIcon
+        className="mt-0.5 size-4 shrink-0 text-amber-600/80 dark:text-amber-400/80"
+        aria-hidden
+      />
       <div>
-        <p className="text-sm font-medium text-foreground">Las vacaciones pueden cambiar</p>
+        <p className="text-sm font-medium text-foreground">
+          Las vacaciones pueden cambiar
+        </p>
         <p className="mt-0.5 text-sm text-muted-foreground">
-          Todavía no está publicado el boletín oficial de vacaciones, así que las fechas
-          están sujetas a cambios.
+          Todavía no está publicado el boletín oficial de vacaciones, así que
+          las fechas están sujetas a cambios.
         </p>
       </div>
     </div>
@@ -205,7 +210,8 @@ export default async function VacacionesPage() {
                 ) : deadlinePassed ? (
                   <div className="space-y-3 rounded-xl bg-muted/40 p-4 ring-1 ring-foreground/5">
                     <p className="text-sm font-medium text-foreground">
-                      El plazo para pedir vacaciones venció el 31 de octubre de 2026
+                      El plazo para pedir vacaciones venció el 31 de octubre de
+                      2026
                     </p>
                     <p className="text-sm text-muted-foreground">
                       Si necesitás vacaciones, avisale a tu supervisor.
@@ -214,11 +220,8 @@ export default async function VacacionesPage() {
                 ) : (
                   <div className="space-y-3 rounded-xl bg-muted/40 p-4 ring-1 ring-foreground/5">
                     <p className="text-sm font-medium text-foreground">
-                      Pronto vas a poder pedir vacaciones
-                    </p>
-                    <p className="text-sm text-muted-foreground">
-                      El calendario de autoservicio se habilita pronto. Si necesitás vacaciones
-                      antes, avisale a tu supervisor.
+                      El calendario para solicitar vacaciones se habilita
+                      pronto.
                     </p>
                   </div>
                 )}

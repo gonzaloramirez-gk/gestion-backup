@@ -54,10 +54,11 @@ export default async function VacacionesPage() {
   const deadlinePassed = !vacationRequestsOpen(today);
 
   // Cartel fijo del boletín oficial: las fechas del año están sujetas a
-  // cambios hasta que se publique. Visible en TODOS los estados.
+  // cambios hasta que se publique. Visible en TODOS los estados. Amber suave
+  // a propósito: llama la atención sin gritar (aviso informativo, no error).
   const bulletinBanner = (
-    <div className="flex items-start gap-3 rounded-xl bg-muted/40 p-4 ring-1 ring-foreground/5">
-      <CalendarClockIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+    <div className="flex items-start gap-3 rounded-xl bg-amber-500/10 p-4 ring-1 ring-amber-500/25">
+      <CalendarClockIcon className="mt-0.5 size-4 shrink-0 text-amber-600/80 dark:text-amber-400/80" aria-hidden />
       <div>
         <p className="text-sm font-medium text-foreground">Las vacaciones pueden cambiar</p>
         <p className="mt-0.5 text-sm text-muted-foreground">
@@ -213,11 +214,11 @@ export default async function VacacionesPage() {
                 ) : (
                   <div className="space-y-3 rounded-xl bg-muted/40 p-4 ring-1 ring-foreground/5">
                     <p className="text-sm font-medium text-foreground">
-                      El pedido de vacaciones está deshabilitado por ahora
+                      Pronto vas a poder pedir vacaciones
                     </p>
                     <p className="text-sm text-muted-foreground">
-                      El autoservicio se habilita cuando la empresa lo active. Si necesitás
-                      vacaciones, avisale a tu supervisor.
+                      El calendario de autoservicio se habilita pronto. Si necesitás vacaciones
+                      antes, avisale a tu supervisor.
                     </p>
                   </div>
                 )}

@@ -173,6 +173,7 @@ const MONTH_LABELS: Record<string, string> = {
   "2027-06": "junio 2027",
   "2027-07": "julio 2027",
   "2027-08": "agosto 2027",
+  "2027-09": "septiembre 2027",
 }
 
 function monthLabel(month: string): string {
@@ -217,17 +218,22 @@ export function blockConflictEnd(plan: VacationPlan): string {
 }
 
 /**
- * ¿La semana de este lunes TOCA un mes habilitado (por inicio O por fin)?
- * Regla de meses actual: nov-2026 y may-2027 son excluidos, pero sus últimos
- * lunes (30/11, 31/05) terminan en el mes habilitado siguiente y valen.
+ * ¿La semana de este lunes TOCA un mes habilitado (por inicio O por fin) Y
+ * termina DENTRO del ciclo? Regla de meses actual: nov-2026 y may-2027 son
+ * excluidos, pero sus últimos lunes (30/11, 31/05) terminan en el mes
+ * habilitado siguiente y valen. Además, la semana NO puede terminar DESPUÉS
+ * del último mes del ciclo: el último lunes de agosto 2027 (30/08) termina en
+ * septiembre — fuera del ciclo — y no se puede pedir (regla del usuario).
  */
 export function isWeekEnabled(monday: string, holidays: ReadonlySet<string> = new Set()): boolean {
   const plan = planVacationBlock(monday, holidays)
   const startMonth = plan.startDate.slice(0, 7)
   const endMonth = plan.endDate.slice(0, 7)
+  const lastEnabledMonth = ENABLED_MONTHS[ENABLED_MONTHS.length - 1]
   return (
-    ENABLED_MONTHS.includes(startMonth as (typeof ENABLED_MONTHS)[number]) ||
-    ENABLED_MONTHS.includes(endMonth as (typeof ENABLED_MONTHS)[number])
+    (ENABLED_MONTHS.includes(startMonth as (typeof ENABLED_MONTHS)[number]) ||
+      ENABLED_MONTHS.includes(endMonth as (typeof ENABLED_MONTHS)[number])) &&
+    endMonth <= lastEnabledMonth
   )
 }
 
@@ -412,20 +418,27 @@ function validateSingleBlock(
 //    un bloque que arranca en el último lunes de un mes excluido (30/11/2026,
 //    31/05/2027) termina en el mes habilitado siguiente y es válido. El mes
 //    diferido queda libre (regla del usuario). Se valida sobre el plan FINAL:
-//    un bloque corrido (feriado o continuación) valida su mes REAL.
+//    un bloque corrido (feriado o continuación) valida su mes REAL. Además,
+//    la semana NO puede TERMINAR después del último mes del ciclo: el último
+//    lunes de agosto 2027 (30/08) termina en septiembre — fuera del ciclo —
+//    y se rechaza aunque su inicio toque agosto (regla del usuario).
   const startMonth = plan.startDate.slice(0, 7)
   const endMonth = plan.endDate.slice(0, 7)
   const startEnabled = ENABLED_MONTHS.includes(startMonth as (typeof ENABLED_MONTHS)[number])
   const endEnabled = ENABLED_MONTHS.includes(endMonth as (typeof ENABLED_MONTHS)[number])
-  if (!startEnabled && !endEnabled) {
+  const lastEnabledMonth = ENABLED_MONTHS[ENABLED_MONTHS.length - 1]
+  const endsBeyondCycle = endMonth > lastEnabledMonth
+  if ((!startEnabled && !endEnabled) || endsBeyondCycle) {
     const excluded = (EXCLUDED_MONTHS as readonly string[]).includes(startMonth)
     issues.push(
       blockIssue(
         index,
         input.startDate,
-        excluded
-          ? error("excluded-month", `El mes ${monthLabel(startMonth)} está excluido para vacaciones.`)
-          : error("not-enabled-month", `El mes ${monthLabel(startMonth)} no está habilitado para vacaciones.`),
+        endsBeyondCycle
+          ? error("not-enabled-month", `El mes ${monthLabel(endMonth)} no está habilitado para vacaciones.`)
+          : excluded
+            ? error("excluded-month", `El mes ${monthLabel(startMonth)} está excluido para vacaciones.`)
+            : error("not-enabled-month", `El mes ${monthLabel(startMonth)} no está habilitado para vacaciones.`),
       ),
     )
   }

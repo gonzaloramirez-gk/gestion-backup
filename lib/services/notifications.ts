@@ -173,6 +173,99 @@ export async function listAllNotifications(
 }
 
 // ---------------------------------------------------------------------------
+// Detectores de vacation-requests (D12 — bell de supervisor/PM)
+// ---------------------------------------------------------------------------
+
+export type VacationSignalInput = {
+  requestId: string
+  celula: string
+  ownerUserId: string
+  memberName: string
+  startDate: string
+  endDate: string
+  reason?: string
+}
+
+/**
+ * Targets del flujo de vacaciones: supervisores de la célula del pedido
+ * (fallback: el owner del member cuando la célula no tiene supervisores) +
+ * la PM (D12). Devuelve los targets por userId/role para notify().
+ */
+async function vacationCellTargets(celula: string, ownerUserId: string): Promise<NotificationTarget[]> {
+  const supervisors = await listSupervisorsByCelula(celula)
+  if (supervisors.length > 0) {
+    return [...supervisors.map((s) => ({ userId: s.id })), { role: "pm" } as NotificationTarget]
+  }
+  return [{ userId: ownerUserId }, { role: "pm" } as NotificationTarget]
+}
+
+/** Solicitud creada o re-enviada tras edición (uniqueKey por requestId). */
+export async function notifyVacationRequested(input: VacationSignalInput & { edited?: boolean }): Promise<void> {
+  try {
+    if (!notificationsEnabled()) return
+    const key = input.edited ? `vacation:${input.requestId}:requested:edit` : `vacation:${input.requestId}:requested`
+    await notify({
+      type: "vacation-requested",
+      severity: "info",
+      uniqueKey: key,
+      metadata: {
+        memberName: input.memberName,
+        startDate: input.startDate,
+        endDate: input.endDate,
+        celula: input.celula,
+        edited: input.edited ?? false,
+      },
+      targets: await vacationCellTargets(input.celula, input.ownerUserId),
+    })
+  } catch {
+    // Best-effort: la notificación nunca rompe la solicitud.
+  }
+}
+
+/** Pedido completamente aprobado (supervisor + PM). */
+export async function notifyVacationApproved(input: VacationSignalInput): Promise<void> {
+  try {
+    if (!notificationsEnabled()) return
+    await notify({
+      type: "vacation-approved",
+      severity: "info",
+      uniqueKey: `vacation:${input.requestId}:approved`,
+      metadata: {
+        memberName: input.memberName,
+        startDate: input.startDate,
+        endDate: input.endDate,
+        celula: input.celula,
+      },
+      targets: await vacationCellTargets(input.celula, input.ownerUserId),
+    })
+  } catch {
+    // Best-effort.
+  }
+}
+
+/** Pedido rechazado por supervisor o PM (con motivo si lo hay). */
+export async function notifyVacationRejected(input: VacationSignalInput): Promise<void> {
+  try {
+    if (!notificationsEnabled()) return
+    await notify({
+      type: "vacation-rejected",
+      severity: "warning",
+      uniqueKey: `vacation:${input.requestId}:rejected`,
+      metadata: {
+        memberName: input.memberName,
+        startDate: input.startDate,
+        endDate: input.endDate,
+        celula: input.celula,
+        reason: input.reason ?? null,
+      },
+      targets: await vacationCellTargets(input.celula, input.ownerUserId),
+    })
+  } catch {
+    // Best-effort.
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Detectores de señales de login (best-effort — jamás bloquean el login)
 // ---------------------------------------------------------------------------
 

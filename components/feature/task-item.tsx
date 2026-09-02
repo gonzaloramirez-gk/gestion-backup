@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react"
 import Link from "next/link"
-import { CopyIcon, FileSpreadsheetIcon, PencilIcon, TimerIcon, Trash2Icon } from "lucide-react"
+import { ArchiveIcon, ArchiveRestoreIcon, CopyIcon, FileSpreadsheetIcon, PencilIcon, TimerIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -18,7 +18,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { deleteTaskAction } from "@/lib/actions/tasks"
+import { archiveTaskAction, deleteTaskAction, unarchiveTaskAction } from "@/lib/actions/tasks"
 import type { Task, TaskSheetMember } from "@/lib/domain"
 import { formatArgDateTime, isISODate } from "@/lib/domain/date"
 
@@ -32,17 +32,22 @@ type TaskItemProps = {
   avgElapsedSeconds?: number | null
   /** PM cross-tenant view: no edit/delete actions. */
   readOnly?: boolean
+  /** Variante archivada: fila compacta con "Desarchivar" (sección "Archivadas"). */
+  archived?: boolean
 }
 
 /**
  * One informational task with inline edit and delete (with confirmation).
  * Tasks are central (not tenant-owned): the creator is shown as audit, and
  * the PM view is read-only. Tasks with a linked sheet are fully clickable
- * and jump to their counts view.
+ * and jump to their counts view. Tasks with a sheet can be ARCHIVED: they
+ * stop syncing every 5 minutes but keep all history (archived variant shows
+ * a compact row with an "Desarchivar" button).
  */
-export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, readOnly = false }: TaskItemProps) {
+export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, readOnly = false, archived = false }: TaskItemProps) {
   const [editing, setEditing] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
 
   function remove() {
@@ -50,6 +55,28 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, r
       const result = await deleteTaskAction(task.id)
       if (result.ok) {
         toast.success("Tarea eliminada")
+      } else {
+        toast.error(result.error)
+      }
+    })
+  }
+
+  function archive() {
+    startTransition(async () => {
+      const result = await archiveTaskAction(task.id)
+      if (result.ok) {
+        toast.success("Iniciativa archivada")
+      } else {
+        toast.error(result.error)
+      }
+    })
+  }
+
+  function unarchive() {
+    startTransition(async () => {
+      const result = await unarchiveTaskAction(task.id)
+      if (result.ok) {
+        toast.success("Iniciativa desarchivada")
       } else {
         toast.error(result.error)
       }
@@ -66,6 +93,34 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, r
     } catch {
       toast.error("No se pudo copiar la descripción")
     }
+  }
+
+  if (archived) {
+    return (
+      <li className="flex items-center justify-between gap-3 rounded-2xl bg-muted/40 px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <Badge variant="secondary">Archivada</Badge>
+          <Link
+            href={`/tasks/${task.id}`}
+            aria-label={`Ver detalle de ${task.title}`}
+            className="min-w-0 truncate text-sm font-medium text-foreground transition-colors hover:text-primary"
+          >
+            {task.title}
+          </Link>
+          <span className="shrink-0 text-xs text-muted-foreground">
+            {task.lastSyncedAt
+              ? `sincronizada ${new Date(task.lastSyncedAt).toLocaleDateString("es-AR", { day: "numeric", month: "short" })}`
+              : "sin sincronizar"}
+          </span>
+        </div>
+        {!readOnly ? (
+          <Button type="button" variant="ghost" size="sm" onClick={unarchive} disabled={isPending}>
+            <ArchiveRestoreIcon className="size-4" aria-hidden />
+            Desarchivar
+          </Button>
+        ) : null}
+      </li>
+    )
   }
 
   if (editing) {
@@ -117,6 +172,18 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, r
             >
               <PencilIcon className="size-4" aria-hidden />
             </Button>
+            {task.sheetUrl ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Archivar iniciativa"
+                title="Archivar iniciativa"
+                onClick={() => setArchiveOpen(true)}
+              >
+                <ArchiveIcon className="size-4" aria-hidden />
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="ghost"
@@ -143,6 +210,23 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, r
             <AlertDialogCancel>Cancelar</AlertDialogCancel>
             <AlertDialogAction variant="destructive" onClick={remove} disabled={isPending}>
               Eliminar
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={archiveOpen} onOpenChange={setArchiveOpen}>
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>¿Archivar la iniciativa?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Deja de sincronizarse cada 5 minutos pero conserva todo el historial.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancelar</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={archive} disabled={isPending}>
+              Archivar
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

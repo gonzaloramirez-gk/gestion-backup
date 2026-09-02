@@ -99,10 +99,21 @@ async function init(): Promise<Client> {
   }
 }
 
-/** Shared client for the current process (async init runs exactly once). */
+/**
+ * Shared client for the current process (async init runs exactly once).
+ *
+ * The rejected promise is NEVER cached: a transient Turso failure during
+ * cold-start init (timeout, 429, connection limit) would otherwise poison
+ * this instance — every later request would fail instantly with 500 until
+ * Vercel recycles it. On failure the slot is reset so the next request
+ * retries a fresh init.
+ */
 export function getDb(): Promise<Client> {
   if (!globalForTracker.__trackerDatabase) {
-    globalForTracker.__trackerDatabase = init()
+    globalForTracker.__trackerDatabase = init().catch((error) => {
+      globalForTracker.__trackerDatabase = undefined
+      throw error
+    })
   }
   return globalForTracker.__trackerDatabase
 }

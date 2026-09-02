@@ -193,6 +193,9 @@ export const NOTIFICATION_TYPES = [
   "sync-error",
   "meeting-new",
   "meeting-now",
+  "vacation-requested",
+  "vacation-approved",
+  "vacation-rejected",
 ] as const
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number]
 
@@ -229,6 +232,10 @@ export type TaskRow = {
   last_sync_error: string | null
   /** Umbral mínimo (segundos) para contar un bache — por tarea (migración 029). */
   gap_threshold_seconds: number
+  /** Iniciativa archivada (ISO): no se sincroniza, el historial se conserva (migración 048). */
+  archived_at: string | null
+  /** Mapa de columnas de la hoja (JSON crudo; lo parsea el servicio — migración 048). */
+  sheet_column_map: string | null
   created_at: string
 }
 
@@ -363,5 +370,72 @@ export type MeetingRow = {
   date_art: string
   status: string
   created_at: string
+  updated_at: string
+}
+
+export const VACATION_STATUSES = ["pending", "approved", "rejected"] as const
+export type VacationStatus = (typeof VACATION_STATUSES)[number]
+
+/** Solicitud de vacaciones (migration 039) — doble aprobación por columnas. */
+export type VacationRequestRow = {
+  id: string
+  user_id: string
+  member_id: string
+  celula: string
+  start_date: string
+  end_date: string
+  blocks: number
+  status_supervisor: VacationStatus
+  status_pm: VacationStatus
+  rejection_reason: string | null
+  cancelled_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** Config por usuario (migration 040) — antigüedad y máx de bloques. */
+export type VacationUserConfigRow = {
+  member_id: string
+  seniority_years: number
+  max_blocks: number
+  updated_by: string
+  updated_at: string
+}
+
+/** Feriado cacheado (migration 041) — api | override | fallback | manual. */
+export type HolidayRow = {
+  date: string
+  name: string
+  type: string
+  source: "api" | "override" | "fallback" | "manual"
+}
+
+export const SUPERVISOR_VACATION_STATUSES = ["pending", "approved", "cancelled"] as const
+export type SupervisorVacationStatus = (typeof SUPERVISOR_VACATION_STATUSES)[number]
+
+/** Vacaciones de supervisores (migration 047) — sin rechazo: pending | approved | cancelled. */
+export type SupervisorVacationRequestRow = {
+  id: string
+  user_id: string
+  celula: string
+  status: SupervisorVacationStatus
+  cancelled_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** Bloque de 7 días de una vacación de supervisor (migration 047). */
+export type SupervisorVacationBlockRow = {
+  request_id: string
+  start_date: string
+  end_date: string
+  excl_end: string | null
+}
+
+/** Config por supervisor (migration 047) — máx de bloques (2 default, 3 a elección de la PM). */
+export type SupervisorVacationConfigRow = {
+  user_id: string
+  max_blocks: number
+  updated_by: string
   updated_at: string
 }

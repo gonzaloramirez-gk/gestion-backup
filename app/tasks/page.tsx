@@ -1,4 +1,4 @@
-import { CheckSquareIcon } from "lucide-react"
+import { CheckSquareIcon, ChevronDownIcon } from "lucide-react"
 
 import { PageHeader } from "@/components/layout/page-header"
 import { TaskForm } from "@/components/feature/task-form"
@@ -16,7 +16,7 @@ import { requireAuth } from "@/lib/auth-guard"
 import { getUserById } from "@/lib/db/repos/users"
 import { listUsersByRole } from "@/lib/db/repos/users"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { getAllTasks } from "@/lib/services/tasks"
+import { getArchivedTasks, getAllTasks } from "@/lib/services/tasks"
 import { getTaskElapsedSummary, listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 
 export const metadata = {
@@ -33,11 +33,14 @@ export default async function TasksPage() {
   const userId = await requireAuth()
   const user = await getUserById(userId)
   const isPm = user?.role === "pm"
-  const [tasks, globalMembers, pmUsers] = await Promise.all([
+  const [tasks, archivedTasks, globalMembers, pmUsers] = await Promise.all([
     getAllTasks(),
+    getArchivedTasks(),
     listMembersGlobalWithPerson(),
     listUsersByRole("pm"),
   ])
+  // Las archivadas viven en su sección propia; acá solo las activas.
+  const activeTasks = tasks.filter((task) => !task.archivedAt)
   // Excluir los members de la PM: el selector de planilla lista TODOS los
   // users/members (cualquier célula, incluidos los supervisores), pero sin la
   // cuenta de Project Manager.
@@ -55,7 +58,7 @@ export default async function TasksPage() {
   // Edit form options per task: own members ∪ already-linked (cross-celula
   // links stay visible/editable; supervisors may only ADD their own people).
   const memberOptionsByTask = new Map<string, MemberOption[]>()
-  for (const task of tasks) {
+  for (const task of activeTasks) {
     if (task.sheetUrl) {
       const links = await listTaskSheetMembers(task.id)
       sheetLinks.set(task.id, links)
@@ -104,7 +107,7 @@ export default async function TasksPage() {
           </Empty>
         ) : (
           <ul className="space-y-3">
-            {tasks.map((task) => (
+            {activeTasks.map((task) => (
               <TaskItem
                 key={task.id}
                 task={task}
@@ -117,6 +120,22 @@ export default async function TasksPage() {
           </ul>
         )}
       </AppleCard>
+
+      {archivedTasks.length > 0 ? (
+        <AppleCard>
+          <details className="group">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2">
+              <AppleCardTitle>Archivadas ({archivedTasks.length})</AppleCardTitle>
+              <ChevronDownIcon className="size-4 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden />
+            </summary>
+            <ul className="mt-2 space-y-3">
+              {archivedTasks.map((task) => (
+                <TaskItem key={task.id} task={task} members={allMemberOptions} archived readOnly={isPm} />
+              ))}
+            </ul>
+          </details>
+        </AppleCard>
+      ) : null}
     </div>
   )
 }

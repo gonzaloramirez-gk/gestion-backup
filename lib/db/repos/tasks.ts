@@ -9,8 +9,8 @@ import { mutate, query, queryOne } from "../query"
 import type { TaskRow } from "../schema"
 import type { Task } from "@/lib/domain"
 
-export type NewTask = { title: string; description?: string; sheetUrl?: string | null; gapThresholdSeconds?: number }
-export type UpdateTask = { title?: string; description?: string | null; sheetUrl?: string | null; gapThresholdSeconds?: number }
+export type NewTask = { title: string; description?: string; sheetUrl?: string | null; gapThresholdSeconds?: number; sheetColumnMap?: string | null }
+export type UpdateTask = { title?: string; description?: string | null; sheetUrl?: string | null; gapThresholdSeconds?: number; sheetColumnMap?: string | null }
 
 function toTask(row: TaskRow): Task {
   return {
@@ -24,6 +24,8 @@ function toTask(row: TaskRow): Task {
     lastSyncError: row.last_sync_error,
     gapThresholdSeconds: row.gap_threshold_seconds,
     completedAt: row.completed_at ?? undefined,
+    archivedAt: row.archived_at,
+    sheetColumnMap: row.sheet_column_map,
     createdAt: row.created_at,
   }
 }
@@ -39,13 +41,25 @@ export async function listTasks(): Promise<Task[]> {
   return rows.map(toTask)
 }
 
-/** Cross-tenant: every task with a linked sheet (cron sync path). */
+/** Cross-tenant: every task with a linked sheet (cron sync path — solo activas). */
 export async function listAllTasksWithSheetUrl(): Promise<Task[]> {
   const rows = await query<TaskRow>(
     `SELECT t.*, u.username AS created_by_username
      FROM tasks t
      LEFT JOIN users u ON u.id = t.created_by
-     WHERE t.sheet_url IS NOT NULL
+     WHERE t.sheet_url IS NOT NULL AND t.archived_at IS NULL
+     ORDER BY t.created_at ASC, t.id ASC`,
+  )
+  return rows.map(toTask)
+}
+
+/** Cross-tenant: iniciativas archivadas con hoja (sección "Archivadas" de la UI). */
+export async function listArchivedTasksWithSheetUrl(): Promise<Task[]> {
+  const rows = await query<TaskRow>(
+    `SELECT t.*, u.username AS created_by_username
+     FROM tasks t
+     LEFT JOIN users u ON u.id = t.created_by
+     WHERE t.sheet_url IS NOT NULL AND t.archived_at IS NOT NULL
      ORDER BY t.created_at ASC, t.id ASC`,
   )
   return rows.map(toTask)
@@ -74,7 +88,7 @@ export async function insertTask(createdBy: string, input: NewTask): Promise<Tas
   const id = randomUUID()
   const createdAt = new Date().toISOString()
   await mutate(
-    "INSERT INTO tasks (id, created_by, title, description, sheet_url, gap_threshold_seconds, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO tasks (id, created_by, title, description, sheet_url, gap_threshold_seconds, sheet_column_map, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     [
       id,
       createdBy,
@@ -82,6 +96,7 @@ export async function insertTask(createdBy: string, input: NewTask): Promise<Tas
       input.description ?? null,
       input.sheetUrl ?? null,
       input.gapThresholdSeconds ?? 120,
+      input.sheetColumnMap ?? null,
       createdAt,
     ],
   )
@@ -101,6 +116,9 @@ export async function updateTaskById(id: string, patch: UpdateTask): Promise<Tas
   }
   if (patch.gapThresholdSeconds !== undefined) {
     entries.push({ column: "gap_threshold_seconds", value: patch.gapThresholdSeconds })
+  }
+  if (patch.sheetColumnMap !== undefined) {
+    entries.push({ column: "sheet_column_map", value: patch.sheetColumnMap })
   }
   if (entries.length === 0) return getTaskById(id)
   const setClause = entries.map(({ column }) => `${column} = ?`).join(", ")
@@ -148,4 +166,18 @@ export async function setTaskLastSyncedAt(id: string, at: string): Promise<void>
 /** Persist the last sheet sync failure; pass null to clear it. */
 export async function setTaskSyncError(id: string, error: string | null): Promise<void> {
   await mutate("UPDATE tasks SET last_sync_error = ? WHERE id = ?", [error, id])
+}
+
+/**
+ * Archiva/desarchiva una iniciativa: `archivedAt` ISO la excluye del sync
+ * (query + guard) sin tocar el historial; null la restaura.
+ */
+export async function setTaskArchived(id: string, archivedAt: string | null): Promise<Task | undefined> {
+  await mutate("UPDATE tasks SET archived_at = ? WHERE id = ?", [archivedAt, id])
+  return getTaskById(id)
+}
+
+/** Persiste el mapa de columnas de la hoja (JSON crudo; null = legacy). */
+export async function updateTaskSheetColumnMap(id: string, mapJson: string | null): Promise<void> {
+  await mutate("UPDATE tasks SET sheet_column_map = ? WHERE id = ?", [mapJson, id])
 }

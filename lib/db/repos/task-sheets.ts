@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto"
 
 import { mutate, query, queryOne } from "../query"
-import type { SheetResult, TaskDayStatRow, TaskGoalRow, TaskSheetMemberRow, TaskSheetRowRow } from "../schema"
+import type { TaskDayStatRow, TaskGoalRow, TaskSheetMemberRow, TaskSheetRowRow } from "../schema"
 import type { TaskDayStat, TaskGoal, TaskSheetMember, TaskSheetRow } from "@/lib/domain"
 
 function toMember(row: TaskSheetMemberRow): TaskSheetMember {
@@ -139,7 +139,8 @@ export async function insertSheetRows(
   rows: Array<{
     memberId: string
     date: string
-    result: SheetResult
+    /** Resultado clasificado o compuesto crudo del modo COMBINAR (ej. "match+not_found"). */
+    result: string
     timestampStart: string | null
     timestampEnd: string | null
     elapsedSeconds: number | null
@@ -300,7 +301,7 @@ export async function upsertDayStat(
   taskId: string,
   memberId: string,
   date: string,
-  result: SheetResult,
+  result: string,
   count: number,
   timeStats?: {
     avgElapsedSeconds: number | null

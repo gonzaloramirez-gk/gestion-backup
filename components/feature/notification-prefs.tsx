@@ -23,6 +23,9 @@ const TYPE_LABELS: Record<string, string> = {
   "sync-error": "Error de sincronización",
   "meeting-new": "Nueva reunión",
   "meeting-now": "En reunión ahora",
+  "vacation-requested": "Solicitud de vacaciones",
+  "vacation-approved": "Vacaciones aprobadas",
+  "vacation-rejected": "Vacaciones rechazadas",
 }
 
 type ScopeTab = { key: string; label: string }

@@ -63,7 +63,18 @@ function titleOf(notification: Notification): string {
       return "Nueva reunión"
     case "meeting-now":
       return "En reunión"
+    case "vacation-requested":
+      return "Solicitud de vacaciones"
+    case "vacation-approved":
+      return "Vacaciones aprobadas"
+    case "vacation-rejected":
+      return "Vacaciones rechazadas"
   }
+}
+
+function formatRangeDate(dateISO: string): string {
+  const [y, m, d] = dateISO.split("-").map(Number)
+  return new Date(y, m - 1, d).toLocaleDateString("es-AR", { day: "numeric", month: "short" })
 }
 
 function descriptionOf(notification: Notification): string {
@@ -89,6 +100,16 @@ function descriptionOf(notification: Notification): string {
       return `${String(meta.memberName ?? "")} tiene una reunión programada: ${String(meta.title ?? "sin título")}`
     case "meeting-now":
       return `${String(meta.memberName ?? "")} se encuentra en una reunión: ${String(meta.title ?? "sin título")}`
+    case "vacation-requested": {
+      const edited = meta.edited ? " (editado)" : ""
+      return `${String(meta.memberName ?? "")} pidió vacaciones del ${formatRangeDate(String(meta.startDate ?? ""))} al ${formatRangeDate(String(meta.endDate ?? ""))}${edited}`
+    }
+    case "vacation-approved":
+      return `Vacaciones de ${String(meta.memberName ?? "")} aprobadas (${formatRangeDate(String(meta.startDate ?? ""))} → ${formatRangeDate(String(meta.endDate ?? ""))})`
+    case "vacation-rejected": {
+      const reason = meta.reason ? ` — ${String(meta.reason)}` : ""
+      return `Vacaciones de ${String(meta.memberName ?? "")} rechazadas (${formatRangeDate(String(meta.startDate ?? ""))} → ${formatRangeDate(String(meta.endDate ?? ""))})${reason}`
+    }
   }
 }
 

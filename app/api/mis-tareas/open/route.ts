@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server"
 
+import { getAppUrl } from "@/lib/app-url"
 import { getPersonSession } from "@/lib/auth"
 import { normalizeIp } from "@/lib/ip"
 import { recordPersonOpen } from "@/lib/services/daily-tasks"
@@ -20,7 +21,8 @@ export const runtime = "nodejs"
 export async function POST(request: NextRequest): Promise<Response> {
   const session = await getPersonSession()
   if (!session) {
-    return NextResponse.redirect(new URL("/mis-tareas/login", request.url), 303)
+    // Detrás de un proxy (Dokploy/Traefik) el Host puede no ser el público.
+    return NextResponse.redirect(new URL("/mis-tareas/login", getAppUrl() ?? request.url), 303)
   }
 
   const formData = await request.formData()
@@ -36,5 +38,5 @@ export async function POST(request: NextRequest): Promise<Response> {
     return NextResponse.redirect(outcome.redirectTo, 303)
   }
   // Unknown assignment / not theirs / not today (or unmatched person).
-  return NextResponse.redirect(new URL("/mis-tareas", request.url), 303)
+  return NextResponse.redirect(new URL("/mis-tareas", getAppUrl() ?? request.url), 303)
 }

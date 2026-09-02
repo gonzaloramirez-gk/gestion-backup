@@ -48,4 +48,14 @@ export type Task = {
    * date (YYYY-MM-DD) and no wall-clock time.
    */
   createdAt: string
+  /**
+   * Archivada (ISO). Las iniciativas archivadas no se sincronizan (el cron
+   * las excluye y el sync guarda con skipped) pero conservan el historial.
+   */
+  archivedAt?: string | null
+  /**
+   * Mapa de columnas de la hoja (JSON crudo). NULL = legacy: el sync usa los
+   * aliases hardcodeados. Lo parsea el servicio (lib/services/task-sheets).
+   */
+  sheetColumnMap?: string | null
 }

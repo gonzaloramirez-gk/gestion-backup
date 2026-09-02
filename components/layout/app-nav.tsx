@@ -15,8 +15,8 @@ import {
   LayoutGridIcon,
   ListChecksIcon,
   LogOutIcon,
+  LuggageIcon,
   MessageSquareTextIcon,
-  TargetIcon,
   UserIcon,
   UsersIcon,
 } from "lucide-react"
@@ -46,8 +46,8 @@ const NAV_ITEMS = [
   { href: "/tracking", label: "Seguimiento", icon: MessageSquareTextIcon },
   { href: "/boards", label: "Pizarras", icon: LayoutGridIcon },
   { href: "/calendar", label: "Calendario", icon: CalendarDaysIcon },
+  { href: "/vacations", label: "Vacaciones", icon: LuggageIcon },
   { href: "/analytics", label: "Analíticas", icon: BarChart3Icon },
-  { href: "/goals", label: "Objetivos", icon: TargetIcon },
 ] as const
 
 /** The PM account has a single purpose: read every supervisor's team. */
@@ -55,6 +55,7 @@ const PM_NAV_ITEMS = [
   { href: "/pm", label: "Supervisores", icon: UsersIcon, exact: true },
   { href: "/tasks", label: "Iniciativas", icon: CheckSquareIcon },
   { href: "/daily-tasks", label: "Tareas diarias", icon: ListChecksIcon },
+  { href: "/pm/vacations", label: "Vacaciones", icon: LuggageIcon },
 ] as const
 
 function isActive(pathname: string, href: string, exact?: boolean) {

@@ -87,9 +87,15 @@ export function toArgDate(iso: string): string {
 }
 
 /**
- * Whether `iso` is before today 09:00 ART — the person session expiry rule.
- * Null/undefined or unparseable values (legacy or malformed cookies) count
- * as expired, so old sessions always degrade to a safe re-login.
+ * Whether `iso` is before yesterday 09:00 ART — the person session expiry
+ * rule ("Daily 09:00 ART expiry", design D5): a session created in the last
+ * 24 hours from today's 09:00 ART is still valid. The boundary is YESTERDAY
+ * 09:00, not today: with a "today 09:00" boundary, a login made between
+ * 00:00 and 08:59 ART would be rejected the instant it is created (the
+ * session "expires before it exists" and the real cut-off slides to
+ * midnight). Null/undefined or unparseable values (legacy or malformed
+ * cookies) count as expired, so old sessions always degrade to a safe
+ * re-login.
  *
  * Argentina has no DST (fixed UTC-3), so 09:00 ART == 12:00 UTC: the
  * boundary is built in UTC to stay independent of the server's local zone.
@@ -100,7 +106,8 @@ export function isBeforeToday9am(iso: string | null | undefined, now: Date = new
   if (Number.isNaN(date.getTime())) return true
   const [year, month, day] = argDateFormatter.format(now).split("-").map(Number)
   const today9amUtc = Date.UTC(year, month - 1, day, 12, 0, 0)
-  return date.getTime() < today9amUtc
+  const yesterday9amUtc = today9amUtc - 24 * 60 * 60 * 1000
+  return date.getTime() < yesterday9amUtc
 }
 
 /** Current hour (0-23) in Argentina time. */

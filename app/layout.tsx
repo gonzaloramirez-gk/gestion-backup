@@ -16,6 +16,18 @@ import { getUserById, listSupervisorsForPm } from "@/lib/db/repos/users";
 export const metadata: Metadata = {
   title: { default: "Tracker", template: "%s · Tracker" },
   description: "Gestión Matcheador - Grupo Kelsoft.",
+  // Brand icon set (public/) replaces the Next/Vercel default. With no
+  // app/favicon.ico, Next serves /favicon.ico from public; the rest of the
+  // set (PNG sizes, apple-touch, manifest) is wired explicitly here.
+  icons: {
+    icon: [
+      { url: "/favicon.ico", sizes: "any" },
+      { url: "/favicon-32x32.png", type: "image/png", sizes: "32x32" },
+      { url: "/favicon-16x16.png", type: "image/png", sizes: "16x16" },
+    ],
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180" }],
+  },
+  manifest: "/site.webmanifest",
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {

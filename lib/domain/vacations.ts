@@ -25,6 +25,14 @@
  *    mes habilitado siguiente y es válido. Mes diferido libre (regla usuario).
  *  - Sin solapamiento de célula (pre-check UX; la DB es el árbitro final) y
  *    sin solapamiento entre bloques del MISMO pedido.
+ *  - Semana consecutiva INMEDIATA: si un ancla es EXACTAMENTE la semana
+ *    siguiente del ancla previo (anchor = prevAnchor + 7), el bloque se
+ *    planifica como semana COMPLETA del ancla SIN corrimiento por feriado —
+ *    la persona ya está de vacaciones desde la semana anterior, el feriado
+ *    cae dentro de sus vacaciones continuas y no hay nada que correr (p.ej.
+ *    carnaval 08-09/02/2027 con anclas 01/02 y 08/02 → bloques 1..7 y 8..14,
+ *    no 1..7 y 10..16). La corrección por feriado solo aplica a un ancla que
+ *    NO es la semana siguiente del ancla previo (bloque suelto o salteado).
  *  - Continuación consecutiva: si el plan de un ancla lunes se superpone con el
  *    rango REAL del bloque anterior (p.ej. el anterior se corrió por feriado y
  *    el ancla siguiente cae dentro de su semana), el bloque CONTINÚA el día
@@ -250,6 +258,23 @@ export function planVacationBlock(monday: string, holidays: ReadonlySet<string>)
 }
 
 /**
+ * Planifica la semana COMPLETA de un ancla que es la semana INMEDIATAMENTE
+ * siguiente al ancla previo (anchor === prevAnchor + 7): la persona ya está
+ * de vacaciones desde la semana anterior, así que un feriado en el lunes (o
+ * lunes+martes) de ESTA semana cae dentro de sus vacaciones continuas y NO
+ * corre el inicio. Por eso el plan sale SIN `correction` (el inicio REAL es
+ * el ancla mismo).
+ */
+function planConsecutiveWeek(anchor: string): VacationPlan {
+  const end = addDays(anchor, 6)
+  return {
+    startDate: anchor,
+    endDate: end,
+    reintegrationDate: addDays(end, 1),
+  }
+}
+
+/**
  * Planifica N bloques en orden (anclas lunes). Continuación consecutiva:
  * si el plan de un ancla SE SOLAPA de verdad con el rango REAL del bloque
  * anterior (overlap en ambos sentidos — p.ej. el anterior se corrió por
@@ -260,11 +285,20 @@ export function planVacationBlock(monday: string, holidays: ReadonlySet<string>)
  * NO se corre: pedir primero el lunes 30/08 y después el lunes 23/08 deja los
  * dos pedidos como fueron elegidos (el one-sided check los apilaba en
  * septiembre).
+ *
+ * Semana consecutiva INMEDIATA (anchor === prevAnchor + 7): el bloque se
+ * planifica como semana COMPLETA del ancla sin corrimiento por feriado
+ * (planConsecutiveWeek) — el feriado cae dentro de vacaciones ya empezadas.
+ * La continuación por superposición corre DESPUÉS sobre ese plan limpio: si
+ * el previo se corrió por feriado y el ancla consecutivo cae dentro de su
+ * rango REAL (p.ej. ancla 08/02 corrido a 10..16 + ancla 15/02 → 17..23),
+ * la continuación existente sigue ajustando como siempre.
  */
 export function planVacationBlocks(anchors: string[], holidays: ReadonlySet<string>): VacationPlan[] {
   const plans: VacationPlan[] = []
   anchors.forEach((anchor, index) => {
-    const plan = planVacationBlock(anchor, holidays)
+    const consecutiveWeek = index > 0 && anchor === addDays(anchors[index - 1], 7)
+    const plan = consecutiveWeek ? planConsecutiveWeek(anchor) : planVacationBlock(anchor, holidays)
     const prev = plans[index - 1]
     // Un MISMO lunes repetido no es intención consecutiva: es la misma semana
     // (el check de block-overlap la rechaza, como siempre). La continuación
@@ -337,11 +371,15 @@ function validateSingleBlock(
 
   // 2. El inicio tiene que ser un lunes (ancla) o un día corrido por feriado.
   //    - Lunes ancla: siempre válido; si el lunes (o martes) es feriado el
-  //      plan se corre solo (VR-2) y se emite un warning de corrección.
-  //    - No-lunes: solo válido si ES el día corrido del plan del ancla.
+  //      plan se corre solo (VR-2) y se emite un warning de corrección — SOLO
+  //      si el plan FINAL quedó corrido (plan.correction): un bloque
+  //      consecutivo inmediato (semana completa del ancla) o una continuación
+  //      NO se corren aunque el lunes ancla sea feriado, y no avisan.
+  //    - No-lunes: solo válido si ES el día corrido del plan del ancla
+  //      (anchorPlan — la semana del ancla, independiente del plan final).
   const anchorPlan = planVacationBlock(mondayOf(input.startDate), holidays)
   if (isMonday(input.startDate)) {
-    if (anchorPlan.correction) {
+    if (plan.correction) {
       issues.push(
         blockIssue(
           index,
@@ -349,7 +387,7 @@ function validateSingleBlock(
           {
             code: "holiday-correction",
             message:
-              anchorPlan.correction.holidayDates.length > 1
+              plan.correction.holidayDates.length > 1
                 ? "El lunes y el martes son feriados: el bloque arranca el miércoles."
                 : "El lunes es feriado: el bloque arranca el martes.",
             severity: "warning",

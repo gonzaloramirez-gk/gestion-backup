@@ -37,7 +37,14 @@ import { getVacationUserConfig, upsertVacationUserConfig, type VacationUserConfi
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { getUserById, listSupervisorsByCelula } from "@/lib/db/repos/users"
 import { getHolidaysSet } from "@/lib/services/holidays"
-import { blocksNoticeIssue, blockConflictEnd, validateVacationRequest, type VacationBlockInput } from "@/lib/domain/vacations"
+import {
+  blocksNoticeIssue,
+  blockConflictEnd,
+  VACATION_REQUEST_DEADLINE_MESSAGE,
+  vacationRequestsOpen,
+  validateVacationRequest,
+  type VacationBlockInput,
+} from "@/lib/domain/vacations"
 import { todayISO } from "@/lib/domain/date"
 import { notifyVacationApproved, notifyVacationRejected, notifyVacationRequested } from "@/lib/services/notifications"
 
@@ -97,14 +104,42 @@ function holidayRange(blocks: VacationBlockInput[]): string {
 }
 
 /**
+ * Puerta de producción (flag manual, decisión del usuario): el pedido de
+ * vacaciones de los MIEMBROS queda deshabilitado en producción hasta que
+ * VACACIONES_HABILITADAS="true" (Vercel: editar la env var + redeploy abre
+ * el flujo sin tocar código). Fail-closed: en producción SIN la variable el
+ * pedido queda deshabilitado. Fuera de producción (dev/tests) siempre
+ * habilitado. Los supervisores y el PM NO pasan por esta puerta — solo el
+ * autoservicio de los miembros (requestVacation + planner de /mis-tareas).
+ */
+export function memberVacationsEnabled(): boolean {
+  if (process.env.NODE_ENV !== "production") return true
+  return process.env.VACACIONES_HABILITADAS?.trim().toLowerCase() === "true"
+}
+
+/**
  * Solicitud nueva multi-bloque. Cada `startDate` es el LUNES ANCLA que eligió
  * la persona; el rules engine aplica la corrección por feriado (VR-2) y el
  * repo persiste los planes corregidos (consecutivos o salteados).
+ *
+ * `opts.today` (ISO ART) es inyectable para tests: la puerta del plazo corre
+ * con esa fecha; el default es hoy en ART (todayISO), la misma fuente que el
+ * resto del dominio.
  */
 export async function requestVacation(
   personId: string,
   input: { memberId: string; blocks: VacationBlockInput[] },
+  opts?: { today?: string },
 ): Promise<VacationRequest> {
+  // Plazo de pedido (31/10/2026 inclusive, ART) — la puerta MÁS dura: corre
+  // ANTES que el gate de producción y que cualquier acceso a la DB (defensa
+  // server-side aunque la UI esté desactualizada).
+  if (!vacationRequestsOpen(opts?.today)) {
+    throw new Error(VACATION_REQUEST_DEADLINE_MESSAGE)
+  }
+  if (!memberVacationsEnabled()) {
+    throw new Error("El pedido de vacaciones está deshabilitado por ahora. Avisale a tu supervisor.")
+  }
   const member = await memberOfPerson(personId, input.memberId)
   if (!member) throw new Error("No estás vinculado a este miembro.")
 

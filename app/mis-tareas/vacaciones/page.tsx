@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { LuggageIcon } from "lucide-react";
+import { CalendarClockIcon, LuggageIcon } from "lucide-react";
 
 import { AppleCard } from "@/components/feature/card";
 import { VacationHowTo } from "@/components/feature/vacation-how-to";
@@ -13,8 +13,10 @@ import {
   listVacationsByCelula,
   listVacationsByMember,
   listMembersForPerson,
+  memberVacationsEnabled,
 } from "@/lib/services/vacations";
 import { todayISO } from "@/lib/domain/date";
+import { vacationRequestsOpen } from "@/lib/domain/vacations";
 
 export const metadata: Metadata = {
   title: "Vacaciones",
@@ -46,6 +48,25 @@ export default async function VacacionesPage() {
     (holiday) => holiday.date,
   );
   const today = todayISO();
+  // Plazo del autoservicio (31/10/2026 inclusive, ART) — tercera vía además
+  // del gate de producción: aunque VACACIONES_HABILITADAS esté on, pasado el
+  // deadline el miembro ya no puede pedir.
+  const deadlinePassed = !vacationRequestsOpen(today);
+
+  // Cartel fijo del boletín oficial: las fechas del año están sujetas a
+  // cambios hasta que se publique. Visible en TODOS los estados.
+  const bulletinBanner = (
+    <div className="flex items-start gap-3 rounded-xl bg-muted/40 p-4 ring-1 ring-foreground/5">
+      <CalendarClockIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <div>
+        <p className="text-sm font-medium text-foreground">Las vacaciones pueden cambiar</p>
+        <p className="mt-0.5 text-sm text-muted-foreground">
+          Todavía no está publicado el boletín oficial de vacaciones, así que las fechas
+          están sujetas a cambios.
+        </p>
+      </div>
+    </div>
+  );
 
   if (members.length === 0) {
     return (
@@ -59,6 +80,7 @@ export default async function VacacionesPage() {
             para que te vincule.
           </p>
         </header>
+        {bulletinBanner}
         <AppleCard className="gap-0">
           <div>
             <h4 className="text-sm font-semibold tracking-tight text-foreground">
@@ -133,6 +155,8 @@ export default async function VacacionesPage() {
         </div>
       </header>
 
+      {bulletinBanner}
+
       {sections.map(
         ({
           member,
@@ -165,17 +189,38 @@ export default async function VacacionesPage() {
               <div className="my-4 h-px bg-foreground/5" aria-hidden />
 
               <div>
-                <VacationPlanner
-                  memberId={member.id}
-                  memberName={member.displayName ?? member.name}
-                  cellName={member.celula ?? "sin nombre"}
-                  cellRequests={cellRequests}
-                  config={config}
-                  holidays={holidayDates}
-                  cellRanges={cellRanges}
-                  usedBlocks={usedBlocks}
-                  today={today}
-                />
+                {memberVacationsEnabled() && !deadlinePassed ? (
+                  <VacationPlanner
+                    memberId={member.id}
+                    memberName={member.displayName ?? member.name}
+                    cellName={member.celula ?? "sin nombre"}
+                    cellRequests={cellRequests}
+                    config={config}
+                    holidays={holidayDates}
+                    cellRanges={cellRanges}
+                    usedBlocks={usedBlocks}
+                    today={today}
+                  />
+                ) : deadlinePassed ? (
+                  <div className="space-y-3 rounded-xl bg-muted/40 p-4 ring-1 ring-foreground/5">
+                    <p className="text-sm font-medium text-foreground">
+                      El plazo para pedir vacaciones venció el 31 de octubre de 2026
+                    </p>
+                    <p className="text-sm text-muted-foreground">
+                      Si necesitás vacaciones, avisale a tu supervisor.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3 rounded-xl bg-muted/40 p-4 ring-1 ring-foreground/5">
+                    <p className="text-sm font-medium text-foreground">
+                      El pedido de vacaciones está deshabilitado por ahora
+                    </p>
+                    <p className="text-sm text-muted-foreground">
+                      El autoservicio se habilita cuando la empresa lo active. Si necesitás
+                      vacaciones, avisale a tu supervisor.
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div className="my-4 h-px bg-foreground/5" aria-hidden />

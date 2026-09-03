@@ -35,8 +35,10 @@ type Source = { kind: "celula" | "group"; value: string }
  * Asignación por día — switcher de célula/grupo (spec 3.x / design D7): el
  * selector ofrece optgroups "Células | Grupos"; al elegir un grupo se expande
  * su snapshot de miembros activos y se asigna por el flujo existente vía
- * `groupId` (idempotente, ON CONFLICT DO NOTHING). El dialog de grupo permite
- * crear/editar sin salir de la vista de asignación.
+ * `groupId` (idempotente, ON CONFLICT DO NOTHING). El service resuelve el
+ * grupo server-side y lo INTERSECA con la selección explícita (`personIds`
+ * vacío = grupo entero); desmarcar personas asigna solo a las tildadas.
+ * El dialog de grupo permite crear/editar sin salir de la vista de asignación.
  */
 export function DailyTaskAssign({
   tasks,
@@ -107,8 +109,9 @@ export function DailyTaskAssign({
   function run(label: string, overridePersonIds?: string[]) {
     startTransition(async () => {
       // Group mode: the service resolves the group's active members at assign
-      // time (design D10); per-person selection is ignored.
-      const personIds = effectiveSource.kind === "group" ? [] : (overridePersonIds ?? selected)
+      // time (design D10) and INTERSECTS them with the explicit selection
+      // (empty selection = whole group, same as "Asignar a todos").
+      const personIds = overridePersonIds ?? selected
       const result = await assignTasksAction({
         taskIds: selectedTaskIds,
         personIds,
@@ -299,7 +302,7 @@ export function DailyTaskAssign({
               <Button
                 type="button"
                 onClick={() => run("Asignadas")}
-                disabled={isPending || selectedTaskIds.length === 0 || (effectiveSource.kind === "celula" && selected.length === 0)}
+                disabled={isPending || selectedTaskIds.length === 0 || (effectiveSource.kind === "celula" && selected.length === 0) || (effectiveSource.kind === "group" && selected.length === 0)}
                 className="flex-1"
               >
                 {isPending ? (
@@ -307,7 +310,7 @@ export function DailyTaskAssign({
                 ) : (
                   <PlusIcon className="size-4" aria-hidden />
                 )}
-                {effectiveSource.kind === "group"
+                {effectiveSource.kind === "group" && selected.length === people.length
                   ? `Asignar ${selectedTaskIds.length} tarea(s) al grupo`
                   : `Asignar ${selectedTaskIds.length} tarea(s) a ${selected.length} persona(s)`}
               </Button>

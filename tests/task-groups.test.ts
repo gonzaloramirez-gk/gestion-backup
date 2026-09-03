@@ -400,6 +400,61 @@ describe("assignTasks with groupId (design D10)", () => {
     assert.equal((rows.rows[0] as unknown as { n: number }).n, 1)
   })
 
+  it("assigns only the explicitly selected subset when personIds are provided with groupId", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedPerson("maria.gomez", "Maria Gomez")
+    await seedPerson("pedro.lopez", "Pedro Lopez")
+    await seedMember("m1", "user-a", "juan.perez", "active")
+    await seedMember("m2", "user-a", "maria.gomez", "active")
+    await seedMember("m3", "user-a", "pedro.lopez", "active")
+    await db.execute({
+      sql: "INSERT INTO task_bank (id, title, link, scope, created_by, created_at, updated_at) VALUES (?, ?, ?, 'shared', ?, ?, ?)",
+      args: ["task-1", "Llamar clientes", "https://x", "user-a", new Date().toISOString(), new Date().toISOString()],
+    })
+    const group = await createGroupForUser("user-a", { name: "Mesa 1", personIds: ["juan.perez", "maria.gomez", "pedro.lopez"] })
+
+    const result = await assignTasks("user-a", { taskIds: ["task-1"], personIds: ["maria.gomez"], assignDate: "2026-08-25", groupId: group.id })
+
+    assert.deepEqual(result, { assigned: 1, skipped: 0 })
+    const rows = await db.execute({
+      sql: "SELECT person_id AS personId FROM task_assignments WHERE task_id = 'task-1' AND assign_date = '2026-08-25' ORDER BY person_id",
+    })
+    assert.deepEqual(
+      rows.rows.map((r) => (r as unknown as { personId: string }).personId),
+      ["maria.gomez"],
+    )
+  })
+
+  it("ignores selected ids that are not active group members", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedPerson("carlos.diaz", "Carlos Diaz")
+    await seedMember("m1", "user-a", "juan.perez", "active")
+    await seedMember("m2", "user-a", "carlos.diaz", "recess")
+    await db.execute({
+      sql: "INSERT INTO task_bank (id, title, link, scope, created_by, created_at, updated_at) VALUES (?, ?, ?, 'shared', ?, ?, ?)",
+      args: ["task-1", "Llamar clientes", "https://x", "user-a", new Date().toISOString(), new Date().toISOString()],
+    })
+    const group = await createGroupForUser("user-a", { name: "Mesa 1", personIds: ["juan.perez", "carlos.diaz"] })
+
+    const result = await assignTasks("user-a", {
+      taskIds: ["task-1"],
+      personIds: ["juan.perez", "carlos.diaz", "nadie.fantasma"],
+      assignDate: "2026-08-25",
+      groupId: group.id,
+    })
+
+    assert.deepEqual(result, { assigned: 1, skipped: 0 })
+    const rows = await db.execute({
+      sql: "SELECT person_id AS personId FROM task_assignments WHERE task_id = 'task-1' AND assign_date = '2026-08-25' ORDER BY person_id",
+    })
+    assert.deepEqual(
+      rows.rows.map((r) => (r as unknown as { personId: string }).personId),
+      ["juan.perez"],
+    )
+  })
+
   it("assigns by another owner's group — groups are shared for assignment", async () => {
     await seedUser("user-a", "alice")
     await seedUser("user-b", "bob")

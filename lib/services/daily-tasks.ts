@@ -99,8 +99,9 @@ export type AssignTasksInput = {
   assignDate: string
   /**
    * Assign via a saved group (design D10): when present, the group's ACTIVE
-   * personIds are resolved server-side at assign time and take priority
-   * over `personIds`. The assignment flow below stays untouched — the group
+   * personIds are resolved server-side at assign time and INTERSECTED with
+   * `personIds`. Empty `personIds` = whole group (back-compat with
+   * "Asignar a todos"). The assignment flow below stays untouched — the group
    * is just an alternative person source (snapshot, no group_id stored).
    */
   groupId?: string
@@ -108,8 +109,11 @@ export type AssignTasksInput = {
 
 export async function assignTasks(userId: string, input: AssignTasksInput): Promise<{ assigned: number; skipped: number }> {
   if (!isISODate(input.assignDate)) throw new Error("La fecha de asignación no es válida.")
-  const personIds = input.groupId ? await resolveGroupPersonIds(input.groupId) : input.personIds
-  const uniquePersonIds = [...new Set(personIds.filter(Boolean))]
+  const requestedIds = [...new Set(input.personIds.filter(Boolean))]
+  const resolvedIds = input.groupId ? await resolveGroupPersonIds(input.groupId) : requestedIds
+  const uniquePersonIds = input.groupId && requestedIds.length > 0
+    ? resolvedIds.filter((id) => requestedIds.includes(id))
+    : resolvedIds
   if (uniquePersonIds.length === 0) throw new Error("Elegí al menos una persona.")
   const uniqueTaskIds = [...new Set(input.taskIds.filter(Boolean))]
   if (uniqueTaskIds.length === 0) throw new Error("Elegí al menos una tarea.")

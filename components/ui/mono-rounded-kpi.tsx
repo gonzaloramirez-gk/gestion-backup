@@ -9,6 +9,8 @@
 import { useId } from "react"
 import { Area, AreaChart, ResponsiveContainer } from "recharts"
 
+import { cn } from "@/lib/utils"
+
 interface MonoRoundedKpiCardChartProps {
   label: string
   value: string
@@ -17,9 +19,11 @@ interface MonoRoundedKpiCardChartProps {
   data: number[]
   /** Color de la sparkline; default foreground del tema. */
   colors?: string[]
+  /** Tono del valor: danger → rojo semántico (alertas, p. ej. "En cero"). */
+  tone?: "default" | "danger"
 }
 
-export function MonoRoundedKpiCardChart({ label, value, hint, data, colors }: MonoRoundedKpiCardChartProps) {
+export function MonoRoundedKpiCardChart({ label, value, hint, data, colors, tone = "default" }: MonoRoundedKpiCardChartProps) {
   const stroke = colors?.[0] ?? "var(--foreground)"
   const gradientId = `${useId().replace(/:/g, "")}-mono-kpi-gradient`
   const points = data.map((v, i) => ({ i, v }))
@@ -30,7 +34,14 @@ export function MonoRoundedKpiCardChart({ label, value, hint, data, colors }: Mo
         <span className="truncate text-xs font-medium uppercase tracking-wider text-muted-foreground">{label}</span>
         {hint ? <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{hint}</span> : null}
       </div>
-      <div className="text-2xl font-bold tracking-tight tabular-nums text-foreground">{value}</div>
+      <div
+        className={cn(
+          "text-2xl font-bold tracking-tight tabular-nums",
+          tone === "danger" ? "text-destructive" : "text-foreground",
+        )}
+      >
+        {value}
+      </div>
       {points.length > 1 ? (
         <div className="h-12 w-full">
           <ResponsiveContainer width="100%" height="100%">

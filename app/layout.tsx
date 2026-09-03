@@ -78,7 +78,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               <main
                 id="main-content"
                 tabIndex={-1}
-                className={`mx-auto w-full ${role === "pm" ? "max-w-7xl" : "max-w-5xl"} flex-1 px-4 py-8 outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-6 lg:px-8`}
+                // Mismo ancho para ambos roles: las páginas de supervisor (p.ej.
+                // /seguimiento) usan layouts anchos y el 5xl las apretaba.
+                className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-6 lg:px-8"
               >
                 {children}
               </main>

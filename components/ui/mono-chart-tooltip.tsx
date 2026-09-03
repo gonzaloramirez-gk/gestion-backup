@@ -14,9 +14,14 @@ export type MonoTooltipContentProps = {
   active?: boolean
   payload?: ReadonlyArray<TooltipEntry>
   label?: string | number
+  /**
+   * Formatea el valor visible (p. ej. duraciones humanizadas en español).
+   * Default: el valor crudo como string.
+   */
+  formatValue?: (value: string | number, name: string | number | undefined) => string
 }
 
-export function MonoChartTooltipContent({ active, payload, label }: MonoTooltipContentProps) {
+export function MonoChartTooltipContent({ active, payload, label, formatValue }: MonoTooltipContentProps) {
   if (!active || !payload || payload.length === 0) return null
   return (
     <div className="rounded-xl border border-foreground/10 bg-background/95 px-3 py-2 text-xs shadow-lg backdrop-blur">
@@ -29,7 +34,11 @@ export function MonoChartTooltipContent({ active, payload, label }: MonoTooltipC
             <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: entry.color }} aria-hidden />
             {String(entry.name ?? "")}
             {": "}
-            <span className="font-medium tabular-nums text-foreground">{String(entry.value)}</span>
+            <span className="font-medium tabular-nums text-foreground">
+              {formatValue && entry.value !== undefined
+                ? formatValue(entry.value, entry.name)
+                : String(entry.value)}
+            </span>
           </p>
         ))}
       </div>

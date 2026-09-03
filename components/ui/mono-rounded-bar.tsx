@@ -5,7 +5,7 @@
  * Demo original editada: acepta `data` tipado y `colors?[]`; sin toggles de
  * layout ni data demo del sitio upstream.
  */
-import { CartesianGrid, Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
+import { CartesianGrid, Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 
 import { MONO_AXIS_TICK, MONO_GRID_STROKE, MonoChartTooltipContent } from "./mono-chart-tooltip"
 
@@ -15,15 +15,34 @@ interface MonoRoundedBarChartProps {
   data: MonoBarPoint[]
   /** Color de las barras; default foreground del tema. */
   colors?: string[]
+  /**
+   * Color por punto (en orden): pinta cada barra con su propio color vía
+   * `<Cell>` (mismo patrón que mono-rounded-donut). Opcional — si un punto
+   * no tiene color usa `colors[0]`. Sirve para destacar un extremo del
+   * ranking (p.ej. el peor en rojo/ámbar) sin romper la API actual.
+   */
+  pointColors?: string[]
   height?: number
   /**
    * Orientación: columnas verticales (default) o barras horizontales —
    * útil para rankings con labels largos (p.ej. títulos de iniciativa).
    */
   layout?: "vertical" | "horizontal"
+  /** Nombre de la serie visible en el tooltip (default "Valor"). */
+  seriesName?: string
+  /** Formatea el valor del tooltip (p. ej. duraciones humanizadas). */
+  formatTooltipValue?: (value: string | number) => string
 }
 
-export function MonoRoundedBarChart({ data, colors, height = 220, layout = "vertical" }: MonoRoundedBarChartProps) {
+export function MonoRoundedBarChart({
+  data,
+  colors,
+  pointColors,
+  height = 220,
+  layout = "vertical",
+  seriesName = "Valor",
+  formatTooltipValue,
+}: MonoRoundedBarChartProps) {
   const fill = colors?.[0] ?? "var(--foreground)"
   const horizontal = layout === "horizontal"
 
@@ -57,16 +76,25 @@ export function MonoRoundedBarChart({ data, colors, height = 220, layout = "vert
             <YAxis allowDecimals={false} tickLine={false} axisLine={false} tick={MONO_AXIS_TICK} />
           </>
         )}
-        <Tooltip content={<MonoChartTooltipContent />} cursor={{ fill: "var(--foreground)", opacity: 0.04 }} />
+        <Tooltip
+          content={<MonoChartTooltipContent formatValue={formatTooltipValue ? (value) => formatTooltipValue(value) : undefined} />}
+          cursor={{ fill: "var(--foreground)", opacity: 0.04 }}
+        />
         <Bar
           dataKey="value"
-          name="Valor"
+          name={seriesName}
           fill={fill}
           radius={[8, 8, 8, 8]}
           barSize={horizontal ? 13 : 16}
           isAnimationActive
           animationDuration={800}
-        />
+        >
+          {pointColors
+            ? data.map((point, index) => (
+                <Cell key={`${point.label}-${index}`} fill={pointColors[index] ?? fill} />
+              ))
+            : null}
+        </Bar>
       </BarChart>
     </ResponsiveContainer>
   )

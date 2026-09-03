@@ -1,0 +1,320 @@
+"use client"
+
+/**
+ * Timeline del día por miembro (visual de /seguimiento): barra trabajo
+ * (verde) vs baches (severidad muted/ámbar/rojo) con tooltip flotante y cards
+ * cronológicas por bache. El almuerzo (ventana 12:55–14:05 ART) se pinta con
+ * el color chart-5 (amarillo, mismo lenguaje que analytics) y label
+ * "Almuerzo" — no es bache, no suma a los totales.
+ *
+ * Adapta el patrón de `task-sheet-detail.tsx` (header fecha + chip % activo +
+ * "Xh Ym libres · N pausas", barra h-6 con segmentos absolutos, tooltip
+ * clamped, eje inicio→fin, hover sincronizado barra ↔ cards) a los datos de
+ * `buildDayTimeline` — cobertura dinámica, sin jornada hardcodeada. El merge
+ * de trabajos < 2 min es SOLO visual (no toca datos).
+ *
+ * `compact` (vista principal "Día en línea"): solo barra + eje + chips de
+ * estado, sin la fecha ni las cards por bache — las cards viven en el
+ * drill-down (member-dialog).
+ */
+import { useMemo, useState } from "react"
+import { ClockIcon, TrendingUpIcon } from "lucide-react"
+
+import { cn } from "@/lib/utils"
+import type { DayTimeline, DayTimelineSeverity } from "@/lib/domain/seguimiento"
+import { formatArgTime, formatDuration } from "./format"
+
+/** Mismo umbral que task-sheet-detail: trabajos a < 2 min se dibujan juntos. */
+const TIMELINE_MERGE_THRESHOLD_SEC = 2 * 60
+
+const GAP_META: Record<DayTimelineSeverity, { label: string; bg: string; text: string; bar: string }> = {
+  micro: {
+    label: "Pausa corta",
+    bg: "bg-muted/40",
+    text: "text-muted-foreground",
+    bar: "bg-muted-foreground/40",
+  },
+  descanso: {
+    label: "Descanso",
+    bg: "bg-amber-500/10",
+    text: "text-amber-700 dark:text-amber-300",
+    bar: "bg-amber-500/70 dark:bg-amber-400/70",
+  },
+  "descanso-largo": {
+    label: "Descanso largo",
+    bg: "bg-red-500/10",
+    text: "text-red-700 dark:text-red-300",
+    bar: "bg-red-500/70 dark:bg-red-400/70",
+  },
+}
+
+function activeTone(pct: number): string {
+  if (pct >= 80) return "bg-green-500/10 text-green-700 dark:text-green-300"
+  if (pct >= 50) return "bg-amber-500/10 text-amber-700 dark:text-amber-300"
+  return "bg-red-500/10 text-red-700 dark:text-red-300"
+}
+
+/** "2026-08-12" → "12 de ago" (fecha local, sin parsing UTC). */
+function shortDayLabel(artDate: string): string {
+  const [y, m, d] = artDate.split("-").map(Number)
+  if (!y || !m || !d) return artDate
+  return new Date(y, m - 1, d).toLocaleDateString("es-AR", { day: "numeric", month: "short" })
+}
+
+type BarSegment = {
+  left: number
+  width: number
+  center: number
+  tooltip: string
+  kind: "work" | "gap" | "lunch"
+  /** Clave de hover sync barra ↔ cards (gaps). El almuerzo no tiene cards. */
+  gapKey: string | null
+  severity: DayTimelineSeverity | null
+}
+
+/** El almuerzo se dibuja en GRIS (muted): rellena el hueco sin parecer bache. */
+const LUNCH_BAR = "bg-muted-foreground/25"
+
+export function MemberTimeline({
+  timeline,
+  artDate,
+  compact = false,
+}: {
+  timeline: DayTimeline
+  artDate: string
+  /** Compacto (vista principal): sin fecha ni cards de baches. */
+  compact?: boolean
+}) {
+  const [tip, setTip] = useState<{ text: string; leftPct: number } | null>(null)
+  const [highlightedGap, setHighlightedGap] = useState<string | null>(null)
+
+  const segments = useMemo<BarSegment[]>(() => {
+    if (!timeline.coverage) return []
+    const start = new Date(timeline.coverage.startIso).getTime()
+    const end = new Date(timeline.coverage.endIso).getTime()
+    const span = end - start
+    if (!Number.isFinite(span) || span <= 0) return []
+    const place = (fromMs: number, toMs: number): { left: number; width: number; center: number } => {
+      const left = Math.max(0, Math.min(100, ((fromMs - start) / span) * 100))
+      const width = Math.max(0, Math.min(100 - left, ((toMs - fromMs) / span) * 100))
+      return { left, width, center: left + width / 2 }
+    }
+
+    const points = timeline.intervals
+      .map((interval) => ({
+        startMs: new Date(interval.startIso).getTime(),
+        endMs: new Date(interval.endIso).getTime(),
+        endIso: interval.endIso,
+        startIso: interval.startIso,
+      }))
+      .filter((p) => Number.isFinite(p.startMs) && Number.isFinite(p.endMs))
+      .sort((a, b) => a.startMs - b.startMs)
+
+    // Bloques de trabajo fusionados (< 2 min) para el dibujo.
+    const merged: Array<{ startMs: number; endMs: number; count: number }> = []
+    for (const point of points) {
+      const last = merged[merged.length - 1]
+      if (last && (point.startMs - last.endMs) / 1000 < TIMELINE_MERGE_THRESHOLD_SEC) {
+        last.endMs = Math.max(last.endMs, point.endMs)
+        last.count += 1
+      } else {
+        merged.push({ startMs: point.startMs, endMs: point.endMs, count: 1 })
+      }
+    }
+
+    const result: BarSegment[] = []
+    for (const block of merged) {
+      const { left, width, center } = place(block.startMs, block.endMs)
+      if (width <= 0.5) continue
+      result.push({
+        left,
+        width,
+        center,
+        tooltip: `${formatArgTime(new Date(block.startMs).toISOString())} → ${formatArgTime(new Date(block.endMs).toISOString())} · ${block.count} tarea${block.count === 1 ? "" : "s"}`,
+        kind: "work",
+        gapKey: null,
+        severity: null,
+      })
+    }
+    for (const gap of timeline.gaps) {
+      const fromMs = new Date(gap.fromIso).getTime()
+      const toMs = new Date(gap.toIso).getTime()
+      if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) continue
+      const { left, width, center } = place(fromMs, toMs)
+      if (width <= 0.5) continue
+      result.push({
+        left,
+        width,
+        center,
+        tooltip: `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)}`,
+        kind: "gap",
+        gapKey: `${gap.fromIso}|${gap.toIso}`,
+        severity: gap.severity,
+      })
+    }
+    // El almuerzo (12:55–14:05 ART) se dibuja en GRIS: rellena el hueco de
+    // la barra sin parecer bache (no cuenta en el cómputo). Sin cards — solo
+    // el tramo visual con su tooltip.
+    for (const lunch of timeline.lunchWindows) {
+      const fromMs = new Date(lunch.fromIso).getTime()
+      const toMs = new Date(lunch.toIso).getTime()
+      if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) continue
+      const { left, width, center } = place(fromMs, toMs)
+      if (width <= 0.5) continue
+      result.push({
+        left,
+        width,
+        center,
+        tooltip: `Almuerzo · ${formatDuration(lunch.seconds)}`,
+        kind: "lunch",
+        gapKey: null,
+        severity: null,
+      })
+    }
+    result.sort((a, b) => a.left - b.left)
+    return result
+  }, [timeline])
+
+  if (!timeline.coverage) {
+    return <p className="py-2 text-sm text-muted-foreground">Sin entregas este día.</p>
+  }
+
+  const { activePct, gapSeconds } = timeline.totals
+  const pauseCount = timeline.gaps.length
+
+  return (
+    <div>
+      {/* Header: fecha + % activo + tiempo libre y pausas */}
+      <div className={cn("flex flex-wrap items-baseline justify-between gap-2", compact && "justify-end")}>
+        {!compact ? <p className="text-sm font-semibold text-foreground">{shortDayLabel(artDate)}</p> : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={cn(
+              "inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums",
+              activeTone(activePct),
+            )}
+          >
+            <TrendingUpIcon className="size-3" aria-hidden />
+            {activePct}% activo
+          </span>
+          <span className="text-xs tabular-nums text-muted-foreground">
+            {formatDuration(gapSeconds)} libres · {pauseCount} pausa{pauseCount === 1 ? "" : "s"}
+          </span>
+        </div>
+      </div>
+
+      {/* Barra del día: trabajo + baches con tooltip flotante */}
+      {segments.length > 0 ? (
+        <>
+          <div className="relative mt-2 h-6 w-full">
+            {tip ? (
+              <span
+                className="pointer-events-none absolute -top-7 z-20 -translate-x-1/2 rounded-md bg-foreground px-2 py-1 text-[10px] font-medium whitespace-nowrap text-background shadow-md"
+                style={{ left: `${Math.min(97, Math.max(3, tip.leftPct))}%` }}
+                role="tooltip"
+              >
+                {tip.text}
+              </span>
+            ) : null}
+            {segments
+              .filter((s) => s.kind === "work")
+              .map((s, i) => (
+                <span
+                  key={`work-${i}`}
+                  className="absolute inset-y-0"
+                  style={{ left: `${s.left}%`, width: `${s.width}%` }}
+                  onMouseEnter={() => setTip({ text: s.tooltip, leftPct: s.center })}
+                  onMouseLeave={() => setTip(null)}
+                >
+                  <span className="absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full bg-green-500/60 dark:bg-green-400/60" />
+                </span>
+              ))}
+            {segments
+              .filter((s) => s.kind === "gap")
+              .map((s, i) => (
+                <span
+                  key={`gap-${i}`}
+                  className="absolute inset-y-0"
+                  style={{ left: `${s.left}%`, width: `${s.width}%` }}
+                  onMouseEnter={() => {
+                    if (s.gapKey) setHighlightedGap(s.gapKey)
+                    setTip({ text: s.tooltip, leftPct: s.center })
+                  }}
+                  onMouseLeave={() => {
+                    setHighlightedGap(null)
+                    setTip(null)
+                  }}
+                >
+                  <span
+                    className={cn(
+                      "absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full",
+                      GAP_META[s.severity ?? "micro"].bar,
+                    )}
+                  />
+                </span>
+              ))}
+            {segments
+              .filter((s) => s.kind === "lunch")
+              .map((s, i) => (
+                <span
+                  key={`lunch-${i}`}
+                  className="absolute inset-y-0"
+                  style={{ left: `${s.left}%`, width: `${s.width}%` }}
+                  onMouseEnter={() => setTip({ text: s.tooltip, leftPct: s.center })}
+                  onMouseLeave={() => setTip(null)}
+                >
+                  <span
+                    className={cn(
+                      "absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full",
+                      LUNCH_BAR,
+                    )}
+                  />
+                </span>
+              ))}
+          </div>
+          <div className="mt-1 flex justify-between text-[10px] tabular-nums text-muted-foreground">
+            <span>{formatArgTime(timeline.coverage.startIso)}</span>
+            <span>{formatArgTime(timeline.coverage.endIso)}</span>
+          </div>
+        </>
+      ) : (
+        <div className="relative mt-2 h-3 w-full overflow-hidden rounded-full bg-green-500/40 dark:bg-green-400/40" />
+      )}
+
+      {/* Cards cronológicas por bache, sincronizadas con la barra (solo
+          drill-down). El almuerzo no tiene card: queda como tramo gris. */}
+      {!compact && timeline.gaps.length > 0 ? (
+        <div className="mt-3 space-y-1.5">
+          {timeline.gaps.map((gap) => {
+            const meta = GAP_META[gap.severity]
+            const gapKey = `${gap.fromIso}|${gap.toIso}`
+            const highlighted = highlightedGap === gapKey
+            return (
+              <div
+                key={gapKey}
+                onMouseEnter={() => setHighlightedGap(gapKey)}
+                onMouseLeave={() => setHighlightedGap(null)}
+                className={cn(
+                  "flex items-center gap-3 rounded-lg px-3 py-2 transition-all",
+                  meta.bg,
+                  highlighted && "ring-2 ring-foreground/40",
+                )}
+              >
+                <ClockIcon className={cn("size-3.5 shrink-0", meta.text)} aria-hidden />
+                <span className="text-sm font-medium tabular-nums text-foreground">
+                  {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)}
+                </span>
+                <span className={cn("ml-auto text-sm font-semibold tabular-nums", meta.text)}>
+                  {formatDuration(gap.seconds)}
+                </span>
+                <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", meta.bg, meta.text)}>
+                  {meta.label}
+                </span>
+              </div>
+            )
+          })}
+        </div>
+      ) : null}
+    </div>
+  )
+}

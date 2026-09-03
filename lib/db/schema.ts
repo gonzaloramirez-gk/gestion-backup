@@ -439,3 +439,33 @@ export type SupervisorVacationConfigRow = {
   updated_by: string
   updated_at: string
 }
+
+/** Catálogo de iniciativas de seguimiento (migration 049) — una fila por schema_id. */
+export type InitiativeRow = {
+  schema_id: string
+  name: string
+  team_owner: string | null
+  bu: string | null
+  track: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** Entrega de tarea de iniciativa (migrations 050/052) — una fila por ENTREGA: PK compuesta (schema_id, event_id) porque el event_id de la RPC es único por iniciativa, no global. */
+export type InitiativeDeliveryRow = {
+  event_id: number
+  schema_id: string
+  task_id: string
+  rpc_user_id: string | null
+  rpc_username: string
+  rpc_full_name: string | null
+  task_type: string | null
+  submitted_at: string
+  art_date: string
+  duration_seconds: number
+  attempt_number: number
+  team_owner: string | null
+  bu: string | null
+  track: string | null
+  activity: string | null
+}

@@ -6,6 +6,7 @@ import {
 } from "lucide-react"
 
 import { AppleCard, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
+import { FocosHoyCard } from "@/components/feature/focos-hoy"
 import { MemberTrendRow } from "@/components/feature/member-trend-row"
 import { MetricCard } from "@/components/feature/metric-card"
 import { QuickAttendance } from "@/components/feature/quick-attendance"
@@ -98,6 +99,8 @@ export default async function DashboardPage() {
           href="/goals"
         />
       </div>
+
+      {user?.role === "supervisor" ? <FocosHoyCard userId={userId} /> : null}
 
       <AppleCard>
         <AppleCardHeader>

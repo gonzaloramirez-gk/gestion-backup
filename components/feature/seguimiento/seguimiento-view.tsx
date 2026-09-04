@@ -716,10 +716,9 @@ export type SeguimientoRangeReportProps = {
 }
 
 /**
- * Reporte de RANGO: resumen agregado (KPIs + tabla por miembro sobre todo
- * el rango) + UNA sección diaria por día con movimiento, reutilizando
+ * Reporte de RANGO: UNA sección diaria por día con movimiento, reutilizando
  * SeguimientoReport (mismos KPIs, timelines, gráficos y bucket sin vincular
- * por día, con su drill-down). Sin timeline mergeada del rango.
+ * por día, con su drill-down). Sin tabla agregada ni timeline mergeada.
  */
 export function SeguimientoRangeReport({
   range,
@@ -740,103 +739,8 @@ export function SeguimientoRangeReport({
     )
   }
 
-  const isOwn = celula !== null && celula === ownCelula
-  const celulaLabel = celula === null ? "Mi equipo" : isOwn ? "Mi célula" : celula
-
-  const totalTareas = range.ranked.reduce((acc, r) => acc + r.stats.tareas, 0)
-  const weightedAvg =
-    totalTareas === 0
-      ? null
-      : range.ranked.reduce((acc, r) => acc + (r.stats.promedio ?? 0) * r.stats.tareas, 0) / totalTareas
-  const totalBaches = range.ranked.reduce((acc, r) => acc + r.stats.baches, 0)
-
-  const kpis = [
-    { label: "Tareas en el rango", value: String(totalTareas), hint: celulaLabel.toLowerCase(), tone: "default" as const },
-    { label: "Tiempo promedio", value: formatDuration(weightedAvg), hint: "por tarea", tone: "default" as const },
-    { label: "Bache total", value: formatDuration(totalBaches), hint: "sin entregas", tone: "default" as const },
-    {
-      label: "Días con movimiento",
-      value: String(range.days.length),
-      hint: "en el rango",
-      tone: "default" as const,
-    },
-  ]
-
   return (
     <div className="space-y-6">
-      {/* Resumen agregado del rango: tareas/promedio/baches sumados por
-          miembro en todo el rango (baches intradía, sin overnights). */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {kpis.map((kpi) => (
-          <Card key={kpi.label} size="sm">
-            <CardContent>
-              <MonoRoundedKpiCardChart
-                label={kpi.label}
-                value={kpi.value}
-                hint={kpi.hint}
-                data={[]}
-                tone={kpi.tone}
-              />
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-
-      <AppleCard className="flex flex-col overflow-hidden">
-        <AppleCardHeader>
-          <div>
-            <AppleCardTitle>Miembros en el rango</AppleCardTitle>
-            <AppleCardDescription>
-              Agregado de todo el rango — el detalle por día está abajo, con sus timelines.
-            </AppleCardDescription>
-          </div>
-        </AppleCardHeader>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-left text-xs text-muted-foreground">
-                <th className="py-2 pr-3 font-medium">Miembro</th>
-                <th className="py-2 pr-3 text-right font-medium">Tareas</th>
-                <th className="py-2 pr-3 text-right font-medium">Prom.</th>
-                <th className="hidden py-2 pr-3 text-right font-medium md:table-cell">Bache total</th>
-                <th className="hidden py-2 pr-3 text-right font-medium sm:table-cell">Última entrega</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-foreground/5">
-              {range.ranked.map((row) => {
-                const flags = memberFlags(row.stats)
-                const needsAttention = flags.length > 0
-                return (
-                  <tr key={row.key}>
-                    <td className="py-2.5 pr-3 font-medium text-foreground">{row.stats.displayName}</td>
-                    <td className="py-2.5 pr-3 text-right tabular-nums">{row.stats.tareas}</td>
-                    <td
-                      className={cn(
-                        "py-2.5 pr-3 text-right tabular-nums",
-                        needsAttention ? "font-semibold text-destructive" : "text-foreground",
-                      )}
-                    >
-                      {formatDuration(row.stats.promedio)}
-                    </td>
-                    <td
-                      className={cn(
-                        "hidden py-2.5 pr-3 text-right tabular-nums md:table-cell",
-                        needsAttention ? "font-semibold text-destructive" : "text-foreground",
-                      )}
-                    >
-                      {formatDuration(row.stats.baches)}
-                    </td>
-                    <td className="hidden py-2.5 pr-3 text-right tabular-nums sm:table-cell">
-                      {formatArgTime(row.stats.ultima)}
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
-      </AppleCard>
-
       {/* Un día por sección, reutilizando la vista diaria completa (KPIs,
           Día en línea, Focos, gráficos, bucket sin vincular con su vínculo
           y drill-down del día). */}

@@ -407,20 +407,21 @@ export default async function SeguimientoPage({ searchParams }: Props) {
       .sort((a, b) => (b.goal.endDate ?? "").localeCompare(a.goal.endDate ?? ""))
   }
 
-  // Targets del vínculo manual ("Sin vincular" → select): usuarios de LA
-  // CÉLULA actual (misma fuente que las pills de célula dependientes:
-  // globalMembers filtrado por la célula seleccionada), deduplicados por
-  // persona y ordenados por nombre. Sin personId no hay a quién vincular.
+  // Targets del vínculo manual ("Sin vincular" → combo): TODOS los
+  // miembros de TODAS las células (globalMembers sin filtrar por célula),
+  // deduplicados por persona y ordenados por nombre. Sin personId no hay a
+  // quién vincular.
   const linkTargets = (() => {
-    if (!celula) return [] as Array<{ personId: string; displayName: string }>
-    const byPerson = new Map<string, string>()
+    const byPerson = new Map<string, { displayName: string; celula: string | null }>()
     for (const member of globalMembers) {
-      if (member.celula !== celula || !member.personId) continue
+      if (!member.personId) continue
       const displayName = member.displayName ?? member.name
-      if (!byPerson.has(member.personId)) byPerson.set(member.personId, displayName)
+      if (!byPerson.has(member.personId)) {
+        byPerson.set(member.personId, { displayName, celula: member.celula ?? null })
+      }
     }
     return [...byPerson.entries()]
-      .map(([personId, displayName]) => ({ personId, displayName }))
+      .map(([personId, info]) => ({ personId, displayName: info.displayName, celula: info.celula }))
       .sort((a, b) => a.displayName.localeCompare(b.displayName, "es"))
   })()
 

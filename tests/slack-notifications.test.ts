@@ -148,11 +148,11 @@ describe("message delivery", () => {
 
     assert.equal(
       buildAssignmentMessage("Juan Pérez", 1),
-      "¡Hola Juan Pérez! 🙌 Tenés 1 tarea nueva asignada en Gestión. Entrá acá: <https://tracker-gk.vercel.app|tracker-gk.vercel.app>",
+      "¡Hola Juan Pérez! 🙌 Tenés 1 tarea nueva asignada en Gestión. La podes ver desde aca: <https://tracker-gk.vercel.app/mis-tareas>",
     )
     assert.equal(
       buildAssignmentMessage("María Gómez", 3),
-      "¡Hola María Gómez! 🙌 Tenés 3 tareas nuevas asignadas en Gestión. Entrá acá: <https://tracker-gk.vercel.app|tracker-gk.vercel.app>",
+      "¡Hola María Gómez! 🙌 Tenés 3 tareas nuevas asignadas en Gestión. La podes ver desde aca: <https://tracker-gk.vercel.app/mis-tareas>",
     )
     const texts = postBodies().map((b) => (b as { text: string }).text)
     assert.ok(texts.some((t) => t.includes("¡Hola Juan Pérez! 🙌 Tenés 1 tarea nueva asignada en Gestión.")))
@@ -188,7 +188,7 @@ describe("message delivery", () => {
     const body = JSON.parse(String(post.init.body)) as { channel: string; text: string; mrkdwn: boolean }
     assert.equal(body.channel, "U123")
     assert.equal(body.mrkdwn, true)
-    assert.ok(body.text.includes("tracker-gk.vercel.app"))
+    assert.ok(body.text.includes("tracker-gk.vercel.app/mis-tareas"))
   })
 })
 

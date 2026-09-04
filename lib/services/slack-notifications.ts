@@ -45,7 +45,7 @@ export function isAfterTenAm(now: Date = new Date()): boolean {
  */
 export function buildAssignmentMessage(personName: string, count: number): string {
   const noun = count === 1 ? "1 tarea nueva asignada" : `${count} tareas nuevas asignadas`
-  return `¡Hola ${personName}! 🙌 Tenés ${noun} en Gestión. Entrá acá: <https://tracker-gk.vercel.app|tracker-gk.vercel.app>`
+  return `¡Hola ${personName}! 🙌 Tenés ${noun} en Gestión. La podes ver desde aca: <https://tracker-gk.vercel.app/mis-tareas>`
 }
 
 export type NotifyAssignedTasksOptions = {

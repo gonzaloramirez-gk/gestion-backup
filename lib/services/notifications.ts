@@ -60,18 +60,19 @@ export type NotificationInput = {
 /**
  * Contrato de canal — habilita Fase 2 (web push): un `pushChannel`
  * implementa `deliver` y se agrega al array de `notify`; los detectores
- * quedan intactos.
+ * quedan intactos. Devuelve las filas NUEVAS que materializó (0 si la señal
+ * ya existía: el INSERT es idempotente).
  */
 export type NotificationChannel = {
-  deliver(input: NotificationInput): Promise<void>
+  deliver(input: NotificationInput): Promise<number>
 }
 
 /** Canal in-app: persiste UNA fila en `notifications` (INSERT idempotente). */
 export const inAppChannel: NotificationChannel = {
   async deliver(input) {
     const target = input.targets[0]
-    if (!target) return
-    await insertIdempotent({
+    if (!target) return 0
+    return insertIdempotent({
       recipientUserId: "userId" in target ? target.userId : null,
       recipientRole: "role" in target ? target.role : null,
       type: input.type,
@@ -85,18 +86,20 @@ export const inAppChannel: NotificationChannel = {
 /**
  * Punto de entrada único de entrega. Materializa UNA fila por target con el
  * uniqueKey sufijado por audiencia y lo pasa por cada canal (default:
- * in-app). Flag apagado → no-op (cero escrituras).
+ * in-app). Flag apagado → no-op (cero escrituras). Devuelve las filas NUEVAS
+ * totales (0 en re-corridas idempotentes).
  */
 export async function notify(
   input: NotificationInput,
   channels: NotificationChannel[] = [inAppChannel],
-): Promise<void> {
-  if (!notificationsEnabled()) return
+): Promise<number> {
+  if (!notificationsEnabled()) return 0
 
   // Célula declarada en la señal (para el scoping por célula del destinatario
   // por rol). null para org-wide (unmatched, re-link).
   const celula = typeof input.metadata?.celula === "string" ? input.metadata.celula : null
 
+  let created = 0
   for (const target of input.targets) {
     // Aplicar prefs de userId targets: si el usuario desactivó este tipo en
     // esta célula, no se materializa su fila individual. Los targets por ROL
@@ -114,9 +117,10 @@ export async function notify(
       targets: [target],
     }
     for (const channel of channels) {
-      await channel.deliver(perAudience)
+      created += await channel.deliver(perAudience)
     }
   }
+  return created
 }
 
 // ---------------------------------------------------------------------------

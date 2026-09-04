@@ -292,6 +292,25 @@ export async function listSheetRowsByDates(taskId: string, dates: string[]): Pro
   return rows.map(toSheetRow)
 }
 
+/**
+ * Filas de planilla de VARIOS miembros en UNA fecha, de TODAS las tareas
+ * (cross-task en una sola query — sin N+1 por tarea). La usa el detector de
+ * baches Supabase para consultar la cobertura Sheets del miembro+día: si la
+ * persona trabajaba en una planilla durante el hueco, es cambio de
+ * iniciativa, no bache. El JOIN entre fuentes es members.id (la planilla
+ * keyea directo por member_id; Supabase llega vía person_id — ver
+ * detectSupabaseLongGaps).
+ */
+export async function listSheetRowsByMembersAndDate(memberIds: string[], date: string): Promise<TaskSheetRow[]> {
+  if (memberIds.length === 0) return []
+  const placeholders = memberIds.map(() => "?").join(",")
+  const rows = await query<TaskSheetRowRow>(
+    `SELECT * FROM task_sheet_rows WHERE date = ? AND member_id IN (${placeholders}) ORDER BY member_id ASC, sort_order ASC`,
+    [date, ...memberIds],
+  )
+  return rows.map(toSheetRow)
+}
+
 // ---------------------------------------------------------------------------
 // Daily stats
 // ---------------------------------------------------------------------------

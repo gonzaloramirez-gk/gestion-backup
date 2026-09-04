@@ -133,11 +133,19 @@ type TaskSheetDetailProps = {
   /** Mostrar el selector de células (chips) arriba del detalle. */
   showCelulaFilter?: boolean
   /**
-   * Día padre YYYY-MM-DD (modo embebido /seguimiento): default inicial del
-   * rango embebido (Hoy = ese día; semana/mes anclados a ese día). El rango
-   * embebido puede expandirse sin tocar los filtros del padre.
+   * Día padre YYYY-MM-DD (modo embebido /seguimiento, legacy ?fecha=):
+   * default inicial del rango embebido (Hoy = ese día; semana/mes anclados
+   * a ese día). El rango embebido puede expandirse sin tocar los filtros
+   * del padre.
    */
   fecha?: string
+  /**
+   * Rango padre YYYY-MM-DD (modo embebido /seguimiento, ?desde=/¿hasta=):
+   * el custom defaultea al rango completo y los presets se anclan al fin.
+   * Prevalece sobre `fecha` cuando viene (el padre siempre manda el rango).
+   */
+  desde?: string
+  hasta?: string
   /**
    * Célula padre (modo embebido /seguimiento): filtra miembros sin UI
    * propia — la mandan las pills dependientes vía ?celula=.
@@ -339,7 +347,7 @@ function buildTimeline(
   return segments
 }
 
-export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, taskWindows, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false, fecha, celula, hideOwnFilters = false, subtitle }: TaskSheetDetailProps) {
+export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, taskWindows, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false, fecha, desde, hasta, celula, hideOwnFilters = false, subtitle }: TaskSheetDetailProps) {
   const embedded = hideOwnFilters === true
   const [period, setPeriod] = useState<PeriodId>("daily")
   const [isSyncing, startSync] = useTransition()
@@ -390,15 +398,18 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   // los maps ya cargados desde la BD local (getTaskSheetView unscoped =
   // listStatsAllTime + listAllSheetRows). Sin sync (sin syncTaskSheetAction,
   // sin revalidatePath, sin router.refresh): cambiar fechas solo re-filtra en
-  // memoria. El día padre ?fecha= es el default inicial (Hoy = ese día,
-  // semana/mes anclados a ese día); expandir el rango nunca toca los filtros
-  // del padre. Scoped a esta task vía props (el padre ya filtra por ?schema=).
-  const parentDay = fecha ?? todayISO()
-  const [embeddedPeriod, setEmbeddedPeriod] = useState<PeriodId>("daily")
-  const [embeddedStartInput, setEmbeddedStartInput] = useState(parentDay)
-  const [embeddedEndInput, setEmbeddedEndInput] = useState(parentDay)
-  const [debouncedEmbeddedStart, setDebouncedEmbeddedStart] = useState(parentDay)
-  const [debouncedEmbeddedEnd, setDebouncedEmbeddedEnd] = useState(parentDay)
+  // memoria. El rango padre ?desde=/¿hasta= es el default inicial (custom =
+  // el rango completo; Hoy/semana/mes anclados al fin); expandir el rango
+  // nunca toca los filtros del padre. Scoped a esta task vía props (el padre
+  // ya filtra por ?schema=).
+  const parentStart = desde ?? fecha ?? todayISO()
+  const parentEnd = hasta ?? fecha ?? todayISO()
+  const parentDay = parentEnd
+  const [embeddedPeriod, setEmbeddedPeriod] = useState<PeriodId>(parentStart !== parentEnd ? "custom" : "daily")
+  const [embeddedStartInput, setEmbeddedStartInput] = useState(parentStart)
+  const [embeddedEndInput, setEmbeddedEndInput] = useState(parentEnd)
+  const [debouncedEmbeddedStart, setDebouncedEmbeddedStart] = useState(parentStart)
+  const [debouncedEmbeddedEnd, setDebouncedEmbeddedEnd] = useState(parentEnd)
 
   // Debounce ~400ms de los inputs custom: evita re-filtrar en cada tecla.
   useEffect(() => {

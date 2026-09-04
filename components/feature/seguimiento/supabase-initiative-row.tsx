@@ -3,7 +3,7 @@
 /**
  * Fila gemela de TaskItem para iniciativas Supabase en /seguimiento:
  * mismo <li> (rounded-2xl bg-muted/40 px-4 py-3), mismo título y meta de
- * estado (tareas hoy · última entrega) en lugar de la meta de planilla.
+ * estado (tareas del período · última entrega) en lugar de la meta de planilla.
  * Los chips de fuente son opcionales (la vista unificada muestra UN solo
  * badge junto a la config seleccionada, no por fila).
  *
@@ -30,6 +30,8 @@ export type SupabaseInitiativeRowProps = {
   href: string
   /** Tareas únicas del día (misma dedupe que el reporte). */
   tareasHoy: number
+  /** Etiqueta del período ("hoy" por defecto; el padre pasa "en el rango" si desde≠hasta). */
+  periodoLabel?: string
   ultimaIso: string | null
   /** team_owner · bu · track (null si el catálogo no los trae). */
   context: string | null
@@ -53,6 +55,7 @@ export function SupabaseInitiativeRow({
   name,
   href,
   tareasHoy,
+  periodoLabel = "hoy",
   ultimaIso,
   context,
   sources,
@@ -89,8 +92,8 @@ export function SupabaseInitiativeRow({
         </p>
         <p className="text-xs text-muted-foreground">
           {tareasHoy === 0
-            ? "Sin entregas hoy"
-            : `${tareasHoy} tarea${tareasHoy === 1 ? "" : "s"} hoy${ultimaIso ? ` · última ${formatArgTime(ultimaIso)}` : ""}`}
+            ? `Sin entregas ${periodoLabel}`
+            : `${tareasHoy} tarea${tareasHoy === 1 ? "" : "s"} ${periodoLabel}${ultimaIso ? ` · última ${formatArgTime(ultimaIso)}` : ""}`}
         </p>
         {context ? <p className="truncate text-xs text-muted-foreground">{context}</p> : null}
       </Link>

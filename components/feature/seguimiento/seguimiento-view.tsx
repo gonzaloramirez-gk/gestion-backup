@@ -7,14 +7,13 @@
  * (mono-rounded-*) y bucket sin vincular.
  *
  * Filtros server-first (patrón pm-dashboard/view): el form GET y los tabs
- * cambian searchParams (?fecha=&schema=) y el server re-renderiza. El botón
+ * cambian searchParams (?desde=?hasta=&schema=) y el server re-renderiza. El botón
  * "Actualizar" revalida la ruta (lee de nuevo la DB local; el sync real
  * contra la RPC viene después).
  *
  * Copy: "peor" nunca se dice — es orden + flags ("Focos de hoy",
  * "Necesitan atención").
  */
-import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useState, useTransition } from "react"
 import { AlertTriangleIcon, CalendarClockIcon, ChevronDownIcon, ChevronRightIcon, RefreshCwIcon } from "lucide-react"
@@ -34,19 +33,18 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { cn } from "@/lib/utils"
 import type { DayTimelineSeverity } from "@/lib/domain/seguimiento"
-import type { SupervisorDailyReport } from "@/lib/services/seguimiento"
-import { formatArgTime, formatDuration, memberFlags, truncateLabel } from "./format"
+import type { SupervisorDailyReport, SupervisorRangeReport } from "@/lib/services/seguimiento"
+import { formatArgTime, formatDuration, formatLongDate, memberFlags, truncateLabel } from "./format"
 import { MemberDayDialog } from "./member-dialog"
 import { MemberTimeline } from "./member-timeline"
 
 export type SeguimientoFiltersProps = {
-  fecha: string
+  desde: string
+  hasta: string
   /** Siempre concreto (schema_id o task id); "" solo en empty sin iniciativas. */
   schema: string
   /** Célula seleccionada (null = sin filtro explícito). */
   celula: string | null
-  /** Búsqueda compartida: filtra las pills por nombre. */
-  q: string
   /** Base path del form GET (default /seguimiento; PM usa /pm/seguimiento). */
   basePath?: string
   /** PM read-only: oculta el botón Actualizar (sync solo supervisor). */
@@ -234,50 +232,40 @@ function LinkUnlinkedForm({
 }
 
 /**
- * Fila ÚNICA de filtros (server-first, form GET): día + búsqueda +
+ * Fila ÚNICA de filtros (server-first, form GET): rango desde/hasta +
  * Actualizar. El filtro por iniciativa vive en las pills (InitiativePills,
  * ?schema= server-driven) y las pills de célula viven DEBAJO de la
  * iniciativa seleccionada (dependientes, server-driven vía ?celula=) — acá
- * no se repiten para no duplicar filas. La búsqueda filtra los nombres de
- * pills; día/célula/iniciativa filtran el reporte. Actualizar revalida la
- * ruta → refresca AMBAS fuentes en el mismo render (botón único).
+ * no se repiten para no duplicar filas. Rango/célula/iniciativa filtran el
+ * reporte. Actualizar revalida la ruta → refresca AMBAS fuentes en el mismo
+ * render (botón único).
  */
 export function SeguimientoFilters({
-  fecha,
+  desde,
+  hasta,
   schema,
   celula,
-  q,
   basePath = "/seguimiento",
   readOnly = false,
 }: SeguimientoFiltersProps) {
   return (
     <form method="get" action={basePath} className="flex flex-wrap items-end gap-3">
       <div className="space-y-1.5">
-        <Label htmlFor="fecha" className="text-xs text-muted-foreground">
-          Día
+        <Label htmlFor="desde" className="text-xs text-muted-foreground">
+          Desde
         </Label>
-        <Input type="date" id="fecha" name="fecha" defaultValue={fecha} className="w-40" />
+        <Input type="date" id="desde" name="desde" defaultValue={desde} className="w-40" />
       </div>
-      <div className="min-w-0 flex-1 space-y-1.5">
-        <Label htmlFor="busqueda" className="text-xs text-muted-foreground">
-          Buscar
+      <div className="space-y-1.5">
+        <Label htmlFor="hasta" className="text-xs text-muted-foreground">
+          Hasta
         </Label>
-        <Input
-          type="search"
-          id="busqueda"
-          name="q"
-          defaultValue={q}
-          placeholder="Buscar iniciativa…"
-          className="w-full sm:max-w-64"
-        />
+        <Input type="date" id="hasta" name="hasta" defaultValue={hasta} className="w-40" />
       </div>
       {schema ? <input type="hidden" name="schema" value={schema} /> : null}
       {celula ? <input type="hidden" name="celula" value={celula} /> : null}
       <Button type="submit" size="sm">
-        Ver día
-      </Button>
-      <Button variant="ghost" size="sm" nativeButton={false} render={<Link href={basePath} />}>
-        Hoy
+        Actualizar
       </Button>
       <span className="ml-auto">
         {/* Scoped-only: en vacío no hay iniciativa seleccionada y el refresh
@@ -707,6 +695,168 @@ export function SeguimientoReport({
         schemaId={schema}
         memberId={drilldownMember?.stats.memberId ?? ""}
       />
+    </div>
+  )
+}
+
+export type SeguimientoRangeReportProps = {
+  range: SupervisorRangeReport
+  /** true = la iniciativa seleccionada tuvo entregas en el rango (scoped, no global). */
+  hasMovement: boolean
+  /** Siempre concreto: el reporte/KPIs/timelines/dialog/refresh van scoped. */
+  schema: string
+  /** Célula seleccionada (null = roster propio, sin célula). */
+  celula: string | null
+  /** Célula del supervisor (null = sin célula / vista PM). */
+  ownCelula: string | null
+  /** Miembros de TODAS las células (deduplicados) para el vínculo manual. */
+  linkTargets: Array<{ personId: string; displayName: string; celula: string | null }>
+  /** PM read-only: oculta los formularios de vínculo manual (sin actions). */
+  readOnly?: boolean
+}
+
+/**
+ * Reporte de RANGO: resumen agregado (KPIs + tabla por miembro sobre todo
+ * el rango) + UNA sección diaria por día con movimiento, reutilizando
+ * SeguimientoReport (mismos KPIs, timelines, gráficos y bucket sin vincular
+ * por día, con su drill-down). Sin timeline mergeada del rango.
+ */
+export function SeguimientoRangeReport({
+  range,
+  hasMovement,
+  schema,
+  celula,
+  ownCelula,
+  linkTargets,
+  readOnly = false,
+}: SeguimientoRangeReportProps) {
+  if (!hasMovement || range.days.length === 0) {
+    return (
+      <AppleCard>
+        <p className="py-6 text-center text-sm text-muted-foreground">
+          Sin movimiento para esta iniciativa en este rango — todavía no hay entregas registradas.
+        </p>
+      </AppleCard>
+    )
+  }
+
+  const isOwn = celula !== null && celula === ownCelula
+  const celulaLabel = celula === null ? "Mi equipo" : isOwn ? "Mi célula" : celula
+
+  const totalTareas = range.ranked.reduce((acc, r) => acc + r.stats.tareas, 0)
+  const weightedAvg =
+    totalTareas === 0
+      ? null
+      : range.ranked.reduce((acc, r) => acc + (r.stats.promedio ?? 0) * r.stats.tareas, 0) / totalTareas
+  const totalBaches = range.ranked.reduce((acc, r) => acc + r.stats.baches, 0)
+
+  const kpis = [
+    { label: "Tareas en el rango", value: String(totalTareas), hint: celulaLabel.toLowerCase(), tone: "default" as const },
+    { label: "Tiempo promedio", value: formatDuration(weightedAvg), hint: "por tarea", tone: "default" as const },
+    { label: "Bache total", value: formatDuration(totalBaches), hint: "sin entregas", tone: "default" as const },
+    {
+      label: "Días con movimiento",
+      value: String(range.days.length),
+      hint: "en el rango",
+      tone: "default" as const,
+    },
+  ]
+
+  return (
+    <div className="space-y-6">
+      {/* Resumen agregado del rango: tareas/promedio/baches sumados por
+          miembro en todo el rango (baches intradía, sin overnights). */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {kpis.map((kpi) => (
+          <Card key={kpi.label} size="sm">
+            <CardContent>
+              <MonoRoundedKpiCardChart
+                label={kpi.label}
+                value={kpi.value}
+                hint={kpi.hint}
+                data={[]}
+                tone={kpi.tone}
+              />
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      <AppleCard className="flex flex-col overflow-hidden">
+        <AppleCardHeader>
+          <div>
+            <AppleCardTitle>Miembros en el rango</AppleCardTitle>
+            <AppleCardDescription>
+              Agregado de todo el rango — el detalle por día está abajo, con sus timelines.
+            </AppleCardDescription>
+          </div>
+        </AppleCardHeader>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs text-muted-foreground">
+                <th className="py-2 pr-3 font-medium">Miembro</th>
+                <th className="py-2 pr-3 text-right font-medium">Tareas</th>
+                <th className="py-2 pr-3 text-right font-medium">Prom.</th>
+                <th className="hidden py-2 pr-3 text-right font-medium md:table-cell">Bache total</th>
+                <th className="hidden py-2 pr-3 text-right font-medium sm:table-cell">Última entrega</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-foreground/5">
+              {range.ranked.map((row) => {
+                const flags = memberFlags(row.stats)
+                const needsAttention = flags.length > 0
+                return (
+                  <tr key={row.key}>
+                    <td className="py-2.5 pr-3 font-medium text-foreground">{row.stats.displayName}</td>
+                    <td className="py-2.5 pr-3 text-right tabular-nums">{row.stats.tareas}</td>
+                    <td
+                      className={cn(
+                        "py-2.5 pr-3 text-right tabular-nums",
+                        needsAttention ? "font-semibold text-destructive" : "text-foreground",
+                      )}
+                    >
+                      {formatDuration(row.stats.promedio)}
+                    </td>
+                    <td
+                      className={cn(
+                        "hidden py-2.5 pr-3 text-right tabular-nums md:table-cell",
+                        needsAttention ? "font-semibold text-destructive" : "text-foreground",
+                      )}
+                    >
+                      {formatDuration(row.stats.baches)}
+                    </td>
+                    <td className="hidden py-2.5 pr-3 text-right tabular-nums sm:table-cell">
+                      {formatArgTime(row.stats.ultima)}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      </AppleCard>
+
+      {/* Un día por sección, reutilizando la vista diaria completa (KPIs,
+          Día en línea, Focos, gráficos, bucket sin vincular con su vínculo
+          y drill-down del día). */}
+      {range.days.map((day) => (
+        <section key={day.artDate} aria-label={formatLongDate(day.artDate)} className="space-y-4">
+          <p className="text-sm font-semibold text-foreground first-letter:uppercase">
+            {formatLongDate(day.artDate)}
+          </p>
+          <SeguimientoReport
+            report={day}
+            hasMovement
+            fecha={day.artDate}
+            schema={schema}
+            celula={celula}
+            ownCelula={ownCelula}
+            linkTargets={linkTargets}
+            readOnly={readOnly}
+          />
+        </section>
+      ))}
     </div>
   )
 }

@@ -6,7 +6,7 @@ import { CheckSquareIcon } from "lucide-react"
 import { PageHeader } from "@/components/layout/page-header"
 import {
   SeguimientoFilters,
-  SeguimientoReport,
+  SeguimientoRangeReport,
 } from "@/components/feature/seguimiento/seguimiento-view"
 import { InitiativePills, type PillEntry } from "@/components/feature/seguimiento/initiative-pills"
 import { SupabaseInitiativeRow } from "@/components/feature/seguimiento/supabase-initiative-row"
@@ -24,15 +24,15 @@ import { AppleCard } from "@/components/feature/card"
 import { requirePm } from "@/lib/auth-guard"
 import { listUsersByRole } from "@/lib/db/repos/users"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { listDeliveriesByDateAndSchema, listInitiatives } from "@/lib/db/repos/initiatives"
+import { listDeliveriesByRangeAndSchema, listInitiatives } from "@/lib/db/repos/initiatives"
 import { listCelulas } from "@/lib/db/repos/people"
 import { listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks } from "@/lib/services/tasks"
 import { getTaskSheetView } from "@/lib/services/task-sheets"
-import { isISODate, todayISO } from "@/lib/domain/date"
-import { dedupeDeliveries } from "@/lib/domain/seguimiento"
+import { resolveDateRange } from "@/lib/domain/date"
+import { dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
 import type { Task } from "@/lib/domain"
-import { getCelulaDailyReport, preloadRpcMatches } from "@/lib/services/seguimiento"
+import { getCelulaRangeReport, preloadRpcMatches } from "@/lib/services/seguimiento"
 
 export const metadata: Metadata = {
   title: "Seguimiento",
@@ -42,7 +42,7 @@ export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 type Props = {
-  searchParams: Promise<{ fecha?: string; schema?: string; celula?: string; q?: string }>
+  searchParams: Promise<{ desde?: string; hasta?: string; fecha?: string; schema?: string; celula?: string }>
 }
 
 /** Option shape the task form consumes (id + name only). */
@@ -75,21 +75,6 @@ type UnifiedEntry =
       context: string | null
     }
 
-/**
- * Normaliza para matcheo/búsqueda: minúsculas, sin tildes (NFD + rango de
- * diacríticos por code points), espacios colapsados.
- */
-const DIACRITICS_RE = new RegExp("[\\u0300-\\u036f]", "g")
-
-function normalizeName(value: string): string {
-  return value
-    .normalize("NFD")
-    .replace(DIACRITICS_RE, "")
-    .toLowerCase()
-    .replace(/\s+/g, " ")
-    .trim()
-}
-
 /** ms para ordenar (updatedAt/start): ISO o fecha YYYY-MM-DD; inválido → 0. */
 function sortMsOf(value: string | null | undefined): number {
   if (!value) return 0
@@ -103,26 +88,26 @@ const BASE_PATH = "/pm/seguimiento"
  * /pm/seguimiento (PM, solo lectura) — misma vista ÚNICA de Iniciativas que
  * /seguimiento (supervisor), sin acciones de escritura:
  *
- * TOP: date picker + "Buscar iniciativa…" (sin Actualizar: el sync es solo
+ * TOP: rango desde/hasta (sin Actualizar de sync: el sync es solo
  * supervisor) + pills de iniciativas (?schema= siempre concreto) + pills de
  * célula DEPENDIENTES de la iniciativa a través de TODAS las células (scope
  * PM = cada equipo supervisor; default primera célula o ?celula=).
  *
  * La pill seleccionada despliega su detalle INLINE (TaskSheetDetail embebido
- * readOnly con sus fechas + Resumen + Por miembro, o SupabaseInitiativeRow
- * bare readOnly) + reporte diario con nombres + usuarios, switches, timelines
- * y bucket sin vincular SIN formularios (readOnly: sin link/register/refresh/
- * delete/create, sin actions de supervisor).
+ * readOnly con su rango + Resumen + Por miembro, o SupabaseInitiativeRow
+ * bare readOnly) + reporte de rango con nombres + usuarios, switches,
+ * timelines y bucket sin vincular SIN formularios (readOnly: sin
+ * link/register/refresh/delete/create, sin actions de supervisor).
  *
- * Server-first ?fecha=?schema=?celula=?q= compat con /seguimiento, sin nuevas
- * deps ni cambios de dominio.
+ * Server-first ?desde=?hasta=?schema=?celula= compat con /seguimiento
+ * (?fecha= legacy vale como alias, ?q= eliminado), sin nuevas deps ni
+ * cambios de dominio.
  */
 export default async function PmSeguimientoPage({ searchParams }: Props) {
   const userId = await requirePm()
 
   const params = await searchParams
-  const fecha = params.fecha && isISODate(params.fecha) ? params.fecha : todayISO()
-  const q = (params.q ?? "").trim()
+  const { desde, hasta } = resolveDateRange(params)
 
   const registered = await listInitiatives()
 
@@ -148,51 +133,65 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
 
   // Links de planilla por tarea (para las células dependientes de Sheets puras
   // + el detalle embebido). Sin elapsed summaries (solo display read-only).
+  // En PARALELO como /seguimiento (el loop serial con awaits era un N+1 que
+  // bloqueaba el primer paint con una query por tarea).
   const sheetLinks = new Map<string, Awaited<ReturnType<typeof listTaskSheetMembers>>>()
-  for (const task of activeTasks) {
-    if (task.sheetUrl) {
-      sheetLinks.set(task.id, await listTaskSheetMembers(task.id))
-    }
-  }
+  await Promise.all(
+    activeTasks
+      .filter((task) => task.sheetUrl)
+      .map(async (task) => {
+        sheetLinks.set(task.id, await listTaskSheetMembers(task.id))
+      }),
+  )
 
-  // Hrefs de pill: GET server-first que preserva fecha/célula/búsqueda y
-  // fija ?schema= (siempre concreto, nunca null — sin "Todas").
+  // Hrefs de pill: GET server-first que preserva rango/célula y fija
+  // ?schema= (siempre concreto, nunca null — sin "Todas").
   function pillHref(filterValue: string): string {
-    const detailParams = new URLSearchParams({ fecha })
+    const detailParams = new URLSearchParams({ desde, hasta })
     detailParams.set("schema", filterValue)
     if (celula) detailParams.set("celula", celula)
-    if (q) detailParams.set("q", q)
     return `${BASE_PATH}?${detailParams.toString()}`
   }
 
-  // Merge: Sheets primero, Supabase después; mismo nombre normalizado en
-  // ambas → UNA entrada Sheets que captura el schemaId.
-  const byName = new Map<string, UnifiedEntry>()
-  for (const task of activeTasks) {
-    byName.set(normalizeName(task.title), {
-      kind: "sheets",
-      key: `sheets:${task.id}`,
-      name: task.title,
+  // Merge por nombre normalizado (Sheets primero, Supabase después):
+  // mismo nombre en ambas → UNA entrada Sheets que captura el schemaId (igual
+  // que /seguimiento; ver mergeInitiativeNames: distintas que normalizan
+  // igual conservan su propia pill).
+  const merged = mergeInitiativeNames(
+    activeTasks.map((task) => ({
+      id: task.id,
+      title: task.title,
       sortMs: sortMsOf(task.lastSyncedAt ?? task.createdAt),
-      task,
-      schemaId: null,
-    })
-  }
-  for (const initiative of registered) {
-    const normalized = normalizeName(initiative.name)
-    const existing = byName.get(normalized)
-    if (existing && existing.kind === "sheets") {
-      existing.schemaId = initiative.schema_id
+    })),
+    registered.map((initiative) => ({
+      schemaId: initiative.schema_id,
+      name: initiative.name,
+      sortMs: Math.max(sortMsOf(initiative.updated_at), sortMsOf(initiative.created_at)),
+    })),
+  )
+  const byName = new Map<string, UnifiedEntry>()
+  for (const ref of merged) {
+    if (ref.source === "sheets") {
+      const task = activeTasks[ref.index]
+      byName.set(ref.key, {
+        kind: "sheets",
+        key: `sheets:${task.id}`,
+        name: task.title,
+        sortMs: ref.sortMs,
+        task,
+        schemaId: ref.schemaId,
+      })
       continue
     }
+    const initiative = registered[ref.index]
     const context = [initiative.team_owner, initiative.bu, initiative.track]
       .filter((part) => part && part.trim().length > 0)
       .join(" · ")
-    byName.set(normalized, {
+    byName.set(ref.key, {
       kind: "supabase",
       key: `supabase:${initiative.schema_id}`,
       name: initiative.name,
-      sortMs: Math.max(sortMsOf(initiative.updated_at), sortMsOf(initiative.created_at)),
+      sortMs: ref.sortMs,
       schemaId: initiative.schema_id,
       href: pillHref(initiative.schema_id),
       tareasHoy: 0,
@@ -216,12 +215,9 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
   const selected: UnifiedEntry | undefined =
     bySchemaId.get(schemaParam) ??
     byTaskId.get(schemaParam) ??
-    [...byName.values()].find((entry) => normalizeName(entry.name) === normalizeName(schemaParam))
+    [...byName.values()].find((entry) => normalizeInitiativeName(entry.name) === normalizeInitiativeName(schemaParam))
 
-  const normalizedQ = normalizeName(q)
-  const visible = [...byName.values()]
-    .filter((entry) => !normalizedQ || normalizeName(entry.name).includes(normalizedQ))
-    .sort((a, b) => b.sortMs - a.sortMs || a.name.localeCompare(b.name, "es"))
+  const visible = [...byName.values()].sort((a, b) => b.sortMs - a.sortMs || a.name.localeCompare(b.name, "es"))
 
   const pillEntries: PillEntry[] = visible.map((entry) => ({
     key: entry.key,
@@ -245,20 +241,20 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
   const selectedKey = active?.key ?? null
 
   // PM solo lee células: sin célula (roster vacío) no hay reporte.
-  const report =
+  const range =
     showEmpty || !active || !celula
       ? null
-      : await getCelulaDailyReport(celula, fecha, reportSchema)
+      : await getCelulaRangeReport(celula, desde, hasta, reportSchema)
 
   // Stats scoped SOLO de la seleccionada (para la fila Supabase + hasMovement).
-  let detailTareasHoy = 0
+  let detailTareas = 0
   let detailUltimaIso: string | null = null
   let hasMovementScoped = false
-  let scopedDeliveries: Awaited<ReturnType<typeof listDeliveriesByDateAndSchema>> = []
+  let scopedDeliveries: Awaited<ReturnType<typeof listDeliveriesByRangeAndSchema>> = []
   if (active?.schemaId) {
-    scopedDeliveries = await listDeliveriesByDateAndSchema(fecha, active.schemaId)
+    scopedDeliveries = await listDeliveriesByRangeAndSchema(desde, hasta, active.schemaId)
     const uniq = dedupeDeliveries(scopedDeliveries)
-    detailTareasHoy = uniq.length
+    detailTareas = uniq.length
     detailUltimaIso = null
     for (const row of uniq) {
       if (!detailUltimaIso || row.submitted_at > detailUltimaIso) detailUltimaIso = row.submitted_at
@@ -267,7 +263,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
   }
 
   function celulaHref(c: string): string {
-    const detailParams = new URLSearchParams({ fecha })
+    const detailParams = new URLSearchParams({ desde, hasta })
     if (schemaParam) detailParams.set("schema", schemaParam)
     else if (active) {
       const fallbackFilter =
@@ -275,7 +271,6 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
       detailParams.set("schema", fallbackFilter)
     }
     detailParams.set("celula", c)
-    if (q) detailParams.set("q", q)
     return `${BASE_PATH}?${detailParams.toString()}`
   }
 
@@ -329,15 +324,15 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
     <div className="mx-auto w-full max-w-7xl space-y-6">
       <PageHeader eyebrow="Seguimiento" title="Iniciativas" />
 
-      {/* TOP (parent): día + búsqueda (sin Actualizar: sync solo supervisor),
-          pills de iniciativas (solo nombres) y células dependientes. */}
+      {/* TOP (parent): rango (sin sync: solo supervisor), pills de
+          iniciativas (solo nombres) y células dependientes. */}
       <AppleCard>
         <div className="space-y-4">
           <SeguimientoFilters
-            fecha={fecha}
+            desde={desde}
+            hasta={hasta}
             schema={reportSchema}
             celula={celula}
-            q={q}
             basePath={BASE_PATH}
             readOnly
           />
@@ -347,13 +342,11 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
                 <EmptyMedia variant="icon">
                   <CheckSquareIcon />
                 </EmptyMedia>
-                <EmptyTitle>{normalizedQ ? `Sin resultados para "${q}"` : "Sin iniciativas"}</EmptyTitle>
+                <EmptyTitle>Sin iniciativas</EmptyTitle>
               </EmptyHeader>
               <EmptyContent>
                 <EmptyDescription>
-                  {normalizedQ
-                    ? "Probá con otro nombre — la búsqueda filtra las iniciativas."
-                    : "Todavía no hay iniciativas sincronizadas — pedile a un supervisor que registre la primera."}
+                  Todavía no hay iniciativas sincronizadas — pedile a un supervisor que registre la primera.
                 </EmptyDescription>
               </EmptyContent>
             </Empty>
@@ -398,6 +391,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
               ) : null}
               {sheetDetail ? (
                 <TaskSheetDetail
+                  key={`${active.task.id}|${desde}|${hasta}`}
                   task={sheetDetail.task}
                   members={sheetDetail.members}
                   stats={sheetDetail.stats}
@@ -408,10 +402,11 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
                   goalViews={[]}
                   readOnly
                   defaultCelula={celula}
-                  fecha={fecha}
+                  desde={desde}
+                  hasta={hasta}
                   celula={celula}
                   hideOwnFilters
-                  subtitle={`Seguimiento del ${fecha} · ${celula ?? "sin célula"}`}
+                  subtitle={`Seguimiento ${desde === hasta ? `del ${desde}` : `${desde} → ${hasta}`} · ${celula ?? "sin célula"}`}
                 />
               ) : null}
             </>
@@ -422,7 +417,8 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
               schemaId={active.schemaId}
               name={active.name}
               href={active.href}
-              tareasHoy={detailTareasHoy}
+              tareasHoy={detailTareas}
+              periodoLabel={desde === hasta ? "hoy" : "en el rango"}
               ultimaIso={detailUltimaIso}
               context={active.context}
             />
@@ -430,11 +426,10 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
         </div>
       ) : null}
 
-      {report && !showEmpty ? (
-        <SeguimientoReport
-          report={report}
+      {range && !showEmpty ? (
+        <SeguimientoRangeReport
+          range={range}
           hasMovement={hasMovementScoped}
-          fecha={fecha}
           schema={reportSchema}
           celula={celula}
           ownCelula={null}

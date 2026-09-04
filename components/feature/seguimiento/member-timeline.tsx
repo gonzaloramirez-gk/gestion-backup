@@ -5,7 +5,10 @@
  * (verde) vs baches (severidad muted/ámbar/rojo) con tooltip flotante y cards
  * cronológicas por bache. El almuerzo (ventana 12:55–14:05 ART) se pinta con
  * el color chart-5 (amarillo, mismo lenguaje que analytics) y label
- * "Almuerzo" — no es bache, no suma a los totales.
+ * "Almuerzo" — no es bache, no suma a los totales. Los huecos cubiertos por
+ * un cambio de iniciativa (coveredBySwitch, cualquier fuente) se pintan en
+ * GRIS neutro con badge/tooltip "Cambio de iniciativa" (+ nombres A→B cuando
+ * el builder los trae).
  *
  * Adapta el patrón de `task-sheet-detail.tsx` (header fecha + chip % activo +
  * "Xh Ym libres · N pausas", barra h-6 con segmentos absolutos, tooltip
@@ -48,6 +51,19 @@ const GAP_META: Record<DayTimelineSeverity, { label: string; bg: string; text: s
   },
 }
 
+/**
+ * Hueco cubierto por cambio de iniciativa (tracker inteligente): GRIS neutro,
+ * distinto del bache real (ámbar/rojo), del micro (muted) y del almuerzo
+ * (muted-foreground/25, ver LUNCH_BAR). Solo estilo + tooltip/badge: los
+ * totales los decide el builder (la unificada los excluye de gapSeconds).
+ */
+const SWITCH_GAP_META = {
+  label: "Cambio de iniciativa",
+  bg: "bg-gray-500/10",
+  text: "text-gray-700 dark:text-gray-300",
+  bar: "bg-gray-500/70 dark:bg-gray-400/70",
+} as const
+
 function activeTone(pct: number): string {
   if (pct >= 80) return "bg-green-500/10 text-green-700 dark:text-green-300"
   if (pct >= 50) return "bg-amber-500/10 text-amber-700 dark:text-amber-300"
@@ -70,6 +86,8 @@ type BarSegment = {
   /** Clave de hover sync barra ↔ cards (gaps). El almuerzo no tiene cards. */
   gapKey: string | null
   severity: DayTimelineSeverity | null
+  /** true = hueco explicado por cambio de iniciativa (se pinta gris). */
+  covered: boolean
 }
 
 /** El almuerzo se dibuja en GRIS (muted): rellena el hueco sin parecer bache. */
@@ -134,6 +152,7 @@ export function MemberTimeline({
         kind: "work",
         gapKey: null,
         severity: null,
+        covered: false,
       })
     }
     for (const gap of timeline.gaps) {
@@ -142,14 +161,23 @@ export function MemberTimeline({
       if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) continue
       const { left, width, center } = place(fromMs, toMs)
       if (width <= 0.5) continue
+      // Cubierto = cambio de iniciativa: tooltip "Cambio de iniciativa" +
+      // nombres A→B cuando el builder los trae (coverFromName/coverToName).
+      const names =
+        gap.coverFromName || gap.coverToName
+          ? ` · ${gap.coverFromName ?? "?"} → ${gap.coverToName ?? "?"}`
+          : ""
       result.push({
         left,
         width,
         center,
-        tooltip: `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)}`,
+        tooltip: gap.coveredBySwitch
+          ? `Cambio de iniciativa${names} · ${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)}`
+          : `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)}`,
         kind: "gap",
         gapKey: `${gap.fromIso}|${gap.toIso}`,
         severity: gap.severity,
+        covered: gap.coveredBySwitch === true,
       })
     }
     // El almuerzo (12:55–14:05 ART) se dibuja en GRIS: rellena el hueco de
@@ -169,6 +197,7 @@ export function MemberTimeline({
         kind: "lunch",
         gapKey: null,
         severity: null,
+        covered: false,
       })
     }
     result.sort((a, b) => a.left - b.left)
@@ -274,7 +303,7 @@ export function MemberTimeline({
                   <span
                     className={cn(
                       "absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full",
-                      GAP_META[s.severity ?? "micro"].bar,
+                      s.covered ? SWITCH_GAP_META.bar : GAP_META[s.severity ?? "micro"].bar,
                     )}
                   />
                 </span>
@@ -321,7 +350,8 @@ export function MemberTimeline({
       {!compact && timeline.gaps.length > 0 ? (
         <div className="mt-3 space-y-1.5">
           {timeline.gaps.map((gap) => {
-            const meta = GAP_META[gap.severity]
+            const covered = gap.coveredBySwitch === true
+            const meta = covered ? SWITCH_GAP_META : GAP_META[gap.severity]
             const gapKey = `${gap.fromIso}|${gap.toIso}`
             const highlighted = highlightedGap === gapKey
             return (
@@ -345,6 +375,11 @@ export function MemberTimeline({
                 <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", meta.bg, meta.text)}>
                   {meta.label}
                 </span>
+                {covered && (gap.coverFromName || gap.coverToName) ? (
+                  <span className={cn("text-[10px] tabular-nums", meta.text)}>
+                    {gap.coverFromName ?? "?"} → {gap.coverToName ?? "?"}
+                  </span>
+                ) : null}
               </div>
             )
           })}

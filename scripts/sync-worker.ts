@@ -39,6 +39,7 @@
  */
 import { rolloverDailyGoals, syncAllTaskSheets } from "../lib/services/task-sheets"
 import { syncAllInitiatives } from "../lib/services/supabase-sync"
+import { detectSupabaseLongGaps } from "../lib/services/seguimiento"
 import { notificationsEnabled } from "../lib/services/notifications"
 import { detectMeetingsNow, refreshAllMeetings } from "../lib/services/google-meetings"
 import { refreshHolidaysIfStale } from "../lib/services/holidays"
@@ -80,7 +81,6 @@ async function runSync(): Promise<void> {
 }
 
 let lastRolloverDay = ""
-
 /** Warn de env Supabase faltante: una sola vez (sin spam cada tick). */
 let warnedSupabaseEnv = false
 
@@ -122,6 +122,27 @@ async function runSupabaseSync(): Promise<void> {
       error instanceof Error ? error.message : error,
     )
   }
+}
+
+/** Throttle del chequeo de baches Supabase: 1x cada 15 min (las keys
+ * idempotentes ya dedupean; no hace falta correrlo en cada tick de 5 min). */
+let lastSupaGapCheckMs = 0
+const SUPA_GAP_CHECK_INTERVAL_MS = 15 * 60 * 1000
+
+/**
+ * Baches largos de Supabase (espejo worker-side de los gaps de sheets):
+ * corre después del sync de entregas, SOLO en ventana laboral y con el
+ * kill-switch de notificaciones (mismo patrón que detectMeetingsNow).
+ * Best-effort: nunca rompe el tick.
+ */
+async function runSupabaseGapCheckIfDue(now: Date): Promise<void> {
+  if (!isWorkTime(now) || !notificationsEnabled()) return
+  if (now.getTime() - lastSupaGapCheckMs < SUPA_GAP_CHECK_INTERVAL_MS) return
+  lastSupaGapCheckMs = now.getTime()
+
+  const started = Date.now()
+  const notified = await detectSupabaseLongGaps()
+  if (notified > 0) log(`supa-gaps: ${notified} baches largos notificados (${Date.now() - started}ms)`)
 }
 
 async function runRolloverIfDue(now: Date): Promise<void> {
@@ -184,7 +205,28 @@ async function runHolidayRefreshIfDue(now: Date): Promise<void> {
   if (fetched) log(`holidays: refresh desde ${source} (${Date.now() - started}ms)`)
 }
 
+/**
+ * Guard anti-solape: el sync de planillas (~9k filas) puede tardar más que
+ * SYNC_INTERVAL_MS en una red lenta — sin esto dos ticks correrían el
+ * pipeline en paralelo (doble carga a Sheets/Turso y notificaciones
+ * duplicadas en la ventana). El tick solapado se saltea con log.
+ */
+let tickInFlight = false
+
 async function tick(): Promise<void> {
+  if (tickInFlight) {
+    log("tick: skip (anterior en curso)")
+    return
+  }
+  tickInFlight = true
+  try {
+    await runTick()
+  } finally {
+    tickInFlight = false
+  }
+}
+
+async function runTick(): Promise<void> {
   try {
     await runSync()
   } catch (error) {
@@ -194,6 +236,11 @@ async function tick(): Promise<void> {
     await runSupabaseSync()
   } catch (error) {
     log("supabase ERROR:", error instanceof Error ? error.message : error)
+  }
+  try {
+    await runSupabaseGapCheckIfDue(new Date())
+  } catch (error) {
+    log("supa-gaps ERROR:", error instanceof Error ? error.message : error)
   }
   try {
     await runRolloverIfDue(new Date())

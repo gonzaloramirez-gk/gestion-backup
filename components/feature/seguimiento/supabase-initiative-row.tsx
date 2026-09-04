@@ -44,6 +44,8 @@ export type SupabaseInitiativeRowProps = {
    * el <li>).
    */
   bare?: boolean
+  /** PM read-only: oculta el botón Eliminar (solo supervisor). */
+  readOnly?: boolean
 }
 
 export function SupabaseInitiativeRow({
@@ -55,6 +57,7 @@ export function SupabaseInitiativeRow({
   context,
   sources,
   bare = false,
+  readOnly = false,
 }: SupabaseInitiativeRowProps) {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
@@ -92,20 +95,22 @@ export function SupabaseInitiativeRow({
         {context ? <p className="truncate text-xs text-muted-foreground">{context}</p> : null}
       </Link>
 
-      <div className="flex shrink-0 items-center gap-1">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label={`Eliminar ${name}`}
-          title="Eliminar iniciativa (limpieza de test)"
-          className="text-destructive hover:text-destructive"
-          onClick={remove}
-          disabled={isPending}
-        >
-          <Trash2Icon className="size-4" aria-hidden />
-        </Button>
-      </div>
+      {!readOnly ? (
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={`Eliminar ${name}`}
+            title="Eliminar iniciativa (limpieza de test)"
+            className="text-destructive hover:text-destructive"
+            onClick={remove}
+            disabled={isPending}
+          >
+            <Trash2Icon className="size-4" aria-hidden />
+          </Button>
+        </div>
+      ) : null}
     </Root>
   )
 }

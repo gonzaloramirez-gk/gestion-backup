@@ -48,6 +48,10 @@ export type SeguimientoFiltersProps = {
   celula: string | null
   /** Búsqueda compartida: filtra las pills por nombre. */
   q: string
+  /** Base path del form GET (default /seguimiento; PM usa /pm/seguimiento). */
+  basePath?: string
+  /** PM read-only: oculta el botón Actualizar (sync solo supervisor). */
+  readOnly?: boolean
 }
 
 export type SeguimientoReportProps = {
@@ -59,10 +63,12 @@ export type SeguimientoReportProps = {
   schema: string
   /** Célula seleccionada (null = roster propio, sin célula). */
   celula: string | null
-  /** Célula del supervisor (null = sin célula). */
+  /** Célula del supervisor (null = sin célula / vista PM). */
   ownCelula: string | null
   /** Usuarios de LA CÉLULA actual (personas del roster filtrado) para el vínculo manual. */
   linkTargets: Array<{ personId: string; displayName: string }>
+  /** PM read-only: oculta los formularios de vínculo manual (sin actions). */
+  readOnly?: boolean
 }
 
 function shortName(name: string): string {
@@ -118,7 +124,13 @@ function LinkUnlinkedForm({
 }) {
   const router = useRouter()
   const [personId, setPersonId] = useState("")
+  const [query, setQuery] = useState("")
   const [pending, startTransition] = useTransition()
+  const normalizedQuery = query.trim().toLowerCase()
+  const visibleTargets =
+    normalizedQuery === ""
+      ? targets
+      : targets.filter((target) => target.displayName.toLowerCase().includes(normalizedQuery))
 
   function submit(event: React.FormEvent) {
     event.preventDefault()
@@ -140,6 +152,17 @@ function LinkUnlinkedForm({
   }
   return (
     <form onSubmit={submit} className="flex flex-wrap items-center gap-2">
+      {targets.length > 5 ? (
+        <Input
+          type="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Buscar persona…"
+          aria-label={`Buscar persona para vincular ${rpcUsername}`}
+          disabled={pending}
+          className="h-8 min-w-40 flex-1"
+        />
+      ) : null}
       <NativeSelect
         aria-label={`Vincular ${rpcUsername} a`}
         value={personId}
@@ -147,8 +170,12 @@ function LinkUnlinkedForm({
         disabled={pending}
         className="min-w-40 flex-1"
       >
-        <NativeSelectOption value="">Vincular a…</NativeSelectOption>
-        {targets.map((target) => (
+        <NativeSelectOption value="">
+          {visibleTargets.length === targets.length
+            ? "Vincular a…"
+            : `Vincular a… (${visibleTargets.length}/${targets.length})`}
+        </NativeSelectOption>
+        {visibleTargets.map((target) => (
           <NativeSelectOption key={target.personId} value={target.personId}>
             {target.displayName}
           </NativeSelectOption>
@@ -170,9 +197,16 @@ function LinkUnlinkedForm({
  * pills; día/célula/iniciativa filtran el reporte. Actualizar revalida la
  * ruta → refresca AMBAS fuentes en el mismo render (botón único).
  */
-export function SeguimientoFilters({ fecha, schema, celula, q }: SeguimientoFiltersProps) {
+export function SeguimientoFilters({
+  fecha,
+  schema,
+  celula,
+  q,
+  basePath = "/seguimiento",
+  readOnly = false,
+}: SeguimientoFiltersProps) {
   return (
-    <form method="get" action="/seguimiento" className="flex flex-wrap items-end gap-3">
+    <form method="get" action={basePath} className="flex flex-wrap items-end gap-3">
       <div className="space-y-1.5">
         <Label htmlFor="fecha" className="text-xs text-muted-foreground">
           Día
@@ -197,13 +231,14 @@ export function SeguimientoFilters({ fecha, schema, celula, q }: SeguimientoFilt
       <Button type="submit" size="sm">
         Ver día
       </Button>
-      <Button variant="ghost" size="sm" nativeButton={false} render={<Link href="/seguimiento" />}>
+      <Button variant="ghost" size="sm" nativeButton={false} render={<Link href={basePath} />}>
         Hoy
       </Button>
       <span className="ml-auto">
         {/* Scoped-only: en vacío no hay iniciativa seleccionada y el refresh
-            global (todas) ya no existe — sin selección no hay qué refrescar. */}
-        {schema ? <RefreshButton schema={schema} /> : null}
+            global (todas) ya no existe — sin selección no hay qué refrescar.
+            En readOnly (PM) no hay sync: el botón es solo supervisor. */}
+        {schema && !readOnly ? <RefreshButton schema={schema} /> : null}
       </span>
     </form>
   )
@@ -217,6 +252,7 @@ export function SeguimientoReport({
   celula,
   ownCelula,
   linkTargets,
+  readOnly = false,
 }: SeguimientoReportProps) {
   const [drilldownKey, setDrilldownKey] = useState<string | null>(null)
   const drilldownMember = drilldownKey ? report.ranked.find((r) => r.key === drilldownKey) : undefined
@@ -587,7 +623,9 @@ export function SeguimientoReport({
               />
             </summary>
             <p className="mt-1 text-xs text-muted-foreground">
-              Entregaron pero no están vinculados a nadie — vinculalos a tu célula o avisale a tu PM.
+              {readOnly
+                ? "Entregaron pero no están vinculados a nadie — pedile al supervisor que los vincule."
+                : "Entregaron pero no están vinculados a nadie — vinculalos a tu célula o avisale a tu PM."}
             </p>
             <ul className="mt-2 divide-y divide-foreground/5">
               {report.unlinked.map((entry) => (
@@ -603,7 +641,9 @@ export function SeguimientoReport({
                       {entry.stats.tareas} tarea{entry.stats.tareas === 1 ? "" : "s"}
                     </span>
                   </div>
-                  <LinkUnlinkedForm rpcUsername={entry.rpcUsername} targets={linkTargets} />
+                  {readOnly ? null : (
+                    <LinkUnlinkedForm rpcUsername={entry.rpcUsername} targets={linkTargets} />
+                  )}
                 </li>
               ))}
             </ul>

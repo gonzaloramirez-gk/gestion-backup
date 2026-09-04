@@ -27,7 +27,6 @@ import { MonoRoundedBarChart } from "@/components/ui/mono-rounded-bar"
 import { MonoRoundedDonutChart } from "@/components/ui/mono-rounded-donut"
 import { MonoRoundedKpiCardChart } from "@/components/ui/mono-rounded-kpi"
 import { MonoRoundedStackedBarChart } from "@/components/ui/mono-rounded-stacked-bar"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -65,8 +64,8 @@ export type SeguimientoReportProps = {
   celula: string | null
   /** Célula del supervisor (null = sin célula / vista PM). */
   ownCelula: string | null
-  /** Usuarios de LA CÉLULA actual (personas del roster filtrado) para el vínculo manual. */
-  linkTargets: Array<{ personId: string; displayName: string }>
+  /** Miembros de TODAS las células (deduplicados) para el vínculo manual. */
+  linkTargets: Array<{ personId: string; displayName: string; celula: string | null }>
   /** PM read-only: oculta los formularios de vínculo manual (sin actions). */
   readOnly?: boolean
 }
@@ -109,31 +108,26 @@ function RefreshButton({ schema }: { schema: string }) {
 }
 
 /**
- * Vínculo manual de UN usuario sin vincular: select de usuarios de LA
- * CÉLULA actual + "Vincular". Persiste rpc_username→personId (server action
- * con auth de supervisor, revalida /seguimiento preservando ?schema= vía
- * router.refresh) — el reporte lo consulta primero y la fila desaparece del
- * bucket.
+ * Vínculo manual de UN usuario sin vincular: UN solo combo con buscador
+ * adentro (miembros de todas las células) + "Vincular". Persiste
+ * rpc_username→personId (server action con auth de supervisor, revalida
+ * /seguimiento preservando ?schema= vía router.refresh) — el reporte lo
+ * consulta primero y la fila desaparece del bucket.
  */
 function LinkUnlinkedForm({
   rpcUsername,
   targets,
 }: {
   rpcUsername: string
-  targets: Array<{ personId: string; displayName: string }>
+  targets: Array<{ personId: string; displayName: string; celula: string | null }>
 }) {
   const router = useRouter()
   const [personId, setPersonId] = useState("")
+  const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
   const [pending, startTransition] = useTransition()
-  const normalizedQuery = query.trim().toLowerCase()
-  const visibleTargets =
-    normalizedQuery === ""
-      ? targets
-      : targets.filter((target) => target.displayName.toLowerCase().includes(normalizedQuery))
 
-  function submit(event: React.FormEvent) {
-    event.preventDefault()
+  function submit() {
     if (!personId) {
       toast.error("Elegí a quién vincular")
       return
@@ -148,43 +142,94 @@ function LinkUnlinkedForm({
   }
 
   if (targets.length === 0) {
-    return <p className="text-xs text-muted-foreground">Sin miembros en esta célula para vincular.</p>
+    return <p className="text-xs text-muted-foreground">Sin miembros para vincular.</p>
   }
+
+  const normalizedQuery = query.trim().toLowerCase()
+  const visibleTargets =
+    normalizedQuery === ""
+      ? targets
+      : targets.filter(
+          (target) =>
+            target.displayName.toLowerCase().includes(normalizedQuery) ||
+            (target.celula ?? "").toLowerCase().includes(normalizedQuery),
+        )
+  const selected = targets.find((target) => target.personId === personId) ?? null
+
   return (
-    <form onSubmit={submit} className="flex flex-wrap items-center gap-2">
-      {targets.length > 5 ? (
-        <Input
-          type="search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Buscar persona…"
-          aria-label={`Buscar persona para vincular ${rpcUsername}`}
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="relative min-w-40 flex-1">
+        <button
+          type="button"
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          aria-label={`Vincular ${rpcUsername} a`}
+          onClick={() => setOpen((value) => !value)}
           disabled={pending}
-          className="h-8 min-w-40 flex-1"
-        />
-      ) : null}
-      <NativeSelect
-        aria-label={`Vincular ${rpcUsername} a`}
-        value={personId}
-        onChange={(event) => setPersonId(event.target.value)}
-        disabled={pending}
-        className="min-w-40 flex-1"
-      >
-        <NativeSelectOption value="">
-          {visibleTargets.length === targets.length
-            ? "Vincular a…"
-            : `Vincular a… (${visibleTargets.length}/${targets.length})`}
-        </NativeSelectOption>
-        {visibleTargets.map((target) => (
-          <NativeSelectOption key={target.personId} value={target.personId}>
-            {target.displayName}
-          </NativeSelectOption>
-        ))}
-      </NativeSelect>
-      <Button type="submit" size="sm" disabled={pending || !personId}>
+          className="flex h-8 w-full items-center justify-between gap-2 rounded-md border border-input bg-transparent px-3 text-sm shadow-xs transition-colors outline-none hover:bg-muted/40 focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <span className="truncate text-muted-foreground">
+            {selected ? <span className="text-foreground">{selected.displayName}</span> : "Buscar y vincular…"}
+          </span>
+          <ChevronDownIcon className="size-4 shrink-0 opacity-60" aria-hidden />
+        </button>
+        {open ? (
+          <>
+            <button
+              type="button"
+              aria-hidden
+              tabIndex={-1}
+              onClick={() => setOpen(false)}
+              className="fixed inset-0 z-10 cursor-default"
+            />
+            <div
+              role="listbox"
+              aria-label={`Personas para vincular ${rpcUsername}`}
+              className="absolute z-20 mt-1 max-h-56 w-full overflow-auto rounded-xl border border-foreground/10 bg-popover p-1 shadow-lg"
+            >
+              <Input
+                autoFocus
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") setOpen(false)
+                }}
+                placeholder="Buscar persona…"
+                aria-label="Buscar persona"
+                className="h-8"
+              />
+              {visibleTargets.length === 0 ? (
+                <p className="px-2 py-2 text-xs text-muted-foreground">Sin resultados</p>
+              ) : (
+                visibleTargets.map((target) => (
+                  <button
+                    key={target.personId}
+                    type="button"
+                    role="option"
+                    aria-selected={target.personId === personId}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      setPersonId(target.personId)
+                      setOpen(false)
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-muted"
+                  >
+                    <span className="truncate">{target.displayName}</span>
+                    {target.celula ? (
+                      <span className="shrink-0 text-[11px] text-muted-foreground">{target.celula}</span>
+                    ) : null}
+                  </button>
+                ))
+              )}
+            </div>
+          </>
+        ) : null}
+      </div>
+      <Button type="button" size="sm" disabled={pending || !personId} onClick={submit}>
         {pending ? "Vinculando…" : "Vincular"}
       </Button>
-    </form>
+    </div>
   )
 }
 

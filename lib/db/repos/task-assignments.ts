@@ -41,13 +41,23 @@ export type AssignmentWithDetails = Assignment & {
   assignedByUsername: string | null
 }
 
+export type AssignManyResult = {
+  assigned: number
+  skipped: number
+  /** personId -> rows actually inserted for that person in this call (0 never appears). */
+  byPerson: Record<string, number>
+}
+
 /**
  * Insert many assignments, skipping any (task, person, date) triple that
- * already exists. Returns how many rows were created and how many skipped.
+ * already exists. Returns how many rows were created and how many skipped,
+ * plus the per-person count of NEW assignments (for side effects like the
+ * Slack notification — a skipped triple must never notify).
  */
-export async function assignMany(inputs: AssignmentInput[]): Promise<{ assigned: number; skipped: number }> {
+export async function assignMany(inputs: AssignmentInput[]): Promise<AssignManyResult> {
   let assigned = 0
   let skipped = 0
+  const byPerson: Record<string, number> = {}
   for (const input of inputs) {
     const id = randomUUID()
     const changes = await mutate(
@@ -58,10 +68,14 @@ export async function assignMany(inputs: AssignmentInput[]): Promise<{ assigned:
        ON CONFLICT (task_id, person_id, assign_date) DO NOTHING`,
       [id, input.taskId, input.personId, input.assignDate, input.assignedBy, input.linkSnapshot, input.personId, input.assignDate, new Date().toISOString()],
     )
-    if (changes > 0) assigned += 1
-    else skipped += 1
+    if (changes > 0) {
+      assigned += 1
+      byPerson[input.personId] = (byPerson[input.personId] ?? 0) + 1
+    } else {
+      skipped += 1
+    }
   }
-  return { assigned, skipped }
+  return { assigned, skipped, byPerson }
 }
 
 /** Every assignment for a date, with bank + person details (supervisor summary). */

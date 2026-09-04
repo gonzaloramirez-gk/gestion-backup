@@ -1,0 +1,145 @@
+/**
+ * Slack notifications for new task assignments — a best-effort side effect
+ * of the assignment flow.
+ *
+ * Design rules (product spec):
+ * - Fires ONLY when the current time in America/Argentina/Buenos_Aires is
+ *   10:00 or later. Before 10:00, assignments stay silent.
+ * - ONE message per person with the number of tasks actually INSERTED for
+ *   them in this action (skipped duplicates never notify).
+ * - FULLY fail-open: any error (network, Slack API, missing token, missing
+ *   email, unknown person) is caught and logged — never thrown into the
+ *   assignment flow. A Slack failure must never block the assignment.
+ * - No token (SLACK_BOT_TOKEN unset/empty) = silent skip (debug log), so
+ *   dev/test environments work normally.
+ */
+import { getPersonById } from "@/lib/db/repos/people"
+
+/** Slack DM "channel" for a person (their Slack user id). */
+const SLACK_API_BASE = "https://slack.com/api"
+
+/** New-assignment counts per person (personId -> rows inserted this action). */
+export type AssignedCounts = Record<string, number>
+
+/**
+ * Current hour (0-23) of `now` in Argentina, via the Intl API — no extra
+ * dependencies. America/Argentina/Buenos_Aires is UTC-3 year-round (no DST).
+ */
+export function argHour(now: Date): number {
+  const hour = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Argentina/Buenos_Aires",
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).format(now)
+  return Number.parseInt(hour, 10)
+}
+
+/** 10 AM gate: notify only from 10:00 Argentina onward. */
+export function isAfterTenAm(now: Date = new Date()): boolean {
+  return argHour(now) >= 10
+}
+
+/**
+ * Friendly assignment message — EXACT product copy (Spanish, voseo).
+ * Pluralizes: 1 tarea nueva asignada / N tareas nuevas asignadas.
+ */
+export function buildAssignmentMessage(personName: string, count: number): string {
+  const noun = count === 1 ? "1 tarea nueva asignada" : `${count} tareas nuevas asignadas`
+  return `¡Hola ${personName}! 🙌 Tenés ${noun} en Gestión. Entrá acá: <https://tracker-gk.vercel.app|tracker-gk.vercel.app>`
+}
+
+export type NotifyAssignedTasksOptions = {
+  /** Injectable clock for the 10 AM gate (tests). Defaults to `new Date()`. */
+  now?: Date
+}
+
+/**
+ * Deliver one Slack DM per person with > 0 new assignments.
+ *
+ * Resolution chain per person: people.google_email -> users.lookupByEmail
+ * (user.id = DM channel) -> chat.postMessage. Any missing link in the chain
+ * (unknown person, no email, Slack user not found) skips that person with a
+ * warning; any thrown error is caught and logged. NEVER throws.
+ */
+export async function notifyAssignedTasks(
+  counts: AssignedCounts,
+  options: NotifyAssignedTasksOptions = {},
+): Promise<void> {
+  const token = process.env.SLACK_BOT_TOKEN?.trim()
+  if (!token) {
+    console.debug("[slack] SLACK_BOT_TOKEN not set — notifications skipped.")
+    return
+  }
+  const personIds = Object.keys(counts).filter((id) => (counts[id] ?? 0) > 0)
+  if (personIds.length === 0) return
+  if (!isAfterTenAm(options.now ?? new Date())) return
+
+  try {
+    for (const personId of personIds) {
+      try {
+        await notifyPerson(token, personId, counts[personId])
+      } catch (error) {
+        console.error(`[slack] Failed to notify person ${personId}:`, error)
+      }
+    }
+  } catch (error) {
+    console.error("[slack] Unexpected error in notifyAssignedTasks:", error)
+  }
+}
+
+async function notifyPerson(token: string, personId: string, count: number): Promise<void> {
+  const person = await getPersonById(personId)
+  if (!person) {
+    console.warn(`[slack] Person ${personId} not found — skipped.`)
+    return
+  }
+  const email = person.googleEmail
+  if (!email) {
+    console.warn(`[slack] Person ${personId} (${person.displayName}) has no google_email — skipped.`)
+    return
+  }
+
+  const slackUserId = await lookupSlackUser(token, email)
+  if (!slackUserId) return // already warned inside the lookup
+
+  const name = person.givenName && person.familyName
+    ? `${person.givenName} ${person.familyName}`
+    : person.displayName
+  await postMessage(token, slackUserId, buildAssignmentMessage(name, count))
+}
+
+/** Resolve a corporate email to a Slack user id (the DM channel). */
+async function lookupSlackUser(token: string, email: string): Promise<string | null> {
+  const response = await fetch(`${SLACK_API_BASE}/users.lookupByEmail`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Authorization: `Bearer ${token}`,
+    },
+    body: new URLSearchParams({ email }).toString(),
+  })
+  const payload = (await response.json()) as { ok: boolean; user?: { id: string }; error?: string }
+  if (!payload.ok || !payload.user?.id) {
+    console.warn(
+      `[slack] users.lookupByEmail failed for ${email}: ok=${String(payload.ok)}, error=${payload.error ?? "missing user"}`,
+    )
+    return null
+  }
+  return payload.user.id
+}
+
+/** Send one DM. Slack API errors (ok:false) are logged, never thrown. */
+async function postMessage(token: string, channel: string, text: string): Promise<void> {
+  const response = await fetch(`${SLACK_API_BASE}/chat.postMessage`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ channel, text, mrkdwn: true }),
+  })
+  const payload = (await response.json()) as { ok: boolean; error?: string }
+  if (!payload.ok) {
+    console.warn(`[slack] chat.postMessage failed (channel ${channel}): ${payload.error ?? "unknown error"}`)
+  }
+}

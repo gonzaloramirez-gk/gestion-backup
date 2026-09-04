@@ -33,7 +33,16 @@ export function MonoRoundedStackedBarChart({ data, xKey, series, colors, height 
     <ResponsiveContainer width="100%" height={height}>
       <BarChart data={data} margin={{ top: 12, right: 12, left: -18, bottom: 0 }}>
         <CartesianGrid strokeDasharray="2 2" vertical={false} stroke={MONO_GRID_STROKE} />
-        <XAxis dataKey={xKey} tickLine={false} axisLine={false} tick={MONO_AXIS_TICK} />
+        <XAxis
+          dataKey={xKey}
+          tickLine={false}
+          axisLine={false}
+          tick={MONO_AXIS_TICK}
+          interval={0}
+          angle={-18}
+          dy={10}
+          height={48}
+        />
         <YAxis allowDecimals={false} tickLine={false} axisLine={false} tick={MONO_AXIS_TICK} />
         <Tooltip
           content={

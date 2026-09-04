@@ -6,6 +6,8 @@
  * capa local.
  *
  * Matching (RPC username → persona local):
+ *   0. vínculo manual `rpc_person_links` (supervisor, desde "Sin vincular") —
+ *      prevalece sobre todo lo automático;
  *   1. email exacto `rpcUsername + "@grupokelsoft.com"` contra users.username
  *      (case-insensitive) y people.google_email (getPersonByEmail) —
  *      el dominio corporativo es el mismo en ambas tablas;
@@ -27,12 +29,14 @@ import {
   buildDayTimeline,
   rankMembers,
   type DayTimeline,
+  type InitiativeSwitch,
   type MemberDayStats,
   type RankedMember,
 } from "@/lib/domain/seguimiento"
 import { query, queryOne } from "@/lib/db/query"
 import type { UserRow } from "@/lib/db/schema"
 import { getPersonByCanonical, getPersonByEmail, getPersonById } from "@/lib/db/repos/people"
+import { getRpcPersonLink, getRpcPersonLinksMap } from "@/lib/db/repos/rpc-links"
 import { listMembers, listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import {
   compareDeliveriesBySubmittedAt,
@@ -53,7 +57,7 @@ export function rpcEmailOf(rpcUsername: string): string {
 }
 
 export type RpcMatch =
-  | { status: "matched"; personId: string; via: "email" | "canonical"; email: string }
+  | { status: "matched"; personId: string; via: "email" | "canonical" | "manual"; email: string }
   | { status: "unlinked"; personId: null; via: null; email: string }
 
 /**
@@ -62,6 +66,15 @@ export type RpcMatch =
  */
 export async function matchRpcUser(rpcUsername: string, rpcFullName: string | null): Promise<RpcMatch> {
   const email = rpcEmailOf(rpcUsername)
+
+  // (0) Vínculo manual del supervisor: prevalece sobre todo lo automático.
+  // Stale (persona borrada — en la práctica nunca se borran people) → se
+  // ignora y cae al automático en vez de bloquear el match.
+  const manual = await getRpcPersonLink(rpcUsername)
+  if (manual) {
+    const linked = await getPersonById(manual.personId)
+    if (linked) return { status: "matched", personId: linked.id, via: "manual", email }
+  }
 
   // (1) Email exacto: users.username (case-insensitive) o people.google_email.
   const userHit = await queryOne<UserRow>("SELECT * FROM users WHERE username = ? COLLATE NOCASE", [email])
@@ -88,13 +101,13 @@ export async function matchRpcUser(rpcUsername: string, rpcFullName: string | nu
 }
 
 /**
- * Bulk de matchRpcUser: resuelve TODOS los usernames distintos con 2 queries
- * `IN (...)` (people.google_email, people.canonical_name) en vez de 2-3
- * queries POR username. Misma semántica que matchRpcUser fila por fila (email
- * exacto → fallback canónico full_name y username → bucket): el hit en
- * users.username no cambia el resultado (ambas ramas consultan persona por
- * email igual), así que el bulk lo omite y el resultado es idéntico con costo
- * constante.
+ * Bulk de matchRpcUser: resuelve TODOS los usernames distintos con 3 queries
+ * `IN (...)` (rpc_person_links, people.google_email,
+ * people.canonical_name) en vez de 2-3 queries POR username. Misma semántica
+ * que matchRpcUser fila por fila (manual → email exacto → fallback canónico
+ * full_name y username → bucket): el hit en users.username no cambia el
+ * resultado (ambas ramas consultan persona por email igual), así que el bulk
+ * lo omite y el resultado es idéntico con costo constante.
  *
  * Clave del Map: rpc_username normalizado (`trim().toLowerCase()`, igual que
  * el groupBy de abajo y consistente con `rpcEmailOf` que también trimmea).
@@ -110,6 +123,9 @@ export async function preloadRpcMatches(
   const entries = [...firstByKey.entries()]
   const result = new Map<string, RpcMatch>()
   if (entries.length === 0) return result
+
+  // (0) Vínculos manuales primero: un IN por todas las claves normalizadas.
+  const manualByKey = await getRpcPersonLinksMap(entries.map(([key]) => key))
 
   const emails = entries.map(([, input]) => rpcEmailOf(input.rpcUsername).toLowerCase())
   const emailPlaceholders = emails.map(() => "?").join(", ")
@@ -145,6 +161,13 @@ export async function preloadRpcMatches(
 
   for (const [key, input] of entries) {
     const email = rpcEmailOf(input.rpcUsername)
+    // (0) Manual prevalece (people nunca se borra: el vínculo se asume
+    // vigente; el path fila por fila valida existencia para stales).
+    const manualPersonId = manualByKey.get(key)
+    if (manualPersonId) {
+      result.set(key, { status: "matched", personId: manualPersonId, via: "manual", email })
+      continue
+    }
     const personId = personByEmail.get(email.toLowerCase())
     if (personId) {
       result.set(key, { status: "matched", personId, via: "email", email })
@@ -183,6 +206,13 @@ export type UnlinkedDelivery = {
   stats: MemberDayStats
 }
 
+export type ManualLinkInfo = {
+  rpcUsername: string
+  rpcFullName: string | null
+  personId: string
+  displayName: string | null
+}
+
 export type SupervisorDailyReport = {
   artDate: string
   schemaId: string | null
@@ -195,6 +225,12 @@ export type SupervisorDailyReport = {
   zeroCount: number
   /** Entregas sin match local, agrupadas por rpc_username (visibles). */
   unlinked: UnlinkedDelivery[]
+  /**
+   * Vínculos manuales aplicados en este día/schema (vía "manual"): para la
+   * UI de desvinculación. Incluye TODOS los manuales con entregas ese día
+   * (aunque apunten fuera del roster filtrado), ordenados por username.
+   */
+  manualLinks: ManualLinkInfo[]
   /** Feriado del día (si aplica — p. ej. baches que lo contienen). */
   holiday: { date: string; name: string } | null
   /**
@@ -252,7 +288,7 @@ export async function buildDailyReport(
   // Un match por username distinto (no por fila) + bucket estricto: solo lo
   // que NO matchea a ninguna persona va a "sin vincular". Lo matcheado a
   // personas de OTRO roster se excluye (cada supervisor ve su célula).
-  // Bulk: 2 queries IN (...) para todos los usernames, no N × matchRpcUser.
+  // Bulk: 3 queries IN (...) para todos los usernames, no N × matchRpcUser.
   const byUsername = groupBy(deliveries, (d) => d.rpc_username.trim().toLowerCase())
   const matches = await preloadRpcMatches(
     [...byUsername.values()].map((rows) => ({
@@ -303,6 +339,29 @@ export async function buildDailyReport(
   }))
   unlinked.sort((a, b) => a.rpcUsername.localeCompare(b.rpcUsername))
 
+  // Vínculos manuales aplicados en este día/schema (para desvincular desde
+  // la UI): todos los matches vía manual con entregas, aunque apunten fuera
+  // del roster filtrado (un vínculo erróneo a otra célula igual debe poder
+  // deshacerse desde acá).
+  const manualEntries = [...byUsername.entries()]
+    .map(([username, rows]) => ({ username, rows, match: matches.get(username) }))
+    .filter(
+      (e): e is { username: string; rows: InitiativeDeliveryRow[]; match: Extract<RpcMatch, { status: "matched" }> } =>
+        !!e.match && e.match.status === "matched" && e.match.via === "manual",
+    )
+  const manualLinks: ManualLinkInfo[] = await Promise.all(
+    manualEntries.map(async ({ rows, match }) => {
+      const person = await getPersonById(match.personId)
+      return {
+        rpcUsername: rows[0].rpc_username,
+        rpcFullName: rows[0].rpc_full_name,
+        personId: match.personId,
+        displayName: person?.displayName ?? null,
+      }
+    }),
+  )
+  manualLinks.sort((a, b) => a.rpcUsername.localeCompare(b.rpcUsername))
+
   return {
     artDate,
     schemaId,
@@ -312,6 +371,7 @@ export async function buildDailyReport(
     ranked: rankMembers(entries).filter((r) => r.stats.tareas >= 1),
     zeroCount: entries.filter((e) => e.stats.tareas === 0).length,
     unlinked,
+    manualLinks,
     holiday: holidays[0] ? { date: holidays[0].date, name: holidays[0].name } : null,
     timelines,
   }
@@ -358,6 +418,116 @@ export async function getCelulaDailyReport(
 /** Iniciativas activas del día: DISTINCT schema_id con art_date = fecha (global). */
 export async function getActiveInitiatives(artDate: string): Promise<InitiativeRow[]> {
   return listActiveInitiativeSchemas(artDate)
+}
+
+export type LiveCellMember = {
+  memberId: string
+  displayName: string
+  /** Última iniciativa trabajada (último intervalo del día); null sin entregas. */
+  currentInitiative: { schemaId: string; name: string | null } | null
+  /** Minutos desde la última entrega hasta `nowMs`; null sin entregas. */
+  minutesSinceLast: number | null
+  switchCount: number
+  switches: InitiativeSwitch[]
+  /**
+   * true = hay bache REAL (severidad descanso o mayor, NO explicado por un
+   * switch). Los micro-baches (≤ 5 min, ruido) nunca prenden el semáforo.
+   */
+  hasRealGap: boolean
+  intervalsToday: number
+  timeline: DayTimeline | null
+}
+
+export type LiveCellStatus = {
+  artDate: string
+  celula: string
+  members: LiveCellMember[]
+  /** Miembros por iniciativa actual (solo con entregas), ordenados por count. */
+  countsByInitiative: Array<{ schemaId: string; name: string | null; count: number }>
+  /** Miembros que cambiaron de iniciativa hoy. */
+  switchedCount: number
+}
+
+/**
+ * Estado en vivo de UNA célula hoy: reutiliza buildDailyReport (mismo
+ * matching + timelines con switches) y proyecta por miembro lo que la UI
+ * "Ahora en mi célula" necesita. Las firmas de getCelulaDailyReport y
+ * getSupervisorDailyReport no cambian.
+ */
+export async function getLiveCellStatus(
+  celula: string,
+  artDate: string,
+  nowMs: number = Date.now(),
+): Promise<LiveCellStatus> {
+  // Nombres de TODO el roster (el reporte solo rankea con ≥ 1 tarea; los
+  // timelines traen a todos incl. ceros) — misma fuente que el reporte.
+  const [report, global] = await Promise.all([
+    getCelulaDailyReport(celula, artDate, null),
+    listMembersGlobalWithPerson(),
+  ])
+  const nameByMember = new Map<string, string>()
+  for (const member of global) {
+    if (member.celula === celula) nameByMember.set(member.id, member.displayName ?? member.name)
+  }
+
+  const members: LiveCellMember[] = Object.entries(report.timelines).map(([memberId, timeline]) => {
+    const displayName = nameByMember.get(memberId) ?? "Miembro"
+    if (!timeline || timeline.intervals.length === 0 || !timeline.coverage) {
+      return {
+        memberId,
+        displayName,
+        currentInitiative: null,
+        minutesSinceLast: null,
+        switchCount: 0,
+        switches: [],
+        hasRealGap: false,
+        intervalsToday: 0,
+        timeline,
+      }
+    }
+    const last = timeline.intervals[timeline.intervals.length - 1]
+    const lastEndMs = new Date(timeline.coverage.endIso).getTime()
+    const switches = timeline.switches ?? []
+    return {
+      memberId,
+      displayName,
+      currentInitiative: last.schemaId
+        ? { schemaId: last.schemaId, name: last.initiativeName }
+        : null,
+      minutesSinceLast: Number.isFinite(lastEndMs)
+        ? Math.max(0, Math.round((nowMs - lastEndMs) / 60000))
+        : null,
+      switchCount: switches.length,
+      switches,
+      hasRealGap: timeline.gaps.some(
+        (gap) => !gap.coveredBySwitch && (gap.severity === "descanso" || gap.severity === "descanso-largo"),
+      ),
+      intervalsToday: timeline.intervals.length,
+      timeline,
+    }
+  })
+  members.sort((a, b) => a.displayName.localeCompare(b.displayName, "es"))
+
+  const byInitiative = new Map<string, { schemaId: string; name: string | null; count: number }>()
+  for (const member of members) {
+    if (!member.currentInitiative) continue
+    const entry = byInitiative.get(member.currentInitiative.schemaId)
+    if (entry) entry.count += 1
+    else
+      byInitiative.set(member.currentInitiative.schemaId, {
+        schemaId: member.currentInitiative.schemaId,
+        name: member.currentInitiative.name,
+        count: 1,
+      })
+  }
+
+  return {
+    artDate,
+    celula,
+    members,
+    countsByInitiative: [...byInitiative.values()].sort((a, b) => b.count - a.count),
+    switchedCount: members.filter((m) => m.switchCount > 0).length,
+  }
 }
 
 /**

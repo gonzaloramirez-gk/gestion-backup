@@ -6,7 +6,6 @@ import {
 } from "lucide-react"
 
 import { AppleCard, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
-import { FocosHoyCard } from "@/components/feature/focos-hoy"
 import { MemberTrendRow } from "@/components/feature/member-trend-row"
 import { MetricCard } from "@/components/feature/metric-card"
 import { QuickAttendance } from "@/components/feature/quick-attendance"
@@ -24,6 +23,10 @@ import { getMembers } from "@/lib/services/members"
 import { getMemberTrackingSummaries, getTrackingMetrics } from "@/lib/services/tracking"
 import { getPresentToday } from "@/lib/services/attendance"
 import { listTaskGoals } from "@/lib/db/repos/task-sheets"
+import { CelulaLive } from "@/components/feature/celula-live"
+import { listCelulas } from "@/lib/db/repos/people"
+import { getLiveCellStatus } from "@/lib/services/seguimiento"
+import { todayISO } from "@/lib/domain/date"
 
 export const metadata = {
   title: "Panel",
@@ -37,12 +40,17 @@ import { getUserById } from "@/lib/db/repos/users"
 import { getLastSyncedAt } from "@/lib/db/repos/tasks"
 import { redirect } from "next/navigation"
 
-export default async function DashboardPage() {
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ celula?: string }>
+}) {
   const userId = await requireAuth()
   const user = await getUserById(userId)
   // The PM lands on their supervisor list — the tenant panel is meaningless
   // for an account with no roster of its own.
   if (user?.role === "pm") redirect("/pm")
+  const params = await searchParams
   const [members, metrics, allSheetGoals, lastSyncedAt] = await Promise.all([
     getMembers(userId),
     getTrackingMetrics(userId),
@@ -52,6 +60,18 @@ export default async function DashboardPage() {
   const summaries = await getMemberTrackingSummaries(userId, members)
   const presentToday = await getPresentToday(userId, members)
   const activeSheetGoals = allSheetGoals.filter((goal) => goal.status === "active").length
+
+  // "Ahora en mi célula": live strip sobre la célula propia (?celula=
+  // override validado contra células conocidas, mismo patrón que
+  // /seguimiento). Solo supervisores con célula; sin célula → sin sección.
+  const knownCelulas = user?.role === "supervisor" ? await listCelulas() : []
+  const ownCelula = user?.celula ?? null
+  const liveCelula =
+    params.celula && knownCelulas.includes(params.celula) ? params.celula : ownCelula
+  const liveStatus =
+    user?.role === "supervisor" && liveCelula
+      ? await getLiveCellStatus(liveCelula, todayISO())
+      : null
 
   const averageLabel =
     metrics.averageRating === null ? "Sin registros" : metrics.averageRating.toFixed(1)
@@ -100,7 +120,7 @@ export default async function DashboardPage() {
         />
       </div>
 
-      {user?.role === "supervisor" ? <FocosHoyCard userId={userId} /> : null}
+      {liveStatus ? <CelulaLive status={liveStatus} /> : null}
 
       <AppleCard>
         <AppleCardHeader>

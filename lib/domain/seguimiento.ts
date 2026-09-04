@@ -18,6 +18,10 @@ export type DeliveryLike = {
   submitted_at: string
   duration_seconds: number
   attempt_number: number
+  /** Initiative that produced the delivery (absent = legacy/unlinked row). */
+  schema_id?: string | null
+  /** Initiative display name from the catalog join (absent = unknown). */
+  initiative_name?: string | null
 }
 
 /** La RPC trae duration_seconds como STRING numérico — parseo en el borde. */
@@ -29,22 +33,33 @@ export function parseDurationSeconds(raw: string | number | null | undefined): n
 }
 
 /**
- * Deduplica intentos: por task_id conserva la fila de mayor attempt_number;
- * a igual attempt, la de mayor submitted_at (comparado como MILISEGUNDOS, no
- * como string: la RPC mezcla `…T…Z` y `… …+00` y el orden lexicográfico no
- * equivale al cronológico entre formatos distintos).
+ * Clave de deduplicación: (schema_id, task_id) — el mismo task_id puede
+ * existir en dos iniciativas (el event_id de la RPC es único POR iniciativa,
+ * no global) y son trabajos distintos que NO deben colapsar entre sí. Las
+ * filas sin schema (legacy) comparten el bucket de schema vacío, igual que
+ * el comportamiento anterior por task_id solo.
+ */
+export function dedupeKey(row: DeliveryLike): string {
+  return `${row.schema_id ?? ""}${row.task_id}`
+}
+
+/**
+ * Deduplica intentos: por (schema_id, task_id) conserva la fila de mayor
+ * attempt_number; a igual attempt, la de mayor submitted_at (comparado como
+ * MILISEGUNDOS, no como string: la RPC mezcla `…T…Z` y `… …+00` y el orden
+ * lexicográfico no equivale al cronológico entre formatos distintos).
  */
 export function dedupeDeliveries<T extends DeliveryLike>(rows: T[]): T[] {
   const best = new Map<string, T>()
   for (const row of rows) {
-    const current = best.get(row.task_id)
+    const current = best.get(dedupeKey(row))
     if (
       !current ||
       row.attempt_number > current.attempt_number ||
       (row.attempt_number === current.attempt_number &&
         new Date(row.submitted_at).getTime() > new Date(current.submitted_at).getTime())
     ) {
-      best.set(row.task_id, row)
+      best.set(dedupeKey(row), row)
     }
   }
   return [...best.values()]
@@ -205,6 +220,10 @@ export type DayTimelineInterval = {
   endIso: string
   durationSeconds: number
   attemptNumber: number
+  /** Initiative that produced the task (null = legacy/unlinked row). */
+  schemaId: string | null
+  /** Initiative display name (null = unknown). */
+  initiativeName: string | null
 }
 
 export type DayTimelineGap = {
@@ -215,6 +234,108 @@ export type DayTimelineGap = {
   /** Minutos redondeados (para rankings y copy corto). */
   minutes: number
   severity: DayTimelineSeverity
+  /**
+   * true = el hueco queda explicado por un cambio de iniciativa (la persona
+   * siguió trabajando en otra iniciativa). Solo flag visual: NO cambia los
+   * totales de gapSeconds.
+   */
+  coveredBySwitch: boolean
+}
+
+/** Cambio de iniciativa dentro del día de UNA persona (misma art_date). */
+export type InitiativeSwitch = {
+  fromSchema: string
+  toSchema: string
+  fromName: string | null
+  toName: string | null
+  /** Inicio del primer intervalo en la iniciativa destino. */
+  atIso: string
+  /**
+   * Inicio del intervalo donde la iniciativa origen reaparece (retorno
+   * A→B→A); null = sin retorno (se quedó en el destino).
+   */
+  returnedAtIso: string | null
+  /**
+   * Segundos entre el fin de cobertura previo y el inicio en el destino
+   * (el hueco que el cambio explica, almuerzo incluido si lo cruza).
+   */
+  coveringSeconds: number
+  /** true = hueco explicado < 2 min (ruido, pero se reporta igual). */
+  micro: boolean
+}
+
+/** Intervalo mínimo para detectar cambios (ms numéricos, nunca strings). */
+export type SwitchInterval = {
+  startMs: number
+  endMs: number
+  schemaId: string | null | undefined
+  initiativeName?: string | null | undefined
+}
+
+/** Umbral de micro-switch: menos de 2 min entre iniciativas. */
+export const SWITCH_MICRO_SECONDS = 2 * 60
+
+/**
+ * Detecta cambios de iniciativa sobre intervalos YA ordenados por startMs
+ * (números, nunca strings — el orden lexicográfico no equivale al
+ * cronológico entre formatos `T…Z` / ` …+00`).
+ *
+ * Regla: start_B > último fin visto (cursor waterfill) y schema distinto =
+ * switch. Los intervalos anidados (no extienden cobertura) se ignoran; los
+ * solapados que extienden actualizan la iniciativa actual sin emitir switch.
+ * Si la iniciativa origen reaparece más tarde, el switch abierto se cierra
+ * con returnedAtIso (retorno). Las filas sin schema (unlinked) extienden
+ * cobertura pero nunca emiten switches ni cambian la iniciativa actual.
+ */
+export function detectInitiativeSwitches(sorted: SwitchInterval[]): InitiativeSwitch[] {
+  const switches: InitiativeSwitch[] = []
+  let cursor = Number.NEGATIVE_INFINITY
+  let current: string | null = null
+  let currentName: string | null = null
+  let started = false
+  for (const item of sorted) {
+    if (!Number.isFinite(item.startMs) || !Number.isFinite(item.endMs)) continue
+    const schema = item.schemaId ?? null
+    const name = item.initiativeName ?? null
+    if (schema === null) {
+      if (item.endMs > cursor) cursor = item.endMs
+      continue
+    }
+    if (!started || current === null) {
+      started = true
+      current = schema
+      currentName = name
+      cursor = item.endMs
+      continue
+    }
+    if (item.endMs <= cursor) continue
+    if (item.startMs > cursor && schema !== current) {
+      const coveringSeconds = Math.max(0, (item.startMs - cursor) / 1000)
+      const atIso = new Date(item.startMs).toISOString()
+      const next: InitiativeSwitch = {
+        fromSchema: current,
+        toSchema: schema,
+        fromName: currentName,
+        toName: name,
+        atIso,
+        returnedAtIso: null,
+        coveringSeconds,
+        micro: coveringSeconds < SWITCH_MICRO_SECONDS,
+      }
+      switches.push(next)
+      // Retorno: la iniciativa origen de cualquier switch abierto que
+      // reaparece como destino queda cerrada en este instante.
+      for (const open of switches) {
+        if (open !== next && open.returnedAtIso === null && open.fromSchema === schema) {
+          open.returnedAtIso = atIso
+        }
+      }
+    }
+    current = schema
+    currentName = name
+    cursor = item.endMs
+  }
+  return switches
 }
 
 /**
@@ -266,6 +387,12 @@ export type DayTimeline = {
    */
   coverage: { startIso: string; endIso: string } | null
   totals: { workSeconds: number; gapSeconds: number; activePct: number }
+  /**
+   * Cambios de iniciativa del día (orden cronológico, sobre los intervalos
+   * REALES — el merge < 2 min es solo visual del render). Vacío sin
+   * iniciativas mezcladas o sin entregas.
+   */
+  switches: InitiativeSwitch[]
 }
 
 /**
@@ -284,6 +411,7 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline
     lunchWindows: [],
     coverage: null,
     totals: { workSeconds: 0, gapSeconds: 0, activePct: 100 },
+    switches: [],
   }
   if (rows.length === 0) return empty
 
@@ -303,13 +431,32 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline
     endIso: new Date(endMs).toISOString(),
     durationSeconds: row.duration_seconds,
     attemptNumber: row.attempt_number,
+    schemaId: row.schema_id ?? null,
+    initiativeName: row.initiative_name ?? null,
   }))
+
+  // Detección sobre intervalos reales (el merge < 2 min es solo visual).
+  const switches = detectInitiativeSwitches(
+    withMs.map(({ row, startMs, endMs }) => ({
+      startMs,
+      endMs,
+      schemaId: row.schema_id ?? null,
+      initiativeName: row.initiative_name ?? null,
+    })),
+  )
 
   const gaps: DayTimelineGap[] = []
   const lunchWindows: DayTimelineLunchWindow[] = []
   let cursor = withMs[0].endMs
+  // Iniciativa de la cobertura actual: un gap entre dos iniciativas
+  // distintas queda explicado por el switch (coveredBySwitch) sin tocar
+  // los totales — misma condición que detectInitiativeSwitches.
+  let cursorSchema: string | null = withMs[0].row.schema_id ?? null
   for (let i = 1; i < withMs.length; i++) {
     const rawGapSeconds = (withMs[i].startMs - cursor) / 1000
+    const itemSchema: string | null = withMs[i].row.schema_id ?? null
+    const coveredBySwitch =
+      rawGapSeconds > 0 && itemSchema !== null && cursorSchema !== null && itemSchema !== cursorSchema
     if (rawGapSeconds > 0) {
       // Ventana evaluada en hora ART del día (mismo cómputo que
       // effectiveGapSeconds de task-sheets: overlap = min(to, FIN) − max(from, INICIO)).
@@ -358,10 +505,15 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline
           seconds: pieceSeconds,
           minutes: Math.round(pieceSeconds / 60),
           severity: getDayTimelineSeverity(pieceSeconds),
+          coveredBySwitch,
         })
       }
     }
+    // La iniciativa actual sigue la cobertura que se extiende (igual que
+    // detectInitiativeSwitches): los intervalos anidados no la cambian.
+    const extended = withMs[i].endMs > cursor
     cursor = Math.max(cursor, withMs[i].endMs)
+    if (extended && itemSchema !== null) cursorSchema = itemSchema
   }
 
   let minStart = withMs[0].startMs
@@ -381,5 +533,6 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline
     lunchWindows,
     coverage: { startIso: new Date(minStart).toISOString(), endIso: new Date(maxEnd).toISOString() },
     totals: { workSeconds, gapSeconds, activePct: total === 0 ? 100 : Math.round((workSeconds / total) * 100) },
+    switches,
   }
 }

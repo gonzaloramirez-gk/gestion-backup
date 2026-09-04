@@ -440,6 +440,14 @@ export type SupervisorVacationConfigRow = {
   updated_at: string
 }
 
+/** Vínculo manual RPC → persona (migration 053) — una fila por rpc_username normalizado. */
+export type RpcPersonLinkRow = {
+  rpc_username: string
+  person_id: string
+  created_by: string | null
+  created_at: string
+}
+
 /** Catálogo de iniciativas de seguimiento (migration 049) — una fila por schema_id. */
 export type InitiativeRow = {
   schema_id: string
@@ -468,4 +476,9 @@ export type InitiativeDeliveryRow = {
   bu: string | null
   track: string | null
   activity: string | null
+  /**
+   * Nombre de la iniciativa (JOIN con initiatives, no columna real — solo
+   * presente en filas de listDeliveries*; null si no está catalogada).
+   */
+  initiative_name?: string | null
 }

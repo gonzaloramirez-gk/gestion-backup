@@ -29,7 +29,7 @@ export type MemberDrilldownProps = {
   onOpenChange: (open: boolean) => void
   memberName: string
   artDate: string
-  schemaId: string | null
+  schemaId: string
   memberId: string
 }
 
@@ -60,7 +60,7 @@ export function MemberDayDialog({
   // se reabre con distinta selección (el parent remonta por key, esto cubre
   // el caso de mismo key reabierto con datos frescos en camino).
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
-  const requestKey = `${artDate}|${schemaId ?? "todas"}|${memberId}`
+  const requestKey = `${artDate}|${schemaId}|${memberId}`
 
   useEffect(() => {
     if (!open || loadedKey === requestKey) return
@@ -232,5 +232,9 @@ function toTaskViews(rows: InitiativeDeliveryRow[]): TaskView[] {
   return withGaps
     .filter((view) => view.durationSeconds > MIN_TASK_SECONDS)
     .sort((a, b) => b.durationSeconds - a.durationSeconds)
-    .map(({ startMs: _startMs, ...view }) => view)
+    .map((view) => {
+      const { startMs: _omit, ...rest } = view
+      void _omit
+      return rest
+    })
 }

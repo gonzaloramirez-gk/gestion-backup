@@ -21,8 +21,8 @@ import { useMemo, useState } from "react"
 import { ClockIcon, TrendingUpIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import type { DayTimeline, DayTimelineSeverity } from "@/lib/domain/seguimiento"
-import { formatArgTime, formatDuration } from "./format"
+import type { DayTimeline, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
+import { formatArgTime, formatDuration, truncateLabel } from "./format"
 
 /** Mismo umbral que task-sheet-detail: trabajos a < 2 min se dibujan juntos. */
 const TIMELINE_MERGE_THRESHOLD_SEC = 2 * 60
@@ -175,6 +175,32 @@ export function MemberTimeline({
     return result
   }, [timeline])
 
+  // Marcas de cambio de iniciativa sobre la barra (ámbar, cuadradas —
+  // rounded-md, no pills). Solo posición: la lógica de segmentos no cambia.
+  const switchMarks = useMemo(() => {
+    const list: InitiativeSwitch[] = timeline.switches ?? []
+    if (!timeline.coverage || list.length === 0) return []
+    const start = new Date(timeline.coverage.startIso).getTime()
+    const end = new Date(timeline.coverage.endIso).getTime()
+    const span = end - start
+    if (!Number.isFinite(span) || span <= 0) return []
+    const marks: Array<{ key: string; left: number; title: string }> = []
+    for (const sw of list) {
+      const at = new Date(sw.atIso).getTime()
+      if (!Number.isFinite(at)) continue
+      const from = sw.fromName ?? truncateLabel(sw.fromSchema, 14)
+      const to = sw.toName ?? truncateLabel(sw.toSchema, 14)
+      const returned = sw.returnedAtIso ? ` → volvió ${formatArgTime(sw.returnedAtIso)}` : ""
+      const micro = sw.micro ? " · micro" : ""
+      marks.push({
+        key: `${sw.fromSchema}|${sw.toSchema}|${sw.atIso}`,
+        left: Math.max(0, Math.min(100, ((at - start) / span) * 100)),
+        title: `${from} → ${to} · ${formatArgTime(sw.atIso)}${returned}${micro}`,
+      })
+    }
+    return marks
+  }, [timeline])
+
   if (!timeline.coverage) {
     return <p className="py-2 text-sm text-muted-foreground">Sin entregas este día.</p>
   }
@@ -271,6 +297,15 @@ export function MemberTimeline({
                   />
                 </span>
               ))}
+            {switchMarks.map((mark) => (
+              <span
+                key={mark.key}
+                title={mark.title}
+                aria-label={mark.title}
+                className="absolute top-0 size-2 -translate-x-1/2 rounded-[3px] bg-amber-500 ring-1 ring-amber-700/30 dark:bg-amber-400 dark:ring-amber-300/30"
+                style={{ left: `${mark.left}%` }}
+              />
+            ))}
           </div>
           <div className="mt-1 flex justify-between text-[10px] tabular-nums text-muted-foreground">
             <span>{formatArgTime(timeline.coverage.startIso)}</span>

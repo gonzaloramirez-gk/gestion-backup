@@ -17,7 +17,7 @@
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useState, useTransition } from "react"
-import { AlertTriangleIcon, CalendarClockIcon, ChevronRightIcon, RefreshCwIcon } from "lucide-react"
+import { AlertTriangleIcon, CalendarClockIcon, ChevronDownIcon, ChevronRightIcon, RefreshCwIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
@@ -27,6 +27,7 @@ import { MonoRoundedBarChart } from "@/components/ui/mono-rounded-bar"
 import { MonoRoundedDonutChart } from "@/components/ui/mono-rounded-donut"
 import { MonoRoundedKpiCardChart } from "@/components/ui/mono-rounded-kpi"
 import { MonoRoundedStackedBarChart } from "@/components/ui/mono-rounded-stacked-bar"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -34,42 +35,41 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { cn } from "@/lib/utils"
 import type { DayTimelineSeverity } from "@/lib/domain/seguimiento"
-import type { InitiativeRow } from "@/lib/db/schema"
 import type { SupervisorDailyReport } from "@/lib/services/seguimiento"
-import { formatArgTime, formatDuration, formatLongDate, memberFlags, truncateLabel } from "./format"
-import { InitiativesCard } from "./initiatives-card"
+import { formatArgTime, formatDuration, memberFlags, truncateLabel } from "./format"
 import { MemberDayDialog } from "./member-dialog"
 import { MemberTimeline } from "./member-timeline"
 
-export type SeguimientoViewProps = {
-  report: SupervisorDailyReport
-  /** Iniciativas con entregas ese día (global) — tabs del header. */
-  initiatives: InitiativeRow[]
-  /** Iniciativas REGISTRADAS (catálogo) — card de test al final. */
-  registered: InitiativeRow[]
+export type SeguimientoFiltersProps = {
   fecha: string
-  /** null = todas las iniciativas agregadas. */
-  schema: string | null
-  /** Células para las pills (propia primero). */
-  celulas: string[]
+  /** Siempre concreto (schema_id o task id); "" solo en empty sin iniciativas. */
+  schema: string
+  /** Célula seleccionada (null = sin filtro explícito). */
+  celula: string | null
+  /** Búsqueda compartida: filtra las pills por nombre. */
+  q: string
+}
+
+export type SeguimientoReportProps = {
+  report: SupervisorDailyReport
+  /** true = la iniciativa seleccionada tuvo entregas ese día (scoped, no global). */
+  hasMovement: boolean
+  fecha: string
+  /** Siempre concreto: el reporte/KPIs/timelines/dialog/refresh van scoped. */
+  schema: string
   /** Célula seleccionada (null = roster propio, sin célula). */
   celula: string | null
   /** Célula del supervisor (null = sin célula). */
   ownCelula: string | null
-}
-
-function hrefFor(fecha: string, schema: string | null, celula: string | null): string {
-  const params = new URLSearchParams({ fecha })
-  if (schema) params.set("schema", schema)
-  if (celula) params.set("celula", celula)
-  return `/seguimiento?${params.toString()}`
+  /** Usuarios de LA CÉLULA actual (personas del roster filtrado) para el vínculo manual. */
+  linkTargets: Array<{ personId: string; displayName: string }>
 }
 
 function shortName(name: string): string {
   return truncateLabel(name)
 }
 
-function RefreshButton({ schema }: { schema: string | null }) {
+function RefreshButton({ schema }: { schema: string }) {
   const router = useRouter()
   const [pending, startTransition] = useTransition()
   return (
@@ -102,23 +102,126 @@ function RefreshButton({ schema }: { schema: string | null }) {
   )
 }
 
-export function SeguimientoView({
+/**
+ * Vínculo manual de UN usuario sin vincular: select de usuarios de LA
+ * CÉLULA actual + "Vincular". Persiste rpc_username→personId (server action
+ * con auth de supervisor, revalida /seguimiento preservando ?schema= vía
+ * router.refresh) — el reporte lo consulta primero y la fila desaparece del
+ * bucket.
+ */
+function LinkUnlinkedForm({
+  rpcUsername,
+  targets,
+}: {
+  rpcUsername: string
+  targets: Array<{ personId: string; displayName: string }>
+}) {
+  const router = useRouter()
+  const [personId, setPersonId] = useState("")
+  const [pending, startTransition] = useTransition()
+
+  function submit(event: React.FormEvent) {
+    event.preventDefault()
+    if (!personId) {
+      toast.error("Elegí a quién vincular")
+      return
+    }
+    startTransition(async () => {
+      const { linkRpcUserAction } = await import("@/app/seguimiento/actions")
+      const result = await linkRpcUserAction(rpcUsername, personId)
+      if (result.ok) toast.success(`"${rpcUsername}" vinculado`)
+      else toast.error(result.error)
+      router.refresh()
+    })
+  }
+
+  if (targets.length === 0) {
+    return <p className="text-xs text-muted-foreground">Sin miembros en esta célula para vincular.</p>
+  }
+  return (
+    <form onSubmit={submit} className="flex flex-wrap items-center gap-2">
+      <NativeSelect
+        aria-label={`Vincular ${rpcUsername} a`}
+        value={personId}
+        onChange={(event) => setPersonId(event.target.value)}
+        disabled={pending}
+        className="min-w-40 flex-1"
+      >
+        <NativeSelectOption value="">Vincular a…</NativeSelectOption>
+        {targets.map((target) => (
+          <NativeSelectOption key={target.personId} value={target.personId}>
+            {target.displayName}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+      <Button type="submit" size="sm" disabled={pending || !personId}>
+        {pending ? "Vinculando…" : "Vincular"}
+      </Button>
+    </form>
+  )
+}
+
+/**
+ * Fila ÚNICA de filtros (server-first, form GET): día + búsqueda +
+ * Actualizar. El filtro por iniciativa vive en las pills (InitiativePills,
+ * ?schema= server-driven) y las pills de célula viven DEBAJO de la
+ * iniciativa seleccionada (dependientes, server-driven vía ?celula=) — acá
+ * no se repiten para no duplicar filas. La búsqueda filtra los nombres de
+ * pills; día/célula/iniciativa filtran el reporte. Actualizar revalida la
+ * ruta → refresca AMBAS fuentes en el mismo render (botón único).
+ */
+export function SeguimientoFilters({ fecha, schema, celula, q }: SeguimientoFiltersProps) {
+  return (
+    <form method="get" action="/seguimiento" className="flex flex-wrap items-end gap-3">
+      <div className="space-y-1.5">
+        <Label htmlFor="fecha" className="text-xs text-muted-foreground">
+          Día
+        </Label>
+        <Input type="date" id="fecha" name="fecha" defaultValue={fecha} className="w-40" />
+      </div>
+      <div className="min-w-0 flex-1 space-y-1.5">
+        <Label htmlFor="busqueda" className="text-xs text-muted-foreground">
+          Buscar
+        </Label>
+        <Input
+          type="search"
+          id="busqueda"
+          name="q"
+          defaultValue={q}
+          placeholder="Buscar iniciativa…"
+          className="w-full sm:max-w-64"
+        />
+      </div>
+      {schema ? <input type="hidden" name="schema" value={schema} /> : null}
+      {celula ? <input type="hidden" name="celula" value={celula} /> : null}
+      <Button type="submit" size="sm">
+        Ver día
+      </Button>
+      <Button variant="ghost" size="sm" nativeButton={false} render={<Link href="/seguimiento" />}>
+        Hoy
+      </Button>
+      <span className="ml-auto">
+        {/* Scoped-only: en vacío no hay iniciativa seleccionada y el refresh
+            global (todas) ya no existe — sin selección no hay qué refrescar. */}
+        {schema ? <RefreshButton schema={schema} /> : null}
+      </span>
+    </form>
+  )
+}
+
+export function SeguimientoReport({
   report,
-  initiatives,
-  registered,
+  hasMovement,
   fecha,
   schema,
-  celulas,
   celula,
   ownCelula,
-}: SeguimientoViewProps) {
+  linkTargets,
+}: SeguimientoReportProps) {
   const [drilldownKey, setDrilldownKey] = useState<string | null>(null)
   const drilldownMember = drilldownKey ? report.ranked.find((r) => r.key === drilldownKey) : undefined
 
-  const activeName = schema ? initiatives.find((i) => i.schema_id === schema)?.name : undefined
-  const scopeLabel = schema ? (activeName ?? "Iniciativa") : "Todas las iniciativas"
   const isOwn = celula !== null && celula === ownCelula
-  const auditingOther = celula !== null && celula !== ownCelula
   const celulaLabel = celula === null ? "Mi equipo" : isOwn ? "Mi célula" : celula
 
   const totalTareas = report.ranked.reduce((acc, r) => acc + r.stats.tareas, 0)
@@ -214,87 +317,6 @@ export function SeguimientoView({
 
   return (
     <div className="space-y-6">
-      {/* Header: fecha + tabs de iniciativa + actualizar */}
-      <AppleCard>
-        <form method="get" action="/seguimiento" className="flex flex-wrap items-end gap-3">
-          <div className="space-y-1.5">
-            <Label htmlFor="fecha" className="text-xs text-muted-foreground">
-              Día
-            </Label>
-            <Input type="date" id="fecha" name="fecha" defaultValue={fecha} className="w-40" />
-          </div>
-          <input type="hidden" name="schema" value={schema ?? "todas"} />
-          {celula ? <input type="hidden" name="celula" value={celula} /> : null}
-          <Button type="submit" size="sm">
-            Ver día
-          </Button>
-          <Button variant="ghost" size="sm" nativeButton={false} render={<Link href="/seguimiento" />}>
-            Hoy
-          </Button>
-          <span className="ml-auto">
-            <RefreshButton schema={schema} />
-          </span>
-        </form>
-        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Iniciativa">
-          <Link
-            href={hrefFor(fecha, null, celula)}
-            role="tab"
-            aria-selected={schema === null}
-            className={`rounded-full px-3 py-1 text-sm transition-colors ${
-              schema === null
-                ? "bg-foreground font-medium text-background"
-                : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10"
-            }`}
-          >
-            Todas
-          </Link>
-          {initiatives.map((initiative) => (
-            <Link
-              key={initiative.schema_id}
-              href={hrefFor(fecha, initiative.schema_id, celula)}
-              role="tab"
-              aria-selected={schema === initiative.schema_id}
-              className={`rounded-full px-3 py-1 text-sm transition-colors ${
-                schema === initiative.schema_id
-                  ? "bg-foreground font-medium text-background"
-                  : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10"
-              }`}
-            >
-              {initiative.name}
-            </Link>
-          ))}
-        </div>
-        {celulas.length > 0 ? (
-          <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Célula">
-            {celulas.map((c) => {
-              const own = c === ownCelula
-              const active = c === celula
-              return (
-                <Link
-                  key={c}
-                  href={hrefFor(fecha, schema, c)}
-                  role="tab"
-                  aria-selected={active}
-                  className={`rounded-full px-3 py-1 text-sm transition-colors ${
-                    active
-                      ? "bg-foreground font-medium text-background"
-                      : own
-                        ? "bg-foreground/10 font-medium text-foreground hover:bg-foreground/15"
-                        : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10"
-                  }`}
-                >
-                  {own ? `Mi célula (${c})` : c}
-                </Link>
-              )
-            })}
-          </div>
-        ) : null}
-        <p className="text-xs text-muted-foreground">
-          Datos locales del {formatLongDate(fecha)} · {scopeLabel} · {celulaLabel} · el botón Actualizar sincroniza
-          la iniciativa vista y refresca.
-        </p>
-      </AppleCard>
-
       {/* Aviso sutil de feriado (mismo lenguaje que el banner de vacaciones) */}
       {report.holiday ? (
         <div className="flex items-start gap-3 rounded-xl bg-amber-500/10 p-4 ring-1 ring-amber-500/25">
@@ -311,10 +333,10 @@ export function SeguimientoView({
         </div>
       ) : null}
 
-      {initiatives.length === 0 ? (
+      {!hasMovement ? (
         <AppleCard>
           <p className="py-6 text-center text-sm text-muted-foreground">
-            Sin movimiento este día — todavía no hay entregas registradas.
+            Sin movimiento para esta iniciativa este día — todavía no hay entregas registradas.
           </p>
         </AppleCard>
       ) : report.ranked.length === 0 ? (
@@ -386,7 +408,7 @@ export function SeguimientoView({
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-semibold text-foreground">Focos de hoy</p>
                   <p className="text-xs leading-snug text-muted-foreground">
-                    {celulaLabel}, ordenada por atención necesaria — tocá un nombre para ver sus tareas.
+                    Ordenada por atención necesaria — tocá un nombre para ver sus tareas.
                   </p>
                 </div>
                 <Badge
@@ -396,40 +418,24 @@ export function SeguimientoView({
                   {report.ranked.length}
                 </Badge>
               </div>
-              <ScrollArea className="min-h-0 max-h-full flex-1">
-                <div className="overflow-x-auto">
+              <ScrollArea className="min-h-0 max-h-full flex-1 [&>[data-slot=scroll-area-viewport]]:overflow-x-hidden [&>[data-slot=scroll-area-viewport]]:pb-1">
+                <div className="overflow-x-auto pr-4 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                   <table className="w-full text-sm">
                 <thead>
                   <tr className="text-left text-xs text-muted-foreground">
-                    <th className="w-8 py-2 pr-2 font-medium">#</th>
                     <th className="py-2 pr-3 font-medium">Miembro</th>
                     <th className="py-2 pr-3 text-right font-medium">Tareas</th>
                     <th className="py-2 pr-3 text-right font-medium">Prom.</th>
                     <th className="hidden py-2 pr-3 text-right font-medium md:table-cell">Bache total</th>
-                    <th className="hidden py-2 pr-3 text-right font-medium lg:table-cell">Reintentos</th>
                     <th className="hidden py-2 pr-3 text-right font-medium sm:table-cell">Última entrega</th>
-                    <th className="py-2 font-medium">Estado</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-foreground/5">
-                  {report.ranked.map((row, rank) => {
+                  {report.ranked.map((row) => {
                     const flags = memberFlags(row.stats)
                     const needsAttention = flags.length > 0
                     return (
                       <tr key={row.key}>
-                        <td className="py-2.5 pr-2">
-                          <span
-                            className={cn(
-                              "flex size-6 items-center justify-center rounded-full text-[10px] font-semibold tabular-nums",
-                              rank === 0
-                                ? "bg-destructive/10 text-destructive"
-                                : "bg-muted text-foreground/60",
-                            )}
-                            aria-label={`Puesto ${rank + 1}`}
-                          >
-                            {rank + 1}
-                          </span>
-                        </td>
                         <td className="py-2.5 pr-3">
                           <button
                             type="button"
@@ -438,13 +444,6 @@ export function SeguimientoView({
                           >
                             {row.stats.displayName}
                           </button>
-                          {auditingOther ? (
-                            <span className="mt-0.5 block">
-                              <Badge variant="outline" className="font-normal text-muted-foreground">
-                                {celula}
-                              </Badge>
-                            </span>
-                          ) : null}
                         </td>
                         <td className="py-2.5 pr-3 text-right tabular-nums">{row.stats.tareas}</td>
                         <td
@@ -463,27 +462,8 @@ export function SeguimientoView({
                         >
                           {formatDuration(row.stats.baches)}
                         </td>
-                        <td className="hidden py-2.5 pr-3 text-right tabular-nums lg:table-cell">
-                          {row.stats.reintentos}
-                        </td>
                         <td className="hidden py-2.5 pr-3 text-right tabular-nums sm:table-cell">
                           {formatArgTime(row.stats.ultima)}
-                        </td>
-                        <td className="py-2.5">
-                          <span className="flex flex-wrap gap-1">
-                            {flags.length === 0 ? (
-                              <span className="text-xs text-muted-foreground">Al día</span>
-                            ) : (
-                              flags.map((flag) => (
-                                <Badge
-                                  key={flag}
-                                  variant={flag === "Sin entregas" ? "destructive" : "outline"}
-                                >
-                                  {flag}
-                                </Badge>
-                              ))
-                            )}
-                          </span>
                         </td>
                       </tr>
                     )
@@ -590,43 +570,49 @@ export function SeguimientoView({
         </>
       )}
 
-      {/* Bucket sin vincular: visible, nunca silencioso */}
+      {/* Bucket sin vincular: colapsable cerrado por defecto (<details>
+          nativo, server-friendly). Cada fila trae su vínculo manual (select
+          de la célula actual + Vincular); al vincular cuenta en el reporte y
+          sale del bucket — en cero la card desaparece. */}
       {report.unlinked.length > 0 ? (
         <AppleCard>
-          <AppleCardHeader>
-            <div>
+          <details className="group">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2">
               <AppleCardTitle>
-                Sin vincular: {report.unlinked.length} usuario{report.unlinked.length === 1 ? "" : "s"} con entregas
-                sin match local
+                Sin vincular: {report.unlinked.length}
               </AppleCardTitle>
-              <AppleCardDescription>
-                Entregaron pero no están vinculados a nadie — avisale a tu PM para vincularlos.
-              </AppleCardDescription>
-            </div>
-          </AppleCardHeader>
-          <ul className="divide-y divide-foreground/5">
-            {report.unlinked.map((entry) => (
-              <li key={entry.rpcUsername} className="flex items-center justify-between gap-3 py-2">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium text-foreground">
-                    {entry.rpcFullName ?? entry.rpcUsername}
-                  </p>
-                  <p className="truncate text-xs text-muted-foreground">{entry.rpcUsername}</p>
-                </div>
-                <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
-                  {entry.stats.tareas} tarea{entry.stats.tareas === 1 ? "" : "s"}
-                </span>
-              </li>
-            ))}
-          </ul>
+              <ChevronDownIcon
+                className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+                aria-hidden
+              />
+            </summary>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Entregaron pero no están vinculados a nadie — vinculalos a tu célula o avisale a tu PM.
+            </p>
+            <ul className="mt-2 divide-y divide-foreground/5">
+              {report.unlinked.map((entry) => (
+                <li key={entry.rpcUsername} className="space-y-2 py-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-foreground">
+                        {entry.rpcFullName ?? entry.rpcUsername}
+                      </p>
+                      <p className="truncate font-mono text-xs text-muted-foreground">{entry.rpcUsername}</p>
+                    </div>
+                    <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
+                      {entry.stats.tareas} tarea{entry.stats.tareas === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  <LinkUnlinkedForm rpcUsername={entry.rpcUsername} targets={linkTargets} />
+                </li>
+              ))}
+            </ul>
+          </details>
         </AppleCard>
       ) : null}
 
-      {/* Registro local para el sync (test): al final, sin tocar KPIs/tabla */}
-      <InitiativesCard registered={registered} />
-
       <MemberDayDialog
-        key={`${fecha}|${schema ?? "todas"}|${celula ?? "propio"}|${drilldownKey ?? "none"}`}
+        key={`${fecha}|${schema}|${celula ?? "propio"}|${drilldownKey ?? "none"}`}
         open={drilldownKey !== null}
         onOpenChange={(open) => {
           if (!open) setDrilldownKey(null)

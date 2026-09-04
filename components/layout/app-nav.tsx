@@ -41,7 +41,7 @@ const NAV_ITEMS = [
   { href: "/", label: "Panel", icon: LayoutDashboardIcon, exact: true },
   { href: "/daily-tasks", label: "Tareas diarias", icon: ListChecksIcon },
   { href: "/asistencias", label: "Asistencias", icon: FingerprintIcon },
-  { href: "/tasks", label: "Iniciativas", icon: CheckSquareIcon },
+  { href: "/seguimiento", label: "Iniciativas", icon: CheckSquareIcon },
   { href: "/members", label: "Miembros", icon: UsersIcon },
   { href: "/tracking", label: "Seguimiento", icon: MessageSquareTextIcon },
   { href: "/boards", label: "Pizarras", icon: LayoutGridIcon },

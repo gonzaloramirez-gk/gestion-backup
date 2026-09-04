@@ -36,6 +36,9 @@ import type { Task, TaskGoal, TaskSheetMember } from "@/lib/domain"
 
 function revalidate(taskId?: string): void {
   revalidatePath("/tasks")
+  // /seguimiento combina arriba las tareas con planilla (misma fuente que
+  // /tasks) — revalidarla acá mantiene vivas las actions en ambas rutas.
+  revalidatePath("/seguimiento")
   revalidatePath("/goals")
   revalidatePath("/")
   if (taskId) revalidatePath(`/tasks/${taskId}`)

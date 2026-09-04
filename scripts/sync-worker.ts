@@ -1,10 +1,19 @@
 /**
  * Sync worker (VPS/Dokploy) — reemplaza el cron de sync de Vercel/GitHub Actions.
  *
- * Corre el pipeline de planillas (syncAllTaskSheets) cada SYNC_INTERVAL_MS
- * (default 5 min) SOLO dentro de la ventana laboral argentina (isWorkTime),
- * y el rollover diario de objetivos 1 vez por día a partir de las 11:00 UTC
- * (misma regla que el cron de Vercel: weekend skip incluido).
+ * Corre cada SYNC_INTERVAL_MS (default 5 min) SOLO dentro de la ventana
+ * laboral argentina (isWorkTime: lun-vie 09:00–18:00, sáb-dom 09:00–13:00
+ * America/Argentina/Buenos_Aires):
+ *   1. pipeline de planillas (syncAllTaskSheets),
+ *   2. sync de entregas de iniciativas Supabase → Turso (syncAllInitiatives,
+ *      best-effort: nunca rompe el tick),
+ * y 1 vez por día dentro de la ventana: rollover de objetivos (a partir de
+ * las 11:00 UTC, weekend skip como el cron de Vercel), refresh horario de
+ * meetings y refresh diario de feriados (si toca fuera de ventana, corren
+ * cuando la ventana abre — no se marcan como hechos).
+ * Fuera de ventana: NINGÚN trabajo de sync y NINGUNA notificación
+ * (early-return antes de notificar; kill-switch NOTIFICATIONS_ENABLED
+ * también respetado).
  *
  * Uso:
  *   npx tsx scripts/sync-worker.ts            # daemon (Docker/Dokploy)
@@ -13,15 +22,24 @@
  * Env requeridas:
  *   TURSO_DATABASE_URL
  *   TURSO_AUTH_TOKEN
+ * (el worker escribe en el MISMO Turso/libsql que lee la app — Vercel no
+ * interviene en el sync; no hay nueva ruta de BD)
+ *
+ * Env requeridas solo para el sync Supabase (sin ellas ese paso se saltea
+ * con warn — dev local sin Supabase):
+ *   SUPABASE_URL                (https://xxx.supabase.co, sin barra final)
+ *   SUPABASE_SERVICE_ROLE_KEY   (server-only, nunca al client)
  *
  * Env opcionales:
  *   SYNC_INTERVAL_MS      (default 300000)
  *   NOTIFICATIONS_ENABLED (default true — misma regla que la app)
  *
  * No expone HTTP: el VPS solo necesita salida a internet (Turso + Google
- * Sheets). No hace falta puerto, dominio ni Cloudflare Tunnel.
+ * Sheets + Supabase). No hace falta puerto, dominio ni Cloudflare Tunnel.
  */
 import { rolloverDailyGoals, syncAllTaskSheets } from "../lib/services/task-sheets"
+import { syncAllInitiatives } from "../lib/services/supabase-sync"
+import { notificationsEnabled } from "../lib/services/notifications"
 import { detectMeetingsNow, refreshAllMeetings } from "../lib/services/google-meetings"
 import { refreshHolidaysIfStale } from "../lib/services/holidays"
 import { isWorkDay, isWorkTime, toArgDate, toArgHour } from "../lib/domain/date"
@@ -63,6 +81,49 @@ async function runSync(): Promise<void> {
 
 let lastRolloverDay = ""
 
+/** Warn de env Supabase faltante: una sola vez (sin spam cada tick). */
+let warnedSupabaseEnv = false
+
+/**
+ * Sync de entregas de iniciativas (Supabase RPC → Turso local), cada tick
+ * dentro de la ventana laboral. Reusa syncAllInitiatives — NO reimplementa
+ * el fetching (el incremental por iniciativa vive adentro). Best-effort:
+ * NUNCA lanza (un fallo no rompe el sync de planillas ni el tick).
+ */
+async function runSupabaseSync(): Promise<void> {
+  if (!isWorkTime(new Date())) return
+  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    if (!warnedSupabaseEnv) {
+      warnedSupabaseEnv = true
+      console.warn(
+        "[sync-worker] supabase: skip (sin SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY)",
+      )
+    }
+    return
+  }
+
+  try {
+    const started = Date.now()
+    log("supabase: arrancando")
+    const outcomes = await syncAllInitiatives()
+    const succeeded = outcomes.filter((o) => o.ok).length
+    const upserted = outcomes.reduce((n, o) => n + (o.ok ? o.upserted : 0), 0)
+    log(
+      `supabase: ${succeeded}/${outcomes.length} iniciativas, ${upserted} nuevas (${Date.now() - started}ms)`,
+    )
+    for (const outcome of outcomes) {
+      if (!outcome.ok) {
+        console.warn(`[sync-worker] supabase: ${outcome.schemaId} falló: ${outcome.error}`)
+      }
+    }
+  } catch (error) {
+    console.warn(
+      "[sync-worker] supabase ERROR:",
+      error instanceof Error ? error.message : error,
+    )
+  }
+}
+
 async function runRolloverIfDue(now: Date): Promise<void> {
   const todayUtc = now.toISOString().slice(0, 10)
   if (lastRolloverDay === todayUtc) return
@@ -71,6 +132,10 @@ async function runRolloverIfDue(now: Date): Promise<void> {
     // Misma regla que el cron de Vercel: fin de semana no se toca la hoja.
     lastRolloverDay = todayUtc
     log("rollover: skip (fin de semana)")
+    return
+  }
+  if (!isWorkTime(now)) {
+    // Fuera de ventana: NO se marca el día — corre cuando abre la ventana.
     return
   }
 
@@ -108,6 +173,8 @@ let lastHolidayRefreshDay = ""
  * el service degrada a fallback sin error (VR-6).
  */
 async function runHolidayRefreshIfDue(now: Date): Promise<void> {
+  // Fuera de ventana: no se marca el día — corre cuando abre la ventana.
+  if (!isWorkTime(now)) return
   const todayArt = toArgDate(now.toISOString())
   if (lastHolidayRefreshDay === todayArt) return
   lastHolidayRefreshDay = todayArt
@@ -124,6 +191,11 @@ async function tick(): Promise<void> {
     log("sync ERROR:", error instanceof Error ? error.message : error)
   }
   try {
+    await runSupabaseSync()
+  } catch (error) {
+    log("supabase ERROR:", error instanceof Error ? error.message : error)
+  }
+  try {
     await runRolloverIfDue(new Date())
   } catch (error) {
     // Sin marcar lastRolloverDay: reintenta en el próximo tick.
@@ -138,8 +210,13 @@ async function tick(): Promise<void> {
   try {
     // "En reunión ahora": consulta SOLO la BD local (sin tocar Google), cada
     // tick. Dedupe por uniqueKey (meeting:now) — un evento notifica una vez.
-    const notified = await detectMeetingsNow()
-    if (notified > 0) log(`meetings: ${notified} "en reunión" notificadas`)
+    // Fuera de ventana o con el kill-switch apagado: cero detección y cero
+    // escrituras (early-return antes de notificar).
+    const now = new Date()
+    if (isWorkTime(now) && notificationsEnabled()) {
+      const notified = await detectMeetingsNow(now)
+      if (notified > 0) log(`meetings: ${notified} "en reunión" notificadas`)
+    }
   } catch (error) {
     log("meetings-now ERROR:", error instanceof Error ? error.message : error)
   }

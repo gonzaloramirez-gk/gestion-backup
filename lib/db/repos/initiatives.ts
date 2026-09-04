@@ -158,12 +158,21 @@ function toDelivery(row: InitiativeDeliveryRow): InitiativeDeliveryRow {
     bu: row.bu,
     track: row.track,
     activity: row.activity,
+    initiative_name: row.initiative_name ?? null,
   }
 }
 
+/**
+ * SELECT base con el nombre de la iniciativa (JOIN al catálogo — sin
+ * migración: initiatives ya tiene schema_id,name). initiative_name es null
+ * si la entrega no está catalogada.
+ */
+const DELIVERIES_WITH_INITIATIVE = `SELECT d.*, i.name AS initiative_name
+  FROM initiative_deliveries d LEFT JOIN initiatives i ON i.schema_id = d.schema_id`
+
 /** Entregas de un día ART (cualquier iniciativa y usuario — la UI filtra después). */
 export async function listDeliveriesByDate(artDate: string): Promise<InitiativeDeliveryRow[]> {
-  const rows = await query<InitiativeDeliveryRow>("SELECT * FROM initiative_deliveries WHERE art_date = ?", [
+  const rows = await query<InitiativeDeliveryRow>(`${DELIVERIES_WITH_INITIATIVE} WHERE d.art_date = ?`, [
     artDate,
   ])
   return rows.map(toDelivery).sort(compareDeliveriesBySubmittedAt)
@@ -172,7 +181,7 @@ export async function listDeliveriesByDate(artDate: string): Promise<InitiativeD
 /** Entregas de un día ART para una iniciativa. */
 export async function listDeliveriesByDateAndSchema(artDate: string, schemaId: string): Promise<InitiativeDeliveryRow[]> {
   const rows = await query<InitiativeDeliveryRow>(
-    "SELECT * FROM initiative_deliveries WHERE art_date = ? AND schema_id = ?",
+    `${DELIVERIES_WITH_INITIATIVE} WHERE d.art_date = ? AND d.schema_id = ?`,
     [artDate, schemaId],
   )
   return rows.map(toDelivery).sort(compareDeliveriesBySubmittedAt)

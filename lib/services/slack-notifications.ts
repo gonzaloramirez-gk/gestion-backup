@@ -15,6 +15,8 @@
  *   dev/test environments work normally.
  */
 import { getPersonById } from "@/lib/db/repos/people"
+import { recordAssignNotified } from "@/lib/db/repos/slack-assign-state"
+import { todayISO } from "@/lib/domain/date"
 
 /** Slack DM "channel" for a person (their Slack user id). */
 const SLACK_API_BASE = "https://slack.com/api"
@@ -59,6 +61,27 @@ export function isNotifyWindow(now: Date = new Date()): boolean {
 export function buildAssignmentMessage(personName: string, count: number): string {
   const noun = count === 1 ? "1 tarea nueva asignada" : `${count} tareas nuevas asignadas`
   return `¡Hola ${personName}! 🙌 Tenés ${noun} en Gestión. La podes ver desde aca: <https://tracker-gk.vercel.app/mis-tareas>`
+}
+
+const MIS_TAREAS_LINK = "<https://tracker-gk.vercel.app/mis-tareas>"
+
+/**
+ * Banco de variantes cortas para la 2da asignación del día en adelante —
+ * sin volver a saludar. Se rota por índice (followups ya enviados % total).
+ */
+export function buildFollowupMessage(count: number, variantIndex: number): string {
+  const link = MIS_TAREAS_LINK
+  const qty = count === 1 ? "1 tarea nueva" : `${count} tareas nuevas`
+  const templates = [
+    `Se te ha asignado ${count === 1 ? "una nueva tarea" : `${count} tareas nuevas`} en Gestión. La podes ver desde aca: ${link}`,
+    count === 1
+      ? `Se te ha asignado 1 tarea nueva más en Gestión. La podes ver desde aca: ${link}`
+      : `Se te han asignado ${qty} en Gestión. La podes ver desde aca: ${link}`,
+    `Tenés ${qty} más en Gestión. La podes ver desde aca: ${link}`,
+    `Te sumaron ${qty} en Gestión. La podes ver desde aca: ${link}`,
+  ]
+  const safe = Number.isFinite(variantIndex) && variantIndex > 0 ? Math.floor(variantIndex) : 0
+  return templates[safe % templates.length]
 }
 
 export type NotifyAssignedTasksOptions = {
@@ -118,7 +141,20 @@ async function notifyPerson(token: string, personId: string, count: number): Pro
   const name = person.givenName && person.familyName
     ? `${person.givenName} ${person.familyName}`
     : person.displayName
-  await postMessage(token, slackUserId, buildAssignmentMessage(name, count))
+
+  // Saludo UNA vez por día; después variantes cortas rotando. Si el estado
+  // falla (BD caída), fallback a saludar — fail-open como el resto del flujo.
+  let text: string
+  try {
+    const state = await recordAssignNotified(person.id, todayISO())
+    text = state.greetedBefore
+      ? buildFollowupMessage(count, state.followupIndex)
+      : buildAssignmentMessage(name, count)
+  } catch (error) {
+    console.warn(`[slack] assign-state failed for ${personId}, greeting fallback:`, error)
+    text = buildAssignmentMessage(name, count)
+  }
+  await postMessage(token, slackUserId, text)
 }
 
 /** Resolve a corporate email to a Slack user id (the DM channel). */

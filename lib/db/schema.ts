@@ -448,6 +448,14 @@ export type RpcPersonLinkRow = {
   created_at: string
 }
 
+/** Estado diario del saludo de asignaciones por Slack (migration 054) — una fila por (persona, fecha ART). */
+export type SlackAssignGreetedRow = {
+  person_id: string
+  date: string
+  followups: number
+  updated_at: string
+}
+
 /** Catálogo de iniciativas de seguimiento (migration 049) — una fila por schema_id. */
 export type InitiativeRow = {
   schema_id: string

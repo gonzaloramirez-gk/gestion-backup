@@ -299,6 +299,50 @@ describe("skip chains (fail-open)", () => {
   })
 })
 
+describe("greeting once per day, then rotating follow-ups", () => {
+  it("first notify greets, second+ use variants without greeting", async () => {
+    await seedPerson("greet.user", "Greet User", "greet.user@grupokelsoft.com", "Greet", "User")
+    happySlack()
+
+    await notifyAssignedTasks({ "greet.user": 1 }, { now: TEN_AM_ART })
+    await notifyAssignedTasks({ "greet.user": 2 }, { now: TEN_AM_ART })
+    await notifyAssignedTasks({ "greet.user": 1 }, { now: TEN_AM_ART })
+
+    const texts = postBodies().map((b) => (b as { text: string }).text)
+    assert.equal(texts.length, 3)
+    assert.ok(texts[0].startsWith("¡Hola Greet User! 🙌"))
+    assert.ok(!texts[1].includes("¡Hola"))
+    assert.ok(!texts[2].includes("¡Hola"))
+    assert.ok(texts[1].includes("Se te ha asignado 2 tareas nuevas"))
+    assert.ok(texts[2].includes("Se te ha asignado 1 tarea nueva más"))
+  })
+
+  it("buildFollowupMessage rotates and pluralizes", async () => {
+    const { buildFollowupMessage } = await import("@/lib/services/slack-notifications")
+    assert.ok(buildFollowupMessage(1, 0).startsWith("Se te ha asignado una nueva tarea"))
+    assert.ok(buildFollowupMessage(3, 1).includes("3 tareas nuevas"))
+    assert.equal(buildFollowupMessage(2, 1), buildFollowupMessage(2, 5))
+    assert.ok(buildFollowupMessage(1, 99).includes("mis-tareas"))
+  })
+
+  it("next day greets again (state is per ART date)", async () => {
+    await seedPerson("greet.next", "Greet Next", "greet.next@grupokelsoft.com", "Greet", "Next")
+    happySlack()
+
+    await notifyAssignedTasks({ "greet.next": 1 }, { now: TEN_AM_ART })
+    await db.execute({
+      sql: "UPDATE slack_assign_greeted SET date = '2000-01-01' WHERE person_id = 'greet.next'",
+      args: [],
+    })
+    await notifyAssignedTasks({ "greet.next": 1 }, { now: TEN_AM_ART })
+
+    const texts = postBodies().map((b) => (b as { text: string }).text)
+    assert.equal(texts.length, 2)
+    assert.ok(texts[0].startsWith("¡Hola Greet Next! 🙌"))
+    assert.ok(texts[1].startsWith("¡Hola Greet Next! 🙌"))
+  })
+})
+
 describe("assignTasks wiring (service hook)", () => {
   it("fires the notification once per action with the accumulated counts", async () => {
     await seedUser("user-a", "alice")

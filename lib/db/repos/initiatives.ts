@@ -180,9 +180,27 @@ export async function listDeliveriesByDate(artDate: string): Promise<InitiativeD
 
 /** Entregas de un día ART para una iniciativa. */
 export async function listDeliveriesByDateAndSchema(artDate: string, schemaId: string): Promise<InitiativeDeliveryRow[]> {
+  return listDeliveriesByRangeAndSchema(artDate, artDate, schemaId)
+}
+
+/** Entregas en un rango ART cerrado [desde, hasta] (cualquier iniciativa y usuario). */
+export async function listDeliveriesByRange(desde: string, hasta: string): Promise<InitiativeDeliveryRow[]> {
   const rows = await query<InitiativeDeliveryRow>(
-    `${DELIVERIES_WITH_INITIATIVE} WHERE d.art_date = ? AND d.schema_id = ?`,
-    [artDate, schemaId],
+    `${DELIVERIES_WITH_INITIATIVE} WHERE d.art_date >= ? AND d.art_date <= ?`,
+    [desde, hasta],
+  )
+  return rows.map(toDelivery).sort(compareDeliveriesBySubmittedAt)
+}
+
+/** Entregas en un rango ART cerrado [desde, hasta] para una iniciativa. */
+export async function listDeliveriesByRangeAndSchema(
+  desde: string,
+  hasta: string,
+  schemaId: string,
+): Promise<InitiativeDeliveryRow[]> {
+  const rows = await query<InitiativeDeliveryRow>(
+    `${DELIVERIES_WITH_INITIATIVE} WHERE d.art_date >= ? AND d.art_date <= ? AND d.schema_id = ?`,
+    [desde, hasta, schemaId],
   )
   return rows.map(toDelivery).sort(compareDeliveriesBySubmittedAt)
 }

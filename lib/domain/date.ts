@@ -217,3 +217,27 @@ export function indexTimeOffByDate<T extends DateRange>(entries: T[]): Record<st
   }
   return index
 }
+
+/** Max days in a /seguimiento date range: the range report renders one day section per date. */
+export const SEGUIMIENTO_RANGE_MAX_DAYS = 31
+
+export type SeguimientoRange = { desde: string; hasta: string }
+
+/**
+ * Resolve ?desde=/¿hasta= (legacy ?fecha= alias → desde=hasta=fecha) into a
+ * closed [desde, hasta] range. Invalid/missing values fall back to today
+ * (single day, same as the old ?fecha= behavior); inverted ranges are
+ * swapped; longer ranges are clamped to SEGUIMIENTO_RANGE_MAX_DAYS.
+ */
+export function resolveDateRange(params: { desde?: string; hasta?: string; fecha?: string }): SeguimientoRange {
+  const today = todayISO()
+  const rawDesde = params.desde && isISODate(params.desde) ? params.desde : null
+  const rawHasta = params.hasta && isISODate(params.hasta) ? params.hasta : null
+  const legacy = params.fecha && isISODate(params.fecha) ? params.fecha : null
+  let desde = rawDesde ?? legacy ?? today
+  let hasta = rawHasta ?? legacy ?? desde
+  if (desde > hasta) [desde, hasta] = [hasta, desde]
+  const maxEnd = addDays(desde, SEGUIMIENTO_RANGE_MAX_DAYS - 1)
+  if (hasta > maxEnd) hasta = maxEnd
+  return { desde, hasta }
+}

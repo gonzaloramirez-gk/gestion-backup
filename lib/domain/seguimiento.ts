@@ -11,7 +11,13 @@
  *   resta). Todo intradía: las filas ya vienen particionadas por art_date.
  * - Ranking peor-primero: miembros en cero (sin entregas) primeros con flag,
  *   luego menos tareas → promedio más lento → más bache.
+ * - Cross-fuente (Sheets + Supabase): `buildUnifiedDayTimeline` mergea las
+ *   ventanas de planilla con las entregas Supabase en UNA lista ordenada con
+ *   tags de fuente y corre la misma detección de switches sobre el conjunto.
+ *   Ahí SÍ los huecos cubiertos se excluyen de los totales (ver su doc).
  */
+
+import type { TaskWindow } from "./sheet"
 
 export type DeliveryLike = {
   task_id: string
@@ -37,10 +43,11 @@ export function parseDurationSeconds(raw: string | number | null | undefined): n
  * existir en dos iniciativas (el event_id de la RPC es único POR iniciativa,
  * no global) y son trabajos distintos que NO deben colapsar entre sí. Las
  * filas sin schema (legacy) comparten el bucket de schema vacío, igual que
- * el comportamiento anterior por task_id solo.
+ * el comportamiento anterior por task_id solo. Serializada como par (nunca
+ * concatenación cruda: `"ab"+"c"` y `"a"+"bc"` colisionarían en `"abc"`).
  */
 export function dedupeKey(row: DeliveryLike): string {
-  return `${row.schema_id ?? ""}${row.task_id}`
+  return JSON.stringify([row.schema_id ?? null, row.task_id])
 }
 
 /**
@@ -220,10 +227,19 @@ export type DayTimelineInterval = {
   endIso: string
   durationSeconds: number
   attemptNumber: number
-  /** Initiative that produced the task (null = legacy/unlinked row). */
+  /**
+   * Initiative that produced the task. Supabase = schema_id crudo;
+   * Sheets = clave namespaced `sheets:{taskId}` (ver sheetInitiativeKey);
+   * null = legacy/unlinked row. Usar `source` para distinguir la fuente al
+   * mostrar (el nombre va en initiativeName/taskTitle).
+   */
   schemaId: string | null
   /** Initiative display name (null = unknown). */
   initiativeName: string | null
+  /** Fuente del intervalo (solo la setea buildUnifiedDayTimeline). */
+  source?: UnifiedSource
+  /** Título de la tarea de planilla (solo source sheets, null si se ignora). */
+  taskTitle?: string | null
 }
 
 export type DayTimelineGap = {
@@ -236,10 +252,21 @@ export type DayTimelineGap = {
   severity: DayTimelineSeverity
   /**
    * true = el hueco queda explicado por un cambio de iniciativa (la persona
-   * siguió trabajando en otra iniciativa). Solo flag visual: NO cambia los
-   * totales de gapSeconds.
+   * siguió trabajando en otra iniciativa, de CUALQUIER fuente — ver
+   * buildUnifiedDayTimeline). En buildDayTimeline es solo flag visual (NO
+   * cambia los totales); en la timeline unificada excluye de gapSeconds.
    */
   coveredBySwitch: boolean
+  /**
+   * Fuente que cubre el hueco (solo cuando coveredBySwitch): la fuente del
+   * otro lado del hueco, o "cross" cuando el hueco cruza de una fuente a la
+   * otra. null = hueco real o sin cobertura.
+   */
+  coveringSource?: UnifiedSource | "cross" | null
+  /** Nombre de la iniciativa origen del switch (para el tooltip A→B). */
+  coverFromName?: string | null
+  /** Nombre de la iniciativa destino del switch (para el tooltip A→B). */
+  coverToName?: string | null
 }
 
 /** Cambio de iniciativa dentro del día de UNA persona (misma art_date). */
@@ -370,6 +397,75 @@ export type DayTimelineLunchWindow = {
   seconds: number
 }
 
+/**
+ * Parte el hueco [cursorMs, nextStartMs] en tramos efectivos que excluyen la
+ * ventana de almuerzo (misma evaluación en hora ART que effectiveGapSeconds
+ * de task-sheets): un gap que la cruza no se dibuja como un bloque continuo
+ * cuando solo una parte es bache. Devuelve los tramos con sus ms UTC + la
+ * ventana de almuerzo (null si el gap no la toca). Helper compartido por
+ * buildDayTimeline y buildUnifiedDayTimeline (misma matemática, un solo
+ * lugar).
+ */
+function splitGapByLunch(
+  cursorMs: number,
+  nextStartMs: number,
+): { pieces: Array<{ startMs: number; endMs: number; seconds: number }>; lunch: DayTimelineLunchWindow | null } {
+  // Ventana evaluada en hora ART del día (mismo cómputo que
+  // effectiveGapSeconds de task-sheets: overlap = min(to, FIN) − max(from, INICIO)).
+  const fromSec = msToArtDaySeconds(cursorMs)
+  const toSec = msToArtDaySeconds(nextStartMs)
+  const dayMidnightMs = artDayUtcMidnightMs(cursorMs)
+  const lunchOverlap = Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC))
+  let lunch: DayTimelineLunchWindow | null = null
+  if (lunchOverlap > 0) {
+    const lunchStartSec = Math.max(fromSec, LUNCH_GRACE_START_SEC)
+    const lunchEndSec = Math.min(toSec, LUNCH_GRACE_END_SEC)
+    lunch = {
+      fromIso: new Date(dayMidnightMs + lunchStartSec * 1000).toISOString(),
+      toIso: new Date(dayMidnightMs + lunchEndSec * 1000).toISOString(),
+      seconds: lunchOverlap,
+    }
+  }
+  // El rango del gap se PARTE en tramos efectivos que excluyen la
+  // ventana de almuerzo: un gap que la cruza (p.ej. 13:01→14:13) no se
+  // dibuja como un bloque continuo de 72 min cuando solo 8 son bache —
+  // el tramo que queda es [14:05→14:13]. El almuerzo nunca se pinta
+  // como bache (fix visual del usuario).
+  const ranges: Array<{ startSec: number; endSec: number }> = []
+  if (fromSec < LUNCH_GRACE_START_SEC) {
+    // Tramo antes de la ventana (incluye gaps que NO la tocan por la
+    // izquierda: min(toSec, INICIO) = toSec → el gap completo).
+    ranges.push({ startSec: fromSec, endSec: Math.min(toSec, LUNCH_GRACE_START_SEC) })
+  }
+  if (toSec > LUNCH_GRACE_END_SEC) {
+    // Tramo después de la ventana (incluye gaps que NO la tocan por la
+    // derecha: max(fromSec, FIN) = fromSec → el gap completo).
+    ranges.push({ startSec: Math.max(fromSec, LUNCH_GRACE_END_SEC), endSec: toSec })
+  }
+  if (ranges.length === 0 && lunchOverlap === 0) {
+    // Gap que cruza medianoche ART (edge raro, turnos trasnoche): los
+    // segundos-del-día no son comparables entre días (fromSec > toSec) y el
+    // rango {fromSec, toSec} daría segundos negativos que el loop de abajo
+    // descartaría — el hueco DESAPARECERÍA del timeline pero seguiría
+    // contado en aggregateMemberDeliveries. Se reporta el tramo absoluto.
+    const seconds = Math.max(0, (nextStartMs - cursorMs) / 1000)
+    const pieces: Array<{ startMs: number; endMs: number; seconds: number }> = []
+    if (seconds > 0) pieces.push({ startMs: cursorMs, endMs: nextStartMs, seconds })
+    return { pieces, lunch }
+  }
+  const pieces: Array<{ startMs: number; endMs: number; seconds: number }> = []
+  for (const range of ranges) {
+    const pieceSeconds = Math.max(0, range.endSec - range.startSec)
+    if (pieceSeconds <= 0) continue
+    pieces.push({
+      startMs: dayMidnightMs + range.startSec * 1000,
+      endMs: dayMidnightMs + range.endSec * 1000,
+      seconds: pieceSeconds,
+    })
+  }
+  return { pieces, lunch }
+}
+
 export type DayTimeline = {
   /** Un intervalo por tarea ganadora, ordenado por inicio. */
   intervals: DayTimelineInterval[]
@@ -386,7 +482,22 @@ export type DayTimeline = {
    * Null sin entregas válidas.
    */
   coverage: { startIso: string; endIso: string } | null
-  totals: { workSeconds: number; gapSeconds: number; activePct: number }
+  totals: {
+    workSeconds: number
+    /**
+     * En buildDayTimeline = TODOS los gaps (el flag coveredBySwitch es solo
+     * visual). En buildUnifiedDayTimeline = SOLO gaps reales (los cubiertos
+     * van a coveredGapSeconds y no suman).
+     */
+    gapSeconds: number
+    activePct: number
+    /**
+     * Suma de gaps con coveredBySwitch (solo la setea la timeline
+     * unificada). Invariante: sum(gaps.seconds) = gapSeconds +
+     * coveredGapSeconds.
+     */
+    coveredGapSeconds?: number
+  }
   /**
    * Cambios de iniciativa del día (orden cronológico, sobre los intervalos
    * REALES — el merge < 2 min es solo visual del render). Vacío sin
@@ -458,53 +569,15 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline
     const coveredBySwitch =
       rawGapSeconds > 0 && itemSchema !== null && cursorSchema !== null && itemSchema !== cursorSchema
     if (rawGapSeconds > 0) {
-      // Ventana evaluada en hora ART del día (mismo cómputo que
-      // effectiveGapSeconds de task-sheets: overlap = min(to, FIN) − max(from, INICIO)).
-      const fromSec = msToArtDaySeconds(cursor)
-      const toSec = msToArtDaySeconds(withMs[i].startMs)
-      const dayMidnightMs = artDayUtcMidnightMs(cursor)
-      const lunchOverlap = Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC))
-      if (lunchOverlap > 0) {
-        const lunchStartSec = Math.max(fromSec, LUNCH_GRACE_START_SEC)
-        const lunchEndSec = Math.min(toSec, LUNCH_GRACE_END_SEC)
-        lunchWindows.push({
-          fromIso: new Date(dayMidnightMs + lunchStartSec * 1000).toISOString(),
-          toIso: new Date(dayMidnightMs + lunchEndSec * 1000).toISOString(),
-          seconds: lunchOverlap,
-        })
-      }
-      // El rango del gap se PARTE en tramos efectivos que excluyen la
-      // ventana de almuerzo: un gap que la cruza (p.ej. 13:01→14:13) no se
-      // dibuja como un bloque continuo de 72 min cuando solo 8 son bache —
-      // el tramo que queda es [14:05→14:13]. El almuerzo nunca se pinta
-      // como bache (fix visual del usuario).
-      const pieces: Array<{ startSec: number; endSec: number }> = []
-      if (fromSec < LUNCH_GRACE_START_SEC) {
-        // Tramo antes de la ventana (incluye gaps que NO la tocan por la
-        // izquierda: min(toSec, INICIO) = toSec → el gap completo).
-        pieces.push({ startSec: fromSec, endSec: Math.min(toSec, LUNCH_GRACE_START_SEC) })
-      }
-      if (toSec > LUNCH_GRACE_END_SEC) {
-        // Tramo después de la ventana (incluye gaps que NO la tocan por la
-        // derecha: max(fromSec, FIN) = fromSec → el gap completo).
-        pieces.push({ startSec: Math.max(fromSec, LUNCH_GRACE_END_SEC), endSec: toSec })
-      }
-      if (pieces.length === 0 && lunchOverlap === 0) {
-        // Gap que cruza medianoche (edge raro): ninguno de los tramos aplica
-        // y la ventana del día no se puede evaluar — se reporta sin partir.
-        pieces.push({ startSec: fromSec, endSec: toSec })
-      }
+      const { pieces, lunch } = splitGapByLunch(cursor, withMs[i].startMs)
+      if (lunch) lunchWindows.push(lunch)
       for (const piece of pieces) {
-        const pieceSeconds = Math.max(0, piece.endSec - piece.startSec)
-        if (pieceSeconds <= 0) continue
-        const pieceStartMs = dayMidnightMs + piece.startSec * 1000
-        const pieceEndMs = dayMidnightMs + piece.endSec * 1000
         gaps.push({
-          fromIso: new Date(pieceStartMs).toISOString(),
-          toIso: new Date(pieceEndMs).toISOString(),
-          seconds: pieceSeconds,
-          minutes: Math.round(pieceSeconds / 60),
-          severity: getDayTimelineSeverity(pieceSeconds),
+          fromIso: new Date(piece.startMs).toISOString(),
+          toIso: new Date(piece.endMs).toISOString(),
+          seconds: piece.seconds,
+          minutes: Math.round(piece.seconds / 60),
+          severity: getDayTimelineSeverity(piece.seconds),
           coveredBySwitch,
         })
       }
@@ -535,4 +608,349 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline
     totals: { workSeconds, gapSeconds, activePct: total === 0 ? 100 : Math.round((workSeconds / total) * 100) },
     switches,
   }
+}
+
+// -- Timeline unificada cross-fuente (Sheets + Supabase) ----------------------
+// Tracker inteligente: si un usuario deja la tarea A, trabaja en B y vuelve
+// a A, el hueco en A NO es bache — es cambio de iniciativa y no suma.
+//
+// Modelo: por miembro+día se mergean las ventanas de planilla (TaskWindow
+// "YYYY-MM-DD HH:MM:SS" en hora local ART) con los intervalos Supabase
+// (submitted_at UTC − duration) en UNA lista ordenada con tags de fuente, y
+// sobre ella corre la misma detectInitiativeSwitches. Un gap cubierto por
+// CUALQUIER intervalo de trabajo (cualquier fuente) queda flagged y EXCLUIDO
+// de gapSeconds (diverge de buildDayTimeline a propósito: ahí el flag es
+// solo visual para no romper los reportes existentes).
+//
+// Identidad: las tareas de planilla y los schemas Supabase viven en espacios
+// de IDs distintos (sin catálogo que los una), así que la clave unificada los
+// namespacia: `sheets:{taskId}` vs schema_id crudo. El cruce de fuentes
+// SIEMPRE es switch; Sheets tarea A → Sheets tarea B también (otra tarea);
+// Supabase → Supabase es el caso ya existente. El JOIN entre fuentes pasa por
+// el roster (ver detectSupabaseLongGaps): planilla keyea por members.id
+// directo, Supabase matchea a people.id vía preloadRpcMatches y de ahí a
+// members.person_id — la fila del roster ({id, personId}) une ambas.
+
+/** Fuente de un intervalo en la timeline unificada. */
+export type UnifiedSource = "sheets" | "supabase"
+
+/** Prefijo del namespace de iniciativas de planilla en la clave unificada. */
+export const SHEETS_INITIATIVE_PREFIX = "sheets:"
+
+/** Clave unificada de una tarea de planilla (nunca colisiona con schema_id). */
+export function sheetInitiativeKey(taskId: string): string {
+  return `${SHEETS_INITIATIVE_PREFIX}${taskId}`
+}
+
+/** "YYYY-MM-DD HH:MM:SS" (hora local ART de la planilla) → ms UTC. */
+const SHEET_TS_PATTERN = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/
+
+/**
+ * Parsea un timestamp de planilla a ms UTC. La planilla entrega hora local
+ * ART (UTC−3 fijo, sin DST): el wall 09:00 ART es 12:00 UTC, así que al
+ * Date.UTC naive se le SUMAN 3 h. null con formato inválido o rangos
+ * imposibles (mes 13, hora 25…).
+ */
+export function parseSheetTimestampMs(value: string | null | undefined): number | null {
+  if (!value) return null
+  const match = value.trim().match(SHEET_TS_PATTERN)
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = Number(match[6])
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null
+  const ms = Date.UTC(year, month - 1, day, hour, minute, second) + 3 * 3600 * 1000
+  return Number.isFinite(ms) ? ms : null
+}
+
+/** Rango [start, end] de planilla a ms UTC; null si algún extremo no parsea o es negativo. */
+export function parseSheetRangeMs(
+  start: string | null | undefined,
+  end: string | null | undefined,
+): { startMs: number; endMs: number } | null {
+  const startMs = parseSheetTimestampMs(start)
+  const endMs = parseSheetTimestampMs(end)
+  if (startMs === null || endMs === null || endMs < startMs) return null
+  return { startMs, endMs }
+}
+
+/** Overlap ESTRICTO de interiores (tocarse en el borde = contiguo, no cubre). */
+export function intervalsOverlapMs(aStart: number, aEnd: number, bStart: number, bEnd: number): boolean {
+  return aStart < bEnd && bStart < aEnd
+}
+
+/** Un intervalo de trabajo con su fuente — la unidad de la lista unificada. */
+export type UnifiedInterval = {
+  startMs: number
+  endMs: number
+  source: UnifiedSource
+  /** Supabase = task_id; Sheets = taskId de la tarea dueña de la planilla. */
+  taskId: string
+  /**
+   * Clave de iniciativa para la detección: Supabase = schema_id crudo (null
+   * = legacy, extiende cobertura sin emitir); Sheets = `sheets:{taskId}`.
+   */
+  initiativeKey: string | null
+  /** Supabase = initiative_name; Sheets = título de la tarea. */
+  initiativeName: string | null
+  durationSeconds: number
+  attemptNumber: number
+}
+
+/** Entregas Supabase → intervalos unificados (dedupe + inicio derivado). */
+export function supabaseRowsToUnified<T extends DeliveryLike>(rows: T[]): UnifiedInterval[] {
+  const out: UnifiedInterval[] = []
+  for (const row of dedupeDeliveries(rows)) {
+    const interval = toInterval(row.submitted_at, row.duration_seconds)
+    if (!interval) continue
+    out.push({
+      startMs: interval.startMs,
+      endMs: interval.endMs,
+      source: "supabase",
+      taskId: row.task_id,
+      initiativeKey: row.schema_id ?? null,
+      initiativeName: row.initiative_name ?? null,
+      durationSeconds: row.duration_seconds,
+      attemptNumber: row.attempt_number,
+    })
+  }
+  return out
+}
+
+/** Ventanas de UNA tarea de planilla → intervalos unificados (las inválidas se saltan). */
+export function sheetWindowsToUnified(
+  taskId: string,
+  taskTitle: string | null | undefined,
+  windows: TaskWindow[],
+): UnifiedInterval[] {
+  const out: UnifiedInterval[] = []
+  const key = sheetInitiativeKey(taskId)
+  const name = taskTitle ?? null
+  for (const window of windows) {
+    const range = parseSheetRangeMs(window.start, window.end)
+    if (!range) continue
+    out.push({
+      startMs: range.startMs,
+      endMs: range.endMs,
+      source: "sheets",
+      taskId,
+      initiativeKey: key,
+      initiativeName: name,
+      durationSeconds: Math.max(0, Math.round((range.endMs - range.startMs) / 1000)),
+      attemptNumber: 1,
+    })
+  }
+  return out
+}
+
+export type UnifiedDayInput = {
+  /** Entregas Supabase crudas del miembro+día (cualquier iniciativa). */
+  supabaseRows?: DeliveryLike[]
+  /** Ventanas de planilla del miembro+día, UNA entrada por tarea. */
+  sheetTasks?: Array<{ taskId: string; taskTitle?: string | null; windows: TaskWindow[] }>
+}
+
+/**
+ * Timeline unificada de UN miembro en UN día sobre AMBAS fuentes: mergea,
+ * ordena, detecta switches (las 4 direcciones) y parte por almuerzo con la
+ * misma matemática que buildDayTimeline. Diferencias deliberadas:
+ * - gaps con coveredBySwitch llevan coveringSource + coverFromName/coverToName
+ *   (tooltip "Cambio de iniciativa A→B" del render).
+ * - totals.gapSeconds EXCLUYE los cubiertos (no suman a baches); el resto va
+ *   a totals.coveredGapSeconds. Invariante: sum(gaps.seconds) = gapSeconds +
+ *   coveredGapSeconds; activePct se calcula sobre gapSeconds.
+ * - intervals llevan source/taskTitle para el render.
+ */
+export function buildUnifiedDayTimeline(input: UnifiedDayInput): DayTimeline {
+  const empty: DayTimeline = {
+    intervals: [],
+    gaps: [],
+    lunchWindows: [],
+    coverage: null,
+    totals: { workSeconds: 0, gapSeconds: 0, activePct: 100, coveredGapSeconds: 0 },
+    switches: [],
+  }
+  const items: UnifiedInterval[] = [
+    ...supabaseRowsToUnified(input.supabaseRows ?? []),
+    ...(input.sheetTasks ?? []).flatMap((task) => sheetWindowsToUnified(task.taskId, task.taskTitle, task.windows)),
+  ]
+  if (items.length === 0) return empty
+  items.sort((a, b) => a.startMs - b.startMs)
+
+  const switches = detectInitiativeSwitches(
+    items.map((item) => ({
+      startMs: item.startMs,
+      endMs: item.endMs,
+      schemaId: item.initiativeKey,
+      initiativeName: item.initiativeName,
+    })),
+  )
+
+  const intervals: DayTimelineInterval[] = items.map((item) => ({
+    taskId: item.taskId,
+    startIso: new Date(item.startMs).toISOString(),
+    endIso: new Date(item.endMs).toISOString(),
+    durationSeconds: item.durationSeconds,
+    attemptNumber: item.attemptNumber,
+    schemaId: item.initiativeKey,
+    initiativeName: item.initiativeName,
+    source: item.source,
+    taskTitle: item.source === "sheets" ? item.initiativeName : null,
+  }))
+
+  const gaps: DayTimelineGap[] = []
+  const lunchWindows: DayTimelineLunchWindow[] = []
+  let cursor = items[0].endMs
+  // Misma condición que detectInitiativeSwitches, pero sobre claves
+  // unificadas: el cruce de fuentes siempre difiere → siempre es switch.
+  let cursorKey: string | null = items[0].initiativeKey
+  let cursorName: string | null = items[0].initiativeName
+  let cursorSource: UnifiedSource = items[0].source
+  for (let i = 1; i < items.length; i++) {
+    const next = items[i]
+    const rawGapSeconds = (next.startMs - cursor) / 1000
+    const coveredBySwitch =
+      rawGapSeconds > 0 && next.initiativeKey !== null && cursorKey !== null && next.initiativeKey !== cursorKey
+    if (rawGapSeconds > 0) {
+      const { pieces, lunch } = splitGapByLunch(cursor, next.startMs)
+      if (lunch) lunchWindows.push(lunch)
+      for (const piece of pieces) {
+        gaps.push({
+          fromIso: new Date(piece.startMs).toISOString(),
+          toIso: new Date(piece.endMs).toISOString(),
+          seconds: piece.seconds,
+          minutes: Math.round(piece.seconds / 60),
+          severity: getDayTimelineSeverity(piece.seconds),
+          coveredBySwitch,
+          coveringSource: coveredBySwitch ? (cursorSource !== next.source ? "cross" : next.source) : null,
+          coverFromName: coveredBySwitch ? cursorName : null,
+          coverToName: coveredBySwitch ? next.initiativeName : null,
+        })
+      }
+    }
+    // La iniciativa actual sigue la cobertura que se extiende (igual que
+    // detectInitiativeSwitches y buildDayTimeline): los anidados no cambian.
+    const extended = next.endMs > cursor
+    cursor = Math.max(cursor, next.endMs)
+    if (extended && next.initiativeKey !== null) {
+      cursorKey = next.initiativeKey
+      cursorName = next.initiativeName
+      cursorSource = next.source
+    }
+  }
+
+  let minStart = items[0].startMs
+  let maxEnd = items[0].endMs
+  for (const item of items) {
+    if (item.startMs < minStart) minStart = item.startMs
+    if (item.endMs > maxEnd) maxEnd = item.endMs
+  }
+
+  const workSeconds = intervals.reduce((sum, interval) => sum + interval.durationSeconds, 0)
+  const coveredGapSeconds = gaps
+    .filter((gap) => gap.coveredBySwitch)
+    .reduce((sum, gap) => sum + gap.seconds, 0)
+  const gapSeconds = gaps.reduce((sum, gap) => sum + gap.seconds, 0) - coveredGapSeconds
+  const total = workSeconds + gapSeconds
+
+  return {
+    intervals,
+    gaps,
+    lunchWindows,
+    coverage: { startIso: new Date(minStart).toISOString(), endIso: new Date(maxEnd).toISOString() },
+    totals: {
+      workSeconds,
+      gapSeconds,
+      activePct: total === 0 ? 100 : Math.round((workSeconds / total) * 100),
+      coveredGapSeconds,
+    },
+    switches,
+  }
+}
+
+// -- Lista única de iniciativas (merge Sheets + Supabase por nombre) ----------
+// La usan /seguimiento y /pm/seguimiento para las pills: Sheets primero (con
+// sus actions), Supabase después; mismo nombre normalizado en ambas → UNA
+// entrada Sheets que captura el schema_id (una sola pill, sin duplicados).
+const INITIATIVE_NAME_DIACRITICS_RE = new RegExp("[\\u0300-\\u036f]", "g")
+
+/**
+ * Normaliza para matcheo/búsqueda de iniciativas: minúsculas, sin tildes
+ * (NFD + rango de diacríticos por code points), espacios colapsados.
+ */
+export function normalizeInitiativeName(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(INITIATIVE_NAME_DIACRITICS_RE, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+export type InitiativeNameRef = {
+  source: "sheets" | "supabase"
+  /** Índice en el array de entrada de su fuente (para recuperar el payload). */
+  index: number
+  /** Nombre display original (sin normalizar). */
+  name: string
+  sortMs: number
+  /** Clave estable de la pill. */
+  key: string
+  /**
+   * Supabase: schema_id propio. Sheets: schema_id del gemelo Supabase del
+   * mismo nombre (null = solo Sheets).
+   */
+  schemaId: string | null
+}
+
+/**
+ * Merge por nombre normalizado de las tareas Sheets con las iniciativas
+ * Supabase registradas. Dos iniciativas DISTINTAS que normalizan igual
+ * ("Módulo 6" vs "Modulo 6", o dos schemas con el mismo nombre) NO colapsan:
+ * la segunda toma clave desambiguada por id y conserva su propia pill (sin
+ * el guard, el `set` la pisaría y la iniciativa desaparecería de la lista).
+ * Solo el par Sheets+Supabase del MISMO nombre mergea en una entrada Sheets.
+ */
+export function mergeInitiativeNames(
+  sheets: Array<{ id: string; title: string; sortMs: number }>,
+  supabase: Array<{ schemaId: string; name: string; sortMs: number }>,
+): InitiativeNameRef[] {
+  const byName = new Map<string, InitiativeNameRef>()
+  // Sufijo por id (uuid): prácticamente imposible en un título real, así
+  // que la clave desambiguada nunca colisiona con un nombre ajeno.
+  const takeKey = (base: string, disambiguator: string): string =>
+    byName.has(base) ? `${base}${disambiguator}` : base
+  sheets.forEach((task, index) => {
+    const normalized = normalizeInitiativeName(task.title)
+    const key = takeKey(normalized, `sheets:${task.id}`)
+    byName.set(key, {
+      source: "sheets",
+      index,
+      name: task.title,
+      sortMs: task.sortMs,
+      key,
+      schemaId: null,
+    })
+  })
+  supabase.forEach((initiative, index) => {
+    const normalized = normalizeInitiativeName(initiative.name)
+    const existing = byName.get(normalized)
+    if (existing && existing.source === "sheets") {
+      existing.schemaId = initiative.schemaId
+      return
+    }
+    const key = takeKey(normalized, `supabase:${initiative.schemaId}`)
+    byName.set(key, {
+      source: "supabase",
+      index,
+      name: initiative.name,
+      sortMs: initiative.sortMs,
+      key,
+      schemaId: initiative.schemaId,
+    })
+  })
+  return [...byName.values()]
 }

@@ -24,18 +24,24 @@
  * drill-down valida contra el roster global (cualquier miembro auditable).
  */
 import { normalizePersonName } from "@/lib/domain/person"
+import { eachDateInRange, todayISO } from "@/lib/domain/date"
 import {
   aggregateMemberDeliveries,
   buildDayTimeline,
+  intervalsOverlapMs,
+  parseSheetTimestampMs,
   rankMembers,
   type DayTimeline,
+  type DayTimelineGap,
   type InitiativeSwitch,
   type MemberDayStats,
   type RankedMember,
 } from "@/lib/domain/seguimiento"
 import { query, queryOne } from "@/lib/db/query"
 import type { UserRow } from "@/lib/db/schema"
-import { getPersonByCanonical, getPersonByEmail, getPersonById } from "@/lib/db/repos/people"
+import { getPersonByCanonical, getPersonByEmail, getPersonById, listCelulas } from "@/lib/db/repos/people"
+import { listSupervisorsByCelula } from "@/lib/db/repos/users"
+import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets"
 import { getRpcPersonLink, getRpcPersonLinksMap } from "@/lib/db/repos/rpc-links"
 import { listMembers, listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import {
@@ -43,10 +49,19 @@ import {
   listActiveInitiativeSchemas,
   listDeliveriesByDate,
   listDeliveriesByDateAndSchema,
+  listDeliveriesByRange,
+  listDeliveriesByRangeAndSchema,
   type DeliveryInput,
 } from "@/lib/db/repos/initiatives"
 import type { InitiativeDeliveryRow, InitiativeRow } from "@/lib/db/schema"
 import { getHolidaysByRange } from "@/lib/db/repos/holidays"
+import {
+  cellSupervisorTargets,
+  notificationsEnabled,
+  notify,
+  type NotificationTarget,
+} from "@/lib/services/notifications"
+import { NOTIFICATION_GAP_THRESHOLD_SECONDS } from "@/lib/services/task-sheets"
 
 export const SEGUIMIENTO_EMAIL_DOMAIN = "@grupokelsoft.com"
 
@@ -262,6 +277,26 @@ export type ReportMemberInput = {
 }
 
 /**
+ * Display name + email de varias personas en UN solo `IN (...)` — misma
+ * resolución que N × getPersonById (displayName ?? member.name,
+ * googleEmail ?? null), sin el N+1 del ranking.
+ */
+async function getPeopleBasicMap(
+  ids: string[],
+): Promise<Map<string, { displayName: string; googleEmail: string | null }>> {
+  const map = new Map<string, { displayName: string; googleEmail: string | null }>()
+  if (ids.length === 0) return map
+  const rows = await query<{ id: string; display_name: string; google_email: string | null }>(
+    `SELECT id, display_name, google_email FROM people WHERE id IN (${ids.map(() => "?").join(", ")})`,
+    ids,
+  )
+  for (const row of rows) {
+    if (!map.has(row.id)) map.set(row.id, { displayName: row.display_name, googleEmail: row.google_email })
+  }
+  return map
+}
+
+/**
  * Núcleo del reporte diario: agrega las entregas del (artDate, schemaId?)
  * por miembro del roster dado y rankea peor-primero. SOLO entran al ranking
  * los miembros con >= 1 tarea (regla validada con el usuario: los ceros no
@@ -277,6 +312,11 @@ export async function buildDailyReport(
   holidays: Array<{ date: string; name: string }>,
   artDate: string,
   schemaId: string | null,
+  /**
+   * Matches ya calculados sobre las MISMAS `deliveries` (el caller los
+   * reutiliza para no pagar el doble preloadRpcMatches: 3 queries IN).
+   */
+  preloadedMatches?: Map<string, RpcMatch>,
 ): Promise<SupervisorDailyReport> {
   const rosterByPerson = new Map<string, ReportMemberInput>()
   for (const member of members) {
@@ -290,12 +330,17 @@ export async function buildDailyReport(
   // personas de OTRO roster se excluye (cada supervisor ve su célula).
   // Bulk: 3 queries IN (...) para todos los usernames, no N × matchRpcUser.
   const byUsername = groupBy(deliveries, (d) => d.rpc_username.trim().toLowerCase())
-  const matches = await preloadRpcMatches(
-    [...byUsername.values()].map((rows) => ({
-      rpcUsername: rows[0].rpc_username,
-      rpcFullName: rows[0].rpc_full_name,
-    })),
-  )
+  // Pre-cargado por el caller cuando ya matcheó las MISMAS deliveries (la
+  // page lo reutiliza para las células dependientes): evita el doble
+  // preloadRpcMatches sobre el mismo set.
+  const matches =
+    preloadedMatches ??
+    (await preloadRpcMatches(
+      [...byUsername.values()].map((rows) => ({
+        rpcUsername: rows[0].rpc_username,
+        rpcFullName: rows[0].rpc_full_name,
+      })),
+    ))
   for (const [username, rows] of byUsername) {
     const match = matches.get(username)
     if (!match || match.status === "unlinked") {
@@ -309,26 +354,45 @@ export async function buildDailyReport(
 
   const entries: Array<{ key: string; stats: SupervisorMemberReportStats }> = []
   const timelines: Record<string, DayTimeline | null> = {}
-  await Promise.all(
-    members.map(async (member) => {
-      const rows = member.personId ? (matchedByPerson.get(member.personId) ?? []) : []
-      const person = member.personId ? await getPersonById(member.personId) : undefined
-      // Timeline por miembro sobre las MISMAS deliveries matcheadas del
-      // ranking (buildDayTimeline es puro y barato: un día por miembro).
-      // null = sin entregas = sin timeline.
-      timelines[member.id] = rows.length === 0 ? null : buildDayTimeline(rows)
-      entries.push({
-        key: member.id,
-        stats: {
-          ...aggregateMemberDeliveries(rows),
-          memberId: member.id,
-          personId: member.personId,
-          displayName: person?.displayName ?? member.name,
-          email: person?.googleEmail ?? null,
-        },
-      })
-    }),
-  )
+
+  // Vínculos manuales aplicados en este día/schema (para desvincular desde
+  // la UI): todos los matches vía manual con entregas, aunque apunten fuera
+  // del roster filtrado (un vínculo erróneo a otra célula igual debe poder
+  // deshacerse desde acá).
+  const manualEntries = [...byUsername.entries()]
+    .map(([username, rows]) => ({ username, rows, match: matches.get(username) }))
+    .filter(
+      (e): e is { username: string; rows: InitiativeDeliveryRow[]; match: Extract<RpcMatch, { status: "matched" }> } =>
+        !!e.match && e.match.status === "matched" && e.match.via === "manual",
+    )
+
+  // Nombres/emails en UNA query (ranking + vínculos manuales): mismo
+  // resultado que el N+1 de getPersonById por miembro.
+  const personIds = new Set<string>()
+  for (const member of members) {
+    if (member.personId) personIds.add(member.personId)
+  }
+  for (const entry of manualEntries) personIds.add(entry.match.personId)
+  const personById = await getPeopleBasicMap([...personIds])
+
+  for (const member of members) {
+    const rows = member.personId ? (matchedByPerson.get(member.personId) ?? []) : []
+    const person = member.personId ? personById.get(member.personId) : undefined
+    // Timeline por miembro sobre las MISMAS deliveries matcheadas del
+    // ranking (buildDayTimeline es puro y barato: un día por miembro).
+    // null = sin entregas = sin timeline.
+    timelines[member.id] = rows.length === 0 ? null : buildDayTimeline(rows)
+    entries.push({
+      key: member.id,
+      stats: {
+        ...aggregateMemberDeliveries(rows),
+        memberId: member.id,
+        personId: member.personId,
+        displayName: person?.displayName ?? member.name,
+        email: person?.googleEmail ?? null,
+      },
+    })
+  }
 
   const unlinkedGroups = groupBy(unlinkedRows, (row) => row.rpc_username.trim().toLowerCase())
   const unlinked: UnlinkedDelivery[] = [...unlinkedGroups.entries()].map(([username, rows]) => ({
@@ -343,23 +407,15 @@ export async function buildDailyReport(
   // la UI): todos los matches vía manual con entregas, aunque apunten fuera
   // del roster filtrado (un vínculo erróneo a otra célula igual debe poder
   // deshacerse desde acá).
-  const manualEntries = [...byUsername.entries()]
-    .map(([username, rows]) => ({ username, rows, match: matches.get(username) }))
-    .filter(
-      (e): e is { username: string; rows: InitiativeDeliveryRow[]; match: Extract<RpcMatch, { status: "matched" }> } =>
-        !!e.match && e.match.status === "matched" && e.match.via === "manual",
-    )
-  const manualLinks: ManualLinkInfo[] = await Promise.all(
-    manualEntries.map(async ({ rows, match }) => {
-      const person = await getPersonById(match.personId)
-      return {
-        rpcUsername: rows[0].rpc_username,
-        rpcFullName: rows[0].rpc_full_name,
-        personId: match.personId,
-        displayName: person?.displayName ?? null,
-      }
-    }),
-  )
+  const manualLinks: ManualLinkInfo[] = manualEntries.map(({ rows, match }) => {
+    const person = personById.get(match.personId)
+    return {
+      rpcUsername: rows[0].rpc_username,
+      rpcFullName: rows[0].rpc_full_name,
+      personId: match.personId,
+      displayName: person?.displayName ?? null,
+    }
+  })
   manualLinks.sort((a, b) => a.rpcUsername.localeCompare(b.rpcUsername))
 
   return {
@@ -396,6 +452,24 @@ export async function getSupervisorDailyReport(
 }
 
 /**
+ * Datos ya cargados por el caller para getCelulaDailyReport: el reporte los
+ * reutiliza en vez de re-fetchearlos (la page ya tiene roster + scoped
+ * deliveries + matches; el worker/live ya tiene el roster).
+ */
+export type CelulaReportPreload = {
+  /**
+   * Roster global ya cargado (se filtra por célula; evita el refetch).
+   * displayName es el que trae listMembersGlobalWithPerson (opcional en el
+   * tipo porque el núcleo solo exige ReportMemberInput).
+   */
+  roster?: Array<ReportMemberInput & { celula: string | null; displayName?: string | null }>
+  /** Entregas del (artDate, schemaId) — o del rango [desde, hasta] para el reporte de rango — ya cargadas. */
+  deliveries?: InitiativeDeliveryRow[]
+  /** Matches de `deliveries` ya calculados (evita el doble preload). */
+  matches?: Map<string, RpcMatch>
+}
+
+/**
  * Reporte diario de UNA célula (auditoría cross-célula): roster = miembros
  * globales filtrados por `celula` (misma semántica que listMembers: sin
  * filtro de status), sobre el mismo núcleo. Célula desconocida → roster
@@ -405,14 +479,242 @@ export async function getCelulaDailyReport(
   celula: string,
   artDate: string,
   schemaId: string | null = null,
+  preloaded?: CelulaReportPreload,
 ): Promise<SupervisorDailyReport> {
-  const [global, deliveries, holidays] = await Promise.all([
-    listMembersGlobalWithPerson(),
-    schemaId ? listDeliveriesByDateAndSchema(artDate, schemaId) : listDeliveriesByDate(artDate),
+  const [rosterGlobal, deliveries, holidays] = await Promise.all([
+    preloaded?.roster ?? listMembersGlobalWithPerson(),
+    preloaded?.deliveries ??
+      (schemaId ? listDeliveriesByDateAndSchema(artDate, schemaId) : listDeliveriesByDate(artDate)),
     getHolidaysByRange(artDate, artDate),
   ])
-  const roster = global.filter((m) => m.celula === celula)
-  return buildDailyReport(roster, deliveries, holidays, artDate, schemaId)
+  const roster = rosterGlobal.filter((m) => m.celula === celula)
+  return buildDailyReport(roster, deliveries, holidays, artDate, schemaId, preloaded?.matches)
+}
+
+/**
+ * Reporte de RANGO [desde, hasta] de una iniciativa: agrega las entregas del
+ * rango por miembro (tareas = suma de tareas diarias, promedio ponderado por
+ * tareas, baches = suma de baches INTRADÍA — los gaps overnight entre días
+ * nunca son bache) y expone UN reporte diario por cada día CON movimiento
+ * (mismo núcleo buildDailyReport: mismos KPIs, timelines, buckets y reglas).
+ * Los días vacíos no se listan. NO existe timeline mergeada del rango: cada
+ * día conserva su DayTimeline propia (ver days[].timelines).
+ */
+export type SupervisorRangeReport = {
+  desde: string
+  hasta: string
+  schemaId: string | null
+  /**
+   * Agregado del rango (misma política que el diario: ≥ 1 tarea para
+   * rankearse, los ceros solo se cuentan en zeroCount).
+   */
+  ranked: Array<RankedMember<SupervisorMemberReportStats>>
+  zeroCount: number
+  /** Sin vincular agregado en todo el rango (mismo bucket global visible). */
+  unlinked: UnlinkedDelivery[]
+  manualLinks: ManualLinkInfo[]
+  /** Un reporte diario por día CON movimiento, orden cronológico. */
+  days: SupervisorDailyReport[]
+  /** Feriados dentro del rango (los de cada día ya viajan en days[].holiday). */
+  holidays: Array<{ date: string; name: string }>
+}
+
+/**
+ * Suma stats diarias de un miembro en el total del rango: tareas/reintentos/
+ * baches se suman, el promedio se pondera por tareas, última = MAX. Los
+ * baches se calculan POR DÍA antes de sumar (aggregateMemberDeliveries sobre
+ * filas de un solo día): agregar filas multi-día de corrido contaría la noche
+ * como bache.
+ */
+function combineDayStats(days: MemberDayStats[]): MemberDayStats {
+  const tareas = days.reduce((acc, d) => acc + d.tareas, 0)
+  const workSeconds = days.reduce((acc, d) => acc + (d.promedio ?? 0) * d.tareas, 0)
+  return {
+    tareas,
+    promedio: tareas === 0 ? null : workSeconds / tareas,
+    baches: days.reduce((acc, d) => acc + d.baches, 0),
+    reintentos: days.reduce((acc, d) => acc + d.reintentos, 0),
+    ultima: days.reduce<string | null>((acc, d) => {
+      if (!d.ultima) return acc
+      if (!acc) return d.ultima
+      return new Date(d.ultima).getTime() > new Date(acc).getTime() ? d.ultima : acc
+    }, null),
+  }
+}
+
+async function buildRangeReport(
+  members: ReportMemberInput[],
+  deliveries: InitiativeDeliveryRow[],
+  holidays: Array<{ date: string; name: string }>,
+  desde: string,
+  hasta: string,
+  schemaId: string | null,
+  preloadedMatches?: Map<string, RpcMatch>,
+): Promise<SupervisorRangeReport> {
+  const byUsername = groupBy(deliveries, (d) => d.rpc_username.trim().toLowerCase())
+  // Un solo preload para TODO el rango (los reportes por día lo reutilizan:
+  // sus usernames son subconjunto de los del rango).
+  const matches =
+    preloadedMatches ??
+    (await preloadRpcMatches(
+      [...byUsername.values()].map((rows) => ({
+        rpcUsername: rows[0].rpc_username,
+        rpcFullName: rows[0].rpc_full_name,
+      })),
+    ))
+
+  const rosterByPerson = new Map<string, ReportMemberInput>()
+  for (const member of members) {
+    if (member.personId) rosterByPerson.set(member.personId, member)
+  }
+
+  // Stats por (persona, día): el match se resuelve una vez por username y se
+  // aplica a las filas de cada día por separado (mismo bucket estricto que
+  // buildDailyReport: lo matcheado fuera del roster se excluye).
+  const dayStatsByPerson = new Map<string, MemberDayStats[]>()
+  const unlinkedDayStats = new Map<string, MemberDayStats[]>()
+  const unlinkedMeta = new Map<string, { rpcUsername: string; rpcFullName: string | null }>()
+  const byDate = groupBy(deliveries, (d) => d.art_date)
+  for (const rows of byDate.values()) {
+    const dayByUsername = groupBy(rows, (d) => d.rpc_username.trim().toLowerCase())
+    for (const [username, dayRows] of dayByUsername) {
+      const match = matches.get(username)
+      if (match && match.status === "matched" && rosterByPerson.has(match.personId)) {
+        const list = dayStatsByPerson.get(match.personId) ?? []
+        list.push(aggregateMemberDeliveries(dayRows))
+        dayStatsByPerson.set(match.personId, list)
+      } else if (!match || match.status === "unlinked") {
+        const list = unlinkedDayStats.get(username) ?? []
+        list.push(aggregateMemberDeliveries(dayRows))
+        unlinkedDayStats.set(username, list)
+        if (!unlinkedMeta.has(username)) {
+          unlinkedMeta.set(username, { rpcUsername: dayRows[0].rpc_username, rpcFullName: dayRows[0].rpc_full_name })
+        }
+      }
+    }
+  }
+
+  // Vínculos manuales aplicados en el rango (misma semántica que el diario).
+  const manualEntries = [...byUsername.entries()]
+    .map(([username, rows]) => ({ username, rows, match: matches.get(username) }))
+    .filter(
+      (e): e is { username: string; rows: InitiativeDeliveryRow[]; match: Extract<RpcMatch, { status: "matched" }> } =>
+        !!e.match && e.match.status === "matched" && e.match.via === "manual",
+    )
+  const personIds = new Set<string>()
+  for (const member of members) {
+    if (member.personId) personIds.add(member.personId)
+  }
+  for (const entry of manualEntries) personIds.add(entry.match.personId)
+  const personById = await getPeopleBasicMap([...personIds])
+
+  const entries: Array<{ key: string; stats: SupervisorMemberReportStats }> = []
+  for (const member of members) {
+    const person = member.personId ? personById.get(member.personId) : undefined
+    entries.push({
+      key: member.id,
+      stats: {
+        ...combineDayStats(member.personId ? (dayStatsByPerson.get(member.personId) ?? []) : []),
+        memberId: member.id,
+        personId: member.personId,
+        displayName: person?.displayName ?? member.name,
+        email: person?.googleEmail ?? null,
+      },
+    })
+  }
+
+  const unlinked: UnlinkedDelivery[] = [...unlinkedDayStats.entries()].map(([username, days]) => {
+    const meta = unlinkedMeta.get(username) ?? { rpcUsername: username, rpcFullName: null }
+    return {
+      rpcUsername: meta.rpcUsername,
+      rpcFullName: meta.rpcFullName,
+      email: rpcEmailOf(username),
+      stats: combineDayStats(days),
+    }
+  })
+  unlinked.sort((a, b) => a.rpcUsername.localeCompare(b.rpcUsername))
+
+  const manualLinks: ManualLinkInfo[] = manualEntries.map(({ rows, match }) => {
+    const person = personById.get(match.personId)
+    return {
+      rpcUsername: rows[0].rpc_username,
+      rpcFullName: rows[0].rpc_full_name,
+      personId: match.personId,
+      displayName: person?.displayName ?? null,
+    }
+  })
+  manualLinks.sort((a, b) => a.rpcUsername.localeCompare(b.rpcUsername))
+
+  // Un reporte diario por día CON movimiento (reutiliza el núcleo: KPIs,
+  // ranking, timelines y buckets por día, sin modelo mergeado nuevo).
+  const days: SupervisorDailyReport[] = []
+  for (const date of eachDateInRange(desde, hasta)) {
+    const dayRows = byDate.get(date) ?? []
+    if (dayRows.length === 0) continue
+    days.push(
+      await buildDailyReport(
+        members,
+        dayRows,
+        holidays.filter((h) => h.date === date),
+        date,
+        schemaId,
+        matches,
+      ),
+    )
+  }
+
+  return {
+    desde,
+    hasta,
+    schemaId,
+    ranked: rankMembers(entries).filter((r) => r.stats.tareas >= 1),
+    zeroCount: entries.filter((e) => e.stats.tareas === 0).length,
+    unlinked,
+    manualLinks,
+    days,
+    holidays: holidays.filter((h) => h.date >= desde && h.date <= hasta),
+  }
+}
+
+/**
+ * Reporte de rango de un supervisor: su roster propio (listMembers) sobre el
+ * núcleo buildRangeReport. Una sola query de entregas para todo el rango.
+ */
+export async function getSupervisorRangeReport(
+  supervisorUserId: string,
+  desde: string,
+  hasta: string,
+  schemaId: string | null = null,
+): Promise<SupervisorRangeReport> {
+  const [roster, deliveries, holidays] = await Promise.all([
+    listMembers(supervisorUserId),
+    schemaId ? listDeliveriesByRangeAndSchema(desde, hasta, schemaId) : listDeliveriesByRange(desde, hasta),
+    getHolidaysByRange(desde, hasta),
+  ])
+  return buildRangeReport(roster, deliveries, holidays, desde, hasta, schemaId)
+}
+
+/**
+ * Reporte de rango de UNA célula (auditoría cross-célula): roster global
+ * filtrado por `celula` + entregas del rango (una query) + feriados del
+ * rango. Acepta el mismo preload que getCelulaDailyReport (la page carga
+ * roster + entregas del rango + matches UNA vez y los días los reutilizan).
+ */
+export async function getCelulaRangeReport(
+  celula: string,
+  desde: string,
+  hasta: string,
+  schemaId: string | null = null,
+  preloaded?: CelulaReportPreload,
+): Promise<SupervisorRangeReport> {
+  const [rosterGlobal, deliveries, holidays] = await Promise.all([
+    preloaded?.roster ?? listMembersGlobalWithPerson(),
+    preloaded?.deliveries ??
+      (schemaId ? listDeliveriesByRangeAndSchema(desde, hasta, schemaId) : listDeliveriesByRange(desde, hasta)),
+    getHolidaysByRange(desde, hasta),
+  ])
+  const roster = rosterGlobal.filter((m) => m.celula === celula)
+  return buildRangeReport(roster, deliveries, holidays, desde, hasta, schemaId, preloaded?.matches)
 }
 
 /** Iniciativas activas del día: DISTINCT schema_id con art_date = fecha (global). */
@@ -458,13 +760,22 @@ export async function getLiveCellStatus(
   celula: string,
   artDate: string,
   nowMs: number = Date.now(),
+  /**
+   * Roster + entregas del día + matches YA cargados (el detector de baches los
+   * reutiliza para TODAS las células: sin esto cada célula re-queryea roster,
+   * entregas y preload por su cuenta).
+   */
+  preloaded?: CelulaReportPreload,
 ): Promise<LiveCellStatus> {
   // Nombres de TODO el roster (el reporte solo rankea con ≥ 1 tarea; los
   // timelines traen a todos incl. ceros) — misma fuente que el reporte.
-  const [report, global] = await Promise.all([
-    getCelulaDailyReport(celula, artDate, null),
-    listMembersGlobalWithPerson(),
-  ])
+  // El roster se carga UNA vez y se pasa al reporte (sin refetch).
+  const global = preloaded?.roster ?? (await listMembersGlobalWithPerson())
+  const report = await getCelulaDailyReport(celula, artDate, null, {
+    roster: global,
+    deliveries: preloaded?.deliveries,
+    matches: preloaded?.matches,
+  })
   const nameByMember = new Map<string, string>()
   for (const member of global) {
     if (member.celula === celula) nameByMember.set(member.id, member.displayName ?? member.name)
@@ -527,6 +838,145 @@ export async function getLiveCellStatus(
     members,
     countsByInitiative: [...byInitiative.values()].sort((a, b) => b.count - a.count),
     switchedCount: members.filter((m) => m.switchCount > 0).length,
+  }
+}
+
+/**
+ * Detecta baches largos de Supabase post-sync y notifica al supervisor dueño
+ * de la célula del miembro + la PM — espejo worker-side de detectSheetGaps
+ * (mismo type "gap", severity warning y copy "Bache largo detectado" de la
+ * bell; mismo umbral NOTIFICATION_GAP_THRESHOLD_SECONDS = 15 min).
+ * Watermark `supa-gap:{celula}:{memberId}:{date}:{fromIso}` con fromIso del
+ * gap: estable entre corridas porque las entregas son inmutables → dedupe
+ * (una segunda corrida no re-notifica). Solo gaps de HOY (ART): con otra
+ * fecha no notifica (anti-flood de históricos, igual que sheets).
+ *
+ * Cobertura cross-fuente (tracker inteligente): además de los coveredBySwitch
+ * Supabase→Supabase, cada gap candidato se chequea contra el trabajo en
+ * PLANILLAS del mismo miembro+día — si la persona estaba en una planilla
+ * durante el hueco es cambio de iniciativa (Sheets→Supabase o Supabase→
+ * Sheets), no bache, y no notifica. EL JOIN ENTRE FUENTES VIVE ACÁ:
+ * - planilla: task_sheet_rows.member_id = members.id (directo, sin matching);
+ * - supabase: entregas → preloadRpcMatches → people.id → members.person_id;
+ * - la fila del roster listMembersGlobalWithPerson ({id, personId}) une ambas.
+ * La cobertura se carga en UNA query cross-task (listSheetRowsByMembersAndDate)
+ * y SOLO cuando hay candidatos (sin señales no hay costo extra).
+ *
+ * Best-effort: un fallo jamás rompe el worker. Devuelve lo notificado.
+ */
+export async function detectSupabaseLongGaps(artDate: string = todayISO()): Promise<number> {
+  try {
+    if (!notificationsEnabled()) return 0
+    if (artDate !== todayISO()) return 0
+    const celulas = await listCelulas()
+    if (celulas.length === 0) return 0
+    const global = await listMembersGlobalWithPerson()
+    const memberById = new Map(global.map((m) => [m.id, m]))
+    // Entregas del día + matches UNA vez para TODAS las células (cada
+    // getLiveCellStatus los reutiliza vía preload en vez de re-queryear
+    // roster, entregas y preload por célula).
+    const deliveries = await listDeliveriesByDate(artDate)
+    const byUsername = groupBy(deliveries, (d) => d.rpc_username.trim().toLowerCase())
+    const matches = await preloadRpcMatches(
+      [...byUsername.values()].map((rows) => ({
+        rpcUsername: rows[0].rpc_username,
+        rpcFullName: rows[0].rpc_full_name,
+      })),
+    )
+    const preload = { roster: global, deliveries, matches }
+
+    let notified = 0
+    for (const celula of celulas) {
+      const status = await getLiveCellStatus(celula, artDate, Date.now(), preload)
+      // Candidatos por miembro (puros, sin I/O): gaps reales ≥ umbral sobre
+      // la timeline Supabase (el almuerzo ya viene excluido; los micro ≤ 5 min
+      // nunca prenden hasRealGap pero el corte en segundos los filtra igual
+      // que computeSheetGaps; los coveredBySwitch son trabajo en otra
+      // iniciativa Supabase, no bache).
+      const candidates: Array<{ member: LiveCellMember; gaps: DayTimelineGap[] }> = []
+      for (const member of status.members) {
+        if (!member.hasRealGap || !member.timeline) continue
+        const signals = member.timeline.gaps.filter(
+          (gap) => !gap.coveredBySwitch && gap.seconds >= NOTIFICATION_GAP_THRESHOLD_SECONDS,
+        )
+        if (signals.length === 0) continue
+        candidates.push({ member, gaps: signals })
+      }
+      if (candidates.length === 0) continue
+
+      // Cobertura Sheets cross-task del miembro+día en UNA query (solo cuando
+      // hay candidatos): ventanas "YYYY-MM-DD HH:MM:SS" en hora local ART →
+      // ms UTC para comparar con los gaps (ISO UTC). Un gap que pisa trabajo
+      // en planilla es cambio de iniciativa, no bache.
+      const sheetRows = await listSheetRowsByMembersAndDate(
+        candidates.map((c) => c.member.memberId),
+        artDate,
+      )
+      const sheetCoverage = new Map<string, Array<{ startMs: number; endMs: number }>>()
+      for (const row of sheetRows) {
+        if (!row.timestampStart || !row.timestampEnd) continue
+        const startMs = parseSheetTimestampMs(row.timestampStart)
+        const endMs = parseSheetTimestampMs(row.timestampEnd)
+        if (startMs === null || endMs === null || endMs < startMs) continue
+        let list = sheetCoverage.get(row.memberId)
+        if (!list) {
+          list = []
+          sheetCoverage.set(row.memberId, list)
+        }
+        list.push({ startMs, endMs })
+      }
+
+      for (const { member, gaps } of candidates) {
+        const coverage = sheetCoverage.get(member.memberId) ?? []
+        const signals = gaps.filter((gap) => {
+          const fromMs = new Date(gap.fromIso).getTime()
+          const toMs = new Date(gap.toIso).getTime()
+          if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) return true
+          return !coverage.some((w) => intervalsOverlapMs(fromMs, toMs, w.startMs, w.endMs))
+        })
+        if (signals.length === 0) continue
+
+        const row = memberById.get(member.memberId)
+        let targets = row?.personId ? await cellSupervisorTargets(row.personId) : null
+        if (!targets) {
+          // Fallback espejo de sheets: supervisores de la célula u owner.
+          const supervisors = await listSupervisorsByCelula(celula)
+          const ownerIds =
+            supervisors.length > 0 ? supervisors.map((s) => s.id) : row ? [row.userId] : []
+          if (ownerIds.length === 0) continue
+          const fallback: NotificationTarget[] = ownerIds.map((userId) => ({ userId }))
+          fallback.push({ role: "pm" })
+          targets = fallback
+        }
+        for (const gap of signals) {
+          // notify devuelve filas NUEVAS (0 en re-corridas idempotentes): el
+          // contador cuenta baches recién avisados, no llamadas.
+          const created = await notify({
+            type: "gap",
+            severity: "warning",
+            uniqueKey: `supa-gap:${celula}:${member.memberId}:${artDate}:${gap.fromIso}`,
+            metadata: {
+              // taskTitle mantiene el shape del gap de sheets (la bell lo
+              // usa en el copy); sin iniciativa actual, el scope de célula.
+              taskTitle: member.currentInitiative?.name ?? `Seguimiento ${celula}`,
+              memberName: member.displayName,
+              celula,
+              seconds: gap.seconds,
+              severity: gap.severity,
+              from: gap.fromIso,
+              to: gap.toIso,
+              date: artDate,
+            },
+            targets,
+          })
+          if (created > 0) notified += 1
+        }
+      }
+    }
+    return notified
+  } catch {
+    // Fire-and-forget: la detección nunca rompe el worker.
+    return 0
   }
 }
 

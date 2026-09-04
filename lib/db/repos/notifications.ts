@@ -41,9 +41,9 @@ function toNotification(row: NotificationRow): Notification {
   }
 }
 
-/** INSERT ... ON CONFLICT(unique_key) DO NOTHING — idempotente por señal. */
-export async function insertIdempotent(input: NotificationInsert): Promise<void> {
-  await mutate(
+/** INSERT ... ON CONFLICT(unique_key) DO NOTHING — idempotente por señal. Devuelve 1 si insertó, 0 si ya existía. */
+export async function insertIdempotent(input: NotificationInsert): Promise<number> {
+  const changes = await mutate(
     `INSERT INTO notifications
        (id, recipient_user_id, recipient_role, type, severity, metadata, unique_key, read_at, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
@@ -59,6 +59,7 @@ export async function insertIdempotent(input: NotificationInsert): Promise<void>
       new Date().toISOString(),
     ],
   )
+  return changes
 }
 
 /** No leídas del destinatario (usuario o rol), nuevas primero. */

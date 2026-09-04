@@ -673,14 +673,43 @@ export type SheetGapSignal = {
 }
 
 /**
+ * Ventana de trabajo EXTRA (otra fuente u otra tarea) en segundos del día
+ * ART — misma unidad que secondsOfDay: sirve para marcar señales cubiertas
+ * por un cambio de iniciativa cross-fuente (el hueco en A no es bache si la
+ * persona trabajaba en B). La construye el caller desde ventanas de planilla
+ * (secondsOfDay directo, ya son hora local) o intervalos Supabase (ms UTC →
+ * segundos ART).
+ */
+export type CoverageWindowSec = { startSec: number; endSec: number }
+
+/**
+ * true = la ventana [fromSec, toSec] pisa alguna ventana de cobertura
+ * (overlap estricto de interiores: tocarse en el borde es contigüidad, no
+ * cobertura — espejo de intervalsOverlapMs del dominio).
+ */
+export function isCoveredByWindows(
+  fromSec: number,
+  toSec: number,
+  windows: ReadonlyArray<CoverageWindowSec>,
+): boolean {
+  return windows.some((w) => w.startSec < toSec && w.endSec > fromSec)
+}
+
+/**
  * Gaps efectivos > umbral FIJO de notificación sobre rows acumuladas — el
  * MISMO algoritmo del sync (orden por timestamp_start, gapBetweenRows con
  * gracia de almuerzo). Reusa rows ya cargadas: cero lecturas extra (sin
  * N+1). Función pura: no escribe nada.
+ *
+ * `extraCoverageByMemberDate` (opcional, key `memberId|date`): cobertura de
+ * OTRAS fuentes/tareas — las señales que pisan esa cobertura se saltan (la
+ * persona siguió trabajando en otra iniciativa: cambio, no bache). Sin el
+ * mapa el comportamiento es el de siempre.
  */
 export function computeSheetGaps(
   allRows: TaskSheetRow[],
   busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
+  extraCoverageByMemberDate: ReadonlyMap<string, ReadonlyArray<CoverageWindowSec>> = new Map(),
 ): SheetGapSignal[] {
   const byMemberDate = new Map<string, TaskSheetRow[]>()
   for (const row of allRows) {
@@ -701,6 +730,7 @@ export function computeSheetGaps(
       a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0,
     )
     const busy = busyByMemberDate.get(key)
+    const extraCoverage = extraCoverageByMemberDate.get(key)
     for (let i = 1; i < group.length; i++) {
       const prev = group[i - 1]
       const curr = group[i]
@@ -713,6 +743,19 @@ export function computeSheetGaps(
         secondsOfDay(curr.timestampStart!) > secondsOfDay(prev.timestampEnd!)
           ? curr.timestampStart!
           : curr.timestampEnd!
+      // Cobertura cross-fuente: la persona trabajaba en otra iniciativa
+      // durante la ventana → cambio, no bache (tracker inteligente).
+      if (extraCoverage && extraCoverage.length > 0) {
+        const fromSec = secondsOfDay(from)
+        const toSec = secondsOfDay(to)
+        if (
+          Number.isFinite(fromSec) &&
+          Number.isFinite(toSec) &&
+          isCoveredByWindows(fromSec, toSec, extraCoverage)
+        ) {
+          continue
+        }
+      }
       const [memberId, date] = key.split("|")
       signals.push({ memberId, date, from, to, seconds })
     }
@@ -728,11 +771,15 @@ export function computeSheetGaps(
  * inmutables → dedupe (un segundo sync no re-notifica). Best-effort: un fallo
  * aquí jamás rompe el sync.
  */
-export async function detectSheetGaps(task: Task, allRows: TaskSheetRow[]): Promise<void> {
+export async function detectSheetGaps(
+  task: Task,
+  allRows: TaskSheetRow[],
+  extraCoverageByMemberDate: ReadonlyMap<string, ReadonlyArray<CoverageWindowSec>> = new Map(),
+): Promise<void> {
   try {
     if (!notificationsEnabled()) return
     const busyByMemberDate = await buildBusyIndex(allRows)
-    const signals = computeSheetGaps(allRows, busyByMemberDate)
+    const signals = computeSheetGaps(allRows, busyByMemberDate, extraCoverageByMemberDate)
     if (signals.length === 0) return
     const members = await listMembersGlobalWithPerson()
     const byId = new Map(members.map((m) => [m.id, m]))
@@ -1800,9 +1847,11 @@ export type TaskGoalView = {
  * El target es POR USUARIO.
  */
 export async function getTaskGoalView(goal: TaskGoal): Promise<TaskGoalView> {
-  const task = await getTaskById(goal.taskId)
-  const links = await listTaskSheetMembers(goal.taskId)
-  const globalMembers = await listMembersGlobalWithPerson()
+  const [task, links, globalMembers] = await Promise.all([
+    getTaskById(goal.taskId),
+    listTaskSheetMembers(goal.taskId),
+    listMembersGlobalWithPerson(),
+  ])
   const memberNameById = new Map(globalMembers.map((member) => [member.id, member]))
 
   // Filter members: if goal.memberIds is non-empty, only consider those members.

@@ -51,10 +51,28 @@ describe("task assignments", () => {
     const first = await assignMany([{ taskId: "task-1", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT }])
     const second = await assignMany([{ taskId: "task-1", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT }])
 
-    assert.deepEqual(first, { assigned: 1, skipped: 0 })
-    assert.deepEqual(second, { assigned: 0, skipped: 1 })
+    assert.deepEqual(first, { assigned: 1, skipped: 0, byPerson: { "juan.perez": 1 } })
+    assert.deepEqual(second, { assigned: 0, skipped: 1, byPerson: {} })
     const rows = await db.execute({ sql: "SELECT COUNT(*) AS n FROM task_assignments WHERE task_id = 'task-1'" })
     assert.equal((rows.rows[0] as unknown as { n: number }).n, 1)
+  })
+
+  it("per-person counts: only newly inserted rows count (skipped triples never notify)", async () => {
+    await seedUser("user-a", "alice")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedPerson("maria.gomez", "Maria Gomez")
+    await seedBankTask("task-1", "Tarea 1", SNAPSHOT, "user-a")
+    await seedBankTask("task-2", "Tarea 2", SNAPSHOT, "user-a")
+    // juan already has task-1 from a previous action; maria has nothing.
+    await assignMany([{ taskId: "task-1", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT }])
+
+    const result = await assignMany([
+      { taskId: "task-1", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
+      { taskId: "task-2", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
+      { taskId: "task-1", personId: "maria.gomez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
+    ])
+
+    assert.deepEqual(result, { assigned: 2, skipped: 1, byPerson: { "juan.perez": 1, "maria.gomez": 1 } })
   })
 
   it("assigns the same person a different task the same day", async () => {
@@ -68,7 +86,7 @@ describe("task assignments", () => {
       { taskId: "task-2", personId: "juan.perez", assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT },
     ])
 
-    assert.deepEqual(result, { assigned: 2, skipped: 0 })
+    assert.deepEqual(result, { assigned: 2, skipped: 0, byPerson: { "juan.perez": 2 } })
   })
 
   it("assign-to-all with N people creates exactly N rows, each with its own snapshot", async () => {
@@ -83,7 +101,11 @@ describe("task assignments", () => {
       people.map((personId) => ({ taskId: "task-1", personId, assignDate: DATE, assignedBy: "user-a", linkSnapshot: SNAPSHOT })),
     )
 
-    assert.deepEqual(result, { assigned: 3, skipped: 0 })
+    assert.deepEqual(result, {
+      assigned: 3,
+      skipped: 0,
+      byPerson: { "juan.perez": 1, "maria.gomez": 1, "carlos.diaz": 1 },
+    })
     const rows = await db.execute({ sql: "SELECT COUNT(*) AS n FROM task_assignments WHERE task_id = 'task-1' AND assign_date = ?", args: [DATE] })
     assert.equal((rows.rows[0] as unknown as { n: number }).n, 3)
   })

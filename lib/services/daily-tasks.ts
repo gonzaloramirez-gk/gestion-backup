@@ -25,6 +25,7 @@ import { queryOne } from "@/lib/db/query"
 import type { TaskAssignmentRow } from "@/lib/db/schema"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { resolveGroupPersonIds } from "@/lib/services/task-groups"
+import { notifyAssignedTasks } from "@/lib/services/slack-notifications"
 import { todayISO, toArgDate } from "@/lib/domain/date"
 import { isISODate } from "@/lib/domain/date"
 
@@ -107,7 +108,11 @@ export type AssignTasksInput = {
   groupId?: string
 }
 
-export async function assignTasks(userId: string, input: AssignTasksInput): Promise<{ assigned: number; skipped: number }> {
+export async function assignTasks(
+  userId: string,
+  input: AssignTasksInput,
+  options: { now?: Date } = {},
+): Promise<{ assigned: number; skipped: number }> {
   if (!isISODate(input.assignDate)) throw new Error("La fecha de asignación no es válida.")
   const requestedIds = [...new Set(input.personIds.filter(Boolean))]
   const resolvedIds = input.groupId ? await resolveGroupPersonIds(input.groupId) : requestedIds
@@ -129,6 +134,10 @@ export async function assignTasks(userId: string, input: AssignTasksInput): Prom
 
   let assigned = 0
   let skipped = 0
+  // NEW assignments per person across all tasks — the Slack notification
+  // fires once per person AFTER every insert succeeded (fail-open side
+  // effect: a Slack error can never fail the assignment).
+  const assignedByPerson: Record<string, number> = {}
   for (const task of tasks) {
     // Snapshot frozen at assign time (spec 3.x / design D9).
     const result = await assignMany(
@@ -142,7 +151,11 @@ export async function assignTasks(userId: string, input: AssignTasksInput): Prom
     )
     assigned += result.assigned
     skipped += result.skipped
+    for (const [personId, count] of Object.entries(result.byPerson)) {
+      assignedByPerson[personId] = (assignedByPerson[personId] ?? 0) + count
+    }
   }
+  await notifyAssignedTasks(assignedByPerson, { now: options.now })
   return { assigned, skipped }
 }
 

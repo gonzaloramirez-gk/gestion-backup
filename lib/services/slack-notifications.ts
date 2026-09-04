@@ -3,8 +3,9 @@
  * of the assignment flow.
  *
  * Design rules (product spec):
- * - Fires ONLY when the current time in America/Argentina/Buenos_Aires is
- *   10:00 or later. Before 10:00, assignments stay silent.
+ * - Fires ONLY on weekdays (Mon–Fri) between 10:00 and 17:00
+ *   America/Argentina/Buenos_Aires. Night/weekend assignments stay silent
+ *   (tasks are often assigned ahead of time outside work hours).
  * - ONE message per person with the number of tasks actually INSERTED for
  *   them in this action (skipped duplicates never notify).
  * - FULLY fail-open: any error (network, Slack API, missing token, missing
@@ -34,9 +35,21 @@ export function argHour(now: Date): number {
   return Number.parseInt(hour, 10)
 }
 
-/** 10 AM gate: notify only from 10:00 Argentina onward. */
-export function isAfterTenAm(now: Date = new Date()): boolean {
-  return argHour(now) >= 10
+/** Weekday (0 = Sunday … 6 = Saturday) of `now` in Argentina. */
+export function argWeekday(now: Date): number {
+  const short = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Argentina/Buenos_Aires",
+    weekday: "short",
+  }).format(now)
+  return { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }[short] ?? -1
+}
+
+/** Notify window: Mon–Fri, 10:00 up to (not including) 17:00 Argentina. */
+export function isNotifyWindow(now: Date = new Date()): boolean {
+  const weekday = argWeekday(now)
+  if (weekday < 1 || weekday > 5) return false
+  const hour = argHour(now)
+  return hour >= 10 && hour < 17
 }
 
 /**
@@ -72,7 +85,7 @@ export async function notifyAssignedTasks(
   }
   const personIds = Object.keys(counts).filter((id) => (counts[id] ?? 0) > 0)
   if (personIds.length === 0) return
-  if (!isAfterTenAm(options.now ?? new Date())) return
+  if (!isNotifyWindow(options.now ?? new Date())) return
 
   try {
     for (const personId of personIds) {

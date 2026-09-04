@@ -1,7 +1,7 @@
 /**
  * Slack notifications for task assignments (lib/services/slack-notifications.ts)
  *
- * Covers: 10 AM Argentina gate, one DM per person with per-person NEW counts,
+ * Covers: weekday 10:00–17:00 Argentina window, one DM per person with per-person NEW counts,
  * exact Spanish copy (1 vs N pluralization), name resolution (given+family
  * -> display fallback), skip chains (no email, Slack user not found, Slack
  * API failure), full fail-open (network errors never throw), missing token,
@@ -13,14 +13,19 @@ import assert from "node:assert/strict"
 import type { Client } from "@libsql/client"
 
 import { assignTasks } from "@/lib/services/daily-tasks"
-import { buildAssignmentMessage, notifyAssignedTasks, isAfterTenAm, argHour } from "@/lib/services/slack-notifications"
+import { buildAssignmentMessage, notifyAssignedTasks, isNotifyWindow, argHour, argWeekday } from "@/lib/services/slack-notifications"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
 
-/** 10:00 ART = 13:00 UTC (America/Argentina/Buenos_Aires is UTC-3, no DST). */
+/** 10:00 ART Wed 2026-08-12 = 13:00 UTC (UTC-3, no DST). */
 const TEN_AM_ART = new Date("2026-08-12T13:00:00.000Z")
 const NINE_AM_ART = new Date("2026-08-12T12:00:00.000Z")
+/** Saturday 2026-08-15 12:00 ART and Wednesday 18:00 ART. */
+const SAT_NOON_ART = new Date("2026-08-15T15:00:00.000Z")
+const WED_SIX_PM_ART = new Date("2026-08-12T21:00:00.000Z")
+/** Friday 2026-08-14 16:30 ART (inside window). */
+const FRI_AFTERNOON_ART = new Date("2026-08-14T19:30:00.000Z")
 
 type RecordedCall = { url: string; init: RequestInit }
 let calls: RecordedCall[] = []
@@ -96,12 +101,17 @@ async function seedBankTask(id: string, title: string, link: string, createdBy: 
   })
 }
 
-describe("10 AM Argentina gate", () => {
-  it("argHour / isAfterTenAm resolve the Buenos Aires hour via Intl", () => {
+describe("notify window: weekdays 10:00–17:00 Argentina", () => {
+  it("argHour / argWeekday / isNotifyWindow resolve Buenos Aires via Intl", () => {
     assert.equal(argHour(TEN_AM_ART), 10)
     assert.equal(argHour(NINE_AM_ART), 9)
-    assert.equal(isAfterTenAm(TEN_AM_ART), true)
-    assert.equal(isAfterTenAm(NINE_AM_ART), false)
+    assert.equal(argWeekday(TEN_AM_ART), 3)
+    assert.equal(argWeekday(SAT_NOON_ART), 6)
+    assert.equal(isNotifyWindow(TEN_AM_ART), true)
+    assert.equal(isNotifyWindow(FRI_AFTERNOON_ART), true)
+    assert.equal(isNotifyWindow(NINE_AM_ART), false)
+    assert.equal(isNotifyWindow(WED_SIX_PM_ART), false)
+    assert.equal(isNotifyWindow(SAT_NOON_ART), false)
   })
 
   it("before 10:00 Argentina → no notification (no fetch)", async () => {
@@ -109,6 +119,16 @@ describe("10 AM Argentina gate", () => {
     happySlack()
 
     await notifyAssignedTasks({ "juan.perez": 1 }, { now: NINE_AM_ART })
+
+    assert.equal(calls.length, 0)
+  })
+
+  it("weekend + evening (even on weekdays) → silent", async () => {
+    await seedPerson("juan.perez", "Juan Perez", "juan.perez@grupokelsoft.com")
+    happySlack()
+
+    await notifyAssignedTasks({ "juan.perez": 1 }, { now: SAT_NOON_ART })
+    await notifyAssignedTasks({ "juan.perez": 1 }, { now: WED_SIX_PM_ART })
 
     assert.equal(calls.length, 0)
   })

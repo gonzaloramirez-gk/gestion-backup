@@ -37,7 +37,7 @@ export const runtime = "nodejs"
 
 import { requireAuth } from "@/lib/auth-guard"
 import { getUserById } from "@/lib/db/repos/users"
-import { getLastSyncedAt } from "@/lib/db/repos/tasks"
+import { getDataVersion } from "@/lib/db/repos/tasks"
 import { redirect } from "next/navigation"
 
 export default async function DashboardPage({
@@ -51,11 +51,11 @@ export default async function DashboardPage({
   // for an account with no roster of its own.
   if (user?.role === "pm") redirect("/pm")
   const params = await searchParams
-  const [members, metrics, allSheetGoals, lastSyncedAt] = await Promise.all([
+  const [members, metrics, allSheetGoals, dataVersion] = await Promise.all([
     getMembers(userId),
     getTrackingMetrics(userId),
     listTaskGoals(userId),
-    getLastSyncedAt(),
+    getDataVersion(),
   ])
   const summaries = await getMemberTrackingSummaries(userId, members)
   const presentToday = await getPresentToday(userId, members)
@@ -78,7 +78,7 @@ export default async function DashboardPage({
 
   return (
     <div className="space-y-8">
-      <SyncWatcher initialLastSyncedAt={lastSyncedAt} />
+      <SyncWatcher initialDataVersion={dataVersion} />
       <PageHeader
         eyebrow="Seguimiento"
         title="Panel de rendimiento"

@@ -15,6 +15,7 @@ import {
 } from "@/components/feature/seguimiento/supabase-initiative-row"
 import { TaskForm } from "@/components/feature/task-form"
 import { TaskItem } from "@/components/feature/task-item"
+import { SyncWatcher } from "@/components/feature/sync-watcher"
 import { TaskSheetDetail } from "@/components/feature/task-sheet-detail"
 import {
   Empty,
@@ -33,6 +34,7 @@ import { listCelulas } from "@/lib/db/repos/people"
 import { getTaskElapsedSummary, listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks, getArchivedTasks } from "@/lib/services/tasks"
 import { getTaskGoalView, getTaskGoals, getTaskSheetView } from "@/lib/services/task-sheets"
+import { getDataVersion } from "@/lib/db/repos/tasks"
 import { isISODate, todayISO } from "@/lib/domain/date"
 import { dedupeDeliveries } from "@/lib/domain/seguimiento"
 import type { Task } from "@/lib/domain"
@@ -163,11 +165,12 @@ export default async function SeguimientoPage({ searchParams }: Props) {
   // Misma fuente que app/tasks/page.tsx (no duplicar lógica — mismos
   // servicios, mismos componentes/actions; lib/actions/tasks revalida
   // /seguimiento). /tasks sigue viva para deep-links, solo sale del nav.
-  const [tasks, archivedTasks, globalMembers, pmUsers] = await Promise.all([
+  const [tasks, archivedTasks, globalMembers, pmUsers, dataVersion] = await Promise.all([
     getAllTasks(),
     getArchivedTasks(),
     listMembersGlobalWithPerson(),
     listUsersByRole("pm"),
+    getDataVersion(),
   ])
   // Las archivadas viven en su sección propia; acá solo las activas.
   const activeTasks = tasks.filter((task) => !task.archivedAt)
@@ -427,6 +430,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
 
   return (
     <div className="mx-auto w-full max-w-7xl space-y-6">
+      <SyncWatcher initialDataVersion={dataVersion} />
       <PageHeader eyebrow="Seguimiento" title="Iniciativas" />
 
       {/* TOP (parent): día + búsqueda + Actualizar único, pills de

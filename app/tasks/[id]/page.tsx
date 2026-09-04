@@ -73,7 +73,7 @@ export default async function TaskDetailPage({ params, searchParams }: Props) {
 
   return (
     <div className="space-y-6">
-      <SyncWatcher intervalMs={15_000} initialLastSyncedAt={fullView.task.lastSyncedAt} />
+      <SyncWatcher initialLastSyncedAt={fullView.task.lastSyncedAt} />
       <PageHeader
         eyebrow="Tarea"
         title="Conteos de la planilla"

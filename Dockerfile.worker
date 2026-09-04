@@ -1,5 +1,13 @@
 # Worker de sync (VPS/Dokploy) — daemon que corre scripts/sync-worker.ts.
 # No expone HTTP: no necesita puerto, dominio ni Cloudflare Tunnel.
+#
+# Env (se inyectan en Dokploy, NO se hardcodean acá):
+#   Requeridas (el worker no arranca sin ellas):
+#     TURSO_DATABASE_URL / TURSO_AUTH_TOKEN  (misma BD que lee la app)
+#   Requeridas solo para el sync Supabase (sin ellas ese paso se saltea):
+#     SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY
+#   Opcionales:
+#     SYNC_INTERVAL_MS (default 300000), NOTIFICATIONS_ENABLED (default true)
 FROM node:24-alpine
 
 WORKDIR /app

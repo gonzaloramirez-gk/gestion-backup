@@ -34,6 +34,40 @@ type TaskItemProps = {
   readOnly?: boolean
   /** Variante archivada: fila compacta con "Desarchivar" (sección "Archivadas"). */
   archived?: boolean
+  /**
+   * Fuente(s) de la tarea — chips tiny como metadata, SOLO cuando se pasa
+   * explícito. /seguimiento muestra UN solo badge junto a la config
+   * seleccionada y lo omite acá; /tasks no lo pasa → sin chips, sin cambio
+   * visual.
+   */
+  sources?: TaskSource[]
+  /**
+   * Variante `bare` para las pills de /seguimiento: MISMA lógica y chrome
+   * interior, pero raíz <div> en vez de <li> (la pill ya es el <li> y un
+   * <li> anidado sería HTML inválido).
+   */
+  bare?: boolean
+}
+
+/** Fuente de una iniciativa en el listado unificado ("es lo mismo"). */
+export type TaskSource = "sheets" | "supabase"
+
+const SOURCE_LABEL: Record<TaskSource, string> = { sheets: "Sheets", supabase: "Supabase" }
+
+/** Chips tiny de fuente (metadata, no sección) — mismo estilo en ambas filas. */
+export function TaskSourceChips({ sources }: { sources: TaskSource[] }) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1">
+      {sources.map((source) => (
+        <span
+          key={source}
+          className="rounded-full bg-foreground/5 px-1.5 py-px text-[10px] font-medium text-muted-foreground"
+        >
+          {SOURCE_LABEL[source]}
+        </span>
+      ))}
+    </span>
+  )
 }
 
 /**
@@ -44,11 +78,13 @@ type TaskItemProps = {
  * stop syncing every 5 minutes but keep all history (archived variant shows
  * a compact row with an "Desarchivar" button).
  */
-export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, readOnly = false, archived = false }: TaskItemProps) {
+export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, readOnly = false, archived = false, sources, bare = false }: TaskItemProps) {
   const [editing, setEditing] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [archiveOpen, setArchiveOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
+  // La pill de /seguimiento ya es el <li>: adentro se usa <div>.
+  const Root = bare ? "div" : "li"
 
   function remove() {
     startTransition(async () => {
@@ -97,7 +133,7 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, r
 
   if (archived) {
     return (
-      <li className="flex items-center justify-between gap-3 rounded-2xl bg-muted/40 px-4 py-2.5">
+      <Root className="flex items-center justify-between gap-3 rounded-2xl bg-muted/40 px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <Badge variant="secondary">Archivada</Badge>
           <Link
@@ -119,7 +155,7 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, r
             Desarchivar
           </Button>
         ) : null}
-      </li>
+      </Root>
     )
   }
 
@@ -132,7 +168,7 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, r
   }
 
   return (
-    <li className="flex items-start justify-between gap-3 rounded-2xl bg-muted/40 px-4 py-3">
+    <Root className="flex items-start justify-between gap-3 rounded-2xl bg-muted/40 px-4 py-3">
       {/* Contenido: clickeable completo cuando hay planilla (acción principal). */}
       {task.sheetUrl ? (
         <Link
@@ -140,11 +176,11 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, r
           aria-label={`Ver detalle de ${task.title}`}
           className="group flex min-w-0 flex-1 flex-col gap-1 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50"
         >
-          <CardContent task={task} avgElapsedSeconds={avgElapsedSeconds} />
+          <CardContent task={task} avgElapsedSeconds={avgElapsedSeconds} sources={sources} />
         </Link>
       ) : (
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <CardContent task={task} avgElapsedSeconds={avgElapsedSeconds} />
+          <CardContent task={task} avgElapsedSeconds={avgElapsedSeconds} sources={sources} />
         </div>
       )}
 
@@ -231,20 +267,24 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, r
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </li>
+    </Root>
   )
 }
 
 type CardContentProps = {
   task: Task
   avgElapsedSeconds?: number | null
+  sources?: TaskSource[]
 }
 
-function CardContent({ task, avgElapsedSeconds }: CardContentProps) {
+function CardContent({ task, avgElapsedSeconds, sources }: CardContentProps) {
   return (
     <>
-      <p className="truncate text-sm font-medium text-foreground transition-colors group-hover:text-primary">
-        {task.title}
+      <p className="flex min-w-0 items-center gap-1.5">
+        <span className="truncate text-sm font-medium text-foreground transition-colors group-hover:text-primary">
+          {task.title}
+        </span>
+        {sources && sources.length > 0 ? <TaskSourceChips sources={sources} /> : null}
       </p>
       {task.description ? (
         <p className="line-clamp-2 text-sm text-muted-foreground">{task.description}</p>

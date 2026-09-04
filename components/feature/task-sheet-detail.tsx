@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState, useTransition } from "react"
+import { useEffect, useMemo, useState, useTransition } from "react"
 import {
   ChevronDownIcon,
   ClockIcon,
@@ -132,6 +132,27 @@ type TaskSheetDetailProps = {
   defaultCelula?: string | null
   /** Mostrar el selector de células (chips) arriba del detalle. */
   showCelulaFilter?: boolean
+  /**
+   * Día padre YYYY-MM-DD (modo embebido /seguimiento): default inicial del
+   * rango embebido (Hoy = ese día; semana/mes anclados a ese día). El rango
+   * embebido puede expandirse sin tocar los filtros del padre.
+   */
+  fecha?: string
+  /**
+   * Célula padre (modo embebido /seguimiento): filtra miembros sin UI
+   * propia — la mandan las pills dependientes vía ?celula=.
+   */
+  celula?: string | null
+  /**
+   * Modo embebido /seguimiento (single-view): oculta los selects de célula
+   * y el header de sync — la célula la manda el padre (?celula=) y su
+   * Actualizar ya revalida ambas fuentes. Muestra: título compacto + fila
+   * compacta de fechas (presets + desde/hasta, 100% client-side, sin sync)
+   * + Resumen de tiempo + Por miembro.
+   */
+  hideOwnFilters?: boolean
+  /** Subtítulo bajo el nombre (contexto del padre en modo embebido). */
+  subtitle?: string
 }
 
 function formatDate(dateISO: string): string {
@@ -318,7 +339,8 @@ function buildTimeline(
   return segments
 }
 
-export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, taskWindows, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false }: TaskSheetDetailProps) {
+export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, taskWindows, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false, fecha, celula, hideOwnFilters = false, subtitle }: TaskSheetDetailProps) {
+  const embedded = hideOwnFilters === true
   const [period, setPeriod] = useState<PeriodId>("daily")
   const [isSyncing, startSync] = useTransition()
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null)
@@ -331,6 +353,9 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   // stats quedan keyed por member_id, no se re-consultan). Default = la
   // célula del viewer (supervisor) o "all" (PM).
   const [celulaFilter, setCelulaFilter] = useState<string>(defaultCelula ?? "all")
+  // Modo embebido: la célula la manda el padre (?celula=, pills
+  // dependientes) — sin UI propia; null = todas ("all").
+  const effectiveCelulaFilter = embedded ? (celula ?? "all") : celulaFilter
 
   // Rango personalizado: defaults = mes actual (1º día → hoy), inicializados una sola vez.
   const [customStart, setCustomStart] = useState(() => `${todayISO().slice(0, 8)}01`)
@@ -343,13 +368,13 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   }, [members])
 
   const visibleMembers = useMemo(() => {
-    if (celulaFilter === "all") return members
-    return members.filter((member) => (member.celula ?? "—") === celulaFilter)
-  }, [members, celulaFilter])
+    if (effectiveCelulaFilter === "all") return members
+    return members.filter((member) => (member.celula ?? "—") === effectiveCelulaFilter)
+  }, [members, effectiveCelulaFilter])
 
   const visibleMemberIds = useMemo(() => new Set(visibleMembers.map((m) => m.memberId)), [visibleMembers])
 
-  const range = useMemo(() => {
+  const standaloneRange = useMemo(() => {
     if (period !== "custom") return goalRangeForType(period, todayISO())
     // Validaciones: si falta una fecha, colapsa al día de la otra; si start > end, se invierten.
     const fallbackStart = `${todayISO().slice(0, 8)}01`
@@ -360,6 +385,52 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
       ? goalRangeForType("custom", todayISO(), { start, end })
       : goalRangeForType("custom", todayISO(), { start: end, end: start })
   }, [period, customStart, customEnd])
+
+  // Modo embebido (/seguimiento single-view): rango 100% client-side sobre
+  // los maps ya cargados desde la BD local (getTaskSheetView unscoped =
+  // listStatsAllTime + listAllSheetRows). Sin sync (sin syncTaskSheetAction,
+  // sin revalidatePath, sin router.refresh): cambiar fechas solo re-filtra en
+  // memoria. El día padre ?fecha= es el default inicial (Hoy = ese día,
+  // semana/mes anclados a ese día); expandir el rango nunca toca los filtros
+  // del padre. Scoped a esta task vía props (el padre ya filtra por ?schema=).
+  const parentDay = fecha ?? todayISO()
+  const [embeddedPeriod, setEmbeddedPeriod] = useState<PeriodId>("daily")
+  const [embeddedStartInput, setEmbeddedStartInput] = useState(parentDay)
+  const [embeddedEndInput, setEmbeddedEndInput] = useState(parentDay)
+  const [debouncedEmbeddedStart, setDebouncedEmbeddedStart] = useState(parentDay)
+  const [debouncedEmbeddedEnd, setDebouncedEmbeddedEnd] = useState(parentDay)
+
+  // Debounce ~400ms de los inputs custom: evita re-filtrar en cada tecla.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedEmbeddedStart(embeddedStartInput || parentDay)
+      setDebouncedEmbeddedEnd(embeddedEndInput || parentDay)
+    }, 400)
+    return () => clearTimeout(timer)
+  }, [embeddedStartInput, embeddedEndInput, parentDay])
+
+  // Presets + día padre: el rango visible deriva del preset activo (sin
+  // efecto de sincronización: los inputs muestran el preset salvo en custom,
+  // donde muestran lo editado). Nunca escribe de vuelta a ?fecha= del padre.
+  const embeddedPresetRange =
+    embeddedPeriod === "daily"
+      ? { startDate: parentDay, endDate: parentDay }
+      : goalRangeForType(embeddedPeriod === "custom" ? "daily" : embeddedPeriod, parentDay)
+  const visibleEmbeddedStart = embeddedPeriod === "custom" ? embeddedStartInput : embeddedPresetRange.startDate
+  const visibleEmbeddedEnd = embeddedPeriod === "custom" ? embeddedEndInput : embeddedPresetRange.endDate
+
+  const embeddedRange = useMemo(() => {
+    if (embeddedPeriod !== "custom") {
+      if (embeddedPeriod === "daily") return { startDate: parentDay, endDate: parentDay }
+      return goalRangeForType(embeddedPeriod, parentDay)
+    }
+    const start = debouncedEmbeddedStart || debouncedEmbeddedEnd || parentDay
+    const end = debouncedEmbeddedEnd || debouncedEmbeddedStart || parentDay
+    return start <= end
+      ? goalRangeForType("custom", parentDay, { start, end })
+      : goalRangeForType("custom", parentDay, { start: end, end: start })
+  }, [embeddedPeriod, parentDay, debouncedEmbeddedStart, debouncedEmbeddedEnd])
+  const range = embedded ? embeddedRange : standaloneRange
 
   function syncNow() {
     startSync(async () => {
@@ -417,7 +488,8 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
     [memberTotals],
   )
 
-  const formatRangeDate = (dateISO: string) => (period === "custom" ? formatShortDate(dateISO) : formatDate(dateISO))
+  const activePeriod = embedded ? embeddedPeriod : period
+  const formatRangeDate = (dateISO: string) => (activePeriod === "custom" ? formatShortDate(dateISO) : formatDate(dateISO))
   const periodLabel =
     range.startDate === range.endDate
       ? formatRangeDate(range.startDate)
@@ -540,7 +612,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   return (
     <div className="space-y-6">
       {/* ===== Filtro por célula (client-side, instantáneo) ===== */}
-      {showCelulaFilter && celulas.length > 1 ? (
+      {!embedded && showCelulaFilter && celulas.length > 1 ? (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-sm font-medium text-muted-foreground">Célula:</span>
           {readOnly ? (
@@ -577,41 +649,59 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
 
       {/* ===== Header ===== */}
       <AppleCard>
-        <AppleCardHeader>
-          <div className="min-w-0">
-            <AppleCardTitle>{task.title}</AppleCardTitle>
-            <AppleCardDescription>
-              {task.description ? <span className="block">{task.description}</span> : null}
-              <span className="mt-1 inline-flex items-center gap-1.5">
-                <RefreshCwIcon className="size-3.5" aria-hidden />
-                {task.lastSyncedAt
-                  ? `Última sincronización ${new Date(task.lastSyncedAt).toLocaleString("es-AR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`
-                  : "Sin sincronizar"}
-                {" · "}
-                <a
-                  href={task.sheetUrl ?? "#"}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 font-medium text-primary underline underline-offset-4"
-                >
-                  Ver planilla <ExternalLinkIcon className="size-3" aria-hidden />
-                </a>
-              </span>
-            </AppleCardDescription>
-          </div>
-          {!readOnly && !task.archivedAt ? (
-            <Button type="button" variant="outline" onClick={syncNow} disabled={isSyncing}>
-              {isSyncing ? (
-                <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
-              ) : (
-                <RefreshCwIcon className="size-4" aria-hidden />
-              )}
-              Sincronizar ahora
-            </Button>
-          ) : null}
-        </AppleCardHeader>
+        {embedded ? (
+          <AppleCardHeader>
+            <div className="min-w-0">
+              <AppleCardTitle>{task.title}</AppleCardTitle>
+              {subtitle ? <AppleCardDescription>{subtitle}</AppleCardDescription> : null}
+            </div>
+            <a
+              href={task.sheetUrl ?? "#"}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex shrink-0 items-center gap-1 text-sm font-medium text-primary underline underline-offset-4"
+            >
+              Ver planilla <ExternalLinkIcon className="size-3" aria-hidden />
+            </a>
+          </AppleCardHeader>
+        ) : (
+          <AppleCardHeader>
+            <div className="min-w-0">
+              <AppleCardTitle>{task.title}</AppleCardTitle>
+              <AppleCardDescription>
+                {subtitle ? <span className="block">{subtitle}</span> : null}
+                {task.description ? <span className="block">{task.description}</span> : null}
+                <span className="mt-1 inline-flex items-center gap-1.5">
+                  <RefreshCwIcon className="size-3.5" aria-hidden />
+                  {task.lastSyncedAt
+                    ? `Última sincronización ${new Date(task.lastSyncedAt).toLocaleString("es-AR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`
+                    : "Sin sincronizar"}
+                  {" · "}
+                  <a
+                    href={task.sheetUrl ?? "#"}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-primary underline underline-offset-4"
+                  >
+                    Ver planilla <ExternalLinkIcon className="size-3" aria-hidden />
+                  </a>
+                </span>
+              </AppleCardDescription>
+            </div>
+            {!readOnly && !task.archivedAt ? (
+              <Button type="button" variant="outline" onClick={syncNow} disabled={isSyncing}>
+                {isSyncing ? (
+                  <Loader2Icon className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+                ) : (
+                  <RefreshCwIcon className="size-4" aria-hidden />
+                )}
+                Sincronizar ahora
+              </Button>
+            ) : null}
+          </AppleCardHeader>
+        )}
 
-        {task.lastSyncError ? (
+        {!embedded && task.lastSyncError ? (
           <Alert variant="destructive">
             <TriangleAlertIcon className="size-4" aria-hidden />
             <AlertTitle>Error de sincronización</AlertTitle>
@@ -619,31 +709,89 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
           </Alert>
         ) : null}
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div role="tablist" aria-label="Período" className="flex w-fit gap-1 rounded-full bg-muted/40 p-1">
-            {PERIOD_TABS.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={period === tab.id}
-                onClick={() => setPeriod(tab.id)}
-                className={cn(
-                  "rounded-full px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
-                  period === tab.id && "bg-background text-foreground shadow-sm",
-                )}
-              >
-                {tab.label}
-              </button>
-            ))}
+        {embedded ? (
+          <div className="space-y-2">
+            {/* Controles de fecha embebidos: 100% client-side, sin sync ni
+                round-trip — filtran los maps ya cargados desde la BD local.
+                Una sola fila compacta, arriba del Resumen. Sin selector de
+                célula (la manda el padre vía ?celula=). */}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+              <div role="tablist" aria-label="Período" className="flex w-fit gap-1 rounded-full bg-muted/40 p-1">
+                {PERIOD_TABS.slice(0, 3).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={embeddedPeriod === tab.id}
+                    onClick={() => setEmbeddedPeriod(tab.id)}
+                    className={cn(
+                      "rounded-full px-3 py-1 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
+                      embeddedPeriod === tab.id && "bg-background text-foreground shadow-sm",
+                    )}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <label htmlFor="embedded-range-start">Desde</label>
+                <Input
+                  id="embedded-range-start"
+                  type="date"
+                  value={visibleEmbeddedStart}
+                  onChange={(event) => {
+                    setEmbeddedStartInput(event.target.value)
+                    setEmbeddedPeriod("custom")
+                  }}
+                  className="h-8 w-36"
+                  aria-label="Desde"
+                />
+                <label htmlFor="embedded-range-end">Hasta</label>
+                <Input
+                  id="embedded-range-end"
+                  type="date"
+                  value={visibleEmbeddedEnd}
+                  onChange={(event) => {
+                    setEmbeddedEndInput(event.target.value)
+                    setEmbeddedPeriod("custom")
+                  }}
+                  className="h-8 w-36"
+                  aria-label="Hasta"
+                />
+              </div>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              <span className="text-xl font-semibold tabular-nums text-foreground">{periodTotal}</span>{" "}
+              tareas done · {periodLabel}
+            </p>
           </div>
-          <p className="text-sm text-muted-foreground">
-            <span className="text-xl font-semibold tabular-nums text-foreground">{periodTotal}</span>{" "}
-            tareas done · {periodLabel}
-          </p>
-        </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div role="tablist" aria-label="Período" className="flex w-fit gap-1 rounded-full bg-muted/40 p-1">
+              {PERIOD_TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={period === tab.id}
+                  onClick={() => setPeriod(tab.id)}
+                  className={cn(
+                    "rounded-full px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
+                    period === tab.id && "bg-background text-foreground shadow-sm",
+                  )}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-sm text-muted-foreground">
+              <span className="text-xl font-semibold tabular-nums text-foreground">{periodTotal}</span>{" "}
+              tareas done · {periodLabel}
+            </p>
+          </div>
+        )}
 
-        {period === "custom" ? (
+        {!embedded && period === "custom" ? (
           <div className="flex flex-wrap items-end gap-3 border-t border-foreground/5 pt-3">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="custom-range-start">Desde</Label>
@@ -712,7 +860,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
               Tareas done y desglose por resultado en {periodLabel.toLowerCase()}.
             </AppleCardDescription>
           </div>
-          {celulas.length > 1 ? (
+          {!embedded && celulas.length > 1 ? (
             <Select value={celulaFilter} onValueChange={(value) => setCelulaFilter(value ?? "all")}>
               <SelectTrigger className="w-44" aria-label="Filtrar por célula">
                 <SelectValue />
@@ -731,7 +879,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
 
         {visibleMembers.length === 0 ? (
           <p className="py-6 text-center text-sm text-muted-foreground">
-            {celulaFilter === "all"
+            {effectiveCelulaFilter === "all"
               ? "Esta tarea no tiene miembros vinculados a la planilla."
               : "Ningún miembro de esta célula está vinculado a la planilla."}
           </p>
@@ -1150,7 +1298,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
       </AppleCard>
 
       {/* ===== Per-day (only when period is not daily — avoids duplication) ===== */}
-      {period !== "daily" && rows.length > 0 ? (
+      {((embedded && range.startDate !== range.endDate) || (!embedded && period !== "daily")) && rows.length > 0 ? (
         <AppleCard>
           <AppleCardHeader>
             <div>
@@ -1197,7 +1345,8 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
         </AppleCard>
       ) : null}
 
-      {/* ===== Objetivos (embedded) ===== */}
+      {/* ===== Objetivos (embedded) — ocultos en /seguimiento (single-view): el padre manda. ===== */}
+      {!embedded ? (
       <section aria-labelledby="task-goals-heading" className="space-y-4">
         <div>
           <h2 id="task-goals-heading" className="text-base font-semibold tracking-tight text-foreground">
@@ -1216,8 +1365,10 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
         {/* Goals list (agrupada por período, acciones de archivo incluidas) */}
         <TaskGoalList views={goalViews} showTaskHeader={false} readOnly={readOnly} />
       </section>
+      ) : null}
 
-      {/* ===== Historial de objetivos (archivados con período fijo) ===== */}
+      {/* ===== Historial de objetivos (archivados con período fijo) — oculto en /seguimiento. ===== */}
+      {!embedded ? (
       <section aria-labelledby="task-goal-history-heading" className="space-y-4">
         <button
           type="button"
@@ -1305,6 +1456,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
           )
         ) : null}
       </section>
+      ) : null}
     </div>
   )
 }

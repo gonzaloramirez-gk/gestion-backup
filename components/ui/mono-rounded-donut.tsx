@@ -19,6 +19,8 @@ interface MonoRoundedDonutChartProps {
   height?: number
   /** Click en un segmento (backing data de la zona roja). */
   onSegmentClick?: (segment: MonoDonutSegment, index: number) => void
+  /** Formatea el valor del tooltip (p. ej. duraciones humanizadas). */
+  formatTooltipValue?: (value: string | number) => string
 }
 
 /** Rampa mono decreciente (ADN del demo original) para N segmentos. */
@@ -27,7 +29,7 @@ function monoRamp(index: number, total: number): string {
   return `color-mix(in srgb, var(--foreground) ${Math.round(opacity * 100)}%, transparent)`
 }
 
-export function MonoRoundedDonutChart({ data, colors, height = 220, onSegmentClick }: MonoRoundedDonutChartProps) {
+export function MonoRoundedDonutChart({ data, colors, height = 220, onSegmentClick, formatTooltipValue }: MonoRoundedDonutChartProps) {
   const [hoverIndex, setHoverIndex] = useState<number | null>(null)
   const total = data.reduce((acc, seg) => acc + seg.value, 0)
 
@@ -35,7 +37,13 @@ export function MonoRoundedDonutChart({ data, colors, height = 220, onSegmentCli
     <div className="relative w-full" style={{ height }}>
       <ResponsiveContainer width="100%" height="100%">
         <PieChart>
-          <Tooltip content={<MonoChartTooltipContent />} />
+          <Tooltip
+            content={
+              <MonoChartTooltipContent
+                formatValue={formatTooltipValue ? (value) => formatTooltipValue(value) : undefined}
+              />
+            }
+          />
           <Pie
             data={data}
             dataKey="value"

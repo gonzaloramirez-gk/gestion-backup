@@ -158,6 +158,33 @@ export async function getLastSyncedAt(): Promise<string | null> {
   return rows[0]?.at ?? null
 }
 
+/**
+ * Versión combinada barata para el SyncWatcher vivo (UNA query, tres
+ * agregados escalares — sin sync, sin revalidate):
+ * sheets MAX(last_synced_at) + deliveries COUNT(*) y MAX(submitted_at).
+ *
+ * Cubre AMBOS writes del worker de la VPS: el pipeline de planillas
+ * (estampa tasks.last_synced_at) y el sync Supabase→Turso (inserta
+ * initiative_deliveries). El COUNT delata backfills con submitted_at viejo
+ * o borrados; el MAX delata entregas nuevas. Los updates in-place de una
+ * fila existente (mismo submitted_at) no cambian la versión — se acepta:
+ * el sync real solo inserta, y el próximo cambio real arrastra el refresh.
+ *
+ * A PROPÓSITO no usa initiatives.updated_at: upsertInitiative lo pisa con
+ * `now` en cada tick aunque no haya entregas nuevas (conflict-update), así
+ * que marcaría cambio en cada poll y refrescaría sin motivo.
+ */
+export async function getDataVersion(): Promise<string> {
+  const rows = await query<{ sheets: string | null; deliveries: number; lastDelivery: string | null }>(
+    `SELECT
+       (SELECT MAX(last_synced_at) FROM tasks) AS sheets,
+       (SELECT COUNT(*) FROM initiative_deliveries) AS deliveries,
+       (SELECT MAX(submitted_at) FROM initiative_deliveries) AS lastDelivery`,
+  )
+  const row = rows[0]
+  return `${row?.sheets ?? "-"}|${row?.deliveries ?? 0}|${row?.lastDelivery ?? "-"}`
+}
+
 /** Stamp the last sheet sync timestamp and clear any stored sync error. */
 export async function setTaskLastSyncedAt(id: string, at: string): Promise<void> {
   await mutate("UPDATE tasks SET last_synced_at = ?, last_sync_error = NULL WHERE id = ?", [at, id])

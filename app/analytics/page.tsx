@@ -4,10 +4,12 @@ import Link from "next/link"
 import { PageHeader } from "@/components/layout/page-header"
 import { AnalyticsDashboard } from "@/components/feature/analytics-dashboard"
 import { requireAuth } from "@/lib/auth-guard"
+import { daysFromNow, todayISO } from "@/lib/domain/date"
 import { getUserById } from "@/lib/db/repos/users"
+import { listInitiatives } from "@/lib/db/repos/initiatives"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { getAllTasks } from "@/lib/services/tasks"
-import { getTaskAnalytics } from "@/lib/services/analytics"
+import { getInitiativeAnalytics, getTaskAnalytics } from "@/lib/services/analytics"
 import { cn } from "@/lib/utils"
 
 export const metadata = {
@@ -18,7 +20,7 @@ export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 type Props = {
-  searchParams: Promise<{ task?: string; celula?: string }>
+  searchParams: Promise<{ task?: string; celula?: string; schema?: string }>
 }
 
 /**
@@ -26,13 +28,22 @@ type Props = {
  * jornada y tareas colgadas. El selector cambia `?task=` y el server
  * re-renderiza con los datos de esa tarea (patrón server-first, sin fetch
  * de cliente). Requiere al menos una tarea con planilla vinculada.
+ *
+ * Panel plataforma (Supabase): card de iniciativas al pie, independiente de
+ * la tarea de planilla. `?schema=` filtra el card a una iniciativa; la
+ * ventana es fija (últimos 30 días) — el selector de tarea/célula es de las
+ * planillas y no la comparte.
  */
 export default async function AnalyticsPage({ searchParams }: Props) {
   const userId = await requireAuth()
   const user = await getUserById(userId)
-  const { task: taskParam, celula: celulaParam } = await searchParams
+  const { task: taskParam, celula: celulaParam, schema: schemaParam } = await searchParams
 
-  const [tasks, globalMembers] = await Promise.all([getAllTasks(), listMembersGlobalWithPerson()])
+  const [tasks, globalMembers, initiatives] = await Promise.all([
+    getAllTasks(),
+    listMembersGlobalWithPerson(),
+    listInitiatives(),
+  ])
   const sheetTasks = tasks.filter((task) => task.sheetUrl)
 
   // Primera tarea con planilla como default cuando no hay ?task=.
@@ -52,6 +63,14 @@ export default async function AnalyticsPage({ searchParams }: Props) {
   // células de la tarea (tareas generales) — el roster per-tenant dejaría
   // "Miembro eliminado" para la gente de otros supervisores.
   const analytics = selectedId ? await getTaskAnalytics(selectedId, globalMembers, activeCelula) : null
+
+  // Panel plataforma: schema validado contra el catálogo (un schema invalid
+  // cae a "Todas" en vez de mostrar un panel vacío engañoso). Fetch solo
+  // cuando hay tarea de planilla que mostrar (el card vive en el dashboard).
+  const selectedSchemaId = initiatives.some((i) => i.schema_id === schemaParam) ? schemaParam! : null
+  const initiativeAnalytics = selectedId
+    ? await getInitiativeAnalytics(daysFromNow(-29), todayISO(), selectedSchemaId)
+    : null
 
   return (
     <div className="space-y-6">
@@ -107,6 +126,16 @@ export default async function AnalyticsPage({ searchParams }: Props) {
             tasks={sheetTasks.map((t) => ({ id: t.id, title: t.title }))}
             selectedTaskId={selectedId!}
             analytics={analytics}
+            celula={activeCelula}
+            initiativePanel={
+              initiativeAnalytics && initiatives.length > 0
+                ? {
+                    catalog: initiatives.map((i) => ({ schemaId: i.schema_id, name: i.name })),
+                    selectedSchemaId,
+                    analytics: initiativeAnalytics,
+                  }
+                : null
+            }
           />
         </>
       )}

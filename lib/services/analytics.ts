@@ -4,9 +4,18 @@
  * evolución diaria navegable por semana, ritmo por hora (promedio o por
  * fecha) y cobertura de jornada.
  *
- * Todas las consultas son de solo lectura y scoped por task_id.
+ * Además trae el panel plataforma (getInitiativeAnalytics): series y
+ * matching sobre las entregas Supabase de iniciativas
+ * (initiative_deliveries), reutilizando el pipeline de seguimiento
+ * (deduplicación de intentos + preloadRpcMatches).
+ *
+ * Todas las consultas son de solo lectura.
  */
 import { query } from "@/lib/db/query"
+import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives"
+import type { InitiativeDeliveryRow } from "@/lib/db/schema"
+import { dedupeDeliveries } from "@/lib/domain/seguimiento"
+import { preloadRpcMatches, rpcEmailOf, type RpcMatch } from "@/lib/services/seguimiento"
 
 // ---------------------------------------------------------------------------
 // Tipos de salida
@@ -249,3 +258,266 @@ export async function getTaskAnalytics(
 }
 
 export { secondsOfDay }
+
+// ---------------------------------------------------------------------------
+// Iniciativas (plataforma — Supabase)
+// ---------------------------------------------------------------------------
+
+/**
+ * Un día de la serie de entregas de iniciativas. La deduplicación es la
+ * misma que seguimiento: 1 por (miembro, schema_id, task_id) del día
+ * (gana el mayor attempt_number); los intentos extra son reintentos,
+ * nunca entregas.
+ */
+export type InitiativeDailyPoint = {
+  date: string
+  doneCount: number
+  /** Promedio de las duraciones DEDUPLICADAS del día; null sin entregas. */
+  avgElapsedSeconds: number | null
+  /** Filas crudas − deduplicadas. */
+  retryCount: number
+}
+
+/**
+ * Totales del rango por usuario RPC, con el matching del pipeline de
+ * seguimiento (vínculo manual → email exacto → fallback canónico). Sin
+ * roster: el panel es global — lo que entregó la plataforma, sin filtro
+ * por célula (el filtro de célula de /analytics es de las planillas).
+ */
+export type InitiativeMemberStats = {
+  /** Clave normalizada (trim + lowercase), igual que el groupBy de seguimiento. */
+  rpcUsername: string
+  /** personId del match (email/canónico/manual); null = sin vincular. */
+  memberId: string | null
+  displayName: string
+  email: string
+  matchVia: "email" | "canonical" | "manual" | null
+  /** Tareas deduplicadas: 1 por (día, schema_id, task_id) — la misma
+   *  tarea en días distintos cuenta dos veces (trabajo diario distinto). */
+  tasks: number
+  /** Promedio ponderado de las duraciones deduplicadas. */
+  avgElapsedSeconds: number | null
+  retries: number
+  /** Días con al menos una entrega deduplicada. */
+  daysActive: number
+  /** submitted_at crudo de la última entrega (MAX comparado en ms). */
+  lastActivity: string | null
+}
+
+/** Desglose por iniciativa (schema_id) sobre las entregas deduplicadas. */
+export type InitiativeBreakdown = {
+  schemaId: string
+  /** Nombre del catálogo (JOIN initiatives); fallback: el schema_id. */
+  initiativeName: string
+  doneCount: number
+  avgElapsedSeconds: number | null
+  retryCount: number
+}
+
+/**
+ * Panel plataforma para /analytics — keying PROPIO (no extiende
+ * TaskAnalytics: la fuente y las reglas son distintas, sheets ≠ Supabase).
+ */
+export type InitiativeAnalytics = {
+  desde: string
+  hasta: string
+  /** Filtro activo; null = todas las iniciativas. */
+  schemaId: string | null
+  daily: InitiativeDailyPoint[]
+  members: InitiativeMemberStats[]
+  byInitiative: InitiativeBreakdown[]
+  /** Entregas deduplicadas del rango (Σ daily.doneCount). */
+  totalDeliveries: number
+}
+
+/** Agrupa filas por clave (mismo helper que el groupBy de seguimiento). */
+function groupBy<T>(rows: T[], keyOf: (row: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>()
+  for (const row of rows) {
+    const key = keyOf(row)
+    const group = groups.get(key)
+    if (group) group.push(row)
+    else groups.set(key, [row])
+  }
+  return groups
+}
+
+type MemberAcc = {
+  tasks: number
+  retries: number
+  sumDuration: number
+  days: Set<string>
+  lastMs: number
+  lastRow: InitiativeDeliveryRow | null
+  fullName: string | null
+}
+
+/**
+ * Analíticas de las entregas de iniciativas (Supabase) en un rango ART
+ * cerrado [desde, hasta], opcionalmente recortado a una iniciativa
+ * (schemaId). Reutiliza el pipeline de seguimiento: deduplicación por
+ * (schema_id, task_id) con el mayor attempt_number (dedupeDeliveries) y
+ * matching de usuario RPC → persona local (preloadRpcMatches, 3 queries
+ * IN en vez de N × matchRpcUser).
+ *
+ * La dedupe vive en el (miembro, día) — igual que buildDailyReport, que
+ * agrupa por username antes de deduplicar: la MISMA task_id trabajada en
+ * dos días distintos son dos trabajos; los reintentos intradía se
+ * colapsan en la entrega del mayor intento.
+ */
+export async function getInitiativeAnalytics(
+  desde: string,
+  hasta: string,
+  schemaId?: string | null,
+): Promise<InitiativeAnalytics> {
+  const rows = schemaId
+    ? await listDeliveriesByRangeAndSchema(desde, hasta, schemaId)
+    : await listDeliveriesByRange(desde, hasta)
+
+  const byDate = new Map<string, Map<string, InitiativeDeliveryRow[]>>()
+  for (const row of rows) {
+    const username = row.rpc_username.trim().toLowerCase()
+    let users = byDate.get(row.art_date)
+    if (!users) {
+      users = new Map()
+      byDate.set(row.art_date, users)
+    }
+    const group = users.get(username)
+    if (group) group.push(row)
+    else users.set(username, [row])
+  }
+
+  const dailyAcc = new Map<string, { done: number; retries: number; sumDuration: number }>()
+  const memberAcc = new Map<string, MemberAcc>()
+  const schemaAcc = new Map<string, { name: string | null; done: number; retries: number; sumDuration: number }>()
+
+  for (const [date, users] of byDate) {
+    for (const [username, group] of users) {
+      // Sub-dedup por (schema_id, task_id) DENTRO del (usuario, día): el
+      // ganador del subgrupo es la entrega; el resto son reintentos.
+      const subGroups = groupBy(group, (row) => JSON.stringify([row.schema_id, row.task_id]))
+      let done = 0
+      let retries = 0
+      let sumDuration = 0
+      for (const attempts of subGroups.values()) {
+        const [winner] = dedupeDeliveries(attempts)
+        done += 1
+        retries += attempts.length - 1
+        sumDuration += winner.duration_seconds
+
+        const member = memberAcc.get(username) ?? {
+          tasks: 0,
+          retries: 0,
+          sumDuration: 0,
+          days: new Set<string>(),
+          lastMs: Number.NEGATIVE_INFINITY,
+          lastRow: null,
+          fullName: winner.rpc_full_name,
+        }
+        member.tasks += 1
+        member.retries += attempts.length - 1
+        member.sumDuration += winner.duration_seconds
+        member.days.add(date)
+        const submittedMs = new Date(winner.submitted_at).getTime()
+        if (Number.isFinite(submittedMs) && submittedMs > member.lastMs) {
+          member.lastMs = submittedMs
+          member.lastRow = winner
+        }
+        memberAcc.set(username, member)
+
+        const bySchema = schemaAcc.get(winner.schema_id) ?? {
+          name: winner.initiative_name ?? null,
+          done: 0,
+          retries: 0,
+          sumDuration: 0,
+        }
+        bySchema.done += 1
+        bySchema.retries += attempts.length - 1
+        bySchema.sumDuration += winner.duration_seconds
+        if (winner.initiative_name) bySchema.name = winner.initiative_name
+        schemaAcc.set(winner.schema_id, bySchema)
+      }
+      const point = dailyAcc.get(date) ?? { done: 0, retries: 0, sumDuration: 0 }
+      point.done += done
+      point.retries += retries
+      point.sumDuration += sumDuration
+      dailyAcc.set(date, point)
+    }
+  }
+
+  // Matching en bulk (mismo pipeline que seguimiento: manual → email → canónico).
+  const matches = await preloadRpcMatches(
+    [...memberAcc.entries()].map(([username, acc]) => ({
+      rpcUsername: username,
+      rpcFullName: acc.fullName,
+    })),
+  )
+
+  // Nombres de las personas matcheadas en UNA query (patrón getPeopleBasicMap
+  // de seguimiento — sin N+1).
+  const personIds = [
+    ...new Set(
+      [...matches.values()]
+        .filter((match): match is Extract<RpcMatch, { status: "matched" }> => match.status === "matched")
+        .map((match) => match.personId),
+    ),
+  ]
+  const displayNameById = new Map<string, string>()
+  if (personIds.length > 0) {
+    const people = await query<{ id: string; display_name: string }>(
+      `SELECT id, display_name FROM people WHERE id IN (${personIds.map(() => "?").join(", ")})`,
+      personIds,
+    )
+    for (const person of people) displayNameById.set(person.id, person.display_name)
+  }
+
+  const daily: InitiativeDailyPoint[] = [...dailyAcc.entries()]
+    .map(([date, acc]) => ({
+      date,
+      doneCount: acc.done,
+      avgElapsedSeconds: acc.done > 0 ? acc.sumDuration / acc.done : null,
+      retryCount: acc.retries,
+    }))
+    .sort((a, b) => a.date.localeCompare(b.date))
+
+  const members: InitiativeMemberStats[] = [...memberAcc.entries()]
+    .map(([username, acc]) => {
+      const match = matches.get(username)
+      const matched = match?.status === "matched" ? match : null
+      return {
+        rpcUsername: username,
+        memberId: matched ? matched.personId : null,
+        displayName: matched
+          ? (displayNameById.get(matched.personId) ?? username)
+          : (acc.fullName?.trim() || username),
+        email: match ? match.email : rpcEmailOf(username),
+        matchVia: matched ? matched.via : null,
+        tasks: acc.tasks,
+        avgElapsedSeconds: acc.tasks > 0 ? acc.sumDuration / acc.tasks : null,
+        retries: acc.retries,
+        daysActive: acc.days.size,
+        lastActivity: acc.lastRow ? acc.lastRow.submitted_at : null,
+      }
+    })
+    .sort((a, b) => b.tasks - a.tasks || a.rpcUsername.localeCompare(b.rpcUsername))
+
+  const byInitiative: InitiativeBreakdown[] = [...schemaAcc.entries()]
+    .map(([schema, acc]) => ({
+      schemaId: schema,
+      initiativeName: acc.name ?? schema,
+      doneCount: acc.done,
+      avgElapsedSeconds: acc.done > 0 ? acc.sumDuration / acc.done : null,
+      retryCount: acc.retries,
+    }))
+    .sort((a, b) => b.doneCount - a.doneCount || a.initiativeName.localeCompare(b.initiativeName))
+
+  return {
+    desde,
+    hasta,
+    schemaId: schemaId ?? null,
+    daily,
+    members,
+    byInitiative,
+    totalDeliveries: daily.reduce((sum, point) => sum + point.doneCount, 0),
+  }
+}

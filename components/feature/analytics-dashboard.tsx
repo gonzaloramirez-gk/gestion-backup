@@ -1,17 +1,27 @@
 "use client"
 
 /**
- * Dashboard de analíticas por tarea. Server-first: el selector cambia
- * `?task=` y el server re-renderiza — este componente solo recibe los datos
- * de la tarea ya seleccionada y los grafica con recharts.
+ * Dashboard de analíticas. Server-first: el selector cambia `?task=` (y el
+ * card plataforma `?schema=`) y el server re-renderiza — este componente
+ * solo recibe los datos ya calculados y los grafica con recharts.
  *
  * Secciones: evolución diaria navegable por semana (1 gráfico combinado),
  * ritmo por hora (promedio o por fecha), cobertura de jornada (promedio +
- * datos crudos por día con selector de calendario).
+ * datos crudos por día con selector de calendario) e iniciativas
+ * plataforma (Supabase: serie diaria, desglose por iniciativa y miembros
+ * matcheados por el pipeline de seguimiento).
  */
 import { useMemo, useState } from "react"
 import Link from "next/link"
-import { CalendarIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, HourglassIcon, TrendingUpIcon } from "lucide-react"
+import {
+  CalendarIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  DatabaseIcon,
+  HourglassIcon,
+  TrendingUpIcon,
+} from "lucide-react"
 import {
   Bar,
   BarChart,
@@ -25,17 +35,29 @@ import {
 } from "recharts"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
+import { formatArgTime, formatDuration } from "@/components/feature/seguimiento/format"
 import { Button } from "@/components/ui/button"
 import { Calendar } from "@/components/ui/calendar"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Empty } from "@/components/ui/empty"
-import type { TaskAnalytics } from "@/lib/services/analytics"
+import type { InitiativeAnalytics, TaskAnalytics } from "@/lib/services/analytics"
 import { cn } from "@/lib/utils"
+
+/** Panel plataforma (Supabase): catálogo de iniciativas + series + filtro activo. */
+type InitiativePanel = {
+  catalog: Array<{ schemaId: string; name: string }>
+  selectedSchemaId: string | null
+  analytics: InitiativeAnalytics
+}
 
 type AnalyticsDashboardProps = {
   tasks: Array<{ id: string; title: string }>
   selectedTaskId: string
   analytics: TaskAnalytics
+  /** Célula activa — se preserva en los links del panel plataforma. */
+  celula?: string | null
+  /** Panel plataforma; null/ausente = sin iniciativas registradas. */
+  initiativePanel?: InitiativePanel | null
 }
 
 const CHART_STROKE = "var(--border, rgba(128,128,128,0.2))"
@@ -106,7 +128,7 @@ function mondayOf(date: Date): Date {
 
 const DAY_LABELS = ["Lun", "Mar", "Mié", "Jue", "Vie"]
 
-export function AnalyticsDashboard({ tasks, selectedTaskId, analytics }: AnalyticsDashboardProps) {
+export function AnalyticsDashboard({ tasks, selectedTaskId, analytics, celula = null, initiativePanel = null }: AnalyticsDashboardProps) {
   // ---- Evolución: navegación por semana (lunes como ancla) ----
   const availableDates = useMemo(() => analytics.daily.map((d) => d.date), [analytics.daily])
   const latestDate = availableDates[availableDates.length - 1]
@@ -176,6 +198,42 @@ export function AnalyticsDashboard({ tasks, selectedTaskId, analytics }: Analyti
   const selectedDay = selectedDate ? parseDate(selectedDate) : undefined
 
   const hasAnyData = availableDates.length > 0
+
+  // ---- Iniciativas (plataforma): serie diaria + filtro por ?schema= ----
+  /** Respeta prefers-reduced-motion: las barras del panel nuevo no animan. */
+  const reducedMotion = useMemo(
+    () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    [],
+  )
+
+  const initiativeDailyData = useMemo(
+    () =>
+      (initiativePanel?.analytics.daily ?? []).map((point) => ({
+        label: point.date.slice(5), // MM-DD
+        doneCount: point.doneCount,
+      })),
+    [initiativePanel],
+  )
+
+  /** Promedio ponderado por entregas del rango (formateado como seguimiento). */
+  const initiativeAvgLabel = useMemo(() => {
+    const points = initiativePanel?.analytics.daily ?? []
+    const total = points.reduce((sum, point) => sum + point.doneCount, 0)
+    if (total === 0) return "—"
+    const weighted = points.reduce(
+      (sum, point) => sum + (point.avgElapsedSeconds ?? 0) * point.doneCount,
+      0,
+    )
+    return formatDuration(weighted / total)
+  }, [initiativePanel])
+
+  /** Pills server-first: preserva tarea y célula, cambia solo ?schema=. */
+  function schemaHref(schemaId: string | null): string {
+    const params = new URLSearchParams({ task: selectedTaskId })
+    if (celula) params.set("celula", celula)
+    if (schemaId) params.set("schema", schemaId)
+    return `/analytics?${params.toString()}`
+  }
 
   return (
     <div className="space-y-6">
@@ -554,6 +612,160 @@ export function AnalyticsDashboard({ tasks, selectedTaskId, analytics }: Analyti
           </>
         )}
       </AppleCard>
+
+      {/* 4. Iniciativas (plataforma — Supabase): serie diaria + desglose */}
+      {initiativePanel ? (
+        <AppleCard>
+          <AppleCardHeader>
+            <div className="flex items-center gap-2">
+              <DatabaseIcon className="size-4 text-muted-foreground" aria-hidden />
+              <AppleCardTitle>Iniciativas (plataforma)</AppleCardTitle>
+            </div>
+            <AppleCardDescription>
+              Entregas de las iniciativas Supabase ({initiativePanel.analytics.desde.slice(5)} →{" "}
+              {initiativePanel.analytics.hasta.slice(5)}) — deduplicadas como en seguimiento: gana el mayor intento, los extra cuentan como reintentos.
+            </AppleCardDescription>
+          </AppleCardHeader>
+
+          {/* Filtro por iniciativa (server-first: ?schema=, preserva tarea y célula) */}
+          <div className="flex flex-wrap items-center gap-1.5 px-2 pb-3 sm:px-3">
+            <Link
+              href={schemaHref(null)}
+              className={
+                initiativePanel.selectedSchemaId === null
+                  ? "rounded-full bg-foreground px-3 py-1.5 text-sm font-medium text-background shadow-sm"
+                  : "rounded-full bg-foreground/5 px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
+              }
+            >
+              Todas
+            </Link>
+            {initiativePanel.catalog.map((initiative) => (
+              <Link
+                key={initiative.schemaId}
+                href={schemaHref(initiative.schemaId)}
+                className={
+                  initiative.schemaId === initiativePanel.selectedSchemaId
+                    ? "rounded-full bg-foreground px-3 py-1.5 text-sm font-medium text-background shadow-sm"
+                    : "rounded-full bg-foreground/5 px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
+                }
+              >
+                {initiative.name}
+              </Link>
+            ))}
+          </div>
+
+          {initiativePanel.analytics.daily.length === 0 ? (
+            <Empty>Sin entregas de plataforma en el rango.</Empty>
+          ) : (
+            <>
+              {/* Resumen del rango */}
+              <div className="grid grid-cols-3 gap-2 px-2 pb-4 sm:px-3">
+                <div className="rounded-xl bg-foreground/5 px-3 py-2">
+                  <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Entregas</p>
+                  <p className="text-lg font-bold tabular-nums text-foreground">
+                    {initiativePanel.analytics.totalDeliveries.toLocaleString("es-AR")}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-foreground/5 px-3 py-2">
+                  <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Tiempo promedio</p>
+                  <p className="text-lg font-bold tabular-nums text-foreground">{initiativeAvgLabel}</p>
+                </div>
+                <div className="rounded-xl bg-foreground/5 px-3 py-2">
+                  <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Reintentos</p>
+                  <p className="text-lg font-bold tabular-nums text-foreground">
+                    {initiativePanel.analytics.daily.reduce((sum, point) => sum + point.retryCount, 0).toLocaleString("es-AR")}
+                  </p>
+                </div>
+              </div>
+
+              {/* Serie diaria (misma estructura de gráfico que ritmo por hora) */}
+              <div className="h-56">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={initiativeDailyData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke={CHART_STROKE} vertical={false} />
+                    <XAxis dataKey="label" tick={{ fontSize: 10 }} axisLine={false} tickLine={false} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11 }} axisLine={false} tickLine={false} width={36} />
+                    <Tooltip
+                      cursor={{ fill: "var(--foreground, rgba(128,128,128,0.06))" }}
+                      content={<ChartTooltip format={(value) => `${value} entregas`} />}
+                    />
+                    <Bar
+                      dataKey="doneCount"
+                      name="Entregas"
+                      fill="var(--chart-1, #6366f1)"
+                      radius={[4, 4, 0, 0]}
+                      maxBarSize={24}
+                      isAnimationActive={!reducedMotion}
+                      animationDuration={800}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+
+              {/* Desglose por iniciativa (solo en "Todas": filtrado = una fila) */}
+              {initiativePanel.analytics.byInitiative.length > 1 ? (
+                <div className="overflow-x-auto px-2 sm:px-3">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-foreground/10 text-left text-xs uppercase tracking-wide text-muted-foreground">
+                        <th className="px-3 py-2 font-medium">Iniciativa</th>
+                        <th className="px-3 py-2 font-medium">Entregas</th>
+                        <th className="px-3 py-2 font-medium">Promedio</th>
+                        <th className="px-3 py-2 font-medium">Reintentos</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-foreground/5">
+                      {initiativePanel.analytics.byInitiative.map((row) => (
+                        <tr key={row.schemaId}>
+                          <td className="px-3 py-2 font-medium text-foreground">{row.initiativeName}</td>
+                          <td className="px-3 py-2 tabular-nums text-muted-foreground">{row.doneCount}</td>
+                          <td className="px-3 py-2 tabular-nums text-muted-foreground">{formatDuration(row.avgElapsedSeconds)}</td>
+                          <td className="px-3 py-2 tabular-nums text-muted-foreground">{row.retryCount}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+
+              {/* Miembros (matching del pipeline de seguimiento; lo no matcheado visible) */}
+              {initiativePanel.analytics.members.length > 0 ? (
+                <div className="overflow-x-auto px-2 sm:px-3">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-foreground/10 text-left text-xs uppercase tracking-wide text-muted-foreground">
+                        <th className="px-3 py-2 font-medium">Miembro</th>
+                        <th className="px-3 py-2 font-medium">Tareas</th>
+                        <th className="px-3 py-2 font-medium">Promedio</th>
+                        <th className="px-3 py-2 font-medium">Reintentos</th>
+                        <th className="px-3 py-2 font-medium">Días</th>
+                        <th className="px-3 py-2 font-medium">Última</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-foreground/5">
+                      {initiativePanel.analytics.members.map((member) => (
+                        <tr key={member.rpcUsername}>
+                          <td className="px-3 py-2 font-medium text-foreground">
+                            {member.displayName}
+                            {member.matchVia === null ? (
+                              <span className="ml-1.5 text-xs font-normal text-muted-foreground">sin vincular</span>
+                            ) : null}
+                          </td>
+                          <td className="px-3 py-2 tabular-nums text-muted-foreground">{member.tasks}</td>
+                          <td className="px-3 py-2 tabular-nums text-muted-foreground">{formatDuration(member.avgElapsedSeconds)}</td>
+                          <td className="px-3 py-2 tabular-nums text-muted-foreground">{member.retries}</td>
+                          <td className="px-3 py-2 tabular-nums text-muted-foreground">{member.daysActive}</td>
+                          <td className="px-3 py-2 tabular-nums text-muted-foreground">{formatArgTime(member.lastActivity)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+            </>
+          )}
+        </AppleCard>
+      ) : null}
     </div>
   )
 }

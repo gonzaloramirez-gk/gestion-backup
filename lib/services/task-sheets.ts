@@ -1527,7 +1527,15 @@ export async function syncTaskSheet(
         let maxGap = 0
         let gapCount = 0
         const gaps: Array<{ from: string; to: string; seconds: number }> = []
+        // coverageEnd = fin de la ÚLTIMA fila con timestamp del día (NO solo
+        // el de gaps contados): si la persona trabajó seguido (gaps < umbral)
+        // el día entero, el span de la timeline debe cubrir toda la jornada —
+        // si no, la barra mide contra un span roto y los segmentos quedan
+        // aplastados (ej: intra-tarea de 72 min → "todo rojo").
         let coverageEnd = timed[0].timestampEnd!
+        for (const row of timed) {
+          if (row.timestampEnd! > coverageEnd) coverageEnd = row.timestampEnd!
+        }
         for (let i = 1; i < timed.length; i++) {
           const prev = timed[i - 1]
           const curr = timed[i]
@@ -1546,7 +1554,6 @@ export async function syncTaskSheet(
               ? curr.timestampStart!
               : curr.timestampEnd!
           gaps.push({ from: prev.timestampEnd!, to, seconds: gapSec })
-          if (curr.timestampEnd! > coverageEnd) coverageEnd = curr.timestampEnd!
         }
         // Los intra-tarea cuentan en los mismos totales (misma moneda).
         totalGap += intraTotal

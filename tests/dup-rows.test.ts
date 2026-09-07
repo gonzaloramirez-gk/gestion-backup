@@ -16,6 +16,7 @@ import { insertSheetRows, listAllSheetRows } from "@/lib/db/repos/task-sheets"
 import { computeIntraTaskGaps, dedupeGapSignals, syncTaskSheet } from "@/lib/services/task-sheets"
 import type { SheetGapSignal } from "@/lib/services/task-sheets"
 import type { TaskSheetRow } from "@/lib/domain"
+import { listStatsAllTime } from "@/lib/db/repos/task-sheets"
 import { resetDb, testDb } from "./helpers/db"
 import { todayISO } from "@/lib/domain/date"
 
@@ -151,5 +152,41 @@ describe("syncTaskSheet — dedupe por GLOBAL_USER_PRODUCT_ID a nivel de registr
     assert.equal(summary.countedRows, 3)
     const rows = await listAllSheetRows(task.id)
     assert.equal(rows.length, 3)
+  })
+})
+
+describe("syncTaskSheet — coverageEnd cubre TODA la jornada", () => {
+  const date = todayISO()
+
+  function stubSheetCsv(csv: string): void {
+    globalThis.fetch = (async () => new Response(csv, { status: 200 })) as typeof fetch
+  }
+
+  const SHEET_URL = "https://docs.google.com/spreadsheets/d/coverage-test-1/edit?gid=0"
+
+  it("trabajo continuo (gaps < 10 min, sin baches) → el span de la timeline llega al último fin", async () => {
+    await seedUser("user-m6", "m6", "M6")
+    const member = await insertMember("user-m6", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const task = await insertTask("user-m6", { title: "T1", sheetUrl: SHEET_URL })
+    // 09:00–09:20 con gaps de 2 min (bajo el piso de 10): NINGÚN bache contado.
+    const rows = [
+      "USER,TASK_STATUS,FECHA,FINAL_RESULT,TIMESTAMP_START,TIMESTAMP_END",
+      `Juan Perez,done,${date},No_match,${date} 09:00:00,${date} 09:02:00`,
+      `Juan Perez,done,${date},No_match,${date} 09:04:00,${date} 09:06:00`,
+      `Juan Perez,done,${date},No_match,${date} 09:08:00,${date} 09:12:00`,
+      `Juan Perez,done,${date},No_match,${date} 09:14:00,${date} 09:20:00`,
+    ].join("\n")
+    stubSheetCsv(rows)
+
+    await syncTaskSheet(task.id)
+
+    const stats = await listStatsAllTime(task.id, [member.id])
+    const done = stats.find((s) => s.result === "done" && s.date === date)
+    assert.ok(done, "debe existir el stat done")
+    assert.equal(done.coverageStart, `${date} 09:00:00`)
+    // El bug: coverageEnd quedaba en el fin de la PRIMERA fila (09:02) porque
+    // no había gaps contados. Ahora debe ser el fin de la última fila.
+    assert.equal(done.coverageEnd, `${date} 09:20:00`)
+    assert.equal(done.gapCount ?? 0, 0)
   })
 })

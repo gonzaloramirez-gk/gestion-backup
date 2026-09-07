@@ -30,12 +30,17 @@ import { toArgDate } from "../lib/domain/date"
 
 const DATE_ARG = process.argv.find((a) => a.startsWith("--date="))?.slice("--date=".length)
 const YES = process.argv.includes("--yes")
+/** Solo recompute de stats (sin borrar): para re-correr con un fix de cálculo. */
+const RECOMPUTE_ONLY = process.argv.includes("--recompute-only")
 const targetDate = DATE_ARG ?? toArgDate(new Date().toISOString())
 
 async function main(): Promise<void> {
-  if (!process.env.TURSO_DATABASE_URL || !process.env.TURSO_AUTH_TOKEN) {
-    console.error("[remediate] Faltan TURSO_DATABASE_URL y/o TURSO_AUTH_TOKEN.")
+  if (process.env.TURSO_DATABASE_URL && !process.env.TURSO_AUTH_TOKEN) {
+    console.error("[remediate] Falta TURSO_AUTH_TOKEN.")
     process.exit(1)
+  }
+  if (!process.env.TURSO_DATABASE_URL) {
+    console.warn("[remediate] Sin TURSO_DATABASE_URL: opera sobre la BD LOCAL (data/tracker.db).")
   }
   await getDb()
 
@@ -67,6 +72,26 @@ async function main(): Promise<void> {
   if (!YES) {
     console.log("[remediate] Confirmá con --yes para borrar y recalcular (solo la fecha indicada).")
     process.exit(1)
+  }
+
+  // Modo recompute-only: sin borrar nada — recalcula todas las tareas con
+  // filas de la fecha (para re-correr con un fix de cálculo).
+  if (RECOMPUTE_ONLY) {
+    const tasksWithRows = await query<{ task_id: string }>(
+      "SELECT DISTINCT task_id FROM task_sheet_rows WHERE date = ?",
+      [targetDate],
+    )
+    console.log(`[remediate] recompute-only: ${tasksWithRows.length} tarea(s) con filas en ${targetDate}`)
+    for (const { task_id } of tasksWithRows) {
+      try {
+        await syncTaskSheet(task_id, { forceRecomputeDates: [targetDate] })
+        console.log(`[remediate] stats recalculadas: ${task_id}`)
+      } catch (error) {
+        console.error(`[remediate] falló recompute de ${task_id}:`, error instanceof Error ? error.message : error)
+      }
+    }
+    console.log("[remediate] listo.")
+    process.exit(0)
   }
 
   // 1. Borrar las copias extra (conservar MIN(id) por grupo de contenido).

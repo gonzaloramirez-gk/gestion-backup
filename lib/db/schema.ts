@@ -34,6 +34,8 @@ export type UserRow = {
   password_hash: string
   role: UserRole
   celula: string | null
+  /** Email para DM de Slack (migración 055). NO unique: tests comparten cuenta. */
+  slack_email: string | null
   created_at: string
 }
 
@@ -489,4 +491,19 @@ export type InitiativeDeliveryRow = {
    * presente en filas de listDeliveries*; null si no está catalogada).
    */
   initiative_name?: string | null
+}
+
+/** Estado del tracker de ausencias viva (migración 055) — una fila por (persona, día ART). */
+export type SlackAbsenceAlertRow = {
+  person_id: string
+  art_date: string
+  display_name: string
+  /** CSV de células de la persona al arrancar el episodio (audit). */
+  celulas: string | null
+  /** "YYYY-MM-DD HH:MM:SS" ART — fin de la última actividad del episodio. */
+  episode_start: string
+  task_label: string
+  last_alerted_seconds: number
+  alert_count: number
+  updated_at: string
 }

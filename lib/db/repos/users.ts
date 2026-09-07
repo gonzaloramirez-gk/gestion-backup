@@ -27,6 +27,7 @@ function toUser(row: UserRow): User {
     username: row.username,
     role: row.role,
     celula: row.celula,
+    slackEmail: row.slack_email ?? null,
     createdAt: row.created_at,
   }
 }
@@ -57,6 +58,16 @@ export async function updatePassword(id: string, newHash: string): Promise<boole
 /** Cell name for the current supervisor (null clears it). */
 export async function updateCelula(id: string, celula: string | null): Promise<boolean> {
   const changes = await mutate("UPDATE users SET celula = ? WHERE id = ?", [celula, id])
+  return changes > 0
+}
+
+/**
+ * Email corporativo del supervisor para los DM de Slack (baches de su
+ * célula). Null lo limpia. NO unique: instancias de test comparten cuenta
+ * de Slack — el env dedupea por Slack user id resuelto.
+ */
+export async function updateSlackEmail(id: string, email: string | null): Promise<boolean> {
+  const changes = await mutate("UPDATE users SET slack_email = ? WHERE id = ?", [email, id])
   return changes > 0
 }
 

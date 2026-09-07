@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { changePasswordAction } from "@/lib/actions/auth"
-import { updateCelulaAction } from "@/lib/actions/profile"
+import { updateCelulaAction, updateSlackEmailAction } from "@/lib/actions/profile"
 import { NotificationPrefs } from "@/components/feature/notification-prefs"
 import type { UserRole } from "@/lib/domain"
 
@@ -16,6 +16,8 @@ type ProfileFormProps = {
   username: string
   role: UserRole
   initialCelula: string
+  /** Email corporativo cargado para los DM de Slack (baches de su célula). */
+  initialSlackEmail: string
   /** Células disponibles (para las prefs del PM). */
   celulas?: string[]
 }
@@ -24,8 +26,9 @@ type ProfileFormProps = {
  * Profile settings: cell name (shown to the PM) and password change.
  * The cell section is supervisor-only — the PM has no cell of their own.
  */
-export function ProfileForm({ username, role, initialCelula, celulas = [] }: ProfileFormProps) {
+export function ProfileForm({ username, role, initialCelula, initialSlackEmail, celulas = [] }: ProfileFormProps) {
   const [celula, setCelula] = useState(initialCelula)
+  const [slackEmail, setSlackEmail] = useState(initialSlackEmail)
   const [current, setCurrent] = useState("")
   const [newPw, setNewPw] = useState("")
   const [isPending, startTransition] = useTransition()
@@ -36,6 +39,18 @@ export function ProfileForm({ username, role, initialCelula, celulas = [] }: Pro
       if (result.ok) {
         toast.success(result.celula ? `Célula guardada: ${result.celula}` : "Célula eliminada")
         setCelula(result.celula ?? "")
+      } else {
+        toast.error(result.error)
+      }
+    })
+  }
+
+  function saveSlackEmail() {
+    startTransition(async () => {
+      const result = await updateSlackEmailAction(slackEmail)
+      if (result.ok) {
+        toast.success(result.email ? "Email de Slack guardado" : "Email de Slack eliminado")
+        setSlackEmail(result.email ?? "")
       } else {
         toast.error(result.error)
       }
@@ -91,6 +106,39 @@ export function ProfileForm({ username, role, initialCelula, celulas = [] }: Pro
               <NetworkIcon className="size-4" aria-hidden />
             )}
             Guardar célula
+          </Button>
+        </section>
+      ) : null}
+
+      {role === "supervisor" ? (
+        <section aria-labelledby="profile-slack-email-heading" className="space-y-4 rounded-2xl bg-muted/40 p-4">
+          <div>
+            <h2 id="profile-slack-email-heading" className="text-sm font-semibold text-foreground">
+              Email de Slack
+            </h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Con este email te avisamos por Slack los baches de más de 25 minutos de tu célula (y cada 5 minutos si
+              la ausencia continúa). No hace falta que sea único.
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="profile-slack-email">Email de Slack</Label>
+            <Input
+              id="profile-slack-email"
+              type="email"
+              value={slackEmail}
+              onChange={(event) => setSlackEmail(event.target.value)}
+              placeholder="nombre@grupokelsoft.com"
+              maxLength={120}
+            />
+          </div>
+          <Button onClick={saveSlackEmail} disabled={isPending}>
+            {isPending ? (
+              <Loader2Icon className="size-4 motion-safe:animate-spin" aria-hidden />
+            ) : (
+              <NetworkIcon className="size-4" aria-hidden />
+            )}
+            Guardar email
           </Button>
         </section>
       ) : null}

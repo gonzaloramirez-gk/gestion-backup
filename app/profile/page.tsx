@@ -19,6 +19,7 @@ export default async function ProfilePage() {
       username={user?.username ?? "Usuario"}
       role={user?.role ?? "supervisor"}
       initialCelula={user?.celula ?? ""}
+      initialSlackEmail={user?.slackEmail ?? ""}
       celulas={celulas}
     />
   )

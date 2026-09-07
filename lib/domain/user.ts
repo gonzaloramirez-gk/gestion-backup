@@ -9,5 +9,10 @@ export type User = {
   role: UserRole
   /** Cell name the supervisor chose (e.g. "Celula 5"); null when unset. */
   celula: string | null
+  /**
+   * Corporate email for Slack DMs (gap alerts). NOT unique on purpose: test
+   * instances may share a Slack account — the sender dedupes by Slack user id.
+   */
+  slackEmail: string | null
   createdAt: string
 }

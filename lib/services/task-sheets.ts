@@ -31,7 +31,9 @@ import { cache } from "react"
 import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task, TaskWindow, UserRole } from "@/lib/domain"
 import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
-import { BACHE_MIN_SECONDS } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage } from "@/lib/domain/baches"
+import { sendSlackGapAlert } from "@/lib/services/slack-notifications"
+import { deleteAbsenceAlert } from "@/lib/db/repos/slack-absence-alerts"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, setTaskLastSyncedAt, setTaskSyncError } from "@/lib/db/repos/tasks"
 import { getMemberByPersonGlobal, listMembersGlobalWithPerson, type StoredMember } from "@/lib/db/repos/members"
@@ -670,6 +672,12 @@ export type SheetGapSignal = {
   from: string
   to: string
   seconds: number
+  /**
+   * Tipo de bache: "inter" (entre fin de una tarea e inicio de la siguiente,
+   * o finish→finish en lote) o "intra" (ventana Init→Finish de UNA fila
+   * anómala ≥ 15 min). El copy de Slack lo distingue.
+   */
+  kind: "inter" | "intra"
 }
 
 /**
@@ -757,14 +765,56 @@ export function computeSheetGaps(
         }
       }
       const [memberId, date] = key.split("|")
-      signals.push({ memberId, date, from, to, seconds })
+      signals.push({ memberId, date, from, to, seconds, kind: "inter" })
     }
   }
   return signals
 }
 
 /**
- * Detecta gaps > 15 min post-sync y notifica al supervisor dueño de la célula
+ * Baches INTRA-tarea: la ventana Init→Finish de UNA fila cuya duración
+ * efectiva supera 15 min (INTRA_TASK_BACHE_MIN_SECONDS, fijo para cualquier
+ * iniciativa). El modelo de dos timestamps no permite distinguir "tarea
+ * pesada" de "el operador dejó la compu" — el piso alto hace la anomalía
+ * evidente y evita falsos positivos con tareas de minutos. Almuerzo y
+ * reuniones se restan (effectiveGapSeconds). `extraCoverageByMemberDate`
+ * excluye las ventanas cubiertas por trabajo en OTRA fuente (la persona
+ * siguió trabajando en otra iniciativa: cambio, no bache) — misma regla y
+ * misma unidad que computeSheetGaps.
+ */
+export function computeIntraTaskGaps(
+  allRows: TaskSheetRow[],
+  busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
+  extraCoverageByMemberDate: ReadonlyMap<string, ReadonlyArray<CoverageWindowSec>> = new Map(),
+): SheetGapSignal[] {
+  const signals: SheetGapSignal[] = []
+  for (const row of allRows) {
+    if (!row.timestampStart || !row.timestampEnd) continue
+    const key = `${row.memberId}|${row.date}`
+    const seconds = effectiveGapSeconds(row.timestampStart, row.timestampEnd, busyByMemberDate.get(key))
+    if (Number.isNaN(seconds) || seconds < INTRA_TASK_BACHE_MIN_SECONDS) continue
+    if (extraCoverageByMemberDate.size > 0) {
+      const fromSec = secondsOfDay(row.timestampStart)
+      const toSec = secondsOfDay(row.timestampEnd)
+      const extraCoverage = extraCoverageByMemberDate.get(key)
+      if (
+        Number.isFinite(fromSec) &&
+        Number.isFinite(toSec) &&
+        extraCoverage &&
+        extraCoverage.length > 0 &&
+        isCoveredByWindows(fromSec, toSec, extraCoverage)
+      ) {
+        continue
+      }
+    }
+    signals.push({ memberId: row.memberId, date: row.date, from: row.timestampStart, to: row.timestampEnd, seconds, kind: "intra" })
+  }
+  return signals
+}
+
+/**
+ * Detecta gaps > 15 min post-sync (entre tareas e INTRA-tarea) y notifica al
+ * supervisor dueño
  * del miembro (fallback: el owner del member) + la PM (scoping D5 — un gap de
  * otra célula sería ruido). Watermark `gap:{taskId}:{memberId}:{date}:{fromTs}`
  * con fromTs = `from` de la ventana: estable entre syncs porque las rows son
@@ -779,7 +829,13 @@ export async function detectSheetGaps(
   try {
     if (!notificationsEnabled()) return
     const busyByMemberDate = await buildBusyIndex(allRows)
-    const signals = computeSheetGaps(allRows, busyByMemberDate, extraCoverageByMemberDate)
+    // Entre tareas (fin→inicio / lote) + intra-tarea (ventana de UNA fila
+    // ≥ 15 min efectivos) — mismos targets, mismo watermark, misma regla de
+    // cobertura cross-fuente.
+    const signals = [
+      ...computeSheetGaps(allRows, busyByMemberDate, extraCoverageByMemberDate),
+      ...computeIntraTaskGaps(allRows, busyByMemberDate, extraCoverageByMemberDate),
+    ]
     if (signals.length === 0) return
     const members = await listMembersGlobalWithPerson()
     const byId = new Map(members.map((m) => [m.id, m]))
@@ -801,7 +857,7 @@ export async function detectSheetGaps(
       if (ownerIds.length === 0) continue
       const targets: NotificationTarget[] = ownerIds.map((userId) => ({ userId }))
       targets.push({ role: "pm" })
-      await notify({
+      const created = await notify({
         type: "gap",
         severity: "warning",
         uniqueKey: `gap:${task.id}:${signal.memberId}:${signal.date}:${signal.from}`,
@@ -816,6 +872,30 @@ export async function detectSheetGaps(
         },
         targets,
       })
+      // Slack: bache CERRADO > 25 min (cualquier tipo) al supervisor de la
+      // célula, SOLO cuando la señal es nueva (created > 0 = el dedupe
+      // in-app lo acaba de materializar; un re-sync no re-manda). Llegó al
+      // server la fila → ahi recién sale el reporte exacto. Copy por tipo:
+      // "en una misma tarea" (intra) vs "entre tareas" (inter), con hora de
+      // inicio y fin. Solo supervisores con email cargado en /profile; el
+      // PM no recibe DMs.
+      if (created > 0 && signal.seconds >= SLACK_BACHE_MIN_SECONDS) {
+        const token = process.env.SLACK_BOT_TOKEN?.trim()
+        const supervisors = member?.celula ? await listSupervisorsByCelula(member.celula) : []
+        const emails = supervisors.map((s) => s.slackEmail).filter((email): email is string => Boolean(email && email.trim()))
+        if (token && emails.length > 0) {
+          const name = member?.displayName ?? member?.name ?? "Miembro"
+          await sendSlackGapAlert(
+            token,
+            emails,
+            buildClosedBacheMessage(name, signal.seconds, task.title, signal.from.slice(11, 16), signal.to.slice(11, 16), signal.kind),
+          )
+          // El reporte exacto ya salió: el episodio de ausencia viva de la
+          // persona (si estaba corriendo) queda cerrado — no sigue
+          // re-avisando "sigue ausente" por un bache ya confirmado.
+          if (member?.personId) await deleteAbsenceAlert(member.personId, signal.date)
+        }
+      }
     }
   } catch {
     // Fire-and-forget: la detección nunca rompe el sync.
@@ -1348,9 +1428,25 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
         const first = timed[0]
         const coverageStart = first.timestampStart!
         const busy = busyByMemberDate.get(k)
+        // Baches INTRA-tarea (ventana de UNA fila ≥ 15 min efectivos, fijo
+        // para cualquier iniciativa): con dos timestamps no se distingue
+        // "tarea pesada" de "dejó la compu" — el piso alto hace la anomalía
+        // evidente. Almuerzo y reuniones se restan. En el sync NO se filtra
+        // por cobertura cross-fuente (paridad con los gaps entre tareas de
+        // este bloque: el filtro por fuente vive en los detectores).
+        const intraGaps: Array<{ from: string; to: string; seconds: number }> = []
+        for (const row of timed) {
+          const intraSec = effectiveGapSeconds(row.timestampStart!, row.timestampEnd!, busy)
+          if (Number.isNaN(intraSec) || intraSec < INTRA_TASK_BACHE_MIN_SECONDS) continue
+          intraGaps.push({ from: row.timestampStart!, to: row.timestampEnd!, seconds: intraSec })
+        }
+        const intraTotal = intraGaps.reduce((sum, gap) => sum + gap.seconds, 0)
+        const intraMax = intraGaps.reduce((max, gap) => Math.max(max, gap.seconds), 0)
+
         if (timed.length < 2) {
-          // Una sola fila: guardar cobertura igual (start=end de esa fila).
-          gapByKey.set(k, { totalGapSeconds: 0, maxGapSeconds: 0, gapCount: 0, coverageStart, coverageEnd: timed[0].timestampEnd!, gaps: [] })
+          // Una sola fila: la cobertura igual (start=end de esa fila), y los
+          // únicos baches posibles son los intra-tarea de esa fila.
+          gapByKey.set(k, { totalGapSeconds: intraTotal, maxGapSeconds: intraMax, gapCount: intraGaps.length, coverageStart, coverageEnd: timed[0].timestampEnd!, gaps: intraGaps })
           continue
         }
 
@@ -1379,6 +1475,11 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
           gaps.push({ from: prev.timestampEnd!, to, seconds: gapSec })
           if (curr.timestampEnd! > coverageEnd) coverageEnd = curr.timestampEnd!
         }
+        // Los intra-tarea cuentan en los mismos totales (misma moneda).
+        totalGap += intraTotal
+        if (intraMax > maxGap) maxGap = intraMax
+        gapCount += intraGaps.length
+        gaps.push(...intraGaps)
         gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd, gaps })
       }
 
@@ -1617,6 +1718,15 @@ function buildGapDetails(
           : curr.timestampEnd!,
         seconds,
       })
+    }
+    // Baches intra-tarea (ventana de UNA fila ≥ 15 min efectivos): mismos
+    // cards + timeline que los gaps entre tareas — es la contraparte
+    // view-time de los intra del sync (ver syncTaskSheet).
+    for (const row of group) {
+      if (!row.timestampStart || !row.timestampEnd) continue
+      const seconds = effectiveGapSeconds(row.timestampStart, row.timestampEnd, busy)
+      if (Number.isNaN(seconds) || seconds < INTRA_TASK_BACHE_MIN_SECONDS) continue
+      gaps.push({ from: row.timestampStart, to: row.timestampEnd, seconds })
     }
     if (gaps.length === 0) continue
     gaps.sort((a, b) => b.seconds - a.seconds)

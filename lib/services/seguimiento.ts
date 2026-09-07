@@ -41,6 +41,9 @@ import { query, queryOne } from "@/lib/db/query"
 import type { UserRow } from "@/lib/db/schema"
 import { getPersonByCanonical, getPersonByEmail, getPersonById, listCelulas } from "@/lib/db/repos/people"
 import { listSupervisorsByCelula } from "@/lib/db/repos/users"
+import { deleteAbsenceAlert } from "@/lib/db/repos/slack-absence-alerts"
+import { SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage } from "@/lib/domain/baches"
+import { sendSlackGapAlert } from "@/lib/services/slack-notifications"
 import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets"
 import { getRpcPersonLink, getRpcPersonLinksMap } from "@/lib/db/repos/rpc-links"
 import { listMembers, listMembersGlobalWithPerson } from "@/lib/db/repos/members"
@@ -969,7 +972,28 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
             },
             targets,
           })
-          if (created > 0) notified += 1
+          if (created === 0) continue
+          notified += 1
+          // Slack: bache CERRADO > 25 min al supervisor de la célula (solo
+          // cuando la señal es nueva). "Entre tareas" = hueco entre
+          // entregas de la plataforma. Solo supervisores con email en
+          // /profile; el PM no recibe DMs. Cierra el episodio de ausencia
+          // viva de la persona: el reporte exacto ya salió.
+          if (gap.seconds >= SLACK_BACHE_MIN_SECONDS) {
+            const token = process.env.SLACK_BOT_TOKEN?.trim()
+            const supervisors = await listSupervisorsByCelula(celula)
+            const emails = supervisors.map((s) => s.slackEmail).filter((email): email is string => Boolean(email && email.trim()))
+            if (token && emails.length > 0) {
+              const fromHHMM = new Date(gap.fromIso).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" })
+              const toHHMM = new Date(gap.toIso).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" })
+              await sendSlackGapAlert(
+                token,
+                emails,
+                buildClosedBacheMessage(member.displayName, gap.seconds, member.currentInitiative?.name ?? `Seguimiento ${celula}`, fromHHMM, toHHMM, "inter"),
+              )
+              if (row?.personId) await deleteAbsenceAlert(row.personId, artDate)
+            }
+          }
         }
       }
     }

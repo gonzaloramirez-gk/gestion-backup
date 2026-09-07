@@ -27,6 +27,40 @@ export const ABSENCE_SLACK_MIN_SECONDS = 25 * 60
 export const ABSENCE_SLACK_REMIND_STEP_SECONDS = 5 * 60
 
 /**
+ * Umbral de bache INTRA-tarea (spec del usuario 2026-09): una fila cuya
+ * ventana Init→Finish efectiva supera esto es anómala — la tarea típica
+ * dura 1-4 min, y con dos timestamps no se distingue "tarea pesada" de
+ * "dejó la compu", así que el piso alto hace la anomalía evidente. Vale
+ * para CUALQUIER iniciativa (umbral fijo, no el gap_threshold por tarea).
+ */
+export const INTRA_TASK_BACHE_MIN_SECONDS = 15 * 60
+
+/**
+ * Umbral de Slack para baches CERRADOS (los que llegan con el sync, cuando
+ * la fila aterriza en el server): cualquier tipo > 25 min → DM al supervisor.
+ * El copy distingue el tipo: "en una misma tarea" (intra) vs "entre tareas"
+ * (inter). Los < 25 min siguen solo en la campanita in-app (≥ 15 min).
+ */
+export const SLACK_BACHE_MIN_SECONDS = 25 * 60
+
+/**
+ * Mensaje de bache CERRADO por Slack, con hora de inicio y fin de la ventana.
+ * kind "intra":  "X tuvo un bache de 45 minutos en una misma tarea, en T (de 10:00 a 10:45)"
+ * kind "inter":  "X tuvo un bache de 45 minutos entre tareas, en T (de 10:05 a 10:50)"
+ */
+export function buildClosedBacheMessage(
+  name: string,
+  seconds: number,
+  taskLabel: string,
+  fromHHMM: string,
+  toHHMM: string,
+  kind: "intra" | "inter",
+): string {
+  const where = kind === "intra" ? "en una misma tarea" : "entre tareas"
+  return `${name} tuvo un bache de ${formatAbsenceDuration(seconds)} ${where}, en ${taskLabel} (de ${fromHHMM} a ${toHHMM})`
+}
+
+/**
  * Decide si corresponde aviso (o re-aviso) de ausencia en esta corrida:
  * ≥ 25 min efectivos y, para los siguientes, un crecimiento de al menos
  * 5 minutos sobre lo ya avisado. `lastAlertedSeconds` viene cuantizado a la

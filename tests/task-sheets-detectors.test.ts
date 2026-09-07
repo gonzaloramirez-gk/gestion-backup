@@ -9,7 +9,7 @@ import { beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import type { Client } from "@libsql/client"
 
-import { computeSheetGaps, detectSheetGaps, detectSyncError } from "@/lib/services/task-sheets"
+import { computeIntraTaskGaps, computeSheetGaps, detectSheetGaps, detectSyncError } from "@/lib/services/task-sheets"
 import { insertMember } from "@/lib/db/repos/members"
 import { insertTask } from "@/lib/db/repos/tasks"
 import { insertSheetRows, listAllSheetRows } from "@/lib/db/repos/task-sheets"
@@ -50,6 +50,54 @@ async function countNotifications(): Promise<number> {
   return Number((rows.rows[0] as unknown as { n: number }).n)
 }
 
+describe("computeIntraTaskGaps — ventana de UNA fila ≥ 15 min", () => {
+  const date = "2026-08-10"
+
+  it("tarea de 40 min → señal intra-tarea (Init→Finish de la misma fila)", () => {
+    const signals = computeIntraTaskGaps([
+      row("m1", date, "2026-08-10 10:00:00", "2026-08-10 10:40:00", 1),
+    ])
+    assert.equal(signals.length, 1)
+    assert.equal(signals[0].seconds, 40 * 60)
+    assert.equal(signals[0].from, "2026-08-10 10:00:00")
+    assert.equal(signals[0].to, "2026-08-10 10:40:00")
+    assert.equal(signals[0].kind, "intra")
+  })
+
+  it("tarea de 14 min (normal para el ritmo del equipo) → sin señal", () => {
+    const signals = computeIntraTaskGaps([
+      row("m1", date, "2026-08-10 10:00:00", "2026-08-10 10:14:00", 1),
+    ])
+    assert.equal(signals.length, 0)
+  })
+
+  it("tarea larga que pisa el almuerzo → cuenta solo el tramo efectivo", () => {
+    // 12:30 → 13:30 = 60 min brutos; la gracia de almuerzo (12:55–14:05) se
+    // lleva 35 → quedan 25 min efectivos.
+    const signals = computeIntraTaskGaps([
+      row("m1", date, "2026-08-10 12:30:00", "2026-08-10 13:30:00", 1),
+    ])
+    assert.equal(signals.length, 1)
+    assert.equal(signals[0].seconds, 25 * 60)
+  })
+
+  it("cobertura cross-fuente dentro de la ventana → cambio de iniciativa, no bache", () => {
+    const signals = computeIntraTaskGaps(
+      [row("m1", date, "2026-08-10 10:00:00", "2026-08-10 10:40:00", 1)],
+      new Map(),
+      new Map([["m1|2026-08-10", [{ startSec: 10 * 3600, endSec: 10 * 3600 + 40 * 60 }]]]),
+    )
+    assert.equal(signals.length, 0)
+  })
+
+  it("filas sin timestamps completos → ignoradas", () => {
+    const signals = computeIntraTaskGaps([
+      { ...row("m1", date, "2026-08-10 10:00:00", "2026-08-10 10:40:00", 1), timestampEnd: null },
+    ])
+    assert.equal(signals.length, 0)
+  })
+})
+
 describe("computeSheetGaps — umbral FIJO y gracia de almuerzo", () => {
   const date = "2026-08-10"
 
@@ -62,6 +110,7 @@ describe("computeSheetGaps — umbral FIJO y gracia de almuerzo", () => {
     assert.equal(signals[0].seconds, 40 * 60)
     assert.equal(signals[0].from, "2026-08-10 09:05:00")
     assert.equal(signals[0].to, "2026-08-10 09:45:00")
+    assert.equal(signals[0].kind, "inter")
   })
 
   it("gap de 10 min (<900s) → sin señal", () => {

@@ -9,6 +9,7 @@ import assert from "node:assert/strict"
 import {
   ABSENCE_SLACK_MIN_SECONDS,
   buildAbsenceFollowupMessage,
+  buildClosedBacheMessage,
   buildFirstAbsenceMessage,
   formatAbsenceDuration,
   quantizeAbsenceSeconds,
@@ -71,6 +72,22 @@ describe("mensajes de ausencia — primer aviso y re-aviso", () => {
     assert.equal(
       buildAbsenceFollowupMessage("Maria Gomez", 90 * 60, "Iniciativa RPC"),
       "Maria Gomez sigue ausente con un total de 1 h 30 min en Iniciativa RPC",
+    )
+  })
+})
+
+describe("mensajes de bache cerrado — copy por tipo con horario", () => {
+  it("intra-tarea: 'en una misma tarea' con hora de inicio y fin", () => {
+    assert.equal(
+      buildClosedBacheMessage("Juan Perez", 45 * 60, "Price Validation", "10:00", "10:45", "intra"),
+      "Juan Perez tuvo un bache de 45 minutos en una misma tarea, en Price Validation (de 10:00 a 10:45)",
+    )
+  })
+
+  it("entre tareas: 'entre tareas' con hora de inicio y fin", () => {
+    assert.equal(
+      buildClosedBacheMessage("Maria Gomez", 45 * 60, "Price Validation", "10:05", "10:50", "inter"),
+      "Maria Gomez tuvo un bache de 45 minutos entre tareas, en Price Validation (de 10:05 a 10:50)",
     )
   })
 })

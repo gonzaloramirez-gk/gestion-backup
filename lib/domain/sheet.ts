@@ -73,6 +73,24 @@ export type TaskWindow = {
   end: string
 }
 
+/**
+ * Intensidad de trabajo de un día: porcentaje de segundos de trabajo
+ * (suma de ventanas) sobre el total con pausas (trabajo + gap). Es PURA y
+ * compartida: el server la precalcula por (miembro, día) para no embarcar
+ * todas las ventanas de la planilla en el payload, y la timeline del
+ * cliente usa las ventanas reales traídas bajo demanda.
+ */
+export function calcIntensity(windows: TaskWindow[], totalGapSeconds: number): number {
+  const workSeconds = windows.reduce((sum, w) => {
+    const start = new Date(w.start).getTime()
+    const end = new Date(w.end).getTime()
+    return sum + Math.max(0, Math.round((end - start) / 1000))
+  }, 0)
+  const total = workSeconds + totalGapSeconds
+  if (total === 0) return 100
+  return Math.round((workSeconds / total) * 100)
+}
+
 /** Individual CSV row imported from a sheet task — preserves import order. */
 export type TaskSheetRow = {
   id: number

@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState, useTransition } from "react"
+import { useEffect, useMemo, useRef, useState, useTransition } from "react"
 import {
   ChevronDownIcon,
   ClockIcon,
@@ -31,8 +31,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { syncTaskSheetAction } from "@/lib/actions/tasks"
+import { syncTaskSheetAction, getTaskWindowsAction } from "@/lib/actions/tasks"
 import type { SheetResult, Task, TaskGapDetail, TaskSheetMember, TaskDayStat, TaskWindow } from "@/lib/domain"
+import { calcIntensity } from "@/lib/domain/sheet"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { todayISO } from "@/lib/domain/date"
 import type { DayElapsed, TaskGoalView } from "@/lib/services/task-sheets"
@@ -121,8 +122,13 @@ type TaskSheetDetailProps = {
   elapsed: Map<string, Map<string, DayElapsed>>
   gaps: Map<string, Map<string, TaskDayStat>>
   gapDetails: Map<string, Map<string, TaskGapDetail[]>>
-  /** Task windows (blocks) per (memberId, date) — used to build the full timeline. */
-  taskWindows: Map<string, Map<string, TaskWindow[]>>
+  /**
+   * Intensidad precalculada en el server por (memberId, date) — SOLO para
+   * los días con cobertura/gaps. Reemplaza el viejo taskWindows (una entrada
+   * por fila de planilla): el payload deja de escalar con el volumen de la
+   * hoja. Las ventanas de la timeline se traen bajo demanda al expandir.
+   */
+  intensity: Map<string, Map<string, number>>
   goalViews: TaskGoalView[]
   /** Objetivos archivados con período fijo (rollover), ordenados por fecha desc. */
   archivedGoalViews?: TaskGoalView[]
@@ -247,18 +253,6 @@ function getIntensityLevel(pct: number): IntensityLevel {
   return "bajo"
 }
 
-/** Calculates work intensity from task windows and gap seconds for a day. */
-function calcIntensity(windows: TaskWindow[], totalGapSeconds: number): number {
-  const workSeconds = windows.reduce((sum, w) => {
-    const start = new Date(w.start).getTime()
-    const end = new Date(w.end).getTime()
-    return sum + Math.max(0, Math.round((end - start) / 1000))
-  }, 0)
-  const total = workSeconds + totalGapSeconds
-  if (total === 0) return 100
-  return Math.round((workSeconds / total) * 100)
-}
-
 // -- Timeline builder -------------------------------------------------------
 
 type TimelineSegment = {
@@ -347,7 +341,7 @@ function buildTimeline(
   return segments
 }
 
-export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, taskWindows, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false, fecha, desde, hasta, celula, hideOwnFilters = false, subtitle }: TaskSheetDetailProps) {
+export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, intensity, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false, fecha, desde, hasta, celula, hideOwnFilters = false, subtitle }: TaskSheetDetailProps) {
   const embedded = hideOwnFilters === true
   const [period, setPeriod] = useState<PeriodId>("daily")
   const [isSyncing, startSync] = useTransition()
@@ -557,6 +551,54 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
     }
     return byMember
   }, [stats, range, visibleMemberIds])
+
+  // -- Timeline bajo demanda ---------------------------------------------------
+  // Las ventanas de trabajo ya no viajan en el payload (escalan con el
+  // volumen de la hoja): al expandir un miembro se traen UNA vez por
+  // (miembro, días con cobertura del rango) vía server action. La intensidad
+  // viene precalculada del server — la UI nunca espera por ella.
+  const [windowsByDay, setWindowsByDay] = useState<Map<string, TaskWindow[]>>(new Map())
+  const [windowsLoading, setWindowsLoading] = useState(false)
+  const windowsRequestedRef = useRef<Set<string>>(new Set())
+
+  // Días con cobertura del miembro expandido en el rango activo (memberDays
+  // ya está scoped al rango) — es el set de fechas que pide el fetch.
+  const expandedGapDays = useMemo(() => {
+    if (!expandedMemberId) return []
+    return (memberDays.get(expandedMemberId) ?? [])
+      .filter((day) => {
+        const stat = gaps.get(expandedMemberId)?.get(day.date)
+        return !!stat && !!stat.coverageStart && !!stat.coverageEnd
+      })
+      .map((day) => day.date)
+  }, [expandedMemberId, memberDays, gaps])
+  const expandedWindowsKey = expandedMemberId && expandedGapDays.length > 0 ? `${expandedMemberId}|${expandedGapDays.join(",")}` : null
+
+  useEffect(() => {
+    if (!expandedMemberId || !expandedWindowsKey) return
+    if (windowsRequestedRef.current.has(expandedWindowsKey)) return
+    windowsRequestedRef.current.add(expandedWindowsKey)
+    setWindowsLoading(true)
+    let cancelled = false
+    getTaskWindowsAction(task.id, expandedMemberId, expandedGapDays).then((result) => {
+      if (cancelled) return
+      if (result.ok) {
+        setWindowsByDay((prev) => {
+          const byDay = new Map(prev)
+          for (const entry of result.data) byDay.set(`${expandedMemberId}|${entry.date}`, entry.windows)
+          return byDay
+        })
+      } else {
+        toast.error(result.error)
+        // Permite reintentar si el usuario colapsa y vuelve a expandir.
+        windowsRequestedRef.current.delete(expandedWindowsKey)
+      }
+      setWindowsLoading(false)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [expandedMemberId, expandedWindowsKey, expandedGapDays, task.id])
 
   type MemberStatSummary = {
     counts: Record<SheetResult, number>
@@ -1055,16 +1097,19 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                           {gapDays.map((day) => {
                             const stat = gaps.get(member.memberId)?.get(day.date)
                             const details = gapDetails.get(member.memberId)?.get(day.date) ?? []
-                            const windows = taskWindows.get(member.memberId)?.get(day.date) ?? []
+                            const windows = windowsByDay.get(`${member.memberId}|${day.date}`) ?? []
+                            const windowsLoaded = windowsByDay.has(`${member.memberId}|${day.date}`)
                             const covStart = secondsOfDay(stat?.coverageStart ?? "")
                             const covEnd = secondsOfDay(stat?.coverageEnd ?? "")
                             const span = covEnd - covStart
                             const pauseCount = stat?.gapCount ?? details.length
-                            // Intensity
-                            const intensity = calcIntensity(windows, stat?.totalGapSeconds ?? 0)
-                            const intensityLevel = getIntensityLevel(intensity)
-                            // Build full timeline
-                            const segments = span > 0 ? buildTimeline(windows, details, covStart, covEnd) : []
+                            // Intensity: precalculada en el server (viene con el
+                            // payload) — no depende del fetch de ventanas.
+                            const intensityPct = intensity.get(member.memberId)?.get(day.date) ?? 0
+                            const intensityLevel = getIntensityLevel(intensityPct)
+                            // Build full timeline (requiere las ventanas traídas
+                            // bajo demanda; mientras llegan se muestra "Cargando").
+                            const segments = windowsLoaded && span > 0 ? buildTimeline(windows, details, covStart, covEnd) : []
                             // Sort details chronologically for the card list
                             const sortedDetails = [...details].sort((a, b) => a.from.localeCompare(b.from))
                             return (
@@ -1081,7 +1126,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                       )}
                                     >
                                       <TrendingUpIcon className="size-3" aria-hidden />
-                                      {intensity}% activo
+                                      {intensityPct}% activo
                                     </span>
                                     <span className="text-xs tabular-nums text-muted-foreground">
                                       {formatHours(stat?.totalGapSeconds ?? 0)} libres · {pauseCount} pausas
@@ -1092,8 +1137,21 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                 {/* Full timeline bar: work (green) + gaps (amber/red).
                                     Tooltip custom (estado React): cada segmento ocupa los 24px
                                     de alto (hover cómodo) y al pasar el mouse muestra su data
-                                    centrada arriba — no depende del tooltip nativo del browser. */}
-                                {segments.length > 0 ? (
+                                    centrada arriba — no depende del tooltip nativo del browser.
+                                    Las ventanas llegan bajo demanda: mientras tanto, un loader. */}
+                                {!windowsLoaded ? (
+                                  <p className="mt-2 inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                                    <Loader2Icon
+                                      className={
+                                        windowsLoading
+                                          ? "size-3 motion-safe:animate-spin motion-reduce:animate-none"
+                                          : "size-3 opacity-0"
+                                      }
+                                      aria-hidden
+                                    />
+                                    Cargando timeline…
+                                  </p>
+                                ) : segments.length > 0 ? (
                                   <>
                                     <div className="relative mt-2 h-6 w-full">
                                       {/* Tooltip flotante (hover del segmento activo) */}
@@ -1251,12 +1309,9 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                 {days.map((day) => {
                                   const dayElapsed = elapsed.get(member.memberId)?.get(day.date)
                                   const dayGap = gaps.get(member.memberId)?.get(day.date)
-                                  const dayWindows = taskWindows.get(member.memberId)?.get(day.date) ?? []
-                                  // Con cobertura (aunque gapCount sea 0) la intensidad se
-                                  // calcula igual — trabajo continuo = 100%.
-                                  const dayIntensity = dayGap
-                                    ? calcIntensity(dayWindows, dayGap.totalGapSeconds ?? 0)
-                                    : null
+                                  // Intensidad precalculada en el server por (miembro, día):
+                                  // llega con el payload, sin ventanas en el cliente.
+                                  const dayIntensity = dayGap ? (intensity.get(member.memberId)?.get(day.date) ?? null) : null
                                   const dayIntensityLevel = dayIntensity !== null ? getIntensityLevel(dayIntensity) : null
                                   return (
                                     <tr key={day.date} className="text-foreground">

@@ -30,9 +30,10 @@ import {
   type UpdateTaskGoalInput,
 } from "@/lib/services/task-sheets"
 import { replaceTaskSheetMembers } from "@/lib/db/repos/task-sheets"
+import { getTaskWindowsForDates } from "@/lib/services/task-sheets"
 import { runActionResult, type ActionResult } from "@/lib/actions/result"
 import { getCurrentUserId } from "@/lib/auth"
-import type { Task, TaskGoal, TaskSheetMember } from "@/lib/domain"
+import type { Task, TaskGoal, TaskSheetMember, TaskWindow } from "@/lib/domain"
 
 function revalidate(taskId?: string): void {
   revalidatePath("/tasks")
@@ -118,6 +119,25 @@ export async function syncTaskSheetAction(taskId: string): Promise<ActionResult<
   })
   if (result.ok) revalidate(taskId)
   return result
+}
+
+/**
+ * Ventanas de trabajo de UN miembro en fechas concretas (timeline del
+ * detalle expandido, bajo demanda). El payload principal de la vista ya no
+ * embarca las ventanas de todo el histórico — este fetch chico corre solo
+ * cuando el supervisor expande un miembro.
+ */
+export async function getTaskWindowsAction(
+  taskId: string,
+  memberId: string,
+  dates: string[],
+): Promise<ActionResult<Array<{ date: string; windows: TaskWindow[] }>>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  return runActionResult(async () => {
+    const byDate = await getTaskWindowsForDates(taskId, memberId, dates)
+    return [...byDate.entries()].map(([date, windows]) => ({ date, windows }))
+  })
 }
 
 /** Análisis de la hoja (botón "Analizar" del form): headers + sugerencia de mapa. NO persiste nada. */

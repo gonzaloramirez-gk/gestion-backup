@@ -97,7 +97,7 @@ export default async function TaskDetailPage({ params, searchParams }: Props) {
         elapsed={fullView.elapsed}
         gaps={fullView.gaps}
         gapDetails={fullView.gapDetails}
-        taskWindows={fullView.taskWindows}
+        intensity={fullView.intensity}
         defaultCelula={defaultCelula}
         showCelulaFilter
         goalViews={activeGoalViews}

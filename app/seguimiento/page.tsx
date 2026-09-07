@@ -202,7 +202,7 @@ async function SheetDetailSection({
       elapsed={sheetDetail.elapsed}
       gaps={sheetDetail.gaps}
       gapDetails={sheetDetail.gapDetails}
-      taskWindows={sheetDetail.taskWindows}
+      intensity={sheetDetail.intensity}
       goalViews={activeGoalViews}
       archivedGoalViews={archivedGoalViews}
       defaultCelula={celula}
@@ -296,35 +296,11 @@ export default async function SeguimientoPage({ searchParams }: Props) {
     globalMembers.map((member) => [member.id, { id: member.id, name: member.displayName ?? member.name }]),
   )
 
-  // Links + elapsed por tarea con planilla en PARALELO (Promise.all, no
-  // serial): el loop con awaits uno-por-uno era un N+1 que bloqueaba las
-  // pills antes del primer paint.
-  const sheetTasks = activeTasks.filter((task) => task.sheetUrl)
-  const sheetData = await Promise.all(
-    sheetTasks.map(async (task) => {
-      const links = await listTaskSheetMembers(task.id)
-      const summary = await getTaskElapsedSummary(
-        task.id,
-        links.map((l) => l.memberId),
-      )
-      return { task, links, avgElapsed: summary.avgElapsedSeconds }
-    }),
-  )
-  const sheetLinks = new Map<string, Awaited<ReturnType<typeof listTaskSheetMembers>>>()
-  const elapsedSummaries = new Map<string, number | null>()
-  // Edit form options per task: own members ∪ already-linked (cross-celula
-  // links stay visible/editable; supervisors may only ADD their own people).
-  const memberOptionsByTask = new Map<string, MemberOption[]>()
-  for (const { task, links, avgElapsed } of sheetData) {
-    sheetLinks.set(task.id, links)
-    elapsedSummaries.set(task.id, avgElapsed)
-    const options = new Map(allMemberOptions.map((o) => [o.id, o]))
-    for (const link of links) {
-      const linked = memberByNameId.get(link.memberId)
-      if (linked && !options.has(linked.id)) options.set(linked.id, linked)
-    }
-    memberOptionsByTask.set(task.id, [...options.values()])
-  }
+  // Links + elapsed de planilla: SOLO de la iniciativa activa (ver fetch
+  // después de resolver `active`). Antes se traían de TODAS las planillas
+  // en cada request (N × 2 queries) aunque la vista single-view solo los
+  // consume para la pill seleccionada — ese era parte del congelamiento al
+  // cambiar de célula/pill.
 
   // Hrefs de pill: GET server-first que preserva rango/célula y fija
   // ?schema= (siempre concreto, nunca null — sin "Todas").
@@ -437,6 +413,30 @@ export default async function SeguimientoPage({ searchParams }: Props) {
     : ""
   const selectedKey = active?.key ?? null
 
+  // Links + elapsed de la ÚNICA planilla que la vista consume (la activa):
+  // links para células dependientes + options del form + badge de tiempo del
+  // TaskItem bare. En pill Supabase o empty no se pega ningún fetch extra.
+  const activeTaskId = active?.kind === "sheets" ? active.task.id : null
+  let activeSheetLinks: Awaited<ReturnType<typeof listTaskSheetMembers>> = []
+  let activeAvgElapsed: number | null = null
+  let activeMemberOptions: MemberOption[] = allMemberOptions
+  if (activeTaskId) {
+    activeSheetLinks = await listTaskSheetMembers(activeTaskId)
+    // Edit form options: own members ∪ already-linked (cross-celula links
+    // stay visible/editable; supervisors may only ADD their own people).
+    const options = new Map(allMemberOptions.map((o) => [o.id, o]))
+    for (const link of activeSheetLinks) {
+      const linked = memberByNameId.get(link.memberId)
+      if (linked && !options.has(linked.id)) options.set(linked.id, linked)
+    }
+    activeMemberOptions = [...options.values()]
+    const summary = await getTaskElapsedSummary(
+      activeTaskId,
+      activeSheetLinks.map((link) => link.memberId),
+    )
+    activeAvgElapsed = summary.avgElapsedSeconds
+  }
+
   // El reporte de rango se resuelve dentro de <ReportSection> (Suspense):
   // pills/filtros pintan primero y el reporte (agregado + días con
   // movimiento) llega después. Acá solo se carga lo scoped liviano que el
@@ -485,7 +485,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
   if (active) {
     if (active.kind === "sheets" && !active.schemaId) {
       // Sheets pura: movimiento = miembros vinculados a la planilla.
-      const linked = sheetLinks.get(active.task.id) ?? []
+      const linked = activeSheetLinks
       const withMovement = new Set<string>()
       for (const link of linked) {
         const owner = globalMembers.find((m) => m.id === link.memberId)
@@ -616,9 +616,9 @@ export default async function SeguimientoPage({ searchParams }: Props) {
               <TaskItem
                 bare
                 task={active.task}
-                members={memberOptionsByTask.get(active.task.id) ?? allMemberOptions}
-                taskSheetMembers={sheetLinks.get(active.task.id)}
-                avgElapsedSeconds={elapsedSummaries.get(active.task.id) ?? null}
+                members={activeMemberOptions}
+                taskSheetMembers={activeSheetLinks}
+                avgElapsedSeconds={activeAvgElapsed}
               />
             )
           ) : (

@@ -29,7 +29,7 @@ import { parse } from "csv-parse/sync"
 import { cache } from "react"
 
 import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task, TaskWindow, UserRole } from "@/lib/domain"
-import { SHEET_RESULTS } from "@/lib/domain/sheet"
+import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
 import { BACHE_MIN_SECONDS } from "@/lib/domain/baches"
 import { goalRangeForType } from "@/lib/domain/goal"
@@ -1437,10 +1437,14 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
     }
 
     await setTaskLastSyncedAt(taskId, new Date().toISOString())
+    // El sync mutó filas/stats: el cache de insumos derivados queda inválido.
+    invalidateTaskSheetDerivedCache(taskId)
 
     return summary
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
+    // El catch puede llegar tras inserts parciales: invalidar igual.
+    invalidateTaskSheetDerivedCache(taskId)
     try {
       await setTaskSyncError(taskId, message)
     } catch {
@@ -1533,11 +1537,14 @@ export type TaskSheetView = {
    */
   gapDetails: Map<string, Map<string, TaskGapDetail[]>>
   /**
-   * Ventanas de trabajo (task blocks) por (memberId, date), ordenadas por
-   * timestampStart. Se usan para reconstruir la timeline completa
-   * (trabajo + gaps) en la UI.
+   * Intensidad de trabajo por (memberId, date), precalculada en el server
+   * (0–100). Solo para las claves con cobertura/gaps — las mismas que el
+   * cliente consulta. Reemplaza embarcar `taskWindows` (una entrada por CADA
+   * fila de la planilla, todo el histórico): el payload deja de escalar con
+   * el volumen de la hoja y la hidratación deja de congelar la vista. Las
+   * ventanas de la timeline se traen bajo demanda vía getTaskWindowsForDates.
    */
-  taskWindows: Map<string, Map<string, TaskWindow[]>>
+  intensity: Map<string, Map<string, number>>
   /**
    * Células presentes en el roster COMPLETO de la tarea (sin filtro de rol).
    * El supervisor la usa para elegir qué célula mirar — default: la suya.
@@ -1655,6 +1662,79 @@ function buildTaskWindows(rows: TaskSheetRow[]): Map<string, Map<string, TaskWin
   return result
 }
 
+/**
+ * Intensidad por (memberId, date) SOLO para las claves que el cliente
+ * consulta: los días "done" con cobertura o gaps (las mismas claves del mapa
+ * de gaps). Sin claves extra, el payload no crece.
+ */
+function buildIntensityFromWindows(
+  windowsByMemberDate: Map<string, Map<string, TaskWindow[]>>,
+  stats: TaskDayStat[],
+): Map<string, Map<string, number>> {
+  const intensity = new Map<string, Map<string, number>>()
+  for (const stat of stats) {
+    if (stat.result !== "done") continue
+    if (!((stat.gapCount ?? 0) > 0 || (stat.coverageStart && stat.coverageEnd))) continue
+    const windows = windowsByMemberDate.get(stat.memberId)?.get(stat.date) ?? []
+    let byDate = intensity.get(stat.memberId)
+    if (!byDate) {
+      byDate = new Map()
+      intensity.set(stat.memberId, byDate)
+    }
+    byDate.set(stat.date, calcIntensity(windows, stat.totalGapSeconds ?? 0))
+  }
+  return intensity
+}
+
+// ---------------------------------------------------------------------------
+// Cache TTL de insumos pesados por tarea (solo proceso del server web)
+// ---------------------------------------------------------------------------
+
+/**
+ * La vista de planilla escanea TODAS las filas de la tarea (histórico) y
+ * recalcula gaps + busy index + ventanas en CADA request: con planillas
+ * grandes, cada click de pill/célula volvía a pagar segundos de query + CPU.
+ * El cache guarda los insumos derivados (stats crudos, gapDetails, intensidad)
+ * por tarea con TTL corto; el sync (in-process: botón manual + cron route)
+ * lo invalida explícitamente. El sync del worker corre en OTRO proceso — sus
+ * cambios se ven dentro del TTL (30 s de staleness acotado, aceptable en una
+ * vista de monitoreo).
+ */
+const SHEET_DERIVED_CACHE_TTL_MS = 30_000
+
+type SheetDerivedCacheEntry = {
+  at: number
+  stats: TaskDayStat[]
+  gapDetails: Map<string, Map<string, TaskGapDetail[]>>
+  intensity: Map<string, Map<string, number>>
+}
+
+const sheetDerivedCache = new Map<string, SheetDerivedCacheEntry>()
+
+/** Invalida el cache de insumos de una tarea (llamar tras mutar filas/stats). */
+export function invalidateTaskSheetDerivedCache(taskId: string): void {
+  sheetDerivedCache.delete(taskId)
+}
+
+async function getSheetDerivedCached(taskId: string, gapThresholdSeconds: number): Promise<SheetDerivedCacheEntry> {
+  const cached = sheetDerivedCache.get(taskId)
+  if (cached && Date.now() - cached.at < SHEET_DERIVED_CACHE_TTL_MS) return cached
+
+  const [links, allRows] = await Promise.all([listTaskSheetMembers(taskId), listAllSheetRows(taskId)])
+  const [stats, busyByMemberDate] = await Promise.all([
+    listStatsAllTime(taskId, links.map((link) => link.memberId)),
+    buildBusyIndex(allRows),
+  ])
+  const entry: SheetDerivedCacheEntry = {
+    at: Date.now(),
+    stats,
+    gapDetails: buildGapDetails(allRows, gapThresholdSeconds, busyByMemberDate),
+    intensity: buildIntensityFromWindows(buildTaskWindows(allRows), stats),
+  }
+  sheetDerivedCache.set(taskId, entry)
+  return entry
+}
+
 export async function getTaskSheetView(
   viewer: SheetViewer,
   taskId: string,
@@ -1714,6 +1794,48 @@ export async function getTaskSheetView(
     (a, b) => a.localeCompare(b, "es"),
   )
 
+  // Fast path unscoped (vista de tarea y /seguimiento): los insumos pesados
+  // (escaneo de todas las filas + gaps + busy index + intensidad) vienen del
+  // cache TTL; por request solo se reconstruyen los maps livianos.
+  if (options?.unscoped && !celula) {
+    const derived = await getSheetDerivedCached(taskId, task.gapThresholdSeconds)
+    const elapsed = new Map<string, Map<string, DayElapsed>>()
+    const gaps = new Map<string, Map<string, TaskDayStat>>()
+    for (const stat of derived.stats) {
+      if (stat.result === "done" && stat.rowsWithElapsed && stat.rowsWithElapsed > 0 && stat.avgElapsedSeconds != null) {
+        let byDate = elapsed.get(stat.memberId)
+        if (!byDate) {
+          byDate = new Map()
+          elapsed.set(stat.memberId, byDate)
+        }
+        byDate.set(stat.date, {
+          avgElapsedSeconds: stat.avgElapsedSeconds,
+          minElapsedSeconds: stat.minElapsedSeconds ?? stat.avgElapsedSeconds,
+          maxElapsedSeconds: stat.maxElapsedSeconds ?? stat.avgElapsedSeconds,
+          rowsWithElapsed: stat.rowsWithElapsed,
+        })
+      }
+      if (stat.result === "done" && ((stat.gapCount ?? 0) > 0 || (stat.coverageStart && stat.coverageEnd))) {
+        let byDate = gaps.get(stat.memberId)
+        if (!byDate) {
+          byDate = new Map()
+          gaps.set(stat.memberId, byDate)
+        }
+        byDate.set(stat.date, stat)
+      }
+    }
+    return {
+      task,
+      members: viewMembers,
+      stats: statsToMatrix(derived.stats),
+      elapsed,
+      gaps,
+      gapDetails: derived.gapDetails,
+      intensity: derived.intensity,
+      celulas,
+    }
+  }
+
   const [stats, allRows] = await Promise.all([
     listStatsAllTime(taskId, viewMembers.map((member) => member.memberId)),
     listAllSheetRows(taskId),
@@ -1760,9 +1882,26 @@ export async function getTaskSheetView(
     elapsed,
     gaps,
     gapDetails: buildGapDetails(rowsForDetail, task.gapThresholdSeconds, busyByMemberDate),
-    taskWindows: buildTaskWindows(rowsForDetail),
+    intensity: buildIntensityFromWindows(buildTaskWindows(rowsForDetail), stats),
     celulas,
   }
+}
+
+/**
+ * Ventanas de trabajo de UN miembro en fechas concretas, para la timeline
+ * del detalle expandido (bajo demanda: el payload principal ya no embarca
+ * todas las ventanas del histórico). Fechas pequeñas (≤ un mes de días con
+ * cobertura), una query indexada por (task_id, date).
+ */
+export async function getTaskWindowsForDates(
+  taskId: string,
+  memberId: string,
+  dates: string[],
+): Promise<Map<string, TaskWindow[]>> {
+  if (dates.length === 0) return new Map()
+  const rows = await listSheetRowsByDates(taskId, dates)
+  const windowsByMemberDate = buildTaskWindows(rows.filter((row) => row.memberId === memberId))
+  return windowsByMemberDate.get(memberId) ?? new Map()
 }
 
 /**

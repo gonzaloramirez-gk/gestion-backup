@@ -398,7 +398,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
                   elapsed={sheetDetail.elapsed}
                   gaps={sheetDetail.gaps}
                   gapDetails={sheetDetail.gapDetails}
-                  taskWindows={sheetDetail.taskWindows}
+                  intensity={sheetDetail.intensity}
                   goalViews={[]}
                   readOnly
                   defaultCelula={celula}

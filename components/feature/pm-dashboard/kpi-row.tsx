@@ -5,9 +5,10 @@ import type { PmDashboardData } from "@/lib/services/pm-dashboard"
 
 type KpiRowProps = {
   kpis: PmDashboardData["kpis"]
-  /** Series para las sparklines de puntualidad/tareas (pm-ui-revamp). */
+  /** Series para las sparklines de puntualidad (pm-ui-revamp). */
   daily: PmDashboardData["ingresos"]["daily"]
-  tasksDaily: PmDashboardData["tasksDaily"]
+  /** Iniciativas del día `hasta` (Sheets + Supabase) — cuenta las activas. */
+  iniciativas: PmDashboardData["iniciativas"]
 }
 
 /** % a horario por día (solo días con primeros ingresos). */
@@ -22,10 +23,11 @@ function puntualidadSeries(daily: KpiRowProps["daily"]): number[] {
  * Sin iconos ni colores por-card: monocromo salvo los semánticos
  * (puntualidad verde / baches rojos — PM_SEMANTIC).
  */
-export function KpiRow({ kpis, daily, tasksDaily }: KpiRowProps) {
+export function KpiRow({ kpis, daily, iniciativas }: KpiRowProps) {
+  const iniciativasActivas = iniciativas.filter((i) => i.doneToday > 0).length
   const items = [
     { label: "Activos", value: String(kpis.activos), hint: "miembros", series: [] as number[] },
-    { label: "Presentes hoy", value: String(kpis.presentesHoy), hint: "marcaciones", series: [] as number[] },
+    { label: "Activos hoy", value: String(kpis.presentesHoy), hint: "marcaciones", series: [] as number[] },
     {
       label: "Puntualidad",
       value: kpis.puntualidadPct === null ? "—" : `${kpis.puntualidadPct}%`,
@@ -33,8 +35,7 @@ export function KpiRow({ kpis, daily, tasksDaily }: KpiRowProps) {
       series: puntualidadSeries(daily),
       color: PM_SEMANTIC.onTime,
     },
-    { label: "Asignadas", value: String(kpis.asignadas), hint: "período", series: tasksDaily.map((t) => t.assigned) },
-    { label: "Sin abrir", value: String(kpis.sinAbrir), hint: "período", series: tasksDaily.map((t) => t.unopened) },
+    { label: "Iniciativas", value: String(iniciativasActivas), hint: "activas hoy", series: [] as number[] },
     {
       label: "Baches",
       value: `${kpis.bachesMinutos} min`,
@@ -45,7 +46,7 @@ export function KpiRow({ kpis, daily, tasksDaily }: KpiRowProps) {
   ]
 
   return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
       {items.map((item) => (
         <Card key={item.label} size="sm">
           <CardContent>

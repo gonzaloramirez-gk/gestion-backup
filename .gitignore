@@ -49,3 +49,6 @@ next-env.d.ts
 .agents/
 .atl/
 skills-lock.json
+
+# dev-only seed (PM admin/admin)
+/scripts/seed-dev-pm.ts

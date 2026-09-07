@@ -19,7 +19,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { NativeSelect } from "@/components/ui/native-select"
 import { KpiRow } from "./kpi-row"
-import { GapsRankingCard, LateLoginsCard } from "./alert-cards"
+import { AusentesCard, GapsRankingCard, LateLoginsCard } from "./alert-cards"
 import {
   AccessGeoBlock,
   AccessHourBlock,
@@ -27,7 +27,6 @@ import {
   IngresosBlock,
   LogsBlock,
   PuntualidadTrendBlock,
-  TareasDiariasBlock,
 } from "./blocks"
 import type { PmDashboardData, PmFilters } from "@/lib/services/pm-dashboard"
 
@@ -108,22 +107,32 @@ export function PmDashboardView({ data, filters, celulas }: PmDashboardViewProps
       </BentoItem>
 
       <BentoItem>
-        <KpiRow kpis={data.kpis} daily={data.ingresos.daily} tasksDaily={data.tasksDaily} />
+        <KpiRow kpis={data.kpis} daily={data.ingresos.daily} iniciativas={data.iniciativas} />
       </BentoItem>
 
       <BentoItem>
-        {/* Zona roja en 2 columnas: logins tardíos + baches por iniciativa.
-            Stretch default: ambas cards quedan con la MISMA altura (la marca
-            la card más alta) y cada lista scrollea su propio contenido. */}
+        {/* Zona roja: logins tardíos + ausentes (sin sesión en la fecha).
+            Stretch default: ambas cards con la MISMA altura y scroll propio. */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <LateLoginsCard lateLogins={data.redZone.lateLogins} accessLogs={data.accessLogs} />
-          <GapsRankingCard insights={data.gapInsights} filters={filters} />
+          <AusentesCard ausentes={data.ausentes} />
         </div>
+      </BentoItem>
+
+      <BentoItem>
+        {/* Ranking de baches: general por defecto (top de los más grandes),
+            con selector para filtrar por iniciativa. */}
+        <GapsRankingCard
+          insights={data.gapInsights}
+          topBaches={data.topBaches}
+          iniciativas={data.iniciativas}
+          filters={filters}
+        />
       </BentoItem>
 
       {/* Acceso por ubicación: reemplaza a cambios de ubicación en la zona roja */}
       <BentoItem>
-        <AccessGeoBlock accessByGeo={data.accessByGeo} />
+        <AccessGeoBlock accessByGeo={data.accessByGeo} accessByGeoPeople={data.accessByGeoPeople} />
       </BentoItem>
 
       <BentoItem>
@@ -135,10 +144,7 @@ export function PmDashboardView({ data, filters, celulas }: PmDashboardViewProps
       </BentoItem>
 
       <BentoItem>
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          <PuntualidadTrendBlock ingresos={data.ingresos} />
-          <TareasDiariasBlock tasksDaily={data.tasksDaily} />
-        </div>
+        <PuntualidadTrendBlock ingresos={data.ingresos} />
       </BentoItem>
 
       <BentoItem>

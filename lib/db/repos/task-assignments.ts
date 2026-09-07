@@ -78,6 +78,46 @@ export async function assignMany(inputs: AssignmentInput[]): Promise<AssignManyR
   return { assigned, skipped, byPerson }
 }
 
+/** Assignment with bank + person + assigner details for the PM activity view. */
+export type AssignmentActivityRow = AssignmentWithDetails & {
+  /** Célula del supervisor que asignó (null si el usuario se borró). */
+  assignedByCelula: string | null
+}
+
+/**
+ * Asignaciones de un rango [desde, hasta] con banco + persona + asignante
+ * (para la vista "Actividad supervisores" del PM). Ordenadas por fecha,
+ * hora de creación y título — el service agrupa por día/supervisor.
+ */
+export async function listByRange(desde: string, hasta: string): Promise<AssignmentActivityRow[]> {
+  return query<AssignmentActivityRow>(
+    `SELECT a.id,
+            a.task_id AS taskId,
+            a.person_id AS personId,
+            a.assign_date AS assignDate,
+            a.assigned_by AS assignedBy,
+            a.link_snapshot AS linkSnapshot,
+            a.position AS position,
+            a.created_at AS createdAt,
+            b.title AS taskTitle,
+            b.link AS taskLink,
+            b.description AS taskDescription,
+            b.scope AS taskScope,
+            p.display_name AS personDisplayName,
+            p.canonical_name AS personName,
+            u.username AS assignedByUsername,
+            au.celula AS assignedByCelula
+     FROM task_assignments a
+     JOIN task_bank b ON b.id = a.task_id
+     JOIN people p ON p.id = a.person_id
+     LEFT JOIN users u ON u.id = a.assigned_by
+     LEFT JOIN users au ON au.id = a.assigned_by
+      WHERE a.assign_date >= ? AND a.assign_date <= ?
+      ORDER BY a.assign_date ASC, a.created_at ASC, b.title COLLATE NOCASE`,
+    [desde, hasta],
+  )
+}
+
 /** Every assignment for a date, with bank + person details (supervisor summary). */
 export async function listByDate(assignDate: string): Promise<AssignmentWithDetails[]> {
   const rows = await query<AssignmentWithDetails>(

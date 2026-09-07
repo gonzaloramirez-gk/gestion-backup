@@ -7,8 +7,9 @@
  */
 import { query, queryOne } from "@/lib/db/query"
 import { BACHE_MIN_SECONDS } from "@/lib/domain/baches"
-import { isISODate } from "@/lib/domain/date"
-import { gapBetweenRows, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
+import { eachDateInRange, isISODate } from "@/lib/domain/date"
+import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
+import { buildBusyIndex, buildGapDetails, gapBetweenRows, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
 
 export type BacheWindow = {
   /** Jornada (fecha de task_sheet_rows, wall-clock local). */
@@ -110,36 +111,31 @@ export async function getBacheWindowsCore(
   // aplica cuando es mayor.
   const thresholdSeconds = Math.max(Number(task?.threshold ?? 120), BACHE_MIN_SECONDS)
 
-  // Misma fuente que la card del dashboard: los stats POR JORNADA que persiste
-  // el sync (task_daily_stats, result='done'). Las ventanas (from→to, seconds)
-  // vienen de gap_windows_json, que el sync escribe junto al total — así la
-  // card y el modal leen exactamente los mismos gaps, con sus horarios.
-  const rows = await query<{
-    date: string
-    total_gap_seconds: number
-    gap_windows_json: string | null
-  }>(
-    `SELECT date, total_gap_seconds, gap_windows_json
-     FROM task_daily_stats
-     WHERE task_id = ? AND member_id = ? AND result = 'done'
-       AND total_gap_seconds > 0 AND date >= ? AND date <= ?
-     ORDER BY date DESC`,
-    [taskId, memberId, desde, hasta],
-  )
+  // Recompute desde las filas con la MISMA lógica que el sync (inter ≥ umbral
+  // + intra ≥ 15 min con ventanas solapadas mergeadas): no se leen las
+  // ventanas persistidas (gap_windows_json) porque quedan viejas hasta el
+  // próximo recompute del sync y mostraban los baches del lote sin merge.
+  const dates = eachDateInRange(desde, hasta)
+  const rows = (await listSheetRowsByDates(taskId, dates)).filter((row) => row.memberId === memberId)
+  const gapDetails = buildGapDetails(rows, thresholdSeconds, await buildBusyIndex(rows))
 
   const windows: BacheWindow[] = []
   let totalSeconds = 0
-  for (const row of rows) {
-    totalSeconds += Number(row.total_gap_seconds)
-    for (const gap of parseGapWindows(row.gap_windows_json)) {
-      windows.push({
-        date: row.date,
-        from: gap.from.slice(11, 16),
-        to: gap.to.slice(11, 16),
-        minutes: Math.round(gap.seconds / 60),
-      })
+  const byDate = gapDetails.get(memberId)
+  if (byDate) {
+    for (const [date, details] of byDate) {
+      for (const gap of details) {
+        windows.push({
+          date,
+          from: gap.from.slice(11, 16),
+          to: gap.to.slice(11, 16),
+          minutes: Math.round(gap.seconds / 60),
+        })
+        totalSeconds += gap.seconds
+      }
     }
   }
+  windows.sort((a, b) => b.date.localeCompare(a.date) || b.from.localeCompare(a.from))
 
   return {
     ok: true,
@@ -148,26 +144,5 @@ export async function getBacheWindowsCore(
       totalMinutes: Math.round(totalSeconds / 60),
       thresholdMinutes: Math.round(thresholdSeconds / 60),
     },
-  }
-}
-
-/** JSON de ventanas guardado por el sync: [{ from: ISO, to: ISO, seconds }]. */
-function parseGapWindows(json: string | null): Array<{ from: string; to: string; seconds: number }> {
-  if (!json) return []
-  try {
-    const parsed = JSON.parse(json) as unknown
-    if (!Array.isArray(parsed)) return []
-    return parsed
-      .filter(
-        (g): g is { from: string; to: string; seconds: number } =>
-          typeof g === "object" &&
-          g !== null &&
-          typeof (g as { from?: unknown }).from === "string" &&
-          typeof (g as { to?: unknown }).to === "string" &&
-          typeof (g as { seconds?: unknown }).seconds === "number",
-      )
-      .map((g) => ({ from: g.from, to: g.to, seconds: g.seconds }))
-  } catch {
-    return []
   }
 }

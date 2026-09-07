@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation"
 import { motion } from "motion/react"
 import type { LucideIcon } from "lucide-react"
 import {
+  ActivityIcon,
   ArrowUpRightIcon,
   BarChart3Icon,
   CalendarDaysIcon,
@@ -52,10 +53,12 @@ const NAV_ITEMS = [
 
 /** The PM account has a single purpose: read every supervisor's team. */
 const PM_NAV_ITEMS = [
-  { href: "/pm", label: "Supervisores", icon: UsersIcon, exact: true },
-  { href: "/tasks", label: "Iniciativas", icon: CheckSquareIcon },
+  { href: "/pm", label: "Dashboard", icon: LayoutDashboardIcon, exact: true },
+  { href: "/pm/actividad", label: "Actividad", icon: ActivityIcon },
+  // /pm/seguimiento es la vista ÚNICA de iniciativas del PM: ahí están TODAS
+  // (Sheets + plataforma) — /tasks queda fuera del nav del PM.
+  { href: "/pm/seguimiento", label: "Iniciativas", icon: CheckSquareIcon },
   { href: "/daily-tasks", label: "Tareas diarias", icon: ListChecksIcon },
-  { href: "/pm/seguimiento", label: "Seguimiento", icon: MessageSquareTextIcon },
   { href: "/pm/vacations", label: "Vacaciones", icon: LuggageIcon },
 ] as const
 

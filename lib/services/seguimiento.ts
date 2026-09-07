@@ -42,7 +42,7 @@ import type { UserRow } from "@/lib/db/schema"
 import { getPersonByCanonical, getPersonByEmail, getPersonById, listCelulas } from "@/lib/db/repos/people"
 import { listSupervisorsByCelula } from "@/lib/db/repos/users"
 import { SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage } from "@/lib/domain/baches"
-import { sendSlackGapAlert } from "@/lib/services/slack-notifications"
+import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets"
 import { getRpcPersonLink, getRpcPersonLinksMap } from "@/lib/db/repos/rpc-links"
 import { listMembers, listMembersGlobalWithPerson } from "@/lib/db/repos/members"
@@ -984,7 +984,7 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
             if (token && emails.length > 0) {
               const fromHHMM = new Date(gap.fromIso).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" })
               const toHHMM = new Date(gap.toIso).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" })
-              await sendSlackGapAlert(
+              await sendSlackDm(
                 token,
                 emails,
                 buildClosedBacheMessage(member.displayName, gap.seconds, member.currentInitiative?.name ?? `Seguimiento ${celula}`, fromHHMM, toHHMM, "inter"),

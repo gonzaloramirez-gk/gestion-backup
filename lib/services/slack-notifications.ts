@@ -194,13 +194,13 @@ async function postMessage(token: string, channel: string, text: string): Promis
 }
 
 /**
- * DM de Slack a VARIOS destinatarios resueltos por email (alertas de bache a
- * supervisores). Los emails NO son únicos a propósito: instancias de test
+ * DM de Slack a VARIOS destinatarios resueltos por email (alertas a
+ * supervisores/PM). Los emails NO son únicos a propósito: instancias de test
  * pueden compartir cuenta de Slack — se dedupea por SLACK USER ID resuelto,
- * así dos supervisores con el mismo email reciben UN solo DM. Cada fallo
+ * así dos personas con el mismo email reciben UN solo DM. Cada fallo
  * (lookup, post) se loguea y nunca lanza.
  */
-export async function sendSlackGapAlert(token: string, emails: string[], text: string): Promise<void> {
+export async function sendSlackDm(token: string, emails: string[], text: string): Promise<void> {
   const seenChannels = new Set<string>()
   const uniqueEmails = [...new Set(emails.map((e) => e.trim().toLowerCase()).filter((e) => e !== ""))]
   for (const email of uniqueEmails) {

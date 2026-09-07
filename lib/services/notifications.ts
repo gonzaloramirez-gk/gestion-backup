@@ -28,6 +28,7 @@ import {
   markAllRead as markAllReadRepo,
 } from "@/lib/db/repos/notifications"
 import { listRecentByPerson, hasEarlierLoginToday } from "@/lib/db/repos/login-logs"
+import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { getNotificationPrefs, isTypeEnabled } from "@/lib/db/repos/notification-prefs"
 import { toArgTime, utcMinutesOfDay } from "@/lib/domain/date"
 import { LOCATION_HISTORY_WINDOW, isLocationChange, previousLocations } from "@/lib/domain/location"
@@ -273,8 +274,8 @@ export async function notifyVacationRejected(input: VacationSignalInput): Promis
 // Detectores de señales de login (best-effort — jamás bloquean el login)
 // ---------------------------------------------------------------------------
 
-/** Umbral de "login tardío": 12:25 UTC = 09:25 ART (Argentina sin DST). */
-export const LATE_LOGIN_THRESHOLD = { hour: 12, minute: 25 } as const
+/** Umbral de "login tardío": 12:30 UTC = 09:30 ART (Argentina sin DST). */
+export const LATE_LOGIN_THRESHOLD = { hour: 12, minute: 30 } as const
 
 /**
  * Corte de notificación de login tardío: 12:00 ART = 15:00 UTC. Después de
@@ -285,7 +286,7 @@ export const LATE_LOGIN_CUTOFF_MINUTES_UTC = 15 * 60
 
 /**
  * ¿Login "notificable" como tardío? Cierto solo si entra en la ventana
- * (09:25 ART, 12:00 ART): después del umbral de tardío PERO antes del corte
+ * (09:30 ART, 12:00 ART): después del umbral de tardío PERO antes del corte
  * del mediodía. Un login post-12:00 ART no genera notificación.
  */
 export function isLateLogin(iso: string): boolean {
@@ -299,6 +300,15 @@ export function isLateLogin(iso: string): boolean {
 
 /** Señales de seguridad org-wide: todos los supers + la PM (sin fila por user). */
 const ORG_WIDE_TARGETS: NotificationTarget[] = [{ role: "supervisor" }, { role: "pm" }]
+
+/**
+ * PMs que reciben el DM de Slack de login tardío (spec 2026-09): fijos, por
+ * email corporativo — el sistema los resuelve en Slack con users.lookupByEmail.
+ */
+const PM_SLACK_EMAILS: readonly string[] = [
+  "sofia.lopez@grupokelsoft.com",
+  "ignacio.valerio@grupokelsoft.com",
+]
 
 /**
  * Supervisores dueños de la célula de la persona, para las señales de login
@@ -381,6 +391,23 @@ export async function detectLoginSignals(input: LoginSignalsInput): Promise<void
           metadata: { displayName, hourART, method: input.matchMethod },
           targets: await scopedLoginTargets(input.personId),
         })
+        // DM de Slack a las PMs (spec 2026-09): quién ingresó tarde, de qué
+        // célula y a qué hora — siempre pasado el umbral de las 9:30 ART.
+        // Fire-and-forget como el resto de la detección.
+        const token = process.env.SLACK_BOT_TOKEN?.trim()
+        if (token) {
+          try {
+            const members = await listMembersGlobalWithPerson()
+            const celula = members.find((m) => m.personId === input.personId)?.celula ?? null
+            await sendSlackDm(
+              token,
+              [...PM_SLACK_EMAILS],
+              `${displayName} (${celula ?? "sin célula"}) ingresó tarde a las ${hourART}`,
+            )
+          } catch (error) {
+            console.error("[notifications] Slack late-login DM failed:", error)
+          }
+        }
       }
     }
 

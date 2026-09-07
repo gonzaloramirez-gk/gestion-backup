@@ -32,7 +32,7 @@ import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember
 import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
 import { BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage } from "@/lib/domain/baches"
-import { sendSlackGapAlert } from "@/lib/services/slack-notifications"
+import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, setTaskLastSyncedAt, setTaskSyncError } from "@/lib/db/repos/tasks"
 import { getMemberByPersonGlobal, listMembersGlobalWithPerson, type StoredMember } from "@/lib/db/repos/members"
@@ -795,6 +795,35 @@ export function computeSheetGaps(
   return dedupeGapSignals(signals)
 }
 
+/** "YYYY-MM-DD" + segundos del día → "YYYY-MM-DD HH:MM:SS". */
+function dayTimestampOf(date: string, seconds: number): string {
+  const clamped = Math.max(0, Math.floor(seconds))
+  const h = Math.floor(clamped / 3600) % 24
+  const m = Math.floor((clamped % 3600) / 60)
+  const s = clamped % 60
+  return `${date} ${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+}
+
+/**
+ * Merge de ventanas SOLAPADAS (misma persona/día): union de intervalos.
+ * Las filas de un MISMO lote comparten Timestamp_Init (1688/tag_dataset):
+ * sus ventanas intra-tarea se solapan casi por completo y son UNA pausa
+ * (11:01→11:20, 11:01→11:21, …), no N baches separados.
+ */
+function mergeOverlappingWindows(windows: Array<{ fromSec: number; toSec: number }>): Array<{ fromSec: number; toSec: number }> {
+  const sorted = [...windows].sort((a, b) => a.fromSec - b.fromSec)
+  const merged: Array<{ fromSec: number; toSec: number }> = []
+  for (const window of sorted) {
+    const last = merged[merged.length - 1]
+    if (last && window.fromSec <= last.toSec) {
+      last.toSec = Math.max(last.toSec, window.toSec)
+    } else {
+      merged.push({ fromSec: window.fromSec, toSec: window.toSec })
+    }
+  }
+  return merged
+}
+
 /**
  * Baches INTRA-tarea: la ventana Init→Finish de UNA fila cuya duración
  * efectiva supera 15 min (INTRA_TASK_BACHE_MIN_SECONDS, fijo para cualquier
@@ -811,27 +840,51 @@ export function computeIntraTaskGaps(
   busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
   extraCoverageByMemberDate: ReadonlyMap<string, ReadonlyArray<CoverageWindowSec>> = new Map(),
 ): SheetGapSignal[] {
-  const signals: SheetGapSignal[] = []
+  // Ventanas crudas por (member, date): se mergean los solapamientos ANTES
+  // del umbral — el mismo lote (mismo Timestamp_Init) es UNA pausa.
+  const byKey = new Map<string, Array<{ fromSec: number; toSec: number; from: string; to: string }>>()
   for (const row of allRows) {
     if (!row.timestampStart || !row.timestampEnd) continue
     const key = `${row.memberId}|${row.date}`
-    const seconds = effectiveGapSeconds(row.timestampStart, row.timestampEnd, busyByMemberDate.get(key))
-    if (Number.isNaN(seconds) || seconds < INTRA_TASK_BACHE_MIN_SECONDS) continue
-    if (extraCoverageByMemberDate.size > 0) {
-      const fromSec = secondsOfDay(row.timestampStart)
-      const toSec = secondsOfDay(row.timestampEnd)
-      const extraCoverage = extraCoverageByMemberDate.get(key)
-      if (
-        Number.isFinite(fromSec) &&
-        Number.isFinite(toSec) &&
-        extraCoverage &&
-        extraCoverage.length > 0 &&
-        isCoveredByWindows(fromSec, toSec, extraCoverage)
-      ) {
-        continue
-      }
+    let list = byKey.get(key)
+    if (!list) {
+      list = []
+      byKey.set(key, list)
     }
-    signals.push({ memberId: row.memberId, date: row.date, from: row.timestampStart, to: row.timestampEnd, seconds, kind: "intra" })
+    list.push({
+      fromSec: secondsOfDay(row.timestampStart),
+      toSec: secondsOfDay(row.timestampEnd),
+      from: row.timestampStart,
+      to: row.timestampEnd,
+    })
+  }
+
+  const signals: SheetGapSignal[] = []
+  for (const [key, windows] of byKey) {
+    const [memberId, date] = key.split("|")
+    const busy = busyByMemberDate.get(key)
+    const merged = mergeOverlappingWindows(windows)
+    for (const window of merged) {
+      const from = dayTimestampOf(date, window.fromSec)
+      const to = dayTimestampOf(date, window.toSec)
+      const seconds = effectiveGapSeconds(from, to, busy)
+      if (Number.isNaN(seconds) || seconds < INTRA_TASK_BACHE_MIN_SECONDS) continue
+      if (extraCoverageByMemberDate.size > 0) {
+        const fromSec = window.fromSec
+        const toSec = window.toSec
+        const extraCoverage = extraCoverageByMemberDate.get(key)
+        if (
+          Number.isFinite(fromSec) &&
+          Number.isFinite(toSec) &&
+          extraCoverage &&
+          extraCoverage.length > 0 &&
+          isCoveredByWindows(fromSec, toSec, extraCoverage)
+        ) {
+          continue
+        }
+      }
+      signals.push({ memberId, date, from, to, seconds, kind: "intra" })
+    }
   }
   return dedupeGapSignals(signals)
 }
@@ -909,7 +962,7 @@ export async function detectSheetGaps(
         const emails = supervisors.map((s) => s.slackEmail).filter((email): email is string => Boolean(email && email.trim()))
         if (token && emails.length > 0) {
           const name = member?.displayName ?? member?.name ?? "Miembro"
-          await sendSlackGapAlert(
+          await sendSlackDm(
             token,
             emails,
             buildClosedBacheMessage(name, signal.seconds, task.title, signal.from.slice(11, 16), signal.to.slice(11, 16), signal.kind),
@@ -1488,14 +1541,22 @@ export async function syncTaskSheet(
         // Baches INTRA-tarea (ventana de UNA fila ≥ 15 min efectivos, fijo
         // para cualquier iniciativa): con dos timestamps no se distingue
         // "tarea pesada" de "dejó la compu" — el piso alto hace la anomalía
-        // evidente. Almuerzo y reuniones se restan. En el sync NO se filtra
-        // por cobertura cross-fuente (paridad con los gaps entre tareas de
-        // este bloque: el filtro por fuente vive en los detectores).
+        // evidente. Almuerzo y reuniones se restan. Las ventanas SOLAPADAS
+        // del mismo lote (mismo Timestamp_Init) se mergean en una pausa.
+        // En el sync NO se filtra por cobertura cross-fuente (paridad con
+        // los gaps entre tareas de este bloque: el filtro por fuente vive en
+        // los detectores).
         const intraGaps: Array<{ from: string; to: string; seconds: number }> = []
-        for (const row of timed) {
-          const intraSec = effectiveGapSeconds(row.timestampStart!, row.timestampEnd!, busy)
+        for (const window of mergeOverlappingWindows(
+          timed
+            .filter((row) => row.timestampStart && row.timestampEnd)
+            .map((row) => ({ fromSec: secondsOfDay(row.timestampStart!), toSec: secondsOfDay(row.timestampEnd!) })),
+        )) {
+          const from = dayTimestampOf(k.split("|")[1], window.fromSec)
+          const to = dayTimestampOf(k.split("|")[1], window.toSec)
+          const intraSec = effectiveGapSeconds(from, to, busy)
           if (Number.isNaN(intraSec) || intraSec < INTRA_TASK_BACHE_MIN_SECONDS) continue
-          intraGaps.push({ from: row.timestampStart!, to: row.timestampEnd!, seconds: intraSec })
+          intraGaps.push({ from, to, seconds: intraSec })
         }
         const intraTotal = intraGaps.reduce((sum, gap) => sum + gap.seconds, 0)
         const intraMax = intraGaps.reduce((max, gap) => Math.max(max, gap.seconds), 0)
@@ -1768,7 +1829,7 @@ function statsToMatrix(stats: TaskDayStat[]): TaskSheetView["stats"] {
  * queda como ventana [fin de la anterior, inicio de la siguiente]. Se recorta a 5
  * por (miembro, día): la UI decide cuántos mostrar y el payload se mantiene liviano.
  */
-function buildGapDetails(
+export function buildGapDetails(
   rows: TaskSheetRow[],
   thresholdSeconds: number,
   busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
@@ -1812,12 +1873,20 @@ function buildGapDetails(
     }
     // Baches intra-tarea (ventana de UNA fila ≥ 15 min efectivos): mismos
     // cards + timeline que los gaps entre tareas — es la contraparte
-    // view-time de los intra del sync (ver syncTaskSheet).
-    for (const row of group) {
-      if (!row.timestampStart || !row.timestampEnd) continue
-      const seconds = effectiveGapSeconds(row.timestampStart, row.timestampEnd, busy)
+    // view-time de los intra del sync (ver syncTaskSheet). Las ventanas
+    // SOLAPADAS del mismo lote (mismo Timestamp_Init) se mergean en una.
+    const intraWindows = group
+      .filter((row) => row.timestampStart && row.timestampEnd)
+      .map((row) => ({
+        fromSec: secondsOfDay(row.timestampStart!),
+        toSec: secondsOfDay(row.timestampEnd!),
+      }))
+    for (const window of mergeOverlappingWindows(intraWindows)) {
+      const from = dayTimestampOf(group[0].date, window.fromSec)
+      const to = dayTimestampOf(group[0].date, window.toSec)
+      const seconds = effectiveGapSeconds(from, to, busy)
       if (Number.isNaN(seconds) || seconds < INTRA_TASK_BACHE_MIN_SECONDS) continue
-      gaps.push({ from: row.timestampStart, to: row.timestampEnd, seconds })
+      gaps.push({ from, to, seconds })
     }
     // Dedupe por ventana: una copia duplicada del origen con la MISMA
     // (from, to) jamás pinta dos cards/timelines iguales.

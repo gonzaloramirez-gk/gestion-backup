@@ -156,9 +156,13 @@ async function seedMainFixture(): Promise<void> {
   await seedPerson(db, "ana.gomez", "Ana Gomez")
   await seedPerson(db, "pedro.lopez", "Pedro Lopez")
   await seedPerson(db, "luis.rey", "Luis Rey")
+  await seedPerson(db, "carlos.gomez", "Carlos Gomez")
+  await seedPerson(db, "dario.gomez", "Dario Gomez")
   await seedMember(db, "member-juan", "user-m6", "juan.perez", "Juan Perez")
   await seedMember(db, "member-ana", "user-m6", "ana.gomez", "Ana Gomez")
   await seedMember(db, "member-pedro", "user-m9", "pedro.lopez", "Pedro Lopez")
+  await seedMember(db, "member-carlos", "user-m6", "carlos.gomez", "Carlos Gomez")
+  await seedMember(db, "member-dario", "user-m6", "dario.gomez", "Dario Gomez")
   await seedMember(db, "member-recess", "user-m6", null, "En Receso", "recess")
 
   // Logins del 12/08 (jornada ART 2026-08-12): juan entra 10:00 ART y
@@ -175,6 +179,9 @@ async function seedMainFixture(): Promise<void> {
   await seedAttendance(db, "user-m6", "member-juan", "2026-08-12")
   await seedAttendance(db, "user-m6", "member-ana", "2026-08-12")
   await seedAttendance(db, "user-m9", "member-pedro", "2026-08-12")
+  // Carlos: marcó asistencia (entró por /asistencias) aunque no haya login
+  // OAuth → NO es ausente. Dario: sin login y sin marcación → ausente.
+  await seedAttendance(db, "user-m6", "member-carlos", "2026-08-12")
 
   await seedTask(db, "task-a", "Tarea A", { sheetUrl: "https://docs.google.com/spreadsheets/d/aaa" })
   await seedTask(db, "task-b", "Tarea B", { createdBy: "user-m9", sheetUrl: null })
@@ -376,16 +383,22 @@ describe("M6 — baches por iniciativa", () => {
       ],
     )
 
-    // Iniciativas: ambas tasks con planilla, con done por día y la célula
-    // real del creador (user-m6 → M6).
-    const iniciativas = new Map(data.iniciativas.map((i) => [i.taskId, i]))
-    assert.equal(iniciativas.get("task-m6")?.celula, "M6")
-    assert.equal(iniciativas.get("task-zero")?.celula, "M6")
-    assert.deepEqual(iniciativas.get("task-m6")?.doneByDay, [
-      { date: "2026-08-11", done: 10 },
-      { date: "2026-08-12", done: 8 },
-    ])
-    assert.deepEqual(iniciativas.get("task-zero")?.doneByDay, [{ date: "2026-08-12", done: 2 }])
+    // Iniciativas: ambas tasks con planilla, con el done de la fecha `hasta`
+    // (08-12) y la célula real del creador (user-m6 → M6).
+    const iniciativas = new Map(data.iniciativas.map((i) => [i.key, i]))
+    assert.equal(iniciativas.get("sheets:task-m6")?.celula, "M6")
+    assert.equal(iniciativas.get("sheets:task-zero")?.celula, "M6")
+    assert.deepEqual(iniciativas.get("sheets:task-m6")?.doneToday, 8)
+    assert.deepEqual(iniciativas.get("sheets:task-zero")?.doneToday, 2)
+
+    // Top de baches general: desc por tamaño con persona + iniciativa.
+    assert.deepEqual(
+      data.topBaches.map((b) => ({ personName: b.personName, taskId: b.taskId, minutes: b.minutes, date: b.date })),
+      [
+        { personName: "Juan Perez", taskId: "task-m6", minutes: 50, date: "2026-08-11" },
+        { personName: "Juan Perez", taskId: "task-m6", minutes: 40, date: "2026-08-12" },
+      ],
+    )
   })
 })
 
@@ -398,19 +411,19 @@ describe("KPIs, logs de acceso y buckets", () => {
     await seedMainFixture()
     const data = await getPmDashboard(filters())
 
-    // KPIs: 3 activos (recess no), 3 presentes, 4 asignadas, 2 sin abrir,
+    // KPIs: 5 activos (recess no), 4 presentes (carlos marcó asistencia),
     // baches del período = 2400s/60 = 40 min, puntualidad 1/4 = 25%.
     assert.deepEqual(data.kpis, {
-      activos: 3,
-      presentesHoy: 3,
+      activos: 5,
+      presentesHoy: 4,
       puntualidadPct: 25,
-      asignadas: 4,
-      sinAbrir: 2,
       bachesMinutos: 40,
     })
 
-    // Tareas diarias: 08-12 con 4 asignadas, 2 abiertas, 2 sin abrir.
-    assert.deepEqual(data.tasksDaily, [{ date: "2026-08-12", assigned: 4, opened: 2, unopened: 2 }])
+    // Ausentes: dario no tiene login NI marcación el 12/08 → ausente. Carlos marcó
+    // asistencia (aunque no tenga login OAuth) → NO figura. luis.rey no tiene
+    // member → no entra al roster. Las cuentas de test hardcodeadas se excluyen.
+    assert.deepEqual(data.ausentes, [{ personName: "Dario Gomez", celula: "M6" }])
 
     // Ingresos por célula: M6 50% (1 de 2 tarde), M9 100%, Sin célula 100%.
     const byCelula = new Map(data.ingresos.byCelula.map((c) => [c.celula, c.latePct]))
@@ -433,14 +446,21 @@ describe("KPIs, logs de acceso y buckets", () => {
     assert.equal(luis.personName, "Luis Rey")
     assert.equal(luis.matched, true)
 
-    // Iniciativas: task-a (con baches) y task-zero (sin baches), con la
-    // célula real del creador (M6).
-    const iniciativas = new Map(data.iniciativas.map((i) => [i.taskId, i]))
-    assert.equal(iniciativas.get("task-a")?.celula, "M6")
-    assert.equal(iniciativas.get("task-zero")?.celula, "M6")
-    assert.deepEqual(iniciativas.get("task-a")?.doneByDay, [{ date: "2026-08-12", done: 8 }])
-    assert.deepEqual(iniciativas.get("task-zero")?.doneByDay, [{ date: "2026-08-12", done: 2 }])
-    assert.ok(!iniciativas.has("task-b")) // sin planilla → no es iniciativa
+    // Iniciativas del día 08-12: task-a (8 done) y task-zero (2 done), con la
+    // célula real del creador (M6). Sin deliveries Supabase en el fixture.
+    const iniciativas = new Map(data.iniciativas.map((i) => [i.key, i]))
+    assert.equal(iniciativas.get("sheets:task-a")?.celula, "M6")
+    assert.equal(iniciativas.get("sheets:task-zero")?.celula, "M6")
+    assert.deepEqual(iniciativas.get("sheets:task-a")?.doneToday, 8)
+    assert.deepEqual(iniciativas.get("sheets:task-zero")?.doneToday, 2)
+    assert.ok(!iniciativas.has("sheets:task-b")) // sin planilla → no es iniciativa
+
+    // Top de baches más grandes (ranking general): el período es 08-12 → solo
+// la jornada 08-12 (40 min), con persona + iniciativa.
+    assert.deepEqual(
+      data.topBaches.map((b) => ({ personName: b.personName, taskId: b.taskId, minutes: b.minutes, date: b.date })),
+      [{ personName: "Juan Perez", taskId: "task-a", minutes: 40, date: "2026-08-12" }],
+    )
   })
 
   it("filtro por célula M9: todos los bloques reflejan solo M9", async () => {
@@ -456,12 +476,66 @@ describe("KPIs, logs de acceso y buckets", () => {
     assert.equal(data.kpis.activos, 1)
     assert.equal(data.kpis.presentesHoy, 1)
     assert.equal(data.kpis.puntualidadPct, 0)
-    assert.equal(data.kpis.asignadas, 1)
-    assert.equal(data.kpis.sinAbrir, 0)
     assert.equal(data.kpis.bachesMinutos, 0)
-    assert.deepEqual(data.tasksDaily, [{ date: "2026-08-12", assigned: 1, opened: 1, unopened: 0 }])
     assert.deepEqual(data.accessLogs.map((g) => g.personId), ["pedro.lopez"])
     assert.deepEqual(data.ingresos.byCelula, [{ celula: "M9", latePct: 100 }])
+    // Ausentes M9: pedro ingresó → nadie ausente en M9.
+    assert.deepEqual(data.ausentes, [])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Baches de Supabase en el ranking del PM (spec 2026-09)
+// ---------------------------------------------------------------------------
+
+async function seedDelivery(
+  db: Client,
+  schemaId: string,
+  eventId: number,
+  rpcUsername: string,
+  rpcFullName: string | null,
+  submittedAt: string,
+  artDate: string,
+  durationSeconds: number,
+): Promise<void> {
+  // FK: schema_id → initiatives(schema_id): catalogar la iniciativa primero.
+  const now = new Date().toISOString()
+  await db.execute({
+    sql: "INSERT OR IGNORE INTO initiatives (schema_id, name, team_owner, bu, track, created_at, updated_at) VALUES (?, ?, NULL, NULL, NULL, ?, ?)",
+    args: [schemaId, schemaId, now, now],
+  })
+  await db.execute({
+    sql: `INSERT INTO initiative_deliveries
+          (schema_id, event_id, task_id, rpc_user_id, rpc_username, rpc_full_name, task_type, submitted_at, art_date, duration_seconds, attempt_number, team_owner, bu, track, activity)
+          VALUES (?, ?, ?, NULL, ?, ?, NULL, ?, ?, ?, 1, NULL, NULL, NULL, NULL)`,
+    // task_id DISTINTO por entrega: dedupeDeliveries colapsa por (schema, task).
+    args: [schemaId, eventId, `task-${schemaId}-${eventId}`, rpcUsername, rpcFullName, submittedAt, artDate, durationSeconds],
+  })
+}
+
+describe("Baches de Supabase en el ranking", () => {
+  it("entregas con hueco ≥ 10 min → insight de la iniciativa + topBaches", async () => {
+    await seedUser(db, "user-m6", "m6", "M6")
+    await seedPerson(db, "juan.perez", "Juan Perez")
+    await seedMember(db, "member-juan", "user-m6", "juan.perez", "Juan Perez")
+    // 07:00→07:02 y 07:20→07:22 ART (10:00/10:20 UTC): hueco de 18 min.
+    await seedDelivery(db, "sch-plataforma", 1, "juan.perez", "Juan Perez", "2026-08-12T10:00:00.000Z", "2026-08-12", 120)
+    await seedDelivery(db, "sch-plataforma", 2, "juan.perez", "Juan Perez", "2026-08-12T10:20:00.000Z", "2026-08-12", 120)
+
+    const data = await getPmDashboard(filters())
+
+    const insight = data.gapInsights.find((g) => g.taskId === "supabase:sch-plataforma")
+    assert.ok(insight, "debe existir el insight de la iniciativa Supabase")
+    assert.equal(insight.title, "sch-plataforma") // sin catálogo → fallback al schema
+    assert.equal(insight.totalMinutes, 18)
+    assert.deepEqual(
+      insight.leaders.map((l) => ({ personName: l.personName, minutes: l.minutes, bacheDays: l.bacheDays })),
+      [{ personName: "Juan Perez", minutes: 18, bacheDays: 1 }],
+    )
+    // El ranking general lo fusiona con sheets.
+    assert.ok(
+      data.topBaches.some((b) => b.taskId === "supabase:sch-plataforma" && b.personName === "Juan Perez" && b.minutes === 18),
+    )
   })
 })
 

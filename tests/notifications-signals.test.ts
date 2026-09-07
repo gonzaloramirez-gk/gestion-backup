@@ -87,10 +87,10 @@ async function seedPersonAndLogs(ips: string[], locations: Array<string | null>)
 }
 
 describe("detectLoginSignals — late-login / unmatched / ip-change", () => {
-  it("isLateLogin: 12:30 UTC → true; 11:00 UTC → false; 12:25 UTC → false; post-mediodía ART → false", () => {
-    assert.equal(isLateLogin("2026-08-12T12:30:00.000Z"), true)
+  it("isLateLogin: 12:31 UTC → true; 11:00 UTC → false; 12:30 UTC → false; post-mediodía ART → false", () => {
+    assert.equal(isLateLogin("2026-08-12T12:31:00.000Z"), true)
     assert.equal(isLateLogin("2026-08-12T11:00:00.000Z"), false)
-    assert.equal(isLateLogin("2026-08-12T12:25:00.000Z"), false)
+    assert.equal(isLateLogin("2026-08-12T12:30:00.000Z"), false)
     // Corte: 12:00 ART = 15:00 UTC. Dentro de la ventana (11:00 ART) → sí.
     assert.equal(isLateLogin("2026-08-12T14:00:00.000Z"), true)
     // A partir del mediodía ART no notifica, sin importar cuán tarde.
@@ -98,9 +98,9 @@ describe("detectLoginSignals — late-login / unmatched / ip-change", () => {
     assert.equal(isLateLogin("2026-08-12T16:00:00.000Z"), false)
   })
 
-  it("login después del umbral (12:30 UTC) → notif late-login a supers y PM", async () => {
+  it("login después del umbral (12:31 UTC) → notif late-login a supers y PM", async () => {
     await seedPersonAndLogs(["1.1.1.1"], [null])
-    await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T12:30:00.000Z", ip: "1.1.1.1" }))
+    await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T12:31:00.000Z", ip: "1.1.1.1" }))
 
     const all = await allNotifications()
     assert.equal(all.length, 2)
@@ -124,7 +124,7 @@ describe("detectLoginSignals — late-login / unmatched / ip-change", () => {
       sql: "INSERT INTO members (id, user_id, person_id, name, role, display_color, status, joined_at, notes, checkin_freq_days, last_checkin_at, next_checkin_at) VALUES (?, ?, ?, ?, '', '#0a84ff', 'active', ?, NULL, 30, NULL, ?)",
       args: ["member-1", "user-m6", "juan.perez", "Juan Perez", "2026-01-01", "2026-01-01"],
     })
-    await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T12:30:00.000Z", ip: "1.1.1.1" }))
+    await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T12:31:00.000Z", ip: "1.1.1.1" }))
 
     const all = await allNotifications()
     assert.equal(all.length, 2)
@@ -171,7 +171,7 @@ describe("detectLoginSignals — late-login / unmatched / ip-change", () => {
   it("flag apagado → detectLoginSignals no escribe nada", async () => {
     await seedPersonAndLogs(["1.1.1.1"], [null])
     await withFlag("false", async () => {
-      await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T12:30:00.000Z", ip: "2.2.2.2" }))
+      await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T12:31:00.000Z", ip: "2.2.2.2" }))
     })
     assert.equal(await countNotifications(), 0)
   })
@@ -187,9 +187,9 @@ describe("detectLoginSignals — late-login / unmatched / ip-change", () => {
       userAgent: "test",
       matched: true,
     })
-    // Re-ingreso a las 09:30 ART (12:30 UTC): cae como tardío, pero ya hay
+    // Re-ingreso a las 09:31 ART (12:31 UTC): cae como tardío, pero ya hay
     // un login previo en la jornada → NO debe notificar.
-    await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T12:30:00.000Z", ip: "1.1.1.1", logId: prevLog.id + "-re" }))
+    await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T12:31:00.000Z", ip: "1.1.1.1", logId: prevLog.id + "-re" }))
 
     const all = await allNotifications()
     assert.equal(all.filter((n) => n.type === "late-login").length, 0)
@@ -199,7 +199,7 @@ describe("detectLoginSignals — late-login / unmatched / ip-change", () => {
     // seedPersonAndLogs crea la persona y logs en DÍAS PASADOS (10-08, 09-08...),
     // así que hoy (12/08) no hay login previo → el primer ingreso tardío notifica.
     await seedPersonAndLogs([], [])
-    await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T12:30:00.000Z", ip: "1.1.1.1" }))
+    await detectLoginSignals(loginSignals({ loginAt: "2026-08-12T12:31:00.000Z", ip: "1.1.1.1" }))
     assert.equal((await allNotifications()).filter((n) => n.type === "late-login").length, 2)
   })
 })

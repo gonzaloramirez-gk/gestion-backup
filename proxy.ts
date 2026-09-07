@@ -5,6 +5,13 @@ import { getAppUrl } from "@/lib/app-url"
 /**
  * Proxy gates:
  *
+ * - Dispositivos: teléfonos y tablets están BLOQUEADOS en toda la web
+ *   (spec 2026-09). Un request con User-Agent móvil/tablet (o el Client Hint
+ *   sec-ch-ua-mobile) se redirige a /dispositivo-no-soportado ANTES que
+ *   cualquier otro gate — incluidos login y OAuth, para que no se pueda
+ *   entrar desde el celu. Límite honesto: iPadOS en modo escritorio se
+ *   presenta como Mac y no es detectable desde el server.
+ *
  * - Person area (/mis-tareas): the login page is public; every other
  *   /mis-tareas/* path requires the person_session cookie (Google OAuth).
  *   The real session validity (09:00 ART expiry) is enforced lazily by
@@ -17,10 +24,35 @@ import { getAppUrl } from "@/lib/app-url"
  *   redirect would break the API contract (the route returns 200 JSON).
  * - Supervisor area: unchanged — session cookie or /login.
  */
+
+/**
+ * Móvil o tablet según User-Agent + Client Hints de Chromium. Cubre iPhone,
+ * Android (teléfonos y las tablets que declaran "Android"/"Tablet"), iPad
+ * clásico, Kindle/Silk y Opera Mini. sec-ch-ua-mobile lo mandan los Chromium
+ * modernos (incluido Chrome de Android/iOS).
+ */
+export function isMobileOrTabletDevice(userAgent: string, secChUaMobile: string | null): boolean {
+  if (secChUaMobile === "?1") return true
+  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet|Silk|Kindle|PlayBook|BB10/i.test(userAgent)
+}
+
+function isMobileOrTablet(request: NextRequest): boolean {
+  return isMobileOrTabletDevice(request.headers.get("user-agent") ?? "", request.headers.get("sec-ch-ua-mobile"))
+}
+
 export function proxy(request: NextRequest) {
+  const pathname = request.nextUrl.pathname
+
+  // Página del bloqueo: pública y exenta del propio bloqueo (sin loop).
+  if (pathname === "/dispositivo-no-soportado") {
+    return NextResponse.next()
+  }
+  if (isMobileOrTablet(request)) {
+    return NextResponse.redirect(new URL("/dispositivo-no-soportado", getAppUrl() ?? request.url))
+  }
+
   const session = request.cookies.get("session")?.value
   const personSession = request.cookies.get("person_session")?.value
-  const pathname = request.nextUrl.pathname
   const isLogin = pathname === "/login"
   // Cron endpoints authenticate via CRON_SECRET header (the route itself
   // returns 401 when it's missing/wrong), not via session cookie.

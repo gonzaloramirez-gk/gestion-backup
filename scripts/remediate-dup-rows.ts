@@ -59,7 +59,7 @@ async function main(): Promise<void> {
     [targetDate],
   )
 
-  if (groups.length === 0) {
+  if (groups.length === 0 && !RECOMPUTE_ONLY) {
     console.log(`[remediate] ${targetDate}: sin grupos duplicados. Nada que hacer.`)
     process.exit(0)
   }
@@ -75,7 +75,8 @@ async function main(): Promise<void> {
   }
 
   // Modo recompute-only: sin borrar nada — recalcula todas las tareas con
-  // filas de la fecha (para re-correr con un fix de cálculo).
+  // filas de la fecha (para re-correr con un fix de cálculo). No requiere
+  // que existan duplicados.
   if (RECOMPUTE_ONLY) {
     const tasksWithRows = await query<{ task_id: string }>(
       "SELECT DISTINCT task_id FROM task_sheet_rows WHERE date = ?",

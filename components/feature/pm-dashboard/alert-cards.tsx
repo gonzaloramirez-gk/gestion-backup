@@ -1,17 +1,24 @@
 import { useState } from "react"
-import { AlertTriangleIcon, TimerIcon } from "lucide-react"
+import { AlertTriangleIcon, TimerIcon, UserXIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { NativeSelect } from "@/components/ui/native-select"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { LONG_BACHE_MINUTES } from "@/lib/domain/baches"
-import type { GapInitiativeInsight, GapMemberLeader, PmDashboardData, PmFilters } from "@/lib/services/pm-dashboard"
+import type {
+  GapInitiativeInsight,
+  GapMemberLeader,
+  PmDashboardData,
+  PmFilters,
+  TopBacheRow,
+} from "@/lib/services/pm-dashboard"
 import { cn } from "@/lib/utils"
 import { PmChart } from "./mono-charts"
 import { AccessDayDialog, BachePersonDialog } from "./detail-dialogs"
 
-/** 09:25 ART — mismo umbral LATE_LOGIN_THRESHOLD que aplica el service. */
-const LATE_THRESHOLD_MINUTES = 9 * 60 + 25
+/** 09:30 ART — mismo umbral LATE_LOGIN_THRESHOLD que aplica el service. */
+const LATE_THRESHOLD_MINUTES = 9 * 60 + 30
 
 function minutesLate(time: string): number | null {
   const [hours, minutes] = time.split(":").map(Number)
@@ -121,7 +128,7 @@ export function LateLoginsCard({
         <BlockHeader
           icon={AlertTriangleIcon}
           title="Logins tardíos"
-          hint="Primer ingreso después de 09:25 ART"
+          hint="Primer ingreso después de 09:30 ART"
           count={lateLogins.length}
           tone="destructive"
         />
@@ -144,7 +151,7 @@ export function LateLoginsCard({
                             personName: row.personName ?? row.personId,
                           })
                         }
-                        className="flex w-full items-center gap-3 rounded-xl px-1 py-2.5 text-left transition-colors hover:bg-muted/50"
+                        className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-1 py-2.5 text-left transition-colors hover:bg-muted/50"
                       >
                         <span
                           className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground/70"
@@ -195,31 +202,93 @@ export function LateLoginsCard({
   )
 }
 
+/**
+ * Ausentes del día (spec 2026-09): personas del roster que NO ingresaron
+ * sesión en la fecha filtrada — sin click, solo el listado con su célula.
+ * A la derecha de los logins tardíos; misma altura/scroll.
+ */
+export function AusentesCard({ ausentes }: { ausentes: { personName: string; celula: string | null }[] }) {
+  return (
+    <Card className="flex h-[528px] flex-col overflow-hidden">
+      <BlockHeader
+        icon={UserXIcon}
+        title="Ausentes"
+        hint="Sin sesión ni marcación en la fecha"
+        count={ausentes.length}
+        tone="amber"
+      />
+      <CardContent className="flex min-h-0 flex-1 flex-col pt-0">
+        {ausentes.length === 0 ? (
+          <EmptyNote text="Todos ingresaron. Bien ahí." />
+        ) : (
+          <ScrollArea className="min-h-0 max-h-full flex-1">
+            <ul className="divide-y divide-foreground/5 pr-1">
+              {ausentes.map((row) => (
+                <li key={`${row.personName}-${row.celula ?? "sin"}`}>
+                  <div className="flex w-full items-center gap-3 rounded-xl px-1 py-2.5">
+                    <span
+                      className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground/70"
+                      aria-hidden
+                    >
+                      {initials(row.personName)}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium text-foreground">{row.personName}</span>
+                    </span>
+                    <CelulaBadge celula={row.celula} />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </ScrollArea>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 /** Segmentos del donut por persona: top 6 + "Otras" agrupando el resto. */
 const DONUT_TOP_PEOPLE = 6
-
 /**
- * M6 — Baches por iniciativa "para adentro": píldoras para elegir la
- * iniciativa, torta de tiempo inactivo por persona y métricas de jornadas
- * con bache / baches largos (≥ LONG_BACHE_MINUTES). Click en un segmento o
- * en una fila → respaldo: ventanas de bache de → hasta de esa persona.
+ * M6 — Ranking de baches rework (spec 2026-09):
+ *  - DEFAULT: "general" — top de los baches MÁS GRANDES sin filtrar por
+ *    iniciativa, mostrando persona + iniciativa del bache + minutos + fecha.
+ *  - Con el selector: el ranking "para adentro" de UNA iniciativa — torta de
+ *    tiempo inactivo por persona, métricas y top 10 personas (nombre y
+ *    célula), como estaba.
+ * Click en una fila/segmento → respaldo: ventanas de bache de esa persona.
  */
 export function GapsRankingCard({
   insights,
+  topBaches,
+  iniciativas,
   filters,
 }: {
   insights: GapInitiativeInsight[]
+  topBaches: TopBacheRow[]
+  /** TODAS las iniciativas (Sheets + Supabase) — el selector las lista todas,
+   * tengan o no baches grandes (spec 2026-09). */
+  iniciativas: PmDashboardData["iniciativas"]
   filters: PmFilters
 }) {
-  const [selectedIndex, setSelectedIndex] = useState(0)
+  const [selectedKey, setSelectedKey] = useState<string>("general")
   const [selectedLeader, setSelectedLeader] = useState<GapMemberLeader | null>(null)
-  const selected = insights[Math.min(selectedIndex, Math.max(insights.length - 1, 0))] ?? null
+  const [selectedBache, setSelectedBache] = useState<TopBacheRow | null>(null)
+
+  // Insight de la iniciativa seleccionada (si tiene baches): sheets usa el
+  // taskId crudo; supabase usa "supabase:<schemaId>" como key directa.
+  const selected = insights.find((insight) =>
+    selectedKey.startsWith("sheets:") ? insight.taskId === selectedKey.slice("sheets:".length) : insight.taskId === selectedKey,
+  ) ?? null
+
+  /** Una fila de ranking es clickeable SOLO si tiene memberId (sheets): las
+   * de Supabase no tienen ventanas de planilla — click no abre nada. */
+  const clickable = (memberId: string): boolean => memberId !== ""
 
   const { donutSegments, segmentLeaders } = (() => {
     if (!selected) return { donutSegments: [], segmentLeaders: [] as Array<GapMemberLeader | null> }
     const top = selected.leaders.slice(0, DONUT_TOP_PEOPLE)
     const rest = selected.leaders.slice(DONUT_TOP_PEOPLE)
-    // Pares (segmento, leader) filtrados JUNTOS para no desalinear índices.
     const pairs: Array<{ segment: { name: string; value: number }; leader: GapMemberLeader | null }> =
       top.map((leader) => ({ segment: { name: leader.personName, value: leader.minutes }, leader }))
     const restMinutes = rest.reduce((sum, leader) => sum + leader.minutes, 0)
@@ -232,46 +301,113 @@ export function GapsRankingCard({
   })()
 
   const topLeaders = selected?.leaders.slice(0, 10) ?? []
+  const dialogTarget = selectedBache && clickable(selectedBache.memberId)
+    ? {
+        personName: selectedBache.personName,
+        initiativeTitle: selectedBache.title,
+        taskId: selectedBache.taskId,
+        memberId: selectedBache.memberId,
+      }
+    : selectedLeader && selected && clickable(selectedLeader.memberId)
+      ? {
+          personName: selectedLeader.personName,
+          initiativeTitle: selected.title,
+          taskId: selected.taskId,
+          memberId: selectedLeader.memberId,
+        }
+      : null
 
   return (
     <>
       <Card className="flex h-[528px] flex-col overflow-hidden">
         <BlockHeader
           icon={TimerIcon}
-          title="Baches por iniciativa"
-          hint="Tiempo inactivo por persona"
-          count={insights.length}
+          title="Baches"
+          hint={
+            selected
+              ? `Tiempo inactivo por persona en ${selected.title}`
+              : "Top de los baches más grandes · todas las iniciativas"
+          }
+          count={selected ? insights.length : topBaches.length}
           tone="destructive"
         />
         <CardContent className="flex min-h-0 flex-1 flex-col gap-3 pt-0">
-          {insights.length === 0 || !selected ? (
+          {/* Selector: general (default) o una iniciativa — TODAS las
+              iniciativas (Sheets + Supabase), tengan o no baches. */}
+          <NativeSelect
+            aria-label="Filtrar baches por iniciativa"
+            value={selectedKey}
+            onChange={(event) => setSelectedKey(event.target.value)}
+            className="w-full"
+          >
+            <option value="general">Todas las iniciativas (ranking general)</option>
+            {iniciativas.map((ini) => (
+              <option key={ini.key} value={ini.key}>
+                {ini.title}
+              </option>
+            ))}
+          </NativeSelect>
+
+          {selectedKey === "general" ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <p className="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                Top 10 baches más grandes
+              </p>
+              {topBaches.length > 0 ? (
+                <ScrollArea className="min-h-0 max-h-full flex-1">
+                  <ul className="divide-y divide-foreground/5 pr-1">
+                    {topBaches.map((bache, rank) => (
+                      <li key={`${bache.memberId}-${bache.date}-${bache.taskId}`}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (clickable(bache.memberId)) setSelectedBache(bache)
+                          }}
+                          aria-disabled={!clickable(bache.memberId)}
+                          className={cn(
+                            "flex w-full items-center gap-3 rounded-lg px-1 py-1.5 text-left transition-colors",
+                            clickable(bache.memberId) ? "cursor-pointer hover:bg-muted/50" : "cursor-default",
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              "flex size-6 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold",
+                              rank === 0 ? "bg-destructive/10 text-destructive" : "bg-muted text-foreground/60",
+                            )}
+                            aria-hidden
+                          >
+                            {rank + 1}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-medium text-foreground">
+                              {bache.personName}
+                            </span>
+                            <span className="block truncate text-[11px] text-muted-foreground">
+                              {bache.title} · {bache.date}
+                            </span>
+                          </span>
+                          <CelulaBadge celula={bache.celula} />
+                          <span className="shrink-0 text-sm font-semibold tabular-nums text-destructive">
+                            {bache.minutes}′
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </ScrollArea>
+              ) : (
+                <EmptyNote text="Sin baches sobre el umbral." />
+              )}
+            </div>
+          ) : !selected ? (
             <EmptyNote text="Sin baches sobre el umbral." />
           ) : (
             <>
-              {/* Píldoras de iniciativa (top por minutos) */}
-              <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                {insights.map((insight, index) => (
-                  <button
-                    key={insight.taskId}
-                    type="button"
-                    onClick={() => setSelectedIndex(index)}
-                    className={cn(
-                      "shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-colors",
-                      index === selectedIndex
-                        ? "bg-foreground text-background"
-                        : "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground",
-                    )}
-                  >
-                    {insight.title.length > 24 ? `${insight.title.slice(0, 23)}…` : insight.title}
-                  </button>
-                ))}
-              </div>
-
               {/* Torta: tiempo inactivo por persona + métricas de la iniciativa */}
               {donutSegments.length === 0 ? (
                 <EmptyNote text="Sin tiempo inactivo registrado en esta iniciativa." />
               ) : (
-                <div className="grid min-h-[210px] grid-cols-1 items-center gap-4 sm:grid-cols-[200px_1fr]">
+                <div className="grid min-h-[210px] cursor-pointer grid-cols-1 items-center gap-4 sm:grid-cols-[200px_1fr]">
                   <PmChart
                     spec={{
                       kind: "donut",
@@ -314,8 +450,14 @@ export function GapsRankingCard({
                         <li key={leader.memberId}>
                           <button
                             type="button"
-                            onClick={() => setSelectedLeader(leader)}
-                            className="flex w-full items-center gap-3 rounded-lg px-1 py-1.5 text-left transition-colors hover:bg-muted/50"
+                            onClick={() => {
+                              if (clickable(leader.memberId)) setSelectedLeader(leader)
+                            }}
+                            aria-disabled={!clickable(leader.memberId)}
+                            className={cn(
+                              "flex w-full items-center gap-3 rounded-lg px-1 py-1.5 text-left transition-colors",
+                              clickable(leader.memberId) ? "cursor-pointer hover:bg-muted/50" : "cursor-default",
+                            )}
                           >
                             <span
                               className={cn(
@@ -356,14 +498,17 @@ export function GapsRankingCard({
       </Card>
 
       <BachePersonDialog
-        open={selectedLeader !== null}
+        open={dialogTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setSelectedLeader(null)
+          if (!open) {
+            setSelectedLeader(null)
+            setSelectedBache(null)
+          }
         }}
-        personName={selectedLeader?.personName ?? ""}
-        initiativeTitle={selected?.title ?? ""}
-        taskId={selected?.taskId ?? ""}
-        memberId={selectedLeader?.memberId ?? ""}
+        personName={dialogTarget?.personName ?? ""}
+        initiativeTitle={dialogTarget?.initiativeTitle ?? ""}
+        taskId={dialogTarget?.taskId ?? ""}
+        memberId={dialogTarget?.memberId ?? ""}
         desde={filters.desde}
         hasta={filters.hasta}
       />

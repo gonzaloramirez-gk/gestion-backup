@@ -9,7 +9,7 @@ import {
   SeguimientoFilters,
   SeguimientoRangeReport,
 } from "@/components/feature/seguimiento/seguimiento-view"
-import { InitiativePills, type PillEntry } from "@/components/feature/seguimiento/initiative-pills"
+import { InitiativePills, type InitiativePillGroup, type PillEntry } from "@/components/feature/seguimiento/initiative-pills"
 import { InitiativeActions } from "@/components/feature/seguimiento/initiative-actions"
 import {
   RegisterInitiativeForm,
@@ -390,6 +390,22 @@ export default async function SeguimientoPage({ searchParams }: Props) {
     name: entry.name,
     href: pillHref(entry.kind === "supabase" ? entry.schemaId : (entry.schemaId ?? entry.task.id)),
   }))
+  // Agrupadas por fuente, ALFABÉTICAS dentro de cada columna (spec 2026-09):
+  // "Planillas" (Sheets) y "Plataforma" (Supabase) en dos columnas.
+  const pillGroups: InitiativePillGroup[] = [
+    {
+      label: "Planillas",
+      entries: pillEntries
+        .filter((entry) => visible.find((v) => v.key === entry.key)?.kind === "sheets")
+        .sort((a, b) => a.name.localeCompare(b.name, "es")),
+    },
+    {
+      label: "Plataforma",
+      entries: pillEntries
+        .filter((entry) => visible.find((v) => v.key === entry.key)?.kind === "supabase")
+        .sort((a, b) => a.name.localeCompare(b.name, "es")),
+    },
+  ]
 
   // Un solo empty (sin iniciativas en absoluto): cero fetch de
   // reporte/KPIs/timelines en ese camino.
@@ -567,43 +583,50 @@ export default async function SeguimientoPage({ searchParams }: Props) {
             </Empty>
           ) : (
             <>
-              <InitiativePills entries={pillEntries} selectedKey={selectedKey} />
-              {dependentCelulas.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Célula">
-                  {dependentCelulas.map((c) => {
-                    const own = c === ownCelula
-                    const active = c === celula
-                    return (
-                      <Link
-                        key={c}
-                        href={celulaHref(c)}
-                        role="tab"
-                        aria-selected={active}
-                        className={`rounded-full px-3 py-1 text-sm transition-colors ${
-                          active
-                            ? "bg-foreground font-medium text-background"
-                            : own
-                              ? "bg-foreground/10 font-medium text-foreground hover:bg-foreground/15"
-                              : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10"
-                        }`}
-                      >
-                        {own ? `Mi célula (${c})` : c}
-                      </Link>
-                    )
-                  })}
-                </div>
-              ) : null}
+              <InitiativePills groups={pillGroups} selectedKey={selectedKey} />
             </>
           )}
         </div>
       </AppleCard>
 
       {/* Zona dinámica: la pill seleccionada despliega su detalle INLINE
-          (sin badge de fuente, sin second click). Barra de acciones de la
-          iniciativa sheets seleccionada: Editar + Archivar (corta el sync
-          del worker) con la MISMA lógica del listado. */}
+          (sin badge de fuente, sin second click). Las células dependientes
+          viven ACÁ — un nivel de jerarquía debajo de las pills — como
+          sección propia de la iniciativa seleccionada (spec 2026-09).
+          Barra de acciones de la iniciativa sheets seleccionada: Editar +
+          Archivar (corta el sync del worker) con la MISMA lógica del listado. */}
       {active && !showEmpty ? (
         <div className="space-y-4">
+          {dependentCelulas.length > 0 ? (
+            <div className="rounded-2xl border border-foreground/10 bg-card p-3">
+              <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                Células
+              </p>
+              <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Célula">
+                {dependentCelulas.map((c) => {
+                  const own = c === ownCelula
+                  const active = c === celula
+                  return (
+                    <Link
+                      key={c}
+                      href={celulaHref(c)}
+                      role="tab"
+                      aria-selected={active}
+                      className={`rounded-full px-3 py-1 text-sm transition-colors ${
+                        active
+                          ? "bg-foreground font-medium text-background"
+                          : own
+                            ? "bg-foreground/10 font-medium text-foreground hover:bg-foreground/15"
+                            : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10"
+                      }`}
+                    >
+                      {own ? `Mi célula (${c})` : c}
+                    </Link>
+                  )
+                })}
+              </div>
+            </div>
+          ) : null}
           {active.kind === "sheets" ? (
             active.task.sheetUrl ? (
               <>

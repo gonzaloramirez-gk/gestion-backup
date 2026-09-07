@@ -15,11 +15,16 @@
  */
 import { query, queryOne } from "@/lib/db/query"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { listDeliveriesByDate, listDeliveriesByRange } from "@/lib/db/repos/initiatives"
 import type { AccessLogEntry, AccessLogGroup } from "@/lib/db/repos/login-logs"
 import { LATE_LOGIN_THRESHOLD } from "@/lib/services/notifications"
+import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { celulaByPersonIndex } from "@/lib/services/daily-tasks"
 import { addDays, eachDateInRange, toArgHour, toArgTime, utcMinutesOfDay } from "@/lib/domain/date"
 import { LOCATION_HISTORY_WINDOW, isLocationChange, previousLocations } from "@/lib/domain/location"
+import { normalizeInitiativeName } from "@/lib/domain/seguimiento"
+import { buildDayTimeline } from "@/lib/domain/seguimiento"
+import { BACHE_MIN_SECONDS } from "@/lib/domain/baches"
 
 // ---------------------------------------------------------------------------
 // Contratos
@@ -99,10 +104,8 @@ export type PmDashboardData = {
     activos: number
     /** Marcas de asistencia en la fecha `hasta` (default hoy). */
     presentesHoy: number
-    /** % de primeros ingresos a horario (≤ 09:25 ART); null sin logins. */
+    /** % de primeros ingresos a horario (≤ 09:30 ART); null sin logins. */
     puntualidadPct: number | null
-    asignadas: number
-    sinAbrir: number
     /** SUM(total_gap_seconds) del período, en minutos (redondeado). */
     bachesMinutos: number
   }
@@ -111,12 +114,13 @@ export type PmDashboardData = {
     locationChanges: LocationChangeRow[]
     gaps: GapRow[]
   }
+  /** Personas del roster (matched) que NO ingresaron sesión en la fecha `hasta`. */
+  ausentes: { personName: string; celula: string | null }[]
   ingresos: {
     daily: { date: string; onTime: number; late: number }[]
     /** Por célula; null = bucket "Sin célula" (solo matcheados sin member). */
     byCelula: { celula: string | null; latePct: number }[]
   }
-  tasksDaily: { date: string; assigned: number; opened: number; unopened: number }[]
   /** Logs de acceso del período, solo matched=1 (el unmatched no sirve). */
   accessLogs: AccessLogGroup[]
   /** Distribución horaria ART de los accesos: SIEMPRE 24 buckets (0..23),
@@ -125,18 +129,41 @@ export type PmDashboardData = {
   /** Ranking de ubicaciones de acceso (desc por conteo, empate alfabético);
    * los accesos sin ubicación no figuran. */
   accessByGeo: { location: string; count: number }[]
-  iniciativas: { taskId: string; title: string; celula: string | null; doneByDay: { date: string; done: number }[] }[]
+  /** Personas ÚNICAS por ubicación (mismo orden que accessByGeo) — el modal
+   * del donut lista una sola vez a cada persona de la porción clickeada. */
+  accessByGeoPeople: { location: string; people: { personName: string; celula: string | null }[] }[]
+  /** Iniciativas (Sheets + Supabase, mergeadas por nombre normalizado) con
+   * las tareas realizadas SOLO en la fecha `hasta`. */
+  iniciativas: { key: string; title: string; celula: string | null; doneToday: number }[]
   /** Baches agrupados por (día, tarea, célula). */
   baches: { date: string; taskId: string; title: string; celula: string | null; gapSeconds: number }[]
   /** Analítica de baches por iniciativa: quiénes concentran el tiempo inactivo. */
   gapInsights: GapInitiativeInsight[]
+  /**
+   * Top de los baches MÁS GRANDES sin filtrar por iniciativa (spec 2026-09):
+   * persona + iniciativa del bache + minutos + fecha, desc por tamaño. Es la
+   * vista DEFAULT del ranking; el selector por iniciativa usa gapInsights.
+   */
+  topBaches: TopBacheRow[]
+}
+
+/** Un bache (jornada miembro-día dentro de una iniciativa) del ranking general. */
+export type TopBacheRow = {
+  memberId: string
+  personName: string
+  celula: string | null
+  taskId: string
+  title: string
+  /** Minutos sobre el umbral de esa jornada (redondeado). */
+  minutes: number
+  date: string
 }
 
 // ---------------------------------------------------------------------------
 // Umbrales
 // ---------------------------------------------------------------------------
 
-/** 09:25 ART = 12:25 UTC — fuente única importada del detector (D6). */
+/** 09:30 ART = 12:30 UTC — fuente única importada del detector (D6). */
 const LATE_MINUTES_UTC = LATE_LOGIN_THRESHOLD.hour * 60 + LATE_LOGIN_THRESHOLD.minute
 
 // ---------------------------------------------------------------------------
@@ -245,19 +272,6 @@ async function queryPresentesHoy(hasta: string, celula: string | null): Promise<
   return Number(row?.n ?? 0)
 }
 
-type AssignmentRow = { assignDate: string; personId: string; assignmentId: string; opens: number }
-
-async function queryAssignments(desde: string, hasta: string): Promise<AssignmentRow[]> {
-  return query<AssignmentRow>(
-    `SELECT a.assign_date AS assignDate, a.person_id AS personId, a.id AS assignmentId, COUNT(e.id) AS opens
-     FROM task_assignments a
-     LEFT JOIN task_open_events e ON e.assignment_id = a.id
-     WHERE a.assign_date >= ? AND a.assign_date <= ?
-     GROUP BY a.id`,
-    [desde, hasta],
-  )
-}
-
 type GapStatRow = {
   taskId: string
   date: string
@@ -316,16 +330,17 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
     return (celulaIndex[personId] ?? []).includes(celula)
   }
 
-  const [firstRows, windowRows, accessRows, activos, presentesHoy, assignmentRows, gapStats, roster] =
+  const [firstRows, windowRows, accessRows, activos, presentesHoy, gapStats, roster, deliveries, rangeDeliveries] =
     await Promise.all([
       queryFirstLogins(bounds),
       queryLocationWindow(),
       queryAccessRows(bounds),
       queryActivos(celula),
       queryPresentesHoy(hasta, celula),
-      queryAssignments(desde, hasta),
       queryGapStats(desde, hasta),
       listMembersGlobalWithPerson(),
+      listDeliveriesByDate(hasta),
+      listDeliveriesByRange(desde, hasta),
     ])
 
   // ---- M1 + puntualidad + ingresos (una sola pasada sobre firstRows) ----
@@ -408,6 +423,9 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
   const byAccessKey = new Map<string, AccessLogEntry[]>()
   const hourBuckets = new Array<number>(24).fill(0)
   const geoCounts = new Map<string, number>()
+  // Personas ÚNICAS por ubicación (para el modal del donut: una sola vez por
+  // persona, sin penalizar a las ubicaciones con un único registro).
+  const geoPeople = new Map<string, Map<string, string>>()
   for (const entry of accessRows) {
     if (!inFilter(entry.personId)) continue
     const key = entry.personId ?? `email:${entry.email.toLowerCase()}`
@@ -419,6 +437,16 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
     hourBuckets[toArgHour(new Date(entry.loggedInAt))] += 1
     if (entry.location) {
       geoCounts.set(entry.location, (geoCounts.get(entry.location) ?? 0) + 1)
+      if (entry.personId) {
+        let people = geoPeople.get(entry.location)
+        if (!people) {
+          people = new Map()
+          geoPeople.set(entry.location, people)
+        }
+        if (!people.has(entry.personId) && entry.personName) {
+          people.set(entry.personId, entry.personName)
+        }
+      }
     }
   }
   const accessLogs: AccessLogGroup[] = [...byAccessKey.values()].map((entries) => {
@@ -439,24 +467,75 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
   const accessByGeo = [...geoCounts.entries()]
     .map(([location, count]) => ({ location, count }))
     .sort((a, b) => b.count - a.count || a.location.localeCompare(b.location, "es"))
+  const accessByGeoPeople = [...geoPeople.entries()]
+    .map(([location, people]) => ({
+      location,
+      people: [...people.entries()]
+        .map(([personId, personName]) => ({ personName, celula: celulaOf(personId) }))
+        .sort((a, b) => a.personName.localeCompare(b.personName, "es")),
+    }))
+    .sort((a, b) => a.location.localeCompare(b.location, "es"))
 
-  // ---- Asignaciones (tareas diarias + KPIs) ----
-  const byAssignDate = new Map<string, { assigned: number; opened: number }>()
-  let asignadas = 0
-  let sinAbrir = 0
-  for (const row of assignmentRows) {
-    if (!inFilter(row.personId)) continue
-    const day = byAssignDate.get(row.assignDate) ?? { assigned: 0, opened: 0 }
-    day.assigned += 1
-    if (Number(row.opens) > 0) day.opened += 1
-    else sinAbrir += 1
-    asignadas += 1
-    byAssignDate.set(row.assignDate, day)
+  // ---- Ausentes: personas del roster (matched) SIN acceso en la fecha `hasta` ----
+  // La jornada acá corta a las 08:00 ART (offset −11h), NO a las 09:00 como el
+  // resto del sistema: quien ingresó 8:52/8:55 YA está presente ese día y no
+  // debe figurar como ausente (spec 2026-09: "considerar a partir de las 8am").
+  const artDayOfIso = (iso: string): string => new Date(new Date(iso).getTime() - 11 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const accessedOnHasta = new Set<string>()
+  for (const entry of accessRows) {
+    if (!entry.personId) continue
+    if (artDayOfIso(entry.loggedInAt) === hasta) accessedOnHasta.add(entry.personId)
   }
-  const tasksDaily = eachDateInRange(desde, hasta).map((date) => {
-    const day = byAssignDate.get(date) ?? { assigned: 0, opened: 0 }
-    return { date, assigned: day.assigned, opened: day.opened, unopened: day.assigned - day.opened }
-  })
+  // Además del login, la MARCACIÓN de asistencia cuenta como "presente": hay
+  // gente que entra (marca asistencia) sin pasar por el login OAuth de la
+  // app — sin esto, Ana Videla / Juan Revay figuraban ausentes con su
+  // asistencia registrada (spec 2026-09).
+  const attendanceByDate = await query<{ member_id: string }>(
+    "SELECT DISTINCT member_id FROM attendance WHERE date = ?",
+    [hasta],
+  )
+  const memberToPerson = new Map<string, string>()
+  for (const member of roster) {
+    if (member.personId) memberToPerson.set(member.id, member.personId)
+  }
+  const attendedOnHasta = new Set<string>()
+  for (const row of attendanceByDate) {
+    const personId = memberToPerson.get(row.member_id)
+    if (personId) attendedOnHasta.add(personId)
+  }
+  const personByMember = new Map<string, { personName: string; celula: string | null }>()
+  for (const member of roster) {
+    if (!member.personId || personByMember.has(member.personId)) continue
+    personByMember.set(member.personId, {
+      personName: member.displayName ?? member.name,
+      celula: member.celula ?? null,
+    })
+  }
+
+  /**
+   * Cuentas de TEST que no deben figurar en el listado de ausentes (spec
+   * 2026-09): pares (displayName, célula) hardcodeados. Solo afectan a esta
+   * tabla — el resto del dashboard las trata normal.
+   */
+  const AUSENTES_EXCLUDED: ReadonlyArray<{ personName: string; celula: string | null }> = [
+    { personName: "test", celula: "Celula 5" },
+    { personName: "Test Diego", celula: "Celula 3" },
+  ]
+  const isExcludedAusente = (personName: string, celula: string | null): boolean =>
+    AUSENTES_EXCLUDED.some(
+      (excluded) =>
+        excluded.personName.toLowerCase() === personName.toLowerCase() &&
+        (excluded.celula ?? "").toLowerCase() === (celula ?? "").toLowerCase(),
+    )
+
+  const ausentes = [...personByMember.entries()]
+    .filter(
+      ([personId]) =>
+        inFilter(personId) && !accessedOnHasta.has(personId) && !attendedOnHasta.has(personId),
+    )
+    .map(([, info]) => info)
+    .filter((info) => !isExcludedAusente(info.personName, info.celula))
+    .sort((a, b) => a.personName.localeCompare(b.personName, "es"))
 
   // ---- M6 + baches + iniciativas (una pasada sobre gapStats) ----
   const gapByTask = new Map<string, { title: string; celula: string | null; sum: number }>()
@@ -508,19 +587,36 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
   gaps.sort((a, b) => b.gapSeconds - a.gapSeconds)
   baches.sort((a, b) => a.date.localeCompare(b.date) || b.gapSeconds - a.gapSeconds)
 
-  const iniciativas = [...iniciativasMap.values()]
-    .map((ini) => ({
-      taskId: ini.taskId,
-      title: ini.title,
-      celula: ini.celula,
-      doneByDay: [...ini.doneByDay.entries()]
-        .map(([date, done]) => ({ date, done }))
-        .sort((a, b) => a.date.localeCompare(b.date)),
-    }))
-    .sort((a, b) => a.title.localeCompare(b.title, "es"))
+  // ---- Iniciativas del día `hasta` (Sheets + Supabase mergeadas por nombre) ----
+  const nameByMemberId = new Map(roster.map((member) => [member.id, { name: member.displayName ?? member.name, celula: member.celula ?? null }]))
+  const todayBySheet = [...iniciativasMap.entries()].map(([taskId, ini]) => ({
+    key: `sheets:${taskId}`,
+    title: ini.title,
+    celula: ini.celula,
+    done: ini.doneByDay.get(hasta) ?? 0,
+  }))
+  const todayBySupa = new Map<string, { title: string; done: number }>()
+  for (const delivery of deliveries) {
+    const entry = todayBySupa.get(delivery.schema_id) ?? { title: delivery.initiative_name ?? delivery.schema_id, done: 0 }
+    entry.done += 1
+    todayBySupa.set(delivery.schema_id, entry)
+  }
+  const mergedInitiatives = new Map<string, { key: string; title: string; celula: string | null; doneToday: number }>()
+  const addInitiative = (key: string, title: string, celula: string | null, done: number): void => {
+    const name = normalizeInitiativeName(title) || title
+    const existing = mergedInitiatives.get(name)
+    if (existing) {
+      existing.doneToday += done
+      return
+    }
+    mergedInitiatives.set(name, { key, title, celula, doneToday: done })
+  }
+  for (const ini of todayBySheet) addInitiative(ini.key, ini.title, ini.celula, ini.done)
+  for (const [schemaId, supa] of todayBySupa) addInitiative(`supabase:${schemaId}`, supa.title, null, supa.done)
+  const iniciativas = [...mergedInitiatives.values()]
+    .sort((a, b) => b.doneToday - a.doneToday || a.title.localeCompare(b.title, "es"))
 
   // ---- Baches "para adentro": por iniciativa → quiénes concentran minutos ----
-  const nameByMemberId = new Map(roster.map((member) => [member.id, { name: member.name, celula: member.celula ?? null }]))
   const gapInsights: GapInitiativeInsight[] = [...memberAggByTask.entries()]
     .map(([taskId, members]) => {
       const meta = gapByTask.get(taskId)
@@ -550,23 +646,130 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
     })
     .sort((a, b) => b.totalMinutes - a.totalMinutes)
 
+  // ---- Baches de SUPABASE (plataforma): mismos agregados que sheets, con el
+  // algoritmo de timelines de seguimiento (huecos ≥ 10 min entre entregas,
+  // almuerzo descontado). La vista del PM ahora incluye ambas fuentes. ----
+  const uniqueSupUsernames = new Map<string, { rpcUsername: string; rpcFullName: string | null }>()
+  for (const delivery of rangeDeliveries) {
+    const key = delivery.rpc_username.trim().toLowerCase()
+    if (!uniqueSupUsernames.has(key)) {
+      uniqueSupUsernames.set(key, { rpcUsername: delivery.rpc_username, rpcFullName: delivery.rpc_full_name })
+    }
+  }
+  const supaMatches = await preloadRpcMatches([...uniqueSupUsernames.values()])
+  const supaByPerson = new Map<string, typeof rangeDeliveries>()
+  for (const delivery of rangeDeliveries) {
+    const match = supaMatches.get(delivery.rpc_username.trim().toLowerCase())
+    if (!match || match.status !== "matched") continue
+    const list = supaByPerson.get(match.personId)
+    if (list) list.push(delivery)
+    else supaByPerson.set(match.personId, [delivery])
+  }
+
+  type SupaAgg = { seconds: number; days: number }
+  const supaBySchema = new Map<string, { title: string; byPerson: Map<string, SupaAgg>; byPersonDay: Map<string, SupaAgg> }>()
+  const supaTopRows: TopBacheRow[] = []
+  for (const [personId, deliveries] of supaByPerson) {
+    if (!inFilter(personId)) continue
+    const personName = personByMember.get(personId)?.personName ?? "Miembro"
+    // Por (día ART, schema): la timeline del día en ESA iniciativa.
+    const byDaySchema = new Map<string, typeof deliveries>()
+    for (const delivery of deliveries) {
+      const key = `${delivery.art_date}|${delivery.schema_id}`
+      const list = byDaySchema.get(key)
+      if (list) list.push(delivery)
+      else byDaySchema.set(key, [delivery])
+    }
+    for (const [key, rows] of byDaySchema) {
+      const [artDay, schemaId] = key.split("|")
+      const timeline = buildDayTimeline(rows)
+      const gapsSeconds = timeline.gaps
+        .filter((gap) => gap.seconds >= BACHE_MIN_SECONDS)
+        .reduce((sum, gap) => sum + gap.seconds, 0)
+      if (gapsSeconds <= 0) continue
+      const title = rows[0]?.initiative_name ?? schemaId
+      let schema = supaBySchema.get(schemaId)
+      if (!schema) {
+        schema = { title, byPerson: new Map(), byPersonDay: new Map() }
+        supaBySchema.set(schemaId, schema)
+      }
+      const personAgg = schema.byPerson.get(personId) ?? { seconds: 0, days: 0 }
+      personAgg.seconds += gapsSeconds
+      personAgg.days += 1
+      schema.byPerson.set(personId, personAgg)
+      schema.byPersonDay.set(`${personId}|${artDay}`, personAgg)
+      supaTopRows.push({
+        memberId: "",
+        personName,
+        celula: celulaOf(personId),
+        taskId: `supabase:${schemaId}`,
+        title,
+        minutes: Math.round(gapsSeconds / 60),
+        date: artDay,
+      })
+    }
+  }
+  const supaInsights: GapInitiativeInsight[] = [...supaBySchema.entries()].map(([schemaId, schema]) => {
+    const leaders = [...schema.byPerson.entries()]
+      .map(([personId, agg]) => ({
+        memberId: "",
+        personName: personByMember.get(personId)?.personName ?? "Miembro",
+        celula: celulaOf(personId),
+        minutes: Math.round(agg.seconds / 60),
+        bacheDays: agg.days,
+        longBacheDays: [...schema.byPersonDay.values()].filter((a) => a.seconds >= LONG_BACHE_MINUTES * 60).length,
+      }))
+      .sort((a, b) => b.minutes - a.minutes)
+    return {
+      taskId: `supabase:${schemaId}`,
+      title: schema.title,
+      celula: null,
+      totalMinutes: Math.round([...schema.byPerson.values()].reduce((sum, agg) => sum + agg.seconds, 0) / 60),
+      bacheDays: leaders.reduce((sum, leader) => sum + leader.bacheDays, 0),
+      longBacheDays: leaders.reduce((sum, leader) => sum + leader.longBacheDays, 0),
+      leaders,
+    }
+  })
+
+  const gapInsightsAll = [...gapInsights, ...supaInsights].sort((a, b) => b.totalMinutes - a.totalMinutes)
+
+  // ---- Top de baches MÁS GRANDES (ranking general, sin filtro de iniciativa):
+  // cada jornada miembro-día con gap > 0 es un bache — persona + iniciativa,
+  // fusionando sheets (stats) y supabase (timelines). ----
+  const topBaches: TopBacheRow[] = [
+    ...gapStats
+      .filter((row) => Number(row.gapSeconds) > 0 && nameByMemberId.has(row.memberId) && (celula ? row.celula === celula : true))
+      .map((row) => ({
+        memberId: row.memberId,
+        personName: nameByMemberId.get(row.memberId)!.name,
+        celula: row.celula,
+        taskId: row.taskId,
+        title: row.title,
+        minutes: Math.round(Number(row.gapSeconds) / 60),
+        date: row.date,
+      })),
+    ...supaTopRows,
+  ]
+    .sort((a, b) => b.minutes - a.minutes)
+    .slice(0, 10)
+
   return {
     kpis: {
       activos,
       presentesHoy,
       puntualidadPct,
-      asignadas,
-      sinAbrir,
       bachesMinutos: Math.round(bachesSeconds / 60),
     },
     redZone: { lateLogins, locationChanges, gaps },
+    ausentes,
     ingresos: { daily: ingresosDaily, byCelula: ingresosByCelula },
-    tasksDaily,
     accessLogs,
     accessByHour,
     accessByGeo,
+    accessByGeoPeople,
     iniciativas,
     baches,
-    gapInsights,
+    gapInsights: gapInsightsAll,
+    topBaches,
   }
 }

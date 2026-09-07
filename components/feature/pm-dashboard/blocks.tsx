@@ -6,6 +6,15 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { MonoRoundedAreaChart } from "@/components/ui/mono-rounded-area"
 import { MonoRoundedStackedBarChart } from "@/components/ui/mono-rounded-stacked-bar"
 import { AccessDayDialog } from "./detail-dialogs"
@@ -95,7 +104,7 @@ export function IngresosBlock({ ingresos }: { ingresos: PmDashboardData["ingreso
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
       <BlockCard
         title="Ingresos por día"
-        subtitle="Primeros ingresos: a horario (≤ 09:25 ART) vs tarde. Re-ingresos no cuentan."
+        subtitle="Primeros ingresos: a horario (≤ 09:30 ART) vs tarde. Re-ingresos no cuentan."
       >
         <MonoRoundedStackedBarChart
           data={ingresos.daily.map((d) => ({ date: dayLabel(d.date), onTime: d.onTime, late: d.late }))}
@@ -153,21 +162,66 @@ export function AccessHourBlock({
   )
 }
 
-export function AccessGeoBlock({ accessByGeo }: { accessByGeo: PmDashboardData["accessByGeo"] }) {
+export function AccessGeoBlock({
+  accessByGeo,
+  accessByGeoPeople,
+}: {
+  accessByGeo: PmDashboardData["accessByGeo"]
+  accessByGeoPeople: PmDashboardData["accessByGeoPeople"]
+}) {
+  const [selectedLocation, setSelectedLocation] = useState<string | null>(null)
+  const people = accessByGeoPeople.find((g) => g.location === selectedLocation)?.people ?? []
+
   return (
-    <BlockCard title="Accesos por ubicación" subtitle="Distribución geográfica de los accesos del período.">
-      {accessByGeo.length === 0 ? (
-        <EmptyHint>Sin accesos con ubicación en el período.</EmptyHint>
-      ) : (
-        <PmChart
-          spec={{
-            kind: "donut",
-            data: accessByGeo.map((g) => ({ name: g.location, value: g.count })),
-          }}
-          height={220}
-        />
-      )}
-    </BlockCard>
+    <>
+      <BlockCard title="Accesos por ubicación" subtitle="Distribución geográfica de los accesos del período — click en una porción para ver quiénes son.">
+        {accessByGeo.length === 0 ? (
+          <EmptyHint>Sin accesos con ubicación en el período.</EmptyHint>
+        ) : (
+          <div className="cursor-pointer">
+            <PmChart
+            spec={{
+              kind: "donut",
+              data: accessByGeo.map((g) => ({ name: g.location, value: g.count })),
+              onSegmentClick: (_segment, index) => {
+                const location = accessByGeo[index]
+                if (location) setSelectedLocation(location.location)
+              },
+            }}
+            height={220}
+          />
+          </div>
+        )}
+      </BlockCard>
+
+      <AlertDialog open={selectedLocation !== null} onOpenChange={(open) => { if (!open) setSelectedLocation(null) }}>
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{selectedLocation}</AlertDialogTitle>
+            <AlertDialogDescription>
+              Personas que accedieron desde esta ubicación en el período.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {people.length === 0 ? (
+            <p className="py-4 text-center text-sm text-muted-foreground">Sin personas con acceso registrado.</p>
+          ) : (
+            <ul className="max-h-72 divide-y divide-foreground/5 overflow-y-auto pr-1">
+              {people.map((person) => (
+                <li key={person.personName} className="flex items-center gap-3 py-2">
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                    {person.personName}
+                  </span>
+                  <CelulaBadge celula={person.celula} />
+                </li>
+              ))}
+            </ul>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cerrar</AlertDialogCancel>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   )
 }
 
@@ -187,32 +241,6 @@ export function PuntualidadTrendBlock({ ingresos }: { ingresos: PmDashboardData[
       ) : (
         <PmChart spec={{ kind: "line", data: points, colors: [PM_SEMANTIC.onTime] }} height={240} />
       )}
-    </BlockCard>
-  )
-}
-
-// ---------------------------------------------------------------------------
-// Tareas diarias: asignadas / abiertas / sin abrir (áreas superpuestas)
-// ---------------------------------------------------------------------------
-
-export function TareasDiariasBlock({ tasksDaily }: { tasksDaily: PmDashboardData["tasksDaily"] }) {
-  return (
-    <BlockCard title="Tareas diarias" subtitle="Asignadas por día, abiertas al menos una vez y sin abrir.">
-      <MonoRoundedAreaChart
-        data={tasksDaily.map((d) => ({
-          date: dayLabel(d.date),
-          asignadas: d.assigned,
-          abiertas: d.opened,
-          "sin abrir": d.unopened,
-        }))}
-        xKey="date"
-        series={[
-          { key: "asignadas", label: "Asignadas" },
-          { key: "abiertas", label: "Abiertas" },
-          { key: "sin abrir", label: "Sin abrir" },
-        ]}
-        height={240}
-      />
     </BlockCard>
   )
 }
@@ -271,7 +299,8 @@ function buildFirstAccessRows(accessLogs: PmDashboardData["accessLogs"]): {
     .sort((a, b) => b[0].localeCompare(a[0]))
     .map(([day, list]) => ({
       day,
-      rows: list.sort((a, b) => a.at.localeCompare(b.at)),
+      // Inverso: primero los que entraron MÁS TARDE (spec 2026-09).
+      rows: list.sort((a, b) => b.at.localeCompare(a.at)),
     }))
 
   return { rowsByDayDesc, totalRows: firstByKey.size }
@@ -405,7 +434,7 @@ export function LogsBlock({ accessLogs }: { accessLogs: PmDashboardData["accessL
                   onClick={() =>
                     setSelected({ personId: row.personId, person: row.email, day: row.artDay })
                   }
-                  className="flex w-full items-center gap-3 rounded-xl px-1 py-2.5 text-left transition-colors hover:bg-muted/40"
+                  className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-1 py-2.5 text-left transition-colors hover:bg-muted/40"
                 >
                   <span
                     className="flex size-9 shrink-0 items-center justify-center rounded-full bg-foreground/8 text-[11px] font-semibold text-foreground/80"
@@ -483,36 +512,24 @@ export function LogsBlock({ accessLogs }: { accessLogs: PmDashboardData["accessL
 
 export function IniciativasBlock({ iniciativas }: { iniciativas: PmDashboardData["iniciativas"] }) {
   return (
-    <BlockCard title="Iniciativas" subtitle="Tareas con planilla vinculada y cantidad de 'done' por día.">
+    <BlockCard title="Iniciativas" subtitle="Tareas en planilla y en plataforma — tareas realizadas hoy, ordenadas por actividad.">
       {iniciativas.length === 0 ? (
-        <EmptyHint>Sin iniciativas con actividad en el período.</EmptyHint>
+        <EmptyHint>Sin iniciativas con actividad en la fecha.</EmptyHint>
       ) : (
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>Iniciativa</TableHead>
-              <TableHead>Célula</TableHead>
-              <TableHead className="text-right">Done (período)</TableHead>
-              <TableHead className="text-right">Último día</TableHead>
+              <TableHead className="text-right">Tareas hoy</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {iniciativas.map((ini) => {
-              const total = ini.doneByDay.reduce((sum, d) => sum + d.done, 0)
-              const last = ini.doneByDay[ini.doneByDay.length - 1]
-              return (
-                <TableRow key={ini.taskId}>
-                  <TableCell className="font-medium text-foreground">{ini.title}</TableCell>
-                  <TableCell>
-                    <CelulaBadge celula={ini.celula} />
-                  </TableCell>
-                  <TableCell className="text-right font-bold tabular-nums text-foreground">{total}</TableCell>
-                  <TableCell className="text-right text-muted-foreground">
-                    {last ? `${last.done} (${last.date})` : "—"}
-                  </TableCell>
-                </TableRow>
-              )
-            })}
+            {iniciativas.map((ini) => (
+              <TableRow key={ini.key}>
+                <TableCell className="font-medium text-foreground">{ini.title}</TableCell>
+                <TableCell className="text-right font-bold tabular-nums text-foreground">{ini.doneToday}</TableCell>
+              </TableRow>
+            ))}
           </TableBody>
         </Table>
       )}

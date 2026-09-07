@@ -80,33 +80,9 @@ export function TaskSourceChips({ sources }: { sources: TaskSource[] }) {
  */
 export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, readOnly = false, archived = false, sources, bare = false }: TaskItemProps) {
   const [editing, setEditing] = useState(false)
-  const [confirmOpen, setConfirmOpen] = useState(false)
-  const [archiveOpen, setArchiveOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   // La pill de /seguimiento ya es el <li>: adentro se usa <div>.
   const Root = bare ? "div" : "li"
-
-  function remove() {
-    startTransition(async () => {
-      const result = await deleteTaskAction(task.id)
-      if (result.ok) {
-        toast.success("Tarea eliminada")
-      } else {
-        toast.error(result.error)
-      }
-    })
-  }
-
-  function archive() {
-    startTransition(async () => {
-      const result = await archiveTaskAction(task.id)
-      if (result.ok) {
-        toast.success("Iniciativa archivada")
-      } else {
-        toast.error(result.error)
-      }
-    })
-  }
 
   function unarchive() {
     startTransition(async () => {
@@ -117,18 +93,6 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, r
         toast.error(result.error)
       }
     })
-  }
-
-  async function copyDescription() {
-    if (!task.description) {
-      return
-    }
-    try {
-      await navigator.clipboard.writeText(task.description)
-      toast.success("Descripción copiada")
-    } catch {
-      toast.error("No se pudo copiar la descripción")
-    }
   }
 
   if (archived) {
@@ -186,53 +150,156 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, r
 
       <div className="flex shrink-0 items-center gap-1">
         {!readOnly ? (
-          <>
-            {task.description ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label="Copiar descripción"
-                title="Copiar descripción"
-                onClick={copyDescription}
-              >
-                <CopyIcon className="size-4" aria-hidden />
-              </Button>
-            ) : null}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="Editar tarea"
-              onClick={() => setEditing(true)}
-            >
-              <PencilIcon className="size-4" aria-hidden />
-            </Button>
-            {task.sheetUrl ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label="Archivar iniciativa"
-                title="Archivar iniciativa"
-                onClick={() => setArchiveOpen(true)}
-              >
-                <ArchiveIcon className="size-4" aria-hidden />
-              </Button>
-            ) : null}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="Eliminar tarea"
-              className="text-destructive hover:text-destructive"
-              onClick={() => setConfirmOpen(true)}
-            >
-              <Trash2Icon className="size-4" aria-hidden />
-            </Button>
-          </>
+          <TaskItemActions task={task} members={members} taskSheetMembers={taskSheetMembers} onEdit={() => setEditing(true)} />
         ) : null}
       </div>
+    </Root>
+  )
+}
+
+type TaskItemActionsProps = {
+  task: Task
+  /** Form select options: own members ∪ already-linked (edit prefill). */
+  members: Array<{ id: string; name: string }>
+  /** Member mapping for the sheet (edit prefill). */
+  taskSheetMembers?: TaskSheetMember[]
+  /**
+   * "icons": columna compacta para la fila de listado (default).
+   * "text": botones con etiqueta para la barra de la vista embebida.
+   */
+  variant?: "icons" | "text"
+  /** Oculta Eliminar (la vista embebida conserva el historial; borrar ahí es raro). */
+  showDelete?: boolean
+  /** Abrir el modo edición — el TaskForm lo renderiza el caller (reemplaza la card o la barra). */
+  onEdit?: () => void
+}
+
+/**
+ * Acciones de una tarea/iniciativa — editar, archivar (con confirmación),
+ * eliminar (con confirmación) y copiar descripción. Una sola implementación
+ * para la fila de listado (/tasks, /seguimiento) y la barra embebida de la
+ * iniciativa seleccionada en /seguimiento.
+ */
+export function TaskItemActions({ task, members, taskSheetMembers, variant = "icons", showDelete = true, onEdit }: TaskItemActionsProps) {
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const [isPending, startTransition] = useTransition()
+
+  function remove() {
+    startTransition(async () => {
+      const result = await deleteTaskAction(task.id)
+      if (result.ok) {
+        toast.success("Tarea eliminada")
+      } else {
+        toast.error(result.error)
+      }
+    })
+  }
+
+  function archive() {
+    startTransition(async () => {
+      const result = await archiveTaskAction(task.id)
+      if (result.ok) {
+        toast.success("Iniciativa archivada")
+      } else {
+        toast.error(result.error)
+      }
+    })
+  }
+
+  async function copyDescription() {
+    if (!task.description) {
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(task.description)
+      toast.success("Descripción copiada")
+    } catch {
+      toast.error("No se pudo copiar la descripción")
+    }
+  }
+
+  const buttons =
+    variant === "text" ? (
+      <div className="flex flex-wrap items-center gap-2">
+        {task.description ? (
+          <Button type="button" variant="outline" size="sm" onClick={copyDescription}>
+            Copiar descripción
+          </Button>
+        ) : null}
+        <Button type="button" variant="outline" size="sm" onClick={() => onEdit?.()}>
+          Editar
+        </Button>
+        {task.sheetUrl ? (
+          <Button type="button" variant="outline" size="sm" onClick={() => setArchiveOpen(true)}>
+            Archivar iniciativa
+          </Button>
+        ) : null}
+        {showDelete ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="text-destructive hover:text-destructive"
+            onClick={() => setConfirmOpen(true)}
+          >
+            Eliminar
+          </Button>
+        ) : null}
+      </div>
+    ) : (
+      <div className="flex items-center gap-1">
+        {task.description ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Copiar descripción"
+            title="Copiar descripción"
+            onClick={copyDescription}
+          >
+            <CopyIcon className="size-4" aria-hidden />
+          </Button>
+        ) : null}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label="Editar tarea"
+          onClick={() => onEdit?.()}
+        >
+          <PencilIcon className="size-4" aria-hidden />
+        </Button>
+        {task.sheetUrl ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Archivar iniciativa"
+            title="Archivar iniciativa"
+            onClick={() => setArchiveOpen(true)}
+          >
+            <ArchiveIcon className="size-4" aria-hidden />
+          </Button>
+        ) : null}
+        {showDelete ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Eliminar tarea"
+            className="text-destructive hover:text-destructive"
+            onClick={() => setConfirmOpen(true)}
+          >
+            <Trash2Icon className="size-4" aria-hidden />
+          </Button>
+        ) : null}
+      </div>
+    )
+
+  return (
+    <>
+      {buttons}
 
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <AlertDialogContent size="sm">
@@ -267,9 +334,10 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, r
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </Root>
+    </>
   )
 }
+
 
 type CardContentProps = {
   task: Task

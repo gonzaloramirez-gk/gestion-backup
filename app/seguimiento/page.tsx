@@ -10,6 +10,7 @@ import {
   SeguimientoRangeReport,
 } from "@/components/feature/seguimiento/seguimiento-view"
 import { InitiativePills, type PillEntry } from "@/components/feature/seguimiento/initiative-pills"
+import { InitiativeActions } from "@/components/feature/seguimiento/initiative-actions"
 import {
   RegisterInitiativeForm,
   SupabaseInitiativeRow,
@@ -598,20 +599,29 @@ export default async function SeguimientoPage({ searchParams }: Props) {
       </AppleCard>
 
       {/* Zona dinámica: la pill seleccionada despliega su detalle INLINE
-          (sin badge de fuente, sin second click). */}
+          (sin badge de fuente, sin second click). Barra de acciones de la
+          iniciativa sheets seleccionada: Editar + Archivar (corta el sync
+          del worker) con la MISMA lógica del listado. */}
       {active && !showEmpty ? (
         <div className="space-y-4">
           {active.kind === "sheets" ? (
             active.task.sheetUrl ? (
-              <Suspense fallback={<SheetDetailSkeleton />}>
-                <SheetDetailSection
-                  userId={userId}
-                  taskId={active.task.id}
-                  celula={celula}
-                  desde={desde}
-                  hasta={hasta}
+              <>
+                <InitiativeActions
+                  task={active.task}
+                  members={activeMemberOptions}
+                  taskSheetMembers={activeSheetLinks}
                 />
-              </Suspense>
+                <Suspense fallback={<SheetDetailSkeleton />}>
+                  <SheetDetailSection
+                    userId={userId}
+                    taskId={active.task.id}
+                    celula={celula}
+                    desde={desde}
+                    hasta={hasta}
+                  />
+                </Suspense>
+              </>
             ) : (
               <TaskItem
                 bare

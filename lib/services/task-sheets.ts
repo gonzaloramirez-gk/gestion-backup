@@ -33,7 +33,6 @@ import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
 import { BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage } from "@/lib/domain/baches"
 import { sendSlackGapAlert } from "@/lib/services/slack-notifications"
-import { deleteAbsenceAlert } from "@/lib/db/repos/slack-absence-alerts"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, setTaskLastSyncedAt, setTaskSyncError } from "@/lib/db/repos/tasks"
 import { getMemberByPersonGlobal, listMembersGlobalWithPerson, type StoredMember } from "@/lib/db/repos/members"
@@ -267,6 +266,13 @@ function normalizeDate(value: string | undefined): string | null {
 export const USER_ALIASES = ["USER", "USER_ID"] as const
 export const DATE_ALIASES = ["FECHA", "TIM_DAY", "SEARCH_DATE", "DATE", "UPDATE DATE"] as const
 export const STATUS_ALIASES = ["TASK_STATUS", "STATUS"] as const
+/**
+ * Columnas de ID de producto del origen. Se guardan en task_sheet_rows
+ * (product_id) para dedupe de duplicados: el origen exporta la MISMA fila
+ * dos veces (mismo GLOBAL_USER_PRODUCT_ID, misma ventana) y sin esto cada
+ * copia contaría un bache. Solo se usa si la columna existe en el CSV.
+ */
+export const PRODUCT_ID_ALIASES = ["GLOBAL_USER_PRODUCT_ID", "PRODUCT_ID", "USER_PRODUCT_ID"] as const
 export const RESULT_ALIASES = ["FINAL_RESULT", "DECISION"] as const
 export const TIMESTAMP_START_ALIASES = ["TIMESTAMP_START", "TIMESTAMP_INIT"] as const
 export const TIMESTAMP_END_ALIASES = ["TIMESTAMP_END", "TIMESTAMP_FINISH"] as const
@@ -681,6 +687,24 @@ export type SheetGapSignal = {
 }
 
 /**
+ * Dedupe por VENTANA: (memberId, date, from, to) idéntico → se conserva la
+ * primera. Es la defensa final contra duplicados del ORIGEN (misma fila
+ * física exportada dos veces): aunque las copias ya estén en la BD, una
+ * ventana idéntica jamás cuenta dos veces como bache.
+ */
+export function dedupeGapSignals(signals: SheetGapSignal[]): SheetGapSignal[] {
+  const seen = new Set<string>()
+  const out: SheetGapSignal[] = []
+  for (const signal of signals) {
+    const key = `${signal.memberId}|${signal.date}|${signal.from}|${signal.to}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(signal)
+  }
+  return out
+}
+
+/**
  * Ventana de trabajo EXTRA (otra fuente u otra tarea) en segundos del día
  * ART — misma unidad que secondsOfDay: sirve para marcar señales cubiertas
  * por un cambio de iniciativa cross-fuente (el hueco en A no es bache si la
@@ -768,7 +792,7 @@ export function computeSheetGaps(
       signals.push({ memberId, date, from, to, seconds, kind: "inter" })
     }
   }
-  return signals
+  return dedupeGapSignals(signals)
 }
 
 /**
@@ -809,7 +833,7 @@ export function computeIntraTaskGaps(
     }
     signals.push({ memberId: row.memberId, date: row.date, from: row.timestampStart, to: row.timestampEnd, seconds, kind: "intra" })
   }
-  return signals
+  return dedupeGapSignals(signals)
 }
 
 /**
@@ -890,10 +914,6 @@ export async function detectSheetGaps(
             emails,
             buildClosedBacheMessage(name, signal.seconds, task.title, signal.from.slice(11, 16), signal.to.slice(11, 16), signal.kind),
           )
-          // El reporte exacto ya salió: el episodio de ausencia viva de la
-          // persona (si estaba corriendo) queda cerrado — no sigue
-          // re-avisando "sigue ausente" por un bache ya confirmado.
-          if (member?.personId) await deleteAbsenceAlert(member.personId, signal.date)
         }
       }
     }
@@ -1025,7 +1045,10 @@ async function autoMatchSheetUser(sheetUser: string): Promise<StoredMember | und
  * UI lo muestre; un sync exitoso lo limpia.
  * Un sync sin filas contadas no es un fallo: se devuelve en `warning`.
  */
-export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
+export async function syncTaskSheet(
+  taskId: string,
+  opts?: { forceRecomputeDates?: string[] },
+): Promise<TaskSyncSummary> {
   // Hoisted FUERA del try: necesitamos el estado previo (lastSyncError) para
   // la señal de sync-error (transición ok→error) y el task para el payload,
   // sin re-leer la tarea dentro del catch.
@@ -1110,6 +1133,8 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
       detailJson: string | null
       offeringAttValorDecision: string | null
       rivalAttValorDecision: string | null
+      /** GLOBAL_USER_PRODUCT_ID del origen (dedupe de duplicados). */
+      productId: string | null
     }
     const sheetRowsToInsert: SheetRowInput[] = []
 
@@ -1124,8 +1149,19 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
       date: 0,
       cutoff: 0,
       omitted: 0,
+      productDup: 0,
     }
     const unmatchedExamples: string[] = []
+    /**
+     * Duplicados del ORIGEN por GLOBAL_USER_PRODUCT_ID: el CSV exporta la
+     * MISMA fila física dos veces (mismo producto, misma ventana, difieren
+     * solo en posición). "Solo se trabaja con un solo id": el segundo
+     * REGISTRO con el mismo (member, date, product_id) se ignora entero.
+     * Vive a nivel de REGISTRO (no de fila insertada) porque Price
+     * Validation genera N resultados del MISMO producto desde UNA fila —
+     * esos N sí cuentan.
+     */
+    const seenProducts = new Set<string>()
     /** Primer valor crudo de fecha inválida (para el diagnóstico). */
     let invalidDateExample: string | undefined
 
@@ -1242,6 +1278,20 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
         continue
       }
 
+      // Duplicado del origen: el MISMO producto ya procesado en esta corrida
+      // (misma persona, misma fecha) → se ignora el segundo registro. El
+      // dedupe por contenido de insertSheetRows es una red aparte; este gate
+      // es el que cumple "solo se trabaja con un solo id".
+      const productId = cellFromMap(lower, ...PRODUCT_ID_ALIASES) || null
+      if (productId) {
+        const productKey = `${memberId}|${date}|${productId}`
+        if (seenProducts.has(productKey)) {
+          skipReasons.productDup += 1
+          continue
+        }
+        seenProducts.add(productKey)
+      }
+
       // Resultados de la fila. Las planillas de PRICE VALIDATION tienen 3
       // columnas RESULTADO_* (Amazon/Temu/Falabella) y cada una cuenta como
       // un resultado INDEPENDIENTE para el usuario (2 found + 1 not_found =
@@ -1313,6 +1363,10 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
           rivalAttValorDecision: columnMap
             ? cellFromColumn(lower, columnMap.rivalAtt) || null
             : cellFromMap(lower, ...RIVAL_ALIASES) || null,
+          // ID de producto del origen (GLOBAL_USER_PRODUCT_ID): dedupe de
+          // duplicados — si el CSV trae la misma fila dos veces, la segunda
+          // copia se ignora en insertSheetRows (mismo task/member/date/product).
+          productId: cellFromMap(lower, ...PRODUCT_ID_ALIASES) || null,
         })
         pushed = true
         siteIndex += 1
@@ -1350,6 +1404,7 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
         }
         if (skipReasons.cutoff > 0) reasons.push(`${skipReasons.cutoff} anteriores al corte`)
         if (skipReasons.omitted > 0) reasons.push(`${skipReasons.omitted} omitidas`)
+        if (skipReasons.productDup > 0) reasons.push(`${skipReasons.productDup} duplicadas (mismo producto)`)
         summary.warning =
           reasons.length > 0
             ? `La planilla no tiene filas contadas (${summary.totalRows} filas). Motivos: ${reasons.join("; ")}.`
@@ -1373,9 +1428,11 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
     // El recompute sigue leyendo desde la BD ACUMULADA de esas fechas (no
     // del CSV), así que si la hoja se reinicia, el histórico sobrevive.
     // ---------------------------------------------------------------------
-    const affectedDates = [...new Set(sheetRowsToInsert.map((row) => row.date))].sort()
+    const affectedDates = opts?.forceRecomputeDates?.length
+      ? opts.forceRecomputeDates
+      : [...new Set(sheetRowsToInsert.map((row) => row.date))].sort()
 
-    if (affectedDates.length > 0 && (inserted > 0 || updated > 0)) {
+    if (affectedDates.length > 0 && (inserted > 0 || updated > 0 || (opts?.forceRecomputeDates?.length ?? 0) > 0)) {
       const allRows = await listSheetRowsByDates(taskId, affectedDates)
 
       // Reuniones de Google Calendar de los miembros/fechas afectadas: se
@@ -1445,8 +1502,24 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
 
         if (timed.length < 2) {
           // Una sola fila: la cobertura igual (start=end de esa fila), y los
-          // únicos baches posibles son los intra-tarea de esa fila.
-          gapByKey.set(k, { totalGapSeconds: intraTotal, maxGapSeconds: intraMax, gapCount: intraGaps.length, coverageStart, coverageEnd: timed[0].timestampEnd!, gaps: intraGaps })
+          // únicos baches posibles son los intra-tarea de esa fila. Dedupe
+          // por ventana: una copia duplicada del origen no suma doble.
+          const uniqueSingle = new Map<string, { from: string; to: string; seconds: number }>()
+          for (const gap of intraGaps) uniqueSingle.set(`${gap.from}|${gap.to}`, gap)
+          let singleTotal = 0
+          let singleMax = 0
+          for (const gap of uniqueSingle.values()) {
+            singleTotal += gap.seconds
+            if (gap.seconds > singleMax) singleMax = gap.seconds
+          }
+          gapByKey.set(k, {
+            totalGapSeconds: singleTotal,
+            maxGapSeconds: singleMax,
+            gapCount: uniqueSingle.size,
+            coverageStart,
+            coverageEnd: timed[0].timestampEnd!,
+            gaps: [...uniqueSingle.values()],
+          })
           continue
         }
 
@@ -1480,7 +1553,18 @@ export async function syncTaskSheet(taskId: string): Promise<TaskSyncSummary> {
         if (intraMax > maxGap) maxGap = intraMax
         gapCount += intraGaps.length
         gaps.push(...intraGaps)
-        gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd, gaps })
+        // Dedupe por ventana (misma from|to): una copia duplicada del origen
+        // jamás suma dos veces el mismo bache en stats/windows.
+        const uniqueGaps = new Map<string, { from: string; to: string; seconds: number }>()
+        for (const gap of gaps) uniqueGaps.set(`${gap.from}|${gap.to}`, gap)
+        totalGap = 0
+        maxGap = 0
+        for (const gap of uniqueGaps.values()) {
+          totalGap += gap.seconds
+          if (gap.seconds > maxGap) maxGap = gap.seconds
+        }
+        gapCount = uniqueGaps.size
+        gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd, gaps: [...uniqueGaps.values()] })
       }
 
       // Aggregate (memberId, date) totals for the "done" virtual stat.
@@ -1728,6 +1812,12 @@ function buildGapDetails(
       if (Number.isNaN(seconds) || seconds < INTRA_TASK_BACHE_MIN_SECONDS) continue
       gaps.push({ from: row.timestampStart, to: row.timestampEnd, seconds })
     }
+    // Dedupe por ventana: una copia duplicada del origen con la MISMA
+    // (from, to) jamás pinta dos cards/timelines iguales.
+    const uniqueGaps = new Map<string, { from: string; to: string; seconds: number }>()
+    for (const gap of gaps) uniqueGaps.set(`${gap.from}|${gap.to}`, gap)
+    gaps.length = 0
+    gaps.push(...uniqueGaps.values())
     if (gaps.length === 0) continue
     gaps.sort((a, b) => b.seconds - a.seconds)
     const [memberId, date] = key.split("|")

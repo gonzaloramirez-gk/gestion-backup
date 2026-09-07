@@ -41,7 +41,6 @@ import { query, queryOne } from "@/lib/db/query"
 import type { UserRow } from "@/lib/db/schema"
 import { getPersonByCanonical, getPersonByEmail, getPersonById, listCelulas } from "@/lib/db/repos/people"
 import { listSupervisorsByCelula } from "@/lib/db/repos/users"
-import { deleteAbsenceAlert } from "@/lib/db/repos/slack-absence-alerts"
 import { SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage } from "@/lib/domain/baches"
 import { sendSlackGapAlert } from "@/lib/services/slack-notifications"
 import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets"
@@ -977,8 +976,7 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
           // Slack: bache CERRADO > 25 min al supervisor de la célula (solo
           // cuando la señal es nueva). "Entre tareas" = hueco entre
           // entregas de la plataforma. Solo supervisores con email en
-          // /profile; el PM no recibe DMs. Cierra el episodio de ausencia
-          // viva de la persona: el reporte exacto ya salió.
+          // /profile; el PM no recibe DMs.
           if (gap.seconds >= SLACK_BACHE_MIN_SECONDS) {
             const token = process.env.SLACK_BOT_TOKEN?.trim()
             const supervisors = await listSupervisorsByCelula(celula)
@@ -991,7 +989,6 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
                 emails,
                 buildClosedBacheMessage(member.displayName, gap.seconds, member.currentInitiative?.name ?? `Seguimiento ${celula}`, fromHHMM, toHHMM, "inter"),
               )
-              if (row?.personId) await deleteAbsenceAlert(row.personId, artDate)
             }
           }
         }

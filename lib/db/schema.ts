@@ -82,6 +82,12 @@ export type TaskSheetRowRow = {
   detail_json: string | null
   offering_att_valor_decision: string | null
   rival_att_valor_decision: string | null
+  /**
+   * GLOBAL_USER_PRODUCT_ID del CSV (migración 057). NULL en filas previas o
+   * planillas sin la columna. El sync lo usa para ignorar la SEGUNDA copia
+   * de un producto duplicado en el origen (mismo task/member/date/product).
+   */
+  product_id: string | null
 }
 
 export type TaskGoalRow = {
@@ -491,19 +497,4 @@ export type InitiativeDeliveryRow = {
    * presente en filas de listDeliveries*; null si no está catalogada).
    */
   initiative_name?: string | null
-}
-
-/** Estado del tracker de ausencias viva (migración 055) — una fila por (persona, día ART). */
-export type SlackAbsenceAlertRow = {
-  person_id: string
-  art_date: string
-  display_name: string
-  /** CSV de células de la persona al arrancar el episodio (audit). */
-  celulas: string | null
-  /** "YYYY-MM-DD HH:MM:SS" ART — fin de la última actividad del episodio. */
-  episode_start: string
-  task_label: string
-  last_alerted_seconds: number
-  alert_count: number
-  updated_at: string
 }

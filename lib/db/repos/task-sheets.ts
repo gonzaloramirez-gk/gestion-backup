@@ -78,6 +78,7 @@ function toSheetRow(row: TaskSheetRowRow): TaskSheetRow {
     detailJson: row.detail_json,
     offeringAttValorDecision: row.offering_att_valor_decision,
     rivalAttValorDecision: row.rival_att_valor_decision,
+    productId: row.product_id,
   }
 }
 
@@ -149,6 +150,12 @@ export async function insertSheetRows(
     detailJson?: string | null
     offeringAttValorDecision?: string | null
     rivalAttValorDecision?: string | null
+    /**
+     * GLOBAL_USER_PRODUCT_ID (opcional): cuando viene, se ignora la SEGUNDA
+     * copia con el mismo (task, member, date, product_id) — el origen duplica
+     * filas del mismo producto y sin esto cada copia contaría un bache.
+     */
+    productId?: string | null
   }>,
 ): Promise<{ inserted: number; updated: number }> {
   if (rows.length === 0) return { inserted: 0, updated: 0 }
@@ -161,6 +168,10 @@ export async function insertSheetRows(
   // MISMA fila con timestamps y resultado idénticos (solo difieren en
   // sort_order): todos deben insertarse en la misma corrida, y el pre-chequeo
   // corre antes del batch, así no colapsa esa misma corrida.
+  //
+  // NOTA: el dedupe por GLOBAL_USER_PRODUCT_ID (duplicados del origen) NO vive
+  // acá — va en el loop del sync, a nivel de REGISTRO del CSV: PV genera N
+  // filas del MISMO producto desde UNA fila, y dedupe aquí las colapsaría.
   const existingRows = await query<{
     task_id: string
     member_id: string
@@ -203,7 +214,7 @@ export async function insertSheetRows(
   let updated = 0
   for (let i = 0; i < newRows.length; i += CHUNK) {
     const chunk = newRows.slice(i, i + CHUNK)
-    const placeholders = chunk.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")
+    const placeholders = chunk.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")
     const params: Array<string | number | null> = []
     for (const row of chunk) {
       params.push(
@@ -218,10 +229,11 @@ export async function insertSheetRows(
         row.detailJson ?? null,
         row.offeringAttValorDecision ?? null,
         row.rivalAttValorDecision ?? null,
+        row.productId?.trim() || null,
       )
     }
     inserted += await mutate(
-      `INSERT OR IGNORE INTO task_sheet_rows (task_id, member_id, date, result, timestamp_start, timestamp_end, elapsed_seconds, sort_order, detail_json, offering_att_valor_decision, rival_att_valor_decision) VALUES ${placeholders}`,
+      `INSERT OR IGNORE INTO task_sheet_rows (task_id, member_id, date, result, timestamp_start, timestamp_end, elapsed_seconds, sort_order, detail_json, offering_att_valor_decision, rival_att_valor_decision, product_id) VALUES ${placeholders}`,
       params,
     )
   }

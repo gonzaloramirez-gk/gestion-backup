@@ -40,7 +40,6 @@
 import { rolloverDailyGoals, syncAllTaskSheets } from "../lib/services/task-sheets"
 import { syncAllInitiatives } from "../lib/services/supabase-sync"
 import { detectSupabaseLongGaps } from "../lib/services/seguimiento"
-import { detectOngoingAbsences } from "../lib/services/slack-gap-alerts"
 import { notificationsEnabled } from "../lib/services/notifications"
 import { detectMeetingsNow, refreshAllMeetings } from "../lib/services/google-meetings"
 import { refreshHolidaysIfStale } from "../lib/services/holidays"
@@ -146,19 +145,6 @@ async function runSupabaseGapCheckIfDue(now: Date): Promise<void> {
   if (notified > 0) log(`supa-gaps: ${notified} baches largos notificados (${Date.now() - started}ms)`)
 }
 
-/**
- * Ausencias viva con aviso por Slack (> 25 min, re-aviso cada +5 min): corre
- * en CADA tick después de ambos syncs (el tick de 5 min ES el paso de
- * re-aviso). Requiere SLACK_BOT_TOKEN + supervisores con email cargado en
- * /profile. Best-effort: nunca rompe el tick.
- */
-async function runAbsenceAlerts(now: Date): Promise<void> {
-  if (!isWorkTime(now) || !notificationsEnabled()) return
-  const started = Date.now()
-  const sent = await detectOngoingAbsences(now)
-  if (sent > 0) log(`absence: ${sent} avisos de ausencia (>25 min) por Slack (${Date.now() - started}ms)`)
-}
-
 async function runRolloverIfDue(now: Date): Promise<void> {
   const todayUtc = now.toISOString().slice(0, 10)
   if (lastRolloverDay === todayUtc) return
@@ -255,11 +241,6 @@ async function runTick(): Promise<void> {
     await runSupabaseGapCheckIfDue(new Date())
   } catch (error) {
     log("supa-gaps ERROR:", error instanceof Error ? error.message : error)
-  }
-  try {
-    await runAbsenceAlerts(new Date())
-  } catch (error) {
-    log("absence ERROR:", error instanceof Error ? error.message : error)
   }
   try {
     await runRolloverIfDue(new Date())

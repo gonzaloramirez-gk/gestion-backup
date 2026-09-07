@@ -106,6 +106,12 @@ export type TaskSheetRow = {
   detailJson?: string | null
   offeringAttValorDecision?: string | null
   rivalAttValorDecision?: string | null
+  /**
+   * GLOBAL_USER_PRODUCT_ID del CSV (migración 057). NULL en filas previas o
+   * planillas sin la columna. Dedupe de duplicados del origen: mismo
+   * (task, member, date, product_id) → se ignora la segunda copia.
+   */
+  productId?: string | null
 }
 
 export type TaskGoal = {

@@ -30,6 +30,9 @@ COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/next.config.ts ./
+# La app lee los .sql de migraciones del disco en runtime (migrate.ts) —
+# sin esta carpeta el boot falla con ENOENT.
+COPY --from=builder /app/lib/db/migrations ./lib/db/migrations
 
 # data/ se crea solo (mkdirSync en connection.ts) — montar volumen acá.
 VOLUME ["/app/data"]

@@ -141,8 +141,9 @@ export type AccessLogGroup = {
  * detail modal. "Sin emparejar" logins (personId null) group by email.
  *
  * `date` is an ART date "YYYY-MM-DD": logged_in_at is UTC, so the day
- * boundary is 12:00 UTC (09:00 ART + 3h offset) — matches the session
- * expiry rule in lib/domain/date.ts.
+ * window is [date 00:00 ART, next day 00:00 ART) = [date 03:00 UTC,
+ * next 03:00 UTC) — the same ART day the attendance mark uses, so a
+ * morning login at 08:30/08:55 ART shows on the same day as its mark.
  */
 export async function listAccessLogs(options: { date?: string; limit?: number } = {}): Promise<AccessLogGroup[]> {
   const { date, limit = 2000 } = options
@@ -154,7 +155,7 @@ export async function listAccessLogs(options: { date?: string; limit?: number } 
          WHERE l.logged_in_at >= ? AND l.logged_in_at < ?
          ORDER BY l.logged_in_at ASC
          LIMIT ?`,
-        [`${date}T12:00:00.000Z`, `${addDaysUTC(date, 1)}T12:00:00.000Z`, limit],
+        [`${date}T03:00:00.000Z`, `${addDaysUTC(date, 1)}T03:00:00.000Z`, limit],
       )
     : await query<LoginLogRow & { person_name: string | null }>(
         `SELECT l.*, p.display_name AS person_name

@@ -121,7 +121,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
-    maxAge: 60 * 60 * 24 * 7, // 7 days; real expiry is the 09:00 ART check
+    maxAge: 60 * 60 * 24 * 7, // 7 days; real expiry is the midnight ART check (sesión diaria)
   })
   return response
 }

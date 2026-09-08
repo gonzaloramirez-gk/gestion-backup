@@ -12,9 +12,9 @@ export const runtime = "nodejs"
  * POST /api/mis-tareas/open — passive tracking (design D6).
  *
  * Plain form POST from the task card. The session is re-validated here
- * (lazy 09:00 ART expiry): expired → cookie destroyed (inside
- * getPersonSession) + 303 to /mis-tareas/login. Otherwise the open event
- * is recorded and the browser is 303-redirected to the frozen
+ * (lazy midnight ART expiry — sesión diaria): expired → cookie destroyed
+ * (inside getPersonSession) + 303 to /mis-tareas/login. Otherwise the open
+ * event is recorded and the browser is 303-redirected to the frozen
  * link_snapshot — 303 forces a GET for BOTH outcomes, so the AppScript link
  * opens exactly once and never re-POSTs.
  */

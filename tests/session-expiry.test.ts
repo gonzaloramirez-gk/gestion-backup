@@ -1,50 +1,54 @@
 /**
- * Session expiry — spec 1.x "Daily 09:00 ART expiry". Pure tests of
- * isBeforeToday9am (fixed `now`) plus the HMAC sign/verify helpers that
+ * Session expiry — "sesión diaria": a person session is valid only within
+ * the ART day it was created; at midnight (00:00 ART == 03:00 UTC) every
+ * session dies so each morning starts with a fresh Google OAuth (which
+ * writes both the attendance mark and the access log). Pure tests of
+ * isBeforeTodayArt (fixed `now`) plus the HMAC sign/verify helpers that
  * back the person_session cookie and the OAuth state cookie.
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 
-import { isBeforeToday9am } from "@/lib/domain/date"
+import { isBeforeTodayArt } from "@/lib/domain/date"
 import { safeEqual, sign, verify } from "@/lib/auth"
 
 // Fixed "now": 2026-08-12 15:00 UTC = 12:00 ART. Today ART = 2026-08-12,
-// boundary = 2026-08-12 12:00 UTC (09:00 ART == 12:00 UTC, no DST).
+// midnight boundary = 2026-08-12 03:00 UTC (00:00 ART == 03:00 UTC, no DST).
 const NOW = new Date("2026-08-12T15:00:00.000Z")
 
-describe("isBeforeToday9am (09:00 ART expiry)", () => {
-  it("treats loginAt after 09:00 ART today as valid", () => {
-    assert.equal(isBeforeToday9am("2026-08-12T18:00:00.000Z", NOW), false) // 15:00 ART
-    assert.equal(isBeforeToday9am("2026-08-12T12:00:01.000Z", NOW), false) // 09:00:01 ART
+describe("isBeforeTodayArt (midnight ART expiry)", () => {
+  it("treats any login TODAY (00:00–23:59 ART) as valid", () => {
+    assert.equal(isBeforeTodayArt("2026-08-12T18:00:00.000Z", NOW), false) // 15:00 ART
+    assert.equal(isBeforeTodayArt("2026-08-12T11:30:00.000Z", NOW), false) // 08:30 ART
+    assert.equal(isBeforeTodayArt("2026-08-12T11:55:00.000Z", NOW), false) // 08:55 ART
+    assert.equal(isBeforeTodayArt("2026-08-12T12:00:01.000Z", NOW), false) // 09:00:01 ART
   })
 
-  it("treats loginAt at exactly 09:00 ART today as valid (boundary inclusive)", () => {
-    assert.equal(isBeforeToday9am("2026-08-12T12:00:00.000Z", NOW), false)
+  it("treats loginAt at exactly 00:00 ART today as valid (boundary inclusive)", () => {
+    assert.equal(isBeforeTodayArt("2026-08-12T03:00:00.000Z", NOW), false)
   })
 
   it("treats an early-morning login TODAY (00:00–08:59 ART) as valid", () => {
-    // A session created minutes ago must never be "expired": the daily
-    // expiry boundary is YESTERDAY 09:00 ART, not today.
-    assert.equal(isBeforeToday9am("2026-08-12T11:59:59.000Z", NOW), false) // 08:59:59 ART today
-    assert.equal(isBeforeToday9am("2026-08-12T03:00:00.000Z", NOW), false) // 00:00 ART today
+    // A session created minutes ago must never be "expired".
+    assert.equal(isBeforeTodayArt("2026-08-12T11:59:59.000Z", NOW), false) // 08:59:59 ART today
+    assert.equal(isBeforeTodayArt("2026-08-12T03:00:00.000Z", NOW), false) // 00:00 ART today
   })
 
-  it("treats loginAt before yesterday 09:00 ART as expired", () => {
-    assert.equal(isBeforeToday9am("2026-08-11T11:59:59.000Z", NOW), true) // 08:59:59 ART yesterday
-    assert.equal(isBeforeToday9am("2026-01-01T12:00:00.000Z", NOW), true)
-  })
-
-  it("treats loginAt from yesterday AFTER 09:00 ART as still valid (24h window)", () => {
-    assert.equal(isBeforeToday9am("2026-08-11T12:00:00.000Z", NOW), false) // 09:00 ART yesterday
-    assert.equal(isBeforeToday9am("2026-08-11T23:59:59.000Z", NOW), false) // 20:59 ART yesterday
+  it("treats ANY login from YESTERDAY as expired (daily reset)", () => {
+    // The behavior change vs the old "yesterday 09:00 ART" rule: a session
+    // from yesterday afternoon is dead today — the morning requires Google.
+    assert.equal(isBeforeTodayArt("2026-08-11T23:59:59.000Z", NOW), true) // 20:59 ART yesterday
+    assert.equal(isBeforeTodayArt("2026-08-11T18:00:00.000Z", NOW), true) // 15:00 ART yesterday
+    assert.equal(isBeforeTodayArt("2026-08-11T12:00:00.000Z", NOW), true) // 09:00 ART yesterday
+    assert.equal(isBeforeTodayArt("2026-08-11T11:59:59.000Z", NOW), true) // 08:59:59 ART yesterday
+    assert.equal(isBeforeTodayArt("2026-01-01T12:00:00.000Z", NOW), true)
   })
 
   it("treats legacy/malformed loginAt values as expired (safe downgrade)", () => {
-    assert.equal(isBeforeToday9am(null, NOW), true)
-    assert.equal(isBeforeToday9am(undefined, NOW), true)
-    assert.equal(isBeforeToday9am("", NOW), true)
-    assert.equal(isBeforeToday9am("not-a-date", NOW), true)
+    assert.equal(isBeforeTodayArt(null, NOW), true)
+    assert.equal(isBeforeTodayArt(undefined, NOW), true)
+    assert.equal(isBeforeTodayArt("", NOW), true)
+    assert.equal(isBeforeTodayArt("not-a-date", NOW), true)
   })
 })
 

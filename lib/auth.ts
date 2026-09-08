@@ -6,7 +6,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto"
 import { cookies } from "next/headers"
 
-import { isBeforeToday9am } from "@/lib/domain/date"
+import { isBeforeTodayArt } from "@/lib/domain/date"
 
 export { hashPassword, verifyPassword } from "./auth-password"
 
@@ -100,8 +100,9 @@ export async function getCurrentUserId(): Promise<string | null> {
 
 // ---------------------------------------------------------------------------
 // Person session (Google OAuth — /mis-tareas). Cookie carries
-// {personId, loginAt}; the real expiry is the lazy daily 09:00 ART check
-// (design D5), not the cookie maxAge.
+// {personId, loginAt}; the real expiry is the lazy daily midnight ART check
+// (sesión diaria — everyone re-logs via Google every morning), not the
+// cookie maxAge.
 // ---------------------------------------------------------------------------
 
 export type PersonSessionPayload = {
@@ -136,7 +137,7 @@ export async function createPersonSession(
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
-    maxAge: 60 * 60 * 24 * 7, // 7 days; real expiry is the 09:00 ART check
+    maxAge: 60 * 60 * 24 * 7, // 7 days; real expiry is the midnight ART check
   })
   return { token }
 }
@@ -157,8 +158,9 @@ export async function destroyPersonSession(): Promise<void> {
  * Parse and lazily validate the person session cookie.
  *
  * Returns null when: missing, bad signature, malformed JSON, or loginAt
- * before today 09:00 ART. Legacy cookies without loginAt count as expired →
- * safe re-login.
+ * before today 00:00 ART (yesterday's session is dead — the morning visit
+ * must go through Google OAuth again). Legacy cookies without loginAt count
+ * as expired → safe re-login.
  *
  * NOTE: this is a READ-ONLY validator — it never destroys the cookie.
  * Modifying cookies is only allowed in Server Actions / Route Handlers
@@ -174,7 +176,7 @@ export async function getPersonSession(): Promise<PersonSessionPayload | null> {
   try {
     const parsed = JSON.parse(payload) as PersonSessionPayload
     if (typeof parsed.personId !== "string" && parsed.personId !== null) return null
-    if (typeof parsed.loginAt !== "string" || isBeforeToday9am(parsed.loginAt)) return null
+    if (typeof parsed.loginAt !== "string" || isBeforeTodayArt(parsed.loginAt)) return null
     return parsed
   } catch {
     return null

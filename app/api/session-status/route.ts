@@ -3,6 +3,7 @@ import { cookies } from "next/headers"
 
 import { PERSON_SESSION_COOKIE, verify } from "@/lib/auth"
 import { getPersonById } from "@/lib/db/repos/people"
+import { isBeforeTodayArt } from "@/lib/domain/date"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
@@ -40,7 +41,7 @@ export async function GET(request: Request): Promise<Response> {
     return NextResponse.json({ loggedIn: false })
   }
 
-  // 2. Validar el token (HMAC + expiración lazy 09:00 ART).
+  // 2. Validar el token (HMAC + expiración lazy medianoche ART — sesión diaria).
   // getPersonSession lee de cookies; acá validamos el token directo.
   const session = await parsePersonSessionToken(token)
   if (!session) {
@@ -74,21 +75,11 @@ async function parsePersonSessionToken(token: string): Promise<ParsedSession | n
     const parsed = JSON.parse(payload) as ParsedSession
     if (typeof parsed.personId !== "string" && parsed.personId !== null) return null
     if (typeof parsed.loginAt !== "string") return null
-    if (isBeforeToday9am(parsed.loginAt)) return null
+    if (isBeforeTodayArt(parsed.loginAt)) return null
     return parsed
   } catch {
     return null
   }
-}
-
-/** ¿loginAt es anterior a hoy 09:00 ART? (misma regla que la sesión). */
-function isBeforeToday9am(loginAt: string): boolean {
-  const d = new Date(loginAt)
-  if (Number.isNaN(d.getTime())) return true
-  // Hoy 09:00 ART = hoy 12:00 UTC.
-  const now = new Date()
-  const today9amUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 12, 0, 0)
-  return d.getTime() < today9amUtc
 }
 
 /** ¿la fecha ART de loginAt es hoy? (hoy ART empieza 12:00 UTC del día previo). */

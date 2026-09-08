@@ -145,7 +145,7 @@ export type AccessLogGroup = {
  * expiry rule in lib/domain/date.ts.
  */
 export async function listAccessLogs(options: { date?: string; limit?: number } = {}): Promise<AccessLogGroup[]> {
-  const { date, limit = 200 } = options
+  const { date, limit = 2000 } = options
   const rows = date
     ? await query<LoginLogRow & { person_name: string | null }>(
         `SELECT l.*, p.display_name AS person_name

@@ -15,7 +15,6 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { requireAuth } from "@/lib/auth-guard"
-import { getUserById } from "@/lib/db/repos/users"
 import { getMembers } from "@/lib/services/members"
 import { getAttendanceByDate } from "@/lib/services/attendance"
 import { listAccessLogs } from "@/lib/db/repos/login-logs"
@@ -38,7 +37,6 @@ export default async function AttendancePage({ searchParams }: AttendancePagePro
   const { date: dateParam } = await searchParams
   const selectedDate = typeof dateParam === "string" && isISODate(dateParam) ? dateParam : todayISO()
   const userId = await requireAuth()
-  const user = await getUserById(userId)
   const [members, marks, accessLogs, celulaByPerson] = await Promise.all([
     getMembers(userId),
     getAttendanceByDate(userId, selectedDate),
@@ -48,7 +46,6 @@ export default async function AttendancePage({ searchParams }: AttendancePagePro
   ])
   // Células presentes en el roster global (selector de los logs de acceso).
   const celulas = [...new Set(Object.values(celulaByPerson).flat())].sort((a, b) => a.localeCompare(b, "es"))
-  const defaultCelula = user?.celula && celulas.includes(user.celula) ? user.celula : null
 
   return (
     <div className="mx-auto w-full max-w-5xl space-y-6">
@@ -102,7 +99,6 @@ export default async function AttendancePage({ searchParams }: AttendancePagePro
         selectedDate={selectedDate}
         celulas={celulas}
         celulaByPerson={celulaByPerson}
-        defaultCelula={defaultCelula}
       />
     </div>
   )

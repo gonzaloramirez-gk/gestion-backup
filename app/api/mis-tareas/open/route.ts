@@ -17,6 +17,10 @@ export const runtime = "nodejs"
  * event is recorded and the browser is 303-redirected to the frozen
  * link_snapshot — 303 forces a GET for BOTH outcomes, so the AppScript link
  * opens exactly once and never re-POSTs.
+ *
+ * POST-only ON PURPOSE: every hit appends an open event (two clicks = two
+ * events, first-open = earliest), so the endpoint is not idempotent. A GET
+ * would let link prefetchers and crawlers fabricate opens — keep it POST.
  */
 export async function POST(request: NextRequest): Promise<Response> {
   const session = await getPersonSession()
@@ -25,18 +29,43 @@ export async function POST(request: NextRequest): Promise<Response> {
     return NextResponse.redirect(new URL("/mis-tareas/login", getAppUrl() ?? request.url), 303)
   }
 
-  const formData = await request.formData()
-  const assignmentId = String(formData.get("assignmentId") ?? "")
+  let assignmentId = ""
+  try {
+    const formData = await request.formData()
+    assignmentId = String(formData.get("assignmentId") ?? "")
+  } catch {
+    // Cuerpo malformado: redirect seguro en vez de 5xx.
+    return NextResponse.redirect(new URL("/mis-tareas", getAppUrl() ?? request.url), 303)
+  }
 
   const forwarded = request.headers.get("x-forwarded-for")
   const ip = normalizeIp(forwarded?.split(",")[0]?.trim() || request.headers.get("x-real-ip"))
   const userAgent = request.headers.get("user-agent")
 
-  const outcome = await recordPersonOpen(session.personId, assignmentId, { ip, userAgent })
+  try {
+    const outcome = await recordPersonOpen(session.personId, assignmentId, { ip, userAgent })
 
-  if (outcome.status === "opened") {
-    return NextResponse.redirect(outcome.redirectTo, 303)
+    if (outcome.status === "opened") {
+      return NextResponse.redirect(toSafeRedirect(outcome.redirectTo, request), 303)
+    }
+  } catch {
+    // Fallo de DB a mitad de camino: redirect seguro en vez de 5xx.
   }
   // Unknown assignment / not theirs / not today (or unmatched person).
   return NextResponse.redirect(new URL("/mis-tareas", getAppUrl() ?? request.url), 303)
+}
+
+/**
+ * El link_snapshot lo tipea un supervisor en el banco — puede venir relativo
+ * o malformado, y NextResponse.redirect lanza con eso (5xx). Solo se acepta
+ * una URL absoluta https; cualquier otra cosa vuelve a /mis-tareas.
+ */
+function toSafeRedirect(raw: string, request: NextRequest): URL {
+  try {
+    const url = new URL(raw)
+    if (url.protocol === "https:") return url
+  } catch {
+    // Relativa o malformada → fallback abajo.
+  }
+  return new URL("/mis-tareas", getAppUrl() ?? request.url)
 }

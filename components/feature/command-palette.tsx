@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import {
   CalendarDaysIcon,
@@ -34,26 +34,36 @@ const NAV_ENTRIES = [
 type CommandPaletteProps = {
   members: Member[]
   tasks: Task[]
+  /** Fired once on first open — the provider lazy-loads palette data here. */
+  onFirstOpen?: () => void
 }
 
 /**
  * Global command palette (⌘K / Ctrl+K). Searches navigation, members and
  * tasks; selecting an entry navigates instantly.
  */
-export function CommandPalette({ members, tasks }: CommandPaletteProps) {
+export function CommandPalette({ members, tasks, onFirstOpen }: CommandPaletteProps) {
   const [open, setOpen] = useState(false)
   const router = useRouter()
+  const openedRef = useRef(false)
+
+  const ensureData = useCallback(() => {
+    if (openedRef.current) return
+    openedRef.current = true
+    onFirstOpen?.()
+  }, [onFirstOpen])
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault()
+        ensureData()
         setOpen((current) => !current)
       }
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [])
+  }, [ensureData])
 
   function go(href: string) {
     setOpen(false)
@@ -83,7 +93,15 @@ export function CommandPalette({ members, tasks }: CommandPaletteProps) {
   )
 
   return (
-    <CommandDialog open={open} onOpenChange={setOpen} title="Buscador" description="Buscá y navegá rápido">
+    <CommandDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next) ensureData()
+        setOpen(next)
+      }}
+      title="Buscador"
+      description="Buscá y navegá rápido"
+    >
       <CommandInput placeholder="Buscá miembros, tareas o navegá…" />
       <CommandList>
         <CommandEmpty>No se encontraron resultados.</CommandEmpty>

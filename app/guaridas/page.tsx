@@ -120,11 +120,13 @@ export default async function GuaridasPage({
     sunday: assignments.filter((row) => row.date === sundayDate).map((row) => `p:${row.personId}`),
   }
 
-  // Nombres de personas para candidatos vinculados (bulk, un solo query).
-  const personIds = [...new Set(candidates.flatMap((c) => (c.personId ? [c.personId] : [])))]
-  const members = personIds.length > 0 ? await listMembersGlobalWithPerson() : []
+  // Nombres de personas para candidatos vinculados + selector manual (bulk).
+  // Siempre se fetchea: el selector manual debe listar gente incluso sin
+  // encuesta (modo manual), y respeta el scope por rol (supervisor = su
+  // célula, PM = todas).
+  const allMembers = await listMembersGlobalWithPerson()
   const nameByPerson = new Map<string, string>()
-  for (const member of members) {
+  for (const member of allMembers) {
     if (member.personId) {
       nameByPerson.set(member.personId, member.displayName ?? member.name)
     }
@@ -135,13 +137,25 @@ export default async function GuaridasPage({
     }
   }
 
-  const linkTargets = members
-    .filter((member) => member.personId)
-    .map((member) => ({
-      personId: member.personId!,
-      displayName: member.displayName ?? member.name,
-    }))
-    .sort((a, b) => a.displayName.localeCompare(b.displayName, "es"))
+  const scopeMembers =
+    user.role === "supervisor" && user.celula
+      ? allMembers.filter((member) => member.celula === user.celula)
+      : allMembers
+  const linkTargets = (() => {
+    const byPerson = new Map<string, { displayName: string; celula: string | null }>()
+    for (const member of scopeMembers) {
+      if (!member.personId) continue
+      if (!byPerson.has(member.personId)) {
+        byPerson.set(member.personId, {
+          displayName: member.displayName ?? member.name,
+          celula: member.celula ?? null,
+        })
+      }
+    }
+    return [...byPerson.entries()]
+      .map(([personId, info]) => ({ personId, displayName: info.displayName, celula: info.celula }))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName, "es"))
+  })()
 
   return (
     <div className="space-y-6">

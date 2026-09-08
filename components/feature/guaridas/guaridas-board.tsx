@@ -28,7 +28,7 @@ import {
   type DragEndEvent,
 } from "@dnd-kit/core"
 import { toast } from "sonner"
-import { RefreshCwIcon, SaveIcon, UserPlusIcon } from "lucide-react"
+import { ChevronDownIcon, RefreshCwIcon, SaveIcon, UserPlusIcon } from "lucide-react"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { Badge } from "@/components/ui/badge"
@@ -74,7 +74,7 @@ export type GuaridasBoardProps = {
   candidates: GuaridasCandidate[]
   quotas: { saturday: number; sunday: number }
   initialAssignments: { saturday: string[]; sunday: string[] }
-  linkTargets: Array<{ personId: string; displayName: string }>
+  linkTargets: Array<{ personId: string; displayName: string; celula: string | null }>
   viewer: { id: string; name: string }
   scanSummary: string | null
   /** Fechas efectivas del finde (encuesta, ?sab/?dom o próximo sábado). */
@@ -154,7 +154,7 @@ function CandidateChip({
   )
 }
 
-/** Columna de armado (Sábado o Domingo) con cupo. */
+/** Columna de armado (Sábado o Domingo) con cupo — filas marcadas. */
 function DayColumn({
   date,
   label,
@@ -176,6 +176,9 @@ function DayColumn({
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: `drop:${date}` })
   const full = assigned.length >= quota
+  const slots = Math.max(quota, 3)
+  const visible = assigned.slice(0, slots)
+  const overflow = assigned.slice(slots)
   return (
     <div
       ref={setNodeRef}
@@ -204,11 +207,10 @@ function DayColumn({
           aria-label={`Cupo de ${label}`}
         />
       </label>
-      <div className="flex flex-1 flex-col items-start gap-1.5">
-        {assigned.length === 0 ? (
-          <p className="text-xs text-muted-foreground">Arrastrá candidatos acá</p>
-        ) : (
-          assigned.map((key) => {
+      <div className="flex flex-1 flex-col gap-1.5">
+        {Array.from({ length: slots }).map((_, index) => {
+          const key = visible[index]
+          if (key) {
             const candidate = candidatesById.get(key)
             return (
               <CandidateChip
@@ -220,8 +222,33 @@ function DayColumn({
                 onRemove={() => onRemove(key)}
               />
             )
-          })
-        )}
+          }
+          return (
+            <div
+              key={`slot-${date}-${index}`}
+              className="h-9 rounded-xl border border-dashed border-foreground/15 bg-muted/20 flex items-center justify-center text-xs text-muted-foreground"
+            >
+              — arrastra acá —
+            </div>
+          )
+        })}
+        {overflow.length > 0 ? (
+          <div className="flex max-h-32 flex-col gap-1.5 overflow-auto border-t border-foreground/5 pt-2">
+            {overflow.map((key) => {
+              const candidate = candidatesById.get(key)
+              return (
+                <CandidateChip
+                  key={key}
+                  personId={key.startsWith("p:") ? key.slice(2) : null}
+                  name={candidate?.displayName ?? key.slice(2)}
+                  workedLastWeekend={candidate?.workedLastWeekend ?? false}
+                  removable
+                  onRemove={() => onRemove(key)}
+                />
+              )
+            })}
+          </div>
+        ) : null}
       </div>
       {children}
     </div>
@@ -240,6 +267,9 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
   const boardRef = useRef<HTMLDivElement | null>(null)
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }))
   const [manualChoice, setManualChoice] = useState("both")
+  const [manualPersonId, setManualPersonId] = useState("")
+  const [manualQuery, setManualQuery] = useState("")
+  const [manualOpen, setManualOpen] = useState(false)
 
   const saturdayDate = props.dates.saturday
   const sundayDate = props.dates.sunday
@@ -317,15 +347,24 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
     })
   }
 
+  const normalizedManualQuery = manualQuery.trim().toLowerCase()
+  const visibleManualTargets =
+    normalizedManualQuery === ""
+      ? props.linkTargets
+      : props.linkTargets.filter(
+          (target) =>
+            target.displayName.toLowerCase().includes(normalizedManualQuery) ||
+            (target.celula ?? "").toLowerCase().includes(normalizedManualQuery),
+        )
+  const selectedManualTarget = props.linkTargets.find((target) => target.personId === manualPersonId) ?? null
+
   function handleAddManual() {
-    const select = document.getElementById("guaridas-manual-person") as HTMLSelectElement | null
-    const personId = select?.value ?? ""
-    if (!personId) {
+    if (!manualPersonId) {
       toast.error("Elegí una persona")
       return
     }
     startTransition(async () => {
-      const result = await addGuaridasCandidateAction(props.selectedCelula, personId, manualChoice)
+      const result = await addGuaridasCandidateAction(props.selectedCelula, manualPersonId, manualChoice)
       if (result.ok) toast.success("Candidato agregado")
       else toast.error(result.error ?? "No se pudo agregar")
       router.refresh()
@@ -621,17 +660,83 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
                 </AppleCardHeader>
                 <div className="flex flex-wrap items-end gap-2">
                   <div className="min-w-40 flex-1 space-y-1.5">
-                    <Label htmlFor="guaridas-manual-person" className="text-xs text-muted-foreground">
-                      Persona
-                    </Label>
-                    <NativeSelect id="guaridas-manual-person" className="w-full" disabled={pending}>
-                      <NativeSelectOption value="">Elegí una persona…</NativeSelectOption>
-                      {props.linkTargets.map((target) => (
-                        <NativeSelectOption key={target.personId} value={target.personId}>
-                          {target.displayName}
-                        </NativeSelectOption>
-                      ))}
-                    </NativeSelect>
+                    <Label className="text-xs text-muted-foreground">Persona</Label>
+                    {props.linkTargets.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">Sin miembros para vincular.</p>
+                    ) : (
+                      <div className="relative">
+                        <button
+                          type="button"
+                          aria-haspopup="listbox"
+                          aria-expanded={manualOpen}
+                          aria-label="Elegí una persona para agregar como candidato"
+                          onClick={() => setManualOpen((value) => !value)}
+                          disabled={pending}
+                          className="flex h-8 w-full items-center justify-between gap-2 rounded-md border border-input bg-transparent px-3 text-sm shadow-xs transition-colors outline-none hover:bg-muted/40 focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <span className="truncate text-muted-foreground">
+                            {selectedManualTarget ? (
+                              <span className="text-foreground">{selectedManualTarget.displayName}</span>
+                            ) : (
+                              "Elegí una persona…"
+                            )}
+                          </span>
+                          <ChevronDownIcon className="size-4 shrink-0 opacity-60" aria-hidden />
+                        </button>
+                        {manualOpen ? (
+                          <>
+                            <button
+                              type="button"
+                              aria-hidden
+                              tabIndex={-1}
+                              onClick={() => setManualOpen(false)}
+                              className="fixed inset-0 z-10 cursor-default"
+                            />
+                            <div
+                              role="listbox"
+                              aria-label="Personas para agregar"
+                              className="absolute z-20 mt-1 max-h-56 w-full overflow-auto rounded-xl border border-foreground/10 bg-popover p-1 shadow-lg"
+                            >
+                              <Input
+                                autoFocus
+                                type="search"
+                                value={manualQuery}
+                                onChange={(event) => setManualQuery(event.target.value)}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Escape") setManualOpen(false)
+                                }}
+                                placeholder="Buscar persona…"
+                                aria-label="Buscar persona"
+                                className="h-8"
+                              />
+                              {visibleManualTargets.length === 0 ? (
+                                <p className="px-2 py-2 text-xs text-muted-foreground">Sin resultados</p>
+                              ) : (
+                                visibleManualTargets.map((target) => (
+                                  <button
+                                    key={target.personId}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={target.personId === manualPersonId}
+                                    onMouseDown={(event) => event.preventDefault()}
+                                    onClick={() => {
+                                      setManualPersonId(target.personId)
+                                      setManualOpen(false)
+                                    }}
+                                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-muted"
+                                  >
+                                    <span className="truncate">{target.displayName}</span>
+                                    {target.celula ? (
+                                      <span className="shrink-0 text-[11px] text-muted-foreground">{target.celula}</span>
+                                    ) : null}
+                                  </button>
+                                ))
+                              )}
+                            </div>
+                          </>
+                        ) : null}
+                      </div>
+                    )}
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="guaridas-manual-choice" className="text-xs text-muted-foreground">
@@ -651,7 +756,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
                       ))}
                     </NativeSelect>
                   </div>
-                  <Button type="button" size="sm" onClick={handleAddManual} disabled={pending}>
+                  <Button type="button" size="sm" onClick={handleAddManual} disabled={pending || !manualPersonId}>
                     <UserPlusIcon className="size-3.5" aria-hidden />
                     Agregar
                   </Button>

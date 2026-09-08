@@ -1,0 +1,441 @@
+/**
+ * Escaneo de encuestas de disponibilidad — "guaridas de finde" (migration 058).
+ *
+ * Los VIERNES el worker recorre los canales de weekend_channels y busca, en
+ * el history desde el MIÉRCOLES (00:00 ART), el mensaje más reciente cuyo
+ * texto incluya ≥3 de los 4 círculos del legend:
+ *   :large_green_circle:  → both      (Sábado y Domingo)
+ *   :large_orange_circle: → sunday    (Domingo solamente)
+ *   :large_yellow_circle: → saturday  (Sábado solamente)
+ *   :large_red_circle:    → none      (Ningún día)
+ * Por cada usuario que reaccionó guarda su elección (varias elecciones
+ * distintas → la de mayor prioridad both > saturday > sunday > none y
+ * conflict = 1) resuelta a persona: users.info(email) → people.google_email,
+ * si no, vínculo manual slack_person_links, si no, person_id NULL.
+ *
+ * Best-effort total: un canal que falla se loguea y NO corta los demás; el
+ * scan NUNCA lanza. Idempotente por (channel_id, message_ts) — re-scan
+ * reemplaza las reacciones del mismo poll; con force=false los polls ya
+ * guardados se saltean (0 llamadas extra a Slack).
+ *
+ * Este scan es LECTURA de datos (alimenta /guaridas, Fase B): NO se gatea
+ * por el kill-switch de notificaciones, solo por la ventana horaria.
+ */
+import { addDays, toArgDate, toArgHour, toArgWeekday } from "@/lib/domain/date"
+import { getPersonByEmail } from "@/lib/db/repos/people"
+import { getSlackPersonLink } from "@/lib/db/repos/slack-person-links"
+import {
+  getWeekendPoll,
+  listWeekendChannels,
+  replaceWeekendPollReactions,
+  upsertWeekendPoll,
+} from "@/lib/db/repos/weekend"
+import type { WeekendDayChoice } from "@/lib/db/schema"
+
+const SLACK_API_BASE = "https://slack.com/api"
+
+/** Los 4 emojis del legend de la encuesta. */
+export const WEEKEND_POLL_EMOJIS = [
+  "large_green_circle",
+  "large_orange_circle",
+  "large_yellow_circle",
+  "large_red_circle",
+] as const
+
+/** Emoji → elección (green=ambos, orange=solo domingo, yellow=solo sábado, red=ninguno). */
+const CHOICE_BY_EMOJI: Record<string, WeekendDayChoice> = {
+  large_green_circle: "both",
+  large_orange_circle: "sunday",
+  large_yellow_circle: "saturday",
+  large_red_circle: "none",
+}
+
+/** Prioridad al elegir entre varias reacciones del mismo usuario. */
+const CHOICE_PRIORITY: WeekendDayChoice[] = ["both", "saturday", "sunday", "none"]
+
+/** Ventana del scan semanal: viernes ART entre 09:00 y 17:00 (sin 17). */
+export function isWeekendScanWindow(now: Date): boolean {
+  // toArgWeekday: 0 = lunes … 4 = viernes.
+  return toArgWeekday(now) === 4 && toArgHour(now) >= 9 && toArgHour(now) < 17
+}
+
+/** Cantidad de emojis del legend presentes en el texto (por nombre). */
+export function countLegendEmojis(text: string): number {
+  let count = 0
+  for (const emoji of WEEKEND_POLL_EMOJIS) {
+    if (text.includes(emoji)) count++
+  }
+  return count
+}
+
+/** La encuesta: texto con ≥3 de los 4 círculos (el legend está pegado en el texto). */
+export function isWeekendPollMessage(text: string): boolean {
+  return countLegendEmojis(text) >= 3
+}
+
+// ---------------------------------------------------------------------------
+// Parseo best-effort de fechas ("sábado 05", "sábado 5 de septiembre", "12/09")
+// ---------------------------------------------------------------------------
+
+const MONTHS_ES: Record<string, number> = {
+  enero: 1,
+  febrero: 2,
+  marzo: 3,
+  abril: 4,
+  mayo: 5,
+  junio: 6,
+  julio: 7,
+  agosto: 8,
+  septiembre: 9,
+  setiembre: 9,
+  octubre: 10,
+  noviembre: 11,
+  diciembre: 12,
+}
+
+export type ParsedWeekendDates = {
+  saturdayDate: string | null
+  sundayDate: string | null
+}
+
+function stripAccents(text: string): string {
+  return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0")
+}
+
+function toISO(year: number, month: number, day: number): string {
+  return `${year}-${pad2(month)}-${pad2(day)}`
+}
+
+function daysInMonth(year: number, month: number): number {
+  return new Date(year, month, 0).getDate()
+}
+
+/**
+ * Resuelve un (day, month?, year?) a ISO usando referenceDate (la fecha del
+ * scan, ART) para mes/año faltantes. Sin mes: se asume el mes de reference;
+ * si el candidato queda en el PASADO se corre un mes (la encuesta apunta al
+ * finde que viene). Sanity anti-basura: el ISO resultante DEBE caer en el
+ * día de la semana que dice el texto (sábado/domingo) — si no, null (la
+ * fecha queda editable después).
+ */
+function resolveParsedDate(
+  day: number,
+  month: number | null,
+  year: number | null,
+  referenceDate: string,
+  requiredWeekday: number,
+): string | null {
+  const [refYear, refMonth] = referenceDate.split("-").map(Number)
+  if (!refYear || !refMonth || day < 1 || day > 31) return null
+
+  let y = year ?? refYear
+  if (y < 100) y += 2000
+  let m = month ?? refMonth
+
+  let iso = toISO(y, m, Math.min(day, daysInMonth(y, m)))
+  if (!month && iso < referenceDate) {
+    // Mes siguiente (encuesta para el finde del mes que viene).
+    const next = m === 12 ? { y: y + 1, m: 1 } : { y, m: m + 1 }
+    iso = toISO(next.y, next.m, Math.min(day, daysInMonth(next.y, next.m)))
+  }
+
+  const [iy, im, id] = iso.split("-").map(Number)
+  return new Date(iy, im - 1, id).getDay() === requiredWeekday ? iso : null
+}
+
+/** Patrones de fecha pegados a la palabra, en orden de precisión. */
+function parseDateWindow(
+  window: string,
+  referenceDate: string,
+  requiredWeekday: number,
+): string | null {
+  // "sábado 5 de septiembre", "sábado 5 de septiembre de 2026"
+  const monthName = window.match(/^\s*(?:a|:|,|-)?\s*(\d{1,2})\s*(?:de\s*)?([a-z]{3,})(?:\s+(?:de\s+)?(\d{4}))?/)
+  if (monthName) {
+    const month = MONTHS_ES[monthName[2]]
+    if (month) {
+      return resolveParsedDate(
+        Number(monthName[1]),
+        month,
+        monthName[3] ? Number(monthName[3]) : null,
+        referenceDate,
+        requiredWeekday,
+      )
+    }
+  }
+
+  // "sábado 05/09", "sábado 5-9-2026"
+  const numeric = window.match(/^\s*(?:a|:|,|-)?\s*(\d{1,2})\s*[\/\-]\s*(\d{1,2})(?:\s*[\/\-]\s*(\d{2,4}))?/)
+  if (numeric) {
+    return resolveParsedDate(
+      Number(numeric[1]),
+      Number(numeric[2]),
+      numeric[3] ? Number(numeric[3]) : null,
+      referenceDate,
+      requiredWeekday,
+    )
+  }
+
+  // "sábado 05" (solo día)
+  const dayOnly = window.match(/^\s*(?:a|:|,|-)?\s*(\d{1,2})\b/)
+  if (dayOnly) {
+    return resolveParsedDate(Number(dayOnly[1]), null, null, referenceDate, requiredWeekday)
+  }
+
+  return null
+}
+
+/**
+ * Busca una fecha después de CADA aparición de la palabra clave y devuelve
+ * el primer parseo válido: en la encuesta real las fechas aparecen pegadas
+ * a la primera mención ("Sábado 12 y Domingo 13") y el legend las repite
+ * sin número después.
+ */
+function findDateAfterKeyword(
+  normalized: string,
+  keyword: "sabado" | "domingo",
+  referenceDate: string,
+  requiredWeekday: number,
+): string | null {
+  let from = 0
+  for (;;) {
+    const idx = normalized.indexOf(keyword, from)
+    if (idx < 0) return null
+    const window = normalized.slice(idx + keyword.length, idx + keyword.length + 30)
+    const parsed = parseDateWindow(window, referenceDate, requiredWeekday)
+    if (parsed) return parsed
+    from = idx + 1
+  }
+}
+
+/**
+ * Fechas del finde según el texto de la encuesta. Best-effort: devuelve
+ * null por lado cuando no puede resolverlo con certeza (la PM lo edita
+ * después). referenceDate = fecha del scan en ISO ART (resuelve mes/año).
+ */
+export function parseWeekendDates(text: string, referenceDate: string): ParsedWeekendDates {
+  const normalized = stripAccents(text.toLowerCase())
+  return {
+    saturdayDate: findDateAfterKeyword(normalized, "sabado", referenceDate, 6),
+    sundayDate: findDateAfterKeyword(normalized, "domingo", referenceDate, 0),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Scan
+// ---------------------------------------------------------------------------
+
+export type WeekendScanSummary = {
+  /** Canales configurados en weekend_channels. */
+  channels: number
+  /** Canales procesados sin error (con o sin encuesta). */
+  ok: number
+  /** Canales que fallaron (history/reacciones/BD) — el worker reintenta. */
+  failed: number
+  pollsFound: number
+  reactionsStored: number
+}
+
+export type WeekendScanOptions = {
+  /** Re-escanear canales cuyo poll ya está guardado (reemplaza reacciones). */
+  force?: boolean
+  /** Reloj inyectable (tests). Default: ahora. */
+  now?: Date
+}
+
+type SlackPayload = { ok: boolean; error?: string }
+
+async function slackGet<T extends SlackPayload>(
+  token: string,
+  method: string,
+  params: Record<string, string>,
+): Promise<T> {
+  const url = `${SLACK_API_BASE}/${method}?${new URLSearchParams(params).toString()}`
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } })
+  return (await response.json()) as T
+}
+
+/** users.info de Slack — devuelve el email del perfil o null (log + seguir). */
+async function fetchSlackEmail(token: string, slackUserId: string): Promise<string | null> {
+  const payload = await slackGet<{
+    ok: boolean
+    error?: string
+    user?: { profile?: { email?: string } }
+  }>(token, "users.info", { user: slackUserId })
+  if (!payload.ok) {
+    console.warn(`[weekend-poll] users.info falló para ${slackUserId}: ${payload.error ?? "ok:false"}`)
+    return null
+  }
+  return payload.user?.profile?.email ?? null
+}
+
+/**
+ * Identidad de un usuario de Slack: email del perfil → people.google_email;
+ * si no, vínculo manual slack_person_links; si no, NULL. Los fetch a
+ * users.info se cachean por scan (un usuario aparece en varios canales).
+ */
+async function resolvePersonId(
+  token: string,
+  slackUserId: string,
+  cache: Map<string, string | null>,
+): Promise<string | null> {
+  const cached = cache.get(slackUserId)
+  if (cached !== undefined) return cached
+
+  let personId: string | null = null
+  try {
+    const email = await fetchSlackEmail(token, slackUserId)
+    if (email) {
+      const person = await getPersonByEmail(email)
+      if (person) personId = person.id
+    }
+  } catch (error) {
+    // users.info caído NO corta la cadena: cae al vínculo manual.
+    console.warn(`[weekend-poll] users.info error para ${slackUserId}:`, error instanceof Error ? error.message : error)
+  }
+  if (!personId) {
+    const manual = await getSlackPersonLink(slackUserId)
+    if (manual) personId = manual.personId
+  }
+  cache.set(slackUserId, personId)
+  return personId
+}
+
+/** Viernes − 2 días = miércoles de la misma semana (ART). */
+function lastWednesdayEpochSeconds(todayArt: string): number {
+  const [year, month, day] = addDays(todayArt, -2).split("-").map(Number)
+  // Argentina es UTC-3 todo el año (sin DST): 00:00 ART == 03:00 UTC.
+  return Math.floor(Date.UTC(year, month - 1, day, 3, 0, 0) / 1000)
+}
+
+/**
+ * Escanea los canales de weekend_channels y guarda polls + reacciones
+ * categorizadas. NUNCA lanza: cada canal corre en su propio try/catch y los
+ * errores quedan en el summary (failed) para que el worker reintente.
+ */
+export async function scanWeekendPolls(
+  options: WeekendScanOptions = {},
+): Promise<WeekendScanSummary> {
+  const summary: WeekendScanSummary = { channels: 0, ok: 0, failed: 0, pollsFound: 0, reactionsStored: 0 }
+  const token = process.env.SLACK_BOT_TOKEN
+  if (!token) {
+    console.warn("[weekend-poll] skip (sin SLACK_BOT_TOKEN)")
+    return summary
+  }
+
+  let channels
+  try {
+    channels = await listWeekendChannels()
+  } catch (error) {
+    console.error("[weekend-poll] no se pudieron listar weekend_channels:", error instanceof Error ? error.message : error)
+    return summary
+  }
+  if (channels.length === 0) return summary
+
+  const now = options.now ?? new Date()
+  const todayArt = toArgDate(now.toISOString())
+  const oldest = String(lastWednesdayEpochSeconds(todayArt))
+  const identityCache = new Map<string, string | null>()
+
+  for (const channel of channels) {
+    summary.channels++
+    try {
+      const history = await slackGet<{
+        ok: boolean
+        error?: string
+        messages?: Array<{ ts: string; text: string }>
+      }>(token, "conversations.history", { channel: channel.channelId, oldest, limit: "200" })
+      if (!history.ok || !history.messages) {
+        console.warn(
+          `[weekend-poll] conversations.history falló (${channel.celula} ${channel.channelId}): ${history.error ?? "ok:false"}`,
+        )
+        summary.failed++
+        continue
+      }
+
+      // El mensaje de la encuesta: el MÁS RECIENTE de los que traen el legend.
+      const matches = history.messages.filter(
+        (m) => typeof m.text === "string" && isWeekendPollMessage(m.text),
+      )
+      if (matches.length === 0) {
+        summary.ok++
+        continue
+      }
+      const message = matches.reduce((best, m) => (Number(m.ts) > Number(best.ts) ? m : best))
+
+      // Idempotencia: el poll ya está guardado → saltear (salvo force).
+      if (!options.force) {
+        const existing = await getWeekendPoll(channel.channelId, message.ts)
+        if (existing) {
+          summary.ok++
+          continue
+        }
+      }
+
+      const dates = parseWeekendDates(message.text, todayArt)
+
+      const reactionsPayload = await slackGet<{
+        ok: boolean
+        error?: string
+        message?: { reactions?: Array<{ name: string; users?: string[] }> }
+      }>(token, "reactions.get", { channel: channel.channelId, timestamp: message.ts })
+      if (!reactionsPayload.ok || !reactionsPayload.message) {
+        console.warn(
+          `[weekend-poll] reactions.get falló (${channel.celula} ${channel.channelId}): ${reactionsPayload.error ?? "ok:false"}`,
+        )
+        summary.failed++
+        continue
+      }
+
+      // Reacciones → elección por usuario (una sola por usuario).
+      const choicesByUser = new Map<string, Set<WeekendDayChoice>>()
+      for (const reaction of reactionsPayload.message.reactions ?? []) {
+        const choice = CHOICE_BY_EMOJI[reaction.name]
+        if (!choice) continue
+        for (const slackUserId of reaction.users ?? []) {
+          const set = choicesByUser.get(slackUserId) ?? new Set<WeekendDayChoice>()
+          set.add(choice)
+          choicesByUser.set(slackUserId, set)
+        }
+      }
+
+      const rows = [...choicesByUser.keys()].sort()
+      const reactionInputs = []
+      for (const slackUserId of rows) {
+        const choices = choicesByUser.get(slackUserId)!
+        // Varias elecciones distintas → la de mayor prioridad + conflict=1.
+        const dayChoice = CHOICE_PRIORITY.find((choice) => choices.has(choice))!
+        reactionInputs.push({
+          slackUserId,
+          personId: await resolvePersonId(token, slackUserId, identityCache),
+          dayChoice,
+          conflict: choices.size > 1 ? 1 : 0,
+        })
+      }
+
+      const pollId = await upsertWeekendPoll({
+        channelId: channel.channelId,
+        messageTs: message.ts,
+        saturdayDate: dates.saturdayDate,
+        sundayDate: dates.sundayDate,
+        rawText: message.text,
+      })
+      summary.reactionsStored += await replaceWeekendPollReactions(pollId, reactionInputs)
+      summary.pollsFound++
+      summary.ok++
+    } catch (error) {
+      // Fallo del canal (red, Slack, BD): se loguea y se siguen los demás.
+      console.error(
+        `[weekend-poll] canal ${channel.celula} (${channel.channelId}) falló:`,
+        error instanceof Error ? error.message : error,
+      )
+      summary.failed++
+    }
+  }
+
+  return summary
+}

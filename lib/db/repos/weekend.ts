@@ -1,0 +1,374 @@
+/**
+ * Guaridas de finde repository (migration 058) — polls de disponibilidad de
+ * Slack, reacciones categorizadas, asignaciones reales del finde, quotas por
+ * fecha y el mapa célula → canal de Slack.
+ *
+ * Convenciones (mismas del resto de los repos): filas snake_case del schema,
+ * dominio camelCase devuelto, ids randomUUID, upserts por unique key. El
+ * scan de Slack (lib/services/slack-weekend-poll.ts) es el único escritor de
+ * polls/reacciones; asignaciones y quotas se editan desde la app.
+ */
+import { randomUUID } from "node:crypto"
+
+import { addDays, isISODate } from "../../domain/date"
+import { mutate, query, queryOne } from "../query"
+import type {
+  WeekendAssignmentRow,
+  WeekendChannelRow,
+  WeekendManualCandidateRow,
+  WeekendPollReactionRow,
+  WeekendPollRow,
+  WeekendQuotaRow,
+  WeekendDayChoice,
+} from "../schema"
+
+// ---------------------------------------------------------------------------
+// Dominio
+// ---------------------------------------------------------------------------
+
+export type WeekendPoll = {
+  id: string
+  channelId: string
+  messageTs: string
+  saturdayDate: string | null
+  sundayDate: string | null
+  rawText: string
+  scannedAt: string
+}
+
+export type WeekendPollReaction = {
+  id: string
+  pollId: string
+  slackUserId: string
+  personId: string | null
+  dayChoice: WeekendDayChoice
+  conflict: number
+  createdAt: string
+}
+
+export type WeekendAssignment = {
+  id: string
+  date: string
+  personId: string
+  createdBy: string | null
+  createdAt: string
+}
+
+export type WeekendPollWithReactions = {
+  poll: WeekendPoll
+  reactions: WeekendPollReaction[]
+}
+
+/** Entrada del scan al guardar/categorizar una reacción. */
+export type WeekendReactionInput = {
+  slackUserId: string
+  personId: string | null
+  dayChoice: WeekendDayChoice
+  conflict: number
+}
+
+function toPoll(row: WeekendPollRow): WeekendPoll {
+  return {
+    id: row.id,
+    channelId: row.channel_id,
+    messageTs: row.message_ts,
+    saturdayDate: row.saturday_date,
+    sundayDate: row.sunday_date,
+    rawText: row.raw_text,
+    scannedAt: row.scanned_at,
+  }
+}
+
+function toReaction(row: WeekendPollReactionRow): WeekendPollReaction {
+  return {
+    id: row.id,
+    pollId: row.poll_id,
+    slackUserId: row.slack_user_id,
+    personId: row.person_id,
+    dayChoice: row.day_choice,
+    conflict: row.conflict,
+    createdAt: row.created_at,
+  }
+}
+
+function toAssignment(row: WeekendAssignmentRow): WeekendAssignment {
+  return {
+    id: row.id,
+    date: row.date,
+    personId: row.person_id,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Polls + reacciones
+// ---------------------------------------------------------------------------
+
+/**
+ * Crea o actualiza el poll por (channel_id, message_ts) y devuelve su id.
+ * Re-scan: refresca fechas/texto/scanned_at sin duplicar la fila.
+ */
+export async function upsertWeekendPoll(input: {
+  channelId: string
+  messageTs: string
+  saturdayDate: string | null
+  sundayDate: string | null
+  rawText: string
+}): Promise<string> {
+  const now = new Date().toISOString()
+  const existing = await queryOne<Pick<WeekendPollRow, "id">>(
+    "SELECT id FROM weekend_polls WHERE channel_id = ? AND message_ts = ?",
+    [input.channelId, input.messageTs],
+  )
+  if (existing) {
+    await mutate(
+      "UPDATE weekend_polls SET saturday_date = ?, sunday_date = ?, raw_text = ?, scanned_at = ? WHERE id = ?",
+      [input.saturdayDate, input.sundayDate, input.rawText, now, existing.id],
+    )
+    return existing.id
+  }
+  const id = randomUUID()
+  await mutate(
+    "INSERT INTO weekend_polls (id, channel_id, message_ts, saturday_date, sunday_date, raw_text, scanned_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    [id, input.channelId, input.messageTs, input.saturdayDate, input.sundayDate, input.rawText, now],
+  )
+  return id
+}
+
+export async function getWeekendPoll(
+  channelId: string,
+  messageTs: string,
+): Promise<WeekendPoll | undefined> {
+  const row = await queryOne<WeekendPollRow>(
+    "SELECT * FROM weekend_polls WHERE channel_id = ? AND message_ts = ?",
+    [channelId, messageTs],
+  )
+  return row ? toPoll(row) : undefined
+}
+
+/** Polls recientes (más nuevos primero) — alimentará la vista /guaridas. */
+export async function listWeekendPolls(limit = 20): Promise<WeekendPoll[]> {
+  const rows = await query<WeekendPollRow>(
+    "SELECT * FROM weekend_polls ORDER BY scanned_at DESC, message_ts DESC LIMIT ?",
+    [limit],
+  )
+  return rows.map(toPoll)
+}
+
+/** Polls con sus reacciones agrupadas (2 queries, sin N+1). */
+export async function listWeekendPollsWithReactions(
+  limit = 20,
+): Promise<WeekendPollWithReactions[]> {
+  const polls = await listWeekendPolls(limit)
+  if (polls.length === 0) return []
+  const ids = polls.map((p) => p.id)
+  const rows = await query<WeekendPollReactionRow>(
+    `SELECT * FROM weekend_poll_reactions WHERE poll_id IN (${ids.map(() => "?").join(", ")})
+     ORDER BY slack_user_id ASC`,
+    ids,
+  )
+  const byPoll = new Map<string, WeekendPollReaction[]>()
+  for (const row of rows) {
+    const reaction = toReaction(row)
+    const list = byPoll.get(reaction.pollId) ?? []
+    list.push(reaction)
+    byPoll.set(reaction.pollId, list)
+  }
+  return polls.map((poll) => ({ poll, reactions: byPoll.get(poll.id) ?? [] }))
+}
+
+/** Fechas editables después del scan (el parse es best-effort). */
+export async function setWeekendPollDates(
+  pollId: string,
+  saturdayDate: string | null,
+  sundayDate: string | null,
+): Promise<void> {
+  await mutate("UPDATE weekend_polls SET saturday_date = ?, sunday_date = ? WHERE id = ?", [
+    saturdayDate,
+    sundayDate,
+    pollId,
+  ])
+}
+
+/**
+ * Reemplaza TODAS las reacciones del poll (delete + insert): un re-scan
+ * nunca deja filas viejas ni duplica usuarios (UNIQUE(poll, slack_user)).
+ * Devuelve la cantidad insertada.
+ */
+export async function replaceWeekendPollReactions(
+  pollId: string,
+  reactions: WeekendReactionInput[],
+): Promise<number> {
+  await mutate("DELETE FROM weekend_poll_reactions WHERE poll_id = ?", [pollId])
+  const now = new Date().toISOString()
+  for (const reaction of reactions) {
+    await mutate(
+      "INSERT INTO weekend_poll_reactions (id, poll_id, slack_user_id, person_id, day_choice, conflict, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [
+        randomUUID(),
+        pollId,
+        reaction.slackUserId,
+        reaction.personId,
+        reaction.dayChoice,
+        reaction.conflict,
+        now,
+      ],
+    )
+  }
+  return reactions.length
+}
+
+/**
+ * Watermark del scan semanal: ¿hay algún poll guardado con scanned_at >= iso?
+ * El worker lo consulta (viernes 00:00 ART) para no re-escanear tras un
+ * reinicio del proceso — el propio scan además es idempotente por (channel,
+ * message_ts).
+ */
+export async function hasWeekendScanSince(iso: string): Promise<boolean> {
+  const row = await queryOne<Pick<WeekendPollRow, "id">>(
+    "SELECT id FROM weekend_polls WHERE scanned_at >= ? LIMIT 1",
+    [iso],
+  )
+  return row !== undefined
+}
+
+// ---------------------------------------------------------------------------
+// Asignaciones reales del finde
+// ---------------------------------------------------------------------------
+
+/** Marca quién trabajó una fecha; re-marcar el mismo (date, person) no duplica. */
+export async function upsertWeekendAssignment(
+  date: string,
+  personId: string,
+  createdBy: string | null,
+): Promise<void> {
+  const now = new Date().toISOString()
+  await mutate(
+    `INSERT INTO weekend_assignments (id, date, person_id, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (date, person_id) DO NOTHING`,
+    [randomUUID(), date, personId, createdBy, now],
+  )
+}
+
+export async function deleteWeekendAssignment(date: string, personId: string): Promise<void> {
+  await mutate("DELETE FROM weekend_assignments WHERE date = ? AND person_id = ?", [date, personId])
+}
+
+/** Borra TODAS las asignaciones de una fecha — usado por el save de /guaridas (replace-all). */
+export async function deleteWeekendAssignmentsForDate(date: string): Promise<void> {
+  await mutate("DELETE FROM weekend_assignments WHERE date = ?", [date])
+}
+
+/** Asignaciones dentro de un rango ISO inclusivo (ordenadas por fecha). */
+export async function getWeekendAssignmentsInRange(
+  startDate: string,
+  endDate: string,
+): Promise<WeekendAssignment[]> {
+  const rows = await query<WeekendAssignmentRow>(
+    "SELECT * FROM weekend_assignments WHERE date >= ? AND date <= ? ORDER BY date ASC, person_id ASC",
+    [startDate, endDate],
+  )
+  return rows.map(toAssignment)
+}
+
+/**
+ * Personas que trabajaron el finde ANTERIOR a referenceDate (sábado + domingo
+ * previos, ISO). Es la fuente de verdad de los colores de sugerencia de
+ * /guaridas. Rango vacío o fecha inválida → Set vacío (nunca lanza).
+ */
+export async function getWorkedLastWeekend(referenceDate: string): Promise<Set<string>> {
+  if (!isISODate(referenceDate)) return new Set()
+  const [year, month, day] = referenceDate.split("-").map(Number)
+  // getDay() local: 0 = domingo … 6 = sábado. Días hasta el sábado más
+  // reciente ESTRICTAMENTE anterior (domingo → 1, lunes → 2, … sábado → 7).
+  const weekday = new Date(year, month - 1, day).getDay()
+  const daysSinceSaturday = ((weekday + 1) % 7) || 7
+  const saturday = addDays(referenceDate, -daysSinceSaturday)
+  const sunday = addDays(saturday, 1)
+  const assignments = await getWeekendAssignmentsInRange(saturday, sunday)
+  return new Set(assignments.map((a) => a.personId))
+}
+
+// ---------------------------------------------------------------------------
+// Quotas por fecha
+// ---------------------------------------------------------------------------
+
+export async function upsertWeekendQuota(date: string, slots: number): Promise<void> {
+  await mutate(
+    `INSERT INTO weekend_quotas (date, slots) VALUES (?, ?)
+     ON CONFLICT (date) DO UPDATE SET slots = excluded.slots`,
+    [date, slots],
+  )
+}
+
+/** Cupo definido para la fecha; undefined = sin fila (default de la UI). */
+export async function getWeekendQuota(date: string): Promise<number | undefined> {
+  const row = await queryOne<WeekendQuotaRow>("SELECT * FROM weekend_quotas WHERE date = ?", [date])
+  return row ? row.slots : undefined
+}
+
+export async function deleteWeekendQuota(date: string): Promise<void> {
+  await mutate("DELETE FROM weekend_quotas WHERE date = ?", [date])
+}
+
+// ---------------------------------------------------------------------------
+// Canales por célula
+// ---------------------------------------------------------------------------
+
+export async function upsertWeekendChannel(celula: string, channelId: string): Promise<void> {
+  await mutate(
+    `INSERT INTO weekend_channels (celula, channel_id, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT (celula) DO UPDATE SET channel_id = excluded.channel_id, updated_at = excluded.updated_at`,
+    [celula, channelId, new Date().toISOString()],
+  )
+}
+
+export async function listWeekendChannels(): Promise<Array<{ celula: string; channelId: string }>> {
+  const rows = await query<WeekendChannelRow>("SELECT * FROM weekend_channels ORDER BY celula ASC")
+  return rows.map((row) => ({ celula: row.celula, channelId: row.channel_id }))
+}
+
+export async function deleteWeekendChannel(celula: string): Promise<void> {
+  await mutate("DELETE FROM weekend_channels WHERE celula = ?", [celula])
+}
+
+// ---------------------------------------------------------------------------
+// Candidatos manuales (059) — guaridas sin Slack
+// ---------------------------------------------------------------------------
+
+export async function addManualCandidate(
+  celula: string,
+  personId: string,
+  choice: WeekendDayChoice,
+  createdBy: string | null,
+): Promise<void> {
+  await mutate(
+    `INSERT INTO weekend_manual_candidates (id, celula, person_id, day_choice, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (celula, person_id) DO UPDATE SET day_choice = excluded.day_choice, created_by = excluded.created_by, created_at = excluded.created_at`,
+    [randomUUID(), celula, personId, choice, createdBy, new Date().toISOString()],
+  )
+}
+
+export async function deleteManualCandidate(celula: string, personId: string): Promise<void> {
+  await mutate("DELETE FROM weekend_manual_candidates WHERE celula = ? AND person_id = ?", [celula, personId])
+}
+
+export async function listManualCandidates(
+  celula?: string,
+): Promise<Array<{ id: string; celula: string; personId: string; choice: WeekendDayChoice }>> {
+  const rows = await query<WeekendManualCandidateRow>(
+    celula
+      ? "SELECT * FROM weekend_manual_candidates WHERE celula = ? ORDER BY created_at ASC"
+      : "SELECT * FROM weekend_manual_candidates ORDER BY created_at ASC",
+    celula ? [celula] : [],
+  )
+  return rows.map((row) => ({
+    id: row.id,
+    celula: row.celula,
+    personId: row.person_id,
+    choice: row.day_choice,
+  }))
+}

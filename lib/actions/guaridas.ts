@@ -1,0 +1,213 @@
+"use server"
+
+/**
+ * Server actions de /guaridas — solo supervisor o PM (misma guard que
+ * /seguimiento pero sin exigir supervisor: la dinámica de guaridas es
+ * colaborativa entre células). Toda mutación revalida la ruta.
+ */
+import { revalidatePath } from "next/cache"
+
+import { requireAuth } from "@/lib/auth-guard"
+import { getUserById } from "@/lib/db/repos/users"
+import { upsertSlackPersonLink, deleteSlackPersonLink } from "@/lib/db/repos/slack-person-links"
+import {
+  upsertWeekendQuota,
+  upsertWeekendChannel,
+  deleteWeekendChannel,
+  setWeekendPollDates,
+  upsertWeekendAssignment,
+  deleteWeekendAssignmentsForDate,
+  addManualCandidate,
+  deleteManualCandidate,
+} from "@/lib/db/repos/weekend"
+import { scanWeekendPolls } from "@/lib/services/slack-weekend-poll"
+import type { WeekendDayChoice } from "@/lib/db/schema"
+
+export type GuaridasActionResult = { ok: boolean; error?: string }
+
+/** Supervisor o PM; cualquier otro rol no toca guaridas. */
+async function requireGuardenUser(): Promise<string> {
+  const userId = await requireAuth()
+  const user = await getUserById(userId)
+  if (!user || (user.role !== "supervisor" && user.role !== "pm")) {
+    throw new Error("No autorizado")
+  }
+  return userId
+}
+
+function toError(error: unknown): GuaridasActionResult {
+  return { ok: false, error: error instanceof Error ? error.message : "Error inesperado" }
+}
+
+/** Re-escanea los canales de Slack (fuerza reemplazo de reacciones). */
+export async function rescanGuaridasAction(): Promise<GuaridasActionResult & { summary?: string }> {
+  try {
+    await requireGuardenUser()
+    const summary = await scanWeekendPolls({ force: true })
+    revalidatePath("/guaridas")
+    return {
+      ok: true,
+      summary: `${summary.ok}/${summary.channels} canales · ${summary.reactionsStored} reacciones`,
+    }
+  } catch (error) {
+    return toError(error)
+  }
+}
+
+/** Vincula un usuario de Slack a una persona (fallback del matching). */
+export async function linkSlackPersonAction(
+  slackUserId: string,
+  personId: string,
+): Promise<GuaridasActionResult> {
+  try {
+    const userId = await requireGuardenUser()
+    if (!slackUserId.trim() || !personId.trim()) {
+      return { ok: false, error: "Faltan datos para vincular" }
+    }
+    await upsertSlackPersonLink(slackUserId.trim(), personId.trim(), userId)
+    revalidatePath("/guaridas")
+    return { ok: true }
+  } catch (error) {
+    return toError(error)
+  }
+}
+
+/** Desvincula un usuario de Slack (vuelve a "sin vincular"). */
+export async function unlinkSlackPersonAction(slackUserId: string): Promise<GuaridasActionResult> {
+  try {
+    await requireGuardenUser()
+    await deleteSlackPersonLink(slackUserId.trim())
+    revalidatePath("/guaridas")
+    return { ok: true }
+  } catch (error) {
+    return toError(error)
+  }
+}
+
+/** Cupo (slots) para una fecha — dinámico por semana. */
+export async function setQuotaAction(date: string, slots: number): Promise<GuaridasActionResult> {
+  try {
+    await requireGuardenUser()
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(slots) || slots < 0 || slots > 30) {
+      return { ok: false, error: "Cupo inválido" }
+    }
+    await upsertWeekendQuota(date, Math.round(slots))
+    revalidatePath("/guaridas")
+    return { ok: true }
+  } catch (error) {
+    return toError(error)
+  }
+}
+
+/** Mapa célula → canal de Slack (lo mantiene la PM). */
+export async function setWeekendChannelAction(
+  celula: string,
+  channelId: string,
+): Promise<GuaridasActionResult> {
+  try {
+    await requireGuardenUser()
+    if (!celula.trim() || !channelId.trim()) {
+      return { ok: false, error: "Faltan datos del canal" }
+    }
+    await upsertWeekendChannel(celula.trim(), channelId.trim())
+    revalidatePath("/guaridas")
+    return { ok: true }
+  } catch (error) {
+    return toError(error)
+  }
+}
+
+export async function deleteWeekendChannelAction(celula: string): Promise<GuaridasActionResult> {
+  try {
+    await requireGuardenUser()
+    await deleteWeekendChannel(celula.trim())
+    revalidatePath("/guaridas")
+    return { ok: true }
+  } catch (error) {
+    return toError(error)
+  }
+}
+
+/** Corrige las fechas de la encuesta cuando el parse falló o vino mal. */
+export async function editPollDatesAction(
+  pollId: string,
+  saturdayDate: string | null,
+  sundayDate: string | null,
+): Promise<GuaridasActionResult> {
+  try {
+    await requireGuardenUser()
+    for (const date of [saturdayDate, sundayDate]) {
+      if (date !== null && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        return { ok: false, error: "Fecha inválida" }
+      }
+    }
+    await setWeekendPollDates(pollId, saturdayDate, sundayDate)
+    revalidatePath("/guaridas")
+    return { ok: true }
+  } catch (error) {
+    return toError(error)
+  }
+}
+
+/**
+ * "Guardar decisiones": reemplaza las asignaciones REALES de cada día
+ * (quedó trabajando). La única fuente de verdad para los colores de
+ * sugerencia del próximo finde. delete + insert en una pasada por día.
+ */
+export async function saveGuaridasAction(
+  input: { date: string; personIds: string[] }[],
+): Promise<GuaridasActionResult> {
+  try {
+    const userId = await requireGuardenUser()
+    for (const day of input) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day.date) || day.personIds.length > 30) {
+        return { ok: false, error: "Asignaciones inválidas" }
+      }
+      const unique = [...new Set(day.personIds)]
+      await deleteWeekendAssignmentsForDate(day.date)
+      for (const personId of unique) {
+        await upsertWeekendAssignment(day.date, personId, userId)
+      }
+    }
+    revalidatePath("/guaridas")
+    return { ok: true }
+  } catch (error) {
+    return toError(error)
+  }
+}
+
+const MANUAL_CHOICES: WeekendDayChoice[] = ["both", "saturday", "sunday", "none"]
+
+/** Agrega (o actualiza) un candidato manual — guaridas sin Slack. */
+export async function addGuaridasCandidateAction(
+  celula: string,
+  personId: string,
+  choice: string,
+): Promise<GuaridasActionResult> {
+  try {
+    const userId = await requireGuardenUser()
+    if (!celula.trim() || !personId.trim() || !MANUAL_CHOICES.includes(choice as WeekendDayChoice)) {
+      return { ok: false, error: "Datos inválidos" }
+    }
+    await addManualCandidate(celula.trim(), personId.trim(), choice as WeekendDayChoice, userId)
+    revalidatePath("/guaridas")
+    return { ok: true }
+  } catch (error) {
+    return toError(error)
+  }
+}
+
+/** Quita un candidato manual de la célula. */
+export async function removeGuaridasCandidateAction(
+  celula: string,
+  personId: string,
+): Promise<GuaridasActionResult> {
+  try {
+    await requireGuardenUser()
+    await deleteManualCandidate(celula.trim(), personId.trim())
+    revalidatePath("/guaridas")
+    return { ok: true }
+  } catch (error) {
+    return toError(error)
+  }
+}

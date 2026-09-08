@@ -464,6 +464,16 @@ export type SlackAssignGreetedRow = {
   updated_at: string
 }
 
+/** Candidato manual de guaridas (migration 059) — una fila por (célula, persona). */
+export type WeekendManualCandidateRow = {
+  id: string
+  celula: string
+  person_id: string
+  day_choice: "both" | "saturday" | "sunday" | "none"
+  created_by: string | null
+  created_at: string
+}
+
 /** Catálogo de iniciativas de seguimiento (migration 049) — una fila por schema_id. */
 export type InitiativeRow = {
   schema_id: string
@@ -497,4 +507,68 @@ export type InitiativeDeliveryRow = {
    * presente en filas de listDeliveries*; null si no está catalogada).
    */
   initiative_name?: string | null
+}
+
+// ---------------------------------------------------------------------------
+// Guaridas de finde (migration 058) — encuesta de disponibilidad de Slack,
+// reacciones categorizadas, asignaciones reales y quota por fecha.
+// ---------------------------------------------------------------------------
+
+export const WEEKEND_DAY_CHOICES = ["both", "saturday", "sunday", "none", "conflict"] as const
+export type WeekendDayChoice = (typeof WEEKEND_DAY_CHOICES)[number]
+
+/** Encuesta de disponibilidad detectada en un canal (upsert por channel+ts). */
+export type WeekendPollRow = {
+  id: string
+  channel_id: string
+  message_ts: string
+  /** ISO best-effort parseado del texto (null = editable después). */
+  saturday_date: string | null
+  sunday_date: string | null
+  /** Texto crudo del mensaje — SIEMPRE se guarda (reparseable). */
+  raw_text: string
+  scanned_at: string
+}
+
+/** Reacción categorizada por usuario (una fila por poll + slack_user). */
+export type WeekendPollReactionRow = {
+  id: string
+  poll_id: string
+  slack_user_id: string
+  /** people.id resuelto (email o vínculo manual); NULL = sin vincular. */
+  person_id: string | null
+  day_choice: WeekendDayChoice
+  /** 1 = el usuario reaccionó con más de una elección (day_choice = mayor prioridad). */
+  conflict: number
+  created_at: string
+}
+
+/** Asignación REAL del finde — fuente de verdad de "trabajó el finde pasado". */
+export type WeekendAssignmentRow = {
+  id: string
+  date: string
+  person_id: string
+  created_by: string | null
+  created_at: string
+}
+
+/** Cupo de guaridas por fecha (dinámico; fecha sin fila = default de la UI). */
+export type WeekendQuotaRow = {
+  date: string
+  slots: number
+}
+
+/** Mapa célula → canal de Slack de la encuesta. */
+export type WeekendChannelRow = {
+  celula: string
+  channel_id: string
+  updated_at: string
+}
+
+/** Vínculo manual slack_user_id → persona (fallback del matching por email). */
+export type SlackPersonLinkRow = {
+  slack_user_id: string
+  person_id: string
+  created_by: string | null
+  created_at: string
 }

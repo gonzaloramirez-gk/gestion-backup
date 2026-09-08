@@ -1,0 +1,38 @@
+# Web app (VPS/Dokploy) — instancia de desarrollo o self-hosted.
+# Misma base que Dockerfile.worker (node:24-alpine).
+#
+# Sin TURSO_DATABASE_URL/TURSO_AUTH_TOKEN la app usa file:data/tracker.db
+# (migraciones + seeds corren al primer boot). Montá un volumen en /app/data
+# para que la BD persista entre deploys.
+#
+# Env (se inyectan en Dokploy, NO se hardcodean acá):
+#   Opcional: TURSO_DATABASE_URL / TURSO_AUTH_TOKEN (sin ellas → SQLite local)
+#   Opcional: PM_INITIAL_PASSWORD (default del PM: "admin")
+#   Opcional: SLACK_BOT_TOKEN (scan de guaridas)
+#   Opcional: GUARDEN_REALTIME_KEY/SECRET/HOST/PORT/SECURE (Soketi realtime,
+#             se sirven al browser en runtime vía /api/guaridas/realtime-config)
+FROM node:24-alpine AS builder
+
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM node:24-alpine
+
+WORKDIR /app
+ENV NODE_ENV=production
+ENV PORT=3000
+
+COPY --from=builder /app/package.json /app/package-lock.json ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/.next ./.next
+COPY --from=builder /app/public ./public
+COPY --from=builder /app/next.config.ts ./
+
+# data/ se crea solo (mkdirSync en connection.ts) — montar volumen acá.
+VOLUME ["/app/data"]
+
+EXPOSE 3000
+CMD ["npm", "start"]

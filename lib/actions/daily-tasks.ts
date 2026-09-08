@@ -20,7 +20,9 @@ import type { AssignmentWithDetails } from "@/lib/db/repos/task-assignments"
 import type { GroupWithMembers } from "@/lib/db/repos/task-groups"
 import { mutate, query, queryOne } from "@/lib/db/query"
 import type { PersonRow } from "@/lib/db/schema"
-import { addDays } from "@/lib/domain/date"
+import { addDays, isISODate } from "@/lib/domain/date"
+import { listOfficialOnDate } from "@/lib/db/repos/peopleforce"
+import { ensurePeopleForceCached } from "@/lib/services/peopleforce"
 import { reorderBankTasksCore, type ReorderDirection } from "./reorder-core"
 import {
   createGroupCore,
@@ -210,6 +212,34 @@ export async function getDaySummaryAction(
     const [summary, celulaByPerson] = await Promise.all([buildSummary(assignDate), celulaByPersonIndex()])
     return { summary, celulaByPerson }
   })
+}
+
+/**
+ * Official-leave coverage for ONE date (personId -> PF leave_type), for the
+ * assignment picker. Mirrors the server guard (same listOfficialOnDate rule,
+ * same day window, same officiality) so the UI disables exactly the people
+ * assignTasks would reject. ONE batched query, never per-person. Fail-open:
+ * any lookup failure resolves to an empty map (everyone selectable — the
+ * server throw in assignTasks still guards the write).
+ */
+export async function getLeaveByPersonForDateAction(
+  assignDate: string,
+  personIds: string[],
+): Promise<ActionResult<Record<string, string>>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  if (!isISODate(assignDate)) return { ok: false, error: "La fecha de asignación no es válida." }
+  try {
+    await ensurePeopleForceCached()
+    const uniqueIds = [...new Set(personIds.filter(Boolean))].slice(0, 500)
+    if (uniqueIds.length === 0) return { ok: true, data: {} }
+    const rows = await listOfficialOnDate(uniqueIds, assignDate)
+    const map: Record<string, string> = {}
+    for (const row of rows) map[row.personId] = row.leaveType
+    return { ok: true, data: map }
+  } catch {
+    return { ok: true, data: {} }
+  }
 }
 
 /**

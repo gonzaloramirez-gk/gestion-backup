@@ -43,6 +43,7 @@ import { detectSupabaseLongGaps } from "../lib/services/seguimiento"
 import { notificationsEnabled } from "../lib/services/notifications"
 import { detectMeetingsNow, refreshAllMeetings } from "../lib/services/google-meetings"
 import { refreshHolidaysIfStale } from "../lib/services/holidays"
+import { refreshPeopleForceIfStale } from "../lib/services/peopleforce"
 import { isWorkDay, isWorkTime, toArgDate, toArgHour } from "../lib/domain/date"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
@@ -205,6 +206,27 @@ async function runHolidayRefreshIfDue(now: Date): Promise<void> {
   if (fetched) log(`holidays: refresh desde ${source} (${Date.now() - started}ms)`)
 }
 
+let lastPeopleForceRefreshDay = ""
+
+/**
+ * Licencias de PeopleForce: 1x/día ART (el propio service tiene su day-marker
+ * en peopleforce_sync_meta; el guard de acá evita el chequeo repetido en cada
+ * tick). Best-effort: sin PEOPLEFORCE_API_KEY o con fallo de fetch el service
+ * degrada sin error (fail-open, REQ-2/REQ-8).
+ */
+async function runPeopleForceRefreshIfDue(now: Date): Promise<void> {
+  if (!isWorkTime(now)) return
+  const todayArt = toArgDate(now.toISOString())
+  if (lastPeopleForceRefreshDay === todayArt) return
+  lastPeopleForceRefreshDay = todayArt
+
+  const started = Date.now()
+  const { fetched, matched, unmatched } = await refreshPeopleForceIfStale()
+  if (fetched) {
+    log(`peopleforce: ${matched} licencias matcheadas, ${unmatched} sin match (${Date.now() - started}ms)`)
+  }
+}
+
 /**
  * Guard anti-solape: el sync de planillas (~9k filas) puede tardar más que
  * SYNC_INTERVAL_MS en una red lenta — sin esto dos ticks correrían el
@@ -271,6 +293,11 @@ async function runTick(): Promise<void> {
     await runHolidayRefreshIfDue(new Date())
   } catch (error) {
     log("holidays ERROR:", error instanceof Error ? error.message : error)
+  }
+  try {
+    await runPeopleForceRefreshIfDue(new Date())
+  } catch (error) {
+    log("peopleforce ERROR:", error instanceof Error ? error.message : error)
   }
 }
 

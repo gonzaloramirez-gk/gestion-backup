@@ -3,6 +3,7 @@ import { PmDashboardView } from "@/components/feature/pm-dashboard/view";
 import { requirePm } from "@/lib/auth-guard";
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members";
 import { getPmDashboard } from "@/lib/services/pm-dashboard";
+import { listLicensesWeek } from "@/lib/services/peopleforce";
 import { isISODate, todayISO } from "@/lib/domain/date";
 
 export const metadata = {
@@ -47,6 +48,7 @@ export default async function PmPage({ searchParams }: Props) {
     params.celula && allCelulas.includes(params.celula) ? params.celula : null;
 
   const data = await getPmDashboard({ desde, hasta, celula });
+  const licensesWeek = await listLicensesWeek();
 
   return (
     <div className="space-y-6">
@@ -55,6 +57,7 @@ export default async function PmPage({ searchParams }: Props) {
         data={data}
         filters={{ desde, hasta, celula }}
         celulas={allCelulas}
+        licensesWeek={licensesWeek}
       />
     </div>
   );

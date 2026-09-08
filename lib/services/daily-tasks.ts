@@ -26,6 +26,8 @@ import type { TaskAssignmentRow } from "@/lib/db/schema"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { resolveGroupPersonIds } from "@/lib/services/task-groups"
 import { notifyAssignedTasks } from "@/lib/services/slack-notifications"
+import { listOfficialOnDate } from "@/lib/db/repos/peopleforce"
+import { assertNoneOnOfficialLeave, ensurePeopleForceCached } from "@/lib/services/peopleforce"
 import { todayISO, toArgDate } from "@/lib/domain/date"
 import { isISODate } from "@/lib/domain/date"
 
@@ -122,6 +124,14 @@ export async function assignTasks(
   if (uniquePersonIds.length === 0) throw new Error("Elegí al menos una persona.")
   const uniqueTaskIds = [...new Set(input.taskIds.filter(Boolean))]
   if (uniqueTaskIds.length === 0) throw new Error("Elegí al menos una tarea.")
+
+  // Licencias de PeopleForce (REQ-6, D6): lazy ensure cierra la carrera matinal
+  // (una aprobación overnight se sincroniza antes del bloque — REQ-2) y el
+  // bloque all-or-nothing corre ANTES de cualquier insert: si alguna persona
+  // tiene licencia oficial que cubre assignDate, la llamada completa falla con
+  // nombres + fecha. Fail-open sin key. Filas pre-existentes nunca se tocan.
+  await ensurePeopleForceCached()
+  await assertNoneOnOfficialLeave(uniquePersonIds, input.assignDate)
 
   // Validar TODAS las tareas primero: si una no es visible, no se asigna
   // ninguna (evita asignaciones parciales por una tarea inválida).
@@ -278,10 +288,17 @@ export type DaySummary = {
   opened: number
   /** "N sin abrir de M" — the aggregate the supervisor reads first. */
   unopened: number
+  /**
+   * Persona → PF leave_type de su licencia oficial que cubre assignDate
+   * (REQ-7). Solo personas con asignaciones en la fecha; badge "Licencia".
+   */
+  leaveByPerson: Record<string, string>
 }
 
 /** Full plain-language summary for one date (bank + events joined). */
 export async function buildSummary(assignDate: string): Promise<DaySummary> {
+  // Lectura de daily-tasks: lazy ensure del espejo PF (REQ-2, fail-open sin key).
+  await ensurePeopleForceCached()
   const [assignments, tracking] = await Promise.all([listByDate(assignDate), summaryForDate(assignDate)])
   const trackingByAssignment = new Map(tracking.map((t) => [t.assignmentId, t]))
 
@@ -301,12 +318,18 @@ export async function buildSummary(assignDate: string): Promise<DaySummary> {
     assignedByName: a.assignedByUsername,
   }))
 
+  const personIds = [...new Set(assignments.map((a) => a.personId))]
+  const leaves = personIds.length > 0 ? await listOfficialOnDate(personIds, assignDate) : []
+  const leaveByPerson: Record<string, string> = {}
+  for (const leave of leaves) leaveByPerson[leave.personId] = leave.leaveType
+
   return {
     assignDate,
     assignments: rows,
     total: rows.length,
     opened: rows.filter((r) => r.opens > 0).length,
     unopened: rows.filter((r) => r.opens === 0).length,
+    leaveByPerson,
   }
 }
 

@@ -15,6 +15,7 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { getPersonSession } from "@/lib/auth"
 import { todaysForPerson } from "@/lib/services/daily-tasks"
+import { getOfficialLeaveTypeForPerson } from "@/lib/services/peopleforce"
 import { markAttendanceForPerson } from "@/lib/services/attendance"
 import { toArgDate } from "@/lib/domain/date"
 import type { AssignmentWithDetails } from "@/lib/db/repos/task-assignments"
@@ -110,6 +111,8 @@ export default async function MisTareasPage() {
   const assignments = session.personId ? await todaysForPerson(session.personId) : []
   const today = toArgDate(new Date().toISOString())
   const longToday = formatLongDate(today)
+  // Badge de licencia (REQ-7): licencia oficial de la sesión que cubre hoy.
+  const onLeaveType = session.personId ? await getOfficialLeaveTypeForPerson(session.personId, today) : null
 
   return (
     <div className="space-y-8">
@@ -117,10 +120,16 @@ export default async function MisTareasPage() {
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">Tareas de hoy</h2>
-          <p className="mt-1.5 inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+          <p className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
             <CalendarDaysIcon className="size-4" aria-hidden />
             {longToday}
           </p>
+          {onLeaveType ? (
+            <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-timeoff-license/10 px-3 py-1 text-xs font-medium text-timeoff-license">
+              <CalendarDaysIcon className="size-3.5" aria-hidden />
+              Estás de licencia hoy · {onLeaveType}
+            </p>
+          ) : null}
         </div>
         <form action="/mis-tareas" method="get">
           <Button type="submit" variant="outline" size="sm" className="cursor-pointer gap-1.5">

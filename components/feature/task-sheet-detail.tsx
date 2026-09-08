@@ -78,7 +78,7 @@ function formatTimeOnly(isoString: string | null | undefined): string {
   try {
     const d = new Date(isoString)
     if (Number.isNaN(d.getTime())) return isoString.slice(11, 16) || isoString
-    return d.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" })
+    return d.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" })
   } catch {
     return isoString.slice(11, 16) || isoString
   }
@@ -727,7 +727,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                 <span className="mt-1 inline-flex items-center gap-1.5">
                   <RefreshCwIcon className="size-3.5" aria-hidden />
                   {task.lastSyncedAt
-                    ? `Última sincronización ${new Date(task.lastSyncedAt).toLocaleString("es-AR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`
+                    ? `Última sincronización ${new Date(task.lastSyncedAt).toLocaleString("es-AR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" })}`
                     : "Sin sincronizar"}
                   {" · "}
                   <a

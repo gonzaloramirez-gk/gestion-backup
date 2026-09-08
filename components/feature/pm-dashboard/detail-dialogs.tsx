@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import type { AccessLogEntry } from "@/lib/db/repos/login-logs"
+import { PersonAvatar } from "@/components/feature/person-avatar"
 import { getBacheWindowsAction, type BacheWindow } from "@/lib/actions/pm-dashboard"
 import { LONG_BACHE_MINUTES } from "@/lib/domain/baches"
 
@@ -28,15 +29,6 @@ const argTimeFormatter = new Intl.DateTimeFormat("en-GB", {
 
 function argTime(iso: string): string {
   return argTimeFormatter.format(new Date(iso))
-}
-
-function initialsOf(name: string): string {
-  return name
-    .split(" ")
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? "")
-    .join("")
 }
 
 // ---------------------------------------------------------------------------
@@ -66,12 +58,11 @@ export function AccessDayDialog({ open, onOpenChange, title, subtitle, entries }
           <ul className="divide-y divide-foreground/5">
             {entries.map((entry) => (
               <li key={entry.id} className="flex items-center gap-3 py-2.5">
-                <span
-                  className="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground/8 text-[10px] font-semibold text-foreground/80"
-                  aria-hidden
-                >
-                  {initialsOf(entry.personName ?? entry.email)}
-                </span>
+                <PersonAvatar
+                  name={entry.personName ?? entry.email}
+                  picture={entry.picture}
+                  className="size-8 text-[10px]"
+                />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium tabular-nums text-foreground">{argTime(entry.loggedInAt)}</p>
                   <p className="truncate text-xs text-muted-foreground">

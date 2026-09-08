@@ -59,7 +59,7 @@ const PM_NAV_ITEMS = [
   // (Sheets + plataforma) — /tasks queda fuera del nav del PM.
   { href: "/pm/seguimiento", label: "Iniciativas", icon: CheckSquareIcon },
   { href: "/daily-tasks", label: "Tareas diarias", icon: ListChecksIcon },
-  { href: "/pm/vacations", label: "Vacaciones", icon: LuggageIcon },
+  { href: "/pm/vacations", label: "Vacaciones/Calendario", icon: LuggageIcon },
 ] as const
 
 function isActive(pathname: string, href: string, exact?: boolean) {

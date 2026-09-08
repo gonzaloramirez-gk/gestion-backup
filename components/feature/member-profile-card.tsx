@@ -3,6 +3,7 @@ import { CalendarDaysIcon, BriefcaseBusinessIcon } from "lucide-react"
 import type { Member } from "@/lib/domain"
 import { AppleCard, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { StatusBadge } from "@/components/feature/status-badge"
+import { PersonAvatar } from "@/components/feature/person-avatar"
 
 type MemberProfileCardProps = {
   member: Member
@@ -24,22 +25,12 @@ export function MemberProfileCard({ member }: MemberProfileCardProps) {
     <AppleCard>
       <AppleCardHeader>
         <div className="flex items-center gap-4">
-          <span
-            className="flex size-14 shrink-0 items-center justify-center rounded-[1.25rem] text-lg font-semibold text-primary-foreground shadow-sm"
-            style={
-              member.displayColor
-                ? { backgroundColor: member.displayColor }
-                : undefined
-            }
-            aria-hidden
-          >
-            {member.name
-              .split(" ")
-              .map((part) => part[0])
-              .join("")
-              .slice(0, 2)
-              .toUpperCase()}
-          </span>
+          <PersonAvatar
+            name={member.name}
+            picture={member.picture}
+            displayColor={member.displayColor}
+            className="size-14 text-lg"
+          />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <AppleCardTitle>{member.name}</AppleCardTitle>

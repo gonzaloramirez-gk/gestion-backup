@@ -20,7 +20,7 @@ export type StoredMember = Member & {
   personId: string | null
 }
 
-function toMember(row: MemberRow): StoredMember {
+function toMember(row: MemberRow & { picture?: string | null }): StoredMember {
   return {
     id: row.id,
     userId: row.user_id,
@@ -31,16 +31,29 @@ function toMember(row: MemberRow): StoredMember {
     displayColor: row.display_color ?? undefined,
     notes: row.notes ?? undefined,
     personId: row.person_id,
+    picture: row.picture ?? null,
   }
 }
 
 export async function listMembers(userId: string): Promise<StoredMember[]> {
-  const rows = await query<MemberRow>("SELECT * FROM members WHERE user_id = ? ORDER BY joined_at ASC", [userId])
+  const rows = await query<MemberRow & { picture: string | null }>(
+    `SELECT m.*, p.picture AS picture
+     FROM members m
+     LEFT JOIN people p ON p.id = m.person_id
+     WHERE m.user_id = ? ORDER BY m.joined_at ASC`,
+    [userId],
+  )
   return rows.map(toMember)
 }
 
 export async function getMemberById(userId: string, id: string): Promise<StoredMember | undefined> {
-  const row = await queryOne<MemberRow>("SELECT * FROM members WHERE user_id = ? AND id = ?", [userId, id])
+  const row = await queryOne<MemberRow & { picture: string | null }>(
+    `SELECT m.*, p.picture AS picture
+     FROM members m
+     LEFT JOIN people p ON p.id = m.person_id
+     WHERE m.user_id = ? AND m.id = ?`,
+    [userId, id],
+  )
   return row ? toMember(row) : undefined
 }
 
@@ -62,7 +75,13 @@ export async function insertMember(userId: string, input: MemberInput): Promise<
     [id, userId, input.name, input.role, input.displayColor ?? null, input.status, input.joinedAt, input.notes ?? null, input.joinedAt],
   )
   await reclusterCelula(userId)
-  const row = await queryOne<MemberRow>("SELECT * FROM members WHERE user_id = ? AND id = ?", [userId, id])
+  const row = await queryOne<MemberRow & { picture: string | null }>(
+    `SELECT m.*, p.picture AS picture
+     FROM members m
+     LEFT JOIN people p ON p.id = m.person_id
+     WHERE m.user_id = ? AND m.id = ?`,
+    [userId, id],
+  )
   if (!row) throw new Error(`Member ${id} could not be read after insert.`)
   return toMember(row)
 }
@@ -75,13 +94,22 @@ export async function updateMember(userId: string, id: string, input: MemberInpu
   )
   if (changes === 0) return undefined
   await reclusterCelula(userId)
-  const row = await queryOne<MemberRow>("SELECT * FROM members WHERE user_id = ? AND id = ?", [userId, id])
+  const row = await queryOne<MemberRow & { picture: string | null }>(
+    `SELECT m.*, p.picture AS picture
+     FROM members m
+     LEFT JOIN people p ON p.id = m.person_id
+     WHERE m.user_id = ? AND m.id = ?`,
+    [userId, id],
+  )
   return row ? toMember(row) : undefined
 }
 
 export async function searchMembers(userId: string, queryText: string): Promise<StoredMember[]> {
-  const rows = await query<MemberRow>(
-    "SELECT * FROM members WHERE user_id = ? AND (name LIKE ? OR role LIKE ?) ORDER BY joined_at ASC",
+  const rows = await query<MemberRow & { picture: string | null }>(
+    `SELECT m.*, p.picture AS picture
+     FROM members m
+     LEFT JOIN people p ON p.id = m.person_id
+     WHERE m.user_id = ? AND (m.name LIKE ? OR m.role LIKE ?) ORDER BY m.joined_at ASC`,
     [userId, `%${queryText}%`, `%${queryText}%`],
   )
   return rows.map(toMember)
@@ -101,6 +129,8 @@ export type GlobalMember = {
   userId: string
   /** users.celula of the owner (PM celula filter). */
   celula: string | null
+  /** people.picture (Google photo) — null when never linked via OAuth. */
+  picture: string | null
 }
 
 /**
@@ -116,7 +146,8 @@ export async function listMembersGlobalWithPerson(): Promise<GlobalMember[]> {
             m.person_id AS personId,
             p.display_name AS displayName,
             m.user_id AS userId,
-            u.celula AS celula
+            u.celula AS celula,
+            p.picture AS picture
      FROM members m
      LEFT JOIN people p ON p.id = m.person_id
      LEFT JOIN users u ON u.id = m.user_id
@@ -130,7 +161,13 @@ export async function listMembersGlobalWithPerson(): Promise<GlobalMember[]> {
  * one row, so a hit is never ambiguous.
  */
 export async function getMemberByPersonInCelula(personId: string, userId: string): Promise<StoredMember | undefined> {
-  const row = await queryOne<MemberRow>("SELECT * FROM members WHERE person_id = ? AND user_id = ?", [personId, userId])
+  const row = await queryOne<MemberRow & { picture: string | null }>(
+    `SELECT m.*, p.picture AS picture
+     FROM members m
+     LEFT JOIN people p ON p.id = m.person_id
+     WHERE m.person_id = ? AND m.user_id = ?`,
+    [personId, userId],
+  )
   return row ? toMember(row) : undefined
 }
 
@@ -141,7 +178,13 @@ export async function getMemberByPersonInCelula(personId: string, userId: string
  * than one supervisor) → undefined so the link falls to manual resolution.
  */
 export async function getMemberByPersonGlobal(personId: string): Promise<StoredMember | undefined> {
-  const rows = await query<MemberRow>("SELECT * FROM members WHERE person_id = ?", [personId])
+  const rows = await query<MemberRow & { picture: string | null }>(
+    `SELECT m.*, p.picture AS picture
+     FROM members m
+     LEFT JOIN people p ON p.id = m.person_id
+     WHERE m.person_id = ?`,
+    [personId],
+  )
   if (rows.length !== 1) return undefined
   return toMember(rows[0])
 }

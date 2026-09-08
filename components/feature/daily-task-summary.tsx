@@ -162,7 +162,18 @@ export function DailyTaskSummary({
           const rows = visible.filter((r) => r.personId === personId)
           return (
             <div key={personId} className="rounded-2xl border border-foreground/10 bg-card p-4">
-              <p className="mb-2 text-sm font-semibold text-foreground">{personName}</p>
+              <p className="mb-2 flex flex-wrap items-center gap-2 text-sm font-semibold text-foreground">
+                {personName}
+                {summary.leaveByPerson[personId] ? (
+                  <Badge
+                    variant="outline"
+                    className="border-transparent bg-timeoff-license/10 text-timeoff-license"
+                    title={`Licencia oficial: ${summary.leaveByPerson[personId]}`}
+                  >
+                    Licencia
+                  </Badge>
+                ) : null}
+              </p>
               <ul className="space-y-2">
                 {rows.map((row) => {
                   const opened = row.firstOpenedAt !== null

@@ -1777,7 +1777,7 @@ export type SheetViewer = {
 
 export type TaskSheetView = {
   task: Task
-  members: Array<TaskSheetMember & { memberName: string; celula: string | null }>
+  members: Array<TaskSheetMember & { memberName: string; celula: string | null; picture?: string | null }>
   /** Conteos por miembro y fecha (todas las fechas, sin filtrar). */
   stats: Map<string, Map<string, Partial<Record<SheetResult, number>>>>
   /** Elapsed-time per (memberId, date) — only "done" rows with data. */
@@ -2062,6 +2062,7 @@ export async function getTaskSheetView(
     ...link,
     memberName: memberNameOf(link.memberId),
     celula: byId.get(link.memberId)?.celula ?? null,
+    picture: byId.get(link.memberId)?.picture ?? null,
   }))
 
   // Todas las células del roster (sin el filtro del viewer) — el selector

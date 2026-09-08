@@ -117,6 +117,8 @@ export async function hasEarlierLoginToday(
 /** Login log joined with the person display name (null for unmatched). */
 export type AccessLogEntry = LoginLog & {
   personName: string | null
+  /** Google photo URL — null when unknown. */
+  picture: string | null
 }
 
 /**
@@ -128,6 +130,8 @@ export type AccessLogGroup = {
   personName: string | null
   email: string
   matched: boolean
+  /** Google photo URL of the person — null when unknown. */
+  picture: string | null
   /** First (earliest) access of the day — what the card shows. */
   first: AccessLogEntry
   /** All accesses of the day, ascending. */
@@ -148,8 +152,8 @@ export type AccessLogGroup = {
 export async function listAccessLogs(options: { date?: string; limit?: number } = {}): Promise<AccessLogGroup[]> {
   const { date, limit = 2000 } = options
   const rows = date
-    ? await query<LoginLogRow & { person_name: string | null }>(
-        `SELECT l.*, p.display_name AS person_name
+    ? await query<LoginLogRow & { person_name: string | null; person_picture: string | null }>(
+        `SELECT l.*, p.display_name AS person_name, p.picture AS person_picture
          FROM login_logs l
          LEFT JOIN people p ON p.id = l.person_id
          WHERE l.logged_in_at >= ? AND l.logged_in_at < ?
@@ -157,8 +161,8 @@ export async function listAccessLogs(options: { date?: string; limit?: number } 
          LIMIT ?`,
         [`${date}T03:00:00.000Z`, `${addDaysUTC(date, 1)}T03:00:00.000Z`, limit],
       )
-    : await query<LoginLogRow & { person_name: string | null }>(
-        `SELECT l.*, p.display_name AS person_name
+    : await query<LoginLogRow & { person_name: string | null; person_picture: string | null }>(
+        `SELECT l.*, p.display_name AS person_name, p.picture AS person_picture
          FROM login_logs l
          LEFT JOIN people p ON p.id = l.person_id
          ORDER BY l.logged_in_at ASC
@@ -169,7 +173,7 @@ export async function listAccessLogs(options: { date?: string; limit?: number } 
   // Group by (personId, ART day). personId null (unmatched) groups by email.
   const byKey = new Map<string, AccessLogEntry[]>()
   for (const row of rows) {
-    const entry: AccessLogEntry = { ...toLoginLog(row), personName: row.person_name }
+    const entry: AccessLogEntry = { ...toLoginLog(row), personName: row.person_name, picture: row.person_picture }
     const key = entry.personId ?? `email:${entry.email.toLowerCase()}`
     const list = byKey.get(key)
     if (list) list.push(entry)
@@ -185,6 +189,7 @@ export async function listAccessLogs(options: { date?: string; limit?: number } 
       personName: first.personName,
       email: first.email,
       matched: first.matched,
+      picture: first.picture,
       first,
       entries,
       total: entries.length,

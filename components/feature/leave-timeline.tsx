@@ -1,10 +1,21 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { Fragment, useMemo, useState } from "react"
 import { ChevronLeftIcon, ChevronRightIcon, ClockIcon, UserRoundIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import { todayISO } from "@/lib/domain/date"
+import {
+  DAYS_IN_VIEW,
+  addDaysISO,
+  clipEntryToWeek,
+  dayIndexInWeek,
+  entriesForDay,
+  mondayOfWeekISO,
+  packLanes,
+  weekEndISO,
+  weekRangeLabel,
+} from "@/lib/domain/timeline"
 import {
   Dialog,
   DialogContent,
@@ -14,6 +25,8 @@ import {
 } from "@/components/ui/dialog"
 import type { Member, TimeOffEntry, TimeOffType } from "@/lib/domain"
 import type { Meeting } from "@/lib/db/repos/meetings"
+import { PersonAvatar } from "@/components/feature/person-avatar"
+import { PfLeaveDialog, type PfLeaveDialogData } from "@/components/feature/pf-leave-dialog"
 
 const TYPE_META: Record<TimeOffType, { label: string; bar: string; dot: string }> = {
   vacation: {
@@ -38,10 +51,20 @@ const TYPE_META: Record<TimeOffType, { label: string; bar: string; dot: string }
   },
 }
 
+/**
+ * Barras de PeopleForce (REQ-5): estilo distinto + etiqueta "PF · <leave_type>"
+ * para distinguir el espejo externo de las ausencias manuales.
+ */
+const PF_META = {
+  label: "Licencia PF",
+  bar: "border-violet-500/60 bg-violet-500/15 text-violet-600 dark:text-violet-300",
+  dot: "bg-violet-500",
+}
+
 const MEETING_BAR = "border-sky-400/50 bg-sky-500/15 text-sky-600 dark:text-sky-300"
 const MEETING_DOT = "bg-sky-400"
 
-const DAY_WIDTH_REM = 2.25
+const DAY_WIDTH_REM = 7
 const MEMBER_COL_REM = 11
 const BAR_HEIGHT_REM = 1.375
 const BAR_GAP_REM = 0.25
@@ -56,10 +79,12 @@ type TimelineDay = {
 
 type VisibleEntry = {
   entry: TimeOffEntry
-  /** 1-based day of month where the visible segment starts. */
+  /** 1-based day of week where the visible segment starts. */
   startDay: number
-  /** 1-based day of month where the visible segment ends. */
+  /** 1-based day of week where the visible segment ends. */
   endDay: number
+  /** Packed lane index (overlapping bars get distinct lanes — v2). */
+  lane: number
 }
 
 function pad2(value: number): string {
@@ -87,127 +112,132 @@ function meetingDateTime(iso: string): string {
 }
 
 /**
- * Resource-timeline leave calendar: members as rows, days of the month as
- * columns, and each absence as a continuous bar across its date range. Las
- * reuniones de Google Calendar se muestran como lanes azules por día.
+ * Resource-timeline leave calendar: members as rows, days of the CURRENT WEEK
+ * as columns (lunes a domingo, 7 columnas anchas), and each absence as a
+ * continuous bar across its date range. Las reuniones de Google Calendar se
+ * muestran como lanes azules por día.
  *
  * `barMeta` (opcional) permite re-mapear el estilo/label de cada barra sin
  * tocar los call sites existentes (usado por vacation-cell-calendar para
  * pintar por estado de aprobación). `hideLegend` oculta la leyenda.
+ * `initialDate` (opcional, default hoy) fija la semana visible inicial —
+ * solo para testabilidad; los callers productivos no la pasan.
+ * `memberGroup` (opcional) agrupa las filas: cuando se provee, se renderiza
+ * una fila de encabezado con el label cada vez que cambia de grupo entre
+ * miembros consecutivos (los members vienen pre-ordenados). Sin la prop:
+ * cero cambios visuales.
+ * `hideEmptyMembers` (opcional) muestra solo los miembros con ≥1 entry en el
+ * array `entries` recibido (el array cubre el rango cargado). Solo el tab
+ * unificado la usa; sin la prop: cero cambios visuales.
+ * `hideLegendTypes` (opcional) oculta esos dots de la leyenda TYPE_META (el
+ * dot violeta de PeopleForce siempre queda). Sin la prop: leyenda completa.
  */
-export function LeaveTimeline({
+export function LeaveTimeline<TMember extends Member = Member>({
   entries,
   members,
   meetingsByMember,
   barMeta,
   hideLegend = false,
+  hideEmptyMembers = false,
+  hideLegendTypes,
+  initialDate,
+  memberGroup,
 }: {
   entries: TimeOffEntry[]
-  members: Member[]
+  members: TMember[]
   meetingsByMember?: Map<string, Meeting[]>
   barMeta?: (entry: TimeOffEntry) => { label: string; bar: string; dot: string }
   hideLegend?: boolean
+  hideEmptyMembers?: boolean
+  hideLegendTypes?: TimeOffType[]
+  initialDate?: string
+  memberGroup?: (member: TMember) => string | null
 }) {
-  const [month, setMonth] = useState(() => {
-    const now = new Date()
-    return new Date(now.getFullYear(), now.getMonth(), 1)
-  })
-  const [selectedMeeting, setSelectedMeeting] = useState<{ meeting: Meeting; member: Member } | null>(null)
-  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const [weekStart, setWeekStart] = useState(() => mondayOfWeekISO(initialDate ?? todayISO()))
+  const [selectedMeeting, setSelectedMeeting] = useState<{ meeting: Meeting; member: TMember } | null>(null)
+  /** Popover del día (v2): ISO + label del mes para "quién/por qué". */
+  const [selectedDay, setSelectedDay] = useState<{ iso: string; dayNumber: number } | null>(null)
+  /** Modal de detalle PF: entry clickeada + nombre resuelto por memberId. */
+  const [selectedPfLeave, setSelectedPfLeave] = useState<PfLeaveDialogData | null>(null)
 
-  const year = month.getFullYear()
-  const monthIndex = month.getMonth()
-  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate()
+  const weekEnd = weekEndISO(weekStart)
   const today = todayISO()
-  const monthStartIso = `${year}-${pad2(monthIndex + 1)}-01`
-  const monthEndIso = `${year}-${pad2(monthIndex + 1)}-${pad2(daysInMonth)}`
+
+  /** Miembros con datos (tab unificado): el resto ni siquiera renderiza fila. */
+  const visibleMembers = useMemo(() => {
+    if (!hideEmptyMembers) return members
+    const withEntries = new Set(entries.map((entry) => entry.memberId))
+    return members.filter((member) => withEntries.has(member.id))
+  }, [members, entries, hideEmptyMembers])
 
   const days = useMemo<TimelineDay[]>(() => {
     const weekdayFmt = new Intl.DateTimeFormat("es-AR", { weekday: "narrow" })
-    return Array.from({ length: daysInMonth }, (_, i) => {
-      const date = new Date(year, monthIndex, i + 1)
-      const iso = `${year}-${pad2(monthIndex + 1)}-${pad2(i + 1)}`
+    return Array.from({ length: DAYS_IN_VIEW }, (_, i) => {
+      const iso = addDaysISO(weekStart, i)
+      const [y, m, d] = iso.split("-").map(Number)
+      const date = new Date(y, m - 1, d)
       const weekday = date.getDay()
       return {
         iso,
-        dayNumber: i + 1,
+        dayNumber: d,
         weekday: weekdayFmt.format(date),
         isWeekend: weekday === 0 || weekday === 6,
         isToday: iso === today,
       }
     })
-  }, [year, monthIndex, daysInMonth, today])
-
-  // Centrar el scroll horizontal en el día de HOY al montar o cambiar de mes.
-  // El ancho por día es fijo (DAY_WIDTH_REM); el scrollLeft se posiciona en el
-  // día de hoy (menos la columna del miembro), recortado al rango válido.
-  useEffect(() => {
-    const el = scrollRef.current
-    if (!el) return
-    const todayDay = Number(today.slice(8, 10))
-    if (Number.isNaN(todayDay)) return
-    const target = (todayDay - 1) * DAY_WIDTH_REM * 16 // rem → px
-    const max = el.scrollWidth - el.clientWidth
-    el.scrollLeft = Math.min(Math.max(target, 0), Math.max(max, 0))
-  }, [month, today])
+  }, [weekStart, today])
 
   const entriesByMember = useMemo(() => {
     const map = new Map<string, VisibleEntry[]>()
-    for (const member of members) {
-      const visible = entries
-        .filter(
-          (entry) =>
-            entry.memberId === member.id &&
-            entry.startDate <= monthEndIso &&
-            entry.endDate >= monthStartIso,
-        )
-        .map((entry) => ({
-          entry,
-          startDay: entry.startDate < monthStartIso ? 1 : Number(entry.startDate.slice(8, 10)),
-          endDay: entry.endDate > monthEndIso ? daysInMonth : Number(entry.endDate.slice(8, 10)),
-        }))
-        .sort((a, b) => a.startDay - b.startDay)
-      map.set(member.id, visible)
+    for (const member of visibleMembers) {
+      const visible: Array<{ entry: TimeOffEntry; startDay: number; endDay: number; lane: number }> = []
+      for (const entry of entries) {
+        if (entry.memberId !== member.id) continue
+        const clip = clipEntryToWeek(entry, weekStart)
+        if (!clip) continue
+        visible.push({ entry, ...clip, lane: 0 })
+      }
+      visible.sort((a, b) => a.startDay - b.startDay)
+      // Lane packing (v2): solo las barras que solapan consumen lane propia.
+      const lanes = packLanes(visible.map(({ startDay, endDay }) => ({ startDay, endDay })))
+      map.set(
+        member.id,
+        visible.map((item, index) => ({ ...item, lane: lanes[index] })),
+      )
     }
     return map
-  }, [entries, members, monthStartIso, monthEndIso, daysInMonth])
+  }, [entries, visibleMembers, weekStart])
 
-  function shiftMonth(delta: number) {
-    setMonth((current) => new Date(current.getFullYear(), current.getMonth() + delta, 1))
+  function shiftWeek(delta: number) {
+    setWeekStart((current) => addDaysISO(current, delta * DAYS_IN_VIEW))
   }
 
-  const monthLabel = new Intl.DateTimeFormat("es-AR", { month: "long", year: "numeric" }).format(
-    month,
-  )
-  const trackMinWidth = `${daysInMonth * DAY_WIDTH_REM}rem`
+  const trackMinWidth = `${DAYS_IN_VIEW * DAY_WIDTH_REM}rem`
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-base font-semibold text-foreground capitalize">{monthLabel}</p>
+        <p className="text-base font-semibold text-foreground capitalize tabular-nums">{weekRangeLabel(weekStart)}</p>
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => shiftMonth(-1)}
-            aria-label="Mes anterior"
+            onClick={() => shiftWeek(-1)}
+            aria-label="Semana anterior"
             className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
           >
             <ChevronLeftIcon className="size-4" aria-hidden />
           </button>
           <button
             type="button"
-            onClick={() => {
-              const now = new Date()
-              setMonth(new Date(now.getFullYear(), now.getMonth(), 1))
-            }}
+            onClick={() => setWeekStart(mondayOfWeekISO(todayISO()))}
             className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
           >
             Hoy
           </button>
           <button
             type="button"
-            onClick={() => shiftMonth(1)}
-            aria-label="Mes siguiente"
+            onClick={() => shiftWeek(1)}
+            aria-label="Semana siguiente"
             className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
           >
             <ChevronRightIcon className="size-4" aria-hidden />
@@ -215,7 +245,7 @@ export function LeaveTimeline({
         </div>
       </div>
 
-      <div ref={scrollRef} className="overflow-x-auto rounded-xl ring-1 ring-foreground/5">
+      <div className="overflow-x-auto rounded-xl ring-1 ring-foreground/5">
         <div style={{ minWidth: `calc(${MEMBER_COL_REM}rem + ${trackMinWidth})` }}>
           {/* Header: day numbers */}
           <div className="flex border-b border-foreground/5 bg-muted/30">
@@ -238,30 +268,53 @@ export function LeaveTimeline({
                   )}
                 >
                   <span className="font-medium text-muted-foreground">{day.weekday}</span>
-                  <span
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDay({ iso: day.iso, dayNumber: day.dayNumber })}
+                    aria-label={`Ver ausencias del ${day.dayNumber}`}
+                    title="Ver quién falta este día"
                     className={cn(
-                      "tabular-nums",
+                      "tabular-nums transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
                       day.isToday
                         ? "flex size-5 items-center justify-center rounded-full bg-blue-500 font-semibold text-white"
-                        : "text-muted-foreground",
+                        : "rounded-full px-1 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
                     )}
                   >
                     {day.dayNumber}
-                  </span>
+                  </button>
                 </div>
               ))}
             </div>
           </div>
 
-          {/* Member rows */}
-          {members.map((member) => {
+          {/* Member rows (con encabezados de grupo opcionales por célula) */}
+          {visibleMembers.map((member, index) => {
             const visible = entriesByMember.get(member.id) ?? []
-            const memberMeetings = meetingsByMember?.get(member.id) ?? []
+            const memberMeetings = (meetingsByMember?.get(member.id) ?? []).filter(
+              (meeting) => meeting.dateArt >= weekStart && meeting.dateArt <= weekEnd,
+            )
             const laneHeight = BAR_HEIGHT_REM + BAR_GAP_REM
-            const rowHeight = Math.max(3.25, (visible.length + memberMeetings.length) * laneHeight + 0.75)
+            const laneCount = visible.reduce((max, item) => Math.max(max, item.lane + 1), 0)
+            const rowHeight = Math.max(3.25, (laneCount + memberMeetings.length) * laneHeight + 0.75)
+            const group = memberGroup?.(member) ?? null
+            const prevGroup = index > 0 ? (memberGroup?.(visibleMembers[index - 1]) ?? null) : undefined
+            const showGroupHeader = memberGroup && group !== null && group !== prevGroup
             return (
+              <Fragment key={member.id}>
+              {showGroupHeader ? (
+                <div className="flex border-b border-foreground/5 bg-muted/40">
+                  <div
+                    className="sticky left-0 z-10 shrink-0 bg-muted/40 px-3 py-1.5 backdrop-blur-sm"
+                    style={{ width: `${MEMBER_COL_REM}rem` }}
+                  >
+                    <span className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                      {group}
+                    </span>
+                  </div>
+                  <div className="flex-1" style={{ minWidth: trackMinWidth }} aria-hidden />
+                </div>
+              ) : null}
               <div
-                key={member.id}
                 className="flex border-b border-foreground/5 last:border-b-0"
                 style={{ minHeight: `${rowHeight}rem` }}
               >
@@ -269,18 +322,12 @@ export function LeaveTimeline({
                   className="sticky left-0 z-10 flex shrink-0 items-center gap-2.5 border-r border-foreground/5 bg-card px-3 py-2"
                   style={{ width: `${MEMBER_COL_REM}rem` }}
                 >
-                  <span
-                    className="flex size-7 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-primary-foreground"
-                    style={member.displayColor ? { backgroundColor: member.displayColor } : undefined}
-                    aria-hidden
-                  >
-                    {member.name
-                      .split(" ")
-                      .map((part) => part[0])
-                      .join("")
-                      .slice(0, 2)
-                      .toUpperCase()}
-                  </span>
+                  <PersonAvatar
+                    name={member.name}
+                    picture={member.picture}
+                    displayColor={member.displayColor}
+                    className="size-7 text-[10px]"
+                  />
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium text-foreground">{member.name}</p>
                     <p className="truncate text-xs text-muted-foreground">{member.role}</p>
@@ -302,35 +349,67 @@ export function LeaveTimeline({
                     ))}
                   </div>
 
-                  {/* Leave bars */}
-                  {visible.map(({ entry, startDay, endDay }, lane) => {
-                    const meta = barMeta ? barMeta(entry) : TYPE_META[entry.type]
+                  {/* Leave bars (las PF con pfDetail abren el modal de detalle) */}
+                  {visible.map(({ entry, startDay, endDay, lane }) => {
+                    const meta = barMeta ? barMeta(entry) : entry.source === "peopleforce" ? PF_META : TYPE_META[entry.type]
                     const pending = entry.status === "pending"
+                    const pf = entry.source === "peopleforce"
+                    const label = pf ? `PF · ${entry.note ?? "Licencia"}` : meta.label
+                    const title = `${member.name} — ${meta.label}${pending ? " (pendiente)" : ""}${entry.note ? ` · ${entry.note}` : ""} · ${formatRange(entry.startDate, entry.endDate)}`
+                    const style = {
+                      left: `${((startDay - 1) / DAYS_IN_VIEW) * 100}%`,
+                      width: `${((endDay - startDay + 1) / DAYS_IN_VIEW) * 100}%`,
+                      top: `${0.5 + lane * laneHeight}rem`,
+                      height: `${BAR_HEIGHT_REM}rem`,
+                    } as const
+                    const pfDetail = pf ? entry.pfDetail : undefined
+                    if (pfDetail) {
+                      return (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedPfLeave({
+                              memberName: member.name,
+                              leaveType: entry.note ?? "Licencia",
+                              startsOn: entry.startDate,
+                              endsOn: entry.endDate,
+                              detail: pfDetail,
+                            })
+                          }
+                          title={title}
+                          aria-label={`Ver detalle de licencia de ${member.name}`}
+                          className={cn(
+                            "absolute flex cursor-pointer items-center overflow-hidden rounded-md border px-1.5 text-left text-[10px] font-medium whitespace-nowrap transition-colors hover:brightness-95",
+                            meta.bar,
+                            pending && "border-dashed opacity-70",
+                          )}
+                          style={style}
+                        >
+                          <span className="truncate">{label}</span>
+                        </button>
+                      )
+                    }
                     return (
                       <div
                         key={entry.id}
-                        title={`${member.name} — ${meta.label}${pending ? " (pendiente)" : ""} · ${formatRange(entry.startDate, entry.endDate)}`}
+                        title={title}
                         className={cn(
                           "absolute flex items-center overflow-hidden rounded-md border px-1.5 text-[10px] font-medium whitespace-nowrap",
                           meta.bar,
                           pending && "border-dashed opacity-70",
                         )}
-                        style={{
-                          left: `${((startDay - 1) / daysInMonth) * 100}%`,
-                          width: `${((endDay - startDay + 1) / daysInMonth) * 100}%`,
-                          top: `${0.5 + lane * laneHeight}rem`,
-                          height: `${BAR_HEIGHT_REM}rem`,
-                        }}
+                        style={style}
                       >
-                        <span className="truncate">{meta.label}</span>
+                        <span className="truncate">{label}</span>
                       </div>
                     )
                   })}
 
                   {/* Meeting bars (lanes azules, después de las ausencias) */}
                   {memberMeetings.map((meeting, index) => {
-                    const startDay = Number(meeting.dateArt.slice(8, 10))
-                    const lane = visible.length + index
+                    const dayIndex = dayIndexInWeek(meeting.dateArt, weekStart)
+                    const lane = laneCount + index
                     return (
                       <button
                         key={meeting.googleEventId}
@@ -343,8 +422,8 @@ export function LeaveTimeline({
                           MEETING_BAR,
                         )}
                         style={{
-                          left: `${((startDay - 1) / daysInMonth) * 100}%`,
-                          width: `${(1 / daysInMonth) * 100}%`,
+                          left: `${(dayIndex / DAYS_IN_VIEW) * 100}%`,
+                          width: `${(1 / DAYS_IN_VIEW) * 100}%`,
                           top: `${0.5 + lane * laneHeight}rem`,
                           height: `${BAR_HEIGHT_REM}rem`,
                         }}
@@ -355,20 +434,27 @@ export function LeaveTimeline({
                   })}
                 </div>
               </div>
+              </Fragment>
             )
           })}
         </div>
       </div>
 
-      {/* Legend */}
+      {/* Legend (hideLegendTypes oculta dots manuales; el violeta PF siempre queda) */}
       {hideLegend ? null : (
         <ul className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
-          {Object.entries(TYPE_META).map(([type, meta]) => (
-            <li key={type} className="flex items-center gap-1.5">
-              <span className={cn("size-2 rounded-full", meta.dot)} aria-hidden />
-              {meta.label}
-            </li>
-          ))}
+          {Object.entries(TYPE_META)
+            .filter(([type]) => !hideLegendTypes?.includes(type as TimeOffType))
+            .map(([type, meta]) => (
+              <li key={type} className="flex items-center gap-1.5">
+                <span className={cn("size-2 rounded-full", meta.dot)} aria-hidden />
+                {meta.label}
+              </li>
+            ))}
+          <li className="flex items-center gap-1.5">
+            <span className={cn("size-2 rounded-full", PF_META.dot)} aria-hidden />
+            PeopleForce (licencias externas)
+          </li>
           <li className="flex items-center gap-1.5">
             <span
               className="size-2 rounded-sm border border-dashed border-ok-amber bg-ok-amber/10"
@@ -403,6 +489,68 @@ export function LeaveTimeline({
                 </span>
               </li>
             </ul>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal: detalle de la licencia PeopleForce (barras violetas clickeables) */}
+      <PfLeaveDialog
+        data={selectedPfLeave}
+        open={selectedPfLeave !== null}
+        onOpenChange={(open) => !open && setSelectedPfLeave(null)}
+      />
+
+      {/* Popover del día (v2): quién falta y por qué (barra + note). */}
+      <Dialog open={selectedDay !== null} onOpenChange={(open) => !open && setSelectedDay(null)}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>
+              Ausencias del {selectedDay?.dayNumber} de{" "}
+              {selectedDay
+                ? new Intl.DateTimeFormat("es-AR", { month: "long" }).format(
+                    new Date(
+                      Number(selectedDay.iso.slice(0, 4)),
+                      Number(selectedDay.iso.slice(5, 7)) - 1,
+                      Number(selectedDay.iso.slice(8, 10)),
+                    ),
+                  )
+                : ""}
+            </DialogTitle>
+            <DialogDescription>Quién falta este día y el motivo cargado.</DialogDescription>
+          </DialogHeader>
+          {selectedDay ? (
+            (() => {
+              const rows: Array<{ memberName: string; label: string; note: string | undefined; range: string }> = []
+              for (const member of visibleMembers) {
+                for (const entry of entriesForDay(entries, selectedDay.iso)) {
+                  if (entry.memberId !== member.id) continue
+                  const meta = barMeta ? barMeta(entry) : entry.source === "peopleforce" ? PF_META : TYPE_META[entry.type]
+                  rows.push({
+                    memberName: member.name,
+                    label: meta.label,
+                    note: entry.note,
+                    range: formatRange(entry.startDate, entry.endDate),
+                  })
+                }
+              }
+              if (rows.length === 0) {
+                return <p className="py-4 text-sm text-muted-foreground">Sin ausencias este día.</p>
+              }
+              return (
+                <ul className="space-y-2.5">
+                  {rows.map((row, index) => (
+                    <li key={index} className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-sm">
+                      <span className="font-medium text-foreground">{row.memberName}</span>
+                      <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-xs text-muted-foreground">
+                        {row.label}
+                      </span>
+                      {row.note ? <span className="text-xs text-muted-foreground">· {row.note}</span> : null}
+                      <span className="ml-auto text-xs tabular-nums text-muted-foreground">{row.range}</span>
+                    </li>
+                  ))}
+                </ul>
+              )
+            })()
           ) : null}
         </DialogContent>
       </Dialog>

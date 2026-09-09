@@ -71,6 +71,7 @@ import {
   useDraggable,
   useDroppable,
   type DragEndEvent,
+  type DragOverEvent,
   type DragStartEvent,
 } from "@dnd-kit/core"
 import {
@@ -110,7 +111,7 @@ import {
   removeGuaridasCandidateAction,
   getGuardHistoryAction,
 } from "@/lib/actions/guaridas"
-import { useGuardenRealtime, realtimeColorForId, type GuardDraft } from "./use-guaridas-realtime"
+import { useGuardenRealtime, realtimeColorForId, realtimeDisplayName, type GuardDraft } from "./use-guaridas-realtime"
 
 export type GuaridasCandidate = {
   /** Resolved personId, or null (unlinked). */
@@ -598,6 +599,111 @@ function PoolChip({
   )
 }
 
+/** Cursor remoto con suavizado propio (rAF + lerp): fluido aunque la red
+ *  llegue con throttle 50ms o jitter de slow-3G. La red solo fija el
+ *  objetivo; cada frame se interpola ~0.25 hacia él y en gaps >150ms se
+ *  extrapola el último vector para no congelar. Tras 4s sin señal el hook
+ *  marca `fading` y acá se hace fade-out (nunca corte seco).
+ *  Minimalista: flecha pequeña slate-800 con borde blanco + pastilla
+ *  zinc-900/80 con acento sutil por usuario (nada de arcoíris). */
+function SmoothRemoteCursor({
+  xPct,
+  yPct,
+  name,
+  accent,
+  updatedAt,
+  fading,
+}: {
+  xPct: number
+  yPct: number
+  name: string
+  accent: string
+  updatedAt: number
+  fading: boolean
+}) {
+  const nodeRef = useRef<HTMLSpanElement | null>(null)
+  const targetRef = useRef({ x: xPct, y: yPct })
+  const posRef = useRef({ x: xPct, y: yPct })
+  const velRef = useRef({ x: 0, y: 0 })
+  const lastSeenRef = useRef(updatedAt)
+  const prevPropRef = useRef({ x: xPct, y: yPct, t: 0 })
+
+  useEffect(() => {
+    const now = performance.now()
+    const prev = prevPropRef.current
+    if (prev.t !== 0) {
+      const dt = Math.max(1, now - prev.t)
+      const rawVx = (xPct - prev.x) / dt
+      const rawVy = (yPct - prev.y) / dt
+      const speed = Math.hypot(rawVx, rawVy)
+      const scale = speed > 0.6 ? 0.6 / speed : 1
+      velRef.current = { x: rawVx * scale, y: rawVy * scale }
+    }
+    targetRef.current = { x: xPct, y: yPct }
+    prevPropRef.current = { x: xPct, y: yPct, t: now }
+    lastSeenRef.current = updatedAt
+  }, [xPct, yPct, updatedAt])
+
+  useEffect(() => {
+    let raf = 0
+    let last = performance.now()
+    const tick = (now: number) => {
+      const dtMs = Math.min(64, Math.max(1, now - last))
+      last = now
+      const pos = posRef.current
+      const target = targetRef.current
+      // Lerp ~0.25 por frame a 60fps, independiente del frame-rate.
+      const factor = 1 - Math.pow(1 - 0.25, dtMs / 16.7)
+      pos.x += (target.x - pos.x) * factor
+      pos.y += (target.y - pos.y) * factor
+      // Gap de red: se extrapola el último vector (con decaimiento) para
+      // no congelar; al volver la señal el lerp reconverge solo.
+      // Clamp al tablero: nunca se escapa de la pantalla.
+      const gap = Date.now() - lastSeenRef.current
+      if (gap > 150 && gap < 4000) {
+        pos.x = Math.max(-5, Math.min(105, pos.x + velRef.current.x * dtMs * 0.6))
+        pos.y = Math.max(-5, Math.min(105, pos.y + velRef.current.y * dtMs * 0.6))
+        velRef.current.x *= 0.98
+        velRef.current.y *= 0.98
+      }
+      const node = nodeRef.current
+      if (node) {
+        node.style.left = `${pos.x}%`
+        node.style.top = `${pos.y}%`
+      }
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [])
+
+  return (
+    <span
+      ref={nodeRef}
+      aria-hidden
+      className={cn(
+        "pointer-events-none absolute z-30 transition-opacity duration-300",
+        fading && "opacity-0",
+      )}
+      style={{ left: `${xPct}%`, top: `${yPct}%` }}
+    >
+      <svg width="14" height="14" viewBox="0 0 18 18" className="-translate-x-px -translate-y-px drop-shadow-sm">
+        <path
+          d="M2 1.5 2 13.2 5.8 10.1 8 14.5 10.2 13.4 8 9.1 12 9.1Z"
+          fill="#1e293b"
+          stroke="#fff"
+          strokeWidth="1.5"
+          strokeLinejoin="round"
+        />
+      </svg>
+      <span className="mt-0.5 ml-3 inline-flex max-w-28 items-center gap-1 rounded-md bg-zinc-900/80 px-1.5 py-0.5 text-[11px] font-medium text-white shadow">
+        <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: accent }} />
+        <span className="truncate">{name}</span>
+      </span>
+    </span>
+  )
+}
+
 /** Occupied lineup cell — sortable across days/rows.
  *  Visual: full name only (no initials avatar, no Ambos/Supervisor badges).
  *  Supervisors marked "de guardia" render with a light-blue background
@@ -613,6 +719,7 @@ function AssignedRow({
   onToggleOnDuty,
   onRemove,
   pulsing,
+  remoteOver,
 }: {
   id: string
   personKey: string
@@ -625,6 +732,8 @@ function AssignedRow({
   onRemove: () => void
   /** Resaltado breve del fantasma de arrastre ajeno (pulso esmeralda 1s). */
   pulsing?: boolean
+  /** El par tiene su ghost sobre esta celda (espejo de arrastre ajeno). */
+  remoteOver?: boolean
 }) {
   const locked = !isLinkedKey(personKey)
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -644,6 +753,7 @@ function AssignedRow({
         locked ? "opacity-55" : !isOnDuty && "hover:bg-muted/50",
         isDragging && "z-10 opacity-90 shadow-md",
         pulsing && "animate-pulse ring-2 ring-emerald-400/80",
+        remoteOver && "ring-2 ring-zinc-400/70",
       )}
     >
       <button
@@ -725,9 +835,12 @@ function AssignedRow({
 function EmptyCell({
   dropId,
   highlight,
+  remoteOver,
 }: {
   dropId: string
   highlight: boolean
+  /** El par tiene su ghost sobre esta celda (espejo de arrastre ajeno). */
+  remoteOver?: boolean
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: dropId })
   return (
@@ -737,7 +850,9 @@ function EmptyCell({
         "flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-muted/40 px-4 py-2 text-sm shadow-[0_1px_2px_rgb(0_0_0/0.05),0_8px_20px_-12px_rgb(0_0_0/0.15)] transition-colors",
         highlight || isOver
           ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-          : "text-muted-foreground",
+          : remoteOver
+            ? "bg-zinc-500/10 text-foreground ring-1 ring-zinc-400/60"
+            : "text-muted-foreground",
       )}
     >
       <GripVertical aria-hidden className="size-4 shrink-0 opacity-40" />
@@ -766,6 +881,7 @@ function WeekendGrid({
   isOnDuty,
   onToggleOnDuty,
   pulseKeys,
+  remoteOverId,
 }: {
   saturdayDate: string
   sundayDate: string
@@ -784,6 +900,8 @@ function WeekendGrid({
   onToggleOnDuty: (date: string, key: string) => void
   /** Claves con pulso del fantasma de arrastre ajeno (se limpia en 1s). */
   pulseKeys?: Set<string>
+  /** Id del droppable donde el par tiene su ghost (espejo de arrastre ajeno). */
+  remoteOverId?: string | null
 }) {
   const sabCount = rows.filter((row) => row.sab !== null).length
   const domCount = rows.filter((row) => row.dom !== null).length
@@ -822,10 +940,17 @@ function WeekendGrid({
           onToggleOnDuty={() => onToggleOnDuty(date, key)}
           onRemove={() => onRemoveCell(date, key)}
           pulsing={pulseKeys?.has(key) === true}
+          remoteOver={remoteOverId === slotDragId(date, key)}
         />
       )
     }
-    return <EmptyCell dropId={cellDropId(date, rowIndex)} highlight={highlight === "valid"} />
+    return (
+      <EmptyCell
+        dropId={cellDropId(date, rowIndex)}
+        highlight={highlight === "valid"}
+        remoteOver={remoteOverId === cellDropId(date, rowIndex)}
+      />
+    )
   }
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-3">
@@ -879,10 +1004,18 @@ function WeekendGrid({
                   "py-1 text-center text-[11px] transition-colors",
                   isSabFooterOver
                     ? "font-medium text-emerald-700 dark:text-emerald-300"
-                    : "text-muted-foreground",
+                    : remoteOverId === columnDropId(saturdayDate)
+                      ? "font-medium text-zinc-500 dark:text-zinc-400"
+                      : "text-muted-foreground",
                 )}
               >
-                {isSabFooterOver ? "Soltá para agregar fila" : sabFull ? "Cupo completo · se conserva el exceso" : "Arrastrá acá para agregar fila"}
+                {isSabFooterOver
+                  ? "Soltá para agregar fila"
+                  : remoteOverId === columnDropId(saturdayDate)
+                    ? "Soltará acá (remoto)"
+                    : sabFull
+                      ? "Cupo completo · se conserva el exceso"
+                      : "Arrastrá acá para agregar fila"}
               </div>
               <div
                 ref={setDomFooterRef}
@@ -890,10 +1023,18 @@ function WeekendGrid({
                   "py-1 text-center text-[11px] transition-colors",
                   isDomFooterOver
                     ? "font-medium text-emerald-700 dark:text-emerald-300"
-                    : "text-muted-foreground",
+                    : remoteOverId === columnDropId(sundayDate)
+                      ? "font-medium text-zinc-500 dark:text-zinc-400"
+                      : "text-muted-foreground",
                 )}
               >
-                {isDomFooterOver ? "Soltá para agregar fila" : domFull ? "Cupo completo · se conserva el exceso" : "Arrastrá acá para agregar fila"}
+                {isDomFooterOver
+                  ? "Soltá para agregar fila"
+                  : remoteOverId === columnDropId(sundayDate)
+                    ? "Soltará acá (remoto)"
+                    : domFull
+                      ? "Cupo completo · se conserva el exceso"
+                      : "Arrastrá acá para agregar fila"}
               </div>
             </div>
           </div>
@@ -914,6 +1055,7 @@ function PoolPanel({
   domCount,
   otherGroup,
   highlightReturn,
+  remoteOverReturn,
 }: {
   query: string
   onQueryChange: (value: string) => void
@@ -922,6 +1064,8 @@ function PoolPanel({
   domCount: number
   otherGroup: GuaridasCandidate[]
   highlightReturn: boolean
+  /** El par tiene su ghost sobre la zona de retorno (espejo de arrastre ajeno). */
+  remoteOverReturn?: boolean
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: DROP_POOL })
   function renderPoolCell(candidate: GuaridasCandidate | null, cell: "sab" | "dom") {
@@ -953,6 +1097,10 @@ function PoolPanel({
         {highlightReturn ? (
           <Badge variant={isOver ? "default" : "outline"} className="shrink-0">
             {isOver ? "Soltá para quitar" : "Arrastrá acá para quitar"}
+          </Badge>
+        ) : remoteOverReturn ? (
+          <Badge variant="outline" className="shrink-0">
+            Soltará acá (remoto)
           </Badge>
         ) : null}
       </div>
@@ -1441,11 +1589,54 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
 
   function handleDragStart(event: DragStartEvent) {
     setActiveId(String(event.active.id))
-    if (realtime.status === "live") realtime.setDragging(true)
+    if (realtime.status !== "live") return
+    realtime.setDragging(true)
+    // Detalle inicial inmediato (leading): el ghost aparece con el nombre
+    // del candidato en los pares sin esperar el primer over.
+    realtime.broadcastDragMove(buildDragDetail(String(event.active.id), null))
+  }
+
+  function handleDragOver(event: DragOverEvent) {
+    if (realtime.status !== "live") return
+    const activeRaw = String(event.active.id)
+    if (!parseDragId(activeRaw)) return
+    const overRaw = event.over?.id ? String(event.over.id) : null
+    realtime.broadcastDragMove(buildDragDetail(activeRaw, overRaw))
+  }
+
+  /** Detalle del arrastre local para el espejo remoto: qué candidato se
+   *  mueve, desde dónde y sobre qué celda está (throttle ~80ms en el hook).
+   *  Solo informativo para pares: nunca toca el DnD local. */
+  function buildDragDetail(activeRaw: string, overRaw: string | null) {
+    const active = parseDragId(activeRaw)
+    const personKey = active?.kind === "pool" ? active.key : active?.kind === "slot" ? active.key : ""
+    const personName = personKey ? (candidatesById.get(personKey)?.displayName ?? personKey) : null
+    const from = active?.kind === "pool" ? "pool" : active?.kind === "slot" ? active.date : null
+    const over = overRaw ? parseOverId(overRaw) : null
+    return {
+      personId: personKey || null,
+      personName,
+      from,
+      overId: over ? overRaw : null,
+      overKind: over
+        ? over.kind === "cell"
+          ? ("cell" as const)
+          : over.kind === "column"
+            ? ("column" as const)
+            : over.kind === "slot"
+              ? ("slot" as const)
+              : ("pool" as const)
+        : null,
+      overDate:
+        over?.kind === "cell" || over?.kind === "column" || over?.kind === "slot" ? over.date : null,
+      overIndex: over?.kind === "cell" ? over.index : null,
+    }
   }
 
   function handleDragCancel() {
     setActiveId(null)
+    // setDragging(false) cancela el detalle throttled pendiente y avisa el
+    // fin de inmediato: el ghost remoto desaparece sin rebotes.
     if (realtime.status === "live") realtime.setDragging(false)
   }
 
@@ -1453,7 +1644,12 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
     const activeRaw = String(event.active.id)
     const overRaw = event.over?.id ? String(event.over.id) : null
     setActiveId(null)
-    if (realtime.status === "live") realtime.setDragging(false)
+    if (realtime.status === "live") {
+      // El ghost remoto debe desaparecer al soltar: entra el pulso + draft
+      // ya existente. setDragging(false) cancela el detalle throttled
+      // pendiente y corta el espejo sin rebotes.
+      realtime.setDragging(false)
+    }
     if (!overRaw) return
     const active = parseDragId(activeRaw)
     if (!active) return
@@ -1893,27 +2089,14 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
           ) : null}
           {realtime.status === "live" && realtime.members.length > 0 ? (
             <span
-              className="flex max-w-72 flex-wrap items-center gap-1.5"
-              title={`En este momento: ${realtime.members.map((m) => m.name).join(", ")}`}
+              className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs text-foreground"
+              title={`En este momento: ${(() => {
+                const names = realtime.members.map((m) => realtimeDisplayName(m.name))
+                return names.length > 8 ? `${names.slice(0, 8).join(", ")} +${names.length - 8} más` : names.join(", ")
+              })()}`}
             >
-              {realtime.members.slice(0, 3).map((member) => (
-                <span
-                  key={member.id}
-                  className="inline-flex max-w-40 items-center gap-1.5 rounded-full bg-muted px-2 py-0.5 text-xs text-foreground"
-                >
-                  <span
-                    aria-hidden
-                    className="size-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: realtimeColorForId(member.id) }}
-                  />
-                  <span className="truncate font-medium">{member.name}</span>
-                </span>
-              ))}
-              {realtime.members.length > 3 ? (
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  +{realtime.members.length - 3} más
-                </span>
-              ) : null}
+              <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" />
+              <span className="font-medium tabular-nums">En vivo · {realtime.members.length}</span>
             </span>
           ) : null}
           <Button type="button" variant="outline" size="sm" onClick={handleRescan} disabled={pending}>
@@ -1948,7 +2131,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
       {pendingRemote ? (
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="font-medium text-foreground">
-            Hay cambios de {pendingRemote.actorName} — Aplicar
+            Hay cambios de {realtimeDisplayName(pendingRemote.actorName)} — Aplicar
           </span>
           <Button type="button" variant="outline" size="sm" onClick={applyPendingRemote}>
             Aplicar
@@ -1967,57 +2150,71 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
         </div>
       ) : realtime.remoteEditor ? (
         <p className="text-xs text-muted-foreground">
-          Editando {realtime.remoteEditor.name} en vivo
+          Editando {realtimeDisplayName(realtime.remoteEditor.name)} en vivo
         </p>
       ) : null}
 
       <div ref={boardRef} onMouseMove={realtime.handleMouseMove} className="relative min-h-0">
         {/* Cursores vivos (solo en vivo): overlay absoluto sobre el tablero,
             coordenadas en % — sobrevive a full-bleed sin transform, resize y
-            scroll de página. pointer-events-none: jamás roba el arrastre. */}
+            scroll de página. pointer-events-none: jamás roba el arrastre.
+            Cada cursor suaviza con rAF propio (ver SmoothRemoteCursor). */}
         {realtime.status === "live"
           ? [...realtime.remoteCursors.entries()].map(([id, cursor]) => {
               const member = realtime.members.find((m) => m.id === id)
-              const name = member?.name ?? cursor.name ?? "Otro supervisor"
-              const color = realtimeColorForId(id)
               return (
-                <span
+                <SmoothRemoteCursor
                   key={id}
-                  aria-hidden
-                  className="pointer-events-none absolute z-30"
-                  style={{ left: `${cursor.xPct}%`, top: `${cursor.yPct}%` }}
-                >
-                  <svg width="18" height="18" viewBox="0 0 18 18" className="-translate-x-px -translate-y-px drop-shadow">
-                    <path
-                      d="M2 1.5 2 13.2 5.8 10.1 8 14.5 10.2 13.4 8 9.1 12 9.1Z"
-                      fill={color}
-                      stroke="#fff"
-                      strokeWidth="1.2"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                  <span
-                    className="mt-0.5 ml-3 inline-block max-w-44 truncate rounded-full px-2 py-0.5 text-[11px] font-medium text-white shadow"
-                    style={{ backgroundColor: color }}
-                  >
-                    {name}
-                  </span>
-                </span>
+                  xPct={cursor.xPct}
+                  yPct={cursor.yPct}
+                  name={realtimeDisplayName(member?.name ?? cursor.name)}
+                  accent={realtimeColorForId(id)}
+                  updatedAt={cursor.updatedAt}
+                  fading={cursor.fading}
+                />
               )
             })
           : null}
-        {/* Fantasma de arrastre ajeno: aviso flotante junto al armado,
-            no roba el arrastre local (pointer-events-none). */}
-        {!isDragging && realtime.remoteDragging && realtime.status === "live" ? (
-          <span className="pointer-events-none absolute top-2 left-2 z-20 inline-flex max-w-72 items-center gap-1.5 rounded-full bg-background/95 px-2.5 py-1 text-xs text-foreground shadow-md ring-1 ring-foreground/10 backdrop-blur">
-            <span
-              aria-hidden
-              className="size-2 shrink-0 animate-pulse rounded-full"
-              style={{ backgroundColor: realtimeColorForId(realtime.remoteDragging.id) }}
-            />
-            <span className="truncate font-medium">{realtime.remoteDragging.name} está moviendo…</span>
-          </span>
-        ) : null}
+        {/* Espejo de arrastre ajeno: ghost con el nombre del candidato pegado
+            al cursor remoto (offset 12,16) + highlight de la celda `over`.
+            Solo render en pares (el hook ignora al propio actor); al soltar,
+            el ghost desaparece y entra el pulso + draft ya existente. */}
+        {realtime.status === "live" && realtime.remoteDragging
+          ? (() => {
+              const drag = realtime.remoteDragging
+              const peerCursor = realtime.remoteCursors.get(drag.id)
+              if (drag.personName && peerCursor) {
+                return (
+                  <span
+                    aria-hidden
+                    className="pointer-events-none absolute z-30 transition-[left,top] duration-100 ease-linear"
+                    style={{
+                      left: `calc(${peerCursor.xPct}% + 12px)`,
+                      top: `calc(${peerCursor.yPct}% + 16px)`,
+                    }}
+                  >
+                    <span className="block max-w-44 truncate rounded-lg bg-zinc-900/75 px-2 py-1 text-xs font-medium text-white opacity-85 shadow-lg ring-1 ring-white/20">
+                      {drag.personName}
+                    </span>
+                  </span>
+                )
+              }
+              // Sin detalle de ghost (señal liviana o draft con isDragging):
+              // aviso flotante mínimo, sin robar el arrastre local.
+              return (
+                <span className="pointer-events-none absolute top-2 left-2 z-20 inline-flex max-w-72 items-center gap-1.5 rounded-full bg-background/95 px-2.5 py-1 text-xs text-foreground shadow-md ring-1 ring-foreground/10 backdrop-blur">
+                  <span
+                    aria-hidden
+                    className="size-2 shrink-0 animate-pulse rounded-full"
+                    style={{ backgroundColor: realtimeColorForId(drag.id) }}
+                  />
+                  <span className="truncate font-medium">
+                    {realtimeDisplayName(drag.name)} está moviendo…
+                  </span>
+                </span>
+              )
+            })()
+          : null}
 
         {/* Client-only DnD: the announcer ids generated by dnd-kit differ
             between SSR and the client (DndDescribedBy-2 vs 3). Rendering the
@@ -2029,6 +2226,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
             sensors={sensors}
             collisionDetection={closestCenter}
             onDragStart={handleDragStart}
+            onDragOver={handleDragOver}
             onDragEnd={handleDragEnd}
             onDragCancel={handleDragCancel}
           >
@@ -2069,6 +2267,9 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
                   isOnDuty={isCellOnDuty}
                   onToggleOnDuty={handleToggleOnDuty}
                   pulseKeys={pulseKeys}
+                  remoteOverId={
+                    realtime.status === "live" ? (realtime.remoteDragging?.overId ?? null) : null
+                  }
                   onRemoveCell={(date, key) => {
                     setRows((current) =>
                       normalizeRows(
@@ -2095,6 +2296,9 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
                 domCount={poolDomCount}
                 otherGroup={otherGroup}
                 highlightReturn={draggingAssigned}
+                remoteOverReturn={
+                  realtime.status === "live" && realtime.remoteDragging?.overId === DROP_POOL
+                }
               />
             </aside>
           </div>

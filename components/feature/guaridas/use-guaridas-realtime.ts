@@ -14,10 +14,21 @@
  * del browser a la VPS por WebSocket.
  *
  * Draft efímero: cada edición local (drop/unassign/reorder/toggle de
- * guardia) se broadcastea como `client-draft` (debounce 200ms) con
+ *  guardia) se broadcastea como `client-draft` (debounce 200ms) con
  * `{sabKeys, domKeys, onDutyKeys, rows, version, actor, actorName}`.
- * `version` es un reloj Lamport (el empate se rompe por actor): los pares
- * ignoran drafts obsoletos o duplicados. Nada se persiste hasta Guardar.
+ *  `version` es un reloj Lamport (el empate se rompe por actor): los pares
+ *  ignoran drafts obsoletos o duplicados. Nada se persiste hasta Guardar.
+ *
+ *  Cursores: el envío sigue con throttle 50ms, pero el render suaviza con
+ *  rAF + easing (la spline de `PerfectCursor` interpola entre muestras y un
+ *  intervalo local extrapola el último vector en gaps >150ms para que el
+ *  cursor ajeno no se congele con latencia alta; tras 4s sin señal el cursor
+ *  hace fade-out en vez de cortarse en seco). Los intervalos son solo de
+ *  render local: cero polling de red, cero tráfico extra.
+ *
+ *  Arrastre ajeno: `client-dragging` lleva detalle throttled (~80ms) con
+ *  `{personId, personName, from, overId, overKind, overDate, overIndex}` para
+ *  el espejo remoto (ghost + highlight de celda). Solo render en pares.
  *
  * Guardar: `saveGuaridasAction` persiste y luego se emite `client-saved`
  * con la versión base; los pares limpian pendientes coincidentes y
@@ -36,13 +47,43 @@ export type RealtimeStatus = "live" | "basic" | "connecting" | "disconnected"
 
 export type RemoteMember = { id: string; name: string }
 
-export type RemoteCursorState = { xPct: number; yPct: number; name?: string }
+export type RemoteCursorState = {
+  xPct: number
+  yPct: number
+  name?: string
+  /** ms epoch de la última muestra de red (para extrapolación y fade). */
+  updatedAt: number
+  /** En fade-out tras 4s sin señal; el hook lo remueve ~400ms después. */
+  fading: boolean
+}
+
+/** Paleta sobria para el acento por usuario (punto de presencia/pastilla).
+ *  Nada de arcoíris: la flecha del cursor es siempre slate-800 con borde
+ *  blanco y la pastilla zinc-900/80; el color solo marca el punto. */
+const REALTIME_ACCENTS = ["#475569", "#78716c", "#047857", "#0369a1", "#b45309", "#71717a"]
 
 /** Color determinista por usuario: cursores vivos y presencia comparten tono. */
 export function realtimeColorForId(id: string): string {
   let hash = 0
   for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) >>> 0
-  return `hsl(${hash % 360} 70% 45%)`
+  return REALTIME_ACCENTS[hash % REALTIME_ACCENTS.length]
+}
+
+/** "sofia.lobello@dominio" → "Sofia Lobello". En vivo nunca se muestran
+ *  emails crudos: todo nombre de presencia/cursor/arrastre pasa por acá. */
+export function realtimeDisplayName(raw: string | undefined | null): string {
+  if (!raw) return "Otro supervisor"
+  const local = raw.split("@")[0]?.trim() ?? ""
+  if (!local) return "Otro supervisor"
+  const pretty = local
+    .replace(/[._-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .split(" ")
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ")
+  return pretty || "Otro supervisor"
 }
 
 /** Una fila del armado tal como viaja en el draft (misma forma que LineupRow del tablero). */
@@ -67,8 +108,38 @@ export type SavedNotice = { by: string; byName: string; version: number }
 
 export type RemoteEditor = { id: string; name: string }
 
-/** Otro supervisor arrastrando ahora mismo (evento liviano client-dragging). */
-export type RemoteDragging = { id: string; name: string }
+/** Otro supervisor arrastrando ahora mismo (evento liviano client-dragging).
+ *  Con detalle para el espejo remoto: quién arrastra qué y sobre qué celda.
+ *  Solo render en pares: nunca toca el DnD local ni genera loops (se ignora
+ *  al propio actor). */
+export type RemoteDragging = {
+  id: string
+  name: string
+  /** Clave del candidato arrastrado (`p:…`), si el par la informó. */
+  personId?: string | null
+  /** Nombre del candidato arrastrado (para el ghost remoto). */
+  personName?: string | null
+  /** Origen local del par: "pool" o fecha `YYYY-MM-DD`. */
+  from?: string | null
+  /** Id del droppable sobre el que está (`cell:…`, `drop:…`, `slot:…`, `drop:pool`). */
+  overId?: string | null
+  overKind?: "cell" | "column" | "slot" | "pool" | null
+  overDate?: string | null
+  overIndex?: number | null
+  /** ms epoch de la última señal (para limpieza). */
+  updatedAt: number
+}
+
+/** Detalle local del arrastre para `broadcastDragMove` (throttle ~80ms). */
+export type DragDetailPayload = {
+  personId?: string | null
+  personName?: string | null
+  from?: string | null
+  overId?: string | null
+  overKind?: "cell" | "column" | "slot" | "pool" | null
+  overDate?: string | null
+  overIndex?: number | null
+}
 
 type GuaridenRealtimeOptions = {
   /**
@@ -103,7 +174,16 @@ type PresenceMembers = {
 export const GUARIDAS_CHANNEL = "presence-guaridas-general"
 
 const CURSOR_THROTTLE_MS = 50
+const DRAG_THROTTLE_MS = 80
 const DRAFT_DEBOUNCE_MS = 200
+/** Sin muestras de red en este lapso el cursor ajeno se extrapola (no se congela). */
+const CURSOR_EXTRAPOLATE_AFTER_MS = 150
+/** Sin muestras en este lapso el cursor ajeno entra en fade-out (no corte seco). */
+const CURSOR_FADE_AFTER_MS = 4000
+/** Tras el fade se remueve del mapa (debe superar la transición CSS de 300ms). */
+const CURSOR_REMOVE_AFTER_MS = 4400
+/** Velocidad máxima de extrapolación (%/ms): evita saltos con datos ruidosos. */
+const CURSOR_MAX_SPEED_PCT_PER_MS = 0.6
 /** Sin drafts del editor durante este lapso se deja de mostrar "Editando X en vivo". */
 const EDITOR_IDLE_MS = 3000
 
@@ -124,6 +204,11 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
   const [remoteDragging, setRemoteDragging] = useState<RemoteDragging | null>(null)
 
   const cursorsRef = useRef<Map<string, CursorEntry>>(new Map())
+  /** Última muestra de red por cursor: punto + timestamp + velocidad (%/ms)
+   *  para extrapolar en gaps sin tocar la red. */
+  const netMetaRef = useRef<Map<string, { x: number; y: number; t: number; vx: number; vy: number }>>(
+    new Map(),
+  )
   const channelRef = useRef<Channel | null>(null)
   const userRef = useRef({ id: currentUserId, name: currentUserName })
   const clockRef = useRef(0)
@@ -262,9 +347,20 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
   /**
    * Avisa si el usuario local está arrastrando (evento liviano, sin draft).
    * Llamar en onDragStart/onDragEnd/onDragCancel cuando el estado es live.
-   * No toca el armado: solo muestra "X está moviendo…" en los pares.
+   * No toca el armado: solo muestra el espejo de arrastre en los pares.
+   * Al soltar cancela el detalle throttled pendiente para que el ghost
+   * desaparezca de inmediato en los pares.
    */
-  const setDragging = useCallback((isDragging: boolean) => {
+  /**
+   * Avisa si el usuario local está arrastrando (evento liviano, sin draft).
+   * Llamar en onDragStart/onDragEnd/onDragCancel cuando el estado es live.
+   * No toca el armado: solo muestra el espejo de arrastre en los pares.
+   * Al soltar cancela el detalle throttled pendiente para que el ghost
+   * desaparezca de inmediato en los pares.
+   * (Función simple, no hook: lee refs estables sin romper react-hooks/immutability.)
+   */
+  function setDragging(isDragging: boolean) {
+    if (!isDragging) dragMoveRef.current?.cancel()
     try {
       channelRef.current?.trigger("client-dragging", {
         actor: userRef.current.id,
@@ -274,7 +370,18 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
     } catch {
       // Soketi sin client events: se descarta en silencio.
     }
-  }, [])
+  }
+
+  /**
+   * Detalle del arrastre local para el espejo remoto (throttle ~80ms con
+   * trailing: el ghost sigue al cursor sin importar la latencia).
+   * Llamar en onDragStart (detalle inicial) y onDragOver (celda `over`).
+   * Los pares lo renderizan como ghost + highlight; se ignora al propio
+   * actor y nunca interfiere con el DnD local.
+   */
+  function broadcastDragMove(detail: DragDetailPayload) {
+    dragMoveRef.current?.(detail)
+  }
 
   /**
    * Avisa al resto que se guardó (baseline para limpiar pendientes).
@@ -350,7 +457,8 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
       const push = (id: string, name?: string) => {
         if (id === selfId) return
         if (list.some((member) => member.id === id)) return
-        list.push({ id: String(id), name: name ?? "—" })
+        // user_info.name es el username (suele ser email): se guarda lindo.
+        list.push({ id: String(id), name: realtimeDisplayName(name) })
       }
       if (!data) return list
       // pusher-js entrega una instancia de Members con .each(...)
@@ -378,13 +486,14 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
       if (!member || member.id === userRef.current.id) return
       setMembers((current) => [
         ...current.filter((m) => m.id !== member.id),
-        { id: member.id, name: member.info?.name ?? "—" },
+        { id: member.id, name: realtimeDisplayName(member.info?.name) },
       ])
     })
     channel.bind("pusher:member_removed", (member: { id: string }) => {
       if (!member) return
       setMembers((current) => current.filter((m) => m.id !== member.id))
       setRemoteDragging((current) => (current?.id === member.id ? null : current))
+      netMetaRef.current.delete(member.id)
       const entry = cursorsRef.current.get(member.id)
       if (entry) {
         entry.cursor.dispose()
@@ -416,48 +525,124 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
     })
 
     // Cursor remoto: el remitente manda {xPct, yPct, id, name}.
+    // El estado guarda solo la última muestra de red; el render interpola
+    // con rAF propio (lerp ~0.25/frame) y extrapola en gaps >150ms.
     channel.bind("client-cursor", (data: { xPct: number; yPct: number; id: string; name: string }) => {
       if (!data || data.id === userRef.current.id) return
+      const xPct = Number(data.xPct)
+      const yPct = Number(data.yPct)
+      if (!Number.isFinite(xPct) || !Number.isFinite(yPct)) return
+      const now = Date.now()
+      const displayName = realtimeDisplayName(data.name)
+      const prev = netMetaRef.current.get(data.id)
+      let vx = 0
+      let vy = 0
+      if (prev) {
+        const dt = Math.max(1, now - prev.t)
+        const rawVx = (xPct - prev.x) / dt
+        const rawVy = (yPct - prev.y) / dt
+        const speed = Math.hypot(rawVx, rawVy)
+        const scale = speed > CURSOR_MAX_SPEED_PCT_PER_MS ? CURSOR_MAX_SPEED_PCT_PER_MS / speed : 1
+        vx = rawVx * scale
+        vy = rawVy * scale
+      }
+      netMetaRef.current.set(data.id, { x: xPct, y: yPct, t: now, vx, vy })
       let entry = cursorsRef.current.get(data.id)
       if (!entry) {
         const cursor = new PerfectCursor((position: number[]) => {
           setRemoteCursors((current) => {
+            const previous = current.get(data.id)
+            // Conserva updatedAt/fading de red: el callback interpola a 60fps
+            // pero no debe ocultar la falta de señal (fade tras 4s).
             const next = new Map(current)
-            next.set(data.id, { xPct: position[0], yPct: position[1], name: data.name })
+            next.set(data.id, {
+              xPct: position[0],
+              yPct: position[1],
+              name: displayName,
+              updatedAt: previous?.updatedAt ?? now,
+              fading: previous?.fading ?? false,
+            })
             return next
           })
         })
         entry = { cursor }
         cursorsRef.current.set(data.id, entry)
+        // Primera muestra: posición inmediata (sin flash en 0,0).
+        setRemoteCursors((current) => {
+          if (current.has(data.id)) return current
+          const next = new Map(current)
+          next.set(data.id, { xPct, yPct, name: displayName, updatedAt: now, fading: false })
+          return next
+        })
+      } else {
+        // Refresca la marca de red aunque la spline siga animando.
+        setRemoteCursors((current) => {
+          const previous = current.get(data.id)
+          if (!previous) return current
+          if (previous.updatedAt >= now && previous.fading === false) return current
+          const next = new Map(current)
+          next.set(data.id, { ...previous, name: displayName, updatedAt: now, fading: false })
+          return next
+        })
       }
       // perfect-cursors interpola hacia el punto (en % — consistente entre
       // pantallas; se renderiza como left/top en % sobre el contenedor, así
       // sobrevive a resize, full-bleed sin transform y scroll de página).
-      entry.cursor.addPoint([data.xPct, data.yPct])
+      entry.cursor.addPoint([xPct, yPct])
     })
 
-    // Arrastre ajeno en curso: aviso liviano sin draft (no pisa nada local).
-    channel.bind(
-      "client-dragging",
-      (data: { actor: string; actorName: string; isDragging: boolean }) => {
-        if (!data || data.actor === userRef.current.id) return
-        const actorId = String(data.actor)
-        const actorName = String(data.actorName || "Otro supervisor")
-        if (data.isDragging) {
-          setRemoteDragging({ id: actorId, name: actorName })
-          if (draggingTimerRef.current) clearTimeout(draggingTimerRef.current)
-          // Sin evento de fin (cierre de pestaña): se limpia solo.
-          draggingTimerRef.current = setTimeout(() => {
-            draggingTimerRef.current = null
-            setRemoteDragging((current) => (current?.id === actorId ? null : current))
-          }, 4000)
-        } else {
-          if (draggingTimerRef.current) clearTimeout(draggingTimerRef.current)
+    // Arrastre ajeno en curso: espejo remoto (ghost + highlight), sin tocar
+    // nada local. Se ignora al propio actor: cero loops.
+    type DraggingPayload = {
+      actor: string
+      actorName: string
+      isDragging: boolean
+      personId?: string | null
+      personName?: string | null
+      from?: string | null
+      overId?: string | null
+      overKind?: "cell" | "column" | "slot" | "pool" | null
+      overDate?: string | null
+      overIndex?: number | null
+    }
+    channel.bind("client-dragging", (data: DraggingPayload) => {
+      if (!data || data.actor === userRef.current.id) return
+      const actorId = String(data.actor)
+      const actorName = realtimeDisplayName(data.actorName || "Otro supervisor")
+      if (data.isDragging) {
+        // Detalle vacío (cierre de arrastre reordenado en red): no recrea nada.
+        if (!data.personName && !data.overId && !data.personId) return
+        const overIndex = typeof data.overIndex === "number" ? data.overIndex : null
+        setRemoteDragging({
+          id: actorId,
+          name: actorName,
+          personId: typeof data.personId === "string" ? data.personId : null,
+          personName: typeof data.personName === "string" ? data.personName : null,
+          from: typeof data.from === "string" ? data.from : null,
+          overId: typeof data.overId === "string" ? data.overId : null,
+          overKind:
+            data.overKind === "cell" ||
+            data.overKind === "column" ||
+            data.overKind === "slot" ||
+            data.overKind === "pool"
+              ? data.overKind
+              : null,
+          overDate: typeof data.overDate === "string" ? data.overDate : null,
+          overIndex,
+          updatedAt: Date.now(),
+        })
+        if (draggingTimerRef.current) clearTimeout(draggingTimerRef.current)
+        // Sin evento de fin (cierre de pestaña): se limpia solo.
+        draggingTimerRef.current = setTimeout(() => {
           draggingTimerRef.current = null
           setRemoteDragging((current) => (current?.id === actorId ? null : current))
-        }
-      },
-    )
+        }, 4000)
+      } else {
+        if (draggingTimerRef.current) clearTimeout(draggingTimerRef.current)
+        draggingTimerRef.current = null
+        setRemoteDragging((current) => (current?.id === actorId ? null : current))
+      }
+    })
 
     // Draft efímero de otro supervisor: Lamport + actor, ignora propios,
     // obsoletos y duplicados. El tablero decide aplicar o encolar.
@@ -467,6 +652,7 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
       if (version <= lastSeenVersionRef.current) return
       lastSeenVersionRef.current = version
       if (version > clockRef.current) clockRef.current = version
+      const actorName = realtimeDisplayName(data.actorName || "Otro supervisor")
       setRemoteDraft({
         sabKeys: Array.isArray(data.sabKeys) ? data.sabKeys : [],
         domKeys: Array.isArray(data.domKeys) ? data.domKeys : [],
@@ -474,14 +660,28 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
         rows: Array.isArray(data.rows) ? data.rows : [],
         version,
         actor: String(data.actor),
-        actorName: String(data.actorName || "Otro supervisor"),
+        actorName,
         isDragging: data.isDragging === true,
       })
-      setRemoteEditor({ id: String(data.actor), name: String(data.actorName || "Otro supervisor") })
+      setRemoteEditor({ id: String(data.actor), name: actorName })
       if (data.isDragging === true) {
         const actorId = String(data.actor)
-        const actorName = String(data.actorName || "Otro supervisor")
-        setRemoteDragging({ id: actorId, name: actorName })
+        setRemoteDragging((current) =>
+          current?.id === actorId
+            ? { ...current, name: actorName, updatedAt: Date.now() }
+            : {
+                id: actorId,
+                name: actorName,
+                personId: null,
+                personName: null,
+                from: null,
+                overId: null,
+                overKind: null,
+                overDate: null,
+                overIndex: null,
+                updatedAt: Date.now(),
+              },
+        )
         if (draggingTimerRef.current) clearTimeout(draggingTimerRef.current)
         draggingTimerRef.current = setTimeout(() => {
           draggingTimerRef.current = null
@@ -502,17 +702,19 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
       if (!data || data.by === userRef.current.id) return
       setRemoteSaved({
         by: String(data.by),
-        byName: String(data.byName || "Otro supervisor"),
+        byName: realtimeDisplayName(data.byName || "Otro supervisor"),
         version: Number(data.version) || 0,
       })
     })
 
     const cursors = cursorsRef.current
+    const netMeta = netMetaRef.current
     return () => {
       channel.unbind_all()
       pusher.unsubscribe(GUARIDAS_CHANNEL)
       for (const entry of cursors.values()) entry.cursor.dispose()
       cursors.clear()
+      netMeta.clear()
       setRemoteCursors(new Map())
       pusher.disconnect()
       channelRef.current = null
@@ -552,6 +754,85 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
     }
   }, [])
 
+  /** Detalle de arrastre local (throttle ~80ms, ver broadcastDragMove).
+   *  Ref armado en efecto (mismo patrón que el cursor): las funciones que
+   *  lo leen son simples, sin hooks, para react-hooks/immutability. */
+  const dragMoveRef = useRef<ReturnType<typeof throttle> | null>(null)
+  useEffect(() => {
+    const send = (detail: DragDetailPayload) => {
+      try {
+        channelRef.current?.trigger("client-dragging", {
+          actor: userRef.current.id,
+          actorName: userRef.current.name,
+          isDragging: true,
+          personId: detail.personId ?? null,
+          personName: detail.personName ?? null,
+          from: detail.from ?? null,
+          overId: detail.overId ?? null,
+          overKind: detail.overKind ?? null,
+          overDate: detail.overDate ?? null,
+          overIndex: detail.overIndex ?? null,
+        })
+      } catch {
+        // Soketi sin client events: se descarta en silencio.
+      }
+    }
+    const throttled = throttle(send, DRAG_THROTTLE_MS)
+    dragMoveRef.current = throttled
+    return () => {
+      throttled.cancel()
+      dragMoveRef.current = null
+    }
+  }, [])
+
+  // Suavizado independiente de latencia (solo render local, cero red):
+  // - gaps >150ms sin muestra: se extrapola el último vector con addPoint
+  //   para que la spline no se congele (slow-3G fluido);
+  // - gaps ≥4s: fade-out (fading) y remoción ~400ms después (sin corte seco).
+  useEffect(() => {
+    if (!realtimeReady) return
+    const timer = setInterval(() => {
+      const now = Date.now()
+      for (const [id, meta] of netMetaRef.current.entries()) {
+        const gap = now - meta.t
+        if (gap > CURSOR_EXTRAPOLATE_AFTER_MS && gap < CURSOR_FADE_AFTER_MS) {
+          const entry = cursorsRef.current.get(id)
+          if (!entry || entry.cursor.queue.length >= 3) continue
+          const speed = Math.hypot(meta.vx, meta.vy)
+          if (speed < 0.0005) continue
+          // Horizonte acotado (~350ms) y clamp al tablero: el cursor desliza
+          // un poco y se sostiene, nunca se escapa de la pantalla.
+          const ahead = Math.min(gap, 350)
+          const px = Math.max(-5, Math.min(105, meta.x + meta.vx * ahead))
+          const py = Math.max(-5, Math.min(105, meta.y + meta.vy * ahead))
+          entry.cursor.addPoint([px, py])
+        }
+      }
+      setRemoteCursors((current) => {
+        let next: Map<string, RemoteCursorState> | null = null
+        for (const [id, cursor] of current) {
+          const lastT = netMetaRef.current.get(id)?.t ?? cursor.updatedAt
+          const gap = now - lastT
+          if (gap >= CURSOR_REMOVE_AFTER_MS && cursor.fading) {
+            if (!next) next = new Map(current)
+            next.delete(id)
+            const entry = cursorsRef.current.get(id)
+            if (entry) {
+              entry.cursor.dispose()
+              cursorsRef.current.delete(id)
+            }
+            netMetaRef.current.delete(id)
+          } else if (gap >= CURSOR_FADE_AFTER_MS && !cursor.fading) {
+            if (!next) next = new Map(current)
+            next.set(id, { ...cursor, fading: true })
+          }
+        }
+        return next ?? current
+      })
+    }, 120)
+    return () => clearInterval(timer)
+  }, [realtimeReady])
+
   function handleMouseMove(event: React.MouseEvent<HTMLElement>) {
     if (effectiveStatus !== "live") return
     const element = containerRef.current
@@ -572,6 +853,7 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
     notifySaved,
     broadcastDraft,
     setDragging,
+    broadcastDragMove,
     remoteDraft,
     clearRemoteDraft,
     remoteEditor,

@@ -9,15 +9,17 @@
  * La configuración se resuelve EN RUNTIME vía /api/guaridas/realtime-config
  * (envs server-side, nada horneado en el build). A Vercel solo viaja la
  * carga inicial (RSC), `realtime-config` + `realtime-auth` y
- * `saveGuaridasAction`: cero polling, cero refetch automático y cero
- * escrituras hasta Guardar. El tráfico vivo (cursors, drafts) va directo
- * del browser a la VPS por WebSocket.
+ * `saveGuaridasAction`: cero polling, cero refetch automático. El tráfico
+ * vivo (cursors, ops) va directo del browser a la VPS por WebSocket.
  *
- * Draft efímero: cada edición local (drop/unassign/reorder/toggle de
- *  guardia) se broadcastea como `client-draft` (debounce 200ms) con
- * `{sabKeys, domKeys, onDutyKeys, rows, version, actor, actorName}`.
- *  `version` es un reloj Lamport (el empate se rompe por actor): los pares
- *  ignoran drafts obsoletos o duplicados. Nada se persiste hasta Guardar.
+ * Estado global convergente por ops: cada edición local (drop/unassign/
+ * reorder/toggle de guardia) se broadcastea como `client-op` granular
+ * (`set-cell {cellId, personKey|null, v}` o
+ * `toggle-onduty {personKey, day, on, v}`) con `v = {lamport, actor}`.
+ * Cada cliente aplica la op por el mismo camino LWW (incluido el emisor,
+ * que aplica optimista y luego ignora su eco por firma): sin colas de
+ * pendientes, sin banners de divergencia. El conflicto en la misma celda
+ * es last-writer-wins por versión.
  *
  *  Cursores: el envío sigue con throttle 50ms, pero el render suaviza con
  *  rAF + easing (la spline de `PerfectCursor` interpola entre muestras y un
@@ -30,10 +32,10 @@
  *  `{personId, personName, from, overId, overKind, overDate, overIndex}` para
  *  el espejo remoto (ghost + highlight de celda). Solo render en pares.
  *
- * Guardar: `saveGuaridasAction` persiste y luego se emite `client-saved`
- * con la versión base; los pares limpian pendientes coincidentes y
- * refrescan una sola vez. `router.refresh` solo corre tras el Guardar
- * propio o al aplicar un saved remoto, nunca en loop.
+ * Guardar: `saveGuaridasAction` persiste (snapshot + clear draft) y luego se
+ * emite `client-saved` con la versión base Lamport; los pares adoptan la
+ * versión y refrescan una sola vez. `router.refresh` solo corre tras el
+ * Guardar propio o al aplicar un saved remoto, nunca en loop.
  *
  * Requiere `SOKETI_DEFAULT_APP_ENABLE_CLIENT_MESSAGES=1` en Soketi
  * (client events); sin eso los triggers se descartan en silencio.
@@ -42,6 +44,8 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import Pusher, { type Channel } from "pusher-js"
 import { PerfectCursor } from "perfect-cursors"
 import throttle from "lodash.throttle"
+
+import { parseGuardOp, type GuardOp } from "./guardias-shared"
 
 export type RealtimeStatus = "live" | "basic" | "connecting" | "disconnected"
 
@@ -86,27 +90,11 @@ export function realtimeDisplayName(raw: string | undefined | null): string {
   return pretty || "Otro supervisor"
 }
 
-/** Una fila del armado tal como viaja en el draft (misma forma que LineupRow del tablero). */
-export type DraftRow = { sab: string | null; dom: string | null }
-
-/** Draft efímero de otro supervisor: nunca se persiste, solo se muestra. */
-export type GuardDraft = {
-  sabKeys: string[]
-  domKeys: string[]
-  onDutyKeys: string[]
-  rows: DraftRow[]
-  /** Reloj Lamport del emisor (empate se rompe por actor). */
-  version: number
-  actor: string
-  actorName: string
-  /** El emisor seguía arrastrando al emitir (fantasma de arrastre ajeno). */
-  isDragging?: boolean
-}
+/** Op granular convergente (ver guardias-shared): se aplica por LWW en todos. */
+export type { GuardOp } from "./guardias-shared"
 
 /** Aviso de Guardar de otro supervisor (ya persistido en Turso). */
 export type SavedNotice = { by: string; byName: string; version: number }
-
-export type RemoteEditor = { id: string; name: string }
 
 /** Otro supervisor arrastrando ahora mismo (evento liviano client-dragging).
  *  Con detalle para el espejo remoto: quién arrastra qué y sobre qué celda.
@@ -175,7 +163,6 @@ export const GUARIDAS_CHANNEL = "presence-guaridas-general"
 
 const CURSOR_THROTTLE_MS = 50
 const DRAG_THROTTLE_MS = 80
-const DRAFT_DEBOUNCE_MS = 200
 /** Sin muestras de red en este lapso el cursor ajeno se extrapola (no se congela). */
 const CURSOR_EXTRAPOLATE_AFTER_MS = 150
 /** Sin muestras en este lapso el cursor ajeno entra en fade-out (no corte seco). */
@@ -184,8 +171,6 @@ const CURSOR_FADE_AFTER_MS = 4000
 const CURSOR_REMOVE_AFTER_MS = 4400
 /** Velocidad máxima de extrapolación (%/ms): evita saltos con datos ruidosos. */
 const CURSOR_MAX_SPEED_PCT_PER_MS = 0.6
-/** Sin drafts del editor durante este lapso se deja de mostrar "Editando X en vivo". */
-const EDITOR_IDLE_MS = 3000
 
 export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
   const { currentUserId, currentUserName, containerRef } = options
@@ -198,10 +183,10 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
   const [forbidden, setForbidden] = useState(false)
   /** Bump manual para reintentar (re-fetch de config + reconexión). */
   const [attempt, setAttempt] = useState(0)
-  const [remoteDraft, setRemoteDraft] = useState<GuardDraft | null>(null)
-  const [remoteEditor, setRemoteEditor] = useState<RemoteEditor | null>(null)
+  const [remoteOpsSeq, setRemoteOpsSeq] = useState(0)
   const [remoteSaved, setRemoteSaved] = useState<SavedNotice | null>(null)
   const [remoteDragging, setRemoteDragging] = useState<RemoteDragging | null>(null)
+  /** Cola de ops remotas (ref + seq): nunca se pierde una ráfaga (swap = 2 ops). */
 
   const cursorsRef = useRef<Map<string, CursorEntry>>(new Map())
   /** Última muestra de red por cursor: punto + timestamp + velocidad (%/ms)
@@ -211,19 +196,22 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
   )
   const channelRef = useRef<Channel | null>(null)
   const userRef = useRef({ id: currentUserId, name: currentUserName })
-  const clockRef = useRef(0)
-  const lastSeenVersionRef = useRef(0)
-  const pendingDraftRef = useRef<{
-    sabKeys: string[]
-    domKeys: string[]
-    onDutyKeys: string[]
-    rows: DraftRow[]
-    isDragging: boolean
-  } | null>(null)
-  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const editorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const draggingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const opsQueueRef = useRef<GuardOp[]>([])
   const [containerSize, setContainerSize] = useState({ width: 1, height: 1 })
+
+  /** Encola ops remotas y despierta al tablero (drain atómico, sin pérdidas). */
+  function enqueueRemoteOps(ops: GuardOp[]) {
+    if (ops.length === 0) return
+    opsQueueRef.current.push(...ops)
+    setRemoteOpsSeq((value) => value + 1)
+  }
+
+  /** Drena la cola (el tablero aplica por LWW en orden de llegada). */
+  function drainRemoteOps(): GuardOp[] {
+    if (opsQueueRef.current.length === 0) return []
+    return opsQueueRef.current.splice(0, opsQueueRef.current.length)
+  }
 
   useEffect(() => {
     userRef.current = { id: currentUserId, name: currentUserName }
@@ -298,54 +286,35 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
     setAttempt((value) => value + 1)
   }, [])
 
-  /** Envía el draft pendiente (si hay) con versión Lamport nueva. */
-  const flushDraft = useCallback(() => {
-    const pending = pendingDraftRef.current
-    pendingDraftRef.current = null
-    draftTimerRef.current = null
-    if (!pending) return
-    clockRef.current += 1
-    const version = clockRef.current
+  /**
+   * Broadcastea una op granular convergente (`set-cell` / `toggle-onduty`).
+   * Sin debounce: las ops son puntuales (drops/toggles). El emisor ya la
+   * aplicó optimista por el mismo camino LWW; su eco se ignora por firma.
+   */
+  const broadcastOp = useCallback((op: GuardOp) => {
     try {
-      channelRef.current?.trigger("client-draft", {
-        sabKeys: pending.sabKeys,
-        domKeys: pending.domKeys,
-        onDutyKeys: pending.onDutyKeys,
-        rows: pending.rows,
-        version,
-        actor: userRef.current.id,
-        actorName: userRef.current.name,
-        isDragging: pending.isDragging,
-      })
+      channelRef.current?.trigger("client-op", op)
     } catch {
       // Soketi sin client events: se descarta en silencio.
     }
   }, [])
 
   /**
-   * Encola el draft local (debounce 200ms). Llamar en cada
-   * drop/unassign/reorder/toggle de guardia cuando el estado es live.
-   * `isDragging` indica si el emisor sigue arrastrando (fantasma ajeno).
+   * Broadcastea un lote atómico (swap / mover = 2 celdas): llega junto y se
+   * aplica junto, sin ventanas donde una ráfaga pise a la otra.
    */
-  const broadcastDraft = useCallback(
-    (
-      sabKeys: string[],
-      domKeys: string[],
-      onDutyKeys: string[],
-      rows: DraftRow[],
-      isDragging = false,
-    ) => {
-      pendingDraftRef.current = { sabKeys, domKeys, onDutyKeys, rows, isDragging }
-      if (draftTimerRef.current) return
-      draftTimerRef.current = setTimeout(() => {
-        flushDraft()
-      }, DRAFT_DEBOUNCE_MS)
-    },
-    [flushDraft],
-  )
+  const broadcastOps = useCallback((ops: GuardOp[]) => {
+    if (ops.length === 0) return
+    try {
+      if (ops.length === 1) channelRef.current?.trigger("client-op", ops[0])
+      else channelRef.current?.trigger("client-op-batch", ops)
+    } catch {
+      // Soketi sin client events: se descarta en silencio.
+    }
+  }, [])
 
   /**
-   * Avisa si el usuario local está arrastrando (evento liviano, sin draft).
+   * Avisa si el usuario local está arrastrando (evento liviano, sin op).
    * Llamar en onDragStart/onDragEnd/onDragCancel cuando el estado es live.
    * No toca el armado: solo muestra el espejo de arrastre en los pares.
    * Al soltar cancela el detalle throttled pendiente para que el ghost
@@ -384,26 +353,19 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
   }
 
   /**
-   * Avisa al resto que se guardó (baseline para limpiar pendientes).
-   * Hace flush del draft pendiente primero y devuelve la versión base.
+   * Avisa al resto que se guardó (snapshot ya persistido en Turso).
+   * Recibe la versión base Lamport del tablero para avance monotónico.
    */
-  const notifySaved = useCallback(() => {
-    flushDraft()
-    const version = clockRef.current
+  const notifySaved = useCallback((version: number) => {
     try {
       channelRef.current?.trigger("client-saved", {
         by: userRef.current.id,
         byName: userRef.current.name,
-        version,
+        version: Number(version) || 0,
       })
     } catch {
       // Soketi sin client events: se descarta en silencio.
     }
-    return version
-  }, [flushDraft])
-
-  const clearRemoteDraft = useCallback(() => {
-    setRemoteDraft(null)
   }, [])
 
   const clearRemoteSaved = useCallback(() => {
@@ -644,59 +606,29 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
       }
     })
 
-    // Draft efímero de otro supervisor: Lamport + actor, ignora propios,
-    // obsoletos y duplicados. El tablero decide aplicar o encolar.
-    channel.bind("client-draft", (data: GuardDraft) => {
-      if (!data || data.actor === userRef.current.id) return
-      const version = Number(data.version) || 0
-      if (version <= lastSeenVersionRef.current) return
-      lastSeenVersionRef.current = version
-      if (version > clockRef.current) clockRef.current = version
-      const actorName = realtimeDisplayName(data.actorName || "Otro supervisor")
-      setRemoteDraft({
-        sabKeys: Array.isArray(data.sabKeys) ? data.sabKeys : [],
-        domKeys: Array.isArray(data.domKeys) ? data.domKeys : [],
-        onDutyKeys: Array.isArray(data.onDutyKeys) ? data.onDutyKeys : [],
-        rows: Array.isArray(data.rows) ? data.rows : [],
-        version,
-        actor: String(data.actor),
-        actorName,
-        isDragging: data.isDragging === true,
-      })
-      setRemoteEditor({ id: String(data.actor), name: actorName })
-      if (data.isDragging === true) {
-        const actorId = String(data.actor)
-        setRemoteDragging((current) =>
-          current?.id === actorId
-            ? { ...current, name: actorName, updatedAt: Date.now() }
-            : {
-                id: actorId,
-                name: actorName,
-                personId: null,
-                personName: null,
-                from: null,
-                overId: null,
-                overKind: null,
-                overDate: null,
-                overIndex: null,
-                updatedAt: Date.now(),
-              },
-        )
-        if (draggingTimerRef.current) clearTimeout(draggingTimerRef.current)
-        draggingTimerRef.current = setTimeout(() => {
-          draggingTimerRef.current = null
-          setRemoteDragging((current) => (current?.id === actorId ? null : current))
-        }, 4000)
+    // Op granular de otro supervisor: se encola tal cual; el tablero la
+    // aplica por LWW (incluye day-guard determinístico). Eco propio: se
+    // ignora por firma al encolar.
+    channel.bind("client-op", (data: unknown) => {
+      const op = parseGuardOp(data)
+      if (!op) return
+      if (op.v.actor === userRef.current.id) return
+      const actorName = realtimeDisplayName(op.actorName || "Otro supervisor")
+      enqueueRemoteOps([{ ...op, actorName }])
+    })
+    channel.bind("client-op-batch", (data: unknown) => {
+      if (!Array.isArray(data)) return
+      const ops: GuardOp[] = []
+      for (const raw of data.slice(0, 10)) {
+        const op = parseGuardOp(raw)
+        if (!op) continue
+        if (op.v.actor === userRef.current.id) continue
+        ops.push({ ...op, actorName: realtimeDisplayName(op.actorName || "Otro supervisor") })
       }
-      if (editorTimerRef.current) clearTimeout(editorTimerRef.current)
-      const actorId = String(data.actor)
-      editorTimerRef.current = setTimeout(() => {
-        editorTimerRef.current = null
-        setRemoteEditor((current) => (current?.id === actorId ? null : current))
-      }, EDITOR_IDLE_MS)
+      enqueueRemoteOps(ops)
     })
 
-    // Otro supervisor guardó (ya persistido): el tablero limpia pendientes,
+    // Otro supervisor guardó (ya persistido): el tablero adopta la versión,
     // avisa y refresca una sola vez.
     channel.bind("client-saved", (data: SavedNotice) => {
       if (!data || data.by === userRef.current.id) return
@@ -724,8 +656,6 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
   // Limpieza de timers pendientes al desmontar.
   useEffect(() => {
     return () => {
-      if (draftTimerRef.current) clearTimeout(draftTimerRef.current)
-      if (editorTimerRef.current) clearTimeout(editorTimerRef.current)
       if (draggingTimerRef.current) clearTimeout(draggingTimerRef.current)
     }
   }, [])
@@ -851,12 +781,12 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
     containerSize,
     handleMouseMove,
     notifySaved,
-    broadcastDraft,
+    broadcastOp,
+    broadcastOps,
     setDragging,
     broadcastDragMove,
-    remoteDraft,
-    clearRemoteDraft,
-    remoteEditor,
+    remoteOpsSeq,
+    drainRemoteOps,
     remoteDragging,
     remoteSaved,
     clearRemoteSaved,

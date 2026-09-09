@@ -11,6 +11,10 @@
  * las 11:00 UTC, weekend skip como el cron de Vercel), refresh horario de
  * meetings y refresh diario de feriados (si toca fuera de ventana, corren
  * cuando la ventana abre — no se marcan como hechos).
+ * Además, sync automático de guaridas de finde (mié–vie ~09:30/~16:30 ART,
+ * último viernes 10:00 ART, 1 vez por turno): scanWeekendPolls con force
+ * para last-write-wins; fuera de ventana no hace nada (el re-escaneo manual
+ * de /guaridas siempre está disponible).
  * Fuera de ventana: NINGÚN trabajo de sync y NINGUNA notificación
  * (early-return antes de notificar; kill-switch NOTIFICATIONS_ENABLED
  * también respetado).
@@ -44,6 +48,7 @@ import { notificationsEnabled } from "../lib/services/notifications"
 import { detectMeetingsNow, refreshAllMeetings } from "../lib/services/google-meetings"
 import { refreshHolidaysIfStale } from "../lib/services/holidays"
 import { refreshPeopleForceIfStale } from "../lib/services/peopleforce"
+import { isWeekendScanWindow, scanWeekendPolls } from "../lib/services/slack-weekend-poll"
 import { isWorkDay, isWorkTime, toArgDate, toArgHour } from "../lib/domain/date"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
@@ -209,6 +214,37 @@ async function runHolidayRefreshIfDue(now: Date): Promise<void> {
 let lastPeopleForceRefreshDay = ""
 
 /**
+ * Sync automático de guaridas de finde: mié–jue ~09:30/~16:30 ART, viernes
+ * solo ~09:30 (último; corte 10:00). El worker hace tick cada 5 min: el slot
+ * día|turno garantiza 1 scan por turno. Usa force:true para que la última
+ * decisión sobrescriba (replace total de reacciones, nunca append); fuera de
+ * ventana no hace nada. Best-effort: nunca rompe el tick.
+ */
+let lastWeekendSyncSlot = ""
+
+function weekendSyncSlot(now: Date): string | null {
+  if (!isWeekendScanWindow(now)) return null
+  const day = toArgDate(now.toISOString())
+  const turn = toArgHour(now) === 9 ? "am" : "pm"
+  return `${day}|${turn}`
+}
+
+async function runWeekendPollSyncIfDue(now: Date): Promise<void> {
+  const slot = weekendSyncSlot(now)
+  if (!slot) return
+  if (slot === lastWeekendSyncSlot) return
+  lastWeekendSyncSlot = slot
+  try {
+    const summary = await scanWeekendPolls({ force: true, now })
+    log(`weekend-poll: slot ${slot} ${summary.ok}/${summary.channels} canales · ${summary.reactionsStored} reacciones`)
+  } catch (error) {
+    // Sin marcar el slot: reintenta en el próximo tick.
+    lastWeekendSyncSlot = ""
+    log("weekend-poll ERROR:", error instanceof Error ? error.message : error)
+  }
+}
+
+/**
  * Licencias de PeopleForce: 1x/día ART (el propio service tiene su day-marker
  * en peopleforce_sync_meta; el guard de acá evita el chequeo repetido en cada
  * tick). Best-effort: sin PEOPLEFORCE_API_KEY o con fallo de fetch el service
@@ -298,6 +334,11 @@ async function runTick(): Promise<void> {
     await runPeopleForceRefreshIfDue(new Date())
   } catch (error) {
     log("peopleforce ERROR:", error instanceof Error ? error.message : error)
+  }
+  try {
+    await runWeekendPollSyncIfDue(new Date())
+  } catch (error) {
+    log("weekend-poll ERROR:", error instanceof Error ? error.message : error)
   }
 }
 

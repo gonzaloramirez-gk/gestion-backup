@@ -257,7 +257,9 @@ export async function toggleWeekendOnDutyAction(
 
 const MANUAL_CHOICES: WeekendDayChoice[] = ["both", "saturday", "sunday", "none"]
 
-/** Agrega (o actualiza) un candidato manual — guaridas sin Slack. */
+/** Agrega (o actualiza) un candidato manual — guaridas sin Slack.
+ * Defensa: choice none no se guarda (no trabaja y no interesa); si llega,
+ * limpia la fila existente de esa célula y persona. */
 export async function addGuaridasCandidateAction(
   celula: string,
   personId: string,
@@ -267,6 +269,11 @@ export async function addGuaridasCandidateAction(
     const userId = await requireGuardenUser()
     if (!celula.trim() || !personId.trim() || !MANUAL_CHOICES.includes(choice as WeekendDayChoice)) {
       return { ok: false, error: "Datos inválidos" }
+    }
+    if ((choice as WeekendDayChoice) === "none") {
+      await deleteManualCandidate(celula.trim(), personId.trim())
+      revalidatePath("/guaridas")
+      return { ok: true }
     }
     await addManualCandidate(celula.trim(), personId.trim(), choice as WeekendDayChoice, userId)
     revalidatePath("/guaridas")

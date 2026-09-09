@@ -38,9 +38,9 @@
  *    lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] with gap-6 and
  *    items-start, no shared forced height. No internal scroll anywhere.
  *    No Card wrappers. The
- *    bottom "Configuración" section stays collapsed and compact (lower
- *    hierarchy): debounced quota inputs, manual add, unlinked link UI,
- *    poll-dates fix, per-celula channel list + channel form.
+  *    bottom "Configuración" section stays collapsed and compact (lower
+  *    hierarchy): debounced quota inputs, manual add, unlinked link UI,
+  *    poll-dates fix, per-celula channel editors (all celulas, no filter).
   *  - DnD flow: pool chip -> Sab/Dom cell of any row only on valid days
   *    (day availability: saturday-only never drops on Sunday and vice versa;
   *    both/supervisor preload fit both days); cell -> cell (day/row change),
@@ -116,6 +116,7 @@ import {
   saveGuaridasAction,
   editPollDatesAction,
   setWeekendChannelAction,
+  deleteWeekendChannelAction,
   addGuaridasCandidateAction,
   removeGuaridasCandidateAction,
   getGuardHistoryAction,
@@ -201,7 +202,6 @@ const MANUAL_CHOICES = [
   { value: "both", label: "Ambos días" },
   { value: "saturday", label: "Solo sábado" },
   { value: "sunday", label: "Solo domingo" },
-  { value: "none", label: "Ninguno (reserva)" },
 ] as const
 
 const DROP_POOL = "drop:pool"
@@ -2172,9 +2172,17 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
 
   function handleSave() {
     const linked = (keys: string[]) => keys.filter((key) => key.startsWith("p:")).map((key) => key.slice(2))
+    // Defensa: rojo puro (none sin supervisor) no se guarda; no debería
+    // llegar porque la página lo excluye y el arrastre lo bloquea.
+    const isSavablePerson = (personId: string): boolean => {
+      const candidate = candidatesById.get(`p:${personId}`)
+      if (!candidate) return true
+      if (candidate.isSupervisor) return true
+      return candidate.choice !== "none"
+    }
     const droppedUnlinked = [...sabKeys, ...domKeys].filter((key) => !key.startsWith("p:")).length
-    const sabPersonIds = [...new Set(linked(sabKeys))]
-    const domPersonIds = [...new Set(linked(domKeys))]
+    const sabPersonIds = [...new Set(linked(sabKeys).filter(isSavablePerson))]
+    const domPersonIds = [...new Set(linked(domKeys).filter(isSavablePerson))]
     // Solo se persiste el flag de celdas asignadas (lo demás queda fuera).
     const sabOnDuty = sabPersonIds.filter((personId) => onDutyMap.get(onDutyId(saturdayDate, `p:${personId}`))?.on === true)
     const domOnDuty = domPersonIds.filter((personId) => onDutyMap.get(onDutyId(sundayDate, `p:${personId}`))?.on === true)
@@ -2292,6 +2300,31 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
       const result = await editPollDatesAction(poll.id, pollSaturday || null, pollSunday || null)
       if (result.ok) toast.success("Fechas actualizadas")
       else toast.error(result.error ?? "No se pudo actualizar")
+      router.refresh()
+    })
+  }
+
+  /** Guarda el canal de una célula (configuración: todas las células). */
+  function handleSaveChannel(celula: string, channelId: string) {
+    const trimmed = channelId.trim()
+    if (!trimmed) {
+      toast.error("Ingresa el ID del canal (empieza con C)")
+      return
+    }
+    startTransition(async () => {
+      const result = await setWeekendChannelAction(celula, trimmed)
+      if (result.ok) toast.success("Canal guardado")
+      else toast.error(result.error ?? "No se pudo guardar")
+      router.refresh()
+    })
+  }
+
+  /** Quita el canal de una célula (la fila queda sin canal). */
+  function handleRemoveChannel(celula: string) {
+    startTransition(async () => {
+      const result = await deleteWeekendChannelAction(celula)
+      if (result.ok) toast.success("Canal eliminado")
+      else toast.error(result.error ?? "No se pudo eliminar")
       router.refresh()
     })
   }
@@ -2985,52 +3018,51 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
         <div className="mt-4 border-t border-foreground/5 pt-3">
           <p className="text-xs font-semibold text-foreground">Canales de Slack por célula</p>
           <p className="text-[11px] text-muted-foreground">
-            El re-escaneo cubre todos los canales configurados. El bot tiene que ser miembro de cada canal.
+            El reescaneo cubre todos los canales configurados. El bot debe ser miembro de cada canal.
           </p>
-          <ul className="mt-2 divide-y divide-foreground/5">
+          <ul className="mt-2 space-y-1.5">
             {props.celulas.map((cell) => (
-              <li key={cell.celula} className="flex items-center justify-between gap-2 py-1">
-                <span className="truncate text-xs text-foreground">{cell.celula}</span>
-                <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                  {cell.channelId || "sin canal"}
-                </span>
+              <li key={cell.celula}>
+                <form
+                  key={`${cell.celula}:${cell.channelId}`}
+                  className="flex flex-wrap items-center gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    const form = new FormData(event.currentTarget)
+                    handleSaveChannel(cell.celula, String(form.get("channelId") ?? ""))
+                  }}
+                >
+                  <span className="w-20 shrink-0 truncate text-xs font-medium text-foreground">
+                    {cell.celula}
+                  </span>
+                  <Label htmlFor={`guaridas-channel-${cell.celula}`} className="sr-only">
+                    ID del canal de {cell.celula}
+                  </Label>
+                  <Input
+                    id={`guaridas-channel-${cell.celula}`}
+                    name="channelId"
+                    defaultValue={cell.channelId}
+                    placeholder={cell.channelId ? cell.channelId : "C0ABCDEF123"}
+                    className="h-8 min-w-0 flex-1 font-mono"
+                  />
+                  <Button type="submit" size="sm" disabled={pending}>
+                    Guardar
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={pending || !cell.channelId}
+                    onClick={() => handleRemoveChannel(cell.celula)}
+                    aria-label={`Quitar canal de ${cell.celula}`}
+                    className="text-muted-foreground hover:text-destructive"
+                  >
+                    Quitar
+                  </Button>
+                </form>
               </li>
             ))}
           </ul>
-          <form
-            className="mt-2 flex flex-wrap items-end gap-3"
-            onSubmit={(event) => {
-              event.preventDefault()
-              const form = new FormData(event.currentTarget)
-              const channelId = String(form.get("channelId") ?? "").trim()
-              if (!channelId) {
-                toast.error("Pegá el ID del canal (empieza con C)")
-                return
-              }
-              startTransition(async () => {
-                const result = await setWeekendChannelAction(props.selectedCelula, channelId)
-                if (result.ok) toast.success("Canal guardado")
-                else toast.error(result.error ?? "No se pudo guardar")
-                router.refresh()
-              })
-            }}
-          >
-            <div className="min-w-0 flex-1 space-y-1">
-              <Label htmlFor="guaridas-channel" className="text-xs text-muted-foreground">
-                ID del canal · {props.selectedCelula}
-              </Label>
-              <Input
-                id="guaridas-channel"
-                name="channelId"
-                defaultValue={props.celulas.find((cell) => cell.celula === props.selectedCelula)?.channelId ?? ""}
-                placeholder="C0ABCDEF123"
-                className="h-8 font-mono"
-              />
-            </div>
-            <Button type="submit" size="sm" disabled={pending}>
-              Guardar canal
-            </Button>
-          </form>
         </div>
       </details>
 

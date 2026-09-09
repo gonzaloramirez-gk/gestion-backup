@@ -99,8 +99,11 @@ export default async function GuaridasPage({
 
   const candidates: GuaridasCandidate[] = []
   const seenSlackUserIds = new Set<string>()
+  // Círculo rojo puro (none sin otro día) excluido: no trabaja y no interesa.
+  // Rojo + día ya viene resuelto como día con conflict = 1 y sí se muestra.
   for (const entry of latestList) {
     for (const reaction of entry.reactions) {
+      if (reaction.dayChoice === "none") continue
       if (seenSlackUserIds.has(reaction.slackUserId)) continue
       seenSlackUserIds.add(reaction.slackUserId)
       candidates.push({
@@ -123,7 +126,9 @@ export default async function GuaridasPage({
     manualCelulaByPerson[manual.personId] ??= manual.celula
   }
   const presentPersonIds = new Set(candidates.flatMap((c) => (c.personId ? [c.personId] : [])))
+  // Manual "Ninguno" tampoco trabaja: se excluye del pool igual que el rojo.
   for (const manual of manualRows) {
+    if (manual.choice === "none") continue
     if (presentPersonIds.has(manual.personId)) continue
     presentPersonIds.add(manual.personId)
     candidates.push({

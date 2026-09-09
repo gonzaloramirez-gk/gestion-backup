@@ -1,7 +1,12 @@
 /**
  * Escaneo de encuestas de disponibilidad — "guaridas de finde" (migration 058).
  *
- * Los VIERNES el worker recorre los canales de weekend_channels y busca, en
+ * El SYNC AUTOMÁTICO corre de MIÉRCOLES a VIERNES, 2 veces por día
+ * (~09:30 y ~16:30 ART); el ÚLTIMO es el viernes a las 10:00 ART y después
+ * no hay más sync automático (el re-escaneo manual con force siempre está
+ * disponible). Cada sync automático refresca las reacciones (force) para
+ * que la última decisión sobrescriba (last-write-wins). El worker recorre
+ * los canales de weekend_channels y busca, en
  * el history desde el MIÉRCOLES (00:00 ART), el mensaje más reciente cuyo
  * texto incluya ≥3 de los 4 círculos del legend:
  *   :large_green_circle:  → both      (Sábado y Domingo)
@@ -15,6 +20,9 @@
  * distintas → la de mayor prioridad both > saturday > sunday > none y
  * conflict = 1) resuelta a persona: users.info(email) → people.google_email,
  * si no, vínculo manual slack_person_links, si no, person_id NULL.
+ * El círculo rojo puro (solo none, sin otro día) NO se persiste ni se
+ * muestra: no trabaja y no interesa. Rojo + día se resuelve por prioridad
+ * (vale el día) con conflict = 1 y se muestra con Revisar.
  *
  * Plantilla oficial: buildWeekendPollText(sab, dom) genera el mensaje con
  * fechas/horario parametrizados. Se puede publicar con postWeekendPollAction
@@ -64,10 +72,19 @@ const CHOICE_BY_EMOJI: Record<string, WeekendDayChoice> = {
 /** Prioridad al elegir entre varias reacciones del mismo usuario. */
 const CHOICE_PRIORITY: WeekendDayChoice[] = ["both", "saturday", "sunday", "none"]
 
-/** Ventana del scan semanal: viernes ART entre 09:00 y 17:00 (sin 17). */
+/**
+ * Ventana del sync AUTOMÁTICO (ART): miércoles y jueves 09:00–09:59 y
+ * 16:00–16:59 (~09:30 y ~16:30), viernes SOLO 09:00–09:59 (último sync; corte
+ * a las 10:00). Fuera de ventana el sync automático no corre; el re-escaneo
+ * manual (force=true) siempre está disponible.
+ */
 export function isWeekendScanWindow(now: Date): boolean {
-  // toArgWeekday: 0 = lunes … 4 = viernes.
-  return toArgWeekday(now) === 4 && toArgHour(now) >= 9 && toArgHour(now) < 17
+  // toArgWeekday: 0 = lunes … 2 = miércoles, 3 = jueves, 4 = viernes.
+  const weekday = toArgWeekday(now)
+  const hour = toArgHour(now)
+  if (weekday === 2 || weekday === 3) return hour === 9 || hour === 16
+  if (weekday === 4) return hour === 9
+  return false
 }
 
 /** Cantidad de emojis del legend presentes en el texto (por nombre). */
@@ -352,7 +369,7 @@ export type WeekendScanSummary = {
 }
 
 export type WeekendScanOptions = {
-  /** Re-escanear canales cuyo poll ya está guardado (reemplaza reacciones). */
+  /** Re-escaneo manual: reemplaza reacciones y corre siempre (sin ventana). */
   force?: boolean
   /** Reloj inyectable (tests). Default: ahora. */
   now?: Date
@@ -427,6 +444,12 @@ function lastWednesdayEpochSeconds(todayArt: string): number {
  * Escanea los canales de weekend_channels y guarda polls + reacciones
  * categorizadas. NUNCA lanza: cada canal corre en su propio try/catch y los
  * errores quedan en el summary (failed) para que el worker reintente.
+ *
+ * El sync AUTOMÁTICO (force=false) solo corre dentro de isWeekendScanWindow;
+ * fuera de ventana vuelve vacío sin llamadas a Slack. El re-escaneo MANUAL
+ * (force=true) siempre corre y reemplaza todas las reacciones del poll
+ * (delete + insert en replaceWeekendPollReactions): la última decisión de
+ * cada usuario sobrescribe, nunca se acumula.
  */
 export async function scanWeekendPolls(
   options: WeekendScanOptions = {},
@@ -435,6 +458,13 @@ export async function scanWeekendPolls(
   const token = process.env.SLACK_BOT_TOKEN
   if (!token) {
     console.warn("[weekend-poll] skip (sin SLACK_BOT_TOKEN)")
+    return summary
+  }
+
+  const now = options.now ?? new Date()
+  // Fuera de ventana no hay sync automático: salida vacía sin llamadas a
+  // Slack. El re-escaneo manual (force) siempre corre.
+  if (!options.force && !isWeekendScanWindow(now)) {
     return summary
   }
 
@@ -447,7 +477,6 @@ export async function scanWeekendPolls(
   }
   if (channels.length === 0) return summary
 
-  const now = options.now ?? new Date()
   const todayArt = toArgDate(now.toISOString())
   const oldest = String(lastWednesdayEpochSeconds(todayArt))
   const identityCache = new Map<string, string | null>()
@@ -519,7 +548,10 @@ export async function scanWeekendPolls(
       for (const slackUserId of rows) {
         const choices = choicesByUser.get(slackUserId)!
         // Varias elecciones distintas → la de mayor prioridad + conflict=1.
+        // Rojo solo (none puro) no se persiste: no trabaja y no interesa.
+        // Rojo + día vale el día por prioridad y queda con conflict = 1.
         const dayChoice = CHOICE_PRIORITY.find((choice) => choices.has(choice))!
+        if (dayChoice === "none") continue
         reactionInputs.push({
           slackUserId,
           personId: await resolvePersonId(token, slackUserId, identityCache),

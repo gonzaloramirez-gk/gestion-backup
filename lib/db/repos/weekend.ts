@@ -199,6 +199,8 @@ export async function setWeekendPollDates(
 /**
  * Reemplaza TODAS las reacciones del poll (delete + insert): un re-scan
  * nunca deja filas viejas ni duplica usuarios (UNIQUE(poll, slack_user)).
+ * El círculo rojo puro (day_choice none) nunca se persiste: se filtra acá
+ * como defensa y el delete previo limpia los none existentes del poll.
  * Devuelve la cantidad insertada.
  */
 export async function replaceWeekendPollReactions(
@@ -207,7 +209,10 @@ export async function replaceWeekendPollReactions(
 ): Promise<number> {
   await mutate("DELETE FROM weekend_poll_reactions WHERE poll_id = ?", [pollId])
   const now = new Date().toISOString()
-  for (const reaction of reactions) {
+  // Defensa: solo rojo puro se excluye; rojo + día ya viene resuelto como
+  // día con conflict = 1 y sí se guarda.
+  const persistable = reactions.filter((reaction) => reaction.dayChoice !== "none")
+  for (const reaction of persistable) {
     await mutate(
       "INSERT INTO weekend_poll_reactions (id, poll_id, slack_user_id, person_id, day_choice, conflict, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
       [
@@ -221,7 +226,7 @@ export async function replaceWeekendPollReactions(
       ],
     )
   }
-  return reactions.length
+  return persistable.length
 }
 
 /**

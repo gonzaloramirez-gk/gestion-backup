@@ -8,7 +8,9 @@
  * names, numeric, day-only + weekday sanity), identity chain (users.info
  * email → people.google_email, manual slack_person_links, unlinked NULL),
  * idempotent re-scan (skip + force replace), watermark, scan window
- * (Friday 09:00–17:00 ART), fail-open per channel (never throws), and the
+ * (mié–jue 09:00/16:00 + vie 09:00 ART, último viernes 10:00; fuera de
+ * ventana no hay sync automático, el manual con force siempre corre),
+ * last-write-wins per user (replace total, nunca append), fail-open per channel (never throws), and the
  * weekend assignment queries (getWorkedLastWeekend). Global fetch is
  * stubbed — no real network.
  */
@@ -55,6 +57,14 @@ const FRI_8AM_ART = new Date("2026-09-11T11:00:00.000Z")
 const FRI_5PM_ART = new Date("2026-09-11T20:00:00.000Z")
 const THU_9AM_ART = new Date("2026-09-10T12:00:00.000Z")
 const SAT_NOON_ART = new Date("2026-09-12T15:00:00.000Z")
+/** New auto-sync slots (mié–vie ~09:30/~16:30 ART, último viernes 10:00). */
+const WED_930_ART = new Date("2026-09-09T12:30:00.000Z")
+const WED_430PM_ART = new Date("2026-09-09T19:30:00.000Z")
+const THU_930_ART = new Date("2026-09-10T12:30:00.000Z")
+const THU_430PM_ART = new Date("2026-09-10T19:30:00.000Z")
+const FRI_930_ART = new Date("2026-09-11T12:30:00.000Z")
+const FRI_10AM_ART = new Date("2026-09-11T13:00:00.000Z")
+const MON_930_ART = new Date("2026-09-07T12:30:00.000Z")
 
 /** conversations.history oldest = miércoles 2026-09-09 00:00 ART = 03:00 UTC. */
 const EXPECTED_OLDEST = String(Math.floor(Date.UTC(2026, 8, 9, 3, 0, 0) / 1000))
@@ -291,7 +301,7 @@ describe("poll detection", () => {
 })
 
 describe("choice mapping + conflicts", () => {
-  it("maps each emoji to its day choice", async () => {
+  it("maps each emoji to its day choice (pure red is excluded)", async () => {
     await upsertWeekendChannel("M6", "C1")
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
@@ -311,12 +321,13 @@ describe("choice mapping + conflicts", () => {
 
     const summary = await scanWeekendPolls({ now: FRI_9AM_ART })
 
-    assert.equal(summary.reactionsStored, 4)
+    // Rojo puro no se persiste: no trabaja y no interesa.
+    assert.equal(summary.reactionsStored, 3)
     const byUser = Object.fromEntries((await flatReactions()).map((r) => [r.slackUserId, r]))
     assert.equal(byUser.UA.dayChoice, "both")
     assert.equal(byUser.UB.dayChoice, "saturday")
     assert.equal(byUser.UC.dayChoice, "sunday")
-    assert.equal(byUser.UD.dayChoice, "none")
+    assert.equal(byUser.UD, undefined)
     for (const reaction of Object.values(byUser)) assert.equal(reaction.conflict, 0)
   })
 
@@ -393,7 +404,7 @@ describe("identity chain", () => {
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
       reactions: () => ({
         ok: true,
-        message: { ts: "200.5", reactions: [{ name: "large_red_circle", users: ["U9"], count: 1 }] },
+        message: { ts: "200.5", reactions: [{ name: "large_green_circle", users: ["U9"], count: 1 }] },
       }),
       users: () => ({ ok: true, user: { profile: { email: "desconocido@otro.com" } } }),
     })
@@ -410,7 +421,7 @@ describe("identity chain", () => {
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
       reactions: () => ({
         ok: true,
-        message: { ts: "200.5", reactions: [{ name: "large_red_circle", users: ["UX"], count: 1 }] },
+        message: { ts: "200.5", reactions: [{ name: "large_green_circle", users: ["UX"], count: 1 }] },
       }),
     })
 
@@ -508,7 +519,7 @@ describe("idempotency + watermark", () => {
     const firstCalls = callsOf("reactions.get").length
     assert.equal(firstCalls, 1)
 
-    const second = await scanWeekendPolls({ now: FRI_4PM_ART })
+    const second = await scanWeekendPolls({ now: FRI_930_ART })
 
     assert.deepEqual(second, { channels: 1, ok: 1, failed: 0, pollsFound: 0, reactionsStored: 0 })
     assert.equal(callsOf("reactions.get").length, firstCalls)
@@ -548,14 +559,116 @@ describe("idempotency + watermark", () => {
   })
 })
 
-describe("scan window (Friday 09:00–17:00 ART)", () => {
-  it("only Friday inside [9, 17)", () => {
+describe("scan window (mié–vie ~09:30/~16:30 ART, último viernes 10:00)", () => {
+  it("auto slots: mié/jue 09:00 y 16:00 sí, viernes solo 09:00", () => {
+    assert.equal(isWeekendScanWindow(WED_930_ART), true)
+    assert.equal(isWeekendScanWindow(WED_430PM_ART), true)
+    assert.equal(isWeekendScanWindow(THU_930_ART), true)
+    assert.equal(isWeekendScanWindow(THU_430PM_ART), true)
     assert.equal(isWeekendScanWindow(FRI_9AM_ART), true)
-    assert.equal(isWeekendScanWindow(FRI_4PM_ART), true)
-    assert.equal(isWeekendScanWindow(FRI_8AM_ART), false)
+    assert.equal(isWeekendScanWindow(FRI_930_ART), true)
+  })
+
+  it("corte viernes 10:00: después no hay más sync automático", () => {
+    assert.equal(isWeekendScanWindow(FRI_10AM_ART), false)
+    assert.equal(isWeekendScanWindow(FRI_4PM_ART), false)
     assert.equal(isWeekendScanWindow(FRI_5PM_ART), false)
-    assert.equal(isWeekendScanWindow(THU_9AM_ART), false)
+  })
+
+  it("fuera de ventana: lunes/sábado y madrugadas no", () => {
+    assert.equal(isWeekendScanWindow(MON_930_ART), false)
+    assert.equal(isWeekendScanWindow(FRI_8AM_ART), false)
     assert.equal(isWeekendScanWindow(SAT_NOON_ART), false)
+    assert.equal(isWeekendScanWindow(THU_9AM_ART), true)
+  })
+
+  it("fuera de ventana no hay sync automático (sin llamadas a Slack)", async () => {
+    await upsertWeekendChannel("M6", "C1")
+    stubSlack({
+      history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
+      reactions: () => STANDARD_REACTIONS,
+      users: STANDARD_USERS,
+    })
+
+    const summary = await scanWeekendPolls({ now: FRI_4PM_ART })
+
+    assert.deepEqual(summary, { channels: 0, ok: 0, failed: 0, pollsFound: 0, reactionsStored: 0 })
+    assert.equal(callsOf("conversations.history").length, 0)
+    assert.equal((await listWeekendPolls()).length, 0)
+  })
+
+  it("re-escaneo manual (force) corre siempre, incluso fuera de ventana", async () => {
+    await upsertWeekendChannel("M6", "C1")
+    stubSlack({
+      history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
+      reactions: () => STANDARD_REACTIONS,
+      users: STANDARD_USERS,
+    })
+
+    const summary = await scanWeekendPolls({ now: FRI_4PM_ART, force: true })
+
+    assert.equal(summary.pollsFound, 1)
+    assert.equal(summary.reactionsStored, 3)
+    assert.equal(callsOf("conversations.history").length, 1)
+  })
+})
+
+describe("last-write-wins per user (replace, nunca append)", () => {
+  it("cambio de decisión sábado → ambos: la última sobrescribe en uno solo", async () => {
+    await upsertWeekendChannel("M6", "C1")
+    stubSlack({
+      history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
+      reactions: () => ({
+        ok: true,
+        message: { ts: "200.5", reactions: [{ name: "large_yellow_circle", users: ["UX"], count: 1 }] },
+      }),
+    })
+
+    const first = await scanWeekendPolls({ now: WED_930_ART })
+    assert.equal(first.reactionsStored, 1)
+    let byUser = Object.fromEntries((await flatReactions()).map((r) => [r.slackUserId, r]))
+    assert.equal(byUser.UX.dayChoice, "saturday")
+
+    // El jueves el usuario cambia a ambos (verde): el rescan reemplaza.
+    stubSlack({
+      history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
+      reactions: () => ({
+        ok: true,
+        message: { ts: "200.5", reactions: [{ name: "large_green_circle", users: ["UX"], count: 1 }] },
+      }),
+    })
+    const second = await scanWeekendPolls({ now: THU_930_ART, force: true })
+
+    assert.equal(second.reactionsStored, 1)
+    const reactions = await flatReactions()
+    assert.equal(reactions.length, 1)
+    byUser = Object.fromEntries(reactions.map((r) => [r.slackUserId, r]))
+    assert.equal(byUser.UX.dayChoice, "both")
+  })
+
+  it("sábado + domingo juntos resuelven por prioridad sin duplicar usuario", async () => {
+    await upsertWeekendChannel("M6", "C1")
+    stubSlack({
+      history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
+      reactions: () => ({
+        ok: true,
+        message: {
+          ts: "200.5",
+          reactions: [
+            { name: "large_yellow_circle", users: ["UX"], count: 1 },
+            { name: "large_orange_circle", users: ["UX"], count: 1 },
+          ],
+        },
+      }),
+    })
+
+    await scanWeekendPolls({ now: WED_930_ART, force: true })
+
+    const reactions = await flatReactions()
+    assert.equal(reactions.length, 1)
+    assert.equal(reactions[0].slackUserId, "UX")
+    assert.equal(reactions[0].dayChoice, "saturday")
+    assert.equal(reactions[0].conflict, 1)
   })
 })
 
@@ -738,7 +851,7 @@ describe("weekend poll template (Guardias fin de semana)", () => {
     )
   })
 
-  it("scan with template text: red_circle→none, conflict on multiple emojis", async () => {
+  it("scan with template text: pure red excluded, red+day stays as conflict", async () => {
     await upsertWeekendChannel("M6", "C1")
     const template = buildWeekendPollText("2026-09-12", "2026-09-13")
     stubSlack({
@@ -757,36 +870,82 @@ describe("weekend poll template (Guardias fin de semana)", () => {
       }),
     })
 
-    await scanWeekendPolls({ now: FRI_9AM_ART })
+    const summary = await scanWeekendPolls({ now: FRI_9AM_ART })
 
     const byUser = Object.fromEntries((await flatReactions()).map((r) => [r.slackUserId, r]))
-    assert.equal(byUser.UA.dayChoice, "both") // green + red → prioridad both
+    assert.equal(byUser.UA.dayChoice, "both") // green + red → vale el día con conflict
     assert.equal(byUser.UA.conflict, 1)
     assert.equal(byUser.UB.dayChoice, "saturday")
     assert.equal(byUser.UB.conflict, 0)
     assert.equal(byUser.UC.dayChoice, "sunday")
     assert.equal(byUser.UC.conflict, 0)
-    assert.equal(byUser.UD.dayChoice, "none")
-    assert.equal(byUser.UD.conflict, 0)
+    // UD solo rojo → excluido, no se persiste ni se muestra.
+    assert.equal(byUser.UD, undefined)
+    assert.equal(summary.reactionsStored, 3)
     const [entry] = await listWeekendPollsWithReactions()
     assert.equal(entry.poll.saturdayDate, "2026-09-12")
     assert.equal(entry.poll.sundayDate, "2026-09-13")
   })
 
-  it("legacy :large_red_circle: still maps to none", async () => {
+  it("legacy :large_red_circle: pure is excluded, legacy red+day stays as conflict", async () => {
     await upsertWeekendChannel("M6", "C1")
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
       reactions: () => ({
         ok: true,
-        message: { ts: "200.5", reactions: [{ name: "large_red_circle", users: ["UX"], count: 1 }] },
+        message: {
+          ts: "200.5",
+          reactions: [
+            { name: "large_red_circle", users: ["UX"], count: 1 },
+            { name: "large_green_circle", users: ["UY"], count: 1 },
+            { name: "large_red_circle", users: ["UY"], count: 1 },
+          ],
+        },
       }),
     })
 
-    await scanWeekendPolls({ now: FRI_9AM_ART })
+    const summary = await scanWeekendPolls({ now: FRI_9AM_ART })
 
-    const [reaction] = await flatReactions()
-    assert.equal(reaction.dayChoice, "none")
-    assert.equal(reaction.conflict, 0)
+    const byUser = Object.fromEntries((await flatReactions()).map((r) => [r.slackUserId, r]))
+    // UX solo rojo histórico → excluido.
+    assert.equal(byUser.UX, undefined)
+    // UY rojo histórico + verde → vale ambos con conflict, visible con Revisar.
+    assert.equal(byUser.UY.dayChoice, "both")
+    assert.equal(byUser.UY.conflict, 1)
+    assert.equal(summary.reactionsStored, 1)
+  })
+
+  it("force rescan drops stored pure-red rows (cleanup)", async () => {
+    await upsertWeekendChannel("M6", "C1")
+    stubSlack({
+      history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
+      reactions: () => ({
+        ok: true,
+        message: {
+          ts: "200.5",
+          reactions: [
+            { name: "large_green_circle", users: ["UA"], count: 1 },
+            { name: "large_red_circle", users: ["UD"], count: 1 },
+          ],
+        },
+      }),
+    })
+
+    const first = await scanWeekendPolls({ now: FRI_9AM_ART })
+
+    // Solo el día se guarda; el rojo puro nunca llega a BD.
+    assert.equal(first.reactionsStored, 1)
+    assert.deepEqual(
+      (await flatReactions()).map((r) => r.slackUserId),
+      ["UA"],
+    )
+
+    // Re-scan con force reemplaza y sigue sin guardar none.
+    const second = await scanWeekendPolls({ now: FRI_4PM_ART, force: true })
+    assert.equal(second.reactionsStored, 1)
+    assert.deepEqual(
+      (await flatReactions()).map((r) => r.slackUserId),
+      ["UA"],
+    )
   })
 })

@@ -13,8 +13,10 @@
  * cuando la ventana abre — no se marcan como hechos).
  * Además, sync automático de guaridas de finde (mié–vie ~09:30/~16:30 ART,
  * último viernes 10:00 ART, 1 vez por turno): scanWeekendPolls con force
- * para last-write-wins; fuera de ventana no hace nada (el re-escaneo manual
- * de /guaridas siempre está disponible).
+ * para last-write-wins; fuera de ventana no hace nada. La cola manual
+ * weekend_sync_requests (botón "Pedir sync" de /guaridas, Vercel solo
+ * encola) se consume en cada tick con force, sin ventana: es el ÚNICO
+ * camino manual y el único que habla con Slack junto al automático.
  * Fuera de ventana: NINGÚN trabajo de sync y NINGUNA notificación
  * (early-return antes de notificar; kill-switch NOTIFICATIONS_ENABLED
  * también respetado).
@@ -48,7 +50,15 @@ import { notificationsEnabled } from "../lib/services/notifications"
 import { detectMeetingsNow, refreshAllMeetings } from "../lib/services/google-meetings"
 import { refreshHolidaysIfStale } from "../lib/services/holidays"
 import { refreshPeopleForceIfStale } from "../lib/services/peopleforce"
-import { isWeekendScanWindow, scanWeekendPolls } from "../lib/services/slack-weekend-poll"
+import {
+  isWeekendScanWindow,
+  postWeekendPollToSlack,
+  scanWeekendPolls,
+} from "../lib/services/slack-weekend-poll"
+import {
+  claimNextWeekendSyncRequest,
+  completeWeekendSyncRequest,
+} from "../lib/db/repos/weekend"
 import { isWorkDay, isWorkTime, toArgDate, toArgHour } from "../lib/domain/date"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
@@ -245,6 +255,55 @@ async function runWeekendPollSyncIfDue(now: Date): Promise<void> {
 }
 
 /**
+ * Cola manual de guaridas (Vercel solo encola, nunca llama a Slack).
+ * Corre en CADA tick sin ventana: el pedido es explícito del usuario y usa
+ * force=true. Best-effort por pedido: un fallo marca error y sigue con el
+ * siguiente; nunca rompe el tick.
+ */
+async function runWeekendSyncQueueIfDue(now: Date): Promise<void> {
+  for (;;) {
+    let request
+    try {
+      request = await claimNextWeekendSyncRequest()
+    } catch (error) {
+      log("weekend-queue ERROR (claim):", error instanceof Error ? error.message : error)
+      return
+    }
+    if (!request) return
+    try {
+      if (request.kind === "scan") {
+        const summary = await scanWeekendPolls({ force: true, now })
+        await completeWeekendSyncRequest(
+          request.id,
+          true,
+          `${summary.ok}/${summary.channels} canales · ${summary.reactionsStored} reacciones`,
+        )
+        log(`weekend-queue: scan ${request.id.slice(0, 8)} ${summary.ok}/${summary.channels} canales · ${summary.reactionsStored} reacciones`)
+      } else {
+        const payload = JSON.parse(request.payload) as {
+          channelId?: string
+          text?: string
+        }
+        const channelId = typeof payload.channelId === "string" ? payload.channelId.trim() : ""
+        const text = typeof payload.text === "string" ? payload.text : ""
+        if (!channelId || !text.trim()) throw new Error("Pedido de publicación inválido")
+        const ts = await postWeekendPollToSlack(channelId, text)
+        await completeWeekendSyncRequest(request.id, true, `publicado ${ts}`)
+        log(`weekend-queue: post ${request.id.slice(0, 8)} en ${channelId} ts=${ts}`)
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      try {
+        await completeWeekendSyncRequest(request.id, false, message)
+      } catch {
+        // Best-effort: el pedido queda en running y se reintenta por antigüedad.
+      }
+      log(`weekend-queue ERROR (${request.kind} ${request.id.slice(0, 8)}):`, message)
+    }
+  }
+}
+
+/**
  * Licencias de PeopleForce: 1x/día ART (el propio service tiene su day-marker
  * en peopleforce_sync_meta; el guard de acá evita el chequeo repetido en cada
  * tick). Best-effort: sin PEOPLEFORCE_API_KEY o con fallo de fetch el service
@@ -339,6 +398,11 @@ async function runTick(): Promise<void> {
     await runWeekendPollSyncIfDue(new Date())
   } catch (error) {
     log("weekend-poll ERROR:", error instanceof Error ? error.message : error)
+  }
+  try {
+    await runWeekendSyncQueueIfDue(new Date())
+  } catch (error) {
+    log("weekend-queue ERROR:", error instanceof Error ? error.message : error)
   }
 }
 

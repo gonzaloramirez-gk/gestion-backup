@@ -186,6 +186,8 @@ export type GuaridasBoardProps = {
   linkTargets: Array<{ personId: string; displayName: string; celula: string | null }>
   viewer: { id: string; name: string }
   scanSummary: string | null
+  /** Hay un pedido de sync en curso en la VPS (el worker lo procesa). */
+  syncPending?: boolean
   /** Effective weekend dates (poll, ?sab/?dom or next Saturday). */
   dates: { saturday: string; sunday: string }
   /** true = scanned Slack poll; false = manual mode. */
@@ -2249,13 +2251,18 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
         )
   const selectedManualTarget = props.linkTargets.find((target) => target.personId === manualPersonId) ?? null
 
-  function handleAddManual() {
+  function handleAddManual(celula: string) {
+    const target = celula.trim() || props.selectedCelula
+    if (!target) {
+      toast.error("Falta la célula")
+      return
+    }
     if (!manualPersonId) {
       toast.error("Elegí una persona primero")
       return
     }
     startTransition(async () => {
-      const result = await addGuaridasCandidateAction(props.selectedCelula, manualPersonId, manualChoice)
+      const result = await addGuaridasCandidateAction(target, manualPersonId, manualChoice)
       if (result.ok) toast.success("Candidato agregado")
       else toast.error(result.error ?? "No se pudo agregar")
       router.refresh()
@@ -2274,8 +2281,8 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
   function handleRescan() {
     startTransition(async () => {
       const result = await rescanGuaridasAction()
-      if (result.ok) toast.success(`Re-escaneo listo — ${result.summary ?? ""}`)
-      else toast.error(result.error ?? "No se pudo re-escanear")
+      if (result.ok) toast.success(result.summary ?? "Pedido enviado a la VPS")
+      else toast.error(result.error ?? "No se pudo pedir el sync")
       router.refresh()
     })
   }
@@ -2551,9 +2558,16 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
               <span className="font-medium tabular-nums">En vivo · {realtime.members.length}</span>
             </span>
           ) : null}
-          <Button type="button" variant="outline" size="sm" onClick={handleRescan} disabled={pending}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleRescan}
+            disabled={pending}
+            title="Pide un sync al worker de la VPS (Vercel no llama a Slack). El sync automático corre mié–vie ~09:30/~16:30."
+          >
             <RefreshCwIcon className={cn("size-3.5", pending && "animate-spin")} aria-hidden />
-            Re-escanear
+            {props.syncPending ? "Sync pedido…" : "Pedir sync"}
           </Button>
           <Button
             type="button"
@@ -2805,11 +2819,13 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
             <p className="text-[11px] text-muted-foreground">Se guarda con el botón Guardar.</p>
           </div>
 
-          {/* Candidato manual — para findes sin Slack. Se agrega en la célula indicada. */}
+          {/* Candidatos manuales — para findes sin Slack. Una fila por célula real del sistema. */}
           <div className="space-y-2">
             <p className="text-xs font-semibold text-foreground">
               Agregar candidato{" "}
-              <span className="font-normal text-muted-foreground">· en {props.selectedCelula}</span>
+              <span className="font-normal text-muted-foreground">
+                · {props.celulas.length} {props.celulas.length === 1 ? "célula" : "células"}
+              </span>
             </p>
             <div className="flex flex-wrap items-end gap-2">
               <div className="min-w-40 flex-1 space-y-1">
@@ -2909,29 +2925,57 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
                   ))}
                 </NativeSelect>
               </div>
-              <Button type="button" size="sm" onClick={handleAddManual} disabled={pending || !manualPersonId}>
-                <UserPlusIcon className="size-3.5" aria-hidden />
-                Agregar
-              </Button>
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">En la célula</Label>
+                <p className="text-xs text-muted-foreground">
+                  Elegí la persona y el día, luego agregala en su célula.
+                </p>
+              </div>
             </div>
+            <ul className="space-y-1.5">
+              {props.celulas.map((cell) => (
+                <li key={cell.celula} className="flex items-center justify-between gap-2">
+                  <span className="min-w-0 flex-1 truncate text-xs text-foreground">
+                    En {cell.celula}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleAddManual(cell.celula)}
+                    disabled={pending || !manualPersonId}
+                    aria-label={`Agregar candidato en ${cell.celula}`}
+                  >
+                    <UserPlusIcon className="size-3.5" aria-hidden />
+                    Agregar
+                  </Button>
+                </li>
+              ))}
+            </ul>
             {props.manualPersonIds.length > 0 ? (
               <ul className="divide-y divide-foreground/5">
-                {props.manualPersonIds.map((personId) => (
-                  <li key={personId} className="flex items-center justify-between gap-2 py-1">
-                    <span className="truncate text-xs text-foreground">
-                      {candidatesById.get(`p:${personId}`)?.displayName ?? personId}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveManual(personId)}
-                      disabled={pending}
-                      aria-label="Quitar candidato manual"
-                      className="rounded-full px-2 text-xs text-muted-foreground hover:text-destructive"
-                    >
-                      Quitar
-                    </button>
-                  </li>
-                ))}
+                {props.manualPersonIds.map((personId) => {
+                  const owner = props.manualCelulaByPerson?.[personId]
+                  return (
+                    <li key={personId} className="flex items-center justify-between gap-2 py-1">
+                      <span className="min-w-0 flex-1 truncate text-xs text-foreground">
+                        {candidatesById.get(`p:${personId}`)?.displayName ?? personId}
+                        {owner ? (
+                          <span className="ml-1 text-[11px] text-muted-foreground">· {owner}</span>
+                        ) : null}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveManual(personId)}
+                        disabled={pending}
+                        aria-label={`Quitar candidato manual de ${owner ?? "la célula"}`}
+                        className="rounded-full px-2 text-xs text-muted-foreground hover:text-destructive"
+                      >
+                        Quitar
+                      </button>
+                    </li>
+                  )
+                })}
               </ul>
             ) : null}
           </div>
@@ -3018,7 +3062,8 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
         <div className="mt-4 border-t border-foreground/5 pt-3">
           <p className="text-xs font-semibold text-foreground">Canales de Slack por célula</p>
           <p className="text-[11px] text-muted-foreground">
-            El reescaneo cubre todos los canales configurados. El bot debe ser miembro de cada canal.
+            Todas las células del sistema. El worker de la VPS sincroniza los canales con ID cargado
+            (mié–vie ~09:30/~16:30). El bot debe ser miembro de cada canal.
           </p>
           <ul className="mt-2 space-y-1.5">
             {props.celulas.map((cell) => (

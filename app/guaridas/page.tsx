@@ -5,9 +5,11 @@ import { requireAuth } from "@/lib/auth-guard"
 import { getUserById, listUsersByRole } from "@/lib/db/repos/users"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import {
+  listAllWeekendCelulas,
   listWeekendChannels,
   listWeekendPollsWithReactions,
   getWeekendAssignmentsInRange,
+  getWeekendSyncStatus,
   getWorkedLastWeekend,
   getWeekendQuota,
   listManualCandidates,
@@ -56,19 +58,31 @@ export default async function GuaridasPage({
   if (!user || (user.role !== "supervisor" && user.role !== "pm")) redirect("/")
 
   const params = await searchParams
-  const channels = await listWeekendChannels()
+  const [channels, allCelulaNames, syncStatus] = await Promise.all([
+    listWeekendChannels(),
+    listAllWeekendCelulas(),
+    getWeekendSyncStatus(),
+  ])
+  const channelByCelula = new Map(channels.map((channel) => [channel.celula, channel.channelId]))
 
-  // Vista agregada (sin pills de célula): todas las células a la vez.
-  // ?celula= sobrevive solo como override oculto para deep-links (alta de
-  // candidatos manuales, form de canal, slug de realtime); no renderiza UI.
-  const celulas: GuaridasCell[] = channels.map((channel) => ({
-    celula: channel.celula,
-    channelId: channel.channelId,
-  }))
-  if (user.celula && !celulas.some((cell) => cell.celula === user.celula)) {
-    celulas.push({ celula: user.celula, channelId: "" })
+  // Vista agregada (sin pills de célula): TODAS las células reales del
+  // sistema a la vez (maestro users.celula + canales + manuales). Antes solo
+  // se listaban las ya configuradas y el usuario veía únicamente su célula.
+  // ?celula= sobrevive solo como override oculto para deep-links; no renderiza UI.
+  const orderedNames = [...allCelulaNames]
+  if (user.celula && !orderedNames.some((name) => name.toLowerCase() === user.celula!.toLowerCase())) {
+    orderedNames.push(user.celula)
   }
-  const selectedCelula = params.celula ?? celulas[0]?.celula ?? user.celula ?? ""
+  orderedNames.sort((a, b) => a.localeCompare(b, "es"))
+  const celulas: GuaridasCell[] = orderedNames.map((celula) => ({
+    celula,
+    channelId: channelByCelula.get(celula) ?? "",
+  }))
+  const selectedCelula =
+    (params.celula && celulas.some((cell) => cell.celula === params.celula) ? params.celula : null) ??
+    celulas[0]?.celula ??
+    user.celula ??
+    ""
 
   // Última encuesta por canal (más reciente por messageTs), unificadas en
   // display. Ante el mismo slackUserId en varios canales gana la encuesta
@@ -404,11 +418,31 @@ export default async function GuaridasPage({
           initialOnDuty={initialOnDuty}
           linkTargets={linkTargets}
           viewer={{ id: user.id, name: user.username }}
-          scanSummary={
-            latest
-              ? `${new Date(latest.poll.scannedAt).toLocaleString("es-AR")} · ${latestList.length} ${latestList.length === 1 ? "canal" : "canales"}`
-              : null
-          }
+          scanSummary={(() => {
+            const last = syncStatus.lastScannedAt ?? latest?.poll.scannedAt ?? null
+            const pendingSuffix = syncStatus.pending ? " · Pedido en curso…" : ""
+            if (!last) {
+              return syncStatus.pending ? `Pedido enviado a la VPS${pendingSuffix}` : null
+            }
+            let when = last
+            try {
+              when = new Date(last).toLocaleString("es-AR", {
+                day: "2-digit",
+                month: "2-digit",
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false,
+              })
+            } catch {
+              // ISO crudo como respaldo.
+            }
+            const channelsSuffix =
+              latestList.length > 0
+                ? ` · ${latestList.length} ${latestList.length === 1 ? "canal" : "canales"}`
+                : ""
+            return `Último sync por VPS · ${when}${channelsSuffix}${pendingSuffix}`
+          })()}
+          syncPending={syncStatus.pending}
           dates={{ saturday: saturdayDate, sunday: sundayDate }}
           hasPoll={latest !== null}
           manualPersonIds={manualPersonIds}

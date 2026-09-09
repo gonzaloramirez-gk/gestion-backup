@@ -624,3 +624,16 @@ export type WeekendDraftRow = {
   updated_at: string
   version: number
 }
+
+/** Pedido de sync de guaridas para el worker VPS (migration 062). */
+export type WeekendSyncRequestRow = {
+  id: string
+  kind: "scan" | "post"
+  status: "pending" | "running" | "done" | "error"
+  payload: string
+  requested_by: string | null
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+  result: string | null
+}

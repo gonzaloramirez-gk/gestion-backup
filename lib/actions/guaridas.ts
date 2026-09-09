@@ -24,8 +24,10 @@ import {
   getGuardHistory,
   upsertWeekendDraft,
   clearWeekendDraft,
+  requestWeekendScan,
+  requestWeekendPost,
 } from "@/lib/db/repos/weekend"
-import { buildWeekendPollText, postWeekendPollToSlack, scanWeekendPolls } from "@/lib/services/slack-weekend-poll"
+import { buildWeekendPollText } from "@/lib/services/slack-weekend-poll"
 import type { WeekendDayChoice } from "@/lib/db/schema"
 
 export type GuaridasActionResult = { ok: boolean; error?: string }
@@ -44,15 +46,19 @@ function toError(error: unknown): GuaridasActionResult {
   return { ok: false, error: error instanceof Error ? error.message : "Error inesperado" }
 }
 
-/** Re-escanea los canales de Slack (fuerza reemplazo de reacciones). */
+/**
+ * Pide un sync a la VPS (Vercel nunca llama a Slack por cuota free).
+ * Encola una fila en weekend_sync_requests que el worker consume con
+ * force=true; la UI lee el último estado persistido en Turso.
+ */
 export async function rescanGuaridasAction(): Promise<GuaridasActionResult & { summary?: string }> {
   try {
-    await requireGuardenUser()
-    const summary = await scanWeekendPolls({ force: true })
+    const userId = await requireGuardenUser()
+    await requestWeekendScan(userId)
     revalidatePath("/guaridas")
     return {
       ok: true,
-      summary: `${summary.ok}/${summary.channels} canales · ${summary.reactionsStored} reacciones`,
+      summary: "Pedido enviado a la VPS — el worker lo procesa en minutos",
     }
   } catch (error) {
     return toError(error)
@@ -60,9 +66,10 @@ export async function rescanGuaridasAction(): Promise<GuaridasActionResult & { s
 }
 
 /**
- * Publica la encuesta oficial en un canal (plantilla buildWeekendPollText).
- * El post manual sigue soportado: el re-escaneo detecta el mensaje más
- * reciente con el legend en cada canal configurado.
+ * Pide la publicación de la encuesta oficial (plantilla
+ * buildWeekendPollText). Vercel solo encola: la publicación en Slack la hace
+ * el worker de la VPS. El post manual sigue soportado: el sync detecta el
+ * mensaje más reciente con el legend en cada canal configurado.
  */
 export async function postWeekendPollAction(
   channelId: string,
@@ -71,7 +78,7 @@ export async function postWeekendPollAction(
   hours?: string,
 ): Promise<GuaridasActionResult & { ts?: string; text?: string }> {
   try {
-    await requireGuardenUser()
+    const userId = await requireGuardenUser()
     const channel = channelId.trim()
     if (!channel) return { ok: false, error: "Falta el canal" }
     for (const date of [saturdayDate, sundayDate]) {
@@ -82,8 +89,11 @@ export async function postWeekendPollAction(
     const text = buildWeekendPollText(saturdayDate, sundayDate, {
       hours: trimmedHours || undefined,
     })
-    const ts = await postWeekendPollToSlack(channel, text)
-    return { ok: true, ts, text }
+    await requestWeekendPost(
+      { channelId: channel, text, saturdayDate, sundayDate },
+      userId,
+    )
+    return { ok: true, text }
   } catch (error) {
     return toError(error)
   }

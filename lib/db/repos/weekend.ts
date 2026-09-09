@@ -20,6 +20,7 @@ import type {
   WeekendPollReactionRow,
   WeekendPollRow,
   WeekendQuotaRow,
+  WeekendSyncRequestRow,
   WeekendDayChoice,
 } from "../schema"
 
@@ -501,4 +502,199 @@ export async function clearWeekendDraft(weekendKey: string): Promise<void> {
   } catch {
     // Sin tabla no hay nada que limpiar.
   }
+}
+
+// ---------------------------------------------------------------------------
+// Células reales del sistema (fix config: todas, no solo las configuradas)
+// ---------------------------------------------------------------------------
+
+function normalizeCelulaName(value: unknown): string | null {
+  if (typeof value !== "string") return null
+  const trimmed = value.trim()
+  return trimmed ? trimmed : null
+}
+
+/**
+ * Todas las células reales del sistema: unión de users.celula (maestro
+ * canónico con o sin members activos), weekend_channels y
+ * weekend_manual_candidates. Ordenadas en español, sin duplicados.
+ * Best-effort por fuente: una tabla sin migrar no rompe la lista.
+ */
+export async function listAllWeekendCelulas(): Promise<string[]> {
+  const found = new Map<string, string>()
+  const add = (value: unknown) => {
+    const name = normalizeCelulaName(value)
+    if (!name) return
+    const key = name.toLowerCase()
+    if (!found.has(key)) found.set(key, name)
+  }
+  try {
+    const rows = await query<{ celula: string | null }>(
+      "SELECT DISTINCT celula FROM users WHERE celula IS NOT NULL",
+    )
+    for (const row of rows) add(row.celula)
+  } catch {
+    // Sin tabla users no hay maestro: se sigue con el resto.
+  }
+  try {
+    const rows = await query<{ celula: string }>("SELECT celula FROM weekend_channels")
+    for (const row of rows) add(row.celula)
+  } catch {
+    // Tabla aún sin migrar: sin canales, sin romper.
+  }
+  try {
+    const rows = await query<{ celula: string }>(
+      "SELECT DISTINCT celula FROM weekend_manual_candidates",
+    )
+    for (const row of rows) add(row.celula)
+  } catch {
+    // Tabla aún sin migrar (pre-059): sin manuales, sin romper.
+  }
+  return [...found.values()].sort((a, b) => a.localeCompare(b, "es"))
+}
+
+// ---------------------------------------------------------------------------
+// Cola de sync para el worker VPS (migration 062) — Vercel nunca llama a Slack
+// ---------------------------------------------------------------------------
+
+export type WeekendSyncKind = "scan" | "post"
+
+export type WeekendSyncRequest = {
+  id: string
+  kind: WeekendSyncKind
+  status: "pending" | "running" | "done" | "error"
+  payload: string
+  requestedBy: string | null
+  createdAt: string
+  startedAt: string | null
+  finishedAt: string | null
+  result: string | null
+}
+
+function toSyncRequest(row: WeekendSyncRequestRow): WeekendSyncRequest {
+  return {
+    id: row.id,
+    kind: row.kind,
+    status: row.status,
+    payload: row.payload,
+    requestedBy: row.requested_by,
+    createdAt: row.created_at,
+    startedAt: row.started_at,
+    finishedAt: row.finished_at,
+    result: row.result,
+  }
+}
+
+/** Último scan persistido por el worker (MAX scanned_at) — null sin polls. */
+export async function getLastWeekendScanAt(): Promise<string | null> {
+  try {
+    const row = await queryOne<{ last: string | null }>(
+      "SELECT MAX(scanned_at) AS last FROM weekend_polls",
+    )
+    return row?.last ?? null
+  } catch {
+    return null
+  }
+}
+
+export type WeekendSyncStatus = {
+  lastScannedAt: string | null
+  pending: boolean
+  pendingCreatedAt: string | null
+  pendingCount: number
+}
+
+/** Estado para la UI de Vercel: último sync del worker + pedido pendiente. */
+export async function getWeekendSyncStatus(): Promise<WeekendSyncStatus> {
+  const lastScannedAt = await getLastWeekendScanAt()
+  try {
+    const row = await queryOne<{ n: number; last: string | null }>(
+      "SELECT COUNT(*) AS n, MAX(created_at) AS last FROM weekend_sync_requests WHERE status IN ('pending','running')",
+    )
+    const pendingCount = Number(row?.n ?? 0)
+    return {
+      lastScannedAt,
+      pending: pendingCount > 0,
+      pendingCreatedAt: row?.last ?? null,
+      pendingCount,
+    }
+  } catch {
+    return { lastScannedAt, pending: false, pendingCreatedAt: null, pendingCount: 0 }
+  }
+}
+
+/**
+ * Encola un pedido de scan (idempotente: si ya hay uno pendiente/running lo
+ * devuelve sin duplicar). Vercel solo escribe esta fila, nunca llama a Slack.
+ */
+export async function requestWeekendScan(requestedBy: string | null): Promise<WeekendSyncRequest> {
+  const existing = await queryOne<WeekendSyncRequestRow>(
+    "SELECT * FROM weekend_sync_requests WHERE kind = 'scan' AND status IN ('pending','running') ORDER BY created_at ASC LIMIT 1",
+  ).catch(() => undefined)
+  if (existing) return toSyncRequest(existing)
+  const now = new Date().toISOString()
+  const id = randomUUID()
+  await mutate(
+    "INSERT INTO weekend_sync_requests (id, kind, status, payload, requested_by, created_at) VALUES (?, 'scan', 'pending', '{}', ?, ?)",
+    [id, requestedBy, now],
+  )
+  const row = await queryOne<WeekendSyncRequestRow>(
+    "SELECT * FROM weekend_sync_requests WHERE id = ?",
+    [id],
+  )
+  if (!row) throw new Error("No se pudo encolar el pedido de sync")
+  return toSyncRequest(row)
+}
+
+/** Encola la publicación de una encuesta (el worker hace chat.postMessage). */
+export async function requestWeekendPost(
+  input: { channelId: string; text: string; saturdayDate: string; sundayDate: string },
+  requestedBy: string | null,
+): Promise<WeekendSyncRequest> {
+  const now = new Date().toISOString()
+  const id = randomUUID()
+  await mutate(
+    "INSERT INTO weekend_sync_requests (id, kind, status, payload, requested_by, created_at) VALUES (?, 'post', 'pending', ?, ?, ?)",
+    [id, JSON.stringify(input), requestedBy, now],
+  )
+  const row = await queryOne<WeekendSyncRequestRow>(
+    "SELECT * FROM weekend_sync_requests WHERE id = ?",
+    [id],
+  )
+  if (!row) throw new Error("No se pudo encolar la publicación")
+  return toSyncRequest(row)
+}
+
+/**
+ * Reclama el pedido pendiente más viejo (el worker lo marca running).
+ * Un solo worker: SELECT + UPDATE sin transacción alcanza.
+ */
+export async function claimNextWeekendSyncRequest(): Promise<WeekendSyncRequest | undefined> {
+  const next = await queryOne<WeekendSyncRequestRow>(
+    "SELECT * FROM weekend_sync_requests WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1",
+  ).catch(() => undefined)
+  if (!next) return undefined
+  const now = new Date().toISOString()
+  await mutate("UPDATE weekend_sync_requests SET status = 'running', started_at = ? WHERE id = ? AND status = 'pending'", [
+    now,
+    next.id,
+  ])
+  const claimed = await queryOne<WeekendSyncRequestRow>(
+    "SELECT * FROM weekend_sync_requests WHERE id = ?",
+    [next.id],
+  )
+  if (!claimed || claimed.status !== "running") return undefined
+  return toSyncRequest(claimed)
+}
+
+/** Marca el pedido como terminado (done/error) con resultado informativo. */
+export async function completeWeekendSyncRequest(
+  id: string,
+  ok: boolean,
+  result: string,
+): Promise<void> {
+  await mutate(
+    "UPDATE weekend_sync_requests SET status = ?, finished_at = ?, result = ? WHERE id = ?",
+    [ok ? "done" : "error", new Date().toISOString(), result.slice(0, 500), id],
+  )
 }

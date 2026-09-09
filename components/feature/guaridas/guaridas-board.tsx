@@ -242,6 +242,28 @@ function capitalizeEs(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1)
 }
 
+/** Hora corta HH:MM desde un ISO de Turso (solo informativo en UI).
+ *  Nunca se muestra el ISO crudo: si no parsea, se omite la hora. */
+function formatShortTime(iso: string | null | undefined): string | null {
+  if (!iso) return null
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) return null
+  try {
+    return new Intl.DateTimeFormat("es", { hour: "2-digit", minute: "2-digit", hour12: false }).format(parsed)
+  } catch {
+    return null
+  }
+}
+
+/** Hora corta HH:MM para el pill "Guardado" local (tras Guardar). */
+function formatSavedTime(date: Date): string {
+  try {
+    return new Intl.DateTimeFormat("es", { hour: "2-digit", minute: "2-digit", hour12: false }).format(date)
+  } catch {
+    return ""
+  }
+}
+
 /* Drag ids: pool chips are `pool:<key>` (suffix `#sab`/`#dom` when the same
    person renders in both pool columns so ids stay unique),
    assigned cells are `slot:<YYYY-MM-DD>:<key>`, empty cells are
@@ -552,6 +574,7 @@ function PoolChip({
   personId,
   workedLastWeekend,
   locked,
+  remoteOrigin,
 }: {
   dragId: string
   name: string
@@ -562,8 +585,28 @@ function PoolChip({
   isSupervisor?: boolean
   assignedSat?: boolean
   assignedSun?: boolean
+  /** El par está arrastrando desde esta ficha (espejo remoto): silueta dashed sin colapso. */
+  remoteOrigin?: boolean
 }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: dragId, disabled: locked })
+  // Origen flotante tipo Swapy (referencia visual, sin migrar de dnd-kit):
+  // mientras la card viaja en el DragOverlay, el origen queda como hueco
+  // dashed con silueta (misma altura min-h-11, sin colapso). Al soltar
+  // afuera o cancelar, el DragOverlay anima de vuelta (dropAnimation).
+  if (isDragging) {
+    return (
+      <div
+        ref={setNodeRef}
+        aria-hidden
+        className="flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg bg-muted/30 px-4 py-2 text-[15px] leading-5 text-muted-foreground outline-1 outline-dashed outline-zinc-400/70 transition-colors"
+      >
+        <span className="flex size-7 shrink-0 items-center justify-center text-muted-foreground/50">
+          <GripVertical aria-hidden className="size-4" />
+        </span>
+        <span className="min-w-0 flex-1 truncate">{name}</span>
+      </div>
+    )
+  }
   return (
     <div
       ref={setNodeRef}
@@ -572,7 +615,7 @@ function PoolChip({
       className={cn(
         "flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-background px-4 py-2 text-[15px] leading-5 shadow-[0_1px_2px_rgb(0_0_0/0.06),0_8px_20px_-10px_rgb(0_0_0/0.18)] transition-colors",
         locked ? "cursor-not-allowed opacity-55" : "hover:bg-muted/50",
-        isDragging && "opacity-40",
+        remoteOrigin && "bg-muted/30 text-muted-foreground outline-1 outline-dashed outline-zinc-400/70",
       )}
     >
       <button
@@ -751,6 +794,7 @@ function AssignedRow({
   pulsing,
   remoteOver,
   remoteInvalid,
+  remoteOrigin,
 }: {
   id: string
   personKey: string
@@ -767,12 +811,33 @@ function AssignedRow({
   remoteOver?: boolean
   /** El ghost remoto cae en día no permitido (espejo inválido). */
   remoteInvalid?: boolean
+  /** El par está arrastrando DESDE esta celda (origen remoto): silueta dashed. */
+  remoteOrigin?: boolean
 }) {
   const locked = !isLinkedKey(personKey)
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id,
     disabled: locked,
   })
+  // Origen flotante tipo Swapy (referencia visual, sin migrar de dnd-kit):
+  // la card viaja en el DragOverlay; el origen queda como placeholder
+  // dashed con silueta a altura fija (sin colapso, sin reordenar DOM).
+  // Se ignora el transform del activo para que el hueco quede fijo;
+  // los demás items animan el swap con la transition de useSortable (FLIP).
+  if (isDragging) {
+    return (
+      <div
+        ref={setNodeRef}
+        aria-hidden
+        className="flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg bg-muted/30 px-4 py-2 text-[15px] leading-5 text-muted-foreground outline-1 outline-dashed outline-zinc-400/70 transition-colors"
+      >
+        <span className="flex size-7 shrink-0 items-center justify-center text-muted-foreground/50">
+          <GripVertical aria-hidden className="size-4" />
+        </span>
+        <span className="min-w-0 flex-1 truncate">{name}</span>
+      </div>
+    )
+  }
   return (
     <div
       ref={setNodeRef}
@@ -781,13 +846,13 @@ function AssignedRow({
         transition,
       }}
       className={cn(
-        "flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-background px-4 py-2 text-[15px] leading-5 shadow-[0_1px_2px_rgb(0_0_0/0.06),0_8px_20px_-10px_rgb(0_0_0/0.18)]",
+        "flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-background px-4 py-2 text-[15px] leading-5 shadow-[0_1px_2px_rgb(0_0_0/0.06),0_8px_20px_-10px_rgb(0_0_0/0.18)] transition-colors",
         isOnDuty && "bg-sky-100 hover:bg-sky-200/70 dark:bg-sky-950/50",
         locked ? "opacity-55" : !isOnDuty && "hover:bg-muted/50",
-        isDragging && "z-10 opacity-90 shadow-md",
         pulsing && "animate-pulse ring-2 ring-emerald-400/80",
         remoteOver && !remoteInvalid && "ring-2 ring-zinc-400/70",
         remoteOver && remoteInvalid && "ring-2 ring-destructive/70",
+        remoteOrigin && !remoteOver && "bg-muted/30 text-muted-foreground outline-1 outline-dashed outline-zinc-400/70",
       )}
     >
       <button
@@ -933,6 +998,7 @@ function WeekendGrid({
   pulseCells,
   remoteOverId,
   remoteOverInvalid,
+  remoteOriginSlotId,
 }: {
   saturdayDate: string
   sundayDate: string
@@ -955,6 +1021,8 @@ function WeekendGrid({
   remoteOverId?: string | null
   /** El ghost remoto cae en día no permitido (espejo inválido). */
   remoteOverInvalid?: boolean
+  /** Slot del que el par está arrastrando (`slot:<fecha>:<clave>`, origen remoto). */
+  remoteOriginSlotId?: string | null
 }) {
   const sabCount = rows.filter((row) => row.sab !== null).length
   const domCount = rows.filter((row) => row.dom !== null).length
@@ -999,6 +1067,7 @@ function WeekendGrid({
           pulsing={pulseCells?.has(sharedCellId) === true}
           remoteOver={isRemoteOver}
           remoteInvalid={isRemoteOver && remoteOverInvalid === true}
+          remoteOrigin={remoteOriginSlotId === slotId}
         />
       )
     }
@@ -1134,6 +1203,7 @@ function PoolPanel({
   otherGroup,
   highlightReturn,
   remoteOverReturn,
+  remoteOriginKey,
 }: {
   query: string
   onQueryChange: (value: string) => void
@@ -1144,6 +1214,8 @@ function PoolPanel({
   highlightReturn: boolean
   /** El par tiene su ghost sobre la zona de retorno (espejo de arrastre ajeno). */
   remoteOverReturn?: boolean
+  /** Clave (`p:…`/`s:…`) que el par está arrastrando desde el pool (origen remoto). */
+  remoteOriginKey?: string | null
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: DROP_POOL })
   function renderPoolCell(candidate: GuaridasCandidate | null, cell: "sab" | "dom") {
@@ -1165,6 +1237,7 @@ function PoolPanel({
         personId={candidate.personId}
         workedLastWeekend={candidate.workedLastWeekend}
         locked={candidate.personId === null}
+        remoteOrigin={remoteOriginKey === key}
       />
     )
   }
@@ -1210,9 +1283,9 @@ function PoolPanel({
           </p>
         ) : (
           <ul className="flex flex-col gap-2">
-            {poolRows.map((row, index) => (
+            {poolRows.map((row) => (
               <li
-                key={`pool-row-${row.sab?.slackUserId ?? "empty"}-${row.dom?.slackUserId ?? "empty"}-${index}`}
+                key={`pool-row-${row.sab ? keyForCandidate(row.sab) : "empty"}-${row.dom ? keyForCandidate(row.dom) : "empty"}`}
                 className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4"
               >
                 <div className="flex min-w-0 flex-col justify-center">
@@ -1348,6 +1421,21 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
   })
 
   const isDragging = activeId !== null
+  /** Hora del último Guardar propio (pill "Guardado · HH:MM", solo sesión). */
+  const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null)
+
+  /** Refresh sin salto: `router.refresh()` no acepta `scroll:false` y por
+   *  defecto preserva el scroll, pero ante un remontaje del RSC se asegura
+   *  restaurando la posición en el próximo frame (sin scroll-into-view ni
+   *  robo de foco en updates remotos). */
+  function refreshPreservingScroll() {
+    const x = window.scrollX
+    const y = window.scrollY
+    router.refresh()
+    requestAnimationFrame(() => {
+      if (Math.abs(window.scrollY - y) > 2) window.scrollTo(x, y)
+    })
+  }
 
   /**
    * Grilla global convergente (fuente única): celdas estables
@@ -1432,6 +1520,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
   /** Snapshot global informativo (quién/cuándo), ya aplicado al montar. */
   const draftInfo = initialSnapshot
     ? {
+        updatedBy: initialSnapshot.updatedBy,
         updatedByName: initialSnapshot.updatedByName,
         updatedAt: initialSnapshot.updatedAt,
         version: initialSnapshot.version,
@@ -1704,10 +1793,11 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
     realtime.clearRemoteSaved()
     lamportRef.current = Math.max(lamportRef.current, Number(incomingSaved.version) || 0)
     // Sincroniza el aviso externo de Guardar con el estado local.
+    // Sin scroll-into-view ni robo de foco: solo toast + refresh con scroll preservado.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setMoverNotice(null)
     toast.success(`${realtimeDisplayName(incomingSaved.byName)} guardó el armado — tablero actualizado`)
-    router.refresh()
+    refreshPreservingScroll()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incomingSaved])
 
@@ -2087,12 +2177,14 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
         if (draftPersistTimerRef.current) clearTimeout(draftPersistTimerRef.current)
         lastPersistedSigRef.current = gridSig(cells, onDutyMap)
         setMoverNotice(null)
+        setLastSavedAt(new Date())
         try {
           await clearWeekendDraftAction(`${saturdayDate}|${sundayDate}`)
         } catch {
           // Sin tabla de borradores el Guardar sigue válido.
         }
-        router.refresh()
+        // Sin salto: el RSC trae el nuevo baseline sin remontar celdas (keys estables).
+        refreshPreservingScroll()
       } else {
         toast.error(result.error ?? "No se pudo guardar")
       }
@@ -2186,6 +2278,40 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
     const candidate = candidatesById.get(drag.personId)
     if (!candidate) return false
     return !validDaysForCandidate(candidate, saturdayDate, sundayDate).includes(drag.overDate)
+  })()
+
+  /** Origen del arrastre remoto (espejo Swapy): la celda de la que el par
+   *  agarró queda como silueta dashed local (sin vaciar, sin colapso).
+   *  `from` es "pool" o fecha `YYYY-MM-DD`; se resuelve contra las filas
+   *  convergentes locales (misma vista por LWW). */
+  const remoteOriginSlotId = useMemo(() => {
+    if (realtime.status !== "live") return null
+    const drag = realtime.remoteDragging
+    if (!drag?.personId || !drag.from || drag.from === "pool") return null
+    if (drag.from !== saturdayDate && drag.from !== sundayDate) return null
+    const fromDate = drag.from
+    const personKey = drag.personId
+    const found = rows.findIndex((row) => (fromDate === saturdayDate ? row.sab : row.dom) === personKey)
+    if (found === -1) return null
+    return slotDragId(fromDate, personKey)
+  }, [realtime.status, realtime.remoteDragging, rows, saturdayDate, sundayDate])
+  const remoteOriginPoolKey = (() => {
+    if (realtime.status !== "live") return null
+    const drag = realtime.remoteDragging
+    if (!drag?.personId || drag.from !== "pool") return null
+    return drag.personId
+  })()
+
+  /** Borrador ajeno (discreto, sin ISO): solo si otro supervisor lo dejó.
+   *  La convergencia/versionado sigue interna e invisible. */
+  const foreignDraft = (() => {
+    if (!draftInfo) return null
+    if (!draftInfo.updatedBy || draftInfo.updatedBy === viewer.id) return null
+    if (draftInfo.updatedBy === "baseline") return null
+    return {
+      name: realtimeDisplayName(draftInfo.updatedByName),
+      time: formatShortTime(draftInfo.updatedAt),
+    }
   })()
 
   /** Exportación PNG compacta: listas por día con supervisores filtrados
@@ -2384,22 +2510,37 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
       {props.scanSummary ? (
         <p className="text-xs text-muted-foreground">Último escaneo: {props.scanSummary}</p>
       ) : null}
-      {dirty ? (
-        <p className="text-xs font-medium text-amber-600 dark:text-amber-400">
-          Cambios sin guardar — guardá el armado para conservarlos.
-        </p>
-      ) : null}
-      {draftInfo ? (
-        <p className="text-xs text-muted-foreground">
-          Borrador global sin guardar de {realtimeDisplayName(draftInfo.updatedByName)}
-          {draftInfo.updatedAt ? ` · ${draftInfo.updatedAt}` : ""} — todos parten de este snapshot.
-        </p>
-      ) : null}
-      {moverNotice ? (
-        <p className="text-xs text-muted-foreground">
-          {realtimeDisplayName(moverNotice.actorName)} movió esta celda — se aplicó en vivo.
-        </p>
-      ) : null}
+      {/* Estado de guardado (empresarial, sin metadata interna): "Sin guardar"
+          sutil con punto ámbar, "Guardado · HH:MM" tras Guardar, y borrador
+          ajeno como pill discreto sin ISO. Convergencia/versionado invisibles. */}
+      <div className="flex min-h-6 flex-wrap items-center gap-2" aria-live="polite">
+        {dirty ? (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
+            <span aria-hidden className="size-1.5 rounded-full bg-amber-500" />
+            Sin guardar
+          </span>
+        ) : lastSavedAt ? (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
+            <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" />
+            Guardado · {formatSavedTime(lastSavedAt)}
+          </span>
+        ) : null}
+        {foreignDraft ? (
+          <span
+            title="Otro supervisor dejó cambios recientes"
+            className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground"
+          >
+            <span aria-hidden className="size-1.5 rounded-full bg-zinc-400" />
+            Hay cambios recientes de {foreignDraft.name}
+            {foreignDraft.time ? ` · ${foreignDraft.time}` : ""}
+          </span>
+        ) : null}
+        {moverNotice ? (
+          <span className="text-xs text-muted-foreground">
+            {realtimeDisplayName(moverNotice.actorName)} movió una celda
+          </span>
+        ) : null}
+      </div>
 
       <div ref={boardRef} onMouseMove={realtime.handleMouseMove} className="relative min-h-0">
         {/* Cursores vivos (solo en vivo): overlay absoluto sobre el tablero,
@@ -2510,6 +2651,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
                     realtime.status === "live" ? (realtime.remoteDragging?.overId ?? null) : null
                   }
                   remoteOverInvalid={remoteOverInvalid}
+                  remoteOriginSlotId={remoteOriginSlotId}
                   onRemoveCell={(date, key) => {
                     const index = findRowForSlot(date, key)
                     if (index === -1) return
@@ -2533,11 +2675,12 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
                 remoteOverReturn={
                   realtime.status === "live" && realtime.remoteDragging?.overId === DROP_POOL
                 }
+                remoteOriginKey={remoteOriginPoolKey}
               />
             </aside>
           </div>
 
-          <DragOverlay dropAnimation={null}>
+          <DragOverlay dropAnimation={{ duration: 200, easing: "ease-out" }}>
             {activeCandidate ? (
               <div className="flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border border-zinc-200 bg-background px-4 py-2 text-[15px] leading-5 text-foreground shadow-md dark:border-zinc-800">
                 <span className="min-w-0 flex-1 truncate">{activeCandidate.displayName}</span>

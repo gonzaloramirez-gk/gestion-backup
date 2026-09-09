@@ -3,29 +3,67 @@
 /**
  * Realtime de /guaridas sobre Soketi (protocolo Pusher) en la VPS.
  *
+ * Sala única `presence-guaridas-general`: todos los supervisores comparten
+ * el mismo canal (la vista es agregada; no hay fragmentación por célula).
+ *
  * La configuración se resuelve EN RUNTIME vía /api/guaridas/realtime-config
- * (envs server-side, nada horneado en el build). Con Soketi activo:
- *  - canal presence-guaridas-<celula>: presencia (quién está mirando) +
- *    cursors en vivo (client events, throttle 50ms) + refresh instantáneo
- *    cuando otro guarda ("client-saved").
- * Sin Soketi (o sin envs): fallback a polling suave (15s, solo tab visible)
- * — el tablero funciona igual, solo se pierden cursors/presencia.
+ * (envs server-side, nada horneado en el build). A Vercel solo viaja la
+ * carga inicial (RSC), `realtime-config` + `realtime-auth` y
+ * `saveGuaridasAction`: cero polling, cero refetch automático y cero
+ * escrituras hasta Guardar. El tráfico vivo (cursors, drafts) va directo
+ * del browser a la VPS por WebSocket.
+ *
+ * Draft efímero: cada edición local (drop/unassign/reorder/toggle de
+ * guardia) se broadcastea como `client-draft` (debounce 200ms) con
+ * `{sabKeys, domKeys, onDutyKeys, rows, version, actor, actorName}`.
+ * `version` es un reloj Lamport (el empate se rompe por actor): los pares
+ * ignoran drafts obsoletos o duplicados. Nada se persiste hasta Guardar.
+ *
+ * Guardar: `saveGuaridasAction` persiste y luego se emite `client-saved`
+ * con la versión base; los pares limpian pendientes coincidentes y
+ * refrescan una sola vez. `router.refresh` solo corre tras el Guardar
+ * propio o al aplicar un saved remoto, nunca en loop.
+ *
+ * Requiere `SOKETI_DEFAULT_APP_ENABLE_CLIENT_MESSAGES=1` en Soketi
+ * (client events); sin eso los triggers se descartan en silencio.
  */
-import { useEffect, useRef, useState } from "react"
-import { useRouter } from "next/navigation"
+import { useCallback, useEffect, useRef, useState } from "react"
 import Pusher, { type Channel } from "pusher-js"
 import { PerfectCursor } from "perfect-cursors"
 import throttle from "lodash.throttle"
 
-export type RealtimeStatus = "live" | "basic" | "connecting"
+export type RealtimeStatus = "live" | "basic" | "connecting" | "disconnected"
 
 export type RemoteMember = { id: string; name: string }
 
 export type RemoteCursorState = { xPct: number; yPct: number }
 
+/** Una fila del armado tal como viaja en el draft (misma forma que LineupRow del tablero). */
+export type DraftRow = { sab: string | null; dom: string | null }
+
+/** Draft efímero de otro supervisor: nunca se persiste, solo se muestra. */
+export type GuardDraft = {
+  sabKeys: string[]
+  domKeys: string[]
+  onDutyKeys: string[]
+  rows: DraftRow[]
+  /** Reloj Lamport del emisor (empate se rompe por actor). */
+  version: number
+  actor: string
+  actorName: string
+}
+
+/** Aviso de Guardar de otro supervisor (ya persistido en Turso). */
+export type SavedNotice = { by: string; byName: string; version: number }
+
+export type RemoteEditor = { id: string; name: string }
+
 type GuaridenRealtimeOptions = {
-  /** Slug del canal (celula normalizada). Vacío = sin canal. */
-  channelSlug: string
+  /**
+   * Deprecado: sala única `presence-guaridas-general` para todos.
+   * Se conserva opcional por compatibilidad y se ignora.
+   */
+  channelSlug?: string
   currentUserId: string
   currentUserName: string
   /** Elemento contenedor del tablero para coordenadas en %. */
@@ -42,35 +80,91 @@ type RealtimeConfig = {
   secure?: boolean
 }
 
+/** Lo que pusher-js entrega en `pusher:subscription_succeeded`: una
+ *  instancia de Members (`.each` + hash `.members`), NO un Map. */
+type PresenceMembers = {
+  each?: (callback: (member: { id: string; info?: { name?: string } }) => void) => void
+  members?: Record<string, { name?: string } | undefined>
+}
+
+/** Sala única del tablero agregado. */
+export const GUARIDAS_CHANNEL = "presence-guaridas-general"
+
 const CURSOR_THROTTLE_MS = 50
+const DRAFT_DEBOUNCE_MS = 200
+/** Sin drafts del editor durante este lapso se deja de mostrar "Editando X en vivo". */
+const EDITOR_IDLE_MS = 3000
 
 export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
-  const router = useRouter()
-  const { channelSlug, currentUserId, currentUserName, containerRef } = options
+  const { currentUserId, currentUserName, containerRef } = options
   const [status, setStatus] = useState<RealtimeStatus>("connecting")
+  const [statusDetail, setStatusDetail] = useState<string | null>(null)
   const [members, setMembers] = useState<RemoteMember[]>([])
   const [remoteCursors, setRemoteCursors] = useState<Map<string, RemoteCursorState>>(new Map())
   const [config, setConfig] = useState<RealtimeConfig | null>(null)
+  /** 403 de realtime-config: sin permiso, explícito (no básico silencioso). */
+  const [forbidden, setForbidden] = useState(false)
+  /** Bump manual para reintentar (re-fetch de config + reconexión). */
+  const [attempt, setAttempt] = useState(0)
+  const [remoteDraft, setRemoteDraft] = useState<GuardDraft | null>(null)
+  const [remoteEditor, setRemoteEditor] = useState<RemoteEditor | null>(null)
+  const [remoteSaved, setRemoteSaved] = useState<SavedNotice | null>(null)
 
   const cursorsRef = useRef<Map<string, CursorEntry>>(new Map())
   const channelRef = useRef<Channel | null>(null)
+  const userRef = useRef({ id: currentUserId, name: currentUserName })
+  const clockRef = useRef(0)
+  const lastSeenVersionRef = useRef(0)
+  const pendingDraftRef = useRef<{
+    sabKeys: string[]
+    domKeys: string[]
+    onDutyKeys: string[]
+    rows: DraftRow[]
+  } | null>(null)
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const editorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [containerSize, setContainerSize] = useState({ width: 1, height: 1 })
 
-  // Config de Soketi resuelta en runtime (envs server-side).
+  useEffect(() => {
+    userRef.current = { id: currentUserId, name: currentUserName }
+  }, [currentUserId, currentUserName])
+
+  // Config de Soketi resuelta en runtime (envs server-side). Sin auto-retry:
+  // el reintento es manual vía retry() (cero tráfico en loop).
   useEffect(() => {
     let cancelled = false
     fetch("/api/guaridas/realtime-config")
-      .then((response) => (response.ok ? response.json() : { enabled: false }))
-      .then((payload: RealtimeConfig) => {
-        if (!cancelled) setConfig(payload.enabled ? payload : { enabled: false })
+      .then((response) => {
+        if (cancelled) return null
+        if (response.status === 403) {
+          setConfig({ enabled: false })
+          setForbidden(true)
+          setStatus("disconnected")
+          setStatusDetail("Sin permiso para el canal en vivo")
+          return null
+        }
+        if (!response.ok) {
+          setConfig({ enabled: false })
+          return null
+        }
+        return response.json() as Promise<RealtimeConfig>
+      })
+      .then((payload) => {
+        if (cancelled || !payload) return
+        setConfig(payload.enabled ? payload : { enabled: false })
       })
       .catch(() => {
-        if (!cancelled) setConfig({ enabled: false })
+        if (cancelled) return
+        // Sin red no hay modo básico silencioso: Desconectado explícito.
+        setConfig({ enabled: false })
+        setForbidden(true)
+        setStatus("disconnected")
+        setStatusDetail("Sin conexión con el servidor")
       })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [attempt])
 
   const realtimeReady = Boolean(config?.enabled && config.key && config.host)
 
@@ -86,12 +180,91 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
     return () => observer.disconnect()
   }, [containerRef])
 
-  // Sin config de Soketi (o sin canal): estado "basic" derivado.
-  const effectiveStatus: RealtimeStatus =
-    !realtimeReady || !channelSlug ? "basic" : status
+  // Sin config de Soketi: estado "basic" derivado (sin WS, sin loop).
+  // 403 o fallo de red/auth: "disconnected" explícito.
+  const effectiveStatus: RealtimeStatus = !config
+    ? "connecting"
+    : forbidden
+      ? "disconnected"
+      : !realtimeReady
+        ? "basic"
+        : status
+
+  /** Reintento manual: re-fetch de config + reconexión al canal. */
+  const retry = useCallback(() => {
+    setStatus("connecting")
+    setStatusDetail(null)
+    setForbidden(false)
+    setAttempt((value) => value + 1)
+  }, [])
+
+  /** Envía el draft pendiente (si hay) con versión Lamport nueva. */
+  const flushDraft = useCallback(() => {
+    const pending = pendingDraftRef.current
+    pendingDraftRef.current = null
+    draftTimerRef.current = null
+    if (!pending) return
+    clockRef.current += 1
+    const version = clockRef.current
+    try {
+      channelRef.current?.trigger("client-draft", {
+        sabKeys: pending.sabKeys,
+        domKeys: pending.domKeys,
+        onDutyKeys: pending.onDutyKeys,
+        rows: pending.rows,
+        version,
+        actor: userRef.current.id,
+        actorName: userRef.current.name,
+      })
+    } catch {
+      // Soketi sin client events: se descarta en silencio.
+    }
+  }, [])
+
+  /**
+   * Encola el draft local (debounce 200ms). Llamar en cada
+   * drop/unassign/reorder/toggle de guardia cuando el estado es live.
+   */
+  const broadcastDraft = useCallback(
+    (sabKeys: string[], domKeys: string[], onDutyKeys: string[], rows: DraftRow[]) => {
+      pendingDraftRef.current = { sabKeys, domKeys, onDutyKeys, rows }
+      if (draftTimerRef.current) return
+      draftTimerRef.current = setTimeout(() => {
+        flushDraft()
+      }, DRAFT_DEBOUNCE_MS)
+    },
+    [flushDraft],
+  )
+
+  /**
+   * Avisa al resto que se guardó (baseline para limpiar pendientes).
+   * Hace flush del draft pendiente primero y devuelve la versión base.
+   */
+  const notifySaved = useCallback(() => {
+    flushDraft()
+    const version = clockRef.current
+    try {
+      channelRef.current?.trigger("client-saved", {
+        by: userRef.current.id,
+        byName: userRef.current.name,
+        version,
+      })
+    } catch {
+      // Soketi sin client events: se descarta en silencio.
+    }
+    return version
+  }, [flushDraft])
+
+  const clearRemoteDraft = useCallback(() => {
+    setRemoteDraft(null)
+  }, [])
+
+  const clearRemoteSaved = useCallback(() => {
+    setRemoteSaved(null)
+  }, [])
 
   useEffect(() => {
-    if (!realtimeReady || !channelSlug || !config?.key || !config.host) {
+    if (!realtimeReady || !config?.key || !config.host) {
       return
     }
 
@@ -105,30 +278,71 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
       authEndpoint: "/api/guaridas/realtime-auth",
     })
 
-    pusher.connection.bind("connected", () => setStatus("live"))
-    pusher.connection.bind("disconnected", () => setStatus("connecting"))
+    const markLive = () => {
+      setStatus("live")
+      setStatusDetail(null)
+    }
+    const markDisconnected = (detail: string) => {
+      setStatus("disconnected")
+      setStatusDetail(detail)
+    }
 
-    const channel = pusher.subscribe(`presence-guaridas-${channelSlug}`)
+    pusher.connection.bind("connected", () => setStatus("connecting"))
+    pusher.connection.bind("disconnected", () =>
+      markDisconnected("Conexión con la VPS perdida"),
+    )
+    pusher.connection.bind("unavailable", () =>
+      markDisconnected("Servidor en vivo no disponible"),
+    )
+    pusher.connection.bind("failed", () =>
+      markDisconnected("No se pudo conectar con la VPS"),
+    )
+    pusher.connection.bind("error", () =>
+      markDisconnected("Error de conexión con la VPS"),
+    )
+
+    const channel = pusher.subscribe(GUARIDAS_CHANNEL)
     channelRef.current = channel
 
-    channel.bind("pusher:subscription_succeeded", (data: { members: Map<string, unknown> }) => {
-      setStatus("live")
+    const collectMembers = (data: PresenceMembers | null | undefined): RemoteMember[] => {
       const list: RemoteMember[] = []
-      data.members.forEach((info, id) => {
-        if (id === currentUserId) return
-        const userInfo = info as { name?: string }
-        list.push({ id: String(id), name: userInfo.name ?? "—" })
-      })
-      setMembers(list)
+      const selfId = userRef.current.id
+      const push = (id: string, name?: string) => {
+        if (id === selfId) return
+        if (list.some((member) => member.id === id)) return
+        list.push({ id: String(id), name: name ?? "—" })
+      }
+      if (!data) return list
+      // pusher-js entrega una instancia de Members con .each(...)
+      if (typeof data.each === "function") {
+        try {
+          data.each((member) => push(member.id, member.info?.name))
+        } catch {
+          // hash de respaldo abajo
+        }
+      }
+      // Respaldo: hash plano {id: info} (nunca un Map).
+      if (list.length === 0 && data.members && typeof data.members === "object") {
+        for (const [id, info] of Object.entries(data.members)) {
+          push(id, info?.name)
+        }
+      }
+      return list
+    }
+
+    channel.bind("pusher:subscription_succeeded", (data: PresenceMembers) => {
+      markLive()
+      setMembers(collectMembers(data))
     })
-    channel.bind("pusher:member_added", (member: { id: string; info: { name?: string } }) => {
-      if (member.id === currentUserId) return
+    channel.bind("pusher:member_added", (member: { id: string; info?: { name?: string } }) => {
+      if (!member || member.id === userRef.current.id) return
       setMembers((current) => [
         ...current.filter((m) => m.id !== member.id),
-        { id: member.id, name: member.info.name ?? "—" },
+        { id: member.id, name: member.info?.name ?? "—" },
       ])
     })
     channel.bind("pusher:member_removed", (member: { id: string }) => {
+      if (!member) return
       setMembers((current) => current.filter((m) => m.id !== member.id))
       const entry = cursorsRef.current.get(member.id)
       if (entry) {
@@ -142,9 +356,24 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
       }
     })
 
+    // Fallos de suscripción/auth visibles (nunca básicos silenciosos).
+    channel.bind("pusher:subscription_error", (data: { type?: string; error?: string }) => {
+      const detail =
+        typeof data?.error === "string" && data.error
+          ? data.error
+          : "No se pudo unir a la sala en vivo"
+      markDisconnected(detail)
+    })
+    channel.bind("pusher:subscription_failed", () => {
+      markDisconnected("Suscripción al canal en vivo rechazada")
+    })
+    channel.bind("auth_failed", () => {
+      markDisconnected("Autenticación del canal en vivo rechazada")
+    })
+
     // Cursor remoto: el remitente manda {xPct, yPct, id, name}.
     channel.bind("client-cursor", (data: { xPct: number; yPct: number; id: string; name: string }) => {
-      if (!data || data.id === currentUserId) return
+      if (!data || data.id === userRef.current.id) return
       let entry = cursorsRef.current.get(data.id)
       if (!entry) {
         const cursor = new PerfectCursor((position: number[]) => {
@@ -162,45 +391,78 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
       entry.cursor.addPoint([data.xPct, data.yPct])
     })
 
-    // Otro usuario guardó → refrescamos datos del server en silencio.
-    channel.bind("client-saved", () => {
-      router.refresh()
+    // Draft efímero de otro supervisor: Lamport + actor, ignora propios,
+    // obsoletos y duplicados. El tablero decide aplicar o encolar.
+    channel.bind("client-draft", (data: GuardDraft) => {
+      if (!data || data.actor === userRef.current.id) return
+      const version = Number(data.version) || 0
+      if (version <= lastSeenVersionRef.current) return
+      lastSeenVersionRef.current = version
+      if (version > clockRef.current) clockRef.current = version
+      setRemoteDraft({
+        sabKeys: Array.isArray(data.sabKeys) ? data.sabKeys : [],
+        domKeys: Array.isArray(data.domKeys) ? data.domKeys : [],
+        onDutyKeys: Array.isArray(data.onDutyKeys) ? data.onDutyKeys : [],
+        rows: Array.isArray(data.rows) ? data.rows : [],
+        version,
+        actor: String(data.actor),
+        actorName: String(data.actorName || "Otro supervisor"),
+      })
+      setRemoteEditor({ id: String(data.actor), name: String(data.actorName || "Otro supervisor") })
+      if (editorTimerRef.current) clearTimeout(editorTimerRef.current)
+      const actorId = String(data.actor)
+      editorTimerRef.current = setTimeout(() => {
+        editorTimerRef.current = null
+        setRemoteEditor((current) => (current?.id === actorId ? null : current))
+      }, EDITOR_IDLE_MS)
+    })
+
+    // Otro supervisor guardó (ya persistido): el tablero limpia pendientes,
+    // avisa y refresca una sola vez.
+    channel.bind("client-saved", (data: SavedNotice) => {
+      if (!data || data.by === userRef.current.id) return
+      setRemoteSaved({
+        by: String(data.by),
+        byName: String(data.byName || "Otro supervisor"),
+        version: Number(data.version) || 0,
+      })
     })
 
     const cursors = cursorsRef.current
     return () => {
       channel.unbind_all()
-      pusher.unsubscribe(`presence-guaridas-${channelSlug}`)
+      pusher.unsubscribe(GUARIDAS_CHANNEL)
       for (const entry of cursors.values()) entry.cursor.dispose()
       cursors.clear()
       setRemoteCursors(new Map())
       pusher.disconnect()
       channelRef.current = null
     }
-  }, [realtimeReady, channelSlug, currentUserId, router, config])
+  }, [realtimeReady, attempt, config])
 
-  // Fallback básico: polling 15s con tab visible (solo en modo basic).
+  // Limpieza de timers pendientes al desmontar.
   useEffect(() => {
-    if (typeof window === "undefined") return
-    if (effectiveStatus === "live") return
-    const interval = setInterval(() => {
-      if (document.visibilityState !== "visible") return
-      router.refresh()
-    }, 15_000)
-    return () => clearInterval(interval)
-  }, [effectiveStatus, router])
+    return () => {
+      if (draftTimerRef.current) clearTimeout(draftTimerRef.current)
+      if (editorTimerRef.current) clearTimeout(editorTimerRef.current)
+    }
+  }, [])
 
   /** Emite el cursor local (llamar en onMouseMove del tablero). Throttle
       estable: se arma en efecto sobre un ref, sin tocar refs en render. */
   const emitCursorRef = useRef<(xPct: number, yPct: number) => void>(() => {})
   useEffect(() => {
     const send = (xPct: number, yPct: number) => {
-      channelRef.current?.trigger("client-cursor", {
-        xPct,
-        yPct,
-        id: currentUserId,
-        name: currentUserName,
-      })
+      try {
+        channelRef.current?.trigger("client-cursor", {
+          xPct,
+          yPct,
+          id: userRef.current.id,
+          name: userRef.current.name,
+        })
+      } catch {
+        // Soketi sin client events: se descarta en silencio.
+      }
     }
     const throttled = throttle(send, CURSOR_THROTTLE_MS)
     emitCursorRef.current = throttled
@@ -208,7 +470,7 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
       throttled.cancel()
       emitCursorRef.current = () => {}
     }
-  }, [currentUserId, currentUserName])
+  }, [])
 
   function handleMouseMove(event: React.MouseEvent<HTMLElement>) {
     if (effectiveStatus !== "live") return
@@ -220,10 +482,20 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
     emitCursorRef.current(Number(xPct.toFixed(2)), Number(yPct.toFixed(2)))
   }
 
-  /** Avisa al resto que se guardó (el propio refresh lo hace cada cliente). */
-  const notifySaved = () => {
-    channelRef.current?.trigger("client-saved", { by: currentUserId })
+  return {
+    status: effectiveStatus,
+    statusDetail,
+    members,
+    remoteCursors,
+    containerSize,
+    handleMouseMove,
+    notifySaved,
+    broadcastDraft,
+    remoteDraft,
+    clearRemoteDraft,
+    remoteEditor,
+    remoteSaved,
+    clearRemoteSaved,
+    retry,
   }
-
-  return { status: effectiveStatus, members, remoteCursors, containerSize, handleMouseMove, notifySaved }
 }

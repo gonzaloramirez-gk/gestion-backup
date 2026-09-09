@@ -2,7 +2,7 @@ import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from
 import { GuaridasBoard, type GuaridasCandidate, type GuaridasCell } from "@/components/feature/guaridas/guaridas-board"
 import { PageHeader } from "@/components/layout/page-header"
 import { requireAuth } from "@/lib/auth-guard"
-import { getUserById } from "@/lib/db/repos/users"
+import { getUserById, listUsersByRole } from "@/lib/db/repos/users"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import {
   listWeekendChannels,
@@ -13,10 +13,11 @@ import {
   listManualCandidates,
 } from "@/lib/db/repos/weekend"
 import { todayISO, addDays } from "@/lib/domain/date"
+import { normalizePersonName } from "@/lib/domain/person"
 import { redirect } from "next/navigation"
 
 export const metadata = {
-  title: "Guaridas de finde",
+  title: "Guardias fin de semana",
 }
 
 export const dynamic = "force-dynamic"
@@ -31,6 +32,19 @@ function nextSaturdayISO(reference: string): string {
   return date.toISOString().slice(0, 10)
 }
 
+/** Etiqueta del fin de semana efectivo ("Sábado 14 de junio · Domingo 15 de junio"). */
+function formatWeekendLabel(saturday: string, sunday: string): string {
+  const format = (iso: string) =>
+    new Intl.DateTimeFormat("es", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      timeZone: "UTC",
+    }).format(new Date(`${iso}T12:00:00Z`))
+  const capitalize = (value: string) => (value ? value.charAt(0).toUpperCase() + value.slice(1) : value)
+  return `${capitalize(format(saturday))} · ${capitalize(format(sunday))}`
+}
+
 export default async function GuaridasPage({
   searchParams,
 }: {
@@ -43,8 +57,9 @@ export default async function GuaridasPage({
   const params = await searchParams
   const channels = await listWeekendChannels()
 
-  // Pestañas del tablero: células con canal + la célula propia del
-  // supervisor (permite el modo manual sin canal configurado).
+  // Vista agregada (sin pills de célula): todas las células a la vez.
+  // ?celula= sobrevive solo como override oculto para deep-links (alta de
+  // candidatos manuales, form de canal, slug de realtime); no renderiza UI.
   const celulas: GuaridasCell[] = channels.map((channel) => ({
     celula: channel.celula,
     channelId: channel.channelId,
@@ -52,18 +67,23 @@ export default async function GuaridasPage({
   if (user.celula && !celulas.some((cell) => cell.celula === user.celula)) {
     celulas.push({ celula: user.celula, channelId: "" })
   }
-  // ?celula= gana (permite probar células nuevas sin canal); si no, la
-  // primera pestaña; si no, la célula propia.
   const selectedCelula = params.celula ?? celulas[0]?.celula ?? user.celula ?? ""
 
-  // Última encuesta escaneada del canal seleccionado.
+  // Última encuesta por canal (más reciente por messageTs), unificadas en
+  // display. Ante el mismo slackUserId en varios canales gana la encuesta
+  // más reciente (first-win sobre latestList ordenada).
   const allPolls = channels.length > 0 ? await listWeekendPollsWithReactions(50) : []
-  const channel = celulas.find((cell) => cell.celula === selectedCelula && cell.channelId)
-  const latest = channel
-    ? allPolls
-        .filter((entry) => entry.poll.channelId === channel.channelId)
-        .sort((a, b) => Number(b.poll.messageTs) - Number(a.poll.messageTs))[0] ?? null
-    : null
+  const latestByChannel = new Map<string, (typeof allPolls)[number]>()
+  for (const entry of allPolls) {
+    const current = latestByChannel.get(entry.poll.channelId)
+    if (!current || Number(entry.poll.messageTs) > Number(current.poll.messageTs)) {
+      latestByChannel.set(entry.poll.channelId, entry)
+    }
+  }
+  const latestList = [...latestByChannel.values()].sort(
+    (a, b) => Number(b.poll.messageTs) - Number(a.poll.messageTs),
+  )
+  const latest = latestList[0] ?? null
 
   const pollSaturday = latest?.poll.saturdayDate ?? null
   const pollSunday = latest?.poll.sundayDate ?? null
@@ -76,18 +96,31 @@ export default async function GuaridasPage({
   const sundayDate = pollSunday ?? params.dom ?? addDays(defaultSaturday, 1)
   const workedLastWeekend = await getWorkedLastWeekend(saturdayDate)
 
-  const candidates: GuaridasCandidate[] = (latest?.reactions ?? []).map((reaction) => ({
-    personId: reaction.personId,
-    displayName: reaction.personId ? reaction.personId : `Slack · ${reaction.slackUserId}`,
-    slackUserId: reaction.slackUserId,
-    choice: reaction.dayChoice,
-    conflict: reaction.conflict === 1,
-    workedLastWeekend: reaction.personId ? workedLastWeekend.has(reaction.personId) : false,
-  }))
+  const candidates: GuaridasCandidate[] = []
+  const seenSlackUserIds = new Set<string>()
+  for (const entry of latestList) {
+    for (const reaction of entry.reactions) {
+      if (seenSlackUserIds.has(reaction.slackUserId)) continue
+      seenSlackUserIds.add(reaction.slackUserId)
+      candidates.push({
+        personId: reaction.personId,
+        displayName: reaction.personId ? reaction.personId : `Slack · ${reaction.slackUserId}`,
+        slackUserId: reaction.slackUserId,
+        choice: reaction.dayChoice,
+        conflict: reaction.conflict === 1,
+        workedLastWeekend: reaction.personId ? workedLastWeekend.has(reaction.personId) : false,
+      })
+    }
+  }
 
-  // Candidatos MANUALES (sin Slack): merge deduplicando por persona — si el
-  // chico ya reaccionó en la encuesta, gana su reacción de Slack.
-  const manualRows = selectedCelula ? await listManualCandidates(selectedCelula) : []
+  // Candidatos MANUALES (sin Slack) de TODAS las células: merge
+  // deduplicando por persona — si ya reaccionó en alguna encuesta, gana su
+  // reacción de Slack. La baja opera por célula de origen (mapping aparte).
+  const manualRows = await listManualCandidates()
+  const manualCelulaByPerson: Record<string, string> = {}
+  for (const manual of manualRows) {
+    manualCelulaByPerson[manual.personId] ??= manual.celula
+  }
   const presentPersonIds = new Set(candidates.flatMap((c) => (c.personId ? [c.personId] : [])))
   for (const manual of manualRows) {
     if (presentPersonIds.has(manual.personId)) continue
@@ -101,7 +134,50 @@ export default async function GuaridasPage({
       workedLastWeekend: workedLastWeekend.has(manual.personId),
     })
   }
-  const manualPersonIds = manualRows.map((row) => row.personId)
+  const manualPersonIds = [...new Set(manualRows.map((row) => row.personId))]
+
+  // Supervisores del sistema SIEMPRE precargados en el pool (aunque no hayan
+  // reaccionado). Fuente: users.role = supervisor → personId canónico =
+  // normalizePersonName(username) (los usernames son emails; el dominio se
+  // descarta: diego.martin.ortino@… → diego.martin.ortino = people.id).
+  // Dedupe por person_id: si ya está (reaccionó o es manual), solo se marca.
+  function prettySupervisorName(canonical: string): string {
+    const pretty = canonical
+      .split(".")
+      .filter(Boolean)
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .join(" ")
+    return pretty || canonical
+  }
+  try {
+    const supervisors = await listUsersByRole("supervisor")
+    const supervisorByCanonical = new Map<string, (typeof supervisors)[number]>()
+    for (const supervisor of supervisors) {
+      const canonical = normalizePersonName(supervisor.username)
+      if (!canonical) continue
+      if (!supervisorByCanonical.has(canonical)) supervisorByCanonical.set(canonical, supervisor)
+    }
+    for (const candidate of candidates) {
+      if (candidate.personId && supervisorByCanonical.has(candidate.personId)) {
+        candidate.isSupervisor = true
+      }
+    }
+    for (const [canonical] of supervisorByCanonical) {
+      if (presentPersonIds.has(canonical)) continue
+      presentPersonIds.add(canonical)
+      candidates.push({
+        personId: canonical,
+        displayName: prettySupervisorName(canonical),
+        slackUserId: `supervisor:${canonical}`,
+        choice: "none",
+        conflict: false,
+        workedLastWeekend: workedLastWeekend.has(canonical),
+        isSupervisor: true,
+      })
+    }
+  } catch {
+    // Sin supervisores precargados el tablero sigue funcionando con encuesta + manuales.
+  }
 
   const quotas = {
     saturday: (await getWeekendQuota(saturdayDate)) ?? 5,
@@ -119,11 +195,21 @@ export default async function GuaridasPage({
     saturday: assignments.filter((row) => row.date === saturdayDate).map((row) => `p:${row.personId}`),
     sunday: assignments.filter((row) => row.date === sundayDate).map((row) => `p:${row.personId}`),
   }
+  // Supervisores de guardia por día (migración 060) — la exportación excluye
+  // supervisores salvo estos; los trabajadores siempre se incluyen.
+  const initialOnDuty = {
+    saturday: assignments
+      .filter((row) => row.date === saturdayDate && row.isOnDuty)
+      .map((row) => `p:${row.personId}`),
+    sunday: assignments
+      .filter((row) => row.date === sundayDate && row.isOnDuty)
+      .map((row) => `p:${row.personId}`),
+  }
 
   // Nombres de personas para candidatos vinculados + selector manual (bulk).
   // Siempre se fetchea: el selector manual debe listar gente incluso sin
-  // encuesta (modo manual), y respeta el scope por rol (supervisor = su
-  // célula, PM = todas).
+  // encuesta (modo manual). Vista agregada: supervisores y PM ven todo, sin
+  // scope por célula.
   const allMembers = await listMembersGlobalWithPerson()
   const nameByPerson = new Map<string, string>()
   for (const member of allMembers) {
@@ -133,17 +219,20 @@ export default async function GuaridasPage({
   }
   for (const candidate of candidates) {
     if (candidate.personId) {
-      candidate.displayName = nameByPerson.get(candidate.personId) ?? `Persona · ${candidate.personId.slice(0, 8)}`
+      const resolved = nameByPerson.get(candidate.personId)
+      if (resolved) {
+        candidate.displayName = resolved
+      } else if (!candidate.isSupervisor) {
+        candidate.displayName = `Persona · ${candidate.personId.slice(0, 8)}`
+      }
+      // Supervisores sin fila en members conservan el nombre bonito calculado
+      // arriba (prettySupervisorName); el save asegura su fila en people.
     }
   }
 
-  const scopeMembers =
-    user.role === "supervisor" && user.celula
-      ? allMembers.filter((member) => member.celula === user.celula)
-      : allMembers
   const linkTargets = (() => {
     const byPerson = new Map<string, { displayName: string; celula: string | null }>()
-    for (const member of scopeMembers) {
+    for (const member of allMembers) {
       if (!member.personId) continue
       if (!byPerson.has(member.personId)) {
         byPerson.set(member.personId, {
@@ -157,13 +246,12 @@ export default async function GuaridasPage({
       .sort((a, b) => a.displayName.localeCompare(b.displayName, "es"))
   })()
 
+  const weekendLabel = formatWeekendLabel(saturdayDate, sundayDate)
+
   return (
-    <div className="space-y-6">
-      <PageHeader
-        eyebrow="Guaridas"
-        title="Guaridas de finde"
-        description="Reacciones de la encuesta de los miércoles, armado con cupos y colores por participación del finde pasado."
-      />
+    <div className="mx-[calc(50%-50vw+1rem)] overflow-x-clip px-4 sm:mx-[calc(50%-50vw+1.5rem)] sm:px-6 lg:px-8">
+      <div className="mx-auto w-full max-w-[1440px] space-y-8">
+      <PageHeader title="Guardias fin de semana" eyebrow={weekendLabel} />
       {!selectedCelula ? (
         <AppleCard>
           <AppleCardHeader>
@@ -237,14 +325,21 @@ export default async function GuaridasPage({
           candidates={candidates}
           quotas={quotas}
           initialAssignments={initialAssignments}
+          initialOnDuty={initialOnDuty}
           linkTargets={linkTargets}
           viewer={{ id: user.id, name: user.username }}
-          scanSummary={latest ? new Date(latest.poll.scannedAt).toLocaleString("es-AR") : null}
+          scanSummary={
+            latest
+              ? `${new Date(latest.poll.scannedAt).toLocaleString("es-AR")} · ${latestList.length} ${latestList.length === 1 ? "canal" : "canales"}`
+              : null
+          }
           dates={{ saturday: saturdayDate, sunday: sundayDate }}
           hasPoll={latest !== null}
           manualPersonIds={manualPersonIds}
+          manualCelulaByPerson={manualCelulaByPerson}
         />
       )}
+      </div>
     </div>
   )
 }

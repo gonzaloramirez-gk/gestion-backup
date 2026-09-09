@@ -1,8 +1,9 @@
 # Guaridas — Soketi en la VPS (realtime)
 
-La vista `/guaridas` funciona SIN realtime (modo básico, polling 15s).
-Con Soketi deployado, suma **cursors en vivo + presencia + refresh
-instantáneo** cuando alguien guarda. Vercel no gasta nada: el browser se
+La vista `/guaridas` funciona SIN realtime (modo básico, sin
+auto-actualización: badge Básico + Reintentar manual).
+Con Soketi deployado, suma **cursors en vivo + presencia + borrador
+compartido en vivo + aviso instantáneo** cuando alguien guarda. Vercel no gasta nada: el browser se
 conecta directo a la VPS.
 
 ## 1. Contenedor Soketi (Dokploy)
@@ -23,7 +24,7 @@ SOKETI_DEFAULT_APP_MAX_CLIENT_EVENTS_PER_SECOND=120
 > ⚠️ Verificá los nombres exactos de las envs contra la doc de tu versión
 > de Soketi (el formato es `SOKETI_DEFAULT_APP_*` para el app default).
 > `ENABLE_CLIENT_MESSAGES` habilita los client events (`client-cursor`,
-> `client-saved`) que usa el tablero.
+> `client-draft`, `client-saved`) que usa el tablero.
 
 ## 2. Traefik / dominio (Dokploy)
 

@@ -9,6 +9,7 @@ import { revalidatePath } from "next/cache"
 
 import { requireAuth } from "@/lib/auth-guard"
 import { getUserById } from "@/lib/db/repos/users"
+import { mutate } from "@/lib/db/query"
 import { upsertSlackPersonLink, deleteSlackPersonLink } from "@/lib/db/repos/slack-person-links"
 import {
   upsertWeekendQuota,
@@ -16,9 +17,11 @@ import {
   deleteWeekendChannel,
   setWeekendPollDates,
   upsertWeekendAssignment,
+  setWeekendOnDuty,
   deleteWeekendAssignmentsForDate,
   addManualCandidate,
   deleteManualCandidate,
+  getGuardHistory,
 } from "@/lib/db/repos/weekend"
 import { scanWeekendPolls } from "@/lib/services/slack-weekend-poll"
 import type { WeekendDayChoice } from "@/lib/db/schema"
@@ -153,9 +156,17 @@ export async function editPollDatesAction(
  * "Guardar decisiones": reemplaza las asignaciones REALES de cada día
  * (quedó trabajando). La única fuente de verdad para los colores de
  * sugerencia del próximo finde. delete + insert en una pasada por día.
+ *
+ * Asegura filas en people para supervisores (o cualquier personId sin fila)
+ * antes de insertar asignaciones: weekend_assignments.person_id referencia a
+ * people(id) y los supervisores precargados en el pool pueden no tener fila
+ * (no son members). Idempotente, no pisa display_name existente.
+ *
+ * onDutyPersonIds (migración 060): supervisores de guardia ese día. Viaja en
+ * el payload porque el delete + insert borraría el flag si no se reinsertara.
  */
 export async function saveGuaridasAction(
-  input: { date: string; personIds: string[] }[],
+  input: { date: string; personIds: string[]; onDutyPersonIds?: string[] }[],
 ): Promise<GuaridasActionResult> {
   try {
     const userId = await requireGuardenUser()
@@ -163,14 +174,50 @@ export async function saveGuaridasAction(
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day.date) || day.personIds.length > 30) {
         return { ok: false, error: "Asignaciones inválidas" }
       }
-      const unique = [...new Set(day.personIds)]
+      const unique = [...new Set(day.personIds.map((id) => id.trim()).filter(Boolean))]
+      const onDuty = new Set((day.onDutyPersonIds ?? []).map((id) => id.trim()).filter(Boolean))
+      for (const personId of unique) {
+        const pretty = personId
+          .split(".")
+          .filter(Boolean)
+          .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+          .join(" ")
+        await mutate(
+          "INSERT INTO people (id, canonical_name, display_name, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (canonical_name) DO NOTHING",
+          [personId, personId, pretty || personId, new Date().toISOString()],
+        )
+      }
       await deleteWeekendAssignmentsForDate(day.date)
       for (const personId of unique) {
-        await upsertWeekendAssignment(day.date, personId, userId)
+        await upsertWeekendAssignment(day.date, personId, userId, onDuty.has(personId))
       }
     }
     revalidatePath("/guaridas")
     return { ok: true }
+  } catch (error) {
+    return toError(error)
+  }
+}
+
+/**
+ * Toggle inmediato "de guardia" sobre una celda ya guardada (migración 060).
+ * Solo supervisores; los trabajadores siempre se exportan y no usan el flag.
+ * Si la celda aún no está guardada no hay fila que actualizar: el tablero
+ * mantiene el estado local y lo persiste con el próximo Guardar.
+ */
+export async function toggleWeekendOnDutyAction(
+  date: string,
+  personId: string,
+  onDuty: boolean,
+): Promise<GuaridasActionResult & { persisted?: boolean }> {
+  try {
+    await requireGuardenUser()
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !personId.trim() || typeof onDuty !== "boolean") {
+      return { ok: false, error: "Datos inválidos" }
+    }
+    const persisted = await setWeekendOnDuty(date, personId.trim(), onDuty)
+    revalidatePath("/guaridas")
+    return { ok: true, persisted }
   } catch (error) {
     return toError(error)
   }
@@ -207,6 +254,25 @@ export async function removeGuaridasCandidateAction(
     await deleteManualCandidate(celula.trim(), personId.trim())
     revalidatePath("/guaridas")
     return { ok: true }
+  } catch (error) {
+    return toError(error)
+  }
+}
+
+/**
+ * Historial de guardias de una persona (fetch bajo demanda para el menú ⋮).
+ * Devuelve fechas ISO descendentes, límite 1–30 (default 10).
+ */
+export async function getGuardHistoryAction(
+  personId: string,
+  limit = 10,
+): Promise<GuaridasActionResult & { dates?: string[] }> {
+  try {
+    await requireGuardenUser()
+    const trimmed = personId.trim()
+    if (!trimmed) return { ok: false, error: "Falta la persona" }
+    const dates = await getGuardHistory(trimmed, limit)
+    return { ok: true, dates }
   } catch (error) {
     return toError(error)
   }

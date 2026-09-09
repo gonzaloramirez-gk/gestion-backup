@@ -52,6 +52,8 @@ export type WeekendAssignment = {
   personId: string
   createdBy: string | null
   createdAt: string
+  /** Supervisor de guardia ese día (migración 060) — la exportación excluye supervisores salvo este flag. */
+  isOnDuty: boolean
 }
 
 export type WeekendPollWithReactions = {
@@ -98,6 +100,8 @@ function toAssignment(row: WeekendAssignmentRow): WeekendAssignment {
     personId: row.person_id,
     createdBy: row.created_by,
     createdAt: row.created_at,
+    // Filas pre-migración 060 (tests viejos sin migrar) → 0 = no de guardia.
+    isOnDuty: Number((row as Partial<WeekendAssignmentRow>).is_on_duty ?? 0) === 1,
   }
 }
 
@@ -242,14 +246,34 @@ export async function upsertWeekendAssignment(
   date: string,
   personId: string,
   createdBy: string | null,
+  isOnDuty = false,
 ): Promise<void> {
   const now = new Date().toISOString()
   await mutate(
-    `INSERT INTO weekend_assignments (id, date, person_id, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO weekend_assignments (id, date, person_id, created_by, created_at, is_on_duty)
+     VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT (date, person_id) DO NOTHING`,
-    [randomUUID(), date, personId, createdBy, now],
+    [randomUUID(), date, personId, createdBy, now, isOnDuty ? 1 : 0],
   )
+}
+
+/**
+ * Marca/desmarca "de guardia" una asignación existente (migración 060).
+ * No crea la fila: el toggle sobre una celda aún sin guardar vive en el
+ * estado del tablero y lo persiste el save (delete + insert con el flag).
+ * Devuelve true cuando la fila existía y se actualizó.
+ */
+export async function setWeekendOnDuty(
+  date: string,
+  personId: string,
+  onDuty: boolean,
+): Promise<boolean> {
+  const changes = await mutate("UPDATE weekend_assignments SET is_on_duty = ? WHERE date = ? AND person_id = ?", [
+    onDuty ? 1 : 0,
+    date,
+    personId,
+  ])
+  return changes > 0
 }
 
 export async function deleteWeekendAssignment(date: string, personId: string): Promise<void> {
@@ -289,6 +313,22 @@ export async function getWorkedLastWeekend(referenceDate: string): Promise<Set<s
   const sunday = addDays(saturday, 1)
   const assignments = await getWeekendAssignmentsInRange(saturday, sunday)
   return new Set(assignments.map((a) => a.personId))
+}
+
+/**
+ * Historial de guardias de una persona: fechas ISO (YYYY-MM-DD) donde quedó
+ * asignada, más recientes primero. Para el menú ⋮ → Ver historial.
+ * personId vacío o límite inválido → lista vacía (nunca lanza por input).
+ */
+export async function getGuardHistory(personId: string, limit = 10): Promise<string[]> {
+  const trimmed = personId.trim()
+  if (!trimmed) return []
+  const safeLimit = Math.max(1, Math.min(30, Number.isFinite(limit) ? Math.round(limit) : 10))
+  const rows = await query<Pick<WeekendAssignmentRow, "date">>(
+    "SELECT date FROM weekend_assignments WHERE person_id = ? ORDER BY date DESC LIMIT ?",
+    [trimmed, safeLimit],
+  )
+  return rows.map((row) => row.date)
 }
 
 // ---------------------------------------------------------------------------

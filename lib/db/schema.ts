@@ -588,6 +588,8 @@ export type WeekendAssignmentRow = {
   person_id: string
   created_by: string | null
   created_at: string
+  /** 1 = supervisor de guardia ese día (migración 060); 0 = resto. */
+  is_on_duty: number
 }
 
 /** Cupo de guaridas por fecha (dinámico; fecha sin fila = default de la UI). */

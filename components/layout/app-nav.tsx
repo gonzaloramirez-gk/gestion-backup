@@ -44,7 +44,6 @@ const NAV_ITEMS = [
   { href: "/daily-tasks", label: "Tareas diarias", icon: ListChecksIcon },
   { href: "/asistencias", label: "Asistencias", icon: FingerprintIcon },
   { href: "/seguimiento", label: "Iniciativas", icon: CheckSquareIcon },
-  { href: "/guardias", label: "Guardias fin de semana", icon: ShieldCheckIcon },
   { href: "/members", label: "Miembros", icon: UsersIcon },
   { href: "/tracking", label: "Seguimiento", icon: MessageSquareTextIcon },
   { href: "/boards", label: "Pizarras", icon: LayoutGridIcon },
@@ -60,10 +59,20 @@ const PM_NAV_ITEMS = [
   // /pm/seguimiento es la vista ÚNICA de iniciativas del PM: ahí están TODAS
   // (Sheets + plataforma) — /tasks queda fuera del nav del PM.
   { href: "/pm/seguimiento", label: "Iniciativas", icon: CheckSquareIcon },
-  { href: "/guardias", label: "Guardias fin de semana", icon: ShieldCheckIcon },
   { href: "/daily-tasks", label: "Tareas diarias", icon: ListChecksIcon },
   { href: "/pm/vacations", label: "Vacaciones/Calendario", icon: LuggageIcon },
 ] as const
+
+/**
+ * Guardias vive FUERA del raíl principal: es un botón solo-ícono junto al
+ * avatar para no desbordar el pill (el label largo "Guardias fin de semana"
+ * rompía el layout en desktop y mobile). Misma visibilidad supervisor/PM.
+ */
+const GUARDIAS_ITEM = {
+  href: "/guardias",
+  label: "Guardias fin de semana",
+  icon: ShieldCheckIcon,
+} as const
 
 function isActive(pathname: string, href: string, exact?: boolean) {
   return exact ? pathname === href : pathname === href || pathname.startsWith(`${href}/`)
@@ -245,18 +254,22 @@ export function AppNav({
 }) {
   const pathname = usePathname()
   const items = role === "pm" ? PM_NAV_ITEMS : NAV_ITEMS
+  const guardiasActive = isActive(pathname, GUARDIAS_ITEM.href)
+  const GuardiasIcon = GUARDIAS_ITEM.icon
 
   return (
     <header className="sticky top-3 z-40 mx-auto w-full max-w-7xl px-3 sm:px-4">
       <nav
         aria-label="Navegación principal"
-        className="flex items-center gap-0.5 rounded-2xl border border-foreground/10 bg-background/70 px-2 py-2.5 shadow-lg shadow-foreground/5 backdrop-blur-xl sm:gap-1 sm:px-3 sm:py-3"
+        className="flex min-w-0 flex-nowrap items-center gap-0.5 overflow-hidden rounded-2xl border border-foreground/10 bg-background/70 px-2 py-2.5 shadow-lg shadow-foreground/5 backdrop-blur-xl sm:gap-1 sm:px-3 sm:py-3"
       >
         <div
           className={cn(
-            "flex min-w-0 flex-1 items-center gap-0.5 sm:gap-1",
-            // PM: los pocos items centrados en el pill.
-            role === "pm" ? "justify-center gap-1 sm:gap-1.5" : "justify-start",
+            "flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-x-auto whitespace-nowrap [-ms-overflow-style:none] [scrollbar-width:none] sm:gap-1 [&::-webkit-scrollbar]:hidden",
+            // PM: pocos items centrados en desktop; en mobile arranca desde la
+            // izquierda para que el scroll horizontal no recorte el inicio
+            // (justify-center + overflow recorta la izquierda sin remedio).
+            role === "pm" ? "justify-start gap-1 sm:justify-center sm:gap-1.5" : "justify-start",
           )}
         >
           {items.map((item) => {
@@ -293,6 +306,20 @@ export function AppNav({
 
         <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1.5">
           <span className="mx-0.5 hidden h-4 w-px bg-foreground/10 sm:block" aria-hidden />
+          <Link
+            href={GUARDIAS_ITEM.href}
+            aria-label={GUARDIAS_ITEM.label}
+            aria-current={guardiasActive ? "page" : undefined}
+            title={GUARDIAS_ITEM.label}
+            className={cn(
+              "inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-foreground/5 active:scale-95",
+              guardiasActive
+                ? "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <GuardiasIcon className="size-4" aria-hidden="true" />
+          </Link>
           <NotificationBell />
           <Link
             href="/profile"

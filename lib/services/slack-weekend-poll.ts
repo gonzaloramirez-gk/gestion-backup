@@ -7,11 +7,18 @@
  *   :large_green_circle:  → both      (Sábado y Domingo)
  *   :large_orange_circle: → sunday    (Domingo solamente)
  *   :large_yellow_circle: → saturday  (Sábado solamente)
- *   :large_red_circle:    → none      (Ningún día)
+ *   :red_circle:          → none      (Ningún día)
+ * La plantilla anterior usaba :large_red_circle: para "ninguno" — se sigue
+ * aceptando como alias histórico (el texto lo contiene como subcadena de
+ * "red_circle" y la reacción se mapea igual).
  * Por cada usuario que reaccionó guarda su elección (varias elecciones
  * distintas → la de mayor prioridad both > saturday > sunday > none y
  * conflict = 1) resuelta a persona: users.info(email) → people.google_email,
  * si no, vínculo manual slack_person_links, si no, person_id NULL.
+ *
+ * Plantilla oficial: buildWeekendPollText(sab, dom) genera el mensaje con
+ * fechas/horario parametrizados. Se puede publicar con postWeekendPollAction
+ * o pegarlo manual en Slack — el scan detecta el más reciente por canal.
  *
  * Best-effort total: un canal que falla se loguea y NO corta los demás; el
  * scan NUNCA lanza. Idempotente por (channel_id, message_ts) — re-scan
@@ -34,20 +41,24 @@ import type { WeekendDayChoice } from "@/lib/db/schema"
 
 const SLACK_API_BASE = "https://slack.com/api"
 
-/** Los 4 emojis del legend de la encuesta. */
+/** Los 4 emojis del legend de la encuesta (plantilla actual). */
 export const WEEKEND_POLL_EMOJIS = [
   "large_green_circle",
   "large_orange_circle",
   "large_yellow_circle",
-  "large_red_circle",
+  "red_circle",
 ] as const
+
+/** Alias histórico: la plantilla anterior usaba :large_red_circle:. */
+const LEGACY_RED_CIRCLE = "large_red_circle"
 
 /** Emoji → elección (green=ambos, orange=solo domingo, yellow=solo sábado, red=ninguno). */
 const CHOICE_BY_EMOJI: Record<string, WeekendDayChoice> = {
   large_green_circle: "both",
   large_orange_circle: "sunday",
   large_yellow_circle: "saturday",
-  large_red_circle: "none",
+  red_circle: "none",
+  [LEGACY_RED_CIRCLE]: "none",
 }
 
 /** Prioridad al elegir entre varias reacciones del mismo usuario. */
@@ -134,7 +145,7 @@ function resolveParsedDate(
 
   let y = year ?? refYear
   if (y < 100) y += 2000
-  let m = month ?? refMonth
+  const m = month ?? refMonth
 
   let iso = toISO(y, m, Math.min(day, daysInMonth(y, m)))
   if (!month && iso < referenceDate) {
@@ -223,6 +234,106 @@ export function parseWeekendDates(text: string, referenceDate: string): ParsedWe
     saturdayDate: findDateAfterKeyword(normalized, "sabado", referenceDate, 6),
     sundayDate: findDateAfterKeyword(normalized, "domingo", referenceDate, 0),
   }
+}
+
+// ---------------------------------------------------------------------------
+// Plantilla oficial de la encuesta + publicación
+// ---------------------------------------------------------------------------
+
+/** Horario por defecto de la guardia (editable al publicar). */
+export const WEEKEND_POLL_DEFAULT_HOURS = "9 a 13hs"
+
+const MONTHS_ES_CAPITALIZED = [
+  "",
+  "Enero",
+  "Febrero",
+  "Marzo",
+  "Abril",
+  "Mayo",
+  "Junio",
+  "Julio",
+  "Agosto",
+  "Septiembre",
+  "Octubre",
+  "Noviembre",
+  "Diciembre",
+]
+
+function parseIsoDayMonth(iso: string): { day: number; month: number } | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim())
+  if (!match) return null
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (!Number.isInteger(day) || !Number.isInteger(month) || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null
+  }
+  return { day, month }
+}
+
+/**
+ * Texto oficial de la encuesta de guardias de fin de semana.
+ * Fechas y horario parametrizados; el resto es el cuerpo fijo (Mercado Libre
+ * con SPE Monitor/M6/1688, Shopee, Proxy/Temu y horas extraordinarias LCT).
+ * El legend usa los 4 emojis exactos que lee el scan (≥1 reacción cuenta,
+ * varias elecciones marcan conflicto). Español neutro.
+ */
+export function buildWeekendPollText(
+  saturdayISO: string,
+  sundayISO: string,
+  opts?: { hours?: string },
+): string {
+  const hours = opts?.hours?.trim() || WEEKEND_POLL_DEFAULT_HOURS
+  const sab = parseIsoDayMonth(saturdayISO)
+  const dom = parseIsoDayMonth(sundayISO)
+  let dateLine: string
+  if (sab && dom) {
+    if (sab.month === dom.month) {
+      dateLine = `Este sábado ${sab.day} y domingo ${dom.day} de ${MONTHS_ES_CAPITALIZED[dom.month]} necesitamos cubrir guardias de ${hours}.`
+    } else {
+      dateLine = `Este sábado ${sab.day} de ${MONTHS_ES_CAPITALIZED[sab.month]} y domingo ${dom.day} de ${MONTHS_ES_CAPITALIZED[dom.month]} necesitamos cubrir guardias de ${hours}.`
+    }
+  } else {
+    dateLine = `Este fin de semana (${saturdayISO} / ${sundayISO}) necesitamos cubrir guardias de ${hours}.`
+  }
+  return [
+    "<!channel> Les dejo la encuesta de disponibilidad para las guardias del fin de semana.",
+    dateLine,
+    "",
+    "La guardia consiste en el monitoreo de Mercado Libre (SPE Monitor, M6 y planilla 1688), Shopee y Proxy/Temu.",
+    `Horario: ${hours} ambos días.`,
+    "Las horas se reconocen como horas extraordinarias según LCT 20.744.",
+    "",
+    "Por favor reaccionen a este mensaje según su disponibilidad:",
+    ":large_green_circle: Sábado y Domingo",
+    ":large_orange_circle: Domingo solamente",
+    ":large_yellow_circle: Sábado solamente",
+    ":red_circle: Ningún día disponible",
+  ].join("\n")
+}
+
+/**
+ * Publica la plantilla en un canal (chat.postMessage). Devuelve el ts del
+ * mensaje para re-escanearlo. Lanza con mensaje en español neutro; la action
+ * lo convierte en { ok:false, error }.
+ */
+export async function postWeekendPollToSlack(channelId: string, text: string): Promise<string> {
+  const token = process.env.SLACK_BOT_TOKEN?.trim()
+  if (!token) throw new Error("Falta SLACK_BOT_TOKEN")
+  const channel = channelId.trim()
+  if (!channel) throw new Error("Falta el canal")
+  if (!text.trim()) throw new Error("Texto vacío")
+  const response = await fetch(`${SLACK_API_BASE}/chat.postMessage`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ channel, text, mrkdwn: true }),
+  })
+  const payload = (await response.json()) as { ok: boolean; error?: string; ts?: string }
+  if (!payload.ok) throw new Error(`Slack rechazó la publicación: ${payload.error ?? "ok:false"}`)
+  if (!payload.ts) throw new Error("Slack no devolvió el identificador del mensaje")
+  return payload.ts
 }
 
 // ---------------------------------------------------------------------------

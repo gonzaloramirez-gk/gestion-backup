@@ -25,7 +25,7 @@ import {
   upsertWeekendDraft,
   clearWeekendDraft,
 } from "@/lib/db/repos/weekend"
-import { scanWeekendPolls } from "@/lib/services/slack-weekend-poll"
+import { buildWeekendPollText, postWeekendPollToSlack, scanWeekendPolls } from "@/lib/services/slack-weekend-poll"
 import type { WeekendDayChoice } from "@/lib/db/schema"
 
 export type GuaridasActionResult = { ok: boolean; error?: string }
@@ -54,6 +54,36 @@ export async function rescanGuaridasAction(): Promise<GuaridasActionResult & { s
       ok: true,
       summary: `${summary.ok}/${summary.channels} canales · ${summary.reactionsStored} reacciones`,
     }
+  } catch (error) {
+    return toError(error)
+  }
+}
+
+/**
+ * Publica la encuesta oficial en un canal (plantilla buildWeekendPollText).
+ * El post manual sigue soportado: el re-escaneo detecta el mensaje más
+ * reciente con el legend en cada canal configurado.
+ */
+export async function postWeekendPollAction(
+  channelId: string,
+  saturdayDate: string,
+  sundayDate: string,
+  hours?: string,
+): Promise<GuaridasActionResult & { ts?: string; text?: string }> {
+  try {
+    await requireGuardenUser()
+    const channel = channelId.trim()
+    if (!channel) return { ok: false, error: "Falta el canal" }
+    for (const date of [saturdayDate, sundayDate]) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { ok: false, error: "Fecha inválida" }
+    }
+    const trimmedHours = hours?.trim() ?? ""
+    if (trimmedHours.length > 40) return { ok: false, error: "Horario inválido" }
+    const text = buildWeekendPollText(saturdayDate, sundayDate, {
+      hours: trimmedHours || undefined,
+    })
+    const ts = await postWeekendPollToSlack(channel, text)
+    return { ok: true, ts, text }
   } catch (error) {
     return toError(error)
   }

@@ -17,10 +17,12 @@ import assert from "node:assert/strict"
 import type { Client } from "@libsql/client"
 
 import {
+  buildWeekendPollText,
   isWeekendPollMessage,
   isWeekendScanWindow,
   parseWeekendDates,
   scanWeekendPolls,
+  WEEKEND_POLL_DEFAULT_HOURS,
 } from "@/lib/services/slack-weekend-poll"
 import {
   deleteWeekendAssignment,
@@ -691,5 +693,100 @@ describe("quotas, channels and slack links", () => {
     assert.equal((await listSlackPersonLinks()).length, 1)
     await deleteSlackPersonLink("U1")
     assert.equal(await getSlackPersonLink("U1"), undefined)
+  })
+})
+
+describe("weekend poll template (Guardias fin de semana)", () => {
+  it("builds the official text with dynamic dates, default hours and the 4-emoji legend", () => {
+    const text = buildWeekendPollText("2026-09-12", "2026-09-13")
+
+    assert.ok(text.includes("<!channel>"))
+    assert.ok(text.includes("Les dejo la encuesta"))
+    assert.ok(text.includes("sábado 12 y domingo 13 de Septiembre"))
+    assert.ok(text.includes(WEEKEND_POLL_DEFAULT_HOURS))
+    assert.ok(text.includes("Mercado Libre"))
+    assert.ok(text.includes("SPE Monitor"))
+    assert.ok(text.includes("M6"))
+    assert.ok(text.includes("1688"))
+    assert.ok(text.includes("Shopee"))
+    assert.ok(text.includes("Proxy/Temu"))
+    assert.ok(text.includes("horas extraordinarias"))
+    assert.ok(text.includes("LCT 20.744"))
+    assert.ok(text.includes(":large_green_circle: Sábado y Domingo"))
+    assert.ok(text.includes(":large_orange_circle: Domingo solamente"))
+    assert.ok(text.includes(":large_yellow_circle: Sábado solamente"))
+    assert.ok(text.includes(":red_circle: Ningún día disponible"))
+    assert.equal(isWeekendPollMessage(text), true)
+    assert.deepEqual(parseWeekendDates(text, "2026-09-11"), {
+      saturdayDate: "2026-09-12",
+      sundayDate: "2026-09-13",
+    })
+  })
+
+  it("custom hours replace the default in both places", () => {
+    const text = buildWeekendPollText("2026-09-12", "2026-09-13", { hours: "10 a 14hs" })
+
+    assert.ok(text.includes("10 a 14hs"))
+    assert.ok(!text.includes(WEEKEND_POLL_DEFAULT_HOURS))
+    assert.equal(isWeekendPollMessage(text), true)
+  })
+
+  it("parses 'sábado 12 y domingo 13 de Septiembre'", () => {
+    assert.deepEqual(
+      parseWeekendDates("Este sábado 12 y domingo 13 de Septiembre necesitamos cubrir", "2026-09-11"),
+      { saturdayDate: "2026-09-12", sundayDate: "2026-09-13" },
+    )
+  })
+
+  it("scan with template text: red_circle→none, conflict on multiple emojis", async () => {
+    await upsertWeekendChannel("M6", "C1")
+    const template = buildWeekendPollText("2026-09-12", "2026-09-13")
+    stubSlack({
+      history: () => ({ ok: true, messages: [{ ts: "200.5", text: template }] }),
+      reactions: () => ({
+        ok: true,
+        message: {
+          ts: "200.5",
+          reactions: [
+            { name: "large_green_circle", users: ["UA"], count: 1 },
+            { name: "large_yellow_circle", users: ["UB"], count: 1 },
+            { name: "large_orange_circle", users: ["UC"], count: 1 },
+            { name: "red_circle", users: ["UD", "UA"], count: 2 },
+          ],
+        },
+      }),
+    })
+
+    await scanWeekendPolls({ now: FRI_9AM_ART })
+
+    const byUser = Object.fromEntries((await flatReactions()).map((r) => [r.slackUserId, r]))
+    assert.equal(byUser.UA.dayChoice, "both") // green + red → prioridad both
+    assert.equal(byUser.UA.conflict, 1)
+    assert.equal(byUser.UB.dayChoice, "saturday")
+    assert.equal(byUser.UB.conflict, 0)
+    assert.equal(byUser.UC.dayChoice, "sunday")
+    assert.equal(byUser.UC.conflict, 0)
+    assert.equal(byUser.UD.dayChoice, "none")
+    assert.equal(byUser.UD.conflict, 0)
+    const [entry] = await listWeekendPollsWithReactions()
+    assert.equal(entry.poll.saturdayDate, "2026-09-12")
+    assert.equal(entry.poll.sundayDate, "2026-09-13")
+  })
+
+  it("legacy :large_red_circle: still maps to none", async () => {
+    await upsertWeekendChannel("M6", "C1")
+    stubSlack({
+      history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
+      reactions: () => ({
+        ok: true,
+        message: { ts: "200.5", reactions: [{ name: "large_red_circle", users: ["UX"], count: 1 }] },
+      }),
+    })
+
+    await scanWeekendPolls({ now: FRI_9AM_ART })
+
+    const [reaction] = await flatReactions()
+    assert.equal(reaction.dayChoice, "none")
+    assert.equal(reaction.conflict, 0)
   })
 })

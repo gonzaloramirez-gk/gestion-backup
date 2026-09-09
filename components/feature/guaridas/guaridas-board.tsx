@@ -575,6 +575,7 @@ function PoolChip({
   workedLastWeekend,
   locked,
   remoteOrigin,
+  conflict,
 }: {
   dragId: string
   name: string
@@ -587,6 +588,8 @@ function PoolChip({
   assignedSun?: boolean
   /** El par está arrastrando desde esta ficha (espejo remoto): silueta dashed sin colapso. */
   remoteOrigin?: boolean
+  /** Reaccionó con más de un emoji de día: revisar antes de asignar. */
+  conflict?: boolean
 }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: dragId, disabled: locked })
   // Origen flotante tipo Swapy (referencia visual, sin migrar de dnd-kit):
@@ -633,6 +636,14 @@ function PoolChip({
         <GripVertical aria-hidden className="size-4" />
       </button>
       <span className="min-w-0 flex-1 break-words whitespace-normal line-clamp-2 leading-tight">{name}</span>
+      {conflict ? (
+        <span
+          title="Reaccionó con más de una opción — revisar antes de asignar"
+          className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+        >
+          Revisar
+        </span>
+      ) : null}
       <span
         aria-label={workedLastWeekend ? "Trabajó el fin de semana pasado" : "No trabajó el fin de semana pasado"}
         title={workedLastWeekend ? "Trabajó el fin de semana pasado" : "No trabajó el fin de semana pasado"}
@@ -795,6 +806,7 @@ function AssignedRow({
   remoteOver,
   remoteInvalid,
   remoteOrigin,
+  conflict,
 }: {
   id: string
   personKey: string
@@ -813,6 +825,8 @@ function AssignedRow({
   remoteInvalid?: boolean
   /** El par está arrastrando DESDE esta celda (origen remoto): silueta dashed. */
   remoteOrigin?: boolean
+  /** Reaccionó con más de un emoji de día: revisar antes de confirmar. */
+  conflict?: boolean
 }) {
   const locked = !isLinkedKey(personKey)
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -870,6 +884,14 @@ function AssignedRow({
         <GripVertical aria-hidden className="size-4" />
       </button>
       <span className="min-w-0 flex-1 truncate" title={name}>{name}</span>
+      {conflict ? (
+        <span
+          title="Reaccionó con más de una opción — revisar antes de confirmar"
+          className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+        >
+          Revisar
+        </span>
+      ) : null}
       {isSupervisor && onToggleOnDuty ? (
         <button
           type="button"
@@ -1068,6 +1090,7 @@ function WeekendGrid({
           remoteOver={isRemoteOver}
           remoteInvalid={isRemoteOver && remoteOverInvalid === true}
           remoteOrigin={remoteOriginSlotId === slotId}
+          conflict={candidate?.conflict ?? false}
         />
       )
     }
@@ -1238,6 +1261,7 @@ function PoolPanel({
         workedLastWeekend={candidate.workedLastWeekend}
         locked={candidate.personId === null}
         remoteOrigin={remoteOriginKey === key}
+        conflict={candidate.conflict}
       />
     )
   }
@@ -1317,6 +1341,14 @@ function PoolPanel({
                   className="flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-background px-4 py-2 text-[15px] leading-5 shadow-[0_1px_2px_rgb(0_0_0/0.06),0_8px_20px_-10px_rgb(0_0_0/0.18)]"
                 >
                   <span className="min-w-0 flex-1 break-words whitespace-normal line-clamp-2 leading-tight" title={candidate.displayName}>{candidate.displayName}</span>
+                  {candidate.conflict ? (
+                    <span
+                      title="Reaccionó con más de una opción — revisar antes de asignar"
+                      className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+                    >
+                      Revisar
+                    </span>
+                  ) : null}
                   <span
                     aria-label={candidate.workedLastWeekend ? "Trabajó el fin de semana pasado" : "No trabajó el fin de semana pasado"}
                     title={candidate.workedLastWeekend ? "Trabajó el fin de semana pasado" : "No trabajó el fin de semana pasado"}

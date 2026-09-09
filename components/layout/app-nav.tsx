@@ -261,15 +261,17 @@ export function AppNav({
     <header className="sticky top-3 z-40 mx-auto w-full max-w-screen-2xl px-3 sm:px-4">
       <nav
         aria-label="Navegación principal"
-        className="flex min-w-0 flex-nowrap items-center gap-0.5 overflow-hidden rounded-2xl border border-foreground/10 bg-background/70 px-2 py-2.5 shadow-lg shadow-foreground/5 backdrop-blur-xl sm:gap-1 sm:px-3 sm:py-3"
+        className="flex min-w-0 flex-nowrap items-center justify-center gap-0.5 overflow-hidden rounded-2xl border border-foreground/10 bg-background/70 px-2 py-2.5 shadow-lg shadow-foreground/5 backdrop-blur-xl sm:gap-1 sm:px-3 sm:py-3"
       >
+        {/* Spacer izquierdo: equilibra el cluster de usuario para centrar el raíl con márgenes iguales. */}
+        <div aria-hidden="true" className="min-w-0 flex-1" />
         <div
           className={cn(
-            "flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-x-auto whitespace-nowrap [-ms-overflow-style:none] [scrollbar-width:none] sm:gap-1 [&::-webkit-scrollbar]:hidden",
-            // PM: pocos items centrados en desktop; en mobile arranca desde la
-            // izquierda para que el scroll horizontal no recorte el inicio
-            // (justify-center + overflow recorta la izquierda sin remedio).
-            role === "pm" ? "justify-start gap-1 sm:justify-center sm:gap-1.5" : "justify-start",
+            "mx-auto flex min-w-0 flex-nowrap items-center justify-center-safe gap-0.5 overflow-x-auto whitespace-nowrap px-2 [-ms-overflow-style:none] [scrollbar-width:none] sm:gap-1 sm:px-2 [&::-webkit-scrollbar]:hidden",
+            // PM: raíl corto, mismo centrado con un poco más de aire.
+            // justify-center-safe: centrado en desktop + mobile, pero sin
+            // recortar la izquierda cuando el raíl desborda (scroll).
+            role === "pm" ? "gap-1 sm:gap-1.5" : "",
           )}
         >
           {items.map((item) => {
@@ -304,7 +306,7 @@ export function AppNav({
           ) : null}
         </div>
 
-        <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1.5">
+        <div className="flex flex-1 shrink-0 items-center justify-end gap-0.5 sm:gap-1.5">
           <span className="mx-0.5 hidden h-4 w-px bg-foreground/10 sm:block" aria-hidden />
           <Link
             href={GUARDIAS_ITEM.href}

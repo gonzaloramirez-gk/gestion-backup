@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * /guaridas — weekend guard board (aggregated view, no celula pills).
+ * /guardias — weekend guard board (aggregated view, no celula pills).
  *
  * Structure (server-first + client island for the board):
  *  - Toolbar: aggregated-view label + presence + rescan/save actions.
@@ -50,7 +50,7 @@
  *  - History: every pool/lineup chip has a ⋮ menu with "Ver historial"
  *    (on-demand fetch via getGuardHistoryAction, last 10 assignments)
  *    plus a green presence dot (worked last weekend).
- *  - Realtime (sala única en la VPS, ver use-guaridas-realtime): cursors +
+ *  - Realtime (sala única en la VPS, ver use-guardias-realtime): cursors +
  *    presencia + ops granulares en vivo sobre una grilla global convergente
  *    (cada celda `sab:<índice>` / `dom:<índice>` + on-duty por persona/día
  *    con versión Lamport + actor; todos aplican el mismo log por LWW y ven
@@ -60,7 +60,7 @@
  *    A Vercel solo viaja la carga inicial (RSC + snapshot persistido),
  *    realtime-config/auth y Guardar. Cero polling. Las asignaciones reales
  *    solo llegan a Turso con Guardar; el borrador es un snapshot global en
- *    weekend_drafts (debounce 3s) para sobrevivir a la recarga, con
+  *    weekend_drafts (debounce 12s + flush al ocultar/cerrar) para sobrevivir a la recarga, con
  *    updated_by/at solo informativo.
  *  - Copy rule: user-facing strings in neutral/professional Spanish;
  *    identifiers and comments stay in English.
@@ -110,20 +110,20 @@ import { Label } from "@/components/ui/label"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { cn } from "@/lib/utils"
 import {
-  rescanGuaridasAction,
+  rescanGuardiasAction,
   linkSlackPersonAction,
   setQuotaAction,
-  saveGuaridasAction,
+  saveGuardiasAction,
   editPollDatesAction,
   setWeekendChannelAction,
   deleteWeekendChannelAction,
-  addGuaridasCandidateAction,
-  removeGuaridasCandidateAction,
+  addGuardiasCandidateAction,
+  removeGuardiasCandidateAction,
   getGuardHistoryAction,
   saveWeekendDraftAction,
   clearWeekendDraftAction,
-} from "@/lib/actions/guaridas"
-import { useGuardenRealtime, realtimeColorForId, realtimeDisplayName } from "./use-guaridas-realtime"
+} from "@/lib/actions/guardias"
+import { useGuardiasRealtime, realtimeColorForId, realtimeDisplayName } from "./use-guardias-realtime"
 import {
   cellsToRows,
   cellIdFor,
@@ -141,7 +141,7 @@ import {
   type OnDutyState,
 } from "./guardias-shared"
 
-export type GuaridasCandidate = {
+export type GuardiasCandidate = {
   /** Resolved personId, or null (unlinked). */
   personId: string | null
   displayName: string
@@ -153,7 +153,7 @@ export type GuaridasCandidate = {
   isSupervisor?: boolean
 }
 
-export type GuaridasCell = { celula: string; channelId: string }
+export type GuardiasCell = { celula: string; channelId: string }
 
 /** Borrador persistido en Turso (tabla weekend_drafts): sobrevive a la
  *  recarga. Payload con el armado + quién/cuándo lo dejó sin guardar. */
@@ -168,8 +168,8 @@ export type WeekendDraftSnapshot = {
   version: number
 }
 
-export type GuaridasBoardProps = {
-  celulas: GuaridasCell[]
+export type GuardiasBoardProps = {
+  celulas: GuardiasCell[]
   selectedCelula: string
   /** Poll of the selected celula (null = no scanned poll). */
   poll: {
@@ -178,7 +178,7 @@ export type GuaridasBoardProps = {
     sundayDate: string | null
     scannedAt: string
   } | null
-  candidates: GuaridasCandidate[]
+  candidates: GuardiasCandidate[]
   quotas: { saturday: number; sunday: number }
   initialAssignments: { saturday: string[]; sunday: string[] }
   /** Supervisores de guardia por día (claves p:personId) — migración 060. */
@@ -209,7 +209,7 @@ const MANUAL_CHOICES = [
 const DROP_POOL = "drop:pool"
 
 /** Storage key for a candidate: linked (p:) or unlinked Slack (s:). */
-function keyForCandidate(candidate: GuaridasCandidate): string {
+function keyForCandidate(candidate: GuardiasCandidate): string {
   return candidate.personId ? `p:${candidate.personId}` : `s:${candidate.slackUserId}`
 }
 
@@ -330,11 +330,11 @@ function parseOverId(id: string): ParsedOver | null {
   return null
 }
 
-export type PoolRow = { sab: GuaridasCandidate | null; dom: GuaridasCandidate | null }
+export type PoolRow = { sab: GuardiasCandidate | null; dom: GuardiasCandidate | null }
 
 /** Pool presence: which columns a candidate belongs to. Supervisors with
  *  choice none/conflict render in both columns (always available). */
-function poolPresence(candidate: GuaridasCandidate): { sab: boolean; dom: boolean } {
+function poolPresence(candidate: GuardiasCandidate): { sab: boolean; dom: boolean } {
   if (candidate.choice === "both") return { sab: true, dom: true }
   if (candidate.choice === "saturday") return { sab: true, dom: false }
   if (candidate.choice === "sunday") return { sab: false, dom: true }
@@ -346,7 +346,7 @@ function poolPresence(candidate: GuaridasCandidate): { sab: boolean; dom: boolea
  *  both -> [sab, dom], none/conflict + supervisor -> [sab, dom] (preloaded),
  *  none/conflict without supervisor (Otros) -> [] (stays blocked). */
 function validDaysForCandidate(
-  candidate: GuaridasCandidate | undefined,
+  candidate: GuardiasCandidate | undefined,
   saturdayDate: string,
   sundayDate: string,
 ): string[] {
@@ -1033,7 +1033,7 @@ function WeekendGrid({
   rows: LineupRow[]
   quotaSab: number
   quotaDom: number
-  candidatesById: Map<string, GuaridasCandidate>
+  candidatesById: Map<string, GuardiasCandidate>
   highlightSab: "idle" | "valid" | "invalid"
   highlightDom: "idle" | "valid" | "invalid"
   onRemoveCell: (date: string, key: string) => void
@@ -1235,7 +1235,7 @@ function PoolPanel({
   poolRows: PoolRow[]
   sabCount: number
   domCount: number
-  otherGroup: GuaridasCandidate[]
+  otherGroup: GuardiasCandidate[]
   highlightReturn: boolean
   /** El par tiene su ghost sobre la zona de retorno (espejo de arrastre ajeno). */
   remoteOverReturn?: boolean
@@ -1243,7 +1243,7 @@ function PoolPanel({
   remoteOriginKey?: string | null
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: DROP_POOL })
-  function renderPoolCell(candidate: GuaridasCandidate | null, cell: "sab" | "dom") {
+  function renderPoolCell(candidate: GuardiasCandidate | null, cell: "sab" | "dom") {
     if (!candidate) {
       return (
         <div
@@ -1414,7 +1414,7 @@ function BoardDndFallback({ lineupRows, poolRows }: { lineupRows: number; poolRo
   )
 }
 
-export function GuaridasBoard(props: GuaridasBoardProps) {
+export function GuardiasBoard(props: GuardiasBoardProps) {
   const router = useRouter()
   const { poll, candidates, viewer } = props
   const [pending, startTransition] = useTransition()
@@ -1448,7 +1448,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
 
   // Sala única en la VPS: selectedCelula queda solo para carga inicial
   // agregada (alta de candidatos, form de canal); no fragmenta el canal.
-  const realtime = useGuardenRealtime({
+  const realtime = useGuardiasRealtime({
     currentUserId: viewer.id,
     currentUserName: viewer.name,
     containerRef: boardRef,
@@ -1523,6 +1523,19 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
   const draftPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastPersistedSigRef = useRef<string | null>(null)
   const didInitPersistRef = useRef(false)
+  /** Pausa del borrador mientras la ventana pierde el foco (blur). */
+  const draftPausedRef = useRef(false)
+  /** Ultimo payload pendiente para el flush al ocultar o cerrar. */
+  const draftLatestRef = useRef<{
+    sig: string
+    weekendKey: string
+    saturdayDate: string
+    sundayDate: string
+    sabKeys: string[]
+    domKeys: string[]
+    onDutyKeys: string[]
+    rows: LineupRow[]
+  } | null>(null)
   useEffect(() => {
     return () => {
       if (draftPersistTimerRef.current) clearTimeout(draftPersistTimerRef.current)
@@ -1562,7 +1575,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
     : null
 
   const candidatesById = useMemo(() => {
-    const map = new Map<string, GuaridasCandidate>()
+    const map = new Map<string, GuardiasCandidate>()
     for (const candidate of candidates) {
       map.set(keyForCandidate(candidate), candidate)
     }
@@ -1710,9 +1723,11 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
   }
   /** Op remota por el mismo camino LWW (ver efecto `incomingOp` abajo). */
 
-  // Snapshot global en Turso (sobrevive a la recarga): debounce 3s sobre la
+  // Snapshot global en Turso (sobrevive a la recarga): debounce 12s sobre la
   // grilla convergente. No revalida ni refresca; al montar todos parten del
   // mismo snapshot. Se limpia con el Guardar. updated_by/at es informativo.
+  // Throttle: 12s + pausa en blur + flush al ocultar o cerrar
+  // (visibilitychange hidden, pagehide, beforeunload).
   useEffect(() => {
     const sig = gridSig(cells, onDutyMap)
     if (!didInitPersistRef.current) {
@@ -1720,33 +1735,137 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
       lastPersistedSigRef.current = sig
       return
     }
+    draftLatestRef.current = {
+      sig,
+      weekendKey: `${saturdayDate}|${sundayDate}`,
+      saturdayDate,
+      sundayDate,
+      sabKeys,
+      domKeys,
+      onDutyKeys: [...onDutyKeys],
+      rows,
+    }
     if (!dirty || isDragging) return
     if (sig === lastPersistedSigRef.current) return
+    // Pausa en blur o pestaña oculta: no se programa escritura hasta volver.
+    if (draftPausedRef.current || document.hidden) return
     if (draftPersistTimerRef.current) clearTimeout(draftPersistTimerRef.current)
     draftPersistTimerRef.current = setTimeout(() => {
       draftPersistTimerRef.current = null
       lastPersistedSigRef.current = sig
+      const snapshot = draftLatestRef.current
+      if (!snapshot || snapshot.sig !== sig) return
       void (async () => {
         try {
           await saveWeekendDraftAction({
-            weekendKey: `${saturdayDate}|${sundayDate}`,
-            saturdayDate,
-            sundayDate,
-            sabKeys,
-            domKeys,
-            onDutyKeys: [...onDutyKeys],
-            rows,
+            weekendKey: snapshot.weekendKey,
+            saturdayDate: snapshot.saturdayDate,
+            sundayDate: snapshot.sundayDate,
+            sabKeys: snapshot.sabKeys,
+            domKeys: snapshot.domKeys,
+            onDutyKeys: snapshot.onDutyKeys,
+            rows: snapshot.rows,
           })
         } catch {
           // Sin tabla/red el vivo por ops sigue funcionando.
         }
       })()
-    }, 3000)
+    }, 12000)
     return () => {
       if (draftPersistTimerRef.current) clearTimeout(draftPersistTimerRef.current)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cells, onDutyMap, dirty, isDragging, saturdayDate, sundayDate])
+
+  // Flush del borrador pendiente al ocultar o cerrar + pausa en blur.
+  // Solo lee refs: no altera ops globales, ghost ni day-guard.
+  useEffect(() => {
+    function flushDraft() {
+      const snapshot = draftLatestRef.current
+      if (!snapshot) return
+      if (snapshot.sig === lastPersistedSigRef.current) return
+      if (draftPersistTimerRef.current) {
+        clearTimeout(draftPersistTimerRef.current)
+        draftPersistTimerRef.current = null
+      }
+      lastPersistedSigRef.current = snapshot.sig
+      void (async () => {
+        try {
+          await saveWeekendDraftAction({
+            weekendKey: snapshot.weekendKey,
+            saturdayDate: snapshot.saturdayDate,
+            sundayDate: snapshot.sundayDate,
+            sabKeys: snapshot.sabKeys,
+            domKeys: snapshot.domKeys,
+            onDutyKeys: snapshot.onDutyKeys,
+            rows: snapshot.rows,
+          })
+        } catch {
+          // Sin tabla/red el vivo por ops sigue funcionando.
+        }
+      })()
+    }
+    function onVisibilityChange() {
+      if (document.visibilityState === "hidden") {
+        flushDraft()
+        return
+      }
+      scheduleIfPending()
+    }
+    function onBlur() {
+      // Pausa: cancela el debounce pendiente sin persistir a ciegas.
+      draftPausedRef.current = true
+      if (draftPersistTimerRef.current) {
+        clearTimeout(draftPersistTimerRef.current)
+        draftPersistTimerRef.current = null
+      }
+    }
+    function onFocus() {
+      draftPausedRef.current = false
+      scheduleIfPending()
+    }
+    function scheduleIfPending() {
+      // Reanuda tras blur u oculto: si queda un cambio sin persistir,
+      // se reprograma el debounce de 12s sin escritura inmediata.
+      if (draftPausedRef.current || document.hidden) return
+      const pending = draftLatestRef.current
+      if (!pending || pending.sig === lastPersistedSigRef.current) return
+      if (draftPersistTimerRef.current) return
+      draftPersistTimerRef.current = setTimeout(() => {
+        draftPersistTimerRef.current = null
+        const latest = draftLatestRef.current
+        if (!latest || latest.sig === lastPersistedSigRef.current) return
+        lastPersistedSigRef.current = latest.sig
+        void (async () => {
+          try {
+            await saveWeekendDraftAction({
+              weekendKey: latest.weekendKey,
+              saturdayDate: latest.saturdayDate,
+              sundayDate: latest.sundayDate,
+              sabKeys: latest.sabKeys,
+              domKeys: latest.domKeys,
+              onDutyKeys: latest.onDutyKeys,
+              rows: latest.rows,
+            })
+          } catch {
+            // Sin tabla/red el vivo por ops sigue funcionando.
+          }
+        })()
+      }, 12000)
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange)
+    window.addEventListener("pagehide", flushDraft)
+    window.addEventListener("beforeunload", flushDraft)
+    window.addEventListener("blur", onBlur)
+    window.addEventListener("focus", onFocus)
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange)
+      window.removeEventListener("pagehide", flushDraft)
+      window.removeEventListener("beforeunload", flushDraft)
+      window.removeEventListener("blur", onBlur)
+      window.removeEventListener("focus", onFocus)
+    }
+  }, [])
 
   // Op remota convergente (mismo camino LWW que la local):
   // - Eco propio: se ignora por actor (ya aplicada optimista).
@@ -1879,7 +1998,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
   const [linkChoice, setLinkChoice] = useState<Record<string, string>>({})
 
   const normalizedPoolQuery = poolQuery.trim().toLowerCase()
-  function matchesPoolQuery(candidate: GuaridasCandidate): boolean {
+  function matchesPoolQuery(candidate: GuardiasCandidate): boolean {
     if (normalizedPoolQuery === "") return true
     return (
       candidate.displayName.toLowerCase().includes(normalizedPoolQuery) ||
@@ -1890,10 +2009,10 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
     const sabAssignedSet = new Set(sabKeys)
     const domAssignedSet = new Set(domKeys)
     const filtered = candidates.filter(matchesPoolQuery)
-    const both: GuaridasCandidate[] = []
-    const sabOnly: GuaridasCandidate[] = []
-    const domOnly: GuaridasCandidate[] = []
-    const others: GuaridasCandidate[] = []
+    const both: GuardiasCandidate[] = []
+    const sabOnly: GuardiasCandidate[] = []
+    const domOnly: GuardiasCandidate[] = []
+    const others: GuardiasCandidate[] = []
     for (const candidate of filtered) {
       const presence = poolPresence(candidate)
       if (!presence.sab && !presence.dom) {
@@ -2210,7 +2329,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
         )
         if (!quotaResult.ok) toast.error(quotaResult.error ?? "Cupo de domingo inválido")
       }
-      const result = await saveGuaridasAction(payload)
+      const result = await saveGuardiasAction(payload)
       if (result.ok) {
         toast.success("Armado guardado")
         // Snapshot + clear draft + bump de versión base que todos adoptan.
@@ -2262,7 +2381,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
       return
     }
     startTransition(async () => {
-      const result = await addGuaridasCandidateAction(target, manualPersonId, manualChoice)
+      const result = await addGuardiasCandidateAction(target, manualPersonId, manualChoice)
       if (result.ok) toast.success("Candidato agregado")
       else toast.error(result.error ?? "No se pudo agregar")
       router.refresh()
@@ -2272,7 +2391,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
   function handleRemoveManual(personId: string) {
     const celula = props.manualCelulaByPerson?.[personId] ?? props.selectedCelula
     startTransition(async () => {
-      const result = await removeGuaridasCandidateAction(celula, personId)
+      const result = await removeGuardiasCandidateAction(celula, personId)
       if (!result.ok) toast.error(result.error ?? "No se pudo quitar")
       router.refresh()
     })
@@ -2280,7 +2399,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
 
   function handleRescan() {
     startTransition(async () => {
-      const result = await rescanGuaridasAction()
+      const result = await rescanGuardiasAction()
       if (result.ok) toast.success(result.summary ?? "Pedido enviado a la VPS")
       else toast.error(result.error ?? "No se pudo pedir el sync")
       router.refresh()
@@ -2788,11 +2907,11 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
             <p className="text-xs font-semibold text-foreground">Cupos del fin de semana</p>
             <div className="flex flex-wrap items-end gap-3">
               <div className="space-y-1">
-                <Label htmlFor="guaridas-quota-sab" className="text-xs text-muted-foreground">
+                <Label htmlFor="guardias-quota-sab" className="text-xs text-muted-foreground">
                   Sábado ({saturdayDate})
                 </Label>
                 <Input
-                  id="guaridas-quota-sab"
+                  id="guardias-quota-sab"
                   type="number"
                   min={0}
                   max={30}
@@ -2802,11 +2921,11 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
                 />
               </div>
               <div className="space-y-1">
-                <Label htmlFor="guaridas-quota-dom" className="text-xs text-muted-foreground">
+                <Label htmlFor="guardias-quota-dom" className="text-xs text-muted-foreground">
                   Domingo ({sundayDate})
                 </Label>
                 <Input
-                  id="guaridas-quota-dom"
+                  id="guardias-quota-dom"
                   type="number"
                   min={0}
                   max={30}
@@ -2908,11 +3027,11 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
                 )}
               </div>
               <div className="space-y-1">
-                <Label htmlFor="guaridas-manual-choice" className="text-xs text-muted-foreground">
+                <Label htmlFor="guardias-manual-choice" className="text-xs text-muted-foreground">
                   Se postula a
                 </Label>
                 <NativeSelect
-                  id="guaridas-manual-choice"
+                  id="guardias-manual-choice"
                   value={manualChoice}
                   onChange={(event) => setManualChoice(event.target.value)}
                   className="w-36"
@@ -3042,16 +3161,16 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
               No se pudieron leer del texto — cargalas manualmente para habilitar el armado.
             </p>
             <div className="space-y-1">
-              <Label htmlFor="guaridas-sab" className="text-xs text-muted-foreground">
+              <Label htmlFor="guardias-sab" className="text-xs text-muted-foreground">
                 Sábado
               </Label>
-              <Input type="date" id="guaridas-sab" name="sab" defaultValue={saturdayDate} className="h-8 w-40" />
+              <Input type="date" id="guardias-sab" name="sab" defaultValue={saturdayDate} className="h-8 w-40" />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="guaridas-dom" className="text-xs text-muted-foreground">
+              <Label htmlFor="guardias-dom" className="text-xs text-muted-foreground">
                 Domingo
               </Label>
-              <Input type="date" id="guaridas-dom" name="dom" defaultValue={sundayDate} className="h-8 w-40" />
+              <Input type="date" id="guardias-dom" name="dom" defaultValue={sundayDate} className="h-8 w-40" />
             </div>
             <Button type="submit" size="sm" disabled={pending}>
               Guardar fechas
@@ -3080,11 +3199,11 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
                   <span className="w-20 shrink-0 truncate text-xs font-medium text-foreground">
                     {cell.celula}
                   </span>
-                  <Label htmlFor={`guaridas-channel-${cell.celula}`} className="sr-only">
+                  <Label htmlFor={`guardias-channel-${cell.celula}`} className="sr-only">
                     ID del canal de {cell.celula}
                   </Label>
                   <Input
-                    id={`guaridas-channel-${cell.celula}`}
+                    id={`guardias-channel-${cell.celula}`}
                     name="channelId"
                     defaultValue={cell.channelId}
                     placeholder={cell.channelId ? cell.channelId : "C0ABCDEF123"}

@@ -1,8 +1,8 @@
 "use server"
 
 /**
- * Server actions de /guaridas — solo supervisor o PM (misma guard que
- * /seguimiento pero sin exigir supervisor: la dinámica de guaridas es
+ * Server actions de /guardias — solo supervisor o PM (misma guard que
+ * /seguimiento pero sin exigir supervisor: la dinámica de guardias es
  * colaborativa entre células). Toda mutación revalida la ruta.
  */
 import { revalidatePath } from "next/cache"
@@ -30,10 +30,10 @@ import {
 import { buildWeekendPollText } from "@/lib/services/slack-weekend-poll"
 import type { WeekendDayChoice } from "@/lib/db/schema"
 
-export type GuaridasActionResult = { ok: boolean; error?: string }
+export type GuardiasActionResult = { ok: boolean; error?: string; disabled?: boolean }
 
-/** Supervisor o PM; cualquier otro rol no toca guaridas. */
-async function requireGuardenUser(): Promise<string> {
+/** Supervisor o PM; cualquier otro rol no toca guardias. */
+async function requireGuardiasUser(): Promise<string> {
   const userId = await requireAuth()
   const user = await getUserById(userId)
   if (!user || (user.role !== "supervisor" && user.role !== "pm")) {
@@ -42,7 +42,7 @@ async function requireGuardenUser(): Promise<string> {
   return userId
 }
 
-function toError(error: unknown): GuaridasActionResult {
+function toError(error: unknown): GuardiasActionResult {
   return { ok: false, error: error instanceof Error ? error.message : "Error inesperado" }
 }
 
@@ -51,11 +51,11 @@ function toError(error: unknown): GuaridasActionResult {
  * Encola una fila en weekend_sync_requests que el worker consume con
  * force=true; la UI lee el último estado persistido en Turso.
  */
-export async function rescanGuaridasAction(): Promise<GuaridasActionResult & { summary?: string }> {
+export async function rescanGuardiasAction(): Promise<GuardiasActionResult & { summary?: string }> {
   try {
-    const userId = await requireGuardenUser()
+    const userId = await requireGuardiasUser()
     await requestWeekendScan(userId)
-    revalidatePath("/guaridas")
+    revalidatePath("/guardias")
     return {
       ok: true,
       summary: "Pedido enviado a la VPS — el worker lo procesa en minutos",
@@ -76,9 +76,9 @@ export async function postWeekendPollAction(
   saturdayDate: string,
   sundayDate: string,
   hours?: string,
-): Promise<GuaridasActionResult & { ts?: string; text?: string }> {
+): Promise<GuardiasActionResult & { ts?: string; text?: string }> {
   try {
-    const userId = await requireGuardenUser()
+    const userId = await requireGuardiasUser()
     const channel = channelId.trim()
     if (!channel) return { ok: false, error: "Falta el canal" }
     for (const date of [saturdayDate, sundayDate]) {
@@ -103,14 +103,14 @@ export async function postWeekendPollAction(
 export async function linkSlackPersonAction(
   slackUserId: string,
   personId: string,
-): Promise<GuaridasActionResult> {
+): Promise<GuardiasActionResult> {
   try {
-    const userId = await requireGuardenUser()
+    const userId = await requireGuardiasUser()
     if (!slackUserId.trim() || !personId.trim()) {
       return { ok: false, error: "Faltan datos para vincular" }
     }
     await upsertSlackPersonLink(slackUserId.trim(), personId.trim(), userId)
-    revalidatePath("/guaridas")
+    revalidatePath("/guardias")
     return { ok: true }
   } catch (error) {
     return toError(error)
@@ -118,11 +118,11 @@ export async function linkSlackPersonAction(
 }
 
 /** Desvincula un usuario de Slack (vuelve a "sin vincular"). */
-export async function unlinkSlackPersonAction(slackUserId: string): Promise<GuaridasActionResult> {
+export async function unlinkSlackPersonAction(slackUserId: string): Promise<GuardiasActionResult> {
   try {
-    await requireGuardenUser()
+    await requireGuardiasUser()
     await deleteSlackPersonLink(slackUserId.trim())
-    revalidatePath("/guaridas")
+    revalidatePath("/guardias")
     return { ok: true }
   } catch (error) {
     return toError(error)
@@ -130,14 +130,14 @@ export async function unlinkSlackPersonAction(slackUserId: string): Promise<Guar
 }
 
 /** Cupo (slots) para una fecha — dinámico por semana. */
-export async function setQuotaAction(date: string, slots: number): Promise<GuaridasActionResult> {
+export async function setQuotaAction(date: string, slots: number): Promise<GuardiasActionResult> {
   try {
-    await requireGuardenUser()
+    await requireGuardiasUser()
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(slots) || slots < 0 || slots > 30) {
       return { ok: false, error: "Cupo inválido" }
     }
     await upsertWeekendQuota(date, Math.round(slots))
-    revalidatePath("/guaridas")
+    revalidatePath("/guardias")
     return { ok: true }
   } catch (error) {
     return toError(error)
@@ -148,25 +148,25 @@ export async function setQuotaAction(date: string, slots: number): Promise<Guari
 export async function setWeekendChannelAction(
   celula: string,
   channelId: string,
-): Promise<GuaridasActionResult> {
+): Promise<GuardiasActionResult> {
   try {
-    await requireGuardenUser()
+    await requireGuardiasUser()
     if (!celula.trim() || !channelId.trim()) {
       return { ok: false, error: "Faltan datos del canal" }
     }
     await upsertWeekendChannel(celula.trim(), channelId.trim())
-    revalidatePath("/guaridas")
+    revalidatePath("/guardias")
     return { ok: true }
   } catch (error) {
     return toError(error)
   }
 }
 
-export async function deleteWeekendChannelAction(celula: string): Promise<GuaridasActionResult> {
+export async function deleteWeekendChannelAction(celula: string): Promise<GuardiasActionResult> {
   try {
-    await requireGuardenUser()
+    await requireGuardiasUser()
     await deleteWeekendChannel(celula.trim())
-    revalidatePath("/guaridas")
+    revalidatePath("/guardias")
     return { ok: true }
   } catch (error) {
     return toError(error)
@@ -178,16 +178,16 @@ export async function editPollDatesAction(
   pollId: string,
   saturdayDate: string | null,
   sundayDate: string | null,
-): Promise<GuaridasActionResult> {
+): Promise<GuardiasActionResult> {
   try {
-    await requireGuardenUser()
+    await requireGuardiasUser()
     for (const date of [saturdayDate, sundayDate]) {
       if (date !== null && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
         return { ok: false, error: "Fecha inválida" }
       }
     }
     await setWeekendPollDates(pollId, saturdayDate, sundayDate)
-    revalidatePath("/guaridas")
+    revalidatePath("/guardias")
     return { ok: true }
   } catch (error) {
     return toError(error)
@@ -207,11 +207,11 @@ export async function editPollDatesAction(
  * onDutyPersonIds (migración 060): supervisores de guardia ese día. Viaja en
  * el payload porque el delete + insert borraría el flag si no se reinsertara.
  */
-export async function saveGuaridasAction(
+export async function saveGuardiasAction(
   input: { date: string; personIds: string[]; onDutyPersonIds?: string[] }[],
-): Promise<GuaridasActionResult> {
+): Promise<GuardiasActionResult> {
   try {
-    const userId = await requireGuardenUser()
+    const userId = await requireGuardiasUser()
     for (const day of input) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day.date) || day.personIds.length > 30) {
         return { ok: false, error: "Asignaciones inválidas" }
@@ -234,7 +234,7 @@ export async function saveGuaridasAction(
         await upsertWeekendAssignment(day.date, personId, userId, onDuty.has(personId))
       }
     }
-    revalidatePath("/guaridas")
+    revalidatePath("/guardias")
     return { ok: true }
   } catch (error) {
     return toError(error)
@@ -251,14 +251,14 @@ export async function toggleWeekendOnDutyAction(
   date: string,
   personId: string,
   onDuty: boolean,
-): Promise<GuaridasActionResult & { persisted?: boolean }> {
+): Promise<GuardiasActionResult & { persisted?: boolean }> {
   try {
-    await requireGuardenUser()
+    await requireGuardiasUser()
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !personId.trim() || typeof onDuty !== "boolean") {
       return { ok: false, error: "Datos inválidos" }
     }
     const persisted = await setWeekendOnDuty(date, personId.trim(), onDuty)
-    revalidatePath("/guaridas")
+    revalidatePath("/guardias")
     return { ok: true, persisted }
   } catch (error) {
     return toError(error)
@@ -267,26 +267,26 @@ export async function toggleWeekendOnDutyAction(
 
 const MANUAL_CHOICES: WeekendDayChoice[] = ["both", "saturday", "sunday", "none"]
 
-/** Agrega (o actualiza) un candidato manual — guaridas sin Slack.
+/** Agrega (o actualiza) un candidato manual — guardias sin Slack.
  * Defensa: choice none no se guarda (no trabaja y no interesa); si llega,
  * limpia la fila existente de esa célula y persona. */
-export async function addGuaridasCandidateAction(
+export async function addGuardiasCandidateAction(
   celula: string,
   personId: string,
   choice: string,
-): Promise<GuaridasActionResult> {
+): Promise<GuardiasActionResult> {
   try {
-    const userId = await requireGuardenUser()
+    const userId = await requireGuardiasUser()
     if (!celula.trim() || !personId.trim() || !MANUAL_CHOICES.includes(choice as WeekendDayChoice)) {
       return { ok: false, error: "Datos inválidos" }
     }
     if ((choice as WeekendDayChoice) === "none") {
       await deleteManualCandidate(celula.trim(), personId.trim())
-      revalidatePath("/guaridas")
+      revalidatePath("/guardias")
       return { ok: true }
     }
     await addManualCandidate(celula.trim(), personId.trim(), choice as WeekendDayChoice, userId)
-    revalidatePath("/guaridas")
+    revalidatePath("/guardias")
     return { ok: true }
   } catch (error) {
     return toError(error)
@@ -294,14 +294,14 @@ export async function addGuaridasCandidateAction(
 }
 
 /** Quita un candidato manual de la célula. */
-export async function removeGuaridasCandidateAction(
+export async function removeGuardiasCandidateAction(
   celula: string,
   personId: string,
-): Promise<GuaridasActionResult> {
+): Promise<GuardiasActionResult> {
   try {
-    await requireGuardenUser()
+    await requireGuardiasUser()
     await deleteManualCandidate(celula.trim(), personId.trim())
-    revalidatePath("/guaridas")
+    revalidatePath("/guardias")
     return { ok: true }
   } catch (error) {
     return toError(error)
@@ -309,9 +309,11 @@ export async function removeGuaridasCandidateAction(
 }
 
 /**
- * Borrador persistido del finde (tabla weekend_drafts, debounce 3s desde el
+ * Borrador persistido del finde (tabla weekend_drafts, debounce 12s desde el
  * tablero). No toca asignaciones reales ni revalida: solo sobrevive a la
  * recarga con "Borrador de X sin guardar". Se limpia con el Guardar.
+ * Kill-switch: con GUARDIAS_DRAFTS_ENABLED=0 no escribe en la base y
+ * devuelve { ok: true, disabled: true }.
  */
 export async function saveWeekendDraftAction(input: {
   weekendKey: string
@@ -321,9 +323,12 @@ export async function saveWeekendDraftAction(input: {
   domKeys: string[]
   onDutyKeys: string[]
   rows: Array<{ sab: string | null; dom: string | null }>
-}): Promise<GuaridasActionResult> {
+}): Promise<GuardiasActionResult> {
+  if (process.env.GUARDIAS_DRAFTS_ENABLED === "0") {
+    return { ok: true, disabled: true }
+  }
   try {
-    const userId = await requireGuardenUser()
+    const userId = await requireGuardiasUser()
     const { getUserById } = await import("@/lib/db/repos/users")
     const user = await getUserById(userId)
     const weekendKey = input.weekendKey.trim()
@@ -356,9 +361,9 @@ export async function saveWeekendDraftAction(input: {
 }
 
 /** Descarta el borrador persistido (al Guardar o al descartar manual). */
-export async function clearWeekendDraftAction(weekendKey: string): Promise<GuaridasActionResult> {
+export async function clearWeekendDraftAction(weekendKey: string): Promise<GuardiasActionResult> {
   try {
-    await requireGuardenUser()
+    await requireGuardiasUser()
     if (!weekendKey.trim()) return { ok: false, error: "Borrador inválido" }
     await clearWeekendDraft(weekendKey.trim())
     return { ok: true }
@@ -374,9 +379,9 @@ export async function clearWeekendDraftAction(weekendKey: string): Promise<Guari
 export async function getGuardHistoryAction(
   personId: string,
   limit = 10,
-): Promise<GuaridasActionResult & { dates?: string[] }> {
+): Promise<GuardiasActionResult & { dates?: string[] }> {
   try {
-    await requireGuardenUser()
+    await requireGuardiasUser()
     const trimmed = personId.trim()
     if (!trimmed) return { ok: false, error: "Falta la persona" }
     const dates = await getGuardHistory(trimmed, limit)

@@ -18,6 +18,7 @@ import {
   LogOutIcon,
   LuggageIcon,
   MessageSquareTextIcon,
+  ShieldCheckIcon,
   UserIcon,
   UsersIcon,
 } from "lucide-react"
@@ -43,6 +44,7 @@ const NAV_ITEMS = [
   { href: "/daily-tasks", label: "Tareas diarias", icon: ListChecksIcon },
   { href: "/asistencias", label: "Asistencias", icon: FingerprintIcon },
   { href: "/seguimiento", label: "Iniciativas", icon: CheckSquareIcon },
+  { href: "/guardias", label: "Guardias fin de semana", icon: ShieldCheckIcon },
   { href: "/members", label: "Miembros", icon: UsersIcon },
   { href: "/tracking", label: "Seguimiento", icon: MessageSquareTextIcon },
   { href: "/boards", label: "Pizarras", icon: LayoutGridIcon },
@@ -58,6 +60,7 @@ const PM_NAV_ITEMS = [
   // /pm/seguimiento es la vista ÚNICA de iniciativas del PM: ahí están TODAS
   // (Sheets + plataforma) — /tasks queda fuera del nav del PM.
   { href: "/pm/seguimiento", label: "Iniciativas", icon: CheckSquareIcon },
+  { href: "/guardias", label: "Guardias fin de semana", icon: ShieldCheckIcon },
   { href: "/daily-tasks", label: "Tareas diarias", icon: ListChecksIcon },
   { href: "/pm/vacations", label: "Vacaciones/Calendario", icon: LuggageIcon },
 ] as const

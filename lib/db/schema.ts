@@ -502,7 +502,7 @@ export type SlackAssignGreetedRow = {
   updated_at: string
 }
 
-/** Candidato manual de guaridas (migration 059) — una fila por (célula, persona). */
+/** Candidato manual de guardias (migration 059) — una fila por (célula, persona). */
 export type WeekendManualCandidateRow = {
   id: string
   celula: string
@@ -548,7 +548,7 @@ export type InitiativeDeliveryRow = {
 }
 
 // ---------------------------------------------------------------------------
-// Guaridas de finde (migration 058) — encuesta de disponibilidad de Slack,
+// Guardias de finde (migration 058) — encuesta de disponibilidad de Slack,
 // reacciones categorizadas, asignaciones reales y quota por fecha.
 // ---------------------------------------------------------------------------
 
@@ -592,7 +592,7 @@ export type WeekendAssignmentRow = {
   is_on_duty: number
 }
 
-/** Cupo de guaridas por fecha (dinámico; fecha sin fila = default de la UI). */
+/** Cupo de guardias por fecha (dinámico; fecha sin fila = default de la UI). */
 export type WeekendQuotaRow = {
   date: string
   slots: number
@@ -613,7 +613,7 @@ export type SlackPersonLinkRow = {
   created_at: string
 }
 
-/** Borrador persistido de guaridas (migration 061) — una fila por finde. */
+/** Borrador persistido de guardias (migration 061) — una fila por finde. */
 export type WeekendDraftRow = {
   weekend_key: string
   saturday_date: string
@@ -625,7 +625,7 @@ export type WeekendDraftRow = {
   version: number
 }
 
-/** Pedido de sync de guaridas para el worker VPS (migration 062). */
+/** Pedido de sync de guardias para el worker VPS (migration 062). */
 export type WeekendSyncRequestRow = {
   id: string
   kind: "scan" | "post"

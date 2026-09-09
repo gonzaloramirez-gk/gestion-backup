@@ -11,10 +11,10 @@
  * las 11:00 UTC, weekend skip como el cron de Vercel), refresh horario de
  * meetings y refresh diario de feriados (si toca fuera de ventana, corren
  * cuando la ventana abre — no se marcan como hechos).
- * Además, sync automático de guaridas de finde (mié–vie ~09:30/~16:30 ART,
+ * Además, sync automático de guardias de finde (mié–vie ~09:30/~16:30 ART,
  * último viernes 10:00 ART, 1 vez por turno): scanWeekendPolls con force
  * para last-write-wins; fuera de ventana no hace nada. La cola manual
- * weekend_sync_requests (botón "Pedir sync" de /guaridas, Vercel solo
+ * weekend_sync_requests (botón "Pedir sync" de /guardias, Vercel solo
  * encola) se consume en cada tick con force, sin ventana: es el ÚNICO
  * camino manual y el único que habla con Slack junto al automático.
  * Fuera de ventana: NINGÚN trabajo de sync y NINGUNA notificación
@@ -224,7 +224,7 @@ async function runHolidayRefreshIfDue(now: Date): Promise<void> {
 let lastPeopleForceRefreshDay = ""
 
 /**
- * Sync automático de guaridas de finde: mié–jue ~09:30/~16:30 ART, viernes
+ * Sync automático de guardias de finde: mié–jue ~09:30/~16:30 ART, viernes
  * solo ~09:30 (último; corte 10:00). El worker hace tick cada 5 min: el slot
  * día|turno garantiza 1 scan por turno. Usa force:true para que la última
  * decisión sobrescriba (replace total de reacciones, nunca append); fuera de
@@ -255,7 +255,7 @@ async function runWeekendPollSyncIfDue(now: Date): Promise<void> {
 }
 
 /**
- * Cola manual de guaridas (Vercel solo encola, nunca llama a Slack).
+ * Cola manual de guardias (Vercel solo encola, nunca llama a Slack).
  * Corre en CADA tick sin ventana: el pedido es explícito del usuario y usa
  * force=true. Best-effort por pedido: un fallo marca error y sigue con el
  * siguiente; nunca rompe el tick.

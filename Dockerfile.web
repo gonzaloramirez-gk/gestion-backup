@@ -8,9 +8,9 @@
 # Env (se inyectan en Dokploy, NO se hardcodean acá):
 #   Opcional: TURSO_DATABASE_URL / TURSO_AUTH_TOKEN (sin ellas → SQLite local)
 #   Opcional: PM_INITIAL_PASSWORD (default del PM: "admin")
-#   Opcional: SLACK_BOT_TOKEN (scan de guaridas)
+#   Opcional: SLACK_BOT_TOKEN (scan de guardias)
 #   Opcional: GUARDEN_REALTIME_KEY/SECRET/HOST/PORT/SECURE (Soketi realtime,
-#             se sirven al browser en runtime vía /api/guaridas/realtime-config)
+#             se sirven al browser en runtime vía /api/guardias/realtime-config)
 FROM node:24-alpine AS builder
 
 WORKDIR /app

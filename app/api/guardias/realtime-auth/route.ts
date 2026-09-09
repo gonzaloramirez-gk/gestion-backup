@@ -8,10 +8,10 @@ export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 /**
- * POST /api/guaridas/realtime-auth — channel authorization endpoint for the
+ * POST /api/guardias/realtime-auth — channel authorization endpoint for the
  * self-hosted Soketi server (Pusher protocol). pusher-js posts here with
  * socket_id + channel_name; we sign only for authenticated supervisor/PM
- * sessions and only for private/presence guaridas channels.
+ * sessions and only for private/presence guardias channels.
  *
  * Env (server-only): GUARDEN_REALTIME_KEY + GUARDEN_REALTIME_SECRET.
  * Missing envs → 503: the board degrades to polling, never crashes.
@@ -39,8 +39,15 @@ export async function POST(request: NextRequest): Promise<Response> {
     return NextResponse.json({ error: "payload inválido" }, { status: 400 })
   }
 
-  // Solo canales de guaridas — nada más de la app puede firmarse acá.
-  if (!/^presence-guaridas-[\w-]+$/.test(channel) && !/^private-guaridas-[\w-]+$/.test(channel)) {
+  // Solo canales de guardias — nada más de la app puede firmarse acá.
+  // Compat una versión: se acepta el canal viejo `guaridas` para no romper
+  // tabs vivos durante el deploy (luego se angosta solo a `guardias`).
+  if (
+    !/^presence-guardias-[\w-]+$/.test(channel) &&
+    !/^private-guardias-[\w-]+$/.test(channel) &&
+    !/^presence-guaridas-[\w-]+$/.test(channel) &&
+    !/^private-guaridas-[\w-]+$/.test(channel)
+  ) {
     return NextResponse.json({ error: "canal no autorizado" }, { status: 403 })
   }
 

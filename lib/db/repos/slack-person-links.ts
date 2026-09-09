@@ -1,7 +1,7 @@
 /**
  * Slack person links repository (migration 058) — vínculo manual
  * slack_user_id → persona. Fallback del matching de identidad del scan de
- * encuestas de guaridas: users.info(email) → people.google_email primero;
+ * encuestas de guardias: users.info(email) → people.google_email primero;
  * si no hay email o no matchea, se consulta este vínculo.
  *
  * Igual que rpc_person_links (053): el vínculo NUNCA pisa

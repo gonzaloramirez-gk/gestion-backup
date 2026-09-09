@@ -1,15 +1,23 @@
 "use client"
 
 /**
- * Realtime de /guaridas sobre Soketi (protocolo Pusher) en la VPS.
+ * Realtime de /guardias sobre Soketi (protocolo Pusher) en la VPS.
  *
- * Sala única `presence-guaridas-general`: todos los supervisores comparten
+ * Alcance estricto por ruta: solo conecta montado en /guardias. Al desmontar
+ * (cambio de vista) desconecta Pusher (unsubscribe + disconnect + dispose de
+ * cursors + clear de timers); `visibilitychange` oculta suspende y visible
+ * reconecta; `pagehide`/`beforeunload` desconectan. Sin singletons globales:
+ * la instancia vive en un ref del hook y no sobrevive a la navegación.
+ * Fuera de /guardias hay cero conexiones WS y cero polling (los intervalos
+ * son solo de render local y también se apagan fuera de la ruta).
+ *
+ * Sala única `presence-guardias-general`: todos los supervisores comparten
  * el mismo canal (la vista es agregada; no hay fragmentación por célula).
  *
- * La configuración se resuelve EN RUNTIME vía /api/guaridas/realtime-config
+ * La configuración se resuelve EN RUNTIME vía /api/guardias/realtime-config
  * (envs server-side, nada horneado en el build). A Vercel solo viaja la
  * carga inicial (RSC), `realtime-config` + `realtime-auth` y
- * `saveGuaridasAction`: cero polling, cero refetch automático. El tráfico
+ * `saveGuardiasAction`: cero polling, cero refetch automático. El tráfico
  * vivo (cursors, ops) va directo del browser a la VPS por WebSocket.
  *
  * Estado global convergente por ops: cada edición local (drop/unassign/
@@ -32,7 +40,7 @@
  *  `{personId, personName, from, overId, overKind, overDate, overIndex}` para
  *  el espejo remoto (ghost + highlight de celda). Solo render en pares.
  *
- * Guardar: `saveGuaridasAction` persiste (snapshot + clear draft) y luego se
+ * Guardar: `saveGuardiasAction` persiste (snapshot + clear draft) y luego se
  * emite `client-saved` con la versión base Lamport; los pares adoptan la
  * versión y refrescan una sola vez. `router.refresh` solo corre tras el
  * Guardar propio o al aplicar un saved remoto, nunca en loop.
@@ -41,6 +49,7 @@
  * (client events); sin eso los triggers se descartan en silencio.
  */
 import { useCallback, useEffect, useRef, useState } from "react"
+import { usePathname } from "next/navigation"
 import Pusher, { type Channel } from "pusher-js"
 import { PerfectCursor } from "perfect-cursors"
 import throttle from "lodash.throttle"
@@ -129,9 +138,9 @@ export type DragDetailPayload = {
   overIndex?: number | null
 }
 
-type GuaridenRealtimeOptions = {
+type GuardiasRealtimeOptions = {
   /**
-   * Deprecado: sala única `presence-guaridas-general` para todos.
+   * Deprecado: sala única `presence-guardias-general` para todos.
    * Se conserva opcional por compatibilidad y se ignora.
    */
   channelSlug?: string
@@ -159,7 +168,15 @@ type PresenceMembers = {
 }
 
 /** Sala única del tablero agregado. */
-export const GUARIDAS_CHANNEL = "presence-guaridas-general"
+export const GUARDIAS_CHANNEL = "presence-guardias-general"
+/**
+ * Canal viejo (`guaridas`) — compat una versión: el auth lo sigue firmando
+ * para no romper tabs vivos durante el deploy. El hook solo se suscribe al
+ * nuevo; tras una versión se elimina este alias.
+ */
+export const LEGACY_GUARIDAS_CHANNEL = "presence-guaridas-general"
+/** @deprecated Usar GUARDIAS_CHANNEL. */
+export const GUARIDAS_CHANNEL = GUARDIAS_CHANNEL
 
 const CURSOR_THROTTLE_MS = 50
 const DRAG_THROTTLE_MS = 80
@@ -172,8 +189,13 @@ const CURSOR_REMOVE_AFTER_MS = 4400
 /** Velocidad máxima de extrapolación (%/ms): evita saltos con datos ruidosos. */
 const CURSOR_MAX_SPEED_PCT_PER_MS = 0.6
 
-export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
+export function useGuardiasRealtime(options: GuardiasRealtimeOptions) {
   const { currentUserId, currentUserName, containerRef } = options
+  // WS solo en /guardias: fuera de esa ruta el hook nunca conecta (cero WS,
+  // cero polling). /guaridas redirige (308) antes de montar, así que no se
+  // contempla como ruta activa.
+  const pathname = usePathname()
+  const isGuardiasRoute = pathname === "/guardias" || pathname?.startsWith("/guardias/") === true
   const [status, setStatus] = useState<RealtimeStatus>("connecting")
   const [statusDetail, setStatusDetail] = useState<string | null>(null)
   const [members, setMembers] = useState<RemoteMember[]>([])
@@ -183,6 +205,8 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
   const [forbidden, setForbidden] = useState(false)
   /** Bump manual para reintentar (re-fetch de config + reconexión). */
   const [attempt, setAttempt] = useState(0)
+  /** Suspendido por pestaña oculta: impide reconectar hasta volver a visible. */
+  const [suspended, setSuspended] = useState(false)
   const [remoteOpsSeq, setRemoteOpsSeq] = useState(0)
   const [remoteSaved, setRemoteSaved] = useState<SavedNotice | null>(null)
   const [remoteDragging, setRemoteDragging] = useState<RemoteDragging | null>(null)
@@ -195,6 +219,9 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
     new Map(),
   )
   const channelRef = useRef<Channel | null>(null)
+  // Instancia viva de Pusher: ref por instancia del hook, nunca singleton
+  // global — no sobrevive a la navegación (se desconecta al desmontar).
+  const pusherRef = useRef<Pusher | null>(null)
   const userRef = useRef({ id: currentUserId, name: currentUserName })
   const draggingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const opsQueueRef = useRef<GuardOp[]>([])
@@ -219,9 +246,13 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
 
   // Config de Soketi resuelta en runtime (envs server-side). Sin auto-retry:
   // el reintento es manual vía retry() (cero tráfico en loop).
+  // Solo en /guardias: fuera de la ruta no se fetchea (cero WS, cero red).
   useEffect(() => {
+    if (!isGuardiasRoute || suspended) {
+      return
+    }
     let cancelled = false
-    fetch("/api/guaridas/realtime-config")
+    fetch("/api/guardias/realtime-config")
       .then((response) => {
         if (cancelled) return null
         if (response.status === 403) {
@@ -252,7 +283,7 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
     return () => {
       cancelled = true
     }
-  }, [attempt])
+  }, [attempt, isGuardiasRoute, suspended])
 
   const realtimeReady = Boolean(config?.enabled && config.key && config.host)
 
@@ -270,16 +301,20 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
 
   // Sin config de Soketi: estado "basic" derivado (sin WS, sin loop).
   // 403 o fallo de red/auth: "disconnected" explícito.
-  const effectiveStatus: RealtimeStatus = !config
-    ? "connecting"
-    : forbidden
-      ? "disconnected"
-      : !realtimeReady
-        ? "basic"
-        : status
+  // Fuera de /guardias: "basic" neutro (cero WS por construcción).
+  const effectiveStatus: RealtimeStatus = !isGuardiasRoute
+    ? "basic"
+    : !config
+      ? "connecting"
+      : forbidden
+        ? "disconnected"
+        : !realtimeReady
+          ? "basic"
+          : status
 
   /** Reintento manual: re-fetch de config + reconexión al canal. */
   const retry = useCallback(() => {
+    setSuspended(false)
     setStatus("connecting")
     setStatusDetail(null)
     setForbidden(false)
@@ -373,7 +408,9 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
   }, [])
 
   useEffect(() => {
-    if (!realtimeReady || !config?.key || !config.host) {
+    // Solo en /guardias y con pestaña visible: fuera de la ruta o suspendido
+    // no se crea ninguna conexión (cero WS fuera de la vista).
+    if (!isGuardiasRoute || suspended || !realtimeReady || !config?.key || !config.host) {
       return
     }
 
@@ -384,8 +421,9 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
       wssPort: config.port ?? 443,
       forceTLS: config.secure !== false,
       enabledTransports: ["ws", "wss"],
-      authEndpoint: "/api/guaridas/realtime-auth",
+      authEndpoint: "/api/guardias/realtime-auth",
     })
+    pusherRef.current = pusher
 
     const markLive = () => {
       setStatus("live")
@@ -410,7 +448,7 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
       markDisconnected("Error de conexión con la VPS"),
     )
 
-    const channel = pusher.subscribe(GUARIDAS_CHANNEL)
+    const channel = pusher.subscribe(GUARDIAS_CHANNEL)
     channelRef.current = channel
 
     const collectMembers = (data: PresenceMembers | null | undefined): RemoteMember[] => {
@@ -642,16 +680,28 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
     const cursors = cursorsRef.current
     const netMeta = netMetaRef.current
     return () => {
+      // Desmontaje / cambio de vista: desconexión total — unsubscribe +
+      // disconnect + dispose de cursors + clear de timers. Sin singletons:
+      // nada sobrevive a la navegación.
       channel.unbind_all()
-      pusher.unsubscribe(GUARIDAS_CHANNEL)
+      try {
+        pusher.unsubscribe(GUARDIAS_CHANNEL)
+      } catch {
+        // Ya desuscripto: no-op.
+      }
       for (const entry of cursors.values()) entry.cursor.dispose()
       cursors.clear()
       netMeta.clear()
+      if (draggingTimerRef.current) {
+        clearTimeout(draggingTimerRef.current)
+        draggingTimerRef.current = null
+      }
       setRemoteCursors(new Map())
       pusher.disconnect()
+      pusherRef.current = null
       channelRef.current = null
     }
-  }, [realtimeReady, attempt, config])
+  }, [realtimeReady, attempt, config, isGuardiasRoute, suspended])
 
   // Limpieza de timers pendientes al desmontar.
   useEffect(() => {
@@ -720,7 +770,7 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
   //   para que la spline no se congele (slow-3G fluido);
   // - gaps ≥4s: fade-out (fading) y remoción ~400ms después (sin corte seco).
   useEffect(() => {
-    if (!realtimeReady) return
+    if (!isGuardiasRoute || suspended || !realtimeReady) return
     const timer = setInterval(() => {
       const now = Date.now()
       for (const [id, meta] of netMetaRef.current.entries()) {
@@ -761,7 +811,60 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
       })
     }, 120)
     return () => clearInterval(timer)
-  }, [realtimeReady])
+  }, [realtimeReady, isGuardiasRoute, suspended])
+
+  // Alcance por visibilidad: oculta → disconnect inmediato + suspende
+  // (el efecto de conexión limpia por deps); visible + en /guardias →
+  // reconecta. pagehide/beforeunload → disconnect sincrónico.
+  useEffect(() => {
+    if (!isGuardiasRoute) return
+    const disconnectNow = () => {
+      const pusher = pusherRef.current
+      if (pusher) {
+        try {
+          pusher.unsubscribe(GUARDIAS_CHANNEL)
+        } catch {
+          // Ya desuscripto: no-op.
+        }
+        try {
+          pusher.disconnect()
+        } catch {
+          // Desconectado a medias: no-op.
+        }
+      }
+      pusherRef.current = null
+      channelRef.current = null
+      if (draggingTimerRef.current) {
+        clearTimeout(draggingTimerRef.current)
+        draggingTimerRef.current = null
+      }
+    }
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        disconnectNow()
+        setSuspended(true)
+        setStatus("disconnected")
+        setStatusDetail("Pestaña oculta — en vivo pausado")
+      } else {
+        // Solo reconecta si seguimos en /guardias.
+        setSuspended(false)
+        setStatus("connecting")
+        setStatusDetail(null)
+        setAttempt((value) => value + 1)
+      }
+    }
+    const onUnload = () => {
+      disconnectNow()
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange)
+    window.addEventListener("pagehide", onUnload)
+    window.addEventListener("beforeunload", onUnload)
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange)
+      window.removeEventListener("pagehide", onUnload)
+      window.removeEventListener("beforeunload", onUnload)
+    }
+  }, [isGuardiasRoute])
 
   function handleMouseMove(event: React.MouseEvent<HTMLElement>) {
     if (effectiveStatus !== "live") return

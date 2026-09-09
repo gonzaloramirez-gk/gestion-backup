@@ -1,6 +1,6 @@
-# Guaridas — Soketi en la VPS (realtime)
+# Guardias — Soketi en la VPS (realtime)
 
-La vista `/guaridas` funciona SIN realtime (modo básico, sin
+La vista `/guardias` funciona SIN realtime (modo básico, sin
 auto-actualización: badge Básico + Reintentar manual).
 Con Soketi deployado, suma **cursors en vivo + presencia + borrador
 compartido en vivo + aviso instantáneo** cuando alguien guarda. Vercel no gasta nada: el browser se
@@ -12,7 +12,7 @@ Crear un servicio nuevo en Dokploy con la imagen `ghcr.io/soketi/soketi:1.6-16`
 y estas envs:
 
 ```
-SOKETI_DEFAULT_APP_ID=guaridas-app
+SOKETI_DEFAULT_APP_ID=guardias-app
 SOKETI_DEFAULT_APP_KEY=<clave pública, la usa el browser>
 SOKETI_DEFAULT_APP_SECRET=<secreto, SOLO server>
 SOKETI_PORT=6001
@@ -41,10 +41,16 @@ GUARDEN_REALTIME_PORT=443
 GUARDEN_REALTIME_SECURE=1
 ```
 
-La config se sirve al browser EN RUNTIME vía `/api/guaridas/realtime-config`
+La config se sirve al browser EN RUNTIME vía `/api/guardias/realtime-config`
 (pide sesión supervisor/PM) — no hay envs `NEXT_PUBLIC_*` horneadas en el
 build: podés cambiar host o key sin re-buildear. Sin estas envs la app corre
-en modo básico (polling 15s, sin cursors) y no rompe nada.
+en modo básico (sin cursors, sin polling) y no rompe nada.
+
+> Compat: `/guaridas` redirige 308 → `/guardias` (página y API). El canal en
+> vivo es `presence-guardias-general` (el auth acepta el viejo
+> `presence-guaridas-general` una versión para no romper tabs vivos durante el
+> deploy). El WS solo conecta montado en `/guardias`: al cambiar de vista,
+> ocultar la pestaña o cerrar (`pagehide`/`beforeunload`) se desconecta.
 
 ## 4. Slack (bot ya andando)
 
@@ -52,7 +58,7 @@ El bot necesita ser **miembro** de los 7 canales de célula
 (`/invite @bot` en cada uno) y los scopes ya habilitados:
 `channels:history` + `reactions:read` + `users:read.email`.
 
-Los IDs de canal se cargan en `/guaridas` → card "Canal de Slack".
+Los IDs de canal se cargan en `/guardias` → card "Canal de Slack".
 El scan corre solo los viernes 09:00–17:00 ART (una vez), o a mano con
 "Re-escanear".
 
@@ -60,7 +66,19 @@ El scan corre solo los viernes 09:00–17:00 ART (una vez), o a mano con
 
 1. Miércoles: cada supervisor postea la encuesta en su canal (fechas a mano).
 2. Viernes 9am: el worker escanea los 7 canales y categoriza reacciones.
-3. Viernes (debate por Meet): todos abren `/guaridas`, ven candidatos con
+3. Viernes (debate por Meet): todos abren `/guardias`, ven candidatos con
    colores (verde = trabajó el finde pasado), arrastran a Sábado/Domingo
    con cupos, ven los cursors de los demás, y el PM guarda las decisiones.
 4. Los colores del próximo finde salen de lo guardado (asignaciones reales).
+
+## 6. Borrador global (throttle)
+
+El tablero persiste un snapshot global en `weekend_drafts` para sobrevivir
+a la recarga. Throttle: debounce de 12s sobre la grilla convergente, con
+pausa cuando la ventana pierde el foco y flush al ocultar o cerrar
+(`visibilitychange` en hidden, `pagehide`, `beforeunload`). Las asignaciones
+reales solo se escriben con Guardar.
+
+Kill-switch sin deploy: con `GUARDIAS_DRAFTS_ENABLED=0` la acción
+`saveWeekendDraftAction` responde `{ ok: true, disabled: true }` sin escribir
+en la base. El vivo por ops sigue funcionando.

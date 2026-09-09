@@ -1,5 +1,5 @@
 /**
- * Guaridas de finde repository (migration 058) — polls de disponibilidad de
+ * Guardias de finde repository (migration 058) — polls de disponibilidad de
  * Slack, reacciones categorizadas, asignaciones reales del finde, quotas por
  * fecha y el mapa célula → canal de Slack.
  *
@@ -153,7 +153,7 @@ export async function getWeekendPoll(
   return row ? toPoll(row) : undefined
 }
 
-/** Polls recientes (más nuevos primero) — alimentará la vista /guaridas. */
+/** Polls recientes (más nuevos primero) — alimentará la vista /guardias. */
 export async function listWeekendPolls(limit = 20): Promise<WeekendPoll[]> {
   const rows = await query<WeekendPollRow>(
     "SELECT * FROM weekend_polls ORDER BY scanned_at DESC, message_ts DESC LIMIT ?",
@@ -287,7 +287,7 @@ export async function deleteWeekendAssignment(date: string, personId: string): P
   await mutate("DELETE FROM weekend_assignments WHERE date = ? AND person_id = ?", [date, personId])
 }
 
-/** Borra TODAS las asignaciones de una fecha — usado por el save de /guaridas (replace-all). */
+/** Borra TODAS las asignaciones de una fecha — usado por el save de /guardias (replace-all). */
 export async function deleteWeekendAssignmentsForDate(date: string): Promise<void> {
   await mutate("DELETE FROM weekend_assignments WHERE date = ?", [date])
 }
@@ -307,7 +307,7 @@ export async function getWeekendAssignmentsInRange(
 /**
  * Personas que trabajaron el finde ANTERIOR a referenceDate (sábado + domingo
  * previos, ISO). Es la fuente de verdad de los colores de sugerencia de
- * /guaridas. Rango vacío o fecha inválida → Set vacío (nunca lanza).
+ * /guardias. Rango vacío o fecha inválida → Set vacío (nunca lanza).
  */
 export async function getWorkedLastWeekend(referenceDate: string): Promise<Set<string>> {
   if (!isISODate(referenceDate)) return new Set()
@@ -382,7 +382,7 @@ export async function deleteWeekendChannel(celula: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Candidatos manuales (059) — guaridas sin Slack
+// Candidatos manuales (059) — guardias sin Slack
 // ---------------------------------------------------------------------------
 
 export async function addManualCandidate(

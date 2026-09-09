@@ -1,5 +1,5 @@
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
-import { GuaridasBoard, type GuaridasCandidate, type GuaridasCell } from "@/components/feature/guaridas/guaridas-board"
+import { GuardiasBoard, type GuardiasCandidate, type GuardiasCell } from "@/components/feature/guardias/guardias-board"
 import { PageHeader } from "@/components/layout/page-header"
 import { requireAuth } from "@/lib/auth-guard"
 import { getUserById, listUsersByRole } from "@/lib/db/repos/users"
@@ -48,7 +48,7 @@ function formatWeekendLabel(saturday: string, sunday: string): string {
   return `${capitalize(format(saturday))} · ${capitalize(format(sunday))}`
 }
 
-export default async function GuaridasPage({
+export default async function GuardiasPage({
   searchParams,
 }: {
   searchParams: Promise<{ celula?: string; sab?: string; dom?: string }>
@@ -74,7 +74,7 @@ export default async function GuaridasPage({
     orderedNames.push(user.celula)
   }
   orderedNames.sort((a, b) => a.localeCompare(b, "es"))
-  const celulas: GuaridasCell[] = orderedNames.map((celula) => ({
+  const celulas: GuardiasCell[] = orderedNames.map((celula) => ({
     celula,
     channelId: channelByCelula.get(celula) ?? "",
   }))
@@ -111,7 +111,7 @@ export default async function GuaridasPage({
   const sundayDate = pollSunday ?? params.dom ?? addDays(defaultSaturday, 1)
   const workedLastWeekend = await getWorkedLastWeekend(saturdayDate)
 
-  const candidates: GuaridasCandidate[] = []
+  const candidates: GuardiasCandidate[] = []
   const seenSlackUserIds = new Set<string>()
   // Círculo rojo puro (none sin otro día) excluido: no trabaja y no interesa.
   // Rojo + día ya viene resuelto como día con conflict = 1 y sí se muestra.
@@ -358,7 +358,7 @@ export default async function GuaridasPage({
           <form
             action={async (formData: FormData) => {
               "use server"
-              const { setWeekendChannelAction } = await import("@/lib/actions/guaridas")
+              const { setWeekendChannelAction } = await import("@/lib/actions/guardias")
               await setWeekendChannelAction(
                 String(formData.get("celula") ?? user.celula ?? ""),
                 String(formData.get("channelId") ?? ""),
@@ -367,11 +367,11 @@ export default async function GuaridasPage({
             className="flex flex-wrap items-end gap-3"
           >
             <div className="space-y-1.5">
-              <label htmlFor="guaridas-celula" className="block text-xs text-muted-foreground">
+              <label htmlFor="guardias-celula" className="block text-xs text-muted-foreground">
                 Célula
               </label>
               <input
-                id="guaridas-celula"
+                id="guardias-celula"
                 name="celula"
                 defaultValue={user.celula ?? ""}
                 required
@@ -379,11 +379,11 @@ export default async function GuaridasPage({
               />
             </div>
             <div className="min-w-0 flex-1 space-y-1.5">
-              <label htmlFor="guaridas-channel-id" className="block text-xs text-muted-foreground">
+              <label htmlFor="guardias-channel-id" className="block text-xs text-muted-foreground">
                 ID del canal
               </label>
               <input
-                id="guaridas-channel-id"
+                id="guardias-channel-id"
                 name="channelId"
                 placeholder="C0ABCDEF123"
                 required
@@ -399,7 +399,7 @@ export default async function GuaridasPage({
           </form>
         </AppleCard>
       ) : (
-        <GuaridasBoard
+        <GuardiasBoard
           celulas={celulas}
           selectedCelula={selectedCelula}
           poll={

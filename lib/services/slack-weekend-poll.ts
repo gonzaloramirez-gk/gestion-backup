@@ -1,5 +1,5 @@
 /**
- * Escaneo de encuestas de disponibilidad — "guaridas de finde" (migration 058).
+ * Escaneo de encuestas de disponibilidad — "guardias de finde" (migration 058).
  *
  * El SYNC AUTOMÁTICO corre de MIÉRCOLES a VIERNES, 2 veces por día
  * (~09:30 y ~16:30 ART); el ÚLTIMO es el viernes a las 10:00 ART y después
@@ -33,7 +33,7 @@
  * reemplaza las reacciones del mismo poll; con force=false los polls ya
  * guardados se saltean (0 llamadas extra a Slack).
  *
- * Este scan es LECTURA de datos (alimenta /guaridas, Fase B): NO se gatea
+ * Este scan es LECTURA de datos (alimenta /guardias, Fase B): NO se gatea
  * por el kill-switch de notificaciones, solo por la ventana horaria.
  */
 import { addDays, toArgDate, toArgHour, toArgWeekday } from "@/lib/domain/date"

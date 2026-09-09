@@ -10,7 +10,7 @@ import assert from "node:assert/strict"
 import { buildPusherAuth } from "@/lib/realtime/pusher-auth"
 
 const base = {
-  channel: "presence-guaridas-general",
+  channel: "presence-guardias-general",
   key: "test-key",
   secret: "test-secret",
   userId: "user-1",

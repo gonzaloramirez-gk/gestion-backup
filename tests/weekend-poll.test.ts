@@ -1,5 +1,5 @@
 /**
- * Guaridas de finde — scan de encuestas de disponibilidad de Slack
+ * Guardias de finde — scan de encuestas de disponibilidad de Slack
  * (lib/services/slack-weekend-poll.ts) + weekend/slack-links repos.
  *
  * Covers: poll detection (≥3 of the 4 legend emojis, most recent message

@@ -32,6 +32,16 @@ const nextConfig: NextConfig = {
       },
     ]
   },
+  // Compat una versión: /guaridas → /guardias (308 permanente). Cubre página
+  // y API (los tabs vivos con el bundle viejo siguen firmando por redirect;
+  // el auth acepta ambos canales durante una versión).
+  async redirects() {
+    return [
+      { source: "/guaridas", destination: "/guardias", permanent: true },
+      { source: "/guaridas/:path*", destination: "/guardias/:path*", permanent: true },
+      { source: "/api/guaridas/:path*", destination: "/api/guardias/:path*", permanent: true },
+    ]
+  },
 };
 
 export default nextConfig;

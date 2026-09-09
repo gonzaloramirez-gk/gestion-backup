@@ -1,11 +1,11 @@
 /**
- * Guaridas — cola VPS-only de sync de Slack (migration 062) + todas las
+ * Guardias — cola VPS-only de sync de Slack (migration 062) + todas las
  * células en config (listAllWeekendCelulas).
  *
  * Covers: unión users.celula + weekend_channels + manuales (ordenada, sin
  * duplicados), request scan idempotente, status pendiente, claim/complete,
  * post con payload, last scan desde polls, y regresión estática de que
- * lib/actions/guaridas.ts no llama a Slack (cero fetch desde Vercel).
+ * lib/actions/guardias.ts no llama a Slack (cero fetch desde Vercel).
  */
 import { beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
@@ -173,8 +173,8 @@ describe("cola weekend_sync_requests — Vercel encola, worker consume", () => {
 })
 
 describe("regresión: cero llamadas Slack desde actions de Vercel", () => {
-  it("lib/actions/guaridas.ts no importa ni llama al API de Slack", () => {
-    const source = readFileSync(join(process.cwd(), "lib", "actions", "guaridas.ts"), "utf8")
+  it("lib/actions/guardias.ts no importa ni llama al API de Slack", () => {
+    const source = readFileSync(join(process.cwd(), "lib", "actions", "guardias.ts"), "utf8")
     for (const banned of [
       "scanWeekendPolls",
       "postWeekendPollToSlack",

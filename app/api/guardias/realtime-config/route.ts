@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 /**
- * GET /api/guaridas/realtime-config — configuración de Soketi para el
+ * GET /api/guardias/realtime-config — configuración de Soketi para el
  * browser, RESUELTA EN RUNTIME (sin envs horneadas en el build): así
  * Dokploy cambia host/key sin re-buildear la imagen. Solo supervisor/PM.
  *

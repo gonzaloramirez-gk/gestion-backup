@@ -1506,6 +1506,8 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
     )
   }
   const { poolRows, poolSabCount, poolDomCount, otherGroup } = useMemo(() => {
+    const sabAssignedSet = new Set(sabKeys)
+    const domAssignedSet = new Set(domKeys)
     const filtered = candidates.filter(matchesPoolQuery)
     const both: GuaridasCandidate[] = []
     const sabOnly: GuaridasCandidate[] = []
@@ -1513,10 +1515,17 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
     const others: GuaridasCandidate[] = []
     for (const candidate of filtered) {
       const presence = poolPresence(candidate)
-      if (presence.sab && presence.dom) both.push(candidate)
-      else if (presence.sab) sabOnly.push(candidate)
-      else if (presence.dom) domOnly.push(candidate)
-      else others.push(candidate)
+      if (!presence.sab && !presence.dom) {
+        others.push(candidate)
+        continue
+      }
+      const key = keyForCandidate(candidate)
+      const sabAvailable = presence.sab && !sabAssignedSet.has(key)
+      const domAvailable = presence.dom && !domAssignedSet.has(key)
+      if (sabAvailable && domAvailable) both.push(candidate)
+      else if (sabAvailable) sabOnly.push(candidate)
+      else if (domAvailable) domOnly.push(candidate)
+      // Sin día disponible queda fuera del pool (ya asignado ese día).
     }
     const rows: PoolRow[] = []
     for (const candidate of both) rows.push({ sab: candidate, dom: candidate })
@@ -1531,7 +1540,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
       otherGroup: others,
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candidates, normalizedPoolQuery])
+  }, [candidates, normalizedPoolQuery, sabKeys, domKeys])
 
   const activeParsed = activeId ? parseDragId(activeId) : null
   const activeCandidate = activeParsed ? candidatesById.get(activeParsed.key) ?? null : null
@@ -2193,8 +2202,8 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
                       top: `calc(${peerCursor.yPct}% + 16px)`,
                     }}
                   >
-                    <span className="block max-w-44 truncate rounded-lg bg-zinc-900/75 px-2 py-1 text-xs font-medium text-white opacity-85 shadow-lg ring-1 ring-white/20">
-                      {drag.personName}
+                    <span className="flex min-h-11 min-w-0 max-w-56 items-center gap-2 overflow-hidden rounded-lg border border-zinc-200 bg-background px-4 py-2 text-[15px] leading-5 text-foreground shadow-md dark:border-zinc-800">
+                      <span className="min-w-0 flex-1 truncate">{drag.personName}</span>
                     </span>
                   </span>
                 )
@@ -2305,8 +2314,8 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
 
           <DragOverlay dropAnimation={null}>
             {activeCandidate ? (
-              <div className="flex items-center gap-2 rounded-lg border-0 bg-background px-3 py-1 text-[15px] opacity-95 shadow-lg">
-                <span className="truncate">{activeCandidate.displayName}</span>
+              <div className="flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border border-zinc-200 bg-background px-4 py-2 text-[15px] leading-5 text-foreground shadow-md dark:border-zinc-800">
+                <span className="min-w-0 flex-1 truncate">{activeCandidate.displayName}</span>
               </div>
             ) : null}
           </DragOverlay>

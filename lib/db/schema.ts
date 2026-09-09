@@ -612,3 +612,15 @@ export type SlackPersonLinkRow = {
   created_by: string | null
   created_at: string
 }
+
+/** Borrador persistido de guaridas (migration 061) — una fila por finde. */
+export type WeekendDraftRow = {
+  weekend_key: string
+  saturday_date: string
+  sunday_date: string
+  payload: string
+  updated_by: string | null
+  updated_by_name: string | null
+  updated_at: string
+  version: number
+}

@@ -41,18 +41,23 @@
  *    bottom "Configuración" section stays collapsed and compact (lower
  *    hierarchy): debounced quota inputs, manual add, unlinked link UI,
  *    poll-dates fix, per-celula channel list + channel form.
- *  - DnD flow: pool chip -> any Sab/Dom cell of any row (any linked person
- *    fits any cell, no role restriction); cell -> cell (day/row change),
- *    reorder within the same day (swap), cell -> pool to unassign.
- *    Unlinked (s:) chips cannot be dragged — they must be linked first.
+  *  - DnD flow: pool chip -> Sab/Dom cell of any row only on valid days
+  *    (day availability: saturday-only never drops on Sunday and vice versa;
+  *    both/supervisor preload fit both days); cell -> cell (day/row change),
+  *    reorder within the same day (swap), cell -> pool to unassign.
+  *    Unlinked (s:) chips cannot be dragged — they must be linked first.
  *    Overflow beyond quota is never capped (rows grow, quota badge marks full).
  *  - History: every pool/lineup chip has a ⋮ menu with "Ver historial"
  *    (on-demand fetch via getGuardHistoryAction, last 10 assignments)
  *    plus a green presence dot (worked last weekend).
- *  - Realtime (sala única en la VPS, ver use-guaridas-realtime): cursors +
- *    presencia + drafts efímeros en vivo; a Vercel solo carga inicial,
- *    realtime-config/auth y Guardar. Cero polling y cero escrituras
- *    automáticas: nada llega a Turso hasta Guardar.
+  *  - Realtime (sala única en la VPS, ver use-guaridas-realtime): cursors +
+  *    presencia + drafts en vivo con fusión por celda (el remoto se aplica
+  *    de inmediato salvo arrastre propio o conflicto real celda-vs-celda).
+  *    A Vercel solo viaja la carga inicial (RSC + borrador persistido),
+  *    realtime-config/auth y Guardar. Cero polling. Las asignaciones reales
+  *    solo llegan a Turso con Guardar; el borrador vive aparte en
+  *    weekend_drafts (debounce 3s) para sobrevivir a la recarga con la
+  *    insignia "Borrador de X sin guardar".
  *  - Copy rule: user-facing strings in neutral/professional Spanish;
  *    identifiers and comments stay in English.
  */
@@ -110,6 +115,8 @@ import {
   addGuaridasCandidateAction,
   removeGuaridasCandidateAction,
   getGuardHistoryAction,
+  saveWeekendDraftAction,
+  clearWeekendDraftAction,
 } from "@/lib/actions/guaridas"
 import { useGuardenRealtime, realtimeColorForId, realtimeDisplayName, type GuardDraft } from "./use-guaridas-realtime"
 
@@ -126,6 +133,19 @@ export type GuaridasCandidate = {
 }
 
 export type GuaridasCell = { celula: string; channelId: string }
+
+/** Borrador persistido en Turso (tabla weekend_drafts): sobrevive a la
+ *  recarga. Payload con el armado + quién/cuándo lo dejó sin guardar. */
+export type WeekendDraftSnapshot = {
+  sabKeys: string[]
+  domKeys: string[]
+  onDutyKeys: string[]
+  rows: LineupRow[]
+  updatedBy: string
+  updatedByName: string
+  updatedAt: string
+  version: number
+}
 
 export type GuaridasBoardProps = {
   celulas: GuaridasCell[]
@@ -153,6 +173,8 @@ export type GuaridasBoardProps = {
   manualPersonIds: string[]
   /** Aggregated view: owning celula per manual personId (remove targets it). */
   manualCelulaByPerson?: Record<string, string>
+  /** Borrador persistido más nuevo (si hay): se ofrece con insignia. */
+  initialDraft?: WeekendDraftSnapshot | null
 }
 
 const MANUAL_CHOICES = [
@@ -310,6 +332,29 @@ function poolPresence(candidate: GuaridasCandidate): { sab: boolean; dom: boolea
   if (candidate.choice === "sunday") return { sab: false, dom: true }
   if (candidate.isSupervisor) return { sab: true, dom: true }
   return { sab: false, dom: false }
+}
+
+/** Valid drop days for a real choice: saturday -> [sab], sunday -> [dom],
+ *  both -> [sab, dom], none/conflict + supervisor -> [sab, dom] (preloaded),
+ *  none/conflict without supervisor (Otros) -> [] (stays blocked). */
+function validDaysForCandidate(
+  candidate: GuaridasCandidate | undefined,
+  saturdayDate: string,
+  sundayDate: string,
+): string[] {
+  if (!candidate || candidate.personId === null) return []
+  if (candidate.choice === "saturday") return [saturdayDate]
+  if (candidate.choice === "sunday") return [sundayDate]
+  if (candidate.choice === "both") return [saturdayDate, sundayDate]
+  if (candidate.isSupervisor) return [saturdayDate, sundayDate]
+  return []
+}
+
+/** Neutral Spanish message when the target day is not allowed. */
+function availabilityMessage(validDays: string[], saturdayDate: string, sundayDate: string): string {
+  if (validDays.length === 1 && validDays[0] === saturdayDate) return "Solo anotado en sábado"
+  if (validDays.length === 1 && validDays[0] === sundayDate) return "Solo anotado en domingo"
+  return "Solo anotado sábado/domingo"
 }
 
 function formatHistoryDate(iso: string): string {
@@ -605,7 +650,12 @@ function PoolChip({
  *  extrapola el último vector para no congelar. Tras 4s sin señal el hook
  *  marca `fading` y acá se hace fade-out (nunca corte seco).
  *  Minimalista: flecha pequeña slate-800 con borde blanco + pastilla
- *  zinc-900/80 con acento sutil por usuario (nada de arcoíris). */
+ *  zinc-900/80 con acento sutil por usuario (nada de arcoíris).
+ *  El ghost de arrastre ajeno vive DENTRO del cursor (hijo absoluto con
+ *  offset 12,16): hereda la posición suavizada por rAF vía mutación directa
+ *  del DOM, sin re-renders de React ni transición CSS que pelee con el rAF.
+ *  El payload `client-dragging` (~80ms) solo aporta datos (nombre/validez);
+ *  la POSICIÓN visual sale siempre del cursor suavizado del par. */
 function SmoothRemoteCursor({
   xPct,
   yPct,
@@ -613,6 +663,8 @@ function SmoothRemoteCursor({
   accent,
   updatedAt,
   fading,
+  ghostName,
+  ghostInvalid,
 }: {
   xPct: number
   yPct: number
@@ -620,6 +672,10 @@ function SmoothRemoteCursor({
   accent: string
   updatedAt: number
   fading: boolean
+  /** Nombre del candidato arrastrado por este par (ghost anclado al cursor). */
+  ghostName?: string | null
+  /** El ghost cae en día no permitido (borde fiel en rojo). */
+  ghostInvalid?: boolean
 }) {
   const nodeRef = useRef<HTMLSpanElement | null>(null)
   const targetRef = useRef({ x: xPct, y: yPct })
@@ -700,6 +756,18 @@ function SmoothRemoteCursor({
         <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: accent }} />
         <span className="truncate">{name}</span>
       </span>
+      {ghostName ? (
+        <span className="absolute top-4 left-3 block max-w-56">
+          <span
+            className={cn(
+              "flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border bg-background px-4 py-2 text-[15px] leading-5 text-foreground shadow-md dark:border-zinc-800",
+              ghostInvalid === true ? "border-destructive/60 text-destructive" : "border-zinc-200",
+            )}
+          >
+            <span className="min-w-0 flex-1 truncate">{ghostName}</span>
+          </span>
+        </span>
+      ) : null}
     </span>
   )
 }
@@ -720,6 +788,7 @@ function AssignedRow({
   onRemove,
   pulsing,
   remoteOver,
+  remoteInvalid,
 }: {
   id: string
   personKey: string
@@ -734,6 +803,8 @@ function AssignedRow({
   pulsing?: boolean
   /** El par tiene su ghost sobre esta celda (espejo de arrastre ajeno). */
   remoteOver?: boolean
+  /** El ghost remoto cae en día no permitido (espejo inválido). */
+  remoteInvalid?: boolean
 }) {
   const locked = !isLinkedKey(personKey)
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -753,7 +824,8 @@ function AssignedRow({
         locked ? "opacity-55" : !isOnDuty && "hover:bg-muted/50",
         isDragging && "z-10 opacity-90 shadow-md",
         pulsing && "animate-pulse ring-2 ring-emerald-400/80",
-        remoteOver && "ring-2 ring-zinc-400/70",
+        remoteOver && !remoteInvalid && "ring-2 ring-zinc-400/70",
+        remoteOver && remoteInvalid && "ring-2 ring-destructive/70",
       )}
     >
       <button
@@ -831,32 +903,48 @@ function AssignedRow({
   )
 }
 
-/** Empty lineup cell — droppable target for pool chips and assigned cells. */
+/** Empty lineup cell — droppable target for pool chips and assigned cells.
+ *  Invalid days never show a valid highlight: hovering them renders a muted
+ *  invalid state and the drop bounces in onDragEnd. */
 function EmptyCell({
   dropId,
   highlight,
+  invalid,
   remoteOver,
+  remoteInvalid,
 }: {
   dropId: string
   highlight: boolean
+  /** Día no permitido para el arrastre actual (sin highlight válido). */
+  invalid?: boolean
   /** El par tiene su ghost sobre esta celda (espejo de arrastre ajeno). */
   remoteOver?: boolean
+  /** El ghost remoto cae en día no permitido. */
+  remoteInvalid?: boolean
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: dropId })
+  const showValid = highlight || (isOver && !invalid)
+  const showLocalInvalid = isOver && invalid === true
+  const showRemoteInvalid = remoteOver === true && remoteInvalid === true
+  const showRemote = remoteOver === true && !showRemoteInvalid
   return (
     <div
       ref={setNodeRef}
       className={cn(
         "flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-muted/40 px-4 py-2 text-sm shadow-[0_1px_2px_rgb(0_0_0/0.05),0_8px_20px_-12px_rgb(0_0_0/0.15)] transition-colors",
-        highlight || isOver
+        showValid
           ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-          : remoteOver
-            ? "bg-zinc-500/10 text-foreground ring-1 ring-zinc-400/60"
-            : "text-muted-foreground",
+          : showLocalInvalid || showRemoteInvalid
+            ? "bg-destructive/10 text-destructive ring-1 ring-destructive/40"
+            : showRemote
+              ? "bg-zinc-500/10 text-foreground ring-1 ring-zinc-400/60"
+              : "text-muted-foreground",
       )}
     >
       <GripVertical aria-hidden className="size-4 shrink-0 opacity-40" />
-      <span className="min-w-0 flex-1 truncate font-medium">{highlight || isOver ? "Soltá acá" : "Sin asignar"}</span>
+      <span className="min-w-0 flex-1 truncate font-medium">
+        {showValid ? "Soltá acá" : showLocalInvalid || showRemoteInvalid ? "No disponible" : "Sin asignar"}
+      </span>
     </div>
   )
 }
@@ -882,6 +970,7 @@ function WeekendGrid({
   onToggleOnDuty,
   pulseKeys,
   remoteOverId,
+  remoteOverInvalid,
 }: {
   saturdayDate: string
   sundayDate: string
@@ -902,6 +991,8 @@ function WeekendGrid({
   pulseKeys?: Set<string>
   /** Id del droppable donde el par tiene su ghost (espejo de arrastre ajeno). */
   remoteOverId?: string | null
+  /** El ghost remoto cae en día no permitido (espejo inválido). */
+  remoteOverInvalid?: boolean
 }) {
   const sabCount = rows.filter((row) => row.sab !== null).length
   const domCount = rows.filter((row) => row.dom !== null).length
@@ -928,9 +1019,11 @@ function WeekendGrid({
   function renderCell(date: string, key: string | null, rowIndex: number, highlight: "idle" | "valid" | "invalid") {
     if (key) {
       const candidate = candidatesById.get(key)
+      const slotId = slotDragId(date, key)
+      const isRemoteOver = remoteOverId === slotId
       return (
         <AssignedRow
-          id={slotDragId(date, key)}
+          id={slotId}
           personKey={key}
           name={cellName(key)}
           workedLastWeekend={candidate?.workedLastWeekend ?? false}
@@ -940,15 +1033,20 @@ function WeekendGrid({
           onToggleOnDuty={() => onToggleOnDuty(date, key)}
           onRemove={() => onRemoveCell(date, key)}
           pulsing={pulseKeys?.has(key) === true}
-          remoteOver={remoteOverId === slotDragId(date, key)}
+          remoteOver={isRemoteOver}
+          remoteInvalid={isRemoteOver && remoteOverInvalid === true}
         />
       )
     }
+    const cellId = cellDropId(date, rowIndex)
+    const isCellRemoteOver = remoteOverId === cellId
     return (
       <EmptyCell
-        dropId={cellDropId(date, rowIndex)}
+        dropId={cellId}
         highlight={highlight === "valid"}
-        remoteOver={remoteOverId === cellDropId(date, rowIndex)}
+        invalid={highlight === "invalid"}
+        remoteOver={isCellRemoteOver}
+        remoteInvalid={isCellRemoteOver && remoteOverInvalid === true}
       />
     )
   }
@@ -1002,39 +1100,55 @@ function WeekendGrid({
                 ref={setSabFooterRef}
                 className={cn(
                   "py-1 text-center text-[11px] transition-colors",
-                  isSabFooterOver
+                  isSabFooterOver && highlightSab !== "invalid"
                     ? "font-medium text-emerald-700 dark:text-emerald-300"
-                    : remoteOverId === columnDropId(saturdayDate)
-                      ? "font-medium text-zinc-500 dark:text-zinc-400"
-                      : "text-muted-foreground",
+                    : isSabFooterOver && highlightSab === "invalid"
+                      ? "font-medium text-destructive"
+                      : remoteOverId === columnDropId(saturdayDate) && remoteOverInvalid === true
+                        ? "font-medium text-destructive"
+                        : remoteOverId === columnDropId(saturdayDate)
+                          ? "font-medium text-zinc-500 dark:text-zinc-400"
+                          : "text-muted-foreground",
                 )}
               >
-                {isSabFooterOver
-                  ? "Soltá para agregar fila"
-                  : remoteOverId === columnDropId(saturdayDate)
-                    ? "Soltará acá (remoto)"
-                    : sabFull
-                      ? "Cupo completo · se conserva el exceso"
-                      : "Arrastrá acá para agregar fila"}
+                {isSabFooterOver && highlightSab === "invalid"
+                  ? "No disponible"
+                  : isSabFooterOver
+                    ? "Soltá para agregar fila"
+                    : remoteOverId === columnDropId(saturdayDate) && remoteOverInvalid === true
+                      ? "No disponible (remoto)"
+                      : remoteOverId === columnDropId(saturdayDate)
+                        ? "Soltará acá (remoto)"
+                        : sabFull
+                          ? "Cupo completo · se conserva el exceso"
+                          : "Arrastrá acá para agregar fila"}
               </div>
               <div
                 ref={setDomFooterRef}
                 className={cn(
                   "py-1 text-center text-[11px] transition-colors",
-                  isDomFooterOver
+                  isDomFooterOver && highlightDom !== "invalid"
                     ? "font-medium text-emerald-700 dark:text-emerald-300"
-                    : remoteOverId === columnDropId(sundayDate)
-                      ? "font-medium text-zinc-500 dark:text-zinc-400"
-                      : "text-muted-foreground",
+                    : isDomFooterOver && highlightDom === "invalid"
+                      ? "font-medium text-destructive"
+                      : remoteOverId === columnDropId(sundayDate) && remoteOverInvalid === true
+                        ? "font-medium text-destructive"
+                        : remoteOverId === columnDropId(sundayDate)
+                          ? "font-medium text-zinc-500 dark:text-zinc-400"
+                          : "text-muted-foreground",
                 )}
               >
-                {isDomFooterOver
-                  ? "Soltá para agregar fila"
-                  : remoteOverId === columnDropId(sundayDate)
-                    ? "Soltará acá (remoto)"
-                    : domFull
-                      ? "Cupo completo · se conserva el exceso"
-                      : "Arrastrá acá para agregar fila"}
+                {isDomFooterOver && highlightDom === "invalid"
+                  ? "No disponible"
+                  : isDomFooterOver
+                    ? "Soltá para agregar fila"
+                    : remoteOverId === columnDropId(sundayDate) && remoteOverInvalid === true
+                      ? "No disponible (remoto)"
+                      : remoteOverId === columnDropId(sundayDate)
+                        ? "Soltará acá (remoto)"
+                        : domFull
+                          ? "Cupo completo · se conserva el exceso"
+                          : "Arrastrá acá para agregar fila"}
               </div>
             </div>
           </div>
@@ -1285,9 +1399,44 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
   })
 
   const isDragging = activeId !== null
-  /** Draft remoto en espera: llegó durante un drag o con ediciones propias
-   *  sin guardar — se aplica solo con "Aplicar", nunca se pisa solo. */
+  /** Conflicto real celda-vs-celda: el remoto tocó las mismas personas que
+   *  yo edité desde el baseline. Solo acá se muestra el banner "Aplicar";
+   *  el resto se fusiona solo por celdas (vivo sin interrupciones). */
   const [pendingRemote, setPendingRemote] = useState<GuardDraft | null>(null)
+  const [pendingMeta, setPendingMeta] = useState<{
+    conflicts: string[]
+    applied: number
+    total: number
+    version: number
+  } | null>(null)
+  /** Aviso transitorio "X de Y celdas aplicadas de [Nombre]". */
+  const [mergeNotice, setMergeNotice] = useState<{
+    applied: number
+    total: number
+    actorName: string
+  } | null>(null)
+  /** Baseline confirmado (último Guardar): el dirty booleano sigue para el
+   *  botón, pero el vivo compara por celdas tocadas desde acá. */
+  const baselineRef = useRef<{
+    sab: Set<string>
+    dom: Set<string>
+    duty: Set<string>
+  } | null>(null)
+  /** Versión remota más alta ya aplicada/fusionada (avance monotónico). */
+  const appliedVersionRef = useRef(0)
+  /** Borrador persistido (Turso) ofrecido al montar con insignia. */
+  const [initialDraftBanner, setInitialDraftBanner] = useState<WeekendDraftSnapshot | null>(
+    () => props.initialDraft ?? null,
+  )
+  /** Borrador descartado localmente (no se vuelve a ofrecer en la sesión). */
+  const dismissedDraftAtRef = useRef<string | null>(null)
+  const draftPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastPersistedSigRef = useRef<string | null>(null)
+  useEffect(() => {
+    return () => {
+      if (draftPersistTimerRef.current) clearTimeout(draftPersistTimerRef.current)
+    }
+  }, [])
   /** Pulso breve del fantasma de arrastre ajeno (claves que cambiaron). */
   const [pulseKeys, setPulseKeys] = useState<Set<string>>(new Set())
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -1360,15 +1509,181 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
     [rows],
   )
 
+  /** Día permitido según la encuesta real (day-guard compartido). */
+  function isAllowedKey(key: string | null, date: string): boolean {
+    if (key === null) return true
+    const candidate = candidatesById.get(key)
+    // Clave desconocida: sin datos para validar, se conserva.
+    if (!candidate) return true
+    return validDaysForCandidate(candidate, saturdayDate, sundayDate).includes(date)
+  }
+
+  /** Conjuntos remotos limpios (day-guard aplicado). */
+  function cleanRemoteSets(draft: GuardDraft): {
+    sab: Set<string>
+    dom: Set<string>
+    duty: Set<string>
+  } {
+    const sab = new Set(
+      (Array.isArray(draft.sabKeys) ? draft.sabKeys : []).filter(
+        (key): key is string => typeof key === "string" && isAllowedKey(key, saturdayDate),
+      ),
+    )
+    const dom = new Set(
+      (Array.isArray(draft.domKeys) ? draft.domKeys : []).filter(
+        (key): key is string => typeof key === "string" && isAllowedKey(key, sundayDate),
+      ),
+    )
+    const duty = new Set(
+      (Array.isArray(draft.onDutyKeys) ? draft.onDutyKeys : []).filter(
+        (key): key is string => typeof key === "string",
+      ),
+    )
+    return { sab, dom, duty }
+  }
+
+  /** Baseline confirmado (último Guardar). Vive en ref para no re-renderizar;
+   *  se actualiza con las props incluso con ediciones propias (el vivo
+   *  compara contra el Guardar, no contra el boolean dirty). */
+  function getBaseline(): { sab: Set<string>; dom: Set<string>; duty: Set<string> } {
+    const current = baselineRef.current
+    if (current) return current
+    return {
+      sab: new Set(props.initialAssignments.saturday),
+      dom: new Set(props.initialAssignments.sunday),
+      duty: new Set([
+        ...(props.initialOnDuty?.saturday ?? []).map((key) => onDutyId(saturdayDate, key)),
+        ...(props.initialOnDuty?.sunday ?? []).map((key) => onDutyId(sundayDate, key)),
+      ]),
+    }
+  }
+
+  /** Personas tocadas por un diff de conjuntos (para el banner de conflicto).
+   *  Duty viene como `fecha|clave`: se recorta a la clave de persona. */
+  function touchedPersons(args: {
+    baseSab: Set<string>
+    baseDom: Set<string>
+    baseDuty: Set<string>
+    nextSab: Set<string>
+    nextDom: Set<string>
+    nextDuty: Set<string>
+  }): Set<string> {
+    const out = new Set<string>()
+    const collect = (base: Set<string>, next: Set<string>, isDuty: boolean) => {
+      for (const key of next) {
+        if (!base.has(key)) out.add(isDuty ? (key.split("|")[1] ?? key) : key)
+      }
+      for (const key of base) {
+        if (!next.has(key)) out.add(isDuty ? (key.split("|")[1] ?? key) : key)
+      }
+    }
+    collect(args.baseSab, args.nextSab, false)
+    collect(args.baseDom, args.nextDom, false)
+    collect(args.baseDuty, args.nextDuty, true)
+    return out
+  }
+
+  /** Fusión por celda: aplica celdas remotas que el local no tocó desde el
+   *  baseline y conserva las locales tocadas. Devuelve conteo aplicado/total
+   *  y las personas en conflicto real (tocadas por ambos lados). */
+  function mergeRemoteSets(args: {
+    base: { sab: Set<string>; dom: Set<string>; duty: Set<string> }
+    localSab: Set<string>
+    localDom: Set<string>
+    localDuty: Set<string>
+    remoteSab: Set<string>
+    remoteDom: Set<string>
+    remoteDuty: Set<string>
+  }): {
+    mergedSab: Set<string>
+    mergedDom: Set<string>
+    mergedDuty: Set<string>
+    applied: number
+    total: number
+    conflicts: string[]
+  } {
+    const { base, localSab, localDom, localDuty, remoteSab, remoteDom, remoteDuty } = args
+    const localAddedSab = new Set([...localSab].filter((key) => !base.sab.has(key)))
+    const localRemovedSab = new Set([...base.sab].filter((key) => !localSab.has(key)))
+    const localAddedDom = new Set([...localDom].filter((key) => !base.dom.has(key)))
+    const localRemovedDom = new Set([...base.dom].filter((key) => !localDom.has(key)))
+    const localAddedDuty = new Set([...localDuty].filter((key) => !base.duty.has(key)))
+    const localRemovedDuty = new Set([...base.duty].filter((key) => !localDuty.has(key)))
+    const mergedSab = new Set(remoteSab)
+    for (const key of localRemovedSab) mergedSab.delete(key)
+    for (const key of localAddedSab) mergedSab.add(key)
+    const mergedDom = new Set(remoteDom)
+    for (const key of localRemovedDom) mergedDom.delete(key)
+    for (const key of localAddedDom) mergedDom.add(key)
+    const mergedDuty = new Set(remoteDuty)
+    for (const key of localRemovedDuty) mergedDuty.delete(key)
+    for (const key of localAddedDuty) mergedDuty.add(key)
+    // Cambios remotos vs baseline: cuántos sobreviven en el fusionado.
+    const remoteChanges: Array<{ present: boolean; key: string; day: "sab" | "dom" | "duty" }> = []
+    for (const key of remoteSab) {
+      if (!base.sab.has(key)) remoteChanges.push({ present: true, key, day: "sab" })
+    }
+    for (const key of base.sab) {
+      if (!remoteSab.has(key)) remoteChanges.push({ present: false, key, day: "sab" })
+    }
+    for (const key of remoteDom) {
+      if (!base.dom.has(key)) remoteChanges.push({ present: true, key, day: "dom" })
+    }
+    for (const key of base.dom) {
+      if (!remoteDom.has(key)) remoteChanges.push({ present: false, key, day: "dom" })
+    }
+    for (const key of remoteDuty) {
+      if (!base.duty.has(key)) remoteChanges.push({ present: true, key, day: "duty" })
+    }
+    for (const key of base.duty) {
+      if (!remoteDuty.has(key)) remoteChanges.push({ present: false, key, day: "duty" })
+    }
+    let applied = 0
+    for (const change of remoteChanges) {
+      const merged = change.day === "sab" ? mergedSab : change.day === "dom" ? mergedDom : mergedDuty
+      if (change.present ? merged.has(change.key) : !merged.has(change.key)) applied += 1
+    }
+    const localTouched = touchedPersons({
+      baseSab: base.sab,
+      baseDom: base.dom,
+      baseDuty: base.duty,
+      nextSab: localSab,
+      nextDom: localDom,
+      nextDuty: localDuty,
+    })
+    const remoteTouched = touchedPersons({
+      baseSab: base.sab,
+      baseDom: base.dom,
+      baseDuty: base.duty,
+      nextSab: remoteSab,
+      nextDom: remoteDom,
+      nextDuty: remoteDuty,
+    })
+    const conflicts = [...localTouched].filter((key) => remoteTouched.has(key)).sort()
+    return {
+      mergedSab,
+      mergedDom,
+      mergedDuty,
+      applied,
+      total: remoteChanges.length,
+      conflicts,
+    }
+  }
+
   /** Aplica un draft remoto sin marcar dirty (no son ediciones propias)
    *  y sin re-broadcastear (guard anti-eco por firma). Resalta 1s las
-   *  celdas que movió el par (fantasma de arrastre ajeno). */
+   *  celdas que movió el par (fantasma de arrastre ajeno).
+   *  Defensa de disponibilidad: ignora movimientos que violen el día
+   *  anotado (solo sábado no entra en domingo y viceversa). */
   function applyDraft(draft: GuardDraft) {
-    const cleanRows = (Array.isArray(draft.rows) ? draft.rows : [])
-      .map((row) => ({
-        sab: typeof row?.sab === "string" ? row.sab : null,
-        dom: typeof row?.dom === "string" ? row.dom : null,
-      }))
+    const cleanRows = (Array.isArray(draft.rows) ? draft.rows : []).map((row) => {
+      const sab = typeof row?.sab === "string" ? row.sab : null
+      const dom = typeof row?.dom === "string" ? row.dom : null
+      return {
+        sab: sab !== null && !isAllowedKey(sab, saturdayDate) ? null : sab,
+        dom: dom !== null && !isAllowedKey(dom, sundayDate) ? null : dom,
+      }
+    })
     const nextDuty = new Set(
       (Array.isArray(draft.onDutyKeys) ? draft.onDutyKeys : []).filter(
         (key): key is string => typeof key === "string",
@@ -1377,29 +1692,102 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
     const nextRows =
       cleanRows.length > 0
         ? normalizeRows(cleanRows)
-        : buildInitialRows(draft.sabKeys ?? [], draft.domKeys ?? [], quotaSab, quotaDom)
+        : buildInitialRows(
+            [...cleanRemoteSets(draft).sab],
+            [...cleanRemoteSets(draft).dom],
+            quotaSab,
+            quotaDom,
+          )
+    flashRemoteCells(diffLineupKeys(rows, nextRows))
+    applyingRemoteRef.current = true
+    lastAppliedSigRef.current = draftSig(nextRows, nextDuty)
+    appliedVersionRef.current = Math.max(appliedVersionRef.current, Number(draft.version) || 0)
+    setRows(nextRows)
+    setOnDutyKeys(nextDuty)
+  }
+
+  /** Aplica el fusionado por celdas (preserva day-guard y orden
+   *  determinista): el vivo se ve sin pisar ediciones propias. */
+  function applyMerged(args: {
+    mergedSab: string[]
+    mergedDom: string[]
+    mergedDuty: Set<string>
+    version: number
+  }) {
+    const allowedSab = args.mergedSab.filter((key) => isAllowedKey(key, saturdayDate)).sort()
+    const allowedDom = args.mergedDom.filter((key) => isAllowedKey(key, sundayDate)).sort()
+    const nextRows = buildInitialRows(allowedSab, allowedDom, quotaSab, quotaDom)
+    flashRemoteCells(diffLineupKeys(rows, nextRows))
+    applyingRemoteRef.current = true
+    lastAppliedSigRef.current = draftSig(nextRows, args.mergedDuty)
+    appliedVersionRef.current = Math.max(appliedVersionRef.current, Number(args.version) || 0)
+    setRows(nextRows)
+    setOnDutyKeys(new Set(args.mergedDuty))
+  }
+
+  function applyPendingRemote() {
+    if (!pendingRemote) return
+    // Forzar remoto: pisa el fusionado con el estado del par (el usuario lo
+    // pidió desde el banner de conflicto real).
+    applyDraft(pendingRemote)
+    setPendingRemote(null)
+    setPendingMeta(null)
+    realtime.clearRemoteDraft()
+  }
+
+  /** Borrador persistido: lo aplica como fusión local (day-guard incluido)
+   *  sin marcar como propio más allá del dirty ya existente. */
+  function applyInitialDraft() {
+    if (!initialDraftBanner) return
+    const snapshot = initialDraftBanner
+    const cleanRows = (Array.isArray(snapshot.rows) ? snapshot.rows : []).map((row) => {
+      const sab = typeof row?.sab === "string" ? row.sab : null
+      const dom = typeof row?.dom === "string" ? row.dom : null
+      return {
+        sab: sab !== null && !isAllowedKey(sab, saturdayDate) ? null : sab,
+        dom: dom !== null && !isAllowedKey(dom, sundayDate) ? null : dom,
+      }
+    })
+    const nextDuty = new Set(
+      (Array.isArray(snapshot.onDutyKeys) ? snapshot.onDutyKeys : []).filter(
+        (key): key is string => typeof key === "string",
+      ),
+    )
+    const nextRows =
+      cleanRows.length > 0
+        ? normalizeRows(cleanRows)
+        : buildInitialRows(
+            (snapshot.sabKeys ?? []).filter((key) => isAllowedKey(key, saturdayDate)),
+            (snapshot.domKeys ?? []).filter((key) => isAllowedKey(key, sundayDate)),
+            quotaSab,
+            quotaDom,
+          )
     flashRemoteCells(diffLineupKeys(rows, nextRows))
     applyingRemoteRef.current = true
     lastAppliedSigRef.current = draftSig(nextRows, nextDuty)
     setRows(nextRows)
     setOnDutyKeys(nextDuty)
+    setDirty(true)
+    setInitialDraftBanner(null)
   }
 
-  function applyPendingRemote() {
-    if (!pendingRemote) return
-    applyDraft(pendingRemote)
-    setPendingRemote(null)
-    realtime.clearRemoteDraft()
+  function dismissInitialDraft() {
+    // Solo oculta en esta sesión: el borrador ajeno sigue en Turso para su
+    // autor (no se borra lo de otro super). El próximo Guardar lo limpia.
+    if (initialDraftBanner) dismissedDraftAtRef.current = initialDraftBanner.updatedAt
+    setInitialDraftBanner(null)
   }
 
   // Edición local en vivo → draft efímero a la VPS (debounce 200ms en el
-  // hook). Nunca persiste: solo lo ven los pares en la sala única.
+  // hook) + borrador persistido en Turso (debounce largo 3s, solo tabla
+  // weekend_drafts: las asignaciones reales siguen solo con Guardar).
   // Incluye si sigo arrastrando para el fantasma ajeno ("X está moviendo…").
   useEffect(() => {
     const sig = draftSig(rows, onDutyKeys)
     if (!didInitDraftRef.current) {
       didInitDraftRef.current = true
       lastSentSigRef.current = sig
+      lastPersistedSigRef.current = sig
       return
     }
     if (realtime.status !== "live") return
@@ -1414,40 +1802,214 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, onDutyKeys, realtime.status, realtime.broadcastDraft])
 
-  // Draft remoto: si no arrastro y no tengo cambios propios, aplico y
-  // muestro "Editando X en vivo"; si no, encolo como pendiente con
-  // "Hay cambios de X — Aplicar" sin pisar nada.
+  // Respaldo en Turso del borrador (sobrevive a la recarga): debounce 3s
+  // sobre ediciones propias. No revalida ni refresca; al montar se ofrece
+  // con "Borrador de X sin guardar". Se limpia con el Guardar.
+  useEffect(() => {
+    if (!dirty || isDragging) return
+    const sig = draftSig(rows, onDutyKeys)
+    if (sig === lastPersistedSigRef.current) return
+    if (draftPersistTimerRef.current) clearTimeout(draftPersistTimerRef.current)
+    draftPersistTimerRef.current = setTimeout(() => {
+      draftPersistTimerRef.current = null
+      lastPersistedSigRef.current = sig
+      void (async () => {
+        try {
+          await saveWeekendDraftAction({
+            weekendKey: `${saturdayDate}|${sundayDate}`,
+            saturdayDate,
+            sundayDate,
+            sabKeys,
+            domKeys,
+            onDutyKeys: [...onDutyKeys],
+            rows,
+          })
+        } catch {
+          // Sin tabla/red el vivo efímero sigue funcionando.
+        }
+      })()
+    }, 3000)
+    return () => {
+      if (draftPersistTimerRef.current) clearTimeout(draftPersistTimerRef.current)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, onDutyKeys, dirty, isDragging, saturdayDate, sundayDate])
+
+  // Draft remoto con fusión por celda + avance monotónico:
+  // - Anti-eco: ignora el propio actor (nunca vuelve como remoto).
+  // - Versión: solo avanza (remote.version > aplicada y > pendiente).
+  // - Arrastrando yo: encola para no romper el DnD activo.
+  // - Limpio vs baseline: aplica directo ("Editando X en vivo").
+  // - Con ediciones propias: fusiona (aplica lo no tocado, conserva lo
+  //   local) y solo muestra banner ante conflicto real celda-vs-celda.
   const incomingDraft = realtime.remoteDraft
   useEffect(() => {
     if (!incomingDraft || realtime.status !== "live") return
+    // Anti-eco: el propio broadcast nunca vuelve como remoto ni marca dirty.
     if (incomingDraft.actor === viewer.id) {
       realtime.clearRemoteDraft()
       return
     }
-    if (isDragging || dirty) {
-      // Sincroniza el socket externo (VPS) con el estado: encola sin pisar.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setPendingRemote(incomingDraft)
+    const version = Number(incomingDraft.version) || 0
+    if (version <= appliedVersionRef.current) {
+      realtime.clearRemoteDraft()
       return
     }
-    applyDraft(incomingDraft)
+    if (pendingRemote && version <= Number(pendingRemote.version || 0)) {
+      realtime.clearRemoteDraft()
+      return
+    }
+    if (isDragging) {
+      // Sincroniza el socket externo (VPS) con el estado: encola sin pisar
+      // el arrastre activo; al soltar converge solo.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setPendingRemote(incomingDraft)
+      setPendingMeta(null)
+      realtime.clearRemoteDraft()
+      return
+    }
+    const base = getBaseline()
+    const localSab = new Set(sabKeys)
+    const localDom = new Set(domKeys)
+    const localDuty = new Set(onDutyKeys)
+    const localTouched = touchedPersons({
+      baseSab: base.sab,
+      baseDom: base.dom,
+      baseDuty: base.duty,
+      nextSab: localSab,
+      nextDom: localDom,
+      nextDuty: localDuty,
+    })
+    if (localTouched.size === 0) {
+      applyDraft(incomingDraft)
+      setPendingRemote(null)
+      setPendingMeta(null)
+      realtime.clearRemoteDraft()
+      return
+    }
+    const remote = cleanRemoteSets(incomingDraft)
+    const merged = mergeRemoteSets({
+      base,
+      localSab,
+      localDom,
+      localDuty,
+      remoteSab: remote.sab,
+      remoteDom: remote.dom,
+      remoteDuty: remote.duty,
+    })
+    applyMerged({
+      mergedSab: [...merged.mergedSab],
+      mergedDom: [...merged.mergedDom],
+      mergedDuty: merged.mergedDuty,
+      version,
+    })
+    setMergeNotice({
+      applied: merged.applied,
+      total: merged.total,
+      actorName: incomingDraft.actorName,
+    })
+    if (merged.conflicts.length > 0) {
+      // Conflicto real: se fusionó lo no tocado; el banner ofrece forzar.
+      setPendingRemote(incomingDraft)
+      setPendingMeta({
+        conflicts: merged.conflicts,
+        applied: merged.applied,
+        total: merged.total,
+        version,
+      })
+    } else {
+      setPendingRemote((current) =>
+        current && version <= Number(current.version || 0) ? current : null,
+      )
+      setPendingMeta(null)
+    }
     realtime.clearRemoteDraft()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [incomingDraft, realtime.status, isDragging, dirty])
+  }, [incomingDraft, realtime.status, isDragging, sabKeys, domKeys, onDutyKeys])
 
-  // Terminó el drag sin editar: el pendiente converge solo.
+  // Terminó el drag: el pendiente de arrastre converge solo con fusión
+  // (nunca pisa ediciones propias: si hay toques locales, fusiona).
   useEffect(() => {
-    if (isDragging || dirty || !pendingRemote) return
-    // Sincroniza el socket externo (VPS) con el estado al soltar.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    applyDraft(pendingRemote)
-    setPendingRemote(null)
+    if (isDragging || !pendingRemote || pendingMeta) return
+    const base = getBaseline()
+    const localSab = new Set(sabKeys)
+    const localDom = new Set(domKeys)
+    const localDuty = new Set(onDutyKeys)
+    const localTouched = touchedPersons({
+      baseSab: base.sab,
+      baseDom: base.dom,
+      baseDuty: base.duty,
+      nextSab: localSab,
+      nextDom: localDom,
+      nextDuty: localDuty,
+    })
+    if (localTouched.size === 0) {
+      // Sincroniza el socket externo (VPS) con el estado al soltar.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      applyDraft(pendingRemote)
+      setPendingRemote(null)
+      realtime.clearRemoteDraft()
+      return
+    }
+    const remote = cleanRemoteSets(pendingRemote)
+    const merged = mergeRemoteSets({
+      base,
+      localSab,
+      localDom,
+      localDuty,
+      remoteSab: remote.sab,
+      remoteDom: remote.dom,
+      remoteDuty: remote.duty,
+    })
+    applyMerged({
+      mergedSab: [...merged.mergedSab],
+      mergedDom: [...merged.mergedDom],
+      mergedDuty: merged.mergedDuty,
+      version: Number(pendingRemote.version) || 0,
+    })
+    setMergeNotice({
+      applied: merged.applied,
+      total: merged.total,
+      actorName: pendingRemote.actorName,
+    })
+    if (merged.conflicts.length > 0) {
+      setPendingMeta({
+        conflicts: merged.conflicts,
+        applied: merged.applied,
+        total: merged.total,
+        version: Number(pendingRemote.version) || 0,
+      })
+    } else {
+      setPendingRemote(null)
+      setPendingMeta(null)
+    }
     realtime.clearRemoteDraft()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isDragging, dirty, pendingRemote])
+  }, [isDragging, pendingRemote, pendingMeta, sabKeys, domKeys, onDutyKeys])
 
-  // Otro supervisor guardó (ya persistido): limpio el pendiente si la
-  // versión base lo cubre, aviso en español y refresco una sola vez.
+  // Baseline confirmado: sigue al último Guardar (props) incluso con
+  // ediciones propias. El vivo compara celdas contra esto, no contra dirty.
+  useEffect(() => {
+    baselineRef.current = {
+      sab: new Set(props.initialAssignments.saturday),
+      dom: new Set(props.initialAssignments.sunday),
+      duty: new Set([
+        ...(props.initialOnDuty?.saturday ?? []).map((key) => onDutyId(saturdayDate, key)),
+        ...(props.initialOnDuty?.sunday ?? []).map((key) => onDutyId(sundayDate, key)),
+      ]),
+    };
+  }, [props.initialAssignments, props.initialOnDuty, saturdayDate, sundayDate]);
+
+  // Aviso transitorio de fusión: se limpia solo (nunca banner permanente).
+  useEffect(() => {
+    if (!mergeNotice) return
+    const timer = setTimeout(() => setMergeNotice(null), 6000)
+    return () => clearTimeout(timer)
+  }, [mergeNotice])
+
+  // Otro supervisor guardó (ya persistido): avanza la versión monotónica,
+  // limpia el pendiente si la base lo cubre, avisa y refresca una sola vez.
+  // Todos convergen al Guardar: el borrador efímero se vuelve innecesario.
   const incomingSaved = realtime.remoteSaved
   useEffect(() => {
     if (!incomingSaved) return
@@ -1456,22 +2018,55 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
       return
     }
     realtime.clearRemoteSaved()
+    appliedVersionRef.current = Math.max(appliedVersionRef.current, Number(incomingSaved.version) || 0)
     // Sincroniza el aviso externo de Guardar con el estado local.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setPendingRemote((current) =>
       current && current.version <= incomingSaved.version ? null : current,
     )
+    setPendingMeta((current) =>
+      current && current.version <= incomingSaved.version ? null : current,
+    )
+    setMergeNotice(null)
     toast.success(`${incomingSaved.byName} guardó el armado — tablero actualizado`)
     router.refresh()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incomingSaved])
 
-  // Converge con el servidor cuando estoy limpio: si otro guardó contenido
-  // distinto al mío, reconstruyo desde las props frescas (sin pisar
-  // ediciones propias ni drags activos). Solo por conjuntos: conserva el
-  // orden local si el contenido coincide (sin saltos tras Guardar).
+  // Insignia del borrador persistido: sigue a las props salvo descarte local
+  // en la sesión. Tras un Guardar ajeno el refresh trae null y se oculta.
   useEffect(() => {
-    if (dirty || isDragging) return
+    const snapshot = props.initialDraft ?? null
+    if (!snapshot) {
+      // Sincroniza la insignia externa (Turso) con el estado local.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setInitialDraftBanner(null)
+      return
+    }
+    if (dismissedDraftAtRef.current === snapshot.updatedAt) return
+    setInitialDraftBanner((current) =>
+      current && current.updatedAt === snapshot.updatedAt ? current : snapshot,
+    )
+  }, [props.initialDraft])
+
+  // Converge con el servidor cuando estoy limpio por celdas (no por dirty
+  // booleano): un cambio de cupo propio no bloquea el vivo de asignaciones.
+  // Si otro guardó contenido distinto al mío, reconstruyo desde las props
+  // frescas (sin pisar toques locales ni drags activos). Solo por conjuntos.
+  useEffect(() => {
+    if (isDragging) return
+    const base = getBaseline()
+    const localTouched = touchedPersons({
+      baseSab: base.sab,
+      baseDom: base.dom,
+      baseDuty: base.duty,
+      nextSab: new Set(sabKeys),
+      nextDom: new Set(domKeys),
+      nextDuty: new Set(onDutyKeys),
+    })
+    // Con toques locales de asignación no se pisa: el vivo ya fusionó.
+    // Sin toques (solo cupo u otro ajuste no asignado) sí se converge.
+    if (localTouched.size > 0) return
     const nextRows = buildInitialRows(
       props.initialAssignments.saturday,
       props.initialAssignments.sunday,
@@ -1492,7 +2087,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
     setQuotaSab(props.quotas.saturday)
     setQuotaDom(props.quotas.sunday)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.initialAssignments, props.initialOnDuty, props.quotas, dirty, isDragging])
+  }, [props.initialAssignments, props.initialOnDuty, props.quotas, isDragging, sabKeys, domKeys, onDutyKeys])
 
   const unlinked = candidates.filter((candidate) => candidate.personId === null)
   const [linkChoice, setLinkChoice] = useState<Record<string, string>>({})
@@ -1544,14 +2139,12 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
 
   const activeParsed = activeId ? parseDragId(activeId) : null
   const activeCandidate = activeParsed ? candidatesById.get(activeParsed.key) ?? null : null
-  /** Any linked person fits any cell — no role or day_choice restriction. */
-  const activeValidDays: string[] = (() => {
-    if (!activeParsed) return []
-    if (activeParsed.kind === "slot") return [saturdayDate, sundayDate]
-    const candidate = candidatesById.get(activeParsed.key)
-    if (!candidate || candidate.personId === null) return []
-    return [saturdayDate, sundayDate]
-  })()
+  /** Días válidos según el día anotado real: pool y celda respetan la
+   *  disponibilidad (sábado solo no entra en domingo y viceversa). */
+  function validDaysForKey(key: string): string[] {
+    return validDaysForCandidate(candidatesById.get(key), saturdayDate, sundayDate)
+  }
+  const activeValidDays: string[] = activeParsed ? validDaysForKey(activeParsed.key) : []
   const draggingAssigned = activeParsed?.kind === "slot"
 
   function cellOf(date: string, row: LineupRow): string | null {
@@ -1664,6 +2257,13 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
     if (!active) return
     const over = parseOverId(overRaw)
     if (!over) return
+    const activeValid = validDaysForKey(active.key)
+    function blocksDate(date: string): boolean {
+      return !activeValid.includes(date)
+    }
+    function toastBlocked(): void {
+      toast.error(availabilityMessage(activeValid, saturdayDate, sundayDate))
+    }
 
     if (active.kind === "pool") {
       if (!isLinkedKey(active.key)) {
@@ -1675,6 +2275,10 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
         if (over.date !== saturdayDate && over.date !== sundayDate) return
         const already = rows.some((row) => cellOf(over.date, row) === active.key)
         if (already) return
+        if (blocksDate(over.date)) {
+          toastBlocked()
+          return
+        }
         setRows((current) => normalizeRows([...current, withCell(over.date, { sab: null, dom: null }, active.key)]))
         setDirty(true)
         return
@@ -1684,6 +2288,10 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
         if (over.index < 0 || over.index >= rows.length) return
         const already = rows.some((row) => cellOf(over.date, row) === active.key)
         if (already) return
+        if (blocksDate(over.date)) {
+          toastBlocked()
+          return
+        }
         const targetRow = rows[over.index]
         if (!targetRow) return
         if (cellOf(over.date, targetRow) !== null) return
@@ -1698,6 +2306,10 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
         if (over.date !== saturdayDate && over.date !== sundayDate) return
         const already = rows.some((row) => cellOf(over.date, row) === active.key)
         if (already) return
+        if (blocksDate(over.date)) {
+          toastBlocked()
+          return
+        }
         const targetIndex = rows.findIndex((row) => cellOf(over.date, row) === over.key)
         if (targetIndex === -1) return
         setRows((current) => {
@@ -1722,6 +2334,10 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
     if (over.kind === "column") {
       if (over.date !== saturdayDate && over.date !== sundayDate) return
       if (over.date === active.date) {
+        if (blocksDate(over.date)) {
+          toastBlocked()
+          return
+        }
         // Soltado en el pie de la misma columna: mueve al final.
         setRows((current) => {
           const cleared = current.map((row, index) =>
@@ -1739,6 +2355,10 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
           normalizeRows(current.map((row, index) => (index === sourceIndex ? withCell(active.date, row, null) : row))),
         )
         setDirty(true)
+        return
+      }
+      if (blocksDate(over.date)) {
+        toastBlocked()
         return
       }
       setRows((current) => {
@@ -1760,6 +2380,13 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
       if (over.date !== active.date) {
         const duplicate = rows.some((row) => cellOf(over.date, row) === active.key)
         if (duplicate) return
+        if (blocksDate(over.date)) {
+          toastBlocked()
+          return
+        }
+      } else if (blocksDate(over.date)) {
+        toastBlocked()
+        return
       }
       setRows((current) =>
         normalizeRows(
@@ -1779,6 +2406,10 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
       const targetIndex = rows.findIndex((row) => cellOf(over.date, row) === over.key)
       if (targetIndex === -1) return
       if (over.date === active.date) {
+        if (blocksDate(over.date)) {
+          toastBlocked()
+          return
+        }
         // Reorden dentro del mismo día: intercambia las dos celdas (mantiene la grilla alineada).
         setRows((current) =>
           normalizeRows(
@@ -1790,6 +2421,15 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
           ),
         )
         setDirty(true)
+        return
+      }
+      if (blocksDate(over.date)) {
+        toastBlocked()
+        return
+      }
+      const overValid = validDaysForKey(over.key)
+      if (!overValid.includes(active.date)) {
+        toast.error(availabilityMessage(overValid, saturdayDate, sundayDate))
         return
       }
       // Cambio de día sobre celda ocupada: intercambia origen y destino.
@@ -1842,13 +2482,29 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
         toast.success("Armado guardado")
         setDirty(false)
         // Recorta flags huérfanos (celdas quitadas) al estado guardado.
-        setOnDutyKeys(
-          new Set([
-            ...sabOnDuty.map((personId) => onDutyId(saturdayDate, `p:${personId}`)),
-            ...domOnDuty.map((personId) => onDutyId(sundayDate, `p:${personId}`)),
-          ]),
-        )
-        realtime.notifySaved()
+        const savedDuty = new Set([
+          ...sabOnDuty.map((personId) => onDutyId(saturdayDate, `p:${personId}`)),
+          ...domOnDuty.map((personId) => onDutyId(sundayDate, `p:${personId}`)),
+        ])
+        setOnDutyKeys(savedDuty)
+        // El Guardar es el nuevo baseline: el vivo vuelve a comparar contra
+        // esto y el pendiente de conflicto queda obsoleto.
+        baselineRef.current = {
+          sab: new Set(sabKeys),
+          dom: new Set(domKeys),
+          duty: savedDuty,
+        }
+        const savedVersion = realtime.notifySaved()
+        appliedVersionRef.current = Math.max(appliedVersionRef.current, Number(savedVersion) || 0)
+        setPendingRemote(null)
+        setPendingMeta(null)
+        setMergeNotice(null)
+        setInitialDraftBanner(null)
+        try {
+          await clearWeekendDraftAction(`${saturdayDate}|${sundayDate}`)
+        } catch {
+          // Sin tabla de borradores el Guardar sigue válido.
+        }
         router.refresh()
       } else {
         toast.error(result.error ?? "No se pudo guardar")
@@ -1935,6 +2591,17 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
     if (!activeParsed) return "idle"
     return activeValidDays.includes(date) ? "valid" : "invalid"
   }
+
+  /** El ghost remoto cae en día no permitido (espejo inválido). */
+  const remoteOverInvalid = (() => {
+    if (realtime.status !== "live") return false
+    const drag = realtime.remoteDragging
+    if (!drag?.personId || !drag.overDate) return false
+    if (drag.overDate !== saturdayDate && drag.overDate !== sundayDate) return false
+    const candidate = candidatesById.get(drag.personId)
+    if (!candidate) return false
+    return !validDaysForCandidate(candidate, saturdayDate, sundayDate).includes(drag.overDate)
+  })()
 
   /** Exportación PNG compacta: listas por día con supervisores filtrados
    *  ANTES de numerar. Solo trabajadores asignados reales, en orden de
@@ -2134,13 +2801,36 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
       ) : null}
       {dirty ? (
         <p className="text-xs font-medium text-amber-600 dark:text-amber-400">
-          Cambios sin guardar — guardá el armado para conservarlos.
+          Cambios sin guardar — guardá el armado para conservarlos. El borrador
+          en vivo se pierde al recargar hasta que alguien guarde.
         </p>
       ) : null}
-      {pendingRemote ? (
+      {initialDraftBanner ? (
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="font-medium text-foreground">
-            Hay cambios de {realtimeDisplayName(pendingRemote.actorName)} — Aplicar
+            Borrador de {realtimeDisplayName(initialDraftBanner.updatedByName)} sin guardar
+            {initialDraftBanner.updatedAt ? ` · ${initialDraftBanner.updatedAt}` : ""}
+          </span>
+          <Button type="button" variant="outline" size="sm" onClick={applyInitialDraft}>
+            Ver borrador
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={dismissInitialDraft}>
+            Descartar
+          </Button>
+        </div>
+      ) : null}
+      {mergeNotice ? (
+        <p className="text-xs text-muted-foreground">
+          {mergeNotice.applied} de {mergeNotice.total} celdas de{" "}
+          {realtimeDisplayName(mergeNotice.actorName)} aplicadas — tus cambios se conservaron.
+        </p>
+      ) : null}
+      {pendingRemote && pendingMeta ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-medium text-foreground">
+            Hay cambios de {realtimeDisplayName(pendingRemote.actorName)} en las mismas celdas que
+            editaste ({pendingMeta.applied} de {pendingMeta.total} aplicadas) — Aplicar pisa tus
+            celdas en conflicto
           </span>
           <Button type="button" variant="outline" size="sm" onClick={applyPendingRemote}>
             Aplicar
@@ -2151,6 +2841,29 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
             size="sm"
             onClick={() => {
               setPendingRemote(null)
+              setPendingMeta(null)
+              realtime.clearRemoteDraft()
+            }}
+          >
+            Mantener las mías
+          </Button>
+        </div>
+      ) : pendingRemote ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-medium text-foreground">
+            Hay cambios de {realtimeDisplayName(pendingRemote.actorName)} durante tu arrastre —
+            Aplicar
+          </span>
+          <Button type="button" variant="outline" size="sm" onClick={applyPendingRemote}>
+            Aplicar
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setPendingRemote(null)
+              setPendingMeta(null)
               realtime.clearRemoteDraft()
             }}
           >
@@ -2167,10 +2880,18 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
         {/* Cursores vivos (solo en vivo): overlay absoluto sobre el tablero,
             coordenadas en % — sobrevive a full-bleed sin transform, resize y
             scroll de página. pointer-events-none: jamás roba el arrastre.
-            Cada cursor suaviza con rAF propio (ver SmoothRemoteCursor). */}
+            Cada cursor suaviza con rAF propio (ver SmoothRemoteCursor).
+            El ghost de arrastre ajeno viaja DENTRO del cursor del par que
+            arrastra: misma posición suavizada por rAF, sin transición CSS
+            (el suavizado ya lo da el cursor). El payload `client-dragging`
+            (~80ms) solo aporta datos (nombre/validez); el highlight de la
+            celda `over` sigue por overId. Sin cursor remoto aún (drag sin
+            mover el mouse), fallback al aviso + highlight de over-cell. */}
         {realtime.status === "live"
           ? [...realtime.remoteCursors.entries()].map(([id, cursor]) => {
               const member = realtime.members.find((m) => m.id === id)
+              const drag = realtime.remoteDragging
+              const isDragPeer = drag?.id === id && Boolean(drag.personName)
               return (
                 <SmoothRemoteCursor
                   key={id}
@@ -2180,36 +2901,20 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
                   accent={realtimeColorForId(id)}
                   updatedAt={cursor.updatedAt}
                   fading={cursor.fading}
+                  ghostName={isDragPeer ? (drag?.personName ?? null) : null}
+                  ghostInvalid={isDragPeer ? remoteOverInvalid : false}
                 />
               )
             })
           : null}
-        {/* Espejo de arrastre ajeno: ghost con el nombre del candidato pegado
-            al cursor remoto (offset 12,16) + highlight de la celda `over`.
-            Solo render en pares (el hook ignora al propio actor); al soltar,
-            el ghost desaparece y entra el pulso + draft ya existente. */}
-        {realtime.status === "live" && realtime.remoteDragging
+        {/* Fallback sin cursor remoto (drag sin mover mouse o señal liviana):
+            aviso flotante mínimo + highlight de over-cell ya existente.
+            pointer-events-none: jamás roba el arrastre local. */}
+        {realtime.status === "live" &&
+        realtime.remoteDragging &&
+        !(realtime.remoteDragging.personName && realtime.remoteCursors.has(realtime.remoteDragging.id))
           ? (() => {
               const drag = realtime.remoteDragging
-              const peerCursor = realtime.remoteCursors.get(drag.id)
-              if (drag.personName && peerCursor) {
-                return (
-                  <span
-                    aria-hidden
-                    className="pointer-events-none absolute z-30 transition-[left,top] duration-100 ease-linear"
-                    style={{
-                      left: `calc(${peerCursor.xPct}% + 12px)`,
-                      top: `calc(${peerCursor.yPct}% + 16px)`,
-                    }}
-                  >
-                    <span className="flex min-h-11 min-w-0 max-w-56 items-center gap-2 overflow-hidden rounded-lg border border-zinc-200 bg-background px-4 py-2 text-[15px] leading-5 text-foreground shadow-md dark:border-zinc-800">
-                      <span className="min-w-0 flex-1 truncate">{drag.personName}</span>
-                    </span>
-                  </span>
-                )
-              }
-              // Sin detalle de ghost (señal liviana o draft con isDragging):
-              // aviso flotante mínimo, sin robar el arrastre local.
               return (
                 <span className="pointer-events-none absolute top-2 left-2 z-20 inline-flex max-w-72 items-center gap-1.5 rounded-full bg-background/95 px-2.5 py-1 text-xs text-foreground shadow-md ring-1 ring-foreground/10 backdrop-blur">
                   <span
@@ -2279,6 +2984,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
                   remoteOverId={
                     realtime.status === "live" ? (realtime.remoteDragging?.overId ?? null) : null
                   }
+                  remoteOverInvalid={remoteOverInvalid}
                   onRemoveCell={(date, key) => {
                     setRows((current) =>
                       normalizeRows(

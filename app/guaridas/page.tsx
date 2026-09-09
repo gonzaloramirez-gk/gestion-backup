@@ -11,6 +11,7 @@ import {
   getWorkedLastWeekend,
   getWeekendQuota,
   listManualCandidates,
+  getWeekendDraft,
 } from "@/lib/db/repos/weekend"
 import { todayISO, addDays } from "@/lib/domain/date"
 import { normalizePersonName } from "@/lib/domain/person"
@@ -246,6 +247,76 @@ export default async function GuaridasPage({
       .sort((a, b) => a.displayName.localeCompare(b.displayName, "es"))
   })()
 
+  // Borrador persistido del finde (sobrevive a la recarga): se ofrece con
+  // "Borrador de X sin guardar" y se descarta si ya coincide con el Guardar.
+  const weekendKey = `${saturdayDate}|${sundayDate}`
+  const draftRow = await getWeekendDraft(weekendKey)
+  // Mismo formato que el borrador (`fecha|clave`): si no, nunca coinciden.
+  const savedSig = JSON.stringify({
+    sab: [...initialAssignments.saturday].sort(),
+    dom: [...initialAssignments.sunday].sort(),
+    duty: {
+      sab: initialOnDuty.saturday.map((key) => `${saturdayDate}|${key}`).sort(),
+      dom: initialOnDuty.sunday.map((key) => `${sundayDate}|${key}`).sort(),
+    },
+  })
+  const initialDraft = (() => {
+    if (!draftRow) return null
+    let parsed: {
+      sabKeys?: unknown
+      domKeys?: unknown
+      onDutyKeys?: unknown
+      rows?: unknown
+    } | null = null
+    try {
+      parsed = JSON.parse(draftRow.payload) as {
+        sabKeys?: unknown
+        domKeys?: unknown
+        onDutyKeys?: unknown
+        rows?: unknown
+      }
+    } catch {
+      return null
+    }
+    const sabKeys = Array.isArray(parsed?.sabKeys)
+      ? (parsed?.sabKeys as unknown[]).filter((key): key is string => typeof key === "string")
+      : []
+    const domKeys = Array.isArray(parsed?.domKeys)
+      ? (parsed?.domKeys as unknown[]).filter((key): key is string => typeof key === "string")
+      : []
+    const onDutyKeys = Array.isArray(parsed?.onDutyKeys)
+      ? (parsed?.onDutyKeys as unknown[]).filter((key): key is string => typeof key === "string")
+      : []
+    const rows = Array.isArray(parsed?.rows)
+      ? (parsed?.rows as Array<{ sab?: unknown; dom?: unknown }>).map((row) => ({
+          sab: typeof row?.sab === "string" ? row.sab : null,
+          dom: typeof row?.dom === "string" ? row.dom : null,
+        }))
+      : []
+    const draftSig = JSON.stringify({
+      sab: [...sabKeys].sort(),
+      dom: [...domKeys].sort(),
+      duty: {
+        sab: onDutyKeys.filter((key) => key.startsWith(`${saturdayDate}|`)).sort(),
+        dom: onDutyKeys.filter((key) => key.startsWith(`${sundayDate}|`)).sort(),
+      },
+    })
+    // Idéntico al Guardar (conjuntos): no hay nada que ofrecer, aunque el
+    // orden de filas difiera. El propio también se ofrece: recupera lo no
+    // guardado tras una recarga.
+    if (draftSig === savedSig) return null
+    return {
+      sabKeys,
+      domKeys,
+      onDutyKeys,
+      rows,
+      updatedBy: draftRow.updatedBy ?? "otro",
+      updatedByName: draftRow.updatedByName ?? "Otro supervisor",
+      updatedAt: draftRow.updatedAt,
+      version: draftRow.version,
+    }
+  })()
+
   const weekendLabel = formatWeekendLabel(saturdayDate, sundayDate)
 
   return (
@@ -337,6 +408,7 @@ export default async function GuaridasPage({
           hasPoll={latest !== null}
           manualPersonIds={manualPersonIds}
           manualCelulaByPerson={manualCelulaByPerson}
+          initialDraft={initialDraft}
         />
       )}
       </div>

@@ -15,6 +15,7 @@ import { mutate, query, queryOne } from "../query"
 import type {
   WeekendAssignmentRow,
   WeekendChannelRow,
+  WeekendDraftRow,
   WeekendManualCandidateRow,
   WeekendPollReactionRow,
   WeekendPollRow,
@@ -411,4 +412,88 @@ export async function listManualCandidates(
     personId: row.person_id,
     choice: row.day_choice,
   }))
+}
+
+// ---------------------------------------------------------------------------
+// Borrador persistido (061) — sobrevive a la recarga, se limpia al Guardar
+// ---------------------------------------------------------------------------
+
+export type WeekendDraft = {
+  weekendKey: string
+  saturdayDate: string
+  sundayDate: string
+  payload: string
+  updatedBy: string | null
+  updatedByName: string | null
+  updatedAt: string
+  version: number
+}
+
+function toDraft(row: WeekendDraftRow): WeekendDraft {
+  return {
+    weekendKey: row.weekend_key,
+    saturdayDate: row.saturday_date,
+    sundayDate: row.sunday_date,
+    payload: row.payload,
+    updatedBy: row.updated_by,
+    updatedByName: row.updated_by_name,
+    updatedAt: row.updated_at,
+    version: Number(row.version ?? 0),
+  }
+}
+
+/** Borrador más nuevo del finde (undefined = sin borrador o sin tabla aún). */
+export async function getWeekendDraft(weekendKey: string): Promise<WeekendDraft | undefined> {
+  try {
+    const row = await queryOne<WeekendDraftRow>("SELECT * FROM weekend_drafts WHERE weekend_key = ?", [
+      weekendKey,
+    ])
+    return row ? toDraft(row) : undefined
+  } catch {
+    // Tabla aún sin migrar (dev sin restart): sin borrador, sin romper.
+    return undefined
+  }
+}
+
+/** Guarda el borrador (upsert por finde). No toca asignaciones reales. */
+export async function upsertWeekendDraft(input: {
+  weekendKey: string
+  saturdayDate: string
+  sundayDate: string
+  payload: string
+  updatedBy: string | null
+  updatedByName: string | null
+}): Promise<void> {
+  const now = new Date().toISOString()
+  await mutate(
+    `INSERT INTO weekend_drafts (weekend_key, saturday_date, sunday_date, payload, updated_by, updated_by_name, updated_at, version)
+     VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT version FROM weekend_drafts WHERE weekend_key = ?), 0) + 1)
+     ON CONFLICT (weekend_key) DO UPDATE SET
+       saturday_date = excluded.saturday_date,
+       sunday_date = excluded.sunday_date,
+       payload = excluded.payload,
+       updated_by = excluded.updated_by,
+       updated_by_name = excluded.updated_by_name,
+       updated_at = excluded.updated_at,
+       version = weekend_drafts.version + 1`,
+    [
+      input.weekendKey,
+      input.saturdayDate,
+      input.sundayDate,
+      input.payload,
+      input.updatedBy,
+      input.updatedByName,
+      now,
+      input.weekendKey,
+    ],
+  )
+}
+
+/** Limpia el borrador del finde (al Guardar). */
+export async function clearWeekendDraft(weekendKey: string): Promise<void> {
+  try {
+    await mutate("DELETE FROM weekend_drafts WHERE weekend_key = ?", [weekendKey])
+  } catch {
+    // Sin tabla no hay nada que limpiar.
+  }
 }

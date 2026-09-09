@@ -22,6 +22,8 @@ import {
   addManualCandidate,
   deleteManualCandidate,
   getGuardHistory,
+  upsertWeekendDraft,
+  clearWeekendDraft,
 } from "@/lib/db/repos/weekend"
 import { scanWeekendPolls } from "@/lib/services/slack-weekend-poll"
 import type { WeekendDayChoice } from "@/lib/db/schema"
@@ -253,6 +255,65 @@ export async function removeGuaridasCandidateAction(
     await requireGuardenUser()
     await deleteManualCandidate(celula.trim(), personId.trim())
     revalidatePath("/guaridas")
+    return { ok: true }
+  } catch (error) {
+    return toError(error)
+  }
+}
+
+/**
+ * Borrador persistido del finde (tabla weekend_drafts, debounce 3s desde el
+ * tablero). No toca asignaciones reales ni revalida: solo sobrevive a la
+ * recarga con "Borrador de X sin guardar". Se limpia con el Guardar.
+ */
+export async function saveWeekendDraftAction(input: {
+  weekendKey: string
+  saturdayDate: string
+  sundayDate: string
+  sabKeys: string[]
+  domKeys: string[]
+  onDutyKeys: string[]
+  rows: Array<{ sab: string | null; dom: string | null }>
+}): Promise<GuaridasActionResult> {
+  try {
+    const userId = await requireGuardenUser()
+    const { getUserById } = await import("@/lib/db/repos/users")
+    const user = await getUserById(userId)
+    const weekendKey = input.weekendKey.trim()
+    if (!weekendKey || !/^\d{4}-\d{2}-\d{2}$/.test(input.saturdayDate) || !/^\d{4}-\d{2}-\d{2}$/.test(input.sundayDate)) {
+      return { ok: false, error: "Borrador inválido" }
+    }
+    const clean = (keys: string[]) =>
+      keys.filter((key): key is string => typeof key === "string" && key.length > 0).slice(0, 60)
+    const cleanRows = (Array.isArray(input.rows) ? input.rows : []).slice(0, 60).map((row) => ({
+      sab: typeof row?.sab === "string" ? row.sab : null,
+      dom: typeof row?.dom === "string" ? row.dom : null,
+    }))
+    await upsertWeekendDraft({
+      weekendKey,
+      saturdayDate: input.saturdayDate,
+      sundayDate: input.sundayDate,
+      payload: JSON.stringify({
+        sabKeys: clean(input.sabKeys ?? []),
+        domKeys: clean(input.domKeys ?? []),
+        onDutyKeys: clean(input.onDutyKeys ?? []),
+        rows: cleanRows,
+      }),
+      updatedBy: userId,
+      updatedByName: user?.username ?? null,
+    })
+    return { ok: true }
+  } catch (error) {
+    return toError(error)
+  }
+}
+
+/** Descarta el borrador persistido (al Guardar o al descartar manual). */
+export async function clearWeekendDraftAction(weekendKey: string): Promise<GuaridasActionResult> {
+  try {
+    await requireGuardenUser()
+    if (!weekendKey.trim()) return { ok: false, error: "Borrador inválido" }
+    await clearWeekendDraft(weekendKey.trim())
     return { ok: true }
   } catch (error) {
     return toError(error)

@@ -258,7 +258,7 @@ export function AppNav({
   const GuardiasIcon = GUARDIAS_ITEM.icon
 
   return (
-    <header className="sticky top-3 z-40 mx-auto w-full max-w-7xl px-3 sm:px-4">
+    <header className="sticky top-3 z-40 mx-auto w-full max-w-screen-2xl px-3 sm:px-4">
       <nav
         aria-label="Navegación principal"
         className="flex min-w-0 flex-nowrap items-center gap-0.5 overflow-hidden rounded-2xl border border-foreground/10 bg-background/70 px-2 py-2.5 shadow-lg shadow-foreground/5 backdrop-blur-xl sm:gap-1 sm:px-3 sm:py-3"

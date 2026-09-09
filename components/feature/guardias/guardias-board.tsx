@@ -2705,9 +2705,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         </div>
       </div>
 
-      {props.scanSummary ? (
-        <p className="text-xs text-muted-foreground">Último escaneo: {props.scanSummary}</p>
-      ) : null}
+      {/* Línea "Último escaneo" retirada de producción: scanSummary se conserva
+          como prop interna pero no se muestra. */}
       {/* Estado de guardado (empresarial, sin metadata interna): "Sin guardar"
           sutil con punto ámbar, "Guardado · HH:MM" tras Guardar, y borrador
           ajeno como pill discreto sin ISO. Convergencia/versionado invisibles. */}

@@ -431,6 +431,62 @@ describe("identity chain", () => {
     assert.equal(reaction.personId, null)
   })
 
+  it("special alias: matcheador1@grupokelsoft.com → elias.espinola (with or without link)", async () => {
+    await upsertWeekendChannel("M6", "C1")
+    await seedPerson("elias.espinola", "Elias Espinola", "elias.espinola@grupokelsoft.com")
+    const history = (): unknown => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] })
+    const reactions = (): unknown => ({
+      ok: true,
+      message: { ts: "200.5", reactions: [{ name: "large_green_circle", users: ["Umatcheador1"], count: 1 }] },
+    })
+    // Mayúsculas a propósito: el alias matchea en minúsculas.
+    const users = (u: string): unknown =>
+      u === "Umatcheador1"
+        ? { ok: true, user: { profile: { email: "MATCHEADOR1@Grupokelsoft.com" } } }
+        : { ok: false, error: "users_not_found" }
+
+    // Sin vínculo manual: el alias permanente resuelve igual.
+    stubSlack({ history, reactions, users })
+    await scanWeekendPolls({ now: FRI_9AM_ART })
+    let [reaction] = await flatReactions()
+    assert.equal(reaction.personId, "elias.espinola")
+
+    // Con vínculo manual: el vínculo manda (mismo resultado).
+    await upsertSlackPersonLink("Umatcheador1", "elias.espinola", "pm-user")
+    stubSlack({ history, reactions, users })
+    await scanWeekendPolls({ now: FRI_930_ART, force: true })
+    ;[reaction] = await flatReactions()
+    assert.equal(reaction.personId, "elias.espinola")
+  })
+
+  it("special alias: matcheador2@grupokelsoft.com → fabricio.sanabria (with or without link)", async () => {
+    await upsertWeekendChannel("M6", "C1")
+    await seedPerson("fabricio.sanabria", "Fabricio Sanabria", "fabricio.sanabria@grupokelsoft.com")
+    const history = (): unknown => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] })
+    const reactions = (): unknown => ({
+      ok: true,
+      message: { ts: "200.5", reactions: [{ name: "large_green_circle", users: ["U09UYPF8ULB"], count: 1 }] },
+    })
+    // Mayúsculas a propósito: el alias matchea en minúsculas.
+    const users = (u: string): unknown =>
+      u === "U09UYPF8ULB"
+        ? { ok: true, user: { profile: { email: "MATCHEADOR2@Grupokelsoft.com" } } }
+        : { ok: false, error: "users_not_found" }
+
+    // Sin vínculo manual: el alias permanente resuelve igual.
+    stubSlack({ history, reactions, users })
+    await scanWeekendPolls({ now: FRI_9AM_ART })
+    let [reaction] = await flatReactions()
+    assert.equal(reaction.personId, "fabricio.sanabria")
+
+    // Con vínculo manual: el vínculo manda (mismo resultado).
+    await upsertSlackPersonLink("U09UYPF8ULB", "fabricio.sanabria", "pm-user")
+    stubSlack({ history, reactions, users })
+    await scanWeekendPolls({ now: FRI_930_ART, force: true })
+    ;[reaction] = await flatReactions()
+    assert.equal(reaction.personId, "fabricio.sanabria")
+  })
+
   it("users.info is cached per scan: one call per user across channels", async () => {
     await upsertWeekendChannel("M6", "C1")
     await upsertWeekendChannel("R2", "C2")

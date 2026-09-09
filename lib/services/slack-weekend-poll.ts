@@ -37,7 +37,7 @@
  * por el kill-switch de notificaciones, solo por la ventana horaria.
  */
 import { addDays, toArgDate, toArgHour, toArgWeekday } from "@/lib/domain/date"
-import { getPersonByEmail } from "@/lib/db/repos/people"
+import { getPersonByEmail, getPersonById } from "@/lib/db/repos/people"
 import { getSlackPersonLink } from "@/lib/db/repos/slack-person-links"
 import {
   getWeekendPoll,
@@ -402,9 +402,25 @@ async function fetchSlackEmail(token: string, slackUserId: string): Promise<stri
 }
 
 /**
- * Identidad de un usuario de Slack: email del perfil → people.google_email;
- * si no, vínculo manual slack_person_links; si no, NULL. Los fetch a
- * users.info se cachean por scan (un usuario aparece en varios canales).
+ * Aliases permanentes de email de Slack → person.id (clave en minúsculas,
+ * extensible con más casos especiales).
+ * Casos especiales: Slack U09UYPF8ULB siempre informa
+ * matcheador2@grupokelsoft.com pero es fabricio.sanabria, y el Slack de
+ * Elias Espinola informa matcheador1@grupokelsoft.com pero es
+ * elias.espinola (person.id = normalizePersonName("Elias Espinola"), misma
+ * convención que fabricio.sanabria; el vínculo manual en slack_person_links
+ * ya está cargado; el alias cubre el rescan con o sin vínculo).
+ */
+const EMAIL_ALIASES: Record<string, string> = {
+  "matcheador1@grupokelsoft.com": "elias.espinola",
+  "matcheador2@grupokelsoft.com": "fabricio.sanabria",
+}
+
+/**
+ * Identidad de un usuario de Slack: vínculo manual slack_person_links (manda
+ * si existe) → alias permanente de email → people.google_email; si no,
+ * NULL. Los fetch a users.info se cachean por scan (un usuario aparece en
+ * varios canales).
  */
 async function resolvePersonId(
   token: string,
@@ -415,19 +431,33 @@ async function resolvePersonId(
   if (cached !== undefined) return cached
 
   let personId: string | null = null
+  // El vínculo manual manda si existe (precedence sobre alias y email).
+  const manual = await getSlackPersonLink(slackUserId)
+  if (manual) {
+    cache.set(slackUserId, manual.personId)
+    return manual.personId
+  }
   try {
     const email = await fetchSlackEmail(token, slackUserId)
     if (email) {
-      const person = await getPersonByEmail(email)
-      if (person) personId = person.id
+      // Alias permanente antes del lookup genérico por email.
+      const aliased = EMAIL_ALIASES[email.toLowerCase()]
+      if (aliased) {
+        const byId = await getPersonById(aliased)
+        if (byId) personId = byId.id
+        else {
+          const byEmail = await getPersonByEmail(aliased)
+          if (byEmail) personId = byEmail.id
+        }
+      }
+      if (!personId) {
+        const person = await getPersonByEmail(email)
+        if (person) personId = person.id
+      }
     }
   } catch (error) {
-    // users.info caído NO corta la cadena: cae al vínculo manual.
+    // users.info caído NO corta la cadena: queda NULL y se guarda igual.
     console.warn(`[weekend-poll] users.info error para ${slackUserId}:`, error instanceof Error ? error.message : error)
-  }
-  if (!personId) {
-    const manual = await getSlackPersonLink(slackUserId)
-    if (manual) personId = manual.personId
   }
   cache.set(slackUserId, personId)
   return personId

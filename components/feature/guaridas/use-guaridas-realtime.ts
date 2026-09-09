@@ -358,6 +358,7 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
 
     // Fallos de suscripción/auth visibles (nunca básicos silenciosos).
     channel.bind("pusher:subscription_error", (data: { type?: string; error?: string }) => {
+      console.error("[realtime] subscription_error", data)
       const detail =
         typeof data?.error === "string" && data.error
           ? data.error
@@ -365,9 +366,11 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
       markDisconnected(detail)
     })
     channel.bind("pusher:subscription_failed", () => {
+      console.error("[realtime] subscription_failed")
       markDisconnected("Suscripción al canal en vivo rechazada")
     })
     channel.bind("auth_failed", () => {
+      console.error("[realtime] auth_failed")
       markDisconnected("Autenticación del canal en vivo rechazada")
     })
 

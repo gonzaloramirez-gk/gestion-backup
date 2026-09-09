@@ -27,7 +27,7 @@ export function buildPusherAuth(input: {
   userInfo?: Record<string, unknown>
 }): RealtimeAuthResult {
   const { socketId, channel, key, secret, userId, userInfo } = input
-  if (!/^[\w-]+$/.test(socketId)) return { ok: false, error: "socket_id inválido" }
+  if (!/^\d+\.\d+$/.test(socketId)) return { ok: false, error: "socket_id inválido" }
   if (!/^(private|presence)-[\w=@,.;._-]+$/.test(channel)) {
     return { ok: false, error: "canal no autorizado" }
   }

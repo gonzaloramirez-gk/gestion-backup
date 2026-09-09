@@ -2,9 +2,9 @@ import type { Metadata } from "next"
 import { CalendarClockIcon } from "lucide-react"
 
 import { PageHeader } from "@/components/layout/page-header"
-import { LeaveTimeline } from "@/components/feature/leave-timeline"
+import { PmCalendarView } from "./pm-calendar-view"
 import { TimeOffItem } from "@/components/feature/time-off-item"
-import { AppleCard, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
+import { AppleCard, AppleCardTitle } from "@/components/feature/card"
 import {
   Empty,
   EmptyContent,
@@ -17,7 +17,8 @@ import { requirePm } from "@/lib/auth-guard"
 import { getUserById } from "@/lib/db/repos/users"
 import { getMembers } from "@/lib/services/members"
 import { listAllTimeOff } from "@/lib/services/timeoff"
-import { todayISO } from "@/lib/domain/date"
+import { listMeetingsByMembers } from "@/lib/services/google-meetings"
+import { addDays, todayISO } from "@/lib/domain/date"
 import { notFound } from "next/navigation"
 
 export const metadata: Metadata = {
@@ -28,7 +29,7 @@ export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 /**
- * PM read-only view of a supervisor's calendar: the same rich month timeline
+ * PM read-only view of a supervisor's calendar: the same rich week timeline
  * supervisors see (LeaveTimeline), plus the upcoming absences list without
  * edit/delete actions. Cross-tenant: data is fetched with the supervisor id.
  */
@@ -38,12 +39,19 @@ export default async function PmCalendarPage({ params }: { params: Promise<{ use
   const supervisor = await getUserById(userId)
   if (!supervisor || supervisor.role !== "supervisor") notFound()
 
+  const today = todayISO()
   const [members, entries] = await Promise.all([
     getMembers(userId),
     listAllTimeOff(userId),
   ])
 
-  const today = todayISO()
+  // Google Calendar meetings around today (±45 days so the weekly timeline
+  // navigation never runs out of meetings). Reads the shared DB cache
+  // (person_meetings), same window as the supervisor calendar.
+  const rangeStart = addDays(today, -45)
+  const rangeEnd = addDays(today, 45)
+  const meetingsByMember = await listMeetingsByMembers(members, rangeStart, rangeEnd)
+
   const upcoming = entries.filter((e) => e.startDate >= today)
   const memberById = new Map(members.map((member) => [member.id, member]))
 
@@ -52,20 +60,12 @@ export default async function PmCalendarPage({ params }: { params: Promise<{ use
       <PageHeader
         eyebrow={`Célula · ${supervisor.username}`}
         title="Calendario"
-        description="El mes completo por persona — cada barra es una ausencia cargada. Vista de solo lectura."
+        description="The week by person — every bar is a time-off entry or a Google Calendar meeting. Read-only view."
       />
 
       <section aria-labelledby="pm-calendar-timeline-heading">
         <AppleCard>
-          <AppleCardHeader>
-            <div>
-              <AppleCardTitle id="pm-calendar-timeline-heading">Ausencias del mes</AppleCardTitle>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Quién falta y cuándo, en una sola vista.
-              </p>
-            </div>
-          </AppleCardHeader>
-          <LeaveTimeline entries={entries} members={members} />
+          <PmCalendarView entries={entries} members={members} meetingsByMember={meetingsByMember} />
         </AppleCard>
       </section>
 

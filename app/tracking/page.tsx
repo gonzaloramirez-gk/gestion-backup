@@ -5,6 +5,7 @@ import { ArrowRightIcon, MessageSquareTextIcon, UsersIcon } from "lucide-react"
 import { PageHeader } from "@/components/layout/page-header"
 import { AppleCard, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { TrackingForm } from "@/components/feature/tracking-form"
+import { PersonAvatar } from "@/components/feature/person-avatar"
 import { StarRating } from "@/components/feature/star-rating"
 import {
   Empty,
@@ -86,18 +87,12 @@ export default async function TrackingPage() {
                         aria-label={`Ver historial de ${member.name}`}
                         className="flex items-center gap-4 rounded-2xl px-2 py-3 transition-colors hover:bg-muted/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50 sm:px-3"
                       >
-                        <span
-                          className="flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-primary-foreground"
-                          style={member.displayColor ? { backgroundColor: member.displayColor } : undefined}
-                          aria-hidden
-                        >
-                          {member.name
-                            .split(" ")
-                            .map((part) => part[0])
-                            .join("")
-                            .slice(0, 2)
-                            .toUpperCase()}
-                        </span>
+                        <PersonAvatar
+                          name={member.name}
+                          picture={member.picture}
+                          displayColor={member.displayColor}
+                          className="size-9"
+                        />
 
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-sm font-semibold text-foreground">

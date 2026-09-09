@@ -3,6 +3,7 @@ import { ArrowRightIcon } from "lucide-react"
 
 import type { Member } from "@/lib/domain"
 import { StatusBadge } from "@/components/feature/status-badge"
+import { PersonAvatar } from "@/components/feature/person-avatar"
 import { Sparkline } from "@/components/feature/sparkline"
 import { StarRating } from "@/components/feature/star-rating"
 import { cn } from "@/lib/utils"
@@ -50,18 +51,12 @@ export function MemberTrendRow({
       href={`/members/${member.id}`}
       className="flex items-center gap-4 rounded-2xl px-2 py-3 transition-colors hover:bg-muted/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50 sm:px-3"
     >
-      <span
-        className="flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-primary-foreground"
-        style={member.displayColor ? { backgroundColor: member.displayColor } : undefined}
-        aria-hidden
-      >
-        {member.name
-          .split(" ")
-          .map((part) => part[0])
-          .join("")
-          .slice(0, 2)
-          .toUpperCase()}
-      </span>
+      <PersonAvatar
+        name={member.name}
+        picture={member.picture}
+        displayColor={member.displayColor}
+        className="size-9"
+      />
 
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">

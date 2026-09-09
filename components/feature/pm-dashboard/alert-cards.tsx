@@ -14,6 +14,7 @@ import type {
   TopBacheRow,
 } from "@/lib/services/pm-dashboard"
 import { cn } from "@/lib/utils"
+import { PersonAvatar } from "@/components/feature/person-avatar"
 import { PmChart } from "./mono-charts"
 import { AccessDayDialog, BachePersonDialog } from "./detail-dialogs"
 
@@ -24,15 +25,6 @@ function minutesLate(time: string): number | null {
   const [hours, minutes] = time.split(":").map(Number)
   if (Number.isNaN(hours) || Number.isNaN(minutes)) return null
   return hours * 60 + minutes - LATE_THRESHOLD_MINUTES
-}
-
-function initials(name: string | null): string {
-  if (!name) return "?"
-  const parts = name.split(" ").filter(Boolean)
-  return parts
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? "")
-    .join("")
 }
 
 function CelulaBadge({ celula }: { celula: string | null }) {
@@ -153,12 +145,11 @@ export function LateLoginsCard({
                         }
                         className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-1 py-2.5 text-left transition-colors hover:bg-muted/50"
                       >
-                        <span
-                          className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground/70"
-                          aria-hidden
-                        >
-                          {initials(row.personName)}
-                        </span>
+                        <PersonAvatar
+                          name={row.personName ?? row.personId}
+                          picture={row.picture}
+                          className="size-9 text-[11px]"
+                        />
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-medium text-foreground">
                             {row.personName ?? row.personId}
@@ -207,7 +198,7 @@ export function LateLoginsCard({
  * sesión en la fecha filtrada — sin click, solo el listado con su célula.
  * A la derecha de los logins tardíos; misma altura/scroll.
  */
-export function AusentesCard({ ausentes }: { ausentes: { personName: string; celula: string | null }[] }) {
+export function AusentesCard({ ausentes }: { ausentes: PmDashboardData["ausentes"] }) {
   return (
     <Card className="flex h-[528px] flex-col overflow-hidden">
       <BlockHeader
@@ -224,16 +215,26 @@ export function AusentesCard({ ausentes }: { ausentes: { personName: string; cel
           <ScrollArea className="min-h-0 max-h-full flex-1">
             <ul className="divide-y divide-foreground/5 pr-1">
               {ausentes.map((row) => (
-                <li key={`${row.personName}-${row.celula ?? "sin"}`}>
+                <li key={row.personId}>
                   <div className="flex w-full items-center gap-3 rounded-xl px-1 py-2.5">
-                    <span
-                      className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground/70"
-                      aria-hidden
-                    >
-                      {initials(row.personName)}
-                    </span>
+                    <PersonAvatar
+                      name={row.personName}
+                      picture={row.picture}
+                      className="size-9 text-[11px]"
+                    />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium text-foreground">{row.personName}</span>
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span className="block truncate text-sm font-medium text-foreground">{row.personName}</span>
+                        {row.onLeave ? (
+                          <Badge
+                            variant="outline"
+                            className="shrink-0 border-transparent bg-timeoff-license/10 text-timeoff-license"
+                            title="Licencia oficial de PeopleForce"
+                          >
+                            Licencia
+                          </Badge>
+                        ) : null}
+                      </span>
                     </span>
                     <CelulaBadge celula={row.celula} />
                   </div>

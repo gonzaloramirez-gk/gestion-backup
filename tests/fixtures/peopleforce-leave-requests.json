@@ -1,0 +1,5688 @@
+{
+  "data": [
+    {
+      "id": 4257990,
+      "employee_id": 333531,
+      "leave_type_id": 36344,
+      "leave_type": "Maternidad",
+      "state": "approved",
+      "amount": "90.0",
+      "hours": "512.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-06-05",
+      "ends_on": "2026-09-02",
+      "comment": "",
+      "created_at": "2026-06-17T20:38:24.034Z",
+      "updated_at": "2026-06-23T15:21:03.815Z",
+      "attachment_url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjEzNTg2OTgsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTE5WiIsInB1ciI6ImJsb2JfaWQifX0=--2b50a45ee619549598b79195ddca8046c4d19e31/Acta%20nacimiento.jpg",
+      "attachments": [
+        {
+          "filename": "Acta nacimiento.jpg",
+          "url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjEzNTg2OTgsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTIwWiIsInB1ciI6ImJsb2JfaWQifX0=--2a91891a999fed4f0ab016ab2afc36eac2707565/Acta%20nacimiento.jpg",
+          "expires_at": "2026-09-08T17:52:08.920Z"
+        }
+      ],
+      "employee": {
+        "id": 333531,
+        "first_name": "Mailén",
+        "last_name": "Cabero",
+        "email": "mailen.cabero@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-06-05",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-06",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-07",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-08",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-09",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-10",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-11",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-12",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-13",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-14",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-15",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-16",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-17",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-18",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-19",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-20",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-21",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-22",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-23",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-24",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-25",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-26",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-27",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-28",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-29",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-06-30",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-01",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-02",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-03",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-04",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-05",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-06",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-07",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-08",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-09",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-10",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-11",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-12",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-13",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-14",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-15",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-16",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-17",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-18",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-19",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-20",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-21",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-22",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-23",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-24",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-25",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-26",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-27",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-28",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-29",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-30",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-07-31",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-01",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-02",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-03",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-04",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-05",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-06",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-07",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-08",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-09",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-10",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-11",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-12",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-13",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-14",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-15",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-16",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-17",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-18",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-19",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-20",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-21",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-22",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-23",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-24",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-25",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-26",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-27",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-28",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-29",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-30",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-31",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-01",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-02",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Nacimiento maternidad matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333429,
+            "full_name": "Esersky Diego"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4545584,
+      "employee_id": 333391,
+      "leave_type_id": 35730,
+      "leave_type": "Enfermedad",
+      "state": "approved",
+      "amount": "22.0",
+      "hours": "176.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-08-10",
+      "ends_on": "2026-09-08",
+      "comment": "Adjunto certificado correspondiente a la licencia",
+      "created_at": "2026-08-10T12:02:18.519Z",
+      "updated_at": "2026-08-12T13:53:25.597Z",
+      "attachment_url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjM2OTAyNTYsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTI1WiIsInB1ciI6ImJsb2JfaWQifX0=--ad448799db4c5cd7ae61f1e9fdfa7d972a950601/Licencia%20Tabatha%20De%20Marco%20Agosto.pdf",
+      "attachments": [
+        {
+          "filename": "Licencia Tabatha De Marco Agosto.pdf",
+          "url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjM2OTAyNTYsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTI2WiIsInB1ciI6ImJsb2JfaWQifX0=--0629233a5dc196538913b8fc35bc7521b848b423/Licencia%20Tabatha%20De%20Marco%20Agosto.pdf",
+          "expires_at": "2026-09-08T17:52:08.926Z"
+        }
+      ],
+      "employee": {
+        "id": 333391,
+        "first_name": "Tabatha",
+        "last_name": "De Marco",
+        "email": "tabatha.demarco@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-08-10",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-11",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-12",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-13",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-14",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-15",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-16",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-17",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-18",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-19",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-20",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-21",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-22",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-23",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-24",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-25",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-26",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-27",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-28",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-29",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-30",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-31",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-01",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-02",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-03",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-04",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-05",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-06",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-07",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-08",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Enfermedad catálogo",
+        "visibility": "private",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333431,
+            "full_name": "Puentes Atencio Jose"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4531867,
+      "employee_id": 433389,
+      "leave_type_id": 42456,
+      "leave_type": "Vacaciones BNA",
+      "state": "approved",
+      "amount": "10.0",
+      "hours": "80.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-08-24",
+      "ends_on": "2026-09-06",
+      "comment": "",
+      "created_at": "2026-08-06T19:25:59.157Z",
+      "updated_at": "2026-08-28T18:37:47.289Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 433389,
+        "first_name": "Alirio",
+        "last_name": "Dugarte Segovia",
+        "email": "alirio.dugarte@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-08-24",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-25",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-26",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-27",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-28",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-29",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-30",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-08-31",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-01",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-02",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-03",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-04",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-05",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-06",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones BNA",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333410,
+            "full_name": "Piña Rojas Aldrey"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4670342,
+      "employee_id": 433056,
+      "leave_type_id": 35730,
+      "leave_type": "Enfermedad",
+      "state": "approved",
+      "amount": "3.0",
+      "hours": "24.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-01",
+      "ends_on": "2026-09-03",
+      "comment": "Buenas tardes, les escribo para avisar que el dia martes 1/9 me realizo una intervención ambulatoria. El Dr. Felipe Gentile (Urólogo, M.P. 82625) me indicó 72 horas de reposo (hasta el jueves 3/9 inclusive), por lo que mi reincorporación sería el viernes 4/9, a la espera de la evolución médica. Ya les dejo adjunto el certificado correspondiente. ¡Muchas gracias!",
+      "created_at": "2026-08-27T18:15:15.308Z",
+      "updated_at": "2026-09-08T13:51:23.087Z",
+      "attachment_url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjQ2MTQyNDYsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTMxWiIsInB1ciI6ImJsb2JfaWQifX0=--0636c68605c862c45d1d20a5e3003ff700eda617/CertificadoTobias-Arrussi.jpg",
+      "attachments": [
+        {
+          "filename": "CertificadoTobias-Arrussi.jpg",
+          "url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjQ2MTQyNDYsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTMxWiIsInB1ciI6ImJsb2JfaWQifX0=--0636c68605c862c45d1d20a5e3003ff700eda617/CertificadoTobias-Arrussi.jpg",
+          "expires_at": "2026-09-08T17:52:08.931Z"
+        }
+      ],
+      "employee": {
+        "id": 433056,
+        "first_name": "Tobías",
+        "last_name": "Arrussi",
+        "email": "tobias.arrussi@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-01",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-02",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-03",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Enfermedad catálogo",
+        "visibility": "private",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333431,
+            "full_name": "Puentes Atencio Jose"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4620281,
+      "employee_id": 337218,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "approved",
+      "amount": "1.0",
+      "hours": "1.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-02",
+      "ends_on": "2026-09-02",
+      "comment": "Aplicación de Hierro intravenosa ",
+      "created_at": "2026-08-19T13:45:22.763Z",
+      "updated_at": "2026-08-21T15:12:03.469Z",
+      "attachment_url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjQxNzcwOTIsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTMzWiIsInB1ciI6ImJsb2JfaWQifX0=--f10521fa86808878d61507ed782abf1d2da343a5/ORDEN%20HIERRO%20CEDENO.pdf",
+      "attachments": [
+        {
+          "filename": "ORDEN HIERRO CEDENO.pdf",
+          "url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjQxNzcwOTIsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTMzWiIsInB1ciI6ImJsb2JfaWQifX0=--f10521fa86808878d61507ed782abf1d2da343a5/ORDEN%20HIERRO%20CEDENO.pdf",
+          "expires_at": "2026-09-08T17:52:08.934Z"
+        }
+      ],
+      "employee": {
+        "id": 337218,
+        "first_name": "Verónica",
+        "last_name": "Cedeño Sanchez",
+        "email": "veronica.cedeno@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-02",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333408,
+            "full_name": "Lobello Sofía"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4706696,
+      "employee_id": 709332,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "approved",
+      "amount": "2.0",
+      "hours": "2.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-02",
+      "ends_on": "2026-09-02",
+      "comment": "Turno medico control ",
+      "created_at": "2026-09-02T17:39:06.039Z",
+      "updated_at": "2026-09-07T13:33:46.585Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 709332,
+        "first_name": "Valeria",
+        "last_name": "Montenegro",
+        "email": "valeria.montenegro@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-02",
+          "amount": "2.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333396,
+            "full_name": "Cignoli Gabriela"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4636651,
+      "employee_id": 333425,
+      "leave_type_id": 36342,
+      "leave_type": "Mudanza",
+      "state": "pending",
+      "amount": "2.0",
+      "hours": "16.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-03",
+      "ends_on": "2026-09-04",
+      "comment": "Buenos días, solicito dos dias de mudanza para los días 3 y 4 de septiembre. Muchas gracias!",
+      "created_at": "2026-08-21T13:04:48.246Z",
+      "updated_at": "2026-08-24T13:39:49.106Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333425,
+        "first_name": "Eduardo",
+        "last_name": "Cardoso",
+        "email": "ecardoso@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-03",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-04",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días por mudanza matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 709322,
+            "full_name": "Ramirez Gonzalo"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        },
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4647836,
+      "employee_id": 709332,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "withdrawn",
+      "amount": "2.0",
+      "hours": "2.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-03",
+      "ends_on": "2026-09-03",
+      "comment": "Turno medico control ",
+      "created_at": "2026-08-24T15:38:11.179Z",
+      "updated_at": "2026-09-02T17:37:27.931Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 709332,
+        "first_name": "Valeria",
+        "last_name": "Montenegro",
+        "email": "valeria.montenegro@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-03",
+          "amount": "2.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "withdrawn",
+          "assigned_to": {
+            "id": 333396,
+            "full_name": "Cignoli Gabriela"
+          }
+        },
+        {
+          "state": "withdrawn",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4698947,
+      "employee_id": 598276,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "approved",
+      "amount": "2.0",
+      "hours": "2.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-03",
+      "ends_on": "2026-09-03",
+      "comment": "Solicito el permiso para el horario de 11 a 13 hs con el motivo de realizar tramites relacionados a la firma del contrato de mi alquiler.",
+      "created_at": "2026-09-01T15:10:48.036Z",
+      "updated_at": "2026-09-04T18:17:55.672Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 598276,
+        "first_name": "Yanina",
+        "last_name": "Rodriguez",
+        "email": "yanina.rodriguez@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-03",
+          "amount": "2.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333476,
+            "full_name": "Ortino Diego"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4706763,
+      "employee_id": 333440,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "approved",
+      "amount": "2.0",
+      "hours": "2.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-03",
+      "ends_on": "2026-09-03",
+      "comment": "Tengo que realizarme estudio médico a las 11hs",
+      "created_at": "2026-09-02T18:01:44.838Z",
+      "updated_at": "2026-09-02T19:34:26.774Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333440,
+        "first_name": "Florencia",
+        "last_name": "Montenegro",
+        "email": "florencia.montenegro@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-03",
+          "amount": "2.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333396,
+            "full_name": "Cignoli Gabriela"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4554973,
+      "employee_id": 333440,
+      "leave_type_id": 35730,
+      "leave_type": "Enfermedad",
+      "state": "approved",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-04",
+      "ends_on": "2026-09-05",
+      "comment": "Buenas tardes, tengo una operación programada para el 4 de septiembre, el 3 de septiembre me dan los certificados con días de reposo y lo adjunto. Gracias",
+      "created_at": "2026-08-11T18:31:08.231Z",
+      "updated_at": "2026-09-03T21:48:48.165Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333440,
+        "first_name": "Florencia",
+        "last_name": "Montenegro",
+        "email": "florencia.montenegro@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-04",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-05",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Enfermedad catálogo",
+        "visibility": "private",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333396,
+            "full_name": "Cignoli Gabriela"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4714146,
+      "employee_id": 709325,
+      "leave_type_id": 35730,
+      "leave_type": "Enfermedad",
+      "state": "approved",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-04",
+      "ends_on": "2026-09-04",
+      "comment": "Solicitud pro reposo de 48hs. cuadro de bronquitis aguda.",
+      "created_at": "2026-09-03T22:24:46.217Z",
+      "updated_at": "2026-09-04T15:14:39.171Z",
+      "attachment_url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjUwMzU0NDIsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTQ2WiIsInB1ciI6ImJsb2JfaWQifX0=--ba01fd056cfe5f4161d4b2b8ba365838b8e7bfa1/Licencia%20-%20BOARI%20CARLA.pdf",
+      "attachments": [
+        {
+          "filename": "Licencia - BOARI CARLA.pdf",
+          "url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjUwMzU0NDIsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTQ2WiIsInB1ciI6ImJsb2JfaWQifX0=--ba01fd056cfe5f4161d4b2b8ba365838b8e7bfa1/Licencia%20-%20BOARI%20CARLA.pdf",
+          "expires_at": "2026-09-08T17:52:08.946Z"
+        }
+      ],
+      "employee": {
+        "id": 709325,
+        "first_name": "Carla",
+        "last_name": "Boari",
+        "email": "carla.boari@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-04",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Enfermedad matcheador",
+        "visibility": "private",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333471,
+            "full_name": "Costa D'Addato Martín"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4565584,
+      "employee_id": 333419,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "approved",
+      "amount": "7.0",
+      "hours": "40.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-07",
+      "ends_on": "2026-09-13",
+      "comment": "Buen dia!\r\nEnvio la solicitud de los dias de vacaciones restantes. Gracias!",
+      "created_at": "2026-08-13T12:23:19.176Z",
+      "updated_at": "2026-08-13T16:06:49.456Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333419,
+        "first_name": "Daniela",
+        "last_name": "Mercurio",
+        "email": "daniela.mercurio@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-07",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-08",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-09",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-10",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-11",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-12",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-13",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 1er mitad catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333396,
+            "full_name": "Cignoli Gabriela"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4569719,
+      "employee_id": 333397,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "approved",
+      "amount": "14.0",
+      "hours": "80.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-07",
+      "ends_on": "2026-09-20",
+      "comment": "Vacaciones",
+      "created_at": "2026-08-13T16:08:06.555Z",
+      "updated_at": "2026-08-13T16:30:34.184Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333397,
+        "first_name": "Zoe",
+        "last_name": "Graziano Lopez",
+        "email": "zoe.graziano@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-07",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-08",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-09",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-10",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-11",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-12",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-13",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-14",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-15",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-16",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-17",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-18",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-19",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-20",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 1er mitad catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333469,
+            "full_name": "Minczuk Matías"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4654127,
+      "employee_id": 598273,
+      "leave_type_id": 36342,
+      "leave_type": "Mudanza",
+      "state": "pending",
+      "amount": "2.0",
+      "hours": "16.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-07",
+      "ends_on": "2026-09-08",
+      "comment": "Buen dia, les escribo por este medio con el afán de solicitar los dias de mudanza, el mismo se realizará el 7 de septiembre. La nueva dirección es:\r\n\r\nAv Juan B Justo 510\r\nTandil, Provincia de Buenos Aires\r\nArgentina\r\nCod postal 7000\r\n\r\nQuedo atento ante cualquier solicitud de información adicional, y desde ya muchas gracias y disculpe las molestias.\r\n\r\nSaludos Franco.",
+      "created_at": "2026-08-25T12:31:14.475Z",
+      "updated_at": "2026-08-26T19:01:41.642Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 598273,
+        "first_name": "Franco",
+        "last_name": "Huarte",
+        "email": "franco.huarte@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-07",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-08",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días por mudanza matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333408,
+            "full_name": "Lobello Sofía"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        },
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4663224,
+      "employee_id": 333413,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "approved",
+      "amount": "1.0",
+      "hours": "1.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-07",
+      "ends_on": "2026-09-07",
+      "comment": "Turno con dermatólogo a las 10:30hs",
+      "created_at": "2026-08-26T18:17:59.061Z",
+      "updated_at": "2026-09-07T14:32:23.670Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333413,
+        "first_name": "Iara",
+        "last_name": "Aguilar Villalba",
+        "email": "iara.aguilar@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-07",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4717825,
+      "employee_id": 333440,
+      "leave_type_id": 35730,
+      "leave_type": "Enfermedad",
+      "state": "pending",
+      "amount": "5.0",
+      "hours": "40.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-07",
+      "ends_on": "2026-09-11",
+      "comment": "Levanto para completar la licencia segun lo indicado en el certificado",
+      "created_at": "2026-09-04T12:07:07.344Z",
+      "updated_at": "2026-09-07T13:36:11.884Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333440,
+        "first_name": "Florencia",
+        "last_name": "Montenegro",
+        "email": "florencia.montenegro@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-07",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-08",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-09",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-10",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-11",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Enfermedad catálogo",
+        "visibility": "private",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333396,
+            "full_name": "Cignoli Gabriela"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4718568,
+      "employee_id": 333495,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "withdrawn",
+      "amount": "1.0",
+      "hours": "1.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-07",
+      "ends_on": "2026-09-07",
+      "comment": "Tramite inmobiliario. 11hs",
+      "created_at": "2026-09-04T14:01:21.313Z",
+      "updated_at": "2026-09-04T14:37:26.628Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333495,
+        "first_name": "Anabella",
+        "last_name": "Arbeo",
+        "email": "anabella.arbeo@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-07",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "withdrawn",
+          "assigned_to": {
+            "id": 333413,
+            "full_name": "Aguilar Villalba Iara"
+          }
+        },
+        {
+          "state": "withdrawn",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4726316,
+      "employee_id": 333501,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "1.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-07",
+      "ends_on": "2026-09-07",
+      "comment": "Mi hermana renueva contrato en su departamento y yo le saldré de garante nuevamente, por lo tanto tengo que ir a firmar a la inmobiliaria a partir de las 13:30hs, quería solicitar el permiso de 14:00hs a 15:00hs.",
+      "created_at": "2026-09-04T17:07:14.205Z",
+      "updated_at": "2026-09-07T12:55:06.470Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333501,
+        "first_name": "Maximiliano",
+        "last_name": "Ferrioli",
+        "email": "maximiliano.ferrioli@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-07",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333476,
+            "full_name": "Ortino Diego"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4743326,
+      "employee_id": 442452,
+      "leave_type_id": 35730,
+      "leave_type": "Enfermedad",
+      "state": "approved",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-07",
+      "ends_on": "2026-09-07",
+      "comment": "Reposo 24hs.",
+      "created_at": "2026-09-07T14:10:42.966Z",
+      "updated_at": "2026-09-07T18:08:21.460Z",
+      "attachment_url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjUyMTg4MDMsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTYwWiIsInB1ciI6ImJsb2JfaWQifX0=--df8a7f26c1b9f896c955304bc766647d89c7f931/Orden%20m%C3%A9dica-1%20(1).pdf",
+      "attachments": [
+        {
+          "filename": "Orden médica-1 (1).pdf",
+          "url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjUyMTg4MDMsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTYxWiIsInB1ciI6ImJsb2JfaWQifX0=--e7752746ffa910eaf167272eddcd98c03ee8cc1b/Orden%20m%C3%A9dica-1%20(1).pdf",
+          "expires_at": "2026-09-08T17:52:08.961Z"
+        }
+      ],
+      "employee": {
+        "id": 442452,
+        "first_name": "Bianca",
+        "last_name": "Rodriguez",
+        "email": "bianca.rodriguez@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-07",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Enfermedad Staff",
+        "visibility": "private",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4751459,
+      "employee_id": 333473,
+      "leave_type_id": 35730,
+      "leave_type": "Enfermedad",
+      "state": "pending",
+      "amount": "6.0",
+      "hours": "48.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-08",
+      "ends_on": "2026-09-15",
+      "comment": "Tuve un accidente previo al ingreso del horario laboral, en una actividad externa, lo cual empecé a trabajar normal porque pensé que había sido un golpe, pero pasó la hora y no podía mover los dedos, no podía mover el mouse, di aviso a rus para poder ir a la guardia cuando me atendieron me pidieron mínimo una semana de reposo, en donde tengo que estar con cero movilidad en toda la mano, tengo que vendarme los dedos donde tuvieron el impacto, no fue una fractura pero hay que mantener y evitar cualquier tipo de movimiento, tengo que tener el brazo vendado con la mano para arriba. Es justo la mano con la que más suelo llevar adelante toda mi jornada laboral, así que si bien voy a estar en reposo, voy a ver la forma para poder trabajar igual, para avanzar con los pendientes, ya sea a través de audio, reuniones o veo, dependiendo de cómo esté, si estoy muy adolorida o no hay otra forma, bueno, vemos. Dejo el certificado médico de igual forma.",
+      "created_at": "2026-09-08T16:31:28.782Z",
+      "updated_at": "2026-09-08T16:31:28.922Z",
+      "attachment_url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjUzMTUwNDUsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTYyWiIsInB1ciI6ImJsb2JfaWQifX0=--6371c3d96dc3579d52c904988f11f382267c9fe1/7594187.pdf",
+      "attachments": [
+        {
+          "filename": "7594187.pdf",
+          "url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjUzMTUwNDUsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTYzWiIsInB1ciI6ImJsb2JfaWQifX0=--e4347201a45380c6820ba0382879eced97c3a6e8/7594187.pdf",
+          "expires_at": "2026-09-08T17:52:08.963Z"
+        }
+      ],
+      "employee": {
+        "id": 333473,
+        "first_name": "Tamara",
+        "last_name": "Omelaniuk",
+        "email": "tamara.omelaniuk@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-08",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-09",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-10",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-11",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-12",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-13",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-14",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-15",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Enfermedad Staff",
+        "visibility": "private",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 329225,
+            "full_name": "Bravo Rusbeline"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4699801,
+      "employee_id": 742364,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "approved",
+      "amount": "1.4",
+      "hours": "1.4",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-09",
+      "ends_on": "2026-09-09",
+      "comment": "Tengo cita para dermatología a las 9 am ",
+      "created_at": "2026-09-01T18:54:59.489Z",
+      "updated_at": "2026-09-04T15:05:27.716Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 742364,
+        "first_name": "Alexia",
+        "last_name": "Perez Bernal",
+        "email": "alexia.perez@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-09",
+          "amount": "1.4",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333413,
+            "full_name": "Aguilar Villalba Iara"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4718792,
+      "employee_id": 333495,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "approved",
+      "amount": "2.0",
+      "hours": "2.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-09",
+      "ends_on": "2026-09-09",
+      "comment": "Tramite inmobiliario. 11hs",
+      "created_at": "2026-09-04T14:38:49.591Z",
+      "updated_at": "2026-09-04T19:03:33.262Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333495,
+        "first_name": "Anabella",
+        "last_name": "Arbeo",
+        "email": "anabella.arbeo@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-09",
+          "amount": "2.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333413,
+            "full_name": "Aguilar Villalba Iara"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4724563,
+      "employee_id": 333438,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "pending",
+      "amount": "2.0",
+      "hours": "2.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-09",
+      "ends_on": "2026-09-09",
+      "comment": "Tengo un turno largo de 2hs en el dentista a las 16:00hs",
+      "created_at": "2026-09-04T16:41:00.455Z",
+      "updated_at": "2026-09-07T11:55:32.194Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333438,
+        "first_name": "Juan Martin",
+        "last_name": "Real Moncho",
+        "email": "juan.real@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-09",
+          "amount": "2.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 709322,
+            "full_name": "Ramirez Gonzalo"
+          }
+        },
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4698492,
+      "employee_id": 621601,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-10",
+      "ends_on": "2026-09-10",
+      "comment": "Parcial de Algebra Lineal",
+      "created_at": "2026-09-01T14:23:20.206Z",
+      "updated_at": "2026-09-01T18:50:17.040Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 621601,
+        "first_name": "Ana",
+        "last_name": "Videla",
+        "email": "ana.videla@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-10",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333509,
+            "full_name": "Rossi Antonella"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        },
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4699614,
+      "employee_id": 333493,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "1.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-10",
+      "ends_on": "2026-09-10",
+      "comment": "turno médico",
+      "created_at": "2026-09-01T17:55:22.958Z",
+      "updated_at": "2026-09-01T17:55:22.958Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333493,
+        "first_name": "Natalia",
+        "last_name": "Mangas",
+        "email": "natalia.mangas@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-10",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333522,
+            "full_name": "López Matias"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4721497,
+      "employee_id": 709335,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "pending",
+      "amount": "2.0",
+      "hours": "2.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-10",
+      "ends_on": "2026-09-10",
+      "comment": "Turno medico ",
+      "created_at": "2026-09-04T15:56:11.351Z",
+      "updated_at": "2026-09-04T15:56:11.351Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 709335,
+        "first_name": "Agustina",
+        "last_name": "Rios Pérez",
+        "email": "agustina.rios@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-10",
+          "amount": "2.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333469,
+            "full_name": "Minczuk Matías"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4750158,
+      "employee_id": 333415,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "1.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-10",
+      "ends_on": "2026-09-10",
+      "comment": "Turno con odontóloga",
+      "created_at": "2026-09-08T13:21:52.147Z",
+      "updated_at": "2026-09-08T13:21:52.147Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333415,
+        "first_name": "Killa 🎖️",
+        "last_name": "Roldán",
+        "email": "killa.roldan@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-10",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4726451,
+      "employee_id": 333464,
+      "leave_type_id": 35730,
+      "leave_type": "Enfermedad",
+      "state": "withdrawn",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-11",
+      "ends_on": "2026-09-11",
+      "comment": "Hablado con People. Debo realizarme unos estudios fuera de mi ciudad. Una vez realizado los estudios, cargo las constancias correspondientes.",
+      "created_at": "2026-09-04T18:06:34.947Z",
+      "updated_at": "2026-09-04T18:07:30.994Z",
+      "attachment_url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjUwODcyMDcsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTgxWiIsInB1ciI6ImJsb2JfaWQifX0=--65e0f175f799f900a2cfd287f163ec363c41a00e/vfefg5gf34.png",
+      "attachments": [
+        {
+          "filename": "vfefg5gf34.png",
+          "url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjUwODcyMDcsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTgxWiIsInB1ciI6ImJsb2JfaWQifX0=--65e0f175f799f900a2cfd287f163ec363c41a00e/vfefg5gf34.png",
+          "expires_at": "2026-09-08T17:52:08.981Z"
+        },
+        {
+          "filename": "950470543892tgt.png",
+          "url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjUwODcyMDgsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTgyWiIsInB1ciI6ImJsb2JfaWQifX0=--0388f246637da164a80284d3608a15c579e0b873/950470543892tgt.png",
+          "expires_at": "2026-09-08T17:52:08.982Z"
+        }
+      ],
+      "employee": {
+        "id": 333464,
+        "first_name": "Francisco",
+        "last_name": "Munz Pérez",
+        "email": "francisco.munz@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-11",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Enfermedad matcheador",
+        "visibility": "private",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "withdrawn",
+          "assigned_to": {
+            "id": 333476,
+            "full_name": "Ortino Diego"
+          }
+        },
+        {
+          "state": "withdrawn",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        },
+        {
+          "state": "withdrawn",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4726456,
+      "employee_id": 333464,
+      "leave_type_id": 35730,
+      "leave_type": "Enfermedad",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-11",
+      "ends_on": "2026-09-11",
+      "comment": "Hablado con People. Debo realizarme unos estudios fuera de mi ciudad. Una vez realizado los estudios, cargo las constancias correspondientes.",
+      "created_at": "2026-09-04T18:08:42.154Z",
+      "updated_at": "2026-09-04T18:08:42.697Z",
+      "attachment_url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjUwODg1NjMsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTg0WiIsInB1ciI6ImJsb2JfaWQifX0=--3bd876494709b391e2550e6bdd96a15da5f39907/950470543892tgt.png",
+      "attachments": [
+        {
+          "filename": "950470543892tgt.png",
+          "url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjUwODg1NjMsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDguOTg1WiIsInB1ciI6ImJsb2JfaWQifX0=--b2eebeac1d02052660844b32920abb7f75df115b/950470543892tgt.png",
+          "expires_at": "2026-09-08T17:52:08.985Z"
+        }
+      ],
+      "employee": {
+        "id": 333464,
+        "first_name": "Francisco",
+        "last_name": "Munz Pérez",
+        "email": "francisco.munz@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-11",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Enfermedad matcheador",
+        "visibility": "private",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333476,
+            "full_name": "Ortino Diego"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4491958,
+      "employee_id": 333396,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "approved",
+      "amount": "7.0",
+      "hours": "40.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-14",
+      "ends_on": "2026-09-20",
+      "comment": "-",
+      "created_at": "2026-07-30T14:13:29.966Z",
+      "updated_at": "2026-07-31T14:54:37.640Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333396,
+        "first_name": "Gabriela",
+        "last_name": "Cignoli",
+        "email": "celeste.cignoli@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-14",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-15",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-16",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-17",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-18",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-19",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-20",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 1er mitad catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4675583,
+      "employee_id": 427741,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "pending",
+      "amount": "12.0",
+      "hours": "80.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-14",
+      "ends_on": "2026-09-25",
+      "comment": "Se me vencen las vacas",
+      "created_at": "2026-08-28T13:46:06.374Z",
+      "updated_at": "2026-08-28T13:46:06.374Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 427741,
+        "first_name": "Tobías",
+        "last_name": "Vulcano",
+        "email": "tobias.vulcano@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-14",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-15",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-16",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-17",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-18",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-19",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-20",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-21",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-22",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-23",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-24",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-25",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 1er mitad catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333469,
+            "full_name": "Minczuk Matías"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4699528,
+      "employee_id": 709331,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-14",
+      "ends_on": "2026-09-14",
+      "comment": "Estimado/a buenas tardes, solicito un día de estudio para el día 14/09 ya que debo rendir un parcial. Muchas gracias. ",
+      "created_at": "2026-09-01T17:20:37.028Z",
+      "updated_at": "2026-09-01T17:20:37.028Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 709331,
+        "first_name": "Camila",
+        "last_name": "Solis",
+        "email": "camila.solis@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-14",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333522,
+            "full_name": "López Matias"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4706621,
+      "employee_id": 333510,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "2.0",
+      "hours": "16.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-14",
+      "ends_on": "2026-09-15",
+      "comment": "Examen Final Algebra Lineal ",
+      "created_at": "2026-09-02T17:11:47.273Z",
+      "updated_at": "2026-09-04T15:06:01.670Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333510,
+        "first_name": "Bruno",
+        "last_name": "Rojas",
+        "email": "bruno.rojas@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-14",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-15",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333408,
+            "full_name": "Lobello Sofía"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        },
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4743580,
+      "employee_id": 655276,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "1.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-14",
+      "ends_on": "2026-09-14",
+      "comment": "Buenos días! Solicito 1 hora para poder asistir a un turno con cardiología, ya que lo tengo a las 8 am.\r\nMuchas gracias!",
+      "created_at": "2026-09-07T14:43:26.859Z",
+      "updated_at": "2026-09-07T15:00:29.057Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 655276,
+        "first_name": "Catalina",
+        "last_name": "Peralta",
+        "email": "catalina.peralta@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-14",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333413,
+            "full_name": "Aguilar Villalba Iara"
+          }
+        },
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4743896,
+      "employee_id": 570528,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "approved",
+      "amount": "1.0",
+      "hours": "1.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-14",
+      "ends_on": "2026-09-14",
+      "comment": "Solicitud de tramite personal",
+      "created_at": "2026-09-07T15:30:11.181Z",
+      "updated_at": "2026-09-07T18:09:19.696Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 570528,
+        "first_name": "Laura",
+        "last_name": "Larragueta",
+        "email": "laura.larragueta@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-14",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4726341,
+      "employee_id": 464040,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "2.0",
+      "hours": "16.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-15",
+      "ends_on": "2026-09-16",
+      "comment": "16/9/2026 - Final Introducción a las Metodologías de Desarrollo de Software\r\n\r\n",
+      "created_at": "2026-09-04T17:14:31.112Z",
+      "updated_at": "2026-09-07T11:56:08.283Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 464040,
+        "first_name": "María Victoria",
+        "last_name": "Ledesma",
+        "email": "victoria.ledesma@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-15",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-16",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 709322,
+            "full_name": "Ramirez Gonzalo"
+          }
+        },
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4743120,
+      "employee_id": 751183,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "approved",
+      "amount": "2.0",
+      "hours": "2.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-15",
+      "ends_on": "2026-09-15",
+      "comment": "Turno odontológico 11hs",
+      "created_at": "2026-09-07T13:49:25.371Z",
+      "updated_at": "2026-09-07T14:43:26.458Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 751183,
+        "first_name": "Sofía",
+        "last_name": "Gonzalez",
+        "email": "sofia.gonzalez@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-15",
+          "amount": "2.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4743465,
+      "employee_id": 333495,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-15",
+      "ends_on": "2026-09-15",
+      "comment": "Primer parcial. Emprendedorismo. 19hs",
+      "created_at": "2026-09-07T14:28:30.672Z",
+      "updated_at": "2026-09-07T14:33:15.301Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333495,
+        "first_name": "Anabella",
+        "last_name": "Arbeo",
+        "email": "anabella.arbeo@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-15",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333413,
+            "full_name": "Aguilar Villalba Iara"
+          }
+        },
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4744044,
+      "employee_id": 751642,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "approved",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-15",
+      "ends_on": "2026-09-15",
+      "comment": "Rindo el primer parcial de Modelos Cogntivos- Conductuales",
+      "created_at": "2026-09-07T15:56:36.519Z",
+      "updated_at": "2026-09-07T19:10:09.058Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 751642,
+        "first_name": "Magalí",
+        "last_name": "Abosch",
+        "email": "magali.abosch@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-15",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 570528,
+            "full_name": "Larragueta Laura"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4654799,
+      "employee_id": 363351,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-16",
+      "ends_on": "2026-09-16",
+      "comment": "Hola Buenos días!\r\nSolicito este día ya que el mismo tengo un parcial de la materia Algebra",
+      "created_at": "2026-08-25T13:42:05.301Z",
+      "updated_at": "2026-08-25T13:42:05.418Z",
+      "attachment_url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjQ0NzEyNTYsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDkuMDA5WiIsInB1ciI6ImJsb2JfaWQifX0=--eb004799fdbbd20b5a58dad299a39a94b9fecab4/incripcion%20algebra.pdf",
+      "attachments": [
+        {
+          "filename": "incripcion algebra.pdf",
+          "url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjQ0NzEyNTYsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDkuMDA5WiIsInB1ciI6ImJsb2JfaWQifX0=--eb004799fdbbd20b5a58dad299a39a94b9fecab4/incripcion%20algebra.pdf",
+          "expires_at": "2026-09-08T17:52:09.009Z"
+        }
+      ],
+      "employee": {
+        "id": 363351,
+        "first_name": "Micaela",
+        "last_name": "Brizuela",
+        "email": "micaela.brizuela@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-16",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333431,
+            "full_name": "Puentes Atencio Jose"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4742801,
+      "employee_id": 333503,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "1.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-16",
+      "ends_on": "2026-09-16",
+      "comment": "Turno traumatología 12:30. ",
+      "created_at": "2026-09-07T13:09:51.734Z",
+      "updated_at": "2026-09-07T14:32:59.401Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333503,
+        "first_name": "Valentín",
+        "last_name": "Fazio",
+        "email": "valentin.fazio@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-16",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333413,
+            "full_name": "Aguilar Villalba Iara"
+          }
+        },
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4744801,
+      "employee_id": 337120,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "pending",
+      "amount": "2.0",
+      "hours": "2.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-17",
+      "ends_on": "2026-09-17",
+      "comment": "turno a las 11 para tramite de licencia de manejo , solicitud de turno desde las 11 hasta las 13hs",
+      "created_at": "2026-09-07T20:09:06.591Z",
+      "updated_at": "2026-09-07T20:15:15.591Z",
+      "attachment_url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjUyMzYxMzUsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDkuMDE0WiIsInB1ciI6ImJsb2JfaWQifX0=--83513dacb43e4c23496fdc88f199ce0b92936775/WhatsApp%20Image%202026-09-07%20at%209.50.13%20AM.jpeg",
+      "attachments": [
+        {
+          "filename": "WhatsApp Image 2026-09-07 at 9.50.13 AM.jpeg",
+          "url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjUyMzYxMzUsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDkuMDE0WiIsInB1ciI6ImJsb2JfaWQifX0=--83513dacb43e4c23496fdc88f199ce0b92936775/WhatsApp%20Image%202026-09-07%20at%209.50.13%20AM.jpeg",
+          "expires_at": "2026-09-08T17:52:09.014Z"
+        }
+      ],
+      "employee": {
+        "id": 337120,
+        "first_name": "Alejandro Federico",
+        "last_name": "Larregain Zapata",
+        "email": "alejandro.larregain@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-17",
+          "amount": "2.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333897,
+            "full_name": "Loza Eliana"
+          }
+        },
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3994154,
+      "employee_id": 333426,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "approved",
+      "amount": "7.0",
+      "hours": "40.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-21",
+      "ends_on": "2026-09-27",
+      "comment": "Vacaciones",
+      "created_at": "2026-04-29T13:34:31.361Z",
+      "updated_at": "2026-05-04T18:50:14.733Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333426,
+        "first_name": "Hernan",
+        "last_name": "Flores",
+        "email": "hernan.flores@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-21",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-22",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-23",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-24",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-25",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-26",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-27",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 1er mitad catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333396,
+            "full_name": "Cignoli Gabriela"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4484846,
+      "employee_id": 331174,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "approved",
+      "amount": "7.0",
+      "hours": "40.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-21",
+      "ends_on": "2026-09-27",
+      "comment": "Viaje planificado",
+      "created_at": "2026-07-29T13:17:32.287Z",
+      "updated_at": "2026-08-19T17:50:43.644Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 331174,
+        "first_name": "Pamela",
+        "last_name": "Gomez",
+        "email": "capital.humano@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-21",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-22",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-23",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-24",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-25",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-26",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-27",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 1er mitad Staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333386,
+            "full_name": "Stajnsznajder Nicolas"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4531881,
+      "employee_id": 433387,
+      "leave_type_id": 42456,
+      "leave_type": "Vacaciones BNA",
+      "state": "pending",
+      "amount": "10.0",
+      "hours": "80.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-21",
+      "ends_on": "2026-10-02",
+      "comment": "",
+      "created_at": "2026-08-06T19:35:42.814Z",
+      "updated_at": "2026-08-06T19:35:42.814Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 433387,
+        "first_name": "José",
+        "last_name": "Landaez",
+        "email": "jose.landaez@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-21",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-22",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-23",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-24",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-25",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-26",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-27",
+          "amount": "0.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-28",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-29",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-30",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-01",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-02",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones BNA",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333410,
+            "full_name": "Piña Rojas Aldrey"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4640142,
+      "employee_id": 333394,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "approved",
+      "amount": "7.0",
+      "hours": "40.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-21",
+      "ends_on": "2026-09-27",
+      "comment": "Solicitud de vacaciones aprobadas en la app",
+      "created_at": "2026-08-21T18:07:23.042Z",
+      "updated_at": "2026-08-24T16:33:21.339Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333394,
+        "first_name": "Deisy",
+        "last_name": "Paredes",
+        "email": "deisy.paredes@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-21",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-22",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-23",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-24",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-25",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-26",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-27",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 1er mitad catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333522,
+            "full_name": "López Matias"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4438737,
+      "employee_id": 333410,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "approved",
+      "amount": "6.0",
+      "hours": "32.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-22",
+      "ends_on": "2026-09-27",
+      "comment": "Conversado con nico, todo ok :)",
+      "created_at": "2026-07-20T17:31:43.999Z",
+      "updated_at": "2026-08-19T13:22:55.234Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333410,
+        "first_name": "Aldrey",
+        "last_name": "Piña Rojas",
+        "email": "aldrey.pina@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-22",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-23",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-24",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-25",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-26",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-27",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 1er mitad Staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333386,
+            "full_name": "Stajnsznajder Nicolas"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4699631,
+      "employee_id": 333493,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "1.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-22",
+      "ends_on": "2026-09-22",
+      "comment": "turno médico",
+      "created_at": "2026-09-01T17:58:47.862Z",
+      "updated_at": "2026-09-01T17:58:47.862Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333493,
+        "first_name": "Natalia",
+        "last_name": "Mangas",
+        "email": "natalia.mangas@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-22",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333522,
+            "full_name": "López Matias"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4706204,
+      "employee_id": 759553,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "4.0",
+      "hours": "32.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-22",
+      "ends_on": "2026-09-25",
+      "comment": "Entre el 22 al 25 rindo mi ultimo final de la carrera. Como todavía no hay fecha disponible me pueden tomar en cualquiera de esas fechas. Me gustaría tomarme dos días. El día que rindo y el día antes de rendir.",
+      "created_at": "2026-09-02T15:20:43.991Z",
+      "updated_at": "2026-09-02T15:20:43.991Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 759553,
+        "first_name": "Tomas",
+        "last_name": "Cufre",
+        "email": "tomas.cufre@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-22",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-23",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-24",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-25",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333473,
+            "full_name": "Omelaniuk Tamara"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4654810,
+      "employee_id": 363351,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-24",
+      "ends_on": "2026-09-24",
+      "comment": "Hola buenos días!\r\nSolicito este día ya que el mismo tengo un parcial de la materia Análisis Matemático",
+      "created_at": "2026-08-25T13:43:05.254Z",
+      "updated_at": "2026-08-25T13:43:05.341Z",
+      "attachment_url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjQ0NzEzNDQsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDkuMDMyWiIsInB1ciI6ImJsb2JfaWQifX0=--9e4821852eba06f6d64c1858f89141d5583881d9/incripcion%20analisis%20matematico%2066.pdf",
+      "attachments": [
+        {
+          "filename": "incripcion analisis matematico 66.pdf",
+          "url": "https://grupokelsoft.peopleforce.io/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6NjQ0NzEzNDQsImV4cCI6IjIwMjYtMDktMDhUMTc6NTI6MDkuMDMzWiIsInB1ciI6ImJsb2JfaWQifX0=--3b73dedd3129beee42228d02d4ce529afbe7f1e3/incripcion%20analisis%20matematico%2066.pdf",
+          "expires_at": "2026-09-08T17:52:09.033Z"
+        }
+      ],
+      "employee": {
+        "id": 363351,
+        "first_name": "Micaela",
+        "last_name": "Brizuela",
+        "email": "micaela.brizuela@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-24",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333431,
+            "full_name": "Puentes Atencio Jose"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4675409,
+      "employee_id": 333415,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-24",
+      "ends_on": "2026-09-24",
+      "comment": "Primer parcial Marketing\r\n",
+      "created_at": "2026-08-28T13:22:31.709Z",
+      "updated_at": "2026-08-28T13:22:31.709Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333415,
+        "first_name": "Killa 🎖️",
+        "last_name": "Roldán",
+        "email": "killa.roldan@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-24",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4560950,
+      "employee_id": 333415,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-25",
+      "ends_on": "2026-09-25",
+      "comment": "Primer Parcial Administración Financiera I",
+      "created_at": "2026-08-12T14:51:17.778Z",
+      "updated_at": "2026-08-12T14:51:17.778Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333415,
+        "first_name": "Killa 🎖️",
+        "last_name": "Roldán",
+        "email": "killa.roldan@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-25",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4744045,
+      "employee_id": 751642,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "approved",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-25",
+      "ends_on": "2026-09-25",
+      "comment": "Rindo el primer parcial de economía y finanzas",
+      "created_at": "2026-09-07T15:57:11.310Z",
+      "updated_at": "2026-09-07T19:10:48.774Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 751642,
+        "first_name": "Magalí",
+        "last_name": "Abosch",
+        "email": "magali.abosch@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-25",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 570528,
+            "full_name": "Larragueta Laura"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4676133,
+      "employee_id": 427741,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "pending",
+      "amount": "2.0",
+      "hours": "0.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-26",
+      "ends_on": "2026-09-27",
+      "comment": ".",
+      "created_at": "2026-08-28T15:20:29.166Z",
+      "updated_at": "2026-08-28T15:20:29.166Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 427741,
+        "first_name": "Tobías",
+        "last_name": "Vulcano",
+        "email": "tobias.vulcano@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-26",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-27",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 1er mitad catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333469,
+            "full_name": "Minczuk Matías"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4497562,
+      "employee_id": 333440,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "withdrawn",
+      "amount": "7.0",
+      "hours": "40.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-28",
+      "ends_on": "2026-10-04",
+      "comment": "Solicitud de semana de vacaciones",
+      "created_at": "2026-07-31T13:29:40.646Z",
+      "updated_at": "2026-08-03T20:10:24.160Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333440,
+        "first_name": "Florencia",
+        "last_name": "Montenegro",
+        "email": "florencia.montenegro@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-28",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-29",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-30",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-01",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-02",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-03",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-04",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 1er mitad catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333396,
+            "full_name": "Cignoli Gabriela"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "withdrawn",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4512197,
+      "employee_id": 333440,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "approved",
+      "amount": "7.0",
+      "hours": "40.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-28",
+      "ends_on": "2026-10-04",
+      "comment": "se solicitan vacaciones",
+      "created_at": "2026-08-03T20:13:50.729Z",
+      "updated_at": "2026-08-06T18:16:16.057Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333440,
+        "first_name": "Florencia",
+        "last_name": "Montenegro",
+        "email": "florencia.montenegro@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-28",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-29",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-09-30",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-01",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-02",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-03",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-04",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 1er mitad catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333396,
+            "full_name": "Cignoli Gabriela"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4726415,
+      "employee_id": 728673,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-09-28",
+      "ends_on": "2026-09-28",
+      "comment": "Examen Derecho I y Estrategias de Comercialización (MKT). ",
+      "created_at": "2026-09-04T17:46:20.031Z",
+      "updated_at": "2026-09-04T17:46:20.031Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 728673,
+        "first_name": "Mia",
+        "last_name": "Fermepin Botto",
+        "email": "mia.fermepin@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-28",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333410,
+            "full_name": "Piña Rojas Aldrey"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4743591,
+      "employee_id": 655276,
+      "leave_type_id": 36350,
+      "leave_type": "Turno médico o trámite rápido",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "1.0",
+      "tracking_time_in": "hours",
+      "on_demand": false,
+      "starts_on": "2026-09-28",
+      "ends_on": "2026-09-28",
+      "comment": "Buenos días! Solicito 1 hora para poder asistir a realizarme una ecografía ginecológica , ya que la tengo a las 8 am.\r\nMuchas gracias!",
+      "created_at": "2026-09-07T14:45:00.830Z",
+      "updated_at": "2026-09-07T15:00:44.176Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 655276,
+        "first_name": "Catalina",
+        "last_name": "Peralta",
+        "email": "catalina.peralta@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-09-28",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Turno médico o trámite rápido matcheador",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333413,
+            "full_name": "Aguilar Villalba Iara"
+          }
+        },
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333401,
+            "full_name": "Lopez Sofía"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4647039,
+      "employee_id": 442452,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-10-01",
+      "ends_on": "2026-10-01",
+      "comment": "Dia de estudio para rendir Movimiento Obrero (rindo viernes 2/10)",
+      "created_at": "2026-08-24T13:41:29.852Z",
+      "updated_at": "2026-08-24T13:41:29.852Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 442452,
+        "first_name": "Bianca",
+        "last_name": "Rodriguez",
+        "email": "bianca.rodriguez@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-10-01",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4554854,
+      "employee_id": 333415,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-10-02",
+      "ends_on": "2026-10-02",
+      "comment": "Primer parcial Dirección de RRHH",
+      "created_at": "2026-08-11T17:39:15.982Z",
+      "updated_at": "2026-08-11T17:39:15.982Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333415,
+        "first_name": "Killa 🎖️",
+        "last_name": "Roldán",
+        "email": "killa.roldan@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-10-02",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4631690,
+      "employee_id": 442452,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-10-02",
+      "ends_on": "2026-10-02",
+      "comment": "Primer parcial Mediación ",
+      "created_at": "2026-08-21T12:08:13.676Z",
+      "updated_at": "2026-08-21T12:08:13.676Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 442452,
+        "first_name": "Bianca",
+        "last_name": "Rodriguez",
+        "email": "bianca.rodriguez@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-10-02",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4108543,
+      "employee_id": 333415,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "approved",
+      "amount": "14.0",
+      "hours": "80.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-10-05",
+      "ends_on": "2026-10-18",
+      "comment": "Vacaciones:\r\n1 semana del 2025\r\n1 semana del 2026\r\n",
+      "created_at": "2026-05-20T19:13:57.245Z",
+      "updated_at": "2026-06-09T17:38:02.598Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333415,
+        "first_name": "Killa 🎖️",
+        "last_name": "Roldán",
+        "email": "killa.roldan@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-10-05",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-06",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-07",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-08",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-09",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-10",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-11",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-12",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-13",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-14",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-15",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-16",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-17",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-18",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 1er mitad Staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4562037,
+      "employee_id": 333421,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "approved",
+      "amount": "7.0",
+      "hours": "40.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-10-05",
+      "ends_on": "2026-10-11",
+      "comment": "7 días de vacaciones",
+      "created_at": "2026-08-12T21:04:41.702Z",
+      "updated_at": "2026-08-19T17:51:13.800Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333421,
+        "first_name": "Antonella",
+        "last_name": "Zapata",
+        "email": "antonella.zapata@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-10-05",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-06",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-07",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-08",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-09",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-10",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-11",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 1er mitad Staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333386,
+            "full_name": "Stajnsznajder Nicolas"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4670421,
+      "employee_id": 363351,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "pending",
+      "amount": "7.0",
+      "hours": "40.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-10-05",
+      "ends_on": "2026-10-11",
+      "comment": "Hola! buenas tardes, aquí paso mi solicitud de vacaciones, desde ya muchas gracias!",
+      "created_at": "2026-08-27T18:42:50.884Z",
+      "updated_at": "2026-09-07T13:15:58.685Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 363351,
+        "first_name": "Micaela",
+        "last_name": "Brizuela",
+        "email": "micaela.brizuela@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-10-05",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-06",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-07",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-08",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-09",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-10",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-11",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 1er mitad catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333431,
+            "full_name": "Puentes Atencio Jose"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4698864,
+      "employee_id": 333402,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "pending",
+      "amount": "5.0",
+      "hours": "40.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-10-05",
+      "ends_on": "2026-10-09",
+      "comment": ".",
+      "created_at": "2026-09-01T14:57:18.091Z",
+      "updated_at": "2026-09-01T15:06:50.144Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333402,
+        "first_name": "Carolina",
+        "last_name": "Canet",
+        "email": "ccanet@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-10-05",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-06",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-07",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-08",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-09",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 1er mitad Staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333387,
+            "full_name": "De Piero Natalia"
+          }
+        },
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4726416,
+      "employee_id": 728673,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-10-08",
+      "ends_on": "2026-10-08",
+      "comment": "Examen Microeconomía",
+      "created_at": "2026-09-04T17:46:57.028Z",
+      "updated_at": "2026-09-04T17:46:57.028Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 728673,
+        "first_name": "Mia",
+        "last_name": "Fermepin Botto",
+        "email": "mia.fermepin@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-10-08",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 333410,
+            "full_name": "Piña Rojas Aldrey"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4722101,
+      "employee_id": 560318,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "pending",
+      "amount": "4.0",
+      "hours": "32.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-10-13",
+      "ends_on": "2026-10-16",
+      "comment": "Vacaciones",
+      "created_at": "2026-09-04T16:09:15.968Z",
+      "updated_at": "2026-09-07T13:16:20.151Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 560318,
+        "first_name": "Florencia",
+        "last_name": "Sanabria",
+        "email": "florencia.sanabria@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-10-13",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-14",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-15",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-16",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 2da mitad catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333469,
+            "full_name": "Minczuk Matías"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4670425,
+      "employee_id": 363351,
+      "leave_type_id": 35729,
+      "leave_type": "Vacaciones",
+      "state": "pending",
+      "amount": "7.0",
+      "hours": "40.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-10-19",
+      "ends_on": "2026-10-25",
+      "comment": "Hola! buenas tardes, aquí paso mi solicitud de vacaciones, desde ya muchas gracias!",
+      "created_at": "2026-08-27T18:44:09.713Z",
+      "updated_at": "2026-09-07T13:16:05.751Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 363351,
+        "first_name": "Micaela",
+        "last_name": "Brizuela",
+        "email": "micaela.brizuela@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-10-19",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-20",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-21",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-22",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-23",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-24",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        },
+        {
+          "date": "2026-10-25",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Vacaciones 1er mitad catálogo",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333431,
+            "full_name": "Puentes Atencio Jose"
+          }
+        },
+        {
+          "state": "approved",
+          "assigned_to": {
+            "id": 333507,
+            "full_name": "Galarza Lacaze Ezequiel"
+          }
+        },
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4560938,
+      "employee_id": 333415,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-11-05",
+      "ends_on": "2026-11-05",
+      "comment": "Segundo parcial Marketing",
+      "created_at": "2026-08-12T14:49:23.910Z",
+      "updated_at": "2026-08-12T14:49:23.910Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333415,
+        "first_name": "Killa 🎖️",
+        "last_name": "Roldán",
+        "email": "killa.roldan@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-11-05",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4554857,
+      "employee_id": 333415,
+      "leave_type_id": 35965,
+      "leave_type": "Estudio",
+      "state": "pending",
+      "amount": "1.0",
+      "hours": "8.0",
+      "tracking_time_in": "days",
+      "on_demand": false,
+      "starts_on": "2026-11-06",
+      "ends_on": "2026-11-06",
+      "comment": "Segundo parcial Dirección de RRHH",
+      "created_at": "2026-08-11T17:39:56.814Z",
+      "updated_at": "2026-08-12T14:54:03.055Z",
+      "attachment_url": null,
+      "attachments": [],
+      "employee": {
+        "id": 333415,
+        "first_name": "Killa 🎖️",
+        "last_name": "Roldán",
+        "email": "killa.roldan@grupokelsoft.com"
+      },
+      "entries": [
+        {
+          "date": "2026-11-06",
+          "amount": "1.0",
+          "starts_at": null,
+          "ends_at": null
+        }
+      ],
+      "leave_type_policy": {
+        "name": "Días de estudio staff",
+        "visibility": "public",
+        "activity_type": "not_working_paid"
+      },
+      "approvals": [
+        {
+          "state": "pending",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        },
+        {
+          "state": "queued",
+          "assigned_to": {
+            "id": 331174,
+            "full_name": "Gomez Pamela"
+          }
+        }
+      ]
+    }
+  ],
+  "metadata": {
+    "pagination": {
+      "page": 1,
+      "pages": 1,
+      "count": 71,
+      "items": 71
+    }
+  },
+  "__meta": {
+    "url": "https://app.peopleforce.io/api/public/v3/leave_requests?starts_on=2026-09-01&ends_on=2026-11-07",
+    "captured_at": "2026-09-08T16:52:09.685Z",
+    "http_status": 200,
+    "window": {
+      "starts_on": "2026-09-01",
+      "ends_on": "2026-11-07"
+    }
+  }
+}

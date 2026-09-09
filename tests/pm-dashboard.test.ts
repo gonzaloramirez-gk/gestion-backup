@@ -19,6 +19,8 @@ import type { Client } from "@libsql/client"
 
 import { getPmDashboard, type PmFilters } from "@/lib/services/pm-dashboard"
 import { insertLog, updateLocation } from "@/lib/db/repos/login-logs"
+import { addDays, toArgWeekday, todayISO } from "@/lib/domain/date"
+import { GET, getLicensesWeek, parseLicensesWeekOffset, resolveLicensesWeekStart } from "@/app/api/pm/licenses-week/route"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
@@ -423,7 +425,8 @@ describe("KPIs, logs de acceso y buckets", () => {
     // Ausentes: dario no tiene login NI marcación el 12/08 → ausente. Carlos marcó
     // asistencia (aunque no tenga login OAuth) → NO figura. luis.rey no tiene
     // member → no entra al roster. Las cuentas de test hardcodeadas se excluyen.
-    assert.deepEqual(data.ausentes, [{ personName: "Dario Gomez", celula: "M6" }])
+    // onLeave=false: nadie del fixture tiene licencia oficial (REQ-7).
+    assert.deepEqual(data.ausentes, [{ personId: "dario.gomez", personName: "Dario Gomez", celula: "M6", onLeave: false, picture: null }])
 
     // Ingresos por célula: M6 50% (1 de 2 tarde), M9 100%, Sin célula 100%.
     const byCelula = new Map(data.ingresos.byCelula.map((c) => [c.celula, c.latePct]))
@@ -629,5 +632,104 @@ describe("Analítica de accesos — LIMIT 2000", () => {
     // La analítica se deriva de las MISMAS rows: nada truncado.
     assert.equal(data.accessByHour.reduce((s, b) => s + b.count, 0), 205)
     assert.deepEqual(data.accessByGeo, [{ location: "Salta, Salta", count: 205 }])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// GET /api/pm/licenses-week — navegación por semanas (widget licencias)
+// ---------------------------------------------------------------------------
+
+describe("LicensesWeek por semanas — ruta /api/pm/licenses-week", () => {
+  async function seedPfLeave(
+    id: string,
+    personId: string,
+    leaveType: string,
+    startsOn: string,
+    endsOn: string,
+  ): Promise<void> {
+    await db.execute({
+      sql: "INSERT INTO peopleforce_leaves (id, person_id, member_id, leave_type, starts_on, ends_on, half_day, official, employee_email, created_at, updated_at) VALUES (?, ?, 'member-x', ?, ?, ?, NULL, 1, 'emp@grupokelsoft.com', ?, ?)",
+      args: [id, personId, leaveType, startsOn, endsOn, new Date().toISOString(), new Date().toISOString()],
+    })
+  }
+
+  /** Lunes de la semana ART que contiene a `today`. */
+  function mondayOf(today: string): string {
+    return addDays(today, -toArgWeekday(new Date(`${today}T12:00:00Z`)))
+  }
+
+  it("parseLicensesWeekOffset: ausente → 0; entero → tal cual; fuera de rango → recorte ±8", () => {
+    assert.equal(parseLicensesWeekOffset(null), 0)
+    assert.equal(parseLicensesWeekOffset("0"), 0)
+    assert.equal(parseLicensesWeekOffset("2"), 2)
+    assert.equal(parseLicensesWeekOffset("-3"), -3)
+    assert.equal(parseLicensesWeekOffset("10"), 8)
+    assert.equal(parseLicensesWeekOffset("-10"), -8)
+  })
+
+  it("parseLicensesWeekOffset: texto, decimal o vacío → null (400)", () => {
+    assert.equal(parseLicensesWeekOffset("abc"), null)
+    assert.equal(parseLicensesWeekOffset("1.5"), null)
+    assert.equal(parseLicensesWeekOffset(""), null)
+    assert.equal(parseLicensesWeekOffset("2 semanas"), null)
+  })
+
+  it("resolveLicensesWeekStart: 0 = lunes actual; ±N = ±7·N días (today inyectado)", () => {
+    // Jueves 2026-09-10 → lunes 07; la anterior cruza a agosto.
+    assert.equal(resolveLicensesWeekStart(0, "2026-09-10"), "2026-09-07")
+    assert.equal(resolveLicensesWeekStart(1, "2026-09-10"), "2026-09-14")
+    assert.equal(resolveLicensesWeekStart(-1, "2026-09-10"), "2026-08-31")
+    // Martes 2026-09-29 → lunes 28; la siguiente cruza a octubre.
+    assert.equal(resolveLicensesWeekStart(1, "2026-09-29"), "2026-10-05")
+  })
+
+  it("GET con offset inválido → 400 con { error } (sin tocar auth ni DB)", async () => {
+    for (const raw of ["abc", "1.5", ""]) {
+      const res = await GET(new Request(`http://localhost/api/pm/licenses-week?offset=${raw}`))
+      assert.equal(res.status, 400)
+      const body = (await res.json()) as { error?: unknown }
+      assert.equal(typeof body.error, "string")
+    }
+  })
+
+  it("getLicensesWeek(0) → { offset, days } con la semana actual y sus licencias", async () => {
+    await seedUser(db, "user-m6", "m6", "M6")
+    await seedPerson(db, "juan.perez", "Juan Perez")
+    await seedMember(db, "member-j", "user-m6", "juan.perez", "Juan Perez")
+    const monday = mondayOf(todayISO())
+    await seedPfLeave("pf-1", "juan.perez", "Vacaciones", monday, addDays(monday, 2))
+
+    const payload = await getLicensesWeek(0)
+
+    assert.equal(payload.offset, 0)
+    assert.deepEqual(
+      payload.days.map((d) => d.date),
+      [0, 1, 2, 3, 4].map((i) => addDays(monday, i)),
+    )
+    // Lu..Mi con licencia, Ju..Vi libres; isToday = hoy ART real.
+    assert.equal(payload.days[0].leaves.length, 1)
+    assert.equal(payload.days[2].leaves.length, 1)
+    assert.deepEqual(payload.days[3].leaves, [])
+    assert.deepEqual(
+      payload.days.map((d) => d.isToday),
+      payload.days.map((d) => d.date === todayISO()),
+    )
+  })
+
+  it("getLicensesWeek(-1) → semana anterior (lunes −7d) sin arrastrar la actual", async () => {
+    await seedUser(db, "user-m6", "m6", "M6")
+    await seedPerson(db, "juan.perez", "Juan Perez")
+    await seedMember(db, "member-j", "user-m6", "juan.perez", "Juan Perez")
+    const monday = mondayOf(todayISO())
+    await seedPfLeave("pf-1", "juan.perez", "Vacaciones", monday, addDays(monday, 2))
+
+    const payload = await getLicensesWeek(-1)
+
+    assert.equal(payload.offset, -1)
+    assert.deepEqual(
+      payload.days.map((d) => d.date),
+      [0, 1, 2, 3, 4].map((i) => addDays(monday, i - 7)),
+    )
+    assert.ok(payload.days.every((d) => d.leaves.length === 0))
   })
 })

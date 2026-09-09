@@ -173,9 +173,20 @@ export function DailyTaskPmView({
                     <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground/5 text-foreground">
                       <UserRoundIcon className="size-4" aria-hidden />
                     </span>
-                    <span className="min-w-0 flex-1">
+                    <span className="flex min-w-0 flex-1 items-center gap-2">
                       <span className="block truncate text-sm font-medium text-foreground">{personName}</span>
-                      <span className="block text-xs text-muted-foreground">{rows.length} tarea{rows.length === 1 ? "" : "s"}</span>
+                      {summary.leaveByPerson[personId] ? (
+                        <Badge
+                          variant="outline"
+                          className="shrink-0 border-transparent bg-timeoff-license/10 text-timeoff-license"
+                          title={`Licencia oficial: ${summary.leaveByPerson[personId]}`}
+                        >
+                          Licencia
+                        </Badge>
+                      ) : null}
+                      <span className="block text-xs text-muted-foreground">
+                        {rows.length} tarea{rows.length === 1 ? "" : "s"}
+                      </span>
                     </span>
                     <span className="rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors group-hover:bg-foreground/10 group-hover:text-foreground">
                       Ver día

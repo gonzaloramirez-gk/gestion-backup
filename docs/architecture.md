@@ -218,6 +218,34 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Feature: peopleforce-leaves (2026-09-08)
+
+**Qué resuelve**: las licencias aprobadas en PeopleForce ahora aparecen donde importan: calendario del supervisor, calendario/drilldown PM, bloqueo de NUEVAS asignaciones de tareas y badges "Licencia" en daily-tasks / mis-tareas / ausentes del PM. El sync corre 1–2x/día (worker VPS + lazy ensure en lecturas + ruta cron con CRON_SECRET).
+
+**Qué se implementó**:
+1. **Fixture-first** (`tests/fixtures/peopleforce-leave-requests.json`): UNA respuesta real congelada (GET leave_requests con header `X-API-KEY`, ventana today−7d → today+60d; la key vive solo en env del server). El payload real difiere del supuesto: la raíz es `data[]` (no `entries[]`) y `entries[]` trae amount 0.0/1.0/2.0 con starts_at/ends_at null — la normalización se ajustó antes de tocar UI.
+2. **Migración 058** (aditiva): `peopleforce_leaves` (espejo person-scoped, PK = PF id, `half_day`, `official` defensivo, índice `(person_id, starts_on, ends_on)`), `peopleforce_sync_meta` (day-marker ART) y `peopleforce_unmatched` (reporte PM-only).
+3. **Sync** (`lib/services/peopleforce.ts` + `lib/db/repos/peopleforce.ts`): normaliza, matchea employee.email → `people.google_email` (COLLATE NOCASE) → persona → member (`getMemberByPersonGlobal`, regla de 1 fila); fallback `normalizePersonName`; miss → `peopleforce_unmatched` y el sync continúa. Upsert por PF id, cleanup de ventana, day-marker, fail-open (sin key o fetch caído → warn + servir stale, nunca error a la UI). Worker: `runPeopleForceRefreshIfDue`. Ruta `app/api/cron/peopleforce` con `isAuthorizedCronRequest` (CRON_SECRET, fail closed).
+4. **Merge (REQ-5)**: `listAllTimeOff` (merge point de las 3 superficies: /calendario, /pm/[userId]/calendar, /pm/[userId] drilldown) = manual ∪ PF con lazy ensure. Las filas PF son `TimeOffEntry` read-only: id `pf-<id>`, type `license`, status `approved`, note = PF leave_type, source `peopleforce`. `TimeOffItem` es source-aware: nunca ofrece Editar/Eliminar para PF (gatekeeper MED-2).
+5. **LeaveTimeline v2**: lane packing (`packLanes`, helpers puros en `lib/domain/timeline.ts`), popover de día (click en el número → quién falta y por qué), barras PF violetas con etiqueta "PF · <leave_type>" + leyenda, y el contrato `barMeta`/`hideLegend` intacto (vacation-cell-calendar hereda sin cambios).
+6. **Bloque de asignaciones (REQ-6)**: `assignTasks` llama `assertNoneOnOfficialLeave(uniquePersonIds, assignDate)` ANTES de insertar (all-or-nothing, lista nombres + fecha; lazy ensure previo cierra la carrera matinal — REQ-2). Filas pre-existentes intactas; el ON CONFLICT legacy sigue aplicando.
+7. **Badges (REQ-7)**: `DaySummary.leaveByPerson` (persona → PF leave_type) en DailyTaskSummary y DailyTaskPmView; /mis-tareas badge "Estás de licencia hoy" (sesión); PM ausentes ganan `onLeave: boolean` — nunca se filtran, counts y exclusions intactos.
+
+### Reglas de negocio
+
+- **Oficialidad (REQ-1, invariante — decisión del usuario 2026-09-08)**: approvals `state:"approved"` para AMBOS 333408 (Lobello Sofía) Y 333401 (Lopez Sofía); 331174 (Gomez Pamela) NUNCA cuenta; cualquier leave_type. El state propio del leave NO se consulta: un leave con ambos internos approved es oficial aunque su estado global siga "pending" (lo mantiene pendiente Pamela, externa). Casos reales: Mudanza Franco Huarte 4654127 (7–8/9) y Estudio Bruno Rojas 4706621 (14–15/9) son oficiales.
+- **API PeopleForce (contrato del usuario)**: SOLO `GET /api/public/v3/leave_requests?starts_on&ends_on` con header `X-API-KEY`. Nada de employees/departments/positions ni POST/PUT/PATCH/DELETE. Matching por EMAIL únicamente.
+- **Ventana**: today−7d → today+60d. Rows que salen de la ventana se borran en el próximo sync; filas in-window que dejan de ser oficiales también se borran (cleanup por IDs oficiales). Un leave unmatched que luego matchea limpia su fila de reporte. `time_off` (dominio manual) NUNCA se toca.
+- **Fail-open**: sin `PEOPLEFORCE_API_KEY` el módulo se saltea (lazy ensure no-op) — rollback = sacar la key y el tick del worker; 058 es aditiva y reversible.
+- **Ruta cron**: requiere `CRON_SECRET` (401 sin él, incluso en dev). Falta setearlo en `.env.local` para usarla.
+
+### Pendientes conocidos
+
+- `half_day` se deriva de `entries[].starts_at/ends_at` si algún día los trae (morning/afternoon); el fixture actual los trae null → siempre NULL hasta que PeopleForce los emita.
+- `CRON_SECRET` no está en `.env.local` (el usuario lo setea; la ruta 401 fail-closed).
+
+---
+
 ## Plantilla para futuras features
 
 ```markdown

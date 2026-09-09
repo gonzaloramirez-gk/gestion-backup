@@ -17,4 +17,6 @@ export type Member = {
   /** Hex color used for the avatar dot (optional). */
   displayColor?: string
   notes?: string
+  /** Google photo URL (people.picture) — null when never linked via OAuth. */
+  picture?: string | null
 }

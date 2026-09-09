@@ -4,7 +4,8 @@
  * Campana de notificaciones (auto-notifications, Fase 1).
  *
  * Badge con el conteo de no leídas + panel popover con dos vistas:
- *   - "Nuevas": no leídas primero (polling GET /api/notifications cada 60s).
+ *   - "Nuevas": no leídas primero (polling GET /api/notifications cada 150s,
+ *     solo la pestaña líder visible fetchea; las demás aplican su broadcast).
  *     Abrir una notif la marca leída (server action) y el badge decrementa.
  *   - "Históricas": TODAS las del supervisor (leídas + no leídas), ordenadas
  *     por fecha desc y agrupadas por día. Un supervisor solo ve las de los
@@ -32,10 +33,18 @@ import { cn } from "@/lib/utils"
 import type { Notification } from "@/lib/domain"
 import { useNativeNotifications } from "./use-native-notifications"
 
-const POLL_INTERVAL_MS = 60_000
+const POLL_INTERVAL_MS = 150_000
 const MAX_VISIBLE = 20
 /** Ventana del marker multi-pestaña: no duplicar la misma notif nativa. */
 const NATIVE_TTL_MS = 90_000
+/** Lock de leader-election: una sola pestaña fetchea por navegador. */
+const LEADER_KEY = "tracker:notifications-poll-leader"
+/** El lock expira si el líder muere sin renovar (renueva en cada poll). */
+const LEADER_TTL_MS = POLL_INTERVAL_MS
+/** Fan-out del payload del líder hacia las pestañas seguidoras. */
+const POLL_CHANNEL = "tracker:notifications-poll"
+
+type PollBroadcast = { tabId: string; notifications: Notification[]; unreadCount: number }
 
 type NotificationsPayload = { notifications: Notification[]; unreadCount: number }
 
@@ -186,40 +195,103 @@ export function NotificationBell() {
 
   useEffect(() => {
     let stopped = false
+    // Dedupe multi-pestaña (Vercel Fluid: un poller por navegador, no uno por
+    // tab). La pestaña visible que sostiene el lock de localStorage fetchea y
+    // difunde el payload por BroadcastChannel; las seguidoras lo aplican en
+    // silencio. Sin localStorage o sin BroadcastChannel → polling por pestaña.
+    const tabId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+    let storageOK = true
+    try {
+      localStorage.setItem("tracker:poll-probe", "1")
+      localStorage.removeItem("tracker:poll-probe")
+    } catch {
+      storageOK = false
+    }
+    const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(POLL_CHANNEL) : null
+    const dedupe = storageOK && channel !== null
 
-    async function refresh() {
+    function claimLeadership(): boolean {
+      if (!storageOK) return true
+      const now = Date.now()
+      try {
+        const existing = localStorage.getItem(LEADER_KEY)
+        if (existing) {
+          const separator = existing.lastIndexOf(":")
+          const owner = existing.slice(0, separator)
+          const expires = Number(existing.slice(separator + 1))
+          if (owner !== tabId && Number.isFinite(expires) && expires > now) return false
+        }
+        localStorage.setItem(LEADER_KEY, `${tabId}:${now + LEADER_TTL_MS}`)
+        return true
+      } catch {
+        return true
+      }
+    }
+
+    function releaseLeadership(): void {
+      if (!storageOK) return
+      try {
+        const existing = localStorage.getItem(LEADER_KEY)
+        if (existing && existing.startsWith(`${tabId}:`)) localStorage.removeItem(LEADER_KEY)
+      } catch {
+        // Fallo efímero de storage: el lock expira solo por TTL.
+      }
+    }
+
+    function applyPayload(data: NotificationsPayload, isFetcher: boolean) {
+      setNotifications(data.notifications.slice(0, MAX_VISIBLE))
+      // Toast sonner solo cuando el conteo SUBE entre polls (la carga
+      // inicial no spamea con notifs ya existentes). Solo la pestaña que
+      // fetchea toastea — las seguidoras aplican en silencio (sin duplicados).
+      if (isFetcher && lastCount.current !== null && data.unreadCount > lastCount.current) {
+        const delta = data.unreadCount - lastCount.current
+        toast.info(`Tenés ${delta} notificación${delta === 1 ? "" : "es"} nueva${delta === 1 ? "" : "s"}`)
+      }
+      lastCount.current = data.unreadCount
+
+      // Notificación nativa: diff por ids sobre la lista COMPLETA (antes del
+      // slice, para no perder ids > MAX_VISIBLE). El primer poll siembra el
+      // baseline sin disparar (evita flood de no leídas viejas).
+      const ids = data.notifications.map((n) => n.id)
+      if (seenIds.current === null) {
+        seenIds.current = new Set(ids)
+      } else {
+        const newIds = newNotificationIds([...seenIds.current], ids)
+        if (newIds.length > 0) {
+          seenIds.current = new Set([...seenIds.current, ...newIds])
+          // La pestaña que fetchea siempre está visible, así que la nativa la
+          // dispara la seguidora oculta al recibir el broadcast (el marker
+          // multi-pestaña evita duplicados en todos los casos).
+          if (enabledRef.current && document.visibilityState === "hidden") {
+            fireNativeNotification(data, newIds)
+          }
+        }
+      }
+    }
+
+    async function fetchAndApply() {
       try {
         const res = await fetch("/api/notifications", { cache: "no-store" })
         if (!res.ok) return
         const data: NotificationsPayload = await res.json()
         if (stopped) return
-        setNotifications(data.notifications.slice(0, MAX_VISIBLE))
-        // Toast sonner solo cuando el conteo SUBE entre polls (la carga
-        // inicial no spamea con notifs ya existentes).
-        if (lastCount.current !== null && data.unreadCount > lastCount.current) {
-          const delta = data.unreadCount - lastCount.current
-          toast.info(`Tenés ${delta} notificación${delta === 1 ? "" : "es"} nueva${delta === 1 ? "" : "s"}`)
-        }
-        lastCount.current = data.unreadCount
-
-        // Notificación nativa: diff por ids sobre la lista COMPLETA (antes del
-        // slice, para no perder ids > MAX_VISIBLE). El primer poll siembra el
-        // baseline sin disparar (evita flood de no leídas viejas).
-        const ids = data.notifications.map((n) => n.id)
-        if (seenIds.current === null) {
-          seenIds.current = new Set(ids)
-        } else {
-          const newIds = newNotificationIds([...seenIds.current], ids)
-          if (newIds.length > 0) {
-            seenIds.current = new Set([...seenIds.current, ...newIds])
-            if (enabledRef.current && document.visibilityState === "hidden") {
-              fireNativeNotification(data, newIds)
-            }
-          }
-        }
+        applyPayload(data, true)
+        channel?.postMessage({
+          tabId,
+          notifications: data.notifications,
+          unreadCount: data.unreadCount,
+        } satisfies PollBroadcast)
       } catch {
         // Red caída o error transitorio: el próximo tick reintenta solo.
       }
+    }
+
+    async function refresh() {
+      // Pausa en background: el fetch solo corre con la pestaña visible.
+      // Al volver a visible, el listener de visibilitychange refresca ya.
+      if (document.visibilityState !== "visible") return
+      if (dedupe && !claimLeadership()) return
+      await fetchAndApply()
     }
 
     function fireNativeNotification(data: NotificationsPayload, newIds: string[]) {
@@ -245,11 +317,37 @@ export function NotificationBell() {
       })
     }
 
-    refresh()
-    timer.current = setInterval(refresh, POLL_INTERVAL_MS)
+    function onBroadcast(event: MessageEvent<PollBroadcast>) {
+      const payload = event.data
+      if (stopped || !payload || payload.tabId === tabId) return
+      if (!Array.isArray(payload.notifications) || typeof payload.unreadCount !== "number") return
+      applyPayload({ notifications: payload.notifications, unreadCount: payload.unreadCount }, false)
+    }
+
+    function onVisibilityChange() {
+      if (document.visibilityState === "visible") {
+        void refresh()
+      } else {
+        // Soltar el lock al ocultar: otra pestaña visible lo toma sin
+        // esperar al TTL, y si no hay ninguna visible nadie fetchea.
+        releaseLeadership()
+      }
+    }
+
+    channel?.addEventListener("message", onBroadcast)
+    document.addEventListener("visibilitychange", onVisibilityChange)
+    // Seed inicial (equivale al fetch de montaje de siempre): si otra
+    // pestaña ya lidera, igual sembramos el badge una vez y después los
+    // ticks siguen la elección — nunca un badge vacío por ser seguidor.
+    if (document.visibilityState === "visible") void fetchAndApply()
+    timer.current = setInterval(() => void refresh(), POLL_INTERVAL_MS)
     return () => {
       stopped = true
       if (timer.current) clearInterval(timer.current)
+      document.removeEventListener("visibilitychange", onVisibilityChange)
+      channel?.removeEventListener("message", onBroadcast)
+      channel?.close()
+      releaseLeadership()
     }
   }, [])
 

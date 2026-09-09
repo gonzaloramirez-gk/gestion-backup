@@ -291,6 +291,44 @@ export type TimeOffRow = {
   created_at: string
 }
 
+/** Licencia oficial de PeopleForce (migrations 058/059) — espejo person-scoped, solo lectura. */
+export type PeopleForceLeaveRow = {
+  /** PF leave_requests.id (external, string). */
+  id: string
+  person_id: string
+  member_id: string
+  /** Raw PF leave_type label ("Vacaciones", "Enfermedad", …). */
+  leave_type: string
+  starts_on: string
+  ends_on: string
+  half_day: "morning" | "afternoon" | null
+  /** Defensivo: solo se persisten licencias oficiales (REQ-1). */
+  official: number
+  employee_email: string
+  /** Nombre del empleado del payload PF (migration 059, null en filas pre-059). */
+  employee_name: string | null
+  /** Comentario del payload PF (migration 059, null en filas pre-059). */
+  comment: string | null
+  /** Array JSON [{id, fullName, state}] completo — sin filtrar (migration 059). */
+  approvals_json: string
+  /** Array JSON [{filename, url, expires_at}] (migration 059). */
+  attachments_json: string
+  created_at: string
+  updated_at: string
+}
+
+/** Empleado de PF sin match a persona/member (migration 058) — reporte PM-only. */
+export type PeopleForceUnmatchedRow = {
+  /** PF leave_requests.id (external, string). */
+  id: string
+  employee_name: string
+  email: string
+  leave_type: string
+  starts_on: string
+  ends_on: string
+  created_at: string
+}
+
 export type CheckInRow = {
   id: string
   member_id: string

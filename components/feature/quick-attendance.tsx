@@ -16,6 +16,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { cn } from "@/lib/utils"
+import { PersonAvatar } from "@/components/feature/person-avatar"
 import { markAttendanceAction, unmarkAttendanceAction } from "@/lib/actions/attendance"
 import type { Member } from "@/lib/domain"
 import { todayISO } from "@/lib/domain/date"
@@ -110,12 +111,6 @@ export function QuickAttendance({ members, presentIds }: QuickAttendanceProps) {
         {members.map((member) => {
           const isPresent = present.has(member.id)
           const isPending = pendingId === member.id
-          const initials = member.name
-            .split(" ")
-            .map((part) => part[0])
-            .slice(0, 2)
-            .join("")
-            .toUpperCase()
 
           return (
             <button
@@ -132,19 +127,26 @@ export function QuickAttendance({ members, presentIds }: QuickAttendanceProps) {
                   : "bg-muted/40 text-muted-foreground ring-foreground/10 hover:bg-muted",
               )}
             >
-              <span
-                className="flex size-6 items-center justify-center rounded-full text-[10px] font-semibold text-primary-foreground"
-                style={member.displayColor ? { backgroundColor: member.displayColor } : undefined}
-                aria-hidden
-              >
-                {isPending ? (
-                  <Loader2Icon className="size-3 motion-safe:animate-spin motion-reduce:animate-none" />
-                ) : isPresent ? (
-                  <CheckIcon className="size-3" />
-                ) : (
-                  initials
-                )}
-              </span>
+              {isPending || isPresent ? (
+                <span
+                  className="flex size-6 items-center justify-center rounded-full text-[10px] font-semibold text-primary-foreground"
+                  style={member.displayColor ? { backgroundColor: member.displayColor } : undefined}
+                  aria-hidden
+                >
+                  {isPending ? (
+                    <Loader2Icon className="size-3 motion-safe:animate-spin motion-reduce:animate-none" />
+                  ) : (
+                    <CheckIcon className="size-3" />
+                  )}
+                </span>
+              ) : (
+                <PersonAvatar
+                  name={member.name}
+                  picture={member.picture}
+                  displayColor={member.displayColor}
+                  className="size-6 text-[10px]"
+                />
+              )}
               <span className="whitespace-nowrap">{member.name}</span>
             </button>
           )

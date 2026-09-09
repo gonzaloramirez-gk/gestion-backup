@@ -285,15 +285,15 @@ export type ReportMemberInput = {
  */
 async function getPeopleBasicMap(
   ids: string[],
-): Promise<Map<string, { displayName: string; googleEmail: string | null }>> {
-  const map = new Map<string, { displayName: string; googleEmail: string | null }>()
+): Promise<Map<string, { displayName: string; googleEmail: string | null; picture: string | null }>> {
+  const map = new Map<string, { displayName: string; googleEmail: string | null; picture: string | null }>()
   if (ids.length === 0) return map
-  const rows = await query<{ id: string; display_name: string; google_email: string | null }>(
-    `SELECT id, display_name, google_email FROM people WHERE id IN (${ids.map(() => "?").join(", ")})`,
+  const rows = await query<{ id: string; display_name: string; google_email: string | null; picture: string | null }>(
+    `SELECT id, display_name, google_email, picture FROM people WHERE id IN (${ids.map(() => "?").join(", ")})`,
     ids,
   )
   for (const row of rows) {
-    if (!map.has(row.id)) map.set(row.id, { displayName: row.display_name, googleEmail: row.google_email })
+    if (!map.has(row.id)) map.set(row.id, { displayName: row.display_name, googleEmail: row.google_email, picture: row.picture })
   }
   return map
 }

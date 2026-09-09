@@ -125,6 +125,8 @@ export type CelulaPerson = {
   canonicalName: string
   /** Null for members not yet linked to a global person. */
   email: string | null
+  /** Google photo URL — null when never linked via OAuth. Optional for legacy constructors. */
+  picture?: string | null
 }
 
 /** Set (or clear) the corporate Google email of a person (member form). */
@@ -142,7 +144,8 @@ export async function listPersonsByCelula(celulaName: string): Promise<CelulaPer
     `SELECT p.id AS personId,
             p.display_name AS displayName,
             p.canonical_name AS canonicalName,
-            p.google_email AS email
+            p.google_email AS email,
+            p.picture AS picture
      FROM members m
      JOIN people p ON p.id = m.person_id
      JOIN users u ON u.id = m.user_id

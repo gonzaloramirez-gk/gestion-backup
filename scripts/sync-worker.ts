@@ -10,9 +10,7 @@
  * y 1 vez por día dentro de la ventana: rollover de objetivos (a partir de
  * las 11:00 UTC, weekend skip como el cron de Vercel), refresh horario de
  * meetings y refresh diario de feriados (si toca fuera de ventana, corren
- * cuando la ventana abre — no se marcan como hechos). Los viernes 09:00–17:00
- * ART corre además el escaneo de encuestas de guaridas de finde (una vez por
- * viernes, watermark en BD — lectura de datos, sin kill-switch de avisos).
+ * cuando la ventana abre — no se marcan como hechos).
  * Fuera de ventana: NINGÚN trabajo de sync y NINGUNA notificación
  * (early-return antes de notificar; kill-switch NOTIFICATIONS_ENABLED
  * también respetado).
@@ -45,8 +43,7 @@ import { detectSupabaseLongGaps } from "../lib/services/seguimiento"
 import { notificationsEnabled } from "../lib/services/notifications"
 import { detectMeetingsNow, refreshAllMeetings } from "../lib/services/google-meetings"
 import { refreshHolidaysIfStale } from "../lib/services/holidays"
-import { isWeekendScanWindow, scanWeekendPolls } from "../lib/services/slack-weekend-poll"
-import { hasWeekendScanSince } from "../lib/db/repos/weekend"
+import { refreshPeopleForceIfStale } from "../lib/services/peopleforce"
 import { isWorkDay, isWorkTime, toArgDate, toArgHour } from "../lib/domain/date"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
@@ -193,51 +190,6 @@ async function runMeetingRefreshIfDue(now: Date): Promise<void> {
 let lastHolidayRefreshDay = ""
 
 /**
- * Escaneo de encuestas de disponibilidad ("guaridas de finde"): los VIERNES
- * ART entre 09:00 y 17:00, UNA vez por viernes. Best-effort: NUNCA lanza y
- * NO depende del kill-switch de notificaciones (es lectura de datos para
- * /guaridas, no un aviso). Watermark doble: in-memory por viernes + en BD
- * (weekend_polls con scanned_at >= viernes 00:00 ART) para sobrevivir
- * reinicios del proceso. Canal fallido → NO se marca el viernes: reintenta
- * en el próximo tick.
- */
-let lastWeekendScanFriday = ""
-let lastWeekendScanFailed = false
-
-async function runWeekendPollScanIfDue(now: Date): Promise<void> {
-  if (!isWorkTime(now)) return
-  if (!isWeekendScanWindow(now)) return
-  const fridayKey = toArgDate(now.toISOString())
-  const freshFriday = lastWeekendScanFriday !== fridayKey
-  if (!freshFriday && !lastWeekendScanFailed) return
-
-  if (freshFriday) {
-    // Watermark en BD: ¿ya se escaneó este viernes? (sobrevive reinicios).
-    try {
-      const done = await hasWeekendScanSince(`${fridayKey}T00:00:00-03:00`)
-      if (done) {
-        lastWeekendScanFriday = fridayKey
-        lastWeekendScanFailed = false
-        return
-      }
-    } catch (error) {
-      log("weekend-scan ERROR (watermark):", error instanceof Error ? error.message : error)
-      return
-    }
-  }
-
-  const started = Date.now()
-  const summary = await scanWeekendPolls({ now })
-  log(
-    `weekend-scan: ${summary.ok}/${summary.channels} canales, ${summary.pollsFound} encuestas, ` +
-      `${summary.reactionsStored} reacciones (${Date.now() - started}ms)`,
-  )
-  lastWeekendScanFriday = fridayKey
-  // Fallo parcial → queda pendiente: reintenta en el próximo tick.
-  lastWeekendScanFailed = summary.failed > 0
-}
-
-/**
  * Cache de feriados: 1x/día ART (el chequeo del meta es barato; el refresh
  * real descarga 2026/2027 + overrides). Best-effort: la API puede fallar y
  * el service degrada a fallback sin error (VR-6).
@@ -252,6 +204,27 @@ async function runHolidayRefreshIfDue(now: Date): Promise<void> {
   const started = Date.now()
   const { fetched, source } = await refreshHolidaysIfStale()
   if (fetched) log(`holidays: refresh desde ${source} (${Date.now() - started}ms)`)
+}
+
+let lastPeopleForceRefreshDay = ""
+
+/**
+ * Licencias de PeopleForce: 1x/día ART (el propio service tiene su day-marker
+ * en peopleforce_sync_meta; el guard de acá evita el chequeo repetido en cada
+ * tick). Best-effort: sin PEOPLEFORCE_API_KEY o con fallo de fetch el service
+ * degrada sin error (fail-open, REQ-2/REQ-8).
+ */
+async function runPeopleForceRefreshIfDue(now: Date): Promise<void> {
+  if (!isWorkTime(now)) return
+  const todayArt = toArgDate(now.toISOString())
+  if (lastPeopleForceRefreshDay === todayArt) return
+  lastPeopleForceRefreshDay = todayArt
+
+  const started = Date.now()
+  const { fetched, matched, unmatched } = await refreshPeopleForceIfStale()
+  if (fetched) {
+    log(`peopleforce: ${matched} licencias matcheadas, ${unmatched} sin match (${Date.now() - started}ms)`)
+  }
 }
 
 /**
@@ -298,12 +271,6 @@ async function runTick(): Promise<void> {
     log("rollover ERROR:", error instanceof Error ? error.message : error)
   }
   try {
-    await runWeekendPollScanIfDue(new Date())
-  } catch (error) {
-    // scanWeekendPolls nunca lanza, pero el watermark puede: reintenta.
-    log("weekend-scan ERROR:", error instanceof Error ? error.message : error)
-  }
-  try {
     await runMeetingRefreshIfDue(new Date())
   } catch (error) {
     // Best-effort: sin marcar la hora, reintenta en el próximo tick.
@@ -326,6 +293,11 @@ async function runTick(): Promise<void> {
     await runHolidayRefreshIfDue(new Date())
   } catch (error) {
     log("holidays ERROR:", error instanceof Error ? error.message : error)
+  }
+  try {
+    await runPeopleForceRefreshIfDue(new Date())
+  } catch (error) {
+    log("peopleforce ERROR:", error instanceof Error ? error.message : error)
   }
 }
 

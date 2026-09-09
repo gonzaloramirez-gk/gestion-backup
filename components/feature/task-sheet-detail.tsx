@@ -17,6 +17,7 @@ import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { TaskGoalForm } from "@/components/feature/task-goal-form"
+import { PersonAvatar } from "@/components/feature/person-avatar"
 import { TaskGoalList } from "@/components/feature/task-goal-list"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -78,7 +79,7 @@ function formatTimeOnly(isoString: string | null | undefined): string {
   try {
     const d = new Date(isoString)
     if (Number.isNaN(d.getTime())) return isoString.slice(11, 16) || isoString
-    return d.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" })
+    return d.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" })
   } catch {
     return isoString.slice(11, 16) || isoString
   }
@@ -117,7 +118,7 @@ const TIMELINE_MERGE_THRESHOLD_SEC = 2 * 60
 
 type TaskSheetDetailProps = {
   task: Task
-  members: Array<TaskSheetMember & { memberName: string; celula: string | null }>
+  members: Array<TaskSheetMember & { memberName: string; celula: string | null; picture?: string | null }>
   stats: Map<string, Map<string, Partial<Record<SheetResult, number>>>>
   elapsed: Map<string, Map<string, DayElapsed>>
   gaps: Map<string, Map<string, TaskDayStat>>
@@ -189,22 +190,15 @@ function emptyCounts(): Record<SheetResult, number> {
   return { done: 0, found: 0, hard_match: 0, soft_match: 0, not_found: 0, no_match: 0, other: 0 }
 }
 
-function MemberAvatar({ name, index }: { name: string; index: number }) {
+function MemberAvatar({ name, index, picture }: { name: string; index: number; picture?: string | null }) {
   const PALETTE = ["#6366f1", "#0ea5e9", "#14b8a6", "#22c55e", "#eab308", "#f97316", "#ec4899", "#8b5cf6", "#f43f5e", "#3b82f6"]
-  const initials = name
-    .split(" ")
-    .map((part) => part[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase()
   return (
-    <span
-      className="flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-primary-foreground"
-      style={{ backgroundColor: PALETTE[index % PALETTE.length] }}
-      aria-hidden
-    >
-      {initials}
-    </span>
+    <PersonAvatar
+      name={name}
+      picture={picture}
+      displayColor={PALETTE[index % PALETTE.length]}
+      className="size-9"
+    />
   )
 }
 
@@ -727,7 +721,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                 <span className="mt-1 inline-flex items-center gap-1.5">
                   <RefreshCwIcon className="size-3.5" aria-hidden />
                   {task.lastSyncedAt
-                    ? `Última sincronización ${new Date(task.lastSyncedAt).toLocaleString("es-AR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`
+                    ? `Última sincronización ${new Date(task.lastSyncedAt).toLocaleString("es-AR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" })}`
                     : "Sin sincronizar"}
                   {" · "}
                   <a
@@ -982,7 +976,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                     aria-expanded={isExpanded}
                     className="flex w-full flex-wrap items-center gap-x-4 gap-y-2 px-2 py-3 text-left transition-colors hover:bg-muted/30 sm:px-3"
                   >
-                    <MemberAvatar name={member.memberName} index={index} />
+                    <MemberAvatar name={member.memberName} index={index} picture={member.picture} />
                     <div className="min-w-0 flex-1 basis-40">
                       <p className="truncate text-sm font-semibold text-foreground">{member.memberName}</p>
                       <p className="truncate text-xs text-muted-foreground">{member.sheetUser}</p>

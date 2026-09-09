@@ -4,6 +4,7 @@ import { cache } from "react"
 import type { Member, MemberStatus } from "@/lib/domain"
 import { todayISO } from "@/lib/domain/date"
 import { getMemberById as getMemberByIdRepo, insertMember, listMembers, searchMembers, updateMember } from "@/lib/db/repos/members"
+import type { StoredMember } from "@/lib/db/repos/members"
 import { setPersonEmail } from "@/lib/db/repos/people"
 
 const memoList = cache((userId: string) => listMembers(userId))
@@ -12,7 +13,7 @@ const memoById = cache((userId: string, id: string) => getMemberByIdRepo(userId,
 export type CreateMemberInput = { name: string; role: string; status?: MemberStatus; joinedAt: string; displayColor?: string; notes?: string; email?: string | null }
 export type UpdateMemberInput = { name?: string; role?: string; status?: MemberStatus; joinedAt?: string; displayColor?: string | null; notes?: string | null; email?: string | null }
 
-export async function getMembers(userId: string): Promise<Member[]> {
+export async function getMembers(userId: string): Promise<StoredMember[]> {
   const members = await memoList(userId)
   // La plantilla siempre se muestra en orden alfabético (A→Z) por nombre,
   // sin importar el orden de alta en la DB. Cubre panel, asistencias y miembros.

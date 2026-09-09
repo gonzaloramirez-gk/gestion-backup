@@ -5,6 +5,7 @@ import { getPersonById } from "@/lib/db/repos/people"
 import { signOutPersonAction } from "@/lib/actions/person"
 import { toArgHour } from "@/lib/domain/date"
 import { MisTareasNav } from "@/components/feature/mis-tareas-nav"
+import { PersonAvatar } from "@/components/feature/person-avatar"
 
 /** "Buenos días / Buenas tardes / Buenas noches" según la hora ART. */
 function greeting(): string {
@@ -40,14 +41,11 @@ export default async function MisTareasLayout({ children }: { children: React.Re
           </h1>
 
           <div className="flex items-center gap-2">
-            {avatar ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={avatar} alt="" className="size-8 rounded-full ring-1 ring-foreground/10" referrerPolicy="no-referrer" />
-            ) : (
-              <span className="flex size-8 items-center justify-center rounded-full bg-foreground/10 text-xs font-semibold text-foreground">
-                {displayName.slice(0, 1).toUpperCase()}
-              </span>
-            )}
+            <PersonAvatar
+              name={displayName}
+              picture={avatar}
+              className="size-8 text-xs"
+            />
             <form action={signOutPersonAction}>
               <button
                 type="submit"

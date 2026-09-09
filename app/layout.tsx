@@ -9,8 +9,6 @@ import { AppNav } from "@/components/layout/app-nav";
 import { Toaster } from "@/components/ui/sonner";
 import { CommandPaletteProvider } from "@/components/feature/command-palette-provider";
 import { getCurrentUserId } from "@/lib/auth";
-import { getMembers } from "@/lib/services/members";
-import { getAllTasks } from "@/lib/services/tasks";
 import { getUserById, listSupervisorsForPm } from "@/lib/db/repos/users";
 
 export const metadata: Metadata = {
@@ -38,8 +36,6 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 
   let username = "Usuario"
   let role: "supervisor" | "pm" = "supervisor"
-  let members: Awaited<ReturnType<typeof getMembers>> = []
-  let tasks: Awaited<ReturnType<typeof getAllTasks>> = []
   // Células del PM para el navbar (drilldown /pm/[userId] desde cualquier página).
   let pmCelulas: { userId: string; username: string; celula: string | null }[] = []
 
@@ -47,12 +43,12 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     const user = await getUserById(userId)
     username = user?.username ?? "Usuario"
     role = user?.role ?? "supervisor"
-    // The PM has no roster of their own — skip preloading tenant data.
+    // Palette data (members + tasks) lazy-loads on first ⌘K open via a
+    // server action — the layout never preloads it (two heavy queries saved
+    // on every supervisor render).
     if (user?.role === "pm") {
       const supervisors = await listSupervisorsForPm()
       pmCelulas = supervisors.map((s) => ({ userId: s.id, username: s.username, celula: s.celula }))
-    } else {
-      ;[members, tasks] = await Promise.all([getMembers(userId), getAllTasks()])
     }
   }
 
@@ -72,7 +68,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                     Saltar al contenido principal
                   </a>
                   <AppNav username={username} role={role} celulas={pmCelulas} />
-                  <CommandPaletteProvider members={members} tasks={tasks} />
+                  <CommandPaletteProvider />
                 </>
               ) : null}
               <main

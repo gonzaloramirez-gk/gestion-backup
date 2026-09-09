@@ -2,7 +2,7 @@ import type { Metadata } from "next"
 
 import { PageHeader } from "@/components/layout/page-header"
 import { AppleCard } from "@/components/feature/card"
-import { PmVacationsView } from "@/components/feature/pm-vacations-view"
+import { PmVacationsTabs } from "@/components/feature/pm-vacations-tabs"
 import { requirePm } from "@/lib/auth-guard"
 import { listSupervisorsForPm } from "@/lib/db/repos/users"
 import { getAllHolidaysCached } from "@/lib/services/holidays"
@@ -11,6 +11,9 @@ import {
   getSupervisorVacationConfig,
   listSupervisorVacationsByCelula,
 } from "@/lib/services/supervisor-vacations"
+import { listUnifiedCalendar } from "@/lib/services/timeoff"
+import { listMeetingsByMembers } from "@/lib/services/google-meetings"
+import { addDays, todayISO } from "@/lib/domain/date"
 
 export const metadata: Metadata = {
   title: "Vacaciones",
@@ -20,22 +23,28 @@ export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 /**
- * /pm/vacations (PM) — espejo de /vacations para TODAS las células: el PM ve
- * el MISMO calendario mensual readOnly (bandas + feriados, sin selección) y
- * TODAS las solicitudes de cada célula en grilla de 2 columnas, con su
- * columna de aprobación (approve/reject PM). Las células se construyen desde
- * listSupervisorsForPm() agrupando por cellKey (users.celula del supervisor,
- * fallback legacy a su id); un selector por píldoras cambia la célula
- * activa (default: la primera). El PM NO edita ni cancela pedidos — solo
- * aprueba/rechaza su columna (Edit/Cancel queda en manos del supervisor).
- * Además recibe la card "Feriados" (vista completa por mes) donde SÍ puede
- * crear/editar/cancelar feriados (source 'manual' + holiday_removals, ver
- * lib/actions/holidays.ts).
+ * /pm/vacations (PM) — dos tabs (shadcn Tabs, default "Vacaciones"):
+ *
+ * - "Vacaciones": el espejo de /vacations para TODAS las células (el MISMO
+ *   calendario mensual readOnly + TODAS las solicitudes de cada célula con su
+ *   columna de aprobación PM + card "Feriados"). Contenido actual intacto vía
+ *   <PmVacationsView .../> (cero disrupción).
+ * - "Calendario": timeline semanal UNIFICADO de todas las células
+ *   (LeaveTimeline con members + entries de listUnifiedCalendar(), agrupados
+ *   por célula): ausencias manuales + licencias PeopleForce + reuniones de
+ *   Google Calendar (con switch para mostrar/ocultar).
+ *
+ * Las células se construyen desde listSupervisorsForPm() agrupando por
+ * cellKey (users.celula del supervisor, fallback legacy a su id).
  */
 export default async function PmVacationsPage() {
   await requirePm()
 
-  const [supervisors, holidays] = await Promise.all([listSupervisorsForPm(), getAllHolidaysCached()])
+  const [supervisors, holidays, unified] = await Promise.all([
+    listSupervisorsForPm(),
+    getAllHolidaysCached(),
+    listUnifiedCalendar(),
+  ])
 
   const byKey = new Map<string, { cellKey: string; label: string }>()
   for (const sup of supervisors) {
@@ -62,12 +71,18 @@ export default async function PmVacationsPage() {
     ),
   )
 
+  // Google Calendar meetings around today (±45 days so the weekly timeline
+  // navigation never runs out of meetings). Same window as the supervisor
+  // and PM cell calendars; reads the shared DB cache (no Google fetch).
+  const today = todayISO()
+  const meetingsByMember = await listMeetingsByMembers(unified.members, addDays(today, -45), addDays(today, 45))
+
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6">
       <PageHeader
         eyebrow="Vacaciones"
         title="Vacaciones"
-        description="Todas las células: calendario y solicitudes de vacaciones de cada una."
+        description="Pestaña Vacaciones: calendario y solicitudes por célula. Pestaña Calendario: vista semanal unificada de todas las células."
       />
 
       {cells.length === 0 ? (
@@ -75,13 +90,16 @@ export default async function PmVacationsPage() {
           <p className="px-3 py-6 text-center text-sm text-muted-foreground">No hay supervisores registrados.</p>
         </AppleCard>
       ) : (
-        <PmVacationsView
+        <PmVacationsTabs
           cells={cells}
           requestsByCell={requestsByCell}
           holidays={holidays}
           supervisorRequestsByCell={supervisorRequestsByCell}
           supervisorNames={supervisorNames}
           supervisorConfigs={supervisorConfigs}
+          calendarMembers={unified.members}
+          calendarEntries={unified.entries}
+          meetingsByMember={meetingsByMember}
         />
       )}
     </div>

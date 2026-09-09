@@ -18,6 +18,7 @@ import {
 import { MonoRoundedAreaChart } from "@/components/ui/mono-rounded-area"
 import { MonoRoundedStackedBarChart } from "@/components/ui/mono-rounded-stacked-bar"
 import { AccessDayDialog } from "./detail-dialogs"
+import { PersonAvatar } from "@/components/feature/person-avatar"
 import { PmChart, PM_SEMANTIC } from "./mono-charts"
 import type { PmDashboardData } from "@/lib/services/pm-dashboard"
 
@@ -69,7 +70,7 @@ function CelulaBadge({ celula }: { celula: string | null }) {
   )
 }
 
-function BlockCard({
+export function BlockCard({
   title,
   subtitle,
   children,
@@ -260,6 +261,7 @@ type FirstAccessRow = {
   artDay: string
   ip: string | null
   location: string | null
+  picture: string | null
 }
 
 function buildFirstAccessRows(accessLogs: PmDashboardData["accessLogs"]): {
@@ -284,6 +286,7 @@ function buildFirstAccessRows(accessLogs: PmDashboardData["accessLogs"]): {
           artDay: day,
           ip: entry.ip,
           location: entry.location,
+          picture: entry.picture,
         })
       }
     }
@@ -304,15 +307,6 @@ function buildFirstAccessRows(accessLogs: PmDashboardData["accessLogs"]): {
     }))
 
   return { rowsByDayDesc, totalRows: firstByKey.size }
-}
-
-function initialsOf(name: string): string {
-  return name
-    .split(" ")
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? "")
-    .join("")
 }
 
 /**
@@ -436,12 +430,11 @@ export function LogsBlock({ accessLogs }: { accessLogs: PmDashboardData["accessL
                   }
                   className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-1 py-2.5 text-left transition-colors hover:bg-muted/40"
                 >
-                  <span
-                    className="flex size-9 shrink-0 items-center justify-center rounded-full bg-foreground/8 text-[11px] font-semibold text-foreground/80"
-                    aria-hidden
-                  >
-                    {initialsOf(row.person)}
-                  </span>
+                  <PersonAvatar
+                    name={row.person}
+                    picture={row.picture}
+                    className="size-9 text-[11px]"
+                  />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium text-foreground">{row.person}</span>
                     <span className="block truncate text-xs text-muted-foreground">

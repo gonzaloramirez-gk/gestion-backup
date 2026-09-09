@@ -118,21 +118,26 @@ export async function listMeetingsByMembers(
   ]
   const meetings = await listMeetingsByPersonsInRange(personIds, fromDate, toDate)
 
-  const personToMember = new Map<string, string>()
+  const personToMembers = new Map<string, string[]>()
   for (const m of members) {
-    if (m.personId) personToMember.set(m.personId, m.id)
+    if (!m.personId) continue
+    const list = personToMembers.get(m.personId)
+    if (list) list.push(m.id)
+    else personToMembers.set(m.personId, [m.id])
   }
 
   const byMember = new Map<string, Meeting[]>()
   for (const meeting of meetings) {
-    const memberId = personToMember.get(meeting.personId)
-    if (!memberId) continue
-    let arr = byMember.get(memberId)
-    if (!arr) {
-      arr = []
-      byMember.set(memberId, arr)
+    const memberIds = personToMembers.get(meeting.personId)
+    if (!memberIds) continue
+    for (const memberId of memberIds) {
+      let arr = byMember.get(memberId)
+      if (!arr) {
+        arr = []
+        byMember.set(memberId, arr)
+      }
+      arr.push(meeting)
     }
-    arr.push(meeting)
   }
   return byMember
 }

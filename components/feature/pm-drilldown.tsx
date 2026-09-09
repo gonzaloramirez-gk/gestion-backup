@@ -22,6 +22,7 @@ import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from
 import { StarRating } from "@/components/feature/star-rating"
 import { StatusBadge } from "@/components/feature/status-badge"
 import { TaskGoalList } from "@/components/feature/task-goal-list"
+import { PersonAvatar } from "@/components/feature/person-avatar"
 import { TiptapView } from "@/components/feature/tiptap-view"
 import { VacationApprovals } from "@/components/feature/vacation-approvals"
 import { VacationConfigForm } from "@/components/feature/vacation-config-form"
@@ -100,6 +101,7 @@ function formatSyncDate(isoString: string): string {
     month: "short",
     hour: "2-digit",
     minute: "2-digit",
+    timeZone: "America/Argentina/Buenos_Aires",
   })
 }
 
@@ -112,20 +114,13 @@ function formatDateTime(dateISO: string): string {
 }
 
 function MemberAvatar({ member }: { member: Member }) {
-  const initials = member.name
-    .split(" ")
-    .map((part) => part[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase()
   return (
-    <span
-      className="flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-primary-foreground"
-      style={member.displayColor ? { backgroundColor: member.displayColor } : undefined}
-      aria-hidden
-    >
-      {initials}
-    </span>
+    <PersonAvatar
+      name={member.name}
+      picture={member.picture}
+      displayColor={member.displayColor}
+      className="size-9"
+    />
   )
 }
 

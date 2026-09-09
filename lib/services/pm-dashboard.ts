@@ -20,6 +20,7 @@ import type { AccessLogEntry, AccessLogGroup } from "@/lib/db/repos/login-logs"
 import { LATE_LOGIN_THRESHOLD } from "@/lib/services/notifications"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { celulaByPersonIndex } from "@/lib/services/daily-tasks"
+import { listOfficialOnDate } from "@/lib/db/repos/peopleforce"
 import { addDays, eachDateInRange, toArgHour, toArgTime, utcMinutesOfDay } from "@/lib/domain/date"
 import { LOCATION_HISTORY_WINDOW, isLocationChange, previousLocations } from "@/lib/domain/location"
 import { normalizeInitiativeName } from "@/lib/domain/seguimiento"
@@ -46,6 +47,8 @@ export type LateLoginRow = {
   firstLoginAt: string
   /** Hora ART (HH:MM) del primer ingreso. */
   time: string
+  /** Google photo URL — null when unknown. */
+  picture: string | null
 }
 
 export type LocationChangeRow = {
@@ -115,7 +118,7 @@ export type PmDashboardData = {
     gaps: GapRow[]
   }
   /** Personas del roster (matched) que NO ingresaron sesión en la fecha `hasta`. */
-  ausentes: { personName: string; celula: string | null }[]
+  ausentes: { personId: string; personName: string; celula: string | null; onLeave: boolean; picture: string | null }[]
   ingresos: {
     daily: { date: string; onTime: number; late: number }[]
     /** Por célula; null = bucket "Sin célula" (solo matcheados sin member). */
@@ -170,13 +173,14 @@ const LATE_MINUTES_UTC = LATE_LOGIN_THRESHOLD.hour * 60 + LATE_LOGIN_THRESHOLD.m
 // Consultas (agregados read-only, acotados por período)
 // ---------------------------------------------------------------------------
 
-type FirstLoginRow = { personId: string; personName: string | null; artDay: string; firstLogin: string }
+type FirstLoginRow = { personId: string; personName: string | null; artDay: string; firstLogin: string; picture: string | null }
 
 /** Primer ingreso por (persona, jornada ART) — base de M1 y puntualidad. */
 async function queryFirstLogins(bounds: [string, string]): Promise<FirstLoginRow[]> {
   return query<FirstLoginRow>(
     `SELECT l.person_id AS personId,
             p.display_name AS personName,
+            p.picture AS picture,
             date(l.logged_in_at, '-12 hours') AS artDay,
             MIN(l.logged_in_at) AS firstLogin
      FROM login_logs l
@@ -229,9 +233,10 @@ async function queryAccessRows(bounds: [string, string]): Promise<AccessLogEntry
     user_agent: string | null
     matched: number
     person_name: string | null
+    person_picture: string | null
   }>(
     `SELECT l.id, l.person_id, l.email, l.logged_in_at, l.ip, l.location, l.user_agent, l.matched,
-            p.display_name AS person_name
+            p.display_name AS person_name, p.picture AS person_picture
      FROM login_logs l
      LEFT JOIN people p ON p.id = l.person_id
      WHERE l.matched = 1 AND l.logged_in_at >= ? AND l.logged_in_at < ?
@@ -249,6 +254,7 @@ async function queryAccessRows(bounds: [string, string]): Promise<AccessLogEntry
     userAgent: r.user_agent,
     matched: r.matched === 1,
     personName: r.person_name,
+    picture: r.person_picture,
   }))
 }
 
@@ -364,6 +370,7 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
         date: row.artDay,
         firstLoginAt: row.firstLogin,
         time: toArgTime(new Date(row.firstLogin)),
+        picture: row.picture,
       })
       day.late += 1
       cell.late += 1
@@ -456,6 +463,7 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
       personName: first.personName,
       email: first.email,
       matched: first.matched,
+      picture: first.picture,
       first,
       entries,
       total: entries.length,
@@ -503,12 +511,13 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
     const personId = memberToPerson.get(row.member_id)
     if (personId) attendedOnHasta.add(personId)
   }
-  const personByMember = new Map<string, { personName: string; celula: string | null }>()
+  const personByMember = new Map<string, { personName: string; celula: string | null; picture: string | null }>()
   for (const member of roster) {
     if (!member.personId || personByMember.has(member.personId)) continue
     personByMember.set(member.personId, {
       personName: member.displayName ?? member.name,
       celula: member.celula ?? null,
+      picture: member.picture,
     })
   }
 
@@ -528,13 +537,27 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
         (excluded.celula ?? "").toLowerCase() === (celula ?? "").toLowerCase(),
     )
 
-  const ausentes = [...personByMember.entries()]
+  // Los ausentes en licencia oficial (REQ-7) se quedan LISTADOS (nunca se
+  // filtran) y se marcan onLeave para el badge; los counts no cambian.
+  const ausentesBase = [...personByMember.entries()]
     .filter(
       ([personId]) =>
         inFilter(personId) && !accessedOnHasta.has(personId) && !attendedOnHasta.has(personId),
     )
-    .map(([, info]) => info)
-    .filter((info) => !isExcludedAusente(info.personName, info.celula))
+    .filter(([, info]) => !isExcludedAusente(info.personName, info.celula))
+  const onLeaveSet = new Set<string>()
+  if (ausentesBase.length > 0) {
+    const leaves = await listOfficialOnDate(ausentesBase.map(([personId]) => personId), hasta)
+    for (const leave of leaves) onLeaveSet.add(leave.personId)
+  }
+  const ausentes = ausentesBase
+    .map(([personId, info]) => ({
+      personId,
+      personName: info.personName,
+      celula: info.celula,
+      onLeave: onLeaveSet.has(personId),
+      picture: info.picture,
+    }))
     .sort((a, b) => a.personName.localeCompare(b.personName, "es"))
 
   // ---- M6 + baches + iniciativas (una pasada sobre gapStats) ----

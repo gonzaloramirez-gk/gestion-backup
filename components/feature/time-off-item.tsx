@@ -56,7 +56,12 @@ type TimeOffItemProps = {
   readOnly?: boolean
 }
 
-/** One time-off entry with inline edit and delete (with confirmation). */
+/**
+ * One time-off entry with inline edit and delete (with confirmation). Las
+ * entradas de PeopleForce (source 'peopleforce') son SIEMPRE read-only
+ * (gatekeeper MED-2): nunca ofrecer editar/borrar un registro PF — pegaría
+ * contra time_off.
+ */
 export function TimeOffItem({ entry, member, members, readOnly = false }: TimeOffItemProps) {
   const [editing, setEditing] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -109,7 +114,7 @@ export function TimeOffItem({ entry, member, members, readOnly = false }: TimeOf
         {entry.note ? <p className="mt-1 text-xs text-muted-foreground">{entry.note}</p> : null}
       </div>
       <div className="flex shrink-0 items-center gap-1">
-        {!readOnly ? (
+        {!readOnly && entry.source !== "peopleforce" ? (
           <>
             <Button
               type="button"

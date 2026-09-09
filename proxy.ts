@@ -14,9 +14,9 @@ import { getAppUrl } from "@/lib/app-url"
  *
  * - Person area (/mis-tareas): the login page is public; every other
  *   /mis-tareas/* path requires the person_session cookie (Google OAuth).
- *   The real session validity (09:00 ART expiry) is enforced lazily by
- *   getPersonSession() inside the pages/routes — the proxy only checks
- *   cookie presence, like the supervisor session below.
+ *   The real session validity (midnight ART expiry — sesión diaria) is
+ *   enforced lazily by getPersonSession() inside the pages/routes — the
+ *   proxy only checks cookie presence, like the supervisor session below.
  * - /api/auth/* (Google OAuth dance) passes through — same pattern as
  *   /api/cron/* authenticating via its own secret.
  * - /api/session-status passes through: the Chrome extension authenticates

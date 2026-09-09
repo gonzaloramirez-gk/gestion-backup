@@ -1,10 +1,11 @@
 "use client"
 
-import { useState, useTransition } from "react"
+import { useEffect, useMemo, useRef, useState, useTransition } from "react"
 import { CheckIcon, ChevronsUpDownIcon, Loader2Icon, PencilIcon, PlusIcon, TriangleAlertIcon, UsersIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
@@ -21,11 +22,11 @@ import {
   SelectItem,
   SelectTrigger,
 } from "@/components/ui/select"
-import { assignTasksAction } from "@/lib/actions/daily-tasks"
+import { assignTasksAction, getLeaveByPersonForDateAction } from "@/lib/actions/daily-tasks"
 import type { BankTask } from "@/lib/db/repos/task-bank"
 import type { CelulaPerson } from "@/lib/db/repos/people"
 import type { GroupWithMembers } from "@/lib/db/repos/task-groups"
-import { todayISO } from "@/lib/domain/date"
+import { isISODate, todayISO } from "@/lib/domain/date"
 import { cn } from "@/lib/utils"
 import { TaskGroupDialog } from "@/components/feature/task-group-dialog"
 
@@ -68,6 +69,16 @@ export function DailyTaskAssign({
   const [selected, setSelected] = useState<string[]>([])
   const [assignDate, setAssignDate] = useState(todayISO())
   const [isPending, startTransition] = useTransition()
+  // PersonId -> PF leave_type of the official leave covering a date (same
+  // rule the server guard uses). Tagged with the fetched date so a stale map
+  // never applies to another date; an invalid assignDate derives to {} with
+  // no setState-in-effect. Drives the disabled + badge state below.
+  const [leaveState, setLeaveState] = useState<{ date: string; map: Record<string, string> }>({
+    date: "",
+    map: {},
+  })
+  const leaveByPerson = leaveState.date === assignDate ? leaveState.map : {}
+  const leaveRequestId = useRef(0)
   const [groupDialog, setGroupDialog] = useState<{ open: boolean; mode: "create" | "edit"; group?: GroupWithMembers }>({
     open: false,
     mode: "create",
@@ -89,14 +100,47 @@ export function DailyTaskAssign({
   const selectedGroup = effectiveSource.kind === "group" ? groups.find((g) => g.id === effectiveSource.value) : undefined
   const sourceLabel = effectiveSource.kind === "group" ? selectedGroup?.name ?? "" : effectiveSource.value
 
-  const allSelected = people.length > 0 && selected.length === people.length
+  // Every person the picker could show (all celulas + all group members),
+  // fetched ONCE per date — never per-person (perf: this view is already
+  // query-heavy). Fail-open: a lookup failure leaves everyone selectable and
+  // the server throw in assignTasks still guards the write.
+  const allPersonIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const person of globalPeople) ids.add(person.personId)
+    for (const group of groups) for (const member of group.members) ids.add(member.personId)
+    return [...ids]
+  }, [globalPeople, groups])
+
+  useEffect(() => {
+    if (!isISODate(assignDate)) return
+    leaveRequestId.current += 1
+    const requestId = leaveRequestId.current
+    getLeaveByPersonForDateAction(assignDate, allPersonIds)
+      .then((result) => {
+        if (leaveRequestId.current !== requestId) return
+        const map = result.ok ? result.data : {}
+        setLeaveState({ date: assignDate, map })
+        // Drop people who just became unselectable so a stale selection can
+        // never reach the assign call (defense-in-depth; server still throws).
+        setSelected((prev) => prev.filter((id) => !map[id]))
+      })
+      .catch(() => {
+        if (leaveRequestId.current !== requestId) return
+        setLeaveState({ date: assignDate, map: {} })
+      })
+  }, [assignDate, allPersonIds])
+
+  const isOnLeave = (personId: string): boolean => Boolean(leaveByPerson[personId])
+  const selectablePeople = people.filter((person) => !isOnLeave(person.personId))
+  const allSelected = selectablePeople.length > 0 && selectablePeople.every((person) => selected.includes(person.personId))
 
   function togglePerson(personId: string, checked: boolean) {
+    if (isOnLeave(personId)) return
     setSelected(checked ? [...selected, personId] : selected.filter((id) => id !== personId))
   }
 
   function toggleAll(checked: boolean) {
-    setSelected(checked ? people.map((p) => p.personId) : [])
+    setSelected(checked ? selectablePeople.map((p) => p.personId) : [])
   }
 
   function toggleTask(taskId: string) {
@@ -111,7 +155,11 @@ export function DailyTaskAssign({
       // Group mode: the service resolves the group's active members at assign
       // time (design D10) and INTERSECTS them with the explicit selection
       // (empty selection = whole group, same as "Asignar a todos").
-      const personIds = overridePersonIds ?? selected
+      const personIds = (overridePersonIds ?? selected).filter((id) => !isOnLeave(id))
+      if (personIds.length === 0) {
+        toast.error(`Everyone selected is on official leave on ${assignDate} — nothing to assign`)
+        return
+      }
       const result = await assignTasksAction({
         taskIds: selectedTaskIds,
         personIds,
@@ -245,7 +293,7 @@ export function DailyTaskAssign({
                     const group = groups.find((g) => g.id === value)
                     if (group) {
                       setSource({ kind: "group", value: group.id })
-                      setSelected(group.members.map((m) => m.personId))
+                      setSelected(group.members.map((m) => m.personId).filter((id) => !isOnLeave(id)))
                     } else {
                       setSource({ kind: "celula", value: value ?? "" })
                       setSelected([])
@@ -331,11 +379,12 @@ export function DailyTaskAssign({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => run("Asignación a todos", people.map((p) => p.personId))}
-              disabled={isPending || selectedTaskIds.length === 0 || people.length === 0}
+              onClick={() => run("Asignación a todos", selectablePeople.map((p) => p.personId))}
+              disabled={isPending || selectedTaskIds.length === 0 || selectablePeople.length === 0}
+              title={selectablePeople.length < people.length ? "People on official leave are excluded" : undefined}
             >
               <UsersIcon className="size-3.5" aria-hidden />
-              Asignar a todos ({people.length})
+              Asignar a todos ({selectablePeople.length})
             </Button>
           </div>
 
@@ -347,20 +396,42 @@ export function DailyTaskAssign({
             </p>
           ) : (
             <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {people.map((person) => (
+              {people.map((person) => {
+                const leaveType = leaveByPerson[person.personId]
+                const onLeave = Boolean(leaveType)
+                const leaveHint = onLeave
+                  ? `On official leave on ${assignDate}: ${leaveType} — cannot be assigned`
+                  : undefined
+                return (
                 <li key={person.personId}>
                   <label
+                    aria-disabled={onLeave}
+                    title={leaveHint}
                     className={cn(
                       "flex cursor-pointer items-center gap-2 rounded-lg border border-foreground/10 px-3 py-2 text-sm transition-colors hover:bg-foreground/5",
                       selected.includes(person.personId) && "border-primary/40 bg-primary/5",
+                      onLeave && "cursor-not-allowed opacity-60 hover:bg-transparent",
                     )}
                   >
                     <Checkbox
                       checked={selected.includes(person.personId)}
                       onCheckedChange={(checked) => togglePerson(person.personId, checked === true)}
+                      disabled={onLeave}
+                      aria-label={onLeave ? `${person.displayName} (on leave, cannot be assigned)` : person.displayName}
                     />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium text-foreground">{person.displayName}</span>
+                      <span className="flex items-center gap-1.5">
+                        <span className="block truncate font-medium text-foreground">{person.displayName}</span>
+                        {onLeave ? (
+                          <Badge
+                            variant="outline"
+                            className="shrink-0 border-transparent bg-timeoff-license/10 text-timeoff-license"
+                            title={`Licencia oficial: ${leaveType}`}
+                          >
+                            Licencia
+                          </Badge>
+                        ) : null}
+                      </span>
                       {person.email ? (
                         <span className="block truncate text-xs text-muted-foreground">{person.email}</span>
                       ) : (
@@ -375,7 +446,8 @@ export function DailyTaskAssign({
                     ) : null}
                   </label>
                 </li>
-              ))}
+                )
+              })}
             </ul>
           )}
         </div>

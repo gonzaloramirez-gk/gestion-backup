@@ -36,7 +36,14 @@ export type RealtimeStatus = "live" | "basic" | "connecting" | "disconnected"
 
 export type RemoteMember = { id: string; name: string }
 
-export type RemoteCursorState = { xPct: number; yPct: number }
+export type RemoteCursorState = { xPct: number; yPct: number; name?: string }
+
+/** Color determinista por usuario: cursores vivos y presencia comparten tono. */
+export function realtimeColorForId(id: string): string {
+  let hash = 0
+  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) >>> 0
+  return `hsl(${hash % 360} 70% 45%)`
+}
 
 /** Una fila del armado tal como viaja en el draft (misma forma que LineupRow del tablero). */
 export type DraftRow = { sab: string | null; dom: string | null }
@@ -51,12 +58,17 @@ export type GuardDraft = {
   version: number
   actor: string
   actorName: string
+  /** El emisor seguía arrastrando al emitir (fantasma de arrastre ajeno). */
+  isDragging?: boolean
 }
 
 /** Aviso de Guardar de otro supervisor (ya persistido en Turso). */
 export type SavedNotice = { by: string; byName: string; version: number }
 
 export type RemoteEditor = { id: string; name: string }
+
+/** Otro supervisor arrastrando ahora mismo (evento liviano client-dragging). */
+export type RemoteDragging = { id: string; name: string }
 
 type GuaridenRealtimeOptions = {
   /**
@@ -109,6 +121,7 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
   const [remoteDraft, setRemoteDraft] = useState<GuardDraft | null>(null)
   const [remoteEditor, setRemoteEditor] = useState<RemoteEditor | null>(null)
   const [remoteSaved, setRemoteSaved] = useState<SavedNotice | null>(null)
+  const [remoteDragging, setRemoteDragging] = useState<RemoteDragging | null>(null)
 
   const cursorsRef = useRef<Map<string, CursorEntry>>(new Map())
   const channelRef = useRef<Channel | null>(null)
@@ -120,9 +133,11 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
     domKeys: string[]
     onDutyKeys: string[]
     rows: DraftRow[]
+    isDragging: boolean
   } | null>(null)
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const editorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const draggingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [containerSize, setContainerSize] = useState({ width: 1, height: 1 })
 
   useEffect(() => {
@@ -215,6 +230,7 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
         version,
         actor: userRef.current.id,
         actorName: userRef.current.name,
+        isDragging: pending.isDragging,
       })
     } catch {
       // Soketi sin client events: se descarta en silencio.
@@ -224,10 +240,17 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
   /**
    * Encola el draft local (debounce 200ms). Llamar en cada
    * drop/unassign/reorder/toggle de guardia cuando el estado es live.
+   * `isDragging` indica si el emisor sigue arrastrando (fantasma ajeno).
    */
   const broadcastDraft = useCallback(
-    (sabKeys: string[], domKeys: string[], onDutyKeys: string[], rows: DraftRow[]) => {
-      pendingDraftRef.current = { sabKeys, domKeys, onDutyKeys, rows }
+    (
+      sabKeys: string[],
+      domKeys: string[],
+      onDutyKeys: string[],
+      rows: DraftRow[],
+      isDragging = false,
+    ) => {
+      pendingDraftRef.current = { sabKeys, domKeys, onDutyKeys, rows, isDragging }
       if (draftTimerRef.current) return
       draftTimerRef.current = setTimeout(() => {
         flushDraft()
@@ -235,6 +258,23 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
     },
     [flushDraft],
   )
+
+  /**
+   * Avisa si el usuario local está arrastrando (evento liviano, sin draft).
+   * Llamar en onDragStart/onDragEnd/onDragCancel cuando el estado es live.
+   * No toca el armado: solo muestra "X está moviendo…" en los pares.
+   */
+  const setDragging = useCallback((isDragging: boolean) => {
+    try {
+      channelRef.current?.trigger("client-dragging", {
+        actor: userRef.current.id,
+        actorName: userRef.current.name,
+        isDragging,
+      })
+    } catch {
+      // Soketi sin client events: se descarta en silencio.
+    }
+  }, [])
 
   /**
    * Avisa al resto que se guardó (baseline para limpiar pendientes).
@@ -344,6 +384,7 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
     channel.bind("pusher:member_removed", (member: { id: string }) => {
       if (!member) return
       setMembers((current) => current.filter((m) => m.id !== member.id))
+      setRemoteDragging((current) => (current?.id === member.id ? null : current))
       const entry = cursorsRef.current.get(member.id)
       if (entry) {
         entry.cursor.dispose()
@@ -382,7 +423,7 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
         const cursor = new PerfectCursor((position: number[]) => {
           setRemoteCursors((current) => {
             const next = new Map(current)
-            next.set(data.id, { xPct: position[0], yPct: position[1] })
+            next.set(data.id, { xPct: position[0], yPct: position[1], name: data.name })
             return next
           })
         })
@@ -390,9 +431,33 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
         cursorsRef.current.set(data.id, entry)
       }
       // perfect-cursors interpola hacia el punto (en % — consistente entre
-      // pantallas; se multiplica por el tamaño del contenedor al renderizar).
+      // pantallas; se renderiza como left/top en % sobre el contenedor, así
+      // sobrevive a resize, full-bleed sin transform y scroll de página).
       entry.cursor.addPoint([data.xPct, data.yPct])
     })
+
+    // Arrastre ajeno en curso: aviso liviano sin draft (no pisa nada local).
+    channel.bind(
+      "client-dragging",
+      (data: { actor: string; actorName: string; isDragging: boolean }) => {
+        if (!data || data.actor === userRef.current.id) return
+        const actorId = String(data.actor)
+        const actorName = String(data.actorName || "Otro supervisor")
+        if (data.isDragging) {
+          setRemoteDragging({ id: actorId, name: actorName })
+          if (draggingTimerRef.current) clearTimeout(draggingTimerRef.current)
+          // Sin evento de fin (cierre de pestaña): se limpia solo.
+          draggingTimerRef.current = setTimeout(() => {
+            draggingTimerRef.current = null
+            setRemoteDragging((current) => (current?.id === actorId ? null : current))
+          }, 4000)
+        } else {
+          if (draggingTimerRef.current) clearTimeout(draggingTimerRef.current)
+          draggingTimerRef.current = null
+          setRemoteDragging((current) => (current?.id === actorId ? null : current))
+        }
+      },
+    )
 
     // Draft efímero de otro supervisor: Lamport + actor, ignora propios,
     // obsoletos y duplicados. El tablero decide aplicar o encolar.
@@ -410,8 +475,19 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
         version,
         actor: String(data.actor),
         actorName: String(data.actorName || "Otro supervisor"),
+        isDragging: data.isDragging === true,
       })
       setRemoteEditor({ id: String(data.actor), name: String(data.actorName || "Otro supervisor") })
+      if (data.isDragging === true) {
+        const actorId = String(data.actor)
+        const actorName = String(data.actorName || "Otro supervisor")
+        setRemoteDragging({ id: actorId, name: actorName })
+        if (draggingTimerRef.current) clearTimeout(draggingTimerRef.current)
+        draggingTimerRef.current = setTimeout(() => {
+          draggingTimerRef.current = null
+          setRemoteDragging((current) => (current?.id === actorId ? null : current))
+        }, 4000)
+      }
       if (editorTimerRef.current) clearTimeout(editorTimerRef.current)
       const actorId = String(data.actor)
       editorTimerRef.current = setTimeout(() => {
@@ -448,6 +524,7 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
     return () => {
       if (draftTimerRef.current) clearTimeout(draftTimerRef.current)
       if (editorTimerRef.current) clearTimeout(editorTimerRef.current)
+      if (draggingTimerRef.current) clearTimeout(draggingTimerRef.current)
     }
   }, [])
 
@@ -494,9 +571,11 @@ export function useGuardenRealtime(options: GuaridenRealtimeOptions) {
     handleMouseMove,
     notifySaved,
     broadcastDraft,
+    setDragging,
     remoteDraft,
     clearRemoteDraft,
     remoteEditor,
+    remoteDragging,
     remoteSaved,
     clearRemoteSaved,
     retry,

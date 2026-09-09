@@ -110,7 +110,7 @@ import {
   removeGuaridasCandidateAction,
   getGuardHistoryAction,
 } from "@/lib/actions/guaridas"
-import { useGuardenRealtime, type GuardDraft } from "./use-guaridas-realtime"
+import { useGuardenRealtime, realtimeColorForId, type GuardDraft } from "./use-guaridas-realtime"
 
 export type GuaridasCandidate = {
   /** Resolved personId, or null (unlinked). */
@@ -173,6 +173,28 @@ function draftSetSig(rows: LineupRow[], onDuty: Set<string>): string {
   const sab = rows.flatMap((row) => (row.sab ? [row.sab] : [])).sort()
   const dom = rows.flatMap((row) => (row.dom ? [row.dom] : [])).sort()
   return JSON.stringify({ sab, dom, duty: [...onDuty].sort() })
+}
+
+/** Claves cuya posición cambió entre dos armados (fantasma de arrastre ajeno). */
+function diffLineupKeys(prev: LineupRow[], next: LineupRow[]): Set<string> {
+  const positions = (rows: LineupRow[]): Map<string, string> => {
+    const map = new Map<string, string>()
+    rows.forEach((row, index) => {
+      if (row.sab) map.set(row.sab, `${map.get(row.sab) ?? ""}sab:${index};`)
+      if (row.dom) map.set(row.dom, `${map.get(row.dom) ?? ""}dom:${index};`)
+    })
+    return map
+  }
+  const prevPos = positions(prev)
+  const nextPos = positions(next)
+  const changed = new Set<string>()
+  for (const [key, pos] of nextPos) {
+    if (prevPos.get(key) !== pos) changed.add(key)
+  }
+  for (const [key, pos] of prevPos) {
+    if (nextPos.get(key) !== pos) changed.add(key)
+  }
+  return changed
 }
 
 /** Storage key for a candidate: linked (p:) or unlinked Slack (s:). */
@@ -590,6 +612,7 @@ function AssignedRow({
   isOnDuty,
   onToggleOnDuty,
   onRemove,
+  pulsing,
 }: {
   id: string
   personKey: string
@@ -600,6 +623,8 @@ function AssignedRow({
   isOnDuty?: boolean
   onToggleOnDuty?: () => void
   onRemove: () => void
+  /** Resaltado breve del fantasma de arrastre ajeno (pulso esmeralda 1s). */
+  pulsing?: boolean
 }) {
   const locked = !isLinkedKey(personKey)
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -618,6 +643,7 @@ function AssignedRow({
         isOnDuty && "bg-sky-100 hover:bg-sky-200/70 dark:bg-sky-950/50",
         locked ? "opacity-55" : !isOnDuty && "hover:bg-muted/50",
         isDragging && "z-10 opacity-90 shadow-md",
+        pulsing && "animate-pulse ring-2 ring-emerald-400/80",
       )}
     >
       <button
@@ -739,6 +765,7 @@ function WeekendGrid({
   onRemoveCell,
   isOnDuty,
   onToggleOnDuty,
+  pulseKeys,
 }: {
   saturdayDate: string
   sundayDate: string
@@ -755,6 +782,8 @@ function WeekendGrid({
   onRemoveCell: (date: string, key: string) => void
   isOnDuty: (date: string, key: string) => boolean
   onToggleOnDuty: (date: string, key: string) => void
+  /** Claves con pulso del fantasma de arrastre ajeno (se limpia en 1s). */
+  pulseKeys?: Set<string>
 }) {
   const sabCount = rows.filter((row) => row.sab !== null).length
   const domCount = rows.filter((row) => row.dom !== null).length
@@ -792,6 +821,7 @@ function WeekendGrid({
           isOnDuty={isOnDuty(date, key)}
           onToggleOnDuty={() => onToggleOnDuty(date, key)}
           onRemove={() => onRemoveCell(date, key)}
+          pulsing={pulseKeys?.has(key) === true}
         />
       )
     }
@@ -1110,6 +1140,24 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
   /** Draft remoto en espera: llegó durante un drag o con ediciones propias
    *  sin guardar — se aplica solo con "Aplicar", nunca se pisa solo. */
   const [pendingRemote, setPendingRemote] = useState<GuardDraft | null>(null)
+  /** Pulso breve del fantasma de arrastre ajeno (claves que cambiaron). */
+  const [pulseKeys, setPulseKeys] = useState<Set<string>>(new Set())
+  const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    return () => {
+      if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current)
+    }
+  }, [])
+  /** Enciende el pulso esmeralda 1s sobre las celdas que movió el par. */
+  function flashRemoteCells(changed: Set<string>) {
+    if (changed.size === 0) return
+    if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current)
+    setPulseKeys(changed)
+    pulseTimerRef.current = setTimeout(() => {
+      pulseTimerRef.current = null
+      setPulseKeys(new Set())
+    }, 1000)
+  }
   const applyingRemoteRef = useRef(false)
   const lastSentSigRef = useRef<string | null>(null)
   const lastAppliedSigRef = useRef<string | null>(null)
@@ -1165,7 +1213,8 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
   )
 
   /** Aplica un draft remoto sin marcar dirty (no son ediciones propias)
-   *  y sin re-broadcastear (guard anti-eco por firma). */
+   *  y sin re-broadcastear (guard anti-eco por firma). Resalta 1s las
+   *  celdas que movió el par (fantasma de arrastre ajeno). */
   function applyDraft(draft: GuardDraft) {
     const cleanRows = (Array.isArray(draft.rows) ? draft.rows : [])
       .map((row) => ({
@@ -1181,6 +1230,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
       cleanRows.length > 0
         ? normalizeRows(cleanRows)
         : buildInitialRows(draft.sabKeys ?? [], draft.domKeys ?? [], quotaSab, quotaDom)
+    flashRemoteCells(diffLineupKeys(rows, nextRows))
     applyingRemoteRef.current = true
     lastAppliedSigRef.current = draftSig(nextRows, nextDuty)
     setRows(nextRows)
@@ -1196,6 +1246,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
 
   // Edición local en vivo → draft efímero a la VPS (debounce 200ms en el
   // hook). Nunca persiste: solo lo ven los pares en la sala única.
+  // Incluye si sigo arrastrando para el fantasma ajeno ("X está moviendo…").
   useEffect(() => {
     const sig = draftSig(rows, onDutyKeys)
     if (!didInitDraftRef.current) {
@@ -1211,7 +1262,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
     if (sig === lastSentSigRef.current || sig === lastAppliedSigRef.current) return
     lastSentSigRef.current = sig
     lastAppliedSigRef.current = null
-    realtime.broadcastDraft(sabKeys, domKeys, [...onDutyKeys], rows)
+    realtime.broadcastDraft(sabKeys, domKeys, [...onDutyKeys], rows, isDragging)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, onDutyKeys, realtime.status, realtime.broadcastDraft])
 
@@ -1390,16 +1441,19 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
 
   function handleDragStart(event: DragStartEvent) {
     setActiveId(String(event.active.id))
+    if (realtime.status === "live") realtime.setDragging(true)
   }
 
   function handleDragCancel() {
     setActiveId(null)
+    if (realtime.status === "live") realtime.setDragging(false)
   }
 
   function handleDragEnd(event: DragEndEvent) {
     const activeRaw = String(event.active.id)
     const overRaw = event.over?.id ? String(event.over.id) : null
     setActiveId(null)
+    if (realtime.status === "live") realtime.setDragging(false)
     if (!overRaw) return
     const active = parseDragId(activeRaw)
     if (!active) return
@@ -1837,19 +1891,29 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
               Reintentar
             </Button>
           ) : null}
-          {realtime.members.length > 0 ? (
+          {realtime.status === "live" && realtime.members.length > 0 ? (
             <span
-              className="flex -space-x-1.5"
+              className="flex max-w-72 flex-wrap items-center gap-1.5"
               title={`En este momento: ${realtime.members.map((m) => m.name).join(", ")}`}
             >
-              {realtime.members.slice(0, 5).map((member) => (
+              {realtime.members.slice(0, 3).map((member) => (
                 <span
                   key={member.id}
-                  className="flex size-6 items-center justify-center rounded-full border border-background bg-foreground/10 text-[9px] font-semibold text-foreground"
+                  className="inline-flex max-w-40 items-center gap-1.5 rounded-full bg-muted px-2 py-0.5 text-xs text-foreground"
                 >
-                  {member.name.slice(0, 2).toUpperCase()}
+                  <span
+                    aria-hidden
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: realtimeColorForId(member.id) }}
+                  />
+                  <span className="truncate font-medium">{member.name}</span>
                 </span>
               ))}
+              {realtime.members.length > 3 ? (
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  +{realtime.members.length - 3} más
+                </span>
+              ) : null}
             </span>
           ) : null}
           <Button type="button" variant="outline" size="sm" onClick={handleRescan} disabled={pending}>
@@ -1908,24 +1972,52 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
       ) : null}
 
       <div ref={boardRef} onMouseMove={realtime.handleMouseMove} className="relative min-h-0">
-        {/* Remote cursors (live mode only). */}
+        {/* Cursores vivos (solo en vivo): overlay absoluto sobre el tablero,
+            coordenadas en % — sobrevive a full-bleed sin transform, resize y
+            scroll de página. pointer-events-none: jamás roba el arrastre. */}
         {realtime.status === "live"
           ? [...realtime.remoteCursors.entries()].map(([id, cursor]) => {
               const member = realtime.members.find((m) => m.id === id)
+              const name = member?.name ?? cursor.name ?? "Otro supervisor"
+              const color = realtimeColorForId(id)
               return (
                 <span
                   key={id}
-                  className="pointer-events-none absolute z-20 text-xs font-medium text-foreground"
-                  style={{ left: cursor.xPct * realtime.containerSize.width, top: cursor.yPct * realtime.containerSize.height }}
+                  aria-hidden
+                  className="pointer-events-none absolute z-30"
+                  style={{ left: `${cursor.xPct}%`, top: `${cursor.yPct}%` }}
                 >
-                  <span className="inline-block size-2 rounded-full bg-foreground" aria-hidden />
-                  <span className="ml-1 rounded-full bg-foreground/85 px-1.5 py-0.5 text-[10px] text-background">
-                    {member?.name ?? id}
+                  <svg width="18" height="18" viewBox="0 0 18 18" className="-translate-x-px -translate-y-px drop-shadow">
+                    <path
+                      d="M2 1.5 2 13.2 5.8 10.1 8 14.5 10.2 13.4 8 9.1 12 9.1Z"
+                      fill={color}
+                      stroke="#fff"
+                      strokeWidth="1.2"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  <span
+                    className="mt-0.5 ml-3 inline-block max-w-44 truncate rounded-full px-2 py-0.5 text-[11px] font-medium text-white shadow"
+                    style={{ backgroundColor: color }}
+                  >
+                    {name}
                   </span>
                 </span>
               )
             })
           : null}
+        {/* Fantasma de arrastre ajeno: aviso flotante junto al armado,
+            no roba el arrastre local (pointer-events-none). */}
+        {!isDragging && realtime.remoteDragging && realtime.status === "live" ? (
+          <span className="pointer-events-none absolute top-2 left-2 z-20 inline-flex max-w-72 items-center gap-1.5 rounded-full bg-background/95 px-2.5 py-1 text-xs text-foreground shadow-md ring-1 ring-foreground/10 backdrop-blur">
+            <span
+              aria-hidden
+              className="size-2 shrink-0 animate-pulse rounded-full"
+              style={{ backgroundColor: realtimeColorForId(realtime.remoteDragging.id) }}
+            />
+            <span className="truncate font-medium">{realtime.remoteDragging.name} está moviendo…</span>
+          </span>
+        ) : null}
 
         {/* Client-only DnD: the announcer ids generated by dnd-kit differ
             between SSR and the client (DndDescribedBy-2 vs 3). Rendering the
@@ -1976,6 +2068,7 @@ export function GuaridasBoard(props: GuaridasBoardProps) {
                   highlightDom={dayHighlight(sundayDate)}
                   isOnDuty={isCellOnDuty}
                   onToggleOnDuty={handleToggleOnDuty}
+                  pulseKeys={pulseKeys}
                   onRemoveCell={(date, key) => {
                     setRows((current) =>
                       normalizeRows(

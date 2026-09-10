@@ -1432,11 +1432,11 @@ function WeekendGrid({
 }
 
 /** Right-side pool panel: search + aligned Sábado | Domingo grid + return drop zone.
- *  Same person both days shows ONCE on Saturday. Green means one thing only:
- *  already assigned to the other day. Empty cells render "–" floating.
- *  Supervisors are integrated into the grid, draggable, with no visible badge.
- *  Headers are plain text, no outer card. On desktop the rows scroll inside
- *  (the panel matches the lineup height). */
+ *  Same person both days shares the SAME row (both cells filled). Green means
+ *  one thing only: already assigned to the other day. Empty cells render "–"
+ *  floating. Supervisors are integrated into the grid, draggable, with no
+ *  visible badge. Headers are plain text, no outer card. On desktop the rows
+ *  scroll inside (the panel matches the lineup height). */
 function PoolPanel({
   query,
   onQueryChange,
@@ -2562,9 +2562,9 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     ].sort((a, b) => blockRank(a) - blockRank(b));
     const rows: PoolRow[] = [];
     for (const key of blockKeys) {
-      // Ambos días: la ficha va una sola vez, en sábado.
+      // Ambos días: la MISMA ficha va en las dos columnas (como siempre).
       for (const candidate of bothByCelula.get(key) ?? []) {
-        rows.push({ sab: candidate, dom: null });
+        rows.push({ sab: candidate, dom: candidate });
       }
       const sabList = sabByCelula.get(key) ?? [];
       const domList = domByCelula.get(key) ?? [];
@@ -2576,8 +2576,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     return {
       poolRows: rows,
       poolSabCount: both.length + sabOnly.length,
-      // Domingo cuenta fichas visibles (los both van en sábado).
-      poolDomCount: domOnly.length,
+      poolDomCount: both.length + domOnly.length,
       otherGroup: [...others].sort(
         (a, b) => blockRank(celulaKeyOf(a)) - blockRank(celulaKeyOf(b)),
       ),

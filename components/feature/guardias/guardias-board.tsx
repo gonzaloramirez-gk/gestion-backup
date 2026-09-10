@@ -680,6 +680,7 @@ function PoolChip({
   locked,
   remoteOrigin,
   conflict,
+  otherDayAssigned,
 }: {
   dragId: string;
   name: string;
@@ -694,6 +695,8 @@ function PoolChip({
   remoteOrigin?: boolean;
   /** Reaccionó con más de un emoji de día: revisar antes de asignar. */
   conflict?: boolean;
+  /** Ya asignada al OTRO día: tinte rojo sutil, solo ayuda visual (no bloquea). */
+  otherDayAssigned?: boolean;
 }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: dragId,
@@ -725,6 +728,8 @@ function PoolChip({
       className={cn(
         "flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-background px-4 py-2 text-[15px] leading-5 shadow-[0_1px_2px_rgb(0_0_0/0.06),0_8px_20px_-10px_rgb(0_0_0/0.18)] transition-colors",
         locked ? "cursor-not-allowed opacity-55" : "hover:bg-muted/50",
+        otherDayAssigned &&
+          "bg-destructive/10 text-destructive ring-1 ring-destructive/40",
         remoteOrigin &&
           "bg-muted/30 text-muted-foreground outline-1 outline-dashed outline-zinc-400/70",
       )}
@@ -1441,6 +1446,8 @@ function PoolPanel({
   sabCount,
   domCount,
   otherGroup,
+  assignedSab,
+  assignedDom,
   highlightReturn,
   remoteOverReturn,
   remoteOriginKey,
@@ -1451,6 +1458,9 @@ function PoolPanel({
   sabCount: number;
   domCount: number;
   otherGroup: GuardiasCandidate[];
+  /** Claves asignadas por día: marcan la ficha del OTRO día como "ya elegida". */
+  assignedSab: string[];
+  assignedDom: string[];
   highlightReturn: boolean;
   /** El par tiene su ghost sobre la zona de retorno (espejo de arrastre ajeno). */
   remoteOverReturn?: boolean;
@@ -1458,6 +1468,8 @@ function PoolPanel({
   remoteOriginKey?: string | null;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: DROP_POOL });
+  const assignedSabSet = useMemo(() => new Set(assignedSab), [assignedSab]);
+  const assignedDomSet = useMemo(() => new Set(assignedDom), [assignedDom]);
   function renderPoolCell(
     candidate: GuardiasCandidate | null,
     cell: "sab" | "dom",
@@ -1473,6 +1485,8 @@ function PoolPanel({
       );
     }
     const key = keyForCandidate(candidate);
+    const otherDayAssigned =
+      cell === "sab" ? assignedDomSet.has(key) : assignedSabSet.has(key);
     return (
       <PoolChip
         dragId={poolDragId(key, cell)}
@@ -1482,6 +1496,7 @@ function PoolPanel({
         locked={candidate.personId === null}
         remoteOrigin={remoteOriginKey === key}
         conflict={candidate.conflict}
+        otherDayAssigned={otherDayAssigned}
       />
     );
   }
@@ -3551,6 +3566,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                   sabCount={poolSabCount}
                   domCount={poolDomCount}
                   otherGroup={otherGroup}
+                  assignedSab={sabKeys}
+                  assignedDom={domKeys}
                   highlightReturn={draggingAssigned}
                   remoteOverReturn={
                     realtime.status === "live" &&

@@ -82,6 +82,25 @@ export function realtimeColorForId(id: string): string {
   return REALTIME_ACCENTS[hash % REALTIME_ACCENTS.length]
 }
 
+/** Paleta del cursor: misma identidad por hash, pero tonos más fuertes para
+ *  que la flecha se vea sobre el tablero claro (el punto de presencia sigue
+ *  usando la paleta sobria). */
+const REALTIME_CURSOR_ACCENTS = [
+  "#1d4ed8",
+  "#b91c1c",
+  "#047857",
+  "#b45309",
+  "#6d28d9",
+  "#0f766e",
+]
+
+/** Color fuerte del cursor, determinista por usuario (mismo hash que el punto). */
+export function realtimeCursorColorForId(id: string): string {
+  let hash = 0
+  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) >>> 0
+  return REALTIME_CURSOR_ACCENTS[hash % REALTIME_CURSOR_ACCENTS.length]
+}
+
 /** "sofia.lobello@dominio" → "Sofia Lobello". En vivo nunca se muestran
  *  emails crudos: todo nombre de presencia/cursor/arrastre pasa por acá. */
 export function realtimeDisplayName(raw: string | undefined | null): string {

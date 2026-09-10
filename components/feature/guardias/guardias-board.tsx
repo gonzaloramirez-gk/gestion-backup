@@ -140,6 +140,7 @@ import {
 import {
   useGuardiasRealtime,
   realtimeColorForId,
+  realtimeCursorColorForId,
   realtimeDisplayName,
   type SavedBaseline,
 } from "./use-guardias-realtime";
@@ -680,7 +681,7 @@ function PoolChip({
   locked,
   remoteOrigin,
   conflict,
-  otherDayAssigned,
+  alreadyAssigned,
 }: {
   dragId: string;
   name: string;
@@ -691,8 +692,8 @@ function PoolChip({
   remoteOrigin?: boolean;
   /** Reaccionó con más de un emoji de día: revisar antes de asignar. */
   conflict?: boolean;
-  /** Ya asignada al OTRO día: tinte verde sutil, solo ayuda visual (no bloquea). */
-  otherDayAssigned?: boolean;
+  /** Ya trabaja alguno de los días de guardia: tinte verde sutil (no bloquea). */
+  alreadyAssigned?: boolean;
 }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: dragId,
@@ -724,7 +725,7 @@ function PoolChip({
       className={cn(
         "flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-background px-4 py-2 text-[15px] leading-5 shadow-[0_1px_2px_rgb(0_0_0/0.06),0_8px_20px_-10px_rgb(0_0_0/0.18)] transition-colors",
         locked ? "cursor-not-allowed opacity-55" : "hover:bg-muted/50",
-        otherDayAssigned &&
+        alreadyAssigned &&
           "bg-emerald-500/10 text-emerald-700 ring-1 ring-emerald-500/40 dark:text-emerald-300",
         remoteOrigin &&
           "bg-muted/30 text-muted-foreground outline-1 outline-dashed outline-zinc-400/70",
@@ -794,8 +795,8 @@ function PoolChip({
  *  objetivo; cada frame se interpola ~0.25 hacia él y en gaps >150ms se
  *  extrapola el último vector para no congelar. Tras 4s sin señal el hook
  *  marca `fading` y acá se hace fade-out (nunca corte seco).
- *  Minimalista: flecha pequeña slate-800 con borde blanco + pastilla
- *  zinc-900/80 con acento sutil por usuario (nada de arcoíris).
+ *  Minimalista: solo la flecha, con el color fuerte del usuario y borde
+ *  blanco (sin nombre ni pastilla).
  *  El ghost de arrastre ajeno vive DENTRO del cursor (hijo absoluto con
  *  offset 12,16): hereda la posición suavizada por rAF vía mutación directa
  *  del DOM, sin re-renders de React ni transición CSS que pelee con el rAF.
@@ -804,7 +805,6 @@ function PoolChip({
 function SmoothRemoteCursor({
   xPct,
   yPct,
-  name,
   accent,
   updatedAt,
   fading,
@@ -813,7 +813,6 @@ function SmoothRemoteCursor({
 }: {
   xPct: number;
   yPct: number;
-  name: string;
   accent: string;
   updatedAt: number;
   fading: boolean;
@@ -908,14 +907,6 @@ function SmoothRemoteCursor({
           strokeLinejoin="round"
         />
       </svg>
-      <span className="absolute bottom-full left-2 mb-1 inline-flex max-w-28 items-center gap-1 rounded-full bg-zinc-900/80 px-1.5 py-0.5 text-[10px] font-medium text-white shadow">
-        <span
-          aria-hidden
-          className="size-1.5 shrink-0 rounded-full"
-          style={{ backgroundColor: accent }}
-        />
-        <span className="truncate">{name}</span>
-      </span>
       {ghostName ? (
         <span className="absolute top-4 left-3 block max-w-56">
           <span
@@ -1432,11 +1423,11 @@ function WeekendGrid({
 }
 
 /** Right-side pool panel: search + aligned Sábado | Domingo grid + return drop zone.
- *  Same person both days shares the SAME row (both cells filled). Green means
- *  one thing only: already assigned to the other day. Empty cells render "–"
- *  floating. Supervisors are integrated into the grid, draggable, with no
- *  visible badge. Headers are plain text, no outer card. On desktop the rows
- *  scroll inside (the panel matches the lineup height). */
+ *  Same person both days shares the SAME row (both cells filled) and never
+ *  leaves the pool: green on BOTH cells means they already work some guardia
+ *  day. Empty cells render "–" floating. Supervisors are integrated into the
+ *  grid, draggable, with no visible badge. Headers are plain text, no outer
+ *  card. On desktop the rows scroll inside (the panel matches the lineup height). */
 function PoolPanel({
   query,
   onQueryChange,
@@ -1483,8 +1474,10 @@ function PoolPanel({
       );
     }
     const key = keyForCandidate(candidate);
-    const assignedOtherDay =
-      cell === "sab" ? assignedDomSet.has(key) : assignedSabSet.has(key);
+    // Verde = ya trabaja alguno de los días de guardia (ambas celdas de una
+    // fila de ambos días se pintan juntas).
+    const alreadyAssigned =
+      assignedSabSet.has(key) || assignedDomSet.has(key);
     return (
       <PoolChip
         dragId={poolDragId(key, cell)}
@@ -1494,7 +1487,7 @@ function PoolPanel({
         locked={candidate.personId === null}
         remoteOrigin={remoteOriginKey === key}
         conflict={candidate.conflict}
-        otherDayAssigned={assignedOtherDay}
+        alreadyAssigned={alreadyAssigned}
       />
     );
   }
@@ -2514,12 +2507,20 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         continue;
       }
       const key = keyForCandidate(candidate);
-      const sabAvailable = presence.sab && !sabAssignedSet.has(key);
-      const domAvailable = presence.dom && !domAssignedSet.has(key);
-      if (sabAvailable && domAvailable) both.push(candidate);
-      else if (sabAvailable) sabOnly.push(candidate);
-      else if (domAvailable) domOnly.push(candidate);
-      // Sin día disponible queda fuera del pool (ya asignado ese día).
+      // Ambos días: la ficha queda SIEMPRE en las dos columnas (asignada o
+      // no). El verde marca que ya trabaja alguno de los días.
+      if (presence.sab && presence.dom) {
+        both.push(candidate);
+        continue;
+      }
+      // Un solo día: si ya está asignado ese día, sale del pool.
+      const available = presence.sab
+        ? !sabAssignedSet.has(key)
+        : !domAssignedSet.has(key);
+      if (available) {
+        if (presence.sab) sabOnly.push(candidate);
+        else domOnly.push(candidate);
+      }
     }
     // Agrupación VISUAL por célula (misma UI, sin badge): se conserva la
     // disposición de siempre — los "both" en ambas columnas y luego los
@@ -3475,7 +3476,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
             mover el mouse), fallback al aviso + highlight de over-cell. */}
         {realtime.status === "live"
           ? [...realtime.remoteCursors.entries()].map(([id, cursor]) => {
-              const member = realtime.members.find((m) => m.id === id);
               const drag = realtime.remoteDragging;
               const isDragPeer = drag?.id === id && Boolean(drag.personName);
               return (
@@ -3483,8 +3483,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                   key={id}
                   xPct={cursor.xPct}
                   yPct={cursor.yPct}
-                  name={realtimeDisplayName(member?.name ?? cursor.name)}
-                  accent={realtimeColorForId(id)}
+                  accent={realtimeCursorColorForId(id)}
                   updatedAt={cursor.updatedAt}
                   fading={cursor.fading}
                   ghostName={isDragPeer ? (drag?.personName ?? null) : null}

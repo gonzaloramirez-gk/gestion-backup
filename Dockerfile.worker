@@ -8,6 +8,9 @@
 #     SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY
 #   Opcionales:
 #     SYNC_INTERVAL_MS (default 300000), NOTIFICATIONS_ENABLED (default true)
+#   Parte diario de guardia (lun–vie 08:59 ART, canal fijo por código):
+#     SLACK_BOT_TOKEN (ya requerido por otros pasos), FUN_FACT_API_KEY
+#     (sin ella el parte sale igual pero sin dato curioso)
 FROM node:24-alpine
 
 WORKDIR /app

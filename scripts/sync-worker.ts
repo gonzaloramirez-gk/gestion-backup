@@ -59,6 +59,7 @@ import {
   claimNextWeekendSyncRequest,
   completeWeekendSyncRequest,
 } from "../lib/db/repos/weekend"
+import { isDailyGuardiaDue, runDailyGuardiaForDate } from "../lib/services/daily-guardia"
 import { isWorkDay, isWorkTime, toArgDate, toArgHour } from "../lib/domain/date"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
@@ -234,6 +235,7 @@ let lastPeopleForceRefreshDay = ""
  * nunca rompe el tick.
  */
 let lastWeekendSyncSlot = ""
+let lastDailyGuardiaDate = ""
 
 function weekendSyncSlot(now: Date): string | null {
   if (!isWeekendScanWindow(now)) return null
@@ -254,6 +256,34 @@ async function runWeekendPollSyncIfDue(now: Date): Promise<void> {
     // Sin marcar el slot: reintenta en el próximo tick.
     lastWeekendSyncSlot = ""
     log("weekend-poll ERROR:", error instanceof Error ? error.message : error)
+  }
+}
+
+/**
+ * Parte diario de guardia: UN SOLO intento normal por día hábil, dentro del
+ * minuto 08:59 ART (el timer dedicado de 60s garantiza que algún tick caiga
+ * en ese minuto). Única excepción: si falla la API del dato, ese run no
+ * postea y el próximo tick postea sin dato (máximo 2 runs y 1 solo mensaje
+ * por día). El día se marca en todos los demás casos para que ningún otro
+ * tick toque la feature. Si el proceso muere a mitad de corrida, al
+ * reiniciar la fila `pending` permite retomar sin duplicar un post enviado.
+ */
+async function runDailyGuardiaIfDue(now: Date): Promise<void> {
+  const { due, artDate } = isDailyGuardiaDue(now, lastDailyGuardiaDate)
+  if (!due) return
+  try {
+    const result = await runDailyGuardiaForDate(artDate)
+    // "retry" = falló el dato: el próximo tick postea sin dato. Todo lo
+    // demás (posted / already-posted / skipped / error) cierra el día.
+    if (result.status !== "retry") lastDailyGuardiaDate = artDate
+    log(
+      `daily-guardia: ${artDate} ${result.status}${
+        result.status === "posted" ? ` ts=${result.ts}` : ""
+      }${result.status === "error" || result.status === "retry" ? ` (${result.reason})` : ""}`,
+    )
+  } catch (error) {
+    lastDailyGuardiaDate = artDate
+    log("daily-guardia ERROR:", error instanceof Error ? error.message : error)
   }
 }
 
@@ -422,10 +452,15 @@ async function main(): Promise<void> {
   log(`arrancando (intervalo ${SYNC_INTERVAL_MS}ms, once=${ONCE})`)
   await tick()
   if (ONCE) {
+    await runDailyGuardiaIfDue(new Date())
     log("--once: terminado")
     process.exit(0)
   }
   setInterval(() => void tick(), SYNC_INTERVAL_MS)
+  // Parte diario: timer propio de 60s (no el tick de 5 min) para que algún
+  // tick caiga sí o sí dentro del minuto 08:59 ART. El chequeo es puro
+  // (fecha/hora + marcador) y no toca red ni BD salvo el día que corresponde.
+  setInterval(() => void runDailyGuardiaIfDue(new Date()), 60_000)
 }
 
 main().catch((error) => {

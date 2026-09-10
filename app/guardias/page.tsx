@@ -298,6 +298,24 @@ export default async function GuardiasPage({
     }
   }
 
+  // Email por persona para la lista de RRHH: people.google_email del roster;
+  // en supervisores el username suele ser el email (cae a slack_email si no).
+  // Sin email queda como "sin email" en el modal.
+  const emailByPerson: Record<string, string> = {}
+  for (const member of allMembers) {
+    if (member.personId && member.email && !emailByPerson[member.personId]) {
+      emailByPerson[member.personId] = member.email
+    }
+  }
+  for (const supervisor of supervisorsRaw) {
+    const canonical = normalizePersonName(supervisor.username)
+    if (!canonical) continue
+    const email = supervisor.username.includes("@") ? supervisor.username : supervisor.slackEmail
+    if (email && !emailByPerson[canonical]) {
+      emailByPerson[canonical] = email
+    }
+  }
+
   // Borrador persistido del finde (sobrevive a la recarga): se ofrece con
   // "Borrador de X sin guardar" y se descarta si ya coincide con el Guardar.
   // `weekendKey` + `draftRow` se resolvieron en la wave 3.
@@ -479,6 +497,7 @@ export default async function GuardiasPage({
           manualPersonIds={manualPersonIds}
           manualCelulaByPerson={manualCelulaByPerson}
           celulaByPerson={celulaByPerson}
+          emailByPerson={emailByPerson}
           initialDraft={initialDraft}
         />
       )}

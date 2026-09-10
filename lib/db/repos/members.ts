@@ -131,6 +131,8 @@ export type GlobalMember = {
   celula: string | null
   /** people.picture (Google photo) — null when never linked via OAuth. */
   picture: string | null
+  /** people.google_email — corporate email (null until OAuth / manual set). */
+  email: string | null
 }
 
 /**
@@ -147,7 +149,8 @@ export async function listMembersGlobalWithPerson(): Promise<GlobalMember[]> {
             p.display_name AS displayName,
             m.user_id AS userId,
             u.celula AS celula,
-            p.picture AS picture
+            p.picture AS picture,
+            p.google_email AS email
      FROM members m
      LEFT JOIN people p ON p.id = m.person_id
      LEFT JOIN users u ON u.id = m.user_id

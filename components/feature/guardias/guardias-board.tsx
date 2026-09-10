@@ -91,8 +91,11 @@ import {
 } from "@dnd-kit/sortable"
 import { toast } from "sonner"
 import {
+  CheckIcon,
   ChevronDownIcon,
+  CopyIcon,
   EllipsisVertical,
+  FileTextIcon,
   GripVertical,
   HistoryIcon,
   ImageDownIcon,
@@ -105,6 +108,14 @@ import {
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
@@ -199,6 +210,9 @@ export type GuardiasBoardProps = {
   /** Célula por persona (roster + manuales + supervisores). Solo ORDENA el
    *  pool por célula; no se muestra en la UI (sin badge). */
   celulaByPerson?: Record<string, string>
+  /** Email por persona (people.google_email / supervisor.username): lo usa la
+   *  lista de texto para RRHH. personId ausente = "sin email". */
+  emailByPerson?: Record<string, string>
   /** Borrador persistido más nuevo (si hay): se ofrece con insignia. */
   initialDraft?: WeekendDraftSnapshot | null
 }
@@ -245,6 +259,19 @@ function formatExportFull(iso: string): string {
 function capitalizeEs(value: string): string {
   if (!value) return value
   return value.charAt(0).toUpperCase() + value.slice(1)
+}
+
+/** Fecha del finde para la lista de RRHH: "Sábado 12 de septiembre" (sin año). */
+function formatModalDate(iso: string): string {
+  const parsed = new Date(`${iso}T12:00:00Z`)
+  if (Number.isNaN(parsed.getTime())) return iso
+  const raw = new Intl.DateTimeFormat("es", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    timeZone: "UTC",
+  }).format(parsed)
+  return capitalizeEs(raw)
 }
 
 /** Hora corta HH:MM desde un ISO de Turso (solo informativo en UI).
@@ -1460,6 +1487,9 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   const isDragging = activeId !== null
   /** Hora del último Guardar propio (pill "Guardado · HH:MM", solo sesión). */
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null)
+  /** Modal "Texto para RRHH": lista plana de asignados (nombre + email + día). */
+  const [rosterOpen, setRosterOpen] = useState(false)
+  const [rosterCopied, setRosterCopied] = useState(false)
 
   /**
    * Grilla global convergente (fuente única): celdas estables
@@ -1629,6 +1659,47 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     }
     return set
   }, [onDutyMap])
+
+  /** Lista de texto para RRHH: personas ASIGNADAS (incluye supervisores, sin
+   *  filtrar), una línea por persona con nombre + email + día. Orden del
+   *  armado (primero sábado, luego los solo-domingo). */
+  const roster = useMemo(() => {
+    const sabSet = new Set(sabKeys)
+    const domSet = new Set(domKeys)
+    const seen = new Set<string>()
+    const people: Array<{ name: string; email: string | null; day: string }> = []
+    const pushKey = (key: string) => {
+      if (!key.startsWith("p:")) return
+      const personId = key.slice(2)
+      if (seen.has(personId)) return
+      seen.add(personId)
+      const name = candidatesById.get(key)?.displayName ?? personId
+      const email = props.emailByPerson?.[personId] ?? null
+      const inSab = sabSet.has(key)
+      const inDom = domSet.has(key)
+      const day = inSab && inDom ? "Sábado y Domingo" : inSab ? "Sábado" : "Domingo"
+      people.push({ name, email, day })
+    }
+    for (const key of sabKeys) pushKey(key)
+    for (const key of domKeys) pushKey(key)
+    return {
+      people,
+      label: `${formatModalDate(saturdayDate)} · ${formatModalDate(sundayDate)}`,
+    }
+  }, [sabKeys, domKeys, candidatesById, props.emailByPerson, saturdayDate, sundayDate])
+
+  const rosterText = useMemo(
+    () =>
+      [
+        "Guardias fin de semana",
+        roster.label,
+        "",
+        ...roster.people.map(
+          (person) => `- ${person.name} — ${person.email ?? "sin email"} — ${person.day}`,
+        ),
+      ].join("\n"),
+    [roster],
+  )
 
   /** Sucio global convergente: la grilla compartida vs el último Guardar + cupos. */
   const dirty = useMemo(() => {
@@ -2698,6 +2769,18 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     }
   }
 
+  /** Copia la lista de RRHH al portapapeles (respuesta rápida al botón). */
+  async function handleCopyRoster() {
+    try {
+      await navigator.clipboard.writeText(rosterText)
+      setRosterCopied(true)
+      toast.success("Lista copiada al portapapeles")
+      setTimeout(() => setRosterCopied(false), 2000)
+    } catch {
+      toast.error("No se pudo copiar. Seleccioná el texto y copiá manualmente.")
+    }
+  }
+
   return (
     <div className="flex w-full max-w-none flex-col gap-6">
       <div className="flex flex-wrap items-center justify-end gap-3">
@@ -2778,6 +2861,16 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           >
             <ImageDownIcon className={cn("size-3.5", exporting && "animate-pulse")} aria-hidden />
             {exporting ? "Exportando…" : "Exportar imagen"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setRosterOpen(true)}
+            title="Lista de guardias (nombre, email y día) para copiar y enviar a RRHH"
+          >
+            <FileTextIcon className="size-3.5" aria-hidden />
+            Lista de guardias
           </Button>
           <Button type="button" size="sm" onClick={handleSave} disabled={pending || !dirty}>
             <SaveIcon className="size-3.5" aria-hidden />
@@ -3460,6 +3553,40 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           {exportSaturdayShort} ({exportSabNames.length}) · {exportSundayShort} ({exportDomNames.length})
         </div>
       </div>
+
+      <Dialog open={rosterOpen} onOpenChange={(open) => !open && setRosterOpen(false)}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Guardias fin de semana</DialogTitle>
+            <DialogDescription>
+              {roster.label} — {roster.people.length}{" "}
+              {roster.people.length === 1 ? "persona" : "personas"}.{" "}
+              {dirty
+                ? "Hay cambios sin guardar: guardá el armado para que la lista coincida."
+                : "Listo para copiar y enviar a RRHH."}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[55vh] overflow-y-auto rounded-lg border border-foreground/10 bg-muted/40 p-3">
+            <pre className="font-sans text-sm leading-relaxed whitespace-pre-wrap break-words text-foreground">
+              {rosterText}
+            </pre>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant={rosterCopied ? "default" : "outline"}
+              onClick={handleCopyRoster}
+            >
+              {rosterCopied ? (
+                <CheckIcon className="size-4" aria-hidden />
+              ) : (
+                <CopyIcon className="size-4" aria-hidden />
+              )}
+              {rosterCopied ? "Copiado" : "Copiar texto"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
     </div>
   )

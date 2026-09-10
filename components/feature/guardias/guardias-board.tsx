@@ -687,15 +687,11 @@ function PoolChip({
   personId: string | null;
   workedLastWeekend: boolean;
   locked: boolean;
-  bothDays?: boolean;
-  isSupervisor?: boolean;
-  assignedSat?: boolean;
-  assignedSun?: boolean;
   /** El par está arrastrando desde esta ficha (espejo remoto): silueta dashed sin colapso. */
   remoteOrigin?: boolean;
   /** Reaccionó con más de un emoji de día: revisar antes de asignar. */
   conflict?: boolean;
-  /** Ya asignada al OTRO día: tinte rojo sutil, solo ayuda visual (no bloquea). */
+  /** Ya asignada al OTRO día: tinte verde sutil, solo ayuda visual (no bloquea). */
   otherDayAssigned?: boolean;
 }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
@@ -729,7 +725,7 @@ function PoolChip({
         "flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-background px-4 py-2 text-[15px] leading-5 shadow-[0_1px_2px_rgb(0_0_0/0.06),0_8px_20px_-10px_rgb(0_0_0/0.18)] transition-colors",
         locked ? "cursor-not-allowed opacity-55" : "hover:bg-muted/50",
         otherDayAssigned &&
-          "bg-destructive/10 text-destructive ring-1 ring-destructive/40",
+          "bg-emerald-500/10 text-emerald-700 ring-1 ring-emerald-500/40 dark:text-emerald-300",
         remoteOrigin &&
           "bg-muted/30 text-muted-foreground outline-1 outline-dashed outline-zinc-400/70",
       )}
@@ -906,13 +902,13 @@ function SmoothRemoteCursor({
       >
         <path
           d="M2 1.5 2 13.2 5.8 10.1 8 14.5 10.2 13.4 8 9.1 12 9.1Z"
-          fill="#1e293b"
+          fill={accent}
           stroke="#fff"
           strokeWidth="1.5"
           strokeLinejoin="round"
         />
       </svg>
-      <span className="mt-0.5 ml-3 inline-flex max-w-28 items-center gap-1 rounded-md bg-zinc-900/80 px-1.5 py-0.5 text-[11px] font-medium text-white shadow">
+      <span className="absolute bottom-full left-2 mb-1 inline-flex max-w-28 items-center gap-1 rounded-full bg-zinc-900/80 px-1.5 py-0.5 text-[10px] font-medium text-white shadow">
         <span
           aria-hidden
           className="size-1.5 shrink-0 rounded-full"
@@ -1436,9 +1432,11 @@ function WeekendGrid({
 }
 
 /** Right-side pool panel: search + aligned Sábado | Domingo grid + return drop zone.
- *  Same person both days shares the SAME row (both cells filled); empty cells
- *  render "–" floating. Supervisors are integrated into the grid, draggable,
- *  with no visible badge. Headers are plain text, no outer card. */
+ *  Same person both days shows ONCE on Saturday. Green means one thing only:
+ *  already assigned to the other day. Empty cells render "–" floating.
+ *  Supervisors are integrated into the grid, draggable, with no visible badge.
+ *  Headers are plain text, no outer card. On desktop the rows scroll inside
+ *  (the panel matches the lineup height). */
 function PoolPanel({
   query,
   onQueryChange,
@@ -1485,7 +1483,7 @@ function PoolPanel({
       );
     }
     const key = keyForCandidate(candidate);
-    const otherDayAssigned =
+    const assignedOtherDay =
       cell === "sab" ? assignedDomSet.has(key) : assignedSabSet.has(key);
     return (
       <PoolChip
@@ -1496,13 +1494,16 @@ function PoolPanel({
         locked={candidate.personId === null}
         remoteOrigin={remoteOriginKey === key}
         conflict={candidate.conflict}
-        otherDayAssigned={otherDayAssigned}
+        otherDayAssigned={assignedOtherDay}
       />
     );
   }
   return (
-    <div ref={setNodeRef} className="flex min-w-0 flex-col gap-3">
-      <div className="mb-1 flex min-w-0 items-center justify-between gap-2">
+    <div
+    ref={setNodeRef}
+    className="flex min-w-0 flex-col gap-3 lg:h-full lg:min-h-0"
+  >
+      <div className="mb-1 flex min-w-0 shrink-0 items-center justify-between gap-2">
         <p className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
           Candidatos
         </p>
@@ -1516,7 +1517,7 @@ function PoolPanel({
           </Badge>
         ) : null}
       </div>
-      <div className="relative">
+      <div className="relative shrink-0">
         <Search
           aria-hidden
           className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
@@ -1530,7 +1531,7 @@ function PoolPanel({
           className="h-8 pl-8"
         />
       </div>
-      <div className="flex min-w-0 flex-col gap-2">
+      <div className="flex min-w-0 shrink-0 flex-col gap-2">
         <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4 px-1">
           <div className="flex min-w-0 items-baseline justify-between gap-2">
             <p className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
@@ -1549,6 +1550,8 @@ function PoolPanel({
             </span>
           </div>
         </div>
+      </div>
+      <div className="min-w-0 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
         {poolRows.length === 0 ? (
           <p className="px-1 py-4 text-center text-xs text-muted-foreground">
             Sin candidatos para mostrar.
@@ -1715,6 +1718,12 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   }, []);
   const boardRef = useRef<HTMLDivElement | null>(null);
   const exportRef = useRef<HTMLDivElement | null>(null);
+  /** Ref de la columna del armado: el pool iguala su altura en desktop. */
+  const lineupRef = useRef<HTMLElement | null>(null);
+  /** Altura del armado en desktop: tope del panel de candidatos. */
+  const [lineupHeight, setLineupHeight] = useState<number | null>(null);
+  /** Solo en desktop el pool se recorta con scroll interno. */
+  const [isLg, setIsLg] = useState(false);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(TouchSensor, {
@@ -1724,6 +1733,31 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       coordinateGetter: sortableKeyboardCoordinates,
     }),
   );
+  useEffect(() => {
+    const query = window.matchMedia("(min-width: 1024px)");
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setIsLg(query.matches);
+    const update = (event: MediaQueryListEvent) => setIsLg(event.matches);
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+  // El pool mide lo mismo que el armado y scrollea adentro (desktop).
+  useEffect(() => {
+    if (!isLg) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setLineupHeight(null);
+      return;
+    }
+    const element = lineupRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => {
+      const height = element.offsetHeight;
+      setLineupHeight((previous) => (previous === height ? previous : height));
+    });
+    observer.observe(element);
+    setLineupHeight(element.offsetHeight);
+    return () => observer.disconnect();
+  }, [isLg]);
   const [manualChoice, setManualChoice] = useState("both");
   const [manualPersonId, setManualPersonId] = useState("");
   const [manualQuery, setManualQuery] = useState("");
@@ -2528,8 +2562,9 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     ].sort((a, b) => blockRank(a) - blockRank(b));
     const rows: PoolRow[] = [];
     for (const key of blockKeys) {
+      // Ambos días: la ficha va una sola vez, en sábado.
       for (const candidate of bothByCelula.get(key) ?? []) {
-        rows.push({ sab: candidate, dom: candidate });
+        rows.push({ sab: candidate, dom: null });
       }
       const sabList = sabByCelula.get(key) ?? [];
       const domList = domByCelula.get(key) ?? [];
@@ -2541,7 +2576,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     return {
       poolRows: rows,
       poolSabCount: both.length + sabOnly.length,
-      poolDomCount: both.length + domOnly.length,
+      // Domingo cuenta fichas visibles (los both van en sábado).
+      poolDomCount: domOnly.length,
       otherGroup: [...others].sort(
         (a, b) => blockRank(celulaKeyOf(a)) - blockRank(celulaKeyOf(b)),
       ),
@@ -3500,7 +3536,11 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           >
             <div className="grid w-full max-w-none grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,1.65fr)_minmax(380px,1fr)]">
               {/* LEFT — armado en filas sincronizadas (protagonista ~60-65%, scroll de página natural, sin scroll interno) */}
-              <section aria-label="Armado" className="flex min-w-0 flex-col">
+              <section
+                aria-label="Armado"
+                ref={lineupRef}
+                className="flex min-w-0 flex-col"
+              >
                 <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-base font-semibold tracking-tight text-foreground">
                     Armado
@@ -3557,8 +3597,14 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                 )}
               </section>
 
-              {/* RIGHT — pool de candidatos en grilla alineada Sáb | Dom (35-40%, scroll de página natural, sin scroll interno) */}
-              <aside aria-label="Candidatos" className="flex min-w-0 flex-col">
+              {/* RIGHT — pool de candidatos en grilla alineada Sáb | Dom (35-40%; en desktop mide lo mismo que el armado y scrollea adentro) */}
+              <aside
+                aria-label="Candidatos"
+                className="flex min-w-0 flex-col lg:min-h-0"
+                style={
+                  isLg && lineupHeight !== null ? { height: lineupHeight } : undefined
+                }
+              >
                 <PoolPanel
                   query={poolQuery}
                   onQueryChange={setPoolQuery}

@@ -172,6 +172,11 @@ export async function insertSheetRows(
   // NOTA: el dedupe por GLOBAL_USER_PRODUCT_ID (duplicados del origen) NO vive
   // acá — va en el loop del sync, a nivel de REGISTRO del CSV: PV genera N
   // filas del MISMO producto desde UNA fila, y dedupe aquí las colapsaría.
+  // Solo las fechas del lote: la dedup por CONTENIDO incluye `date`, así que
+  // leer el histórico completo de la tarea es redundante (y en Turso free,
+  // carísimo: la tabla es acumulativa). Resultado idéntico, muchas menos filas.
+  const batchDates = [...new Set(rows.map((row) => row.date))]
+  const datePlaceholders = batchDates.map(() => "?").join(", ")
   const existingRows = await query<{
     task_id: string
     member_id: string
@@ -183,11 +188,12 @@ export async function insertSheetRows(
     detail_json: string | null
     offering_att_valor_decision: string | null
     rival_att_valor_decision: string | null
+    sort_order: number
   }>(
     `SELECT task_id, member_id, date, result, timestamp_start, timestamp_end,
-            elapsed_seconds, detail_json, offering_att_valor_decision, rival_att_valor_decision
-     FROM task_sheet_rows WHERE task_id = ?`,
-    [taskId],
+            elapsed_seconds, detail_json, offering_att_valor_decision, rival_att_valor_decision, sort_order
+     FROM task_sheet_rows WHERE task_id = ? AND date IN (${datePlaceholders})`,
+    [taskId, ...batchDates],
   )
   const knownKeys = new Set(
     existingRows.map(
@@ -237,22 +243,32 @@ export async function insertSheetRows(
       params,
     )
   }
-  // Backfill de timestamps sobre TODAS las filas (incluidas las ya
-  // existentes): filas que llegaron SIN hora útil (NULL, o el formato crudo
-  // "HH:MM:SS a.m./p.m." de un sync previo) y ahora traen hora normalizada →
-  // actualizarlas. El patch se detecta por el formato.
-  for (let i = 0; i < rows.length; i += CHUNK) {
-    const chunk = rows.slice(i, i + CHUNK)
-    for (const row of chunk) {
-      if (!row.timestampStart || !row.timestampEnd) continue
-      // Solo tocar la fila si su timestamp NO está en formato normalizado
-      // "YYYY-MM-DD HH:MM:SS" (es decir, NULL o crudo AM/PM).
-      updated += await mutate(
-        `UPDATE task_sheet_rows SET timestamp_start = ?, timestamp_end = ?, elapsed_seconds = ?
-         WHERE task_id = ? AND member_id = ? AND date = ? AND result = ? AND sort_order = ?
-           AND (timestamp_start IS NULL OR timestamp_start NOT LIKE '____-__-__ __:__:__')`,
-        [row.timestampStart, row.timestampEnd, row.elapsedSeconds, taskId, row.memberId, row.date, row.result, row.sortOrder],
-      )
+  // Backfill de timestamps sobre las filas YA existentes del lote: filas que
+  // llegaron SIN hora útil (NULL, o el formato crudo "HH:MM:SS a.m./p.m." de
+  // un sync previo) y ahora traen hora normalizada → actualizarlas. El patch
+  // se detecta por el formato.
+  //
+  // Guard de costo: si NINGUNA fila del lote quedó sin normalizar, no hay nada
+  // que corregir y se salta el loop (antes eran ~9k UPDATE no-op por sync, con
+  // su lectura por statement). Resultado idéntico.
+  const NORMALIZED_TS = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/
+  const needsTimestampBackfill = existingRows.some(
+    (row) => row.timestamp_start === null || !NORMALIZED_TS.test(row.timestamp_start),
+  )
+  if (needsTimestampBackfill) {
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const chunk = rows.slice(i, i + CHUNK)
+      for (const row of chunk) {
+        if (!row.timestampStart || !row.timestampEnd) continue
+        // Solo tocar la fila si su timestamp NO está en formato normalizado
+        // "YYYY-MM-DD HH:MM:SS" (es decir, NULL o crudo AM/PM).
+        updated += await mutate(
+          `UPDATE task_sheet_rows SET timestamp_start = ?, timestamp_end = ?, elapsed_seconds = ?
+           WHERE task_id = ? AND member_id = ? AND date = ? AND result = ? AND sort_order = ?
+             AND (timestamp_start IS NULL OR timestamp_start NOT LIKE '____-__-__ __:__:__')`,
+          [row.timestampStart, row.timestampEnd, row.elapsedSeconds, taskId, row.memberId, row.date, row.result, row.sortOrder],
+        )
+      }
     }
   }
   return { inserted, updated }

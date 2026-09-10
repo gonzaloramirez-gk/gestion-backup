@@ -5,10 +5,22 @@
  * Next (cookies()/revalidatePath) — mismo patrón que reorder-core. El action
  * en `lib/actions/pm-dashboard.ts` solo delega acá.
  */
-import { query, queryOne } from "@/lib/db/query"
+import { queryOne } from "@/lib/db/query"
 import { BACHE_MIN_SECONDS } from "@/lib/domain/baches"
-import { eachDateInRange, isISODate } from "@/lib/domain/date"
+import { eachDateInRange, isISODate, toArgTime } from "@/lib/domain/date"
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
+import { listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives"
+import { preloadRpcMatches } from "@/lib/services/seguimiento"
+import { buildDayTimeline } from "@/lib/domain/seguimiento"
+import {
+  gapJustificationKey,
+  listActiveForTaskMember,
+  listActiveForTaskPerson,
+  listVoidedForTaskMember,
+  listVoidedForTaskPerson,
+} from "@/lib/db/repos/gap-justifications"
+import { normalizeGapHM } from "@/lib/domain/gap-justification-keys"
+import { isSupervisorOwnerOfMember, isSupervisorOwnerOfPerson } from "./gap-justifications-core"
 import { buildBusyIndex, buildGapDetails, gapBetweenRows, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
 
 export type BacheWindow = {
@@ -21,12 +33,44 @@ export type BacheWindow = {
   minutes: number
 }
 
+/**
+ * Justificación activa anclada a la ventana (misma tupla task/member|person/
+ * fecha/desde/hasta) + permisos del viewer, resueltos en el server. La PM
+ * siempre recibe canJustify/canVoid en false (solo lectura).
+ */
+export type VoidedBacheJustification = {
+  id: string
+  motive: string
+  link: string | null
+  authorName: string | null
+  createdAt: string
+  voidedAt: string | null
+}
+
+export type JustifiedBacheWindow = BacheWindow & {
+  justification: {
+    id: string
+    motive: string
+    link: string | null
+    authorUserId: string
+    authorName: string | null
+    createdAt: string
+  } | null
+  /** Anuladas de la MISMA ventana (ciclos justificar→anular→justificar), solo lectura. */
+  voidedJustifications: VoidedBacheJustification[]
+  canJustify: boolean
+  canVoid: boolean
+}
+
 export type BacheWindowsResult =
   | {
       ok: true
-      data: { windows: BacheWindow[]; totalMinutes: number; thresholdMinutes: number }
+      data: { windows: JustifiedBacheWindow[]; totalMinutes: number; thresholdMinutes: number }
     }
   | { ok: false; error: string }
+
+/** Viewer resuelto por el action wrapper desde la sesión (null = sin sesión). */
+export type BacheViewer = { userId: string; role: string } | null
 
 type RowStamp = {
   memberId: string
@@ -93,12 +137,145 @@ export function computeBacheWindows(
   return windows
 }
 
+/**
+ * Ventanas Supabase de una persona en una iniciativa: MISMO filtro que el
+ * servicio (`buildDayTimeline` + huecos >= BACHE_MIN_SECONDS por día ART y
+ * schema). No toca planillas ni busy-index de sheets.
+ */
+async function getSupabaseBacheWindows(
+  taskId: string,
+  personId: string,
+  desde: string,
+  hasta: string,
+  viewer: BacheViewer,
+): Promise<BacheWindowsResult> {
+  const schemaId = taskId.slice("supabase:".length)
+  if (!schemaId || !personId.trim() || !isISODate(desde) || !isISODate(hasta)) {
+    return { ok: false, error: "Parámetros inválidos." }
+  }
+  const cleanPersonId = personId.trim()
+  const deliveries = await listDeliveriesByRangeAndSchema(desde, hasta, schemaId)
+  if (deliveries.length === 0) {
+    return { ok: true, data: { windows: [], totalMinutes: 0, thresholdMinutes: Math.round(BACHE_MIN_SECONDS / 60) } }
+  }
+  const matches = await preloadRpcMatches(
+    deliveries.map((d) => ({ rpcUsername: d.rpc_username, rpcFullName: d.rpc_full_name })),
+  )
+  const own = deliveries.filter((d) => matches.get(d.rpc_username.trim().toLowerCase())?.personId === cleanPersonId)
+  const byDay = new Map<string, typeof own>()
+  for (const delivery of own) {
+    const list = byDay.get(delivery.art_date)
+    if (list) list.push(delivery)
+    else byDay.set(delivery.art_date, [delivery])
+  }
+
+  const windows: JustifiedBacheWindow[] = []
+  let totalSeconds = 0
+  for (const [artDay, rows] of byDay) {
+    if (artDay < desde || artDay > hasta) continue
+    const timeline = buildDayTimeline(rows)
+    for (const gap of timeline.gaps) {
+      if (gap.seconds < BACHE_MIN_SECONDS) continue
+      windows.push({
+        date: artDay,
+        from: toArgTime(new Date(gap.fromIso)),
+        to: toArgTime(new Date(gap.toIso)),
+        minutes: Math.round(gap.seconds / 60),
+        justification: null,
+        voidedJustifications: [],
+        canJustify: false,
+        canVoid: false,
+      })
+      totalSeconds += gap.seconds
+    }
+  }
+  windows.sort((a, b) => b.date.localeCompare(a.date) || b.from.localeCompare(a.from))
+
+  if (windows.length > 0) {
+    const [active, voided] = await Promise.all([
+      listActiveForTaskPerson(taskId, cleanPersonId, desde, hasta),
+      listVoidedForTaskPerson(taskId, cleanPersonId, desde, hasta),
+    ])
+    const byKey = new Map(
+      active.map((j) => [gapJustificationKey(j.taskId, j.memberId, j.gapDate, j.windowFrom, j.windowTo, j.personId), j]),
+    )
+    // Anuladas por ventana — misma clave de anclaje que las activas; los
+    // extremos pasan por normalizeGapHM (idempotente en HH:MM) para reusar
+    // LA MISMA normalización que el pintado barra ↔ justificación.
+    const voidedByKey = new Map<string, VoidedBacheJustification[]>()
+    for (const j of voided) {
+      const key = gapJustificationKey(
+        j.taskId,
+        j.memberId,
+        j.gapDate,
+        normalizeGapHM(j.windowFrom),
+        normalizeGapHM(j.windowTo),
+        j.personId,
+      )
+      const list = voidedByKey.get(key)
+      const entry: VoidedBacheJustification = {
+        id: j.id,
+        motive: j.motive,
+        link: j.link,
+        authorName: j.authorName,
+        createdAt: j.createdAt,
+        voidedAt: j.voidedAt,
+      }
+      if (list) list.push(entry)
+      else voidedByKey.set(key, [entry])
+    }
+    const ownsCell =
+      viewer?.role === "supervisor" ? await isSupervisorOwnerOfPerson(viewer.userId, cleanPersonId) : false
+    for (const window of windows) {
+      const match = byKey.get(gapJustificationKey(taskId, "", window.date, window.from, window.to, cleanPersonId)) ?? null
+      window.justification = match
+        ? {
+            id: match.id,
+            motive: match.motive,
+            link: match.link,
+            authorUserId: match.authorUserId,
+            authorName: match.authorName,
+            createdAt: match.createdAt,
+          }
+        : null
+      window.voidedJustifications =
+        voidedByKey.get(
+          gapJustificationKey(
+            taskId,
+            "",
+            window.date,
+            normalizeGapHM(window.from),
+            normalizeGapHM(window.to),
+            cleanPersonId,
+          ),
+        ) ?? []
+      window.canJustify = ownsCell && match === null
+      window.canVoid =
+        viewer?.role === "supervisor" && match !== null && match.authorUserId === viewer.userId
+    }
+  }
+
+  return {
+    ok: true,
+    data: {
+      windows,
+      totalMinutes: Math.round(totalSeconds / 60),
+      thresholdMinutes: Math.round(BACHE_MIN_SECONDS / 60),
+    },
+  }
+}
+
 export async function getBacheWindowsCore(
   taskId: string,
   memberId: string,
   desde: string,
   hasta: string,
+  viewer: BacheViewer = null,
+  personId?: string | null,
 ): Promise<BacheWindowsResult> {
+  if (taskId.startsWith("supabase:")) {
+    return getSupabaseBacheWindows(taskId, (personId ?? "").trim(), desde, hasta, viewer)
+  }
   if (!taskId || !memberId || !isISODate(desde) || !isISODate(hasta)) {
     return { ok: false, error: "Parámetros inválidos." }
   }
@@ -119,7 +296,7 @@ export async function getBacheWindowsCore(
   const rows = (await listSheetRowsByDates(taskId, dates)).filter((row) => row.memberId === memberId)
   const gapDetails = buildGapDetails(rows, thresholdSeconds, await buildBusyIndex(rows))
 
-  const windows: BacheWindow[] = []
+  const windows: JustifiedBacheWindow[] = []
   let totalSeconds = 0
   const byDate = gapDetails.get(memberId)
   if (byDate) {
@@ -130,12 +307,72 @@ export async function getBacheWindowsCore(
           from: gap.from.slice(11, 16),
           to: gap.to.slice(11, 16),
           minutes: Math.round(gap.seconds / 60),
+          justification: null,
+          voidedJustifications: [],
+          canJustify: false,
+          canVoid: false,
         })
         totalSeconds += gap.seconds
       }
     }
   }
   windows.sort((a, b) => b.date.localeCompare(a.date) || b.from.localeCompare(a.from))
+
+  // Justificaciones activas del (task, member) en el rango — UNA query, match
+  // en memoria por la tupla (fecha, desde, hasta). Las ancladas se pintan
+  // azul; las anuladas viajan en `voidedJustifications` (UNA query extra,
+  // mismo alcance, sin N+1) para el trazo informativo del diálogo.
+  if (windows.length > 0) {
+    const [active, voided] = await Promise.all([
+      listActiveForTaskMember(taskId, memberId, desde, hasta),
+      listVoidedForTaskMember(taskId, memberId, desde, hasta),
+    ])
+    const byKey = new Map(active.map((j) => [gapJustificationKey(j.taskId, j.memberId, j.gapDate, j.windowFrom, j.windowTo, j.personId), j]))
+    const voidedByKey = new Map<string, VoidedBacheJustification[]>()
+    for (const j of voided) {
+      const key = gapJustificationKey(
+        j.taskId,
+        j.memberId,
+        j.gapDate,
+        normalizeGapHM(j.windowFrom),
+        normalizeGapHM(j.windowTo),
+        j.personId,
+      )
+      const list = voidedByKey.get(key)
+      const entry: VoidedBacheJustification = {
+        id: j.id,
+        motive: j.motive,
+        link: j.link,
+        authorName: j.authorName,
+        createdAt: j.createdAt,
+        voidedAt: j.voidedAt,
+      }
+      if (list) list.push(entry)
+      else voidedByKey.set(key, [entry])
+    }
+    const ownsCell =
+      viewer?.role === "supervisor" ? await isSupervisorOwnerOfMember(viewer.userId, memberId) : false
+    for (const window of windows) {
+      const match = byKey.get(gapJustificationKey(taskId, memberId, window.date, window.from, window.to)) ?? null
+      window.justification = match
+        ? {
+            id: match.id,
+            motive: match.motive,
+            link: match.link,
+            authorUserId: match.authorUserId,
+            authorName: match.authorName,
+            createdAt: match.createdAt,
+          }
+        : null
+      window.voidedJustifications =
+        voidedByKey.get(
+          gapJustificationKey(taskId, memberId, window.date, normalizeGapHM(window.from), normalizeGapHM(window.to)),
+        ) ?? []
+      window.canJustify = ownsCell && match === null
+      window.canVoid =
+        viewer?.role === "supervisor" && match !== null && match.authorUserId === viewer.userId
+    }
+  }
 
   return {
     ok: true,

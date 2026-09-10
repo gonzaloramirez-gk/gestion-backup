@@ -64,3 +64,13 @@ export function buildClosedBacheMessage(
   const where = kind === "intra" ? "en una misma tarea" : "entre tareas"
   return `${name} tuvo un bache de ${formatAbsenceDuration(seconds)} ${where}, en ${taskLabel} (de ${fromHHMM} a ${toHHMM})`
 }
+
+/**
+ * Tono de una fila de bache con justificaciones (spec V1 2026-09-10): AZUL
+ * solo cuando TODO el tiempo inactivo está justificado (nada sin justificar
+ * y algo justificado); en cualquier otro caso, rojo/ámbar de siempre.
+ * Vive en dominio para que el service y la UI compartan la regla.
+ */
+export function bacheTone(justifiedMinutes: number, unjustifiedMinutes: number): "justified" | "gap" {
+  return unjustifiedMinutes === 0 && justifiedMinutes > 0 ? "justified" : "gap"
+}

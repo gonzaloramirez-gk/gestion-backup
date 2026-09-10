@@ -16,6 +16,7 @@
 import { query, queryOne } from "@/lib/db/query"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { listDeliveriesByDate, listDeliveriesByRange } from "@/lib/db/repos/initiatives"
+import { getActiveForRange } from "@/lib/db/repos/gap-justifications"
 import type { AccessLogEntry, AccessLogGroup } from "@/lib/db/repos/login-logs"
 import { LATE_LOGIN_THRESHOLD } from "@/lib/services/notifications"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
@@ -80,10 +81,20 @@ export { LONG_BACHE_MINUTES }
 /** Persona afectada por baches dentro de una iniciativa. */
 export type GapMemberLeader = {
   memberId: string
+  /** people.id para filas Supabase; ausente en sheets. */
+  personId?: string
   personName: string
   celula: string | null
   /** Minutos totales sobre el umbral en el período. */
   minutes: number
+  /**
+   * Split por justificaciones activas (spec V1): lo justificado se RESTA
+   * para el tono/conteo azul, el total crudo (`minutes`) queda intacto.
+   * justifiedMinutes nunca supera a minutes (tope).
+   */
+  justifiedMinutes: number
+  /** minutes − justifiedMinutes. */
+  unjustifiedMinutes: number
   /** Jornadas (miembro-día) con al menos un bache. */
   bacheDays: number
   /** Jornadas con bache largo (≥ LONG_BACHE_MINUTES acumulados). */
@@ -153,12 +164,22 @@ export type PmDashboardData = {
 /** Un bache (jornada miembro-día dentro de una iniciativa) del ranking general. */
 export type TopBacheRow = {
   memberId: string
+  /** people.id para filas Supabase (memberId "" — sin member de planilla). */
+  personId?: string
   personName: string
   celula: string | null
   taskId: string
   title: string
   /** Minutos sobre el umbral de esa jornada (redondeado). */
   minutes: number
+  /**
+   * Split por justificaciones activas (spec V1): lo justificado se RESTA
+   * para el tono/conteo azul, el total crudo (`minutes`) queda intacto.
+   * justifiedMinutes nunca supera a minutes (tope).
+   */
+  justifiedMinutes: number
+  /** minutes − justifiedMinutes. */
+  unjustifiedMinutes: number
   date: string
 }
 
@@ -336,7 +357,7 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
     return (celulaIndex[personId] ?? []).includes(celula)
   }
 
-  const [firstRows, windowRows, accessRows, activos, presentesHoy, gapStats, roster, deliveries, rangeDeliveries] =
+  const [firstRows, windowRows, accessRows, activos, presentesHoy, gapStats, roster, deliveries, rangeDeliveries, activeJustifications] =
     await Promise.all([
       queryFirstLogins(bounds),
       queryLocationWindow(),
@@ -347,6 +368,10 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
       listMembersGlobalWithPerson(),
       listDeliveriesByDate(hasta),
       listDeliveriesByRange(desde, hasta),
+      // Justificaciones activas del rango — UNA query; el split justificado/
+      // sin-justificar matchea en memoria (sin N+1, sin recomputar ventanas
+      // por fila: ver nota en el split de gapInsights).
+      getActiveForRange(desde, hasta),
     ])
 
   // ---- M1 + puntualidad + ingresos (una sola pasada sobre firstRows) ----
@@ -639,6 +664,39 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
   const iniciativas = [...mergedInitiatives.values()]
     .sort((a, b) => b.doneToday - a.doneToday || a.title.localeCompare(b.title, "es"))
 
+  // ---- Split justificado/sin-justificar (spec V1 + Supabase por persona) ----
+  // NOTA DE COSTO (decisión documentada): matcheamos por agregado
+  // (task, member[, fecha]) en sheets y (task, person[, fecha]) en Supabase,
+  // en vez de recomputar las ventanas de cada fila con el core del diálogo.
+  // Recomputar costaría una lectura de planilla + busy-index por fila (top 10
+  // + todos los leaders de todas las iniciativas: ~100 queries extra por
+  // render del dashboard). El match por agregado es O(1) queries y suficiente:
+  // la justificación ancla a (task, member|person, fecha, desde, hasta) y sus
+  // minutos se restan del total de la jornada con tope en el total crudo (que
+  // queda intacto).
+  const justifiedByTaskMemberDay = new Map<string, number>()
+  const justifiedByTaskMember = new Map<string, number>()
+  const justifiedByTaskPersonDay = new Map<string, number>()
+  const justifiedByTaskPerson = new Map<string, number>()
+  for (const justification of activeJustifications) {
+    if (justification.personId) {
+      const dayKey = `${justification.taskId}|${justification.personId}|${justification.gapDate}`
+      const personKey = `${justification.taskId}|${justification.personId}`
+      justifiedByTaskPersonDay.set(dayKey, (justifiedByTaskPersonDay.get(dayKey) ?? 0) + justification.minutes)
+      justifiedByTaskPerson.set(personKey, (justifiedByTaskPerson.get(personKey) ?? 0) + justification.minutes)
+    } else {
+      const dayKey = `${justification.taskId}|${justification.memberId}|${justification.gapDate}`
+      const memberKey = `${justification.taskId}|${justification.memberId}`
+      justifiedByTaskMemberDay.set(dayKey, (justifiedByTaskMemberDay.get(dayKey) ?? 0) + justification.minutes)
+      justifiedByTaskMember.set(memberKey, (justifiedByTaskMember.get(memberKey) ?? 0) + justification.minutes)
+    }
+  }
+  /** Tope: lo justificado nunca supera el total crudo (los minutos quedan intactos). */
+  const splitJustified = (totalMinutes: number, justifiedSum: number): { justifiedMinutes: number; unjustifiedMinutes: number } => {
+    const justifiedMinutes = Math.max(0, Math.min(totalMinutes, Math.round(justifiedSum)))
+    return { justifiedMinutes, unjustifiedMinutes: totalMinutes - justifiedMinutes }
+  }
+
   // ---- Baches "para adentro": por iniciativa → quiénes concentran minutos ----
   const gapInsights: GapInitiativeInsight[] = [...memberAggByTask.entries()]
     .map(([taskId, members]) => {
@@ -648,14 +706,19 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
       // "Miembro eliminado" en el donut y el ranking.
       const leaders = [...members.entries()]
         .filter(([memberId]) => nameByMemberId.has(memberId))
-        .map(([memberId, agg]) => ({
-          memberId,
-          personName: nameByMemberId.get(memberId)!.name,
-          celula: nameByMemberId.get(memberId)!.celula,
-          minutes: Math.round(agg.minutes),
-          bacheDays: agg.bacheDays,
-          longBacheDays: agg.longDays,
-        }))
+        .map(([memberId, agg]) => {
+          const total = Math.round(agg.minutes)
+          const split = splitJustified(total, justifiedByTaskMember.get(`${taskId}|${memberId}`) ?? 0)
+          return {
+            memberId,
+            personName: nameByMemberId.get(memberId)!.name,
+            celula: nameByMemberId.get(memberId)!.celula,
+            minutes: total,
+            ...split,
+            bacheDays: agg.bacheDays,
+            longBacheDays: agg.longDays,
+          }
+        })
         .sort((a, b) => b.minutes - a.minutes)
       return {
         taskId,
@@ -721,30 +784,42 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
       personAgg.days += 1
       schema.byPerson.set(personId, personAgg)
       schema.byPersonDay.set(`${personId}|${artDay}`, personAgg)
+      const supaTaskId = `supabase:${schemaId}`
+      const supaTotal = Math.round(gapsSeconds / 60)
+      const supaSplit = splitJustified(supaTotal, justifiedByTaskPersonDay.get(`${supaTaskId}|${personId}|${artDay}`) ?? 0)
       supaTopRows.push({
         memberId: "",
+        personId,
         personName,
         celula: celulaOf(personId),
-        taskId: `supabase:${schemaId}`,
+        taskId: supaTaskId,
         title,
-        minutes: Math.round(gapsSeconds / 60),
+        minutes: supaTotal,
+        ...supaSplit,
         date: artDay,
       })
     }
   }
   const supaInsights: GapInitiativeInsight[] = [...supaBySchema.entries()].map(([schemaId, schema]) => {
+    const taskId = `supabase:${schemaId}`
     const leaders = [...schema.byPerson.entries()]
-      .map(([personId, agg]) => ({
-        memberId: "",
-        personName: personByMember.get(personId)?.personName ?? "Miembro",
-        celula: celulaOf(personId),
-        minutes: Math.round(agg.seconds / 60),
-        bacheDays: agg.days,
-        longBacheDays: [...schema.byPersonDay.values()].filter((a) => a.seconds >= LONG_BACHE_MINUTES * 60).length,
-      }))
+      .map(([personId, agg]) => {
+        const total = Math.round(agg.seconds / 60)
+        const split = splitJustified(total, justifiedByTaskPerson.get(`${taskId}|${personId}`) ?? 0)
+        return {
+          memberId: "",
+          personId,
+          personName: personByMember.get(personId)?.personName ?? "Miembro",
+          celula: celulaOf(personId),
+          minutes: total,
+          ...split,
+          bacheDays: agg.days,
+          longBacheDays: [...schema.byPersonDay.values()].filter((a) => a.seconds >= LONG_BACHE_MINUTES * 60).length,
+        }
+      })
       .sort((a, b) => b.minutes - a.minutes)
     return {
-      taskId: `supabase:${schemaId}`,
+      taskId,
       title: schema.title,
       celula: null,
       totalMinutes: Math.round([...schema.byPerson.values()].reduce((sum, agg) => sum + agg.seconds, 0) / 60),
@@ -762,15 +837,23 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
   const topBaches: TopBacheRow[] = [
     ...gapStats
       .filter((row) => Number(row.gapSeconds) > 0 && nameByMemberId.has(row.memberId) && (celula ? row.celula === celula : true))
-      .map((row) => ({
-        memberId: row.memberId,
-        personName: nameByMemberId.get(row.memberId)!.name,
-        celula: row.celula,
-        taskId: row.taskId,
-        title: row.title,
-        minutes: Math.round(Number(row.gapSeconds) / 60),
-        date: row.date,
-      })),
+      .map((row) => {
+        const total = Math.round(Number(row.gapSeconds) / 60)
+        const split = splitJustified(
+          total,
+          justifiedByTaskMemberDay.get(`${row.taskId}|${row.memberId}|${row.date}`) ?? 0,
+        )
+        return {
+          memberId: row.memberId,
+          personName: nameByMemberId.get(row.memberId)!.name,
+          celula: row.celula,
+          taskId: row.taskId,
+          title: row.title,
+          minutes: total,
+          ...split,
+          date: row.date,
+        }
+      }),
     ...supaTopRows,
   ]
     .sort((a, b) => b.minutes - a.minutes)

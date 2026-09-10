@@ -5,9 +5,10 @@
  * ventanas de bache (de → hasta) por persona/inciativa y accesos del día
  * de una persona. Todo on-demand: el fetch de ventanas ocurre al abrir.
  */
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import {
   Dialog,
   DialogContent,
@@ -15,10 +16,17 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Textarea } from "@/components/ui/textarea"
 import type { AccessLogEntry } from "@/lib/db/repos/login-logs"
 import { PersonAvatar } from "@/components/feature/person-avatar"
-import { getBacheWindowsAction, type BacheWindow } from "@/lib/actions/pm-dashboard"
-import { LONG_BACHE_MINUTES } from "@/lib/domain/baches"
+import { getBacheWindowsAction, type JustifiedBacheWindow } from "@/lib/actions/pm-dashboard"
+import {
+  createGapJustificationAction,
+  voidGapJustificationAction,
+} from "@/lib/actions/gap-justifications"
+import { INTRA_TASK_BACHE_MIN_SECONDS, LONG_BACHE_MINUTES } from "@/lib/domain/baches"
 
 const argTimeFormatter = new Intl.DateTimeFormat("en-GB", {
   timeZone: "America/Argentina/Buenos_Aires",
@@ -29,6 +37,42 @@ const argTimeFormatter = new Intl.DateTimeFormat("en-GB", {
 
 function argTime(iso: string): string {
   return argTimeFormatter.format(new Date(iso))
+}
+
+// Trazo informativo de anuladas de UNA ventana — sin acciones (re-justificar
+// sigue siendo el botón Justificar de la ventana). Mismo nivel que el resto
+// del modal: visible para supervisor y PM.
+function VoidedJustificationTraces({ items }: { items: JustifiedBacheWindow["voidedJustifications"] }) {
+  if (items.length === 0) return null
+  return (
+    <ul className="mt-2 space-y-1.5">
+      {items.map((voided) => (
+        <li key={voided.id} className="rounded-lg bg-muted/40 px-2.5 py-1.5">
+          <p className="flex flex-wrap items-center gap-1.5">
+            <span className="min-w-0 flex-1 text-xs text-muted-foreground">{voided.motive}</span>
+            <Badge variant="outline" className="font-normal text-muted-foreground">
+              Anulada
+            </Badge>
+          </p>
+          <p className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+            {voided.link ? (
+              <a
+                href={voided.link}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-full bg-blue-500/10 px-2.5 py-1 text-xs font-medium text-blue-600 transition-colors hover:bg-blue-500/20 dark:text-blue-400"
+              >
+                Ver link justificado
+              </a>
+            ) : null}
+            <span>
+              {voided.authorName ?? "supervisor"} · anulada el {(voided.voidedAt ?? voided.createdAt).slice(0, 10)}
+            </span>
+          </p>
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -91,6 +135,8 @@ export type BachePersonDialogProps = {
   initiativeTitle: string
   taskId: string
   memberId: string
+  /** people.id para Supabase (memberId "" — anclaje por persona). */
+  personId?: string | null
   desde: string
   hasta: string
 }
@@ -102,21 +148,25 @@ export function BachePersonDialog({
   initiativeTitle,
   taskId,
   memberId,
+  personId = null,
   desde,
   hasta,
 }: BachePersonDialogProps) {
-  const [windows, setWindows] = useState<BacheWindow[] | null>(null)
+  const [windows, setWindows] = useState<JustifiedBacheWindow[] | null>(null)
   const [totalMinutes, setTotalMinutes] = useState<number | null>(null)
   const [thresholdMinutes, setThresholdMinutes] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [voidPending, setVoidPending] = useState<string | null>(null)
+  const [formKey, setFormKey] = useState<string | null>(null)
+  const [motive, setMotive] = useState("")
+  const [link, setLink] = useState("")
+  const [formError, setFormError] = useState<string | null>(null)
+  const [formPending, setFormPending] = useState(false)
 
-  useEffect(() => {
-    if (!open) return
-    let cancelled = false
-    setWindows(null)
-    setError(null)
-    getBacheWindowsAction(taskId, memberId, desde, hasta).then((result) => {
-      if (cancelled) return
+  const refresh = useCallback(() => {
+    setFormKey(null)
+    setFormError(null)
+    return getBacheWindowsAction(taskId, memberId, desde, hasta, personId).then((result) => {
       if (result.ok) {
         setWindows(result.data.windows)
         setTotalMinutes(result.data.totalMinutes)
@@ -125,19 +175,99 @@ export function BachePersonDialog({
         setError(result.error)
       }
     })
+  }, [taskId, memberId, personId, desde, hasta])
+
+  // Carga on-demand al abrir (los setState viven en el callback de la
+  // promesa — patrón suscripción; el reset a "Cargando…" ocurre al cerrar).
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    getBacheWindowsAction(taskId, memberId, desde, hasta, personId).then(
+      (result) => {
+        if (cancelled) return
+        if (result.ok) {
+          setWindows(result.data.windows)
+          setTotalMinutes(result.data.totalMinutes)
+          setThresholdMinutes(result.data.thresholdMinutes)
+        } else {
+          setError(result.error)
+        }
+      },
+      () => {
+        if (!cancelled) setError("No se pudieron cargar los baches.")
+      },
+    )
     return () => {
       cancelled = true
     }
-  }, [open, taskId, memberId, desde, hasta])
+  }, [open, taskId, memberId, personId, desde, hasta])
+
+  function handleOpenChange(next: boolean) {
+    if (!next) {
+      setWindows(null)
+      setError(null)
+      setFormKey(null)
+      setFormError(null)
+      setMotive("")
+      setLink("")
+    }
+    onOpenChange(next)
+  }
+
+  async function handleVoid(justificationId: string) {
+    setVoidPending(justificationId)
+    setError(null)
+    const result = await voidGapJustificationAction(justificationId)
+    setVoidPending(null)
+    if (!result.ok) {
+      setError(result.error)
+      return
+    }
+    await refresh()
+  }
+
+  async function handleSubmit(window: JustifiedBacheWindow) {
+    if (!motive.trim()) {
+      setFormError("El motivo no puede estar vacío.")
+      return
+    }
+    setFormPending(true)
+    setFormError(null)
+    const result = await createGapJustificationAction({
+      taskId,
+      memberId,
+      personId: personId ?? null,
+      gapDate: window.date,
+      windowFrom: window.from,
+      windowTo: window.to,
+      minutes: window.minutes,
+      motive: motive.trim(),
+      link: link.trim() ? link.trim() : null,
+    })
+    setFormPending(false)
+    if (!result.ok) {
+      setFormError(result.error)
+      return
+    }
+    setMotive("")
+    setLink("")
+    setFormKey(null)
+    await refresh()
+  }
+
+  const justified = windows?.filter((window) => window.justification !== null) ?? []
+  const unjustified = windows?.filter((window) => window.justification === null) ?? []
+  const justifiedMinutes = justified.reduce((sum, window) => sum + window.minutes, 0)
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{personName}</DialogTitle>
           <DialogDescription className="line-clamp-2">
             Baches en <span className="font-medium text-foreground">{initiativeTitle}</span> — cada gap es tiempo sin
-            tarea entre un inicio y el siguiente (≥ {thresholdMinutes ?? "…"} min).
+            tarea: entre un inicio y el siguiente (≥ {thresholdMinutes ?? "…"} min) o dentro de una misma tarea
+            (≥ {INTRA_TASK_BACHE_MIN_SECONDS / 60} min).
           </DialogDescription>
         </DialogHeader>
 
@@ -151,28 +281,179 @@ export function BachePersonDialog({
           </p>
         ) : (
           <>
-            <ul className="divide-y divide-foreground/5">
-              {windows.map((window, index) => (
-                <li key={`${window.date}-${window.from}-${index}`} className="flex items-center gap-3 py-2.5">
-                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{window.date}</span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-medium tabular-nums text-foreground">
-                      {window.from} → {window.to}
-                    </p>
-                    {window.minutes >= LONG_BACHE_MINUTES ? (
-                      <Badge variant="destructive" className="mt-0.5">
-                        Bache largo
-                      </Badge>
-                    ) : null}
-                  </div>
-                  <span className="shrink-0 text-sm font-semibold tabular-nums text-destructive">
-                    {window.minutes}′
-                  </span>
-                </li>
-              ))}
-            </ul>
+            {justified.length > 0 ? (
+              <div className="space-y-2">
+                <p className="text-[11px] font-medium tracking-wide text-blue-600 uppercase dark:text-blue-400">
+                  Justificados ({justified.length})
+                </p>
+                <ul className="space-y-2">
+                  {justified.map((window) => {
+                    const justification = window.justification!
+                    const key = `${window.date}-${window.from}-${window.to}`
+                    return (
+                      <li
+                        key={key}
+                        className="rounded-xl border border-blue-500/20 bg-blue-500/10 px-3 py-2.5"
+                      >
+                        <div className="flex items-center gap-3">
+                          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{window.date}</span>
+                          <p className="min-w-0 flex-1 text-sm font-medium tabular-nums text-foreground">
+                            {window.from} → {window.to}
+                          </p>
+                          <span className="shrink-0 text-sm font-semibold tabular-nums text-blue-600 dark:text-blue-400">
+                            {window.minutes}′
+                          </span>
+                        </div>
+                        <p className="mt-1.5 text-sm text-foreground">{justification.motive}</p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                          {justification.link ? (
+                            <a
+                              href={justification.link}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 rounded-full bg-blue-500/10 px-2.5 py-1 text-xs font-medium text-blue-600 transition-colors hover:bg-blue-500/20 dark:text-blue-400"
+                            >
+                              Ver link justificado
+                            </a>
+                          ) : null}
+                          <span className="text-[11px] text-muted-foreground">
+                            Justificado por {justification.authorName ?? "supervisor"} ·{" "}
+                            {justification.createdAt.slice(0, 10)}
+                          </span>
+                          {window.canVoid ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              disabled={voidPending === justification.id}
+                              onClick={() => handleVoid(justification.id)}
+                              className="ml-auto h-7 text-xs text-muted-foreground hover:text-destructive"
+                            >
+                              {voidPending === justification.id ? "Anulando…" : "Anular"}
+                            </Button>
+                          ) : null}
+                        </div>
+                        <VoidedJustificationTraces items={window.voidedJustifications} />
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            ) : null}
+
+            {unjustified.length > 0 ? (
+              <div className="space-y-1">
+                {justified.length > 0 ? (
+                  <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                    Sin justificar ({unjustified.length})
+                  </p>
+                ) : null}
+                <ul className="divide-y divide-foreground/5">
+                  {unjustified.map((window, index) => {
+                    const key = `${window.date}-${window.from}-${window.to}`
+                    const formOpen = formKey === key
+                    return (
+                      <li key={`${window.date}-${window.from}-${index}`} className="gap-3 py-2.5">
+                        <div className="flex items-center gap-3">
+                          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{window.date}</span>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-medium tabular-nums text-foreground">
+                              {window.from} → {window.to}
+                            </p>
+                            {window.minutes >= LONG_BACHE_MINUTES ? (
+                              <Badge variant="destructive" className="mt-0.5">
+                                Bache largo
+                              </Badge>
+                            ) : null}
+                          </div>
+                          <span className="shrink-0 text-sm font-semibold tabular-nums text-destructive">
+                            {window.minutes}′
+                          </span>
+                        </div>
+                        <VoidedJustificationTraces items={window.voidedJustifications} />
+                        {window.canJustify && !formOpen ? (
+                          <div className="mt-1.5 flex justify-end">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 text-xs"
+                              onClick={() => {
+                                setFormKey(key)
+                                setMotive("")
+                                setLink("")
+                                setFormError(null)
+                              }}
+                            >
+                              Justificar
+                            </Button>
+                          </div>
+                        ) : null}
+                        {window.canJustify && formOpen ? (
+                          <div className="mt-2 space-y-2 rounded-xl border border-foreground/10 bg-muted/30 p-3">
+                            <div className="grid gap-1.5">
+                              <Label htmlFor={`motive-${key}`} className="text-xs">
+                                Motivo
+                              </Label>
+                              <Textarea
+                                id={`motive-${key}`}
+                                value={motive}
+                                onChange={(event) => setMotive(event.target.value)}
+                                placeholder="Ej: 1:1 con gerencia no agendado"
+                                rows={2}
+                                className="text-sm"
+                              />
+                            </div>
+                            <div className="grid gap-1.5">
+                              <Label htmlFor={`link-${key}`} className="text-xs">
+                                Link (opcional)
+                              </Label>
+                              <Input
+                                id={`link-${key}`}
+                                value={link}
+                                onChange={(event) => setLink(event.target.value)}
+                                placeholder="https://…"
+                                inputMode="url"
+                                className="h-8 text-sm"
+                              />
+                            </div>
+                            {formError ? <p className="text-xs text-destructive">{formError}</p> : null}
+                            <div className="flex justify-end gap-2">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                disabled={formPending}
+                                onClick={() => {
+                                  setFormKey(null)
+                                  setFormError(null)
+                                }}
+                              >
+                                Cancelar
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={formPending}
+                                onClick={() => handleSubmit(window)}
+                              >
+                                {formPending ? "Enviando…" : "Enviar"}
+                              </Button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            ) : null}
+
             <p className="border-t border-foreground/5 pt-2 text-center text-xs tabular-nums text-muted-foreground">
               {windows.length} gap(s) · {totalMinutes} min en el período
+              {justifiedMinutes > 0 ? (
+                <span className="text-blue-600 dark:text-blue-400"> · {justifiedMinutes} min justificados</span>
+              ) : null}
             </p>
           </>
         )}

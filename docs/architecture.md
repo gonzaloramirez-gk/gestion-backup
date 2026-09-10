@@ -5,6 +5,125 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Feature: justificacion-baches-anuladas-dialogo (2026-09-10)
+
+**Qué resuelve**: al anular una justificación, el motivo desaparecía del `BachePersonDialog` donde se anuló (solo quedaba en `/pm/actividad`). Ahora cada ventana muestra debajo su trazo de anuladas.
+
+**Qué se implementó**:
+1. **Repo `lib/db/repos/gap-justifications.ts`**: `listVoidedForTaskMember` / `listVoidedForTaskPerson` (mismo alcance task/member-o-person + rango que las activas, `status='voided'`, UNA query con nombre del autor, sin N+1). Solo lectura.
+2. **Core `lib/actions/pm-dashboard-core.ts`**: cada ventana trae `voidedJustifications: [{id, motive, link, authorName, createdAt, voidedAt}]` (misma clave `gapJustificationKey` + `normalizeGapHM` reusado; puede haber varias por ciclos justificar→anular→justificar). Match de activas, `canJustify`/`canVoid`, totales y cálculos intactos.
+3. **UI `detail-dialogs.tsx`** (mismo componente supervisor/PM): trazo muted compacto por anulada (motivo, badge "Anulada" outline, autor, fecha de anulación, link "Ver link justificado" si hay; sin botones). Re-justificar sigue siendo el botón Justificar de la ventana.
+4. **Tests**: carga de ventanas con anuladas, activa + anuladas viejas sin mezclarse, keys ISO vs HH:MM.
+
+### Reglas de negocio
+
+- **Trazo informativo, ambos roles**: la anulada se ve donde se anuló; no habilita acciones ni cambia permisos.
+- **Motivo/link INMUTABLES y totales intactos**: igual que antes, re-justificar es fila NUEVA.
+
+### Pendientes conocidos
+
+- (ninguno bloqueante)
+
+---
+
+## Feature: pm-actividad-tabs-justificaciones (2026-09-10)
+
+**Qué resuelve**: `/pm/actividad` mezclaba asignaciones y justificaciones en una sola página con doble carga, y el filtro solo ofrecía día custom. Ahora hay dos pestañas por URL con carga condicional y rangos rápidos, y el tab de justificaciones muestra todo de un vistazo.
+
+**Qué se implementó**:
+1. **Página server-first** (`app/pm/actividad/page.tsx`): `?tab=` validado (`justificaciones`, otro valor → `asignaciones`); cada tab carga SOLO sus datos (`getSupervisorActivity` o `listHistoryGrouped`, condicional). Los links de tab preservan `desde`/`hasta`.
+2. **Vista cliente** (`components/feature/supervisor-activity/activity-view.tsx`): tabs como Links con `aria-current` (sin precargar ambos datasets), presets Hoy (today→today), Última semana (today−6→today) y Último mes (today−29→today) con `todayISO`/`addDays` de `lib/domain/date` (cálculo ART-safe) más el formulario custom con `tab` oculto. El tab de asignaciones conserva su marcado y comportamiento.
+3. **UI justificaciones** (`justifications-history.tsx`, mismas props): tira de resumen (activas, minutos activos, supervisores, usuarios, `tabular-nums`), header por supervisor con avatar de iniciales + badge de célula + pill de activas/minutos (+N anuladas en muted), fila compacta por usuario (pill azul de activas, minutos, última fecha) expandible con `<details>` (mismo patrón que tareas archivadas) y registros con la info actual (tarea, fecha, ventana, minutos, motivo, "Ver link", autor, fechas, badge Anulada). Tokens existentes, dark mode OK.
+
+### Reglas de negocio
+
+- **Activa = `status !== 'voided'`**; los minutos suman solo activas; los ordenamientos del server se preservan (sin re-ordenar en UI).
+- **Repo y shape intactos**: `listHistoryGrouped` no se tocó, solo presentación.
+
+### Pendientes conocidos
+
+- El preset activo se compara contra el today del render (borde de medianoche ART si la página queda abierta al cambiar el día; recargar lo resuelve).
+
+---
+
+## Feature: justificacion-baches-pintado-timeline (2026-09-10)
+
+**Qué resuelve**: un gap justificado se veía azul en el modal `BachePersonDialog` pero seguía rojo/ámbar en la timeline de `task-sheet-detail` (barra + cards solo miraban `GAP_SEVERITY`). Ahora barra y cards matchean justificaciones activas y pintan azul.
+
+**Qué se implementó**:
+1. **Dominio `lib/domain/gap-justification-keys.ts`** (client-safe, sin BD): `normalizeGapHM` ("YYYY-MM-DD HH:MM[:SS]" con espacio o T → "HH:MM"; "HH:MM" tal cual), `justifiedGapViewKey(fecha, desde, hasta)`, `buildJustifiedGapKeys` e `isGapJustified`. El server y el cliente comparten LA MISMA normalización — sin esto el match ISO vs HH:MM es un bug silencioso.
+2. **Core + action** (`listActiveGapJustificationsCore` en `gap-justifications-core.ts`, wrapper `listActiveGapJustificationsAction` en `gap-justifications.ts`): lectura liviana de activas de UN (task, member) en el rango, solo (fecha, desde, hasta) normalizados. Gate = sesión válida (mismo nivel que `getTaskWindowsAction`; display de datos que el viewer ya ve en el diálogo, nada nuevo expuesto).
+3. **UI `task-sheet-detail.tsx`**: al expandir un miembro se traen las activas UNA vez por (miembro, días) en el mismo ciclo on-demand que `windowsByDay` (Set de keys memoizado por miembro); al cerrar el modal se refresca solo ese día (sin refetch de ventanas). Segmento de barra matcheado → azul (+ "· Justificado" en el tooltip); card matcheada → borde/fondo azul + insignia "Justificado" (botón Justificar y su gate por célula intactos; la key de highlight barra↔card `from|to` no se tocó). Leyenda con entrada azul "Justificado".
+4. **Tests `tests/gap-justification-paint.test.ts`**: normalización (ISO vs HH:MM), misma key card↔justificación, match/no-match, core con BD (anulada y otro miembro no pintan; sin sesión/parámetros inválidos rechazados).
+
+### Reglas de negocio
+
+- **Solo capa visual + una lectura**: totales, stats, intensidades y cálculos intactos.
+- **Solo activas pintan**: anuladas no figuran (igual que en el diálogo).
+- **PM lee, no justifica**: la action de lectura admite cualquier sesión válida; crear/anular sigue exigiendo supervisor dueño + autor.
+
+### Pendientes conocidos
+
+- La vista es sheets-only (task, member): Supabase (anclaje por persona) no pasa por esta timeline.
+- Si la planilla cambia tras justificar, la key fecha|desde|hasta puede dejar de matchear y el gap vuelve a severidad (mismo tradeoff documentado del split por agregado).
+
+---
+
+## Feature: justificacion-baches-supabase (2026-09-10)
+
+**Qué resuelve**: los baches de iniciativas Supabase no se podían justificar: la fila viajaba con `memberId: ""`, el diálogo pedía ventanas de planilla y el schema exigía `member_id NOT NULL`. Ahora la fila es clickeable, el modal muestra ventanas reales desde deliveries y el botón Justificar crea/anula por persona.
+
+**Qué se implementó**:
+1. **Migración `066_gap_justifications_person.sql`**: `gap_justifications.person_id TEXT NULL` + índice (task_id, person_id, gap_date). No toca la 065. Row type en `lib/db/schema.ts`.
+2. **Repo `lib/db/repos/gap-justifications.ts`**: anclaje dual — sheets por (task, member) con person_id NULL, Supabase por (task, person) con member_id "" (`isSupabaseTaskId`, `gapJustificationKey(..., personId?)`, `listActiveForTaskPerson`). `getActiveForRange` trae ambas variantes; `listHistoryGrouped` hace JOIN a `initiatives` para el título Supabase y agrupa super → persona (personName/personId + primera célula del roster).
+3. **Service `lib/services/pm-dashboard.ts`**: `TopBacheRow` y `GapMemberLeader` ganan `personId?: string`; las filas Supabase lo propagan (general top-10 y top-personas) y el split `justifiedMinutes`/`unjustifiedMinutes` resta activas por persona con el mismo tope al total crudo que sheets (`bacheTone()` sin cambios).
+4. **Core + actions**: `getBacheWindowsCore(taskId, memberId, desde, hasta, viewer, personId?)` — si `taskId` empieza con `supabase:`, computa ventanas desde `listDeliveriesByRangeAndSchema` + `preloadRpcMatches` + `buildDayTimeline` con el mismo filtro `>= BACHE_MIN_SECONDS` del servicio (threshold 10 min) y adjunta justificaciones por persona con `canJustify`/`canVoid`. Wrapper `getBacheWindowsAction(..., personId?)` y `BachePersonDialog({personId})` lo propagan; `clickable()` exige memberId O personId.
+5. **Permiso (`lib/actions/gap-justifications-core.ts`)**: `isSupervisorOwnerOfPerson` (≥1 member row con ese person_id en una célula del supervisor, vía `listSupervisorsByCelula`; fallback al owner sin célula). Crear/anular Supabase solo ese supervisor; PM siempre read-only; void además solo autor + status active; motivo/link inmutables.
+6. **UI**: claves de lista con personId (sin colisiones por member ""), historial con key por persona.
+7. **Tests `tests/gap-justifications-supabase.test.ts`**: repo por persona, permiso (otra célula y PM rechazados), core con ventana 07:00→07:18 justificada y split del dashboard.
+
+### Reglas de negocio
+
+- **Crear/anular Supabase SOLO el supervisor con ≥1 member row linkeado a ese personId en su célula** (PM read-only, rechazada en el server, no solo en UI).
+- **Void solo el autor** (`author_user_id === currentUserId`) y solo si está activa; re-justificar es fila NUEVA.
+- **Totales crudos intactos**: lo justificado solo resta para el split/tono; `minutes` y KPIs no cambian.
+- **Anclaje**: sheets `task|member|fecha|desde|hasta`, Supabase `task|person|fecha|desde|hasta`; fechas inválidas/inputs malos → error en español, nunca throw crudo al cliente.
+
+### Pendientes conocidos
+
+- El split del dashboard sigue por agregado (task, person[, fecha]), no por ventana recomputada — mismo tradeoff documentado que sheets.
+- `longBacheDays` Supabase cuenta por agregado de persona (puede sobrestimar si hay varios días, igual que antes).
+
+---
+
+## Feature: justificacion-baches (2026-09-10)
+
+**Qué resuelve**: los supervisores veían baches (tiempo inactivo) de sus usuarios sin poder explicarlos, y la PM tenía que preguntar uno por uno. Ahora el supervisor deja una justificación (motivo libre + link opcional) sobre un bache concreto; el bache justificado se pinta AZUL en vez de rojo, la PM ve el motivo y abre el link, y el historial queda agrupado super → usuario.
+
+**Qué se implementó**:
+1. **Migración `065_gap_justifications.sql`**: tabla `gap_justifications` (id, task_id, member_id, gap_date, window_from/window_to "HH:MM", minutes, motive NOT NULL, link NULL, author_user_id, status 'active'|'voided', created_at, voided_at NULL) + índice (task_id, member_id, gap_date). Row type en `lib/db/schema.ts`.
+2. **Repo `lib/db/repos/gap-justifications.ts`** (patrón login-logs): `createJustification` (valida motivo no vacío, link solo http(s)), `voidJustificationById` (idempotente; solo el autor), `getActiveForRange` (join del dashboard, UNA query), `listActiveForTaskMember` (diálogo, con nombre del autor) y `listHistoryGrouped` (super → usuario con tasks/members/users en UNA query, incluye anuladas). Clave de anclaje `task|member|fecha|desde|hasta`.
+3. **Core + actions** (`lib/actions/gap-justifications-core.ts` testeable + wrappers `gap-justifications.ts`): `createGapJustificationCore` / `voidGapJustificationCore` con permiso autoritativo (supervisor dueño de la célula vía `listSupervisorsByCelula`; PM rechazada sin efecto en BD). `getBacheWindowsCore` ahora acepta viewer y cada ventana trae `justification` + `canJustify`/`canVoid` (el wrapper `pm-dashboard.ts` resuelve la sesión).
+4. **Service `lib/services/pm-dashboard.ts`**: `TopBacheRow` y `GapMemberLeader` con split `justifiedMinutes`/`unjustifiedMinutes` (UNA query extra de activas, match en memoria por (task, member[, fecha]) con tope en el total crudo). Tono en `bacheTone()` (`lib/domain/baches.ts`, compartido con la UI).
+5. **UI**: ranking general y top-personas muestran ambos números inline (rojo sin justificar + azul justificado, chip "Justificado" si todo); `BachePersonDialog` ancla justificadas arriba (motivo + "Ver link justificado" en pestaña nueva + autor/fecha + Anular del autor) y formulario motivo/link en las sin justificar (PM: solo lectura). Nueva sección "Justificaciones" en `/pm/actividad` (mismos filtros desde/hasta). Botón "Justificar" por bache en `task-sheet-detail` (solo supervisor, solo su célula; PM readOnly sin botón).
+6. **Azul**: `PM_SEMANTIC.justified` (`#3b82f6`) + clases `text-blue-600 dark:text-blue-400` / `bg-blue-500/10` (mismo patrón que amber/destructive; dark mode OK).
+
+### Reglas de negocio
+
+- **Crear/anular SOLO el supervisor dueño de la célula del member** (PM read-only en V1, rechazada en el server, no solo en UI).
+- **Void solo el autor** (`author_user_id === currentUserId`) y solo si está activa; el bache vuelve a rojo/amarillo pero el registro queda.
+- **Motivo/link INMUTABLES**: no hay UPDATE — re-justificar tras anular es una fila NUEVA.
+- **Totales crudos intactos**: lo justificado solo se RESTA para el split/tono; `minutes` y KPIs no cambian.
+- **Anuladas**: no se muestran en el diálogo (solo en el historial, marcadas "Anulada").
+
+### Pendientes conocidos
+
+- El split del dashboard matchea por agregado (task, member[, fecha]), no por ventana recomputada: si la planilla cambia tras justificar, los minutos igual restan (con tope). Recomputar por fila costaría ~100 queries por render.
+- Supabase ya admite justificación (ver `justificacion-baches-supabase` arriba).
+- El botón "Justificar" del supervisor abre el diálogo del día (desde=hasta=día del bache), no la ventana exacta aislada.
+
+---
+
 ## Feature: pm-dashboard-backing (2026-08-25)
 
 **Qué resuelve**: cada métrica del bento /pm ahora tiene respaldo (backing data) con un modal: baches por persona e iniciativa con ventanas de→hasta reales, y accesos del día de una persona desde logins tardíos y primeros accesos.

@@ -175,12 +175,14 @@ async function SheetDetailSection({
   celula,
   desde,
   hasta,
+  viewerCelula,
 }: {
   userId: string
   taskId: string
   celula: string | null
   desde: string
   hasta: string
+  viewerCelula: string | null
 }) {
   const viewer = { id: userId, role: "supervisor" as const }
   const [sheetDetail, taskGoals] = await Promise.all([
@@ -212,6 +214,7 @@ async function SheetDetailSection({
       celula={celula}
       hideOwnFilters
       subtitle={`Seguimiento ${desde === hasta ? `del ${desde}` : `${desde} → ${hasta}`} · ${celula ?? "sin célula"}`}
+      viewerCelula={viewerCelula}
     />
   )
 }
@@ -642,6 +645,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
                     celula={celula}
                     desde={desde}
                     hasta={hasta}
+                    viewerCelula={ownCelula}
                   />
                 </Suspense>
               </>

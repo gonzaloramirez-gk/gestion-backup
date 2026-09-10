@@ -33,6 +33,9 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { syncTaskSheetAction, getTaskWindowsAction } from "@/lib/actions/tasks"
+import { listActiveGapJustificationsAction } from "@/lib/actions/gap-justifications"
+import { buildJustifiedGapKeys, isGapJustified } from "@/lib/domain/gap-justification-keys"
+import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
 import type { SheetResult, Task, TaskGapDetail, TaskSheetMember, TaskDayStat, TaskWindow } from "@/lib/domain"
 import { calcIntensity } from "@/lib/domain/sheet"
 import { goalRangeForType } from "@/lib/domain/goal"
@@ -168,6 +171,12 @@ type TaskSheetDetailProps = {
   hideOwnFilters?: boolean
   /** Subtítulo bajo el nombre (contexto del padre en modo embebido). */
   subtitle?: string
+  /**
+   * Célula del viewer (supervisor). Los baches solo ofrecen "Justificar"
+   * para miembros de su propia célula (el server lo vuelve a exigir);
+   * null/omitido = sin filtro client-side (el server igualmente rechaza).
+   */
+  viewerCelula?: string | null
 }
 
 function formatDate(dateISO: string): string {
@@ -232,6 +241,14 @@ function getGapSeverity(seconds: number): GapSeverity {
   if (seconds <= 1800) return "descanso"
   return "descanso-largo"
 }
+
+/**
+ * Pintado azul de bache justificado (mismos tokens que el modal
+ * `BachePersonDialog`): barra sólida + superficies/bordes de la card.
+ * Dark mode OK. Los totales/stats no cambian — es solo capa visual.
+ */
+const JUSTIFIED_BAR_COLOR = "bg-blue-500/70 dark:bg-blue-400/70"
+const EMPTY_JUSTIFIED_KEYS: ReadonlySet<string> = new Set()
 
 type IntensityLevel = "alto" | "medio" | "bajo"
 
@@ -335,7 +352,7 @@ function buildTimeline(
   return segments
 }
 
-export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, intensity, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false, fecha, desde, hasta, celula, hideOwnFilters = false, subtitle }: TaskSheetDetailProps) {
+export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, intensity, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false, fecha, desde, hasta, celula, hideOwnFilters = false, subtitle, viewerCelula = null }: TaskSheetDetailProps) {
   const embedded = hideOwnFilters === true
   const [period, setPeriod] = useState<PeriodId>("daily")
   const [isSyncing, startSync] = useTransition()
@@ -345,6 +362,13 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   const [timelineTip, setTimelineTip] = useState<{ text: string; leftPct: number } | null>(null)
   // Bache destacado (barra ↔ cards): key "from|to" del bache resaltado.
   const [highlightedGap, setHighlightedGap] = useState<string | null>(null)
+  // Justificación de baches (spec V1): qué (miembro, día) abrió el modal de
+  // justificar/anular — el diálogo resuelve estado y permisos en el server.
+  const [justifyTarget, setJustifyTarget] = useState<{
+    memberId: string
+    memberName: string
+    date: string
+  } | null>(null)
   // Filtro por célula: 100% client-side sobre el array de members (los
   // stats quedan keyed por member_id, no se re-consultan). Default = la
   // célula del viewer (supervisor) o "all" (PM).
@@ -554,6 +578,12 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   const [windowsByDay, setWindowsByDay] = useState<Map<string, TaskWindow[]>>(new Map())
   const [windowsLoading, setWindowsLoading] = useState(false)
   const windowsRequestedRef = useRef<Set<string>>(new Set())
+  // Pintado azul barra↔cards (spec V1): justificaciones ACTIVAS por miembro
+  // (Set de keys `fecha|desde|hasta` HH:MM normalizadas). Mismo ciclo
+  // on-demand que `windowsByDay` — UNA vez por (miembro, días) — y refresh
+  // liviano del día al cerrar el modal (sin refetch de ventanas).
+  const [justifiedByMember, setJustifiedByMember] = useState<Map<string, Set<string>>>(new Map())
+  const justifiedRequestedRef = useRef<Set<string>>(new Set())
 
   // Días con cobertura del miembro expandido en el rango activo (memberDays
   // ya está scoped al rango) — es el set de fechas que pide el fetch.
@@ -589,10 +619,52 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
       }
       setWindowsLoading(false)
     })
+    // Justificaciones activas (pintado azul): mismo ciclo on-demand que las
+    // ventanas — UNA vez por (miembro, días). Display-only: si falla, la
+    // timeline sigue con severidad y se reintenta al re-expandir.
+    if (!justifiedRequestedRef.current.has(expandedWindowsKey)) {
+      justifiedRequestedRef.current.add(expandedWindowsKey)
+      const justifiedMemberId = expandedMemberId
+      const sortedDays = [...expandedGapDays].sort()
+      const desde = sortedDays[0]
+      const hasta = sortedDays[sortedDays.length - 1]
+      listActiveGapJustificationsAction(task.id, justifiedMemberId, desde, hasta).then((result) => {
+        if (cancelled) return
+        if (result.ok) {
+          const keys = buildJustifiedGapKeys(result.data)
+          setJustifiedByMember((prev) => new Map(prev).set(justifiedMemberId, keys))
+        } else {
+          justifiedRequestedRef.current.delete(expandedWindowsKey)
+        }
+      })
+    }
     return () => {
       cancelled = true
     }
   }, [expandedMemberId, expandedWindowsKey, expandedGapDays, task.id])
+
+  // Set de keys justificadas del miembro expandido (memoizado) + refresh
+  // liviano de UN día al cerrar el modal (crear/anular), sin refetch de
+  // ventanas.
+  const justifiedKeys = useMemo(
+    () => (expandedMemberId ? (justifiedByMember.get(expandedMemberId) ?? EMPTY_JUSTIFIED_KEYS) : EMPTY_JUSTIFIED_KEYS),
+    [justifiedByMember, expandedMemberId],
+  )
+
+  async function refreshJustifiedDay(memberId: string, date: string) {
+    const result = await listActiveGapJustificationsAction(task.id, memberId, date, date)
+    if (!result.ok) return
+    setJustifiedByMember((prev) => {
+      const next = new Map(prev)
+      const keys = new Set(next.get(memberId) ?? [])
+      for (const key of keys) {
+        if (key.startsWith(`${date}|`)) keys.delete(key)
+      }
+      for (const key of buildJustifiedGapKeys(result.data)) keys.add(key)
+      next.set(memberId, keys)
+      return next
+    })
+  }
 
   type MemberStatSummary = {
     counts: Record<SheetResult, number>
@@ -657,6 +729,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
 
   // -- Goal form (shared component; task is fixed to this task) ---------------
   return (
+    <>
     <div className="space-y-6">
       {/* ===== Filtro por célula (client-side, instantáneo) ===== */}
       {!embedded && showCelulaFilter && celulas.length > 1 ? (
@@ -1087,6 +1160,9 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                             <span className="inline-flex items-center gap-1">
                               <span className="size-2 rounded-full bg-red-500/70" /> Descanso largo
                             </span>
+                            <span className="inline-flex items-center gap-1">
+                              <span className="size-2 rounded-full bg-blue-500/70" /> Justificado
+                            </span>
                           </div>
                           {gapDays.map((day) => {
                             const stat = gaps.get(member.memberId)?.get(day.date)
@@ -1178,6 +1254,11 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                         .filter((s) => s.type === "gap")
                                         .map((s, i) => {
                                           const gapKey = s.gap ? `${s.gap.from}|${s.gap.to}` : null
+                                          // Pintado azul: el gap tiene justificación activa
+                                          // (match por fecha|desde|hasta normalizados a HH:MM).
+                                          const justified = s.gap
+                                            ? isGapJustified(justifiedKeys, day.date, s.gap.from, s.gap.to)
+                                            : false
                                           return (
                                             <span
                                               key={`gap-${i}`}
@@ -1187,7 +1268,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                                 if (gapKey) setHighlightedGap(gapKey)
                                                 setTimelineTip({
                                                   text: s.gap
-                                                    ? `${formatTimeHM(s.gap.from)} → ${formatTimeHM(s.gap.to)} · ${formatElapsed(s.gap.seconds)}`
+                                                    ? `${formatTimeHM(s.gap.from)} → ${formatTimeHM(s.gap.to)} · ${formatElapsed(s.gap.seconds)}${justified ? " · Justificado" : ""}`
                                                     : "",
                                                   leftPct: s.left + s.width / 2,
                                                 })
@@ -1206,7 +1287,9 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                               <span
                                                 className={cn(
                                                   "absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full",
-                                                  GAP_SEVERITY[s.severity ?? "micro"].barColor,
+                                                  justified
+                                                    ? JUSTIFIED_BAR_COLOR
+                                                    : GAP_SEVERITY[s.severity ?? "micro"].barColor,
                                                 )}
                                               />
                                             </span>
@@ -1231,6 +1314,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                     const meta = GAP_SEVERITY[severity]
                                     const gapKey = `${gap.from}|${gap.to}`
                                     const highlighted = highlightedGap === gapKey
+                                    const justified = isGapJustified(justifiedKeys, day.date, gap.from, gap.to)
                                     return (
                                       <div
                                         key={`${gap.from}-${gap.to}`}
@@ -1239,20 +1323,54 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                         onMouseLeave={() => setHighlightedGap(null)}
                                         className={cn(
                                           "flex items-center gap-3 rounded-lg px-3 py-2 transition-all",
-                                          meta.bg,
+                                          justified
+                                            ? "border border-blue-500/20 bg-blue-500/10"
+                                            : meta.bg,
                                           highlighted && "ring-2 ring-foreground/40",
                                         )}
                                       >
-                                        <ClockIcon className={cn("size-3.5 shrink-0", meta.text)} aria-hidden />
+                                        <ClockIcon
+                                          className={cn(
+                                            "size-3.5 shrink-0",
+                                            justified ? "text-blue-600 dark:text-blue-400" : meta.text,
+                                          )}
+                                          aria-hidden
+                                        />
                                         <span className="text-sm font-medium tabular-nums text-foreground">
                                           {formatTimeHM(gap.from)} → {formatTimeHM(gap.to)}
                                         </span>
-                                        <span className={cn("ml-auto text-sm font-semibold tabular-nums", meta.text)}>
+                                        <span
+                                          className={cn(
+                                            "ml-auto text-sm font-semibold tabular-nums",
+                                            justified ? "text-blue-600 dark:text-blue-400" : meta.text,
+                                          )}
+                                        >
                                           {formatElapsed(gap.seconds)}
                                         </span>
                                         <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", meta.bg, meta.text)}>
                                           {meta.label}
                                         </span>
+                                        {justified ? (
+                                          <span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                                            Justificado
+                                          </span>
+                                        ) : null}
+                                        {!readOnly &&
+                                        (viewerCelula == null || (member.celula ?? null) === viewerCelula) ? (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setJustifyTarget({
+                                                memberId: member.memberId,
+                                                memberName: member.memberName,
+                                                date: day.date,
+                                              })
+                                            }
+                                            className="shrink-0 rounded-full border border-foreground/15 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+                                          >
+                                            Justificar
+                                          </button>
+                                        ) : null}
                                       </div>
                                     )
                                   })}
@@ -1518,5 +1636,24 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
       </section>
       ) : null}
     </div>
+    <BachePersonDialog
+      open={justifyTarget !== null}
+      onOpenChange={(open) => {
+        if (!open) {
+          // Refresh liviano del pintado azul del día (crear/anular) — sin
+          // refetch pesado de ventanas.
+          const target = justifyTarget
+          setJustifyTarget(null)
+          if (target) void refreshJustifiedDay(target.memberId, target.date)
+        }
+      }}
+      personName={justifyTarget?.memberName ?? ""}
+      initiativeTitle={task.title}
+      taskId={task.id}
+      memberId={justifyTarget?.memberId ?? ""}
+      desde={justifyTarget?.date ?? ""}
+      hasta={justifyTarget?.date ?? ""}
+    />
+    </>
   )
 }

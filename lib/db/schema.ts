@@ -192,6 +192,37 @@ export type LoginLogRow = {
   matched: number
 }
 
+export const GAP_JUSTIFICATION_STATUSES = ["active", "voided"] as const
+export type GapJustificationStatus = (typeof GAP_JUSTIFICATION_STATUSES)[number]
+
+/**
+ * Justificación de un bache (migrations 065/066) — motivo + link opcional
+ * sobre una ventana concreta. Sheets ancla a (task, member, fecha,
+ * desde→hasta) con person_id NULL; Supabase ancla a (task, person, fecha,
+ * desde→hasta) con member_id "" y person_id = people.id. Motivo/link son
+ * inmutables: anular solo marca status='voided' con voided_at.
+ */
+export type GapJustificationRow = {
+  id: string
+  task_id: string
+  member_id: string
+  /** people.id para Supabase; NULL para sheets (migración 066). */
+  person_id: string | null
+  /** Jornada del bache (YYYY-MM-DD, wall-clock local de la planilla). */
+  gap_date: string
+  /** Inicio/fin de la ventana justificada ("HH:MM"). */
+  window_from: string
+  window_to: string
+  minutes: number
+  motive: string
+  link: string | null
+  /** users.id del supervisor autor. */
+  author_user_id: string
+  status: GapJustificationStatus
+  created_at: string
+  voided_at: string | null
+}
+
 export const NOTIFICATION_TYPES = [
   "late-login",
   "unmatched",

@@ -103,6 +103,7 @@ export default async function TaskDetailPage({ params, searchParams }: Props) {
         goalViews={activeGoalViews}
         archivedGoalViews={archivedGoalViews}
         readOnly={viewer.role === "pm"}
+        viewerCelula={user?.celula ?? null}
       />
     </div>
   )

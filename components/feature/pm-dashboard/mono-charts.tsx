@@ -21,10 +21,12 @@ import { MonoRoundedLineChart } from "@/components/ui/mono-rounded-line"
 import type { MonoStackedRow, MonoStackedSeries } from "@/components/ui/mono-rounded-stacked-bar"
 import { MonoRoundedStackedBarChart } from "@/components/ui/mono-rounded-stacked-bar"
 
-/** Semánticos del dominio puntualidad (design: PM_SEMANTIC). */
+/** Semánticos del dominio (design: PM_SEMANTIC): puntualidad + bache justificado. */
 export const PM_SEMANTIC = {
   onTime: "#22c55e",
   late: "#ef4444",
+  /** Bache justificado: azul, consistente con `text-blue-600 dark:text-blue-400`. */
+  justified: "#3b82f6",
 } as const
 
 export type PmChartSpec =

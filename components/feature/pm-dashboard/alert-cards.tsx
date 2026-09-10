@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { NativeSelect } from "@/components/ui/native-select"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { LONG_BACHE_MINUTES } from "@/lib/domain/baches"
+import { LONG_BACHE_MINUTES, bacheTone } from "@/lib/domain/baches"
 import type {
   GapInitiativeInsight,
   GapMemberLeader,
@@ -80,6 +80,40 @@ function BlockHeader({
 
 function EmptyNote({ text }: { text: string }) {
   return <p className="py-10 text-center text-sm text-muted-foreground">{text}</p>
+}
+
+/**
+ * Minutos con split justificado (spec V1): sin justificar en rojo +
+ * justificados en azul, inline sin modal. Azul pleno + chip solo cuando
+ * TODO está justificado (regla `bacheTone` del dominio).
+ */
+function JustifiedMinutes({ justified, unjustified }: { justified: number; unjustified: number }) {
+  const tone = bacheTone(justified, unjustified)
+  if (justified <= 0) {
+    return (
+      <span className="shrink-0 text-sm font-semibold tabular-nums text-destructive">{unjustified}′</span>
+    )
+  }
+  return (
+    <span className="flex shrink-0 items-center gap-1.5">
+      {unjustified > 0 ? (
+        <span className="text-sm font-semibold tabular-nums text-destructive" title="Minutos sin justificar">
+          {unjustified}′
+        </span>
+      ) : null}
+      <span
+        className="text-sm font-semibold tabular-nums text-blue-600 dark:text-blue-400"
+        title="Minutos justificados"
+      >
+        {tone === "justified" ? `${justified}′` : `+${justified}′`}
+      </span>
+      {tone === "justified" ? (
+        <span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+          Justificado
+        </span>
+      ) : null}
+    </span>
+  )
 }
 
 /** Jornada ART de un ISO (misma convención que el resto del dashboard). */
@@ -282,9 +316,10 @@ export function GapsRankingCard({
     selectedKey.startsWith("sheets:") ? insight.taskId === selectedKey.slice("sheets:".length) : insight.taskId === selectedKey,
   ) ?? null
 
-  /** Una fila de ranking es clickeable SOLO si tiene memberId (sheets): las
-   * de Supabase no tienen ventanas de planilla — click no abre nada. */
-  const clickable = (memberId: string): boolean => memberId !== ""
+  /** Una fila es clickeable si tiene memberId (sheets) O personId (Supabase):
+   * ambas variantes abren ventanas + justificación en el diálogo. */
+  const clickable = (memberId: string, personId?: string | null): boolean =>
+    memberId !== "" || Boolean(personId?.trim())
 
   const { donutSegments, segmentLeaders } = (() => {
     if (!selected) return { donutSegments: [], segmentLeaders: [] as Array<GapMemberLeader | null> }
@@ -302,19 +337,21 @@ export function GapsRankingCard({
   })()
 
   const topLeaders = selected?.leaders.slice(0, 10) ?? []
-  const dialogTarget = selectedBache && clickable(selectedBache.memberId)
+  const dialogTarget = selectedBache && clickable(selectedBache.memberId, selectedBache.personId)
     ? {
         personName: selectedBache.personName,
         initiativeTitle: selectedBache.title,
         taskId: selectedBache.taskId,
         memberId: selectedBache.memberId,
+        personId: selectedBache.personId ?? null,
       }
-    : selectedLeader && selected && clickable(selectedLeader.memberId)
+    : selectedLeader && selected && clickable(selectedLeader.memberId, selectedLeader.personId)
       ? {
           personName: selectedLeader.personName,
           initiativeTitle: selected.title,
           taskId: selected.taskId,
           memberId: selectedLeader.memberId,
+          personId: selectedLeader.personId ?? null,
         }
       : null
 
@@ -358,22 +395,26 @@ export function GapsRankingCard({
                 <ScrollArea className="min-h-0 max-h-full flex-1">
                   <ul className="divide-y divide-foreground/5 pr-1">
                     {topBaches.map((bache, rank) => (
-                      <li key={`${bache.memberId}-${bache.date}-${bache.taskId}`}>
+                      <li key={`${bache.memberId || bache.personId || bache.personName}-${bache.date}-${bache.taskId}`}>
                         <button
                           type="button"
                           onClick={() => {
-                            if (clickable(bache.memberId)) setSelectedBache(bache)
+                            if (clickable(bache.memberId, bache.personId)) setSelectedBache(bache)
                           }}
-                          aria-disabled={!clickable(bache.memberId)}
+                          aria-disabled={!clickable(bache.memberId, bache.personId)}
                           className={cn(
                             "flex w-full items-center gap-3 rounded-lg px-1 py-1.5 text-left transition-colors",
-                            clickable(bache.memberId) ? "cursor-pointer hover:bg-muted/50" : "cursor-default",
+                            clickable(bache.memberId, bache.personId) ? "cursor-pointer hover:bg-muted/50" : "cursor-default",
                           )}
                         >
                           <span
                             className={cn(
                               "flex size-6 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold",
-                              rank === 0 ? "bg-destructive/10 text-destructive" : "bg-muted text-foreground/60",
+                              rank === 0
+                                ? bacheTone(bache.justifiedMinutes, bache.unjustifiedMinutes) === "justified"
+                                  ? "bg-blue-500/10 text-blue-600 dark:text-blue-400"
+                                  : "bg-destructive/10 text-destructive"
+                                : "bg-muted text-foreground/60",
                             )}
                             aria-hidden
                           >
@@ -388,9 +429,10 @@ export function GapsRankingCard({
                             </span>
                           </span>
                           <CelulaBadge celula={bache.celula} />
-                          <span className="shrink-0 text-sm font-semibold tabular-nums text-destructive">
-                            {bache.minutes}′
-                          </span>
+                          <JustifiedMinutes
+                            justified={bache.justifiedMinutes}
+                            unjustified={bache.unjustifiedMinutes}
+                          />
                         </button>
                       </li>
                     ))}
@@ -448,23 +490,25 @@ export function GapsRankingCard({
                   <ScrollArea className="min-h-0 max-h-full flex-1">
                     <ul className="divide-y divide-foreground/5 pr-1">
                       {topLeaders.map((leader, rank) => (
-                        <li key={leader.memberId}>
+                        <li key={leader.memberId || leader.personId || leader.personName}>
                           <button
                             type="button"
                             onClick={() => {
-                              if (clickable(leader.memberId)) setSelectedLeader(leader)
+                              if (clickable(leader.memberId, leader.personId)) setSelectedLeader(leader)
                             }}
-                            aria-disabled={!clickable(leader.memberId)}
+                            aria-disabled={!clickable(leader.memberId, leader.personId)}
                             className={cn(
                               "flex w-full items-center gap-3 rounded-lg px-1 py-1.5 text-left transition-colors",
-                              clickable(leader.memberId) ? "cursor-pointer hover:bg-muted/50" : "cursor-default",
+                              clickable(leader.memberId, leader.personId) ? "cursor-pointer hover:bg-muted/50" : "cursor-default",
                             )}
                           >
                             <span
                               className={cn(
                                 "flex size-6 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold",
                                 rank === 0
-                                  ? "bg-destructive/10 text-destructive"
+                                  ? bacheTone(leader.justifiedMinutes, leader.unjustifiedMinutes) === "justified"
+                                    ? "bg-blue-500/10 text-blue-600 dark:text-blue-400"
+                                    : "bg-destructive/10 text-destructive"
                                   : "bg-muted text-foreground/60",
                               )}
                               aria-hidden
@@ -481,9 +525,10 @@ export function GapsRankingCard({
                               </span>
                             </span>
                             <CelulaBadge celula={leader.celula} />
-                            <span className="shrink-0 text-sm font-semibold tabular-nums text-destructive">
-                              {leader.minutes}′
-                            </span>
+                            <JustifiedMinutes
+                              justified={leader.justifiedMinutes}
+                              unjustified={leader.unjustifiedMinutes}
+                            />
                           </button>
                         </li>
                       ))}
@@ -510,6 +555,7 @@ export function GapsRankingCard({
         initiativeTitle={dialogTarget?.initiativeTitle ?? ""}
         taskId={dialogTarget?.taskId ?? ""}
         memberId={dialogTarget?.memberId ?? ""}
+        personId={dialogTarget?.personId ?? null}
         desde={filters.desde}
         hasta={filters.hasta}
       />

@@ -93,16 +93,18 @@ export function dayPrefixForDate(
 }
 
 /**
- * Deterministic rows from positional cells. Same input (cells + quotas) in
- * every client → identical rows and numbering. Holes are preserved (no
- * compaction); only the tail is trimmed to `max(quota,20)` plus one spare
- * empty row, mirroring the legacy layout.
+ * Capacidad FIJA del armado: 20 lugares por día (sábado y domingo), sin
+ * configuración. No se agregan filas extra: si una columna se llena, no
+ * entran más personas ese día.
  */
-export function cellsToRows(
-  cells: Map<string, CellState>,
-  quotaSab: number,
-  quotaDom: number,
-): LineupRow[] {
+export const LINEUP_SLOTS = 20
+
+/**
+ * Deterministic rows from positional cells. Same input (cells) in every client
+ * → identical rows and numbering. Holes are preserved (no compaction); the
+ * grid always renders LINEUP_SLOTS rows.
+ */
+export function cellsToRows(cells: Map<string, CellState>): LineupRow[] {
   let maxOccupied = -1
   for (const [id, cell] of cells) {
     if (cell.personKey === null) continue
@@ -110,8 +112,8 @@ export function cellsToRows(
     if (!parsed) continue
     if (parsed.index > maxOccupied) maxOccupied = parsed.index
   }
-  const minRows = Math.max(Number.isFinite(quotaSab) ? quotaSab : 0, Number.isFinite(quotaDom) ? quotaDom : 0, 20)
-  const total = Math.max(minRows, maxOccupied + 1)
+  // 20 fijos; si hubiera datos viejos más allá (no debería), no se ocultan.
+  const total = Math.max(LINEUP_SLOTS, maxOccupied + 1)
   const rows: LineupRow[] = []
   for (let i = 0; i < total; i++) {
     rows.push({
@@ -119,19 +121,11 @@ export function cellsToRows(
       dom: cells.get(`dom:${i}`)?.personKey ?? null,
     })
   }
-  const hasEmptySab = rows.some((row) => row.sab === null)
-  const hasEmptyDom = rows.some((row) => row.dom === null)
-  if (!hasEmptySab || !hasEmptyDom) rows.push({ sab: null, dom: null })
   return rows
 }
 
-/** Packed deterministic layout for a fresh snapshot (both-days first). */
-export function packKeysToRows(
-  sabKeys: string[],
-  domKeys: string[],
-  quotaSab: number,
-  quotaDom: number,
-): LineupRow[] {
+/** Packed deterministic layout for a fresh snapshot (both-days first), padded to LINEUP_SLOTS. */
+export function packKeysToRows(sabKeys: string[], domKeys: string[]): LineupRow[] {
   const domSet = new Set(domKeys)
   const bothInSabOrder = sabKeys.filter((key) => domSet.has(key))
   const bothSet = new Set(bothInSabOrder)
@@ -143,11 +137,7 @@ export function packKeysToRows(
   for (let i = 0; i < tail; i++) {
     rows.push({ sab: sabOnly[i] ?? null, dom: domOnly[i] ?? null })
   }
-  const minRows = Math.max(quotaSab, quotaDom, 20, rows.length)
-  while (rows.length < minRows) rows.push({ sab: null, dom: null })
-  const hasEmptySab = rows.some((row) => row.sab === null)
-  const hasEmptyDom = rows.some((row) => row.dom === null)
-  if (!hasEmptySab || !hasEmptyDom) rows.push({ sab: null, dom: null })
+  while (rows.length < LINEUP_SLOTS) rows.push({ sab: null, dom: null })
   return rows
 }
 

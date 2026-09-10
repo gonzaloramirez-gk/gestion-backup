@@ -11,11 +11,11 @@
  *  - LEFT "Armado" lineup (protagonist, ~60-65%): synchronized row
  *    grid (one position = Saturday cell + Sunday cell side by side, same
  *    height, real gap between cells, no vertical divider, no outer card).
- *    Day headers are plain text ("Sábado" / "Domingo" + date + n/quota),
+ *    Day headers are plain text ("Sábado" / "Domingo" + date + n/20),
  *    never bordered wrappers. Same person both days shares the
- *    SAME row (both cells filled). No helper copy. Sheet density: 20 rows
- *    by default (max(quota,20)), compact min-h-9 rows, page-natural scroll.
- *    Row count = max(len Sab, len Dom, quotas, 20) and grows on demand; empty
+ *    SAME row (both cells filled). No helper copy. Sheet density: 20 fixed
+ *    slots per day (LINEUP_SLOTS, no configuration), compact min-h-9 rows,
+ *    page-natural scroll. Empty
  *    cells render "Sin asignar" floating drop zones. Occupied cells are
  *    floating sortable chips (drag handle, full name only, history dot,
  *    ⋮ history menu) with subtle shadow and elevated bg, no card border.
@@ -39,14 +39,14 @@
  *    items-start, no shared forced height. No internal scroll anywhere.
  *    No Card wrappers. The
  *    bottom "Configuración" section stays collapsed and compact (lower
- *    hierarchy): debounced quota inputs, manual add, unlinked link UI,
+ *    hierarchy): manual add, unlinked link UI,
  *    poll-dates fix, per-celula channel editors (all celulas, no filter).
  *  - DnD flow: pool chip -> Sab/Dom cell of any row only on valid days
  *    (day availability: saturday-only never drops on Sunday and vice versa;
  *    both/supervisor preload fit both days); cell -> cell (day/row change),
  *    reorder within the same day (swap), cell -> pool to unassign.
  *    Unlinked (s:) chips cannot be dragged — they must be linked first.
- *    Overflow beyond quota is never capped (rows grow, quota badge marks full).
+ *    Overflow beyond 20 slots is not allowed (the drop is rejected).
  *  - History: every pool/lineup chip has a ⋮ menu with "Ver historial"
  *    (on-demand fetch via getGuardHistoryAction, last 10 assignments)
  *    plus a green presence dot (worked last weekend).
@@ -126,7 +126,6 @@ import { cn } from "@/lib/utils";
 import {
   rescanGuardiasAction,
   linkSlackPersonAction,
-  setQuotaAction,
   saveGuardiasAction,
   editPollDatesAction,
   setWeekendChannelAction,
@@ -154,6 +153,7 @@ import {
   parseCellId,
   snapshotDutyToMap,
   snapshotRowsToCells,
+  LINEUP_SLOTS,
   type CellState,
   type CellVersion,
   type GuardOp,
@@ -199,7 +199,6 @@ export type GuardiasBoardProps = {
     scannedAt: string;
   } | null;
   candidates: GuardiasCandidate[];
-  quotas: { saturday: number; sunday: number };
   initialAssignments: { saturday: string[]; sunday: string[] };
   /** Supervisores de guardia por día (claves p:personId) — migración 060. */
   initialOnDuty: { saturday: string[]; sunday: string[] };
@@ -1206,7 +1205,8 @@ function WeekendGrid({
   saturdayLabel: string;
   sundayWeekday: string;
   sundayLabel: string;
-  rows: LineupRow[];
+  /** Filas en orden VISUAL; `cellIndex` es el índice real de la celda. */
+  rows: Array<{ row: LineupRow; cellIndex: number }>;
   quotaSab: number;
   quotaDom: number;
   candidatesById: Map<string, GuardiasCandidate>;
@@ -1224,22 +1224,24 @@ function WeekendGrid({
   /** Slot del que el par está arrastrando (`slot:<fecha>:<clave>`, origen remoto). */
   remoteOriginSlotId?: string | null;
 }) {
-  const sabCount = rows.filter((row) => row.sab !== null).length;
-  const domCount = rows.filter((row) => row.dom !== null).length;
+  const sabCount = rows.filter((entry) => entry.row.sab !== null).length;
+  const domCount = rows.filter((entry) => entry.row.dom !== null).length;
   const sabFull = sabCount >= quotaSab;
   const domFull = domCount >= quotaDom;
   const sabActive = highlightSab !== "idle";
   const domActive = highlightDom !== "idle";
   const sabSortable = useMemo(
     () =>
-      rows.flatMap((row) =>
-        row.sab ? [slotDragId(saturdayDate, row.sab)] : [],
+      rows.flatMap((entry) =>
+        entry.row.sab ? [slotDragId(saturdayDate, entry.row.sab)] : [],
       ),
     [rows, saturdayDate],
   );
   const domSortable = useMemo(
     () =>
-      rows.flatMap((row) => (row.dom ? [slotDragId(sundayDate, row.dom)] : [])),
+      rows.flatMap((entry) =>
+        entry.row.dom ? [slotDragId(sundayDate, entry.row.dom)] : [],
+      ),
     [rows, sundayDate],
   );
   const allSortable = useMemo(
@@ -1343,16 +1345,16 @@ function WeekendGrid({
         strategy={verticalListSortingStrategy}
       >
         <div className="flex flex-1 flex-col gap-2">
-          {rows.map((row, index) => (
+          {rows.map(({ row, cellIndex }) => (
             <div
-              key={`lineup-row-${index}`}
+              key={`lineup-row-${cellIndex}`}
               className="grid min-h-11 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4"
             >
               <div className="flex min-w-0 flex-col justify-center">
-                {renderCell(saturdayDate, row.sab, index, highlightSab)}
+                {renderCell(saturdayDate, row.sab, cellIndex, highlightSab)}
               </div>
               <div className="flex min-w-0 flex-col justify-center">
-                {renderCell(sundayDate, row.dom, index, highlightDom)}
+                {renderCell(sundayDate, row.dom, cellIndex, highlightDom)}
               </div>
             </div>
           ))}
@@ -1383,7 +1385,7 @@ function WeekendGrid({
                     : remoteOverId === columnDropId(saturdayDate)
                       ? "Soltará acá (remoto)"
                       : sabFull
-                        ? "Cupo completo · se conserva el exceso"
+                        ? "Cupo completo (20)"
                         : "Arrastrá acá para agregar fila"}
             </div>
             <div
@@ -1412,7 +1414,7 @@ function WeekendGrid({
                     : remoteOverId === columnDropId(sundayDate)
                       ? "Soltará acá (remoto)"
                       : domFull
-                        ? "Cupo completo · se conserva el exceso"
+                        ? "Cupo completo (20)"
                         : "Arrastrá acá para agregar fila"}
             </div>
           </div>
@@ -1698,8 +1700,9 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   const router = useRouter();
   const { poll, candidates, viewer } = props;
   const [pending, startTransition] = useTransition();
-  const [quotaSab, setQuotaSab] = useState(props.quotas.saturday);
-  const [quotaDom, setQuotaDom] = useState(props.quotas.sunday);
+  // Armado FIJO: 20 lugares por día (sábado y domingo), sin configuración.
+  const quotaSab = LINEUP_SLOTS;
+  const quotaDom = LINEUP_SLOTS;
   const [activeId, setActiveId] = useState<string | null>(null);
   const [poolQuery, setPoolQuery] = useState("");
   const [mounted, setMounted] = useState(false);
@@ -1809,8 +1812,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     const packed = packKeysToRows(
       props.initialAssignments.saturday,
       props.initialAssignments.sunday,
-      props.quotas.saturday,
-      props.quotas.sunday,
     );
     return snapshotRowsToCells(
       packed,
@@ -1853,8 +1854,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         (key) => `${props.dates.sunday}|${key}`,
       ),
     ],
-    quotaSab: props.quotas.saturday,
-    quotaDom: props.quotas.sunday,
+    quotaSab: LINEUP_SLOTS,
+    quotaDom: LINEUP_SLOTS,
   }));
   /** Tras un Guardar (propio o remoto) el borrador del server se limpió:
    *  se oculta la insignia de borrador ajeno sin necesidad de refresh. */
@@ -1954,10 +1955,20 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   }
 
   /** Filas deterministas desde las celdas convergentes (misma función en todos). */
-  const rows = useMemo(
-    () => cellsToRows(cells, quotaSab, quotaDom),
-    [cells, quotaSab, quotaDom],
-  );
+  const rows = useMemo(() => cellsToRows(cells), [cells]);
+
+  /** Orden VISUAL: los supervisores quedan anclados al final del armado sin
+   *  importar en qué celda se los suelte. Cada fila conserva su índice real
+   *  de celda (`cellIndex`) para que el drop siga apuntando a la misma celda. */
+  const displayRows = useMemo(() => {
+    const isSupervisorRow = (row: LineupRow): boolean =>
+      (row.sab !== null && candidatesById.get(row.sab)?.isSupervisor === true) ||
+      (row.dom !== null && candidatesById.get(row.dom)?.isSupervisor === true);
+    return rows
+      .map((row, cellIndex) => ({ row, cellIndex }))
+      .map((entry) => ({ ...entry, rank: isSupervisorRow(entry.row) ? 1 : 0 }))
+      .sort((a, b) => a.rank - b.rank);
+  }, [rows, candidatesById]);
 
   const sabKeys = useMemo(
     () => rows.flatMap((row) => (row.sab ? [row.sab] : [])),
@@ -2027,10 +2038,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     [roster],
   );
 
-  /** Sucio global convergente: la grilla compartida vs el último Guardar + cupos. */
+  /** Sucio global convergente: la grilla compartida vs el último Guardar. */
   const dirty = useMemo(() => {
-    if (quotaSab !== baseline.quotaSab || quotaDom !== baseline.quotaDom)
-      return true;
     const savedSab = new Set(baseline.sab);
     const savedDom = new Set(baseline.dom);
     if (sabKeys.length !== savedSab.size || domKeys.length !== savedDom.size)
@@ -2058,7 +2067,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     if (currentDuty.size !== savedDutyFiltered.size) return true;
     for (const key of currentDuty) if (!savedDutyFiltered.has(key)) return true;
     return false;
-  }, [sabKeys, domKeys, onDutyKeys, quotaSab, quotaDom, baseline]);
+  }, [sabKeys, domKeys, onDutyKeys, baseline]);
 
   function nextVersion(): CellVersion {
     lamportRef.current += 1;
@@ -2393,9 +2402,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setBaseline(adopted);
 
-      setQuotaSab(adopted.quotaSab);
-
-      setQuotaDom(adopted.quotaDom);
     }
     // El Guardar limpió el borrador del server: oculta la insignia sin refresh.
 
@@ -2417,8 +2423,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     const packed = packKeysToRows(
       props.initialAssignments.saturday,
       props.initialAssignments.sunday,
-      props.quotas.saturday,
-      props.quotas.sunday,
     );
     const expectedDuty = new Map<string, OnDutyState>();
     for (const key of props.initialOnDuty.saturday) {
@@ -2457,24 +2461,15 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           ),
           ...props.initialOnDuty.sunday.map((key) => `${sundayDate}|${key}`),
         ],
-        quotaSab: props.quotas.saturday,
-        quotaDom: props.quotas.sunday,
+        quotaSab: LINEUP_SLOTS,
+        quotaDom: LINEUP_SLOTS,
       });
-      if (
-        quotaSab !== props.quotas.saturday ||
-        quotaDom !== props.quotas.sunday
-      ) {
-        setQuotaSab(props.quotas.saturday);
-
-        setQuotaDom(props.quotas.sunday);
-      }
       return;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     props.initialAssignments,
     props.initialOnDuty,
-    props.quotas,
     isDragging,
     dirty,
   ]);
@@ -2618,6 +2613,18 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     return rows.findIndex((row) => cellOf(date, row) === key);
   }
 
+  /**
+   * Primer lugar libre (0..LINEUP_SLOTS-1) de una columna. El armado es de 20
+   * lugares fijos: nunca se agrega una fila 21. `null` = columna llena.
+   */
+  function firstFreeRowIndex(date: string): number | null {
+    for (let i = 0; i < LINEUP_SLOTS; i++) {
+      const row = rows[i];
+      if (!row || cellOf(date, row) === null) return i;
+    }
+    return null;
+  }
+
   /** Limpia todas las celdas convergentes con esa clave (quitar del armado). */
   function removeFromAll(key: string) {
     const targets: string[] = [];
@@ -2736,10 +2743,15 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           toastBlocked();
           return;
         }
-        // Fila nueva determinista al final (op puntual, sin desplazar).
+        // Lugar libre de la columna (el armado es de 20 fijos, sin fila 21).
         const dayPrefix =
           over.date === saturdayDate ? ("sab" as const) : ("dom" as const);
-        emitSetCell(cellIdFor(dayPrefix, rows.length), active.key);
+        const freeIndex = firstFreeRowIndex(over.date);
+        if (freeIndex === null) {
+          toast.error("Sin lugares libres ese día");
+          return;
+        }
+        emitSetCell(cellIdFor(dayPrefix, freeIndex), active.key);
         return;
       }
       if (over.kind === "cell") {
@@ -2762,7 +2774,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         return;
       }
       if (over.kind === "slot") {
-        // Pool sobre celda ocupada: fila nueva al final para no desplazar.
+        // Pool sobre celda ocupada: va al primer lugar libre (sin desplazar).
         if (over.date !== saturdayDate && over.date !== sundayDate) return;
         const already = rows.some(
           (row) => cellOf(over.date, row) === active.key,
@@ -2772,13 +2784,14 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           toastBlocked();
           return;
         }
-        const targetIndex = rows.findIndex(
-          (row) => cellOf(over.date, row) === over.key,
-        );
-        if (targetIndex === -1) return;
         const dayPrefix =
           over.date === saturdayDate ? ("sab" as const) : ("dom" as const);
-        emitSetCell(cellIdFor(dayPrefix, rows.length), active.key);
+        const freeIndex = firstFreeRowIndex(over.date);
+        if (freeIndex === null) {
+          toast.error("Sin lugares libres ese día");
+          return;
+        }
+        emitSetCell(cellIdFor(dayPrefix, freeIndex), active.key);
         return;
       }
       return;
@@ -2803,9 +2816,14 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           toastBlocked();
           return;
         }
-        // Soltado en el pie de la misma columna: mueve al final (dos ops).
+        // Soltado en el pie de la misma columna: mueve al primer lugar libre.
+        const freeIndex = firstFreeRowIndex(over.date);
+        if (freeIndex === null) {
+          toast.error("Sin lugares libres ese día");
+          return;
+        }
         emitSetCell(sourceCellId, null);
-        emitSetCell(cellIdFor(destPrefix, rows.length), active.key);
+        emitSetCell(cellIdFor(destPrefix, freeIndex), active.key);
         return;
       }
       const duplicate = rows.some(
@@ -2820,8 +2838,13 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         toastBlocked();
         return;
       }
+      const freeIndex = firstFreeRowIndex(over.date);
+      if (freeIndex === null) {
+        toast.error("Sin lugares libres ese día");
+        return;
+      }
       emitSetCell(sourceCellId, null);
-      emitSetCell(cellIdFor(destPrefix, rows.length), active.key);
+      emitSetCell(cellIdFor(destPrefix, freeIndex), active.key);
       return;
     }
     if (over.kind === "cell") {
@@ -2934,23 +2957,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       );
     }
     startTransition(async () => {
-      // Cupos junto con el Guardar: cero escrituras hasta acá (Turso solo al Guardar).
-      if (quotaSab !== props.quotas.saturday) {
-        const quotaResult = await setQuotaAction(
-          saturdayDate,
-          Math.max(0, Math.min(30, Math.round(quotaSab) || 0)),
-        );
-        if (!quotaResult.ok)
-          toast.error(quotaResult.error ?? "Cupo de sábado inválido");
-      }
-      if (quotaDom !== props.quotas.sunday) {
-        const quotaResult = await setQuotaAction(
-          sundayDate,
-          Math.max(0, Math.min(30, Math.round(quotaDom) || 0)),
-        );
-        if (!quotaResult.ok)
-          toast.error(quotaResult.error ?? "Cupo de domingo inválido");
-      }
       const result = await saveGuardiasAction(payload);
       if (result.ok) {
         toast.success("Armado guardado");
@@ -2987,13 +2993,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         toast.error(result.error ?? "No se pudo guardar");
       }
     });
-  }
-
-  /** Cupo hasta Guardar: actualiza al instante; el Guardar lo persiste. */
-  function handleQuotaChange(date: string, slots: number) {
-    if (!Number.isFinite(slots)) return;
-    if (date === saturdayDate) setQuotaSab(slots);
-    else setQuotaDom(slots);
   }
 
   const normalizedManualQuery = manualQuery.trim().toLowerCase();
@@ -3566,7 +3565,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                     saturdayLabel={saturdayHeading.dateLabel}
                     sundayWeekday={sundayHeading.weekday}
                     sundayLabel={sundayHeading.dateLabel}
-                    rows={rows}
+                    rows={displayRows}
                     quotaSab={quotaSab}
                     quotaDom={quotaDom}
                     candidatesById={candidatesById}
@@ -3646,7 +3645,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           <span className="text-xs font-semibold text-foreground">
             Configuración{" "}
             <span className="font-normal text-muted-foreground">
-              · Cupos, candidatos, vínculos y canales (secundario)
+              · Candidatos, vínculos y canales (secundario)
             </span>
           </span>
           <ChevronDownIcon
@@ -3655,55 +3654,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           />
         </summary>
         <div className="grid gap-4 pt-3 md:grid-cols-2">
-          <div className="space-y-2">
-            <p className="text-xs font-semibold text-foreground">
-              Cupos del fin de semana
-            </p>
-            <div className="flex flex-wrap items-end gap-3">
-              <div className="space-y-1">
-                <Label
-                  htmlFor="guardias-quota-sab"
-                  className="text-xs text-muted-foreground"
-                >
-                  Sábado ({saturdayDate})
-                </Label>
-                <Input
-                  id="guardias-quota-sab"
-                  type="number"
-                  min={0}
-                  max={30}
-                  value={quotaSab}
-                  onChange={(event) =>
-                    handleQuotaChange(saturdayDate, Number(event.target.value))
-                  }
-                  className="h-8 w-20 tabular-nums"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label
-                  htmlFor="guardias-quota-dom"
-                  className="text-xs text-muted-foreground"
-                >
-                  Domingo ({sundayDate})
-                </Label>
-                <Input
-                  id="guardias-quota-dom"
-                  type="number"
-                  min={0}
-                  max={30}
-                  value={quotaDom}
-                  onChange={(event) =>
-                    handleQuotaChange(sundayDate, Number(event.target.value))
-                  }
-                  className="h-8 w-20 tabular-nums"
-                />
-              </div>
-            </div>
-            <p className="text-[11px] text-muted-foreground">
-              Se guarda con el botón Guardar.
-            </p>
-          </div>
-
           {/* Candidatos manuales — para findes sin Slack. Una fila por célula real del sistema. */}
           <div className="space-y-2">
             <p className="text-xs font-semibold text-foreground">

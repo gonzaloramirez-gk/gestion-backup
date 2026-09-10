@@ -11,7 +11,6 @@ import {
   getWeekendAssignmentsInRange,
   getWeekendSyncStatus,
   getWorkedLastWeekend,
-  getWeekendQuota,
   listManualCandidates,
   getWeekendDraft,
 } from "@/lib/db/repos/weekend"
@@ -122,11 +121,9 @@ export default async function GuardiasPage({
   const weekendKey = `${saturdayDate}|${sundayDate}`
   const rangeStart = saturdayDate < sundayDate ? saturdayDate : sundayDate
   const rangeEnd = saturdayDate < sundayDate ? sundayDate : saturdayDate
-  const [workedLastWeekend, quotaSaturday, quotaSunday, assignments, draftRow] =
+  const [workedLastWeekend, assignments, draftRow] =
     await Promise.all([
       getWorkedLastWeekend(saturdayDate),
-      getWeekendQuota(saturdayDate),
-      getWeekendQuota(sundayDate),
       getWeekendAssignmentsInRange(rangeStart, rangeEnd),
       getWeekendDraft(weekendKey),
     ])
@@ -216,11 +213,6 @@ export default async function GuardiasPage({
     }
   } catch {
     // Sin supervisores precargados el tablero sigue funcionando con encuesta + manuales.
-  }
-
-  const quotas = {
-    saturday: quotaSaturday ?? 5,
-    sunday: quotaSunday ?? 5,
   }
 
   const initialAssignments = {
@@ -462,7 +454,6 @@ export default async function GuardiasPage({
               : null
           }
           candidates={candidates}
-          quotas={quotas}
           initialAssignments={initialAssignments}
           initialOnDuty={initialOnDuty}
           linkTargets={linkTargets}

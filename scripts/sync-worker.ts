@@ -225,10 +225,13 @@ let lastPeopleForceRefreshDay = ""
 
 /**
  * Sync automático de guardias de finde: mié–jue ~09:30/~16:30 ART, viernes
- * solo ~09:30 (último; corte 10:00). El worker hace tick cada 5 min: el slot
- * día|turno garantiza 1 scan por turno. Usa force:true para que la última
- * decisión sobrescriba (replace total de reacciones, nunca append); fuera de
- * ventana no hace nada. Best-effort: nunca rompe el tick.
+ * ~09:30 + CORTE FINAL ~10:30 (antes de la reunión de decisión de las 11:00).
+ * El worker hace tick cada 5 min: el slot día|turno garantiza 1 scan por
+ * turno — el viernes temprano (09:xx) y el corte final (10:30–10:39) caen en
+ * turnos distintos (am/pm), así que corren como dos reads separados. Usa
+ * force:true para que la última decisión sobrescriba (replace total de
+ * reacciones, nunca append); fuera de ventana no hace nada. Best-effort:
+ * nunca rompe el tick.
  */
 let lastWeekendSyncSlot = ""
 

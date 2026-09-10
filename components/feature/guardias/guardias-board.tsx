@@ -123,7 +123,7 @@ import {
   saveWeekendDraftAction,
   clearWeekendDraftAction,
 } from "@/lib/actions/guardias"
-import { useGuardiasRealtime, realtimeColorForId, realtimeDisplayName } from "./use-guardias-realtime"
+import { useGuardiasRealtime, realtimeColorForId, realtimeDisplayName, type SavedBaseline } from "./use-guardias-realtime"
 import {
   cellsToRows,
   cellIdFor,
@@ -196,6 +196,9 @@ export type GuardiasBoardProps = {
   manualPersonIds: string[]
   /** Aggregated view: owning celula per manual personId (remove targets it). */
   manualCelulaByPerson?: Record<string, string>
+  /** Célula por persona (roster + manuales + supervisores). Solo ORDENA el
+   *  pool por célula; no se muestra en la UI (sin badge). */
+  celulaByPerson?: Record<string, string>
   /** Borrador persistido más nuevo (si hay): se ofrece con insignia. */
   initialDraft?: WeekendDraftSnapshot | null
 }
@@ -1458,19 +1461,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   /** Hora del último Guardar propio (pill "Guardado · HH:MM", solo sesión). */
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null)
 
-  /** Refresh sin salto: `router.refresh()` no acepta `scroll:false` y por
-   *  defecto preserva el scroll, pero ante un remontaje del RSC se asegura
-   *  restaurando la posición en el próximo frame (sin scroll-into-view ni
-   *  robo de foco en updates remotos). */
-  function refreshPreservingScroll() {
-    const x = window.scrollX
-    const y = window.scrollY
-    router.refresh()
-    requestAnimationFrame(() => {
-      if (Math.abs(window.scrollY - y) > 2) window.scrollTo(x, y)
-    })
-  }
-
   /**
    * Grilla global convergente (fuente única): celdas estables
    * `sab:<índice>` / `dom:<índice>` con `{personKey|null, v, actorName}` +
@@ -1518,6 +1508,23 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     ]
     return snapshotDutyToMap(keys, { lamport: 0, actor: "baseline" }, "Guardado")
   })
+  /** Baseline persistido (último Guardar conocido): la grilla se compara
+   *  contra esto para calcular `dirty`. Se actualiza al guardar (propio o
+   *  remoto, con el snapshot que viaja en `client-saved`) sin re-render RSC. */
+  const [baseline, setBaseline] = useState<SavedBaseline>(() => ({
+    sab: props.initialAssignments.saturday,
+    dom: props.initialAssignments.sunday,
+    duty: [
+      ...(props.initialOnDuty?.saturday ?? []).map((key) => `${props.dates.saturday}|${key}`),
+      ...(props.initialOnDuty?.sunday ?? []).map((key) => `${props.dates.sunday}|${key}`),
+    ],
+    quotaSab: props.quotas.saturday,
+    quotaDom: props.quotas.sunday,
+  }))
+  /** Tras un Guardar (propio o remoto) el borrador del server se limpió:
+   *  se oculta la insignia de borrador ajeno sin necesidad de refresh. */
+  const [draftCleared, setDraftCleared] = useState(false)
+
   /** Reloj Lamport local: cada op propia lo incrementa; las remotas lo avanzan. */
   const lamportRef = useRef<number>(Number(initialSnapshot?.version ?? 0) || 0)
   const draftPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -1625,16 +1632,13 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
 
   /** Sucio global convergente: la grilla compartida vs el último Guardar + cupos. */
   const dirty = useMemo(() => {
-    if (quotaSab !== props.quotas.saturday || quotaDom !== props.quotas.sunday) return true
-    const savedSab = new Set(props.initialAssignments.saturday)
-    const savedDom = new Set(props.initialAssignments.sunday)
+    if (quotaSab !== baseline.quotaSab || quotaDom !== baseline.quotaDom) return true
+    const savedSab = new Set(baseline.sab)
+    const savedDom = new Set(baseline.dom)
     if (sabKeys.length !== savedSab.size || domKeys.length !== savedDom.size) return true
     for (const key of sabKeys) if (!savedSab.has(key)) return true
     for (const key of domKeys) if (!savedDom.has(key)) return true
-    const savedDuty = new Set([
-      ...(props.initialOnDuty?.saturday ?? []).map((key) => onDutyId(saturdayDate, key)),
-      ...(props.initialOnDuty?.sunday ?? []).map((key) => onDutyId(sundayDate, key)),
-    ])
+    const savedDuty = new Set(baseline.duty)
     // Solo flags de celdas asignadas cuentan (igual que el Guardar).
     const assigned = new Set([...sabKeys, ...domKeys])
     const currentDuty = new Set(
@@ -1655,8 +1659,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     if (currentDuty.size !== savedDutyFiltered.size) return true
     for (const key of currentDuty) if (!savedDutyFiltered.has(key)) return true
     return false
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sabKeys, domKeys, onDutyKeys, quotaSab, quotaDom, props.initialAssignments, props.initialOnDuty])
+     
+  }, [sabKeys, domKeys, onDutyKeys, quotaSab, quotaDom, baseline])
 
   function nextVersion(): CellVersion {
     lamportRef.current += 1
@@ -1939,18 +1943,26 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   const incomingSaved = realtime.remoteSaved
   useEffect(() => {
     if (!incomingSaved) return
-    if (incomingSaved.by === viewer.id) {
-      realtime.clearRemoteSaved()
-      return
-    }
     realtime.clearRemoteSaved()
+    if (incomingSaved.by === viewer.id) return
     lamportRef.current = Math.max(lamportRef.current, Number(incomingSaved.version) || 0)
-    // Sincroniza el aviso externo de Guardar con el estado local.
-    // Sin scroll-into-view ni robo de foco: solo toast + refresh con scroll preservado.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // Adopta el baseline que el emisor mandó en `client-saved`: la grilla ya
+    // converge por ops, así que NO se re-renderiza el RSC completo.
+    if (incomingSaved.baseline) {
+      const adopted = incomingSaved.baseline
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setBaseline(adopted)
+       
+      setQuotaSab(adopted.quotaSab)
+       
+      setQuotaDom(adopted.quotaDom)
+    }
+    // El Guardar limpió el borrador del server: oculta la insignia sin refresh.
+     
+    setDraftCleared(true)
+     
     setMoverNotice(null)
     toast.success(`${realtimeDisplayName(incomingSaved.byName)} guardó el armado — tablero actualizado`)
-    refreshPreservingScroll()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incomingSaved])
 
@@ -1981,10 +1993,21 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         actorName: "Guardado",
       })
     }
-    // Solo cuotas: si el contenido coincide, solo se sincronizan los cupos.
+    // Grilla == servidor: se adopta la prop como baseline vigente + cupos.
     if (gridSig(cells, onDutyMap) === gridSig(snapshotRowsToCells(packed, { lamport: 0, actor: "baseline" }, "Guardado"), expectedDuty)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setBaseline({
+        sab: props.initialAssignments.saturday,
+        dom: props.initialAssignments.sunday,
+        duty: [
+          ...props.initialOnDuty.saturday.map((key) => `${saturdayDate}|${key}`),
+          ...props.initialOnDuty.sunday.map((key) => `${sundayDate}|${key}`),
+        ],
+        quotaSab: props.quotas.saturday,
+        quotaDom: props.quotas.sunday,
+      })
       if (quotaSab !== props.quotas.saturday || quotaDom !== props.quotas.sunday) {
-        // eslint-disable-next-line react-hooks/set-state-in-effect
+         
         setQuotaSab(props.quotas.saturday)
          
         setQuotaDom(props.quotas.sunday)
@@ -2027,20 +2050,63 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       else if (domAvailable) domOnly.push(candidate)
       // Sin día disponible queda fuera del pool (ya asignado ese día).
     }
+    // Agrupación VISUAL por célula (misma UI, sin badge): se conserva la
+    // disposición de siempre — los "both" en ambas columnas y luego los
+    // sab-only / dom-only emparejados — pero en bloques por célula, en el
+    // orden de `celulas`. Sin célula o desconocida → al final.
+    const NONE = "__none__"
+    const celulaKeyOf = (candidate: GuardiasCandidate): string => {
+      if (!candidate.personId) return NONE
+      const celula = props.celulaByPerson?.[candidate.personId]
+      return celula ? celula.trim().toLowerCase() : NONE
+    }
+    const rankByCelula = new Map<string, number>()
+    props.celulas.forEach((cell, index) => {
+      const key = cell.celula.trim().toLowerCase()
+      if (key && !rankByCelula.has(key)) rankByCelula.set(key, index)
+    })
+    const blockRank = (key: string): number => {
+      if (key === NONE) return Number.MAX_SAFE_INTEGER
+      return rankByCelula.get(key) ?? Number.MAX_SAFE_INTEGER - 1
+    }
+    const groupByCelula = (list: GuardiasCandidate[]) => {
+      const map = new Map<string, GuardiasCandidate[]>()
+      for (const candidate of list) {
+        const key = celulaKeyOf(candidate)
+        const bucket = map.get(key)
+        if (bucket) bucket.push(candidate)
+        else map.set(key, [candidate])
+      }
+      return map
+    }
+    const bothByCelula = groupByCelula(both)
+    const sabByCelula = groupByCelula(sabOnly)
+    const domByCelula = groupByCelula(domOnly)
+    const blockKeys = [
+      ...new Set([...bothByCelula.keys(), ...sabByCelula.keys(), ...domByCelula.keys()]),
+    ].sort((a, b) => blockRank(a) - blockRank(b))
     const rows: PoolRow[] = []
-    for (const candidate of both) rows.push({ sab: candidate, dom: candidate })
-    const tail = Math.max(sabOnly.length, domOnly.length)
-    for (let i = 0; i < tail; i++) {
-      rows.push({ sab: sabOnly[i] ?? null, dom: domOnly[i] ?? null })
+    for (const key of blockKeys) {
+      for (const candidate of bothByCelula.get(key) ?? []) {
+        rows.push({ sab: candidate, dom: candidate })
+      }
+      const sabList = sabByCelula.get(key) ?? []
+      const domList = domByCelula.get(key) ?? []
+      const tail = Math.max(sabList.length, domList.length)
+      for (let i = 0; i < tail; i++) {
+        rows.push({ sab: sabList[i] ?? null, dom: domList[i] ?? null })
+      }
     }
     return {
       poolRows: rows,
       poolSabCount: both.length + sabOnly.length,
       poolDomCount: both.length + domOnly.length,
-      otherGroup: others,
+      otherGroup: [...others].sort(
+        (a, b) => blockRank(celulaKeyOf(a)) - blockRank(celulaKeyOf(b)),
+      ),
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candidates, normalizedPoolQuery, sabKeys, domKeys])
+  }, [candidates, normalizedPoolQuery, sabKeys, domKeys, props.celulaByPerson, props.celulas])
 
   const activeParsed = activeId ? parseDragId(activeId) : null
   const activeCandidate = activeParsed ? candidatesById.get(activeParsed.key) ?? null : null
@@ -2332,9 +2398,23 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       const result = await saveGuardiasAction(payload)
       if (result.ok) {
         toast.success("Armado guardado")
-        // Snapshot + clear draft + bump de versión base que todos adoptan.
+        // Nuevo baseline = lo efectivamente persistido (personIds), en el
+        // mismo formato que el board usa para `dirty`. Se adopta local y se
+        // broadcastea: los pares convergen sin re-render RSC completo.
+        const savedBaseline: SavedBaseline = {
+          sab: sabPersonIds.map((id) => `p:${id}`),
+          dom: domPersonIds.map((id) => `p:${id}`),
+          duty: [
+            ...sabOnDuty.map((id) => `${saturdayDate}|p:${id}`),
+            ...domOnDuty.map((id) => `${sundayDate}|p:${id}`),
+          ],
+          quotaSab,
+          quotaDom,
+        }
         const savedVersion = lamportRef.current
-        realtime.notifySaved(savedVersion)
+        setBaseline(savedBaseline)
+        setDraftCleared(true)
+        realtime.notifySaved({ version: savedVersion, ...savedBaseline })
         if (draftPersistTimerRef.current) clearTimeout(draftPersistTimerRef.current)
         lastPersistedSigRef.current = gridSig(cells, onDutyMap)
         setMoverNotice(null)
@@ -2344,8 +2424,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         } catch {
           // Sin tabla de borradores el Guardar sigue válido.
         }
-        // Sin salto: el RSC trae el nuevo baseline sin remontar celdas (keys estables).
-        refreshPreservingScroll()
+        // Sin router.refresh(): la grilla ya es la fuente; el baseline local
+        // (propio + el broadcast a los pares) alcanza para marcar limpio.
       } else {
         toast.error(result.error ?? "No se pudo guardar")
       }
@@ -2497,6 +2577,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
    *  La convergencia/versionado sigue interna e invisible. */
   const foreignDraft = (() => {
     if (!draftInfo) return null
+    if (draftCleared) return null
     if (!draftInfo.updatedBy || draftInfo.updatedBy === viewer.id) return null
     if (draftInfo.updatedBy === "baseline") return null
     return {

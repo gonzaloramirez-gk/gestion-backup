@@ -119,6 +119,11 @@ export function toArgHour(date: Date): number {
   return Number(argHourFormatter.format(date))
 }
 
+/** Current minute (0-59) in Argentina time (derived from toArgTime "HH:MM"). */
+export function toArgMinute(date: Date): number {
+  return Number(toArgTime(date).slice(3, 5))
+}
+
 /** Current weekday in Argentina time: 0 = Monday … 6 = Sunday. */
 export function toArgWeekday(date: Date): number {
   const label = argWeekdayFormatter.format(date)

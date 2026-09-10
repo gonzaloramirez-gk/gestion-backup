@@ -57,13 +57,15 @@ const FRI_8AM_ART = new Date("2026-09-11T11:00:00.000Z")
 const FRI_5PM_ART = new Date("2026-09-11T20:00:00.000Z")
 const THU_9AM_ART = new Date("2026-09-10T12:00:00.000Z")
 const SAT_NOON_ART = new Date("2026-09-12T15:00:00.000Z")
-/** New auto-sync slots (mié–vie ~09:30/~16:30 ART, último viernes 10:00). */
+/** New auto-sync slots (mié–vie 09:xx/16:xx ART, corte final viernes ~10:30). */
 const WED_930_ART = new Date("2026-09-09T12:30:00.000Z")
 const WED_430PM_ART = new Date("2026-09-09T19:30:00.000Z")
 const THU_930_ART = new Date("2026-09-10T12:30:00.000Z")
 const THU_430PM_ART = new Date("2026-09-10T19:30:00.000Z")
 const FRI_930_ART = new Date("2026-09-11T12:30:00.000Z")
 const FRI_10AM_ART = new Date("2026-09-11T13:00:00.000Z")
+const FRI_1030_ART = new Date("2026-09-11T13:30:00.000Z")
+const FRI_1040_ART = new Date("2026-09-11T13:40:00.000Z")
 const MON_930_ART = new Date("2026-09-07T12:30:00.000Z")
 
 /** conversations.history oldest = miércoles 2026-09-09 00:00 ART = 03:00 UTC. */
@@ -615,8 +617,8 @@ describe("idempotency + watermark", () => {
   })
 })
 
-describe("scan window (mié–vie ~09:30/~16:30 ART, último viernes 10:00)", () => {
-  it("auto slots: mié/jue 09:00 y 16:00 sí, viernes solo 09:00", () => {
+describe("scan window (mié–vie 09:xx/16:xx ART, corte final viernes 10:30)", () => {
+  it("auto slots: mié/jue 09:00 y 16:00 sí, viernes 09:00 sí", () => {
     assert.equal(isWeekendScanWindow(WED_930_ART), true)
     assert.equal(isWeekendScanWindow(WED_430PM_ART), true)
     assert.equal(isWeekendScanWindow(THU_930_ART), true)
@@ -625,7 +627,9 @@ describe("scan window (mié–vie ~09:30/~16:30 ART, último viernes 10:00)", ()
     assert.equal(isWeekendScanWindow(FRI_930_ART), true)
   })
 
-  it("corte viernes 10:00: después no hay más sync automático", () => {
+  it("corte final viernes 10:30: se lee en la banda 10:30–10:39, después no", () => {
+    assert.equal(isWeekendScanWindow(FRI_1030_ART), true)
+    assert.equal(isWeekendScanWindow(FRI_1040_ART), false)
     assert.equal(isWeekendScanWindow(FRI_10AM_ART), false)
     assert.equal(isWeekendScanWindow(FRI_4PM_ART), false)
     assert.equal(isWeekendScanWindow(FRI_5PM_ART), false)

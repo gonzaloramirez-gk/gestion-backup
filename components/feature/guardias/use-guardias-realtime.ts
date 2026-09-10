@@ -102,8 +102,25 @@ export function realtimeDisplayName(raw: string | undefined | null): string {
 /** Op granular convergente (ver guardias-shared): se aplica por LWW en todos. */
 export type { GuardOp } from "./guardias-shared"
 
+/** Baseline persistido por el emisor al Guardar (mismas claves que el board:
+ *  `p:personId` en sab/dom y `${fecha}|p:personId` en duty). Permite a los
+ *  pares adoptar el nuevo estado SIN un `router.refresh()` (RSC completo por
+ *  cliente) — la grilla ya es convergente por ops; solo faltaba el baseline. */
+export type SavedBaseline = {
+  sab: string[]
+  dom: string[]
+  duty: string[]
+  quotaSab: number
+  quotaDom: number
+}
+
 /** Aviso de Guardar de otro supervisor (ya persistido en Turso). */
-export type SavedNotice = { by: string; byName: string; version: number }
+export type SavedNotice = {
+  by: string
+  byName: string
+  version: number
+  baseline?: SavedBaseline
+}
 
 /** Otro supervisor arrastrando ahora mismo (evento liviano client-dragging).
  *  Con detalle para el espejo remoto: quién arrastra qué y sobre qué celda.
@@ -222,6 +239,12 @@ export function useGuardiasRealtime(options: GuardiasRealtimeOptions) {
   // Instancia viva de Pusher: ref por instancia del hook, nunca singleton
   // global — no sobrevive a la navegación (se desconecta al desmontar).
   const pusherRef = useRef<Pusher | null>(null)
+  // Config de Soketi ya resuelta (host/key/port son estáticos por deploy):
+  // se cachea para no volver a pegarle a Vercel en cada reconexión por
+  // visibilidad. `retry()` deja `configForceRef` en true para forzar un
+  // re-fetch explícito (p.ej. si cambió la env en la VPS).
+  const configRef = useRef<RealtimeConfig | null>(null)
+  const configForceRef = useRef(false)
   const userRef = useRef({ id: currentUserId, name: currentUserName })
   const draggingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const opsQueueRef = useRef<GuardOp[]>([])
@@ -251,31 +274,41 @@ export function useGuardiasRealtime(options: GuardiasRealtimeOptions) {
     if (!isGuardiasRoute || suspended) {
       return
     }
+    // Config ya resuelta y válida en esta sesión: no se re-pide al reconectar
+    // por visibilidad (solo la conexión se rearma). `retry()` fuerza refresh.
+    const cached = configRef.current
+    if (!configForceRef.current && cached?.enabled && cached.key && cached.host) {
+      return
+    }
+    configForceRef.current = false
     let cancelled = false
+    const applyConfig = (next: RealtimeConfig) => {
+      configRef.current = next
+      setConfig(next)
+    }
     fetch("/api/guardias/realtime-config")
       .then((response) => {
         if (cancelled) return null
         if (response.status === 403) {
-          setConfig({ enabled: false })
+          applyConfig({ enabled: false })
           setForbidden(true)
           setStatus("disconnected")
           setStatusDetail("Sin permiso para el canal en vivo")
           return null
         }
         if (!response.ok) {
-          setConfig({ enabled: false })
+          applyConfig({ enabled: false })
           return null
         }
         return response.json() as Promise<RealtimeConfig>
       })
       .then((payload) => {
         if (cancelled || !payload) return
-        setConfig(payload.enabled ? payload : { enabled: false })
+        applyConfig(payload.enabled ? payload : { enabled: false })
       })
       .catch(() => {
         if (cancelled) return
-        // Sin red no hay modo básico silencioso: Desconectado explícito.
-        setConfig({ enabled: false })
+        applyConfig({ enabled: false })
         setForbidden(true)
         setStatus("disconnected")
         setStatusDetail("Sin conexión con el servidor")
@@ -314,6 +347,7 @@ export function useGuardiasRealtime(options: GuardiasRealtimeOptions) {
 
   /** Reintento manual: re-fetch de config + reconexión al canal. */
   const retry = useCallback(() => {
+    configForceRef.current = true
     setSuspended(false)
     setStatus("connecting")
     setStatusDetail(null)
@@ -391,12 +425,19 @@ export function useGuardiasRealtime(options: GuardiasRealtimeOptions) {
    * Avisa al resto que se guardó (snapshot ya persistido en Turso).
    * Recibe la versión base Lamport del tablero para avance monotónico.
    */
-  const notifySaved = useCallback((version: number) => {
+  const notifySaved = useCallback((payload: { version: number } & SavedBaseline) => {
     try {
       channelRef.current?.trigger("client-saved", {
         by: userRef.current.id,
         byName: userRef.current.name,
-        version: Number(version) || 0,
+        version: Number(payload.version) || 0,
+        baseline: {
+          sab: payload.sab,
+          dom: payload.dom,
+          duty: payload.duty,
+          quotaSab: payload.quotaSab,
+          quotaDom: payload.quotaDom,
+        },
       })
     } catch {
       // Soketi sin client events: se descarta en silencio.
@@ -670,10 +711,24 @@ export function useGuardiasRealtime(options: GuardiasRealtimeOptions) {
     // avisa y refresca una sola vez.
     channel.bind("client-saved", (data: SavedNotice) => {
       if (!data || data.by === userRef.current.id) return
+      const baseline = data.baseline
       setRemoteSaved({
         by: String(data.by),
         byName: realtimeDisplayName(data.byName || "Otro supervisor"),
         version: Number(data.version) || 0,
+        baseline:
+          baseline &&
+          Array.isArray(baseline.sab) &&
+          Array.isArray(baseline.dom) &&
+          Array.isArray(baseline.duty)
+            ? {
+                sab: baseline.sab.map(String),
+                dom: baseline.dom.map(String),
+                duty: baseline.duty.map(String),
+                quotaSab: Number(baseline.quotaSab) || 0,
+                quotaDom: Number(baseline.quotaDom) || 0,
+              }
+            : undefined,
       })
     })
 

@@ -54,15 +54,24 @@ export default async function GuardiasPage({
   searchParams: Promise<{ celula?: string; sab?: string; dom?: string }>
 }) {
   const userId = await requireAuth()
-  const user = await getUserById(userId)
+  const params = await searchParams
+
+  // Wave 1 — lecturas independientes entre sí (usuario, catálogos y roster).
+  // Un único viaje en paralelo en vez de awaits seriales: menos latencia por
+  // render y menos tiempo de instancia (Provisioned Memory) en cada refresh.
+  const [user, channels, allCelulaNames, syncStatus, manualRows, supervisorsRaw, allMembers] =
+    await Promise.all([
+      getUserById(userId),
+      listWeekendChannels(),
+      listAllWeekendCelulas(),
+      getWeekendSyncStatus(),
+      listManualCandidates(),
+      // Best-effort: sin supervisores el tablero sigue con encuesta + manuales.
+      listUsersByRole("supervisor").catch(() => []),
+      listMembersGlobalWithPerson(),
+    ])
   if (!user || (user.role !== "supervisor" && user.role !== "pm")) redirect("/")
 
-  const params = await searchParams
-  const [channels, allCelulaNames, syncStatus] = await Promise.all([
-    listWeekendChannels(),
-    listAllWeekendCelulas(),
-    getWeekendSyncStatus(),
-  ])
   const channelByCelula = new Map(channels.map((channel) => [channel.celula, channel.channelId]))
 
   // Vista agregada (sin pills de célula): TODAS las células reales del
@@ -109,7 +118,18 @@ export default async function GuardiasPage({
   const defaultSaturday = nextSaturdayISO(today)
   const saturdayDate = pollSaturday ?? params.sab ?? defaultSaturday
   const sundayDate = pollSunday ?? params.dom ?? addDays(defaultSaturday, 1)
-  const workedLastWeekend = await getWorkedLastWeekend(saturdayDate)
+  // Wave 3 — todo lo que depende de las fechas efectivas, en paralelo.
+  const weekendKey = `${saturdayDate}|${sundayDate}`
+  const rangeStart = saturdayDate < sundayDate ? saturdayDate : sundayDate
+  const rangeEnd = saturdayDate < sundayDate ? sundayDate : saturdayDate
+  const [workedLastWeekend, quotaSaturday, quotaSunday, assignments, draftRow] =
+    await Promise.all([
+      getWorkedLastWeekend(saturdayDate),
+      getWeekendQuota(saturdayDate),
+      getWeekendQuota(sundayDate),
+      getWeekendAssignmentsInRange(rangeStart, rangeEnd),
+      getWeekendDraft(weekendKey),
+    ])
 
   const candidates: GuardiasCandidate[] = []
   const seenSlackUserIds = new Set<string>()
@@ -131,10 +151,9 @@ export default async function GuardiasPage({
     }
   }
 
-  // Candidatos MANUALES (sin Slack) de TODAS las células: merge
-  // deduplicando por persona — si ya reaccionó en alguna encuesta, gana su
-  // reacción de Slack. La baja opera por célula de origen (mapping aparte).
-  const manualRows = await listManualCandidates()
+  // Candidatos MANUALES (sin Slack) de TODAS las células (filas leídas en la
+  // wave 1): merge deduplicando por persona — si ya reaccionó en alguna
+  // encuesta, gana su reacción de Slack. La baja opera por célula de origen.
   const manualCelulaByPerson: Record<string, string> = {}
   for (const manual of manualRows) {
     manualCelulaByPerson[manual.personId] ??= manual.celula
@@ -170,7 +189,7 @@ export default async function GuardiasPage({
     return pretty || canonical
   }
   try {
-    const supervisors = await listUsersByRole("supervisor")
+    const supervisors = supervisorsRaw
     const supervisorByCanonical = new Map<string, (typeof supervisors)[number]>()
     for (const supervisor of supervisors) {
       const canonical = normalizePersonName(supervisor.username)
@@ -200,17 +219,10 @@ export default async function GuardiasPage({
   }
 
   const quotas = {
-    saturday: (await getWeekendQuota(saturdayDate)) ?? 5,
-    sunday: (await getWeekendQuota(sundayDate)) ?? 5,
+    saturday: quotaSaturday ?? 5,
+    sunday: quotaSunday ?? 5,
   }
 
-  const assignments =
-    saturdayDate && sundayDate
-      ? await getWeekendAssignmentsInRange(
-          saturdayDate < sundayDate ? saturdayDate : sundayDate,
-          saturdayDate < sundayDate ? sundayDate : saturdayDate,
-        )
-      : []
   const initialAssignments = {
     saturday: assignments.filter((row) => row.date === saturdayDate).map((row) => `p:${row.personId}`),
     sunday: assignments.filter((row) => row.date === sundayDate).map((row) => `p:${row.personId}`),
@@ -229,8 +241,7 @@ export default async function GuardiasPage({
   // Nombres de personas para candidatos vinculados + selector manual (bulk).
   // Siempre se fetchea: el selector manual debe listar gente incluso sin
   // encuesta (modo manual). Vista agregada: supervisores y PM ven todo, sin
-  // scope por célula.
-  const allMembers = await listMembersGlobalWithPerson()
+  // scope por célula. El roster global se leyó en la wave 1.
   const nameByPerson = new Map<string, string>()
   for (const member of allMembers) {
     if (member.personId) {
@@ -266,10 +277,30 @@ export default async function GuardiasPage({
       .sort((a, b) => a.displayName.localeCompare(b.displayName, "es"))
   })()
 
+  // Célula por persona para AGRUPAR visualmente el pool de candidatos (solo
+  // ordenamiento, sin badge): roster global (members), candidatos manuales y
+  // supervisores (users.celula). personId ausente = sin célula (va al final).
+  const celulaByPerson: Record<string, string> = {}
+  for (const target of linkTargets) {
+    if (target.celula && !celulaByPerson[target.personId]) {
+      celulaByPerson[target.personId] = target.celula
+    }
+  }
+  for (const manual of manualRows) {
+    if (!celulaByPerson[manual.personId]) {
+      celulaByPerson[manual.personId] = manual.celula
+    }
+  }
+  for (const supervisor of supervisorsRaw) {
+    const canonical = normalizePersonName(supervisor.username)
+    if (canonical && supervisor.celula && !celulaByPerson[canonical]) {
+      celulaByPerson[canonical] = supervisor.celula
+    }
+  }
+
   // Borrador persistido del finde (sobrevive a la recarga): se ofrece con
   // "Borrador de X sin guardar" y se descarta si ya coincide con el Guardar.
-  const weekendKey = `${saturdayDate}|${sundayDate}`
-  const draftRow = await getWeekendDraft(weekendKey)
+  // `weekendKey` + `draftRow` se resolvieron en la wave 3.
   // Mismo formato que el borrador (`fecha|clave`): si no, nunca coinciden.
   const savedSig = JSON.stringify({
     sab: [...initialAssignments.saturday].sort(),
@@ -447,6 +478,7 @@ export default async function GuardiasPage({
           hasPoll={latest !== null}
           manualPersonIds={manualPersonIds}
           manualCelulaByPerson={manualCelulaByPerson}
+          celulaByPerson={celulaByPerson}
           initialDraft={initialDraft}
         />
       )}

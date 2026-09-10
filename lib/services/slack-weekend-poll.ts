@@ -2,9 +2,10 @@
  * Escaneo de encuestas de disponibilidad — "guardias de finde" (migration 058).
  *
  * El SYNC AUTOMÁTICO corre de MIÉRCOLES a VIERNES, 2 veces por día
- * (~09:30 y ~16:30 ART); el ÚLTIMO es el viernes a las 10:00 ART y después
- * no hay más sync automático (el re-escaneo manual con force siempre está
- * disponible). Cada sync automático refresca las reacciones (force) para
+ * (~09:30 y ~16:30 ART); el ÚLTIMO es el viernes ~10:30 ART (corte final
+ * antes de la reunión de las 11:00) y después no hay más sync automático
+ * (el re-escaneo manual con force siempre está disponible). Cada sync
+ * automático refresca las reacciones (force) para
  * que la última decisión sobrescriba (last-write-wins). El worker recorre
  * los canales de weekend_channels y busca, en
  * el history desde el MIÉRCOLES (00:00 ART), el mensaje más reciente cuyo
@@ -36,7 +37,7 @@
  * Este scan es LECTURA de datos (alimenta /guardias, Fase B): NO se gatea
  * por el kill-switch de notificaciones, solo por la ventana horaria.
  */
-import { addDays, toArgDate, toArgHour, toArgWeekday } from "@/lib/domain/date"
+import { addDays, toArgDate, toArgHour, toArgMinute, toArgWeekday } from "@/lib/domain/date"
 import { getPersonByEmail, getPersonById } from "@/lib/db/repos/people"
 import { getSlackPersonLink } from "@/lib/db/repos/slack-person-links"
 import {
@@ -74,16 +75,22 @@ const CHOICE_PRIORITY: WeekendDayChoice[] = ["both", "saturday", "sunday", "none
 
 /**
  * Ventana del sync AUTOMÁTICO (ART): miércoles y jueves 09:00–09:59 y
- * 16:00–16:59 (~09:30 y ~16:30), viernes SOLO 09:00–09:59 (último sync; corte
- * a las 10:00). Fuera de ventana el sync automático no corre; el re-escaneo
- * manual (force=true) siempre está disponible.
+ * 16:00–16:59 (~09:30 y ~16:30); viernes 09:00–09:59 (temprano) y el CORTE
+ * FINAL en la banda 10:30–10:39 (el worker tickea cada 5 min y el slot
+ * día|turno dedupe, así que corre una sola vez en esa banda). Después de
+ * 10:39 no hay más sync automático; el re-escaneo manual (force=true) sigue
+ * disponible. La reunión de decisión es a las 11:00, de ahí el corte.
  */
 export function isWeekendScanWindow(now: Date): boolean {
   // toArgWeekday: 0 = lunes … 2 = miércoles, 3 = jueves, 4 = viernes.
   const weekday = toArgWeekday(now)
   const hour = toArgHour(now)
   if (weekday === 2 || weekday === 3) return hour === 9 || hour === 16
-  if (weekday === 4) return hour === 9
+  if (weekday === 4) {
+    if (hour === 9) return true
+    const minute = toArgMinute(now)
+    return hour === 10 && minute >= 30 && minute < 40
+  }
   return false
 }
 

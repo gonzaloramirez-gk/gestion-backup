@@ -1,6 +1,8 @@
 /**
  * Users repository — supervisors (tenants). Seeded on first start.
  */
+import { cache } from "react"
+
 import { mutate, query, queryOne } from "../query"
 import type { UserRow } from "../schema"
 import type { User } from "@/lib/domain"
@@ -32,10 +34,16 @@ function toUser(row: UserRow): User {
   }
 }
 
-export async function getUserById(id: string): Promise<User | undefined> {
+/**
+ * Request-scoped memoized read. `cache()` dedupes identical calls inside a
+ * single React render pass — the root layout and the page both resolve the
+ * same user, so this removes a duplicate Turso round trip per render. Outside
+ * a render (worker/tests) it degrades to a direct call.
+ */
+export const getUserById = cache(async (id: string): Promise<User | undefined> => {
   const row = await queryOne<UserRow>("SELECT * FROM users WHERE id = ?", [id])
   return row ? toUser(row) : undefined
-}
+})
 
 /** Full row including the password hash (auth only — never leak to UI). */
 export async function getUserByUsername(username: string): Promise<(UserRow & { password_hash: string }) | undefined> {

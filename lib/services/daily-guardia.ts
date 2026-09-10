@@ -101,13 +101,17 @@ export function resolveDailyGuardia(artDate: string): DailyGuardiaSelection | nu
   if (!isStrictBusinessDayISO(artDate)) return null
   const index = businessDayIndexSinceAnchor(DAILY_GUARDIA_ANCHOR, artDate)
   const supers = [...SUPERS_GROUPS[index % SUPERS_GROUPS.length]]
-  const ignaweb = [...IGNAWEB_GROUPS[index % IGNAWEB_GROUPS.length]]
+  // Ignaweb va corrido un día hábil respecto del ancla: el 2026-09-10
+  // (índice 0) le toca el segundo bloque (Y). Verificado contra el parte
+  // real del 10/09.
+  const ignawebPosition = (index + 1) % IGNAWEB_GROUPS.length
+  const ignaweb = [...IGNAWEB_GROUPS[ignawebPosition]]
   return {
     businessDayIndex: index,
     supersGroupKey: ["A", "B", "C"][index % SUPERS_GROUPS.length],
     supers,
     supersLabel: joinNames(supers),
-    ignawebGroupKey: ["X", "Y"][index % IGNAWEB_GROUPS.length],
+    ignawebGroupKey: ["X", "Y"][ignawebPosition],
     ignaweb,
     ignawebLabel: ignaweb.join(", "),
   }

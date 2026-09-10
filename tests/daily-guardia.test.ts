@@ -60,15 +60,16 @@ describe("rotación del parte diario", () => {
     assert.equal(businessDayIndexSinceAnchor("2026-09-10", "2026-09-15"), 3)
 
     assert.deepEqual(resolveDailyGuardia("2026-09-10")?.supersLabel, "Iara Aguilar y Diego Ortino")
-    assert.deepEqual(resolveDailyGuardia("2026-09-10")?.ignawebLabel, "Celula 4, Celula 5, Celula 6, Celula 7")
+    assert.deepEqual(resolveDailyGuardia("2026-09-10")?.ignawebLabel, "Celula 1, Celula 2, Celula 3")
     assert.deepEqual(resolveDailyGuardia("2026-09-11")?.supersLabel, "Gonzalo Ramirez y Eliana Loza")
-    assert.deepEqual(resolveDailyGuardia("2026-09-11")?.ignawebLabel, "Celula 1, Celula 2, Celula 3")
+    assert.deepEqual(resolveDailyGuardia("2026-09-11")?.ignawebLabel, "Celula 4, Celula 5, Celula 6, Celula 7")
+    assert.deepEqual(resolveDailyGuardia("2026-09-14")?.ignawebLabel, "Celula 1, Celula 2, Celula 3")
+    assert.deepEqual(resolveDailyGuardia("2026-09-15")?.ignawebLabel, "Celula 4, Celula 5, Celula 6, Celula 7")
     assert.deepEqual(
       resolveDailyGuardia("2026-09-14")?.supersLabel,
       "Antonella Rosi, Sofia Lobello y Martin Costa",
     )
     assert.deepEqual(resolveDailyGuardia("2026-09-15")?.supersLabel, "Iara Aguilar y Diego Ortino")
-    assert.deepEqual(resolveDailyGuardia("2026-09-15")?.ignawebLabel, "Celula 1, Celula 2, Celula 3")
   })
 
   it("sábado y domingo no generan parte ni avanzan la rotación", () => {
@@ -141,7 +142,7 @@ describe("corrida completa del worker", () => {
     assert.equal(post?.slackTs, "1757497200.000100")
     assert.equal(
       post?.renderedText,
-      "Hoy de guardia: Iara Aguilar y Diego Ortino\nIgnaweb: Celula 4, Celula 5, Celula 6, Celula 7\nDato random del dia: Dato guardado.",
+      "Hoy de guardia: Iara Aguilar y Diego Ortino\nIgnaweb: Celula 1, Celula 2, Celula 3\nDato random del dia: Dato guardado.",
     )
     assert.ok(post?.funFactId)
 

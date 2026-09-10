@@ -162,6 +162,15 @@ export async function markDailyGuardiaFactAttempted(
   )
 }
 
+/**
+ * Borra el parte de una fecha. Solo para reenvío manual operativo
+ * (`daily-guardia-once.ts --force`): el mensaje ya enviado queda en el
+ * historial de Slack, pero la fila se regenera con los datos corregidos.
+ */
+export async function deleteDailyGuardiaPost(calendarDate: string): Promise<void> {
+  await mutate("DELETE FROM daily_guardia_posts WHERE calendar_date = ?", [calendarDate])
+}
+
 export async function markDailyGuardiaSkipped(calendarDate: string, reason: string): Promise<void> {
   await mutate(
     `INSERT INTO daily_guardia_posts (calendar_date, business_day_index, supers_group_key, supers_label, ignaweb_group_key, ignaweb_label, slack_channel_id, status, error, requested_by, created_at)

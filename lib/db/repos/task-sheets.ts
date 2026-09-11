@@ -6,6 +6,8 @@
 import { randomUUID } from "node:crypto"
 
 import { mutate, query, queryOne } from "../query"
+import { getDb } from "../connection"
+import type { InStatement } from "@libsql/client"
 import type { TaskDayStatRow, TaskGoalRow, TaskSheetMemberRow, TaskSheetRowRow } from "../schema"
 import type { TaskDayStat, TaskGoal, TaskSheetMember, TaskSheetRow } from "@/lib/domain"
 
@@ -125,6 +127,24 @@ export async function upsertTaskSheetMember(taskId: string, memberId: string, sh
 // ---------------------------------------------------------------------------
 // Individual sheet rows (preserves CSV order for gap calculation)
 // ---------------------------------------------------------------------------
+
+/**
+ * Equivalente exacto en JS del `timestamp_start NOT LIKE '____-__-__ __:__:__'`
+ * del WHERE del backfill: `_` = un char cualquiera, sin `%` = longitud exacta
+ * 19 con `-`,`-`,` `,`:`,`:` en las posiciones 4,7,10,13,16. NO es el regex
+ * de formato normalizado (más estricto): el WHERE es la autoridad y esto lo
+ * replica para el filtrado en memoria.
+ */
+function matchesBackfillLikePattern(value: string): boolean {
+  return (
+    value.length === 19 &&
+    value[4] === "-" &&
+    value[7] === "-" &&
+    value[10] === " " &&
+    value[13] === ":" &&
+    value[16] === ":"
+  )
+}
 
 /**
  * Replaces the sheet rows for a task ONLY on the dates present in the batch.
@@ -248,27 +268,46 @@ export async function insertSheetRows(
   // un sync previo) y ahora traen hora normalizada → actualizarlas. El patch
   // se detecta por el formato.
   //
-  // Guard de costo: si NINGUNA fila del lote quedó sin normalizar, no hay nada
-  // que corregir y se salta el loop (antes eran ~9k UPDATE no-op por sync, con
-  // su lectura por statement). Resultado idéntico.
-  const NORMALIZED_TS = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/
-  const needsTimestampBackfill = existingRows.some(
-    (row) => row.timestamp_start === null || !NORMALIZED_TS.test(row.timestamp_start),
+  // P0-1: filtrado en memoria + client.batch en chunks de 500 (estilo
+  // initiatives.ts). Solo se emite UPDATE para filas cuyo
+  // (member,date,result,sort_order) existe en existingRows con timestamp NO
+  // normalizado — réplica exacta en JS del WHERE
+  // `timestamp_start IS NULL OR timestamp_start NOT LIKE '____-__-__ __:__:__'`
+  // (ver matchesBackfillLikePattern). El WHERE se mantiene en el UPDATE como
+  // red de seguridad (carreras/duplicados del mismo batch). Mismo resultado,
+  // 1 roundtrip por chunk en vez de 1 por fila.
+  const backfillKeys = new Set<string>()
+  for (const row of existingRows) {
+    if (row.timestamp_start === null || !matchesBackfillLikePattern(row.timestamp_start)) {
+      backfillKeys.add(`${row.member_id}|${row.date}|${row.result}|${row.sort_order}`)
+    }
+  }
+  const backfillRows = rows.filter(
+    (row) =>
+      !!row.timestampStart &&
+      !!row.timestampEnd &&
+      backfillKeys.has(`${row.memberId}|${row.date}|${row.result}|${row.sortOrder}`),
   )
-  if (needsTimestampBackfill) {
-    for (let i = 0; i < rows.length; i += CHUNK) {
-      const chunk = rows.slice(i, i + CHUNK)
-      for (const row of chunk) {
-        if (!row.timestampStart || !row.timestampEnd) continue
-        // Solo tocar la fila si su timestamp NO está en formato normalizado
-        // "YYYY-MM-DD HH:MM:SS" (es decir, NULL o crudo AM/PM).
-        updated += await mutate(
-          `UPDATE task_sheet_rows SET timestamp_start = ?, timestamp_end = ?, elapsed_seconds = ?
+  if (backfillRows.length > 0) {
+    const client = await getDb()
+    for (let i = 0; i < backfillRows.length; i += CHUNK) {
+      const chunk: InStatement[] = backfillRows.slice(i, i + CHUNK).map((row) => ({
+        sql: `UPDATE task_sheet_rows SET timestamp_start = ?, timestamp_end = ?, elapsed_seconds = ?
            WHERE task_id = ? AND member_id = ? AND date = ? AND result = ? AND sort_order = ?
              AND (timestamp_start IS NULL OR timestamp_start NOT LIKE '____-__-__ __:__:__')`,
-          [row.timestampStart, row.timestampEnd, row.elapsedSeconds, taskId, row.memberId, row.date, row.result, row.sortOrder],
-        )
-      }
+        args: [
+          row.timestampStart,
+          row.timestampEnd,
+          row.elapsedSeconds,
+          taskId,
+          row.memberId,
+          row.date,
+          row.result,
+          row.sortOrder,
+        ],
+      }))
+      const results = await client.batch(chunk, "write")
+      for (const result of results) updated += Number(result.rowsAffected)
     }
   }
   return { inserted, updated }
@@ -344,6 +383,76 @@ export async function listSheetRowsByMembersAndDate(memberIds: string[], date: s
 // ---------------------------------------------------------------------------
 
 /** Absolute upsert: the sync recomputes full-day counts each run. */
+export type DayStatTimeStats = {
+  avgElapsedSeconds: number | null
+  minElapsedSeconds: number | null
+  maxElapsedSeconds: number | null
+  rowsWithElapsed: number
+}
+
+export type DayStatGapStats = {
+  totalGapSeconds: number
+  maxGapSeconds: number
+  gapCount: number
+  coverageStart: string | null
+  coverageEnd: string | null
+  /** JSON array of {from, to, seconds} per gap — leído por el modal PM. */
+  gapWindowsJson?: string | null
+}
+
+export type DayStatInput = {
+  taskId: string
+  memberId: string
+  date: string
+  result: string
+  count: number
+  timeStats?: DayStatTimeStats
+  gapStats?: DayStatGapStats
+}
+
+const UPSERT_DAY_STAT_SQL = `INSERT INTO task_daily_stats (task_id, member_id, date, result, count, avg_elapsed_seconds, min_elapsed_seconds, max_elapsed_seconds, rows_with_elapsed, total_gap_seconds, max_gap_seconds, gap_count, coverage_start, coverage_end, gap_windows_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (task_id, member_id, date, result) DO UPDATE SET
+       count = excluded.count,
+       avg_elapsed_seconds = excluded.avg_elapsed_seconds,
+       min_elapsed_seconds = excluded.min_elapsed_seconds,
+       max_elapsed_seconds = excluded.max_elapsed_seconds,
+       rows_with_elapsed = excluded.rows_with_elapsed,
+       total_gap_seconds = excluded.total_gap_seconds,
+       max_gap_seconds = excluded.max_gap_seconds,
+       gap_count = excluded.gap_count,
+       coverage_start = excluded.coverage_start,
+       coverage_end = excluded.coverage_end,
+       gap_windows_json = excluded.gap_windows_json`
+
+function dayStatArgs(
+  taskId: string,
+  memberId: string,
+  date: string,
+  result: string,
+  count: number,
+  timeStats?: DayStatTimeStats,
+  gapStats?: DayStatGapStats,
+): Array<string | number | null> {
+  return [
+    taskId,
+    memberId,
+    date,
+    result,
+    count,
+    timeStats?.avgElapsedSeconds ?? null,
+    timeStats?.minElapsedSeconds ?? null,
+    timeStats?.maxElapsedSeconds ?? null,
+    timeStats?.rowsWithElapsed ?? 0,
+    gapStats?.totalGapSeconds ?? 0,
+    gapStats?.maxGapSeconds ?? 0,
+    gapStats?.gapCount ?? 0,
+    gapStats?.coverageStart ?? null,
+    gapStats?.coverageEnd ?? null,
+    gapStats?.gapWindowsJson ?? null,
+  ]
+}
+
 export async function upsertDayStat(
   taskId: string,
   memberId: string,
@@ -367,38 +476,40 @@ export async function upsertDayStat(
   },
 ): Promise<void> {
   await mutate(
-    `INSERT INTO task_daily_stats (task_id, member_id, date, result, count, avg_elapsed_seconds, min_elapsed_seconds, max_elapsed_seconds, rows_with_elapsed, total_gap_seconds, max_gap_seconds, gap_count, coverage_start, coverage_end, gap_windows_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (task_id, member_id, date, result) DO UPDATE SET
-       count = excluded.count,
-       avg_elapsed_seconds = excluded.avg_elapsed_seconds,
-       min_elapsed_seconds = excluded.min_elapsed_seconds,
-       max_elapsed_seconds = excluded.max_elapsed_seconds,
-       rows_with_elapsed = excluded.rows_with_elapsed,
-       total_gap_seconds = excluded.total_gap_seconds,
-       max_gap_seconds = excluded.max_gap_seconds,
-       gap_count = excluded.gap_count,
-       coverage_start = excluded.coverage_start,
-       coverage_end = excluded.coverage_end,
-       gap_windows_json = excluded.gap_windows_json`,
-    [
-      taskId,
-      memberId,
-      date,
-      result,
-      count,
-      timeStats?.avgElapsedSeconds ?? null,
-      timeStats?.minElapsedSeconds ?? null,
-      timeStats?.maxElapsedSeconds ?? null,
-      timeStats?.rowsWithElapsed ?? 0,
-      gapStats?.totalGapSeconds ?? 0,
-      gapStats?.maxGapSeconds ?? 0,
-      gapStats?.gapCount ?? 0,
-      gapStats?.coverageStart ?? null,
-      gapStats?.coverageEnd ?? null,
-      gapStats?.gapWindowsJson ?? null,
-    ],
+    UPSERT_DAY_STAT_SQL,
+    dayStatArgs(taskId, memberId, date, result, count, timeStats, gapStats),
   )
+}
+
+/**
+ * Upsert en batch ATÓMICO (chunks de 500) vía `client.batch()` — NUNCA
+ * `transaction()` (conexión huérfana en libsql, ver supervisor-vacations.ts).
+ * Mantiene el mismo `ON CONFLICT (task_id,member_id,date,result) DO UPDATE`
+ * columna por columna de upsertDayStat (NUNCA DELETE+INSERT): mismo resultado,
+ * 1 roundtrip por chunk en vez de 1 por stat. El orden del array se preserva
+ * (el batch ejecuta secuencial): el "done" agregado pisa al per-result como
+ * en los loops originales.
+ */
+export async function upsertDayStatsBatch(inputs: DayStatInput[]): Promise<void> {
+  if (inputs.length === 0) return
+  const client = await getDb()
+  for (let i = 0; i < inputs.length; i += 500) {
+    const chunk: InStatement[] = inputs
+      .slice(i, i + 500)
+      .map((input) => ({
+        sql: UPSERT_DAY_STAT_SQL,
+        args: dayStatArgs(
+          input.taskId,
+          input.memberId,
+          input.date,
+          input.result,
+          input.count,
+          input.timeStats,
+          input.gapStats,
+        ),
+      }))
+    await client.batch(chunk, "write")
+  }
 }
 
 export async function listStatsInRange(taskId: string, memberIds: string[], startDate: string, endDate: string): Promise<TaskDayStat[]> {

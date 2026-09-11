@@ -13,7 +13,7 @@ import type { Client } from "@libsql/client"
 import { insertMember } from "@/lib/db/repos/members"
 import { insertTask } from "@/lib/db/repos/tasks"
 import { insertSheetRows, listAllSheetRows } from "@/lib/db/repos/task-sheets"
-import { computeIntraTaskGaps, dedupeGapSignals, syncTaskSheet } from "@/lib/services/task-sheets"
+import { computeIntraTaskGaps, dedupeGapSignals, isPerSiteCounting, syncTaskSheet } from "@/lib/services/task-sheets"
 import type { SheetGapSignal } from "@/lib/services/task-sheets"
 import type { TaskSheetRow } from "@/lib/domain"
 import { listStatsAllTime } from "@/lib/db/repos/task-sheets"
@@ -188,5 +188,88 @@ describe("syncTaskSheet — coverageEnd cubre TODA la jornada", () => {
     // no había gaps contados. Ahora debe ser el fin de la última fila.
     assert.equal(done.coverageEnd, `${date} 09:20:00`)
     assert.equal(done.gapCount ?? 0, 0)
+  })
+})
+
+describe("syncTaskSheet — conteo por site SOLO en M6 (isPerSiteCounting)", () => {
+  const date = todayISO()
+
+  function stubSheetCsv(csv: string): void {
+    globalThis.fetch = (async () => new Response(csv, { status: 200 })) as typeof fetch
+  }
+
+  function siteCsv(first: [string, string], second: [string, string]): string {
+    return [
+      "USER,TASK_STATUS,FECHA,FINAL_RESULT,GLOBAL_USER_PRODUCT_ID,SIT_SITE_ID,TIMESTAMP_START,TIMESTAMP_END",
+      `Juan Perez,done,${date},${first[0]},U5068792079,${first[1]},${date} 09:36:23,${date} 09:37:22`,
+      `Juan Perez,done,${date},${second[0]},U5068792079,${second[1]},${date} 09:36:23,${date} 09:37:22`,
+    ].join("\n")
+  }
+
+  it("isPerSiteCounting: solo el título M6 (case/trim-insensitive)", () => {
+    assert.equal(isPerSiteCounting({ title: "M6" }), true)
+    assert.equal(isPerSiteCounting({ title: " m6 " }), true)
+    for (const title of ["1688", "PV", "Catalog", "M60", "M 6", ""]) {
+      assert.equal(isPerSiteCounting({ title }), false, title || "(vacío)")
+    }
+  })
+
+  it("M6: mismo producto MLB soft + MLM soft (mismos timestamps) → cuenta 2", async () => {
+    await seedUser("user-m6", "m6", "M6")
+    const member = await insertMember("user-m6", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const task = await insertTask("user-m6", { title: "M6", sheetUrl: "https://docs.google.com/spreadsheets/d/m6-persite-1/edit?gid=0" })
+    stubSheetCsv(siteCsv(["soft_match", "MLB"], ["soft_match", "MLM"]))
+
+    const summary = await syncTaskSheet(task.id)
+
+    assert.equal(summary.countedRows, 2)
+    const rows = await listAllSheetRows(task.id)
+    assert.equal(rows.length, 2)
+    const stats = await listStatsAllTime(task.id, [member.id])
+    assert.equal(stats.find((s) => s.result === "soft_match" && s.date === date)?.count, 2)
+    const done = stats.find((s) => s.result === "done" && s.date === date)
+    assert.ok(done, "debe existir el stat done")
+    assert.equal(done.count, 2)
+    // Mismos timestamps → 0 baches nuevos (la ventana duplicada no duplica señales).
+    assert.equal(done.gapCount ?? 0, 0)
+  })
+
+  it("M6: resultados mixtos por site (not_found MLB + soft MLM) → cuenta 2", async () => {
+    await seedUser("user-m6", "m6", "M6")
+    await insertMember("user-m6", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const task = await insertTask("user-m6", { title: "M6", sheetUrl: "https://docs.google.com/spreadsheets/d/m6-persite-2/edit?gid=0" })
+    stubSheetCsv(siteCsv(["not_found", "MLB"], ["soft_match", "MLM"]))
+
+    const summary = await syncTaskSheet(task.id)
+
+    assert.equal(summary.countedRows, 2)
+    assert.equal(summary.byResult.not_found, 1)
+    assert.equal(summary.byResult.soft_match, 1)
+  })
+
+  it("M6: omitted en un site no cuenta ni bloquea al otro (en ningún orden)", async () => {
+    await seedUser("user-m6", "m6", "M6")
+    await insertMember("user-m6", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const hardFirst = await insertTask("user-m6", { title: "M6", sheetUrl: "https://docs.google.com/spreadsheets/d/m6-persite-3/edit?gid=0" })
+    stubSheetCsv(siteCsv(["hard_match", "MLB"], ["Omitted_Hard_Match", "MLM"]))
+    assert.equal((await syncTaskSheet(hardFirst.id)).countedRows, 1)
+
+    const omittedFirst = await insertTask("user-m6", { title: "M6", sheetUrl: "https://docs.google.com/spreadsheets/d/m6-persite-4/edit?gid=0" })
+    stubSheetCsv(siteCsv(["Omitted_Hard_Match", "MLB"], ["hard_match", "MLM"]))
+    const summary = await syncTaskSheet(omittedFirst.id)
+    assert.equal(summary.countedRows, 1)
+    assert.equal((await listAllSheetRows(omittedFirst.id)).length, 1)
+  })
+
+  it("control: otra tarea con el MISMO csv cuenta 1 (byte-idéntico a antes)", async () => {
+    await seedUser("user-m6", "m6", "M6")
+    await insertMember("user-m6", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const task = await insertTask("user-m6", { title: "1688", sheetUrl: "https://docs.google.com/spreadsheets/d/m6-persite-ctrl/edit?gid=0" })
+    stubSheetCsv(siteCsv(["soft_match", "MLB"], ["soft_match", "MLM"]))
+
+    const summary = await syncTaskSheet(task.id)
+
+    assert.equal(summary.countedRows, 1)
+    assert.equal((await listAllSheetRows(task.id)).length, 1)
   })
 })

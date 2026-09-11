@@ -14,6 +14,9 @@
  *   not_found / other. "Omitted_Hard_Match" NO cuenta: es un duplicado del
  *   mismo producto en otro site que la plataforma saltó porque el primero ya
  *   dio hard match (el hard match se cuenta una sola vez, en la fila real).
+ *   Excepción M6 (isPerSiteCounting, título "M6"): cada site del mismo
+ *   producto cuenta independiente; omitted sigue sin contar pero no bloquea
+ *   al otro site.
  * - Modos con mapa por tarea: clásico (1 resultado + gate de estado),
  *   multi-site independiente (N resultados, cada columna cuenta aparte, sin
  *   gate) y COMBINAR (combineResults: cada fila cuenta UNA vez con el valor
@@ -58,7 +61,7 @@ import {
   replaceTaskSheetMembers,
   setTaskGoalStatus as setTaskGoalStatusRepo,
   updateTaskGoal as updateTaskGoalRepo,
-  upsertDayStat,
+  upsertDayStatsBatch,
   upsertTaskDayFirstRow,
   upsertTaskSheetMember,
 } from "@/lib/db/repos/task-sheets"
@@ -273,6 +276,27 @@ export const STATUS_ALIASES = ["TASK_STATUS", "STATUS"] as const
  * copia contaría un bache. Solo se usa si la columna existe en el CSV.
  */
 export const PRODUCT_ID_ALIASES = ["GLOBAL_USER_PRODUCT_ID", "PRODUCT_ID", "USER_PRODUCT_ID"] as const
+/**
+ * Columna de site del origen (M6: MLB/MLM). Solo la usa el gate per-site de
+ * M6 (isPerSiteCounting): en el resto de las tareas se lee pero no integra
+ * ninguna clave (comportamiento byte-idéntico).
+ */
+export const SITE_ALIASES = ["SIT_SITE_ID"] as const
+/**
+ * Conteo por site SOLO para M6 ("solo se trabaja con un solo id" POR SITE).
+ *
+ * M6 exporta UNA fila física por site del mismo producto (mismo
+ * GLOBAL_USER_PRODUCT_ID, mismos timestamps — ej. U5068792079 MLB soft +
+ * MLM soft): con la clave global (member|date|productId) la 2da fila se
+ * descartaba y cada producto contaba 1. El negocio quiere que en M6 cada
+ * site cuente (not_found MLB + soft MLM = 2). Se reconoce por TÍTULO ("M6":
+ * la planilla de ecardoso con sheet MLB/MLM, sin mapa de columnas) — el id
+ * es un UUID por ambiente y el título es el identificador estable.
+ * Resto de tareas: false → clave y conteo byte-idénticos.
+ */
+export function isPerSiteCounting(task: { title: string }): boolean {
+  return task.title.trim().toLowerCase() === "m6"
+}
 export const RESULT_ALIASES = ["FINAL_RESULT", "DECISION"] as const
 export const TIMESTAMP_START_ALIASES = ["TIMESTAMP_START", "TIMESTAMP_INIT"] as const
 export const TIMESTAMP_END_ALIASES = ["TIMESTAMP_END", "TIMESTAMP_FINISH"] as const
@@ -1213,8 +1237,13 @@ export async function syncTaskSheet(
      * Vive a nivel de REGISTRO (no de fila insertada) porque Price
      * Validation genera N resultados del MISMO producto desde UNA fila —
      * esos N sí cuentan.
+     *
+     * EXCEPCIÓN M6 (isPerSiteCounting): la clave suma el site (SIT_SITE_ID)
+     * → member|date|productId|site. Cada site del mismo producto cuenta
+     * independiente (omitted no cuenta pero tampoco bloquea al otro site).
      */
     const seenProducts = new Set<string>()
+    const perSiteCounting = isPerSiteCounting(task)
     /** Primer valor crudo de fecha inválida (para el diagnóstico). */
     let invalidDateExample: string | undefined
 
@@ -1334,10 +1363,14 @@ export async function syncTaskSheet(
       // Duplicado del origen: el MISMO producto ya procesado en esta corrida
       // (misma persona, misma fecha) → se ignora el segundo registro. El
       // dedupe por contenido de insertSheetRows es una red aparte; este gate
-      // es el que cumple "solo se trabaja con un solo id".
+      // es el que cumple "solo se trabaja con un solo id". En M6
+      // (isPerSiteCounting) la clave suma el site: mismo producto en otro
+      // site SÍ cuenta.
       const productId = cellFromMap(lower, ...PRODUCT_ID_ALIASES) || null
       if (productId) {
-        const productKey = `${memberId}|${date}|${productId}`
+        const productKey = perSiteCounting
+          ? `${memberId}|${date}|${productId}|${cellFromMap(lower, ...SITE_ALIASES)}`
+          : `${memberId}|${date}|${productId}`
         if (seenProducts.has(productKey)) {
           skipReasons.productDup += 1
           continue
@@ -1643,10 +1676,22 @@ export async function syncTaskSheet(
         dateTotals.set(dateKey, (dateTotals.get(dateKey) ?? 0) + count)
       }
 
+      // Upsert per-result + agregado "done" en UN batch (mismo orden que los
+      // 2 loops originales: per-result primero, "done" después pisa — mismo
+      // resultado, 1 roundtrip por chunk de 500 en vez de 1 por stat).
       // Upsert per-result stats (desde la BD acumulada de las fechas tocadas).
+      const dayStatInputs: Array<{
+        taskId: string
+        memberId: string
+        date: string
+        result: string
+        count: number
+        timeStats?: { avgElapsedSeconds: number | null; minElapsedSeconds: number | null; maxElapsedSeconds: number | null; rowsWithElapsed: number }
+        gapStats?: { totalGapSeconds: number; maxGapSeconds: number; gapCount: number; coverageStart: string | null; coverageEnd: string | null; gapWindowsJson?: string | null }
+      }> = []
       for (const [key, count] of dbCounts) {
         const [memberId, date, result] = key.split("|")
-        await upsertDayStat(taskId, memberId, date, result as SheetResult, count, timeStats(dbElapsed.get(key)))
+        dayStatInputs.push({ taskId, memberId, date, result, count, timeStats: timeStats(dbElapsed.get(key)) })
       }
 
       // Upsert aggregate "done" rows (so UI tabs and goals see real totals).
@@ -1655,14 +1700,14 @@ export async function syncTaskSheet(
         const doneKey = keyOf(memberId, date, "done")
         const gapKey = `${memberId}|${date}`
         const gap = gapByKey.get(gapKey)
-        await upsertDayStat(
+        dayStatInputs.push({
           taskId,
           memberId,
           date,
-          "done",
-          total,
-          timeStats(dbElapsed.get(doneKey)),
-          gap
+          result: "done",
+          count: total,
+          timeStats: timeStats(dbElapsed.get(doneKey)),
+          gapStats: gap
             ? {
                 totalGapSeconds: gap.totalGapSeconds,
                 maxGapSeconds: gap.maxGapSeconds,
@@ -1672,8 +1717,9 @@ export async function syncTaskSheet(
                 gapWindowsJson: JSON.stringify(gap.gaps),
               }
             : undefined,
-        )
+        })
       }
+      await upsertDayStatsBatch(dayStatInputs)
 
       // (No hay zero-out: los stats son acumulados e inmutables — nunca se
       // borran buckets porque reflejan lo visto, no lo que la hoja muestra.)

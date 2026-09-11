@@ -27,7 +27,6 @@
  */
 import { query } from "@/lib/db/query"
 import {
-  getInitiative,
   listInitiatives,
   upsertDeliveriesBatch,
   upsertInitiative,
@@ -240,10 +239,12 @@ export async function syncInitiativeDeliveries(
   // vuelve a leer el histórico y los mismos event_id siguen deduplicados.
   for (const row of fresh) seen.add(row.event_id)
 
-  const initiative = await getInitiative(normalized)
+  // El nombre viene de la fila ya traída (upsertInitiative persistió
+  // first.initiative_name): evita 1 read extra por sync. Equivalente cuando
+  // rows non-empty; con rows vacío cae a normalized (sin catálogo leído).
   return {
     schemaId: normalized,
-    name: initiative?.name ?? rows[0]?.initiative_name ?? normalized,
+    name: rows[0]?.initiative_name ?? normalized,
     fetched: rows.length,
     upserted: fresh.length,
     skipped,

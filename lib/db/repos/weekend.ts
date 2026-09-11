@@ -403,6 +403,15 @@ export async function deleteManualCandidate(celula: string, personId: string): P
   await mutate("DELETE FROM weekend_manual_candidates WHERE celula = ? AND person_id = ?", [celula, personId])
 }
 
+/**
+ * Borra TODOS los candidatos manuales (todas las células). Lo usa el ciclo de
+ * vida semanal de /guardias al terminar el finde: los candidatos viejos se
+ * descartan para esperar los de la próxima encuesta. Idempotente.
+ */
+export async function deleteAllManualCandidates(): Promise<void> {
+  await mutate("DELETE FROM weekend_manual_candidates")
+}
+
 export async function listManualCandidates(
   celula?: string,
 ): Promise<Array<{ id: string; celula: string; personId: string; choice: WeekendDayChoice }>> {

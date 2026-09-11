@@ -7,8 +7,6 @@
  */
 import { revalidatePath } from "next/cache"
 
-import { requireAuth } from "@/lib/auth-guard"
-import { getUserById } from "@/lib/db/repos/users"
 import { mutate } from "@/lib/db/query"
 import { upsertSlackPersonLink, deleteSlackPersonLink } from "@/lib/db/repos/slack-person-links"
 import {
@@ -29,18 +27,9 @@ import {
 } from "@/lib/db/repos/weekend"
 import { buildWeekendPollText } from "@/lib/services/slack-weekend-poll"
 import type { WeekendDayChoice } from "@/lib/db/schema"
+import { requireGuardiasUser } from "./guardias-auth"
 
 export type GuardiasActionResult = { ok: boolean; error?: string; disabled?: boolean }
-
-/** Supervisor o PM; cualquier otro rol no toca guardias. */
-async function requireGuardiasUser(): Promise<string> {
-  const userId = await requireAuth()
-  const user = await getUserById(userId)
-  if (!user || (user.role !== "supervisor" && user.role !== "pm")) {
-    throw new Error("No autorizado")
-  }
-  return userId
-}
 
 function toError(error: unknown): GuardiasActionResult {
   return { ok: false, error: error instanceof Error ? error.message : "Error inesperado" }

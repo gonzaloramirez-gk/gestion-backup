@@ -5,6 +5,61 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Feature: guardias-board-autoritativo-fase1 (2026-09-11)
+
+**Qué resuelve**: el sync del tablero de `/guardias` dejó de ser P2P por ops cliente-a-cliente (LWW por celda con índices calculados localmente), que en concurrencia producía celdas pisadas, la misma persona en dos celdas y clientes desincronizados sin recuperación. Ahora el servidor es la única autoridad y el cliente converge por polling de revisión. Fase 1: solo el core (estado + reglas + revisión + lectura); el filtro por célula y el resto de la UX quedan para Fase 2.
+
+**Qué se implementó**:
+1. **Migración 067** (`weekend_board_state(id TEXT PK, payload TEXT, revision INTEGER, updated_at TEXT)`): una fila por tablero. `payload` = `{rows: Array<{sab,dom}>, onDuty: string[]}` (claves `p:personId` / `fecha|clave`). Aditiva: no toca `weekend_drafts` / `weekend_assignments`.
+2. **Core puro** (`lib/actions/guardias-board-core.ts`): `applyGuardiasOp(payload, op, isSupervisor)` con `place`/`remove`/`toggle-onduty`; move si la persona ya está en el día, primer-que-llega-gana en celda ocupada, clamp de índice, dedupe por día y `packRows` (partición estable: usuarios arriba, supervisores abajo). `parseBoardOp` estricto con errores en español.
+3. **Repo CAS** (`lib/db/repos/weekend-board.ts`): `getBoardState` (crea con seed del cliente o vacío 20 filas) y `applyBoardMutation(mutator)` con `UPDATE ... WHERE revision = ?` y retry hasta 8; sin `transaction()` (conexión huérfana libsql), statements autocommit + retry BUSY.
+4. **Actions** (`lib/actions/guardias-board.ts` + `guardias-auth.ts`): `getGuardiasBoardStateAction(seed?)`, `getGuardiasBoardRevisionAction()` (chequeo barato) y `applyGuardiasBoardOpAction(op)`; guard supervisor/PM compartido con `guardias.ts`.
+5. **Cliente** (`guardias-board.tsx` + `use-guardias-realtime.ts`): el hook realtime quedó SOLO cursor + presencia (se eliminaron `client-op`, `client-op-batch`, `client-saved`, `client-dragging` y todo el ghost/espejo remoto). Cada mutación aplica optimista con el MISMO core y llama al action; el resultado autoritativo reemplaza el estado. Polling de revisión ~2s (visible + /guardias) que adopta el payload cuando cambia la revisión. Guardar/borrador/export/día-guard/lista RRHH intactos.
+6. **Tests**: core (FWW, move, remove, toggle, unicidad, zona de supervisores, clamp, parser en español) y repo (creación idempotente, revisión monótona, CAS concurrente).
+
+### Reglas de negocio
+
+- **Servidor autoritativo**: el cliente nunca pisa el estado por su cuenta; toda mutación pasa por el action con CAS por `revision`. Revisión monótona.
+- **Primer-que-llega-gana**: `place` sobre una celda ocupada por otra persona NO se aplica (`changed:false`) y no consume revisión.
+- **MOVE sin duplicados**: `place` de alguien ya presente en el día primero libera su celda; `normalizeBoardPayload` dedupe la misma persona por día.
+- **Zona de supervisores**: `packRows` garantiza que ningún no-supervisor quede debajo de la primera fila con supervisor; la clasificación llega por parámetro (`isSupervisor`), nunca desde el core.
+- **Socket = solo cursor/presencia**: sin envs de Soketi el tablero sigue sincronizado por polling (modo básico, sin cursor).
+- **Day-guard y Guardar intactos**: las asignaciones reales siguen escribiéndose solo con Guardar; el formato de `weekend_drafts`/`weekend_assignments` no cambia.
+
+### Pendientes conocidos
+
+- **Tablero global sin clave de finde**: `weekend_board_state` es una fila única (`id='guardias'`); no rota al cambiar de finde. Fase 2 puede usar `id = weekendKey` o un reset explícito.
+- **Swap multi-op no atómico**: el reorden entre celdas ocupadas se manda como secuencia (`remove` + `place` + `place`); cada op tiene CAS propio. Fase 2 puede definir una op `swap` atómica.
+- **Day-guard solo en cliente**: el server no rechaza un `place` en un día no habilitado por la encuesta (el cliente sí valida antes de emitir).
+
+---
+
+## Feature: guardias-ciclo-vida-semanal (2026-09-11)
+
+**Qué resuelve**: el tablero de `/guardias` era una fila única (`weekend_board_state`, migración 067) que nunca rotaba: el armado del finde viejo seguía visible al finde siguiente y los candidatos manuales se acumulaban. Ahora el tablero tiene scope por finde y, cuando el finde terminó, la vista queda vacía (sin armado ni candidatos) hasta la encuesta próxima.
+
+**Qué se implementó**:
+1. **Migración 068** (`weekend_board_state.weekend_key` / `cleaned_weekend_key`, TEXT nullable): `weekend_key` = `sábado|domingo` (ISO) del finde vigente; `cleaned_weekend_key` = último finde ya limpiado (guard de idempotencia). Aditiva; no toca `weekend_assignments` ni `weekend_drafts`.
+2. **Core puro** (`lib/actions/guardias-board-core.ts`): `weekendKeyOf`, `isValidWeekendKey` y `isWeekendOver(hoy, domingo)` (true solo si hoy > domingo; fechas inválidas → false).
+3. **Repo** (`lib/db/repos/weekend-board.ts`): `ensureWeekendLifecycle({weekendKey, weekendOver})` con CAS + retry. Reset de payload por cambio de finde; adopción de una fila sin `weekend_key` (pre-068) SIN resetear para no perder el armado en curso; limpieza del finde terminado una sola vez. `getBoardLifecycle` expone los metadatos para tests. `lib/db/repos/weekend.ts`: `deleteAllManualCandidates()`.
+4. **Página** (`app/guardias/page.tsx`): `weekendOver = isWeekendOver(todayISO(), sundayDate)`; `ensureWeekendLifecycle` corre en el primer read, ANTES de leer candidatos manuales; con el finde terminado se pasan candidatos/armado/borrador vacíos al board.
+5. **Board** (`guardias-board.tsx`): prop `weekendOver`; muestra "El fin de semana terminó. Esperando los candidatos del próximo finde.", oculta toolbar/armado/pool y el bloque de candidatos manuales, pero mantiene accesible la configuración de canales.
+6. **Tests**: helpers de finde (core), adopción/reset por cambio de finde, borrado idempotente de manuales, `weekendOver` no toca `weekend_assignments`.
+
+### Reglas de negocio
+
+- **El finde termina el lunes**: desde `todayISO() > sundayDate` el tablero queda vacío y se borran TODOS los candidatos manuales (nunca las asignaciones reales).
+- **Limpieza UNA vez por finde**: se corre en el primer read de la página (no en un job del worker VPS) y se apoya en `cleaned_weekend_key`; correrla N veces es seguro e idempotente.
+- **Scope por finde**: un payload con `weekend_key` distinto al efectivo se resetea (mismas `LINEUP_SLOTS` filas nulas); un `weekend_key` NULL se adopta sin resetear.
+- **`weekend_assignments` intocable**: es la fuente de "quién trabajó el finde pasado" para los colores de sugerencia.
+
+### Pendientes conocidos
+
+- El ciclo de vida corre en el read de la página: un tablero abierto de forma continua cruzando el fin de semana se actualiza al refrescar (comportamiento esperado, igual que la regla de fecha de la vista).
+- `getGuardiasBoardStateAction` no recibe el `weekend_key`: la página es quien garantiza el scope antes de renderizar el board.
+
+---
+
 ## Feature: justificacion-baches-anuladas-dialogo (2026-09-10)
 
 **Qué resuelve**: al anular una justificación, el motivo desaparecía del `BachePersonDialog` donde se anuló (solo quedaba en `/pm/actividad`). Ahora cada ventana muestra debajo su trazo de anuladas.

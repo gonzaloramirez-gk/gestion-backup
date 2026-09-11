@@ -16,6 +16,8 @@ import {
 } from "@/lib/db/repos/weekend"
 import { todayISO, addDays } from "@/lib/domain/date"
 import { normalizePersonName } from "@/lib/domain/person"
+import { ensureWeekendLifecycle } from "@/lib/db/repos/weekend-board"
+import { isWeekendOver, weekendKeyOf } from "@/lib/actions/guardias-board-core"
 import { redirect } from "next/navigation"
 
 export const metadata = {
@@ -58,13 +60,12 @@ export default async function GuardiasPage({
   // Wave 1 — lecturas independientes entre sí (usuario, catálogos y roster).
   // Un único viaje en paralelo en vez de awaits seriales: menos latencia por
   // render y menos tiempo de instancia (Provisioned Memory) en cada refresh.
-  const [user, channels, allCelulaNames, syncStatus, manualRows, supervisorsRaw, allMembers] =
+  const [user, channels, allCelulaNames, syncStatus, supervisorsRaw, allMembers] =
     await Promise.all([
       getUserById(userId),
       listWeekendChannels(),
       listAllWeekendCelulas(),
       getWeekendSyncStatus(),
-      listManualCandidates(),
       // Best-effort: sin supervisores el tablero sigue con encuesta + manuales.
       listUsersByRole("supervisor").catch(() => []),
       listMembersGlobalWithPerson(),
@@ -118,14 +119,22 @@ export default async function GuardiasPage({
   const saturdayDate = pollSaturday ?? params.sab ?? defaultSaturday
   const sundayDate = pollSunday ?? params.dom ?? addDays(defaultSaturday, 1)
   // Wave 3 — todo lo que depende de las fechas efectivas, en paralelo.
-  const weekendKey = `${saturdayDate}|${sundayDate}`
+  const weekendKey = weekendKeyOf(saturdayDate, sundayDate)
+  const weekendOver = isWeekendOver(today, sundayDate)
+  // Ciclo de vida semanal (migración 068): corre en el primer read de la
+  // página, ANTES de leer los candidatos manuales y de renderizar el tablero.
+  // Resetea el tablero al cambiar de finde y, cuando el finde terminó
+  // (hoy > domingo), borra TODOS los candidatos manuales una sola vez por finde.
+  // Idempotente; nunca toca `weekend_assignments`.
+  await ensureWeekendLifecycle({ weekendKey, weekendOver })
   const rangeStart = saturdayDate < sundayDate ? saturdayDate : sundayDate
   const rangeEnd = saturdayDate < sundayDate ? sundayDate : saturdayDate
-  const [workedLastWeekend, assignments, draftRow] =
+  const [workedLastWeekend, assignments, draftRow, manualRows] =
     await Promise.all([
       getWorkedLastWeekend(saturdayDate),
       getWeekendAssignmentsInRange(rangeStart, rangeEnd),
       getWeekendDraft(weekendKey),
+      listManualCandidates(),
     ])
 
   const candidates: GuardiasCandidate[] = []
@@ -453,9 +462,13 @@ export default async function GuardiasPage({
                 }
               : null
           }
-          candidates={candidates}
-          initialAssignments={initialAssignments}
-          initialOnDuty={initialOnDuty}
+          candidates={weekendOver ? [] : candidates}
+          initialAssignments={
+            weekendOver ? { saturday: [], sunday: [] } : initialAssignments
+          }
+          initialOnDuty={
+            weekendOver ? { saturday: [], sunday: [] } : initialOnDuty
+          }
           linkTargets={linkTargets}
           viewer={{ id: user.id, name: user.username }}
           scanSummary={(() => {
@@ -485,11 +498,12 @@ export default async function GuardiasPage({
           syncPending={syncStatus.pending}
           dates={{ saturday: saturdayDate, sunday: sundayDate }}
           hasPoll={latest !== null}
-          manualPersonIds={manualPersonIds}
+          manualPersonIds={weekendOver ? [] : manualPersonIds}
           manualCelulaByPerson={manualCelulaByPerson}
           celulaByPerson={celulaByPerson}
           emailByPerson={emailByPerson}
-          initialDraft={initialDraft}
+          initialDraft={weekendOver ? null : initialDraft}
+          weekendOver={weekendOver}
         />
       )}
       </div>

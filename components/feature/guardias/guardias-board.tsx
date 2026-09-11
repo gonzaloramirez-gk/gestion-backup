@@ -67,7 +67,7 @@
  */
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { createPortal } from "react-dom";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   DndContext,
   DragOverlay,
@@ -80,7 +80,6 @@ import {
   useDraggable,
   useDroppable,
   type DragEndEvent,
-  type DragOverEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
 import {
@@ -137,28 +136,33 @@ import {
   clearWeekendDraftAction,
 } from "@/lib/actions/guardias";
 import {
+  applyGuardiasBoardOpAction,
+  getGuardiasBoardRevisionAction,
+  getGuardiasBoardStateAction,
+} from "@/lib/actions/guardias-board";
+import {
+  applyGuardiasOps,
+  normalizeBoardPayload,
+  type BoardOp,
+  type BoardPayload,
+} from "@/lib/actions/guardias-board-core";
+import {
   useGuardiasRealtime,
-  realtimeColorForId,
   realtimeCursorColorForId,
   realtimeDisplayName,
-  type SavedBaseline,
 } from "./use-guardias-realtime";
 import {
   cellsToRows,
-  cellIdFor,
-  compareVersion,
-  dateForCellId,
   gridSig,
   packKeysToRows,
-  parseCellId,
   snapshotDutyToMap,
   snapshotRowsToCells,
   LINEUP_SLOTS,
   type CellState,
   type CellVersion,
-  type GuardOp,
   type LineupRow,
   type OnDutyState,
+  type SavedBaseline,
 } from "./guardias-shared";
 
 export type GuardiasCandidate = {
@@ -227,6 +231,10 @@ export type GuardiasBoardProps = {
   emailByPerson?: Record<string, string>;
   /** Borrador persistido más nuevo (si hay): se ofrece con insignia. */
   initialDraft?: WeekendDraftSnapshot | null;
+  /** true = el finde efectivo ya terminó (hoy > domingo): la vista muestra el
+   *  estado "el finde terminó", sin armado ni candidatos. La configuración de
+   *  canales sigue accesible. */
+  weekendOver?: boolean;
 };
 
 const MANUAL_CHOICES = [
@@ -678,7 +686,6 @@ function PoolChip({
   personId,
   workedLastWeekend,
   locked,
-  remoteOrigin,
   conflict,
   alreadyAssigned,
 }: {
@@ -687,8 +694,6 @@ function PoolChip({
   personId: string | null;
   workedLastWeekend: boolean;
   locked: boolean;
-  /** El par está arrastrando desde esta ficha (espejo remoto): silueta dashed sin colapso. */
-  remoteOrigin?: boolean;
   /** Reaccionó con más de un emoji de día: revisar antes de asignar. */
   conflict?: boolean;
   /** Ya trabaja alguno de los días de guardia: tinte verde sutil (no bloquea). */
@@ -726,8 +731,6 @@ function PoolChip({
         locked ? "cursor-not-allowed opacity-55" : "hover:bg-muted/50",
         alreadyAssigned &&
           "bg-emerald-500/10 text-emerald-700 ring-1 ring-emerald-500/40 dark:text-emerald-300",
-        remoteOrigin &&
-          "bg-muted/30 text-muted-foreground outline-1 outline-dashed outline-zinc-400/70",
       )}
     >
       <button
@@ -795,30 +798,19 @@ function PoolChip({
  *  extrapola el último vector para no congelar. Tras 4s sin señal el hook
  *  marca `fading` y acá se hace fade-out (nunca corte seco).
  *  Minimalista: solo la flecha, con el color fuerte del usuario y borde
- *  blanco (sin nombre ni pastilla).
- *  El ghost de arrastre ajeno vive DENTRO del cursor (hijo absoluto con
- *  offset 12,16): hereda la posición suavizada por rAF vía mutación directa
- *  del DOM, sin re-renders de React ni transición CSS que pelee con el rAF.
- *  El payload `client-dragging` (~80ms) solo aporta datos (nombre/validez);
- *  la POSICIÓN visual sale siempre del cursor suavizado del par. */
+ *  blanco (sin nombre ni pastilla). */
 function SmoothRemoteCursor({
   xPct,
   yPct,
   accent,
   updatedAt,
   fading,
-  ghostName,
-  ghostInvalid,
 }: {
   xPct: number;
   yPct: number;
   accent: string;
   updatedAt: number;
   fading: boolean;
-  /** Nombre del candidato arrastrado por este par (ghost anclado al cursor). */
-  ghostName?: string | null;
-  /** El ghost cae en día no permitido (borde fiel en rojo). */
-  ghostInvalid?: boolean;
 }) {
   const nodeRef = useRef<HTMLSpanElement | null>(null);
   const targetRef = useRef({ x: xPct, y: yPct });
@@ -906,20 +898,6 @@ function SmoothRemoteCursor({
           strokeLinejoin="round"
         />
       </svg>
-      {ghostName ? (
-        <span className="absolute top-4 left-3 block max-w-56">
-          <span
-            className={cn(
-              "flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border bg-background px-4 py-2 text-[15px] leading-5 text-foreground shadow-md dark:border-zinc-800",
-              ghostInvalid === true
-                ? "border-destructive/60 text-destructive"
-                : "border-zinc-200",
-            )}
-          >
-            <span className="min-w-0 flex-1 truncate">{ghostName}</span>
-          </span>
-        </span>
-      ) : null}
     </span>
   );
 }
@@ -938,10 +916,6 @@ function AssignedRow({
   isOnDuty,
   onToggleOnDuty,
   onRemove,
-  pulsing,
-  remoteOver,
-  remoteInvalid,
-  remoteOrigin,
   conflict,
 }: {
   id: string;
@@ -953,14 +927,6 @@ function AssignedRow({
   isOnDuty?: boolean;
   onToggleOnDuty?: () => void;
   onRemove: () => void;
-  /** Resaltado breve del fantasma de arrastre ajeno (pulso esmeralda 1s). */
-  pulsing?: boolean;
-  /** El par tiene su ghost sobre esta celda (espejo de arrastre ajeno). */
-  remoteOver?: boolean;
-  /** El ghost remoto cae en día no permitido (espejo inválido). */
-  remoteInvalid?: boolean;
-  /** El par está arrastrando DESDE esta celda (origen remoto): silueta dashed. */
-  remoteOrigin?: boolean;
   /** Reaccionó con más de un emoji de día: revisar antes de confirmar. */
   conflict?: boolean;
 }) {
@@ -1008,12 +974,6 @@ function AssignedRow({
         "flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-background px-4 py-2 text-[15px] leading-5 shadow-[0_1px_2px_rgb(0_0_0/0.06),0_8px_20px_-10px_rgb(0_0_0/0.18)] transition-colors",
         isOnDuty && "bg-sky-100 hover:bg-sky-200/70 dark:bg-sky-950/50",
         locked ? "opacity-55" : !isOnDuty && "hover:bg-muted/50",
-        pulsing && "animate-pulse ring-2 ring-emerald-400/80",
-        remoteOver && !remoteInvalid && "ring-2 ring-zinc-400/70",
-        remoteOver && remoteInvalid && "ring-2 ring-destructive/70",
-        remoteOrigin &&
-          !remoteOver &&
-          "bg-muted/30 text-muted-foreground outline-1 outline-dashed outline-zinc-400/70",
       )}
     >
       <button
@@ -1132,23 +1092,15 @@ function EmptyCell({
   dropId,
   highlight,
   invalid,
-  remoteOver,
-  remoteInvalid,
 }: {
   dropId: string;
   highlight: boolean;
   /** Día no permitido para el arrastre actual (sin highlight válido). */
   invalid?: boolean;
-  /** El par tiene su ghost sobre esta celda (espejo de arrastre ajeno). */
-  remoteOver?: boolean;
-  /** El ghost remoto cae en día no permitido. */
-  remoteInvalid?: boolean;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: dropId });
   const showValid = highlight || (isOver && !invalid);
-  const showLocalInvalid = isOver && invalid === true;
-  const showRemoteInvalid = remoteOver === true && remoteInvalid === true;
-  const showRemote = remoteOver === true && !showRemoteInvalid;
+  const showInvalid = isOver && invalid === true;
   return (
     <div
       ref={setNodeRef}
@@ -1156,18 +1108,16 @@ function EmptyCell({
         "flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-muted/40 px-4 py-2 text-sm shadow-[0_1px_2px_rgb(0_0_0/0.05),0_8px_20px_-12px_rgb(0_0_0/0.15)] transition-colors",
         showValid
           ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-          : showLocalInvalid || showRemoteInvalid
+          : showInvalid
             ? "bg-destructive/10 text-destructive ring-1 ring-destructive/40"
-            : showRemote
-              ? "bg-zinc-500/10 text-foreground ring-1 ring-zinc-400/60"
-              : "text-muted-foreground",
+            : "text-muted-foreground",
       )}
     >
       <GripVertical aria-hidden className="size-4 shrink-0 opacity-40" />
       <span className="min-w-0 flex-1 truncate font-medium">
         {showValid
           ? "Soltá acá"
-          : showLocalInvalid || showRemoteInvalid
+          : showInvalid
             ? "No disponible"
             : "Sin asignar"}
       </span>
@@ -1194,10 +1144,6 @@ function WeekendGrid({
   onRemoveCell,
   isOnDuty,
   onToggleOnDuty,
-  pulseCells,
-  remoteOverId,
-  remoteOverInvalid,
-  remoteOriginSlotId,
 }: {
   saturdayDate: string;
   sundayDate: string;
@@ -1215,14 +1161,6 @@ function WeekendGrid({
   onRemoveCell: (date: string, key: string) => void;
   isOnDuty: (date: string, key: string) => boolean;
   onToggleOnDuty: (date: string, key: string) => void;
-  /** Celdas convergentes con pulso remoto (`sab:<índice>` / `dom:<índice>`, se limpia en 1s). */
-  pulseCells?: Set<string>;
-  /** Id del droppable donde el par tiene su ghost (espejo de arrastre ajeno). */
-  remoteOverId?: string | null;
-  /** El ghost remoto cae en día no permitido (espejo inválido). */
-  remoteOverInvalid?: boolean;
-  /** Slot del que el par está arrastrando (`slot:<fecha>:<clave>`, origen remoto). */
-  remoteOriginSlotId?: string | null;
 }) {
   const sabCount = rows.filter((entry) => entry.row.sab !== null).length;
   const domCount = rows.filter((entry) => entry.row.dom !== null).length;
@@ -1265,12 +1203,9 @@ function WeekendGrid({
     rowIndex: number,
     highlight: "idle" | "valid" | "invalid",
   ) {
-    const dayPrefix = date === saturdayDate ? "sab" : "dom";
-    const sharedCellId = `${dayPrefix}:${rowIndex}`;
     if (key) {
       const candidate = candidatesById.get(key);
       const slotId = slotDragId(date, key);
-      const isRemoteOver = remoteOverId === slotId;
       return (
         <AssignedRow
           id={slotId}
@@ -1282,25 +1217,16 @@ function WeekendGrid({
           isOnDuty={isOnDuty(date, key)}
           onToggleOnDuty={() => onToggleOnDuty(date, key)}
           onRemove={() => onRemoveCell(date, key)}
-          pulsing={pulseCells?.has(sharedCellId) === true}
-          remoteOver={isRemoteOver}
-          remoteInvalid={isRemoteOver && remoteOverInvalid === true}
-          remoteOrigin={remoteOriginSlotId === slotId}
           conflict={candidate?.conflict ?? false}
         />
       );
     }
     const cellId = cellDropId(date, rowIndex);
-    const isCellRemoteOver = remoteOverId === cellId;
     return (
       <EmptyCell
         dropId={cellId}
-        highlight={
-          highlight === "valid" || pulseCells?.has(sharedCellId) === true
-        }
+        highlight={highlight === "valid"}
         invalid={highlight === "invalid"}
-        remoteOver={isCellRemoteOver}
-        remoteInvalid={isCellRemoteOver && remoteOverInvalid === true}
       />
     );
   }
@@ -1367,26 +1293,16 @@ function WeekendGrid({
                   ? "font-medium text-emerald-700 dark:text-emerald-300"
                   : isSabFooterOver && highlightSab === "invalid"
                     ? "font-medium text-destructive"
-                    : remoteOverId === columnDropId(saturdayDate) &&
-                        remoteOverInvalid === true
-                      ? "font-medium text-destructive"
-                      : remoteOverId === columnDropId(saturdayDate)
-                        ? "font-medium text-zinc-500 dark:text-zinc-400"
-                        : "text-muted-foreground",
+                    : "text-muted-foreground",
               )}
             >
               {isSabFooterOver && highlightSab === "invalid"
                 ? "No disponible"
                 : isSabFooterOver
                   ? "Soltá para agregar fila"
-                  : remoteOverId === columnDropId(saturdayDate) &&
-                      remoteOverInvalid === true
-                    ? "No disponible (remoto)"
-                    : remoteOverId === columnDropId(saturdayDate)
-                      ? "Soltará acá (remoto)"
-                      : sabFull
-                        ? "Cupo completo (20)"
-                        : "Arrastrá acá para agregar fila"}
+                  : sabFull
+                    ? "Cupo completo (20)"
+                    : "Arrastrá acá para agregar fila"}
             </div>
             <div
               ref={setDomFooterRef}
@@ -1396,26 +1312,16 @@ function WeekendGrid({
                   ? "font-medium text-emerald-700 dark:text-emerald-300"
                   : isDomFooterOver && highlightDom === "invalid"
                     ? "font-medium text-destructive"
-                    : remoteOverId === columnDropId(sundayDate) &&
-                        remoteOverInvalid === true
-                      ? "font-medium text-destructive"
-                      : remoteOverId === columnDropId(sundayDate)
-                        ? "font-medium text-zinc-500 dark:text-zinc-400"
-                        : "text-muted-foreground",
+                    : "text-muted-foreground",
               )}
             >
               {isDomFooterOver && highlightDom === "invalid"
                 ? "No disponible"
                 : isDomFooterOver
                   ? "Soltá para agregar fila"
-                  : remoteOverId === columnDropId(sundayDate) &&
-                      remoteOverInvalid === true
-                    ? "No disponible (remoto)"
-                    : remoteOverId === columnDropId(sundayDate)
-                      ? "Soltará acá (remoto)"
-                      : domFull
-                        ? "Cupo completo (20)"
-                        : "Arrastrá acá para agregar fila"}
+                  : domFull
+                    ? "Cupo completo (20)"
+                    : "Arrastrá acá para agregar fila"}
             </div>
           </div>
         </div>
@@ -1440,8 +1346,6 @@ function PoolPanel({
   assignedSab,
   assignedDom,
   highlightReturn,
-  remoteOverReturn,
-  remoteOriginKey,
 }: {
   query: string;
   onQueryChange: (value: string) => void;
@@ -1453,10 +1357,6 @@ function PoolPanel({
   assignedSab: string[];
   assignedDom: string[];
   highlightReturn: boolean;
-  /** El par tiene su ghost sobre la zona de retorno (espejo de arrastre ajeno). */
-  remoteOverReturn?: boolean;
-  /** Clave (`p:…`/`s:…`) que el par está arrastrando desde el pool (origen remoto). */
-  remoteOriginKey?: string | null;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: DROP_POOL });
   const assignedSabSet = useMemo(() => new Set(assignedSab), [assignedSab]);
@@ -1487,7 +1387,6 @@ function PoolPanel({
         personId={candidate.personId}
         workedLastWeekend={candidate.workedLastWeekend}
         locked={candidate.personId === null}
-        remoteOrigin={remoteOriginKey === key}
         conflict={candidate.conflict}
         alreadyAssigned={alreadyAssigned}
       />
@@ -1505,10 +1404,6 @@ function PoolPanel({
         {highlightReturn ? (
           <Badge variant={isOver ? "default" : "outline"} className="shrink-0">
             {isOver ? "Soltá para quitar" : "Arrastrá acá para quitar"}
-          </Badge>
-        ) : remoteOverReturn ? (
-          <Badge variant="outline" className="shrink-0">
-            Soltará acá (remoto)
           </Badge>
         ) : null}
       </div>
@@ -1861,8 +1756,10 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
    *  se oculta la insignia de borrador ajeno sin necesidad de refresh. */
   const [draftCleared, setDraftCleared] = useState(false);
 
-  /** Reloj Lamport local: cada op propia lo incrementa; las remotas lo avanzan. */
-  const lamportRef = useRef<number>(Number(initialSnapshot?.version ?? 0) || 0);
+  /** Revisión autoritativa conocida (polling): -1 = todavía sin sincronizar. */
+  const boardRevisionRef = useRef<number>(-1);
+  /** Evita que el polling pise una mutación optimista en vuelo. */
+  const mutatingRef = useRef(false);
   const draftPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
@@ -1887,32 +1784,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         clearTimeout(draftPersistTimerRef.current);
     };
   }, []);
-  /** Pulso esmeralda 1s sobre la celda que movió el par (LWW ganador). */
-  const [pulseCells, setPulseCells] = useState<Set<string>>(new Set());
-  const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    return () => {
-      if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
-    };
-  }, []);
-  function flashRemoteCell(cellId: string) {
-    if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
-    setPulseCells(new Set([cellId]));
-    pulseTimerRef.current = setTimeout(() => {
-      pulseTimerRef.current = null;
-      setPulseCells(new Set());
-    }, 1000);
-  }
-  /** Aviso efímero "X movió esta celda" (nunca banner permanente). */
-  const [moverNotice, setMoverNotice] = useState<{
-    actorName: string;
-    cellId: string;
-  } | null>(null);
-  useEffect(() => {
-    if (!moverNotice) return;
-    const timer = setTimeout(() => setMoverNotice(null), 4000);
-    return () => clearTimeout(timer);
-  }, [moverNotice]);
   /** Snapshot global informativo (quién/cuándo), ya aplicado al montar. */
   const draftInfo = initialSnapshot
     ? {
@@ -1988,32 +1859,29 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   }, [onDutyMap]);
 
   /** Lista de texto para RRHH: personas ASIGNADAS (incluye supervisores, sin
-   *  filtrar), una línea por persona con nombre + email + día. Orden del
-   *  armado (primero sábado, luego los solo-domingo). */
+   *  filtrar), SEPARADA POR DÍA. Quien trabaja ambos días aparece en las dos
+   *  secciones. Dentro de cada día, orden del armado y sin repetidos. */
   const roster = useMemo(() => {
-    const sabSet = new Set(sabKeys);
-    const domSet = new Set(domKeys);
-    const seen = new Set<string>();
-    const people: Array<{ name: string; email: string | null; day: string }> =
-      [];
-    const pushKey = (key: string) => {
-      if (!key.startsWith("p:")) return;
-      const personId = key.slice(2);
-      if (seen.has(personId)) return;
-      seen.add(personId);
-      const name = candidatesById.get(key)?.displayName ?? personId;
-      const email = props.emailByPerson?.[personId] ?? null;
-      const inSab = sabSet.has(key);
-      const inDom = domSet.has(key);
-      const day =
-        inSab && inDom ? "Sábado y Domingo" : inSab ? "Sábado" : "Domingo";
-      people.push({ name, email, day });
+    const build = (keys: string[]) => {
+      const seen = new Set<string>();
+      const people: Array<{ name: string; email: string | null }> = [];
+      for (const key of keys) {
+        if (!key.startsWith("p:")) continue;
+        const personId = key.slice(2);
+        if (seen.has(personId)) continue;
+        seen.add(personId);
+        people.push({
+          name: candidatesById.get(key)?.displayName ?? personId,
+          email: props.emailByPerson?.[personId] ?? null,
+        });
+      }
+      return people;
     };
-    for (const key of sabKeys) pushKey(key);
-    for (const key of domKeys) pushKey(key);
     return {
-      people,
-      label: `${formatModalDate(saturdayDate)} · ${formatModalDate(sundayDate)}`,
+      saturday: build(sabKeys),
+      sunday: build(domKeys),
+      satLabel: formatModalDate(saturdayDate),
+      sunLabel: formatModalDate(sundayDate),
     };
   }, [
     sabKeys,
@@ -2024,19 +1892,19 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     sundayDate,
   ]);
 
-  const rosterText = useMemo(
-    () =>
-      [
-        "Guardias fin de semana",
-        roster.label,
-        "",
-        ...roster.people.map(
-          (person) =>
-            `- ${person.name} — ${person.email ?? "sin email"} — ${person.day}`,
-        ),
-      ].join("\n"),
-    [roster],
-  );
+  const rosterText = useMemo(() => {
+    const line = (person: { name: string; email: string | null }) =>
+      `- ${person.name} — ${person.email ?? "sin email"}`;
+    return [
+      "Guardias fin de semana",
+      "",
+      `Sábado ${roster.satLabel}`,
+      ...roster.saturday.map(line),
+      "",
+      `Domingo ${roster.sunLabel}`,
+      ...roster.sunday.map(line),
+    ].join("\n");
+  }, [roster]);
 
   /** Sucio global convergente: la grilla compartida vs el último Guardar. */
   const dirty = useMemo(() => {
@@ -2069,87 +1937,182 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     return false;
   }, [sabKeys, domKeys, onDutyKeys, baseline]);
 
-  function nextVersion(): CellVersion {
-    lamportRef.current += 1;
-    return { lamport: lamportRef.current, actor: viewer.id };
+  /** Payload posicional derivado del estado de render actual. */
+  function currentBoardPayload(): BoardPayload {
+    return {
+      rows: cellsToRows(cells),
+      onDuty: [...onDutyKeys],
+    };
+  }
+
+  /** Aplica un payload autoritativo al estado de render (sin LWW: versiones fijas). */
+  function adoptAuthoritative(payload: BoardPayload, revision?: number) {
+    if (typeof revision === "number") {
+      // Guarda monótona: una respuesta vieja (poll/bootstrap lento) nunca pisa
+      // un estado más nuevo ya adoptado.
+      if (revision < boardRevisionRef.current) return;
+      boardRevisionRef.current = revision;
+    }
+    const normalized = normalizeBoardPayload(payload, isSupervisorKey);
+    setCells(
+      snapshotRowsToCells(
+        normalized.rows,
+        { lamport: 0, actor: "servidor" },
+        "Servidor",
+      ),
+    );
+    setOnDutyMap(
+      snapshotDutyToMap(
+        normalized.onDuty,
+        { lamport: 0, actor: "servidor" },
+        "Servidor",
+      ),
+    );
   }
 
   /**
-   * Emite una op de celda por el mismo camino LWW que las remotas:
-   * aplica optimista con su versión y la broadcastea; su eco se ignora.
-   * Rechazo determinístico: day-guard + solo claves vinculadas.
-   * Sin chequeo de duplicados acá: los callers ya evitan asignar dos veces
-   * (pool) y el swap necesita sobrescribir (intercambio en dos ops); los
-   * duplicados concurrentes convergen igual en todos y se resuelven al mover.
+   * Mutación local: aplica optimista con el MISMO core puro del server y luego
+   * manda cada op al action. El resultado autoritativo (revision + payload)
+   * reemplaza el estado local del actor.
    */
-  function emitSetCell(cellId: string, personKey: string | null) {
-    const parsed = parseCellId(cellId);
-    if (!parsed) return;
-    const date = parsed.day === "sab" ? saturdayDate : sundayDate;
-    if (personKey !== null) {
-      if (!isLinkedKey(personKey)) {
-        toast.error("Vinculá a esta persona antes de asignar");
-        return;
+  async function emitOps(ops: BoardOp[]) {
+    if (ops.length === 0) return;
+    const optimistic = applyGuardiasOps(
+      currentBoardPayload(),
+      ops,
+      isSupervisorKey,
+    );
+    if (optimistic.changed) adoptAuthoritative(optimistic.payload);
+    mutatingRef.current = true;
+    try {
+      let last: { revision: number; payload: BoardPayload } | null = null;
+      for (const op of ops) {
+        const result = await applyGuardiasBoardOpAction(op);
+        if (!result.ok) {
+          toast.error(result.error);
+          break;
+        }
+        last = { revision: result.revision, payload: result.payload };
       }
-      if (!isAllowedKey(personKey, date)) {
-        toast.error(
-          availabilityMessage(
-            validDaysForKey(personKey),
-            saturdayDate,
-            sundayDate,
-          ),
-        );
-        return;
-      }
+      if (last) adoptAuthoritative(last.payload, last.revision);
+      else await syncBoardFromServer(true);
+    } catch {
+      toast.error("No se pudo sincronizar el tablero");
+      await syncBoardFromServer(true);
+    } finally {
+      mutatingRef.current = false;
     }
-    const v = nextVersion();
-    const op: GuardOp = {
-      kind: "set-cell",
-      cellId,
-      personKey,
-      v,
-      actorName: viewer.name,
-    };
-    setCells((current) => {
-      const existing = current.get(cellId);
-      const existingV = existing?.v ?? { lamport: -1, actor: "" };
-      if (compareVersion(v, existingV) <= 0) return current;
-      const next = new Map(current);
-      next.set(cellId, { personKey, v, actorName: viewer.name });
-      return next;
-    });
-    if (realtime.status === "live") realtime.broadcastOp(op);
   }
 
-  /** Toggle "de guardia" convergente — solo supervisores vinculados. */
+  function dayOf(date: string): "sab" | "dom" {
+    return date === saturdayDate ? "sab" : "dom";
+  }
+
+  /** Coloca/mueve a una persona en un día (valida vínculo + day-guard). */
+  function emitPlace(date: string, personKey: string, index: number) {
+    if (!isLinkedKey(personKey)) {
+      toast.error("Vinculá a esta persona antes de asignar");
+      return;
+    }
+    if (!isAllowedKey(personKey, date)) {
+      toast.error(
+        availabilityMessage(
+          validDaysForKey(personKey),
+          saturdayDate,
+          sundayDate,
+        ),
+      );
+      return;
+    }
+    void emitOps([{ kind: "place", day: dayOf(date), personKey, index }]);
+  }
+
+  /** Quita a la persona de UN día. */
+  function emitRemove(date: string, personKey: string) {
+    void emitOps([{ kind: "remove", day: dayOf(date), personKey }]);
+  }
+
+  /** Quita a la persona del armado completo (ambos días). */
+  function emitRemoveAll(personKey: string) {
+    void emitOps([
+      { kind: "remove", day: "sab", personKey },
+      { kind: "remove", day: "dom", personKey },
+    ]);
+  }
+
+  /** Toggle "de guardia" — solo supervisores vinculados. */
   function handleToggleOnDuty(date: string, key: string) {
     const candidate = candidatesById.get(key);
     if (!candidate?.isSupervisor || !isLinkedKey(key)) {
       toast.error("Solo los supervisores se marcan de guardia");
       return;
     }
-    const id = onDutyId(date, key);
-    const next = !(onDutyMap.get(id)?.on === true);
-    const v = nextVersion();
-    const op: GuardOp = {
-      kind: "toggle-onduty",
-      personKey: key,
-      day: date,
-      on: next,
-      v,
-      actorName: viewer.name,
-    };
-    setOnDutyMap((current) => {
-      const existing = current.get(id);
-      const existingV = existing?.v ?? { lamport: -1, actor: "" };
-      if (compareVersion(v, existingV) <= 0) return current;
-      const nextMap = new Map(current);
-      nextMap.set(id, { on: next, v, actorName: viewer.name });
-      return nextMap;
-    });
-    if (realtime.status === "live") realtime.broadcastOp(op);
+    const on = !(onDutyMap.get(onDutyId(date, key))?.on === true);
+    void emitOps([{ kind: "toggle-onduty", day: date, personKey: key, on }]);
   }
-  /** Op remota por el mismo camino LWW (ver efecto `incomingOp` abajo). */
+
+  /** Polling de revisión: si difiere de la local, reemplaza la grilla. */
+  async function syncBoardFromServer(force = false) {
+    if (mutatingRef.current && !force) return;
+    try {
+      const revision = await getGuardiasBoardRevisionAction();
+      if (!revision.ok) return;
+      if (!force && revision.revision === boardRevisionRef.current) return;
+      const state = await getGuardiasBoardStateAction();
+      if (!state.ok) return;
+      adoptAuthoritative(state.payload, state.revision);
+    } catch {
+      // Server sin responder: un fallo no rompe el intervalo.
+    }
+  }
+
+  /**
+   * Primer fetch: si el tablero todavía no existe, se crea con el armado que
+   * la UI ya veía (evita perder lo guardado); si existe, se adopta el estado
+   * autoritativo. A partir de acá manda el server.
+   */
+  async function bootstrapBoard() {
+    if (mutatingRef.current) return;
+    try {
+      const state = await getGuardiasBoardStateAction(currentBoardPayload());
+      if (!state.ok) return;
+      adoptAuthoritative(state.payload, state.revision);
+    } catch {
+      // Sin server: la vista sigue con el estado local (modo degradado).
+    }
+  }
+
+  const pathname = usePathname();
+  useEffect(() => {
+    if (pathname !== "/guardias" && pathname?.startsWith("/guardias/") !== true) {
+      return;
+    }
+    let cancelled = false;
+    let interval: ReturnType<typeof setInterval> | null = null;
+    // El intervalo arranca recién tras el primer fetch: así el bootstrap (que
+    // crea la fila con el seed del armado visible) corre antes que cualquier
+    // chequeo de revisión y no se pierde el estado inicial.
+    void bootstrapBoard().finally(() => {
+      if (cancelled) return;
+      interval = setInterval(() => {
+        if (document.hidden) return;
+        void syncBoardFromServer();
+      }, 2000);
+    });
+    const onWake = () => {
+      if (document.hidden) return;
+      void syncBoardFromServer();
+    };
+    document.addEventListener("visibilitychange", onWake);
+    window.addEventListener("focus", onWake);
+    return () => {
+      cancelled = true;
+      if (interval) clearInterval(interval);
+      document.removeEventListener("visibilitychange", onWake);
+      window.removeEventListener("focus", onWake);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname]);
 
   // Snapshot global en Turso (sobrevive a la recarga): debounce 12s sobre la
   // grilla convergente. No revalida ni refresca; al montar todos parten del
@@ -2296,123 +2259,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       window.removeEventListener("focus", onFocus);
     };
   }, []);
-
-  // Op remota convergente (mismo camino LWW que la local):
-  // - Eco propio: se ignora por actor (ya aplicada optimista).
-  // - Day-guard determinístico: se rechaza igual en todos.
-  // - LWW por celda: solo gana si `v > actual`; si gana, pulso + aviso.
-  // - Cola con drain: las ráfagas (swap = 2 ops) nunca se pierden.
-  const remoteOpsSeq = realtime.remoteOpsSeq;
-  useEffect(() => {
-    if (remoteOpsSeq === 0 || realtime.status !== "live") return;
-    const ops = realtime.drainRemoteOps();
-    if (ops.length === 0) return;
-    for (const op of ops) {
-      if (op.v.actor === viewer.id) continue;
-      lamportRef.current = Math.max(
-        lamportRef.current,
-        Number(op.v.lamport) || 0,
-      );
-      if (op.kind === "set-cell") {
-        const date = dateForCellId(op.cellId, saturdayDate, sundayDate);
-        if (!date) continue;
-        if (op.personKey !== null && !isAllowedKey(op.personKey, date))
-          continue;
-        const existingV = cells.get(op.cellId)?.v ?? { lamport: -1, actor: "" };
-        if (compareVersion(op.v, existingV) <= 0) continue;
-        // Sincroniza la op externa (VPS) con el estado local.
-        // eslint-disable-next-line react-hooks/set-state-in-effect
-        setCells((current) => {
-          const prev = current.get(op.cellId);
-          const prevV = prev?.v ?? { lamport: -1, actor: "" };
-          if (compareVersion(op.v, prevV) <= 0) return current;
-          const next = new Map(current);
-          next.set(op.cellId, {
-            personKey: op.personKey,
-            v: op.v,
-            actorName: op.actorName,
-          });
-          return next;
-        });
-
-        flashRemoteCell(op.cellId);
-
-        setMoverNotice({ actorName: op.actorName, cellId: op.cellId });
-        continue;
-      }
-      if (op.kind === "toggle-onduty") {
-        if (op.day !== saturdayDate && op.day !== sundayDate) continue;
-        const key = `${op.day}|${op.personKey}`;
-        const existingV = onDutyMap.get(key)?.v ?? { lamport: -1, actor: "" };
-        if (compareVersion(op.v, existingV) <= 0) continue;
-        // Sincroniza la op externa (VPS) con el estado local.
-
-        setOnDutyMap((current) => {
-          const prev = current.get(key);
-          const prevV = prev?.v ?? { lamport: -1, actor: "" };
-          if (compareVersion(op.v, prevV) <= 0) return current;
-          const next = new Map(current);
-          next.set(key, { on: op.on, v: op.v, actorName: op.actorName });
-          return next;
-        });
-        const dayPrefix = op.day === saturdayDate ? "sab" : "dom";
-        for (const [id, cell] of cells) {
-          if (
-            cell.personKey === op.personKey &&
-            id.startsWith(`${dayPrefix}:`)
-          ) {
-            flashRemoteCell(id);
-            break;
-          }
-        }
-
-        setMoverNotice({
-          actorName: op.actorName,
-          cellId: `${dayPrefix}:onduty`,
-        });
-        continue;
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    remoteOpsSeq,
-    realtime.status,
-    saturdayDate,
-    sundayDate,
-    cells,
-    onDutyMap,
-  ]);
-
-  // Otro supervisor guardó (ya persistido): todos adoptan la versión base,
-  // avisan y refrescan una sola vez. La grilla ya es convergente; el refresh
-  // trae el nuevo Guardado como baseline.
-  const incomingSaved = realtime.remoteSaved;
-  useEffect(() => {
-    if (!incomingSaved) return;
-    realtime.clearRemoteSaved();
-    if (incomingSaved.by === viewer.id) return;
-    lamportRef.current = Math.max(
-      lamportRef.current,
-      Number(incomingSaved.version) || 0,
-    );
-    // Adopta el baseline que el emisor mandó en `client-saved`: la grilla ya
-    // converge por ops, así que NO se re-renderiza el RSC completo.
-    if (incomingSaved.baseline) {
-      const adopted = incomingSaved.baseline;
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setBaseline(adopted);
-
-    }
-    // El Guardar limpió el borrador del server: oculta la insignia sin refresh.
-
-    setDraftCleared(true);
-
-    setMoverNotice(null);
-    toast.success(
-      `${realtimeDisplayName(incomingSaved.byName)} guardó el armado — tablero actualizado`,
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [incomingSaved]);
 
   // Converge con el servidor cuando la grilla compartida está limpia
   // (igual al Guardar): cuotas u otros ajustes no asignados sí se adoptan
@@ -2625,95 +2471,23 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     return null;
   }
 
-  /** Limpia todas las celdas convergentes con esa clave (quitar del armado). */
+  /** Arrastre al pool: quita a la persona del armado completo (ambos días). */
   function removeFromAll(key: string) {
-    const targets: string[] = [];
-    rows.forEach((row, index) => {
-      if (row.sab === key) targets.push(cellIdFor("sab", index));
-      if (row.dom === key) targets.push(cellIdFor("dom", index));
-    });
-    for (const cellId of targets) emitSetCell(cellId, null);
+    emitRemoveAll(key);
   }
 
   function handleDragStart(event: DragStartEvent) {
     setActiveId(String(event.active.id));
-    if (realtime.status !== "live") return;
-    realtime.setDragging(true);
-    // Detalle inicial inmediato (leading): el ghost aparece con el nombre
-    // del candidato en los pares sin esperar el primer over.
-    realtime.broadcastDragMove(buildDragDetail(String(event.active.id), null));
-  }
-
-  function handleDragOver(event: DragOverEvent) {
-    if (realtime.status !== "live") return;
-    const activeRaw = String(event.active.id);
-    if (!parseDragId(activeRaw)) return;
-    const overRaw = event.over?.id ? String(event.over.id) : null;
-    realtime.broadcastDragMove(buildDragDetail(activeRaw, overRaw));
-  }
-
-  /** Detalle del arrastre local para el espejo remoto: qué candidato se
-   *  mueve, desde dónde y sobre qué celda está (throttle ~80ms en el hook).
-   *  Solo informativo para pares: nunca toca el DnD local. */
-  function buildDragDetail(activeRaw: string, overRaw: string | null) {
-    const active = parseDragId(activeRaw);
-    const personKey =
-      active?.kind === "pool"
-        ? active.key
-        : active?.kind === "slot"
-          ? active.key
-          : "";
-    const personName = personKey
-      ? (candidatesById.get(personKey)?.displayName ?? personKey)
-      : null;
-    const from =
-      active?.kind === "pool"
-        ? "pool"
-        : active?.kind === "slot"
-          ? active.date
-          : null;
-    const over = overRaw ? parseOverId(overRaw) : null;
-    return {
-      personId: personKey || null,
-      personName,
-      from,
-      overId: over ? overRaw : null,
-      overKind: over
-        ? over.kind === "cell"
-          ? ("cell" as const)
-          : over.kind === "column"
-            ? ("column" as const)
-            : over.kind === "slot"
-              ? ("slot" as const)
-              : ("pool" as const)
-        : null,
-      overDate:
-        over?.kind === "cell" ||
-        over?.kind === "column" ||
-        over?.kind === "slot"
-          ? over.date
-          : null,
-      overIndex: over?.kind === "cell" ? over.index : null,
-    };
   }
 
   function handleDragCancel() {
     setActiveId(null);
-    // setDragging(false) cancela el detalle throttled pendiente y avisa el
-    // fin de inmediato: el ghost remoto desaparece sin rebotes.
-    if (realtime.status === "live") realtime.setDragging(false);
   }
 
   function handleDragEnd(event: DragEndEvent) {
     const activeRaw = String(event.active.id);
     const overRaw = event.over?.id ? String(event.over.id) : null;
     setActiveId(null);
-    if (realtime.status === "live") {
-      // El ghost remoto debe desaparecer al soltar: entra el pulso + draft
-      // ya existente. setDragging(false) cancela el detalle throttled
-      // pendiente y corta el espejo sin rebotes.
-      realtime.setDragging(false);
-    }
     if (!overRaw) return;
     const active = parseDragId(activeRaw);
     if (!active) return;
@@ -2743,15 +2517,12 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           toastBlocked();
           return;
         }
-        // Lugar libre de la columna (el armado es de 20 fijos, sin fila 21).
-        const dayPrefix =
-          over.date === saturdayDate ? ("sab" as const) : ("dom" as const);
         const freeIndex = firstFreeRowIndex(over.date);
         if (freeIndex === null) {
           toast.error("Sin lugares libres ese día");
           return;
         }
-        emitSetCell(cellIdFor(dayPrefix, freeIndex), active.key);
+        emitPlace(over.date, active.key, freeIndex);
         return;
       }
       if (over.kind === "cell") {
@@ -2768,9 +2539,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         const targetRow = rows[over.index];
         if (!targetRow) return;
         if (cellOf(over.date, targetRow) !== null) return;
-        const dayPrefix =
-          over.date === saturdayDate ? ("sab" as const) : ("dom" as const);
-        emitSetCell(cellIdFor(dayPrefix, over.index), active.key);
+        emitPlace(over.date, active.key, over.index);
         return;
       }
       if (over.kind === "slot") {
@@ -2784,14 +2553,12 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           toastBlocked();
           return;
         }
-        const dayPrefix =
-          over.date === saturdayDate ? ("sab" as const) : ("dom" as const);
         const freeIndex = firstFreeRowIndex(over.date);
         if (freeIndex === null) {
           toast.error("Sin lugares libres ese día");
           return;
         }
-        emitSetCell(cellIdFor(dayPrefix, freeIndex), active.key);
+        emitPlace(over.date, active.key, freeIndex);
         return;
       }
       return;
@@ -2804,13 +2571,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     }
     const sourceIndex = findRowForSlot(active.date, active.key);
     if (sourceIndex === -1) return;
-    const sourcePrefix =
-      active.date === saturdayDate ? ("sab" as const) : ("dom" as const);
-    const sourceCellId = cellIdFor(sourcePrefix, sourceIndex);
     if (over.kind === "column") {
       if (over.date !== saturdayDate && over.date !== sundayDate) return;
-      const destPrefix =
-        over.date === saturdayDate ? ("sab" as const) : ("dom" as const);
       if (over.date === active.date) {
         if (blocksDate(over.date)) {
           toastBlocked();
@@ -2822,8 +2584,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           toast.error("Sin lugares libres ese día");
           return;
         }
-        emitSetCell(sourceCellId, null);
-        emitSetCell(cellIdFor(destPrefix, freeIndex), active.key);
+        emitPlace(over.date, active.key, freeIndex);
         return;
       }
       const duplicate = rows.some(
@@ -2831,7 +2592,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       );
       if (duplicate) {
         // Ya está en el día destino: solo libera la celda origen (parte el par).
-        emitSetCell(sourceCellId, null);
+        emitRemove(active.date, active.key);
         return;
       }
       if (blocksDate(over.date)) {
@@ -2843,8 +2604,16 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         toast.error("Sin lugares libres ese día");
         return;
       }
-      emitSetCell(sourceCellId, null);
-      emitSetCell(cellIdFor(destPrefix, freeIndex), active.key);
+      // Cambio de día: quitar del origen + colocar en el destino.
+      void emitOps([
+        { kind: "remove", day: dayOf(active.date), personKey: active.key },
+        {
+          kind: "place",
+          day: dayOf(over.date),
+          personKey: active.key,
+          index: freeIndex,
+        },
+      ]);
       return;
     }
     if (over.kind === "cell") {
@@ -2863,14 +2632,22 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           toastBlocked();
           return;
         }
-      } else if (blocksDate(over.date)) {
+        void emitOps([
+          { kind: "remove", day: dayOf(active.date), personKey: active.key },
+          {
+            kind: "place",
+            day: dayOf(over.date),
+            personKey: active.key,
+            index: over.index,
+          },
+        ]);
+        return;
+      }
+      if (blocksDate(over.date)) {
         toastBlocked();
         return;
       }
-      const destPrefix =
-        over.date === saturdayDate ? ("sab" as const) : ("dom" as const);
-      emitSetCell(sourceCellId, null);
-      emitSetCell(cellIdFor(destPrefix, over.index), active.key);
+      emitPlace(over.date, active.key, over.index);
       return;
     }
     if (over.kind === "slot") {
@@ -2880,17 +2657,27 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         (row) => cellOf(over.date, row) === over.key,
       );
       if (targetIndex === -1) return;
-      const destPrefix =
-        over.date === saturdayDate ? ("sab" as const) : ("dom" as const);
-      const targetCellId = cellIdFor(destPrefix, targetIndex);
       if (over.date === active.date) {
         if (blocksDate(over.date)) {
           toastBlocked();
           return;
         }
-        // Reorden dentro del mismo día: intercambia las dos celdas (dos ops LWW).
-        emitSetCell(sourceCellId, over.key);
-        emitSetCell(targetCellId, active.key);
+        // Reorden mismo día: swap como secuencia de ops (remove + place + place).
+        void emitOps([
+          { kind: "remove", day: dayOf(over.date), personKey: over.key },
+          {
+            kind: "place",
+            day: dayOf(over.date),
+            personKey: active.key,
+            index: targetIndex,
+          },
+          {
+            kind: "place",
+            day: dayOf(over.date),
+            personKey: over.key,
+            index: sourceIndex,
+          },
+        ]);
         return;
       }
       if (blocksDate(over.date)) {
@@ -2902,9 +2689,23 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         toast.error(availabilityMessage(overValid, saturdayDate, sundayDate));
         return;
       }
-      // Cambio de día sobre celda ocupada: intercambia origen y destino.
-      emitSetCell(sourceCellId, over.key);
-      emitSetCell(targetCellId, active.key);
+      // Cambio de día sobre celda ocupada: swap entre días.
+      void emitOps([
+        { kind: "remove", day: dayOf(active.date), personKey: active.key },
+        { kind: "remove", day: dayOf(over.date), personKey: over.key },
+        {
+          kind: "place",
+          day: dayOf(over.date),
+          personKey: active.key,
+          index: targetIndex,
+        },
+        {
+          kind: "place",
+          day: dayOf(active.date),
+          personKey: over.key,
+          index: sourceIndex,
+        },
+      ]);
       return;
     }
   }
@@ -2961,8 +2762,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       if (result.ok) {
         toast.success("Armado guardado");
         // Nuevo baseline = lo efectivamente persistido (personIds), en el
-        // mismo formato que el board usa para `dirty`. Se adopta local y se
-        // broadcastea: los pares convergen sin re-render RSC completo.
+        // mismo formato que el board usa para `dirty`.
         const savedBaseline: SavedBaseline = {
           sab: sabPersonIds.map((id) => `p:${id}`),
           dom: domPersonIds.map((id) => `p:${id}`),
@@ -2973,22 +2773,20 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           quotaSab,
           quotaDom,
         };
-        const savedVersion = lamportRef.current;
         setBaseline(savedBaseline);
         setDraftCleared(true);
-        realtime.notifySaved({ version: savedVersion, ...savedBaseline });
         if (draftPersistTimerRef.current)
           clearTimeout(draftPersistTimerRef.current);
         lastPersistedSigRef.current = gridSig(cells, onDutyMap);
-        setMoverNotice(null);
         setLastSavedAt(new Date());
         try {
           await clearWeekendDraftAction(`${saturdayDate}|${sundayDate}`);
         } catch {
           // Sin tabla de borradores el Guardar sigue válido.
         }
-        // Sin router.refresh(): la grilla ya es la fuente; el baseline local
-        // (propio + el broadcast a los pares) alcanza para marcar limpio.
+        // Sin router.refresh(): el baseline local alcanza para marcar limpio.
+        // Los demás clientes detectan el nuevo estado por el polling de revisión
+        // del tablero y por el refresh normal de la vista.
       } else {
         toast.error(result.error ?? "No se pudo guardar");
       }
@@ -3106,50 +2904,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     if (!activeParsed) return "idle";
     return activeValidDays.includes(date) ? "valid" : "invalid";
   }
-
-  /** El ghost remoto cae en día no permitido (espejo inválido). */
-  const remoteOverInvalid = (() => {
-    if (realtime.status !== "live") return false;
-    const drag = realtime.remoteDragging;
-    if (!drag?.personId || !drag.overDate) return false;
-    if (drag.overDate !== saturdayDate && drag.overDate !== sundayDate)
-      return false;
-    const candidate = candidatesById.get(drag.personId);
-    if (!candidate) return false;
-    return !validDaysForCandidate(candidate, saturdayDate, sundayDate).includes(
-      drag.overDate,
-    );
-  })();
-
-  /** Origen del arrastre remoto (espejo Swapy): la celda de la que el par
-   *  agarró queda como silueta dashed local (sin vaciar, sin colapso).
-   *  `from` es "pool" o fecha `YYYY-MM-DD`; se resuelve contra las filas
-   *  convergentes locales (misma vista por LWW). */
-  const remoteOriginSlotId = useMemo(() => {
-    if (realtime.status !== "live") return null;
-    const drag = realtime.remoteDragging;
-    if (!drag?.personId || !drag.from || drag.from === "pool") return null;
-    if (drag.from !== saturdayDate && drag.from !== sundayDate) return null;
-    const fromDate = drag.from;
-    const personKey = drag.personId;
-    const found = rows.findIndex(
-      (row) => (fromDate === saturdayDate ? row.sab : row.dom) === personKey,
-    );
-    if (found === -1) return null;
-    return slotDragId(fromDate, personKey);
-  }, [
-    realtime.status,
-    realtime.remoteDragging,
-    rows,
-    saturdayDate,
-    sundayDate,
-  ]);
-  const remoteOriginPoolKey = (() => {
-    if (realtime.status !== "live") return null;
-    const drag = realtime.remoteDragging;
-    if (!drag?.personId || drag.from !== "pool") return null;
-    return drag.personId;
-  })();
 
   /** Borrador ajeno (discreto, sin ISO): solo si otro supervisor lo dejó.
    *  La convergencia/versionado sigue interna e invisible. */
@@ -3296,6 +3050,17 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
 
   return (
     <div className="flex w-full max-w-none flex-col gap-6">
+      {props.weekendOver ? (
+        <div className="rounded-xl border border-foreground/10 bg-muted/30 px-6 py-16 text-center">
+          <p className="text-base font-medium text-foreground">
+            El fin de semana terminó
+          </p>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Esperando los candidatos del próximo finde.
+          </p>
+        </div>
+      ) : (
+        <>
       <div className="flex flex-wrap items-center justify-end gap-3">
         <div className="flex items-center gap-2">
           <span
@@ -3451,11 +3216,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
             {foreignDraft.time ? ` · ${foreignDraft.time}` : ""}
           </span>
         ) : null}
-        {moverNotice ? (
-          <span className="text-xs text-muted-foreground">
-            {realtimeDisplayName(moverNotice.actorName)} movió una celda
-          </span>
-        ) : null}
       </div>
 
       <div
@@ -3466,55 +3226,18 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         {/* Cursores vivos (solo en vivo): overlay absoluto sobre el tablero,
             coordenadas en % — sobrevive a full-bleed sin transform, resize y
             scroll de página. pointer-events-none: jamás roba el arrastre.
-            Cada cursor suaviza con rAF propio (ver SmoothRemoteCursor).
-            El ghost de arrastre ajeno viaja DENTRO del cursor del par que
-            arrastra: misma posición suavizada por rAF, sin transición CSS
-            (el suavizado ya lo da el cursor). El payload `client-dragging`
-            (~80ms) solo aporta datos (nombre/validez); el highlight de la
-            celda `over` sigue por overId. Sin cursor remoto aún (drag sin
-            mover el mouse), fallback al aviso + highlight de over-cell. */}
+            Cada cursor suaviza con rAF propio (ver SmoothRemoteCursor). */}
         {realtime.status === "live"
-          ? [...realtime.remoteCursors.entries()].map(([id, cursor]) => {
-              const drag = realtime.remoteDragging;
-              const isDragPeer = drag?.id === id && Boolean(drag.personName);
-              return (
-                <SmoothRemoteCursor
-                  key={id}
-                  xPct={cursor.xPct}
-                  yPct={cursor.yPct}
-                  accent={realtimeCursorColorForId(id)}
-                  updatedAt={cursor.updatedAt}
-                  fading={cursor.fading}
-                  ghostName={isDragPeer ? (drag?.personName ?? null) : null}
-                  ghostInvalid={isDragPeer ? remoteOverInvalid : false}
-                />
-              );
-            })
-          : null}
-        {/* Fallback sin cursor remoto (drag sin mover mouse o señal liviana):
-            aviso flotante mínimo + highlight de over-cell ya existente.
-            pointer-events-none: jamás roba el arrastre local. */}
-        {realtime.status === "live" &&
-        realtime.remoteDragging &&
-        !(
-          realtime.remoteDragging.personName &&
-          realtime.remoteCursors.has(realtime.remoteDragging.id)
-        )
-          ? (() => {
-              const drag = realtime.remoteDragging;
-              return (
-                <span className="pointer-events-none absolute top-2 left-2 z-20 inline-flex max-w-72 items-center gap-1.5 rounded-full bg-background/95 px-2.5 py-1 text-xs text-foreground shadow-md ring-1 ring-foreground/10 backdrop-blur">
-                  <span
-                    aria-hidden
-                    className="size-2 shrink-0 animate-pulse rounded-full"
-                    style={{ backgroundColor: realtimeColorForId(drag.id) }}
-                  />
-                  <span className="truncate font-medium">
-                    {realtimeDisplayName(drag.name)} está moviendo…
-                  </span>
-                </span>
-              );
-            })()
+          ? [...realtime.remoteCursors.entries()].map(([id, cursor]) => (
+              <SmoothRemoteCursor
+                key={id}
+                xPct={cursor.xPct}
+                yPct={cursor.yPct}
+                accent={realtimeCursorColorForId(id)}
+                updatedAt={cursor.updatedAt}
+                fading={cursor.fading}
+              />
+            ))
           : null}
 
         {/* Client-only DnD: the announcer ids generated by dnd-kit differ
@@ -3527,7 +3250,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
             sensors={sensors}
             collisionDetection={closestCenter}
             onDragStart={handleDragStart}
-            onDragOver={handleDragOver}
             onDragEnd={handleDragEnd}
             onDragCancel={handleDragCancel}
           >
@@ -3573,23 +3295,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                     highlightDom={dayHighlight(sundayDate)}
                     isOnDuty={isCellOnDuty}
                     onToggleOnDuty={handleToggleOnDuty}
-                    pulseCells={pulseCells}
-                    remoteOverId={
-                      realtime.status === "live"
-                        ? (realtime.remoteDragging?.overId ?? null)
-                        : null
-                    }
-                    remoteOverInvalid={remoteOverInvalid}
-                    remoteOriginSlotId={remoteOriginSlotId}
-                    onRemoveCell={(date, key) => {
-                      const index = findRowForSlot(date, key);
-                      if (index === -1) return;
-                      const prefix =
-                        date === saturdayDate
-                          ? ("sab" as const)
-                          : ("dom" as const);
-                      emitSetCell(cellIdFor(prefix, index), null);
-                    }}
+                    onRemoveCell={emitRemove}
                   />
                 )}
               </section>
@@ -3612,11 +3318,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                   assignedSab={sabKeys}
                   assignedDom={domKeys}
                   highlightReturn={draggingAssigned}
-                  remoteOverReturn={
-                    realtime.status === "live" &&
-                    realtime.remoteDragging?.overId === DROP_POOL
-                  }
-                  remoteOriginKey={remoteOriginPoolKey}
                 />
               </aside>
             </div>
@@ -3638,6 +3339,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           />
         )}
       </div>
+        </>
+      )}
 
       {/* Configuración compacta y colapsada — jerarquía menor que el tablero. */}
       <details className="rounded-lg border border-foreground/10 px-3 py-2 text-sm">
@@ -3645,7 +3348,9 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           <span className="text-xs font-semibold text-foreground">
             Configuración{" "}
             <span className="font-normal text-muted-foreground">
-              · Candidatos, vínculos y canales (secundario)
+              {props.weekendOver
+                ? "· Canales (secundario)"
+                : "· Candidatos, vínculos y canales (secundario)"}
             </span>
           </span>
           <ChevronDownIcon
@@ -3653,6 +3358,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
             aria-hidden
           />
         </summary>
+        {props.weekendOver ? null : (
+        <>
         <div className="grid gap-4 pt-3 md:grid-cols-2">
           {/* Candidatos manuales — para findes sin Slack. Una fila por célula real del sistema. */}
           <div className="space-y-2">
@@ -3964,6 +3671,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
             </Button>
           </form>
         ) : null}
+        </>
+        )}
 
         <div className="mt-4 border-t border-foreground/5 pt-3">
           <p className="text-xs font-semibold text-foreground">
@@ -4077,19 +3786,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
             <tr>
               <th
                 style={{
-                  width: "48px",
-                  textAlign: "left",
-                  padding: "10px 12px",
-                  backgroundColor: "#f3f4f6",
-                  color: "#374151",
-                  border: "1px solid #e5e7eb",
-                  fontWeight: 600,
-                }}
-              >
-                #
-              </th>
-              <th
-                style={{
                   textAlign: "left",
                   padding: "10px 12px",
                   backgroundColor: "#f3f4f6",
@@ -4116,8 +3812,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           </thead>
           <tbody>
             {Array.from({ length: exportRowCount }).map((_, index) => {
-              const sabName = exportSabNames[index] ?? "—";
-              const domName = exportDomNames[index] ?? "—";
+              const sabName = exportSabNames[index] ?? "";
+              const domName = exportDomNames[index] ?? "";
               const striped = index % 2 === 1;
               return (
                 <tr
@@ -4128,17 +3824,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                     style={{
                       padding: "9px 12px",
                       border: "1px solid #e5e7eb",
-                      color: "#6b7280",
-                      fontVariantNumeric: "tabular-nums",
-                    }}
-                  >
-                    {index + 1}
-                  </td>
-                  <td
-                    style={{
-                      padding: "9px 12px",
-                      border: "1px solid #e5e7eb",
-                      color: sabName === "—" ? "#9ca3af" : "#111111",
+                      color: "#111111",
                       wordBreak: "break-word",
                       whiteSpace: "normal",
                     }}
@@ -4149,7 +3835,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                     style={{
                       padding: "9px 12px",
                       border: "1px solid #e5e7eb",
-                      color: domName === "—" ? "#9ca3af" : "#111111",
+                      color: "#111111",
                       wordBreak: "break-word",
                       whiteSpace: "normal",
                     }}
@@ -4166,11 +3852,14 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                     padding: "9px 12px",
                     border: "1px solid #7dd3fc",
                     color: "#111111",
-                    fontWeight: 700,
-                    textAlign: "center",
+                    fontWeight: 600,
+                    wordBreak: "break-word",
+                    whiteSpace: "normal",
                   }}
                 >
-                  Supervisor
+                  {exportOnDutySab.length > 0
+                    ? `Supervisor: ${exportOnDutySabLabel}`
+                    : ""}
                 </td>
                 <td
                   style={{
@@ -4182,19 +3871,9 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                     whiteSpace: "normal",
                   }}
                 >
-                  {exportOnDutySabLabel}
-                </td>
-                <td
-                  style={{
-                    padding: "9px 12px",
-                    border: "1px solid #7dd3fc",
-                    color: "#111111",
-                    fontWeight: 600,
-                    wordBreak: "break-word",
-                    whiteSpace: "normal",
-                  }}
-                >
-                  {exportOnDutyDomLabel}
+                  {exportOnDutyDom.length > 0
+                    ? `Supervisor: ${exportOnDutyDomLabel}`
+                    : ""}
                 </td>
               </tr>
             ) : null}
@@ -4221,8 +3900,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           <DialogHeader>
             <DialogTitle>Guardias fin de semana</DialogTitle>
             <DialogDescription>
-              {roster.label} — {roster.people.length}{" "}
-              {roster.people.length === 1 ? "persona" : "personas"}.{" "}
+              Sábado {roster.saturday.length} · Domingo {roster.sunday.length}.{" "}
               {dirty
                 ? "Hay cambios sin guardar: guardá el armado para que la lista coincida."
                 : "Listo para copiar"}

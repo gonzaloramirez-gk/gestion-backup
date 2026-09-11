@@ -1,0 +1,315 @@
+/**
+ * Core PURO del tablero de guardias server-authoritative.
+ *
+ * Extraído del wrapper `"use server"` (`lib/actions/guardias-board.ts`) para
+ * poder testearlo sin contexto de Next — mismo patrón que `pm-dashboard-core`.
+ * No importa nada de Next ni de la base: recibe el payload y devuelve el
+ * payload resultante.
+ *
+ * Modelo: el estado autoritativo es un payload con filas posicionales
+ * (`{sab, dom}`) + flags on-duty (`fecha|clave`). Las ops son granulares
+ * (`place` / `remove` / `toggle-onduty`) y el servidor las aplica con CAS.
+ *
+ * Reglas:
+ * - `place` es un MOVE si la persona ya está en ese día (primero se vacía su
+ *   celda actual).
+ * - Primer-que-llega-gana: si la celda destino está ocupada por OTRA persona,
+ *   la op NO se aplica (`changed: false`).
+ * - Índice fuera de rango o fuera de la zona → clamp al primer lugar libre.
+ * - Invariante de zona: ninguna persona NO-supervisor queda por debajo de la
+ *   primera fila con supervisor (`packRows`, estable). La clasificación llega
+ *   por parámetro (`isSupervisor`) para que el core sea puro.
+ */
+import { LINEUP_SLOTS, type LineupRow } from "@/components/feature/guardias/guardias-shared"
+import { isISODate } from "@/lib/domain/date"
+
+export type BoardPayload = {
+  rows: LineupRow[]
+  onDuty: string[]
+}
+
+export type BoardOp =
+  | { kind: "place"; day: "sab" | "dom"; personKey: string; index: number }
+  | { kind: "remove"; day: "sab" | "dom"; personKey: string }
+  | { kind: "toggle-onduty"; day: string; personKey: string; on: boolean }
+
+/** Clasificación supervisor/no-supervisor de una clave (`p:…`), por parámetro. */
+export type IsSupervisor = (personKey: string) => boolean
+
+export type ApplyResult = { payload: BoardPayload; changed: boolean }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
+}
+
+function rowHasSupervisor(row: LineupRow, isSupervisor: IsSupervisor): boolean {
+  return (
+    (row.sab !== null && isSupervisor(row.sab)) ||
+    (row.dom !== null && isSupervisor(row.dom))
+  )
+}
+
+/** Quita duplicados de la MISMA persona dentro de un mismo día (defensa extra). */
+function dedupeRows(rows: LineupRow[]): LineupRow[] {
+  const seenSab = new Set<string>()
+  const seenDom = new Set<string>()
+  return rows.map((row) => {
+    let sab = row.sab
+    let dom = row.dom
+    if (sab !== null) {
+      if (seenSab.has(sab)) sab = null
+      else seenSab.add(sab)
+    }
+    if (dom !== null) {
+      if (seenDom.has(dom)) dom = null
+      else seenDom.add(dom)
+    }
+    return { sab, dom }
+  })
+}
+
+/**
+ * Orden canónico: filas sin supervisor primero, filas con supervisor después,
+ * preservando el orden relativo (partición ESTABLE). Garantiza que ningún
+ * no-supervisor quede por debajo de la primera fila con supervisor.
+ */
+export function packRows(rows: LineupRow[], isSupervisor: IsSupervisor): LineupRow[] {
+  const withoutSupervisor: LineupRow[] = []
+  const withSupervisor: LineupRow[] = []
+  for (const row of rows) {
+    if (rowHasSupervisor(row, isSupervisor)) withSupervisor.push(row)
+    else withoutSupervisor.push(row)
+  }
+  return [...withoutSupervisor, ...withSupervisor]
+}
+
+/** Filas exactas de LINEUP_SLOTS (rellena con nulos) + dedupe por día + zona. */
+export function normalizeBoardPayload(
+  payload: BoardPayload,
+  isSupervisor: IsSupervisor = () => false,
+): BoardPayload {
+  const rows = Array.isArray(payload?.rows) ? payload.rows : []
+  const clean: LineupRow[] = rows.map((row) => ({
+    sab: typeof row?.sab === "string" && row.sab.length > 0 ? row.sab : null,
+    dom: typeof row?.dom === "string" && row.dom.length > 0 ? row.dom : null,
+  }))
+  while (clean.length < LINEUP_SLOTS) clean.push({ sab: null, dom: null })
+  const deduped = dedupeRows(clean)
+  const packed = packRows(deduped, isSupervisor)
+  const onDuty = Array.isArray(payload?.onDuty)
+    ? [...new Set(payload.onDuty.filter((key): key is string => typeof key === "string" && key.length > 0))]
+    : []
+  return { rows: packed, onDuty }
+}
+
+/** Coerción tolerante de `unknown` (payload leído de disco / semilla del cliente). */
+export function coerceBoardPayload(raw: unknown): BoardPayload {
+  const data = isRecord(raw) ? raw : {}
+  const rowsRaw = Array.isArray(data.rows) ? data.rows : []
+  const rows: LineupRow[] = rowsRaw.map((entry) => {
+    const row = isRecord(entry) ? entry : {}
+    return {
+      sab: typeof row.sab === "string" ? row.sab : null,
+      dom: typeof row.dom === "string" ? row.dom : null,
+    }
+  })
+  const onDutyRaw = Array.isArray(data.onDuty) ? data.onDuty : []
+  const onDuty = onDutyRaw.filter(
+    (key): key is string => typeof key === "string" && key.length > 0,
+  )
+  return normalizeBoardPayload({ rows, onDuty })
+}
+
+/**
+ * Primera fila libre de una columna dentro de `[start, end)`. La celda propia
+ * (`personKey`) cuenta como libre: si hay que reubicar a la persona, su celda
+ * actual se libera al moverla.
+ */
+function firstFreeRowIndex(
+  rows: LineupRow[],
+  day: "sab" | "dom",
+  start: number,
+  end: number,
+  personKey: string,
+): number | null {
+  for (let i = start; i < end; i++) {
+    const cell = rows[i]?.[day] ?? null
+    if (cell === null || cell === personKey) return i
+  }
+  return null
+}
+
+function indexOfPersonInDay(rows: LineupRow[], day: "sab" | "dom", personKey: string): number {
+  return rows.findIndex((row) => row[day] === personKey)
+}
+
+function clearPersonFromDay(rows: LineupRow[], day: "sab" | "dom", personKey: string): boolean {
+  let removed = false
+  for (const row of rows) {
+    if (row[day] === personKey) {
+      row[day] = null
+      removed = true
+    }
+  }
+  return removed
+}
+
+/**
+ * Valida y aplica un `place` sobre `rows` (in-place). Devuelve false sin tocar
+ * nada si la op no puede aplicarse (FWW o zona sin lugar).
+ */
+function applyPlace(
+  rows: LineupRow[],
+  op: Extract<BoardOp, { kind: "place" }>,
+  isSupervisor: IsSupervisor,
+): boolean {
+  const { day, personKey, index } = op
+  const currentIndex = indexOfPersonInDay(rows, day, personKey)
+
+  const boundary = rows.findIndex((row) => rowHasSupervisor(row, isSupervisor))
+  const hasSupervisor = boundary !== -1
+  const supervisor = isSupervisor(personKey)
+  // Sin supervisores aún, ambas zonas abarcan todo el tablero (packRows ancla
+  // al supervisor abajo); con supervisores, usuario arriba y supervisor abajo.
+  const zoneStart = supervisor ? (hasSupervisor ? boundary : 0) : 0
+  const zoneEnd = supervisor ? rows.length : hasSupervisor ? boundary : rows.length
+
+  const indexInBoard =
+    Number.isInteger(index) && index >= 0 && index < rows.length
+  const indexInZone = indexInBoard && index >= zoneStart && index < zoneEnd
+
+  let target = index
+  if (!indexInZone) {
+    // Fuera de rango o fuera de la zona: primer libre de la zona preferida. Si
+    // la zona está llena, se usa el primer libre del tablero (packRows vuelve
+    // a garantizar el orden canónico tras el place).
+    const freeInZone = firstFreeRowIndex(rows, day, zoneStart, zoneEnd, personKey)
+    const freeAnywhere = firstFreeRowIndex(rows, day, 0, rows.length, personKey)
+    const free = freeInZone ?? freeAnywhere
+    if (free === null) return false
+    target = free
+  }
+
+  const occupant = rows[target]?.[day] ?? null
+  // Primer-que-llega-gana: no se pisa a otra persona (op no aplica, sin MOVE).
+  if (occupant !== null && occupant !== personKey) return false
+  if (currentIndex === target) return true
+
+  // MOVE: recién ahora se libera la celda actual y se coloca en el destino.
+  if (currentIndex !== -1) rows[currentIndex][day] = null
+  rows[target][day] = personKey
+  return true
+}
+
+/**
+ * Aplica UNA op sobre el payload (puro). Devuelve el payload resultante ya
+ * normalizado y si hubo cambio respecto del input normalizado.
+ */
+export function applyGuardiasOp(
+  payload: BoardPayload,
+  op: BoardOp,
+  isSupervisor: IsSupervisor = () => false,
+): ApplyResult {
+  const start = normalizeBoardPayload(payload, isSupervisor)
+  const rows: LineupRow[] = start.rows.map((row) => ({ ...row }))
+  const onDuty = new Set(start.onDuty)
+
+  if (op.kind === "place") {
+    if (typeof op.personKey === "string" && op.personKey.length > 0) {
+      applyPlace(rows, op, isSupervisor)
+    }
+  } else if (op.kind === "remove") {
+    clearPersonFromDay(rows, op.day, op.personKey)
+  } else {
+    const key = `${op.day}|${op.personKey}`
+    if (op.on) onDuty.add(key)
+    else onDuty.delete(key)
+  }
+
+  const result = normalizeBoardPayload({ rows, onDuty: [...onDuty] }, isSupervisor)
+  return {
+    payload: result,
+    changed: JSON.stringify(start) !== JSON.stringify(result),
+  }
+}
+
+/** Reduce de ops (swap/move = varias ops) reusando el mismo camino puro. */
+export function applyGuardiasOps(
+  payload: BoardPayload,
+  ops: BoardOp[],
+  isSupervisor: IsSupervisor = () => false,
+): ApplyResult {
+  let current = normalizeBoardPayload(payload, isSupervisor)
+  let changed = false
+  for (const op of ops) {
+    const result = applyGuardiasOp(current, op, isSupervisor)
+    current = result.payload
+    changed = changed || result.changed
+  }
+  return { payload: current, changed }
+}
+
+/**
+ * Parser estricto de op remota (`unknown` → tipado). Errores en español: el
+ * action los devuelve tal cual y nunca escupe un throw crudo al cliente.
+ */
+export function parseBoardOp(raw: unknown): BoardOp {
+  if (!isRecord(raw)) throw new Error("Operación inválida")
+  const kind = raw.kind
+  if (kind !== "place" && kind !== "remove" && kind !== "toggle-onduty") {
+    throw new Error("Operación desconocida")
+  }
+  const personKey = raw.personKey
+  if (typeof personKey !== "string" || personKey.trim() === "") {
+    throw new Error("Falta la persona de la operación")
+  }
+  const day = raw.day
+  if (kind === "toggle-onduty") {
+    if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+      throw new Error("Día inválido en la operación")
+    }
+    if (typeof raw.on !== "boolean") throw new Error("Estado de guardia inválido")
+    return { kind, day, personKey, on: raw.on }
+  }
+  if (day !== "sab" && day !== "dom") throw new Error("Día inválido en la operación")
+  if (kind === "place") {
+    const index = raw.index
+    if (typeof index !== "number" || !Number.isInteger(index) || index < 0) {
+      throw new Error("Posición inválida en la operación")
+    }
+    return { kind, day, personKey, index }
+  }
+  return { kind, day, personKey }
+}
+
+// ---------------------------------------------------------------------------
+// Ciclo de vida semanal (migration 068)
+// ---------------------------------------------------------------------------
+
+/** Clave del fin de semana efectivo: `sábado|domingo` (ISO). */
+export function weekendKeyOf(saturdayISO: string, sundayISO: string): string {
+  return `${saturdayISO}|${sundayISO}`
+}
+
+/**
+ * `YYYY-MM-DD|YYYY-MM-DD` con dos fechas de calendario reales. El parser es
+ * tolerante: cualquier entrada que no cumpla devuelve false (nunca lanza).
+ */
+export function isValidWeekendKey(key: unknown): key is string {
+  if (typeof key !== "string") return false
+  const separator = key.indexOf("|")
+  if (separator === -1) return false
+  const saturday = key.slice(0, separator)
+  const sunday = key.slice(separator + 1)
+  return isISODate(saturday) && isISODate(sunday)
+}
+
+/**
+ * true si el finde ya terminó: hoy es posterior al domingo (regla de negocio:
+ * desde el lunes el tablero queda vacío hasta la encuesta del finde siguiente).
+ * Fechas inválidas → false (vista activa, nunca se rompe).
+ */
+export function isWeekendOver(todayISO: string, sundayISO: string): boolean {
+  if (!isISODate(todayISO) || !isISODate(sundayISO)) return false
+  return todayISO > sundayISO
+}

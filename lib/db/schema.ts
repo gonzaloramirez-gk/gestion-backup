@@ -656,6 +656,22 @@ export type WeekendDraftRow = {
   version: number
 }
 
+/**
+ * Estado autoritativo del tablero de guardias (migration 067) — una fila por
+ * tablero. `payload` JSON = `{ rows: Array<{sab, dom}>, onDuty: string[] }`;
+ * `revision` es monótona y la usa el cliente para el polling de cambios.
+ * `weekend_key` (migration 068) = fin de semana vigente (`sábado|domingo` ISO);
+ * `cleaned_weekend_key` = último finde ya limpiado (guard de idempotencia).
+ */
+export type WeekendBoardStateRow = {
+  id: string
+  payload: string
+  revision: number
+  weekend_key: string | null
+  cleaned_weekend_key: string | null
+  updated_at: string
+}
+
 /** Pedido de sync de guardias para el worker VPS (migration 062). */
 export type WeekendSyncRequestRow = {
   id: string

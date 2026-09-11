@@ -1,16 +1,11 @@
 /**
- * Guardias Finde — convergent shared grid (op-based, single global state).
+ * Guardias Finde — shared board grid helpers.
  *
- * Single source of truth: the shared grid is a set of stable cells
- * (`sab:<index>` / `dom:<index>`) plus on-duty flags per (`date|personKey`).
- * Every cell carries `{personKey|null, v:{lamport, actor}, actorName}`.
- * All clients process the SAME log of granular ops in a deterministic,
- * order-independent way: each client applies an op iff `op.v > cell.v`
- * (Lamport clock + actor tiebreak). No queues, no mine-vs-theirs.
- *
- * Visual order is deterministic: rows are positional (`index` order) via
- * `cellsToRows`, identical in every client given the same cells + quotas.
- * Day-guard rejection is deterministic in every client.
+ * El estado autoritativo vive en el servidor (tabla `weekend_board_state`,
+ * ver `lib/actions/guardias-board-core.ts`): el cliente solo renderiza las
+ * filas posicionales (`sab:<índice>` / `dom:<índice>`) y los flags on-duty
+ * (`fecha|clave`). Estas utilidades convierten entre payload posicional y el
+ * modelo de render (Map de celdas + Map de on-duty), y firman el borrador.
  *
  * Identifiers and comments stay in English; user-facing strings (outside
  * this module) stay in neutral Spanish.
@@ -32,64 +27,17 @@ export type OnDutyState = {
   actorName: string
 }
 
-export type SetCellOp = {
-  kind: "set-cell"
-  cellId: string
-  personKey: string | null
-  v: CellVersion
-  actorName: string
-}
-
-export type ToggleOnDutyOp = {
-  kind: "toggle-onduty"
-  personKey: string
-  day: string
-  on: boolean
-  v: CellVersion
-  actorName: string
-}
-
-export type GuardOp = SetCellOp | ToggleOnDutyOp
-
-const MISSING_VERSION: CellVersion = { lamport: -1, actor: "" }
-
-/** Total order for versions: higher Lamport wins, tie broken by actor id. */
-export function compareVersion(a: CellVersion, b: CellVersion): number {
-  if (a.lamport !== b.lamport) return a.lamport < b.lamport ? -1 : 1
-  if (a.actor === b.actor) return 0
-  return a.actor < b.actor ? -1 : 1
-}
-
-/** `sab:3` / `dom:12` — stable positional cell ids. */
-export function cellIdFor(day: "sab" | "dom", index: number): string {
-  return `${day}:${index}`
-}
-
-export function parseCellId(cellId: string): { day: "sab" | "dom"; index: number } | null {
-  const sep = cellId.indexOf(":")
-  if (sep === -1) return null
-  const day = cellId.slice(0, sep)
-  if (day !== "sab" && day !== "dom") return null
-  const index = Number(cellId.slice(sep + 1))
-  if (!Number.isInteger(index) || index < 0 || index > 500) return null
-  return { day, index }
-}
-
-/** Calendar date behind a positional cell id. */
-export function dateForCellId(cellId: string, saturdayDate: string, sundayDate: string): string | null {
-  const parsed = parseCellId(cellId)
-  if (!parsed) return null
-  return parsed.day === "sab" ? saturdayDate : sundayDate
-}
-
-export function dayPrefixForDate(
-  date: string,
-  saturdayDate: string,
-  sundayDate: string,
-): "sab" | "dom" | null {
-  if (date === saturdayDate) return "sab"
-  if (date === sundayDate) return "dom"
-  return null
+/**
+ * Baseline persistido por el Guardar (mismas claves que el board:
+ * `p:personId` en sab/dom y `fecha|p:personId` en duty). El board compara su
+ * grilla contra esto para calcular `dirty`.
+ */
+export type SavedBaseline = {
+  sab: string[]
+  dom: string[]
+  duty: string[]
+  quotaSab: number
+  quotaDom: number
 }
 
 /**
@@ -98,6 +46,17 @@ export function dayPrefixForDate(
  * entran más personas ese día.
  */
 export const LINEUP_SLOTS = 20
+
+/** `sab:3` / `dom:12` — stable positional cell ids (module-internal). */
+function parsePositionalCellId(cellId: string): { day: "sab" | "dom"; index: number } | null {
+  const sep = cellId.indexOf(":")
+  if (sep === -1) return null
+  const day = cellId.slice(0, sep)
+  if (day !== "sab" && day !== "dom") return null
+  const index = Number(cellId.slice(sep + 1))
+  if (!Number.isInteger(index) || index < 0 || index > 500) return null
+  return { day, index }
+}
 
 /**
  * Deterministic rows from positional cells. Same input (cells) in every client
@@ -108,11 +67,10 @@ export function cellsToRows(cells: Map<string, CellState>): LineupRow[] {
   let maxOccupied = -1
   for (const [id, cell] of cells) {
     if (cell.personKey === null) continue
-    const parsed = parseCellId(id)
+    const parsed = parsePositionalCellId(id)
     if (!parsed) continue
     if (parsed.index > maxOccupied) maxOccupied = parsed.index
   }
-  // 20 fijos; si hubiera datos viejos más allá (no debería), no se ocultan.
   const total = Math.max(LINEUP_SLOTS, maxOccupied + 1)
   const rows: LineupRow[] = []
   for (let i = 0; i < total; i++) {
@@ -182,51 +140,4 @@ export function gridSig(cells: Map<string, CellState>, onDuty: Map<string, OnDut
     .map(([key, state]) => `${key}@${state.v.lamport}:${state.v.actor}`)
     .sort()
   return JSON.stringify({ cells: cellEntries, duty: dutyEntries })
-}
-
-/** LWW guard for a positional cell (no day-guard here — caller validates). */
-export function shouldApplySetCell(
-  cells: Map<string, CellState>,
-  op: SetCellOp,
-): boolean {
-  if (!parseCellId(op.cellId)) return false
-  const existing = cells.get(op.cellId)
-  const existingV = existing?.v ?? MISSING_VERSION
-  return compareVersion(op.v, existingV) > 0
-}
-
-/** LWW guard for an on-duty flag. */
-export function shouldApplyToggle(
-  onDuty: Map<string, OnDutyState>,
-  op: ToggleOnDutyOp,
-): boolean {
-  const key = `${op.day}|${op.personKey}`
-  const existing = onDuty.get(key)
-  const existingV = existing?.v ?? MISSING_VERSION
-  return compareVersion(op.v, existingV) > 0
-}
-
-/** Runtime validation for ops arriving over the socket (narrow `unknown`). */
-export function parseGuardOp(raw: unknown): GuardOp | null {
-  if (!raw || typeof raw !== "object") return null
-  const data = raw as Record<string, unknown>
-  const vRaw = data.v as { lamport?: unknown; actor?: unknown } | undefined
-  const lamport = typeof vRaw?.lamport === "number" ? vRaw.lamport : NaN
-  const actor = typeof vRaw?.actor === "string" ? vRaw.actor : ""
-  if (!Number.isFinite(lamport) || !actor) return null
-  const actorName = typeof data.actorName === "string" && data.actorName ? data.actorName : "Otro supervisor"
-  const v: CellVersion = { lamport: Math.floor(lamport), actor }
-  if (data.kind === "set-cell") {
-    if (typeof data.cellId !== "string" || !parseCellId(data.cellId)) return null
-    const personKey = data.personKey
-    if (personKey !== null && typeof personKey !== "string") return null
-    return { kind: "set-cell", cellId: data.cellId, personKey, v, actorName }
-  }
-  if (data.kind === "toggle-onduty") {
-    if (typeof data.personKey !== "string" || !data.personKey) return null
-    if (typeof data.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(data.day)) return null
-    if (typeof data.on !== "boolean") return null
-    return { kind: "toggle-onduty", personKey: data.personKey, day: data.day, on: data.on, v, actorName }
-  }
-  return null
 }

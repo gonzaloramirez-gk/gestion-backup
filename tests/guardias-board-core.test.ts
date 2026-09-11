@@ -1,0 +1,246 @@
+/**
+ * Core puro del tablero de guardias server-authoritative (migration 067).
+ *
+ * Cubre: place (primer-que-llega-gana), move (una sola celda por persona/día),
+ * remove, toggle-onduty, clamp de índice, invariante de zona de supervisores
+ * (packRows estable) y parser estricto de ops con errores en español.
+ */
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+
+import {
+  applyGuardiasOp,
+  coerceBoardPayload,
+  isWeekendOver,
+  isValidWeekendKey,
+  packRows,
+  parseBoardOp,
+  weekendKeyOf,
+  type BoardPayload,
+} from "@/lib/actions/guardias-board-core"
+import { LINEUP_SLOTS } from "@/components/feature/guardias/guardias-shared"
+
+const SUP = (key: string | null): boolean => key === "p:sup1" || key === "p:sup2"
+
+function emptyPayload(): BoardPayload {
+  return {
+    rows: Array.from({ length: LINEUP_SLOTS }, () => ({ sab: null, dom: null })),
+    onDuty: [],
+  }
+}
+
+function countInDay(payload: BoardPayload, day: "sab" | "dom", key: string): number {
+  return payload.rows.filter((row) => row[day] === key).length
+}
+
+describe("guardias-board-core place", () => {
+  it("coloca a la persona en la fila pedida", () => {
+    const result = applyGuardiasOp(emptyPayload(), {
+      kind: "place",
+      day: "sab",
+      personKey: "p:ana",
+      index: 3,
+    }, SUP)
+    assert.equal(result.changed, true)
+    assert.equal(result.payload.rows[3]?.sab, "p:ana")
+  })
+
+  it("primer-que-llega-gana: no pisa una celda ocupada por otra persona", () => {
+    let payload = emptyPayload()
+    payload = applyGuardiasOp(payload, { kind: "place", day: "sab", personKey: "p:ana", index: 2 }, SUP).payload
+    const result = applyGuardiasOp(payload, { kind: "place", day: "sab", personKey: "p:beto", index: 2 }, SUP)
+    assert.equal(result.changed, false)
+    assert.equal(result.payload.rows[2]?.sab, "p:ana")
+  })
+
+  it("place de una persona ya presente en el día es un MOVE (no duplica)", () => {
+    let payload = emptyPayload()
+    payload = applyGuardiasOp(payload, { kind: "place", day: "sab", personKey: "p:ana", index: 1 }, SUP).payload
+    payload = applyGuardiasOp(payload, { kind: "place", day: "sab", personKey: "p:ana", index: 5 }, SUP).payload
+    assert.equal(payload.rows[1]?.sab, null)
+    assert.equal(payload.rows[5]?.sab, "p:ana")
+    assert.equal(countInDay(payload, "sab", "p:ana"), 1)
+  })
+
+  it("clamp: índice fuera de LINEUP_SLOTS cae al primer lugar libre de la zona", () => {
+    const result = applyGuardiasOp(emptyPayload(), {
+      kind: "place",
+      day: "dom",
+      personKey: "p:ana",
+      index: 999,
+    }, SUP)
+    assert.equal(result.changed, true)
+    assert.equal(result.payload.rows[0]?.dom, "p:ana")
+  })
+})
+
+describe("guardias-board-core remove / toggle", () => {
+  it("remove vacía todas las celdas de la persona en ese día", () => {
+    let payload = emptyPayload()
+    payload = applyGuardiasOp(payload, { kind: "place", day: "sab", personKey: "p:ana", index: 0 }, SUP).payload
+    payload = applyGuardiasOp(payload, { kind: "place", day: "dom", personKey: "p:ana", index: 0 }, SUP).payload
+    const result = applyGuardiasOp(payload, { kind: "remove", day: "sab", personKey: "p:ana" }, SUP)
+    assert.equal(result.changed, true)
+    assert.equal(countInDay(result.payload, "sab", "p:ana"), 0)
+    // El otro día no se toca.
+    assert.equal(result.payload.rows[0]?.dom, "p:ana")
+  })
+
+  it("toggle-onduty setea/limpia por fecha|clave sin tocar celdas", () => {
+    const base = applyGuardiasOp(emptyPayload(), {
+      kind: "place",
+      day: "sab",
+      personKey: "p:sup1",
+      index: 0,
+    }, SUP).payload
+    const on = applyGuardiasOp(base, {
+      kind: "toggle-onduty",
+      day: "2026-09-12",
+      personKey: "p:sup1",
+      on: true,
+    }, SUP)
+    assert.equal(on.changed, true)
+    assert.ok(on.payload.onDuty.includes("2026-09-12|p:sup1"))
+    assert.equal(on.payload.rows.some((row) => row.sab === "p:sup1"), true)
+
+    const off = applyGuardiasOp(on.payload, {
+      kind: "toggle-onduty",
+      day: "2026-09-12",
+      personKey: "p:sup1",
+      on: false,
+    }, SUP)
+    assert.equal(off.changed, true)
+    assert.equal(off.payload.onDuty.includes("2026-09-12|p:sup1"), false)
+  })
+})
+
+describe("guardias-board-core unicidad y zona de supervisores", () => {
+  it("normaliza duplicados de la misma persona en el mismo día", () => {
+    const payload = coerceBoardPayload({
+      rows: [
+        { sab: "p:ana", dom: null },
+        { sab: "p:ana", dom: "p:ana" },
+      ],
+      onDuty: [],
+    })
+    assert.equal(payload.rows.filter((row) => row.sab === "p:ana").length, 1)
+    assert.equal(payload.rows.filter((row) => row.dom === "p:ana").length, 1)
+  })
+
+  it("packRows deja a los supervisores al final preservando el orden relativo", () => {
+    const packed = packRows(
+      [
+        { sab: "p:sup1", dom: null },
+        { sab: "p:ana", dom: null },
+        { sab: null, dom: null },
+        { sab: "p:beto", dom: null },
+      ],
+      SUP,
+    )
+    assert.deepEqual(
+      packed.map((row) => row.sab),
+      ["p:ana", null, "p:beto", "p:sup1"],
+    )
+  })
+
+  it("un usuario no puede quedar por debajo de la primera fila con supervisor", () => {
+    let payload = emptyPayload()
+    // Supervisora primero: packRows la ancla al fondo.
+    payload = applyGuardiasOp(payload, { kind: "place", day: "sab", personKey: "p:sup1", index: 0 }, SUP).payload
+    const supRow = payload.rows.findIndex((row) => row.sab === "p:sup1")
+    assert.equal(supRow, LINEUP_SLOTS - 1)
+
+    // Un usuario dropeado en la zona de supervisores cae a la zona de usuarios.
+    payload = applyGuardiasOp(payload, { kind: "place", day: "sab", personKey: "p:ana", index: supRow }, SUP).payload
+    const userRow = payload.rows.findIndex((row) => row.sab === "p:ana")
+    assert.ok(userRow < supRow)
+    assert.equal(userRow, 0)
+  })
+
+  it("un supervisor nunca queda por encima de un usuario (packRows lo ancla al fondo)", () => {
+    let payload = emptyPayload()
+    payload = applyGuardiasOp(payload, { kind: "place", day: "sab", personKey: "p:ana", index: 0 }, SUP).payload
+    payload = applyGuardiasOp(payload, { kind: "place", day: "sab", personKey: "p:sup2", index: 1 }, SUP).payload
+    const userRow = payload.rows.findIndex((row) => row.sab === "p:ana")
+    const supRow = payload.rows.findIndex((row) => row.sab === "p:sup2")
+    assert.equal(userRow, 0)
+    assert.equal(supRow, LINEUP_SLOTS - 1)
+  })
+
+  it("un supervisor dropeado en la zona de usuarios se reubica en la zona de supervisores", () => {
+    let payload = emptyPayload()
+    payload = applyGuardiasOp(payload, { kind: "place", day: "sab", personKey: "p:sup1", index: 0 }, SUP).payload
+    payload = applyGuardiasOp(payload, { kind: "place", day: "sab", personKey: "p:ana", index: 0 }, SUP).payload
+    // sup2 dropeado en la fila 0 (zona de usuarios): se reubica abajo.
+    payload = applyGuardiasOp(payload, { kind: "place", day: "sab", personKey: "p:sup2", index: 0 }, SUP).payload
+    const anaRow = payload.rows.findIndex((row) => row.sab === "p:ana")
+    const sup2Row = payload.rows.findIndex((row) => row.sab === "p:sup2")
+    assert.equal(anaRow, 0)
+    assert.ok(sup2Row > anaRow)
+  })
+})
+
+describe("guardias-board-core ciclo de vida semanal", () => {
+  it("isWeekendOver es true solo después del domingo", () => {
+    assert.equal(isWeekendOver("2026-09-11", "2026-09-13"), false) // viernes
+    assert.equal(isWeekendOver("2026-09-13", "2026-09-13"), false) // domingo
+    assert.equal(isWeekendOver("2026-09-14", "2026-09-13"), true) // lunes
+    assert.equal(isWeekendOver("2026-09-20", "2026-09-13"), true)
+  })
+
+  it("isWeekendOver no rompe con fechas inválidas", () => {
+    assert.equal(isWeekendOver("nope", "2026-09-13"), false)
+    assert.equal(isWeekendOver("2026-09-14", ""), false)
+    assert.equal(isWeekendOver("2026-09-14", "2026-02-30"), false)
+  })
+
+  it("weekendKeyOf / isValidWeekendKey", () => {
+    assert.equal(weekendKeyOf("2026-09-12", "2026-09-13"), "2026-09-12|2026-09-13")
+    assert.equal(isValidWeekendKey("2026-09-12|2026-09-13"), true)
+    assert.equal(isValidWeekendKey("2026-09-12"), false)
+    assert.equal(isValidWeekendKey("2026-13-40|2026-09-13"), false)
+    assert.equal(isValidWeekendKey(null), false)
+  })
+})
+
+describe("guardias-board-core parseBoardOp", () => {
+  it("acepta ops válidas", () => {
+    assert.deepEqual(parseBoardOp({ kind: "place", day: "sab", personKey: "p:ana", index: 1 }), {
+      kind: "place",
+      day: "sab",
+      personKey: "p:ana",
+      index: 1,
+    })
+    assert.deepEqual(parseBoardOp({ kind: "remove", day: "dom", personKey: "p:ana" }), {
+      kind: "remove",
+      day: "dom",
+      personKey: "p:ana",
+    })
+    assert.deepEqual(
+      parseBoardOp({ kind: "toggle-onduty", day: "2026-09-12", personKey: "p:ana", on: true }),
+      { kind: "toggle-onduty", day: "2026-09-12", personKey: "p:ana", on: true },
+    )
+  })
+
+  it("rechaza ops inválidas con error en español", () => {
+    assert.throws(() => parseBoardOp(null), /Operación inválida/)
+    assert.throws(() => parseBoardOp({ kind: "nope" }), /Operación desconocida/)
+    assert.throws(() => parseBoardOp({ kind: "place", day: "sab", index: 1 }), /Falta la persona/)
+    assert.throws(
+      () => parseBoardOp({ kind: "place", day: "lunes", personKey: "p:ana", index: 1 }),
+      /Día inválido/,
+    )
+    assert.throws(
+      () => parseBoardOp({ kind: "place", day: "sab", personKey: "p:ana", index: -2 }),
+      /Posición inválida/,
+    )
+    assert.throws(
+      () => parseBoardOp({ kind: "toggle-onduty", day: "12/09", personKey: "p:ana", on: true }),
+      /Día inválido/,
+    )
+    assert.throws(
+      () => parseBoardOp({ kind: "toggle-onduty", day: "2026-09-12", personKey: "p:ana", on: "sí" }),
+      /Estado de guardia inválido/,
+    )
+  })
+})

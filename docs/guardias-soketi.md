@@ -1,10 +1,12 @@
 # Guardias — Soketi en la VPS (realtime)
 
-La vista `/guardias` funciona SIN realtime (modo básico, sin
-auto-actualización: badge Básico + Reintentar manual).
-Con Soketi deployado, suma **cursors en vivo + presencia + borrador
-compartido en vivo + aviso instantáneo** cuando alguien guarda. Vercel no gasta nada: el browser se
-conecta directo a la VPS.
+La vista `/guardias` sincroniza el tablero SIEMPRE (con o sin Soketi) por
+polling de revisión cada ~2s contra las server actions: el estado es
+server-authoritative (tabla `weekend_board_state`, ver `docs/architecture.md`).
+Soketi agrega **cursors en vivo + presencia**; el socket ya NO transporta ops
+ni avisos de guardado. Sin envs de Soketi la vista funciona en modo básico
+(badge Básico + Reintentar manual) y el polling la mantiene sincronizada igual.
+Vercel no gasta nada: el browser se conecta directo a la VPS.
 
 ## 1. Contenedor Soketi (Dokploy)
 
@@ -23,8 +25,9 @@ SOKETI_DEFAULT_APP_MAX_CLIENT_EVENTS_PER_SECOND=120
 
 > ⚠️ Verificá los nombres exactos de las envs contra la doc de tu versión
 > de Soketi (el formato es `SOKETI_DEFAULT_APP_*` para el app default).
-> `ENABLE_CLIENT_MESSAGES` habilita los client events (`client-cursor`,
-> `client-draft`, `client-saved`) que usa el tablero.
+> `ENABLE_CLIENT_MESSAGES` habilita el único client event que usa el tablero:
+> `client-cursor` (los cursores en vivo). Presencia va por el canal de
+> presencia estándar de Pusher.
 
 ## 2. Traefik / dominio (Dokploy)
 
@@ -44,7 +47,8 @@ GUARDEN_REALTIME_SECURE=1
 La config se sirve al browser EN RUNTIME vía `/api/guardias/realtime-config`
 (pide sesión supervisor/PM) — no hay envs `NEXT_PUBLIC_*` horneadas en el
 build: podés cambiar host o key sin re-buildear. Sin estas envs la app corre
-en modo básico (sin cursors, sin polling) y no rompe nada.
+en modo básico (sin cursors ni presencia) y no rompe nada: el tablero se
+sincroniza igual por polling de revisión.
 
 > Compat: `/guaridas` redirige 308 → `/guardias` (página y API). El canal en
 > vivo es `presence-guardias-general` (el auth acepta el viejo
@@ -71,14 +75,19 @@ El scan corre solo los viernes 09:00–17:00 ART (una vez), o a mano con
    con cupos, ven los cursors de los demás, y el PM guarda las decisiones.
 4. Los colores del próximo finde salen de lo guardado (asignaciones reales).
 
-## 6. Borrador global (throttle)
+## 6. Estado autoritativo + borrador (throttle)
 
-El tablero persiste un snapshot global en `weekend_drafts` para sobrevivir
-a la recarga. Throttle: debounce de 12s sobre la grilla convergente, con
-pausa cuando la ventana pierde el foco y flush al ocultar o cerrar
-(`visibilitychange` en hidden, `pagehide`, `beforeunload`). Las asignaciones
-reales solo se escriben con Guardar.
+El estado del tablero vive en `weekend_board_state` (migration 067): cada
+mutación (arrastre, toggle de guardia) va a la server action
+`applyGuardiasBoardOpAction`, que aplica con CAS por `revision`. El cliente
+refresca por polling de revisión (~2s visible y en `/guardias`) y adopta el
+payload autoritativo cuando la revisión cambia. El socket NO participa del
+armado.
+
+En paralelo, el tablero sigue persistiendo un snapshot en `weekend_drafts`
+para la insignia "cambios recientes" (debounce de 12s, pausa en blur y flush
+al ocultar/cerrar). Las asignaciones reales solo se escriben con Guardar.
 
 Kill-switch sin deploy: con `GUARDIAS_DRAFTS_ENABLED=0` la acción
 `saveWeekendDraftAction` responde `{ ok: true, disabled: true }` sin escribir
-en la base. El vivo por ops sigue funcionando.
+en la base. El armado autoritativo sigue funcionando por las server actions.

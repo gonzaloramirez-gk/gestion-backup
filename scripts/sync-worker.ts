@@ -102,6 +102,14 @@ let lastRolloverDay = ""
 let warnedSupabaseEnv = false
 
 /**
+ * High-water de event_id por iniciativa, VIVO entre ticks: el worker es el
+ * único escritor de `initiative_deliveries`, así que el set se carga una vez
+ * por proceso y se mantiene al día. Sin esto, cada tick releía TODO el
+ * histórico de entregas de cada iniciativa (rows-read de Turso).
+ */
+const supabaseKnownEvents = new Map<string, Set<number>>()
+
+/**
  * Sync de entregas de iniciativas (Supabase RPC → Turso local), cada tick
  * dentro de la ventana laboral. Reusa syncAllInitiatives — NO reimplementa
  * el fetching (el incremental por iniciativa vive adentro). Best-effort:
@@ -122,7 +130,7 @@ async function runSupabaseSync(): Promise<void> {
   try {
     const started = Date.now()
     log("supabase: arrancando")
-    const outcomes = await syncAllInitiatives()
+    const outcomes = await syncAllInitiatives({ knownEvents: supabaseKnownEvents })
     const succeeded = outcomes.filter((o) => o.ok).length
     const upserted = outcomes.reduce((n, o) => n + (o.ok ? o.upserted : 0), 0)
     log(

@@ -96,6 +96,13 @@ export type SyncInitiativeResult = {
 export type SyncDeps = {
   /** Inyectable para tests (default: fetch global con timeout acotado). */
   fetchFn?: typeof fetch
+  /**
+   * Cache VIVO de event_id ya vistos por schema, que el caller puede mantener
+   * entre corridas (el worker lo hace). Evita releer TODO el histórico de
+   * `initiative_deliveries` en cada tick (costo de rows-read de Turso).
+   * Sin cache: mismo comportamiento de siempre (una lectura por corrida).
+   */
+  knownEvents?: Map<string, Set<number>>
 }
 
 /**
@@ -186,17 +193,28 @@ export async function syncInitiativeDeliveries(
     console.warn(`[supabase-sync] ${normalized}: ${skipped} fila(s) con submitted_at inválido (omitidas)`)
   }
 
-  // High-water: UN SELECT de los event_id ya guardados de la iniciativa
-  // (scopeado por schema A PROPÓSITO: el event_id se repite entre
-  // iniciativas, así que el high-water global pisaría/omitiría filas); solo
-  // se escriben los nuevos (`upserted` = conteo real de nuevos). El
-  // ON CONFLICT(schema_id, event_id) DO UPDATE del batch queda como red de
-  // seguridad.
-  const existing = await query<{ event_id: number }>(
-    "SELECT event_id FROM initiative_deliveries WHERE schema_id = ?",
-    [normalized],
-  )
-  const seen = new Set(existing.map((row) => row.event_id))
+  // High-water: los event_id ya guardados de la iniciativa (scopeado por
+  // schema A PROPÓSITO: el event_id se repite entre iniciativas, así que el
+  // high-water global pisaría/omitiría filas); solo se escriben los nuevos
+  // (`upserted` = conteo real de nuevos). El ON CONFLICT(schema_id, event_id)
+  // DO UPDATE del batch queda como red de seguridad.
+  //
+  // COSTO (Turso): leer TODO el histórico de event_id por schema en cada
+  // corrida es carísimo (el worker tickea cada 5 min). Con `deps.knownEvents`
+  // el set se carga UNA vez por proceso y se mantiene al día con lo que
+  // insertamos nosotros (somos el único escritor) — mismo resultado.
+  const cached = deps.knownEvents?.get(normalized)
+  let seen: Set<number>
+  if (cached) {
+    seen = cached
+  } else {
+    const existing = await query<{ event_id: number }>(
+      "SELECT event_id FROM initiative_deliveries WHERE schema_id = ?",
+      [normalized],
+    )
+    seen = new Set(existing.map((row) => row.event_id))
+    deps.knownEvents?.set(normalized, seen)
+  }
   const fresh = validRows.filter((row) => !seen.has(row.event_id))
 
   await upsertDeliveriesBatch(
@@ -217,6 +235,10 @@ export async function syncInitiativeDeliveries(
       activity: row.activity ?? null,
     })),
   )
+
+  // Mantiene el cache vivo al día (solo tras insertar OK): el próximo tick no
+  // vuelve a leer el histórico y los mismos event_id siguen deduplicados.
+  for (const row of fresh) seen.add(row.event_id)
 
   const initiative = await getInitiative(normalized)
   return {

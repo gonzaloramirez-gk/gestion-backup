@@ -1,12 +1,12 @@
 /**
  * Task groups service — use cases over the task-groups repo.
  *
- * Invariants live here (design D3/D10): ownership checks for CRUD (only the
- * owner mutates), non-empty unique names, ≥1 real member, and active-person
- * resolution at assign time. Groups are SHARED for reading and assignment:
- * every supervisor can list and assign by every group; only the owner
- * renames/edits/deletes. The repo stays pure SQL + scoping; this layer adds
- * the user-facing rules.
+ * Invariants live here (design D3/D10): non-empty unique names, ≥1 real
+ * member, and active-person resolution at assign time. Groups are SHARED:
+ * every supervisor can list, assign by, rename, edit members of, and delete
+ * ANY group. The supervisor-only gate lives in task-groups-core (role check);
+ * this layer adds the user-facing rules. The repo stays pure SQL; this layer
+ * adds validation.
  */
 import { queryOne } from "@/lib/db/query"
 import { getPersonById } from "@/lib/db/repos/people"
@@ -14,7 +14,6 @@ import {
   createGroup,
   deleteGroup,
   getGroupById,
-  getGroupWithMembers,
   resolveGroupActivePersonIds,
   setGroupMembers,
   updateGroupName,
@@ -51,9 +50,9 @@ export async function createGroupForUser(userId: string, input: CreateGroupInput
 
   try {
     const groupId = await createGroup(userId, name)
-    await setGroupMembers(userId, groupId, personIds)
-    const group = await getGroupWithMembers(userId, groupId)
-    if (!group) throw new Error("El grupo no existe o no te pertenece.")
+    await setGroupMembers(groupId, personIds)
+    const group = await getGroupById(groupId)
+    if (!group) throw new Error("El grupo no existe.")
     return group
   } catch (error) {
     // UNIQUE(owner_user_id, name) race between the pre-check and the INSERT.
@@ -65,21 +64,36 @@ export async function createGroupForUser(userId: string, input: CreateGroupInput
   }
 }
 
-/** Rename and/or replace members of an owned group. */
-export async function updateGroupForUser(userId: string, groupId: string, patch: UpdateGroupPatch): Promise<void> {
-  const group = await getGroupWithMembers(userId, groupId)
-  if (!group) throw new Error("El grupo no existe o no te pertenece.")
+/**
+ * Rename and/or replace members of ANY group (shared editing — any
+ * supervisor can edit any group; the supervisor-only gate lives in
+ * task-groups-core). The rename duplicate check is scoped to the GROUP'S
+ * owner namespace (UNIQUE(owner_user_id, name)): two supervisors may reuse
+ * the same name, but one owner can never hold two groups with the same name.
+ * UNIQUE races (pre-check vs write) surface as the same Spanish error.
+ */
+export async function updateGroupForUser(groupId: string, patch: UpdateGroupPatch): Promise<void> {
+  const group = await getGroupById(groupId)
+  if (!group) throw new Error("El grupo no existe.")
 
   if (patch.name !== undefined) {
     const name = patch.name.trim()
     if (!name) throw new Error("El nombre del grupo es obligatorio.")
     const duplicate = await queryOne<{ id: string }>(
       "SELECT id FROM task_groups WHERE owner_user_id = ? AND name = ? AND id != ?",
-      [userId, name, groupId],
+      [group.ownerUserId, name, groupId],
     )
     if (duplicate) throw new Error("Ya existe un grupo con ese nombre.")
-    const renamed = await updateGroupName(userId, groupId, name)
-    if (!renamed) throw new Error("El grupo no existe o no te pertenece.")
+    try {
+      const renamed = await updateGroupName(groupId, name)
+      if (!renamed) throw new Error("El grupo no existe.")
+    } catch (error) {
+      const message = error instanceof Error ? error.message : ""
+      if (message.includes("UNIQUE constraint failed")) {
+        throw new Error("Ya existe un grupo con ese nombre.")
+      }
+      throw error
+    }
   }
 
   if (patch.personIds !== undefined) {
@@ -89,13 +103,13 @@ export async function updateGroupForUser(userId: string, groupId: string, patch:
       const person = await getPersonById(personId)
       if (!person) throw new Error(`La persona ${personId} no existe.`)
     }
-    await setGroupMembers(userId, groupId, personIds)
+    await setGroupMembers(groupId, personIds)
   }
 }
 
-/** Delete an owned group (CASCADE removes members; assignments untouched). */
-export async function deleteGroupForUser(userId: string, groupId: string): Promise<boolean> {
-  return deleteGroup(userId, groupId)
+/** Delete ANY group (CASCADE removes members; assignments untouched). */
+export async function deleteGroupForUser(groupId: string): Promise<boolean> {
+  return deleteGroup(groupId)
 }
 
 /** Every group with its owner — shared selector + edit dialog props (page.tsx). */

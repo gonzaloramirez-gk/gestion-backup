@@ -16,6 +16,10 @@ import {
   type CreateGroupInput,
   type UpdateGroupPatch,
 } from "@/lib/services/task-groups"
+import {
+  getWeekendRosterForDate,
+  type WeekendRoster,
+} from "@/lib/services/weekend-groups-sync"
 import { runActionResult, type ActionResult } from "./result"
 
 export async function createGroupCore(userId: string, input: CreateGroupInput): Promise<ActionResult<GroupWithMembers>> {
@@ -36,9 +40,25 @@ export async function updateGroupCore(
     return { ok: false, error: "Solo los supervisores pueden administrar grupos." }
   }
   return runActionResult(async () => {
-    await updateGroupForUser(userId, groupId, patch)
+    await updateGroupForUser(groupId, patch)
     return null
   })
+}
+
+/**
+ * Single-day guardias roster for the in-modal group sync (read-only —
+ * matched vs unrecognized ids). Supervisor-only like the other group cores;
+ * an invalid date surfaces as an error, an empty day as two empty lists.
+ */
+export async function getWeekendRosterCore(
+  userId: string,
+  date: string,
+): Promise<ActionResult<WeekendRoster>> {
+  const user = await getUserById(userId)
+  if (!user || user.role !== "supervisor") {
+    return { ok: false, error: "Solo los supervisores pueden administrar grupos." }
+  }
+  return runActionResult(() => getWeekendRosterForDate(date))
 }
 
 export async function deleteGroupCore(userId: string, groupId: string): Promise<ActionResult<null>> {
@@ -47,8 +67,8 @@ export async function deleteGroupCore(userId: string, groupId: string): Promise<
     return { ok: false, error: "Solo los supervisores pueden administrar grupos." }
   }
   return runActionResult(async () => {
-    const deleted = await deleteGroupForUser(userId, groupId)
-    if (!deleted) throw new Error("El grupo no existe o no te pertenece.")
+    const deleted = await deleteGroupForUser(groupId)
+    if (!deleted) throw new Error("El grupo no existe.")
     return null
   })
 }

@@ -12,7 +12,7 @@ import type { Client } from "@libsql/client"
 import {
   createGroup,
   deleteGroup,
-  getGroupWithMembers,
+  getGroupById,
   resolveGroupActivePersonIds,
   setGroupMembers,
   updateGroupName,
@@ -116,7 +116,7 @@ describe("task-groups repo", () => {
     await seedPerson("maria.gomez", "Maria Gomez")
 
     const groupId = await createGroup("user-a", "Mesa 1")
-    await setGroupMembers("user-a", groupId, ["juan.perez", "maria.gomez"])
+    await setGroupMembers(groupId, ["juan.perez", "maria.gomez"])
 
     const groups = await listGroups()
     assert.equal(groups.length, 1)
@@ -128,13 +128,13 @@ describe("task-groups repo", () => {
     assert.equal(groups[0].members[0].displayName.length > 0, true)
   })
 
-  it("lists ALL groups with owner info — shared across supervisors (only CRUD reads stay owner-scoped)", async () => {
+  it("lists ALL groups with owner info — shared across supervisors (reads and CRUD are shared)", async () => {
     await seedUser("user-a", "alice")
     await seedUser("user-b", "bob")
     await seedPerson("juan.perez", "Juan Perez")
 
     const aId = await createGroup("user-a", "Solo de Alice")
-    await setGroupMembers("user-a", aId, ["juan.perez"])
+    await setGroupMembers(aId, ["juan.perez"])
     await createGroup("user-b", "Solo de Bob")
 
     const groups = await listGroups()
@@ -146,20 +146,19 @@ describe("task-groups repo", () => {
     assert.equal(bob?.ownerUserId, "user-b")
     assert.equal(bob?.ownerUsername, "bob")
 
-    // CRUD reads remain owner-scoped: another supervisor cannot read/mutate.
-    assert.equal(await getGroupWithMembers("user-b", aId), undefined)
-    assert.equal((await getGroupWithMembers("user-a", aId))?.name, "Solo de Alice")
+    // Reads are shared: any supervisor resolves any group by id.
+    assert.equal((await getGroupById(aId))?.name, "Solo de Alice")
   })
 
-  it("updateGroupName renames only owned groups and reports foreign groups as false", async () => {
+  it("updateGroupName renames any group and reports missing groups as false", async () => {
     await seedUser("user-a", "alice")
     await seedUser("user-b", "bob")
     const groupId = await createGroup("user-a", "Viejo nombre")
 
-    assert.equal(await updateGroupName("user-a", groupId, "Nuevo nombre"), true)
-    assert.equal((await getGroupWithMembers("user-a", groupId))?.name, "Nuevo nombre")
-    assert.equal(await updateGroupName("user-b", groupId, "Robado"), false)
-    assert.equal((await getGroupWithMembers("user-a", groupId))?.name, "Nuevo nombre")
+    assert.equal(await updateGroupName(groupId, "Nuevo nombre"), true)
+    assert.equal((await getGroupById(groupId))?.name, "Nuevo nombre")
+    assert.equal(await updateGroupName("grupo-fantasma", "Robado"), false)
+    assert.equal((await getGroupById(groupId))?.name, "Nuevo nombre")
   })
 
   it("setGroupMembers replaces the set — removed members vanish, duplicates never insert twice", async () => {
@@ -169,30 +168,30 @@ describe("task-groups repo", () => {
     await seedPerson("carlos.diaz", "Carlos Diaz")
 
     const groupId = await createGroup("user-a", "Mesa 1")
-    await setGroupMembers("user-a", groupId, ["juan.perez", "maria.gomez"])
+    await setGroupMembers(groupId, ["juan.perez", "maria.gomez"])
     // Replace: drop maria, add carlos + juan (duplicate of an existing member).
-    await setGroupMembers("user-a", groupId, ["juan.perez", "carlos.diaz", "juan.perez"])
+    await setGroupMembers(groupId, ["juan.perez", "carlos.diaz", "juan.perez"])
 
-    const group = await getGroupWithMembers("user-a", groupId)
+    const group = await getGroupById(groupId)
     assert.deepEqual(
       group?.members.map((m) => m.personId).sort(),
       ["carlos.diaz", "juan.perez"],
     )
   })
 
-  it("deleteGroup cascades to members and refuses foreign groups", async () => {
+  it("deleteGroup cascades to members and reports missing groups as false", async () => {
     await seedUser("user-a", "alice")
     await seedUser("user-b", "bob")
     await seedPerson("juan.perez", "Juan Perez")
     const groupId = await createGroup("user-a", "Mesa 1")
-    await setGroupMembers("user-a", groupId, ["juan.perez"])
+    await setGroupMembers(groupId, ["juan.perez"])
 
-    assert.equal(await deleteGroup("user-b", groupId), false)
+    assert.equal(await deleteGroup("grupo-fantasma"), false)
     const stillThere = await db.execute({ sql: "SELECT COUNT(*) AS n FROM task_group_members WHERE group_id = ?", args: [groupId] })
     assert.equal((stillThere.rows[0] as unknown as { n: number }).n, 1)
 
-    assert.equal(await deleteGroup("user-a", groupId), true)
-    assert.equal(await getGroupWithMembers("user-a", groupId), undefined)
+    assert.equal(await deleteGroup(groupId), true)
+    assert.equal(await getGroupById(groupId), undefined)
     const members = await db.execute({ sql: "SELECT COUNT(*) AS n FROM task_group_members WHERE group_id = ?", args: [groupId] })
     assert.equal((members.rows[0] as unknown as { n: number }).n, 0)
   })
@@ -210,7 +209,7 @@ describe("task-groups repo", () => {
     await seedMember("m4", "user-a", "carlos.diaz", "recess")
 
     const groupId = await createGroup("user-a", "Mesa 1")
-    await setGroupMembers("user-a", groupId, ["juan.perez", "maria.gomez", "carlos.diaz"])
+    await setGroupMembers(groupId, ["juan.perez", "maria.gomez", "carlos.diaz"])
 
     const active = await resolveGroupActivePersonIds(groupId)
     assert.deepEqual(active.sort(), ["juan.perez", "maria.gomez"])
@@ -274,12 +273,12 @@ describe("task-groups service", () => {
     ])
     assert.equal(assigned, 2)
 
-    await updateGroupForUser("user-a", group.id, { name: "Mesa 2", personIds: ["carlos.diaz"] })
+    await updateGroupForUser(group.id, { name: "Mesa 2", personIds: ["carlos.diaz"] })
     const updated = await listGroups()
     assert.equal(updated[0].name, "Mesa 2")
     assert.deepEqual(updated[0].members.map((m) => m.personId), ["carlos.diaz"])
 
-    assert.equal(await deleteGroupForUser("user-a", group.id), true)
+    assert.equal(await deleteGroupForUser(group.id), true)
     const remaining = await db.execute({ sql: "SELECT COUNT(*) AS n FROM task_assignments WHERE assign_date = '2026-08-25'" })
     assert.equal((remaining.rows[0] as unknown as { n: number }).n, 2)
   })
@@ -351,6 +350,25 @@ describe("task-groups core — supervisor-only guard", () => {
 
     const rows = await db.execute("SELECT COUNT(*) AS n FROM task_groups")
     assert.equal((rows.rows[0] as unknown as { n: number }).n, 0)
+  })
+
+  it("lets supervisor B rename and delete supervisor A's group through the core", async () => {
+    await seedUser("user-a", "alice")
+    await seedUser("user-b", "bob")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedMember("m1", "user-a", "juan.perez", "active")
+
+    const created = await createGroupCore("user-a", { name: "Mesa 1", personIds: ["juan.perez"] })
+    assert.equal(created.ok, true)
+    if (!created.ok) return
+
+    const renamed = await updateGroupCore("user-b", created.data.id, { name: "Mesa compartida" })
+    assert.equal(renamed.ok, true)
+    assert.equal((await getGroupById(created.data.id))?.name, "Mesa compartida")
+
+    const deleted = await deleteGroupCore("user-b", created.data.id)
+    assert.equal(deleted.ok, true)
+    assert.equal(await getGroupById(created.data.id), undefined)
   })
 })
 
@@ -475,5 +493,70 @@ describe("assignTasks with groupId (design D10)", () => {
       rows.rows.map((r) => (r as unknown as { assignedBy: string }).assignedBy),
       ["user-b"],
     )
+  })
+})
+
+describe("shared editing — any supervisor can rename / set-members / delete any group", () => {
+  it("supervisor B CAN rename, replace members and delete supervisor A's group; assignment from foreign groups still works", async () => {
+    await seedUser("user-a", "alice")
+    await seedUser("user-b", "bob")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedPerson("maria.gomez", "Maria Gomez")
+    await seedMember("m1", "user-a", "juan.perez", "active")
+    await seedMember("m2", "user-a", "maria.gomez", "active")
+    await db.execute({
+      sql: "INSERT INTO task_bank (id, title, link, scope, created_by, created_at, updated_at) VALUES (?, ?, ?, 'shared', ?, ?, ?)",
+      args: ["task-1", "Llamar clientes", "https://x", "user-a", new Date().toISOString(), new Date().toISOString()],
+    })
+    const group = await createGroupForUser("user-a", { name: "Mesa 1", personIds: ["juan.perez", "maria.gomez"] })
+
+    // Cross-supervisor rename + member replacement succeed.
+    await updateGroupForUser(group.id, { name: "Mesa compartida" })
+    assert.equal((await getGroupById(group.id))?.name, "Mesa compartida")
+    await updateGroupForUser(group.id, { personIds: ["juan.perez"] })
+    assert.deepEqual((await getGroupById(group.id))?.members.map((m) => m.personId), ["juan.perez"])
+
+    // Assignment from the foreign group works for the non-owner
+    // (empty selection = whole group, subset = intersection).
+    assert.deepEqual(await resolveGroupPersonIds(group.id), ["juan.perez"])
+    const result = await assignTasks("user-b", {
+      taskIds: ["task-1"],
+      personIds: [],
+      assignDate: "2026-08-25",
+      groupId: group.id,
+    })
+    assert.deepEqual(result, { assigned: 1, skipped: 0 })
+
+    // Cross-supervisor delete succeeds and leaves assignments intact.
+    assert.equal(await deleteGroupForUser(group.id), true)
+    assert.equal(await getGroupById(group.id), undefined)
+    const remaining = await db.execute({ sql: "SELECT COUNT(*) AS n FROM task_assignments WHERE assign_date = '2026-08-25'" })
+    assert.equal((remaining.rows[0] as unknown as { n: number }).n, 1)
+  })
+
+  it("rename conflicts are scoped to the group's owner namespace (UNIQUE(owner_user_id, name))", async () => {
+    await seedUser("user-a", "alice")
+    await seedUser("user-b", "bob")
+    await seedPerson("juan.perez", "Juan Perez")
+
+    const mesa1 = await createGroupForUser("user-a", { name: "Mesa 1", personIds: ["juan.perez"] })
+    const mesa2 = await createGroupForUser("user-a", { name: "Mesa 2", personIds: ["juan.perez"] })
+
+    // Renaming A's "Mesa 2" to A's existing "Mesa 1" fails — even when the
+    // editor is supervisor B (conflict is in A's namespace, not B's).
+    await assert.rejects(() => updateGroupForUser(mesa2.id, { name: "Mesa 1" }), /Ya existe un grupo con ese nombre/)
+    assert.equal((await getGroupById(mesa2.id))?.name, "Mesa 2")
+
+    // Same name across owners stays allowed: B owns "Tablero", so renaming
+    // A's group to "Tablero" succeeds (different owner_user_id, no conflict).
+    await createGroupForUser("user-b", { name: "Tablero", personIds: ["juan.perez"] })
+    await updateGroupForUser(mesa1.id, { name: "Tablero" })
+    assert.equal((await getGroupById(mesa1.id))?.name, "Tablero")
+  })
+
+  it("updating or deleting a missing group fails with 'no existe'", async () => {
+    await seedUser("user-a", "alice")
+    await assert.rejects(() => updateGroupForUser("grupo-fantasma", { name: "X" }), /El grupo no existe/)
+    assert.equal(await deleteGroupForUser("grupo-fantasma"), false)
   })
 })

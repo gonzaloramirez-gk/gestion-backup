@@ -11,6 +11,7 @@ import {
 } from "@/lib/services/daily-tasks"
 import { listGroups } from "@/lib/services/task-groups"
 import { todayISO } from "@/lib/domain/date"
+import { resolveEffectiveWeekend } from "@/lib/domain/weekend-groups"
 
 export const metadata = {
   title: "Tareas diarias",
@@ -20,12 +21,21 @@ export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 /** Tareas diarias — banco + asignación + resumen pasivo (supervisor) o vista PM de solo lectura. */
-export default async function DailyTasksPage() {
+export default async function DailyTasksPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ sab?: string; dom?: string }>
+}) {
   const userId = await requireAuth()
   const user = await getUserById(userId)
   const isPm = user?.role === "pm"
 
   const today = todayISO()
+  const params = await searchParams
+  // Fin de semana efectivo del sync con guardias: ?sab=/?dom= o el próximo
+  // sábado (misma regla que /guardias). Se pasa a la UI para mostrar el rango
+  // ANTES de sincronizar.
+  const { saturdayDate, sundayDate } = resolveEffectiveWeekend(params, today)
   const [celulas, initialSummary, celulaByPerson] = await Promise.all([listCelulas(), buildSummary(today), celulaByPersonIndex()])
 
   if (isPm) {
@@ -71,6 +81,7 @@ export default async function DailyTasksPage() {
       groups={groups}
       globalPeople={globalPeople}
       currentUsername={currentUsername}
+      weekend={{ saturday: saturdayDate, sunday: sundayDate }}
     />
   )
 }

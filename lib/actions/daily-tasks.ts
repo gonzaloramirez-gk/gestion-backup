@@ -27,9 +27,11 @@ import { reorderBankTasksCore, type ReorderDirection } from "./reorder-core"
 import {
   createGroupCore,
   deleteGroupCore,
+  getWeekendRosterCore,
   updateGroupCore,
 } from "./task-groups-core"
 import type { CreateGroupInput, UpdateGroupPatch } from "@/lib/services/task-groups"
+import type { WeekendRoster } from "@/lib/services/weekend-groups-sync"
 
 function revalidate(): void {
   revalidatePath("/daily-tasks")
@@ -129,7 +131,7 @@ export async function createGroupAction(input: CreateGroupInput): Promise<Action
   return result
 }
 
-/** Renombra y/o reemplaza miembros de un grupo propio. */
+/** Renombra y/o reemplaza miembros de cualquier grupo (edición compartida). */
 export async function updateGroupAction(groupId: string, patch: UpdateGroupPatch): Promise<ActionResult<null>> {
   const userId = await getCurrentUserId()
   if (!userId) return { ok: false, error: "No autenticado." }
@@ -138,7 +140,18 @@ export async function updateGroupAction(groupId: string, patch: UpdateGroupPatch
   return result
 }
 
-/** Borra un grupo propio (CASCADE a miembros; asignaciones intactas). */
+/**
+ * Single-day guardias roster (matched vs unrecognized person ids) for the
+ * in-modal group sync. Read-only, so no revalidation is needed — the actual
+ * write still goes through `updateGroupAction` when the user presses Guardar.
+ */
+export async function getWeekendRosterForDateAction(date: string): Promise<ActionResult<WeekendRoster>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  return getWeekendRosterCore(userId, date)
+}
+
+/** Borra cualquier grupo (CASCADE a miembros; asignaciones intactas). */
 export async function deleteGroupAction(groupId: string): Promise<ActionResult<null>> {
   const userId = await getCurrentUserId()
   if (!userId) return { ok: false, error: "No autenticado." }

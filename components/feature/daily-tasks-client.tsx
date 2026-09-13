@@ -25,6 +25,7 @@ export function DailyTasksClient({
   groups,
   globalPeople,
   currentUsername,
+  weekend,
 }: {
   initialSummary: DaySummary
   bankTasks: BankTask[]
@@ -35,6 +36,8 @@ export function DailyTasksClient({
   groups: GroupWithMembers[]
   globalPeople: CelulaPerson[]
   currentUsername: string | null
+  /** Effective guardias weekend the in-modal group sync copies from. */
+  weekend: { saturday: string; sunday: string }
 }) {
   const [refreshKey, setRefreshKey] = useState(0)
 
@@ -53,7 +56,7 @@ export function DailyTasksClient({
         defaultCelula={defaultCelula}
         groups={groups}
         globalPeople={globalPeople}
-        currentUsername={currentUsername}
+        weekend={weekend}
         onAssigned={() => setRefreshKey((k) => k + 1)}
       />
       <DailyTaskSummarySection

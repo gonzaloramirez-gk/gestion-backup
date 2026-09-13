@@ -2,11 +2,12 @@
  * Task groups repository — reusable person groups for /daily-tasks
  * (migration 039).
  *
- * Groups are SHARED for reading and assignment: every supervisor sees every
- * group (with its owner) and can assign by any of them. Only the owner can
- * mutate a group: create/rename/members/delete queries are owner-scoped, so
- * a supervisor can never touch another supervisor's groups. Members are
- * global people (people.id) — groups are cross-celula by design.
+ * Groups are SHARED: every supervisor sees every group (with its owner),
+ * assigns by any of them, and can rename / set-members / delete ANY group.
+ * Mutations are group-scoped (WHERE id = ?) — never owner-scoped. The
+ * supervisor-only gate lives in lib/actions/task-groups-core.ts (role check),
+ * not in SQL. Members are global people (people.id) — groups are
+ * cross-celula by design.
  */
 import { randomUUID } from "node:crypto"
 
@@ -93,50 +94,33 @@ export async function getGroupById(groupId: string): Promise<GroupWithMembers | 
   return toGroups(rows)[0]
 }
 
-/** One OWNED group with its members; undefined when it is not the owner's. */
-export async function getGroupWithMembers(ownerUserId: string, groupId: string): Promise<GroupWithMembers | undefined> {
-  const rows = await query<GroupMemberRow>(`${GROUP_SELECT} WHERE g.id = ? AND g.owner_user_id = ?`, [groupId, ownerUserId])
-  return toGroups(rows)[0]
-}
-
-/** Rename an owned group; false when the group is not the owner's. */
-export async function updateGroupName(ownerUserId: string, groupId: string, name: string): Promise<boolean> {
-  const changes = await mutate(
-    "UPDATE task_groups SET name = ? WHERE id = ? AND owner_user_id = ?",
-    [name, groupId, ownerUserId],
-  )
+/** Rename any group; false when the id does not exist. */
+export async function updateGroupName(groupId: string, name: string): Promise<boolean> {
+  const changes = await mutate("UPDATE task_groups SET name = ? WHERE id = ?", [name, groupId])
   return changes > 0
 }
 
 /**
- * Replace the member set of an owned group (DELETE + INSERT). Both the
- * delete and the insert are owner-scoped, so a foreign group is never
- * touched. UNIQUE(group_id, person_id) + ON CONFLICT DO NOTHING make
- * duplicate personIds a no-op.
+ * Replace the member set of any group (DELETE + INSERT).
+ * UNIQUE(group_id, person_id) + ON CONFLICT DO NOTHING make duplicate
+ * personIds a no-op.
  */
-export async function setGroupMembers(ownerUserId: string, groupId: string, personIds: string[]): Promise<void> {
-  await mutate(
-    `DELETE FROM task_group_members
-     WHERE group_id IN (SELECT id FROM task_groups WHERE id = ? AND owner_user_id = ?)`,
-    [groupId, ownerUserId],
-  )
+export async function setGroupMembers(groupId: string, personIds: string[]): Promise<void> {
+  await mutate("DELETE FROM task_group_members WHERE group_id = ?", [groupId])
   for (const personId of personIds) {
     await mutate(
       `INSERT INTO task_group_members (id, group_id, person_id, created_at)
        SELECT ?, ?, ?, ?
-       WHERE EXISTS (SELECT 1 FROM task_groups WHERE id = ? AND owner_user_id = ?)
+       WHERE EXISTS (SELECT 1 FROM task_groups WHERE id = ?)
        ON CONFLICT (group_id, person_id) DO NOTHING`,
-      [randomUUID(), groupId, personId, new Date().toISOString(), groupId, ownerUserId],
+      [randomUUID(), groupId, personId, new Date().toISOString(), groupId],
     )
   }
 }
 
-/** Delete an owned group; CASCADE removes its members. False when foreign. */
-export async function deleteGroup(ownerUserId: string, groupId: string): Promise<boolean> {
-  const changes = await mutate(
-    "DELETE FROM task_groups WHERE id = ? AND owner_user_id = ?",
-    [groupId, ownerUserId],
-  )
+/** Delete any group; CASCADE removes its members. False when missing. */
+export async function deleteGroup(groupId: string): Promise<boolean> {
+  const changes = await mutate("DELETE FROM task_groups WHERE id = ?", [groupId])
   return changes > 0
 }
 

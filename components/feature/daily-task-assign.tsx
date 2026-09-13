@@ -19,7 +19,9 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
 } from "@/components/ui/select"
 import { assignTasksAction, getLeaveByPersonForDateAction } from "@/lib/actions/daily-tasks"
@@ -39,7 +41,9 @@ type Source = { kind: "celula" | "group"; value: string }
  * `groupId` (idempotente, ON CONFLICT DO NOTHING). El service resuelve el
  * grupo server-side y lo INTERSECA con la selección explícita (`personIds`
  * vacío = grupo entero); desmarcar personas asigna solo a las tildadas.
- * El dialog de grupo permite crear/editar sin salir de la vista de asignación.
+ * El dialog de grupo permite crear/editar sin salir de la vista de asignación;
+ * en modo edición además copia el armado de guardias del finde efectivo
+ * (Sábado/Domingo) sobre el grupo abierto, en modo REEMPLAZO.
  */
 export function DailyTaskAssign({
   tasks,
@@ -48,8 +52,8 @@ export function DailyTaskAssign({
   defaultCelula,
   groups,
   globalPeople,
-  currentUsername,
   canEdit = true,
+  weekend,
   onAssigned,
 }: {
   tasks: BankTask[]
@@ -58,8 +62,9 @@ export function DailyTaskAssign({
   defaultCelula: string | null
   groups: GroupWithMembers[]
   globalPeople: CelulaPerson[]
-  currentUsername: string | null
   canEdit?: boolean
+  /** Effective guardias weekend the in-modal group sync copies from (ISO dates). */
+  weekend: { saturday: string; sunday: string }
   /** Fired after a successful assignment so the summary can refresh. */
   onAssigned?: () => void
 }) {
@@ -303,35 +308,48 @@ export function DailyTaskAssign({
                   <SelectTrigger id="assign-source" aria-label="Célula o grupo" className="w-full">
                     {effectiveSource.kind === "group" ? `Grupo: ${sourceLabel}` : effectiveSource.value}
                   </SelectTrigger>
-                  <SelectContent>
-                    <div className="px-1.5 py-1 text-xs text-muted-foreground">Células</div>
-                    {celulas.map((c) => (
-                      <SelectItem key={c} value={c}>
-                        {c}
-                      </SelectItem>
-                    ))}
+                  <SelectContent className="max-h-60">
+                    <SelectGroup>
+                      <SelectLabel>Células</SelectLabel>
+                      {celulas.map((c) => (
+                        <SelectItem key={c} value={c}>
+                          {c}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
                     {groups.length > 0 ? (
-                      <>
-                        <div className="px-1.5 py-1 text-xs text-muted-foreground">Grupos</div>
+                      <SelectGroup>
+                        <SelectLabel>Grupos</SelectLabel>
                         {groups.map((g) => (
                           <SelectItem key={g.id} value={g.id} label={`Grupo: ${g.name}`}>
                             Grupo: {g.name}
                           </SelectItem>
                         ))}
-                      </>
+                      </SelectGroup>
                     ) : null}
                   </SelectContent>
                 </Select>
-                {selectedGroup && selectedGroup.ownerUsername === currentUsername ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon-sm"
-                    aria-label="Editar grupo"
-                    onClick={() => setGroupDialog({ open: true, mode: "edit", group: selectedGroup })}
-                  >
-                    <PencilIcon className="size-4" aria-hidden />
-                  </Button>
+                {selectedGroup ? (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon-sm"
+                      aria-label="Editar grupo"
+                      onClick={() => setGroupDialog({ open: true, mode: "edit", group: selectedGroup })}
+                    >
+                      <PencilIcon className="size-4" aria-hidden />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon-sm"
+                      aria-label="Nuevo grupo"
+                      onClick={() => setGroupDialog({ open: true, mode: "create" })}
+                    >
+                      <PlusIcon className="size-4" aria-hidden />
+                    </Button>
+                  </div>
                 ) : (
                   <Button
                     type="button"
@@ -459,6 +477,7 @@ export function DailyTaskAssign({
         mode={groupDialog.mode}
         initialGroup={groupDialog.group}
         globalPeople={globalPeople}
+        weekend={weekend}
         onSaved={() => setGroupDialog((d) => ({ ...d, open: false }))}
       />
     </AppleCard>

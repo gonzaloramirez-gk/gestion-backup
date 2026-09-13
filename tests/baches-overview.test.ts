@@ -1,0 +1,372 @@
+/**
+ * Baches / Inactividad overview — agregación semanal persona → tarea,
+ * orden DESC, scope por célula (supervisor = propia, PM = todas agrupadas)
+ * y descarte de cobertura cross-task.
+ *
+ * Sigue los patrones de tests/pm-dashboard-baches.test.ts (recompute en
+ * vivo desde task_sheet_rows) y tests/task-sheets-detectors.test.ts (seed
+ * users/members/tasks/rows contra la BD temporal).
+ */
+import assert from "node:assert/strict"
+import { beforeEach, describe, it } from "node:test"
+import type { Client } from "@libsql/client"
+
+import {
+  BACHES_CUSTOM_MAX_DAYS,
+  getPmBachesOverview,
+  getSupervisorBachesOverview,
+  mondayOfISO,
+  monthRangeOfISO,
+  resolveBachesCelula,
+  resolveBachesRange,
+  weekRangeOfISO,
+} from "@/lib/services/baches-overview"
+import { insertMember } from "@/lib/db/repos/members"
+import { insertTask } from "@/lib/db/repos/tasks"
+import { insertSheetRows } from "@/lib/db/repos/task-sheets"
+import { groupBachesByDay } from "@/components/feature/seguimiento/format"
+import { addDays, todayISO } from "@/lib/domain/date"
+import { resetDb, testDb } from "./helpers/db"
+
+let db: Client
+
+beforeEach(async () => {
+  await resetDb()
+  db = await testDb()
+})
+
+async function seedUser(id: string, username: string, celula: string | null): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO users (id, username, password_hash, role, celula, created_at) VALUES (?, ?, ?, 'supervisor', ?, ?)",
+    args: [id, username, "hash", celula, new Date().toISOString()],
+  })
+}
+
+async function seedMember(userId: string, name: string): Promise<string> {
+  const member = await insertMember(userId, {
+    name,
+    role: "",
+    displayColor: "#0a84ff",
+    status: "active",
+    joinedAt: "2026-01-01",
+  })
+  return member.id
+}
+
+type SeedRow = { memberId: string; date: string; start: string; end: string; sortOrder: number }
+
+async function seedRows(taskId: string, rows: SeedRow[]): Promise<void> {
+  await insertSheetRows(
+    taskId,
+    rows.map((row) => ({
+      memberId: row.memberId,
+      date: row.date,
+      result: "done",
+      timestampStart: `${row.date} ${row.start}`,
+      timestampEnd: `${row.date} ${row.end}`,
+      elapsedSeconds: 60,
+      sortOrder: row.sortOrder,
+    })),
+  )
+}
+
+// Semana de referencia: lunes 2026-08-24 → domingo 2026-08-30.
+const MONDAY = "2026-08-24"
+const SUNDAY = "2026-08-30"
+const TUESDAY = "2026-08-25"
+
+describe("resolveBachesRange — Semana / Mes", () => {
+  it("lunes de una semana (miércoles → lunes anterior)", () => {
+    assert.equal(mondayOfISO("2026-08-26"), MONDAY)
+    assert.equal(mondayOfISO(MONDAY), MONDAY)
+    assert.equal(mondayOfISO(SUNDAY), MONDAY)
+  })
+
+  it("semana = lunes → domingo del ancla", () => {
+    assert.deepEqual(weekRangeOfISO("2026-08-26"), { desde: MONDAY, hasta: SUNDAY })
+  })
+
+  it("mes = mes calendario completo del ancla", () => {
+    assert.deepEqual(monthRangeOfISO("2026-08-26"), { desde: "2026-08-01", hasta: "2026-08-31" })
+    assert.deepEqual(monthRangeOfISO("2026-09-11"), { desde: "2026-09-01", hasta: "2026-09-30" })
+  })
+
+  it("default = semana actual; periodo/ref inválidos caen a semana+hoy", () => {
+    const fallback = resolveBachesRange({ periodo: "quincena", ref: "no-fecha" })
+    assert.equal(fallback.periodo, "semana")
+    assert.equal(fallback.ref, todayISO())
+    assert.deepEqual({ desde: fallback.desde, hasta: fallback.hasta }, weekRangeOfISO(todayISO()))
+  })
+})
+
+describe("getSupervisorBachesOverview — scope forzado a la célula propia", () => {
+  it("agrega por semana persona → tarea con cada bache (fecha + inicio-fin)", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    const ana = await seedMember("u-alfa", "Ana Perez")
+    const task = await insertTask("u-alfa", { title: "Planilla A" })
+    await seedRows(task.id, [
+      { memberId: ana, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
+      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+    ])
+
+    const result = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
+
+    assert.equal(result.celula, "Alfa")
+    assert.equal(result.groups.length, 1)
+    const [person] = result.groups[0].persons
+    assert.equal(person.displayName, "Ana Perez")
+    assert.equal(person.totalSeconds, 25 * 60)
+    assert.equal(person.tasks.length, 1)
+    assert.equal(person.tasks[0].taskTitle, "Planilla A")
+    assert.equal(person.tasks[0].totalSeconds, 25 * 60)
+    assert.deepEqual(person.tasks[0].baches, [
+      {
+        date: TUESDAY,
+        from: `${TUESDAY} 09:05:00`,
+        to: `${TUESDAY} 09:30:00`,
+        seconds: 25 * 60,
+      },
+    ])
+  })
+
+  it("ordena miembros DESC por total de bache", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    const ana = await seedMember("u-alfa", "Ana Perez")
+    const bruno = await seedMember("u-alfa", "Bruno Diaz")
+    const task = await insertTask("u-alfa", { title: "Planilla A" })
+    await seedRows(task.id, [
+      { memberId: ana, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
+      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+      { memberId: bruno, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 3 },
+      { memberId: bruno, date: TUESDAY, start: "10:05:00", end: "10:10:00", sortOrder: 4 },
+    ])
+
+    const result = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
+
+    const names = result.groups[0].persons.map((person) => person.displayName)
+    assert.deepEqual(names, ["Bruno Diaz", "Ana Perez"])
+    assert.equal(result.groups[0].persons[0].totalSeconds, 60 * 60)
+  })
+
+  it("solo ve su célula (los baches de otra célula no aparecen)", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    await seedUser("u-beta", "beta", "Beta")
+    const ana = await seedMember("u-alfa", "Ana Perez")
+    const carla = await seedMember("u-beta", "Carla Ruiz")
+    const task = await insertTask("u-alfa", { title: "Planilla A" })
+    await seedRows(task.id, [
+      { memberId: ana, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
+      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+      { memberId: carla, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 3 },
+      { memberId: carla, date: TUESDAY, start: "10:05:00", end: "10:10:00", sortOrder: 4 },
+    ])
+
+    const result = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
+
+    assert.equal(result.groups.length, 1)
+    assert.deepEqual(
+      result.groups[0].persons.map((person) => person.displayName),
+      ["Ana Perez"],
+    )
+  })
+
+  it("sin célula → vacío con flag (la página pinta el empty, no crashea)", async () => {
+    await seedUser("u-nocel", "nocel", null)
+
+    const result = await getSupervisorBachesOverview("u-nocel", MONDAY, SUNDAY)
+
+    assert.equal(result.celula, null)
+    assert.deepEqual(result.groups, [])
+  })
+
+  it("cobertura cross-task: trabajar en otra iniciativa durante el hueco no es bache", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    const ana = await seedMember("u-alfa", "Ana Perez")
+    const taskA = await insertTask("u-alfa", { title: "Planilla A" })
+    const taskB = await insertTask("u-alfa", { title: "Planilla B" })
+    await seedRows(taskA.id, [
+      { memberId: ana, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
+      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+    ])
+
+    // Sin cobertura: el hueco 09:05 → 09:30 sí es bache.
+    const before = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
+    assert.equal(before.groups[0].persons[0].totalSeconds, 25 * 60)
+
+    // Una fila corta en B (10 min: sin intra, sin inter) pisa el hueco.
+    await seedRows(taskB.id, [
+      { memberId: ana, date: TUESDAY, start: "09:10:00", end: "09:20:00", sortOrder: 1 },
+    ])
+
+    const after = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
+    assert.deepEqual(after.groups, [])
+  })
+})
+
+describe("getPmBachesOverview — todas las células agrupadas", () => {
+  it("agrupa por célula, miembros DESC dentro de cada una, Sin célula al final", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    await seedUser("u-beta", "beta", "Beta")
+    await seedUser("u-solo", "solo", null)
+    const ana = await seedMember("u-alfa", "Ana Perez")
+    const bruno = await seedMember("u-alfa", "Bruno Diaz")
+    const carla = await seedMember("u-beta", "Carla Ruiz")
+    const solo = await seedMember("u-solo", "Solo Suelt")
+    const task = await insertTask("u-alfa", { title: "Planilla A" })
+    await seedRows(task.id, [
+      // Alfa: Bruno 60 min > Ana 25 min.
+      { memberId: bruno, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
+      { memberId: bruno, date: TUESDAY, start: "10:05:00", end: "10:10:00", sortOrder: 2 },
+      { memberId: ana, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 3 },
+      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 4 },
+      // Beta: 60 min (igual que Bruno, otra célula).
+      { memberId: carla, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 5 },
+      { memberId: carla, date: TUESDAY, start: "10:05:00", end: "10:10:00", sortOrder: 6 },
+      // Sin célula: 15 min.
+      { memberId: solo, date: TUESDAY, start: "11:00:00", end: "11:05:00", sortOrder: 7 },
+      { memberId: solo, date: TUESDAY, start: "11:20:00", end: "11:25:00", sortOrder: 8 },
+    ])
+
+    const groups = await getPmBachesOverview(MONDAY, SUNDAY)
+
+    assert.equal(groups.length, 3)
+    // Peor célula primero (Alfa 85 min > Beta 60 min), Sin célula al final.
+    assert.equal(groups[0].celula, "Alfa")
+    assert.equal(groups[1].celula, "Beta")
+    assert.equal(groups[2].celula, null)
+    assert.deepEqual(
+      groups[0].persons.map((person) => person.displayName),
+      ["Bruno Diaz", "Ana Perez"],
+    )
+    assert.equal(groups[0].totalSeconds, 85 * 60)
+    assert.deepEqual(
+      groups[1].persons.map((person) => person.displayName),
+      ["Carla Ruiz"],
+    )
+  })
+})
+
+describe("resolveBachesRange — Personalizado (desde/hasta explícito)", () => {
+  it("rango explícito se devuelve tal cual (ref = hasta, sin error)", () => {
+    const range = resolveBachesRange({ periodo: "personalizado", desde: "2026-08-24", hasta: "2026-08-26" })
+    assert.equal(range.periodo, "personalizado")
+    assert.equal(range.desde, "2026-08-24")
+    assert.equal(range.hasta, "2026-08-26")
+    assert.equal(range.ref, "2026-08-26")
+    assert.equal(range.rangeError, null)
+  })
+
+  it("presets semana/mes ignoran desde/hasta (agregación sin cambios)", () => {
+    const semana = resolveBachesRange({
+      periodo: "semana",
+      ref: "2026-08-26",
+      desde: "2026-01-01",
+      hasta: "2026-12-31",
+    })
+    assert.deepEqual({ desde: semana.desde, hasta: semana.hasta }, { desde: MONDAY, hasta: SUNDAY })
+    assert.equal(semana.rangeError, null)
+    const mes = resolveBachesRange({
+      periodo: "mes",
+      ref: "2026-08-26",
+      desde: "2026-01-01",
+      hasta: "2026-12-31",
+    })
+    assert.deepEqual({ desde: mes.desde, hasta: mes.hasta }, { desde: "2026-08-01", hasta: "2026-08-31" })
+    assert.equal(mes.rangeError, null)
+  })
+
+  it("presets devuelven rangeError null (vista no pinta error)", () => {
+    assert.equal(resolveBachesRange({}).rangeError, null)
+  })
+
+  it("desde > hasta → error inline con eco de los valores", () => {
+    const range = resolveBachesRange({ periodo: "personalizado", desde: "2026-08-26", hasta: "2026-08-24" })
+    assert.equal(range.desde, "2026-08-26")
+    assert.equal(range.hasta, "2026-08-24")
+    assert.match(range.rangeError ?? "", /anterior o igual/)
+  })
+
+  it("una sola fecha válida → día único (como resolveDateRange)", () => {
+    const soloDesde = resolveBachesRange({ periodo: "personalizado", desde: "2026-08-25" })
+    assert.equal(soloDesde.desde, "2026-08-25")
+    assert.equal(soloDesde.hasta, "2026-08-25")
+    assert.equal(soloDesde.rangeError, null)
+    const soloHasta = resolveBachesRange({ periodo: "personalizado", hasta: "2026-08-25" })
+    assert.equal(soloHasta.desde, "2026-08-25")
+    assert.equal(soloHasta.hasta, "2026-08-25")
+    assert.equal(soloHasta.rangeError, null)
+  })
+
+  it("fecha con formato inválido se ignora (vale la otra)", () => {
+    const range = resolveBachesRange({ periodo: "personalizado", desde: "no-fecha", hasta: "2026-08-25" })
+    assert.equal(range.desde, "2026-08-25")
+    assert.equal(range.hasta, "2026-08-25")
+    assert.equal(range.rangeError, null)
+  })
+
+  it("sin fechas → semana actual + error que lo explica", () => {
+    const range = resolveBachesRange({ periodo: "personalizado" })
+    assert.deepEqual({ desde: range.desde, hasta: range.hasta }, weekRangeOfISO(todayISO()))
+    assert.match(range.rangeError ?? "", /desde y un hasta/)
+  })
+
+  it("hasta futuro → clamp a hoy", () => {
+    const desde = addDays(todayISO(), -10)
+    const range = resolveBachesRange({ periodo: "personalizado", desde, hasta: addDays(todayISO(), 5) })
+    assert.equal(range.desde, desde)
+    assert.equal(range.hasta, todayISO())
+    assert.equal(range.rangeError, null)
+  })
+
+  it(`rango más largo que ${BACHES_CUSTOM_MAX_DAYS} días → clamp al tope`, () => {
+    const range = resolveBachesRange({ periodo: "personalizado", desde: "2020-01-01", hasta: "2020-12-31" })
+    assert.equal(range.desde, "2020-01-01")
+    assert.equal(range.hasta, addDays("2020-01-01", BACHES_CUSTOM_MAX_DAYS - 1))
+    assert.equal(range.rangeError, null)
+  })
+})
+
+describe("resolveBachesCelula — filtro ?celula= de la vista PM", () => {
+  const known = ["Alfa", "Beta"]
+
+  it("célula conocida → se devuelve tal cual", () => {
+    assert.equal(resolveBachesCelula("Alfa", known), "Alfa")
+  })
+
+  it("desconocida, vacía o ausente → null (Todas las células)", () => {
+    assert.equal(resolveBachesCelula("Gamma", known), null)
+    assert.equal(resolveBachesCelula("", known), null)
+    assert.equal(resolveBachesCelula(undefined, known), null)
+  })
+
+  it("sin células conocidas → null aunque llegue un valor", () => {
+    assert.equal(resolveBachesCelula("Alfa", []), null)
+  })
+})
+
+describe("groupBachesByDay — tarea → día → bache", () => {
+  it("agrupa por fecha con subtotales, orden cronológico", () => {
+    const groups = groupBachesByDay([
+      { date: "2026-08-25", from: "2026-08-25 09:05:00", to: "2026-08-25 09:30:00", seconds: 1500 },
+      { date: "2026-08-24", from: "2026-08-24 10:05:00", to: "2026-08-24 10:20:00", seconds: 900 },
+      { date: "2026-08-25", from: "2026-08-25 11:00:00", to: "2026-08-25 11:10:00", seconds: 600 },
+    ])
+    assert.deepEqual(
+      groups.map((group) => group.date),
+      ["2026-08-24", "2026-08-25"],
+    )
+    assert.equal(groups[0].totalSeconds, 900)
+    assert.equal(groups[0].bacheCount, 1)
+    assert.equal(groups[1].totalSeconds, 2100)
+    assert.equal(groups[1].bacheCount, 2)
+    // Orden interno del día preservado (cronológico de entrada).
+    assert.deepEqual(
+      groups[1].baches.map((bache) => bache.from),
+      ["2026-08-25 09:05:00", "2026-08-25 11:00:00"],
+    )
+  })
+
+  it("vacío → vacío", () => {
+    assert.deepEqual(groupBachesByDay([]), [])
+  })
+})

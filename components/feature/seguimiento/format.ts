@@ -82,3 +82,36 @@ export function primaryFlag(stats: {
 export function truncateLabel(value: string, max = 20): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value
 }
+
+export type BacheDayGroup<T> = {
+  /** YYYY-MM-DD (wall-clock local, misma convención que los baches). */
+  date: string
+  totalSeconds: number
+  bacheCount: number
+  baches: T[]
+}
+
+/**
+ * Baches de una tarea agrupados por DÍA (persona → tarea → día → bache).
+ * La entrada ya viene cronológica (fecha ASC, inicio ASC — el orden que
+ * garantiza `aggregateBachesOverview`) y los grupos salen en ese mismo
+ * orden; cada grupo lleva su subtotal para el subheader del día.
+ */
+export function groupBachesByDay<T extends { date: string; seconds: number }>(
+  baches: T[],
+): Array<BacheDayGroup<T>> {
+  const byDate = new Map<string, T[]>()
+  for (const bache of baches) {
+    const list = byDate.get(bache.date)
+    if (list) list.push(bache)
+    else byDate.set(bache.date, [bache])
+  }
+  return [...byDate.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([date, list]) => ({
+      date,
+      totalSeconds: list.reduce((sum, bache) => sum + bache.seconds, 0),
+      bacheCount: list.length,
+      baches: list,
+    }))
+}

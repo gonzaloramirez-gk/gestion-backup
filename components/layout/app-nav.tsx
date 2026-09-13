@@ -237,6 +237,176 @@ function CellsMenu({ celulas }: { celulas: NavCelula[] }) {
 }
 
 /**
+ * Menú "Miembros" del raíl supervisor: la entrada /members se vuelve
+ * dropdown con Miembros (página existente) + Baches/Inactividad. El trigger
+ * copia las clases del link supervisor para no romper el raíl.
+ */
+function MembersMenu() {
+  const pathname = usePathname()
+  const router = useRouter()
+  const entries = [
+    { href: "/members", label: "Miembros", icon: UsersIcon },
+    { href: "/members/baches", label: "Baches/Inactividad", icon: ActivityIcon },
+  ] as const
+  const active = entries.some(
+    (entry) => pathname === entry.href || pathname.startsWith(`${entry.href}/`),
+  )
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        aria-label="Miembros"
+        aria-current={active ? "page" : undefined}
+        title="Miembros"
+        className={cn(
+          "flex shrink-0 items-center gap-1.5 rounded-full px-2 py-2 text-sm font-medium transition-all duration-200 outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:bg-foreground/5 focus-visible:text-foreground active:scale-95 md:px-2.5",
+          active
+            ? "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
+            : "text-muted-foreground",
+        )}
+      >
+        <UsersIcon className="size-4" aria-hidden="true" />
+        <span className="hidden md:inline">Miembros</span>
+        <ChevronDownIcon className="size-3 opacity-60" aria-hidden="true" />
+      </DropdownMenuTrigger>
+
+      <DropdownMenuContent
+        align="center"
+        sideOffset={8}
+        className="max-h-(--available-height) w-64 overflow-y-auto rounded-2xl bg-popover/90 p-1.5 shadow-xl shadow-foreground/10 backdrop-blur-xl"
+      >
+        <div
+          role="presentation"
+          className="px-2 py-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+        >
+          Miembros
+        </div>
+        {entries.map((entry) => {
+          const entryActive =
+            pathname === entry.href || pathname.startsWith(`${entry.href}/`)
+          return (
+            <DropdownMenuItem
+              key={entry.href}
+              onClick={() => router.push(entry.href)}
+              className="group/member gap-2.5 rounded-xl px-2 py-2"
+            >
+              <span
+                className={cn(
+                  "flex size-7 shrink-0 items-center justify-center rounded-full",
+                  entryActive ? "bg-foreground text-background" : "bg-foreground/8 text-foreground/80",
+                )}
+                aria-hidden
+              >
+                <entry.icon className="size-3.5" />
+              </span>
+              <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                {entry.label}
+              </span>
+              {entryActive ? (
+                <span className="shrink-0 rounded-full bg-foreground/8 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  Actual
+                </span>
+              ) : (
+                <ArrowUpRightIcon className="ml-auto size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/member:opacity-100" />
+              )}
+            </DropdownMenuItem>
+          )
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/**
+ * Menú "Iniciativas" del raíl PM: /pm/seguimiento se vuelve dropdown con
+ * Iniciativas (existente) + Baches/Inactividad. El trigger comparte el pill
+ * activo animado (layoutId) como CellsMenu.
+ */
+function PmSeguimientoMenu() {
+  const pathname = usePathname()
+  const router = useRouter()
+  const entries = [
+    { href: "/pm/seguimiento", label: "Iniciativas", icon: CheckSquareIcon },
+    { href: "/pm/seguimiento/baches", label: "Baches/Inactividad", icon: ActivityIcon },
+  ] as const
+  const active = pathname.startsWith("/pm/seguimiento")
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        aria-label="Iniciativas"
+        aria-current={active ? "page" : undefined}
+        title="Iniciativas"
+        className={cn(
+          "relative isolate flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 outline-none",
+          "text-sm font-medium tracking-tight transition-colors duration-200",
+          "hover:bg-foreground/5 hover:text-foreground focus-visible:bg-foreground/5 focus-visible:text-foreground",
+          "data-[popup-open]:bg-foreground/5 data-[popup-open]:text-foreground",
+          active ? "text-foreground" : "text-muted-foreground",
+        )}
+      >
+        {active ? (
+          <motion.span
+            layoutId="pm-nav-active-pill"
+            className="absolute inset-0 -z-10 rounded-full bg-foreground/8 shadow-sm shadow-foreground/5 ring-1 ring-foreground/10"
+            transition={{ type: "spring", stiffness: 420, damping: 34 }}
+          />
+        ) : null}
+        <CheckSquareIcon className="size-4" aria-hidden="true" />
+        <span className="hidden md:inline">Iniciativas</span>
+        <ChevronDownIcon className="size-3 opacity-60" aria-hidden="true" />
+      </DropdownMenuTrigger>
+
+      <DropdownMenuContent
+        align="center"
+        sideOffset={8}
+        className="max-h-(--available-height) w-64 overflow-y-auto rounded-2xl bg-popover/90 p-1.5 shadow-xl shadow-foreground/10 backdrop-blur-xl"
+      >
+        <div
+          role="presentation"
+          className="px-2 py-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+        >
+          Seguimiento
+        </div>
+        {entries.map((entry) => {
+          const entryActive =
+            entry.href === "/pm/seguimiento"
+              ? pathname === entry.href
+              : pathname.startsWith(entry.href)
+          return (
+            <DropdownMenuItem
+              key={entry.href}
+              onClick={() => router.push(entry.href)}
+              className="group/pmseek gap-2.5 rounded-xl px-2 py-2"
+            >
+              <span
+                className={cn(
+                  "flex size-7 shrink-0 items-center justify-center rounded-full",
+                  entryActive ? "bg-foreground text-background" : "bg-foreground/8 text-foreground/80",
+                )}
+                aria-hidden
+              >
+                <entry.icon className="size-3.5" />
+              </span>
+              <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                {entry.label}
+              </span>
+              {entryActive ? (
+                <span className="shrink-0 rounded-full bg-foreground/8 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  Actual
+                </span>
+              ) : (
+                <ArrowUpRightIcon className="ml-auto size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/pmseek:opacity-100" />
+              )}
+            </DropdownMenuItem>
+          )
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/**
  * Barra de navegación estilo iOS (pill flotante con glassmorphism).
  *
  * Raíl más ALTO (no más ancho): labels visibles desde lg. Debajo de lg el
@@ -278,7 +448,13 @@ export function AppNav({
           {items.map((item) => {
             const active = isActive(pathname, item.href, "exact" in item && item.exact)
             if (role === "pm") {
+              if (item.href === "/pm/seguimiento") {
+                return <PmSeguimientoMenu key={item.href} />
+              }
               return <PmNavItem key={item.href} item={item} active={active} />
+            }
+            if (item.href === "/members") {
+              return <MembersMenu key={item.href} />
             }
             return (
               <Link

@@ -1,0 +1,422 @@
+/**
+ * Baches / Inactividad — overview por persona → tarea → detalle.
+ *
+ * Vistas SOLO visuales: la capa de datos ya existe y se reutiliza sin
+ * reinventarla.
+ *
+ * Correctness (experiencia de producción previa):
+ * 1. Las ventanas se RECALCULAN en vivo desde `task_sheet_rows` con
+ *    `buildGapDetails` (misma lógica que el sync). NUNCA se lee
+ *    `gap_windows_json` persistido (queda viejo hasta el próximo sync).
+ * 2. Un bache NO es un hueco crudo: `buildGapDetails` ya resta almuerzo
+ *    (12:55–14:05) y reuniones (busy index) y aplica el piso global de
+ *    10 min (`BACHE_MIN_SECONDS`) + `tasks.gap_threshold_seconds`. Acá se
+ *    filtra ADEMÁS la cobertura cross-task (`isCoveredByWindows`): si la
+ *    persona trabajaba en OTRA iniciativa durante la ventana, es un cambio,
+ *    no un bache — si no, los minutos se inflan y el orden DESC miente.
+ * 3. El scope es por la `users.celula` del OWNER (`GlobalMember.celula`),
+ *    NUNCA por el creador de la tarea. El supervisor fuerza su propia
+ *    célula; la PM agrupa todas.
+ */
+
+import { BACHE_MIN_SECONDS } from "@/lib/domain/baches";
+import { addDays, eachDateInRange, isISODate, todayISO } from "@/lib/domain/date";
+import type { TaskSheetRow } from "@/lib/domain";
+import { listMembersGlobalWithPerson, type GlobalMember } from "@/lib/db/repos/members";
+import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets";
+import { listTasks } from "@/lib/db/repos/tasks";
+import { getUserById } from "@/lib/db/repos/users";
+import {
+  buildBusyIndex,
+  buildGapDetails,
+  isCoveredByWindows,
+  secondsOfDay,
+  type BusyInterval,
+  type CoverageWindowSec,
+} from "@/lib/services/task-sheets";
+
+export type BachePeriodo = "semana" | "mes" | "personalizado";
+
+export type BacheRange = {
+  desde: string;
+  hasta: string;
+  periodo: BachePeriodo;
+  /** Fecha ancla (respeta el ref válido o hoy). En personalizado = hasta aplicado. */
+  ref: string;
+  /** Error de validación del rango personalizado (null cuando es válido). */
+  rangeError: string | null;
+};
+
+/**
+ * Tope del rango personalizado: la vista pinta una sección por día y el
+ * loader consulta fecha por fecha — la misma cota que `resolveDateRange`
+ * (`SEGUIMIENTO_RANGE_MAX_DAYS`).
+ */
+export const BACHES_CUSTOM_MAX_DAYS = 31;
+
+/** Un bache individual, ya con fecha + ventana wall-clock ART. */
+export type BacheItem = {
+  /** YYYY-MM-DD (fecha de task_sheet_rows, wall-clock local). */
+  date: string;
+  /** "YYYY-MM-DD HH:MM:SS" — inicio (fin de la tarea anterior). */
+  from: string;
+  /** "YYYY-MM-DD HH:MM:SS" — fin (inicio/fin de la tarea siguiente). */
+  to: string;
+  /** Duración efectiva en segundos (post-almuerzo, post-reuniones). */
+  seconds: number;
+};
+
+export type BacheTaskEntry = {
+  taskId: string;
+  taskTitle: string;
+  totalSeconds: number;
+  bacheCount: number;
+  /** Cronológicos (fecha ASC, inicio ASC) — se leen como timeline. */
+  baches: BacheItem[];
+};
+
+export type BachePersonEntry = {
+  /** personId global, o `member:<memberId>` sin link a persona. */
+  key: string;
+  displayName: string;
+  totalSeconds: number;
+  bacheCount: number;
+  /** Ordenados DESC por total. */
+  tasks: BacheTaskEntry[];
+};
+
+export type BacheCelulaGroup = {
+  /** Null = miembros cuya owner no tiene célula ("Sin célula"). */
+  celula: string | null;
+  totalSeconds: number;
+  bacheCount: number;
+  /** Ordenados DESC por total de bache. */
+  persons: BachePersonEntry[];
+};
+
+// ---------------------------------------------------------------------------
+// Rango Semana / Mes (puro, TZ-safe: el calendario es ART sin DST)
+// ---------------------------------------------------------------------------
+
+/** Lunes (ART) de la semana que contiene a `dateISO`. */
+export function mondayOfISO(dateISO: string): string {
+  const [year, month, day] = dateISO.split("-").map(Number);
+  // Mediodía ART == 15:00 UTC: nunca pisa un borde de día, el weekday es ART.
+  const weekday = new Date(Date.UTC(year, month - 1, day, 15, 0, 0)).getUTCDay();
+  return addDays(dateISO, -((weekday + 6) % 7));
+}
+
+/** Semana completa lunes→domingo del ancla. */
+export function weekRangeOfISO(ref: string): { desde: string; hasta: string } {
+  const monday = mondayOfISO(ref);
+  return { desde: monday, hasta: addDays(monday, 6) };
+}
+
+/** Mes calendario completo del ancla. */
+export function monthRangeOfISO(ref: string): { desde: string; hasta: string } {
+  const [year, month] = ref.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const mm = String(month).padStart(2, "0");
+  return {
+    desde: `${year}-${mm}-01`,
+    hasta: `${year}-${mm}-${String(lastDay).padStart(2, "0")}`,
+  };
+}
+
+/**
+ * ?periodo=semana|mes + ?ref=YYYY-MM-DD → rango cerrado. Default: semana
+ * actual. `ref` inválido/ausente → hoy ART.
+ *
+ * ?periodo=personalizado + ?desde=&?hasta= → rango explícito (server-first
+ * vía GET, misma convención que `SeguimientoFilters` + `resolveDateRange`).
+ * Los presets semana/mes ignoran desde/hasta: mapean a desde/hasta
+ * exactamente como antes, la agregación no cambia. El rango personalizado:
+ * - desde > hasta → error inline (se devuelve tal cual; `eachDateInRange`
+ *   da vacío y la vista pinta solo el error, nunca `alert`).
+ * - hasta futuro → clamp a hoy; largo > BACHES_CUSTOM_MAX_DAYS → clamp a
+ *   31 días desde `desde`. El clamp se refleja en los valores devueltos
+ *   (etiqueta + inputs muestran lo aplicado, sin sorpresas).
+ * - una sola fecha válida → día único (como `resolveDateRange`); ninguna →
+ *   semana actual + error que lo explica.
+ */
+export function resolveBachesRange(params: {
+  periodo?: string;
+  ref?: string;
+  desde?: string;
+  hasta?: string;
+}): BacheRange {
+  if (params.periodo === "personalizado") return resolveCustomBachesRange(params);
+  const periodo: BachePeriodo = params.periodo === "mes" ? "mes" : "semana";
+  const ref = params.ref && isISODate(params.ref) ? params.ref : todayISO();
+  const { desde, hasta } = periodo === "mes" ? monthRangeOfISO(ref) : weekRangeOfISO(ref);
+  return { desde, hasta, periodo, ref, rangeError: null };
+}
+
+function resolveCustomBachesRange(params: { desde?: string; hasta?: string }): BacheRange {
+  const today = todayISO();
+  const rawDesde = params.desde && isISODate(params.desde) ? params.desde : null;
+  const rawHasta = params.hasta && isISODate(params.hasta) ? params.hasta : null;
+  if (!rawDesde && !rawHasta) {
+    const { desde, hasta } = weekRangeOfISO(today);
+    return {
+      desde,
+      hasta,
+      periodo: "personalizado",
+      ref: today,
+      rangeError: "Elegí un desde y un hasta válidos. Se muestra la semana actual.",
+    };
+  }
+  const desde = rawDesde ?? rawHasta as string;
+  const hasta = rawHasta ?? rawDesde as string;
+  if (desde > hasta) {
+    return {
+      desde,
+      hasta,
+      periodo: "personalizado",
+      ref: hasta,
+      rangeError: "La fecha desde debe ser anterior o igual a la fecha hasta.",
+    };
+  }
+  // Clamps sanos (visibles: se devuelven aplicados).
+  const clampedHasta =
+    hasta > today ? today : hasta > addDays(desde, BACHES_CUSTOM_MAX_DAYS - 1)
+      ? addDays(desde, BACHES_CUSTOM_MAX_DAYS - 1)
+      : hasta;
+  if (desde > clampedHasta) {
+    return {
+      desde,
+      hasta: clampedHasta,
+      periodo: "personalizado",
+      ref: clampedHasta,
+      rangeError: "La fecha desde debe ser anterior o igual a la fecha hasta.",
+    };
+  }
+  return { desde, hasta: clampedHasta, periodo: "personalizado", ref: clampedHasta, rangeError: null };
+}
+
+/**
+ * ?celula=<nombre> de la vista PM: solo vale una célula conocida
+ * (`listCelulas`). Desconocida, vacía o ausente → null = "Todas las
+ * células" (nunca una página vacía por un valor erróneo).
+ */
+export function resolveBachesCelula(
+  celulaParam: string | undefined,
+  knownCelulas: string[],
+): string | null {
+  if (!celulaParam) return null;
+  return knownCelulas.includes(celulaParam) ? celulaParam : null;
+}
+
+// ---------------------------------------------------------------------------
+// Agregación pura (testeable sin BD)
+// ---------------------------------------------------------------------------
+
+export type BachesOverviewInput = {
+  tasks: Array<{ id: string; title: string; gapThresholdSeconds: number }>;
+  members: Array<Pick<GlobalMember, "id" | "name" | "displayName" | "personId" | "celula">>;
+  rowsByTask: ReadonlyMap<string, TaskSheetRow[]>;
+  busy: ReadonlyMap<string, BusyInterval[]>;
+  /**
+   * Células en scope. Null = todas (PM). Array = solo esas (el supervisor
+   * pasa SU propia célula forzada).
+   */
+  scopeCelulas: string[] | null;
+};
+
+/**
+ * Agrega baches persona → tarea → detalle con cobertura cross-task.
+ *
+ * Por tarea se reutiliza `buildGapDetails` (umbrales + almuerzo + reuniones
+ * + merge de lote + intra-tarea ≥ 15 min) y cada ventana se descarta si pisa
+ * trabajo de la MISMA persona+fecha en OTRA tarea.
+ */
+export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelulaGroup[] {
+  const { tasks, members, rowsByTask, busy, scopeCelulas } = input;
+  const memberById = new Map(members.map((member) => [member.id, member]));
+  const personKeyOf = (memberId: string): string | null => {
+    const member = memberById.get(memberId);
+    if (!member) return null;
+    return member.personId ?? `member:${member.id}`;
+  };
+  const inScope = (celula: string | null): boolean =>
+    scopeCelulas === null ? true : celula !== null && scopeCelulas.includes(celula);
+
+  // Cobertura cross-task por persona+fecha desde las filas CRUDAS (sin
+  // mergear: para el chequeo de overlap, crudas o mergeadas dan lo mismo).
+  const coverage = new Map<string, Array<{ taskId: string; startSec: number; endSec: number }>>();
+  for (const [taskId, rows] of rowsByTask) {
+    for (const row of rows) {
+      if (!row.timestampStart || !row.timestampEnd) continue;
+      const personKey = personKeyOf(row.memberId);
+      if (!personKey) continue;
+      const startSec = secondsOfDay(row.timestampStart);
+      const endSec = secondsOfDay(row.timestampEnd);
+      if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue;
+      const key = `${personKey}|${row.date}`;
+      const list = coverage.get(key);
+      const window = { taskId, startSec, endSec };
+      if (list) list.push(window);
+      else coverage.set(key, [window]);
+    }
+  }
+
+  type PersonAcc = {
+    key: string;
+    displayName: string;
+    celula: string | null;
+    tasks: Map<string, { taskId: string; taskTitle: string; baches: BacheItem[] }>;
+  };
+  const persons = new Map<string, PersonAcc>();
+
+  for (const task of tasks) {
+    const rows = rowsByTask.get(task.id) ?? [];
+    if (rows.length === 0) continue;
+    // Piso global de 10 min (regla de negocio): el umbral por tarea solo
+    // aplica cuando es MAYOR — misma fórmula que el sync.
+    const threshold = Math.max(Number(task.gapThresholdSeconds ?? 120), BACHE_MIN_SECONDS);
+    const details = buildGapDetails(rows, threshold, busy);
+    for (const [memberId, byDate] of details) {
+      const member = memberById.get(memberId);
+      if (!member || !inScope(member.celula)) continue;
+      const personKey = member.personId ?? `member:${member.id}`;
+      let acc = persons.get(personKey);
+      if (!acc) {
+        acc = {
+          key: personKey,
+          displayName: member.displayName ?? member.name,
+          celula: member.celula,
+          tasks: new Map(),
+        };
+        persons.set(personKey, acc);
+      }
+      for (const [date, gaps] of byDate) {
+        const otherWindows: CoverageWindowSec[] = (coverage.get(`${personKey}|${date}`) ?? [])
+          .filter((window) => window.taskId !== task.id)
+          .map((window) => ({ startSec: window.startSec, endSec: window.endSec }));
+        for (const gap of gaps) {
+          const fromSec = secondsOfDay(gap.from);
+          const toSec = secondsOfDay(gap.to);
+          if (
+            Number.isFinite(fromSec) &&
+            Number.isFinite(toSec) &&
+            otherWindows.length > 0 &&
+            isCoveredByWindows(fromSec, toSec, otherWindows)
+          ) {
+            continue;
+          }
+          let entry = acc.tasks.get(task.id);
+          if (!entry) {
+            entry = { taskId: task.id, taskTitle: task.title, baches: [] };
+            acc.tasks.set(task.id, entry);
+          }
+          entry.baches.push({ date, from: gap.from, to: gap.to, seconds: gap.seconds });
+        }
+      }
+    }
+  }
+
+  const byCelula = new Map<string | null, BachePersonEntry[]>();
+  for (const acc of persons.values()) {
+    const tasks = [...acc.tasks.values()]
+      .filter((entry) => entry.baches.length > 0)
+      .map((entry): BacheTaskEntry => {
+        const baches = [...entry.baches].sort((a, b) =>
+          a.date === b.date ? a.from.localeCompare(b.from) : a.date.localeCompare(b.date),
+        );
+        return {
+          taskId: entry.taskId,
+          taskTitle: entry.taskTitle,
+          totalSeconds: baches.reduce((sum, bache) => sum + bache.seconds, 0),
+          bacheCount: baches.length,
+          baches,
+        };
+      })
+      .sort((a, b) => b.totalSeconds - a.totalSeconds);
+    if (tasks.length === 0) continue;
+    const person: BachePersonEntry = {
+      key: acc.key,
+      displayName: acc.displayName,
+      totalSeconds: tasks.reduce((sum, task) => sum + task.totalSeconds, 0),
+      bacheCount: tasks.reduce((sum, task) => sum + task.bacheCount, 0),
+      tasks,
+    };
+    const list = byCelula.get(acc.celula);
+    if (list) list.push(person);
+    else byCelula.set(acc.celula, [person]);
+  }
+
+  const groups: BacheCelulaGroup[] = [...byCelula.entries()].map(([celula, groupPersons]) => {
+    const persons = [...groupPersons].sort((a, b) => b.totalSeconds - a.totalSeconds);
+    return {
+      celula,
+      totalSeconds: persons.reduce((sum, person) => sum + person.totalSeconds, 0),
+      bacheCount: persons.reduce((sum, person) => sum + person.bacheCount, 0),
+      persons,
+    };
+  });
+  // Peor célula primero; "Sin célula" siempre al final.
+  groups.sort((a, b) => {
+    if (a.celula === null && b.celula !== null) return 1;
+    if (b.celula === null && a.celula !== null) return -1;
+    return b.totalSeconds - a.totalSeconds;
+  });
+  return groups;
+}
+
+// ---------------------------------------------------------------------------
+// Entradas con BD (recompute en vivo desde task_sheet_rows)
+// ---------------------------------------------------------------------------
+
+async function loadBachesOverview(
+  desde: string,
+  hasta: string,
+  scopeCelulas: string[] | null,
+): Promise<BacheCelulaGroup[]> {
+  // listTasks (repo, sin cache de React): cada request ve el roster real.
+  const [tasks, members] = await Promise.all([listTasks(), listMembersGlobalWithPerson()]);
+  const active = tasks.filter((task) => !task.archivedAt);
+  const dates = eachDateInRange(desde, hasta);
+  const rowsByTask = new Map<string, TaskSheetRow[]>();
+  if (dates.length > 0 && active.length > 0) {
+    const loaded = await Promise.all(
+      active.map(async (task) => ({ id: task.id, rows: await listSheetRowsByDates(task.id, dates) })),
+    );
+    for (const { id, rows } of loaded) rowsByTask.set(id, rows);
+  }
+  const allRows = [...rowsByTask.values()].flat();
+  const busy = allRows.length > 0 ? await buildBusyIndex(allRows) : new Map();
+  return aggregateBachesOverview({
+    tasks: active.map((task) => ({
+      id: task.id,
+      title: task.title,
+      gapThresholdSeconds: task.gapThresholdSeconds,
+    })),
+    members,
+    rowsByTask,
+    busy,
+    scopeCelulas,
+  });
+}
+
+/**
+ * Overview del supervisor, forzado a SU `users.celula`. Sin célula → vacío
+ * con flag (la página pinta el empty amable, nunca crashea).
+ */
+export async function getSupervisorBachesOverview(
+  userId: string,
+  desde: string,
+  hasta: string,
+): Promise<{ celula: string | null; groups: BacheCelulaGroup[] }> {
+  const user = await getUserById(userId);
+  const celula = user?.celula && user.celula.trim().length > 0 ? user.celula : null;
+  if (!celula) return { celula: null, groups: [] };
+  return { celula, groups: await loadBachesOverview(desde, hasta, [celula]) };
+}
+
+/** Overview PM: todas las células, agrupadas por célula. */
+export async function getPmBachesOverview(
+  desde: string,
+  hasta: string,
+): Promise<BacheCelulaGroup[]> {
+  return loadBachesOverview(desde, hasta, null);
+}

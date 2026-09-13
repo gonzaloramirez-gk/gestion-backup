@@ -1,0 +1,459 @@
+"use client";
+
+import Link from "next/link";
+import { ActivityIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
+
+import { PageHeader } from "@/components/layout/page-header";
+import { AppleCard } from "@/components/feature/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { formatDuration, groupBachesByDay } from "@/components/feature/seguimiento/format";
+import { addDays } from "@/lib/domain/date";
+import { cn } from "@/lib/utils";
+import type { BacheCelulaGroup, BachePeriodo } from "@/lib/services/baches-overview";
+
+export type BachesViewProps = {
+  eyebrow: string;
+  basePath: string;
+  periodo: BachePeriodo;
+  refParam: string;
+  desde: string;
+  hasta: string;
+  today: string;
+  /** Supervisor sin célula → empty amable (nunca crash). La PM siempre true. */
+  hasScope: boolean;
+  showCelulaSections: boolean;
+  groups: BacheCelulaGroup[];
+  /** Error de validación del rango personalizado (solo inline, nunca `alert`). */
+  rangeError: string | null;
+  /**
+   * Filtro de célula (solo vista PM: la página manda la lista conocida +
+   * la selección resuelta; null = Todas). Ausente → sin selector (el
+   * supervisor ve su célula forzada, intacto).
+   */
+  celula?: string | null;
+  celulas?: string[];
+};
+
+/**
+ * Columna numérica común: todos los totales/minutos (persona, tarea, día,
+ * bache) comparten este ancho + alineación derecha para escanearse en una
+ * sola columna. Las filas con chevron (tareas) aportan 24 px naturales
+ * (`pr-2` del contenido + icono de 16 px); las filas sin chevron agregan
+ * `pr-6` para igualar ese borde derecho.
+ */
+const NUM_COL = "w-36 shrink-0 text-right tabular-nums sm:w-40";
+const NUM_INSET = "pr-6";
+
+/** "YYYY-MM-DD HH:MM:SS" (wall-clock ART) → "HH:MM" textual, sin parseo TZ. */
+function formatHM(timestamp: string): string {
+  return timestamp.length >= 16 ? timestamp.slice(11, 16) : timestamp;
+}
+
+/** "2026-08-24" → "lun 24/08" (constructor local, sin conversión TZ). */
+function formatShortDate(dateISO: string): string {
+  const [year, month, day] = dateISO.split("-").map(Number);
+  if (!year || !month || !day) return dateISO;
+  const weekday = new Date(year, month - 1, day).toLocaleDateString("es-AR", {
+    weekday: "short",
+  });
+  return `${weekday} ${String(day).padStart(2, "0")}/${String(month).padStart(2, "0")}`;
+}
+
+function hrefFor(basePath: string, params: Record<string, string>): string {
+  return `${basePath}?${new URLSearchParams(params).toString()}`;
+}
+
+export function BachesView({
+  eyebrow,
+  basePath,
+  periodo,
+  refParam,
+  desde,
+  hasta,
+  today,
+  hasScope,
+  showCelulaSections,
+  groups,
+  rangeError,
+  celula = null,
+  celulas,
+}: BachesViewProps) {
+  const prevRef = periodo === "mes" ? addDays(desde, -1) : addDays(refParam, -7);
+  const nextRef = periodo === "mes" ? addDays(hasta, 1) : addDays(refParam, 7);
+  const canGoNext = hasta < today;
+  const isCustom = periodo === "personalizado";
+  // El filtro de célula viaja en cada navegación de período (tabs/pager)
+  // para no perder la selección al cambiar de rango, y viceversa.
+  const scopeParams: Record<string, string> = celula ? { celula } : {};
+
+  const totalSeconds = groups.reduce((sum, group) => sum + group.totalSeconds, 0);
+  const personCount = groups.reduce((sum, group) => sum + group.persons.length, 0);
+  const bacheCount = groups.reduce((sum, group) => sum + group.bacheCount, 0);
+  // Tope del alcance visible (supervisor = su célula, PM = todas): la barra
+  // de cada persona es proporcional a este máximo, el peor siempre al 100 %.
+  const scopeMax = groups.reduce(
+    (max, group) => group.persons.reduce((inner, person) => Math.max(inner, person.totalSeconds), max),
+    0,
+  );
+
+  // Presets deícticos → anclados a hoy; Personalizado preserva el rango
+  // visible para no perder contexto al cambiar. Todos preservan ?celula=.
+  const tabs: Array<{ id: BachePeriodo; label: string; href: string }> = [
+    { id: "semana", label: "Esta semana", href: hrefFor(basePath, { periodo: "semana", ref: today, ...scopeParams }) },
+    { id: "mes", label: "Este mes", href: hrefFor(basePath, { periodo: "mes", ref: today, ...scopeParams }) },
+    {
+      id: "personalizado",
+      label: "Personalizado",
+      href: hrefFor(basePath, { periodo: "personalizado", desde, hasta, ...scopeParams }),
+    },
+  ];
+
+  return (
+    <div className="mx-auto w-full max-w-5xl space-y-6">
+      <PageHeader
+        eyebrow={eyebrow}
+        title="Baches / Inactividad"
+        actions={
+          <div
+            role="tablist"
+            aria-label="Período"
+            className="flex rounded-full border border-foreground/10 bg-card p-0.5 text-sm"
+          >
+            {tabs.map((tab) => {
+              const active = tab.id === periodo;
+              return (
+                <Link
+                  key={tab.id}
+                  role="tab"
+                  aria-selected={active}
+                  href={tab.href}
+                  className={cn(
+                    "rounded-full px-3.5 py-1.5 transition-colors",
+                    active
+                      ? "bg-foreground font-medium text-background shadow-sm"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {tab.label}
+                </Link>
+              );
+            })}
+          </div>
+        }
+      />
+
+      {/* Filtro de célula server-first (GET, solo PM): combina con
+          periodo/desde/hasta vía hidden inputs; value "" = Todas (la página
+          resuelve vacío/desconocido a Todas). */}
+      {celulas !== undefined ? (
+        <form method="get" action={basePath} className="flex flex-wrap items-end gap-3">
+          <input type="hidden" name="periodo" value={periodo} />
+          {isCustom ? (
+            <>
+              <input type="hidden" name="desde" value={desde} />
+              <input type="hidden" name="hasta" value={hasta} />
+            </>
+          ) : (
+            <input type="hidden" name="ref" value={refParam} />
+          )}
+          <div className="space-y-1.5">
+            <Label htmlFor="baches-celula" className="text-xs text-muted-foreground">
+              Célula
+            </Label>
+            <NativeSelect
+              id="baches-celula"
+              name="celula"
+              defaultValue={celula ?? ""}
+              onChange={(event) => event.currentTarget.form?.requestSubmit()}
+              className="w-44"
+            >
+              <NativeSelectOption value="">Todas las células</NativeSelectOption>
+              {celulas.map((option) => (
+                <NativeSelectOption key={option} value={option}>
+                  {option}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+        </form>
+      ) : null}
+
+      {/* Filtro personalizado server-first (GET), misma convención que
+          SeguimientoFilters: dos date inputs + Actualizar. Solo visible en
+          modo personalizado; los presets usan tabs + pager. */}
+      {isCustom ? (
+        <form method="get" action={basePath} className="flex flex-wrap items-end gap-3">
+          <input type="hidden" name="periodo" value="personalizado" />
+          {celula ? <input type="hidden" name="celula" value={celula} /> : null}
+          <div className="space-y-1.5">
+            <Label htmlFor="baches-desde" className="text-xs text-muted-foreground">
+              Desde
+            </Label>
+            <Input
+              type="date"
+              id="baches-desde"
+              name="desde"
+              defaultValue={desde}
+              max={today}
+              aria-invalid={rangeError !== null}
+              aria-describedby={rangeError ? "baches-range-error" : undefined}
+              className="w-40"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="baches-hasta" className="text-xs text-muted-foreground">
+              Hasta
+            </Label>
+            <Input
+              type="date"
+              id="baches-hasta"
+              name="hasta"
+              defaultValue={hasta}
+              max={today}
+              aria-invalid={rangeError !== null}
+              aria-describedby={rangeError ? "baches-range-error" : undefined}
+              className="w-40"
+            />
+          </div>
+          <Button type="submit" size="sm">
+            Actualizar
+          </Button>
+        </form>
+      ) : (
+        /* Pager server-first (GET): semana ±7 días, mes ±1 mes calendario. */
+        <div className="flex items-center justify-between gap-3">
+          <Link
+            href={hrefFor(basePath, { periodo, ref: prevRef, ...scopeParams })}
+            aria-label={periodo === "mes" ? "Mes anterior" : "Semana anterior"}
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-foreground/10 bg-card px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground active:scale-95"
+          >
+            <ChevronLeftIcon className="size-4" aria-hidden />
+            <span className="hidden sm:inline">Anterior</span>
+          </Link>
+          <p className="min-w-0 truncate text-center text-sm text-muted-foreground">
+            <span className="font-medium text-foreground tabular-nums">
+              {formatShortDate(desde)} → {formatShortDate(hasta)}
+            </span>{" "}
+            ·{" "}
+            <Link
+              href={hrefFor(basePath, { periodo, ref: today, ...scopeParams })}
+              className="underline underline-offset-2 hover:text-foreground"
+            >
+              Hoy
+            </Link>
+          </p>
+          {canGoNext ? (
+            <Link
+              href={hrefFor(basePath, { periodo, ref: nextRef, ...scopeParams })}
+              aria-label={periodo === "mes" ? "Mes siguiente" : "Semana siguiente"}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-foreground/10 bg-card px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground active:scale-95"
+            >
+              <span className="hidden sm:inline">Siguiente</span>
+              <ChevronRightIcon className="size-4" aria-hidden />
+            </Link>
+          ) : (
+            <span
+              aria-disabled
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-foreground/10 bg-card px-3 py-1.5 text-sm text-muted-foreground/40"
+            >
+              <span className="hidden sm:inline">Siguiente</span>
+              <ChevronRightIcon className="size-4" aria-hidden />
+            </span>
+          )}
+        </div>
+      )}
+
+      {rangeError ? (
+        <p
+          id="baches-range-error"
+          role="alert"
+          className="rounded-lg border border-destructive/20 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+        >
+          {rangeError}
+        </p>
+      ) : null}
+
+      {!hasScope ? (
+        <AppleCard>
+          <Empty>
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <ActivityIcon />
+              </EmptyMedia>
+              <EmptyTitle>Sin célula asignada</EmptyTitle>
+            </EmptyHeader>
+            <EmptyContent>
+              <EmptyDescription>
+                Tu usuario no tiene célula configurada — pedile a la PM que te asigne una para ver los baches de tu
+                equipo.
+              </EmptyDescription>
+            </EmptyContent>
+          </Empty>
+        </AppleCard>
+      ) : groups.length === 0 ? (
+        // Con rango inválido el error de arriba ya explica el vacío: no se
+        // duplica el mensaje con la card de "sin baches".
+        rangeError ? null : (
+          <AppleCard>
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <ActivityIcon />
+                </EmptyMedia>
+                <EmptyTitle>Sin baches en el rango</EmptyTitle>
+              </EmptyHeader>
+              <EmptyContent>
+                <EmptyDescription>
+                  No se detectó inactividad de 10 minutos o más entre tareas del {formatShortDate(desde)} al{" "}
+                  {formatShortDate(hasta)}.
+                </EmptyDescription>
+              </EmptyContent>
+            </Empty>
+          </AppleCard>
+        )
+      ) : (
+        <>
+          <p className="text-sm text-muted-foreground" role="status">
+            Total inactivo{" "}
+            <span className="font-semibold text-foreground tabular-nums">{formatDuration(totalSeconds)}</span> ·{" "}
+            {bacheCount} {bacheCount === 1 ? "bache" : "baches"} · {personCount}{" "}
+            {personCount === 1 ? "persona" : "personas"}
+          </p>
+
+          {groups.map((group) => (
+            <section key={group.celula ?? "sin-celula"} aria-label={group.celula ?? "Sin célula"} className="space-y-4">
+              {showCelulaSections ? (
+                <div className="flex items-baseline justify-between gap-3 border-b border-foreground/10 pb-2">
+                  <h2 className="text-lg font-semibold tracking-tight text-foreground">
+                    {group.celula ?? "Sin célula"}
+                  </h2>
+                  <p className="shrink-0 text-sm text-muted-foreground">
+                    <span className="font-semibold text-foreground tabular-nums">
+                      {formatDuration(group.totalSeconds)}
+                    </span>{" "}
+                    · {group.persons.length} {group.persons.length === 1 ? "persona" : "personas"}
+                  </p>
+                </div>
+              ) : null}
+
+              {group.persons.map((person, personIndex) => (
+                <AppleCard key={person.key}>
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="flex min-w-0 items-baseline gap-2">
+                      <span className="shrink-0 text-sm text-muted-foreground tabular-nums">
+                        <span className="sr-only">Puesto </span>
+                        {personIndex + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <h3 className="truncate text-base font-semibold tracking-tight text-foreground">
+                          {person.displayName}
+                        </h3>
+                        <p className="mt-0.5 text-sm text-muted-foreground">
+                          {person.bacheCount} {person.bacheCount === 1 ? "bache" : "baches"} · {person.tasks.length}{" "}
+                          {person.tasks.length === 1 ? "tarea" : "tareas"}
+                        </p>
+                      </div>
+                    </div>
+                    <div className={cn(NUM_COL, NUM_INSET, "text-right")}>
+                      <p className="text-xl font-semibold tracking-tight text-foreground tabular-nums sm:text-2xl">
+                        {formatDuration(person.totalSeconds)}
+                      </p>
+                      <p className="text-xs text-muted-foreground">inactivo total</p>
+                    </div>
+                  </div>
+
+                  {/* Barra proporcional al máximo del alcance: el peor caso
+                      llena el 100 %, monocromo sobrio sin acentos nuevos. */}
+                  <div
+                    className="h-1 overflow-hidden rounded-full bg-foreground/10"
+                    aria-hidden="true"
+                  >
+                    <div
+                      className="h-full rounded-full bg-foreground/50"
+                      style={{ width: scopeMax > 0 ? `${Math.round((person.totalSeconds / scopeMax) * 100)}%` : "0%" }}
+                    />
+                  </div>
+
+                  <Accordion>
+                    {person.tasks.map((task) => (
+                      <AccordionItem key={task.taskId} value={task.taskId} className="border-foreground/10">
+                        <AccordionTrigger>
+                          <span className="flex min-w-0 flex-1 items-baseline justify-between gap-3 pr-2">
+                            <span className="min-w-0 truncate text-sm font-medium text-foreground">
+                              {task.taskTitle}
+                            </span>
+                            <span className={cn(NUM_COL, "shrink-0 text-sm text-muted-foreground")}>
+                              <span className="font-semibold text-foreground">
+                                {formatDuration(task.totalSeconds)}
+                              </span>{" "}
+                              · {task.bacheCount}
+                            </span>
+                          </span>
+                        </AccordionTrigger>
+                        <AccordionContent>
+                          {/* Nivel DÍA (persona → tarea → día → bache): cada
+                              día con su subtotal cronológico, luego filas
+                              HH:MM–HH:MM sin repetir la fecha. */}
+                          <div>
+                            {groupBachesByDay(task.baches).map((day, dayIndex) => (
+                              <div
+                                key={day.date}
+                                className={cn(dayIndex > 0 && "mt-2 border-t border-foreground/10 pt-2")}
+                              >
+                                <div className="flex items-baseline justify-between gap-3 py-1.5">
+                                  <p className="min-w-0 truncate text-sm text-muted-foreground">
+                                    <span className="font-medium text-foreground">{formatShortDate(day.date)}</span>{" "}
+                                    · {day.bacheCount} {day.bacheCount === 1 ? "bache" : "baches"}
+                                  </p>
+                                  <p className={cn(NUM_COL, NUM_INSET, "shrink-0 text-sm font-medium text-foreground")}>
+                                    {formatDuration(day.totalSeconds)}
+                                  </p>
+                                </div>
+                                <ul className="divide-y divide-foreground/5">
+                                  {day.baches.map((bache) => (
+                                    <li
+                                      key={`${bache.date}|${bache.from}|${bache.to}`}
+                                      className="flex items-baseline justify-between gap-3 py-1.5"
+                                    >
+                                      <p className="min-w-0 truncate text-sm text-foreground tabular-nums">
+                                        {formatHM(bache.from)}–{formatHM(bache.to)}
+                                      </p>
+                                      <p className={cn(NUM_COL, NUM_INSET, "shrink-0 text-sm text-muted-foreground")}>
+                                        {formatDuration(bache.seconds)}
+                                      </p>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            ))}
+                          </div>
+                        </AccordionContent>
+                      </AccordionItem>
+                    ))}
+                  </Accordion>
+                </AppleCard>
+              ))}
+            </section>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}

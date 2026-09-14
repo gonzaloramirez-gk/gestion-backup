@@ -30,7 +30,7 @@ export default async function PmBachesPage({ searchParams }: Props) {
   const celula = resolveBachesCelula(params.celula, celulas);
   const allGroups = await getPmBachesOverview(range.desde, range.hasta);
   // Célula elegida → filtro que preserva el agrupado (orden y subtotales).
-  // "Todas las células" → ranking plano global DESC (totalSeconds, bacheCount)
+  // "Todas las células" → ranking plano global DESC (neto, bacheCount)
   // en un grupo sintético; [] sin personas para reusar el empty de la vista.
   const groups = selectPmBachesGroups(allGroups, celula);
 

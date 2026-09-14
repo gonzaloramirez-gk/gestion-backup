@@ -5,6 +5,31 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Fix: baches-justificados-neto (2026-09-14)
+
+**Qué resuelve**: un bache recién justificado seguía contando como pendiente en `/members/baches`, `/pm/seguimiento/baches`, el dashboard PM (totales/sort/KPI crudos aunque el split ya existía) y `weekly-review/mis-tareas` — `aggregateBachesOverview` recomputaba gaps crudos sin consultar `gap_justifications`.
+
+**Qué se implementó**:
+1. **`lib/services/baches-overview.ts`**: `BacheItem` gana `justified` + `justificationMotive`; tarea/persona/célula ganan `justifiedSeconds`/`justifiedCount` + `netSeconds`/`netCount` (raw intacto). `BachesOverviewInput.justifications?` + `loadBachesOverview` carga `getActiveForRange(desde, hasta)` UNA vez; `aggregateBachesOverview` construye `buildActiveJustificationIndex` una vez y marca cada ventana con `gapJustificationKey` (planilla por `memberId` crudo con fallback `member:<id>`; Supabase por `personId` con `supabase:<schema>`; extremos por `normalizeGapHM`). Rankings y subtotales ordenan por neto.
+2. **`components/feature/baches/baches-view.tsx`**: header, secciones, persona, tarea y día muestran el neto pendiente; cada bache justificado sigue visible con badge "Justificado" + tooltip del motivo (mismo azul `blue-600/blue-500-10` del split PM).
+3. **`lib/services/pm-dashboard.ts`**: el split subió antes del loop M6; leaders e insights ordenan y totalizan por `unjustifiedMinutes`, `topBaches` ordena por neto y `kpis.bachesMinutos` resta lo justificado por jornada con tope (en segundos: sin justificaciones el redondeo no cambia). `redZone.gaps` y `baches` por día siguen crudos (feed de alertas, no ranking).
+4. **`lib/services/weekly-review.ts`** (solo `loadBachesByPerson` + import): carga activas del rango y publica `netSeconds`/`netCount` — mismo helper, mismos números que las vistas.
+5. **Tests `tests/baches-justified-net.test.ts`** (8): active descuenta pero el registro sigue marcado (sheets + Supabase), voided no descuenta, coherencia supervisor/PM ante el mismo rango, dashboard (KPI/insight/sort netos, raw intacto) y weekly-review neto.
+
+### Reglas de negocio
+
+- **Solo `active` descuenta**; `voided` sigue como bache normal (nunca llega al índice).
+- **Descontar ≠ borrar**: lo justificado resta tiempo y conteo pendientes pero la fila/motivo quedan visibles en todas las vistas y roles.
+- **Permisos intactos**: solo el supervisor crea/anula (dueño de célula + autor); la PM es read-only.
+- **Crudos intactos para display**: `totalSeconds`/`bacheCount`/`minutes` no cambian; el neto (`netSeconds`/`netCount`/`unjustifiedMinutes`) es lo que ordena y totaliza.
+
+### Pendientes conocidos
+
+- El neto del overview es por VENTANA exacta (fecha|desde|hasta); el del dashboard PM sigue por AGREGADO (task, member|person[, fecha]) con tope — mismo tradeoff documentado de costo (~100 queries por render si se recomputara por fila).
+- `bacheDays`/`longBacheDays` del dashboard siguen contando jornadas (sin atribución por ventana en el path por agregado).
+
+---
+
 ## Feature: guardias-board-autoritativo-fase1 (2026-09-11)
 
 **Qué resuelve**: el sync del tablero de `/guardias` dejó de ser P2P por ops cliente-a-cliente (LWW por celda con índices calculados localmente), que en concurrencia producía celdas pisadas, la misma persona en dos celdas y clientes desincronizados sin recuperación. Ahora el servidor es la única autoridad y el cliente converge por polling de revisión. Fase 1: solo el core (estado + reglas + revisión + lectura); el filtro por célula y el resto de la UX quedan para Fase 2.

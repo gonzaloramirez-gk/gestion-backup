@@ -21,6 +21,7 @@
 
 import { BACHE_MIN_SECONDS } from "@/lib/domain/baches";
 import { addDays, eachDateInRange, isISODate, toArgTime, todayISO } from "@/lib/domain/date";
+import { normalizeGapHM } from "@/lib/domain/gap-justification-keys";
 import { buildDayTimeline } from "@/lib/domain/seguimiento";
 import type { TaskSheetRow } from "@/lib/domain";
 import type { InitiativeDeliveryRow } from "@/lib/db/schema";
@@ -29,6 +30,12 @@ import { listMembersGlobalWithPerson, type GlobalMember } from "@/lib/db/repos/m
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets";
 import { listTasks } from "@/lib/db/repos/tasks";
 import { getUserById } from "@/lib/db/repos/users";
+import {
+  buildActiveJustificationIndex,
+  gapJustificationKey,
+  getActiveForRange,
+  type GapJustification,
+} from "@/lib/db/repos/gap-justifications";
 import { preloadRpcMatches } from "@/lib/services/seguimiento";
 import {
   buildBusyIndex,
@@ -68,13 +75,32 @@ export type BacheItem = {
   to: string;
   /** Duración efectiva en segundos (post-almuerzo, post-reuniones). */
   seconds: number;
+  /**
+   * True cuando una justificación ACTIVA ancla a esta ventana exacta. El
+   * bache sigue listado como registro (con su motivo) pero NO cuenta en
+   * los netos (`netSeconds`/`netCount`). Solo `active` descuenta; las
+   * `voided` nunca llegan al índice.
+   */
+  justified: boolean;
+  /** Motivo de la justificación activa (null cuando no está justificado). */
+  justificationMotive: string | null;
 };
 
 export type BacheTaskEntry = {
   taskId: string;
   taskTitle: string;
+  /** Raw: suma de TODAS las ventanas (incluidas las justificadas). */
   totalSeconds: number;
+  /** Raw: cantidad de ventanas (incluidas las justificadas). */
   bacheCount: number;
+  /** Segundos en ventanas con justificación activa. */
+  justifiedSeconds: number;
+  /** Ventanas con justificación activa. */
+  justifiedCount: number;
+  /** Neto pendiente = totalSeconds − justifiedSeconds (lo que ordena). */
+  netSeconds: number;
+  /** Neto pendiente = bacheCount − justifiedCount. */
+  netCount: number;
   /** Cronológicos (fecha ASC, inicio ASC) — se leen como timeline. */
   baches: BacheItem[];
 };
@@ -83,18 +109,38 @@ export type BachePersonEntry = {
   /** personId global, o `member:<memberId>` sin link a persona. */
   key: string;
   displayName: string;
+  /** Raw: suma de TODAS las ventanas (incluidas las justificadas). */
   totalSeconds: number;
+  /** Raw: cantidad de ventanas (incluidas las justificadas). */
   bacheCount: number;
-  /** Ordenados DESC por total. */
+  /** Segundos en ventanas con justificación activa. */
+  justifiedSeconds: number;
+  /** Ventanas con justificación activa. */
+  justifiedCount: number;
+  /** Neto pendiente = totalSeconds − justifiedSeconds (lo que ordena). */
+  netSeconds: number;
+  /** Neto pendiente = bacheCount − justifiedCount. */
+  netCount: number;
+  /** Ordenados DESC por neto. */
   tasks: BacheTaskEntry[];
 };
 
 export type BacheCelulaGroup = {
   /** Null = miembros cuya owner no tiene célula ("Sin célula"). */
   celula: string | null;
+  /** Raw: suma de TODAS las ventanas (incluidas las justificadas). */
   totalSeconds: number;
+  /** Raw: cantidad de ventanas (incluidas las justificadas). */
   bacheCount: number;
-  /** Ordenados DESC por total de bache. */
+  /** Segundos en ventanas con justificación activa. */
+  justifiedSeconds: number;
+  /** Ventanas con justificación activa. */
+  justifiedCount: number;
+  /** Neto pendiente = totalSeconds − justifiedSeconds (lo que ordena). */
+  netSeconds: number;
+  /** Neto pendiente = bacheCount − justifiedCount. */
+  netCount: number;
+  /** Ordenados DESC por neto de bache. */
   persons: BachePersonEntry[];
 };
 
@@ -248,6 +294,12 @@ export type BachesOverviewInput = {
    * pura sigue funcionando sin BD (sheets-only).
    */
   supabaseBaches?: SupabaseBacheEntry[];
+  /**
+   * Justificaciones del rango (normalmente `getActiveForRange`). Solo las
+   * `active` descuentan del neto pero el bache sigue listado como registro
+   * marcado; el índice se construye UNA vez en la agregación.
+   */
+  justifications?: GapJustification[];
 };
 
 /**
@@ -258,7 +310,7 @@ export type BachesOverviewInput = {
  * trabajo de la MISMA persona+fecha en OTRA tarea.
  */
 export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelulaGroup[] {
-  const { tasks, members, rowsByTask, busy, scopeCelulas, supabaseBaches = [] } = input;
+  const { tasks, members, rowsByTask, busy, scopeCelulas, supabaseBaches = [], justifications = [] } = input;
   const memberById = new Map(members.map((member) => [member.id, member]));
   const personKeyOf = (memberId: string): string | null => {
     const member = memberById.get(memberId);
@@ -267,6 +319,47 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
   };
   const inScope = (celula: string | null): boolean =>
     scopeCelulas === null ? true : celula !== null && scopeCelulas.includes(celula);
+
+  // Justificaciones activas del rango, indexadas UNA vez por clave de
+  // anclaje (sin N+1). Solo `active` descuenta — `getActiveForRange` ya
+  // filtra por status y `buildActiveJustificationIndex` lo reasegura para
+  // llamadores puros que pasen filas mixtas.
+  const justificationIndex = buildActiveJustificationIndex(justifications);
+  /**
+   * Match de una ventana de PLANILLA: la justificación sheets ancla por
+   * `memberId` crudo (nunca por `personKey`). El fallback `member:<id>`
+   * cubre anclajes legacy que guardaron la clave derivada.
+   */
+  const matchSheetsJustification = (
+    taskId: string,
+    memberId: string,
+    date: string,
+    from: string,
+    to: string,
+  ): GapJustification | undefined => {
+    const windowFrom = normalizeGapHM(from);
+    const windowTo = normalizeGapHM(to);
+    return (
+      justificationIndex.get(gapJustificationKey(taskId, memberId, date, windowFrom, windowTo)) ??
+      justificationIndex.get(gapJustificationKey(taskId, `member:${memberId}`, date, windowFrom, windowTo))
+    );
+  };
+  /**
+   * Match de una ventana de PLATAFORMA: la justificación Supabase ancla por
+   * `personId` (member_id ""), con el taskId namespaced `supabase:<schema>`.
+   * `from`/`to` acá ya son "HH:MM" (toArgTime); la normalización es
+   * idempotente y comparte LA MISMA que el pintado barra ↔ justificación.
+   */
+  const matchSupabaseJustification = (
+    taskId: string,
+    personKey: string,
+    date: string,
+    from: string,
+    to: string,
+  ): GapJustification | undefined =>
+    justificationIndex.get(
+      gapJustificationKey(taskId, "", date, normalizeGapHM(from), normalizeGapHM(to), personKey),
+    );
 
   // Cobertura cross-task por persona+fecha desde las filas CRUDAS (sin
   // mergear: para el chequeo de overlap, crudas o mergeadas dan lo mismo).
@@ -336,7 +429,15 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
             entry = { taskId: task.id, taskTitle: task.title, baches: [] };
             acc.tasks.set(task.id, entry);
           }
-          entry.baches.push({ date, from: gap.from, to: gap.to, seconds: gap.seconds });
+          const justification = matchSheetsJustification(task.id, memberId, date, gap.from, gap.to);
+          entry.baches.push({
+            date,
+            from: gap.from,
+            to: gap.to,
+            seconds: gap.seconds,
+            justified: justification !== undefined,
+            justificationMotive: justification?.motive ?? null,
+          });
         }
       }
     }
@@ -359,13 +460,29 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       };
       persons.set(supa.personKey, acc);
     }
+    // Cada ventana se marca contra el MISMO índice de activas (anclaje por
+    // persona); la justificada sigue listada pero no cuenta en el neto.
+    const marked = supa.baches.map((bache): BacheItem => {
+      const justification = matchSupabaseJustification(
+        supa.taskId,
+        supa.personKey,
+        bache.date,
+        bache.from,
+        bache.to,
+      );
+      return {
+        ...bache,
+        justified: justification !== undefined,
+        justificationMotive: justification?.motive ?? null,
+      };
+    });
     const existing = acc.tasks.get(supa.taskId);
-    if (existing) existing.baches.push(...supa.baches);
+    if (existing) existing.baches.push(...marked);
     else {
       acc.tasks.set(supa.taskId, {
         taskId: supa.taskId,
         taskTitle: supa.taskTitle,
-        baches: [...supa.baches],
+        baches: [...marked],
       });
     }
   }
@@ -378,21 +495,38 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         const baches = [...entry.baches].sort((a, b) =>
           a.date === b.date ? a.from.localeCompare(b.from) : a.date.localeCompare(b.date),
         );
+        const totalSeconds = baches.reduce((sum, bache) => sum + bache.seconds, 0);
+        const justifiedSeconds = baches.reduce((sum, bache) => sum + (bache.justified ? bache.seconds : 0), 0);
+        const justifiedCount = baches.reduce((sum, bache) => sum + (bache.justified ? 1 : 0), 0);
         return {
           taskId: entry.taskId,
           taskTitle: entry.taskTitle,
-          totalSeconds: baches.reduce((sum, bache) => sum + bache.seconds, 0),
+          totalSeconds,
           bacheCount: baches.length,
+          justifiedSeconds,
+          justifiedCount,
+          netSeconds: totalSeconds - justifiedSeconds,
+          netCount: baches.length - justifiedCount,
           baches,
         };
       })
-      .sort((a, b) => b.totalSeconds - a.totalSeconds);
+      // El ranking ordena por NETO pendiente (lo justificado descuenta pero
+      // la fila sigue visible como registro).
+      .sort((a, b) => b.netSeconds - a.netSeconds || b.netCount - a.netCount);
     if (tasks.length === 0) continue;
+    const totalSeconds = tasks.reduce((sum, task) => sum + task.totalSeconds, 0);
+    const bacheCount = tasks.reduce((sum, task) => sum + task.bacheCount, 0);
+    const justifiedSeconds = tasks.reduce((sum, task) => sum + task.justifiedSeconds, 0);
+    const justifiedCount = tasks.reduce((sum, task) => sum + task.justifiedCount, 0);
     const person: BachePersonEntry = {
       key: acc.key,
       displayName: acc.displayName,
-      totalSeconds: tasks.reduce((sum, task) => sum + task.totalSeconds, 0),
-      bacheCount: tasks.reduce((sum, task) => sum + task.bacheCount, 0),
+      totalSeconds,
+      bacheCount,
+      justifiedSeconds,
+      justifiedCount,
+      netSeconds: totalSeconds - justifiedSeconds,
+      netCount: bacheCount - justifiedCount,
       tasks,
     };
     const list = byCelula.get(acc.celula);
@@ -401,19 +535,27 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
   }
 
   const groups: BacheCelulaGroup[] = [...byCelula.entries()].map(([celula, groupPersons]) => {
-    const persons = [...groupPersons].sort((a, b) => b.totalSeconds - a.totalSeconds);
+    const persons = [...groupPersons].sort((a, b) => b.netSeconds - a.netSeconds || b.netCount - a.netCount);
+    const totalSeconds = persons.reduce((sum, person) => sum + person.totalSeconds, 0);
+    const bacheCount = persons.reduce((sum, person) => sum + person.bacheCount, 0);
+    const justifiedSeconds = persons.reduce((sum, person) => sum + person.justifiedSeconds, 0);
+    const justifiedCount = persons.reduce((sum, person) => sum + person.justifiedCount, 0);
     return {
       celula,
-      totalSeconds: persons.reduce((sum, person) => sum + person.totalSeconds, 0),
-      bacheCount: persons.reduce((sum, person) => sum + person.bacheCount, 0),
+      totalSeconds,
+      bacheCount,
+      justifiedSeconds,
+      justifiedCount,
+      netSeconds: totalSeconds - justifiedSeconds,
+      netCount: bacheCount - justifiedCount,
       persons,
     };
   });
-  // Peor célula primero; "Sin célula" siempre al final.
+  // Peor neto primero; "Sin célula" siempre al final.
   groups.sort((a, b) => {
     if (a.celula === null && b.celula !== null) return 1;
     if (b.celula === null && a.celula !== null) return -1;
-    return b.totalSeconds - a.totalSeconds;
+    return b.netSeconds - a.netSeconds || b.netCount - a.netCount;
   });
   return groups;
 }
@@ -422,8 +564,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
  * Vista PM — grupos visibles según el filtro de célula:
  * - Con célula elegida: filtro por célula (preserva el agrupado y subtotales).
  * - "Todas las células" (celula null): ranking PLANO global en UN grupo
- *   sintético (celula null), ordenado DESC por totalSeconds y luego
- *   bacheCount. Sin personas devuelve [] para que la vista pinte el empty.
+ *   sintético (celula null), ordenado DESC por neto y luego
+ *   netCount. Sin personas devuelve [] para que la vista pinte el empty.
  */
 export function selectPmBachesGroups(
   allGroups: BacheCelulaGroup[],
@@ -432,13 +574,21 @@ export function selectPmBachesGroups(
   if (celula) return allGroups.filter((group) => group.celula === celula);
   const persons = allGroups
     .flatMap((group) => group.persons)
-    .sort((a, b) => b.totalSeconds - a.totalSeconds || b.bacheCount - a.bacheCount);
+    .sort((a, b) => b.netSeconds - a.netSeconds || b.netCount - a.netCount);
   if (persons.length === 0) return [];
+  const totalSeconds = persons.reduce((sum, person) => sum + person.totalSeconds, 0);
+  const bacheCount = persons.reduce((sum, person) => sum + person.bacheCount, 0);
+  const justifiedSeconds = persons.reduce((sum, person) => sum + person.justifiedSeconds, 0);
+  const justifiedCount = persons.reduce((sum, person) => sum + person.justifiedCount, 0);
   return [
     {
       celula: null,
-      totalSeconds: persons.reduce((sum, person) => sum + person.totalSeconds, 0),
-      bacheCount: persons.reduce((sum, person) => sum + person.bacheCount, 0),
+      totalSeconds,
+      bacheCount,
+      justifiedSeconds,
+      justifiedCount,
+      netSeconds: totalSeconds - justifiedSeconds,
+      netCount: bacheCount - justifiedCount,
       persons,
     },
   ];
@@ -454,10 +604,13 @@ async function loadBachesOverview(
   scopeCelulas: string[] | null,
 ): Promise<BacheCelulaGroup[]> {
   // listTasks (repo, sin cache de React): cada request ve el roster real.
-  const [tasks, members, deliveries] = await Promise.all([
+  const [tasks, members, deliveries, justifications] = await Promise.all([
     listTasks(),
     listMembersGlobalWithPerson(),
     listDeliveriesByRange(desde, hasta),
+    // Activas del rango (sheets + Supabase) — UNA query; la agregación
+    // matchea en memoria por clave de anclaje.
+    getActiveForRange(desde, hasta),
   ]);
   const active = tasks.filter((task) => !task.archivedAt);
   const dates = eachDateInRange(desde, hasta);
@@ -482,6 +635,7 @@ async function loadBachesOverview(
     busy,
     scopeCelulas,
     supabaseBaches,
+    justifications,
   });
 }
 
@@ -564,6 +718,9 @@ async function buildSupabaseBaches(
           from: toArgTime(new Date(gap.fromIso)),
           to: toArgTime(new Date(gap.toIso)),
           seconds: gap.seconds,
+          // Sin índice acá (vive en la agregación): se marca al mergear.
+          justified: false,
+          justificationMotive: null,
         }));
       if (baches.length === 0) continue;
       out.push({

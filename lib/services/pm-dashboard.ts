@@ -106,6 +106,7 @@ export type GapInitiativeInsight = {
   taskId: string
   title: string
   celula: string | null
+  /** Neto pendiente (suma de unjustifiedMinutes de los leaders). */
   totalMinutes: number
   bacheDays: number
   longBacheDays: number
@@ -120,7 +121,7 @@ export type PmDashboardData = {
     presentesHoy: number
     /** % de primeros ingresos a horario (≤ 09:30 ART); null sin logins. */
     puntualidadPct: number | null
-    /** SUM(total_gap_seconds) del período, en minutos (redondeado). */
+    /** SUM neto pendiente del período (crudo menos justificado activo), en minutos (redondeado). */
     bachesMinutos: number
   }
   redZone: {
@@ -585,12 +586,49 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
     }))
     .sort((a, b) => a.personName.localeCompare(b.personName, "es"))
 
+  // ---- Split justificado/sin-justificar (spec V1 + Supabase por persona) ----
+  // NOTA DE COSTO (decisión documentada): matcheamos por agregado
+  // (task, member[, fecha]) en sheets y (task, person[, fecha]) en Supabase,
+  // en vez de recomputar las ventanas de cada fila con el core del diálogo.
+  // Recomputar costaría una lectura de planilla + busy-index por fila (top 10
+  // + todos los leaders de todas las iniciativas: ~100 queries extra por
+  // render del dashboard). El match por agregado es O(1) queries y suficiente:
+  // la justificación ancla a (task, member|person, fecha, desde, hasta) y sus
+  // minutos se restan con tope en el total crudo.
+  //
+  // El split alimenta los NETOS que ordenan y totalizan: leaders e insights
+  // ordenan por unjustifiedMinutes, los totalMinutes de cada insight y el KPI
+  // bachesMinutos son netos. El crudo (`minutes`) queda intacto para el
+  // display del split (rojo + azul inline).
+  const justifiedByTaskMemberDay = new Map<string, number>()
+  const justifiedByTaskMember = new Map<string, number>()
+  const justifiedByTaskPersonDay = new Map<string, number>()
+  const justifiedByTaskPerson = new Map<string, number>()
+  for (const justification of activeJustifications) {
+    if (justification.personId) {
+      const dayKey = `${justification.taskId}|${justification.personId}|${justification.gapDate}`
+      const personKey = `${justification.taskId}|${justification.personId}`
+      justifiedByTaskPersonDay.set(dayKey, (justifiedByTaskPersonDay.get(dayKey) ?? 0) + justification.minutes)
+      justifiedByTaskPerson.set(personKey, (justifiedByTaskPerson.get(personKey) ?? 0) + justification.minutes)
+    } else {
+      const dayKey = `${justification.taskId}|${justification.memberId}|${justification.gapDate}`
+      const memberKey = `${justification.taskId}|${justification.memberId}`
+      justifiedByTaskMemberDay.set(dayKey, (justifiedByTaskMemberDay.get(dayKey) ?? 0) + justification.minutes)
+      justifiedByTaskMember.set(memberKey, (justifiedByTaskMember.get(memberKey) ?? 0) + justification.minutes)
+    }
+  }
+  /** Tope: lo justificado nunca supera el total crudo (los minutos quedan intactos). */
+  const splitJustified = (totalMinutes: number, justifiedSum: number): { justifiedMinutes: number; unjustifiedMinutes: number } => {
+    const justifiedMinutes = Math.max(0, Math.min(totalMinutes, Math.round(justifiedSum)))
+    return { justifiedMinutes, unjustifiedMinutes: totalMinutes - justifiedMinutes }
+  }
+
   // ---- M6 + baches + iniciativas (una pasada sobre gapStats) ----
   const gapByTask = new Map<string, { title: string; celula: string | null; sum: number }>()
   const memberAggByTask = new Map<string, Map<string, { minutes: number; bacheDays: number; longDays: number }>>()
   const baches: PmDashboardData["baches"] = []
   const iniciativasMap = new Map<string, { taskId: string; title: string; celula: string | null; doneByDay: Map<string, number> }>()
-  let bachesSeconds = 0
+  let bachesUnjustifiedSeconds = 0
 
   for (const row of gapStats) {
     if (celula && row.celula !== celula) continue
@@ -606,7 +644,14 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
       ini.doneByDay.set(row.date, (ini.doneByDay.get(row.date) ?? 0) + Number(row.doneCount))
     }
     if (Number(row.gapSeconds) > 0) {
-      bachesSeconds += Number(row.gapSeconds)
+      const gapSeconds = Number(row.gapSeconds)
+      // KPI neto: la misma resta con tope del split, pero en segundos para
+      // no cambiar el redondeo del caso sin justificaciones.
+      const justifiedSeconds = Math.min(
+        gapSeconds,
+        (justifiedByTaskMemberDay.get(`${row.taskId}|${row.memberId}|${row.date}`) ?? 0) * 60,
+      )
+      bachesUnjustifiedSeconds += Math.max(0, gapSeconds - justifiedSeconds)
       baches.push({ date: row.date, taskId: row.taskId, title: row.title, celula: row.celula, gapSeconds: Number(row.gapSeconds) })
       const agg = gapByTask.get(row.taskId) ?? { title: row.title, celula: row.taskCelula, sum: 0 }
       agg.sum += Number(row.gapSeconds)
@@ -664,40 +709,11 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
   const iniciativas = [...mergedInitiatives.values()]
     .sort((a, b) => b.doneToday - a.doneToday || a.title.localeCompare(b.title, "es"))
 
-  // ---- Split justificado/sin-justificar (spec V1 + Supabase por persona) ----
-  // NOTA DE COSTO (decisión documentada): matcheamos por agregado
-  // (task, member[, fecha]) en sheets y (task, person[, fecha]) en Supabase,
-  // en vez de recomputar las ventanas de cada fila con el core del diálogo.
-  // Recomputar costaría una lectura de planilla + busy-index por fila (top 10
-  // + todos los leaders de todas las iniciativas: ~100 queries extra por
-  // render del dashboard). El match por agregado es O(1) queries y suficiente:
-  // la justificación ancla a (task, member|person, fecha, desde, hasta) y sus
-  // minutos se restan del total de la jornada con tope en el total crudo (que
-  // queda intacto).
-  const justifiedByTaskMemberDay = new Map<string, number>()
-  const justifiedByTaskMember = new Map<string, number>()
-  const justifiedByTaskPersonDay = new Map<string, number>()
-  const justifiedByTaskPerson = new Map<string, number>()
-  for (const justification of activeJustifications) {
-    if (justification.personId) {
-      const dayKey = `${justification.taskId}|${justification.personId}|${justification.gapDate}`
-      const personKey = `${justification.taskId}|${justification.personId}`
-      justifiedByTaskPersonDay.set(dayKey, (justifiedByTaskPersonDay.get(dayKey) ?? 0) + justification.minutes)
-      justifiedByTaskPerson.set(personKey, (justifiedByTaskPerson.get(personKey) ?? 0) + justification.minutes)
-    } else {
-      const dayKey = `${justification.taskId}|${justification.memberId}|${justification.gapDate}`
-      const memberKey = `${justification.taskId}|${justification.memberId}`
-      justifiedByTaskMemberDay.set(dayKey, (justifiedByTaskMemberDay.get(dayKey) ?? 0) + justification.minutes)
-      justifiedByTaskMember.set(memberKey, (justifiedByTaskMember.get(memberKey) ?? 0) + justification.minutes)
-    }
-  }
-  /** Tope: lo justificado nunca supera el total crudo (los minutos quedan intactos). */
-  const splitJustified = (totalMinutes: number, justifiedSum: number): { justifiedMinutes: number; unjustifiedMinutes: number } => {
-    const justifiedMinutes = Math.max(0, Math.min(totalMinutes, Math.round(justifiedSum)))
-    return { justifiedMinutes, unjustifiedMinutes: totalMinutes - justifiedMinutes }
-  }
-
   // ---- Baches "para adentro": por iniciativa → quiénes concentran minutos ----
+  // Totales y orden NETOS (lo justificado descuenta); el crudo por leader
+  // (`minutes`) queda intacto para el display del split. bacheDays /
+  // longBacheDays siguen contando jornadas (granularidad de día, sin
+  // atribución por ventana en este path por agregado).
   const gapInsights: GapInitiativeInsight[] = [...memberAggByTask.entries()]
     .map(([taskId, members]) => {
       const meta = gapByTask.get(taskId)
@@ -719,12 +735,12 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
             longBacheDays: agg.longDays,
           }
         })
-        .sort((a, b) => b.minutes - a.minutes)
+        .sort((a, b) => b.unjustifiedMinutes - a.unjustifiedMinutes || b.minutes - a.minutes)
       return {
         taskId,
         title: meta?.title ?? "",
         celula: meta?.celula ?? null,
-        totalMinutes: Math.round((meta?.sum ?? 0) / 60),
+        totalMinutes: leaders.reduce((sum, leader) => sum + leader.unjustifiedMinutes, 0),
         bacheDays: leaders.reduce((sum, leader) => sum + leader.bacheDays, 0),
         longBacheDays: leaders.reduce((sum, leader) => sum + leader.longBacheDays, 0),
         leaders,
@@ -817,12 +833,12 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
           longBacheDays: [...schema.byPersonDay.values()].filter((a) => a.seconds >= LONG_BACHE_MINUTES * 60).length,
         }
       })
-      .sort((a, b) => b.minutes - a.minutes)
+      .sort((a, b) => b.unjustifiedMinutes - a.unjustifiedMinutes || b.minutes - a.minutes)
     return {
       taskId,
       title: schema.title,
       celula: null,
-      totalMinutes: Math.round([...schema.byPerson.values()].reduce((sum, agg) => sum + agg.seconds, 0) / 60),
+      totalMinutes: leaders.reduce((sum, leader) => sum + leader.unjustifiedMinutes, 0),
       bacheDays: leaders.reduce((sum, leader) => sum + leader.bacheDays, 0),
       longBacheDays: leaders.reduce((sum, leader) => sum + leader.longBacheDays, 0),
       leaders,
@@ -833,7 +849,8 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
 
   // ---- Top de baches MÁS GRANDES (ranking general, sin filtro de iniciativa):
   // cada jornada miembro-día con gap > 0 es un bache — persona + iniciativa,
-  // fusionando sheets (stats) y supabase (timelines). ----
+  // fusionando sheets (stats) y supabase (timelines). Orden NETO (lo
+  // justificado descuenta); el crudo por fila (`minutes`) queda intacto. ----
   const topBaches: TopBacheRow[] = [
     ...gapStats
       .filter((row) => Number(row.gapSeconds) > 0 && nameByMemberId.has(row.memberId) && (celula ? row.celula === celula : true))
@@ -856,7 +873,7 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
       }),
     ...supaTopRows,
   ]
-    .sort((a, b) => b.minutes - a.minutes)
+    .sort((a, b) => b.unjustifiedMinutes - a.unjustifiedMinutes || b.minutes - a.minutes)
     .slice(0, 10)
 
   return {
@@ -864,7 +881,7 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
       activos,
       presentesHoy,
       puntualidadPct,
-      bachesMinutos: Math.round(bachesSeconds / 60),
+      bachesMinutos: Math.round(bachesUnjustifiedSeconds / 60),
     },
     redZone: { lateLogins, locationChanges, gaps },
     ausentes,

@@ -141,6 +141,8 @@ describe("getSupervisorBachesOverview — scope forzado a la célula propia", ()
         from: `${TUESDAY} 09:05:00`,
         to: `${TUESDAY} 09:30:00`,
         seconds: 25 * 60,
+        justified: false,
+        justificationMotive: null,
       },
     ])
   })
@@ -314,7 +316,7 @@ describe("getSupervisorBachesOverview — merge de baches Supabase (plataforma)"
     assert.equal(supa.taskTitle, "Init 1")
     assert.equal(supa.totalSeconds, 15 * 60)
     assert.deepEqual(supa.baches, [
-      { date: TUESDAY, from: "09:05", to: "09:20", seconds: 15 * 60 },
+      { date: TUESDAY, from: "09:05", to: "09:20", seconds: 15 * 60, justified: false, justificationMotive: null },
     ])
   })
 
@@ -385,17 +387,40 @@ describe("getSupervisorBachesOverview — merge de baches Supabase (plataforma)"
 
 describe("selectPmBachesGroups — ranking plano en Todas las células", () => {
   function person(key: string, displayName: string, totalSeconds: number, bacheCount: number): BachePersonEntry {
-    return { key, displayName, totalSeconds, bacheCount, tasks: [] }
+    return {
+      key,
+      displayName,
+      totalSeconds,
+      bacheCount,
+      justifiedSeconds: 0,
+      justifiedCount: 0,
+      netSeconds: totalSeconds,
+      netCount: bacheCount,
+      tasks: [],
+    }
+  }
+
+  function group(
+    celula: string | null,
+    totalSeconds: number,
+    bacheCount: number,
+    persons: BachePersonEntry[],
+  ): BacheCelulaGroup {
+    return {
+      celula,
+      totalSeconds,
+      bacheCount,
+      justifiedSeconds: 0,
+      justifiedCount: 0,
+      netSeconds: totalSeconds,
+      netCount: bacheCount,
+      persons,
+    }
   }
 
   const grouped: BacheCelulaGroup[] = [
-    { celula: "Alfa", totalSeconds: 100, bacheCount: 1, persons: [person("a", "Ana", 100, 1)] },
-    {
-      celula: "Beta",
-      totalSeconds: 200,
-      bacheCount: 2,
-      persons: [person("b", "Beto", 150, 1), person("c", "Caro", 50, 1)],
-    },
+    group("Alfa", 100, 1, [person("a", "Ana", 100, 1)]),
+    group("Beta", 200, 2, [person("b", "Beto", 150, 1), person("c", "Caro", 50, 1)]),
   ]
 
   it("celula null → aplanado global DESC (totalSeconds, luego bacheCount)", () => {
@@ -412,8 +437,8 @@ describe("selectPmBachesGroups — ranking plano en Todas las células", () => {
 
   it("empate en totalSeconds se desempata por bacheCount DESC", () => {
     const empate: BacheCelulaGroup[] = [
-      { celula: "Alfa", totalSeconds: 200, bacheCount: 2, persons: [person("a", "Ana", 100, 1)] },
-      { celula: "Beta", totalSeconds: 300, bacheCount: 3, persons: [person("b", "Beto", 100, 2)] },
+      group("Alfa", 200, 2, [person("a", "Ana", 100, 1)]),
+      group("Beta", 300, 3, [person("b", "Beto", 100, 2)]),
     ]
     const flat = selectPmBachesGroups(empate, null)
     assert.deepEqual(

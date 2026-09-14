@@ -103,13 +103,14 @@ export function BachesView({
   // para no perder la selección al cambiar de rango, y viceversa.
   const scopeParams: Record<string, string> = celula ? { celula } : {};
 
-  const totalSeconds = groups.reduce((sum, group) => sum + group.totalSeconds, 0);
+  const totalSeconds = groups.reduce((sum, group) => sum + group.netSeconds, 0);
   const personCount = groups.reduce((sum, group) => sum + group.persons.length, 0);
-  const bacheCount = groups.reduce((sum, group) => sum + group.bacheCount, 0);
+  const bacheCount = groups.reduce((sum, group) => sum + group.netCount, 0);
+  const justifiedCount = groups.reduce((sum, group) => sum + group.justifiedCount, 0);
   // Tope del alcance visible (supervisor = su célula, PM = todas): la barra
-  // de cada persona es proporcional a este máximo, el peor siempre al 100 %.
+  // de cada persona es proporcional a este máximo neto, el peor siempre al 100 %.
   const scopeMax = groups.reduce(
-    (max, group) => group.persons.reduce((inner, person) => Math.max(inner, person.totalSeconds), max),
+    (max, group) => group.persons.reduce((inner, person) => Math.max(inner, person.netSeconds), max),
     0,
   );
 
@@ -330,11 +331,19 @@ export function BachesView({
         )
       ) : (
         <>
+          {/* Totales NETOS pendientes: lo justificado descuenta del tiempo y
+              del conteo pero sigue listado abajo como registro marcado. */}
           <p className="text-sm text-muted-foreground" role="status">
             Total inactivo{" "}
             <span className="font-semibold text-foreground tabular-nums">{formatDuration(totalSeconds)}</span> ·{" "}
-            {bacheCount} {bacheCount === 1 ? "bache" : "baches"} · {personCount}{" "}
+            {bacheCount} {bacheCount === 1 ? "bache pendiente" : "baches pendientes"} · {personCount}{" "}
             {personCount === 1 ? "persona" : "personas"}
+            {justifiedCount > 0 ? (
+              <span className="text-blue-600 dark:text-blue-400">
+                {" "}
+                · {justifiedCount} {justifiedCount === 1 ? "justificado" : "justificados"}
+              </span>
+            ) : null}
           </p>
 
           {groups.map((group) => (
@@ -350,9 +359,16 @@ export function BachesView({
                   </h2>
                   <p className="shrink-0 text-sm text-muted-foreground">
                     <span className="font-semibold text-foreground tabular-nums">
-                      {formatDuration(group.totalSeconds)}
+                      {formatDuration(group.netSeconds)}
                     </span>{" "}
                     · {group.persons.length} {group.persons.length === 1 ? "persona" : "personas"}
+                    {group.justifiedCount > 0 ? (
+                      <span className="text-blue-600 dark:text-blue-400">
+                        {" "}
+                        · {group.justifiedCount}{" "}
+                        {group.justifiedCount === 1 ? "justificado" : "justificados"}
+                      </span>
+                    ) : null}
                   </p>
                 </div>
               ) : null}
@@ -370,20 +386,27 @@ export function BachesView({
                           {person.displayName}
                         </h3>
                         <p className="mt-0.5 text-sm text-muted-foreground">
-                          {person.bacheCount} {person.bacheCount === 1 ? "bache" : "baches"} · {person.tasks.length}{" "}
-                          {person.tasks.length === 1 ? "tarea" : "tareas"}
+                          {person.netCount} {person.netCount === 1 ? "bache pendiente" : "baches pendientes"} ·{" "}
+                          {person.tasks.length} {person.tasks.length === 1 ? "tarea" : "tareas"}
+                          {person.justifiedCount > 0 ? (
+                            <span className="text-blue-600 dark:text-blue-400">
+                              {" "}
+                              · {person.justifiedCount}{" "}
+                              {person.justifiedCount === 1 ? "justificado" : "justificados"}
+                            </span>
+                          ) : null}
                         </p>
                       </div>
                     </div>
                     <div className={cn(NUM_COL, NUM_INSET, "text-right")}>
                       <p className="text-xl font-semibold tracking-tight text-foreground tabular-nums sm:text-2xl">
-                        {formatDuration(person.totalSeconds)}
+                        {formatDuration(person.netSeconds)}
                       </p>
-                      <p className="text-xs text-muted-foreground">inactivo total</p>
+                      <p className="text-xs text-muted-foreground">inactivo pendiente</p>
                     </div>
                   </div>
 
-                  {/* Barra proporcional al máximo del alcance: el peor caso
+                  {/* Barra proporcional al máximo neto del alcance: el peor caso
                       llena el 100 %, monocromo sobrio sin acentos nuevos. */}
                   <div
                     className="h-1 overflow-hidden rounded-full bg-foreground/10"
@@ -391,7 +414,7 @@ export function BachesView({
                   >
                     <div
                       className="h-full rounded-full bg-foreground/50"
-                      style={{ width: scopeMax > 0 ? `${Math.round((person.totalSeconds / scopeMax) * 100)}%` : "0%" }}
+                      style={{ width: scopeMax > 0 ? `${Math.round((person.netSeconds / scopeMax) * 100)}%` : "0%" }}
                     />
                   </div>
 
@@ -402,12 +425,18 @@ export function BachesView({
                           <span className="flex min-w-0 flex-1 items-baseline justify-between gap-3 pr-2">
                             <span className="min-w-0 truncate text-sm font-medium text-foreground">
                               {task.taskTitle}
+                              {task.justifiedCount > 0 ? (
+                                <span className="ml-2 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                                  {task.justifiedCount}{" "}
+                                  {task.justifiedCount === 1 ? "justificado" : "justificados"}
+                                </span>
+                              ) : null}
                             </span>
                             <span className={cn(NUM_COL, "shrink-0 text-sm text-muted-foreground")}>
                               <span className="font-semibold text-foreground">
-                                {formatDuration(task.totalSeconds)}
+                                {formatDuration(task.netSeconds)}
                               </span>{" "}
-                              · {task.bacheCount}
+                              · {task.netCount}
                             </span>
                           </span>
                         </AccordionTrigger>
@@ -416,7 +445,18 @@ export function BachesView({
                               día con su subtotal cronológico, luego filas
                               HH:MM–HH:MM sin repetir la fecha. */}
                           <div>
-                            {groupBachesByDay(task.baches).map((day, dayIndex) => (
+                            {groupBachesByDay(task.baches).map((day, dayIndex) => {
+                              // Subtotal neto del día: lo justificado descuenta
+                              // pero la fila sigue visible como registro.
+                              const dayJustifiedSeconds = day.baches.reduce(
+                                (sum, bache) => sum + (bache.justified ? bache.seconds : 0),
+                                0,
+                              );
+                              const dayJustifiedCount = day.baches.reduce(
+                                (sum, bache) => sum + (bache.justified ? 1 : 0),
+                                0,
+                              );
+                              return (
                               <div
                                 key={day.date}
                                 className={cn(dayIndex > 0 && "mt-2 border-t border-foreground/10 pt-2")}
@@ -424,10 +464,18 @@ export function BachesView({
                                 <div className="flex items-baseline justify-between gap-3 py-1.5">
                                   <p className="min-w-0 truncate text-sm text-muted-foreground">
                                     <span className="font-medium text-foreground">{formatShortDate(day.date)}</span>{" "}
-                                    · {day.bacheCount} {day.bacheCount === 1 ? "bache" : "baches"}
+                                    · {day.bacheCount - dayJustifiedCount}{" "}
+                                    {(day.bacheCount - dayJustifiedCount) === 1 ? "bache pendiente" : "baches pendientes"}
+                                    {dayJustifiedCount > 0 ? (
+                                      <span className="text-blue-600 dark:text-blue-400">
+                                        {" "}
+                                        · {dayJustifiedCount}{" "}
+                                        {dayJustifiedCount === 1 ? "justificado" : "justificados"}
+                                      </span>
+                                    ) : null}
                                   </p>
                                   <p className={cn(NUM_COL, NUM_INSET, "shrink-0 text-sm font-medium text-foreground")}>
-                                    {formatDuration(day.totalSeconds)}
+                                    {formatDuration(day.totalSeconds - dayJustifiedSeconds)}
                                   </p>
                                 </div>
                                 <ul className="divide-y divide-foreground/5">
@@ -438,6 +486,14 @@ export function BachesView({
                                     >
                                       <p className="min-w-0 truncate text-sm text-foreground tabular-nums">
                                         {formatHM(bache.from)}–{formatHM(bache.to)}
+                                        {bache.justified ? (
+                                          <span
+                                            title={bache.justificationMotive ?? undefined}
+                                            className="ml-2 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
+                                          >
+                                            Justificado
+                                          </span>
+                                        ) : null}
                                       </p>
                                       <p className={cn(NUM_COL, NUM_INSET, "shrink-0 text-sm text-muted-foreground")}>
                                         {formatDuration(bache.seconds)}
@@ -446,7 +502,8 @@ export function BachesView({
                                   ))}
                                 </ul>
                               </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         </AccordionContent>
                       </AccordionItem>

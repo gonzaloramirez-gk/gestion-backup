@@ -452,8 +452,7 @@ export function SeguimientoReport({
                 <div>
                   <AppleCardTitle>Día en línea</AppleCardTitle>
                   <AppleCardDescription>
-                    Cómo usó el día cada miembro: verde es trabajo, amarillo pausas, rojo baches largos — tocá una
-                    fila para el detalle.
+                    Verde trabajo · amarillo pausas · rojo baches largos — tocá una fila.
                   </AppleCardDescription>
                 </div>
               </AppleCardHeader>
@@ -551,8 +550,7 @@ export function SeguimientoReport({
                 <div>
                   <AppleCardTitle>Trabajo vs baches</AppleCardTitle>
                   <AppleCardDescription>
-                    Minutos en tarea (verde) y libres (rojo) por miembro — los primeros del ranking necesitan
-                    atención.
+                    Verde trabajo · rojo baches — los primeros necesitan atención.
                   </AppleCardDescription>
                 </div>
               </AppleCardHeader>

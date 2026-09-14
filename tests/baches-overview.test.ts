@@ -302,9 +302,10 @@ describe("getSupervisorBachesOverview — merge de baches Supabase (plataforma)"
     assert.equal(result.groups[0].celula, "Alfa")
     const [person] = result.groups[0].persons
     assert.equal(person.displayName, "Juan Muñoz")
-    // 25 min de planilla + 15 min de plataforma en la MISMA persona.
-    assert.equal(person.totalSeconds, 40 * 60)
-    assert.equal(person.bacheCount, 2)
+    // 25 min de planilla + 25 min de plataforma (gap 15 + self 10) en la MISMA
+    // persona (tarea-y-espera: t2 de 10 min net es bache ella misma).
+    assert.equal(person.totalSeconds, 50 * 60)
+    assert.equal(person.bacheCount, 3)
     assert.equal(person.tasks.length, 2)
 
     const sheets = person.tasks.find((entry) => entry.taskId === task.id)
@@ -314,9 +315,10 @@ describe("getSupervisorBachesOverview — merge de baches Supabase (plataforma)"
     const supa = person.tasks.find((entry) => entry.taskId === "supabase:s1")
     assert.ok(supa)
     assert.equal(supa.taskTitle, "Init 1")
-    assert.equal(supa.totalSeconds, 15 * 60)
+    assert.equal(supa.totalSeconds, 25 * 60)
     assert.deepEqual(supa.baches, [
-      { date: TUESDAY, from: "09:05", to: "09:20", seconds: 15 * 60, justified: false, justificationMotive: null },
+      { date: TUESDAY, from: "09:05", to: "09:20", seconds: 15 * 60, justified: false, justificationMotive: null, kind: "gap" },
+      { date: TUESDAY, from: "09:20", to: "09:30", seconds: 10 * 60, justified: false, justificationMotive: null, kind: "self" },
     ])
   })
 
@@ -349,7 +351,8 @@ describe("getSupervisorBachesOverview — merge de baches Supabase (plataforma)"
     assert.equal(person.displayName, "Lucía Fernández")
     assert.equal(person.tasks.length, 1)
     assert.equal(person.tasks[0].taskId, "supabase:s2")
-    assert.equal(person.tasks[0].totalSeconds, 15 * 60)
+    // Gap 15 + self 10 (tarea-y-espera: t2 de 10 min net es bache).
+    assert.equal(person.tasks[0].totalSeconds, 25 * 60)
   })
 
   it("NO ve baches de plataforma de personas fuera de su célula", async () => {

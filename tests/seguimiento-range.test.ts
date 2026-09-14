@@ -74,10 +74,10 @@ async function seedRange(): Promise<void> {
 
   await upsertInitiative({ schemaId: "s1", name: "Init 1" })
   await upsertInitiative({ schemaId: "s2", name: "Init 2" })
-  // Juan: una entrega por día (10 min) en s1 — el overnight (~24 h) entre
-  // días NO debe contarse como bache en el agregado.
-  await upsertDelivery({ eventId: 1, schemaId: "s1", taskId: "t1", rpcUsername: "juan.munoz", rpcFullName: "Juan Muñoz", submittedAt: NOON1, durationSeconds: 600 })
-  await upsertDelivery({ eventId: 2, schemaId: "s1", taskId: "t2", rpcUsername: "juan.munoz", rpcFullName: "Juan Muñoz", submittedAt: NOON2, durationSeconds: 600 })
+  // Juan: una entrega corta por día (5 min, sin self) en s1 — el overnight
+  // (~24 h) entre días NO debe contarse como bache en el agregado.
+  await upsertDelivery({ eventId: 1, schemaId: "s1", taskId: "t1", rpcUsername: "juan.munoz", rpcFullName: "Juan Muñoz", submittedAt: NOON1, durationSeconds: 300 })
+  await upsertDelivery({ eventId: 2, schemaId: "s1", taskId: "t2", rpcUsername: "juan.munoz", rpcFullName: "Juan Muñoz", submittedAt: NOON2, durationSeconds: 300 })
   // Otra iniciativa el día 2 (para el filtro por schema del repo).
   await upsertDelivery({ eventId: 3, schemaId: "s2", taskId: "t9", rpcUsername: "juan.munoz", rpcFullName: "Juan Muñoz", submittedAt: NOON2, durationSeconds: 100 })
   // Sin vincular el día 1.
@@ -127,7 +127,7 @@ describe("getCelulaRangeReport — agregado + días", () => {
     )
     const juan = range.ranked[0].stats
     assert.equal(juan.tareas, 2)
-    assert.equal(juan.promedio, 600)
+    assert.equal(juan.promedio, 300)
     // Una entrega aislada por día = 0 bache intradía cada día; el salto de
     // ~24 h entre días no suma.
     assert.equal(juan.baches, 0)

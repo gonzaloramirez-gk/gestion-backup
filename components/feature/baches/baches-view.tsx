@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/empty";
 import { formatDuration, groupBachesByDay } from "@/components/feature/seguimiento/format";
 import { addDays } from "@/lib/domain/date";
+import { pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches";
 import { cn } from "@/lib/utils";
 import type { BacheCelulaGroup, BachePeriodo } from "@/lib/services/baches-overview";
 
@@ -321,9 +322,8 @@ export function BachesView({
                 <EmptyTitle>Sin baches en el rango</EmptyTitle>
               </EmptyHeader>
               <EmptyContent>
-                <EmptyDescription>
-                  No se detectó inactividad de 10 minutos o más entre tareas del {formatShortDate(desde)} al{" "}
-                  {formatShortDate(hasta)}.
+                <EmptyDescription title="Tarea neta ≥10 min o espera neta ≥10 min · almuerzo 12:55–14:05 y breaks 11:00–11:15/16:00–16:15 excluidos">
+                  Sin baches ≥10′ del {formatShortDate(desde)} al {formatShortDate(hasta)} · sin almuerzo/breaks
                 </EmptyDescription>
               </EmptyContent>
             </Empty>
@@ -482,8 +482,9 @@ export function BachesView({
                                   {day.baches.map((bache) => (
                                     <li
                                       key={`${bache.date}|${bache.from}|${bache.to}`}
-                                      className="flex items-baseline justify-between gap-3 py-1.5"
+                                      className="py-1.5"
                                     >
+                                      <div className="flex items-baseline justify-between gap-3">
                                       <p className="min-w-0 truncate text-sm text-foreground tabular-nums">
                                         {formatHM(bache.from)}–{formatHM(bache.to)}
                                         {bache.justified ? (
@@ -494,10 +495,66 @@ export function BachesView({
                                             Justificado
                                           </span>
                                         ) : null}
+                                        {bache.kind === "self" ? (
+                                          <span
+                                            title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo/breaks)"
+                                            className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                          >
+                                            En tarea
+                                          </span>
+                                        ) : bache.kind === "gap" ? (
+                                          <span
+                                            title="Entre tareas: espera hasta la próxima ≥10min"
+                                            className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                          >
+                                            Entre tareas
+                                          </span>
+                                        ) : null}
+                                        {bache.fromInitiative || bache.toInitiative ? (
+                                          <span
+                                            title={`Rotación de iniciativa a ${bache.toInitiative ?? "?"}${bache.isRotation ? " (vuelve a la anterior del día)" : ""}`}
+                                            className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                          >
+                                            Rotación: {bache.fromInitiative ?? "?"} → {bache.toInitiative ?? "?"}
+                                            {bache.isRotation ? ` · vuelve a ${bache.toInitiative ?? "?"}` : ""}
+                                          </span>
+                                        ) : null}
+                                        {bache.crossSource ? (
+                                          <span
+                                            title="Cambio de fuente: la persona pasó de planilla a Supabase o viceversa"
+                                            className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                          >
+                                            Planilla ↔ Supabase
+                                          </span>
+                                        ) : null}
+                                        {bache.pieces && bache.pieces.length > 1 ? (
+                                          <span
+                                            title="El bache cruza el almuerzo o un break: se cuenta neto por tramos, nunca continuo"
+                                            className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                          >
+                                            {pauseCutHeaderLabel(bache.cuts ?? bache.pieces[0]?.cuts ?? [])}
+                                          </span>
+                                        ) : null}
                                       </p>
                                       <p className={cn(NUM_COL, NUM_INSET, "shrink-0 text-sm text-muted-foreground")}>
                                         {formatDuration(bache.seconds)}
                                       </p>
+                                      </div>
+                                      {bache.pieces && bache.pieces.length > 1 ? (
+                                        <ul className="mt-0.5 space-y-0.5 pl-4">
+                                          {bache.pieces.map((piece) => (
+                                            <li
+                                              key={`${piece.from}|${piece.to}`}
+                                              className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
+                                            >
+                                              <span>
+                                                {piece.from}–{piece.to} · {pauseCutPieceLabel(piece.cuts ?? bache.cuts ?? [])}
+                                              </span>
+                                              <span>{formatDuration(piece.seconds)}</span>
+                                            </li>
+                                          ))}
+                                        </ul>
+                                      ) : null}
                                     </li>
                                   ))}
                                 </ul>

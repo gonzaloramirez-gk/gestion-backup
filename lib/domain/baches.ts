@@ -2,10 +2,21 @@
  * Reglas de negocio de baches. Viven en dominio para que UI, service y
  * sync compartan los mismos números sin arrastrar node:fs al cliente.
  *
- * Definición (acordada con el usuario 2026-08-25): un bache es una
- * desconexión de AL MENOS 10 minutos entre una tarea y la siguiente — los
- * gaps de 2-3 minutos son el ritmo normal de trabajo (lo que lleva hacer
- * una tarea), no un bache.
+ * Definición (tarea-y-espera 2026-09-14, supera a 2026-08-25 y a
+ * baches-unificados): un bache es AL MENOS 10 minutos de EITHER:
+ * - la propia tarea con net >=10 min (duración menos overlap lunch/breaks
+ *   vía splitGapByWindows): "si una tarea misma tiene duración +10 min ya es
+ *   un bache";
+ * - la espera neta >=10 min hasta la siguiente tarea: "si luego tarda +10 min
+ *   en pasar a otra tarea es bache".
+ * Los gaps de 2-3 minutos son ritmo normal, no bache. Breaks/lunch excluidos
+ * de ambos (net). Ventanas lunch 12:55–14:05 + breaks 11:00–11:15/16:00–16:15
+ * SIN cambios.
+ *
+ * Fuente ÚNICA del piso: `BACHE_MIN_SECONDS = 600`. El parámetro canónico en
+ * todos los builders es `thresholdSeconds` (segundos, default 600) —
+ * `thresholdMin`/`thresholdMinutes` están deprecados (dividir/multiplicar por
+ * 60 en el borde, nunca en el cálculo).
  */
 export const BACHE_MIN_MINUTES = 10
 export const BACHE_MIN_SECONDS = BACHE_MIN_MINUTES * 60
@@ -75,6 +86,105 @@ export function bacheTone(justifiedMinutes: number, unjustifiedMinutes: number):
   return unjustifiedMinutes === 0 && justifiedMinutes > 0 ? "justified" : "gap"
 }
 
+/**
+ * Origen visible del bache Supabase (2026-09-14, supervisor): "en-tarea" =
+ * pausa dentro de una tarea abierta (kind self, net >=10min) vs
+ * "entre-tareas" = espera hasta la próxima (kind gap, net >=10min). Solo
+ * etiqueta (los colores de severidad rojo/ámbar no cambian). Fuente ÚNICA de
+ * labels + tooltips para timeline, diálogo, baches-view y PM.
+ */
+export type BacheOrigin = "en-tarea" | "entre-tareas"
+
+export const BACHE_ORIGIN_LABEL: Record<BacheOrigin, string> = {
+  "en-tarea": "En tarea",
+  "entre-tareas": "Entre tareas",
+}
+
+export const BACHE_ORIGIN_TIP: Record<BacheOrigin, string> = {
+  "en-tarea": "En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo/breaks)",
+  "entre-tareas": "Entre tareas: espera hasta la próxima ≥10min",
+}
+
+/** kind canónico self|gap → origen visible (self = en-tarea, gap = entre-tareas). */
+export function bacheOriginOfKind(kind: "self" | "gap"): BacheOrigin {
+  return kind === "self" ? "en-tarea" : "entre-tareas"
+}
+
+// ---------------------------------------------------------------------------
+// Motivo del corte lunch vs break (fix etiquetas 2026-09-14)
+//
+// El splitter parte un bache en piezas netas cuando cruza una pausa excluida
+// (almuerzo 12:55–14:05 + breaks 11:00–11:15/16:00–16:15). Las etiquetas
+// decían siempre "almuerzo excluido" aunque el corte fuera un break
+// (caso 15:49→16:26: el corte 16:00–16:15 es BREAK, no almuerzo 13→14).
+// Fuente ÚNICA de motivos + copy para timeline, diálogo, baches-view y PM.
+// ---------------------------------------------------------------------------
+
+/** Motivo de una ventana excluida que parte un bache en piezas netas. */
+export type PauseCutReason = "lunch" | "break-morning" | "break-afternoon"
+
+/** Ventana legible por motivo (misma numeración que el splitter, sin cambios). */
+export const PAUSE_CUT_WINDOW_LABEL: Record<PauseCutReason, string> = {
+  lunch: "almuerzo 12:55–14:05",
+  "break-morning": "break 11:00–11:15",
+  "break-afternoon": "break 16:00–16:15",
+}
+
+/** Orden canónico para etiquetas estables (mañana → almuerzo → tarde). */
+const PAUSE_CUT_ORDER: Record<PauseCutReason, number> = {
+  "break-morning": 0,
+  lunch: 1,
+  "break-afternoon": 2,
+}
+
+/** Deduplica + ordena motivos para etiquetas estables. */
+export function sortedPauseCutReasons(reasons: readonly PauseCutReason[]): PauseCutReason[] {
+  return [...new Set(reasons)].sort((a, b) => PAUSE_CUT_ORDER[a] - PAUSE_CUT_ORDER[b])
+}
+
+/**
+ * Sustantivo de la exclusión para "Excluye … (X no contados)":
+ * "almuerzo 12:55–14:05" / "break 16:00–16:15" / "almuerzo … + break …".
+ */
+export function pauseCutExclusionNoun(reasons: readonly PauseCutReason[]): string {
+  const sorted = sortedPauseCutReasons(reasons)
+  if (sorted.length === 0) return "pausa"
+  return sorted.map((r) => PAUSE_CUT_WINDOW_LABEL[r]).join(" + ")
+}
+
+/** "almuerzo 12:55–14:05 excluido" / "… + … excluidos" (parte tras "neto, "/"pausa neta, "). */
+export function pauseCutExclusionText(reasons: readonly PauseCutReason[]): string {
+  const sorted = sortedPauseCutReasons(reasons)
+  if (sorted.length === 0) return "pausa excluida"
+  const noun = sorted.map((r) => PAUSE_CUT_WINDOW_LABEL[r]).join(" + ")
+  return sorted.length === 1 ? `${noun} excluido` : `${noun} excluidos`
+}
+
+/** Etiqueta por tramo neto: "neto, break 16:00–16:15 excluido". */
+export function pauseCutPieceLabel(reasons: readonly PauseCutReason[]): string {
+  return `neto, ${pauseCutExclusionText(reasons)}`
+}
+
+/** Variante para esperas: "pausa neta, break 16:00–16:15 excluido". */
+export function pauseCutGapLabel(reasons: readonly PauseCutReason[]): string {
+  return `pausa neta, ${pauseCutExclusionText(reasons)}`
+}
+
+/**
+ * Badge del bache cortado: específico con una sola ventana
+ * ("corta en almuerzo" / "corta en break 16:00–16:15"), genérico con varias
+ * ("corta en pausa (almuerzo/break)"). Sin motivos → genérico (nunca miente
+ * "almuerzo" cuando el corte fue un break).
+ */
+export function pauseCutHeaderLabel(reasons: readonly PauseCutReason[]): string {
+  const sorted = sortedPauseCutReasons(reasons)
+  if (sorted.length === 1) {
+    if (sorted[0] === "lunch") return "corta en almuerzo"
+    return `corta en ${PAUSE_CUT_WINDOW_LABEL[sorted[0] as PauseCutReason]}`
+  }
+  return "corta en pausa (almuerzo/break)"
+}
+
 // ---------------------------------------------------------------------------
 // Breaks oficiales de la jornada (spec del usuario 2026-09-14)
 //
@@ -110,4 +220,67 @@ export function overlapWithBreaksSec(fromSec: number, toSec: number): number {
     total += Math.max(0, Math.min(toSec, window.endSec) - Math.max(fromSec, window.startSec))
   }
   return total
+}
+
+/** Motivo del break por su inicio (11:00 = mañana, 16:00 = tarde). */
+export function breakReasonOfStartSec(startSec: number): PauseCutReason {
+  return startSec < 12 * 3600 ? "break-morning" : "break-afternoon"
+}
+
+// ---------------------------------------------------------------------------
+// Neto de ventana HH:MM para justificaciones (fix wall-vs-net 2026-09-14)
+//
+// Una justificación ancla a una ventana (fecha, desde, hasta) pero guardaba
+// minutos WALL (ej: Juana 11:02→11:44 = 41' wall). La card restaba ese wall
+// del total NETO (61' = 1757s + 1916s) y mostraba 41+20; el detalle mostraba
+// los nets por ventana (29+32). Dual accounting.
+//
+// Fuente ÚNICA del neto sin meetings: raw − lunch (12:55–14:05, misma
+// numeración que el splitter, sin cambios) − breaks exactos. Es la misma
+// matemática que `splitGapByWindows` para ventanas intradía (las exclusiones
+// no se solapan, el complemento suma igual) sin importar `gapDate` (ART fijo,
+// sin DST). Los meetings (busy) NO entran acá a propósito: el total del día
+// (`gapSeconds`, que sí los incluye) cape la suma como segunda red.
+// ---------------------------------------------------------------------------
+
+/** Almuerzo con gracia: 12:55–14:05 ART (misma numeración que el splitter). */
+export const LUNCH_GRACE_START_SEC = (12 * 60 + 55) * 60
+export const LUNCH_GRACE_END_SEC = (14 * 60 + 5) * 60
+
+/** "11:02" → segundos desde medianoche ART; null si no es HH:MM. */
+export function parseHMToSecondsOfDay(hm: string): number | null {
+  const match = hm.trim().match(/^(\d{2}):(\d{2})/)
+  if (!match) return null
+  const hours = Number(match[1])
+  const minutes = Number(match[2])
+  if (!Number.isFinite(hours) || !Number.isFinite(minutes) || hours > 23 || minutes > 59) return null
+  return hours * 3600 + minutes * 60
+}
+
+/**
+ * Neto en segundos de una ventana HH:MM→HH:MM (sin meetings).
+ * Ventana inválida o invertida → 0 (no se puede justificar).
+ */
+export function netSecondsOfWindowHM(windowFrom: string, windowTo: string): number {
+  const fromSec = parseHMToSecondsOfDay(windowFrom)
+  const toSec = parseHMToSecondsOfDay(windowTo)
+  if (fromSec === null || toSec === null || toSec <= fromSec) return 0
+  const raw = toSec - fromSec
+  const lunchOverlap = Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC))
+  return Math.max(0, raw - lunchOverlap - overlapWithBreaksSec(fromSec, toSec))
+}
+
+/** Neto en minutos (redondeado) de una ventana HH:MM→HH:MM. */
+export function netMinutesOfWindowHM(windowFrom: string, windowTo: string): number {
+  return Math.round(netSecondsOfWindowHM(windowFrom, windowTo) / 60)
+}
+
+/** Aporte justificado de UNA ventana, en segundos: min(wall, net). */
+export function clampedJustificationSeconds(wallMinutes: number, windowFrom: string, windowTo: string): number {
+  return Math.max(0, Math.min(Math.round(wallMinutes * 60), netSecondsOfWindowHM(windowFrom, windowTo)))
+}
+
+/** Minutos a registrar (create-time): min(wall, net redondeado). */
+export function clampJustificationMinutesToNet(wallMinutes: number, windowFrom: string, windowTo: string): number {
+  return Math.max(0, Math.min(Math.round(wallMinutes), netMinutesOfWindowHM(windowFrom, windowTo)))
 }

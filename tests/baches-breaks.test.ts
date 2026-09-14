@@ -64,6 +64,7 @@ describe("buildDayTimeline — breaks oficiales (timeline Supabase)", () => {
       fromIso: artIso(11, 0),
       toIso: artIso(11, 15),
       seconds: 15 * 60,
+      reason: "break-morning",
     })
   })
 
@@ -79,6 +80,7 @@ describe("buildDayTimeline — breaks oficiales (timeline Supabase)", () => {
       fromIso: artIso(11, 2),
       toIso: artIso(11, 12),
       seconds: 10 * 60,
+      reason: "break-morning",
     })
   })
 
@@ -93,7 +95,7 @@ describe("buildDayTimeline — breaks oficiales (timeline Supabase)", () => {
     )
     assert.equal(timeline.totals.gapSeconds, 10 * 60)
     assert.deepEqual(timeline.breakWindows, [
-      { fromIso: artIso(16, 0), toIso: artIso(16, 15), seconds: 15 * 60 },
+      { fromIso: artIso(16, 0), toIso: artIso(16, 15), seconds: 15 * 60, reason: "break-afternoon" },
     ])
   })
 
@@ -115,7 +117,7 @@ describe("buildDayTimeline — breaks oficiales (timeline Supabase)", () => {
     assert.equal(timeline.gaps.length, 1)
     assert.equal(timeline.gaps[0].seconds, 60)
     assert.deepEqual(timeline.breakWindows, [
-      { fromIso: artIso(11, 0), toIso: artIso(11, 1), seconds: 60 },
+      { fromIso: artIso(11, 0), toIso: artIso(11, 1), seconds: 60, reason: "break-morning" },
     ])
   })
 })
@@ -211,6 +213,7 @@ describe("getPmBachesOverview — plataforma con break (BD temporal)", () => {
     await seedMember("u-alfa", "Juan Muñoz")
     await upsertInitiative({ schemaId: "s1", name: "Init 1" })
     // t1 fin 10:50 ART, t2 inicio 11:30 ART → gap de 40 min con break adentro.
+    // Tareas cortas (<10 min net, sin self) para aislar el split del break.
     await upsertDelivery({
       eventId: 1,
       schemaId: "s1",
@@ -226,8 +229,8 @@ describe("getPmBachesOverview — plataforma con break (BD temporal)", () => {
       taskId: "t2",
       rpcUsername: "juan.munoz",
       rpcFullName: "Juan Muñoz",
-      submittedAt: "2026-08-25T14:40:00.000Z", // 11:40 ART → inicio 11:30 ART
-      durationSeconds: 600,
+      submittedAt: "2026-08-25T14:35:00.000Z", // 11:35 ART → inicio 11:30 ART
+      durationSeconds: 300,
     })
 
     const groups = await getPmBachesOverview("2026-08-25", "2026-08-25")
@@ -239,8 +242,8 @@ describe("getPmBachesOverview — plataforma con break (BD temporal)", () => {
     const supa = person.tasks.find((entry) => entry.taskId === "supabase:s1")
     assert.ok(supa)
     assert.deepEqual(supa.baches, [
-      { date: "2026-08-25", from: "10:50", to: "11:00", seconds: 10 * 60, justified: false, justificationMotive: null },
-      { date: "2026-08-25", from: "11:15", to: "11:30", seconds: 15 * 60, justified: false, justificationMotive: null },
+      { date: "2026-08-25", from: "10:50", to: "11:00", seconds: 10 * 60, justified: false, justificationMotive: null, kind: "gap" },
+      { date: "2026-08-25", from: "11:15", to: "11:30", seconds: 15 * 60, justified: false, justificationMotive: null, kind: "gap" },
     ])
   })
 })

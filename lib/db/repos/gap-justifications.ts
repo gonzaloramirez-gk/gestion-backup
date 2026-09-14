@@ -12,6 +12,7 @@
 import { randomUUID } from "node:crypto"
 
 import { mutate, query, queryOne } from "../query"
+import { clampJustificationMinutesToNet, netMinutesOfWindowHM } from "@/lib/domain/baches"
 import type { GapJustificationRow, GapJustificationStatus } from "../schema"
 
 export type GapJustification = {
@@ -132,6 +133,17 @@ export async function createJustification(input: CreateJustificationInput): Prom
   if (!Number.isInteger(input.minutes) || input.minutes <= 0) {
     throw new Error("Minutos inválidos.")
   }
+  // FIX wall-vs-net (2026-09-14): se registra el NETO de la ventana
+  // (round(net/60), sin almuerzo/breaks), nunca el wall. Filas viejas con
+  // wall (Juana 11:02→11:44 = 41' wall vs 29' net) se clampean en lectura
+  // (dashboard); acá se clampean en escritura para no crear más deuda.
+  const netMinutes = netMinutesOfWindowHM(input.windowFrom, input.windowTo)
+  if (netMinutes <= 0) {
+    throw new Error("La ventana neta es 0' (almuerzo/breaks excluidos) — no se puede justificar.")
+  }
+  // Clamp silencioso con hint en UI ("la ventana neta es 29', se registra
+  // 29"): el cliente autofillea el neto, esto cubre APIs viejas/manuales.
+  const minutes = clampJustificationMinutesToNet(input.minutes, input.windowFrom, input.windowTo)
   const link = assertLink(input.link)
 
   const supabase = isSupabaseTaskId(input.taskId)
@@ -152,7 +164,7 @@ export async function createJustification(input: CreateJustificationInput): Prom
     `INSERT INTO gap_justifications
        (id, task_id, member_id, person_id, gap_date, window_from, window_to, minutes, motive, link, author_user_id, status, created_at, voided_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, NULL)`,
-    [id, input.taskId, storedMemberId, storedPersonId, input.gapDate, input.windowFrom, input.windowTo, input.minutes, motive, link, input.authorUserId, createdAt],
+    [id, input.taskId, storedMemberId, storedPersonId, input.gapDate, input.windowFrom, input.windowTo, minutes, motive, link, input.authorUserId, createdAt],
   )
   const row = await queryOne<GapJustificationRow>("SELECT * FROM gap_justifications WHERE id = ?", [id])
   if (!row) throw new Error("La justificación no se pudo guardar.")

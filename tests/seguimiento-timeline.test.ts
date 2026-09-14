@@ -23,7 +23,7 @@ describe("getDayTimelineSeverity — umbrales de task-sheet-detail", () => {
 describe("buildDayTimeline — segmentos ordenados con inicio derivado", () => {
   it("ordena por inicio y deriva inicio = submitted_at − duration (numérico)", () => {
     const timeline = buildDayTimeline([
-      { task_id: "t2", submitted_at: "2026-10-09T13:00:00.000Z", duration_seconds: 600, attempt_number: 1 },
+      { task_id: "t2", submitted_at: "2026-10-09T13:00:00.000Z", duration_seconds: 300, attempt_number: 1 },
       { task_id: "t1", submitted_at: "2026-10-09T10:00:00.000Z", duration_seconds: 300, attempt_number: 1 },
     ])
     assert.equal(timeline.intervals.length, 2)
@@ -31,7 +31,8 @@ describe("buildDayTimeline — segmentos ordenados con inicio derivado", () => {
     assert.equal(timeline.intervals[0].startIso, "2026-10-09T09:55:00.000Z")
     assert.equal(timeline.intervals[0].endIso, "2026-10-09T10:00:00.000Z")
     assert.equal(timeline.intervals[1].taskId, "t2")
-    // Un bache largo entre ambas (no hay merge en datos), sin cruzar break.
+    // Un bache largo entre ambas (no hay merge en datos), sin cruzar break
+    // (tareas cortas <10 min net: sin self, solo el inter).
     assert.equal(timeline.gaps.length, 1)
     assert.equal(timeline.gaps[0].severity, "descanso-largo")
   })
@@ -90,9 +91,10 @@ describe("buildDayTimeline — severidades por duración del bache", () => {
 describe("buildDayTimeline — waterfill (cursor = máximo fin visto)", () => {
   it("intervalos anidados no generan bache fantasma", () => {
     const timeline = buildDayTimeline([
-      // [10:00−10:10] contiene [10:02−10:03]: el bache real es 0.
-      { task_id: "t1", submitted_at: "2026-10-09T10:10:00.000Z", duration_seconds: 600, attempt_number: 1 },
-      { task_id: "t2", submitted_at: "2026-10-09T10:03:00.000Z", duration_seconds: 60, attempt_number: 1 },
+      // [10:05−10:10] contiene [10:06−10:07]: el bache inter real es 0
+      // (tareas cortas <10 min net: sin self, solo se evalúa el inter).
+      { task_id: "t1", submitted_at: "2026-10-09T10:10:00.000Z", duration_seconds: 300, attempt_number: 1 },
+      { task_id: "t2", submitted_at: "2026-10-09T10:07:00.000Z", duration_seconds: 60, attempt_number: 1 },
     ])
     assert.equal(timeline.gaps.length, 0)
     assert.equal(timeline.totals.gapSeconds, 0)
@@ -126,13 +128,14 @@ describe("buildDayTimeline — cobertura dinámica y totales", () => {
 
   it("totales: trabajo + baches y % activo redondeado", () => {
     const timeline = buildDayTimeline([
-      { task_id: "t1", submitted_at: "2026-10-09T10:00:00.000Z", duration_seconds: 600, attempt_number: 1 },
-      { task_id: "t2", submitted_at: "2026-10-09T10:20:00.000Z", duration_seconds: 600, attempt_number: 1 },
+      { task_id: "t1", submitted_at: "2026-10-09T10:00:00.000Z", duration_seconds: 300, attempt_number: 1 },
+      { task_id: "t2", submitted_at: "2026-10-09T10:15:00.000Z", duration_seconds: 300, attempt_number: 1 },
     ])
-    // Trabajo 1200 s, bache 600 s → 67 % activo.
-    assert.equal(timeline.totals.workSeconds, 1200)
+    // Trabajo 600 s (2×300, ambas <10 min net: sin self), bache inter 600 s
+    // (10:00→10:10) → 50 % activo.
+    assert.equal(timeline.totals.workSeconds, 600)
     assert.equal(timeline.totals.gapSeconds, 600)
-    assert.equal(timeline.totals.activePct, 67)
+    assert.equal(timeline.totals.activePct, 50)
   })
 })
 

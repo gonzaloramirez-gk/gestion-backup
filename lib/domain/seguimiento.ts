@@ -18,7 +18,14 @@
  */
 
 import type { TaskWindow } from "./sheet"
-import { BREAK_WINDOWS_SEC, overlapWithBreaksSec } from "./baches"
+import {
+  BACHE_MIN_SECONDS,
+  BREAK_WINDOWS_SEC,
+  breakReasonOfStartSec,
+  overlapWithBreaksSec,
+  type PauseCutReason,
+} from "./baches"
+import { justifiedGapViewKey } from "./gap-justification-keys"
 
 export type DeliveryLike = {
   task_id: string
@@ -130,7 +137,10 @@ export type MemberDayStats = {
   tareas: number
   /** AVG de las duraciones deduplicadas; null sin entregas. */
   promedio: number | null
-  /** Suma de baches intradía en segundos (gaps > 0, clamp a 0). */
+  /**
+   * Suma de baches intradía canónica (tarea-y-espera 2026-09-14): self nets
+   * >=600 + gaps netos >=600 (buildNetGaps counted). Sub-threshold no suma.
+   */
   baches: number
   /** Filas crudas − tareas distintas (intentos extra). */
   reintentos: number
@@ -170,7 +180,7 @@ export function aggregateMemberDeliveries<T extends DeliveryLike>(rows: T[]): Me
   return {
     tareas: unique.length,
     promedio,
-    baches: sumGapsLunchAware(intervals),
+    baches: buildNetGaps(intervals, { thresholdSeconds: BACHE_MIN_SECONDS }).totalSeconds,
     reintentos: rows.length - unique.length,
     ultima,
   }
@@ -244,6 +254,18 @@ export type DayTimelineInterval = {
   source?: UnifiedSource
   /** Título de la tarea de planilla (solo source sheets, null si se ignora). */
   taskTitle?: string | null
+  /**
+   * Tarea-y-espera 2026-09-14: true = la tarea MISMA es bache (net >=600,
+   * no-idle, no-sheets). El render la pinta con color bache (ámbar/rojo por
+   * severidad del net), NO verde — decisión documentada: el verde queda solo
+   * para trabajo real sub-threshold. Opcional para no romper mocks viejos
+   * (ausente = trabajo).
+   */
+  isBache?: boolean
+  /** true = idle-span (no es trabajo aunque su net sea chico; nunca verde). */
+  isIdle?: boolean
+  /** Net de la tarea (seconds sin lunch/breaks) para severidad del pintado. */
+  netSeconds?: number
 }
 
 export type DayTimelineGap = {
@@ -271,6 +293,38 @@ export type DayTimelineGap = {
   coverFromName?: string | null
   /** Nombre de la iniciativa destino del switch (para el tooltip A→B). */
   coverToName?: string | null
+  /** Origen canónico (tarea-y-espera): "self" = tarea-propia, "gap" = espera. */
+  kind?: "self" | "gap"
+  /**
+   * Transición A→B del gap inter (rotación 2026-09-14, solo kind=gap con
+   * coveredBySwitch; informativa, no descuenta salvo la regla de covered en
+   * unificada). La UI la etiqueta "Rotación: X → Y" (+ "vuelve a X" si
+   * isRotation) y "Planilla → Supabase" si crossSource.
+   */
+  transition?: GapTransition
+  /**
+   * Atajos de lectura para la UI (espejo de `transition`, para no navegar el
+   * objeto en el render). coverFromName/coverToName/coveringSource se
+   * mantienen por compatibilidad (la unificada los sigue seteando).
+   */
+  fromInitiative?: string | null
+  toInitiative?: string | null
+  isRotation?: boolean
+  crossSource?: boolean
+  /**
+   * Cortes UI anti-sesgo almuerzo (2026-09-14, SOLO render): piezas netas del
+   * self (ISO, misma matemática que el split). El render pinta una barra por
+   * pieza + gris lunch/break en el medio; el tooltip de cada corte dice
+   * "neto, {pausa} excluido" según el motivo (fix etiquetas: break ≠ almuerzo).
+   * Ausente en gap (ya partidos) o self sin cruce.
+   */
+  pieces?: Array<{ fromIso: string; toIso: string; seconds: number; cuts?: PauseCutReason[] }>
+  /**
+   * Motivos de las pausas que cortaron el gap (fix etiquetas 2026-09-14):
+   * copia de `pieces[0].cuts` para el header ("corta en break …" vs
+   * "corta en almuerzo"). Ausente sin cruce.
+   */
+  cuts?: PauseCutReason[]
 }
 
 /** Cambio de iniciativa dentro del día de UNA persona (misma art_date). */
@@ -407,6 +461,29 @@ export type DayTimelineBreakWindow = {
   toIso: string
   /** Segundos del tramo que cae en el break (SIN gracia). */
   seconds: number
+  /**
+   * Motivo del corte (fix etiquetas 2026-09-14): "break-morning" 11:00–11:15
+   * vs "break-afternoon" 16:00–16:15. Opcional por compat (los grises viejos
+   * no lo traían; el splitter nuevo siempre lo setea).
+   */
+  reason?: PauseCutReason
+}
+
+/** Tramo neto del splitter con el motivo de las pausas que lo cortaron. */
+export type SplitPiece = {
+  startMs: number
+  endMs: number
+  seconds: number
+  /** Motivos de TODAS las exclusiones del gap padre (misma lista en cada pieza). */
+  cuts: PauseCutReason[]
+}
+
+/** Ventana excluida que cortó el gap, con su motivo (para etiquetas). */
+export type SplitCut = {
+  reason: PauseCutReason
+  fromIso: string
+  toIso: string
+  seconds: number
 }
 
 /**
@@ -421,14 +498,21 @@ export type DayTimelineBreakWindow = {
  *
  * El tramo gris de break es SOLO el pedazo de break que cae DENTRO de un gap:
  * si la persona trabajó en ese horario no hay hueco y no se emite nada.
+ *
+ * Exportado como splitter canónico (baches-unificados 2026-09-14): todas las
+ * vistas (timeline, overview Sheets/Supabase, PM, diálogo) parten por las
+ * mismas ventanas lunch 12:55–14:05 + breaks 11:00–11:15/16:00–16:15 ART.
+ * Incluye el guard de medianoche ART (gap que cruza de día → tramo absoluto).
  */
-function splitGapByWindows(
+export function splitGapByWindows(
   cursorMs: number,
   nextStartMs: number,
 ): {
-  pieces: Array<{ startMs: number; endMs: number; seconds: number }>
+  pieces: SplitPiece[]
   lunch: DayTimelineLunchWindow | null
   breaks: DayTimelineBreakWindow[]
+  /** Ventanas excluidas que cortaron el gap, en orden cronológico (para etiquetas). */
+  cuts: SplitCut[]
 } {
   // Ventanas evaluadas en hora ART del día (mismo cómputo que
   // effectiveGapSeconds de task-sheets: overlap = min(to, FIN) − max(from, INICIO)).
@@ -452,8 +536,25 @@ function splitGapByWindows(
     const startSec = Math.max(fromSec, window.startSec)
     const endSec = Math.min(toSec, window.endSec)
     if (endSec <= startSec) continue
-    breaks.push({ fromIso: isoSec(startSec), toIso: isoSec(endSec), seconds: endSec - startSec })
+    breaks.push({
+      fromIso: isoSec(startSec),
+      toIso: isoSec(endSec),
+      seconds: endSec - startSec,
+      reason: breakReasonOfStartSec(window.startSec),
+    })
   }
+
+  // Cortes con motivo (fix etiquetas): lunch + breaks que pisan el gap, en
+  // orden cronológico. Cada pieza neta hereda TODOS los motivos del padre
+  // (misma lista en cada pieza: el label "break 16:00–16:15 excluido" sale de
+  // acá y nunca miente "almuerzo" cuando el corte fue un break).
+  const cuts: SplitCut[] = []
+  if (lunch) cuts.push({ reason: "lunch", fromIso: lunch.fromIso, toIso: lunch.toIso, seconds: lunch.seconds })
+  for (const b of breaks) {
+    cuts.push({ reason: b.reason ?? breakReasonOfStartSec(fromSec), fromIso: b.fromIso, toIso: b.toIso, seconds: b.seconds })
+  }
+  cuts.sort((a, b) => a.fromIso.localeCompare(b.fromIso))
+  const cutReasons: PauseCutReason[] = cuts.map((c) => c.reason)
 
   // Exclusión total (almuerzo + breaks) recortada al gap: se recorren en orden
   // y se arma el complemento (los tramos efectivos). Reemplaza los dos `if`
@@ -483,11 +584,11 @@ function splitGapByWindows(
     // descartaría — el hueco DESAPARECERÍA del timeline pero seguiría
     // contado en aggregateMemberDeliveries. Se reporta el tramo absoluto.
     const seconds = Math.max(0, (nextStartMs - cursorMs) / 1000)
-    const pieces: Array<{ startMs: number; endMs: number; seconds: number }> = []
-    if (seconds > 0) pieces.push({ startMs: cursorMs, endMs: nextStartMs, seconds })
-    return { pieces, lunch, breaks }
+    const pieces: SplitPiece[] = []
+    if (seconds > 0) pieces.push({ startMs: cursorMs, endMs: nextStartMs, seconds, cuts: [] })
+    return { pieces, lunch, breaks, cuts }
   }
-  const pieces: Array<{ startMs: number; endMs: number; seconds: number }> = []
+  const pieces: SplitPiece[] = []
   for (const range of ranges) {
     const pieceSeconds = Math.max(0, range.endSec - range.startSec)
     if (pieceSeconds <= 0) continue
@@ -495,9 +596,595 @@ function splitGapByWindows(
       startMs: dayMidnightMs + range.startSec * 1000,
       endMs: dayMidnightMs + range.endSec * 1000,
       seconds: pieceSeconds,
+      cuts: [...cutReasons],
     })
   }
-  return { pieces, lunch, breaks }
+  return { pieces, lunch, breaks, cuts }
+}
+
+// ---------------------------------------------------------------------------
+// Baches canónicos (baches-unificados 2026-09-14) — fuente única de verdad.
+// ---------------------------------------------------------------------------
+
+/** Intervalo ordenable para el builder canónico (key = iniciativa para switches). */
+export type NetGapInput = {
+  startMs: number
+  endMs: number
+  key?: string | null
+  /**
+   * Fuente del intervalo (rotación 2026-09-14): "sheets" = planilla,
+   * "supabase" = plataforma. Opcional — sin ella se infiere del namespace
+   * de la key (`sheets:*` = planilla, otra key no-nula = Supabase).
+   */
+  source?: string | null
+  /** Nombre display de la iniciativa (para etiquetas "Rotación: X → Y"). */
+  initiativeName?: string | null
+}
+
+/** Fuente canónica de un lado de una transición ("Planilla"/"Supabase"). */
+export type GapTransitionSource = "sheets" | "supabase"
+
+/**
+ * Metadata de transición A→B de un gap inter (rotación 2026-09-14,
+ * INFORMATIVA: no cambia counted/totales — solo la unificada excluye los
+ * covered por su regla vigente). Los self y los interiores idle/intra nunca
+ * la llevan (fromKey null).
+ */
+export type GapTransition = {
+  /** Key de la iniciativa previa (cursor waterfill, trabajo real no-idle). */
+  fromKey: string | null
+  /** Key de la iniciativa siguiente. */
+  toKey: string | null
+  /** Nombre display previo (null = desconocido, la UI muestra "?"). */
+  fromInitiative: string | null
+  /** Nombre display siguiente. */
+  toInitiative: string | null
+  /** Fuente previa ("sheets"|"supabase", null si no se sabe). */
+  fromSource: GapTransitionSource | null
+  /** Fuente siguiente. */
+  toSource: GapTransitionSource | null
+  /**
+   * true = la iniciativa destino YA apareció antes en el día (A→B→A:
+   * vuelve a la anterior en la ventana del día). Se computa sobre el
+   * historial de keys de trabajo del día (cualquier anterior, no solo la
+   * inmediata).
+   */
+  isRotation: boolean
+  /** true = el cambio cruza de fuente (planilla ↔ Supabase). */
+  crossSource: boolean
+}
+
+/** Un bache neto ya partido por ventanas lunch/breaks. */
+export type NetGap = {
+  fromMs: number
+  toMs: number
+  seconds: number
+  /** Segundos justificados (0 o seconds: match exacto por view-key). */
+  justifiedSeconds: number
+  /** true = hueco explicado por cambio de iniciativa (no suma en unificada). */
+  coveredBySwitch: boolean
+  /**
+   * Origen del bache (tarea-y-espera 2026-09-14): "self" = la propia tarea
+   * con net >=10 min (single entry colapsada, from/to = bounds de la tarea,
+   * seconds = net sin lunch/breaks); "gap" = tramo efectivo inter-tarea o
+   * interior idle/intra split. Los self nunca son coveredBySwitch.
+   */
+  kind: "self" | "gap"
+  /**
+   * Cortes UI anti-sesgo almuerzo (2026-09-14, SOLO render): piezas netas del
+   * split lunch/breaks (copia de `splitGapByWindows`, misma matemática). Solo
+   * se setea en kind=self (los gap ya viajan partidos como entradas). NO toca
+   * counted/totales: seconds sigue siendo el net colapsado. El render pinta
+   * UNA barra roja por pieza + gris lunch/break en el medio (nunca una barra
+   * continua cruzando 12:55–14:05 ni breaks). Cada pieza lleva `cuts` con los
+   * motivos (fix etiquetas: break ≠ almuerzo).
+   */
+  pieces?: Array<{ fromMs: number; toMs: number; seconds: number; cuts: PauseCutReason[] }>
+  /**
+   * Motivos de las pausas que cortaron el self (copia de `pieces[0].cuts`,
+   * para el header sin navegar piezas). Ausente sin cruce.
+   */
+  cuts?: PauseCutReason[]
+  /**
+   * Transición A→B del gap inter (rotación 2026-09-14, solo kind=gap con
+   * coveredBySwitch). Ausente en self e interiores sin cambio de iniciativa.
+   * Informativa: no descuenta (salvo la regla vigente de covered en unificada).
+   */
+  transition?: GapTransition
+}
+
+export type BuildNetGapsOptions = {
+  /** Piso canónico 10 min (BACHE_MIN_SECONDS); filtra totals/display, raw intacto. */
+  thresholdSeconds?: number
+  /**
+   * Piso para tarea-propia (default BACHE_MIN_SECONDS 600, NO sigue a
+   * thresholdSeconds: la timeline pide threshold 0 para pintar micros pero
+   * el self sigue a 10 min — sub-threshold sigue siendo trabajo verde).
+   */
+  selfThresholdSeconds?: number
+  /** Set de view-keys justificadas (buildJustifiedGapKeys); null = sin descuento. */
+  justifiedKeys?: ReadonlySet<string> | null
+  /** YYYY-MM-DD ART para la view-key (requerido si hay justifiedKeys). */
+  date?: string | null
+}
+
+export type BuildNetGapsResult = {
+  /**
+   * TODOS los efectivos: self-baches (>=selfThreshold, single entry) + TODOS
+   * los tramos de gaps/interiores (sin filtrar por umbral, micros incluidos
+   * para el render). Sub-threshold tasks (<10 min net) no figuran.
+   */
+  raw: NetGap[]
+  /** Solo >= thresholdSeconds (lo que ordena/totaliza; self siempre pasa). */
+  counted: NetGap[]
+  /** Suma de counted.seconds (crudo, incluye justificadas). */
+  totalSeconds: number
+  /** totalSeconds − justificadas (clamp ≥ 0, lo pendiente). */
+  netSeconds: number
+  /** Ventanas lunch/break pisadas (ms UTC, para el render). */
+  lunchWindows: Array<{ fromMs: number; toMs: number; seconds: number }>
+  breakWindows: Array<{ fromMs: number; toMs: number; seconds: number; reason?: PauseCutReason }>
+}
+
+/** Duración mínima para ser idle-cover: 60 min fijos (sin tuning p95). */
+export const IDLE_SPAN_MIN_SECONDS = 60 * 60
+
+/**
+ * true = span de trabajo aparente que en realidad es inactividad: dura
+ * ≥60 min, cubre la ventana completa de almuerzo 12:55–14:05 ART del MISMO
+ * día, y no tiene ningún otro intervalo con heartbeat interior (ningún otro
+ * start/end estrictamente dentro). Sin DST (ART UTC−3 fijo).
+ *
+ * Caso canónico: Agustín 2026-09-14 bloque b848fdd8 12:19:44→14:48:30 ART —
+ * tiling [submitted_at−duration, submitted_at] con gap 0 que debe emitir
+ * baches lunch-split en vez de contar como trabajo.
+ */
+export function isIdleSpan(
+  interval: Pick<NetGapInput, "startMs" | "endMs">,
+  all: ReadonlyArray<Pick<NetGapInput, "startMs" | "endMs">>,
+): boolean {
+  const { startMs, endMs } = interval
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return false
+  if ((endMs - startMs) / 1000 < IDLE_SPAN_MIN_SECONDS) return false
+  const fromSec = msToArtDaySeconds(startMs)
+  const toSec = msToArtDaySeconds(endMs)
+  // Distinto día ART → segundos no comparables (guard medianoche).
+  if (artDayUtcMidnightMs(startMs) !== artDayUtcMidnightMs(endMs)) return false
+  if (fromSec > LUNCH_GRACE_START_SEC || toSec < LUNCH_GRACE_END_SEC) return false
+  for (const other of all) {
+    if (other === (interval as object)) continue
+    if (other.startMs === startMs && other.endMs === endMs) continue
+    const innerStart = other.startMs > startMs && other.startMs < endMs
+    const innerEnd = other.endMs > startMs && other.endMs < endMs
+    if (innerStart || innerEnd) return false
+  }
+  return true
+}
+
+/** Alias de cobertura (misma regla que isIdleSpan, para callers de timeline). */
+export function isIdleCoverSpan(
+  interval: Pick<NetGapInput, "startMs" | "endMs">,
+  all: ReadonlyArray<Pick<NetGapInput, "startMs" | "endMs">>,
+): boolean {
+  return isIdleSpan(interval, all)
+}
+
+/**
+ * Intra-tarea a 10 min (2026-09-14, gap intra + inter): un span Supabase
+ * NO-idle, largo (>=600 s, anomalía — la tarea típica dura 1-4 min), aislado
+ * (sin overlap estricto con ningún otro — tocarse en el borde OK) y que cruza
+ * una exclusión lunch/break con piezas efectivas, emite su interior
+ * lunch-split como baches netos. El threshold (>=600) lo aplica `counted`
+ * después; acá solo se decide EMITIR al raw.
+ *
+ * Guards (cada uno con su porqué):
+ * - Solo NO-idle (el idle ya emite por su vía; sin doble-vía).
+ * - Duración >=600: las tareas cortas que pisan un break/lunch son trabajo
+ *   normal (tests breaks/timeline con tareas de 60 s intactos).
+ * - Aislado: evita duplicar con cobertura vecina u otros interiores.
+ * - Sin namespace sheets: las ventanas de planilla son bloques de trabajo
+ *   programado — su intra lo owns `buildGapDetails` (umbral 15 min), no el
+ *   canónico (tests cross-fuente unificada intactos).
+ * - Cruce CON piezas: sin cruce el split devolvería la propia duración como
+ *   pieza única (bache fantasma — nunca); totalmente excluido (dentro de
+ *   lunch/break) da 0 piezas (tampoco emite ni duplica ventanas).
+ * Tradeoff documentado: el span sigue contando como trabajo en `workSeconds`
+ * (solo los isIdleSpan se excluyen) — su interior suma como bache SIN
+ * restarse del trabajo (doble-conteo parcial consciente, igual que el intra
+ * Sheets aditivo; ver docs/architecture.md 2026-09-14). No se tocan las
+ * ventanas lunch/break.
+ */
+export function shouldEmitIntraGap(
+  interval: Pick<NetGapInput, "startMs" | "endMs" | "key">,
+  all: ReadonlyArray<Pick<NetGapInput, "startMs" | "endMs" | "key">>,
+): boolean {
+  const { startMs, endMs } = interval
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return false
+  if ((endMs - startMs) / 1000 < BACHE_MIN_SECONDS) return false
+  if (typeof interval.key === "string" && interval.key.startsWith(SHEETS_INITIATIVE_PREFIX)) return false
+  if (isIdleSpan(interval, all)) return false // el idle ya emite por su vía
+  for (const other of all) {
+    if (other === (interval as object)) continue
+    if (other.startMs === startMs && other.endMs === endMs) continue
+    if (other.startMs < endMs && startMs < other.endMs) return false
+  }
+  const { pieces, lunch, breaks } = splitGapByWindows(startMs, endMs)
+  return pieces.length > 0 && (lunch !== null || breaks.length > 0)
+}
+
+/** ms UTC → "HH:MM" ART (para view-keys de justificación). */
+function artMsToHHMM(ms: number): string {
+  const sec = Math.floor(msToArtDaySeconds(ms))
+  const h = Math.floor(sec / 3600) % 24
+  const m = Math.floor((sec % 3600) / 60)
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`
+}
+
+/**
+ * Overlap con la ventana prioritaria de almuerzo (12:55–14:05 ART).
+ *
+ * Prioridad almuerzo (2026-09-14): el almuerzo se computa PRIMERO vía la
+ * misma fórmula que `splitGapByWindows` y se resta del wall ANTES del
+ * threshold — nunca cuenta como bache ni en self (`netTaskSeconds`) ni en
+ * gaps (`buildNetGaps`/`pushSplit`). La UI lo usa para reportar los minutos
+ * exactos excluidos ("X min no contados"). Sin doble-conteo con breaks: las
+ * ventanas lunch y breaks no se solapan (11:00–11:15 / 16:00–16:15), y el
+ * walk de exclusiones de `splitGapByWindows` avanza por complemento ordenado
+ * (mismo segundos nunca restados dos veces). Midnight-cross ART → 0 (los
+ * segundos-del-día no son comparables entre días, igual que el splitter).
+ */
+export function getLunchOverlapSeconds(startMs: number, endMs: number): number {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return 0
+  if (artDayUtcMidnightMs(startMs) !== artDayUtcMidnightMs(endMs)) return 0
+  const fromSec = msToArtDaySeconds(startMs)
+  const toSec = msToArtDaySeconds(endMs)
+  return Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC))
+}
+
+/**
+ * Overlap con los breaks oficiales (11:00–11:15 / 16:00–16:15 ART, SIN gracia).
+ * Misma fórmula que `overlapWithBreaksSec` pero sobre ms UTC (guard
+ * medianoche ART como `getLunchOverlapSeconds`). Para el "Excluye break …"
+ * del diálogo (el lunch ya lo cubre `getLunchOverlapSeconds`).
+ */
+export function getBreaksOverlapSeconds(startMs: number, endMs: number): number {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return 0
+  if (artDayUtcMidnightMs(startMs) !== artDayUtcMidnightMs(endMs)) return 0
+  return overlapWithBreaksSec(msToArtDaySeconds(startMs), msToArtDaySeconds(endMs))
+}
+
+/**
+ * Motivos de las pausas que cortan [startMs, endMs] (fix etiquetas 2026-09-14):
+ * ["lunch"] / ["break-afternoon"] / ["break-morning","lunch"] / [] sin cruce.
+ * Misma matemática que `splitGapByWindows` (vía sus `cuts`), sin duplicar
+ * números: el diálogo y los tests la usan para etiquetar sin reimplementar
+ * el overlap. Midnight-cross → [] (igual que el splitter).
+ */
+export function getPauseCutReasons(startMs: number, endMs: number): PauseCutReason[] {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return []
+  return splitGapByWindows(startMs, endMs).cuts.map((c) => c.reason)
+}
+
+/**
+ * Net de UNA tarea (tarea-y-espera 2026-09-14): duración menos overlap
+ * lunch/break vía splitGapByWindows (suma de pieces). Prioridad almuerzo:
+ * el overlap lunch se computa PRIMERO dentro del splitter y se resta del
+ * wall ANTES de comparar contra el piso de 600 s (ver
+ * `getLunchOverlapSeconds` para el valor exacto excluido). Sin cruce =
+ * duración cruda; totalmente dentro de lunch/break = 0; midnight-cross =
+ * tramo absoluto. Puro, sin threshold (el caller compara contra 600).
+ */
+export function netTaskSeconds(startMs: number, endMs: number): number {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return 0
+  const { pieces } = splitGapByWindows(startMs, endMs)
+  return pieces.reduce((s, p) => s + p.seconds, 0)
+}
+
+/**
+ * true = la tarea MISMA es bache (net >= piso, default 600). Excluye idle
+ * (el idle emite por su vía lunch-split, no como self single-entry) y
+ * ventanas sheets (su intra lo owns buildGapDetails). Overlaps con otras
+ * tareas NO la descalifican: cada tarea larga cuenta por sí misma.
+ */
+export function isSelfBache(
+  interval: Pick<NetGapInput, "startMs" | "endMs" | "key">,
+  all: ReadonlyArray<Pick<NetGapInput, "startMs" | "endMs" | "key">>,
+  thresholdSeconds: number = BACHE_MIN_SECONDS,
+): boolean {
+  const { startMs, endMs } = interval
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return false
+  if (typeof interval.key === "string" && interval.key.startsWith(SHEETS_INITIATIVE_PREFIX)) return false
+  if (isIdleSpan(interval, all)) return false
+  return netTaskSeconds(startMs, endMs) >= thresholdSeconds
+}
+
+/**
+ * Fuente de transición de una key de iniciativa: la fuente explícita manda;
+ * sin ella, el namespace `sheets:*` = planilla y cualquier otra key no-nula
+ * = Supabase (mismo criterio que sheetInitiativeKey / supabase:<id>).
+ */
+export function gapSourceOfKey(
+  key: string | null | undefined,
+  source?: string | null | undefined,
+): GapTransitionSource | null {
+  if (source === "sheets" || source === "supabase") return source
+  if (typeof key === "string" && key.length > 0) {
+    return key.startsWith(SHEETS_INITIATIVE_PREFIX) ? "sheets" : "supabase"
+  }
+  return null
+}
+
+/** "sheets" → "Planilla", "supabase" → "Supabase" (copy UI). */
+export function gapSourceLabel(source: GapTransitionSource | null | undefined): string | null {
+  if (source === "sheets") return "Planilla"
+  if (source === "supabase") return "Supabase"
+  return null
+}
+
+type GapTransitionLike = {
+  coveredBySwitch?: boolean | null
+  fromInitiative?: string | null
+  toInitiative?: string | null
+  fromKey?: string | null
+  toKey?: string | null
+  isRotation?: boolean | null
+  transition?: GapTransition | null
+  coverFromName?: string | null
+  coverToName?: string | null
+}
+
+function gapTransitionOf(gap: GapTransitionLike): GapTransition | null {
+  return gap.transition ?? null
+}
+
+/**
+ * Etiqueta de rotación/cambio de iniciativa para gaps inter:
+ * "Rotación: X → Y" (+ " · vuelve a X" si vuelve a una anterior del día).
+ * null sin transición con ambos lados conocidos (nombres o keys). Los self
+ * nunca la tienen (su transición es undefined).
+ */
+export function gapRotationLabel(gap: GapTransitionLike): string | null {
+  const t = gapTransitionOf(gap)
+  const from = t?.fromInitiative ?? gap.fromInitiative ?? gap.coverFromName ?? t?.fromKey ?? gap.fromKey ?? null
+  const to = t?.toInitiative ?? gap.toInitiative ?? gap.coverToName ?? t?.toKey ?? gap.toKey ?? null
+  const covered = gap.coveredBySwitch === true || t !== null
+  if (!covered || !from || !to) return null
+  const rotation = t?.isRotation ?? gap.isRotation ?? false
+  return rotation ? `Rotación: ${from} → ${to} · vuelve a ${to}` : `Rotación: ${from} → ${to}`
+}
+
+/**
+ * Etiqueta de cruce de fuente: "Planilla → Supabase" (o viceversa).
+ * null sin cruce (mismo lado o lados desconocidos).
+ */
+export function gapCrossSourceLabel(gap: GapTransitionLike & {
+  crossSource?: boolean | null
+  fromSource?: GapTransitionSource | null
+  toSource?: GapTransitionSource | null
+  coveringSource?: string | null
+}): string | null {
+  const t = gapTransitionOf(gap)
+  const cross = t?.crossSource ?? gap.crossSource ?? gap.coveringSource === "cross"
+  if (!cross) return null
+  const from = gapSourceLabel(t?.fromSource ?? gap.fromSource ?? null)
+  const to = gapSourceLabel(t?.toSource ?? gap.toSource ?? null)
+  if (!from || !to) return "Planilla ↔ Supabase"
+  return `${from} → ${to}`
+}
+
+/**
+ * Builder canónico de baches netos (tarea-y-espera 2026-09-14): waterfill
+ * (cursor = máximo fin visto), split por ventanas lunch/breaks vía
+ * splitGapByWindows, threshold que filtra totals/display (raw siempre
+ * intacto) y descuento justificado (net = total − justificadas, clamp ≥ 0).
+ *
+ * Emite DOS clases (kind):
+ * - self: cada tarea NO-idle con net >= selfThreshold (default 600) cuenta
+ *   como bache ella misma (single entry colapsada from/to = bounds, seconds
+ *   = net). Cubre/subume al intra: si la tarea es self, su interior NO se
+ *   emite por separado (sin doble-vía self+intra).
+ * - gap: tramos efectivos inter-tarea (waterfill) + interiores idle
+ *   lunch-split + intra de NO-self (shouldEmitIntraGap, aislados que cruzan).
+ * Idle-spans (isIdleSpan) NO son trabajo: su interior lunch-split se emite
+ * como gaps y el cursor igual avanza por ellos para no duplicar con los
+ * gaps inter-trabajo vecinos. coveredBySwitch por cambio de key (mismo
+ * criterio que detectInitiativeSwitches; los self nunca son covered). Cada
+ * gap inter con covered lleva `transition` (from/to + isRotation si el
+ * destino ya apareció en el día + crossSource si cruza planilla↔Supabase):
+ * SOLO informativa, no toca counted/totales.
+ */
+export function buildNetGaps(
+  sortedInput: ReadonlyArray<NetGapInput>,
+  opts?: BuildNetGapsOptions,
+): BuildNetGapsResult {
+  const thresholdSeconds = opts?.thresholdSeconds ?? BACHE_MIN_SECONDS
+  const selfThresholdSeconds = opts?.selfThresholdSeconds ?? BACHE_MIN_SECONDS
+  const justifiedKeys = opts?.justifiedKeys ?? null
+  const date = opts?.date ?? null
+  const empty: BuildNetGapsResult = {
+    raw: [],
+    counted: [],
+    totalSeconds: 0,
+    netSeconds: 0,
+    lunchWindows: [],
+    breakWindows: [],
+  }
+  if (sortedInput.length === 0) return empty
+  const sorted = [...sortedInput].sort((a, b) => a.startMs - b.startMs)
+  const idle = new Set<number>()
+  for (let i = 0; i < sorted.length; i++) {
+    if (isIdleSpan(sorted[i], sorted)) idle.add(i)
+  }
+  const raw: NetGap[] = []
+  const lunchWindows: BuildNetGapsResult["lunchWindows"] = []
+  const breakWindows: BuildNetGapsResult["breakWindows"] = []
+  const pushWindows = (
+    lunch: { fromIso: string; toIso: string; seconds: number } | null,
+    breaks: Array<{ fromIso: string; toIso: string; seconds: number; reason?: PauseCutReason }>,
+  ): void => {
+    if (lunch) {
+      lunchWindows.push({
+        fromMs: new Date(lunch.fromIso).getTime(),
+        toMs: new Date(lunch.toIso).getTime(),
+        seconds: lunch.seconds,
+      })
+    }
+    for (const b of breaks) {
+      breakWindows.push({
+        fromMs: new Date(b.fromIso).getTime(),
+        toMs: new Date(b.toIso).getTime(),
+        seconds: b.seconds,
+        ...(b.reason ? { reason: b.reason } : null),
+      })
+    }
+  }
+  const pushSplit = (
+    fromMs: number,
+    toMs: number,
+    covered: boolean,
+    transition?: GapTransition,
+  ): void => {
+    if (!(toMs > fromMs)) return
+    const { pieces, lunch, breaks } = splitGapByWindows(fromMs, toMs)
+    pushWindows(lunch, breaks)
+    for (const piece of pieces) {
+      let justifiedSeconds = 0
+      if (justifiedKeys && date) {
+        const key = justifiedGapViewKey(date, artMsToHHMM(piece.startMs), artMsToHHMM(piece.endMs))
+        if (justifiedKeys.has(key)) justifiedSeconds = piece.seconds
+      }
+      raw.push({
+        fromMs: piece.startMs,
+        toMs: piece.endMs,
+        seconds: piece.seconds,
+        justifiedSeconds,
+        coveredBySwitch: covered,
+        kind: "gap",
+        // Transición A→B (rotación 2026-09-14, SOLO informativa): viaja por
+        // pieza (el gap inter ya viaja partido) sin tocar counted/totales.
+        ...(transition ? { transition } : null),
+      })
+    }
+  }
+  /**
+   * Self-bache single-entry (tarea-y-espera): reporta lunch/breaks para el
+   * gris del render pero colapsa el interior en UNA entrada neta (sin
+   * doble-vía self+intra). from/to = bounds de la tarea, seconds = net.
+   * Cortes UI: adjunta `pieces` (copia del split) para que el render pinte
+   * una barra por pieza neta — counted/totales intactos (una sola entrada).
+   */
+  const pushSelf = (fromMs: number, toMs: number): void => {
+    if (!(toMs > fromMs)) return
+    const { pieces, lunch, breaks, cuts } = splitGapByWindows(fromMs, toMs)
+    pushWindows(lunch, breaks)
+    const net = pieces.reduce((s, p) => s + p.seconds, 0)
+    if (net < selfThresholdSeconds) return
+    let justifiedSeconds = 0
+    if (justifiedKeys && date) {
+      const key = justifiedGapViewKey(date, artMsToHHMM(fromMs), artMsToHHMM(toMs))
+      if (justifiedKeys.has(key)) justifiedSeconds = net
+    }
+    const cutReasons = cuts.map((c) => c.reason)
+    raw.push({
+      fromMs,
+      toMs,
+      seconds: net,
+      justifiedSeconds,
+      coveredBySwitch: false,
+      kind: "self",
+      pieces: pieces.map((p) => ({ fromMs: p.startMs, toMs: p.endMs, seconds: p.seconds, cuts: [...p.cuts] })),
+      ...(cutReasons.length > 0 ? { cuts: [...cutReasons] } : null),
+    })
+  }
+  const isSelfIdx = (i: number): boolean => {
+    if (idle.has(i)) return false
+    return netTaskSeconds(sorted[i].startMs, sorted[i].endMs) >= selfThresholdSeconds &&
+      !isIdleSpan(sorted[i], sorted) &&
+      !(typeof sorted[i].key === "string" && (sorted[i].key as string).startsWith(SHEETS_INITIATIVE_PREFIX))
+  }
+
+  // Interior/self del primer intervalo (sin gap previo): idle → split,
+  // self → single-entry, si no self → intra-candidato legacy.
+  if (idle.has(0)) pushSplit(sorted[0].startMs, sorted[0].endMs, false)
+  else if (isSelfIdx(0)) pushSelf(sorted[0].startMs, sorted[0].endMs)
+  else if (shouldEmitIntraGap(sorted[0], sorted)) pushSplit(sorted[0].startMs, sorted[0].endMs, false)
+
+  let cursor = sorted[0].endMs
+  let cursorKey: string | null = sorted[0].key ?? null
+  // Si el primero es idle, su key NO contamina el switch (no es trabajo).
+  if (idle.has(0)) cursorKey = null
+  // Historial de iniciativas de trabajo del día (rotación 2026-09-14):
+  // keys distintas consecutivas (solo trabajo real no-idle con key). Un gap
+  // A→B es rotación si B ya apareció antes en el día (vuelve a la anterior).
+  const nameByKey = new Map<string, string | null>()
+  const sourceByKey = new Map<string, GapTransitionSource | null>()
+  for (const item of sorted) {
+    if (typeof item.key === "string" && item.key.length > 0) {
+      if (!nameByKey.has(item.key)) nameByKey.set(item.key, item.initiativeName ?? null)
+      else if (nameByKey.get(item.key) == null && item.initiativeName != null) {
+        nameByKey.set(item.key, item.initiativeName)
+      }
+      if (!sourceByKey.has(item.key)) {
+        sourceByKey.set(item.key, gapSourceOfKey(item.key, item.source))
+      }
+    }
+  }
+  const keyHistory: string[] = []
+  if (cursorKey !== null) keyHistory.push(cursorKey)
+  const transitionFor = (fromKey: string, toKey: string): GapTransition => {
+    const fromSource = sourceByKey.get(fromKey) ?? gapSourceOfKey(fromKey)
+    const toSource = sourceByKey.get(toKey) ?? gapSourceOfKey(toKey)
+    return {
+      fromKey,
+      toKey,
+      fromInitiative: nameByKey.get(fromKey) ?? fromKey,
+      toInitiative: nameByKey.get(toKey) ?? toKey,
+      fromSource,
+      toSource,
+      isRotation: keyHistory.includes(toKey),
+      crossSource: fromSource !== null && toSource !== null
+        ? fromSource !== toSource
+        : false,
+    }
+  }
+  for (let i = 1; i < sorted.length; i++) {
+    const curr = sorted[i]
+    const currKey: string | null = curr.key ?? null
+    const rawGap = curr.startMs - cursor
+    const covered = rawGap > 0 && currKey !== null && cursorKey !== null && currKey !== cursorKey
+    if (rawGap > 0) pushSplit(cursor, curr.startMs, covered, covered && cursorKey !== null && currKey !== null ? transitionFor(cursorKey, currKey) : undefined)
+    if (idle.has(i)) pushSplit(curr.startMs, curr.endMs, false)
+    else if (isSelfIdx(i)) pushSelf(curr.startMs, curr.endMs)
+    else if (shouldEmitIntraGap(curr, sorted)) pushSplit(curr.startMs, curr.endMs, false)
+    const extended = curr.endMs > cursor
+    cursor = Math.max(cursor, curr.endMs)
+    // Solo el trabajo real mueve la iniciativa actual (los idle no cambian
+    // cursorKey: su iniciativa aparente no explica switches).
+    if (extended && !idle.has(i) && currKey !== null) {
+      cursorKey = currKey
+      // Historial de rotación: solo cambios de iniciativa (distinta de la
+      // última vista) — A,A,B colapsa a A,B para el "vuelve a la anterior".
+      if (keyHistory[keyHistory.length - 1] !== currKey) keyHistory.push(currKey)
+    }
+    // Si el cursor venía de idle inicial (key null) y el actual es trabajo,
+    // adopta su key para los siguientes gaps.
+    if (cursorKey === null && !idle.has(i) && currKey !== null) {
+      cursorKey = currKey
+      if (keyHistory[keyHistory.length - 1] !== currKey) keyHistory.push(currKey)
+    }
+  }
+
+  const counted = raw.filter((g) => g.seconds >= thresholdSeconds)
+  const totalSeconds = counted.reduce((s, g) => s + g.seconds, 0)
+  const justified = counted.reduce((s, g) => s + g.justifiedSeconds, 0)
+  return {
+    raw,
+    counted,
+    totalSeconds,
+    netSeconds: Math.max(0, totalSeconds - justified),
+    lunchWindows,
+    breakWindows,
+  }
 }
 
 export type DayTimeline = {
@@ -550,12 +1237,14 @@ export type DayTimeline = {
 /**
  * Construye la timeline del día de UN miembro desde sus entregas crudas: por
  * task gana el intento mayor (dedupeDeliveries), inicio = submitted_at −
- * duration (aritmética en ms, nunca strings) y baches con waterfill (cursor =
- * máximo fin visto, clamp a 0 — reutiliza la semántica de sumGaps). La gracia
- * de almuerzo (12:55–14:05 ART, misma ventana que task-sheets.ts) y los
- * breaks oficiales (11:00–11:15 / 16:00–16:15 ART, sin gracia) se restan del
- * gap bruto: los tramos que caen en esas ventanas van a `lunchWindows` /
- * `breakWindows` (no son baches) y el resto queda como gap efectivo.
+ * duration (aritmética en ms, nunca strings) y baches canónicos tarea-y-espera
+ * (self nets >=600 + gaps netos vía buildNetGaps raw, threshold 0 para el
+ * render con micros). La gracia de almuerzo (12:55–14:05 ART) y los breaks
+ * oficiales (11:00–11:15 / 16:00–16:15 ART, sin gracia) se restan del gap
+ * bruto y del net de tarea: los tramos que caen en esas ventanas van a
+ * `lunchWindows` / `breakWindows` (no son baches) y el resto queda como gap
+ * efectivo o self-bache. Trabajo = NO-idle y NO-self (el verde es solo
+ * sub-threshold; los self se pintan ámbar/rojo por severidad del net).
  */
 export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline {
   const empty: DayTimeline = {
@@ -579,15 +1268,25 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline
   if (withMs.length === 0) return empty
   withMs.sort((a, b) => a.startMs - b.startMs)
 
-  const intervals: DayTimelineInterval[] = withMs.map(({ row, startMs, endMs }) => ({
-    taskId: row.task_id,
-    startIso: new Date(startMs).toISOString(),
-    endIso: new Date(endMs).toISOString(),
-    durationSeconds: row.duration_seconds,
-    attemptNumber: row.attempt_number,
-    schemaId: row.schema_id ?? null,
-    initiativeName: row.initiative_name ?? null,
-  }))
+  const allMs = withMs.map(({ startMs, endMs }) => ({ startMs, endMs }))
+  const intervals: DayTimelineInterval[] = withMs.map(({ row, startMs, endMs }) => {
+    const idle = isIdleSpan({ startMs, endMs }, allMs)
+    const net = netTaskSeconds(startMs, endMs)
+    const self = !idle && net >= BACHE_MIN_SECONDS &&
+      !(typeof (row.schema_id ?? null) === "string" && ((row.schema_id ?? "") as string).startsWith(SHEETS_INITIATIVE_PREFIX))
+    return {
+      taskId: row.task_id,
+      startIso: new Date(startMs).toISOString(),
+      endIso: new Date(endMs).toISOString(),
+      durationSeconds: row.duration_seconds,
+      attemptNumber: row.attempt_number,
+      schemaId: row.schema_id ?? null,
+      initiativeName: row.initiative_name ?? null,
+      isBache: self,
+      isIdle: idle,
+      netSeconds: net,
+    }
+  })
 
   // Detección sobre intervalos reales (el merge < 2 min es solo visual).
   const switches = detectInitiativeSwitches(
@@ -599,40 +1298,72 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline
     })),
   )
 
-  const gaps: DayTimelineGap[] = []
-  const lunchWindows: DayTimelineLunchWindow[] = []
-  const breakWindows: DayTimelineBreakWindow[] = []
-  let cursor = withMs[0].endMs
-  // Iniciativa de la cobertura actual: un gap entre dos iniciativas
-  // distintas queda explicado por el switch (coveredBySwitch) sin tocar
-  // los totales — misma condición que detectInitiativeSwitches.
-  let cursorSchema: string | null = withMs[0].row.schema_id ?? null
-  for (let i = 1; i < withMs.length; i++) {
-    const rawGapSeconds = (withMs[i].startMs - cursor) / 1000
-    const itemSchema: string | null = withMs[i].row.schema_id ?? null
-    const coveredBySwitch =
-      rawGapSeconds > 0 && itemSchema !== null && cursorSchema !== null && itemSchema !== cursorSchema
-    if (rawGapSeconds > 0) {
-      const { pieces, lunch, breaks } = splitGapByWindows(cursor, withMs[i].startMs)
-      if (lunch) lunchWindows.push(lunch)
-      breakWindows.push(...breaks)
-      for (const piece of pieces) {
-        gaps.push({
-          fromIso: new Date(piece.startMs).toISOString(),
-          toIso: new Date(piece.endMs).toISOString(),
-          seconds: piece.seconds,
-          minutes: Math.round(piece.seconds / 60),
-          severity: getDayTimelineSeverity(piece.seconds),
-          coveredBySwitch,
-        })
-      }
-    }
-    // La iniciativa actual sigue la cobertura que se extiende (igual que
-    // detectInitiativeSwitches): los intervalos anidados no la cambian.
-    const extended = withMs[i].endMs > cursor
-    cursor = Math.max(cursor, withMs[i].endMs)
-    if (extended && itemSchema !== null) cursorSchema = itemSchema
-  }
+  // Canónico (tarea-y-espera): gaps vía buildNetGaps (waterfill + split +
+  // self single-entry + idle-spans). threshold 0 = raw completo para el render
+  // (micros incluidos + self >=600); coveredBySwitch sigue siendo solo flag
+  // visual acá (NO toca los totales — ver buildUnifiedDayTimeline).
+  const net = buildNetGaps(
+    withMs.map(({ startMs, endMs, row }) => ({
+      startMs,
+      endMs,
+      key: row.schema_id ?? null,
+      source: "supabase",
+      initiativeName: row.initiative_name ?? null,
+    })),
+    { thresholdSeconds: 0 },
+  )
+  const gaps: DayTimelineGap[] = net.raw.map((g) => ({
+    fromIso: new Date(g.fromMs).toISOString(),
+    toIso: new Date(g.toMs).toISOString(),
+    seconds: g.seconds,
+    minutes: Math.round(g.seconds / 60),
+    severity: getDayTimelineSeverity(g.seconds),
+    coveredBySwitch: g.coveredBySwitch,
+    kind: g.kind,
+    // Transición A→B (rotación 2026-09-14, informativa): nombres para el
+    // tooltip/cards "Rotación: X → Y" (+ "vuelve a X"). En la timeline simple
+    // todo es Supabase (crossSource solo si alguna key viene namespaced
+    // sheets:*); los totales NO cambian (flag solo visual acá).
+    ...(g.transition
+      ? {
+          transition: g.transition,
+          fromInitiative: g.transition.fromInitiative,
+          toInitiative: g.transition.toInitiative,
+          isRotation: g.transition.isRotation,
+          crossSource: g.transition.crossSource,
+          coverFromName: g.transition.fromInitiative,
+          coverToName: g.transition.toInitiative,
+          coveringSource: g.transition.crossSource
+            ? ("cross" as const)
+            : ("supabase" as const),
+        }
+      : null),
+    // Cortes UI: solo self con split (gap ya viaja partido). Severidad por
+    // pieza la resuelve el render (lookup por seconds de cada pieza). Cada
+    // pieza lleva `cuts` (fix etiquetas: break ≠ almuerzo).
+    ...(g.kind === "self" && g.pieces && g.pieces.length > 1
+      ? {
+          pieces: g.pieces.map((p) => ({
+            fromIso: new Date(p.fromMs).toISOString(),
+            toIso: new Date(p.toMs).toISOString(),
+            seconds: p.seconds,
+            cuts: [...p.cuts],
+          })),
+          ...(g.cuts && g.cuts.length > 0 ? { cuts: [...g.cuts] } : { cuts: [...(g.pieces[0]?.cuts ?? [])] }),
+        }
+      : null),
+  }))
+  const lunchWindows: DayTimelineLunchWindow[] = net.lunchWindows.map((w) => ({
+    fromIso: new Date(w.fromMs).toISOString(),
+    toIso: new Date(w.toMs).toISOString(),
+    seconds: w.seconds,
+  }))
+  const breakWindows: DayTimelineBreakWindow[] = net.breakWindows.map((w) => ({
+    fromIso: new Date(w.fromMs).toISOString(),
+    toIso: new Date(w.toMs).toISOString(),
+    seconds: w.seconds,
+    ...(w.reason ? { reason: w.reason } : null),
+  }))
 
   let minStart = withMs[0].startMs
   let maxEnd = withMs[0].endMs
@@ -641,7 +1372,16 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline
     if (item.endMs > maxEnd) maxEnd = item.endMs
   }
 
-  const workSeconds = intervals.reduce((sum, interval) => sum + interval.durationSeconds, 0)
+  // Trabajo real (tarea-y-espera): NO-idle y NO-self. Idle (caso Agustín
+  // 12:19–14:48) y self-baches (>=10 min net) se excluyen de workSeconds; su
+  // tiempo ya viaja como gaps netos arriba (sin doble-verde: el render pinta
+  // esos intervalos en ámbar/rojo, no verde).
+  let workSeconds = 0
+  for (let i = 0; i < withMs.length; i++) {
+    const item = withMs[i]
+    if (intervals[i]?.isIdle === true || intervals[i]?.isBache === true) continue
+    workSeconds += item.row.duration_seconds
+  }
   const gapSeconds = gaps.reduce((sum, gap) => sum + gap.seconds, 0)
   const total = workSeconds + gapSeconds
 
@@ -836,60 +1576,123 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput): DayTimeline {
     })),
   )
 
-  const intervals: DayTimelineInterval[] = items.map((item) => ({
-    taskId: item.taskId,
-    startIso: new Date(item.startMs).toISOString(),
-    endIso: new Date(item.endMs).toISOString(),
-    durationSeconds: item.durationSeconds,
-    attemptNumber: item.attemptNumber,
-    schemaId: item.initiativeKey,
-    initiativeName: item.initiativeName,
-    source: item.source,
-    taskTitle: item.source === "sheets" ? item.initiativeName : null,
-  }))
+  const intervals: DayTimelineInterval[] = items.map((item) => {
+    const idle = isIdleSpan(item, items)
+    const netSec = netTaskSeconds(item.startMs, item.endMs)
+    const self = !idle && netSec >= BACHE_MIN_SECONDS &&
+      !(typeof item.initiativeKey === "string" && item.initiativeKey.startsWith(SHEETS_INITIATIVE_PREFIX))
+    return {
+      taskId: item.taskId,
+      startIso: new Date(item.startMs).toISOString(),
+      endIso: new Date(item.endMs).toISOString(),
+      durationSeconds: item.durationSeconds,
+      attemptNumber: item.attemptNumber,
+      schemaId: item.initiativeKey,
+      initiativeName: item.initiativeName,
+      source: item.source,
+      taskTitle: item.source === "sheets" ? item.initiativeName : null,
+      isBache: self,
+      isIdle: idle,
+      netSeconds: netSec,
+    }
+  })
 
-  const gaps: DayTimelineGap[] = []
-  const lunchWindows: DayTimelineLunchWindow[] = []
-  const breakWindows: DayTimelineBreakWindow[] = []
-  let cursor = items[0].endMs
-  // Misma condición que detectInitiativeSwitches, pero sobre claves
-  // unificadas: el cruce de fuentes siempre difiere → siempre es switch.
-  let cursorKey: string | null = items[0].initiativeKey
-  let cursorName: string | null = items[0].initiativeName
-  let cursorSource: UnifiedSource = items[0].source
-  for (let i = 1; i < items.length; i++) {
-    const next = items[i]
-    const rawGapSeconds = (next.startMs - cursor) / 1000
-    const coveredBySwitch =
-      rawGapSeconds > 0 && next.initiativeKey !== null && cursorKey !== null && next.initiativeKey !== cursorKey
-    if (rawGapSeconds > 0) {
-      const { pieces, lunch, breaks } = splitGapByWindows(cursor, next.startMs)
-      if (lunch) lunchWindows.push(lunch)
-      breakWindows.push(...breaks)
-      for (const piece of pieces) {
-        gaps.push({
-          fromIso: new Date(piece.startMs).toISOString(),
-          toIso: new Date(piece.endMs).toISOString(),
-          seconds: piece.seconds,
-          minutes: Math.round(piece.seconds / 60),
-          severity: getDayTimelineSeverity(piece.seconds),
-          coveredBySwitch,
-          coveringSource: coveredBySwitch ? (cursorSource !== next.source ? "cross" : next.source) : null,
-          coverFromName: coveredBySwitch ? cursorName : null,
-          coverToName: coveredBySwitch ? next.initiativeName : null,
-        })
-      }
-    }
-    // La iniciativa actual sigue la cobertura que se extiende (igual que
-    // detectInitiativeSwitches y buildDayTimeline): los anidados no cambian.
-    const extended = next.endMs > cursor
-    cursor = Math.max(cursor, next.endMs)
-    if (extended && next.initiativeKey !== null) {
-      cursorKey = next.initiativeKey
-      cursorName = next.initiativeName
-      cursorSource = next.source
-    }
+  // Canónico (tarea-y-espera): gaps vía buildNetGaps (waterfill + split +
+  // self single-entry + idle-spans). threshold 0 = raw completo para el render.
+  // coveredBySwitch se excluye de gapSeconds (diverge de buildDayTimeline).
+  const net = buildNetGaps(
+    items.map((item) => ({
+      startMs: item.startMs,
+      endMs: item.endMs,
+      key: item.initiativeKey,
+      source: item.source,
+      initiativeName: item.initiativeName,
+    })),
+    { thresholdSeconds: 0 },
+  )
+  // Metadata de cobertura cross-fuente para el tooltip A→B: se resuelve por
+  // posición (prev trabajo → next trabajo) con la misma regla de cursor que
+  // buildNetGaps (los idle no mueven la iniciativa actual).
+  const idleIdx = new Set<number>()
+  for (let i = 0; i < items.length; i++) {
+    if (isIdleSpan(items[i], items)) idleIdx.add(i)
   }
+  const gaps: DayTimelineGap[] = net.raw.map((g) => {
+    // Prev trabajo: último no-idle con endMs <= gap.fromMs (o el primero si
+    // el gap es interior de un idle inicial).
+    let prev: UnifiedInterval | null = null
+    let next: UnifiedInterval | null = null
+    for (let i = 0; i < items.length; i++) {
+      if (idleIdx.has(i)) continue
+      if (items[i].endMs <= g.fromMs) prev = items[i]
+      if (items[i].startMs >= g.toMs && !next) next = items[i]
+    }
+    // Interior de idle: prev/next pueden faltar; el flag ya viene false.
+    // La transición canónica (from/to/isRotation/crossSource) viaja en
+    // g.transition; los nombres por posición solo rellenan cuando ella no
+    // los trae (mismo cursor: los idle no mueven la iniciativa actual).
+    let coveringSource: UnifiedSource | "cross" | null = null
+    let coverFromName: string | null = null
+    let coverToName: string | null = null
+    if (g.coveredBySwitch && prev && next) {
+      coveringSource = prev.source !== next.source ? "cross" : next.source
+      coverFromName = prev.initiativeName
+      coverToName = next.initiativeName
+    }
+    if (g.transition) {
+      if (g.transition.crossSource) coveringSource = "cross"
+      else if (coveringSource === null && g.transition.toSource !== null) {
+        coveringSource = g.transition.toSource
+      }
+      if (coverFromName === null) coverFromName = g.transition.fromInitiative
+      if (coverToName === null) coverToName = g.transition.toInitiative
+    }
+    return {
+      fromIso: new Date(g.fromMs).toISOString(),
+      toIso: new Date(g.toMs).toISOString(),
+      seconds: g.seconds,
+      minutes: Math.round(g.seconds / 60),
+      severity: getDayTimelineSeverity(g.seconds),
+      coveredBySwitch: g.coveredBySwitch,
+      coveringSource,
+      coverFromName,
+      coverToName,
+      kind: g.kind,
+      // Transición A→B (rotación/crossover, informativa): atajos para la UI.
+      ...(g.transition
+        ? {
+            transition: g.transition,
+            fromInitiative: g.transition.fromInitiative,
+            toInitiative: g.transition.toInitiative,
+            isRotation: g.transition.isRotation,
+            crossSource: g.transition.crossSource,
+          }
+        : null),
+      // Cortes UI (igual que buildDayTimeline): self partido por pieza neta.
+      ...(g.kind === "self" && g.pieces && g.pieces.length > 1
+        ? {
+            pieces: g.pieces.map((p) => ({
+              fromIso: new Date(p.fromMs).toISOString(),
+              toIso: new Date(p.toMs).toISOString(),
+              seconds: p.seconds,
+              cuts: [...p.cuts],
+            })),
+            ...(g.cuts && g.cuts.length > 0 ? { cuts: [...g.cuts] } : { cuts: [...(g.pieces[0]?.cuts ?? [])] }),
+          }
+        : null),
+    }
+  })
+  const lunchWindows: DayTimelineLunchWindow[] = net.lunchWindows.map((w) => ({
+    fromIso: new Date(w.fromMs).toISOString(),
+    toIso: new Date(w.toMs).toISOString(),
+    seconds: w.seconds,
+  }))
+  const breakWindows: DayTimelineBreakWindow[] = net.breakWindows.map((w) => ({
+    fromIso: new Date(w.fromMs).toISOString(),
+    toIso: new Date(w.toMs).toISOString(),
+    seconds: w.seconds,
+    ...(w.reason ? { reason: w.reason } : null),
+  }))
 
   let minStart = items[0].startMs
   let maxEnd = items[0].endMs
@@ -898,7 +1701,12 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput): DayTimeline {
     if (item.endMs > maxEnd) maxEnd = item.endMs
   }
 
-  const workSeconds = intervals.reduce((sum, interval) => sum + interval.durationSeconds, 0)
+  let workSeconds = 0
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    if (intervals[i]?.isIdle === true || intervals[i]?.isBache === true) continue
+    workSeconds += item.durationSeconds
+  }
   const coveredGapSeconds = gaps
     .filter((gap) => gap.coveredBySwitch)
     .reduce((sum, gap) => sum + gap.seconds, 0)

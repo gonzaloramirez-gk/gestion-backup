@@ -26,7 +26,7 @@ import {
   createGapJustificationAction,
   voidGapJustificationAction,
 } from "@/lib/actions/gap-justifications"
-import { INTRA_TASK_BACHE_MIN_SECONDS, LONG_BACHE_MINUTES } from "@/lib/domain/baches"
+import { INTRA_TASK_BACHE_MIN_SECONDS, LONG_BACHE_MINUTES, netMinutesOfWindowHM, pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches"
 
 const argTimeFormatter = new Intl.DateTimeFormat("en-GB", {
   timeZone: "America/Argentina/Buenos_Aires",
@@ -263,11 +263,13 @@ export function BachePersonDialog({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{personName}</DialogTitle>
-          <DialogDescription className="line-clamp-2">
-            Baches en <span className="font-medium text-foreground">{initiativeTitle}</span> — cada gap es tiempo sin
-            tarea: entre un inicio y el siguiente (≥ {thresholdMinutes ?? "…"} min) o dentro de una misma tarea
-            (≥ {INTRA_TASK_BACHE_MIN_SECONDS / 60} min).
+          <DialogTitle>
+            Baches · {personName} · {initiativeTitle}
+          </DialogTitle>
+          <DialogDescription
+            title={`Entre un inicio y el siguiente ≥${thresholdMinutes ?? "…"} min o dentro de una misma tarea ≥${INTRA_TASK_BACHE_MIN_SECONDS / 60} min · almuerzo 12:55–14:05 y breaks 11:00–11:15/16:00–16:15 excluidos`}
+          >
+            Tarea ≥10′ o espera ≥10′ · sin almuerzo/breaks
           </DialogDescription>
         </DialogHeader>
 
@@ -299,11 +301,63 @@ export function BachePersonDialog({
                           <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{window.date}</span>
                           <p className="min-w-0 flex-1 text-sm font-medium tabular-nums text-foreground">
                             {window.from} → {window.to}
+                            {window.kind === "self" ? (
+                              <span
+                                title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo/breaks)"
+                                className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                              >
+                                En tarea
+                              </span>
+                            ) : window.kind === "gap" ? (
+                              <span
+                                title="Entre tareas: espera hasta la próxima ≥10min"
+                                className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                              >
+                                Entre tareas
+                              </span>
+                            ) : null}
+                            {window.fromInitiative || window.toInitiative ? (
+                              <span
+                                title={`Rotación de iniciativa a ${window.toInitiative ?? "?"}${window.isRotation ? " (vuelve a la anterior del día)" : ""}`}
+                                className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                              >
+                                Rotación: {window.fromInitiative ?? "?"} → {window.toInitiative ?? "?"}
+                                {window.isRotation ? ` · vuelve a ${window.toInitiative ?? "?"}` : ""}
+                              </span>
+                            ) : null}
+                            {window.crossSource ? (
+                              <span
+                                title="Cambio de fuente: la persona pasó de planilla a Supabase o viceversa"
+                                className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                              >
+                                Planilla ↔ Supabase
+                              </span>
+                            ) : null}
+                            {window.pieces && window.pieces.length > 1 ? (
+                              <span
+                                title="El bache cruza el almuerzo o un break: se cuenta neto por tramos, nunca continuo"
+                                className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                              >
+                                {pauseCutHeaderLabel(window.cuts ?? window.pieces?.[0]?.cuts ?? [])}
+                              </span>
+                            ) : null}
                           </p>
                           <span className="shrink-0 text-sm font-semibold tabular-nums text-blue-600 dark:text-blue-400">
                             {window.minutes}′
                           </span>
                         </div>
+                        {window.pieces && window.pieces.length > 1 ? (
+                          <ul className="mt-1 space-y-0.5 pl-14">
+                            {window.pieces.map((piece) => (
+                              <li
+                                key={`${piece.from}|${piece.to}`}
+                                className="text-[11px] tabular-nums text-muted-foreground"
+                              >
+                                {piece.from} → {piece.to} · {piece.minutes}′ · {pauseCutPieceLabel(piece.cuts ?? window.cuts ?? [])}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
                         <p className="mt-1.5 text-sm text-foreground">{justification.motive}</p>
                         <div className="mt-1.5 flex flex-wrap items-center gap-2">
                           {justification.link ? (
@@ -359,7 +413,59 @@ export function BachePersonDialog({
                           <div className="min-w-0 flex-1">
                             <p className="text-sm font-medium tabular-nums text-foreground">
                               {window.from} → {window.to}
+                              {window.kind === "self" ? (
+                                <span
+                                  title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo/breaks)"
+                                  className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                >
+                                  En tarea
+                                </span>
+                              ) : window.kind === "gap" ? (
+                                <span
+                                  title="Entre tareas: espera hasta la próxima ≥10min"
+                                  className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                >
+                                  Entre tareas
+                                </span>
+                              ) : null}
+                              {window.fromInitiative || window.toInitiative ? (
+                                <span
+                                  title={`Rotación de iniciativa a ${window.toInitiative ?? "?"}${window.isRotation ? " (vuelve a la anterior del día)" : ""}`}
+                                  className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                >
+                                  Rotación: {window.fromInitiative ?? "?"} → {window.toInitiative ?? "?"}
+                                  {window.isRotation ? ` · vuelve a ${window.toInitiative ?? "?"}` : ""}
+                                </span>
+                              ) : null}
+                              {window.crossSource ? (
+                                <span
+                                  title="Cambio de fuente: la persona pasó de planilla a Supabase o viceversa"
+                                  className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                >
+                                  Planilla ↔ Supabase
+                                </span>
+                              ) : null}
+                              {window.pieces && window.pieces.length > 1 ? (
+                                <span
+                                  title="El bache cruza el almuerzo o un break: se cuenta neto por tramos, nunca continuo"
+                                  className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                >
+                                  {pauseCutHeaderLabel(window.cuts ?? window.pieces?.[0]?.cuts ?? [])}
+                                </span>
+                              ) : null}
                             </p>
+                            {window.pieces && window.pieces.length > 1 ? (
+                              <ul className="mt-0.5 space-y-0.5">
+                                {window.pieces.map((piece) => (
+                                  <li
+                                    key={`${piece.from}|${piece.to}`}
+                                    className="text-[11px] tabular-nums text-muted-foreground"
+                                  >
+                                    {piece.from} → {piece.to} · {piece.minutes}′ · {pauseCutPieceLabel(piece.cuts ?? window.cuts ?? [])}
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : null}
                             {window.minutes >= LONG_BACHE_MINUTES ? (
                               <Badge variant="destructive" className="mt-0.5">
                                 Bache largo
@@ -391,6 +497,12 @@ export function BachePersonDialog({
                         ) : null}
                         {window.canJustify && formOpen ? (
                           <div className="mt-2 space-y-2 rounded-xl border border-foreground/10 bg-muted/30 p-3">
+                            <p className="text-[11px] tabular-nums text-muted-foreground">
+                              {(() => {
+                                const net = netMinutesOfWindowHM(window.from, window.to)
+                                return `La ventana neta es ${net}′ (sin almuerzo/breaks) — se registra ${net}′.`
+                              })()}
+                            </p>
                             <div className="grid gap-1.5">
                               <Label htmlFor={`motive-${key}`} className="text-xs">
                                 Motivo

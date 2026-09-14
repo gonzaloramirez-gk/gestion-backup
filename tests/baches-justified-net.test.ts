@@ -137,6 +137,7 @@ describe("justified sheets bache — active discounts the net, record stays list
         seconds: 25 * 60,
         justified: true,
         justificationMotive: "Unscheduled 1:1",
+        justifiedSeconds: 25 * 60,
       },
     ])
   })
@@ -247,7 +248,8 @@ describe("justified Supabase bache — person-anchored match discounts the net",
     })
 
     const before = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
-    assert.equal(before.groups[0].persons[0].netSeconds, 15 * 60)
+    // Gap 15 + self 10 (tarea-y-espera: t2 de 10 min net es bache).
+    assert.equal(before.groups[0].persons[0].netSeconds, 25 * 60)
 
     await createJustification({
       taskId: "supabase:s1",
@@ -263,9 +265,10 @@ describe("justified Supabase bache — person-anchored match discounts the net",
 
     const after = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
     const [person] = after.groups[0].persons
-    assert.equal(person.totalSeconds, 15 * 60)
-    assert.equal(person.netSeconds, 0)
-    assert.equal(person.netCount, 0)
+    assert.equal(person.totalSeconds, 25 * 60)
+    // Solo el gap justificado descuenta; el self 10 min sigue pendiente.
+    assert.equal(person.netSeconds, 10 * 60)
+    assert.equal(person.netCount, 1)
     assert.deepEqual(person.tasks[0].baches, [
       {
         date: TUESDAY,
@@ -274,6 +277,17 @@ describe("justified Supabase bache — person-anchored match discounts the net",
         seconds: 15 * 60,
         justified: true,
         justificationMotive: "Platform rework",
+        kind: "gap",
+        justifiedSeconds: 15 * 60,
+      },
+      {
+        date: TUESDAY,
+        from: "09:20",
+        to: "09:30",
+        seconds: 10 * 60,
+        justified: false,
+        justificationMotive: null,
+        kind: "self",
       },
     ])
   })
@@ -351,8 +365,10 @@ describe("PM dashboard — totals, ranking and KPI read the net", () => {
       taskId: "task-a",
       memberId: "member-ana",
       gapDate: "2026-09-08",
-      windowFrom: "11:00",
-      windowTo: "11:30",
+      // Ventana sin break (11:20→11:50 = 30' netos): fully justified → net 0.
+      // (11:00→11:30 cruzaría el break y el create-time clampearia a 15'.)
+      windowFrom: "11:20",
+      windowTo: "11:50",
       minutes: 30,
       motive: "Covered shift",
       authorUserId: "user-sup",

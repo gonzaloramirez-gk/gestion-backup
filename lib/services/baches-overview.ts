@@ -4,10 +4,13 @@
  * Vistas SOLO visuales: la capa de datos ya existe y se reutiliza sin
  * reinventarla.
  *
- * Correctness (experiencia de producción previa):
+ * Correctness (experiencia de producción previa + baches-unificados 2026-09-14):
  * 1. Las ventanas se RECALCULAN en vivo desde `task_sheet_rows` con
- *    `buildGapDetails` (misma lógica que el sync). NUNCA se lee
- *    `gap_windows_json` persistido (queda viejo hasta el próximo sync).
+ *    `buildGapDetails` (shim sobre el splitter canónico `splitGapByWindows`,
+ *    misma lógica que el sync). NUNCA se lee `gap_windows_json` persistido
+ *    (queda viejo hasta el próximo sync). Supabase delega directo a
+ *    `buildNetGaps` (piso `thresholdSeconds` 10 min canónico, raw preservado,
+ *    neto justificado). Persona vía `preloadRpcMatches` compartido.
  * 2. Un bache NO es un hueco crudo: `buildGapDetails` ya resta almuerzo
  *    (12:55–14:05) y reuniones (busy index) y aplica el piso global de
  *    10 min (`BACHE_MIN_SECONDS`) + `tasks.gap_threshold_seconds`. Acá se
@@ -19,10 +22,10 @@
  *    célula; la PM agrupa todas.
  */
 
-import { BACHE_MIN_SECONDS } from "@/lib/domain/baches";
+import { BACHE_MIN_SECONDS, clampedJustificationSeconds, type PauseCutReason } from "@/lib/domain/baches";
 import { addDays, eachDateInRange, isISODate, toArgTime, todayISO } from "@/lib/domain/date";
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys";
-import { buildDayTimeline } from "@/lib/domain/seguimiento";
+import { buildNetGaps, toInterval } from "@/lib/domain/seguimiento";
 import type { TaskSheetRow } from "@/lib/domain";
 import type { InitiativeDeliveryRow } from "@/lib/db/schema";
 import { listDeliveriesByRange } from "@/lib/db/repos/initiatives";
@@ -84,6 +87,45 @@ export type BacheItem = {
   justified: boolean;
   /** Motivo de la justificación activa (null cuando no está justificado). */
   justificationMotive: string | null;
+  /**
+   * Aporte justificado de ESTA ventana en segundos (minutes-aware 2026-09-14):
+   * min(wall*60, net de SU ventana) capeado a `seconds` (misma matemática del
+   * PM clampado). El booleano `justified` sigue para el badge/contéo;
+   * `justifiedSeconds` es lo que resta en `netSeconds`. Ausente = 0.
+   */
+  justifiedSeconds?: number;
+  /**
+   * Origen canónico Supabase (2026-09-14): "self" = en-tarea (tarea abierta
+   * net>=10min), "gap" = entre-tareas (espera neta>=10min). Solo Supabase lo
+   * setea (viene de `buildNetGaps` kind); planilla queda undefined (su
+   * `buildGapDetails` no taggea intra vs inter — ver docs/architecture.md).
+   * La UI pinta "En tarea"/"Entre tareas" solo cuando está definido.
+   */
+  kind?: "self" | "gap";
+  /**
+   * Cortes UI anti-sesgo almuerzo (2026-09-14, SOLO render): tramos netos del
+   * self que cruza lunch/breaks ("HH:MM", misma matemática del split). La
+   * fila sigue siendo UNA entrada contada (totales intactos); la vista pinta
+   * el header según el motivo (fix etiquetas: "corta en break …" vs
+   * "corta en almuerzo") + subfilas por tramo. Ausente en gap (ya partidos)
+   * o self sin cruce. Cada pieza lleva `cuts` (lunch vs break-morning vs
+   * break-afternoon); el padre lleva `cuts` para el header sin navegar piezas.
+   */
+  pieces?: Array<{ from: string; to: string; seconds: number; cuts?: PauseCutReason[] }>;
+  /** Motivos de las pausas que cortaron el self (para el header). */
+  cuts?: PauseCutReason[];
+  /**
+   * Transición A→B del gap inter (rotación 2026-09-14, informativa): nombres
+   * display + isRotation (el destino ya apareció en el día) + crossSource
+   * (planilla↔Supabase). Solo Supabase la setea (viene de `buildNetGaps`
+   * transition); planilla queda undefined. La UI la etiqueta
+   * "Rotación: X → Y" (+ "vuelve a X") y "Planilla → Supabase" sin tocar
+   * totales.
+   */
+  fromInitiative?: string | null;
+  toInitiative?: string | null;
+  isRotation?: boolean;
+  crossSource?: boolean;
 };
 
 export type BacheTaskEntry = {
@@ -430,6 +472,16 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
             acc.tasks.set(task.id, entry);
           }
           const justification = matchSheetsJustification(task.id, memberId, date, gap.from, gap.to);
+          // Minutes-aware (igual que el PM clampado): cada ventana aporta
+          // min(wall*60, net de SU ventana) capeado a sus seconds (el neto puro
+          // sin meetings puede sobrestimar 1' en ese borde; el total del día lo
+          // contiene). El diálogo ya era exacto por ventana (neto vivo).
+          const justifiedSeconds = justification
+            ? Math.min(
+                gap.seconds,
+                clampedJustificationSeconds(justification.minutes, justification.windowFrom, justification.windowTo),
+              )
+            : 0;
           entry.baches.push({
             date,
             from: gap.from,
@@ -437,6 +489,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
             seconds: gap.seconds,
             justified: justification !== undefined,
             justificationMotive: justification?.motive ?? null,
+            ...(justification ? { justifiedSeconds } : null),
           });
         }
       }
@@ -461,7 +514,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       persons.set(supa.personKey, acc);
     }
     // Cada ventana se marca contra el MISMO índice de activas (anclaje por
-    // persona); la justificada sigue listada pero no cuenta en el neto.
+    // persona); la justificada sigue listada pero descuenta solo su aporte
+    // minutes-aware (igual que planilla y que el PM clampado).
     const marked = supa.baches.map((bache): BacheItem => {
       const justification = matchSupabaseJustification(
         supa.taskId,
@@ -470,10 +524,17 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         bache.from,
         bache.to,
       );
+      const justifiedSeconds = justification
+        ? Math.min(
+            bache.seconds,
+            clampedJustificationSeconds(justification.minutes, justification.windowFrom, justification.windowTo),
+          )
+        : 0;
       return {
         ...bache,
         justified: justification !== undefined,
         justificationMotive: justification?.motive ?? null,
+        ...(justification ? { justifiedSeconds } : null),
       };
     });
     const existing = acc.tasks.get(supa.taskId);
@@ -496,7 +557,14 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
           a.date === b.date ? a.from.localeCompare(b.from) : a.date.localeCompare(b.date),
         );
         const totalSeconds = baches.reduce((sum, bache) => sum + bache.seconds, 0);
-        const justifiedSeconds = baches.reduce((sum, bache) => sum + (bache.justified ? bache.seconds : 0), 0);
+        // Minutes-aware (2026-09-14, igual que el PM clampado): cada ventana
+        // descuenta min(wall*60, net de SU ventana) capeado a sus seconds, no la
+        // ventana completa por boolean. El diálogo ya era exacto por ventana y
+        // se mantiene. justifiedCount/netCount siguen boolean (ventanas).
+        const justifiedSeconds = baches.reduce(
+          (sum, bache) => sum + Math.min(bache.seconds, bache.justifiedSeconds ?? (bache.justified ? bache.seconds : 0)),
+          0,
+        );
         const justifiedCount = baches.reduce((sum, bache) => sum + (bache.justified ? 1 : 0), 0);
         return {
           taskId: entry.taskId,
@@ -709,19 +777,59 @@ async function buildSupabaseBaches(
       // Cinto y tirantes: el repo ya filtra por rango; la ventana también debe
       // caer dentro de [desde, hasta].
       if (artDay < desde || artDay > hasta) continue;
-      const timeline = buildDayTimeline(rows);
-      const baches = timeline.gaps
-        .filter((gap) => gap.seconds >= BACHE_MIN_SECONDS)
-        .map((gap): BacheItem => ({
-          date: artDay,
-          // toArgTime → "HH:MM" ART; la fecha ya viaja en `date`.
-          from: toArgTime(new Date(gap.fromIso)),
-          to: toArgTime(new Date(gap.toIso)),
-          seconds: gap.seconds,
-          // Sin índice acá (vive en la agregación): se marca al mergear.
-          justified: false,
-          justificationMotive: null,
-        }));
+      // Canónico (baches-unificados): buildNetGaps con piso 10 min (raw
+      // preservado, counted para totales). Misma matemática que Sheets
+      // (splitGapByWindows) + idle-spans; busy/intra quedan como inputs
+      // aditivos en el path de planilla, no acá.
+      const intervals = rows
+        .map((r) => {
+          const iv = toInterval(r.submitted_at, r.duration_seconds)
+          if (!iv) return null
+          // Key/nombre para la transición canónica (en este grupo todos
+          // comparten schema: nunca hay rotación intra-grupo, pero el
+          // passthrough queda cableado para la UI sin tocar totales).
+          return { ...iv, key: r.schema_id, source: "supabase", initiativeName: r.initiative_name ?? null }
+        })
+        .filter((iv): iv is { startMs: number; endMs: number; key: string; source: string; initiativeName: string | null } => iv !== null)
+        .sort((a, b) => a.startMs - b.startMs);
+      const net = buildNetGaps(intervals, { thresholdSeconds: BACHE_MIN_SECONDS });
+      const baches = net.counted.map((gap): BacheItem => ({
+        date: artDay,
+        // toArgTime → "HH:MM" ART; la fecha ya viaja en `date`.
+        from: toArgTime(new Date(gap.fromMs)),
+        to: toArgTime(new Date(gap.toMs)),
+        seconds: gap.seconds,
+        // Sin índice acá (vive en la agregación): se marca al mergear.
+        justified: false,
+        justificationMotive: null,
+        // Origen visible (self = en-tarea, gap = entre-tareas): viaja hasta
+        // la UI para el badge; las piezas heredan la etiqueta del padre.
+        kind: gap.kind,
+        // Transición A→B (rotación/crossover, informativa): viaja hasta la
+        // UI para "Rotación: X → Y" + "Planilla → Supabase" (totales intactos).
+        ...(gap.transition
+          ? {
+              fromInitiative: gap.transition.fromInitiative,
+              toInitiative: gap.transition.toInitiative,
+              isRotation: gap.transition.isRotation,
+              crossSource: gap.transition.crossSource,
+            }
+          : null),
+        // Cortes UI (una sola entrada contada): el self que cruza
+        // lunch/breaks expone sus tramos netos + motivos para el header
+        // ("corta en break …" vs "corta en almuerzo").
+        ...(gap.kind === "self" && gap.pieces && gap.pieces.length > 1
+          ? {
+              pieces: gap.pieces.map((p) => ({
+                from: toArgTime(new Date(p.fromMs)),
+                to: toArgTime(new Date(p.toMs)),
+                seconds: p.seconds,
+                cuts: [...p.cuts],
+              })),
+              ...(gap.cuts && gap.cuts.length > 0 ? { cuts: [...gap.cuts] } : { cuts: [...(gap.pieces[0]?.cuts ?? [])] }),
+            }
+          : null),
+      }));
       if (baches.length === 0) continue;
       out.push({
         personKey: personId,

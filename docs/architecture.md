@@ -5,6 +5,176 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Copy: baches headers cortos (2026-09-14)
+
+Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo/breaks", umbrales/ventanas en tooltip); conteo y badges intactos.
+
+---
+
+## Fix: etiquetas-motivo-corte-lunch-vs-break (2026-09-14)
+
+**Qué resuelve**: reporte usuario (PM view, autoritativo): tarea corta 15:49→16:26 mostraba "10′ neto almuerzo excluido / 11′ neto almuerzo excluido" cuando el corte 16:00–16:15 es BREAK tarde, no almuerzo (almuerzo es 13→14). Causa: las etiquetas decían siempre "almuerzo excluido" / "corta en almuerzo" aunque el splitter ya excluía breaks — el motivo del corte no viajaba hasta la UI.
+
+**Qué se implementó** (solo etiqueta, conteo intacto — ventanas 12:55–14:05 + 11:00–11:15/16:00–16:15 y matemática sin cambios):
+1. **`lib/domain/baches.ts`** (fuente única de copy): `PauseCutReason` ("lunch"|"break-morning"|"break-afternoon") + `PAUSE_CUT_WINDOW_LABEL` + `pauseCutHeaderLabel` ("corta en almuerzo" / "corta en break 16:00–16:15" / "corta en pausa (almuerzo/break)" multi) + `pauseCutPieceLabel` ("neto, break … excluido") / `pauseCutGapLabel` ("pausa neta, …") + `pauseCutExclusionNoun` ("Excluye …") + `breakReasonOfStartSec`.
+2. **`lib/domain/seguimiento.ts`**: `splitGapByWindows` devuelve `cuts` (ventanas excluidas con motivo, cronológico) y cada `SplitPiece` lleva `cuts` (todos los motivos del padre); `DayTimelineBreakWindow.reason?`, `NetGap`/`DayTimelineGap` ganan `cuts?` + piezas con `cuts`; `buildNetGaps`/`buildDayTimeline`/`buildUnifiedDayTimeline` los propagan (conteo intacto). Nuevos `getBreaksOverlapSeconds` + `getPauseCutReasons` (misma matemática del splitter) para el diálogo.
+3. **`lib/services/baches-overview.ts` (`BacheItem`) + `lib/actions/pm-dashboard-core.ts` (`BacheWindow`)**: ganan `cuts?` + piezas con `cuts` (passthrough del canónico, totales intactos).
+4. **UI (todas las superficies con subtramos)**: `baches-view.tsx` + `pm-dashboard/detail-dialogs.tsx` (header + subfilas por tramo con motivo) + `seguimiento/member-timeline.tsx` (tooltip por pieza + card con header y subfilas) + `seguimiento/member-dialog.tsx` (`TaskView` gana `breakExcludedSeconds`/`pauseCuts` + `gapAfterBreakExcludedSeconds`/`gapAfterPauseCuts`; header "almuerzo y breaks nunca cuentan"; fila "Excluye {motivo} (X no contados)"; gapAfter "pausa neta, {motivo} excluido").
+5. **Tests**: `tests/baches-canonical.test.ts` suma bloque motivo (15:49→16:26 corta en BREAK: 2×11 min, lunch null/0, break 15, cuts ["break-afternoon"], header/pieza break sin "almuerzo", self net 22 + timeline + diálogo; 7f2e729c corta en lunch+break: cuts ["break-morning","lunch"], header genérico + pieza combinada con ambos y "excluidos").
+
+### Reglas de negocio
+
+- **Break ≠ almuerzo en etiquetas**: el motivo viene del splitter (lunch 12:55–14:05 vs break 11:00–11:15/16:00–16:15 exactos); la UI nunca dice "almuerzo" cuando el corte fue un break.
+- **Solo etiqueta, nunca conteo**: `cuts` no suma ni resta (seconds/net/totales/justificaciones intactos); una sola ventana = etiqueta específica, varias = genérica "corta en pausa (almuerzo/break)" + pieza combinada en plural.
+- **Ventanas SIN cambios** (12:55–14:05 + 11:00–11:15/16:00–16:15).
+
+---
+
+## Feature: rotacion-crossover-iniciativa (2026-09-14)
+
+**Qué resuelve**: reporte usuario (autoritativo): el paso de tarea a tarea no se veía — si una persona estaba en una iniciativa Supabase, pasaba a otra y volvía, ni la UI ni los cálculos lo decían. Tampoco el crossover planilla↔Supabase.
+
+**Qué se implementó** (solo etiqueta, conteo intacto — severidad rojo/ámbar y totales sin cambios):
+1. **`lib/domain/seguimiento.ts`**: `NetGapInput` gana `source?` + `initiativeName?`; `NetGap`/`DayTimelineGap` ganan `transition` (`GapTransition`: fromKey/toKey + from/toInitiative + from/toSource + isRotation + crossSource) con atajos `fromInitiative/toInitiative/isRotation/crossSource` en el gap. `buildNetGaps` la puebla en cada gap inter con covered (historial de keys de trabajo del día: destino ya visto = rotación A→B→A; fuente distinta por `source` o namespace `sheets:*` = crossover). Helpers `gapSourceOfKey`/`gapSourceLabel`/`gapRotationLabel` ("Rotación: X → Y" + " · vuelve a X")/`gapCrossSourceLabel` ("Planilla → Supabase" o viceversa). `buildDayTimeline` (todo Supabase + nombres para el tooltip) y `buildUnifiedDayTimeline` (cross real, `coveringSource` "cross" intacto) la propagan. `coveredBySwitch`/cobertura y `counted`/`totalSeconds`/`netSeconds` intactos (la transición es informativa; solo la unificada excluye cubiertos por su regla vigente).
+2. **`components/feature/seguimiento/member-timeline.tsx`**: tooltip del gap cubierto = rotación + cruce + horarios (`HH:MM → HH:MM · N min`); cards suman "X → Y" + badge "vuelve a X" + badge "Planilla → Supabase". Badges En tarea/Entre tareas + severidad intactos.
+3. **`components/feature/seguimiento/member-dialog.tsx`**: `TaskView` gana `gapAfterFrom/To/IsRotation/CrossSource` + etiquetas listas (`gapAfterRotationLabel/gapAfterCrossLabel`, computadas en orden cronológico con TODAS antes del filtro ≥10); la línea del gapAfter las pinta como badges con title "Rotación de iniciativa a …".
+4. **`lib/services/baches-overview.ts` (`BacheItem`) + `lib/actions/pm-dashboard-core.ts` (`BacheWindow`)**: ganan `fromInitiative/toInitiative/isRotation/crossSource` (passthrough del `transition` canónico, totales intactos); **`components/feature/baches/baches-view.tsx` + `components/feature/pm-dashboard/detail-dialogs.tsx`**: badge "Rotación: X → Y · vuelve a X" + "Planilla ↔ Supabase" cuando vienen definidos.
+5. **Tests**: `tests/baches-canonical.test.ts` suma bloque rotación (A→B→A Supabase, cambio A→B, crossover planilla→Supabase→planilla en unificada con `coveringSource` cross, timeline con switches con retorno, diálogo gapAfter con vuelve; asserts de etiquetas + totales idénticos con/sin keys).
+
+### Reglas de negocio
+
+- **Solo etiqueta, nunca conteo**: la transición no suma ni resta (los cubiertos siguen la regla vigente: visual en simple, excluidos en unificada); la severidad no cambia.
+- **Rotación = destino ya visto en el día** (cualquier anterior, no solo la inmediata); **crossover = cambio de fuente** (planilla `sheets:*` ↔ Supabase `supabase:<id>`, por `source` explícito o namespace).
+- **Overview/PM por iniciativa**: `buildSupabaseBaches`/`getSupabaseBacheWindows` agrupan por (día, schema), así sus gaps intra-grupo nunca rotan — el passthrough queda cableado y la rotación vive en timeline/unificada + diálogo (mismo día, todas las iniciativas).
+
+---
+
+## Feature: origen-visible-en-tarea-vs-entre-tareas (2026-09-14)
+
+**Qué resuelve**: reporte supervisor (autoritativo): en los baches Supabase no se distinguía si el bache era con tarea abierta (intra, self net>=10min) o espera hasta la próxima (inter, gap net>=10min).
+
+**Qué se implementó** (solo etiqueta, conteo intacto — severidad rojo/ámbar sin cambios):
+1. **`lib/domain/baches.ts`**: `BacheOrigin` ("en-tarea"|"entre-tareas") + `BACHE_ORIGIN_LABEL/TIP` + `bacheOriginOfKind(self=>en-tarea, gap=>entre-tareas)` (fuente única de copy/tooltips).
+2. **`lib/services/baches-overview.ts` (`BacheItem.kind?`) + `lib/actions/pm-dashboard-core.ts` (`BacheWindow.kind?`)**: solo Supabase lo setea (viene de `buildNetGaps` kind); planilla queda undefined (su `buildGapDetails`/`computeBacheWindows` no taggea intra vs inter).
+3. **`components/feature/seguimiento/member-dialog.tsx` (`TaskView.isIntraTask`)**: la fila ES self (siempre true, en-tarea); el gap posterior es siempre inter (entre-tareas). Timeline ya traía `DayTimelineGap.kind`.
+4. **UI**: badge "En tarea" (title "En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo/breaks)") vs "Entre tareas" (title "Entre tareas: espera hasta la próxima ≥10min") en diálogo (fila + gapAfter), timeline cards/tooltips (barras self-piezas dicen "En tarea"), baches-view y PM dialogs (solo cuando kind definido). Las piezas heredan la etiqueta del padre.
+5. **Tests**: `tests/baches-canonical.test.ts` suma bloque origen (631220f9 self=>en-tarea + gapAfter 21=>entre-tareas; corte con piezas conserva kind self; paridad supervisor/PM exponen kind).
+
+### Reglas de negocio
+
+- **Solo etiqueta, nunca color**: la severidad (rojo/ámbar) no cambia; la diferencia es el badge neutro + tooltip.
+- **Supabase-only**: planilla no expone origen en estas vistas (su intra ≥15min se mergea sin tag en `buildGapDetails`); no se miente con default — sin kind no hay badge.
+- **Piezas conservan etiqueta**: el self con cruce sigue siendo UNA entrada en-tarea; los cortes son solo pintado.
+
+---
+
+## Fix: cortes-ui-anti-sesgo-almuerzo (2026-09-14)
+
+**Qué resuelve**: reporte usuario (autoritativo): la línea roja del timeline iba continua 10:43→14:01 y sesgaba como si consumiera el almuerzo. Causa: el self-bache viaja colapsado (from/to = bounds wall, seconds = net) y el render pintaba UNA barra wall continua por encima del gris de almuerzo/break. Mismo sesgo en listas que mostraban el rango wall continuo (supervisor/PM).
+
+**Qué se implementó** (solo RENDER, conteo intacto — ventanas 12:55–14:05 + 11:00–11:15/16:00–16:15 y matemática sin cambios):
+1. **`lib/domain/seguimiento.ts`**: `NetGap` + `DayTimelineGap` ganan `pieces?` (copia del split lunch/breaks, solo self con cruce; gap ya viaja partido). `pushSelf` la adjunta; `buildDayTimeline`/`buildUnifiedDayTimeline` la propagan en ISO. `counted`/`totalSeconds`/`netSeconds` intactos (una sola entrada).
+2. **`components/feature/seguimiento/member-timeline.tsx`**: el self con cruce pinta UNA barra POR PIEZA neta (severidad por pieza vía `getDayTimelineSeverity`, tooltip "neto, almuerzo excluido", `gapKey` compartido para hover sync) + gris lunch/break en el medio; la card única suma nota "corta en almuerzo" + subfilas por tramo.
+3. **`lib/services/baches-overview.ts` + `lib/actions/pm-dashboard-core.ts`**: `BacheItem`/`BacheWindow` ganan `pieces?` (solo self Supabase con cruce); `buildSupabaseBaches`/`getSupabaseBacheWindows` las pueblan sin tocar totales.
+4. **`components/feature/baches/baches-view.tsx` + `components/feature/pm-dashboard/detail-dialogs.tsx`**: filas con `pieces` muestran badge "corta en almuerzo" + subfilas por tramo ("neto, almuerzo excluido").
+5. **Tests**: `tests/baches-canonical.test.ts` suma bloque cortes (pieces sin cambiar counted; timeline 7f2e729c 2+ cortes + gris, ningún rojo cruza 12:55–14:05 ni breaks, severidad por pieza; cruce completo 3 cortes pre/post almuerzo).
+
+### Reglas de negocio
+
+- **Nunca una barra roja continua cruzando 12:55–14:05 ni breaks**: el rojo se parte en piezas netas con el gris en el medio; el tooltip de cada corte dice "neto, almuerzo excluido".
+- **Una entrada contada, N barras pintadas**: el corte es solo visual (cards/filas únicas + "corta en almuerzo"); totales, conteos y justificaciones no cambian.
+
+---
+
+## Fix: almuerzo-prioritario-ui (2026-09-14)
+
+**Qué resuelve**: caso 7f2e729c 10:43→14:01 (wall 198 min) se mostraba como "1 h 56 min (bache)" sin dejar claro que el almuerzo no cuenta. Regla usuaria (autoritaria): el almuerzo es prioritario — se avisa y NUNCA cuenta como bache.
+
+**Qué se implementó**:
+1. **`lib/domain/seguimiento.ts`**: nuevo `getLunchOverlapSeconds(startMs, endMs)` (misma fórmula que `splitGapByWindows`, guard medianoche ART, 0 en inválidos); `netTaskSeconds` documenta prioridad (lunch computado PRIMERO y restado ANTES del piso 600 s). Sin doble-conteo con breaks (ventanas disjuntas + walk por complemento). Constantes lunch 12:55–14:05 + breaks 11:00–11:15/16:00–16:15 SIN cambios.
+2. **`components/feature/seguimiento/member-dialog.tsx`**: `TaskView` gana `lunchExcludedSeconds` + `gapAfterLunchExcludedSeconds` (vía helper); header suma "El almuerzo 12:55–14:05 nunca cuenta como bache"; fila self con lunch>0 muestra "Excluye almuerzo 12:55–14:05 (X no contados)"; gapAfter con lunch>0 suma "· pausa neta, almuerzo excluido". Filtro net>=10 intacto.
+3. **`components/feature/seguimiento/member-timeline.tsx`**: tooltip lunch "Almuerzo (no cuenta como bache) · X" + `title`/`aria-label`/`role="img"` en el tramo gris. Colores intactos.
+4. **Tests**: `tests/baches-canonical.test.ts` suma bloque 7f2e729c (wall 198 − lunch 66 − break 15 = net 117 self; helper 66 min ±60 s; invariante wall = net+lunch+break; diálogo expone lunchExcluded + gapAfter lunch 70 min).
+
+### Reglas de negocio
+
+- **Almuerzo prioritario**: se resta PRIMERO del wall (self y gaps) antes del umbral; lo totalmente dentro del almuerzo da net 0 (no es bache ni se lista).
+- **UI lo dice**: el diálogo siempre aclara que el almuerzo nunca es bache + minutos exactos excluidos por fila; la timeline lo dice en tooltip/título/aria.
+- **Ventanas SIN cambios** (12:55–14:05 + 11:00–11:15/16:00–16:15).
+
+---
+
+## Feature: tarea-y-espera (2026-09-14)
+
+**Qué resuelve**: la regla anterior solo contaba la espera entre tareas (el intra era un caso borde para spans que cruzaban lunch/break). Regla del usuario (verbatim, autoritativa): si una tarea misma dura +10 min ya es bache, y si luego tarda +10 min en pasar a otra también. Ejemplo: Agustín 631220f9 36 min + espera 21 → 57 min de bache (36 self + 21 gap).
+
+**Qué se implementó**:
+1. **`lib/domain/seguimiento.ts`**: `buildNetGaps` emite DOS clases (`NetGap.kind`): `self` (cada tarea no-idle no-sheets con net >=600 vía `splitGapByWindows`, single entry colapsada from/to = bounds, seconds = net) + `gap` (inter waterfill + interiores idle/intra). `netTaskSeconds`/`isSelfBache` exportados; `selfThresholdSeconds` default 600 (no sigue al threshold 0 del render). El self subsume al intra (sin doble-vía self+piezas). `DayTimelineInterval` gana `isBache/isIdle/netSeconds`; `workSeconds` excluye ambos (el verde es solo trabajo real <10 min net). `aggregateMemberDeliveries` usa `buildNetGaps` counted (self+gap >=600).
+2. **`components/feature/seguimiento/member-timeline.tsx`**: bloques verdes solo de `!isBache && !isIdle` (merge <2 min solo entre trabajo real); los self se ven como gaps ámbar/rojo por severidad del net (decisión documentada: bache no es verde).
+3. **`components/feature/seguimiento/member-dialog.tsx`**: `toTaskViews` filtra por NET >=600 (cada fila ES bache), `durationSeconds` = net, `gapAfterSeconds` = solo inter (sin own); fila "X min (bache)" + "bache de Y hasta la siguiente" si Y>=10; header "Tareas-bache del día (≥10 min; tarea y espera cuentan)".
+4. **Tests**: `baches-canonical` 25 (36+21, breaks excluidos en ambos, sin doble-conteo, b848fdd8 sigue idle 2-split, paridad supervisor/PM/diálogo); fixtures vecinas con tareas de 10 min ajustadas a cortas o a totales con self (breaks, overview, justified-net, timeline, range).
+
+### Reglas de negocio
+
+- **Tarea >=10 min net ES bache + espera >=10 min net ES bache** (breaks/lunch excluidos de ambos vía splitter; ventanas 12:55–14:05 + 11:00–11:15/16:00–16:15 SIN cambios).
+- **Idle intacto**: b848fdd8 sigue lunch-split en 2 gaps (no self); sheets intacto (`sheets:*` no emite self, su intra lo owns `buildGapDetails`).
+- **Neto = total − justificadas** (self se justifica por bounds de la tarea); raw preserva self (>=600) + tramos gaps (micros incluidos para el render).
+
+### Pendientes conocidos
+
+- El self-bache no se resta del wall de la tarea en el label inicio→fin (se muestra el wall con el net como "(bache)"); Sheets no cuenta self (solo Supabase/canónico).
+
+---
+
+## Fix: dialogo-10min-intra-inter (2026-09-14)
+
+**Qué resuelve**: el click del diálogo listaba todas las tareas (sin piso) con copy confuso ("bache ≥10min" sobre la lista), y el canónico solo emitía interior intra para idle-spans ≥60 min full-lunch (una tarea larga anómala cruzando break/lunch fuera de ese caso no contaba su interior).
+
+**Qué se implementó**:
+1. **`components/feature/seguimiento/member-dialog.tsx`**: `toTaskViews` filtra `durationSeconds >= BACHE_MIN_SECONDS` (600) DESPUÉS de computar el gapAfter sobre TODAS (preservado canónico, no recomputado sobre el subset — el trabajo corto oculto no infla el gap); header "Tareas del día (≥10 min, ordenadas por duración; badge = bache canónico ≥10 min)".
+2. **`lib/domain/seguimiento.ts`**: nuevo `shouldEmitIntraGap` (no-idle + duración ≥600 + aislado sin overlap + no-sheets + cruce lunch/break con piezas) usado por `buildNetGaps` y el diálogo; `isIdleSpan` (≥60 min full-lunch) intacto para la reclasificación trabajo-vs-idle.
+3. **`tests/baches-canonical.test.ts`** (20: 13 previos + 7 nuevos): filtro ≥10 min con gapAfter canónico, intra 12 min cruzando break, inter intacto, Agustín b848fdd8 sigue idle, sin fantasma own-duration, solapados sin duplicar, intra en diálogo.
+
+### Reglas de negocio
+
+- **Click = solo ≥10 min**; el gapAfter visible es el canónico neto (own intra + inter waterfill, piezas ≥600), nunca la propia duración.
+- **Intra Supabase a 10 min**: span largo anómalo (la típica dura 1-4 min) aislado que cruza lunch/break emite su interior split; sigue contando como trabajo (doble-conteo parcial consciente, igual que el intra Sheets aditivo) — solo los idle-spans se excluyen de `workSeconds`.
+- **Planilla intacta**: ventanas `sheets:*` no emiten intra canónico (su intra lo owns `buildGapDetails`, 15 min); tareas cortas (<10 min) que pisan breaks/lunch siguen siendo trabajo normal.
+- **Ventanas lunch/break sin cambios** (12:55–14:05 + 11:00–11:15/16:00–16:15).
+
+### Pendientes conocidos
+
+- El intra canónico Supabase es aditivo (trabajo + bache) por diseño anomalía-flag, igual que el intra Sheets; una futura reestimación podría restar el interior del trabajo.
+
+---
+
+## Feature: baches-unificados (2026-09-14)
+
+**Qué resuelve**: Sheets + Supabase contaban distinto (5 vs 10 min, builders divergentes) y el tiling `[submitted_at−duration, submitted_at]` con gap 0 pintaba falso-verde (caso Agustín 2026-09-14 bloque b848fdd8 12:19:44→14:48:30 ART cubriendo el almuerzo). El diálogo tenía off-by-one (`gapAfter=nextStart−prevCursor`) + filtro 5 min.
+
+**Qué se implementó**:
+1. **`lib/domain/seguimiento.ts`** (fuente única): export `splitGapByWindows` (lunch 12:55–14:05 + breaks 11:00–11:15/16:00–16:15, guard medianoche) + `buildNetGaps(sorted, {thresholdSeconds=600, justifiedKeys, date})` → `{raw, counted, totalSeconds, netSeconds}` (threshold filtra totals/display, raw intacto; net = total − justificadas) + `isIdleSpan` fijo (≥60 min cubriendo lunch completo sin heartbeat interior). `buildDayTimeline`/`buildUnifiedDayTimeline` delegan (raw para render; unificada excluye `coveredBySwitch` de totales; trabajo excluye idle).
+2. **`lib/domain/baches.ts`**: piso único `BACHE_MIN_SECONDS=600`, parámetro canónico `thresholdSeconds`.
+3. **`lib/services/task-sheets.ts`**: `effectiveGapSeconds`/`gapBetweenRows` shims sobre el splitter canónico (busy como aditivo); `buildGapDetails` conserva lote + intra ≥15 min + dedupe.
+4. **`lib/services/baches-overview.ts`**: Supabase delega a `buildNetGaps` (persona vía `preloadRpcMatches` compartido); planilla vía `buildGapDetails` canónico.
+5. **`lib/actions/pm-dashboard-core.ts`**: `computeBacheWindows` (piso 10 min) + `getSupabaseBacheWindows` delegan a canónico; PM read-only (`canJustify=false` sin supervisor).
+6. **`components/feature/seguimiento/member-dialog.tsx`**: `toTaskViews` delega a canónico (`splitGapByWindows` + `isIdleSpan` + piso 10 min, idle-interior + inter-gap waterfill); sin filtro 5 min.
+7. **`tests/baches-canonical.test.ts`** (13): splitter, idle b848fdd8, threshold raw-preserve (6+12→12), justified net (50−20=30), intra sin doble-conteo, Sheets vs Supabase, timeline net == supervisor/PM/PM-diálogo.
+
+### Reglas de negocio
+
+- **Un bache = ≥10 min** (`thresholdSeconds` 600) en todas las vistas; el raw (<10 min) se preserva pero no ordena/totaliza.
+- **Idle-span ≥60 min cubriendo 12:55–14:05 sin heartbeat no es trabajo**: su interior lunch-split es bache neto (green% baja como correctness fix, no como regresión).
+- **Neto = total − justificadas** (clamp ≥0); solo `active` descuenta.
+- **Covered-by-switch** (cambio de iniciativa) excluye de totales solo en unificada; en simple es flag visual.
+
+### Pendientes conocidos
+
+- Shims por vista se mantienen hasta migrar 14× `buildDayTimeline` callers + `scripts/backfill-gap-windows.ts`; luego borrar.
+- Intra ≥15 min sigue aditivo (no se reestima contra idle más allá del dedupe por disjunción).
+
+---
+
 ## Feature: breaks-oficiales (2026-09-14)
 
 **Qué resuelve**: la jornada tiene dos breaks oficiales además del almuerzo — **11:00–11:15** y **16:00–16:15 ART** — y hasta ahora ese tiempo se contaba como bache igual que cualquier hueco. Un break tomado dentro de la jornada inflaba el bache y la cuenta de inactividad.
@@ -467,6 +637,55 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 - `half_day` se deriva de `entries[].starts_at/ends_at` si algún día los trae (morning/afternoon); el fixture actual los trae null → siempre NULL hasta que PeopleForce los emita.
 - `CRON_SECRET` no está en `.env.local` (el usuario lo setea; la ruta 401 fail-closed).
+
+---
+
+## Fix: justificacion-wall-vs-net (2026-09-14)
+
+**Qué resuelve**: dual accounting wall-vs-net. Fila prod 6f20a902 (M6/Juana/2026-09-14 11:02→11:44, minutes=41 wall, active) vs ventana neta 1757s = 29' tras el break 11:00–11:15 (overlap 731s). La card hacía splitJustified(total 61 = 3673s, SUM 41) => 41+20; el detalle mostraba nets por ventana 29 (1757s) + 32 (1916s) = 61. Sin meetings, key match OK, causa = minutos wall restados de un total neto.
+
+**Qué se implementó** (código + validación solamente; prod data/tracker.db NUNCA escrito en esta tarea):
+1. **`lib/domain/baches.ts`** (fuente única, client-safe): `LUNCH_GRACE_START/END_SEC` + `parseHMToSecondsOfDay`/`netSecondsOfWindowHM` (raw − lunch 12:55–14:05 − breaks 11:00–11:15/16:00–16:15, misma matemática que el splitter, sin meetings) + `netMinutesOfWindowHM` + `clampedJustificationSeconds` (min(wall*60, net)) + `clampJustificationMinutesToNet`.
+2. **`lib/services/pm-dashboard.ts`**: el agregado del split pasa de SUM wall (minutos) a SUM de aportes por ventana min(wall*60, net) en segundos (O(1) queries, sin recomputar filas; solo matemática pura por justificación). `splitJustified`/leaders/topBaches/KPI consumen segundos/60 con el mismo tope al total crudo. Totales intactos (61); el split pasa a 29+32 == detalle.
+3. **Create-time**: `lib/db/repos/gap-justifications.ts#createJustification` clampeea en escritura a round(net/60) (rechaza neto 0 con error en español); `components/feature/pm-dashboard/detail-dialogs.tsx` muestra hint en el form ("La ventana neta es 29' (sin almuerzo/breaks) — se registra 29'"). El diálogo ya autofilleaba `window.minutes` (neto); el server cubre APIs viejas/manuales.
+4. **Stale rows**: NO se actualiza prod. `scripts/detect-stale-justifications.ts` (solo lectura, sin mutate) lista activas con `minutes*60 != neto de su ventana` para corrida del maintainer sobre copia temp (ejemplo Juana 41→29 en el log). Backfill = UPDATE manual explícito fuera de esta tarea.
+5. **Tests**: `tests/baches-justified-clamp.test.ts` (fixture Juana: daily 3673 + stale wall 41 + 3 rows => card 29+32 == detalle `getBacheWindowsCore` 29+32 + KPI/insight; `buildGapDetails` puro 29+32; create-time 41=>29 y 16=>16). `tests/baches-justified-net.test.ts` ajusta la ventana fully-justified a 11:20→11:50 (30' netos; 11:00→11:30 cruzaría el break y hoy clampeea a 15').
+
+### Reglas de negocio
+
+- **Se registra el neto, no el wall**: crear = min(wall, round(net/60)); leer (card) = SUM min(wall*60, net) por ventana con tope al total crudo. El crudo (`minutes`/totales) queda intacto para display.
+- **Ventanas SIN cambios** (12:55–14:05 + 11:00–11:15/16:00–16:15); los meetings no entran en el aporte puro (el total del día, que sí los incluye, cape la suma como segunda red).
+- **Prod intacto**: filas viejas wall se corrigen en lectura; el backfill es manual y fuera de esta tarea, siempre sobre copia temp.
+
+### Pendientes conocidos
+
+- Filas stale wall siguen con minutes wall en BD (solo se ven netas por el clamp de lectura); el maintainer decide el UPDATE con el script de detección.
+- Si una ventana pisaba una reunión, el neto puro (sin busy) sobrestima el aporte; el tope al total del día lo contiene pero el split por ventana puede quedar 1' alto en ese borde.
+
+---
+
+## Fix: auditoria-baches-3-criticos (2026-09-14)
+
+**Qué resuelve** (orden aprobado, sin commits, prod `data/tracker.db` NUNCA escrito — solo copias bajo `C:/Users/Gonza/AppData/Local/Temp/opencode/`):
+1. **Aliasing `byPersonDay`**: `pm-dashboard.ts` guardaba la referencia al `personAgg` acumulativo y `longBacheDays` contaba global por schema (inflado cuando el acumulado superaba 30' aunque ningún día lo hiciera, y contaminaba a todos los leaders del schema).
+2. **Justificación a minutos en overview**: `baches-overview.ts:534` descontaba la ventana completa por boolean; el PM ya clampeaba por ventana (`min(wall*60, net)`) y el diálogo ya era exacto por ventana (neto vivo).
+3. **Backfill staging**: 6 `done` con `total_gap_seconds>86400` (imposibles) + 482 `done` con `gap_windows_json IS NULL` (congelados) — solo copia staging/temp + comparar PM-vs-diálogo antes/después.
+
+**Qué se implementó**:
+1. **`lib/services/pm-dashboard.ts`**: `byPersonDay.set(key, { seconds: gapsSeconds, days: 1 })` (snapshot por día, copia, nunca referencia) + `longBacheDays` por persona (`key.startsWith(personId|)`). Test `tests/pm-dashboard-supabase-longdays.test.ts` (dos schemas mismo día, leaders distintos: s1/Juan 20+20→0 largas + s1/Ana 40→1 larga + s2/Lucía 10→0; antes daba 3 a todos).
+2. **`lib/services/baches-overview.ts`**: `BacheItem.justifiedSeconds?` = `min(gap.seconds, clampedJustificationSeconds(minutes, windowFrom, windowTo))` en sheets + Supabase (misma matemática del PM); agregación suma aportes (fallback a boolean para viejos) — `justifiedCount`/`netCount` siguen boolean. Diálogo intacto. Test `tests/baches-overview-justified-minutes.test.ts` (25' con 10' parcial → net 15', coherente con PM). `tests/baches-justified-net.test.ts` suma `justifiedSeconds` en los dos `deepEqual` fully-justified (1500/900).
+3. **`scripts/audit-staging-backfill.ts`** (solo staging, rehúsa prod; documenta el comando prod con `forceRecomputeDates` vía `remediate-dup-rows --recompute-only`): ANTES `PM sum=2889567s live sum=1807525s diff=1082042s mismatches=447/482`; UPDATE offline de 482 jornadas (sin fetch Sheets); DESPUÉS `restantes=6` (las 6 imposibles, aún >86400). Resultado en `C:/Users/Gonza/AppData/Local/Temp/opencode/staging-backfill-compare.txt`. Tarea-y-espera, ventanas (12:55–14:05 + 11:00–11:15/16:00–16:15), badges, cortes y rotación intactos (suites canonical/overview/pm-dashboard/justified/breaks en verde; `tsc --noEmit` 0; `eslint` 0 errores).
+
+### Reglas de negocio
+
+- **Snapshot por día, conteo por persona**: `byPersonDay` es neto de ESA jornada; `longBacheDays` (≥30') cuenta solo días propios del leader en SU schema.
+- **Se descuenta el aporte, no la ventana**: overview = SUM `min(wall*60, net ventana)` capeado a `seconds` (igual que PM); el crudo y el badge/contéo no cambian; el diálogo sigue exacto por ventana.
+- **3 parciales bajan el justificado** (sube el neto vs boolean): `09:45→10:41 42 vs 56 (+14' neto)`, `09:22→09:48 25 vs 26 (+1')`, `09:20→10:46 85 vs 86 (+1')` — total +16' neto en overview tras el fix.
+
+### Pendientes conocidos
+
+- **Backfill REAL en prod PENDIENTE EXPLÍCITO — requiere confirmación**: `await syncTaskSheet(taskId, { forceRecomputeDates: [...] })` por las 3 tareas/16 fechas del log staging (ej: `db3d3abc…` 16 fechas, `c5e4f29b…` 8 fechas). NO correr sin aviso; esta tarea solo tocó la copia staging.
+- **6 imposibles restantes son overnight**: `c5e4f29b…` 2026-08-19/21 con `task_sheet_rows.date` ≠ día de sus timestamps (ej: `date=2026-08-19` con starts `2026-08-18 22:39`) + lote duplicado (mismo start, N ends) → `buildGapDetails` agrupa por `date` y cuenta el hueco nocturno (~10h ×5). Requiere fix cross-day (agrupar por día de timestamp + nunca contar overnight, como `computeBacheWindows`) fuera de este orden.
 
 ---
 

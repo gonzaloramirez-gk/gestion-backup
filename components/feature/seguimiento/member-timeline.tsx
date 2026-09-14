@@ -2,14 +2,21 @@
 
 /**
  * Timeline del día por miembro (visual de /seguimiento): barra trabajo
- * (verde) vs baches (severidad muted/ámbar/rojo) con tooltip flotante y cards
- * cronológicas por bache. El almuerzo (ventana 12:55–14:05 ART) y los breaks
- * oficiales (11:00–11:15 / 16:00–16:15 ART) se pintan en GRIS (muted): el
- * almuerzo con tooltip "Almuerzo" y los breaks con "Break" — no son baches,
- * no suman a los totales. Los huecos cubiertos por un cambio de iniciativa
- * (coveredBySwitch, cualquier fuente) se pintan en GRIS neutro con
- * badge/tooltip "Cambio de iniciativa" (+ nombres A→B cuando el builder los
- * trae).
+ * (verde, SOLO trabajo real sub-threshold no-idle no-self) vs baches
+ * (severidad muted/ámbar/rojo, incluye tareas-bache self >=10 min net +
+ * esperas) con tooltip flotante y cards cronológicas por bache. El almuerzo
+ * (ventana 12:55–14:05 ART) y los breaks oficiales (11:00–11:15 / 16:00–16:15
+ * ART) se pintan en GRIS (muted): el almuerzo con tooltip/título
+ * "Almuerzo (no cuenta como bache)" y los
+ * breaks con "Break" — no son baches, no suman a los totales. Los huecos
+ * cubiertos por un cambio de iniciativa (coveredBySwitch, cualquier fuente)
+ * se pintan en GRIS neutro con badge/tooltip "Cambio de iniciativa" (+
+ * nombres A→B cuando el builder los trae).
+ *
+ * Decisión tarea-y-espera 2026-09-14: una tarea con net >=10 min NO es verde
+ * (es bache ámbar/rojo por severidad de su net, vía gaps kind=self del
+ * builder); el verde queda para trabajo real <10 min net. El merge <2 min es
+ * SOLO visual entre trabajos reales (los baches nunca se mergean).
  *
  * Adapta el patrón de `task-sheet-detail.tsx` (header fecha + chip % activo +
  * "Xh Ym libres · N pausas", barra h-6 con segmentos absolutos, tooltip
@@ -26,6 +33,8 @@ import { ClockIcon, TrendingUpIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import type { DayTimeline, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
+import { gapCrossSourceLabel, gapRotationLabel, getDayTimelineSeverity } from "@/lib/domain/seguimiento"
+import { pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches"
 import { formatArgTime, formatDuration, truncateLabel } from "./format"
 
 /** Mismo umbral que task-sheet-detail: trabajos a < 2 min se dibujan juntos. */
@@ -122,6 +131,7 @@ export function MemberTimeline({
     }
 
     const points = timeline.intervals
+      .filter((interval) => interval.isBache !== true && interval.isIdle !== true)
       .map((interval) => ({
         startMs: new Date(interval.startIso).getTime(),
         endMs: new Date(interval.endIso).getTime(),
@@ -131,7 +141,9 @@ export function MemberTimeline({
       .filter((p) => Number.isFinite(p.startMs) && Number.isFinite(p.endMs))
       .sort((a, b) => a.startMs - b.startMs)
 
-    // Bloques de trabajo fusionados (< 2 min) para el dibujo.
+    // Bloques de trabajo REAL fusionados (< 2 min) para el dibujo: solo
+    // sub-threshold no-bache (los baches self van como gaps ámbar/rojo, nunca
+    // se mergean en verde).
     const merged: Array<{ startMs: number; endMs: number; count: number }> = []
     for (const point of points) {
       const last = merged[merged.length - 1]
@@ -159,26 +171,60 @@ export function MemberTimeline({
       })
     }
     for (const gap of timeline.gaps) {
+      const gapKey = `${gap.fromIso}|${gap.toIso}`
+      // Cortes UI anti-sesgo almuerzo (2026-09-14): el self-bache cruza
+      // lunch/breaks con from/to = bounds wall pero seconds = net. Pintar UNA
+      // barra wall continua sesga ("consume" el almuerzo): se pinta UNA barra
+      // POR PIEZA neta (severidad por pieza) + gris lunch/break en el medio
+      // (esos segmentos ya viajan en lunchWindows/breakWindows). Tooltip de
+      // cada corte: "neto, almuerzo excluido". gapKey compartido = hover sync
+      // con la card única (totales/cards intactos, solo el pintado se parte).
+      const selfPieces =
+        gap.kind === "self" && gap.pieces && gap.pieces.length > 1 ? gap.pieces : null
+      if (selfPieces) {
+        for (const piece of selfPieces) {
+          const fromMs = new Date(piece.fromIso).getTime()
+          const toMs = new Date(piece.toIso).getTime()
+          if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) continue
+          const { left, width, center } = place(fromMs, toMs)
+          if (width <= 0.5) continue
+          result.push({
+            left,
+            width,
+            center,
+            tooltip: `${formatArgTime(piece.fromIso)} → ${formatArgTime(piece.toIso)} · ${formatDuration(piece.seconds)} · En tarea · ${pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])}`,
+            kind: "gap",
+            gapKey,
+            severity: getDayTimelineSeverity(piece.seconds),
+            covered: gap.coveredBySwitch === true,
+          })
+        }
+        continue
+      }
       const fromMs = new Date(gap.fromIso).getTime()
       const toMs = new Date(gap.toIso).getTime()
       if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) continue
       const { left, width, center } = place(fromMs, toMs)
       if (width <= 0.5) continue
-      // Cubierto = cambio de iniciativa: tooltip "Cambio de iniciativa" +
-      // nombres A→B cuando el builder los trae (coverFromName/coverToName).
+      // Cubierto = cambio de iniciativa: tooltip "Rotación: X → Y" (+
+      // "vuelve a X" si retorna en el día, + "Planilla → Supabase" si cruza
+      // de fuente) con horarios; los nombres salen de la transición canónica
+      // (from/to) con fallback a coverFrom/To legacy.
+      const rotation = gapRotationLabel(gap)
+      const cross = gapCrossSourceLabel(gap)
       const names =
-        gap.coverFromName || gap.coverToName
-          ? ` · ${gap.coverFromName ?? "?"} → ${gap.coverToName ?? "?"}`
+        gap.fromInitiative || gap.toInitiative || gap.coverFromName || gap.coverToName
+          ? ` · ${gap.fromInitiative ?? gap.coverFromName ?? "?"} → ${gap.toInitiative ?? gap.coverToName ?? "?"}`
           : ""
       result.push({
         left,
         width,
         center,
         tooltip: gap.coveredBySwitch
-          ? `Cambio de iniciativa${names} · ${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)}`
-          : `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)}`,
+          ? `${rotation ?? `Cambio de iniciativa${names}`}${cross ? ` · ${cross}` : ""} · ${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)}`
+          : `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)} · ${gap.kind === "self" ? "En tarea" : "Entre tareas"}`,
         kind: "gap",
-        gapKey: `${gap.fromIso}|${gap.toIso}`,
+        gapKey,
         severity: gap.severity,
         covered: gap.coveredBySwitch === true,
       })
@@ -196,7 +242,7 @@ export function MemberTimeline({
         left,
         width,
         center,
-        tooltip: `Almuerzo · ${formatDuration(lunch.seconds)}`,
+        tooltip: `Almuerzo (no cuenta como bache) · ${formatDuration(lunch.seconds)}`,
         kind: "lunch",
         gapKey: null,
         severity: null,
@@ -338,6 +384,9 @@ export function MemberTimeline({
                   key={`lunch-${i}`}
                   className="absolute inset-y-0"
                   style={{ left: `${s.left}%`, width: `${s.width}%` }}
+                  title={s.tooltip}
+                  aria-label={s.tooltip}
+                  role="img"
                   onMouseEnter={() => setTip({ text: s.tooltip, leftPct: s.center })}
                   onMouseLeave={() => setTip(null)}
                 >
@@ -396,17 +445,21 @@ export function MemberTimeline({
             const meta = covered ? SWITCH_GAP_META : GAP_META[gap.severity]
             const gapKey = `${gap.fromIso}|${gap.toIso}`
             const highlighted = highlightedGap === gapKey
+            // Cortes UI: el self partido en barra mantiene UNA card (totales
+            // intactos) con nota "corta en almuerzo" + subfilas por tramo neto.
+            const cuts = gap.kind === "self" && gap.pieces && gap.pieces.length > 1 ? gap.pieces : null
             return (
               <div
                 key={gapKey}
                 onMouseEnter={() => setHighlightedGap(gapKey)}
                 onMouseLeave={() => setHighlightedGap(null)}
                 className={cn(
-                  "flex items-center gap-3 rounded-lg px-3 py-2 transition-all",
+                  "flex flex-col gap-1 rounded-lg px-3 py-2 transition-all",
                   meta.bg,
                   highlighted && "ring-2 ring-foreground/40",
                 )}
               >
+              <div className="flex items-center gap-3">
                 <ClockIcon className={cn("size-3.5 shrink-0", meta.text)} aria-hidden />
                 <span className="text-sm font-medium tabular-nums text-foreground">
                   {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)}
@@ -417,11 +470,61 @@ export function MemberTimeline({
                 <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", meta.bg, meta.text)}>
                   {meta.label}
                 </span>
-                {covered && (gap.coverFromName || gap.coverToName) ? (
-                  <span className={cn("text-[10px] tabular-nums", meta.text)}>
-                    {gap.coverFromName ?? "?"} → {gap.coverToName ?? "?"}
+                {gap.kind === "self" ? (
+                  <span
+                    title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo/breaks)"
+                    className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                  >
+                    En tarea
+                  </span>
+                ) : gap.kind === "gap" ? (
+                  <span
+                    title="Entre tareas: espera hasta la próxima ≥10min"
+                    className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                  >
+                    Entre tareas
                   </span>
                 ) : null}
+                {covered && (gap.fromInitiative || gap.toInitiative || gap.coverFromName || gap.coverToName) ? (
+                  <span className={cn("text-[10px] tabular-nums", meta.text)}>
+                    {gap.fromInitiative ?? gap.coverFromName ?? "?"} → {gap.toInitiative ?? gap.coverToName ?? "?"}
+                  </span>
+                ) : null}
+                {covered && gap.isRotation === true ? (
+                  <span
+                    title={`Rotación: volvió a ${gap.toInitiative ?? gap.coverToName ?? "la iniciativa anterior"} en el día`}
+                    className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", meta.bg, meta.text)}
+                  >
+                    vuelve a {gap.toInitiative ?? gap.coverToName ?? "?"}
+                  </span>
+                ) : null}
+                {covered && (gap.crossSource === true || gap.coveringSource === "cross") ? (
+                  <span
+                    title="Cambio de fuente: la persona pasó de planilla a Supabase o viceversa"
+                    className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", meta.bg, meta.text)}
+                  >
+                    {gapCrossSourceLabel(gap) ?? "Planilla ↔ Supabase"}
+                  </span>
+                ) : null}
+              </div>
+              {cuts ? (
+                <div className="pl-6">
+                  <p className={cn("text-[11px]", meta.text)}>
+                    {pauseCutHeaderLabel(gap.cuts ?? cuts[0]?.cuts ?? [])} · {pauseCutPieceLabel(cuts[0]?.cuts ?? gap.cuts ?? [])}
+                  </p>
+                  <ul className="mt-0.5 space-y-0.5">
+                    {cuts.map((piece) => (
+                      <li
+                        key={`${piece.fromIso}|${piece.toIso}`}
+                        className="text-[11px] tabular-nums text-muted-foreground"
+                      >
+                        {formatArgTime(piece.fromIso)} → {formatArgTime(piece.toIso)} ·{" "}
+                        {formatDuration(piece.seconds)} · {pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               </div>
             )
           })}

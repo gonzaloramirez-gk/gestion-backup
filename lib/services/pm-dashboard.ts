@@ -26,7 +26,7 @@ import { addDays, eachDateInRange, toArgHour, toArgTime, utcMinutesOfDay } from 
 import { LOCATION_HISTORY_WINDOW, isLocationChange, previousLocations } from "@/lib/domain/location"
 import { normalizeInitiativeName } from "@/lib/domain/seguimiento"
 import { buildDayTimeline } from "@/lib/domain/seguimiento"
-import { BACHE_MIN_SECONDS } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, clampedJustificationSeconds } from "@/lib/domain/baches"
 
 // ---------------------------------------------------------------------------
 // Contratos
@@ -616,25 +616,38 @@ export async function getPmDashboard(
   // la justificación ancla a (task, member|person, fecha, desde, hasta) y sus
   // minutos se restan con tope en el total crudo.
   //
+  // FIX wall-vs-net (2026-09-14): cada justificación aporta
+  // min(wall*60, net de SU ventana) — el net sale de la MISMA matemática del
+  // splitter (lunch/breaks, sin meetings) sin leer filas. Sin esto, una fila
+  // wall (Juana 11:02→11:44 = 41' wall vs 29' net) restaba 41 del total neto
+  // 61 y la card daba 41+20 contra 29+32 del detalle. El agregado es suma de
+  // aportes por ventana; el total crudo queda intacto. Los meetings no entran
+  // en el aporte puro: el total del día (que sí los incluye) cape la suma.
+  //
   // El split alimenta los NETOS que ordenan y totalizan: leaders e insights
   // ordenan por unjustifiedMinutes, los totalMinutes de cada insight y el KPI
   // bachesMinutos son netos. El crudo (`minutes`) queda intacto para el
   // display del split (rojo + azul inline).
-  const justifiedByTaskMemberDay = new Map<string, number>()
-  const justifiedByTaskMember = new Map<string, number>()
-  const justifiedByTaskPersonDay = new Map<string, number>()
-  const justifiedByTaskPerson = new Map<string, number>()
+  const justifiedSecondsByTaskMemberDay = new Map<string, number>()
+  const justifiedSecondsByTaskMember = new Map<string, number>()
+  const justifiedSecondsByTaskPersonDay = new Map<string, number>()
+  const justifiedSecondsByTaskPerson = new Map<string, number>()
   for (const justification of activeJustifications) {
+    const clampedSec = clampedJustificationSeconds(
+      justification.minutes,
+      justification.windowFrom,
+      justification.windowTo,
+    )
     if (justification.personId) {
       const dayKey = `${justification.taskId}|${justification.personId}|${justification.gapDate}`
       const personKey = `${justification.taskId}|${justification.personId}`
-      justifiedByTaskPersonDay.set(dayKey, (justifiedByTaskPersonDay.get(dayKey) ?? 0) + justification.minutes)
-      justifiedByTaskPerson.set(personKey, (justifiedByTaskPerson.get(personKey) ?? 0) + justification.minutes)
+      justifiedSecondsByTaskPersonDay.set(dayKey, (justifiedSecondsByTaskPersonDay.get(dayKey) ?? 0) + clampedSec)
+      justifiedSecondsByTaskPerson.set(personKey, (justifiedSecondsByTaskPerson.get(personKey) ?? 0) + clampedSec)
     } else {
       const dayKey = `${justification.taskId}|${justification.memberId}|${justification.gapDate}`
       const memberKey = `${justification.taskId}|${justification.memberId}`
-      justifiedByTaskMemberDay.set(dayKey, (justifiedByTaskMemberDay.get(dayKey) ?? 0) + justification.minutes)
-      justifiedByTaskMember.set(memberKey, (justifiedByTaskMember.get(memberKey) ?? 0) + justification.minutes)
+      justifiedSecondsByTaskMemberDay.set(dayKey, (justifiedSecondsByTaskMemberDay.get(dayKey) ?? 0) + clampedSec)
+      justifiedSecondsByTaskMember.set(memberKey, (justifiedSecondsByTaskMember.get(memberKey) ?? 0) + clampedSec)
     }
   }
   /** Tope: lo justificado nunca supera el total crudo (los minutos quedan intactos). */
@@ -666,10 +679,11 @@ export async function getPmDashboard(
     if (Number(row.gapSeconds) > 0) {
       const gapSeconds = Number(row.gapSeconds)
       // KPI neto: la misma resta con tope del split, pero en segundos para
-      // no cambiar el redondeo del caso sin justificaciones.
+      // no cambiar el redondeo del caso sin justificaciones. El aporte ya
+      // viene clampeado por ventana (wall-vs-net), solo se topea al total.
       const justifiedSeconds = Math.min(
         gapSeconds,
-        (justifiedByTaskMemberDay.get(`${row.taskId}|${row.memberId}|${row.date}`) ?? 0) * 60,
+        justifiedSecondsByTaskMemberDay.get(`${row.taskId}|${row.memberId}|${row.date}`) ?? 0,
       )
       bachesUnjustifiedSeconds += Math.max(0, gapSeconds - justifiedSeconds)
       baches.push({ date: row.date, taskId: row.taskId, title: row.title, celula: row.celula, gapSeconds: Number(row.gapSeconds) })
@@ -744,7 +758,7 @@ export async function getPmDashboard(
         .filter(([memberId]) => nameByMemberId.has(memberId))
         .map(([memberId, agg]) => {
           const total = Math.round(agg.minutes)
-          const split = splitJustified(total, justifiedByTaskMember.get(`${taskId}|${memberId}`) ?? 0)
+          const split = splitJustified(total, (justifiedSecondsByTaskMember.get(`${taskId}|${memberId}`) ?? 0) / 60)
           return {
             memberId,
             personName: nameByMemberId.get(memberId)!.name,
@@ -819,10 +833,13 @@ export async function getPmDashboard(
       personAgg.seconds += gapsSeconds
       personAgg.days += 1
       schema.byPerson.set(personId, personAgg)
-      schema.byPersonDay.set(`${personId}|${artDay}`, personAgg)
+      // Snapshot por día (copia): byPersonDay guarda el neto de ESA jornada,
+      // nunca la referencia al acumulado (aliasing inflaba longBacheDays cuando
+      // el acumulado superaba el umbral aunque ningún día lo hiciera).
+      schema.byPersonDay.set(`${personId}|${artDay}`, { seconds: gapsSeconds, days: 1 })
       const supaTaskId = `supabase:${schemaId}`
       const supaTotal = Math.round(gapsSeconds / 60)
-      const supaSplit = splitJustified(supaTotal, justifiedByTaskPersonDay.get(`${supaTaskId}|${personId}|${artDay}`) ?? 0)
+      const supaSplit = splitJustified(supaTotal, (justifiedSecondsByTaskPersonDay.get(`${supaTaskId}|${personId}|${artDay}`) ?? 0) / 60)
       supaTopRows.push({
         memberId: "",
         personId,
@@ -841,7 +858,7 @@ export async function getPmDashboard(
     const leaders = [...schema.byPerson.entries()]
       .map(([personId, agg]) => {
         const total = Math.round(agg.seconds / 60)
-        const split = splitJustified(total, justifiedByTaskPerson.get(`${taskId}|${personId}`) ?? 0)
+        const split = splitJustified(total, (justifiedSecondsByTaskPerson.get(`${taskId}|${personId}`) ?? 0) / 60)
         return {
           memberId: "",
           personId,
@@ -850,7 +867,11 @@ export async function getPmDashboard(
           minutes: total,
           ...split,
           bacheDays: agg.days,
-          longBacheDays: [...schema.byPersonDay.values()].filter((a) => a.seconds >= LONG_BACHE_MINUTES * 60).length,
+          // Por persona (clave personId|día): el conteo global por schema
+          // inflaba a todos los leaders con los días largos ajenos.
+          longBacheDays: [...schema.byPersonDay.entries()].filter(
+            ([key, a]) => key.startsWith(`${personId}|`) && a.seconds >= LONG_BACHE_MINUTES * 60,
+          ).length,
         }
       })
       .sort((a, b) => b.unjustifiedMinutes - a.unjustifiedMinutes || b.minutes - a.minutes)
@@ -878,7 +899,7 @@ export async function getPmDashboard(
         const total = Math.round(Number(row.gapSeconds) / 60)
         const split = splitJustified(
           total,
-          justifiedByTaskMemberDay.get(`${row.taskId}|${row.memberId}|${row.date}`) ?? 0,
+          (justifiedSecondsByTaskMemberDay.get(`${row.taskId}|${row.memberId}|${row.date}`) ?? 0) / 60,
         )
         return {
           memberId: row.memberId,

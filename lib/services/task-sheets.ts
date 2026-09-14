@@ -643,6 +643,10 @@ export async function buildBusyIndex(
  * dentro de un break oficial (11:00–11:15 / 16:00–16:15, SIN gracia) y la que
  * cae dentro de una reunión de Google Calendar (`busy`). Devuelve 0 cuando el
  * gap cae entero en almuerzo/break/reuniones (ej: tarea 12:55 → 14:01).
+ *
+ * Shim canónico (baches-unificados 2026-09-14): el split lunch/breaks delega
+ * a `splitGapByWindows` (misma matemática que Supabase/timeline); busy sigue
+ * como input aditivo (no es parte del splitter).
  */
 export function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyInterval[] = []): number {
   const fromSec = secondsOfDay(fromISO)
@@ -650,21 +654,46 @@ export function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyIn
   if (Number.isNaN(fromSec) || Number.isNaN(toSec)) return NaN
   const rawGap = toSec - fromSec
   if (rawGap <= 0) return 0
-  const lunchOverlap = Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC))
-  const breakOverlap = overlapWithBreaksSec(fromSec, toSec)
+  // Wall ART → ms UTC ficticios anclados a la medianoche ART del día (el
+  // splitter evalúa en hora ART; con este anclaje los segundos coinciden con
+  // secondsOfDay y la matemática lunch/break es idéntica).
+  const dateMatch = fromISO.slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  let splitSum: number | null = null
+  if (dateMatch) {
+    const midnightMs = Date.UTC(Number(dateMatch[1]), Number(dateMatch[2]) - 1, Number(dateMatch[3]), 3, 0, 0)
+    // Import diferido para no acoplar el módulo de sync al dominio en el
+    // top-level (mismo patrón que otros shims; la matemática es la canónica).
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { splitGapByWindows } = require("@/lib/domain/seguimiento") as typeof import("@/lib/domain/seguimiento")
+    const { pieces } = splitGapByWindows(midnightMs + fromSec * 1000, midnightMs + toSec * 1000)
+    splitSum = pieces.reduce((s, p) => s + p.seconds, 0)
+  }
+  // splitSum ya excluye lunch+breaks; fallback a la fórmula legacy si la fecha
+  // no parsea (nunca en filas reales "YYYY-MM-DD HH:MM:SS").
+  const base =
+    splitSum ??
+    Math.max(
+      0,
+      rawGap -
+        Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC)) -
+        overlapWithBreaksSec(fromSec, toSec),
+    )
   const meetingOverlap = overlapWithBusy(fromSec, toSec, busy)
-  return Math.max(0, rawGap - lunchOverlap - breakOverlap - meetingOverlap)
+  return Math.max(0, base - meetingOverlap)
 }
 
 /**
  * Gap real entre dos filas consecutivas del MISMO día.
+ *
+ * Shim canónico (baches-unificados): delega a `effectiveGapSeconds` (que a su
+ * vez usa `splitGapByWindows`); solo conserva la regla de lote (mismo start →
+ * finish→finish). Devuelve NaN cuando no se puede calcular; 0 sin tiempo libre.
  *
  * Caso secuencial (M6): curr.start > prev.finish → gap = curr.start − prev.finish.
  * Caso lote (tag_dataset): la web app asigna bloques de 10 tareas con el
  * MISMO Timestamp_Init, así que curr.start <= prev.finish y el tiempo libre
  * real es la diferencia entre los Timestamp_Finish consecutivos (el
  * operador completó prev en prev.finish y completó curr en curr.finish).
- * Devuelve NaN cuando no se puede calcular; 0 cuando no hay tiempo libre.
  */
 export function gapBetweenRows(prevEnd: string, currStart: string, currEnd: string, busy: BusyInterval[] = []): number {
   const fromSec = secondsOfDay(prevEnd)

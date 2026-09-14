@@ -18,7 +18,21 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Badge } from "@/components/ui/badge"
-import { dedupeDeliveries, toInterval, type DayTimeline } from "@/lib/domain/seguimiento"
+import {
+  dedupeDeliveries,
+  gapCrossSourceLabel,
+  gapRotationLabel,
+  gapSourceOfKey,
+  getBreaksOverlapSeconds,
+  getLunchOverlapSeconds,
+  getPauseCutReasons,
+  netTaskSeconds,
+  splitGapByWindows,
+  toInterval,
+  type DayTimeline,
+  type GapTransition,
+} from "@/lib/domain/seguimiento"
+import { BACHE_MIN_SECONDS, pauseCutExclusionNoun, pauseCutGapLabel, type PauseCutReason } from "@/lib/domain/baches"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
 import { getMemberDayDeliveriesAction, getMemberDayTimelineAction } from "@/app/seguimiento/actions"
 import { formatArgTime, formatDuration } from "./format"
@@ -38,11 +52,60 @@ type TaskView = {
   taskId: string
   start: string
   end: string
+  /** Net de la tarea (sin lunch/breaks): la fila ES bache, se muestra con "(bache)". */
   durationSeconds: number
   attempt: number
   reintentos: number
-  /** Bache posterior (segundos, waterfill) hasta la siguiente tarea; 0 si no hay. */
+  /**
+   * Origen visible de la FILA (2026-09-14): true = en-tarea (la fila misma es
+   * self-bache net>=10min con tarea abierta). Siempre true hoy (el filtro
+   * net>=600 solo deja self); el gap posterior es siempre entre-tareas
+   * (inter) — la UI lo pinta con su propio badge "Entre tareas".
+   */
+  isIntraTask: boolean
+  /** Bache posterior INTER (segundos netos, waterfill) hasta la siguiente; 0 si no hay o <10 min. */
   gapAfterSeconds: number
+  /**
+   * Transición de iniciativa del gap posterior (rotación 2026-09-14,
+   * informativa): from/to son nombres display (null = desconocido), isRotation
+   * = la siguiente ya apareció antes en el día (A→B→A), crossSource = cruza
+   * planilla↔Supabase. Solo cuando el hueco va a otra iniciativa conocida.
+   */
+  gapAfterFrom: string | null
+  gapAfterTo: string | null
+  gapAfterIsRotation: boolean
+  gapAfterCrossSource: boolean
+  /** "Rotación: X → Y" (+ " · vuelve a Y") — null sin cambio conocido. */
+  gapAfterRotationLabel: string | null
+  /** "Planilla → Supabase" (o viceversa) — null sin cruce. */
+  gapAfterCrossLabel: string | null
+  /**
+   * Segundos de almuerzo 12:55–14:05 excluidos del net de la tarea
+   * (vía `getLunchOverlapSeconds`, misma fórmula prioritaria que el
+   * splitter). >0 → la fila muestra "Excluye … (X no contados)".
+   */
+  lunchExcludedSeconds: number
+  /**
+   * Segundos de break 11:00–11:15/16:00–16:15 excluidos del net de la tarea
+   * (vía `getBreaksOverlapSeconds`). Se suman al lunch para el "no contados".
+   */
+  breakExcludedSeconds: number
+  /**
+   * Motivos de las pausas que cortan la tarea (fix etiquetas 2026-09-14):
+   * ["lunch"] / ["break-afternoon"] / ["break-morning","lunch"] / [] sin
+   * cruce. La fila etiqueta "Excluye {motivo}" en vez del genérico almuerzo.
+   */
+  pauseCuts: PauseCutReason[]
+  /**
+   * Segundos de almuerzo excluidos del gap posterior (mismo helper sobre
+   * [fin cobertura, inicio siguiente]). >0 → el gap muestra "pausa neta,
+   * {motivo} excluido" (el gapAfterSeconds ya es neto, sin pausas).
+   */
+  gapAfterLunchExcludedSeconds: number
+  /** Segundos de break excluidos del gap posterior. */
+  gapAfterBreakExcludedSeconds: number
+  /** Motivos de las pausas que cortan el gap posterior. */
+  gapAfterPauseCuts: PauseCutReason[]
 }
 
 export function MemberDayDialog({
@@ -116,8 +179,8 @@ export function MemberDayDialog({
       <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{memberName}</DialogTitle>
-          <DialogDescription>
-            Cómo usó el día: trabajo en verde, pausas por severidad — y abajo las tareas más largas, de mayor a menor.
+          <DialogDescription title="Tarea neta ≥10 min o espera neta ≥10 min · almuerzo 12:55–14:05 y breaks 11:00–11:15/16:00–16:15 excluidos">
+            Tarea ≥10′ o espera ≥10′ · sin almuerzo/breaks
           </DialogDescription>
         </DialogHeader>
 
@@ -130,12 +193,15 @@ export function MemberDayDialog({
             {timeline ? <MemberTimeline timeline={timeline} artDate={artDate} /> : null}
             {tasks === null || tasks.length === 0 ? (
               <p className="py-3 text-center text-sm text-muted-foreground">
-                Sin tareas de más de 5 minutos este día.
+                Sin tareas este día.
               </p>
             ) : (
               <div>
-                <p className="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-                  Tareas más largas (más de 5 min)
+                <p
+                  title="Tarea neta ≥10 min o espera neta ≥10 min · almuerzo 12:55–14:05 y breaks 11:00–11:15/16:00–16:15 excluidos"
+                  className="mb-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase"
+                >
+                  Baches del día
                 </p>
                 <ul className="divide-y divide-foreground/5">
                   {tasks.map((task) => (
@@ -150,18 +216,57 @@ export function MemberDayDialog({
                           </p>
                         </div>
                         <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground">
-                          {formatDuration(task.durationSeconds)}
+                          {formatDuration(task.durationSeconds)} (bache)
                         </span>
+                        {task.isIntraTask ? (
+                          <span
+                            title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo/breaks)"
+                            className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                          >
+                            En tarea
+                          </span>
+                        ) : null}
                         {task.reintentos > 0 ? (
                           <Badge variant="outline" className="shrink-0">
                             +{task.reintentos} reintento{task.reintentos === 1 ? "" : "s"}
                           </Badge>
                         ) : null}
                       </div>
-                      {task.gapAfterSeconds > 0 ? (
+                      {task.lunchExcludedSeconds + task.breakExcludedSeconds > 0 ? (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Excluye {pauseCutExclusionNoun(task.pauseCuts)} (
+                          {formatDuration(task.lunchExcludedSeconds + task.breakExcludedSeconds)} no contados)
+                        </p>
+                      ) : null}
+                      {task.gapAfterSeconds >= BACHE_MIN_SECONDS ? (
                         <p className="mt-1 flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300">
                           <ClockIcon className="size-3" aria-hidden />
-                          bache de {formatDuration(task.gapAfterSeconds)} hasta la siguiente tarea
+                          bache de {formatDuration(task.gapAfterSeconds)} hasta la siguiente
+                          <span
+                            title="Entre tareas: espera hasta la próxima ≥10min"
+                            className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                          >
+                            Entre tareas
+                          </span>
+                          {task.gapAfterLunchExcludedSeconds + task.gapAfterBreakExcludedSeconds > 0
+                            ? ` · ${pauseCutGapLabel(task.gapAfterPauseCuts)}`
+                            : null}
+                          {task.gapAfterRotationLabel ? (
+                            <span
+                              title={`Rotación de iniciativa a ${task.gapAfterTo ?? "?"}${task.gapAfterIsRotation ? " (vuelve a la anterior del día)" : ""}`}
+                              className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                            >
+                              {task.gapAfterRotationLabel}
+                            </span>
+                          ) : null}
+                          {task.gapAfterCrossLabel ? (
+                            <span
+                              title="Cambio de fuente: la persona pasó de planilla a Supabase o viceversa"
+                              className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                            >
+                              {task.gapAfterCrossLabel}
+                            </span>
+                          ) : null}
                         </p>
                       ) : null}
                     </li>
@@ -178,14 +283,23 @@ export function MemberDayDialog({
 
 /**
  * Agrupa intentos por tarea (gana el mayor, como el ranking), deriva
- * horarios, y devuelve SOLO las tareas de más de 5 minutos, ordenadas de
- * mayor a menor duración (el foco del drill-down: ver en qué se fue el
- * tiempo). El bache posterior se calcula sobre el orden CRONOLÓGICO real
- * antes de filtrar/reordenar, así "hasta la siguiente tarea" no miente.
+ * horarios y devuelve SOLO las tareas-bache (net >=10 min, tarea-y-espera
+ * 2026-09-14) ordenadas de mayor a menor net. Cada fila ES un bache por
+ * definición (su net sin lunch/breaks); `durationSeconds` es el NET (bache),
+ * no el wall crudo (start/end siguen siendo wall para el horario). El bache
+ * posterior (`gapAfterSeconds`) es SOLO el inter hasta la siguiente (waterfill
+ * + splitGapByWindows + piso 10 min por tramo, misma matemática que
+ * `buildNetGaps` counted): se calcula sobre el orden CRONOLÓGICO real con
+ * TODAS las tareas ANTES de filtrar/reordenar, así "hasta la siguiente" no
+ * miente. El own-interior NO se suma al gapAfter (colapsa en la propia fila:
+ * sin doble-vía self+intra). Filtrar después evita inflar el gap con el
+ * trabajo corto oculto.
+ * Transición (rotación 2026-09-14, informativa): cuando el hueco va a otra
+ * iniciativa conocida (schema_id distinto), la fila expone gapAfterFrom/To +
+ * isRotation (el destino ya apareció antes en el día) + crossSource
+ * (planilla↔Supabase por namespace) con sus etiquetas listas para la UI.
  */
-const MIN_TASK_SECONDS = 5 * 60
-
-function toTaskViews(rows: InitiativeDeliveryRow[]): TaskView[] {
+export function toTaskViews(rows: InitiativeDeliveryRow[]): TaskView[] {
   const adapted = rows.map((row) => ({
     task_id: row.task_id,
     submitted_at: row.submitted_at,
@@ -198,43 +312,148 @@ function toTaskViews(rows: InitiativeDeliveryRow[]): TaskView[] {
   for (const item of adapted) {
     attemptsByTask.set(item.task_id, (attemptsByTask.get(item.task_id) ?? 0) + 1)
   }
-  const views: Array<Omit<TaskView, "gapAfterSeconds"> & { startMs: number }> = []
+  const views: Array<Omit<TaskView, "gapAfterSeconds" | "gapAfterLunchExcludedSeconds" | "gapAfterBreakExcludedSeconds" | "gapAfterPauseCuts" | "gapAfterFrom" | "gapAfterTo" | "gapAfterIsRotation" | "gapAfterCrossSource" | "gapAfterRotationLabel" | "gapAfterCrossLabel"> & { startMs: number; endMs: number; netSeconds: number; schemaId: string | null; initiativeName: string | null }> = []
   for (const item of unique) {
     const interval = toInterval(item.submitted_at, item.duration_seconds)
     if (!interval) continue
+    const net = netTaskSeconds(interval.startMs, interval.endMs)
     views.push({
       key: item.task_id,
       taskId: item.task_id,
       startMs: interval.startMs,
+      endMs: interval.endMs,
+      netSeconds: net,
       start: formatArgTime(new Date(interval.startMs).toISOString()),
       end: formatArgTime(item.submitted_at),
-      durationSeconds: item.duration_seconds,
+      durationSeconds: net,
       attempt: item.attempt_number,
       reintentos: (attemptsByTask.get(item.task_id) ?? 1) - 1,
+      // La fila ES self-bache (en-tarea): tarea abierta net>=10min.
+      isIntraTask: true,
+      // Transición: la iniciativa productora (schema_id crudo + nombre del
+      // JOIN; null = legacy sin traza — nunca emite rotación).
+      schemaId: (item.row as { schema_id?: string | null }).schema_id ?? null,
+      initiativeName: (item.row as { initiative_name?: string | null }).initiative_name ?? null,
+      // Pausas excluidas del net (misma fórmula que el splitter; la fila
+      // muestra "Excluye {motivo}…" si >0, con motivo fix etiquetas).
+      lunchExcludedSeconds: getLunchOverlapSeconds(interval.startMs, interval.endMs),
+      breakExcludedSeconds: getBreaksOverlapSeconds(interval.startMs, interval.endMs),
+      pauseCuts: getPauseCutReasons(interval.startMs, interval.endMs),
     })
   }
   // Orden cronológico por ms (los labels "HH:MM" ya vienen cero-padeados,
   // pero comparar strings acopla el orden al formato).
   views.sort((a, b) => a.startMs - b.startMs)
-  // Bache posterior por tarea con waterfill (misma semántica que
-  // buildDayTimeline/sumGaps): cursor = máximo fin visto; el bache de la
-  // tarea i se mide contra el inicio de la i+1. La última tarea no tiene
-  // bache posterior (y antes de la primera no hay nada contra qué medir).
-  const withGaps: Array<TaskView & { startMs: number }> = []
-  let cursor = -1 // sin fin visto aún
-  for (let i = 0; i < views.length; i++) {
-    const view = views[i]
-    const nextStart = i < views.length - 1 ? views[i + 1].startMs : Number.POSITIVE_INFINITY
-    const gapAfterSeconds = cursor < 0 || !Number.isFinite(nextStart) ? 0 : Math.max(0, (nextStart - cursor) / 1000)
-    withGaps.push({ ...view, gapAfterSeconds })
-    cursor = Math.max(cursor, view.startMs + view.durationSeconds * 1000)
+  // Gap posterior INTER solamente (tarea-y-espera): desde la cobertura
+  // extendida (waterfill: máximo fin visto, incluye baches para no duplicar)
+  // hasta la siguiente. Cada tramo >=10 min suma (igual que counted).
+  const gapAfters = new Array<number>(views.length).fill(0)
+  const gapAfterLunch = new Array<number>(views.length).fill(0)
+  const gapAfterBreak = new Array<number>(views.length).fill(0)
+  const gapAfterCuts: PauseCutReason[][] = views.map(() => [])
+  // Transición del gap posterior (rotación 2026-09-14, informativa): se
+  // resuelve en orden cronológico con TODAS (igual que el gapAfter) — from =
+  // la fila actual, to = la siguiente; isRotation = to ya apareció antes en
+  // el día (historial de schemas distintos consecutivos).
+  const gapAfterTransitions: Array<Pick<TaskView, "gapAfterFrom" | "gapAfterTo" | "gapAfterIsRotation" | "gapAfterCrossSource" | "gapAfterRotationLabel" | "gapAfterCrossLabel">> =
+    views.map(() => ({
+      gapAfterFrom: null,
+      gapAfterTo: null,
+      gapAfterIsRotation: false,
+      gapAfterCrossSource: false,
+      gapAfterRotationLabel: null,
+      gapAfterCrossLabel: null,
+    }))
+  const seenBefore = (uptoIndex: number, key: string): boolean => {
+    // Esquemas distintos consecutivos vistos ANTES de la fila uptoIndex
+    // (sin incluirla): A→B→A es rotación porque A ya apareció.
+    const distinct: string[] = []
+    for (let k = 0; k < uptoIndex; k++) {
+      const schema = views[k]?.schemaId
+      if (schema !== null && schema !== undefined && distinct[distinct.length - 1] !== schema) {
+        distinct.push(schema)
+      }
+    }
+    return distinct.includes(key)
   }
+  let coverage = Number.NEGATIVE_INFINITY // máximo fin visto (waterfill)
+  for (let i = 0; i < views.length; i++) {
+    const taskEnd = Number.isFinite(coverage) ? Math.max(coverage, views[i].endMs) : views[i].endMs
+    let inter = 0
+    let lunchExcluded = 0
+    let breakExcluded = 0
+    let pauseCuts: PauseCutReason[] = []
+    if (i < views.length - 1) {
+      const nextStart = views[i + 1].startMs
+      if (nextStart > taskEnd) {
+        const { pieces } = splitGapByWindows(taskEnd, nextStart)
+        inter = pieces.filter((p) => p.seconds >= BACHE_MIN_SECONDS).reduce((s, p) => s + p.seconds, 0)
+        // Pausa neta: lunch+break ya están split fuera del gapAfter; se
+        // exponen aparte para el "pausa neta, {motivo} excluido".
+        lunchExcluded = getLunchOverlapSeconds(taskEnd, nextStart)
+        breakExcluded = getBreaksOverlapSeconds(taskEnd, nextStart)
+        pauseCuts = getPauseCutReasons(taskEnd, nextStart)
+        // Cambio de iniciativa A→B en el hueco (solo informativo).
+        const fromKey = views[i].schemaId
+        const toKey = views[i + 1].schemaId
+        if (fromKey !== null && toKey !== null && fromKey !== toKey) {
+          const fromSource = gapSourceOfKey(fromKey)
+          const toSource = gapSourceOfKey(toKey)
+          const transition: GapTransition = {
+            fromKey,
+            toKey,
+            fromInitiative: views[i].initiativeName ?? fromKey,
+            toInitiative: views[i + 1].initiativeName ?? toKey,
+            fromSource,
+            toSource,
+            isRotation: seenBefore(i, toKey),
+            crossSource: fromSource !== null && toSource !== null && fromSource !== toSource,
+          }
+          const slot = gapAfterTransitions[i]
+          if (slot) {
+            slot.gapAfterFrom = transition.fromInitiative
+            slot.gapAfterTo = transition.toInitiative
+            slot.gapAfterIsRotation = transition.isRotation
+            slot.gapAfterCrossSource = transition.crossSource
+            slot.gapAfterRotationLabel = gapRotationLabel({ coveredBySwitch: true, transition })
+            slot.gapAfterCrossLabel = gapCrossSourceLabel({ coveringSource: transition.crossSource ? "cross" : null, transition })
+          }
+        }
+      }
+    }
+    gapAfters[i] = inter
+    gapAfterLunch[i] = lunchExcluded
+    gapAfterBreak[i] = breakExcluded
+    gapAfterCuts[i] = pauseCuts
+    coverage = taskEnd
+  }
+  const withGaps: Array<TaskView & { startMs: number; endMs: number; netSeconds: number; schemaId: string | null; initiativeName: string | null }> = views.map((view, i) => ({
+    ...view,
+    gapAfterSeconds: gapAfters[i] ?? 0,
+    gapAfterLunchExcludedSeconds: gapAfterLunch[i] ?? 0,
+    gapAfterBreakExcludedSeconds: gapAfterBreak[i] ?? 0,
+    gapAfterPauseCuts: gapAfterCuts[i] ?? [],
+    ...(gapAfterTransitions[i] ?? {
+      gapAfterFrom: null,
+      gapAfterTo: null,
+      gapAfterIsRotation: false,
+      gapAfterCrossSource: false,
+      gapAfterRotationLabel: null,
+      gapAfterCrossLabel: null,
+    }),
+  }))
+  // Solo net >=10 min (cada fila ES bache); el gapAfter ya es el canónico
+  // calculado sobre TODAS (preservado, no recomputado sobre el subset).
   return withGaps
-    .filter((view) => view.durationSeconds > MIN_TASK_SECONDS)
+    .filter((view) => view.netSeconds >= BACHE_MIN_SECONDS)
     .sort((a, b) => b.durationSeconds - a.durationSeconds)
     .map((view) => {
-      const { startMs: _omit, ...rest } = view
+      const { startMs: _omit, endMs: _omit2, netSeconds: _omit3, schemaId: _omit4, initiativeName: _omit5, ...rest } = view
       void _omit
+      void _omit2
+      void _omit3
+      void _omit4
+      void _omit5
       return rest
     })
 }

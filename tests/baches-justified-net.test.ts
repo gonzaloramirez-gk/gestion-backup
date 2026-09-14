@@ -2,9 +2,10 @@
  * Justified baches — net pending totals (2026-09-14).
  *
  * An ACTIVE justification discounts a gap from the pending count/time in
- * every view (supervisor + PM overviews, PM dashboard totals/sort/KPI,
- * weekly review) while the gap stays listed as a record marked Justified
- * (with its motive). VOIDED justifications never discount.
+ * every view on main (supervisor + PM overviews, PM dashboard totals/sort/KPI)
+ * while the gap stays listed as a record marked Justified (with its motive).
+ * VOIDED justifications never discount. Weekly-review net coverage lives with
+ * the feature on test/ia-mis-tareas, where lib/services/weekly-review exists.
  *
  * Offline: node:test against temp-file libsql DBs (tests/helpers/db).
  */
@@ -26,7 +27,6 @@ import { insertTask } from "@/lib/db/repos/tasks"
 import { insertSheetRows } from "@/lib/db/repos/task-sheets"
 import { upsertDelivery, upsertInitiative } from "@/lib/db/repos/initiatives"
 import { getPmDashboard } from "@/lib/services/pm-dashboard"
-import { buildWeeklyReview } from "@/lib/services/weekly-review"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
@@ -383,34 +383,5 @@ describe("PM dashboard — totals, ranking and KPI read the net", () => {
     const data = await getPmDashboard({ desde: "2026-09-08", hasta: "2026-09-08", celula: null })
     assert.equal(data.kpis.bachesMinutos, 40)
     assert.equal(data.topBaches.find((entry) => entry.taskId === "task-a")?.unjustifiedMinutes, 40)
-  })
-})
-
-describe("weekly review — baches read the same net helper", () => {
-  it("an actively-justified gap counts zero pending minutes for the user", async () => {
-    await seedUser("u-norte", "norte", "Norte")
-    const memberId = await seedMember("u-norte", "Ana Gomez")
-    const linked = (await listMembersGlobalWithPerson()).find((row) => row.id === memberId)
-    assert.ok(linked?.personId, "member must be linked to a person")
-    const task = await insertTask("u-norte", { title: "Planilla A" })
-    await seedRows(task.id, [
-      { memberId, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
-      { memberId, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
-    ])
-    await createJustification({
-      taskId: task.id,
-      memberId,
-      gapDate: TUESDAY,
-      windowFrom: "09:05",
-      windowTo: "09:30",
-      minutes: 25,
-      motive: "Unscheduled 1:1",
-      authorUserId: "u-norte",
-    })
-
-    const review = await buildWeeklyReview(linked.personId as string, "2026-08-26")
-    assert.deepEqual(review.user.range, { desde: MONDAY, hasta: SUNDAY })
-    assert.deepEqual(review.user.baches, { totalMinutes: 0, count: 0 })
-    assert.equal(review.celulaAvg.avgBacheMin, 0)
   })
 })

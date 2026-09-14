@@ -33,7 +33,7 @@ export const DAILY_GUARDIA_MINUTES = 8 * 60 + 59
 
 const SLACK_API_BASE = "https://slack.com/api"
 const FUN_FACT_HOST = "world-fun-facts-all-languages-support.p.rapidapi.com"
-const FUN_FACT_URL = `https://${FUN_FACT_HOST}/fact.php?lang=es&uuid=df6dae1dba517a24b85a3dccca293eaa`
+const FUN_FACT_URL = `https://${FUN_FACT_HOST}/fact.php?lang=es`
 
 /** Ancla de la rotación: jueves 2026-09-10 = índice hábil 0. */
 export const DAILY_GUARDIA_ANCHOR = "2026-09-10"

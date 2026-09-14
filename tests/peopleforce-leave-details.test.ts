@@ -1,13 +1,13 @@
 /**
- * PeopleForce leave details (migration 059) — suite offline: temp DB
- * (tests/helpers/db.ts) + fixture real congelado.
+ * PeopleForce leave details (migration 059) — offline suite: temp DB
+ * (tests/helpers/db.ts) + frozen real fixture.
  *
- * Cubre: la migración 059 aplica y las columnas nuevas leen/escriben
- * (roundtrip upsert→read con comment/approvals/attachments, UPDATE incluido),
- * normalizeLeaveRequests captura comment/approvals/attachments del shape real
- * del fixture, pfDetail llega al entry del merge con el array de aprobaciones
- * COMPLETO (Pamela incluida — el filtrado es al mostrar), y la regla de
- * oficialidad queda intacta.
+ * Covers: migration 059 applies and the new columns roundtrip
+ * (upsert→read with comment/approvals/attachments, UPDATE included),
+ * normalizeLeaveRequests captures comment/approvals/attachments from the real
+ * fixture shape, pfDetail reaches the merge entry with the COMPLETE approvals
+ * array (Pamela included — filtering happens at display time), and the
+ * per-celula officiality rule holds (Lopez + own celula supervisor).
  */
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -17,7 +17,7 @@ import type { Client } from "@libsql/client"
 
 import { insertMember, listMembers } from "@/lib/db/repos/members"
 import { resetDb, testDb } from "./helpers/db"
-import { buildPeopleForceEntries, isOfficialLeave, normalizeLeaveRequests } from "@/lib/services/peopleforce"
+import { buildPeopleForceEntries, isOfficialLeave, isOfficialLeaveForCelula, normalizeLeaveRequests } from "@/lib/services/peopleforce"
 import { getPeopleForceLeavesByRange, upsertPeopleForceLeaves } from "@/lib/db/repos/peopleforce"
 
 const FIXTURE = JSON.parse(
@@ -146,12 +146,17 @@ describe("normalizeLeaveRequests — captura del detalle real", () => {
     assert.deepEqual(daniela.attachments, [])
   })
 
-  it("regla de oficialidad intacta: item sin ambos internos → official=false", () => {
+  it("officiality rule (per-celula): item without Lopez or without a celula supervisor → official=false; Veronica (Lopez + Celula 6 supervisor) is official for Celula 6 only", () => {
     const normalized = normalizeLeaveRequests(FIXTURE)
     const alirio = normalized.find((leave) => leave.id === "4531867")
     assert.ok(alirio)
     assert.equal(alirio.official, false)
     assert.equal(isOfficialLeave(alirio.approvals), false)
+    const veronica = normalized.find((leave) => leave.id === "4620281")
+    assert.ok(veronica)
+    assert.equal(veronica.official, true)
+    assert.equal(isOfficialLeaveForCelula(veronica.approvals, "Celula 6"), true)
+    assert.equal(isOfficialLeaveForCelula(veronica.approvals, "Celula 5"), false)
   })
 })
 

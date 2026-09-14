@@ -1,26 +1,32 @@
 /**
- * PeopleForce service — sync 1–2x/día de licencias oficiales (clon del patrón
- * holidays, D5) con espejo person-scoped y matching una sola vez al ingestar
- * (D4). Reglas invariantes:
+ * PeopleForce service — sync 1–2x/day of official leaves (holidays-pattern
+ * clone, D5) with person-scoped mirror and one-time matching at ingest (D4).
+ * Invariant rules:
  *
- * - REQ-1 (oficialidad): approvals state "approved" para AMBOS 333408
- *   (Lobello Sofía) Y 333401 (Lopez Sofía); 331174 NUNCA cuenta; cualquier
- *   leave_type. El state propio del leave NO se consulta a propósito: el
- *   estado global queda "pending" mientras Pamela no apruebe, y la regla
- *   LOCKED dice que Pamela no cuenta (decisión del usuario 2026-09-08).
- * - REQ-2 (refresh): day-marker ART en peopleforce_sync_meta; lazy ensure en
- *   lecturas (listAllTimeOff, assignTasks) cierra la carrera matinal.
- * - REQ-3 (ventana): upsert por PF id dentro de today−7d → today+60d; cleanup
- *   de filas que salen de la ventana. NUNCA escribe en time_off.
+ * - REQ-1 (officiality): approvals state "approved" for BOTH 333401
+ *   (Lopez Sofia, fixed for every celula) AND the PF supervisor of the
+ *   employee's OWN celula (PF_CELL_SUPERVISOR_IDS); 331174 NEVER counts; any
+ *   leave_type (including sick leave). The leave's own state is NOT consulted
+ *   on purpose: the global state stays "pending" while Pamela approves, and
+ *   the LOCKED rule says Pamela does not count (user decision 2026-09-08,
+ *   per-celula refinement 2026-09-14).
+ * - REQ-2 (refresh): day-marker ART in peopleforce_sync_meta; lazy ensure on
+ *   reads (listAllTimeOff, assignTasks) closes the morning race.
+ * - REQ-3 (window): upsert by PF id inside today−7d → today+60d; cleanup
+ *   of rows leaving the window. NEVER writes to time_off.
  * - REQ-4 (matching): employee.email → people.google_email (COLLATE NOCASE) →
- *   person → member (getMemberByPersonGlobal, regla de 1 fila); fallback
- *   normalizePersonName → getPersonByCanonical; miss → peopleforce_unmatched y
- *   el sync continúa.
- * - Contrato API del usuario: ÚNICA consulta GET leave_requests con header
- *   X-API-KEY (server-only), ventana starts_on/ends_on. Nada más.
+ *   person → member (getMemberByPersonGlobal, 1-row rule); fallback
+ *   normalizePersonName → getPersonByCanonical; miss → peopleforce_unmatched
+ *   and the sync continues. The cheap pre-filter only requires Lopez approval
+ *   + window overlap, so a leave is NEVER dropped before matching: after the
+ *   match resolves the owner celula (users.celula), the cell-specific check
+ *   decides. Matched but wrong-supervisor → skipped (cleanup removes stale
+ *   rows); unmatched → reported.
+ * - User API contract: SINGLE GET leave_requests query with X-API-KEY header
+ *   (server-only), starts_on/ends_on window, 8s timeout. Nothing else.
  *
- * Fail-open: sin key o con error de fetch → warn + servir stale, nunca lanza
- * a la UI (D5).
+ * Fail-open: no key or fetch error → warn + serve stale, never throws
+ * to the UI (D5).
  */
 import type { StoredMember } from "@/lib/db/repos/members"
 import { getMemberByPersonGlobal, listMembersGlobalWithPerson } from "@/lib/db/repos/members"
@@ -37,12 +43,30 @@ import {
   upsertPeopleForceUnmatched,
   type PeopleForceLeaveInput,
 } from "@/lib/db/repos/peopleforce"
+import { getUserById } from "@/lib/db/repos/users"
 import { normalizePersonName } from "@/lib/domain/person"
 import { addDays, daysFromNow, isISODate, toArgWeekday, todayISO } from "@/lib/domain/date"
 import type { PfLeaveDetail, TimeOffEntry } from "@/lib/domain/timeoff"
 
-export const PF_OFFICIAL_APPROVER_IDS = [333408, 333401] as const
+/** Lopez Sofia — fixed approver for every celula (REQ-1). */
+export const PF_FIXED_APPROVER_ID = 333401
 export const PF_NEVER_COUNTS_APPROVER_ID = 331174
+/**
+ * PF approver id of each celula's supervisor, keyed by owner celula name
+ * (users.celula, see scripts/seed-team-xlsx.ts). A leave is official only
+ * with this supervisor (of the employee's OWN celula) plus Lopez approved.
+ */
+export const PF_CELL_SUPERVISOR_IDS: Record<string, number> = {
+  "Celula 1": 333509, // Antonella Rossi
+  "Celula 2": 333471, // Martin Costa
+  "Celula 3": 333476, // Diego Ortino
+  "Celula 4": 333413, // Iara Aguilar
+  "Celula 5": 709322, // Gonzalo Ramirez
+  "Celula 6": 333408, // Sofia Lobello
+  "Celula 7": 333897, // Eliana Loza
+}
+/** Single-request fetch budget for the daily PeopleForce call. */
+export const PF_FETCH_TIMEOUT_MS = 8_000
 export const PF_SYNC_META_LAST_SYNC = "last_sync"
 export const PF_API_URL = "https://app.peopleforce.io/api/public/v3/leave_requests"
 /** Ventana del sync: today−7d → today+60d (REQ-3). */
@@ -58,16 +82,57 @@ export type PfApproval = { id: number; fullName: string; state: string }
 export type PfAttachment = { filename: string; url: string; expires_at: string }
 
 /**
- * Regla de oficialidad (REQ-1, contrato del usuario 2026-09-08): el leave es
- * oficial si y solo si sus approvals tienen "approved" para 333408 y 333401.
- * 331174 nunca se consulta y el state propio del leave tampoco: un leave con
- * ambos internos approved es oficial aunque su estado global siga "pending"
- * porque Pamela (externa) aún no aprobó. pending/rejected/missing de los
- * internos → no oficial.
+ * Approval helper: the given approver id holds state "approved".
+ * 331174 is never queried here on purpose (it NEVER counts).
+ */
+function isApprovedBy(approvals: Array<Pick<PfApproval, "id" | "state">>, id: number): boolean {
+  return approvals.some((a) => a.id === id && a.state === "approved")
+}
+
+/**
+ * Cheap pre-filter (no celula context yet): Lopez approved. The full
+ * officiality check runs after matching resolves the owner celula, so every
+ * potentially-official leave reaches matching (no silent drop).
+ */
+export function isLopezApproved(approvals: Array<Pick<PfApproval, "id" | "state">>): boolean {
+  return isApprovedBy(approvals, PF_FIXED_APPROVER_ID)
+}
+
+/** PF supervisor id for a celula name (users.celula), or undefined when unknown. */
+export function supervisorIdForCelula(celula: string | null | undefined): number | undefined {
+  if (!celula) return undefined
+  return PF_CELL_SUPERVISOR_IDS[celula]
+}
+
+/**
+ * Cell-specific officiality (REQ-1, user rule 2026-09-14): the leave is
+ * official if and only if its approvals hold "approved" for 333401 (Lopez)
+ * AND for the PF supervisor of the employee's OWN celula. Unknown/null
+ * celula → never official. 331174 is never consulted and the leave's own
+ * state is ignored: a leave with both internal approvals is official even
+ * when its global state is still "pending" because Pamela (external) has
+ * not approved. pending/rejected/missing of either internal approver →
+ * not official.
+ */
+export function isOfficialLeaveForCelula(
+  approvals: Array<Pick<PfApproval, "id" | "state">>,
+  celula: string | null | undefined,
+): boolean {
+  const supervisorId = supervisorIdForCelula(celula)
+  if (supervisorId === undefined) return false
+  return isApprovedBy(approvals, PF_FIXED_APPROVER_ID) && isApprovedBy(approvals, supervisorId)
+}
+
+/**
+ * Legacy context-free wrapper (kept for tests and callers without celula
+ * context): Lopez approved AND any celula supervisor approved. The sync
+ * enforces the stricter cell-specific check after matching.
  */
 export function isOfficialLeave(approvals: Array<Pick<PfApproval, "id" | "state">>): boolean {
-  const approved = (id: number): boolean => approvals.some((a) => a.id === id && a.state === "approved")
-  return approved(333408) && approved(333401)
+  return (
+    isApprovedBy(approvals, PF_FIXED_APPROVER_ID) &&
+    Object.values(PF_CELL_SUPERVISOR_IDS).some((id) => isApprovedBy(approvals, id))
+  )
 }
 
 export type NormalizedLeave = {
@@ -80,6 +145,7 @@ export type NormalizedLeave = {
   startsOn: string
   endsOn: string
   halfDay: "morning" | "afternoon" | null
+  /** Context-free candidate flag (Lopez + any celula supervisor); the sync refines it per celula. */
   official: boolean
   /** Comentario del payload real, tal cual (puede traer \r\n). */
   comment: string
@@ -147,17 +213,20 @@ async function fetchJsonDefault(url: string): Promise<unknown> {
   const response = await fetch(url, {
     headers: { "X-API-KEY": apiKey, Accept: "application/json" },
     cache: "no-store",
+    signal: AbortSignal.timeout(PF_FETCH_TIMEOUT_MS),
   })
   if (!response.ok) throw new Error(`PeopleForce API responded ${response.status}`)
   return response.json()
 }
 
-type EmployeeMatch = { personId: string; memberId: string }
+type EmployeeMatch = { personId: string; memberId: string; celula: string | null }
 
 /**
- * Cadena de matching (REQ-4): email → persona (NOCASE) → member global
- * (regla de 1 fila). Miss de email → canonical name. Miss total → undefined
- * (el caller escribe unmatched y sigue).
+ * Matching chain (REQ-4): email → person (NOCASE) → global member
+ * (1-row rule). Miss on email → canonical name. Total miss → undefined
+ * (the caller logs unmatched and continues). The owner celula
+ * (users.celula of the member row) rides along for the cell-specific
+ * officiality check.
  */
 async function matchEmployee(leave: NormalizedLeave): Promise<EmployeeMatch | undefined> {
   let person = leave.employeeEmail ? await getPersonByEmail(leave.employeeEmail) : undefined
@@ -168,14 +237,15 @@ async function matchEmployee(leave: NormalizedLeave): Promise<EmployeeMatch | un
   if (!person) return undefined
   const member = await getMemberByPersonGlobal(person.id)
   if (!member) return undefined
-  return { personId: person.id, memberId: member.id }
+  const owner = await getUserById(member.userId)
+  return { personId: person.id, memberId: member.id, celula: owner?.celula ?? null }
 }
 
 /**
- * Refresca el espejo si hace falta (1x/día ART; `force` ignora el meta —
- * worker/ruta cron). Fail-open: sin key o error de fetch → {fetched:false}
- * sin propagar. Devuelve cuántas licencias se matchearon y cuántas quedaron
- * sin match.
+ * Refreshes the mirror when due (1x/day ART; `force` bypasses the meta —
+ * worker/cron route). Fail-open: missing key or fetch error → {fetched:false}
+ * without throwing. Returns how many leaves matched and how many went
+ * unmatched.
  */
 export async function refreshPeopleForceIfStale(
   deps: PeopleForceDeps = {},
@@ -201,14 +271,17 @@ export async function refreshPeopleForceIfStale(
     return { fetched: false, matched: 0, unmatched: 0 }
   }
 
-  const normalized = normalizeLeaveRequests(payload).filter(
-    (leave) => leave.official && leave.startsOn <= to && leave.endsOn >= from,
+  // Cheap pre-filter only (Lopez approval + window overlap): the leave is
+  // NOT dropped here on cell grounds — matching runs first so every
+  // candidate either upserts or lands in peopleforce_unmatched.
+  const candidates = normalizeLeaveRequests(payload).filter(
+    (leave) => isLopezApproved(leave.approvals) && leave.startsOn <= to && leave.endsOn >= from,
   )
   const upserts: PeopleForceLeaveInput[] = []
   let matched = 0
   let unmatched = 0
   const now = new Date().toISOString()
-  for (const leave of normalized) {
+  for (const leave of candidates) {
     const match = await matchEmployee(leave)
     if (!match) {
       await upsertPeopleForceUnmatched({
@@ -223,7 +296,12 @@ export async function refreshPeopleForceIfStale(
       unmatched += 1
       continue
     }
-    // El leave matcheó: si antes estaba como unmatched, se limpia.
+    // Cell-specific officiality (REQ-1): fixed Lopez + THIS celula's
+    // supervisor. A matched leave with another celula's supervisor (or an
+    // unknown celula) is skipped — window cleanup below removes its stale
+    // row instead of keeping it.
+    if (!isOfficialLeaveForCelula(leave.approvals, match.celula)) continue
+    // The leave matched: drop any previous unmatched report row.
     await deletePeopleForceUnmatched(leave.id)
     upserts.push({
       id: leave.id,
@@ -246,7 +324,8 @@ export async function refreshPeopleForceIfStale(
 
   await upsertPeopleForceLeaves(upserts)
   await deletePeopleForceLeavesOutsideWindow(from, to)
-  // Filas in-window que ya NO son oficiales (ej. un leave retirado): fuera.
+  // In-window rows that are NO LONGER official (e.g. a withdrawn leave or a
+  // supervisor change): out.
   await deletePeopleForceLeavesExceptNotIn(
     upserts.map((row) => row.id),
     from,

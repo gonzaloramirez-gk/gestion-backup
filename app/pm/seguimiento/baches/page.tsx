@@ -1,6 +1,11 @@
 import { requirePm } from "@/lib/auth-guard";
 import { todayISO } from "@/lib/domain/date";
-import { getPmBachesOverview, resolveBachesCelula, resolveBachesRange } from "@/lib/services/baches-overview";
+import {
+  getPmBachesOverview,
+  resolveBachesCelula,
+  resolveBachesRange,
+  selectPmBachesGroups,
+} from "@/lib/services/baches-overview";
 import { listCelulas } from "@/lib/db/repos/people";
 import { BachesView } from "@/components/feature/baches/baches-view";
 
@@ -24,10 +29,10 @@ export default async function PmBachesPage({ searchParams }: Props) {
   const celulas = await listCelulas();
   const celula = resolveBachesCelula(params.celula, celulas);
   const allGroups = await getPmBachesOverview(range.desde, range.hasta);
-  // La agregación ya viene ordenada (peor célula primero, Sin célula al
-  // final): filtrar preserva ese orden y los subtotales; las barras se
-  // reescalan solas porque la vista calcula el máximo sobre lo visible.
-  const groups = celula ? allGroups.filter((group) => group.celula === celula) : allGroups;
+  // Célula elegida → filtro que preserva el agrupado (orden y subtotales).
+  // "Todas las células" → ranking plano global DESC (totalSeconds, bacheCount)
+  // en un grupo sintético; [] sin personas para reusar el empty de la vista.
+  const groups = selectPmBachesGroups(allGroups, celula);
 
   return (
     <BachesView
@@ -39,7 +44,7 @@ export default async function PmBachesPage({ searchParams }: Props) {
       hasta={range.hasta}
       today={todayISO()}
       hasScope
-      showCelulaSections
+      showCelulaSections={celula !== null}
       groups={groups}
       rangeError={range.rangeError}
       celula={celula}

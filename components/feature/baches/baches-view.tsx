@@ -338,7 +338,11 @@ export function BachesView({
           </p>
 
           {groups.map((group) => (
-            <section key={group.celula ?? "sin-celula"} aria-label={group.celula ?? "Sin célula"} className="space-y-4">
+            <section
+              key={group.celula ?? "sin-celula"}
+              aria-label={group.celula ?? (showCelulaSections ? "Sin célula" : "Ranking por persona")}
+              className="space-y-4"
+            >
               {showCelulaSections ? (
                 <div className="flex items-baseline justify-between gap-3 border-b border-foreground/10 pb-2">
                   <h2 className="text-lg font-semibold tracking-tight text-foreground">

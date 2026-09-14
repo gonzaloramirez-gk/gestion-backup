@@ -19,8 +19,12 @@ import {
   monthRangeOfISO,
   resolveBachesCelula,
   resolveBachesRange,
+  selectPmBachesGroups,
   weekRangeOfISO,
+  type BacheCelulaGroup,
+  type BachePersonEntry,
 } from "@/lib/services/baches-overview"
+import { upsertDelivery, upsertInitiative } from "@/lib/db/repos/initiatives"
 import { insertMember } from "@/lib/db/repos/members"
 import { insertTask } from "@/lib/db/repos/tasks"
 import { insertSheetRows } from "@/lib/db/repos/task-sheets"
@@ -51,6 +55,18 @@ async function seedMember(userId: string, name: string): Promise<string> {
     joinedAt: "2026-01-01",
   })
   return member.id
+}
+
+/**
+ * People row for Supabase matching. The canonical id must equal the member's
+ * normalized name so `reclusterCelula` (fired by insertMember) links the
+ * member to this person instead of creating a fresh people row.
+ */
+async function seedPerson(id: string, displayName: string, email: string | null): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO people (id, canonical_name, display_name, created_at, google_email) VALUES (?, ?, ?, ?, ?)",
+    args: [id, id, displayName, new Date().toISOString(), email],
+  })
 }
 
 type SeedRow = { memberId: string; date: string; start: string; end: string; sortOrder: number }
@@ -242,6 +258,181 @@ describe("getPmBachesOverview — todas las células agrupadas", () => {
     assert.deepEqual(
       groups[1].persons.map((person) => person.displayName),
       ["Carla Ruiz"],
+    )
+  })
+})
+
+describe("getSupervisorBachesOverview — merge de baches Supabase (plataforma)", () => {
+  it("mergea planilla + plataforma de la misma persona en UNA entrada", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    await seedPerson("juan.munoz", "Juan Muñoz", "juan.munoz@grupokelsoft.com")
+    const juan = await seedMember("u-alfa", "Juan Muñoz")
+    const task = await insertTask("u-alfa", { title: "Planilla A" })
+    await seedRows(task.id, [
+      // Bache de planilla: 09:05 → 09:30 (25 min).
+      { memberId: juan, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
+      { memberId: juan, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+    ])
+    // Plataforma: misma persona (match por email) con un hueco de 15 min.
+    await upsertInitiative({ schemaId: "s1", name: "Init 1" })
+    await upsertDelivery({
+      eventId: 1,
+      schemaId: "s1",
+      taskId: "t1",
+      rpcUsername: "juan.munoz",
+      rpcFullName: "Juan Muñoz",
+      submittedAt: "2026-08-25T12:05:00.000Z", // 09:05 ART, fin de la ventana
+      durationSeconds: 300,
+    })
+    await upsertDelivery({
+      eventId: 2,
+      schemaId: "s1",
+      taskId: "t2",
+      rpcUsername: "juan.munoz",
+      rpcFullName: "Juan Muñoz",
+      submittedAt: "2026-08-25T12:30:00.000Z", // 09:30 ART → inicio 09:20 ART
+      durationSeconds: 600,
+    })
+
+    const result = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
+
+    assert.equal(result.groups.length, 1)
+    assert.equal(result.groups[0].celula, "Alfa")
+    const [person] = result.groups[0].persons
+    assert.equal(person.displayName, "Juan Muñoz")
+    // 25 min de planilla + 15 min de plataforma en la MISMA persona.
+    assert.equal(person.totalSeconds, 40 * 60)
+    assert.equal(person.bacheCount, 2)
+    assert.equal(person.tasks.length, 2)
+
+    const sheets = person.tasks.find((entry) => entry.taskId === task.id)
+    assert.ok(sheets)
+    assert.equal(sheets.totalSeconds, 25 * 60)
+
+    const supa = person.tasks.find((entry) => entry.taskId === "supabase:s1")
+    assert.ok(supa)
+    assert.equal(supa.taskTitle, "Init 1")
+    assert.equal(supa.totalSeconds, 15 * 60)
+    assert.deepEqual(supa.baches, [
+      { date: TUESDAY, from: "09:05", to: "09:20", seconds: 15 * 60 },
+    ])
+  })
+
+  it("incluye personas con SOLO baches de plataforma (sin filas de planilla)", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    await seedPerson("lucia.fernandez", "Lucía Fernández", "lucia.fernandez@grupokelsoft.com")
+    await seedMember("u-alfa", "Lucía Fernández")
+    await upsertInitiative({ schemaId: "s2", name: "Init 2" })
+    await upsertDelivery({
+      eventId: 11,
+      schemaId: "s2",
+      taskId: "t1",
+      rpcUsername: "lucia.fernandez",
+      submittedAt: "2026-08-25T12:05:00.000Z",
+      durationSeconds: 300,
+    })
+    await upsertDelivery({
+      eventId: 12,
+      schemaId: "s2",
+      taskId: "t2",
+      rpcUsername: "lucia.fernandez",
+      submittedAt: "2026-08-25T12:30:00.000Z",
+      durationSeconds: 600,
+    })
+
+    const result = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
+
+    assert.equal(result.groups.length, 1)
+    const [person] = result.groups[0].persons
+    assert.equal(person.displayName, "Lucía Fernández")
+    assert.equal(person.tasks.length, 1)
+    assert.equal(person.tasks[0].taskId, "supabase:s2")
+    assert.equal(person.tasks[0].totalSeconds, 15 * 60)
+  })
+
+  it("NO ve baches de plataforma de personas fuera de su célula", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    await seedUser("u-beta", "beta", "Beta")
+    await seedPerson("pedro.sosa", "Pedro Sosa", "pedro.sosa@grupokelsoft.com")
+    await seedMember("u-beta", "Pedro Sosa")
+    await upsertInitiative({ schemaId: "s3", name: "Init 3" })
+    await upsertDelivery({
+      eventId: 21,
+      schemaId: "s3",
+      taskId: "t1",
+      rpcUsername: "pedro.sosa",
+      submittedAt: "2026-08-25T12:05:00.000Z",
+      durationSeconds: 300,
+    })
+    await upsertDelivery({
+      eventId: 22,
+      schemaId: "s3",
+      taskId: "t2",
+      rpcUsername: "pedro.sosa",
+      submittedAt: "2026-08-25T12:30:00.000Z",
+      durationSeconds: 600,
+    })
+
+    // Alfa no ve a Pedro (Beta): scope forzado, sin baches.
+    const alfa = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
+    assert.deepEqual(alfa.groups, [])
+    // Beta sí lo ve (sanity del seed).
+    const beta = await getSupervisorBachesOverview("u-beta", MONDAY, SUNDAY)
+    assert.equal(beta.groups.length, 1)
+    assert.equal(beta.groups[0].persons[0].displayName, "Pedro Sosa")
+  })
+})
+
+describe("selectPmBachesGroups — ranking plano en Todas las células", () => {
+  function person(key: string, displayName: string, totalSeconds: number, bacheCount: number): BachePersonEntry {
+    return { key, displayName, totalSeconds, bacheCount, tasks: [] }
+  }
+
+  const grouped: BacheCelulaGroup[] = [
+    { celula: "Alfa", totalSeconds: 100, bacheCount: 1, persons: [person("a", "Ana", 100, 1)] },
+    {
+      celula: "Beta",
+      totalSeconds: 200,
+      bacheCount: 2,
+      persons: [person("b", "Beto", 150, 1), person("c", "Caro", 50, 1)],
+    },
+  ]
+
+  it("celula null → aplanado global DESC (totalSeconds, luego bacheCount)", () => {
+    const flat = selectPmBachesGroups(grouped, null)
+    assert.equal(flat.length, 1)
+    assert.equal(flat[0].celula, null)
+    assert.deepEqual(
+      flat[0].persons.map((entry) => entry.displayName),
+      ["Beto", "Ana", "Caro"],
+    )
+    assert.equal(flat[0].totalSeconds, 300)
+    assert.equal(flat[0].bacheCount, 3)
+  })
+
+  it("empate en totalSeconds se desempata por bacheCount DESC", () => {
+    const empate: BacheCelulaGroup[] = [
+      { celula: "Alfa", totalSeconds: 200, bacheCount: 2, persons: [person("a", "Ana", 100, 1)] },
+      { celula: "Beta", totalSeconds: 300, bacheCount: 3, persons: [person("b", "Beto", 100, 2)] },
+    ]
+    const flat = selectPmBachesGroups(empate, null)
+    assert.deepEqual(
+      flat[0].persons.map((entry) => entry.displayName),
+      ["Beto", "Ana"],
+    )
+  })
+
+  it("sin personas → [] (la vista pinta el empty)", () => {
+    assert.deepEqual(selectPmBachesGroups([], null), [])
+  })
+
+  it("con célula seleccionada filtra sin aplanar (agrupado intacto)", () => {
+    const filtered = selectPmBachesGroups(grouped, "Beta")
+    assert.equal(filtered.length, 1)
+    assert.equal(filtered[0].celula, "Beta")
+    assert.deepEqual(
+      filtered[0].persons.map((entry) => entry.displayName),
+      ["Beto", "Caro"],
     )
   })
 })

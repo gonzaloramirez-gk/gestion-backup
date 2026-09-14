@@ -20,12 +20,16 @@
  */
 
 import { BACHE_MIN_SECONDS } from "@/lib/domain/baches";
-import { addDays, eachDateInRange, isISODate, todayISO } from "@/lib/domain/date";
+import { addDays, eachDateInRange, isISODate, toArgTime, todayISO } from "@/lib/domain/date";
+import { buildDayTimeline } from "@/lib/domain/seguimiento";
 import type { TaskSheetRow } from "@/lib/domain";
+import type { InitiativeDeliveryRow } from "@/lib/db/schema";
+import { listDeliveriesByRange } from "@/lib/db/repos/initiatives";
 import { listMembersGlobalWithPerson, type GlobalMember } from "@/lib/db/repos/members";
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets";
 import { listTasks } from "@/lib/db/repos/tasks";
 import { getUserById } from "@/lib/db/repos/users";
+import { preloadRpcMatches } from "@/lib/services/seguimiento";
 import {
   buildBusyIndex,
   buildGapDetails,
@@ -211,6 +215,24 @@ export function resolveBachesCelula(
 // Agregación pura (testeable sin BD)
 // ---------------------------------------------------------------------------
 
+/**
+ * Bache de plataforma (Supabase) ya precomputado por `loadBachesOverview`:
+ * una entrada por (persona, iniciativa). Se mergea al MISMO mapa de personas
+ * que los baches de planilla (clave `personId`), así el scope por célula, el
+ * orden DESC y los subtotales salen sin lógica duplicada.
+ */
+export type SupabaseBacheEntry = {
+  /** personId global (matcheado con `preloadRpcMatches`). */
+  personKey: string;
+  displayName: string;
+  /** Célula resuelta del roster; null = "Sin célula". */
+  celula: string | null;
+  /** `supabase:<schemaId>` — namespaced: nunca colisiona con taskIds de planilla. */
+  taskId: string;
+  taskTitle: string;
+  baches: BacheItem[];
+};
+
 export type BachesOverviewInput = {
   tasks: Array<{ id: string; title: string; gapThresholdSeconds: number }>;
   members: Array<Pick<GlobalMember, "id" | "name" | "displayName" | "personId" | "celula">>;
@@ -221,6 +243,11 @@ export type BachesOverviewInput = {
    * pasa SU propia célula forzada).
    */
   scopeCelulas: string[] | null;
+  /**
+   * Baches de plataforma (Supabase) precomputados. Opcional: la agregación
+   * pura sigue funcionando sin BD (sheets-only).
+   */
+  supabaseBaches?: SupabaseBacheEntry[];
 };
 
 /**
@@ -231,7 +258,7 @@ export type BachesOverviewInput = {
  * trabajo de la MISMA persona+fecha en OTRA tarea.
  */
 export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelulaGroup[] {
-  const { tasks, members, rowsByTask, busy, scopeCelulas } = input;
+  const { tasks, members, rowsByTask, busy, scopeCelulas, supabaseBaches = [] } = input;
   const memberById = new Map(members.map((member) => [member.id, member]));
   const personKeyOf = (memberId: string): string | null => {
     const member = memberById.get(memberId);
@@ -315,6 +342,34 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     }
   }
 
+  // Baches de plataforma (Supabase) precomputados: se mergean al MISMO mapa de
+  // personas (clave personId), así el scope por célula, el orden DESC y los
+  // subtotales reutilizan la lógica de planilla sin duplicarla. Si la persona
+  // ya tiene baches de planilla, la entrada se reusa; si no, entra solo cuando
+  // su célula está en scope (el supervisor nunca ve fuera de su célula).
+  for (const supa of supabaseBaches) {
+    let acc = persons.get(supa.personKey);
+    if (!acc) {
+      if (!inScope(supa.celula)) continue;
+      acc = {
+        key: supa.personKey,
+        displayName: supa.displayName,
+        celula: supa.celula,
+        tasks: new Map(),
+      };
+      persons.set(supa.personKey, acc);
+    }
+    const existing = acc.tasks.get(supa.taskId);
+    if (existing) existing.baches.push(...supa.baches);
+    else {
+      acc.tasks.set(supa.taskId, {
+        taskId: supa.taskId,
+        taskTitle: supa.taskTitle,
+        baches: [...supa.baches],
+      });
+    }
+  }
+
   const byCelula = new Map<string | null, BachePersonEntry[]>();
   for (const acc of persons.values()) {
     const tasks = [...acc.tasks.values()]
@@ -363,6 +418,32 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
   return groups;
 }
 
+/**
+ * Vista PM — grupos visibles según el filtro de célula:
+ * - Con célula elegida: filtro por célula (preserva el agrupado y subtotales).
+ * - "Todas las células" (celula null): ranking PLANO global en UN grupo
+ *   sintético (celula null), ordenado DESC por totalSeconds y luego
+ *   bacheCount. Sin personas devuelve [] para que la vista pinte el empty.
+ */
+export function selectPmBachesGroups(
+  allGroups: BacheCelulaGroup[],
+  celula: string | null,
+): BacheCelulaGroup[] {
+  if (celula) return allGroups.filter((group) => group.celula === celula);
+  const persons = allGroups
+    .flatMap((group) => group.persons)
+    .sort((a, b) => b.totalSeconds - a.totalSeconds || b.bacheCount - a.bacheCount);
+  if (persons.length === 0) return [];
+  return [
+    {
+      celula: null,
+      totalSeconds: persons.reduce((sum, person) => sum + person.totalSeconds, 0),
+      bacheCount: persons.reduce((sum, person) => sum + person.bacheCount, 0),
+      persons,
+    },
+  ];
+}
+
 // ---------------------------------------------------------------------------
 // Entradas con BD (recompute en vivo desde task_sheet_rows)
 // ---------------------------------------------------------------------------
@@ -373,7 +454,11 @@ async function loadBachesOverview(
   scopeCelulas: string[] | null,
 ): Promise<BacheCelulaGroup[]> {
   // listTasks (repo, sin cache de React): cada request ve el roster real.
-  const [tasks, members] = await Promise.all([listTasks(), listMembersGlobalWithPerson()]);
+  const [tasks, members, deliveries] = await Promise.all([
+    listTasks(),
+    listMembersGlobalWithPerson(),
+    listDeliveriesByRange(desde, hasta),
+  ]);
   const active = tasks.filter((task) => !task.archivedAt);
   const dates = eachDateInRange(desde, hasta);
   const rowsByTask = new Map<string, TaskSheetRow[]>();
@@ -385,6 +470,7 @@ async function loadBachesOverview(
   }
   const allRows = [...rowsByTask.values()].flat();
   const busy = allRows.length > 0 ? await buildBusyIndex(allRows) : new Map();
+  const supabaseBaches = await buildSupabaseBaches(deliveries, members, desde, hasta);
   return aggregateBachesOverview({
     tasks: active.map((task) => ({
       id: task.id,
@@ -395,7 +481,102 @@ async function loadBachesOverview(
     rowsByTask,
     busy,
     scopeCelulas,
+    supabaseBaches,
   });
+}
+
+/**
+ * Baches de SUPABASE (plataforma): misma semántica que el dashboard PM
+ * (`buildDayTimeline` + huecos ≥ `BACHE_MIN_SECONDS`, almuerzo ya descontado),
+ * precomputados como entradas por (persona, iniciativa) para mergearlos al
+ * overview de planilla.
+ *
+ * Identidad y célula: `preloadRpcMatches` resuelve `rpc_username` → personId
+ * (manual → email exacto → canónico) y el roster aporta displayName + célula
+ * con la regla "primer member por personId" (mismo criterio que el dashboard
+ * PM). Sin member que linkee la persona → celula null ("Sin célula" en la PM,
+ * fuera del scope de un supervisor).
+ *
+ * Limitación conocida: si el mismo humano tiene un member con `person_id`
+ * NULL (link ambiguo por homónimos) y además entregas Supabase matcheadas, se
+ * ven como dos entradas (una `member:<id>` de planilla y otra personId de
+ * plataforma). No se reestructura el roster para fusionarlas.
+ */
+async function buildSupabaseBaches(
+  deliveries: InitiativeDeliveryRow[],
+  members: GlobalMember[],
+  desde: string,
+  hasta: string,
+): Promise<SupabaseBacheEntry[]> {
+  if (deliveries.length === 0) return [];
+
+  const memberByPerson = new Map<string, GlobalMember>();
+  for (const member of members) {
+    if (!member.personId || memberByPerson.has(member.personId)) continue;
+    memberByPerson.set(member.personId, member);
+  }
+
+  // Matcher bulk: una sola pasada por username distinto (misma semántica).
+  const uniqueUsernames = new Map<string, { rpcUsername: string; rpcFullName: string | null }>();
+  for (const delivery of deliveries) {
+    const key = delivery.rpc_username.trim().toLowerCase();
+    if (!uniqueUsernames.has(key)) {
+      uniqueUsernames.set(key, { rpcUsername: delivery.rpc_username, rpcFullName: delivery.rpc_full_name });
+    }
+  }
+  const matches = await preloadRpcMatches([...uniqueUsernames.values()]);
+
+  const byPerson = new Map<string, InitiativeDeliveryRow[]>();
+  for (const delivery of deliveries) {
+    const match = matches.get(delivery.rpc_username.trim().toLowerCase());
+    if (!match || match.status !== "matched") continue;
+    const list = byPerson.get(match.personId);
+    if (list) list.push(delivery);
+    else byPerson.set(match.personId, [delivery]);
+  }
+
+  const out: SupabaseBacheEntry[] = [];
+  for (const [personId, personDeliveries] of byPerson) {
+    const member = memberByPerson.get(personId);
+    const displayName = member?.displayName ?? member?.name ?? personId;
+    const celula = member?.celula ?? null;
+
+    // Por (día ART, schema): la timeline del día en ESA iniciativa.
+    const byDaySchema = new Map<string, InitiativeDeliveryRow[]>();
+    for (const delivery of personDeliveries) {
+      const key = `${delivery.art_date}|${delivery.schema_id}`;
+      const list = byDaySchema.get(key);
+      if (list) list.push(delivery);
+      else byDaySchema.set(key, [delivery]);
+    }
+
+    for (const [key, rows] of byDaySchema) {
+      const [artDay, schemaId] = key.split("|");
+      // Cinto y tirantes: el repo ya filtra por rango; la ventana también debe
+      // caer dentro de [desde, hasta].
+      if (artDay < desde || artDay > hasta) continue;
+      const timeline = buildDayTimeline(rows);
+      const baches = timeline.gaps
+        .filter((gap) => gap.seconds >= BACHE_MIN_SECONDS)
+        .map((gap): BacheItem => ({
+          date: artDay,
+          // toArgTime → "HH:MM" ART; la fecha ya viaja en `date`.
+          from: toArgTime(new Date(gap.fromIso)),
+          to: toArgTime(new Date(gap.toIso)),
+          seconds: gap.seconds,
+        }));
+      if (baches.length === 0) continue;
+      out.push({
+        personKey: personId,
+        displayName,
+        celula,
+        taskId: `supabase:${schemaId}`,
+        taskTitle: rows[0]?.initiative_name ?? schemaId,
+        baches,
+      });
+    }
+  }
+  return out;
 }
 
 /**

@@ -47,7 +47,7 @@ export default async function PmPage({ searchParams }: Props) {
   const celula =
     params.celula && allCelulas.includes(params.celula) ? params.celula : null;
 
-  const data = await getPmDashboard({ desde, hasta, celula });
+  const data = await getPmDashboard({ desde, hasta, celula }, { roster: globalMembers });
   const licensesWeek = await listLicensesWeek();
 
   return (

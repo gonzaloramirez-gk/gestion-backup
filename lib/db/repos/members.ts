@@ -193,6 +193,26 @@ export async function getMemberByPersonGlobal(personId: string): Promise<StoredM
 }
 
 /**
+ * Batch del auto-match del sync (CAPA 1): resuelve VARIOS person_id en UNA
+ * sola query IN, en vez de un SELECT por canonical (~50 por sync por
+ * tarea). El caller agrupa por person_id y conserva solo los canonicals
+ * con EXACTAMENTE 1 fila — la misma regla que getMemberByPersonGlobal
+ * (0 o >1 → ambiguo → sin match), con las mismas filas de entrada.
+ */
+export async function listMembersByPersonIds(personIds: string[]): Promise<StoredMember[]> {
+  if (personIds.length === 0) return []
+  const placeholders = personIds.map(() => "?").join(",")
+  const rows = await query<MemberRow & { picture: string | null }>(
+    `SELECT m.*, p.picture AS picture
+     FROM members m
+     LEFT JOIN people p ON p.id = m.person_id
+     WHERE m.person_id IN (${placeholders})`,
+    personIds,
+  )
+  return rows.map(toMember)
+}
+
+/**
  * Re-links every member of a celula (user_id) to their global person by
  * normalized name — the same rule as the boot backfill, scoped to one
  * tenant. Called after member insert/update (name changes) so the person_id

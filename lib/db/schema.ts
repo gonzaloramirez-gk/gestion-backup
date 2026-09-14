@@ -275,6 +275,12 @@ export type TaskRow = {
   archived_at: string | null
   /** Mapa de columnas de la hoja (JSON crudo; lo parsea el servicio — migración 048). */
   sheet_column_map: string | null
+  /**
+   * sha256 hex del CSV de la última corrida completa (migración 070, CAPA 1):
+   * el tick lo compara para saltear los SELECTs pesados cuando la hoja no
+   * cambió. NULL = desconocido → corrida completa.
+   */
+  sheet_csv_hash: string | null
   created_at: string
 }
 

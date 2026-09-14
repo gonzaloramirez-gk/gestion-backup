@@ -26,6 +26,7 @@ function toTask(row: TaskRow): Task {
     completedAt: row.completed_at ?? undefined,
     archivedAt: row.archived_at,
     sheetColumnMap: row.sheet_column_map,
+    sheetCsvHash: row.sheet_csv_hash ?? null,
     createdAt: row.created_at,
   }
 }
@@ -120,6 +121,16 @@ export async function updateTaskById(id: string, patch: UpdateTask): Promise<Tas
   if (patch.sheetColumnMap !== undefined) {
     entries.push({ column: "sheet_column_map", value: patch.sheetColumnMap })
   }
+  // CAPA 1: el short-circuit por hash solo vale con los mismos inputs de
+  // parseo/agregado — cualquier cambio de hoja, mapa o umbral invalida el
+  // hash guardado (el próximo sync corre completo y lo re-estampa).
+  if (
+    patch.sheetUrl !== undefined ||
+    patch.sheetColumnMap !== undefined ||
+    patch.gapThresholdSeconds !== undefined
+  ) {
+    entries.push({ column: "sheet_csv_hash", value: null })
+  }
   if (entries.length === 0) return getTaskById(id)
   const setClause = entries.map(({ column }) => `${column} = ?`).join(", ")
   await mutate(`UPDATE tasks SET ${setClause} WHERE id = ?`, [...entries.map((e) => e.value), id])
@@ -161,24 +172,28 @@ export async function getLastSyncedAt(): Promise<string | null> {
 /**
  * Versión combinada barata para el SyncWatcher vivo (UNA query, tres
  * agregados escalares — sin sync, sin revalidate):
- * sheets MAX(last_synced_at) + deliveries COUNT(*) y MAX(submitted_at).
+ * sheets MAX(last_synced_at) + deliveries MAX(rowid) y MAX(submitted_at).
  *
  * Cubre AMBOS writes del worker de la VPS: el pipeline de planillas
  * (estampa tasks.last_synced_at) y el sync Supabase→Turso (inserta
- * initiative_deliveries). El COUNT delata backfills con submitted_at viejo
- * o borrados; el MAX delata entregas nuevas. Los updates in-place de una
- * fila existente (mismo submitted_at) no cambian la versión — se acepta:
- * el sync real solo inserta, y el próximo cambio real arrastra el refresh.
+ * initiative_deliveries). El MAX(rowid) delata CUALQUIER fila nueva —
+ * incluido un backfill con submitted_at viejo — en O(1) (seek al final del
+ * b-tree, sin escanear la tabla como el COUNT(*) anterior); el MAX
+ * delata entregas nuevas por fecha (con índice desde la migración 069).
+ * Los updates in-place de una fila existente (mismo submitted_at, mismo
+ * rowid — el sync real solo inserta) no cambian la versión — se acepta, y
+ * los borrados directos (solo deleteInitiative manual) tampoco la mueven:
+ * ningún path automático borra entregas, y la UI que borra revalida sola.
  *
  * A PROPÓSITO no usa initiatives.updated_at: upsertInitiative lo pisa con
  * `now` en cada tick aunque no haya entregas nuevas (conflict-update), así
  * que marcaría cambio en cada poll y refrescaría sin motivo.
  */
 export async function getDataVersion(): Promise<string> {
-  const rows = await query<{ sheets: string | null; deliveries: number; lastDelivery: string | null }>(
+  const rows = await query<{ sheets: string | null; deliveries: number | null; lastDelivery: string | null }>(
     `SELECT
        (SELECT MAX(last_synced_at) FROM tasks) AS sheets,
-       (SELECT COUNT(*) FROM initiative_deliveries) AS deliveries,
+       (SELECT MAX(rowid) FROM initiative_deliveries) AS deliveries,
        (SELECT MAX(submitted_at) FROM initiative_deliveries) AS lastDelivery`,
   )
   const row = rows[0]
@@ -188,6 +203,15 @@ export async function getDataVersion(): Promise<string> {
 /** Stamp the last sheet sync timestamp and clear any stored sync error. */
 export async function setTaskLastSyncedAt(id: string, at: string): Promise<void> {
   await mutate("UPDATE tasks SET last_synced_at = ?, last_sync_error = NULL WHERE id = ?", [at, id])
+}
+
+/**
+ * Persiste el hash del CSV de la última corrida completa (CAPA 1,
+ * migración 070). El próximo tick con CSV idéntico saltea los SELECTs
+ * pesados (dedupe + recompute) y devuelve el mismo resumen parseado.
+ */
+export async function setTaskSheetCsvHash(id: string, hash: string): Promise<void> {
+  await mutate("UPDATE tasks SET sheet_csv_hash = ? WHERE id = ?", [hash, id])
 }
 
 /** Persist the last sheet sync failure; pass null to clear it. */

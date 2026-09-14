@@ -56,6 +56,17 @@ export async function getPersonById(id: string): Promise<Person | undefined> {
   return row ? toPerson(row) : undefined
 }
 
+/**
+ * Batch por ids (CAPA 1): UNA query IN en vez de un SELECT por reunión en
+ * detectMeetingsNow. Mismas filas que N getPersonById.
+ */
+export async function getPersonsByIds(ids: string[]): Promise<Person[]> {
+  if (ids.length === 0) return []
+  const placeholders = ids.map(() => "?").join(",")
+  const rows = await query<PersonRow>(`SELECT * FROM people WHERE id IN (${placeholders})`, ids)
+  return rows.map(toPerson)
+}
+
 /** Every person row, ordered by display name (dev-login discoverability). */
 export async function listPeople(): Promise<Person[]> {
   const rows = await query<PersonRow>("SELECT * FROM people ORDER BY display_name COLLATE NOCASE")

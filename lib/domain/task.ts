@@ -58,4 +58,10 @@ export type Task = {
    * aliases hardcodeados. Lo parsea el servicio (lib/services/task-sheets).
    */
   sheetColumnMap?: string | null
+  /**
+   * sha256 hex del CSV de la última corrida completa del sync (migración
+   * 070, CAPA 1): short-circuit del tick cuando la hoja no cambió.
+   * NULL = desconocido → corrida completa.
+   */
+  sheetCsvHash?: string | null
 }

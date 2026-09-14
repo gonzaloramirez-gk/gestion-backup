@@ -30,6 +30,7 @@
  */
 import { parse } from "csv-parse/sync"
 import { cache } from "react"
+import { createHash } from "node:crypto"
 
 import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task, TaskWindow, UserRole } from "@/lib/domain"
 import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
@@ -37,8 +38,8 @@ import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
 import { BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage, overlapWithBreaksSec } from "@/lib/domain/baches"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { goalRangeForType } from "@/lib/domain/goal"
-import { getTaskById, listAllTasksWithSheetUrl, setTaskLastSyncedAt, setTaskSyncError } from "@/lib/db/repos/tasks"
-import { getMemberByPersonGlobal, listMembersGlobalWithPerson, type StoredMember } from "@/lib/db/repos/members"
+import { getTaskById, listAllTasksWithSheetUrl, setTaskLastSyncedAt, setTaskSheetCsvHash, setTaskSyncError } from "@/lib/db/repos/tasks"
+import { getMemberByPersonGlobal, listMembersByPersonIds, listMembersGlobalWithPerson, type StoredMember } from "@/lib/db/repos/members"
 import { listMeetingsByPersonsAndDates, type Meeting } from "@/lib/db/repos/meetings"
 import { listSupervisorsByCelula } from "@/lib/db/repos/users"
 import { notify, notificationsEnabled, type NotificationTarget } from "@/lib/services/notifications"
@@ -1115,6 +1116,52 @@ async function autoMatchSheetUser(sheetUser: string): Promise<StoredMember | und
   return getMemberByPersonGlobal(canonical)
 }
 
+/** sha256 hex del CSV crudo — identidad barata de "la hoja cambió". */
+function sheetCsvHash(csv: string): string {
+  return createHash("sha256").update(csv, "utf8").digest("hex")
+}
+
+/**
+ * Pre-resolución batch del auto-match (CAPA 1): UNA sola query IN para
+ * todos los usuarios del CSV sin alias manual, en vez de un SELECT por
+ * canonical (~50 por sync por tarea). Siembra el `autoMatchCache` de la
+ * corrida con la MISMA regla que el path por fila (exactamente 1 member
+ * global → link; 0 o >1 → null, resolución manual).
+ *
+ * Devuelve `hasNewLink`: true cuando algún usuario sin alias resuelve a un
+ * miembro — eso es un input nuevo (p. ej. un alta que desambiguó un
+ * homónimo) y el sync debe correr COMPLETO (insertar sus filas), aunque el
+ * CSV sea idéntico.
+ */
+async function preloadAutoMatch(
+  users: Set<string>,
+  autoMatchCache: Map<string, string | null>,
+): Promise<{ hasNewLink: boolean }> {
+  const canonicals = new Map<string, string>()
+  for (const user of users) {
+    const canonical = normalizePersonName(user)
+    if (!canonical || autoMatchCache.has(canonical)) continue
+    if (!canonicals.has(canonical)) canonicals.set(canonical, user)
+  }
+  if (canonicals.size === 0) return { hasNewLink: false }
+  const members = await listMembersByPersonIds([...canonicals.keys()])
+  const byPerson = new Map<string, StoredMember[]>()
+  for (const member of members) {
+    if (!member.personId) continue
+    const list = byPerson.get(member.personId)
+    if (list) list.push(member)
+    else byPerson.set(member.personId, [member])
+  }
+  let hasNewLink = false
+  for (const canonical of canonicals.keys()) {
+    const matches = byPerson.get(canonical) ?? []
+    const memberId = matches.length === 1 ? matches[0].id : null
+    autoMatchCache.set(canonical, memberId)
+    if (memberId) hasNewLink = true
+  }
+  return { hasNewLink }
+}
+
 /**
  * Pipeline completo de sync de una tarea con planilla vinculada: descarga →
  * parseo → traducción (alias manual gana; auto-match por persona/célula) →
@@ -1164,6 +1211,8 @@ export async function syncTaskSheet(
     const autoMatchCache = new Map<string, string | null>()
 
     const csv = await fetchSheetCsv(exportUrl)
+    // CAPA 1: identidad barata del contenido para el short-circuit del tick.
+    const csvHash = sheetCsvHash(csv)
     const rows = parse(csv, {
       columns: true,
       trim: true,
@@ -1197,6 +1246,25 @@ export async function syncTaskSheet(
     }
 
     const keyOf = (memberId: string, date: string, result: SheetResult) => `${memberId}|${date}|${result}`
+
+    // CAPA 1: pre-resolución batch del auto-match — UNA query IN para todos
+    // los usuarios del CSV sin alias manual (siembra el autoMatchCache que
+    // el loop consulta primero; el fallback por fila queda como red de
+    // seguridad). `hasNewLink` delata inputs nuevos con CSV idéntico (un
+    // alta que desambiguó un homónimo): en ese caso NO vale el short-circuit
+    // porque esas filas deben insertarse.
+    const unknownUsers = new Set<string>()
+    for (const row of rows) {
+      const lowerKeys = lowerKeyMap(row)
+      const user = columnMap
+        ? cellFromColumn(lowerKeys, columnMap.user)
+        : cellFromMap(lowerKeys, ...USER_ALIASES)
+      if (user && !aliasToMember.has(user.toLowerCase())) unknownUsers.add(user)
+    }
+    const { hasNewLink } = await preloadAutoMatch(unknownUsers, autoMatchCache)
+    const forceFull = (opts?.forceRecomputeDates?.length ?? 0) > 0
+    const csvUnchanged =
+      !forceFull && task.sheetCsvHash != null && task.sheetCsvHash === csvHash && !hasNewLink
 
     // Individual rows to persist (for gap calculation and detail views).
     type SheetRowInput = {
@@ -1502,6 +1570,19 @@ export async function syncTaskSheet(
 
     // Persist individual rows — insert-only (modelo inmutable): las filas
     // NUNCA se borran; la BD acumula todo lo que la hoja mostró.
+    //
+    // CAPA 1 — short-circuit por hash: CSV idéntico + mismos inputs de
+    // mapeo (sin links nuevos) ⇒ insertSheetRows no encontraría filas
+    // nuevas y el gate de abajo saltearía el recompute igual que hoy. Se
+    // saltean AMBOS SELECTs pesados (dedupe + recompute) y se devuelve el
+    // resumen parseado — idéntico al no-op actual. El tick pasa a la tarea
+    // ya leída + CSV (Sheets, no facturado) + 1 write (el sello, como hoy).
+    // Cuando algo cambia, corre el path EXACTO de siempre.
+    if (csvUnchanged) {
+      await setTaskLastSyncedAt(taskId, new Date().toISOString())
+      invalidateTaskSheetDerivedCache(taskId)
+      return summary
+    }
     const { inserted, updated } = await insertSheetRows(taskId, sheetRowsToInsert)
 
     // ---------------------------------------------------------------------
@@ -1738,6 +1819,10 @@ export async function syncTaskSheet(
     }
 
     await setTaskLastSyncedAt(taskId, new Date().toISOString())
+    // CAPA 1: corrida completa exitosa — estampar el hash para que el
+    // próximo tick con el mismo CSV + mapeo sea un no-op barato. En error
+    // no se estampa (el próximo tick reintenta completo).
+    await setTaskSheetCsvHash(taskId, csvHash)
     // El sync mutó filas/stats: el cache de insumos derivados queda inválido.
     invalidateTaskSheetDerivedCache(taskId)
 

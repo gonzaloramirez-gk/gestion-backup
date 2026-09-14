@@ -9,6 +9,7 @@
  */
 import { addDays, todayISO } from "@/lib/domain/date"
 import { getGoogleRefreshToken, getPersonById, setGoogleRefreshToken } from "@/lib/db/repos/people"
+import { getPersonsByIds } from "@/lib/db/repos/people"
 import {
   listMeetingsByPersonsInRange,
   listMeetingsInWindow,
@@ -19,6 +20,8 @@ import {
 } from "@/lib/db/repos/meetings"
 import { CalendarRateLimitError, getCalendarAccessToken, listDayEvents, RevokedTokenError } from "@/lib/services/calendar"
 import { cellSupervisorTargets, notify, type NotificationTarget } from "@/lib/services/notifications"
+import { listSupervisorsByCelula } from "@/lib/db/repos/users"
+import type { User } from "@/lib/domain"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 
 export type RefreshResult = {
@@ -214,17 +217,59 @@ async function notifyNewMeetings(personId: string, inputs: MeetingInput[], newEv
 export async function detectMeetingsNow(now: Date = new Date()): Promise<number> {
   const windowEnd = new Date(now.getTime() + 5 * 60 * 1000)
   const meetings = await listMeetingsInWindow(windowEnd.toISOString(), now.toISOString())
+  if (meetings.length === 0) return 0
+  // CAPA 1: UNA sola carga del roster + UNA query IN de personas por tick
+  // (antes: 1 roster scan + 1 SELECT persona + 1 scan de supervisores POR
+  // reunión). Reglas idénticas a los helpers por fila: displayName de
+  // people (fallback id), célula del primer match del roster (ordenado por
+  // nombre, igual que el .find anterior) y targets de cellSupervisorTargets
+  // con cache de supervisores por célula.
+  const personIds = [...new Set(meetings.map((m) => m.personId))]
+  const [roster, persons] = await Promise.all([
+    listMembersGlobalWithPerson(),
+    getPersonsByIds(personIds),
+  ])
+  const displayNameByPerson = new Map(persons.map((p) => [p.id, p.displayName]))
+  const celulaByPerson = new Map<string, string | null>()
+  for (const member of roster) {
+    if (member.personId && !celulaByPerson.has(member.personId)) {
+      celulaByPerson.set(member.personId, member.celula)
+    }
+  }
+  const supervisorsByCelula = new Map<string, User[]>()
+  async function batchedTargets(personId: string): Promise<NotificationTarget[]> {
+    const matches = roster.filter((m) => m.personId === personId)
+    const supervisorIds = new Set<string>()
+    for (const m of matches) {
+      let supervisors = m.celula ? supervisorsByCelula.get(m.celula) : undefined
+      if (m.celula && supervisors === undefined) {
+        supervisors = await listSupervisorsByCelula(m.celula)
+        supervisorsByCelula.set(m.celula, supervisors)
+      }
+      if (supervisors && supervisors.length > 0) {
+        for (const s of supervisors) supervisorIds.add(s.id)
+      } else if (m.userId) {
+        supervisorIds.add(m.userId)
+      }
+    }
+    if (supervisorIds.size === 0) return [{ role: "supervisor" }, { role: "pm" }]
+    return [...supervisorIds].map((id) => ({ userId: id }) as NotificationTarget).concat({ role: "pm" })
+  }
+  const targetsByPerson = new Map<string, NotificationTarget[]>()
+  for (const personId of personIds) {
+    targetsByPerson.set(personId, await batchedTargets(personId))
+  }
   let notified = 0
   for (const meeting of meetings) {
     try {
-      const displayName = await personDisplayName(meeting.personId)
-      const celula = await personCelula(meeting.personId)
+      const displayName = displayNameByPerson.get(meeting.personId) ?? meeting.personId
+      const celula = celulaByPerson.get(meeting.personId) ?? null
       await notify({
         type: "meeting-now",
         severity: "info",
         uniqueKey: `meeting:now:${meeting.personId}:${meeting.googleEventId}`,
         metadata: { memberName: displayName, title: meeting.title, start: meeting.start, celula },
-        targets: await meetingTargets(meeting.personId),
+        targets: targetsByPerson.get(meeting.personId) ?? [{ role: "supervisor" }, { role: "pm" }],
       })
       notified += 1
     } catch {

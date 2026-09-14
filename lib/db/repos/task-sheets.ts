@@ -109,6 +109,9 @@ export async function replaceTaskSheetMembers(
       [taskId, member.memberId, member.sheetUser.trim()],
     )
   }
+  // CAPA 1: el mapeo manual es input del parseo — un remap con el mismo CSV
+  // debe correr completo (el hash guardado ya no vale).
+  await mutate("UPDATE tasks SET sheet_csv_hash = NULL WHERE id = ?", [taskId])
 }
 
 /**

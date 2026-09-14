@@ -45,6 +45,18 @@ const PROD_USERS: ProdUser[] = [
 export async function ensureProdUsers(client: Client): Promise<void> {
   const seeded = await client.execute("SELECT name FROM seed_runs WHERE name = ?", [SEED_NAME])
   const firstRun = seeded.rows.length === 0
+  if (!firstRun) {
+    // CAPA 1: en convergencia (el caso de TODOS los cold starts tras el
+    // primero), UN solo SELECT de existencia reemplaza los 7 writes
+    // INSERT...DO NOTHING. Solo si falta alguien se cae al path de abajo,
+    // que inserta únicamente los ausentes sin tocar los existentes.
+    const placeholders = PROD_USERS.map(() => "?").join(", ")
+    const existing = await client.execute({
+      sql: `SELECT COUNT(*) AS n FROM users WHERE username IN (${placeholders})`,
+      args: PROD_USERS.map((user) => user.username),
+    })
+    if (Number((existing.rows[0] as unknown as { n: number }).n) === PROD_USERS.length) return
+  }
   const passwordHash = hashPassword(INITIAL_PASSWORD)
 
   for (const user of PROD_USERS) {

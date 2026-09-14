@@ -2,7 +2,10 @@
 
 /**
  * Auto-refresh vivo: consulta /api/sync-status cada `intervalMs`
- * (default 45s) pero SOLO con la pestaña visible. Cuando la versión
+ * (default 120s — CAPA 1: el endpoint es O(1) pero cada poll es un round
+ * trip facturado; 45s → 120s baja el costo ~2.6x sin perder frescura
+ * visible: el worker emite cambios cada 5 min como máximo) pero SOLO con
+ * la pestaña visible. Cuando la versión
  * combinada de datos cambia (sync de planillas O entregas Supabase del
  * worker de la VPS), hace router.refresh() para re-renderizar los server
  * components con lo nuevo de Turso. Si no cambió, no hace nada.
@@ -19,7 +22,7 @@ import { useEffect, useRef } from "react"
 
 type SyncStatus = { lastSyncedAt: string | null; dataVersion?: string | null }
 
-const POLL_INTERVAL_MS = 45_000
+const POLL_INTERVAL_MS = 120_000
 
 type Seen = { scheme: "version" | "legacy"; value: string | null }
 

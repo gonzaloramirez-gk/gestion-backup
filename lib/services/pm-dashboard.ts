@@ -14,8 +14,8 @@
  * lexicográfica sobre el ISO (SQLite parsea el sufijo Z en date()).
  */
 import { query, queryOne } from "@/lib/db/query"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { listDeliveriesByDate, listDeliveriesByRange } from "@/lib/db/repos/initiatives"
+import { listMembersGlobalWithPerson, type GlobalMember } from "@/lib/db/repos/members"
+import { listDeliveriesByRange } from "@/lib/db/repos/initiatives"
 import { getActiveForRange } from "@/lib/db/repos/gap-justifications"
 import type { AccessLogEntry, AccessLogGroup } from "@/lib/db/repos/login-logs"
 import { LATE_LOGIN_THRESHOLD } from "@/lib/services/notifications"
@@ -221,6 +221,13 @@ type WindowRow = { personId: string; loggedInAt: string; location: string | null
  * réplica exacta del window del detector de location-change
  * (listRecentByPerson(personId, 8, logId)): tras descartar el login actual
  * en JS quedan EXACTAMENTE 8 previas (design D1).
+ *
+ * NOTA CAPA 1 (decisión documentada): a PROPÓSITO sin WHERE de rango. Acotar
+ * el historial al período visible cambiaría números: con prediodos cortos
+ * (el default de /pm es UN día) las previas quedarían truncadas y
+ * previousLocations([]) vs. historial real invierte el resultado en casos
+ * borde (falsos positivos/negativos M2). Correctitud sobre ahorro — el
+ * ahorro de esta pantalla viene del roster reusado + el deliveries único.
  */
 async function queryLocationWindow(): Promise<WindowRow[]> {
   return query<WindowRow>(
@@ -342,7 +349,17 @@ async function queryGapStats(desde: string, hasta: string): Promise<GapStatRow[]
  * index[personId]?.includes(X); sin personId o sin member → bucket
  * "Sin célula" (null).
  */
-export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardData> {
+export async function getPmDashboard(
+  filters: PmFilters,
+  opts?: {
+    /**
+     * Roster ya cargado por el caller (CAPA 1): /pm lo lee para validar el
+     * filtro de célula — reusarlo acá evita el segundo scan completo del
+     * roster por render. Mismas filas, cero queries extra.
+     */
+    roster?: GlobalMember[]
+  },
+): Promise<PmDashboardData> {
   const { desde, hasta, celula } = filters
   const celulaIndex = await celulaByPersonIndex()
   const bounds: [string, string] = [`${desde}T12:00:00.000Z`, `${addDays(hasta, 1)}T12:00:00.000Z`]
@@ -358,7 +375,7 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
     return (celulaIndex[personId] ?? []).includes(celula)
   }
 
-  const [firstRows, windowRows, accessRows, activos, presentesHoy, gapStats, roster, deliveries, rangeDeliveries, activeJustifications] =
+  const [firstRows, windowRows, accessRows, activos, presentesHoy, gapStats, roster, rangeDeliveries, activeJustifications] =
     await Promise.all([
       queryFirstLogins(bounds),
       queryLocationWindow(),
@@ -366,14 +383,17 @@ export async function getPmDashboard(filters: PmFilters): Promise<PmDashboardDat
       queryActivos(celula),
       queryPresentesHoy(hasta, celula),
       queryGapStats(desde, hasta),
-      listMembersGlobalWithPerson(),
-      listDeliveriesByDate(hasta),
+      opts?.roster ? Promise.resolve(opts.roster) : listMembersGlobalWithPerson(),
       listDeliveriesByRange(desde, hasta),
       // Justificaciones activas del rango — UNA query; el split justificado/
       // sin-justificar matchea en memoria (sin N+1, sin recomputar ventanas
       // por fila: ver nota en el split de gapInsights).
       getActiveForRange(desde, hasta),
     ])
+  // Las entregas del día `hasta` son un subconjunto del rango ya leído —
+  // filtrar en memoria evita la segunda query (mismo orden: el sort por
+  // submitted_at del rango se preserva en el filtro).
+  const deliveries = rangeDeliveries.filter((d) => d.art_date === hasta)
 
   // ---- M1 + puntualidad + ingresos (una sola pasada sobre firstRows) ----
   const lateLogins: LateLoginRow[] = []

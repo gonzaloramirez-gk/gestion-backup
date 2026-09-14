@@ -73,11 +73,12 @@ describe("getDataVersion (versión combinada sheets + supabase)", () => {
     assert.notEqual(await getDataVersion(), before)
   })
 
-  it("cambia ante un backfill con submitted_at viejo (el COUNT lo delata)", async () => {
+  it("cambia ante un backfill con submitted_at viejo (el MAX(rowid) lo delata)", async () => {
     await seedDelivery(1, "2026-09-03 16:08:48+00")
 
     const before = await getDataVersion()
-    // Backfill de una entrega vieja: no mueve el MAX pero sí el COUNT.
+    // Backfill de una entrega vieja: no mueve el MAX(submitted_at) pero sí
+    // el MAX(rowid) — toda fila nueva avanza el watermark en O(1).
     await seedDelivery(2, "2026-08-01 10:00:00+00")
 
     assert.notEqual(await getDataVersion(), before)

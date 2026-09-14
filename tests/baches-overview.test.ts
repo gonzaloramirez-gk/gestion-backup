@@ -240,9 +240,9 @@ describe("getPmBachesOverview — todas las células agrupadas", () => {
       // Beta: 60 min (igual que Bruno, otra célula).
       { memberId: carla, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 5 },
       { memberId: carla, date: TUESDAY, start: "10:05:00", end: "10:10:00", sortOrder: 6 },
-      // Sin célula: 15 min.
-      { memberId: solo, date: TUESDAY, start: "11:00:00", end: "11:05:00", sortOrder: 7 },
-      { memberId: solo, date: TUESDAY, start: "11:20:00", end: "11:25:00", sortOrder: 8 },
+      // Sin célula: 15 min (fuera del break de la mañana y del almuerzo).
+      { memberId: solo, date: TUESDAY, start: "12:00:00", end: "12:05:00", sortOrder: 7 },
+      { memberId: solo, date: TUESDAY, start: "12:20:00", end: "12:25:00", sortOrder: 8 },
     ])
 
     const groups = await getPmBachesOverview(MONDAY, SUNDAY)

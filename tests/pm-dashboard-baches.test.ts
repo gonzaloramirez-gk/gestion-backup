@@ -27,7 +27,7 @@ const MEMBER = "member-1"
 const THRESHOLD = 10 * 60
 
 describe("getBacheWindowsCore — recompute con merge del lote (spec 2026-09)", () => {
-  it("lote 1688 (mismo Timestamp_Init, fins 11:20/11:23) → UNA ventana 11:01→11:23", async () => {
+  it("lote 1688 (mismo Timestamp_Init, fins 10:20/10:23) → UNA ventana 10:01→10:23", async () => {
     await db.execute({
       sql: "INSERT INTO users (id, username, password_hash, role, celula, created_at) VALUES (?, ?, ?, 'supervisor', NULL, ?)",
       args: ["user-m6", "m6", "hash", new Date().toISOString()],
@@ -36,8 +36,8 @@ describe("getBacheWindowsCore — recompute con merge del lote (spec 2026-09)", 
     const task = await insertTask("user-m6", { title: "1688" })
     const date = todayISO()
     await insertSheetRows(task.id, [
-      { memberId: member.id, date, result: "done", timestampStart: `${date} 11:01:00`, timestampEnd: `${date} 11:20:00`, elapsedSeconds: 60, sortOrder: 1 },
-      { memberId: member.id, date, result: "done", timestampStart: `${date} 11:01:00`, timestampEnd: `${date} 11:23:00`, elapsedSeconds: 60, sortOrder: 2 },
+      { memberId: member.id, date, result: "done", timestampStart: `${date} 10:01:00`, timestampEnd: `${date} 10:20:00`, elapsedSeconds: 60, sortOrder: 1 },
+      { memberId: member.id, date, result: "done", timestampStart: `${date} 10:01:00`, timestampEnd: `${date} 10:23:00`, elapsedSeconds: 60, sortOrder: 2 },
     ])
 
     const result = await getBacheWindowsCore(task.id, member.id, date, date)
@@ -49,7 +49,7 @@ describe("getBacheWindowsCore — recompute con merge del lote (spec 2026-09)", 
     assert.equal(result.data.windows.length, 1)
     assert.deepEqual(
       { from: result.data.windows[0].from, to: result.data.windows[0].to, minutes: result.data.windows[0].minutes },
-      { from: "11:01", to: "11:23", minutes: 22 },
+      { from: "10:01", to: "10:23", minutes: 22 },
     )
   })
 

@@ -5,6 +5,31 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Feature: breaks-oficiales (2026-09-14)
+
+**Qué resuelve**: la jornada tiene dos breaks oficiales además del almuerzo — **11:00–11:15** y **16:00–16:15 ART** — y hasta ahora ese tiempo se contaba como bache igual que cualquier hueco. Un break tomado dentro de la jornada inflaba el bache y la cuenta de inactividad.
+
+**Qué se implementó**:
+1. **`lib/domain/baches.ts`** (fuente ÚNICA): `BREAK_WINDOWS_SEC` (11:00–11:15 / 16:00–16:15) + `overlapWithBreaksSec()`. La importan sheets y el dominio de seguimiento; no se duplican los números.
+2. **`lib/services/task-sheets.ts`**: `effectiveGapSeconds` resta el break además del almuerzo y las reuniones — cubre gaps entre tareas, intra-tarea (`buildGapDetails`), el sync/notificaciones y las stats persistidas.
+3. **`lib/domain/seguimiento.ts`**: `sumGapsLunchAware` resta breaks; `splitGapByLunch` → `splitGapByWindows` (walk genérico de exclusiones, misma matemática que el almuerzo); `DayTimeline.breakWindows` en `buildDayTimeline` y `buildUnifiedDayTimeline`.
+4. **`components/feature/seguimiento/member-timeline.tsx`**: `kind: "break"` con el MISMO gris del almuerzo (`BREAK_BAR = LUNCH_BAR`) y hover **"Break"**; sin cards (es tramo visual).
+5. **`tests/baches-breaks.test.ts`** (13 casos): bordes, sin gracia, break de tarde, gap entero dentro del break, almuerzo intacto, sheets y Supabase.
+
+### Reglas de negocio
+
+- **Breaks = almuerzo, con una diferencia**: se restan del bache con la misma semántica, pero **SIN período de gracia** (el almuerzo tiene 12:55–14:05; los breaks son el tramo exacto).
+- **Regla GLOBAL**: aplica a sheets y Supabase, a baches inter e intra-tarea, y a todas las vistas/cálculos (seguimiento, `/members/baches`, dashboard PM, weekly review, sync/notificaciones).
+- **El tramo gris es solo el pedazo de break que cae dentro de un hueco**: si la persona trabajó en ese horario no se pinta nada.
+- **Un bache entero dentro del break deja de ser bache** (0 min efectivos: no se cuenta ni se lista).
+- **Ejemplo canónico**: break tomado 10:50–11:30 → 10 min de bache (10:50–11:00) + 15 min de bache (11:15–11:30) = **25 min**, con el tramo 11:00–11:15 en gris.
+
+### Pendientes conocidos
+
+- Las stats ya persistidas del dashboard PM (sheets) toman la regla a partir del **próximo sync** — mismo comportamiento histórico que tuvo el almuerzo. Recomputar el histórico requiere re-correr sync/backfill.
+
+---
+
 ## Fix: baches-justificados-neto (2026-09-14)
 
 **Qué resuelve**: un bache recién justificado seguía contando como pendiente en `/members/baches`, `/pm/seguimiento/baches`, el dashboard PM (totales/sort/KPI crudos aunque el split ya existía) y `weekly-review/mis-tareas` — `aggregateBachesOverview` recomputaba gaps crudos sin consultar `gap_justifications`.

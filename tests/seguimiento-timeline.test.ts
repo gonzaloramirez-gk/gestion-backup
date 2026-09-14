@@ -23,7 +23,7 @@ describe("getDayTimelineSeverity — umbrales de task-sheet-detail", () => {
 describe("buildDayTimeline — segmentos ordenados con inicio derivado", () => {
   it("ordena por inicio y deriva inicio = submitted_at − duration (numérico)", () => {
     const timeline = buildDayTimeline([
-      { task_id: "t2", submitted_at: "2026-10-09T15:00:00.000Z", duration_seconds: 600, attempt_number: 1 },
+      { task_id: "t2", submitted_at: "2026-10-09T13:00:00.000Z", duration_seconds: 600, attempt_number: 1 },
       { task_id: "t1", submitted_at: "2026-10-09T10:00:00.000Z", duration_seconds: 300, attempt_number: 1 },
     ])
     assert.equal(timeline.intervals.length, 2)
@@ -31,7 +31,7 @@ describe("buildDayTimeline — segmentos ordenados con inicio derivado", () => {
     assert.equal(timeline.intervals[0].startIso, "2026-10-09T09:55:00.000Z")
     assert.equal(timeline.intervals[0].endIso, "2026-10-09T10:00:00.000Z")
     assert.equal(timeline.intervals[1].taskId, "t2")
-    // Un bache largo entre ambas (no hay merge en datos).
+    // Un bache largo entre ambas (no hay merge en datos), sin cruzar break.
     assert.equal(timeline.gaps.length, 1)
     assert.equal(timeline.gaps[0].severity, "descanso-largo")
   })

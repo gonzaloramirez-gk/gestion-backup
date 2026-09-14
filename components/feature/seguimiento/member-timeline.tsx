@@ -3,12 +3,13 @@
 /**
  * Timeline del día por miembro (visual de /seguimiento): barra trabajo
  * (verde) vs baches (severidad muted/ámbar/rojo) con tooltip flotante y cards
- * cronológicas por bache. El almuerzo (ventana 12:55–14:05 ART) se pinta con
- * el color chart-5 (amarillo, mismo lenguaje que analytics) y label
- * "Almuerzo" — no es bache, no suma a los totales. Los huecos cubiertos por
- * un cambio de iniciativa (coveredBySwitch, cualquier fuente) se pintan en
- * GRIS neutro con badge/tooltip "Cambio de iniciativa" (+ nombres A→B cuando
- * el builder los trae).
+ * cronológicas por bache. El almuerzo (ventana 12:55–14:05 ART) y los breaks
+ * oficiales (11:00–11:15 / 16:00–16:15 ART) se pintan en GRIS (muted): el
+ * almuerzo con tooltip "Almuerzo" y los breaks con "Break" — no son baches,
+ * no suman a los totales. Los huecos cubiertos por un cambio de iniciativa
+ * (coveredBySwitch, cualquier fuente) se pintan en GRIS neutro con
+ * badge/tooltip "Cambio de iniciativa" (+ nombres A→B cuando el builder los
+ * trae).
  *
  * Adapta el patrón de `task-sheet-detail.tsx` (header fecha + chip % activo +
  * "Xh Ym libres · N pausas", barra h-6 con segmentos absolutos, tooltip
@@ -82,8 +83,8 @@ type BarSegment = {
   width: number
   center: number
   tooltip: string
-  kind: "work" | "gap" | "lunch"
-  /** Clave de hover sync barra ↔ cards (gaps). El almuerzo no tiene cards. */
+  kind: "work" | "gap" | "lunch" | "break"
+  /** Clave de hover sync barra ↔ cards (gaps). El almuerzo/break no tienen cards. */
   gapKey: string | null
   severity: DayTimelineSeverity | null
   /** true = hueco explicado por cambio de iniciativa (se pinta gris). */
@@ -92,6 +93,8 @@ type BarSegment = {
 
 /** El almuerzo se dibuja en GRIS (muted): rellena el hueco sin parecer bache. */
 const LUNCH_BAR = "bg-muted-foreground/25"
+/** Los breaks oficiales usan el MISMO gris que el almuerzo (spec del usuario). */
+const BREAK_BAR = LUNCH_BAR
 
 export function MemberTimeline({
   timeline,
@@ -195,6 +198,26 @@ export function MemberTimeline({
         center,
         tooltip: `Almuerzo · ${formatDuration(lunch.seconds)}`,
         kind: "lunch",
+        gapKey: null,
+        severity: null,
+        covered: false,
+      })
+    }
+    // Los breaks oficiales (11:00–11:15 / 16:00–16:15 ART) se dibujan con el
+    // MISMO gris del almuerzo y hover "Break" (spec del usuario). El builder
+    // solo emite el tramo de break que cae DENTRO de un gap real.
+    for (const brk of timeline.breakWindows) {
+      const fromMs = new Date(brk.fromIso).getTime()
+      const toMs = new Date(brk.toIso).getTime()
+      if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) continue
+      const { left, width, center } = place(fromMs, toMs)
+      if (width <= 0.5) continue
+      result.push({
+        left,
+        width,
+        center,
+        tooltip: `Break · ${formatDuration(brk.seconds)}`,
+        kind: "break",
         gapKey: null,
         severity: null,
         covered: false,
@@ -326,6 +349,24 @@ export function MemberTimeline({
                   />
                 </span>
               ))}
+            {segments
+              .filter((s) => s.kind === "break")
+              .map((s, i) => (
+                <span
+                  key={`break-${i}`}
+                  className="absolute inset-y-0"
+                  style={{ left: `${s.left}%`, width: `${s.width}%` }}
+                  onMouseEnter={() => setTip({ text: s.tooltip, leftPct: s.center })}
+                  onMouseLeave={() => setTip(null)}
+                >
+                  <span
+                    className={cn(
+                      "absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full",
+                      BREAK_BAR,
+                    )}
+                  />
+                </span>
+              ))}
             {switchMarks.map((mark) => (
               <span
                 key={mark.key}
@@ -346,7 +387,8 @@ export function MemberTimeline({
       )}
 
       {/* Cards cronológicas por bache, sincronizadas con la barra (solo
-          drill-down). El almuerzo no tiene card: queda como tramo gris. */}
+          drill-down). El almuerzo y los breaks no tienen card: quedan como
+          tramo gris. */}
       {!compact && timeline.gaps.length > 0 ? (
         <div className="mt-3 space-y-1.5">
           {timeline.gaps.map((gap) => {

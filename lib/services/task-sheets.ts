@@ -34,7 +34,7 @@ import { cache } from "react"
 import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task, TaskWindow, UserRole } from "@/lib/domain"
 import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
-import { BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage, overlapWithBreaksSec } from "@/lib/domain/baches"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, setTaskLastSyncedAt, setTaskSyncError } from "@/lib/db/repos/tasks"
@@ -638,9 +638,10 @@ export async function buildBusyIndex(
 
 /**
  * Gap efectivo entre dos timestamps del MISMO día: al gap bruto se le resta
- * la porción que cae dentro de la ventana de almuerzo con gracia Y la que cae
- * dentro de una reunión de Google Calendar (`busy`). Devuelve 0 cuando el gap
- * cae entero en almuerzo/reuniones (ej: tarea 12:55 → 14:01).
+ * la porción que cae dentro de la ventana de almuerzo con gracia, la que cae
+ * dentro de un break oficial (11:00–11:15 / 16:00–16:15, SIN gracia) y la que
+ * cae dentro de una reunión de Google Calendar (`busy`). Devuelve 0 cuando el
+ * gap cae entero en almuerzo/break/reuniones (ej: tarea 12:55 → 14:01).
  */
 export function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyInterval[] = []): number {
   const fromSec = secondsOfDay(fromISO)
@@ -649,8 +650,9 @@ export function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyIn
   const rawGap = toSec - fromSec
   if (rawGap <= 0) return 0
   const lunchOverlap = Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC))
+  const breakOverlap = overlapWithBreaksSec(fromSec, toSec)
   const meetingOverlap = overlapWithBusy(fromSec, toSec, busy)
-  return Math.max(0, rawGap - lunchOverlap - meetingOverlap)
+  return Math.max(0, rawGap - lunchOverlap - breakOverlap - meetingOverlap)
 }
 
 /**

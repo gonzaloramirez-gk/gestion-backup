@@ -97,22 +97,22 @@ describe("computeIntraTaskGaps — ventana de UNA fila ≥ 15 min", () => {
     assert.equal(signals.length, 0)
   })
 
-  it("mismo lote (Timestamp_Init igual, ends 11:20/11:21/11:23) → UNA pausa mergeada (1688)", () => {
+  it("mismo lote (Timestamp_Init igual, ends 10:20/10:21/10:23) → UNA pausa mergeada (1688)", () => {
     const signals = computeIntraTaskGaps([
-      row("m1", date, "2026-08-10 11:01:00", "2026-08-10 11:20:00", 1),
-      row("m1", date, "2026-08-10 11:01:00", "2026-08-10 11:21:00", 2),
-      row("m1", date, "2026-08-10 11:01:00", "2026-08-10 11:23:00", 3),
+      row("m1", date, "2026-08-10 10:01:00", "2026-08-10 10:20:00", 1),
+      row("m1", date, "2026-08-10 10:01:00", "2026-08-10 10:21:00", 2),
+      row("m1", date, "2026-08-10 10:01:00", "2026-08-10 10:23:00", 3),
     ])
     assert.equal(signals.length, 1)
-    assert.equal(signals[0].from, "2026-08-10 11:01:00")
-    assert.equal(signals[0].to, "2026-08-10 11:23:00")
+    assert.equal(signals[0].from, "2026-08-10 10:01:00")
+    assert.equal(signals[0].to, "2026-08-10 10:23:00")
     assert.equal(signals[0].seconds, 22 * 60)
   })
 
   it("dos pausas separadas (sin solape) → dos señales", () => {
     const signals = computeIntraTaskGaps([
       row("m1", date, "2026-08-10 10:00:00", "2026-08-10 10:20:00", 1),
-      row("m1", date, "2026-08-10 11:00:00", "2026-08-10 11:30:00", 2),
+      row("m1", date, "2026-08-10 10:40:00", "2026-08-10 11:10:00", 2),
     ])
     assert.equal(signals.length, 2)
   })

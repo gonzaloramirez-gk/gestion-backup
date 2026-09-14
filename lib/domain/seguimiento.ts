@@ -18,6 +18,7 @@
  */
 
 import type { TaskWindow } from "./sheet"
+import { BREAK_WINDOWS_SEC, overlapWithBreaksSec } from "./baches"
 
 export type DeliveryLike = {
   task_id: string
@@ -100,11 +101,13 @@ export function sumGaps(intervals: TaskInterval[]): number {
 }
 
 /**
- * Suma de baches con GRACIA DE ALMUERZO (misma lógica que iniciativas —
- * task-sheets LUNCH_GRACE 12:55–14:05 ART): el overlap de cada gap con la
- * ventana no es bache. Mismo waterfill que sumGaps; el almuerzo se resta
- * del gap bruto ANTES de sumar (y de avanzar el cursor se encarga el gap
- * bruto — el almuerzo es tiempo real transcurrido, solo no se penaliza).
+ * Suma de baches con exclusiones de jornada: GRACIA DE ALMUERZO + BREAKS
+ * oficiales (misma lógica que iniciativas — task-sheets effectiveGapSeconds).
+ * El overlap de cada gap con la ventana de almuerzo (12:55–14:05 ART, con
+ * gracia) y con los breaks (11:00–11:15 / 16:00–16:15 ART, SIN gracia) no es
+ * bache. Mismo waterfill que sumGaps; las exclusiones se restan del gap bruto
+ * ANTES de sumar (y de avanzar el cursor se encarga el gap bruto — el tiempo
+ * de la exclusión es real transcurrido, solo no se penaliza).
  */
 export function sumGapsLunchAware(intervals: TaskInterval[]): number {
   if (intervals.length === 0) return 0
@@ -115,7 +118,8 @@ export function sumGapsLunchAware(intervals: TaskInterval[]): number {
     const fromSec = msToArtDaySeconds(cursor)
     const toSec = msToArtDaySeconds(ordered[i].startMs)
     const lunchOverlap = Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC))
-    total += Math.max(0, (ordered[i].startMs - cursor) / 1000 - lunchOverlap)
+    const breakOverlap = overlapWithBreaksSec(fromSec, toSec)
+    total += Math.max(0, (ordered[i].startMs - cursor) / 1000 - lunchOverlap - breakOverlap)
     cursor = Math.max(cursor, ordered[i].endMs)
   }
   return total
@@ -397,52 +401,82 @@ export type DayTimelineLunchWindow = {
   seconds: number
 }
 
+/** Break oficial de la jornada dentro de un gap (11:00–11:15 / 16:00–16:15 ART). */
+export type DayTimelineBreakWindow = {
+  fromIso: string
+  toIso: string
+  /** Segundos del tramo que cae en el break (SIN gracia). */
+  seconds: number
+}
+
 /**
  * Parte el hueco [cursorMs, nextStartMs] en tramos efectivos que excluyen la
- * ventana de almuerzo (misma evaluación en hora ART que effectiveGapSeconds
- * de task-sheets): un gap que la cruza no se dibuja como un bloque continuo
- * cuando solo una parte es bache. Devuelve los tramos con sus ms UTC + la
- * ventana de almuerzo (null si el gap no la toca). Helper compartido por
- * buildDayTimeline y buildUnifiedDayTimeline (misma matemática, un solo
- * lugar).
+ * ventana de almuerzo (12:55–14:05 ART) y los breaks oficiales (11:00–11:15 /
+ * 16:00–16:15 ART, SIN gracia) — misma evaluación en hora ART que
+ * effectiveGapSeconds de task-sheets: un gap que cruza una exclusión no se
+ * dibuja como un bloque continuo cuando solo una parte es bache. Devuelve los
+ * tramos con sus ms UTC + la ventana de almuerzo + las ventanas de break (una
+ * por break pisado, en orden cronológico). Helper compartido por
+ * buildDayTimeline y buildUnifiedDayTimeline (misma matemática, un solo lugar).
+ *
+ * El tramo gris de break es SOLO el pedazo de break que cae DENTRO de un gap:
+ * si la persona trabajó en ese horario no hay hueco y no se emite nada.
  */
-function splitGapByLunch(
+function splitGapByWindows(
   cursorMs: number,
   nextStartMs: number,
-): { pieces: Array<{ startMs: number; endMs: number; seconds: number }>; lunch: DayTimelineLunchWindow | null } {
-  // Ventana evaluada en hora ART del día (mismo cómputo que
+): {
+  pieces: Array<{ startMs: number; endMs: number; seconds: number }>
+  lunch: DayTimelineLunchWindow | null
+  breaks: DayTimelineBreakWindow[]
+} {
+  // Ventanas evaluadas en hora ART del día (mismo cómputo que
   // effectiveGapSeconds de task-sheets: overlap = min(to, FIN) − max(from, INICIO)).
   const fromSec = msToArtDaySeconds(cursorMs)
   const toSec = msToArtDaySeconds(nextStartMs)
   const dayMidnightMs = artDayUtcMidnightMs(cursorMs)
+  const isoSec = (sec: number): string => new Date(dayMidnightMs + sec * 1000).toISOString()
+
   const lunchOverlap = Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC))
   let lunch: DayTimelineLunchWindow | null = null
   if (lunchOverlap > 0) {
-    const lunchStartSec = Math.max(fromSec, LUNCH_GRACE_START_SEC)
-    const lunchEndSec = Math.min(toSec, LUNCH_GRACE_END_SEC)
     lunch = {
-      fromIso: new Date(dayMidnightMs + lunchStartSec * 1000).toISOString(),
-      toIso: new Date(dayMidnightMs + lunchEndSec * 1000).toISOString(),
+      fromIso: isoSec(Math.max(fromSec, LUNCH_GRACE_START_SEC)),
+      toIso: isoSec(Math.min(toSec, LUNCH_GRACE_END_SEC)),
       seconds: lunchOverlap,
     }
   }
-  // El rango del gap se PARTE en tramos efectivos que excluyen la
-  // ventana de almuerzo: un gap que la cruza (p.ej. 13:01→14:13) no se
-  // dibuja como un bloque continuo de 72 min cuando solo 8 son bache —
-  // el tramo que queda es [14:05→14:13]. El almuerzo nunca se pinta
-  // como bache (fix visual del usuario).
+
+  const breaks: DayTimelineBreakWindow[] = []
+  for (const window of BREAK_WINDOWS_SEC) {
+    const startSec = Math.max(fromSec, window.startSec)
+    const endSec = Math.min(toSec, window.endSec)
+    if (endSec <= startSec) continue
+    breaks.push({ fromIso: isoSec(startSec), toIso: isoSec(endSec), seconds: endSec - startSec })
+  }
+
+  // Exclusión total (almuerzo + breaks) recortada al gap: se recorren en orden
+  // y se arma el complemento (los tramos efectivos). Reemplaza los dos `if`
+  // hardcodeados del almuerzo por un walk genérico — misma matemática.
+  const exclusions: Array<{ startSec: number; endSec: number }> = [
+    { startSec: Math.max(fromSec, LUNCH_GRACE_START_SEC), endSec: Math.min(toSec, LUNCH_GRACE_END_SEC) },
+    ...BREAK_WINDOWS_SEC.map((window) => ({
+      startSec: Math.max(fromSec, window.startSec),
+      endSec: Math.min(toSec, window.endSec),
+    })),
+  ]
+    .filter((window) => window.endSec > window.startSec)
+    .sort((a, b) => a.startSec - b.startSec)
+
   const ranges: Array<{ startSec: number; endSec: number }> = []
-  if (fromSec < LUNCH_GRACE_START_SEC) {
-    // Tramo antes de la ventana (incluye gaps que NO la tocan por la
-    // izquierda: min(toSec, INICIO) = toSec → el gap completo).
-    ranges.push({ startSec: fromSec, endSec: Math.min(toSec, LUNCH_GRACE_START_SEC) })
+  let cursorSec = fromSec
+  for (const window of exclusions) {
+    if (window.startSec > cursorSec) ranges.push({ startSec: cursorSec, endSec: Math.min(window.startSec, toSec) })
+    cursorSec = Math.max(cursorSec, window.endSec)
   }
-  if (toSec > LUNCH_GRACE_END_SEC) {
-    // Tramo después de la ventana (incluye gaps que NO la tocan por la
-    // derecha: max(fromSec, FIN) = fromSec → el gap completo).
-    ranges.push({ startSec: Math.max(fromSec, LUNCH_GRACE_END_SEC), endSec: toSec })
-  }
-  if (ranges.length === 0 && lunchOverlap === 0) {
+  if (cursorSec < toSec) ranges.push({ startSec: cursorSec, endSec: toSec })
+
+  if (ranges.length === 0 && lunch === null && breaks.length === 0) {
     // Gap que cruza medianoche ART (edge raro, turnos trasnoche): los
     // segundos-del-día no son comparables entre días (fromSec > toSec) y el
     // rango {fromSec, toSec} daría segundos negativos que el loop de abajo
@@ -451,7 +485,7 @@ function splitGapByLunch(
     const seconds = Math.max(0, (nextStartMs - cursorMs) / 1000)
     const pieces: Array<{ startMs: number; endMs: number; seconds: number }> = []
     if (seconds > 0) pieces.push({ startMs: cursorMs, endMs: nextStartMs, seconds })
-    return { pieces, lunch }
+    return { pieces, lunch, breaks }
   }
   const pieces: Array<{ startMs: number; endMs: number; seconds: number }> = []
   for (const range of ranges) {
@@ -463,7 +497,7 @@ function splitGapByLunch(
       seconds: pieceSeconds,
     })
   }
-  return { pieces, lunch }
+  return { pieces, lunch, breaks }
 }
 
 export type DayTimeline = {
@@ -476,6 +510,13 @@ export type DayTimeline = {
    * si aplica, en orden cronológico). NO son baches: no suman a los totales.
    */
   lunchWindows: DayTimelineLunchWindow[]
+  /**
+   * Tramos de los gaps que caen dentro de un break oficial (11:00–11:15 /
+   * 16:00–16:15 ART, sin gracia), 1 por break pisado y en orden cronológico.
+   * NO son baches: no suman a los totales. El render los pinta en el mismo
+   * gris del almuerzo con tooltip "Break".
+   */
+  breakWindows: DayTimelineBreakWindow[]
   /**
    * Cobertura DINÁMICA: [min inicio, max fin] de los intervalos. Los datos
    * traen cualquier horario (turnos, trasnoches) — nunca jornada hardcodeada.
@@ -511,15 +552,17 @@ export type DayTimeline = {
  * task gana el intento mayor (dedupeDeliveries), inicio = submitted_at −
  * duration (aritmética en ms, nunca strings) y baches con waterfill (cursor =
  * máximo fin visto, clamp a 0 — reutiliza la semántica de sumGaps). La gracia
- * de almuerzo (12:55–14:05 ART, misma ventana que task-sheets.ts) se resta
- * del gap bruto: el tramo que cae en la ventana va a `lunchWindows` (no es
- * bache) y el resto queda como gap efectivo.
+ * de almuerzo (12:55–14:05 ART, misma ventana que task-sheets.ts) y los
+ * breaks oficiales (11:00–11:15 / 16:00–16:15 ART, sin gracia) se restan del
+ * gap bruto: los tramos que caen en esas ventanas van a `lunchWindows` /
+ * `breakWindows` (no son baches) y el resto queda como gap efectivo.
  */
 export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline {
   const empty: DayTimeline = {
     intervals: [],
     gaps: [],
     lunchWindows: [],
+    breakWindows: [],
     coverage: null,
     totals: { workSeconds: 0, gapSeconds: 0, activePct: 100 },
     switches: [],
@@ -558,6 +601,7 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline
 
   const gaps: DayTimelineGap[] = []
   const lunchWindows: DayTimelineLunchWindow[] = []
+  const breakWindows: DayTimelineBreakWindow[] = []
   let cursor = withMs[0].endMs
   // Iniciativa de la cobertura actual: un gap entre dos iniciativas
   // distintas queda explicado por el switch (coveredBySwitch) sin tocar
@@ -569,8 +613,9 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline
     const coveredBySwitch =
       rawGapSeconds > 0 && itemSchema !== null && cursorSchema !== null && itemSchema !== cursorSchema
     if (rawGapSeconds > 0) {
-      const { pieces, lunch } = splitGapByLunch(cursor, withMs[i].startMs)
+      const { pieces, lunch, breaks } = splitGapByWindows(cursor, withMs[i].startMs)
       if (lunch) lunchWindows.push(lunch)
+      breakWindows.push(...breaks)
       for (const piece of pieces) {
         gaps.push({
           fromIso: new Date(piece.startMs).toISOString(),
@@ -604,6 +649,7 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline
     intervals,
     gaps,
     lunchWindows,
+    breakWindows,
     coverage: { startIso: new Date(minStart).toISOString(), endIso: new Date(maxEnd).toISOString() },
     totals: { workSeconds, gapSeconds, activePct: total === 0 ? 100 : Math.round((workSeconds / total) * 100) },
     switches,
@@ -755,8 +801,8 @@ export type UnifiedDayInput = {
 
 /**
  * Timeline unificada de UN miembro en UN día sobre AMBAS fuentes: mergea,
- * ordena, detecta switches (las 4 direcciones) y parte por almuerzo con la
- * misma matemática que buildDayTimeline. Diferencias deliberadas:
+ * ordena, detecta switches (las 4 direcciones) y parte por almuerzo + breaks
+ * con la misma matemática que buildDayTimeline. Diferencias deliberadas:
  * - gaps con coveredBySwitch llevan coveringSource + coverFromName/coverToName
  *   (tooltip "Cambio de iniciativa A→B" del render).
  * - totals.gapSeconds EXCLUYE los cubiertos (no suman a baches); el resto va
@@ -769,6 +815,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput): DayTimeline {
     intervals: [],
     gaps: [],
     lunchWindows: [],
+    breakWindows: [],
     coverage: null,
     totals: { workSeconds: 0, gapSeconds: 0, activePct: 100, coveredGapSeconds: 0 },
     switches: [],
@@ -803,6 +850,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput): DayTimeline {
 
   const gaps: DayTimelineGap[] = []
   const lunchWindows: DayTimelineLunchWindow[] = []
+  const breakWindows: DayTimelineBreakWindow[] = []
   let cursor = items[0].endMs
   // Misma condición que detectInitiativeSwitches, pero sobre claves
   // unificadas: el cruce de fuentes siempre difiere → siempre es switch.
@@ -815,8 +863,9 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput): DayTimeline {
     const coveredBySwitch =
       rawGapSeconds > 0 && next.initiativeKey !== null && cursorKey !== null && next.initiativeKey !== cursorKey
     if (rawGapSeconds > 0) {
-      const { pieces, lunch } = splitGapByLunch(cursor, next.startMs)
+      const { pieces, lunch, breaks } = splitGapByWindows(cursor, next.startMs)
       if (lunch) lunchWindows.push(lunch)
+      breakWindows.push(...breaks)
       for (const piece of pieces) {
         gaps.push({
           fromIso: new Date(piece.startMs).toISOString(),
@@ -860,6 +909,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput): DayTimeline {
     intervals,
     gaps,
     lunchWindows,
+    breakWindows,
     coverage: { startIso: new Date(minStart).toISOString(), endIso: new Date(maxEnd).toISOString() },
     totals: {
       workSeconds,

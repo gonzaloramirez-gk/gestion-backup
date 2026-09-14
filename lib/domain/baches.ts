@@ -74,3 +74,40 @@ export function buildClosedBacheMessage(
 export function bacheTone(justifiedMinutes: number, unjustifiedMinutes: number): "justified" | "gap" {
   return unjustifiedMinutes === 0 && justifiedMinutes > 0 ? "justified" : "gap"
 }
+
+// ---------------------------------------------------------------------------
+// Breaks oficiales de la jornada (spec del usuario 2026-09-14)
+//
+// Existen DOS breaks además del almuerzo: mañana 11:00–11:15 y tarde
+// 16:00–16:15 ART. Se tratan EXACTAMENTE igual que el almuerzo —el tramo del
+// gap que cae dentro NO es bache— con UNA diferencia: NO tienen período de
+// gracia, se resta el tramo EXACTO (el almuerzo tiene 12:55–14:05, con 5 min
+// de gracia a cada lado).
+//
+// Fuente ÚNICA: la importan Sheets (lib/services/task-sheets.ts) y el dominio
+// de seguimiento (lib/domain/seguimiento.ts). No duplicar estos números.
+// ---------------------------------------------------------------------------
+
+/** Ventana horaria en segundos desde medianoche ART. */
+export type DayWindowSec = { startSec: number; endSec: number }
+
+/** Breaks oficiales: mañana 11:00–11:15 y tarde 16:00–16:15 ART. */
+export const BREAK_WINDOWS_SEC: readonly DayWindowSec[] = [
+  { startSec: 11 * 3600, endSec: 11 * 3600 + 15 * 60 },
+  { startSec: 16 * 3600, endSec: 16 * 3600 + 15 * 60 },
+]
+
+/**
+ * Superposición (segundos) de [fromSec, toSec] con las ventanas de break.
+ * Misma fórmula de overlap exacto que la gracia de almuerzo
+ * (`max(0, min(to, FIN) − max(from, INICIO))` por ventana): tocarse en el
+ * borde no cuenta. Las ventanas de break no se solapan entre sí, así que la
+ * suma no duplica.
+ */
+export function overlapWithBreaksSec(fromSec: number, toSec: number): number {
+  let total = 0
+  for (const window of BREAK_WINDOWS_SEC) {
+    total += Math.max(0, Math.min(toSec, window.endSec) - Math.max(fromSec, window.startSec))
+  }
+  return total
+}

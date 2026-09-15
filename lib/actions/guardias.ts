@@ -8,11 +8,18 @@
 import { revalidatePath } from "next/cache"
 
 import { mutate } from "@/lib/db/query"
-import { upsertSlackPersonLink, deleteSlackPersonLink } from "@/lib/db/repos/slack-person-links"
+import {
+  getPersonByCanonical,
+  getPersonByEmail,
+  getPersonById,
+} from "@/lib/db/repos/people"
+import {
+  deleteSlackPersonLink,
+  getSlackPersonLink,
+  upsertSlackPersonLink,
+} from "@/lib/db/repos/slack-person-links"
 import {
   upsertWeekendQuota,
-  upsertWeekendChannel,
-  deleteWeekendChannel,
   setWeekendPollDates,
   upsertWeekendAssignment,
   setWeekendOnDuty,
@@ -24,6 +31,8 @@ import {
   clearWeekendDraft,
   requestWeekendScan,
   requestWeekendPost,
+  backfillWeekendReactionPerson,
+  clearWeekendReactionPerson,
 } from "@/lib/db/repos/weekend"
 import { buildWeekendPollText } from "@/lib/services/slack-weekend-poll"
 import type { WeekendDayChoice } from "@/lib/db/schema"
@@ -58,7 +67,7 @@ export async function rescanGuardiasAction(): Promise<GuardiasActionResult & { s
  * Pide la publicación de la encuesta oficial (plantilla
  * buildWeekendPollText). Vercel solo encola: la publicación en Slack la hace
  * el worker de la VPS. El post manual sigue soportado: el sync detecta el
- * mensaje más reciente con el legend en cada canal configurado.
+ * mensaje más reciente con el legend en el canal general.
  */
 export async function postWeekendPollAction(
   channelId: string,
@@ -88,29 +97,78 @@ export async function postWeekendPollAction(
   }
 }
 
-/** Vincula un usuario de Slack a una persona (fallback del matching). */
+/**
+ * Vincula un usuario de Slack a una persona. El input puede ser: el id interno
+ * (people.id, ej. juan.perez), el canonical name, el email (people.google_email
+ * o un @ en general), o un id canónico nuevo (ej. juan.perez) que se asegura
+ * en people igual que hace saveGuardiasAction. Además del vínculo manual,
+ * rellena YA el person_id NULL de las reacciones guardadas de ese Slack ID
+ * (backfill) para que la ficha se pueda arrastrar sin esperar el próximo scan.
+ */
 export async function linkSlackPersonAction(
   slackUserId: string,
-  personId: string,
-): Promise<GuardiasActionResult> {
+  personInput: string,
+): Promise<GuardiasActionResult & { personId?: string }> {
   try {
     const userId = await requireGuardiasUser()
-    if (!slackUserId.trim() || !personId.trim()) {
+    const slackId = slackUserId.trim()
+    const input = personInput.trim()
+    if (!slackId || !input) {
       return { ok: false, error: "Faltan datos para vincular" }
     }
-    await upsertSlackPersonLink(slackUserId.trim(), personId.trim(), userId)
+
+    // Resolución en orden: id interno → canonical name → email; si el input
+    // tiene forma de canonical id, se asegura la fila en people y se usa ese id.
+    let personId = (await getPersonById(input))?.id
+    if (!personId) personId = (await getPersonByCanonical(input))?.id
+    if (!personId && input.includes("@")) {
+      const byEmail = await getPersonByEmail(input)
+      if (!byEmail) return { ok: false, error: "No hay ninguna persona con ese email" }
+      personId = byEmail.id
+    }
+    if (!personId && /^[a-z0-9]+([._-][a-z0-9]+)*$/.test(input) && input.length <= 80) {
+      // El vínculo referencia people(id): aseguramos la fila del id canónico
+      // igual que saveGuardiasAction (no pisa display_name existente).
+      const pretty = input
+        .split(".")
+        .filter(Boolean)
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+        .join(" ")
+      await mutate(
+        "INSERT INTO people (id, canonical_name, display_name, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (canonical_name) DO NOTHING",
+        [input, input, pretty || input, new Date().toISOString()],
+      )
+      personId = input
+    }
+    if (!personId) {
+      return {
+        ok: false,
+        error: "ID inválido: usá el id interno (ej. juan.perez) o el email de la persona",
+      }
+    }
+
+    await upsertSlackPersonLink(slackId, personId, userId)
+    // Reemplazo inmediato del id desconocido en las reacciones ya guardadas.
+    await backfillWeekendReactionPerson(slackId, personId)
     revalidatePath("/guardias")
-    return { ok: true }
+    return { ok: true, personId }
   } catch (error) {
     return toError(error)
   }
 }
 
-/** Desvincula un usuario de Slack (vuelve a "sin vincular"). */
+/**
+ * Desvincula un usuario de Slack (vuelve a "sin vincular"). Antes de borrar el
+ * vínculo, revierte el backfill de las reacciones que apuntaban a esa persona
+ * (solo ese slack_user_id + personId) para que la ficha vuelva a quedar bloqueada.
+ */
 export async function unlinkSlackPersonAction(slackUserId: string): Promise<GuardiasActionResult> {
   try {
     await requireGuardiasUser()
-    await deleteSlackPersonLink(slackUserId.trim())
+    const key = slackUserId.trim()
+    const link = await getSlackPersonLink(key)
+    if (link) await clearWeekendReactionPerson(key, link.personId)
+    await deleteSlackPersonLink(key)
     revalidatePath("/guardias")
     return { ok: true }
   } catch (error) {
@@ -126,35 +184,6 @@ export async function setQuotaAction(date: string, slots: number): Promise<Guard
       return { ok: false, error: "Cupo inválido" }
     }
     await upsertWeekendQuota(date, Math.round(slots))
-    revalidatePath("/guardias")
-    return { ok: true }
-  } catch (error) {
-    return toError(error)
-  }
-}
-
-/** Mapa célula → canal de Slack (lo mantiene la PM). */
-export async function setWeekendChannelAction(
-  celula: string,
-  channelId: string,
-): Promise<GuardiasActionResult> {
-  try {
-    await requireGuardiasUser()
-    if (!celula.trim() || !channelId.trim()) {
-      return { ok: false, error: "Faltan datos del canal" }
-    }
-    await upsertWeekendChannel(celula.trim(), channelId.trim())
-    revalidatePath("/guardias")
-    return { ok: true }
-  } catch (error) {
-    return toError(error)
-  }
-}
-
-export async function deleteWeekendChannelAction(celula: string): Promise<GuardiasActionResult> {
-  try {
-    await requireGuardiasUser()
-    await deleteWeekendChannel(celula.trim())
     revalidatePath("/guardias")
     return { ok: true }
   } catch (error) {

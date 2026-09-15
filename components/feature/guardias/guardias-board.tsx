@@ -39,8 +39,14 @@
  *    items-start, no shared forced height. No internal scroll anywhere.
  *    No Card wrappers. The
  *    bottom "Configuración" section stays collapsed and compact (lower
- *    hierarchy): manual add, unlinked link UI,
- *    poll-dates fix, per-celula channel editors (all celulas, no filter).
+ *    hierarchy): manual add, poll-dates fix y una fila informativa del canal
+ *    general único de Slack (ya no hay editores de canal por célula).
+ *  - Debajo de Configuración vive la tarjeta "Slack IDs sin reconocer"
+ *    (hermana del <details>, no adentro): usuarios que reaccionaron pero cuyo
+ *    email de Slack no matchea con ninguna persona. Se les asigna la persona a
+ *    mano (input de texto + datalist) y el vínculo se aplica al instante sobre
+ *    las reacciones guardadas; también lista los vínculos manuales con "Quitar
+ *    vínculo".
  *  - DnD flow: pool chip -> Sab/Dom cell of any row only on valid days
  *    (day availability: saturday-only never drops on Sunday and vice versa;
  *    both/supervisor preload fit both days); cell -> cell (day/row change),
@@ -125,10 +131,9 @@ import { cn } from "@/lib/utils";
 import {
   rescanGuardiasAction,
   linkSlackPersonAction,
+  unlinkSlackPersonAction,
   saveGuardiasAction,
   editPollDatesAction,
-  setWeekendChannelAction,
-  deleteWeekendChannelAction,
   addGuardiasCandidateAction,
   removeGuardiasCandidateAction,
   getGuardHistoryAction,
@@ -177,8 +182,6 @@ export type GuardiasCandidate = {
   isSupervisor?: boolean;
 };
 
-export type GuardiasCell = { celula: string; channelId: string };
-
 /** Borrador persistido en Turso (tabla weekend_drafts): sobrevive a la
  *  recarga. Payload con el armado + quién/cuándo lo dejó sin guardar. */
 export type WeekendDraftSnapshot = {
@@ -193,9 +196,14 @@ export type WeekendDraftSnapshot = {
 };
 
 export type GuardiasBoardProps = {
-  celulas: GuardiasCell[];
+  /** Nombres de célula (ordenados "es"): solo agrupan visualmente el pool. */
+  celulas: string[];
   selectedCelula: string;
-  /** Poll of the selected celula (null = no scanned poll). */
+  /** Canal general único de Slack que lee el worker (solo informativo). */
+  generalChannelId: string;
+  /** Vínculos manuales Slack → persona (para el panel "Slack IDs sin reconocer"). */
+  slackLinks: Array<{ slackUserId: string; personId: string }>;
+  /** Encuesta más reciente (null = sin encuesta escaneada). */
   poll: {
     id: string;
     saturdayDate: string | null;
@@ -2374,8 +2382,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       return celula ? celula.trim().toLowerCase() : NONE;
     };
     const rankByCelula = new Map<string, number>();
-    props.celulas.forEach((cell, index) => {
-      const key = cell.celula.trim().toLowerCase();
+    props.celulas.forEach((celula, index) => {
+      const key = celula.trim().toLowerCase();
       if (key && !rankByCelula.has(key)) rankByCelula.set(key, index);
     });
     const blockRank = (key: string): number => {
@@ -2848,15 +2856,24 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   }
 
   function handleLink(slackUserId: string) {
-    const personId = linkChoice[slackUserId];
-    if (!personId) {
-      toast.error("Elegí con quién vincular");
+    const input = (linkChoice[slackUserId] ?? "").trim();
+    if (!input) {
+      toast.error("Escribí el id o el email de la persona");
       return;
     }
     startTransition(async () => {
-      const result = await linkSlackPersonAction(slackUserId, personId);
+      const result = await linkSlackPersonAction(slackUserId, input);
       if (result.ok) toast.success("Vinculado");
       else toast.error(result.error ?? "No se pudo vincular");
+      router.refresh();
+    });
+  }
+
+  function handleUnlink(slackUserId: string) {
+    startTransition(async () => {
+      const result = await unlinkSlackPersonAction(slackUserId);
+      if (result.ok) toast.success("Vínculo eliminado");
+      else toast.error(result.error ?? "No se pudo quitar el vínculo");
       router.refresh();
     });
   }
@@ -2871,31 +2888,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       );
       if (result.ok) toast.success("Fechas actualizadas");
       else toast.error(result.error ?? "No se pudo actualizar");
-      router.refresh();
-    });
-  }
-
-  /** Guarda el canal de una célula (configuración: todas las células). */
-  function handleSaveChannel(celula: string, channelId: string) {
-    const trimmed = channelId.trim();
-    if (!trimmed) {
-      toast.error("Ingresa el ID del canal (empieza con C)");
-      return;
-    }
-    startTransition(async () => {
-      const result = await setWeekendChannelAction(celula, trimmed);
-      if (result.ok) toast.success("Canal guardado");
-      else toast.error(result.error ?? "No se pudo guardar");
-      router.refresh();
-    });
-  }
-
-  /** Quita el canal de una célula (la fila queda sin canal). */
-  function handleRemoveChannel(celula: string) {
-    startTransition(async () => {
-      const result = await deleteWeekendChannelAction(celula);
-      if (result.ok) toast.success("Canal eliminado");
-      else toast.error(result.error ?? "No se pudo eliminar");
       router.refresh();
     });
   }
@@ -3349,8 +3341,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
             Configuración{" "}
             <span className="font-normal text-muted-foreground">
               {props.weekendOver
-                ? "· Canales (secundario)"
-                : "· Candidatos, vínculos y canales (secundario)"}
+                ? "· Canal general (secundario)"
+                : "· Candidatos, vínculos y canal general (secundario)"}
             </span>
           </span>
           <ChevronDownIcon
@@ -3498,21 +3490,21 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
               </div>
             </div>
             <ul className="space-y-1.5">
-              {props.celulas.map((cell) => (
+              {props.celulas.map((celula) => (
                 <li
-                  key={cell.celula}
+                  key={celula}
                   className="flex items-center justify-between gap-2"
                 >
                   <span className="min-w-0 flex-1 truncate text-xs text-foreground">
-                    En {cell.celula}
+                    En {celula}
                   </span>
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() => handleAddManual(cell.celula)}
+                    onClick={() => handleAddManual(celula)}
                     disabled={pending || !manualPersonId}
-                    aria-label={`Agregar candidato en ${cell.celula}`}
+                    aria-label={`Agregar candidato en ${celula}`}
                   >
                     <UserPlusIcon className="size-3.5" aria-hidden />
                     Agregar
@@ -3554,68 +3546,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
             ) : null}
           </div>
         </div>
-
-        {unlinked.length > 0 ? (
-          <div className="mt-4 space-y-2 border-t border-foreground/5 pt-3">
-            <p className="text-xs font-semibold text-foreground">
-              Sin vincular: {unlinked.length}
-            </p>
-            <p className="text-[11px] text-muted-foreground">
-              Reaccionaron pero no coinciden con nadie — vinculalos para
-              sumarlos al armado. Las fichas bloqueadas no se pueden arrastrar
-              hasta vincularlas.
-            </p>
-            <ul className="divide-y divide-foreground/5">
-              {unlinked.map((candidate) => (
-                <li
-                  key={candidate.slackUserId}
-                  className="flex items-center gap-2 py-1.5"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-medium text-foreground">
-                      {candidate.displayName}
-                    </p>
-                    <p className="truncate font-mono text-[11px] text-muted-foreground">
-                      {candidate.slackUserId}
-                    </p>
-                  </div>
-                  <NativeSelect
-                    value={linkChoice[candidate.slackUserId] ?? ""}
-                    onChange={(event) =>
-                      setLinkChoice((current) => ({
-                        ...current,
-                        [candidate.slackUserId]: event.target.value,
-                      }))
-                    }
-                    aria-label={`Vincular a ${candidate.displayName} con`}
-                    className="min-w-32 flex-1"
-                  >
-                    <NativeSelectOption value="">
-                      Vincular con…
-                    </NativeSelectOption>
-                    {props.linkTargets.map((target) => (
-                      <NativeSelectOption
-                        key={target.personId}
-                        value={target.personId}
-                      >
-                        {target.displayName}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={pending}
-                    onClick={() => handleLink(candidate.slackUserId)}
-                  >
-                    Vincular
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
 
         {poll && (!saturdayDate || !sundayDate) ? (
           <form
@@ -3674,68 +3604,129 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         </>
         )}
 
-        <div className="mt-4 border-t border-foreground/5 pt-3">
+        <div className="mt-4 space-y-1 border-t border-foreground/5 pt-3">
           <p className="text-xs font-semibold text-foreground">
-            Canales de Slack por célula
+            Canal general de Slack
           </p>
           <p className="text-[11px] text-muted-foreground">
-            Todas las células del sistema. El worker de la VPS sincroniza los
-            canales con ID cargado (mié–vie ~09:30/~16:30). El bot debe ser
-            miembro de cada canal.
+            El worker de la VPS lee SOLO este canal para armar la encuesta:{" "}
+            <span className="font-mono">{props.generalChannelId}</span>. El bot
+            debe ser miembro de ese canal. Cadencia del scan: martes y miércoles
+            9 y 16 · jueves 9 y 10 ARG (la decisión es los jueves). Se puede
+            sobreescribir con la env{" "}
+            <span className="font-mono">SLACK_WEEKEND_CHANNEL_ID</span>.
           </p>
-          <ul className="mt-2 space-y-1.5">
-            {props.celulas.map((cell) => (
-              <li key={cell.celula}>
-                <form
-                  key={`${cell.celula}:${cell.channelId}`}
-                  className="flex flex-wrap items-center gap-2"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const form = new FormData(event.currentTarget);
-                    handleSaveChannel(
-                      cell.celula,
-                      String(form.get("channelId") ?? ""),
-                    );
-                  }}
+        </div>
+      </details>
+
+      {/* Slack IDs sin reconocer — vínculo manual, hermana del <details> de
+          Configuración (a nivel superior de la página, siempre visible). */}
+      <section className="rounded-lg border border-foreground/10 px-4 py-3 text-sm">
+        <div className="space-y-1">
+          <h2 className="text-sm font-semibold text-foreground">
+            Slack IDs sin reconocer
+          </h2>
+          <p className="text-[11px] text-muted-foreground">
+            Usuarios que reaccionaron a la encuesta pero cuyo email de Slack no
+            coincide con ninguna persona del sistema. Asignales la persona a
+            mano (id interno o email) para vincularlos; el reemplazo es
+            inmediato. Sus fichas no se pueden arrastrar hasta vincularlas.
+          </p>
+        </div>
+
+        {unlinked.length === 0 ? (
+          <p className="mt-3 text-xs text-muted-foreground">
+            Todos los IDs reconocidos.
+          </p>
+        ) : (
+          <ul className="mt-3 space-y-2">
+            {unlinked.map((candidate) => (
+              <li
+                key={candidate.slackUserId}
+                className="flex flex-wrap items-center gap-2"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-xs font-medium text-foreground">
+                    {candidate.displayName}
+                  </p>
+                  <p className="truncate font-mono text-[11px] text-muted-foreground">
+                    {candidate.slackUserId}
+                  </p>
+                </div>
+                <Input
+                  id={`guardias-link-${candidate.slackUserId}`}
+                  list={`guardias-link-targets-${candidate.slackUserId}`}
+                  value={linkChoice[candidate.slackUserId] ?? ""}
+                  onChange={(event) =>
+                    setLinkChoice((current) => ({
+                      ...current,
+                      [candidate.slackUserId]: event.target.value,
+                    }))
+                  }
+                  placeholder="juan.perez o email"
+                  aria-label={`Persona a vincular con ${candidate.displayName}`}
+                  className="h-8 min-w-40 flex-1"
+                  disabled={pending}
+                />
+                <datalist id={`guardias-link-targets-${candidate.slackUserId}`}>
+                  {props.linkTargets.map((target) => (
+                    <option key={target.personId} value={target.personId}>
+                      {target.displayName}
+                    </option>
+                  ))}
+                </datalist>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={pending}
+                  onClick={() => handleLink(candidate.slackUserId)}
                 >
-                  <span className="w-20 shrink-0 truncate text-xs font-medium text-foreground">
-                    {cell.celula}
-                  </span>
-                  <Label
-                    htmlFor={`guardias-channel-${cell.celula}`}
-                    className="sr-only"
-                  >
-                    ID del canal de {cell.celula}
-                  </Label>
-                  <Input
-                    id={`guardias-channel-${cell.celula}`}
-                    name="channelId"
-                    defaultValue={cell.channelId}
-                    placeholder={
-                      cell.channelId ? cell.channelId : "C0ABCDEF123"
-                    }
-                    className="h-8 min-w-0 flex-1 font-mono"
-                  />
-                  <Button type="submit" size="sm" disabled={pending}>
-                    Guardar
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={pending || !cell.channelId}
-                    onClick={() => handleRemoveChannel(cell.celula)}
-                    aria-label={`Quitar canal de ${cell.celula}`}
-                    className="text-muted-foreground hover:text-destructive"
-                  >
-                    Quitar
-                  </Button>
-                </form>
+                  Vincular
+                </Button>
               </li>
             ))}
           </ul>
-        </div>
-      </details>
+        )}
+
+        {props.slackLinks.length > 0 ? (
+          <div className="mt-3 space-y-2 border-t border-foreground/5 pt-3">
+            <p className="text-xs font-semibold text-foreground">
+              Vínculos manuales
+            </p>
+            <ul className="divide-y divide-foreground/5">
+              {props.slackLinks.map((link) => {
+                const target = props.linkTargets.find(
+                  (item) => item.personId === link.personId,
+                );
+                return (
+                  <li
+                    key={link.slackUserId}
+                    className="flex items-center justify-between gap-2 py-1.5"
+                  >
+                    <span className="min-w-0 flex-1 truncate text-xs text-foreground">
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {link.slackUserId}
+                      </span>
+                      {" → "}
+                      {target?.displayName ?? link.personId}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleUnlink(link.slackUserId)}
+                      disabled={pending}
+                      aria-label={`Quitar vínculo de ${link.slackUserId}`}
+                      className="rounded-full px-2 text-xs text-muted-foreground hover:text-destructive"
+                    >
+                      Quitar vínculo
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ) : null}
+      </section>
 
       {/* Hidden clean export table for PNG sharing (white background, no handles or buttons). Off-screen with inline styles only so html-to-image never parses oklch from Tailwind. */}
       <div

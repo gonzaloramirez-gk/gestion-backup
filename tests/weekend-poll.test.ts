@@ -7,14 +7,16 @@
  * (both > saturday > sunday > none), best-effort ES date parsing (month
  * names, numeric, day-only + weekday sanity), identity chain (users.info
  * email → people.google_email, manual slack_person_links, unlinked NULL),
- * idempotent re-scan (skip + force replace), watermark, scan window
- * (mié–jue 09:00/16:00 + vie 09:00 ART, último viernes 10:00; fuera de
- * ventana no hay sync automático, el manual con force siempre corre),
- * last-write-wins per user (replace total, nunca append), fail-open per channel (never throws), and the
+ * idempotent re-scan (skip + force replace), watermark, canal general único
+ * (el scan lee SOLO weekendGeneralChannelId(), con override por env), scan
+ * window (mar/mié 9 y 16 + jue 9 y 10 ART; fuera de ventana no hay sync
+ * automático, el manual con force siempre corre), last-write-wins per user
+ * (replace total, nunca append), fail-open del canal único (never throws),
+ * backfill/clear del vínculo manual sobre reacciones guardadas, y las
  * weekend assignment queries (getWorkedLastWeekend). Global fetch is
  * stubbed — no real network.
  */
-import { beforeEach, describe, it } from "node:test"
+import { afterEach, beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import type { Client } from "@libsql/client"
 
@@ -24,20 +26,21 @@ import {
   isWeekendScanWindow,
   parseWeekendDates,
   scanWeekendPolls,
+  WEEKEND_GENERAL_CHANNEL_ID,
   WEEKEND_POLL_DEFAULT_HOURS,
+  weekendGeneralChannelId,
 } from "@/lib/services/slack-weekend-poll"
 import {
+  backfillWeekendReactionPerson,
+  clearWeekendReactionPerson,
   deleteWeekendAssignment,
-  deleteWeekendChannel,
   getWeekendAssignmentsInRange,
   getWorkedLastWeekend,
   getWeekendQuota,
   hasWeekendScanSince,
-  listWeekendChannels,
   listWeekendPolls,
   listWeekendPollsWithReactions,
   upsertWeekendAssignment,
-  upsertWeekendChannel,
   upsertWeekendQuota,
 } from "@/lib/db/repos/weekend"
 import {
@@ -50,26 +53,30 @@ import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
 
-/** Friday 2026-09-11 (ART) — the scan day. Wednesday of that week: 2026-09-09. */
-const FRI_9AM_ART = new Date("2026-09-11T12:00:00.000Z")
-const FRI_4PM_ART = new Date("2026-09-11T19:00:00.000Z")
-const FRI_8AM_ART = new Date("2026-09-11T11:00:00.000Z")
-const FRI_5PM_ART = new Date("2026-09-11T20:00:00.000Z")
-const THU_9AM_ART = new Date("2026-09-10T12:00:00.000Z")
-const SAT_NOON_ART = new Date("2026-09-12T15:00:00.000Z")
-/** New auto-sync slots (mié–vie 09:xx/16:xx ART, corte final viernes ~10:30). */
-const WED_930_ART = new Date("2026-09-09T12:30:00.000Z")
-const WED_430PM_ART = new Date("2026-09-09T19:30:00.000Z")
-const THU_930_ART = new Date("2026-09-10T12:30:00.000Z")
-const THU_430PM_ART = new Date("2026-09-10T19:30:00.000Z")
-const FRI_930_ART = new Date("2026-09-11T12:30:00.000Z")
-const FRI_10AM_ART = new Date("2026-09-11T13:00:00.000Z")
-const FRI_1030_ART = new Date("2026-09-11T13:30:00.000Z")
-const FRI_1040_ART = new Date("2026-09-11T13:40:00.000Z")
-const MON_930_ART = new Date("2026-09-07T12:30:00.000Z")
+/** Canal de prueba: el scan lee SOLO el canal general (override por env). */
+const TEST_CHANNEL = "CGEN"
 
-/** conversations.history oldest = miércoles 2026-09-09 00:00 ART = 03:00 UTC. */
-const EXPECTED_OLDEST = String(Math.floor(Date.UTC(2026, 8, 9, 3, 0, 0) / 1000))
+/**
+ * Ventana nueva: mar/mié 9 y 16 ART, jue 9 y 10 ART (decisión jueves). El
+ * jueves 2026-09-10 es el día de decisión; el viernes 2026-09-11 queda fuera.
+ */
+const MON_930_ART = new Date("2026-09-07T12:30:00.000Z")
+const TUE_9AM_ART = new Date("2026-09-08T12:00:00.000Z")
+const TUE_4PM_ART = new Date("2026-09-08T19:00:00.000Z")
+const WED_9AM_ART = new Date("2026-09-09T12:00:00.000Z")
+const WED_430PM_ART = new Date("2026-09-09T19:30:00.000Z")
+const WED_930_ART = new Date("2026-09-09T12:30:00.000Z")
+const WED_MIDNIGHT_ART = new Date("2026-09-09T03:00:00.000Z")
+const THU_9AM_ART = new Date("2026-09-10T12:00:00.000Z")
+const THU_930_ART = new Date("2026-09-10T12:30:00.000Z")
+const THU_10AM_ART = new Date("2026-09-10T13:00:00.000Z")
+const THU_11AM_ART = new Date("2026-09-10T14:00:00.000Z")
+const FRI_9AM_ART = new Date("2026-09-11T12:00:00.000Z")
+const SAT_NOON_ART = new Date("2026-09-12T15:00:00.000Z")
+const SUN_NOON_ART = new Date("2026-09-13T15:00:00.000Z")
+
+/** Lookback de 14 días: (2026-09-10 − 14 = 2026-08-27) 00:00 ART = 03:00 UTC. */
+const EXPECTED_OLDEST = String(Math.floor(Date.UTC(2026, 7, 27, 3, 0, 0) / 1000))
 
 const LEGEND =
   ":large_green_circle: Sábado y Domingo :large_orange_circle: Domingo solamente :large_yellow_circle: Sábado solamente :large_red_circle: Ningún día"
@@ -181,21 +188,55 @@ async function flatReactions(): Promise<Array<{ slackUserId: string; personId: s
   )
 }
 
+const previousChannelEnv = process.env.SLACK_WEEKEND_CHANNEL_ID
+
 beforeEach(async () => {
   await resetDb()
   db = await testDb()
   process.env.SLACK_BOT_TOKEN = "xoxb-test-token"
+  process.env.SLACK_WEEKEND_CHANNEL_ID = TEST_CHANNEL
+})
+
+afterEach(() => {
+  if (previousChannelEnv === undefined) delete process.env.SLACK_WEEKEND_CHANNEL_ID
+  else process.env.SLACK_WEEKEND_CHANNEL_ID = previousChannelEnv
+})
+
+describe("canal general único", () => {
+  it("weekendGeneralChannelId: override por env y default de producción", () => {
+    assert.equal(weekendGeneralChannelId(), TEST_CHANNEL)
+    delete process.env.SLACK_WEEKEND_CHANNEL_ID
+    assert.equal(weekendGeneralChannelId(), WEEKEND_GENERAL_CHANNEL_ID)
+  })
+
+  it("lee el canal general aunque no haya configuración de canales", async () => {
+    let seenChannel = ""
+    stubSlack({
+      history: (channel) => {
+        seenChannel = channel
+        return { ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }
+      },
+      reactions: () => ({ ok: true, message: { ts: "200.5", reactions: [] } }),
+    })
+
+    const summary = await scanWeekendPolls({ now: THU_9AM_ART })
+
+    assert.equal(seenChannel, TEST_CHANNEL)
+    assert.equal(summary.channels, 1)
+    assert.equal(summary.pollsFound, 1)
+  })
 })
 
 describe("poll detection", () => {
   it("finds the most recent legend message, stores raw text + parsed dates + reactions", async () => {
-    await upsertWeekendChannel("M6", "C1")
     await seedPerson("juan.perez", "Juan Perez", "juan.perez@grupokelsoft.com")
     await seedPerson("maria.gomez", "Maria Gomez", null)
     await upsertSlackPersonLink("U2", "maria.gomez", null)
     let seenOldest = ""
+    let seenChannel = ""
     stubSlack({
-      history: (_channel, oldest) => {
+      history: (channel, oldest) => {
+        seenChannel = channel
         seenOldest = oldest
         return {
           ok: true,
@@ -209,12 +250,13 @@ describe("poll detection", () => {
       users: STANDARD_USERS,
     })
 
-    const summary = await scanWeekendPolls({ now: FRI_9AM_ART })
+    const summary = await scanWeekendPolls({ now: THU_9AM_ART })
 
+    assert.equal(seenChannel, TEST_CHANNEL)
     assert.equal(seenOldest, EXPECTED_OLDEST)
     assert.deepEqual(summary, { channels: 1, ok: 1, failed: 0, pollsFound: 1, reactionsStored: 3 })
     const [entry] = await listWeekendPollsWithReactions()
-    assert.equal(entry.poll.channelId, "C1")
+    assert.equal(entry.poll.channelId, TEST_CHANNEL)
     assert.equal(entry.poll.messageTs, "200.5")
     assert.equal(entry.poll.saturdayDate, "2026-09-12")
     assert.equal(entry.poll.sundayDate, "2026-09-13")
@@ -231,7 +273,6 @@ describe("poll detection", () => {
   })
 
   it("needs at least 3 of the 4 legend emojis", async () => {
-    await upsertWeekendChannel("M6", "C1")
     stubSlack({
       history: () => ({
         ok: true,
@@ -239,7 +280,7 @@ describe("poll detection", () => {
       }),
     })
 
-    const summary = await scanWeekendPolls({ now: FRI_9AM_ART })
+    const summary = await scanWeekendPolls({ now: THU_9AM_ART })
 
     assert.deepEqual(summary, { channels: 1, ok: 1, failed: 0, pollsFound: 0, reactionsStored: 0 })
     assert.equal((await listWeekendPolls()).length, 0)
@@ -247,7 +288,6 @@ describe("poll detection", () => {
   })
 
   it("exactly 3 emojis → detected; legend without dates → null dates", async () => {
-    await upsertWeekendChannel("M6", "C1")
     stubSlack({
       history: () => ({
         ok: true,
@@ -261,7 +301,7 @@ describe("poll detection", () => {
       reactions: () => ({ ok: true, message: { ts: "200.5", reactions: [] } }),
     })
 
-    const summary = await scanWeekendPolls({ now: FRI_9AM_ART })
+    const summary = await scanWeekendPolls({ now: THU_9AM_ART })
 
     assert.equal(summary.pollsFound, 1)
     const [entry] = await listWeekendPollsWithReactions()
@@ -271,7 +311,6 @@ describe("poll detection", () => {
   })
 
   it("two matching messages → keeps the most recent by ts", async () => {
-    await upsertWeekendChannel("M6", "C1")
     stubSlack({
       history: () => ({
         ok: true,
@@ -283,7 +322,7 @@ describe("poll detection", () => {
       reactions: (_c, ts) => ({ ok: true, message: { ts, reactions: [] } }),
     })
 
-    await scanWeekendPolls({ now: FRI_9AM_ART })
+    await scanWeekendPolls({ now: THU_9AM_ART })
 
     const [poll] = await listWeekendPolls()
     assert.equal(poll.messageTs, "300.5")
@@ -304,7 +343,6 @@ describe("poll detection", () => {
 
 describe("choice mapping + conflicts", () => {
   it("maps each emoji to its day choice (pure red is excluded)", async () => {
-    await upsertWeekendChannel("M6", "C1")
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
       reactions: () => ({
@@ -321,7 +359,7 @@ describe("choice mapping + conflicts", () => {
       }),
     })
 
-    const summary = await scanWeekendPolls({ now: FRI_9AM_ART })
+    const summary = await scanWeekendPolls({ now: THU_9AM_ART })
 
     // Rojo puro no se persiste: no trabaja y no interesa.
     assert.equal(summary.reactionsStored, 3)
@@ -334,7 +372,6 @@ describe("choice mapping + conflicts", () => {
   })
 
   it("multiple choices → highest priority (both>saturday>sunday>none) + conflict=1", async () => {
-    await upsertWeekendChannel("M6", "C1")
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
       reactions: () => ({
@@ -351,7 +388,7 @@ describe("choice mapping + conflicts", () => {
       }),
     })
 
-    await scanWeekendPolls({ now: FRI_9AM_ART })
+    await scanWeekendPolls({ now: THU_9AM_ART })
 
     const byUser = Object.fromEntries((await flatReactions()).map((r) => [r.slackUserId, r]))
     assert.equal(byUser.UA.dayChoice, "both") // green + red
@@ -362,7 +399,6 @@ describe("choice mapping + conflicts", () => {
   })
 
   it("reactions outside the legend (thumbsup) are ignored", async () => {
-    await upsertWeekendChannel("M6", "C1")
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
       reactions: () => ({
@@ -371,7 +407,7 @@ describe("choice mapping + conflicts", () => {
       }),
     })
 
-    const summary = await scanWeekendPolls({ now: FRI_9AM_ART })
+    const summary = await scanWeekendPolls({ now: THU_9AM_ART })
 
     assert.equal(summary.pollsFound, 1)
     assert.equal(summary.reactionsStored, 0)
@@ -381,7 +417,6 @@ describe("choice mapping + conflicts", () => {
 
 describe("identity chain", () => {
   it("users.info email → people.google_email (case-insensitive)", async () => {
-    await upsertWeekendChannel("M6", "C1")
     await seedPerson("juan.perez", "Juan Perez", "juan.perez@grupokelsoft.com")
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
@@ -392,14 +427,13 @@ describe("identity chain", () => {
       users: (u) => (u === "U1" ? { ok: true, user: { profile: { email: "JUAN.PEREZ@GRUPOKELSOFT.COM" } } } : { ok: false }),
     })
 
-    await scanWeekendPolls({ now: FRI_9AM_ART })
+    await scanWeekendPolls({ now: THU_9AM_ART })
 
     const [reaction] = await flatReactions()
     assert.equal(reaction.personId, "juan.perez")
   })
 
   it("no email match → manual slack_person_links fallback", async () => {
-    await upsertWeekendChannel("M6", "C1")
     await seedPerson("maria.gomez", "Maria Gomez", null)
     await upsertSlackPersonLink("U9", "maria.gomez", "pm-user")
     stubSlack({
@@ -411,14 +445,13 @@ describe("identity chain", () => {
       users: () => ({ ok: true, user: { profile: { email: "desconocido@otro.com" } } }),
     })
 
-    await scanWeekendPolls({ now: FRI_9AM_ART })
+    await scanWeekendPolls({ now: THU_9AM_ART })
 
     const [reaction] = await flatReactions()
     assert.equal(reaction.personId, "maria.gomez")
   })
 
   it("no email, no link → person_id NULL", async () => {
-    await upsertWeekendChannel("M6", "C1")
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
       reactions: () => ({
@@ -427,14 +460,13 @@ describe("identity chain", () => {
       }),
     })
 
-    await scanWeekendPolls({ now: FRI_9AM_ART })
+    await scanWeekendPolls({ now: THU_9AM_ART })
 
     const [reaction] = await flatReactions()
     assert.equal(reaction.personId, null)
   })
 
   it("special alias: matcheador1@grupokelsoft.com → elias.espinola (with or without link)", async () => {
-    await upsertWeekendChannel("M6", "C1")
     await seedPerson("elias.espinola", "Elias Espinola", "elias.espinola@grupokelsoft.com")
     const history = (): unknown => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] })
     const reactions = (): unknown => ({
@@ -449,20 +481,19 @@ describe("identity chain", () => {
 
     // Sin vínculo manual: el alias permanente resuelve igual.
     stubSlack({ history, reactions, users })
-    await scanWeekendPolls({ now: FRI_9AM_ART })
+    await scanWeekendPolls({ now: THU_9AM_ART })
     let [reaction] = await flatReactions()
     assert.equal(reaction.personId, "elias.espinola")
 
     // Con vínculo manual: el vínculo manda (mismo resultado).
     await upsertSlackPersonLink("Umatcheador1", "elias.espinola", "pm-user")
     stubSlack({ history, reactions, users })
-    await scanWeekendPolls({ now: FRI_930_ART, force: true })
+    await scanWeekendPolls({ now: THU_10AM_ART, force: true })
     ;[reaction] = await flatReactions()
     assert.equal(reaction.personId, "elias.espinola")
   })
 
   it("special alias: matcheador2@grupokelsoft.com → fabricio.sanabria (with or without link)", async () => {
-    await upsertWeekendChannel("M6", "C1")
     await seedPerson("fabricio.sanabria", "Fabricio Sanabria", "fabricio.sanabria@grupokelsoft.com")
     const history = (): unknown => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] })
     const reactions = (): unknown => ({
@@ -477,48 +508,46 @@ describe("identity chain", () => {
 
     // Sin vínculo manual: el alias permanente resuelve igual.
     stubSlack({ history, reactions, users })
-    await scanWeekendPolls({ now: FRI_9AM_ART })
+    await scanWeekendPolls({ now: THU_9AM_ART })
     let [reaction] = await flatReactions()
     assert.equal(reaction.personId, "fabricio.sanabria")
 
     // Con vínculo manual: el vínculo manda (mismo resultado).
     await upsertSlackPersonLink("U09UYPF8ULB", "fabricio.sanabria", "pm-user")
     stubSlack({ history, reactions, users })
-    await scanWeekendPolls({ now: FRI_930_ART, force: true })
+    await scanWeekendPolls({ now: THU_10AM_ART, force: true })
     ;[reaction] = await flatReactions()
     assert.equal(reaction.personId, "fabricio.sanabria")
   })
 
-  it("users.info is cached per scan: one call per user across channels", async () => {
-    await upsertWeekendChannel("M6", "C1")
-    await upsertWeekendChannel("R2", "C2")
+  it("users.info is cached per scan: una llamada por usuario", async () => {
     await seedPerson("juan.perez", "Juan Perez", "juan.perez@grupokelsoft.com")
     stubSlack({
-      history: (channel) => ({
-        ok: true,
-        messages: [{ ts: channel === "C1" ? "200.5" : "210.5", text: POLL_TEXT }],
-      }),
-      reactions: (channel) => ({
+      history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
+      reactions: () => ({
         ok: true,
         message: {
-          ts: channel === "C1" ? "200.5" : "210.5",
-          reactions: [{ name: "large_green_circle", users: ["U1"], count: 1 }],
+          ts: "200.5",
+          reactions: [
+            { name: "large_green_circle", users: ["U1"], count: 1 },
+            { name: "large_yellow_circle", users: ["U1"], count: 1 },
+          ],
         },
       }),
       users: STANDARD_USERS,
     })
 
-    await scanWeekendPolls({ now: FRI_9AM_ART })
+    await scanWeekendPolls({ now: THU_9AM_ART })
 
     assert.equal(callsOf("users.info").length, 1)
     const reactions = await flatReactions()
-    assert.equal(reactions.length, 2)
-    for (const reaction of reactions) assert.equal(reaction.personId, "juan.perez")
+    assert.equal(reactions.length, 1)
+    assert.equal(reactions[0].personId, "juan.perez")
   })
 })
 
 describe("date parsing (ES, best-effort)", () => {
-  const REF = "2026-09-11" // viernes del scan
+  const REF = "2026-09-11" // viernes de la encuesta
 
   it("day-only: 'Sábado 12 y Domingo 13' → 2026-09-12 / 2026-09-13", () => {
     assert.deepEqual(parseWeekendDates("¿Quién puede? Sábado 12 y Domingo 13", REF), {
@@ -562,7 +591,6 @@ describe("date parsing (ES, best-effort)", () => {
 
 describe("idempotency + watermark", () => {
   async function setupScan(): Promise<void> {
-    await upsertWeekendChannel("M6", "C1")
     await seedPerson("juan.perez", "Juan Perez", "juan.perez@grupokelsoft.com")
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
@@ -573,11 +601,11 @@ describe("idempotency + watermark", () => {
 
   it("re-scan without force: skips the stored poll (no extra reactions.get)", async () => {
     await setupScan()
-    await scanWeekendPolls({ now: FRI_9AM_ART })
+    await scanWeekendPolls({ now: THU_9AM_ART })
     const firstCalls = callsOf("reactions.get").length
     assert.equal(firstCalls, 1)
 
-    const second = await scanWeekendPolls({ now: FRI_930_ART })
+    const second = await scanWeekendPolls({ now: THU_10AM_ART })
 
     assert.deepEqual(second, { channels: 1, ok: 1, failed: 0, pollsFound: 0, reactionsStored: 0 })
     assert.equal(callsOf("reactions.get").length, firstCalls)
@@ -586,7 +614,7 @@ describe("idempotency + watermark", () => {
 
   it("force re-scan replaces reactions (no duplicates, old rows gone)", async () => {
     await setupScan()
-    await scanWeekendPolls({ now: FRI_9AM_ART })
+    await scanWeekendPolls({ now: THU_9AM_ART })
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
       reactions: () => ({
@@ -596,7 +624,7 @@ describe("idempotency + watermark", () => {
       users: STANDARD_USERS,
     })
 
-    const summary = await scanWeekendPolls({ now: FRI_4PM_ART, force: true })
+    const summary = await scanWeekendPolls({ now: FRI_9AM_ART, force: true })
 
     assert.equal(summary.pollsFound, 1)
     assert.equal(summary.reactionsStored, 1)
@@ -610,47 +638,45 @@ describe("idempotency + watermark", () => {
   it("watermark: hasWeekendScanSince flips after the scan", async () => {
     await setupScan()
     assert.equal(await hasWeekendScanSince("2026-01-01T00:00:00.000Z"), false)
-    await scanWeekendPolls({ now: FRI_9AM_ART })
+    await scanWeekendPolls({ now: THU_9AM_ART })
     const [poll] = await listWeekendPolls()
     assert.equal(await hasWeekendScanSince(poll.scannedAt), true)
     assert.equal(await hasWeekendScanSince("2999-01-01T00:00:00.000Z"), false)
   })
 })
 
-describe("scan window (mié–vie 09:xx/16:xx ART, corte final viernes 10:30)", () => {
-  it("auto slots: mié/jue 09:00 y 16:00 sí, viernes 09:00 sí", () => {
-    assert.equal(isWeekendScanWindow(WED_930_ART), true)
+describe("scan window (mar/mié 9 y 16, jue 9 y 10 ART)", () => {
+  it("martes y miércoles 9 y 16 sí", () => {
+    assert.equal(isWeekendScanWindow(TUE_9AM_ART), true)
+    assert.equal(isWeekendScanWindow(TUE_4PM_ART), true)
+    assert.equal(isWeekendScanWindow(WED_9AM_ART), true)
     assert.equal(isWeekendScanWindow(WED_430PM_ART), true)
-    assert.equal(isWeekendScanWindow(THU_930_ART), true)
-    assert.equal(isWeekendScanWindow(THU_430PM_ART), true)
-    assert.equal(isWeekendScanWindow(FRI_9AM_ART), true)
-    assert.equal(isWeekendScanWindow(FRI_930_ART), true)
+    assert.equal(isWeekendScanWindow(WED_930_ART), true)
   })
 
-  it("corte final viernes 10:30: se lee en la banda 10:30–10:39, después no", () => {
-    assert.equal(isWeekendScanWindow(FRI_1030_ART), true)
-    assert.equal(isWeekendScanWindow(FRI_1040_ART), false)
-    assert.equal(isWeekendScanWindow(FRI_10AM_ART), false)
-    assert.equal(isWeekendScanWindow(FRI_4PM_ART), false)
-    assert.equal(isWeekendScanWindow(FRI_5PM_ART), false)
-  })
-
-  it("fuera de ventana: lunes/sábado y madrugadas no", () => {
-    assert.equal(isWeekendScanWindow(MON_930_ART), false)
-    assert.equal(isWeekendScanWindow(FRI_8AM_ART), false)
-    assert.equal(isWeekendScanWindow(SAT_NOON_ART), false)
+  it("jueves 9 y 10 sí; 11 en adelante no", () => {
     assert.equal(isWeekendScanWindow(THU_9AM_ART), true)
+    assert.equal(isWeekendScanWindow(THU_930_ART), true)
+    assert.equal(isWeekendScanWindow(THU_10AM_ART), true)
+    assert.equal(isWeekendScanWindow(THU_11AM_ART), false)
+  })
+
+  it("lunes, viernes, sábado, domingo y madrugadas no", () => {
+    assert.equal(isWeekendScanWindow(MON_930_ART), false)
+    assert.equal(isWeekendScanWindow(FRI_9AM_ART), false)
+    assert.equal(isWeekendScanWindow(SAT_NOON_ART), false)
+    assert.equal(isWeekendScanWindow(SUN_NOON_ART), false)
+    assert.equal(isWeekendScanWindow(WED_MIDNIGHT_ART), false)
   })
 
   it("fuera de ventana no hay sync automático (sin llamadas a Slack)", async () => {
-    await upsertWeekendChannel("M6", "C1")
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
       reactions: () => STANDARD_REACTIONS,
       users: STANDARD_USERS,
     })
 
-    const summary = await scanWeekendPolls({ now: FRI_4PM_ART })
+    const summary = await scanWeekendPolls({ now: FRI_9AM_ART })
 
     assert.deepEqual(summary, { channels: 0, ok: 0, failed: 0, pollsFound: 0, reactionsStored: 0 })
     assert.equal(callsOf("conversations.history").length, 0)
@@ -658,15 +684,15 @@ describe("scan window (mié–vie 09:xx/16:xx ART, corte final viernes 10:30)", 
   })
 
   it("re-escaneo manual (force) corre siempre, incluso fuera de ventana", async () => {
-    await upsertWeekendChannel("M6", "C1")
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
       reactions: () => STANDARD_REACTIONS,
       users: STANDARD_USERS,
     })
 
-    const summary = await scanWeekendPolls({ now: FRI_4PM_ART, force: true })
+    const summary = await scanWeekendPolls({ now: FRI_9AM_ART, force: true })
 
+    assert.equal(summary.channels, 1)
     assert.equal(summary.pollsFound, 1)
     assert.equal(summary.reactionsStored, 3)
     assert.equal(callsOf("conversations.history").length, 1)
@@ -675,7 +701,6 @@ describe("scan window (mié–vie 09:xx/16:xx ART, corte final viernes 10:30)", 
 
 describe("last-write-wins per user (replace, nunca append)", () => {
   it("cambio de decisión sábado → ambos: la última sobrescribe en uno solo", async () => {
-    await upsertWeekendChannel("M6", "C1")
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
       reactions: () => ({
@@ -707,7 +732,6 @@ describe("last-write-wins per user (replace, nunca append)", () => {
   })
 
   it("sábado + domingo juntos resuelven por prioridad sin duplicar usuario", async () => {
-    await upsertWeekendChannel("M6", "C1")
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
       reactions: () => ({
@@ -732,47 +756,35 @@ describe("last-write-wins per user (replace, nunca append)", () => {
   })
 })
 
-describe("fail-open per channel", () => {
-  it("history ok:false on C1 → logged + C2 still scanned", async () => {
-    await upsertWeekendChannel("M6", "C1")
-    await upsertWeekendChannel("R2", "C2")
-    stubSlack({
-      history: (channel) =>
-        channel === "C1"
-          ? { ok: false, error: "channel_not_found" }
-          : { ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] },
-      reactions: () => ({ ok: true, message: { ts: "200.5", reactions: [] } }),
-    })
+describe("fail-open (canal general único)", () => {
+  it("history ok:false → failed y nada guardado", async () => {
+    stubSlack({ history: () => ({ ok: false, error: "channel_not_found" }) })
 
-    const summary = await scanWeekendPolls({ now: FRI_9AM_ART })
+    const summary = await scanWeekendPolls({ now: THU_9AM_ART })
 
+    assert.equal(summary.channels, 1)
     assert.equal(summary.failed, 1)
-    assert.equal(summary.ok, 1)
-    assert.equal(summary.pollsFound, 1)
-    const [poll] = await listWeekendPolls()
-    assert.equal(poll.channelId, "C2")
-  })
-
-  it("network error everywhere → never throws", async () => {
-    await upsertWeekendChannel("M6", "C1")
-    await upsertWeekendChannel("R2", "C2")
-    stubSlack({ fail: ["conversations.history", "reactions.get", "users.info"] })
-
-    const summary = await scanWeekendPolls({ now: FRI_9AM_ART })
-
-    assert.equal(summary.failed, 2)
     assert.equal(summary.ok, 0)
     assert.equal((await listWeekendPolls()).length, 0)
   })
 
-  it("reactions.get ok:false → channel failed, poll NOT stored (retryable)", async () => {
-    await upsertWeekendChannel("M6", "C1")
+  it("network error everywhere → nunca lanza", async () => {
+    stubSlack({ fail: ["conversations.history", "reactions.get", "users.info"] })
+
+    const summary = await scanWeekendPolls({ now: THU_9AM_ART })
+
+    assert.equal(summary.failed, 1)
+    assert.equal(summary.ok, 0)
+    assert.equal((await listWeekendPolls()).length, 0)
+  })
+
+  it("reactions.get ok:false → failed, poll NOT stored (retryable)", async () => {
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
       reactions: () => ({ ok: false, error: "ratelimited" }),
     })
 
-    const summary = await scanWeekendPolls({ now: FRI_9AM_ART })
+    const summary = await scanWeekendPolls({ now: THU_9AM_ART })
 
     assert.equal(summary.failed, 1)
     assert.equal(summary.pollsFound, 0)
@@ -780,23 +792,76 @@ describe("fail-open per channel", () => {
   })
 
   it("missing SLACK_BOT_TOKEN → silent skip, no fetch", async () => {
-    await upsertWeekendChannel("M6", "C1")
     delete process.env.SLACK_BOT_TOKEN
     calls = [] // sin stub: el contador arranca en cero (no hereda el test anterior)
 
-    const summary = await scanWeekendPolls({ now: FRI_9AM_ART })
+    const summary = await scanWeekendPolls({ now: THU_9AM_ART })
 
     assert.equal(summary.channels, 0)
     assert.equal(calls.length, 0)
   })
+})
 
-  it("no weekend_channels → nothing to do, no fetch", async () => {
-    calls = [] // sin stub: el contador arranca en cero (no hereda el test anterior)
+describe("vínculo manual: backfill y reversión de reacciones", () => {
+  it("backfill reemplaza el person_id NULL del slack_user_id", async () => {
+    await seedPerson("maria.gomez", "Maria Gomez", null)
+    stubSlack({
+      history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
+      reactions: () => ({
+        ok: true,
+        message: { ts: "200.5", reactions: [{ name: "large_green_circle", users: ["UX"], count: 1 }] },
+      }),
+    })
+    await scanWeekendPolls({ now: THU_9AM_ART })
+    assert.equal((await flatReactions())[0].personId, null)
 
-    const summary = await scanWeekendPolls({ now: FRI_9AM_ART })
+    const changed = await backfillWeekendReactionPerson("UX", "maria.gomez")
 
-    assert.deepEqual(summary, { channels: 0, ok: 0, failed: 0, pollsFound: 0, reactionsStored: 0 })
-    assert.equal(calls.length, 0)
+    assert.equal(changed, 1)
+    assert.equal((await flatReactions())[0].personId, "maria.gomez")
+  })
+
+  it("backfill no toca filas ya resueltas ni de otro slack_user_id", async () => {
+    await seedPerson("juan.perez", "Juan Perez", "juan.perez@grupokelsoft.com")
+    stubSlack({
+      history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
+      reactions: () => ({
+        ok: true,
+        message: { ts: "200.5", reactions: [{ name: "large_green_circle", users: ["U1", "UX"], count: 2 }] },
+      }),
+      users: (userId) =>
+        userId === "U1"
+          ? { ok: true, user: { profile: { email: "juan.perez@grupokelsoft.com" } } }
+          : { ok: true, user: { profile: {} } },
+    })
+    await scanWeekendPolls({ now: THU_9AM_ART })
+
+    // U1 ya está resuelta por email: el backfill no la pisa.
+    const changed = await backfillWeekendReactionPerson("U1", "maria.gomez")
+
+    assert.equal(changed, 0)
+    const byUser = Object.fromEntries((await flatReactions()).map((r) => [r.slackUserId, r]))
+    assert.equal(byUser.U1.personId, "juan.perez")
+    assert.equal(byUser.UX.personId, null)
+  })
+
+  it("clear revierte solo el personId indicado (no toca otro vínculo)", async () => {
+    await seedPerson("maria.gomez", "Maria Gomez", null)
+    stubSlack({
+      history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
+      reactions: () => ({
+        ok: true,
+        message: { ts: "200.5", reactions: [{ name: "large_green_circle", users: ["UX"], count: 1 }] },
+      }),
+    })
+    await scanWeekendPolls({ now: THU_9AM_ART })
+    await backfillWeekendReactionPerson("UX", "maria.gomez")
+
+    assert.equal(await clearWeekendReactionPerson("UX", "otro.person"), 0)
+    assert.equal((await flatReactions())[0].personId, "maria.gomez")
+
+    assert.equal(await clearWeekendReactionPerson("UX", "maria.gomez"), 1)
+    assert.equal((await flatReactions())[0].personId, null)
   })
 })
 
@@ -813,7 +878,7 @@ describe("weekend assignments + getWorkedLastWeekend", () => {
 
     assert.deepEqual([...(await getWorkedLastWeekend("2026-09-07"))].sort(), ["p1", "p2"]) // lunes
     assert.deepEqual([...(await getWorkedLastWeekend("2026-09-14"))].sort(), ["p4"]) // lunes siguiente
-    assert.deepEqual([...(await getWorkedLastWeekend("2026-09-11"))].sort(), ["p1", "p2"]) // viernes del scan
+    assert.deepEqual([...(await getWorkedLastWeekend("2026-09-11"))].sort(), ["p1", "p2"]) // viernes de la encuesta
     assert.deepEqual([...(await getWorkedLastWeekend("2026-09-12"))].sort(), ["p1", "p2"]) // sábado (finde previo)
     assert.equal((await getWorkedLastWeekend("garbage")).size, 0)
   })
@@ -834,25 +899,13 @@ describe("weekend assignments + getWorkedLastWeekend", () => {
   })
 })
 
-describe("quotas, channels and slack links", () => {
+describe("quotas and slack links", () => {
   it("quota upsert/get/delete", async () => {
     assert.equal(await getWeekendQuota("2026-09-12"), undefined)
     await upsertWeekendQuota("2026-09-12", 2)
     assert.equal(await getWeekendQuota("2026-09-12"), 2)
     await upsertWeekendQuota("2026-09-12", 3)
     assert.equal(await getWeekendQuota("2026-09-12"), 3)
-  })
-
-  it("weekend_channels upsert overwrites by celula", async () => {
-    await upsertWeekendChannel("M6", "C1")
-    await upsertWeekendChannel("M6", "C1b")
-    await upsertWeekendChannel("R2", "C2")
-    assert.deepEqual(await listWeekendChannels(), [
-      { celula: "M6", channelId: "C1b" },
-      { celula: "R2", channelId: "C2" },
-    ])
-    await deleteWeekendChannel("M6")
-    assert.equal((await listWeekendChannels()).length, 1)
   })
 
   it("slack_person_links upsert/get/delete/list", async () => {
@@ -912,7 +965,6 @@ describe("weekend poll template (Guardias fin de semana)", () => {
   })
 
   it("scan with template text: pure red excluded, red+day stays as conflict", async () => {
-    await upsertWeekendChannel("M6", "C1")
     const template = buildWeekendPollText("2026-09-12", "2026-09-13")
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: template }] }),
@@ -930,7 +982,7 @@ describe("weekend poll template (Guardias fin de semana)", () => {
       }),
     })
 
-    const summary = await scanWeekendPolls({ now: FRI_9AM_ART })
+    const summary = await scanWeekendPolls({ now: THU_9AM_ART })
 
     const byUser = Object.fromEntries((await flatReactions()).map((r) => [r.slackUserId, r]))
     assert.equal(byUser.UA.dayChoice, "both") // green + red → vale el día con conflict
@@ -948,7 +1000,6 @@ describe("weekend poll template (Guardias fin de semana)", () => {
   })
 
   it("legacy :large_red_circle: pure is excluded, legacy red+day stays as conflict", async () => {
-    await upsertWeekendChannel("M6", "C1")
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
       reactions: () => ({
@@ -964,7 +1015,7 @@ describe("weekend poll template (Guardias fin de semana)", () => {
       }),
     })
 
-    const summary = await scanWeekendPolls({ now: FRI_9AM_ART })
+    const summary = await scanWeekendPolls({ now: THU_9AM_ART })
 
     const byUser = Object.fromEntries((await flatReactions()).map((r) => [r.slackUserId, r]))
     // UX solo rojo histórico → excluido.
@@ -976,7 +1027,6 @@ describe("weekend poll template (Guardias fin de semana)", () => {
   })
 
   it("force rescan drops stored pure-red rows (cleanup)", async () => {
-    await upsertWeekendChannel("M6", "C1")
     stubSlack({
       history: () => ({ ok: true, messages: [{ ts: "200.5", text: POLL_TEXT }] }),
       reactions: () => ({
@@ -991,7 +1041,7 @@ describe("weekend poll template (Guardias fin de semana)", () => {
       }),
     })
 
-    const first = await scanWeekendPolls({ now: FRI_9AM_ART })
+    const first = await scanWeekendPolls({ now: THU_9AM_ART })
 
     // Solo el día se guarda; el rojo puro nunca llega a BD.
     assert.equal(first.reactionsStored, 1)
@@ -1001,7 +1051,7 @@ describe("weekend poll template (Guardias fin de semana)", () => {
     )
 
     // Re-scan con force reemplaza y sigue sin guardar none.
-    const second = await scanWeekendPolls({ now: FRI_4PM_ART, force: true })
+    const second = await scanWeekendPolls({ now: FRI_9AM_ART, force: true })
     assert.equal(second.reactionsStored, 1)
     assert.deepEqual(
       (await flatReactions()).map((r) => r.slackUserId),

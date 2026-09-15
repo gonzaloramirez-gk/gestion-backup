@@ -1,12 +1,15 @@
 /**
  * Guardias de finde repository (migration 058) — polls de disponibilidad de
- * Slack, reacciones categorizadas, asignaciones reales del finde, quotas por
- * fecha y el mapa célula → canal de Slack.
+ * Slack, reacciones categorizadas, asignaciones reales del finde y quotas por
+ * fecha.
  *
  * Convenciones (mismas del resto de los repos): filas snake_case del schema,
  * dominio camelCase devuelto, ids randomUUID, upserts por unique key. El
  * scan de Slack (lib/services/slack-weekend-poll.ts) es el único escritor de
  * polls/reacciones; asignaciones y quotas se editan desde la app.
+ *
+ * El scan lee un ÚNICO canal general (ya no un mapa célula → canal): la tabla
+ * histórica `weekend_channels` queda sin uso y no la toca este repo.
  */
 import { randomUUID } from "node:crypto"
 
@@ -14,7 +17,6 @@ import { addDays, isISODate } from "../../domain/date"
 import { mutate, query, queryOne } from "../query"
 import type {
   WeekendAssignmentRow,
-  WeekendChannelRow,
   WeekendDraftRow,
   WeekendManualCandidateRow,
   WeekendPollReactionRow,
@@ -231,6 +233,38 @@ export async function replaceWeekendPollReactions(
 }
 
 /**
+ * Rellena el person_id NULL de todas las reacciones guardadas de un
+ * slack_user_id. Lo usa el vínculo manual de /guardias: cuando se asigna una
+ * persona a un Slack ID sin reconocer, el reemplazo en las fichas ya
+ * escaneadas es INMEDIATO (no espera el próximo scan). No toca filas ya
+ * resueltas (WHERE person_id IS NULL). Devuelve las filas afectadas.
+ */
+export async function backfillWeekendReactionPerson(
+  slackUserId: string,
+  personId: string,
+): Promise<number> {
+  return mutate(
+    "UPDATE weekend_poll_reactions SET person_id = ? WHERE slack_user_id = ? AND person_id IS NULL",
+    [personId, slackUserId],
+  )
+}
+
+/**
+ * Revierte el backfill al quitar un vínculo manual: vuelve a NULL solo las
+ * reacciones de ese slack_user_id que apuntaban a ESA persona (no pisa un
+ * vínculo/alias resuelto a otra). Devuelve las filas afectadas.
+ */
+export async function clearWeekendReactionPerson(
+  slackUserId: string,
+  personId: string,
+): Promise<number> {
+  return mutate(
+    "UPDATE weekend_poll_reactions SET person_id = NULL WHERE slack_user_id = ? AND person_id = ?",
+    [slackUserId, personId],
+  )
+}
+
+/**
  * Watermark del scan semanal: ¿hay algún poll guardado con scanned_at >= iso?
  * El worker lo consulta (viernes 00:00 ART) para no re-escanear tras un
  * reinicio del proceso — el propio scan además es idempotente por (channel,
@@ -358,27 +392,6 @@ export async function getWeekendQuota(date: string): Promise<number | undefined>
 
 export async function deleteWeekendQuota(date: string): Promise<void> {
   await mutate("DELETE FROM weekend_quotas WHERE date = ?", [date])
-}
-
-// ---------------------------------------------------------------------------
-// Canales por célula
-// ---------------------------------------------------------------------------
-
-export async function upsertWeekendChannel(celula: string, channelId: string): Promise<void> {
-  await mutate(
-    `INSERT INTO weekend_channels (celula, channel_id, updated_at) VALUES (?, ?, ?)
-     ON CONFLICT (celula) DO UPDATE SET channel_id = excluded.channel_id, updated_at = excluded.updated_at`,
-    [celula, channelId, new Date().toISOString()],
-  )
-}
-
-export async function listWeekendChannels(): Promise<Array<{ celula: string; channelId: string }>> {
-  const rows = await query<WeekendChannelRow>("SELECT * FROM weekend_channels ORDER BY celula ASC")
-  return rows.map((row) => ({ celula: row.celula, channelId: row.channel_id }))
-}
-
-export async function deleteWeekendChannel(celula: string): Promise<void> {
-  await mutate("DELETE FROM weekend_channels WHERE celula = ?", [celula])
 }
 
 // ---------------------------------------------------------------------------
@@ -525,9 +538,9 @@ function normalizeCelulaName(value: unknown): string | null {
 
 /**
  * Todas las células reales del sistema: unión de users.celula (maestro
- * canónico con o sin members activos), weekend_channels y
- * weekend_manual_candidates. Ordenadas en español, sin duplicados.
- * Best-effort por fuente: una tabla sin migrar no rompe la lista.
+ * canónico con o sin members activos) y weekend_manual_candidates. Ordenadas
+ * en español, sin duplicados. Best-effort por fuente: una tabla sin migrar no
+ * rompe la lista.
  */
 export async function listAllWeekendCelulas(): Promise<string[]> {
   const found = new Map<string, string>()
@@ -544,12 +557,6 @@ export async function listAllWeekendCelulas(): Promise<string[]> {
     for (const row of rows) add(row.celula)
   } catch {
     // Sin tabla users no hay maestro: se sigue con el resto.
-  }
-  try {
-    const rows = await query<{ celula: string }>("SELECT celula FROM weekend_channels")
-    for (const row of rows) add(row.celula)
-  } catch {
-    // Tabla aún sin migrar: sin canales, sin romper.
   }
   try {
     const rows = await query<{ celula: string }>(

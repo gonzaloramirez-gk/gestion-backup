@@ -2,10 +2,10 @@
  * Guardias — cola VPS-only de sync de Slack (migration 062) + todas las
  * células en config (listAllWeekendCelulas).
  *
- * Covers: unión users.celula + weekend_channels + manuales (ordenada, sin
- * duplicados), request scan idempotente, status pendiente, claim/complete,
- * post con payload, last scan desde polls, y regresión estática de que
- * lib/actions/guardias.ts no llama a Slack (cero fetch desde Vercel).
+ * Covers: unión users.celula + manuales (ordenada, sin duplicados), request
+ * scan idempotente, status pendiente, claim/complete, post con payload, last
+ * scan desde polls, y regresión estática de que lib/actions/guardias.ts no
+ * llama a Slack (cero fetch desde Vercel).
  */
 import { beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
@@ -22,7 +22,6 @@ import {
   listAllWeekendCelulas,
   requestWeekendPost,
   requestWeekendScan,
-  upsertWeekendChannel,
 } from "@/lib/db/repos/weekend"
 import { scanWeekendPolls } from "@/lib/services/slack-weekend-poll"
 import { resetDb, testDb } from "./helpers/db"
@@ -89,17 +88,16 @@ beforeEach(async () => {
 })
 
 describe("listAllWeekendCelulas — todas las células reales", () => {
-  it("une users.celula + canales + manuales, sin duplicados y ordenada", async () => {
+  it("une users.celula + manuales, sin duplicados y ordenada", async () => {
     await seedUser("u1", "a@x.com", "Celula 5")
     await seedUser("u2", "b@x.com", "Celula 2")
     await seedUser("u3", "c@x.com", null)
-    await upsertWeekendChannel("Celula 1", "C1")
     await seedPerson("juan.perez")
     await addManualCandidate("Celula 3", "juan.perez", "both", null)
 
     const celulas = await listAllWeekendCelulas()
 
-    assert.deepEqual(celulas, ["Celula 1", "Celula 2", "Celula 3", "Celula 5"])
+    assert.deepEqual(celulas, ["Celula 2", "Celula 3", "Celula 5"])
   })
 
   it("sin nada devuelve lista vacía (no lanza)", async () => {
@@ -152,7 +150,6 @@ describe("cola weekend_sync_requests — Vercel encola, worker consume", () => {
   })
 
   it("flujo completo: pedido → worker escanea con force → last scan visible", async () => {
-    await upsertWeekendChannel("Celula 5", "C5")
     stubSlackMinimal()
 
     assert.equal(await getLastWeekendScanAt(), null)

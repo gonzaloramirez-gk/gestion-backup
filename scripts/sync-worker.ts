@@ -11,9 +11,12 @@
  * las 11:00 UTC, weekend skip como el cron de Vercel), refresh horario de
  * meetings y refresh diario de feriados (si toca fuera de ventana, corren
  * cuando la ventana abre — no se marcan como hechos).
- * Además, sync automático de guardias de finde (mié–vie ~09:30/~16:30 ART,
- * último viernes 10:00 ART, 1 vez por turno): scanWeekendPolls con force
- * para last-write-wins; fuera de ventana no hace nada. La cola manual
+ * Además, sync automático de guardias de finde (mar/mié 9 y 16, jue 9 y 10
+ * ART; 1 scan por banda horaria exacta): scanWeekendPolls con force para
+ * last-write-wins y lee SOLO el canal general. La decisión de guardias es los
+ * jueves y el último tick automático es el jueves 10:00 ART: después de esa
+ * hora no hay más sync automático (el re-escaneo manual con force sigue
+ * disponible). La cola manual
  * weekend_sync_requests (botón "Pedir sync" de /guardias, Vercel solo
  * encola) se consume en cada tick con force, sin ventana: es el ÚNICO
  * camino manual y el único que habla con Slack junto al automático.
@@ -238,14 +241,13 @@ async function runHolidayRefreshIfDue(now: Date): Promise<void> {
 let lastPeopleForceRefreshDay = ""
 
 /**
- * Sync automático de guardias de finde: mié–jue ~09:30/~16:30 ART, viernes
- * ~09:30 + CORTE FINAL ~10:30 (antes de la reunión de decisión de las 11:00).
- * El worker hace tick cada 5 min: el slot día|turno garantiza 1 scan por
- * turno — el viernes temprano (09:xx) y el corte final (10:30–10:39) caen en
- * turnos distintos (am/pm), así que corren como dos reads separados. Usa
- * force:true para que la última decisión sobrescriba (replace total de
- * reacciones, nunca append); fuera de ventana no hace nada. Best-effort:
- * nunca rompe el tick.
+ * Sync automático de guardias de finde: mar/mié 9 y 16, jue 9 y 10 ART (la
+ * decisión es los jueves; el último tick es el jueves 10:00). El worker hace
+ * tick cada 5 min: el slot día|hora garantiza 1 scan por banda horaria exacta
+ * — el jueves 9 y el jueves 10 son bandas distintas y corren como dos reads
+ * separados. Usa force:true para que la última decisión sobrescriba (replace
+ * total de reacciones, nunca append); fuera de ventana no hace nada. Lee SOLO
+ * el canal general de Slack. Best-effort: nunca rompe el tick.
  */
 let lastWeekendSyncSlot = ""
 let lastDailyGuardiaDate = ""
@@ -253,8 +255,7 @@ let lastDailyGuardiaDate = ""
 function weekendSyncSlot(now: Date): string | null {
   if (!isWeekendScanWindow(now)) return null
   const day = toArgDate(now.toISOString())
-  const turn = toArgHour(now) === 9 ? "am" : "pm"
-  return `${day}|${turn}`
+  return `${day}|${toArgHour(now)}`
 }
 
 async function runWeekendPollSyncIfDue(now: Date): Promise<void> {
@@ -264,7 +265,7 @@ async function runWeekendPollSyncIfDue(now: Date): Promise<void> {
   lastWeekendSyncSlot = slot
   try {
     const summary = await scanWeekendPolls({ force: true, now })
-    log(`weekend-poll: slot ${slot} ${summary.ok}/${summary.channels} canales · ${summary.reactionsStored} reacciones`)
+    log(`weekend-poll: slot ${slot} ${summary.ok}/${summary.channels} canal · ${summary.reactionsStored} reacciones`)
   } catch (error) {
     // Sin marcar el slot: reintenta en el próximo tick.
     lastWeekendSyncSlot = ""
@@ -322,9 +323,9 @@ async function runWeekendSyncQueueIfDue(now: Date): Promise<void> {
         await completeWeekendSyncRequest(
           request.id,
           true,
-          `${summary.ok}/${summary.channels} canales · ${summary.reactionsStored} reacciones`,
+          `${summary.ok}/${summary.channels} canal · ${summary.reactionsStored} reacciones`,
         )
-        log(`weekend-queue: scan ${request.id.slice(0, 8)} ${summary.ok}/${summary.channels} canales · ${summary.reactionsStored} reacciones`)
+        log(`weekend-queue: scan ${request.id.slice(0, 8)} ${summary.ok}/${summary.channels} canal · ${summary.reactionsStored} reacciones`)
       } else {
         const payload = JSON.parse(request.payload) as {
           channelId?: string

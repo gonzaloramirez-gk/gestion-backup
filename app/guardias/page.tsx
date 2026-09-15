@@ -1,12 +1,10 @@
-import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
-import { GuardiasBoard, type GuardiasCandidate, type GuardiasCell } from "@/components/feature/guardias/guardias-board"
+import { GuardiasBoard, type GuardiasCandidate } from "@/components/feature/guardias/guardias-board"
 import { PageHeader } from "@/components/layout/page-header"
 import { requireAuth } from "@/lib/auth-guard"
 import { getUserById, listUsersByRole } from "@/lib/db/repos/users"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import {
   listAllWeekendCelulas,
-  listWeekendChannels,
   listWeekendPollsWithReactions,
   getWeekendAssignmentsInRange,
   getWeekendSyncStatus,
@@ -14,6 +12,8 @@ import {
   listManualCandidates,
   getWeekendDraft,
 } from "@/lib/db/repos/weekend"
+import { listSlackPersonLinks } from "@/lib/db/repos/slack-person-links"
+import { weekendGeneralChannelId } from "@/lib/services/slack-weekend-poll"
 import { todayISO, addDays } from "@/lib/domain/date"
 import { normalizePersonName } from "@/lib/domain/person"
 import { ensureWeekendLifecycle } from "@/lib/db/repos/weekend-board"
@@ -60,22 +60,20 @@ export default async function GuardiasPage({
   // Wave 1 — lecturas independientes entre sí (usuario, catálogos y roster).
   // Un único viaje en paralelo en vez de awaits seriales: menos latencia por
   // render y menos tiempo de instancia (Provisioned Memory) en cada refresh.
-  const [user, channels, allCelulaNames, syncStatus, supervisorsRaw, allMembers] =
+  const [user, allCelulaNames, syncStatus, supervisorsRaw, allMembers, slackLinks] =
     await Promise.all([
       getUserById(userId),
-      listWeekendChannels(),
       listAllWeekendCelulas(),
       getWeekendSyncStatus(),
       // Best-effort: sin supervisores el tablero sigue con encuesta + manuales.
       listUsersByRole("supervisor").catch(() => []),
       listMembersGlobalWithPerson(),
+      listSlackPersonLinks(),
     ])
   if (!user || (user.role !== "supervisor" && user.role !== "pm")) redirect("/")
 
-  const channelByCelula = new Map(channels.map((channel) => [channel.celula, channel.channelId]))
-
   // Vista agregada (sin pills de célula): TODAS las células reales del
-  // sistema a la vez (maestro users.celula + canales + manuales). Antes solo
+  // sistema a la vez (maestro users.celula + candidatos manuales). Antes solo
   // se listaban las ya configuradas y el usuario veía únicamente su célula.
   // ?celula= sobrevive solo como override oculto para deep-links; no renderiza UI.
   const orderedNames = [...allCelulaNames]
@@ -83,20 +81,17 @@ export default async function GuardiasPage({
     orderedNames.push(user.celula)
   }
   orderedNames.sort((a, b) => a.localeCompare(b, "es"))
-  const celulas: GuardiasCell[] = orderedNames.map((celula) => ({
-    celula,
-    channelId: channelByCelula.get(celula) ?? "",
-  }))
+  const celulas: string[] = orderedNames
   const selectedCelula =
-    (params.celula && celulas.some((cell) => cell.celula === params.celula) ? params.celula : null) ??
-    celulas[0]?.celula ??
+    (params.celula && celulas.includes(params.celula) ? params.celula : null) ??
+    celulas[0] ??
     user.celula ??
     ""
 
-  // Última encuesta por canal (más reciente por messageTs), unificadas en
-  // display. Ante el mismo slackUserId en varios canales gana la encuesta
-  // más reciente (first-win sobre latestList ordenada).
-  const allPolls = channels.length > 0 ? await listWeekendPollsWithReactions(50) : []
+  // Encuestas de Slack (canal general único): pool agregado de TODAS las
+  // encuestas guardadas. Ante el mismo slackUserId gana la más reciente
+  // (first-win sobre latestList ordenada).
+  const allPolls = await listWeekendPollsWithReactions(50)
   const latestByChannel = new Map<string, (typeof allPolls)[number]>()
   for (const entry of allPolls) {
     const current = latestByChannel.get(entry.poll.channelId)
@@ -392,120 +387,69 @@ export default async function GuardiasPage({
     <div className="mx-[calc(50%-50vw+1rem)] overflow-x-clip px-4 sm:mx-[calc(50%-50vw+1.5rem)] sm:px-6 lg:px-8">
       <div className="mx-auto w-full max-w-[1440px] space-y-8">
       <PageHeader title="Guardias fin de semana" eyebrow={weekendLabel} />
-      {!selectedCelula ? (
-        <AppleCard>
-          <AppleCardHeader>
-            <div>
-              <AppleCardTitle>Sin canales configurados</AppleCardTitle>
-              <AppleCardDescription>
-                Invitá al bot al canal de tu célula con{" "}
-                <span className="font-mono text-xs">/invite @bot</span>, pegá acá el ID del canal
-                (en Slack: click derecho al canal → View channel details) y el viernes 9am el scan
-                arranca solo.
-              </AppleCardDescription>
-            </div>
-          </AppleCardHeader>
-          <form
-            action={async (formData: FormData) => {
-              "use server"
-              const { setWeekendChannelAction } = await import("@/lib/actions/guardias")
-              await setWeekendChannelAction(
-                String(formData.get("celula") ?? user.celula ?? ""),
-                String(formData.get("channelId") ?? ""),
-              )
-            }}
-            className="flex flex-wrap items-end gap-3"
-          >
-            <div className="space-y-1.5">
-              <label htmlFor="guardias-celula" className="block text-xs text-muted-foreground">
-                Célula
-              </label>
-              <input
-                id="guardias-celula"
-                name="celula"
-                defaultValue={user.celula ?? ""}
-                required
-                className="h-9 w-40 rounded-md border border-input bg-transparent px-3 text-sm"
-              />
-            </div>
-            <div className="min-w-0 flex-1 space-y-1.5">
-              <label htmlFor="guardias-channel-id" className="block text-xs text-muted-foreground">
-                ID del canal
-              </label>
-              <input
-                id="guardias-channel-id"
-                name="channelId"
-                placeholder="C0ABCDEF123"
-                required
-                className="h-9 w-full rounded-md border border-input bg-transparent px-3 font-mono text-sm"
-              />
-            </div>
-            <button
-              type="submit"
-              className="h-9 rounded-md bg-foreground px-4 text-sm font-medium text-background"
-            >
-              Guardar canal
-            </button>
-          </form>
-        </AppleCard>
-      ) : (
-        <GuardiasBoard
-          celulas={celulas}
-          selectedCelula={selectedCelula}
-          poll={
-            latest
-              ? {
-                  id: latest.poll.id,
-                  saturdayDate,
-                  sundayDate,
-                  scannedAt: latest.poll.scannedAt,
-                }
-              : null
+      {/* Con el canal general único el tablero no depende de canales
+          configurados: se renderiza siempre. */}
+      <GuardiasBoard
+        celulas={celulas}
+        selectedCelula={selectedCelula}
+        generalChannelId={weekendGeneralChannelId()}
+        slackLinks={slackLinks.map((link) => ({
+          slackUserId: link.slackUserId,
+          personId: link.personId,
+        }))}
+        poll={
+          latest
+            ? {
+                id: latest.poll.id,
+                saturdayDate,
+                sundayDate,
+                scannedAt: latest.poll.scannedAt,
+              }
+            : null
+        }
+        candidates={weekendOver ? [] : candidates}
+        initialAssignments={
+          weekendOver ? { saturday: [], sunday: [] } : initialAssignments
+        }
+        initialOnDuty={
+          weekendOver ? { saturday: [], sunday: [] } : initialOnDuty
+        }
+        linkTargets={linkTargets}
+        viewer={{ id: user.id, name: user.username }}
+        scanSummary={(() => {
+          const last = syncStatus.lastScannedAt ?? latest?.poll.scannedAt ?? null
+          const pendingSuffix = syncStatus.pending ? " · Pedido en curso…" : ""
+          if (!last) {
+            return syncStatus.pending ? `Pedido enviado a la VPS${pendingSuffix}` : null
           }
-          candidates={weekendOver ? [] : candidates}
-          initialAssignments={
-            weekendOver ? { saturday: [], sunday: [] } : initialAssignments
+          let when = last
+          try {
+            when = new Date(last).toLocaleString("es-AR", {
+              day: "2-digit",
+              month: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false,
+            })
+          } catch {
+            // ISO crudo como respaldo.
           }
-          initialOnDuty={
-            weekendOver ? { saturday: [], sunday: [] } : initialOnDuty
-          }
-          linkTargets={linkTargets}
-          viewer={{ id: user.id, name: user.username }}
-          scanSummary={(() => {
-            const last = syncStatus.lastScannedAt ?? latest?.poll.scannedAt ?? null
-            const pendingSuffix = syncStatus.pending ? " · Pedido en curso…" : ""
-            if (!last) {
-              return syncStatus.pending ? `Pedido enviado a la VPS${pendingSuffix}` : null
-            }
-            let when = last
-            try {
-              when = new Date(last).toLocaleString("es-AR", {
-                day: "2-digit",
-                month: "2-digit",
-                hour: "2-digit",
-                minute: "2-digit",
-                hour12: false,
-              })
-            } catch {
-              // ISO crudo como respaldo.
-            }
-            const channelsSuffix =
-              latestList.length > 0
-                ? ` · ${latestList.length} ${latestList.length === 1 ? "canal" : "canales"}`
-                : ""
-            return `Último sync por VPS · ${when}${channelsSuffix}${pendingSuffix}`
-          })()}
-          syncPending={syncStatus.pending}
-          dates={{ saturday: saturdayDate, sunday: sundayDate }}
-          hasPoll={latest !== null}
-          manualPersonIds={weekendOver ? [] : manualPersonIds}
-          manualCelulaByPerson={manualCelulaByPerson}
-          celulaByPerson={celulaByPerson}
-          emailByPerson={emailByPerson}
-          initialDraft={weekendOver ? null : initialDraft}
-          weekendOver={weekendOver}
-        />
-      )}
+          const channelsSuffix =
+            latestList.length > 0
+              ? ` · ${latestList.length} ${latestList.length === 1 ? "canal" : "canales"}`
+              : ""
+          return `Último sync por VPS · ${when}${channelsSuffix}${pendingSuffix}`
+        })()}
+        syncPending={syncStatus.pending}
+        dates={{ saturday: saturdayDate, sunday: sundayDate }}
+        hasPoll={latest !== null}
+        manualPersonIds={weekendOver ? [] : manualPersonIds}
+        manualCelulaByPerson={manualCelulaByPerson}
+        celulaByPerson={celulaByPerson}
+        emailByPerson={emailByPerson}
+        initialDraft={weekendOver ? null : initialDraft}
+        weekendOver={weekendOver}
+      />
       </div>
     </div>
   )

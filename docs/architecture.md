@@ -293,7 +293,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 2. **Core puro** (`lib/actions/guardias-board-core.ts`): `weekendKeyOf`, `isValidWeekendKey` y `isWeekendOver(hoy, domingo)` (true solo si hoy > domingo; fechas inválidas → false).
 3. **Repo** (`lib/db/repos/weekend-board.ts`): `ensureWeekendLifecycle({weekendKey, weekendOver})` con CAS + retry. Reset de payload por cambio de finde; adopción de una fila sin `weekend_key` (pre-068) SIN resetear para no perder el armado en curso; limpieza del finde terminado una sola vez. `getBoardLifecycle` expone los metadatos para tests. `lib/db/repos/weekend.ts`: `deleteAllManualCandidates()`.
 4. **Página** (`app/guardias/page.tsx`): `weekendOver = isWeekendOver(todayISO(), sundayDate)`; `ensureWeekendLifecycle` corre en el primer read, ANTES de leer candidatos manuales; con el finde terminado se pasan candidatos/armado/borrador vacíos al board.
-5. **Board** (`guardias-board.tsx`): prop `weekendOver`; muestra "El fin de semana terminó. Esperando los candidatos del próximo finde.", oculta toolbar/armado/pool y el bloque de candidatos manuales, pero mantiene accesible la configuración de canales.
+5. **Board** (`guardias-board.tsx`): prop `weekendOver`; muestra "El fin de semana terminó. Esperando los candidatos del próximo finde.", oculta toolbar/armado/pool y el bloque de candidatos manuales, pero mantiene accesible la configuración del canal general.
 6. **Tests**: helpers de finde (core), adopción/reset por cambio de finde, borrado idempotente de manuales, `weekendOver` no toca `weekend_assignments`.
 
 ### Reglas de negocio

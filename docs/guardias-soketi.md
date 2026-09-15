@@ -58,21 +58,27 @@ sincroniza igual por polling de revisión.
 
 ## 4. Slack (bot ya andando)
 
-El bot necesita ser **miembro** de los 7 canales de célula
-(`/invite @bot` en cada uno) y los scopes ya habilitados:
+El bot necesita ser **miembro** del único canal general de encuestas
+(`/invite @bot` una sola vez) y los scopes ya habilitados:
 `channels:history` + `reactions:read` + `users:read.email`.
 
-Los IDs de canal se cargan en `/guardias` → card "Canal de Slack".
-El scan corre solo los viernes 09:00–17:00 ART (una vez), o a mano con
-"Re-escanear".
+El scan lee SOLO ese canal. El ID por defecto es `C02M096A9B5` y se puede
+sobreescribir con la env `SLACK_WEEKEND_CHANNEL_ID` (staging/pruebas) sin
+tocar código. La encuesta se puede publicar con "Publicar encuesta" en
+`/guardias` (el worker de la VPS hace `chat.postMessage`) o pegarla a mano en
+ese canal.
 
 ## 5. Flujo semanal
 
-1. Miércoles: cada supervisor postea la encuesta en su canal (fechas a mano).
-2. Viernes 9am: el worker escanea los 7 canales y categoriza reacciones.
-3. Viernes (debate por Meet): todos abren `/guardias`, ven candidatos con
-   colores (verde = trabajó el finde pasado), arrastran a Sábado/Domingo
-   con cupos, ven los cursors de los demás, y el PM guarda las decisiones.
+1. Lunes o antes: la encuesta se publica en el canal general (fechas a mano o
+   con la plantilla oficial).
+2. Martes y miércoles 9 y 16 · jueves 9 y 10 (ART): el worker escanea el
+   canal general y categoriza reacciones. La decisión de guardias es los
+   **jueves**; el último tick automático es el jueves 10:00 ART (después solo
+   corre el re-escaneo manual con `force`).
+3. Jueves (debate): todos abren `/guardias`, ven candidatos con colores
+   (verde = trabajó el finde pasado), arrastran a Sábado/Domingo con cupos,
+   ven los cursors de los demás, y el PM guarda las decisiones.
 4. Los colores del próximo finde salen de lo guardado (asignaciones reales).
 
 ## 6. Estado autoritativo + borrador (throttle)

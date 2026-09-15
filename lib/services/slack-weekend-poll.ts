@@ -1,15 +1,18 @@
 /**
  * Escaneo de encuestas de disponibilidad — "guardias de finde" (migration 058).
  *
- * El SYNC AUTOMÁTICO corre de MIÉRCOLES a VIERNES, 2 veces por día
- * (~09:30 y ~16:30 ART); el ÚLTIMO es el viernes ~10:30 ART (corte final
- * antes de la reunión de las 11:00) y después no hay más sync automático
- * (el re-escaneo manual con force siempre está disponible). Cada sync
- * automático refresca las reacciones (force) para
- * que la última decisión sobrescriba (last-write-wins). El worker recorre
- * los canales de weekend_channels y busca, en
- * el history desde el MIÉRCOLES (00:00 ART), el mensaje más reciente cuyo
- * texto incluya ≥3 de los 4 círculos del legend:
+ * El SYNC AUTOMÁTICO corre MARTES y MIÉRCOLES (09:xx y 16:xx ART) y JUEVES
+ * (09:xx y 10:xx ART); la decisión de guardias es los JUEVES y el ÚLTIMO tick
+ * automático es el jueves 10:00 ART (el worker tickea cada 5 min y el slot
+ * día|hora dedupe, así que corre una sola vez por banda). Después de la hora
+ * 10 del jueves ya no hay más sync automático: el re-escaneo manual con
+ * force=true sigue disponible siempre. Cada sync automático refresca las
+ * reacciones (force) para que la última decisión sobrescriba (last-write-wins).
+ *
+ * El scan lee SOLO el canal general único (weekendGeneralChannelId(), default
+ * WEEKEND_GENERAL_CHANNEL_ID, sobreescribible con la env
+ * SLACK_WEEKEND_CHANNEL_ID) y busca, en el history de los últimos 14 días, el
+ * mensaje más reciente cuyo texto incluya ≥3 de los 4 círculos del legend:
  *   :large_green_circle:  → both      (Sábado y Domingo)
  *   :large_orange_circle: → sunday    (Domingo solamente)
  *   :large_yellow_circle: → saturday  (Sábado solamente)
@@ -17,6 +20,10 @@
  * La plantilla anterior usaba :large_red_circle: para "ninguno" — se sigue
  * aceptando como alias histórico (el texto lo contiene como subcadena de
  * "red_circle" y la reacción se mapea igual).
+ *
+ * El bot DEBE ser miembro de ese canal (channels:history + reactions:read +
+ * users:read.email) para que conversations.history y reactions.get funcionen.
+ *
  * Por cada usuario que reaccionó guarda su elección (varias elecciones
  * distintas → la de mayor prioridad both > saturday > sunday > none y
  * conflict = 1) resuelta a persona: users.info(email) → people.google_email,
@@ -27,28 +34,44 @@
  *
  * Plantilla oficial: buildWeekendPollText(sab, dom) genera el mensaje con
  * fechas/horario parametrizados. Se puede publicar con postWeekendPollAction
- * o pegarlo manual en Slack — el scan detecta el más reciente por canal.
+ * o pegarlo manual en Slack — el scan detecta el más reciente del canal.
  *
- * Best-effort total: un canal que falla se loguea y NO corta los demás; el
- * scan NUNCA lanza. Idempotente por (channel_id, message_ts) — re-scan
- * reemplaza las reacciones del mismo poll; con force=false los polls ya
- * guardados se saltean (0 llamadas extra a Slack).
+ * Best-effort total: el scan NUNCA lanza; cualquier fallo (red/Slack/BD)
+ * queda en el summary como failed para que el worker reintente. Idempotente
+ * por (channel_id, message_ts) — re-scan reemplaza las reacciones del mismo
+ * poll; con force=false el poll ya guardado se saltea (0 llamadas extra a
+ * Slack).
  *
  * Este scan es LECTURA de datos (alimenta /guardias, Fase B): NO se gatea
  * por el kill-switch de notificaciones, solo por la ventana horaria.
  */
-import { addDays, toArgDate, toArgHour, toArgMinute, toArgWeekday } from "@/lib/domain/date"
+import { addDays, toArgDate, toArgHour, toArgWeekday } from "@/lib/domain/date"
 import { getPersonByEmail, getPersonById } from "@/lib/db/repos/people"
 import { getSlackPersonLink } from "@/lib/db/repos/slack-person-links"
 import {
   getWeekendPoll,
-  listWeekendChannels,
   replaceWeekendPollReactions,
   upsertWeekendPoll,
 } from "@/lib/db/repos/weekend"
 import type { WeekendDayChoice } from "@/lib/db/schema"
 
 const SLACK_API_BASE = "https://slack.com/api"
+
+/**
+ * Canal general único de la encuesta de guardias de finde (producción).
+ * Reemplaza el viejo mapa célula → canal: ahora hay un solo canal para todas
+ * las células y el scan lo lee completo.
+ */
+export const WEEKEND_GENERAL_CHANNEL_ID = "C02M096A9B5"
+
+/**
+ * Canal que escanea el worker. Por defecto el general de producción; se puede
+ * sobreescribir con la env SLACK_WEEKEND_CHANNEL_ID (staging/pruebas) sin
+ * tocar código. El bot tiene que ser miembro del canal resultante.
+ */
+export function weekendGeneralChannelId(): string {
+  return process.env.SLACK_WEEKEND_CHANNEL_ID?.trim() || WEEKEND_GENERAL_CHANNEL_ID
+}
 
 /** Los 4 emojis del legend de la encuesta (plantilla actual). */
 export const WEEKEND_POLL_EMOJIS = [
@@ -74,23 +97,19 @@ const CHOICE_BY_EMOJI: Record<string, WeekendDayChoice> = {
 const CHOICE_PRIORITY: WeekendDayChoice[] = ["both", "saturday", "sunday", "none"]
 
 /**
- * Ventana del sync AUTOMÁTICO (ART): miércoles y jueves 09:00–09:59 y
- * 16:00–16:59 (~09:30 y ~16:30); viernes 09:00–09:59 (temprano) y el CORTE
- * FINAL en la banda 10:30–10:39 (el worker tickea cada 5 min y el slot
- * día|turno dedupe, así que corre una sola vez en esa banda). Después de
- * 10:39 no hay más sync automático; el re-escaneo manual (force=true) sigue
- * disponible. La reunión de decisión es a las 11:00, de ahí el corte.
+ * Ventana del sync AUTOMÁTICO (ART). La decisión de guardias es los JUEVES:
+ *   - martes y miércoles: banda de 09:00 y de 16:00.
+ *   - jueves: banda de 09:00 y de 10:00 (el último tick de actualización es
+ *     el jueves 10:00 ART).
+ * Cualquier otro día/hora → false. El re-escaneo manual (force=true) siempre
+ * corre, incluso fuera de ventana.
  */
 export function isWeekendScanWindow(now: Date): boolean {
-  // toArgWeekday: 0 = lunes … 2 = miércoles, 3 = jueves, 4 = viernes.
+  // toArgWeekday: 0 = lunes, 1 = martes, 2 = miércoles, 3 = jueves, 4 = viernes.
   const weekday = toArgWeekday(now)
   const hour = toArgHour(now)
-  if (weekday === 2 || weekday === 3) return hour === 9 || hour === 16
-  if (weekday === 4) {
-    if (hour === 9) return true
-    const minute = toArgMinute(now)
-    return hour === 10 && minute >= 30 && minute < 40
-  }
+  if (weekday === 1 || weekday === 2) return hour === 9 || hour === 16
+  if (weekday === 3) return hour === 9 || hour === 10
   return false
 }
 
@@ -365,11 +384,11 @@ export async function postWeekendPollToSlack(channelId: string, text: string): P
 // ---------------------------------------------------------------------------
 
 export type WeekendScanSummary = {
-  /** Canales configurados en weekend_channels. */
+  /** 1 = canal general único procesado (0 si se salteó por token/ventana). */
   channels: number
-  /** Canales procesados sin error (con o sin encuesta). */
+  /** Canal procesado sin error (con o sin encuesta). */
   ok: number
-  /** Canales que fallaron (history/reacciones/BD) — el worker reintenta. */
+  /** Canal que falló (history/reacciones/BD) — el worker reintenta. */
   failed: number
   pollsFound: number
   reactionsStored: number
@@ -425,9 +444,9 @@ const EMAIL_ALIASES: Record<string, string> = {
 
 /**
  * Identidad de un usuario de Slack: vínculo manual slack_person_links (manda
- * si existe) → alias permanente de email → people.google_email; si no,
- * NULL. Los fetch a users.info se cachean por scan (un usuario aparece en
- * varios canales).
+ * si existe) → alias permanente de email → people.google_email; si no, NULL.
+ * Los fetch a users.info se cachean por scan para no repetir la llamada si el
+ * mismo slack_user_id se resuelve más de una vez dentro de la misma corrida.
  */
 async function resolvePersonId(
   token: string,
@@ -470,16 +489,22 @@ async function resolvePersonId(
   return personId
 }
 
-/** Viernes − 2 días = miércoles de la misma semana (ART). */
-function lastWednesdayEpochSeconds(todayArt: string): number {
-  const [year, month, day] = addDays(todayArt, -2).split("-").map(Number)
-  // Argentina es UTC-3 todo el año (sin DST): 00:00 ART == 03:00 UTC.
+/**
+ * Epoch (segundos) del inicio del lookback del history: hoy ART − 14 días a
+ * las 00:00 ART. El sync automático arranca el martes y el último tick es el
+ * jueves 10:00 ART, así que la encuesta pudo publicarse el lunes o antes; 14
+ * días cubren de sobra ese mensaje sin depender del día del scan (un lookback
+ * de miércoles a viernes lo perdería). Argentina es UTC−3 todo el año (sin
+ * DST): 00:00 ART == 03:00 UTC.
+ */
+function historyOldestEpochSeconds(todayArt: string): number {
+  const [year, month, day] = addDays(todayArt, -14).split("-").map(Number)
   return Math.floor(Date.UTC(year, month - 1, day, 3, 0, 0) / 1000)
 }
 
 /**
- * Escanea los canales de weekend_channels y guarda polls + reacciones
- * categorizadas. NUNCA lanza: cada canal corre en su propio try/catch y los
+ * Escanea el canal general único (weekendGeneralChannelId()) y guarda el poll
+ * más reciente con su legend + las reacciones categorizadas. NUNCA lanza: los
  * errores quedan en el summary (failed) para que el worker reintente.
  *
  * El sync AUTOMÁTICO (force=false) solo corre dentro de isWeekendScanWindow;
@@ -505,116 +530,106 @@ export async function scanWeekendPolls(
     return summary
   }
 
-  let channels
-  try {
-    channels = await listWeekendChannels()
-  } catch (error) {
-    console.error("[weekend-poll] no se pudieron listar weekend_channels:", error instanceof Error ? error.message : error)
-    return summary
-  }
-  if (channels.length === 0) return summary
-
+  const channelId = weekendGeneralChannelId()
   const todayArt = toArgDate(now.toISOString())
-  const oldest = String(lastWednesdayEpochSeconds(todayArt))
+  const oldest = String(historyOldestEpochSeconds(todayArt))
   const identityCache = new Map<string, string | null>()
 
-  for (const channel of channels) {
-    summary.channels++
-    try {
-      const history = await slackGet<{
-        ok: boolean
-        error?: string
-        messages?: Array<{ ts: string; text: string }>
-      }>(token, "conversations.history", { channel: channel.channelId, oldest, limit: "200" })
-      if (!history.ok || !history.messages) {
-        console.warn(
-          `[weekend-poll] conversations.history falló (${channel.celula} ${channel.channelId}): ${history.error ?? "ok:false"}`,
-        )
-        summary.failed++
-        continue
-      }
-
-      // El mensaje de la encuesta: el MÁS RECIENTE de los que traen el legend.
-      const matches = history.messages.filter(
-        (m) => typeof m.text === "string" && isWeekendPollMessage(m.text),
-      )
-      if (matches.length === 0) {
-        summary.ok++
-        continue
-      }
-      const message = matches.reduce((best, m) => (Number(m.ts) > Number(best.ts) ? m : best))
-
-      // Idempotencia: el poll ya está guardado → saltear (salvo force).
-      if (!options.force) {
-        const existing = await getWeekendPoll(channel.channelId, message.ts)
-        if (existing) {
-          summary.ok++
-          continue
-        }
-      }
-
-      const dates = parseWeekendDates(message.text, todayArt)
-
-      const reactionsPayload = await slackGet<{
-        ok: boolean
-        error?: string
-        message?: { reactions?: Array<{ name: string; users?: string[] }> }
-      }>(token, "reactions.get", { channel: channel.channelId, timestamp: message.ts })
-      if (!reactionsPayload.ok || !reactionsPayload.message) {
-        console.warn(
-          `[weekend-poll] reactions.get falló (${channel.celula} ${channel.channelId}): ${reactionsPayload.error ?? "ok:false"}`,
-        )
-        summary.failed++
-        continue
-      }
-
-      // Reacciones → elección por usuario (una sola por usuario).
-      const choicesByUser = new Map<string, Set<WeekendDayChoice>>()
-      for (const reaction of reactionsPayload.message.reactions ?? []) {
-        const choice = CHOICE_BY_EMOJI[reaction.name]
-        if (!choice) continue
-        for (const slackUserId of reaction.users ?? []) {
-          const set = choicesByUser.get(slackUserId) ?? new Set<WeekendDayChoice>()
-          set.add(choice)
-          choicesByUser.set(slackUserId, set)
-        }
-      }
-
-      const rows = [...choicesByUser.keys()].sort()
-      const reactionInputs = []
-      for (const slackUserId of rows) {
-        const choices = choicesByUser.get(slackUserId)!
-        // Varias elecciones distintas → la de mayor prioridad + conflict=1.
-        // Rojo solo (none puro) no se persiste: no trabaja y no interesa.
-        // Rojo + día vale el día por prioridad y queda con conflict = 1.
-        const dayChoice = CHOICE_PRIORITY.find((choice) => choices.has(choice))!
-        if (dayChoice === "none") continue
-        reactionInputs.push({
-          slackUserId,
-          personId: await resolvePersonId(token, slackUserId, identityCache),
-          dayChoice,
-          conflict: choices.size > 1 ? 1 : 0,
-        })
-      }
-
-      const pollId = await upsertWeekendPoll({
-        channelId: channel.channelId,
-        messageTs: message.ts,
-        saturdayDate: dates.saturdayDate,
-        sundayDate: dates.sundayDate,
-        rawText: message.text,
-      })
-      summary.reactionsStored += await replaceWeekendPollReactions(pollId, reactionInputs)
-      summary.pollsFound++
-      summary.ok++
-    } catch (error) {
-      // Fallo del canal (red, Slack, BD): se loguea y se siguen los demás.
-      console.error(
-        `[weekend-poll] canal ${channel.celula} (${channel.channelId}) falló:`,
-        error instanceof Error ? error.message : error,
+  summary.channels = 1
+  try {
+    const history = await slackGet<{
+      ok: boolean
+      error?: string
+      messages?: Array<{ ts: string; text: string }>
+    }>(token, "conversations.history", { channel: channelId, oldest, limit: "200" })
+    if (!history.ok || !history.messages) {
+      console.warn(
+        `[weekend-poll] conversations.history falló (${channelId}): ${history.error ?? "ok:false"}`,
       )
       summary.failed++
+      return summary
     }
+
+    // El mensaje de la encuesta: el MÁS RECIENTE de los que traen el legend.
+    const matches = history.messages.filter(
+      (m) => typeof m.text === "string" && isWeekendPollMessage(m.text),
+    )
+    if (matches.length === 0) {
+      summary.ok++
+      return summary
+    }
+    const message = matches.reduce((best, m) => (Number(m.ts) > Number(best.ts) ? m : best))
+
+    // Idempotencia: el poll ya está guardado → saltear (salvo force).
+    if (!options.force) {
+      const existing = await getWeekendPoll(channelId, message.ts)
+      if (existing) {
+        summary.ok++
+        return summary
+      }
+    }
+
+    const dates = parseWeekendDates(message.text, todayArt)
+
+    const reactionsPayload = await slackGet<{
+      ok: boolean
+      error?: string
+      message?: { reactions?: Array<{ name: string; users?: string[] }> }
+    }>(token, "reactions.get", { channel: channelId, timestamp: message.ts })
+    if (!reactionsPayload.ok || !reactionsPayload.message) {
+      console.warn(
+        `[weekend-poll] reactions.get falló (${channelId}): ${reactionsPayload.error ?? "ok:false"}`,
+      )
+      summary.failed++
+      return summary
+    }
+
+    // Reacciones → elección por usuario (una sola por usuario).
+    const choicesByUser = new Map<string, Set<WeekendDayChoice>>()
+    for (const reaction of reactionsPayload.message.reactions ?? []) {
+      const choice = CHOICE_BY_EMOJI[reaction.name]
+      if (!choice) continue
+      for (const slackUserId of reaction.users ?? []) {
+        const set = choicesByUser.get(slackUserId) ?? new Set<WeekendDayChoice>()
+        set.add(choice)
+        choicesByUser.set(slackUserId, set)
+      }
+    }
+
+    const rows = [...choicesByUser.keys()].sort()
+    const reactionInputs = []
+    for (const slackUserId of rows) {
+      const choices = choicesByUser.get(slackUserId)!
+      // Varias elecciones distintas → la de mayor prioridad + conflict=1.
+      // Rojo solo (none puro) no se persiste: no trabaja y no interesa.
+      // Rojo + día vale el día por prioridad y queda con conflict = 1.
+      const dayChoice = CHOICE_PRIORITY.find((choice) => choices.has(choice))!
+      if (dayChoice === "none") continue
+      reactionInputs.push({
+        slackUserId,
+        personId: await resolvePersonId(token, slackUserId, identityCache),
+        dayChoice,
+        conflict: choices.size > 1 ? 1 : 0,
+      })
+    }
+
+    const pollId = await upsertWeekendPoll({
+      channelId,
+      messageTs: message.ts,
+      saturdayDate: dates.saturdayDate,
+      sundayDate: dates.sundayDate,
+      rawText: message.text,
+    })
+    summary.reactionsStored += await replaceWeekendPollReactions(pollId, reactionInputs)
+    summary.pollsFound++
+    summary.ok++
+  } catch (error) {
+    // Fallo del canal (red, Slack, BD): se loguea y queda para reintento.
+    console.error(
+      `[weekend-poll] canal ${channelId} falló:`,
+      error instanceof Error ? error.message : error,
+    )
+    summary.failed++
   }
 
   return summary

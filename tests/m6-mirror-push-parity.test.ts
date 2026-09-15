@@ -371,7 +371,9 @@ async function snapshotStats(taskId: string, memberIds: string[]): Promise<unkno
       covStart: s.coverageStart,
       covEnd: s.coverageEnd,
     }))
-    .sort((a, b) => String(a.result).localeCompare(String(b.result)))
+    .sort((a, b) => String(a.result).localeCompare(String(b.result))
+      || String(a.covStart ?? "").localeCompare(String(b.covStart ?? ""))
+      || String(a.date).localeCompare(String(b.date)))
 }
 
 describe("M6 mirror push — parity CSV-pull vs push-delta (temp DB)", () => {

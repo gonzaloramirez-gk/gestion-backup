@@ -5,6 +5,12 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Push delta 1688: variante del mirror-push sin site-split (2026-09-15)
+
+`apps-script/mirror-push-1688.gs` + sección 1688 en `apps-script/README.md`: misma lógica que M6 (`m1688*`, propiedades `1688_*`, estado propio `_push_state_1688`, slots de mirror vía `desdeFila`/`hastaFila`) sobre headers 1688 (`STATUS`/`USER_ID`/`TIM_DAY`, `TIM_DAY` gana a `SEARCH_DATE`; `Completed` vale como done). Extras propios: `DETAIL`→`detail_json.detail`, decisiones a sus columnas, resto `MSO_*`/`OFFERING_*`→resto de `detail_json` (server sin cambios — ya caía ahí; M6 intacto). Sin site-split (`isPerSiteCounting` solo M6): gate `member|fecha|producto|resultado` igual que el sync, `planilla: "1688"` resuelve por título. Detalle + nuance del gate con distinto resultado en `docs/sheets-ingest.md` (sección 1688). Tests: `tests/mirror-push-1688-parity.test.ts` (4: paridad filas+stats incl. `TIM_DAY` dd/mm/aaaa, mapeo, guards, no-site-split en ambos paths; solo temp DBs).
+
+---
+
 ## Pull CSV desactivable por tarea: push-only M6 (2026-09-15)
 
 `isSheetPullDisabled(task)` (`lib/services/task-sheets.ts`, fuente única: `SHEET_PULL_DISABLED_IDS` por id + fallback `SHEET_PULL_DISABLED_TITLES` exacto): `syncAllTaskSheets` (worker + cron fallback) saltea las listadas con log `pull deshabilitado (push)` y `ok:true + skipped:true` (no failed); el sync manual ("Sincronizar ahora", alta/edición) ignora el flag (backfill explícito). Wiring prod + checklist en `docs/sheets-ingest.md`. Tests: `tests/sheet-pull-disabled.test.ts` (4).

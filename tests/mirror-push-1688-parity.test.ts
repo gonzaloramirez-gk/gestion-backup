@@ -1,0 +1,555 @@
+/**
+ * 1688 mirror push — local proof (TEMP DBs only, tests/helpers/db).
+ *
+ * Mirrors apps-script/mirror-push-1688.gs WITHOUT touching prod:
+ * - The TS mapper below ports the SAME rules as the .gs (status gate
+ *   done/completed, TIM_DAY == inicio day with TIM_DAY winning over
+ *   SEARCH_DATE, same-day pair, SYNC_FROM_DATE cutoff, omitted skip, stable
+ *   key LOWER(mail)|day|product|site|result, SHA-256 over the canonical
+ *   string, pages = consecutive mirror runs with desdeFila/hastaFila so
+ *   sort_order == mirror row number). Classification reuses the server's
+ *   `classifyResult`, so a divergence fails loudly here instead of in prod.
+ * - 1688 headers are STATUS / USER_ID / TIM_DAY (not TASK_STATUS / USER /
+ *   FECHA): this suite proves those variants resolve on BOTH paths (CSV
+ *   aliases + push col lookup), including a TIM_DAY in dd/mm/yyyy.
+ * - Parity: the same 1688-shaped work through the CSV pull (`syncTaskSheet`
+ *   with stubbed fetch) and through the push endpoint leaves the same rows
+ *   and the same stats. Core parity compares date/result/timestamps/product
+ *   (like the M6 suite); detail_json is RICHER on push by design (DETAIL +
+ *   MSO_* / OFFERING_* extras) while the CSV only persists the DETAIL column —
+ *   asserted separately, counts/stats identical.
+ * - No site-split: isPerSiteCounting is M6-only, so the same product on two
+ *   sites with the same result counts ONCE on both paths (server product
+ *   gate member|date|product|result); same product with a different result
+ *   still counts twice. The push key keeps the site segment (M6 parity) —
+ *   harmless, the server gate drops the dupe exactly like a CSV re-pull.
+ * - Task-title resolution: the parity push goes through planilla "1688" (the
+ *   title, not the id) — the same string the prod task carries.
+ *
+ * Zero writes to data/tracker.db: every case runs on a fresh temp file.
+ */
+import { beforeEach, describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import type { Client } from "@libsql/client"
+
+import { POST } from "@/app/api/ingest/sheets/route"
+import { insertMember } from "@/lib/db/repos/members"
+import { insertTask, listTasks } from "@/lib/db/repos/tasks"
+import { listAllSheetRows, listStatsAllTime } from "@/lib/db/repos/task-sheets"
+import { SYNC_FROM_DATE, classifyResult, isPerSiteCounting, syncTaskSheet } from "@/lib/services/task-sheets"
+import { addDays, todayISO } from "@/lib/domain/date"
+import { resetDb, testDb } from "./helpers/db"
+
+let db: Client
+
+const SECRET = "test-1688-push-secret"
+const PUSH_MAX_ROWS = 2000
+
+beforeEach(async () => {
+  await resetDb()
+  db = await testDb()
+  process.env.SHEETS_INGEST_SECRET = SECRET
+})
+
+async function seedUser(id: string, username: string): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO users (id, username, password_hash, role, celula, created_at) VALUES (?, ?, ?, 'supervisor', NULL, ?)",
+    args: [id, username, "hash", new Date().toISOString()],
+  })
+}
+
+async function callPush(
+  body: unknown,
+  secret: string | null = SECRET,
+): Promise<{ status: number; json: Record<string, unknown> }> {
+  const headers: Record<string, string> = { "content-type": "application/json" }
+  if (secret !== null) headers["x-ingest-secret"] = secret
+  const request = new Request("http://localhost/api/ingest/sheets", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  })
+  const response = await POST(request)
+  const json = (await response.json()) as Record<string, unknown>
+  return { status: response.status, json }
+}
+
+function stubSheetCsv(csv: string): () => void {
+  const original = globalThis.fetch
+  globalThis.fetch = (async () => new Response(csv, { status: 200 })) as typeof fetch
+  return () => {
+    globalThis.fetch = original
+  }
+}
+
+function dmyOf(iso: string): string {
+  const [y, m, d] = iso.split("-")
+  return `${Number(d)}/${Number(m)}/${y}`
+}
+
+// ---------------------------------------------------------------------------
+// Mirror fixture: exact 23 mirror columns (Hoja 1 of 1688), header + rows.
+// ---------------------------------------------------------------------------
+
+const MIRROR_HEADER_1688 = [
+  "SEARCH_DATE",
+  "SIT_SITE_ID",
+  "GLOBAL_USER_PRODUCT_ID",
+  "OFFERING_ID",
+  "OFFERING_IMAGE",
+  "OFFERING_DOMAIN",
+  "OFFERING_TITLE",
+  "OFFERING_ATTRIBUTES",
+  "MSO_TITLE",
+  "MSO_FAMILY",
+  "MSO_VARIATION",
+  "MSO_URL",
+  "MSO_IMAGE",
+  "MSO_ATTRIBUTES",
+  "STATUS",
+  "USER_ID",
+  "TIMESTAMP_START",
+  "TIMESTAMP_END",
+  "FINAL_RESULT",
+  "DETAIL",
+  "OFFERING_ATT_VALOR_DECISION",
+  "RIVAL_ATT_VALOR_DECISION",
+  "TIM_DAY",
+] as const
+
+type MirrorSpec1688 = {
+  user: string
+  status: string
+  timDay: string
+  searchDate?: string
+  result: string
+  product: string
+  site: string
+  start: string
+  end: string
+  detail?: string
+  offeringDecision?: string
+  rivalDecision?: string
+  msoTitle?: string
+  offeringTitle?: string
+}
+
+function mirrorTable1688(specs: MirrorSpec1688[]): string[][] {
+  return [
+    [...MIRROR_HEADER_1688],
+    ...specs.map((s) => [
+      s.searchDate ?? s.timDay.slice(0, 10), // SEARCH_DATE
+      s.site, // SIT_SITE_ID
+      s.product, // GLOBAL_USER_PRODUCT_ID
+      `OFF-${s.product}`, // OFFERING_ID
+      "", // OFFERING_IMAGE
+      "tienda.example", // OFFERING_DOMAIN
+      s.offeringTitle ?? `Oferta ${s.product}`, // OFFERING_TITLE
+      "color:rojo", // OFFERING_ATTRIBUTES
+      s.msoTitle ?? `MSO ${s.product}`, // MSO_TITLE
+      "Fam-A", // MSO_FAMILY
+      "Var-1", // MSO_VARIATION
+      "https://mso.example/i", // MSO_URL
+      "", // MSO_IMAGE
+      "talle:M", // MSO_ATTRIBUTES
+      s.status, // STATUS
+      s.user, // USER_ID
+      s.start, // TIMESTAMP_START
+      s.end, // TIMESTAMP_END
+      s.result, // FINAL_RESULT
+      s.detail ?? "", // DETAIL
+      s.offeringDecision ?? "", // OFFERING_ATT_VALOR_DECISION
+      s.rivalDecision ?? "", // RIVAL_ATT_VALOR_DECISION
+      s.timDay, // TIM_DAY
+    ]),
+  ]
+}
+
+type PushBodyRow = {
+  mail: string
+  inicio: string
+  fin: string
+  extras: Record<string, string>
+}
+
+type BuiltRow = { n: number; key: string; hash: string; body: PushBodyRow }
+
+type PushPage = { desdeFila: number; hastaFila: number; rows: BuiltRow[]; filas: PushBodyRow[] }
+
+/** "YYYY-MM-DD" from ISO / dd/mm/yyyy (TS port of m1688FmtDay_). */
+function fmtDay1688(value: string): string {
+  const s = value.trim()
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/)
+  if (iso) return `${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`
+  const eu = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/)
+  if (eu) return `${eu[3]}-${eu[2].padStart(2, "0")}-${eu[1].padStart(2, "0")}`
+  return ""
+}
+
+/**
+ * TS port of m1688BuildPushRows_(): same filters, same key, same canonical
+ * hash input, same extras (DETAIL + decisions + MSO_* / OFFERING_* prefix).
+ * `n` = 1-based mirror row number (header = 1). Uses the server's
+ * classifyResult so the .gs port and the server can never drift silently.
+ */
+function buildPushRows1688(table: string[][]): { rows: BuiltRow[]; kept: number; total: number } {
+  const header = table[0].map((h) => h.trim().toLowerCase())
+  const rawHeader = table[0]
+  const col = (...names: string[]): number => {
+    for (const name of names) {
+      const idx = header.indexOf(name.toLowerCase())
+      if (idx !== -1) return idx
+    }
+    return -1
+  }
+  const cStatus = col("task_status", "status")
+  const cUser = col("user", "user_id")
+  const cFecha = col("fecha", "tim_day", "search_date", "date", "update date")
+  const cResult = col("final_result", "decision")
+  const cProduct = col("global_user_product_id", "product_id", "user_product_id")
+  const cSite = col("sit_site_id", "site_id", "site")
+  const cStart = col("timestamp_start", "timestamp_init")
+  const cEnd = col("timestamp_end", "timestamp_finish")
+  const cDetail = col("detail")
+  const cOffering = col("offering_att_valor_decision")
+  const cRival = col("rival_att_valor_decision")
+  const cPrefixExtras: number[] = []
+  for (let h = 0; h < header.length; h += 1) {
+    const name = header[h]
+    if (!name.startsWith("mso_") && !name.startsWith("offering_")) continue
+    if (h === cDetail || h === cOffering || h === cRival || h === cResult || h === cProduct || h === cSite) continue
+    cPrefixExtras.push(h)
+  }
+
+  const rows: BuiltRow[] = []
+  let total = 0
+  for (let r = 1; r < table.length; r += 1) {
+    const line = table[r]
+    const at = (c: number): string => (c === -1 ? "" : (line[c] ?? "").trim())
+    const mail = at(cUser)
+    const inicio = at(cStart)
+    const fin = at(cEnd)
+    if (!mail || !inicio || !fin) continue
+    total += 1
+    if (at(cStatus).toLowerCase() !== "done" && at(cStatus).toLowerCase() !== "completed") continue
+    const day = inicio.slice(0, 10)
+    if (fin.slice(0, 10) !== day) continue
+    if (fmtDay1688(at(cFecha)) !== day) continue
+    if (day < SYNC_FROM_DATE) continue
+    const rawResult = at(cResult)
+    const classified = rawResult === "" ? "done" : classifyResult(rawResult)
+    if (classified === "omitted") continue
+    const product = at(cProduct)
+    const site = at(cSite)
+    const key = `${mail.toLowerCase()}|${day}|${product}|${site}|${classified}`
+    const hash = createHash("sha256")
+      .update(`${mail.toLowerCase()}|${inicio}|${fin}|${classified}|${product}|${site}`, "utf8")
+      .digest("hex")
+    const extras: Record<string, string> = {}
+    if (rawResult !== "") extras.FINAL_RESULT = rawResult
+    if (product !== "") extras.GLOBAL_USER_PRODUCT_ID = product
+    if (site !== "") extras.SIT_SITE_ID = site
+    const detailRaw = at(cDetail)
+    if (detailRaw !== "") extras.DETAIL = detailRaw
+    const offeringRaw = at(cOffering)
+    if (offeringRaw !== "") extras.OFFERING_ATT_VALOR_DECISION = offeringRaw
+    const rivalRaw = at(cRival)
+    if (rivalRaw !== "") extras.RIVAL_ATT_VALOR_DECISION = rivalRaw
+    for (const colIdx of cPrefixExtras) {
+      const val = (line[colIdx] ?? "").trim()
+      if (val === "") continue
+      const keyName = (rawHeader[colIdx] ?? "").trim()
+      if (keyName === "" || extras[keyName] !== undefined) continue
+      extras[keyName] = val
+    }
+    rows.push({ n: r + 1, key, hash, body: { mail, inicio, fin, extras } })
+  }
+  return { rows, kept: rows.length, total }
+}
+
+/** New/changed rows vs the _push_state_1688 map (key -> hash). */
+function diffState(state: Map<string, string>, built: BuiltRow[]): BuiltRow[] {
+  return built.filter((row) => state.get(row.key) !== row.hash)
+}
+
+/** TS port of m1688GroupPages_(): consecutive mirror runs + dupe gate. */
+function groupPages(changed: BuiltRow[], cap: number = PUSH_MAX_ROWS): PushPage[] {
+  const ordered = [...changed].sort((a, b) => a.n - b.n)
+  const runs: BuiltRow[][] = []
+  let current: BuiltRow[] = []
+  for (const row of ordered) {
+    if (current.length > 0 && row.n !== current[current.length - 1].n + 1) {
+      runs.push(current)
+      current = []
+    }
+    current.push(row)
+  }
+  if (current.length > 0) runs.push(current)
+
+  const pages: PushPage[] = []
+  const pageOf = (run: BuiltRow[]): PushPage => ({
+    desdeFila: run[0].n,
+    hastaFila: run[run.length - 1].n,
+    rows: run,
+    filas: run.map((r) => r.body),
+  })
+  for (const run of runs) {
+    for (let off = 0; off < run.length; off += cap) {
+      const chunk = run.slice(off, off + cap)
+      const seen = new Set<string>()
+      const kept = chunk.filter((row) => {
+        if (seen.has(row.key)) return false
+        seen.add(row.key)
+        return true
+      })
+      let sub: BuiltRow[] = []
+      for (const row of kept) {
+        if (sub.length > 0 && row.n !== sub[sub.length - 1].n + 1) {
+          pages.push(pageOf(sub))
+          sub = []
+        }
+        sub.push(row)
+      }
+      if (sub.length > 0) pages.push(pageOf(sub))
+    }
+  }
+  return pages
+}
+
+/** POSTs pages like the .gs tick does; returns per-page statuses + total. */
+async function postPages(
+  planilla: string,
+  pages: PushPage[],
+): Promise<{ statuses: number[]; insertadas: number }> {
+  const statuses: number[] = []
+  let insertadas = 0
+  for (const page of pages) {
+    const { status, json } = await callPush({
+      planilla,
+      desdeFila: page.desdeFila,
+      hastaFila: page.hastaFila,
+      filas: page.filas,
+    })
+    statuses.push(status)
+    assert.equal(status, 200)
+    assert.equal(json.ok, true)
+    insertadas += Number(json.insertadas ?? 0)
+  }
+  return { statuses, insertadas }
+}
+
+function mirrorToCsv1688(table: string[][]): string {
+  const esc = (v: string): string =>
+    /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v
+  return table.map((line) => line.map(esc).join(",")).join("\n")
+}
+
+type CoreSnapshot = {
+  date: string
+  result: string
+  start: string | null
+  end: string | null
+  elapsed: number | null
+  product: string | null
+}
+
+async function snapshotCore(taskId: string): Promise<CoreSnapshot[]> {
+  return (await listAllSheetRows(taskId))
+    .map((r) => ({
+      date: r.date,
+      result: r.result,
+      start: r.timestampStart,
+      end: r.timestampEnd,
+      elapsed: r.elapsedSeconds,
+      product: r.productId ?? null,
+    }))
+    .sort((a, b) => (a.start ?? "").localeCompare(b.start ?? ""))
+}
+
+async function snapshotStats(taskId: string, memberIds: string[]): Promise<unknown> {
+  return (await listStatsAllTime(taskId, memberIds))
+    .map((s) => ({
+      date: s.date,
+      result: s.result,
+      count: s.count,
+      avg: s.avgElapsedSeconds,
+      min: s.minElapsedSeconds,
+      max: s.maxElapsedSeconds,
+      rowsWith: s.rowsWithElapsed,
+      gapCount: s.gapCount ?? 0,
+      totalGap: s.totalGapSeconds,
+      maxGap: s.maxGapSeconds,
+      covStart: s.coverageStart,
+      covEnd: s.coverageEnd,
+    }))
+    .sort((a, b) => String(a.result).localeCompare(String(b.result))
+      || String(a.covStart ?? "").localeCompare(String(b.covStart ?? ""))
+      || String(a.date).localeCompare(String(b.date)))
+}
+
+describe("1688 mirror push — parity CSV-pull vs push-delta (temp DB)", () => {
+  const date = todayISO()
+
+  function paritySpecs(): MirrorSpec1688[] {
+    return [
+      // Counted (STATUS Completed/done, TIM_DAY == inicio day, same-day pair).
+      { user: "Juan Perez", status: "Completed", timDay: date, result: "Hard_match", product: "U1001", site: "AR", start: `${date} 09:00:00`, end: `${date} 09:05:00`, detail: "match exacto", offeringDecision: "ok-oferta", rivalDecision: "ok-rival" },
+      { user: "Juan Perez", status: "done", timDay: date, result: "Soft_match", product: "U1002", site: "AR", start: `${date} 09:20:00`, end: `${date} 09:25:00` },
+      // TIM_DAY in dd/mm/yyyy (real 1688 shape) — both paths parse it.
+      { user: "Maria Gomez", status: "Completed", timDay: dmyOf(date), result: "Not_found", product: "U1003", site: "AR", start: `${date} 10:00:00`, end: `${date} 10:04:00` },
+      { user: "Maria Gomez", status: "Completed", timDay: date, result: "Hard_match", product: "U1004", site: "AR", start: `${date} 10:10:00`, end: `${date} 10:15:00` },
+      // Skipped by BOTH paths: status gate, omitted result, sealed history.
+      { user: "Juan Perez", status: "pending", timDay: date, result: "Hard_match", product: "U1005", site: "AR", start: `${date} 11:00:00`, end: `${date} 11:05:00` },
+      { user: "Juan Perez", status: "Completed", timDay: date, result: "Omitted_Hard_Match", product: "U1006", site: "AR", start: `${date} 11:10:00`, end: `${date} 11:15:00` },
+      { user: "Juan Perez", status: "Completed", timDay: "2026-01-01", searchDate: "2026-01-01", result: "Hard_match", product: "U1007", site: "AR", start: "2026-01-01 09:00:00", end: "2026-01-01 09:05:00" },
+    ]
+  }
+
+  it("same 1688 work via CSV and via push (planilla title '1688') -> same rows and same stats", async () => {
+    const table = mirrorTable1688(paritySpecs())
+
+    // Via CSV (pull actual, 1688 headers).
+    await seedUser("user-a", "sup-a")
+    const memberA1 = await insertMember("user-a", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const memberA2 = await insertMember("user-a", { name: "Maria Gomez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const taskA = await insertTask("user-a", { title: "1688", sheetUrl: "https://docs.google.com/spreadsheets/d/parity-1688-1/edit?gid=0" })
+    const restore = stubSheetCsv(mirrorToCsv1688(table))
+    const summary = await syncTaskSheet(taskA.id)
+    restore()
+    assert.equal(summary.countedRows, 4)
+    const viaCsvRows = await snapshotCore(taskA.id)
+    const viaCsvStats = await snapshotStats(taskA.id, [memberA1.id, memberA2.id])
+
+    // Via push (same work, fresh DB, planilla by TITLE like prod).
+    await resetDb()
+    db = await testDb()
+    process.env.SHEETS_INGEST_SECRET = SECRET
+    await seedUser("user-a", "sup-a")
+    const memberB1 = await insertMember("user-a", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const memberB2 = await insertMember("user-a", { name: "Maria Gomez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    await insertTask("user-a", { title: "1688" })
+    const built = buildPushRows1688(table)
+    assert.equal(built.kept, 4)
+    assert.equal(built.total, 7)
+    // Extras stay under the server cap (20 keys) even with the full context.
+    for (const row of built.rows) {
+      assert.ok(Object.keys(row.body.extras).length <= 20, "extras within server cap")
+    }
+    const pages = groupPages(diffState(new Map(), built.rows))
+    assert.equal(pages.length, 1)
+    assert.deepEqual([pages[0].desdeFila, pages[0].hastaFila], [2, 5])
+    const { insertadas } = await postPages("1688", pages)
+    assert.equal(insertadas, 4)
+    const viaPushTask = (await listTasks()).find((t) => t.title === "1688")
+    assert.ok(viaPushTask)
+    const viaPushRows = await snapshotCore(viaPushTask.id)
+    const viaPushStats = await snapshotStats(viaPushTask.id, [memberB1.id, memberB2.id])
+
+    assert.deepEqual(viaPushRows, viaCsvRows)
+    assert.deepEqual(viaPushStats, viaCsvStats)
+  })
+
+  it("push persists DETAIL + decisions + MSO_/OFFERING_ context (CSV keeps DETAIL only)", async () => {
+    const date = todayISO()
+    await seedUser("user-a", "sup-a")
+    await insertMember("user-a", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const task = await insertTask("user-a", { title: "1688" })
+    const table = mirrorTable1688([
+      { user: "Juan Perez", status: "Completed", timDay: date, result: "Hard_match", product: "U5001", site: "AR", start: `${date} 09:00:00`, end: `${date} 09:05:00`, detail: "match exacto", offeringDecision: "ok-oferta", rivalDecision: "ok-rival", msoTitle: "Zapatilla X", offeringTitle: "Oferta X" },
+    ])
+    const built = buildPushRows1688(table)
+    assert.equal(built.kept, 1)
+    assert.equal(built.rows[0].body.extras.DETAIL, "match exacto")
+    assert.equal(built.rows[0].body.extras.MSO_TITLE, "Zapatilla X")
+    assert.equal(built.rows[0].body.extras.OFFERING_TITLE, "Oferta X")
+    const { insertadas } = await postPages(task.id, groupPages(diffState(new Map(), built.rows)))
+    assert.equal(insertadas, 1)
+
+    const stored = await listAllSheetRows(task.id)
+    assert.equal(stored.length, 1)
+    assert.equal(stored[0].offeringAttValorDecision, "ok-oferta")
+    assert.equal(stored[0].rivalAttValorDecision, "ok-rival")
+    const detail = JSON.parse(String(stored[0].detailJson)) as Record<string, unknown>
+    assert.equal(detail.detail, "match exacto")
+    assert.equal(detail.MSO_TITLE, "Zapatilla X")
+    assert.equal(detail.OFFERING_TITLE, "Oferta X")
+
+    // Same row via CSV: identical core, but detail_json is the DETAIL column only.
+    await resetDb()
+    db = await testDb()
+    process.env.SHEETS_INGEST_SECRET = SECRET
+    await seedUser("user-a", "sup-a")
+    await insertMember("user-a", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const taskC = await insertTask("user-a", { title: "1688", sheetUrl: "https://docs.google.com/spreadsheets/d/detail-1688-1/edit?gid=0" })
+    const restore = stubSheetCsv(mirrorToCsv1688(table))
+    await syncTaskSheet(taskC.id)
+    restore()
+    const viaCsv = await listAllSheetRows(taskC.id)
+    assert.equal(viaCsv.length, 1)
+    assert.equal(viaCsv[0].detailJson, "match exacto")
+    assert.equal(viaCsv[0].offeringAttValorDecision, "ok-oferta")
+    assert.equal(viaCsv[0].rivalAttValorDecision, "ok-rival")
+  })
+
+  it("push-side guards: TIM_DAY mismatch (even with SEARCH_DATE ok) and cross-day pairs never leave the mirror", () => {
+    const date = todayISO()
+    const table = mirrorTable1688([
+      { user: "Juan Perez", status: "Completed", timDay: date, result: "Hard_match", product: "U2001", site: "AR", start: `${date} 09:00:00`, end: `${date} 09:05:00` },
+      // TIM_DAY != inicio day -> held back (SEARCH_DATE matching does NOT save it: TIM_DAY wins).
+      { user: "Juan Perez", status: "Completed", timDay: "2026-01-02", searchDate: date, result: "Hard_match", product: "U2002", site: "AR", start: `${date} 08:00:00`, end: `${date} 08:05:00` },
+      // Cross-day pair -> held back (the endpoint requires same-day inicio/fin).
+      { user: "Juan Perez", status: "Completed", timDay: date, result: "Hard_match", product: "U2003", site: "AR", start: `${date} 23:55:00`, end: `${addDays(date, 1)} 00:05:00` },
+    ])
+    const built = buildPushRows1688(table)
+    assert.equal(built.kept, 1)
+    assert.equal(built.rows[0].body.extras.GLOBAL_USER_PRODUCT_ID, "U2001")
+  })
+
+  it("no site-split for 1688: same product + same result on two sites counts once (both paths)", async () => {
+    const date = todayISO()
+    assert.equal(isPerSiteCounting({ title: "1688" }), false)
+    assert.equal(isPerSiteCounting({ title: "M6" }), true)
+    // NOTE (gate nuance, same as M6 today): the CSV classic gate is
+    // member|date|product (no result) while the push gate adds the result
+    // (Price Validation multi-result parity). Same product with DIFFERENT
+    // results across physical rows therefore converges on CSV (2nd dropped)
+    // but counts twice via push — out of scope here; 1688 works one
+    // FINAL_RESULT per physical row, so the fixture stays on distinct results
+    // per product and both paths agree.
+    const specs: MirrorSpec1688[] = [
+      { user: "Juan Perez", status: "Completed", timDay: date, result: "Hard_match", product: "U9001", site: "MLB", start: `${date} 09:00:00`, end: `${date} 09:05:00` },
+      // Same product + same result, other site: dupe on both paths (no site-split).
+      { user: "Juan Perez", status: "Completed", timDay: date, result: "Hard_match", product: "U9001", site: "MLM", start: `${date} 09:06:00`, end: `${date} 09:10:00` },
+      { user: "Juan Perez", status: "Completed", timDay: date, result: "Soft_match", product: "U9002", site: "MLB", start: `${date} 09:20:00`, end: `${date} 09:25:00` },
+    ]
+    const table = mirrorTable1688(specs)
+
+    // Via CSV.
+    await seedUser("user-a", "sup-a")
+    await insertMember("user-a", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const taskA = await insertTask("user-a", { title: "1688", sheetUrl: "https://docs.google.com/spreadsheets/d/nosite-1688-1/edit?gid=0" })
+    const restore = stubSheetCsv(mirrorToCsv1688(table))
+    const summary = await syncTaskSheet(taskA.id)
+    restore()
+    assert.equal(summary.countedRows, 2)
+    const viaCsvRows = await snapshotCore(taskA.id)
+    assert.equal(viaCsvRows.length, 2)
+
+    // Via push (both site rows leave the mirror — keys keep the site — the
+    // server gate drops the second, exactly like the CSV re-pull).
+    await resetDb()
+    db = await testDb()
+    process.env.SHEETS_INGEST_SECRET = SECRET
+    await seedUser("user-a", "sup-a")
+    await insertMember("user-a", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const taskB = await insertTask("user-a", { title: "1688" })
+    const built = buildPushRows1688(table)
+    assert.equal(built.kept, 3)
+    const pages = groupPages(diffState(new Map(), built.rows))
+    assert.equal(pages.length, 1)
+    const { insertadas } = await postPages(taskB.id, pages)
+    assert.equal(insertadas, 2)
+    assert.deepEqual(await snapshotCore(taskB.id), viaCsvRows)
+  })
+})

@@ -305,6 +305,11 @@ function extrasPick(
  * detail_json determinista del push: iniciativa + intento + resto de extras
  * (sin las claves que ya tienen columna propia). Claves ordenadas para que
  * el reenvío byte-idéntico dedupee igual que el CSV.
+ *
+ * 1688 (apps-script/mirror-push-1688.gs) manda DETAIL (= detail.detail, la
+ * misma columna que lee el CSV) más el contexto MSO_* / OFFERING_* como
+ * resto de extras: caen acá sin código extra (verificado, sin cambios para
+ * M6 — su script solo manda FINAL_RESULT/PRODUCT/SITE, todas reservadas).
  */
 function buildDetailJson(row: SheetsIngestRow): string | null {
   const reserved = new Set(

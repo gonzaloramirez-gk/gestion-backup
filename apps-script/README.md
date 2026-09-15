@@ -1,4 +1,4 @@
-# M6 mirror push (Apps Script delta → `POST /api/ingest/sheets`)
+# Mirror push (Apps Script delta → `POST /api/ingest/sheets`)
 
 `m6-mirror-push.gs` pushes worked rows from the M6 mirror (`Hoja 1`, owned by
 us, refreshed every ~5 min by the existing `sincronizarPlanillasPesadas`
@@ -155,3 +155,48 @@ batch dates), while a CSV tick re-runs the full-sheet pipeline.
 - Failure mode is "data arrives later via the next pull", never corruption:
   failed pages are retried next tick, and the polling path keeps working
   independently underneath.
+
+## 1688 mirror push (`mirror-push-1688.gs`)
+
+Same logic as the M6 script, for the 1688 mirror (`Hoja 1`, full clear+copy
+from the INPUT tab, same pattern). Differences are intentional and minimal:
+
+- Entry point `m1688MirrorPushTick` (`m1688*` helpers, `[1688-push]` log tag).
+- Script Properties use the **`1688_` prefix** (one-to-one mirror of `M6_`):
+
+  | Property | Required | Default | What |
+  |---|---|---|---|
+  | `1688_PUSH_URL` | yes | — | Endpoint URL (see Local vs prod) |
+  | `1688_PUSH_SECRET` | yes | — | Same value as server `SHEETS_INGEST_SECRET` |
+  | `1688_PUSH_PLANILLA` | no | `1688` | Task id or exact title |
+  | `1688_MIRROR_SHEET` | no | `Hoja 1` | Mirror tab name |
+  | `1688_STATE_SHEET` | no | `_push_state_1688` | Hidden state tab (own name: never collides with `_push_state` even if both scripts end up in one spreadsheet) |
+  | `1688_BATCH_SIZE` | no | `1000` | Rows per page (capped at 2000) |
+  | `1688_MAX_PAGES_PER_TICK` | no | `0` (= unlimited) | Pages per tick cap; remainder retries next tick |
+  | `1688_DRY_RUN` | no | `false` | `true` = compute + log, no POST/state write |
+  | `1688_SPREADSHEET_ID` | no | active | Only if the script is container-bound elsewhere |
+
+- Header variants covered: `STATUS` (1688 uses `Completed`), `USER_ID`,
+  `TIM_DAY` (wins over `SEARCH_DATE`; `FECHA` absent here) — same alias
+  lists as M6, so the core gates are identical.
+- Extras beyond M6: `DETAIL` → `detail_json.detail` (same column the CSV
+  reads), `OFFERING_ATT_VALOR_DECISION` / `RIVAL_ATT_VALOR_DECISION` → their
+  columns, and every other `MSO_*` / `OFFERING_*` column (any spelling, by
+  prefix) → `detail_json` remainder. Only non-empty values are sent; extras
+  stay out of the row hash (same as M6).
+- No site-split: the push key keeps the `site` segment (code parity with
+  M6), but the server ignores it for 1688 (`isPerSiteCounting` is M6-only) —
+  same product on two sites counts once, exactly like a CSV re-pull.
+
+Setup, trigger offset, local-vs-prod URL, positional slots, cost and safety
+notes above apply as-is (read them first). Local proof (temp DBs only):
+
+```powershell
+node --import tsx --test --test-force-exit tests/mirror-push-1688-parity.test.ts
+```
+
+4 tests: CSV↔push row+stat parity on 1688 headers (push via planilla title
+`"1688"`, incl. a `TIM_DAY` in dd/mm/yyyy), DETAIL/decisions/context
+mapping, push-side guards (incl. `TIM_DAY`-wins-over-`SEARCH_DATE`), and the
+no-site-split gate on both paths. In the Executions log expect the same
+lines as M6 with the `[1688-push]` tag.

@@ -156,6 +156,40 @@ duplicados del origen, contraste de costo). Costo medido por tick en fixture
 12 filas (2.1 KiB); tick estable sin cambios: CSV re-descarga 10000 igual,
 push manda 0 POSTs.
 
+## Push delta 1688 (mirror `Hoja 1` → push)
+
+Script: `apps-script/mirror-push-1688.gs` (misma lógica que M6; setup en
+`apps-script/README.md`, propiedades con prefijo `1688_`, estado oculto
+propio `_push_state_1688` para no colisionar con `_push_state`).
+
+- `planilla: "1688"` resuelve por título exacto (case-insensitive) vía
+  `resolveIngestTask` — el mismo path que M6, sin código extra (verificado;
+  la suite pushea por título, no por id).
+- Sin site-split: `isPerSiteCounting` es solo M6 (título `"m6"`), así que
+  para `1688` el gate de duplicados es `member|fecha|producto|resultado`
+  (igual que el sync): mismo producto en dos sites con igual resultado
+  cuenta UNA vez en ambos paths (probado CSV↔push). La key del push conserva
+  el segmento site (paridad de código con M6) — el server lo ignora.
+- Nuance heredado de M6 (documentado, no fixeado acá): el gate clásico del
+  CSV no incluye el resultado (`member|fecha|producto`) mientras el push sí
+  lo suma (paridad Price Validation multi-resultado). Mismo producto con
+  DISTINTO resultado en filas físicas distintas converge en CSV (2ª
+  descartada) pero cuenta doble vía push — mismo comportamiento que M6 hoy;
+  1688 trabaja un FINAL_RESULT por fila física, fuera de ese caso.
+- Extras 1688 → columnas (sin cambios de server, verificado):
+  `DETAIL` → `detail_json.detail` (misma columna del CSV),
+  `OFFERING_ATT_VALOR_DECISION` / `RIVAL_ATT_VALOR_DECISION` → sus columnas,
+  resto `MSO_*` / `OFFERING_*` → resto de `detail_json`. El push es más rico
+  en `detail_json` que el CSV a propósito (el CSV solo persiste DETAIL);
+  filas+stats idénticos (probado). Headers `STATUS` / `USER_ID` / `TIM_DAY`
+  resuelven en ambos paths (aliases + lookup del `.gs`); `TIM_DAY` gana sobre
+  `SEARCH_DATE` y acepta ISO y dd/mm/aaaa.
+
+Prueba local (solo DBs temporales): `tests/mirror-push-1688-parity.test.ts`
+(4: paridad filas+stats con headers 1688 incl. `TIM_DAY` dd/mm/aaaa,
+mapeo DETAIL/decisiones/contexto, guards del push, gate sin site-split en
+ambos paths).
+
 ## Pull CSV desactivable por tarea (push-only M6, sin migración)
 
 `isSheetPullDisabled(task)` (`lib/services/task-sheets.ts`, fuente única):

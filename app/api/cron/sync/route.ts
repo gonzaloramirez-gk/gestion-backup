@@ -17,6 +17,11 @@ export const runtime = "nodejs"
  *
  * Manual syncs (the "Sincronizar ahora" button, create/update task) bypass
  * this gate on purpose: the supervisor may need fresh data any time.
+ *
+ * Pull desactivable por tarea (push-only M6): syncAllTaskSheets saltea las
+ * tareas de SHEET_PULL_DISABLED_IDS / SHEET_PULL_DISABLED_TITLES (vía
+ * isSheetPullDisabled, fuente única en lib/services/task-sheets) con
+ * ok:true + skipped:true — cuentan como skipped, no failed.
  */
 export async function GET(request: Request): Promise<Response> {
   const expected = process.env.CRON_SECRET
@@ -32,5 +37,6 @@ export async function GET(request: Request): Promise<Response> {
 
   const results = await syncAllTaskSheets()
   const failed = results.filter((result) => !result.ok)
-  return Response.json({ ok: true, synced: results.length, failed: failed.length, results })
+  const skipped = results.filter((result) => result.skipped)
+  return Response.json({ ok: true, synced: results.length, failed: failed.length, skipped: skipped.length, results })
 }

@@ -22,6 +22,10 @@ import { getAppUrl } from "@/lib/app-url"
  * - /api/session-status passes through: the Chrome extension authenticates
  *   with Authorization: Bearer and sends no cookies, so a cookie-based
  *   redirect would break the API contract (the route returns 200 JSON).
+ * - POST /api/ingest/sheets passes through: Apps Script pushes with a
+ *   shared secret header (no cookies), so a cookie-based 307 to /login
+ *   would break the API contract (UrlFetchApp follows it and gets the
+ *   HTML login page with 200). The route itself returns 401/403 JSON.
  * - Supervisor area: unchanged — session cookie or /login.
  */
 
@@ -42,6 +46,14 @@ function isMobileOrTablet(request: NextRequest): boolean {
 
 export function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname
+
+  // Sheets ingest (Apps Script push): server-to-server POST with
+  // `x-ingest-secret` (no cookies). Must never redirect (307 to /login
+  // or to /dispositivo-no-soportado) — the route answers 401/403/200
+  // JSON itself. Other methods on this path keep the normal gates.
+  if (request.method === "POST" && pathname === "/api/ingest/sheets") {
+    return NextResponse.next()
+  }
 
   // Página del bloqueo: pública y exenta del propio bloqueo (sin loop).
   if (pathname === "/dispositivo-no-soportado") {

@@ -5,6 +5,30 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Pull CSV desactivable por tarea: push-only M6 (2026-09-15)
+
+`isSheetPullDisabled(task)` (`lib/services/task-sheets.ts`, fuente única: `SHEET_PULL_DISABLED_IDS` por id + fallback `SHEET_PULL_DISABLED_TITLES` exacto): `syncAllTaskSheets` (worker + cron fallback) saltea las listadas con log `pull deshabilitado (push)` y `ok:true + skipped:true` (no failed); el sync manual ("Sincronizar ahora", alta/edición) ignora el flag (backfill explícito). Wiring prod + checklist en `docs/sheets-ingest.md`. Tests: `tests/sheet-pull-disabled.test.ts` (4).
+
+---
+
+## Push delta M6: Apps Script espejo→push con slots de mirror (2026-09-15)
+
+`apps-script/m6-mirror-push.gs` + `apps-script/README.md`: trigger propio tras la copia (sin tocar `sincronizarPlanillasPesadas` ni el polling CSV) que difunde filas trabajadas de `Hoja 1` (gate done/completed + `FECHA`==día de inicio + par same-day, clave `LOWER(mail)|día|producto|site|resultado`, hash SHA-256 vs hoja oculta `_push_state` — única escritura, en hoja separada) en páginas de filas consecutivas con `desdeFila`/`hastaFila` = bounds del mirror para que `sort_order` == nº de fila (los UNIQUEs posicionales 030/041 descartarían contenido nuevo con slot ocupado; así el reenvío es byte-idéntico y la edición in-place converge con el re-pull CSV, append-only). Prueba local solo-temp: `tests/m6-mirror-push-parity.test.ts` (5: paridad filas+stats, guards, delta/idempotencia con re-pull en paralelo, dupes de origen, costo 10k: CSV-full 874 KiB vs push-delta 2 POSTs × 12 filas 2.1 KiB, estable 0 POSTs). Detalle + seguridad del polling en `docs/sheets-ingest.md` (sección delta M6).
+
+---
+
+## Push planillas Apps Script: POST /api/ingest/sheets (2026-09-15)
+
+Endpoint push para Apps Script (`app/api/ingest/sheets/route.ts` + `lib/services/sheets-ingest.ts`): auth `x-ingest-secret` vs `SHEETS_INGEST_SECRET` en tiempo constante (401 sin header / 403 inválido / 500 sin configurar, secreto jamás en logs); body `{planilla (id o título), desdeFila, hastaFila, filas: [{mail, inicio, fin, iniciativa?, intento?, extras?}]}` validado estricto (400) con cap 2000 filas (413 → paginar). Mapeo fila→`task_sheet_rows` con las mismas funciones del CSV (`classifyResult`/`normalizeTimestamp`/`parseElapsed`, alias manual + auto-match global, gate de duplicados por producto +site en M6, corte `SYNC_FROM_DATE`); inserta idempotente (`insertSheetRows`) y recalcula SOLO miembro-día afectados vía `recomputeTaskSheetDates` — el bloque del sync extraído sin cambios (mismos umbrales/ventanas: piso 10 min, intra 15 min, almuerzo/breaks/reuniones) + `detectSheetGaps` best-effort. Responde `{ok, insertadas, fechasRecalculadas}`. Contrato + tabla de mapeo + rotación del secreto en `docs/sheets-ingest.md`. Tests: `tests/sheets-ingest.test.ts` (11: auth, paridad CSV↔push, vacío, shape, 404, 413, idempotencia).
+
+---
+
+## Retry fetch planillas: 3 intentos con backoff+jitter (2026-09-15)
+
+`fetchSheetCsv` (`lib/services/task-sheets.ts`) reintenta 3 intentos total con backoff exponencial + jitter SOLO ante red/timeout/abort y HTTP 429/5xx (timeout 30s por intento, log intento/duración/error con título+taskId); 4xx, parseo, validación y DB fallan directo al `last_sync_error`. Tests: `tests/task-sheets-fetch-retry.test.ts` (8).
+
+---
+
 ## Copy: baches headers cortos (2026-09-14)
 
 Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo/breaks", umbrales/ventanas en tooltip); conteo y badges intactos.

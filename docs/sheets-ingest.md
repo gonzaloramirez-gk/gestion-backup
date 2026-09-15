@@ -1,0 +1,188 @@
+# Push de planillas — POST /api/ingest/sheets
+
+El proyecto Apps Script empuja las filas trabajadas de cada planilla sin
+esperar el pull CSV. El pipeline es el MISMO que el del sync (`insertSheetRows`
++ `recomputeTaskSheetDates`): mismas columnas, mismos umbrales/ventanas.
+
+## Endpoint
+
+`POST /api/ingest/sheets` · runtime nodejs · `force-dynamic`.
+
+Auth: header `x-ingest-secret` igual a `SHEETS_INGEST_SECRET`
+(comparación en tiempo constante; el secreto jamás se loguea ni vuelve en
+respuestas). El proxy deja pasar `POST /api/ingest/sheets` sin sesión (sin 307 a `/login`): la ruta responde 401/403/200 JSON directo.
+
+| Caso | Status |
+|---|---|
+| Sin header | 401 |
+| Secreto inválido | 403 |
+| `SHEETS_INGEST_SECRET` sin configurar | 500 (`Ingesta no configurada.`) |
+| Shape inválido | 400 |
+| `planilla` desconocida | 404 |
+| Título ambiguo / archivada | 400 |
+| Mail sin miembro mapeado | 200 con `omitidas` (lote parcial: inserta lo mapeado, omite el resto) |
+| > 2000 filas | 413 (paginar) |
+| OK | 200 `{ ok: true, insertadas, omitidas, fechasRecalculadas }` |
+
+Respuesta OK exacta: `{ ok: true, insertadas: number, omitidas: Array<{ mail: string, filas: number }>, fechasRecalculadas: string[] }`
+(`omitidas` = mails sin miembro mapeado agrupados con su conteo de filas,
+vacía cuando todo mapeó; `fechasRecalculadas` = fechas `YYYY-MM-DD` ordenadas cuyos stats se
+recalcularon; vacía cuando el lote no trajo nada nuevo).
+
+## Body
+
+```json
+{
+  "planilla": "M6",
+  "desdeFila": 2,
+  "hastaFila": 3,
+  "filas": [
+    {
+      "mail": "juan.perez@empresa.com",
+      "inicio": "2026-09-15 09:00:00",
+      "fin": "2026-09-15 09:05:00",
+      "iniciativa": "M6",
+      "intento": 1,
+      "extras": { "FINAL_RESULT": "Hard_match", "GLOBAL_USER_PRODUCT_ID": "U5099854836" }
+    },
+    {
+      "mail": "Juan Perez",
+      "inicio": "2026-09-15 09:20:00",
+      "fin": "2026-09-15 09:25:00",
+      "extras": { "FINAL_RESULT": "Soft_match" }
+    }
+  ],
+  "resumen": { "origen": "apps-script", "hoja": "M6!A2:G" }
+}
+```
+
+Reglas:
+
+- `planilla`: id de la tarea o título exacto (case-insensitive). Varios títulos
+  iguales → 400 (usar el id). Archivada → 400.
+- `desdeFila`/`hastaFila` (opcionales, enteros ≥ 1): si vienen ambos,
+  `filas.length` debe ser `hastaFila − desdeFila + 1` (detecta truncados).
+  Definen el `sort_order` base (`desdeFila + índice`).
+- `filas`: 0–2000. Vacío → `200 { ok: true, insertadas: 0, omitidas: [], fechasRecalculadas: [] }`.
+- `mail`: identificador del operador (email o nombre de la planilla).
+- `inicio`/`fin`: `"YYYY-MM-DD HH:MM:SS"` (fecha calendario real), mismo día
+  los dos. `fin <= inicio` se acepta con `elapsed` null (igual que el CSV).
+- `iniciativa`/`intento` (opcionales): solo auditoría, van a `detail_json`.
+- `extras` (opcional): objeto plano (máx. 20 claves, valores
+  string/número/booleano/null, sin anidados). Claves con columna propia van a
+  su columna; el resto va a `detail_json`.
+- `resumen` (opcional): observabilidad del origen, se ignora.
+- Reenvíos byte-idénticos no duplican (dedupe por contenido de
+  `insertSheetRows`): si cambia cualquier campo se considera fila nueva.
+
+## Mapeo fila push → `task_sheet_rows` (sin reinventar columnas)
+
+| Campo push | Columna | Regla (misma que el parseo CSV de hoy) |
+|---|---|---|
+| `planilla` | `task_id` | id o título exacto de `tasks` |
+| `mail` | `member_id` | alias manual `task_sheet_members.sheet_user` (trim + lowercase) gana; si no, auto-match global `normalizePersonName(mail)` → `getMemberByPersonGlobal` (exactamente 1) con la misma regla del sync; el link auto-creado se persiste. Sin match → la fila se omite y el mail se agrupa en `omitidas` (200, lote parcial) |
+| `inicio` (fecha) | `date` | `YYYY-MM-DD` de `inicio`; anterior a `SYNC_FROM_DATE` (2026-08-13) se omite (histórico sellado, igual que el sync) |
+| `extras.FINAL_RESULT` / `DECISION` / `RESULTADO_*` / `result` | `result` | mismo `classifyResult` del CSV; ausente → `"done"` (el push ya aplica el gate de estado en origen); `"omitted"` descarta la fila entera |
+| `inicio` | `timestamp_start` | mismo `normalizeTimestamp(inicio, date)` |
+| `fin` | `timestamp_end` | mismo `normalizeTimestamp(fin, date)` |
+| `inicio`+`fin` | `elapsed_seconds` | mismo `parseElapsed` (null si no positivo) |
+| `desdeFila + índice` | `sort_order` | base del rango push (el CSV usa nº de fila ×10) |
+| `iniciativa` + `intento` + resto de `extras` | `detail_json` | JSON determinista (claves ordenadas); `detail` de extras va como `detail` |
+| `extras.OFFERING_ATT_VALOR_DECISION` / `offering` | `offering_att_valor_decision` | mismo alias del CSV |
+| `extras.RIVAL_ATT_VALOR_DECISION` / `rival` | `rival_att_valor_decision` | mismo alias del CSV |
+| `extras.GLOBAL_USER_PRODUCT_ID` / `PRODUCT_ID` | `product_id` | gate de duplicados del origen: misma clave que el sync (`member\|date\|product\|result`, + site en M6) — la 2ª copia del lote se ignora |
+| `extras.SIT_SITE_ID` / `site` | — (solo gate) | en M6 (`isPerSiteCounting`, título "M6") la clave de duplicados suma el site, igual que el sync; no se persiste (igual que el CSV) |
+
+Pipeline post-insert: `recomputeTaskSheetDates(task, fechas)` — conteos por
+(miembro, fecha, resultado) + agregado `"done"`, elapsed, gaps (piso global
+10 min, umbral por tarea si mayor, intra-tarea 15 min fijos, almuerzo
+12:55–14:05 + breaks 11:00–11:15/16:00–16:15 + reuniones restados) y
+`detectSheetGaps` best-effort. Luego estampa `last_synced_at` e invalida el
+cache derivado. El hash CSV (`sheet_csv_hash`) NO se toca: el próximo tick
+pull con CSV idéntico sigue siendo no-op (los stats ya están al día).
+
+## Paginado (contrato)
+
+Máximo 2000 filas por request. Lotes mayores → `413` con mensaje que pide
+paginar. Apps Script pagina por rangos contiguos (`desdeFila`/`hastaFila` +
+`filas` del mismo largo), en orden de planilla; cada página es independiente
+e idempotente, así que un reintento de página no duplica.
+
+## Rotar el secreto
+
+1. Generar el nuevo valor (p. ej. `openssl rand -hex 32`).
+2. Setear `SHEETS_INGEST_SECRET` en el server (Vercel → Environment Variables;
+   VPS → `.env` + restart). Durante el cambio, los pushes con el secreto viejo
+   reciben 403 — es la señal para confirmar el corte.
+3. Compartir el nuevo secreto con el dueño del proyecto Apps Script **por canal
+   seguro** (gestor de contraseñas o 1:1 cifrado; nunca por chat/email plano ni
+   en el código del script commiteado — usar Propiedades del proyecto).
+4. Actualizar la propiedad en Apps Script y mandar un lote de prueba (1 fila)
+   para verificar `200`.
+5. No hay ventana dual: el corte es atómico por deploy. Coordinar una pausa de
+   envíos de ~2 min alrededor del cambio.
+
+## Push delta M6 (mirror `Hoja 1` → push)
+
+Script: `apps-script/m6-mirror-push.gs` (setup completo en
+`apps-script/README.md`). Corre en trigger propio DESPUÉS de la copia
+(`sincronizarPlanillasPesadas`, que no se toca): lee `Hoja 1`, filtra
+`TASK_STATUS` done/completed + `FECHA` == día de `TIMESTAMP_START` + par
+same-day, clave estable `LOWER(mail)|día|producto|site|resultado-clasificado`,
+hash SHA-256 vs hoja oculta `_push_state` (`key|hash`, creada una vez —
+la ÚNICA escritura al spreadsheet, en hoja separada) y POSTea SOLO cambios en
+páginas de filas de mirror consecutivas (`desdeFila`/`hastaFila` = bounds del
+mirror, ≤ 2000) para que `sort_order` == nº de fila del mirror.
+
+Por qué el slot importa: `task_sheet_rows` tiene UNIQUEs posicionales (030
+sin resultado, 041 con resultado) — `INSERT OR IGNORE` descarta contenido
+nuevo con slot `(member, fecha, sort_order)` ocupado. Sin slots del mirror,
+el delta perdería filas en silencio; con ellos, el reenvío es byte-idéntico
+(0 insertadas) y la edición in-place se ignora igual que un re-pull CSV
+(append-only, aceptado). Regla: jamás renumerar 1..N filas dispersas.
+
+Seguridad del polling de producción (intacto por diseño): el script solo lee
+`Hoja 1` (la copia es otro archivo/trigger, sin modificar); `_push_state` no
+la lee la copia, no sale en el export CSV y no la ve el endpoint; el pipeline
+del server es el mismo del CSV (`insertSheetRows` + `recomputeTaskSheetDates`
+en fechas afectadas, sin tocar `sheet_csv_hash` — el próximo pull idéntico
+sigue no-op). Fallo del push = "llega por el próximo pull", nunca corrupción.
+
+Prueba local (solo DBs temporales, cero writes a `data/tracker.db`):
+`tests/m6-mirror-push-parity.test.ts` (5: paridad filas+stats CSV↔push,
+guards del push, delta/idempotencia con re-pull CSV en paralelo,
+duplicados del origen, contraste de costo). Costo medido por tick en fixture
+10k: CSV-full baja+parsea 10000 filas (874 KiB); push-delta manda 2 POSTs ×
+12 filas (2.1 KiB); tick estable sin cambios: CSV re-descarga 10000 igual,
+push manda 0 POSTs.
+
+## Pull CSV desactivable por tarea (push-only M6, sin migración)
+
+`isSheetPullDisabled(task)` (`lib/services/task-sheets.ts`, fuente única):
+`SHEET_PULL_DISABLED_IDS` (coma-separado de task ids) o fallback
+`SHEET_PULL_DISABLED_TITLES` (título exacto, coma-separado). `syncAllTaskSheets`
+(worker + `GET /api/cron/sync`) saltea las listadas con log
+`pull deshabilitado (push)` y `ok:true + skipped:true` (cuenta como skipped,
+no failed). El sync manual (`syncTaskSheet` directo: botón "Sincronizar ahora",
+alta/edición con hoja) IGNORA el flag a propósito (acción explícita = backfill).
+Tests: `tests/sheet-pull-disabled.test.ts`.
+
+## Cutover a push-only en prod (checklist)
+
+Envs:
+
+- Vercel (server): `SHEETS_INGEST_SECRET` (= secreto compartido con Apps Script;
+  `TURSO_*` ya están) + redeploy.
+- Worker/Dokploy: `SHEET_PULL_DISABLED_IDS=db3d3abc-2989-43ac-ba8e-2ced105df3f6`
+  (solo M6; las otras 2 planillas siguen por pull).
+- Apps Script prod: `M6_PUSH_URL=https://<prod-host>/api/ingest/sheets` (+ el
+  secreto en Propiedades del proyecto, nunca en el código).
+
+Orden:
+
+1. Deploy del server con el endpoint + secreto (`SHEETS_INGEST_SECRET`).
+2. Setear envs (Vercel + worker SIN activar aún el disable en el worker).
+3. Apuntar el script prod a `M6_PUSH_URL` y mandar 1 lote de prueba (200).
+4. Verificar 2 ticks: push inserta y el pull aún converge (mismos stats).
+5. Recién entonces setear `SHEET_PULL_DISABLED_IDS` en el worker (M6 queda
+   push-only; el pull manual sigue disponible como backfill).

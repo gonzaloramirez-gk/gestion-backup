@@ -221,16 +221,96 @@ function assertMappedRequiredColumns(map: SheetColumnMap, csvHeaders?: string[])
   }
 }
 
-async function fetchSheetCsv(url: string): Promise<string> {
-  const response = await fetch(url, {
-    signal: AbortSignal.timeout(30_000),
-    headers: { "User-Agent": "Tracker-Interno/1.0" },
-    cache: "no-store",
-  })
-  if (!response.ok) {
-    throw new Error(`No se pudo descargar la planilla (HTTP ${response.status}).`)
+/**
+ * Reintentos del fetch de planillas: 3 intentos TOTAL con backoff + jitter
+ * entre intentos. Vive SOLO alrededor del fetch (red/timeout/abort y HTTP
+ * 429/5xx): parseo, validación y DB NO reintentan (fallan directo al catch
+ * del sync, que persiste en last_sync_error). Cada intento conserva su
+ * propio timeout de 30s.
+ */
+export const SHEET_FETCH_MAX_ATTEMPTS = 3
+const SHEET_FETCH_TIMEOUT_MS = 30_000
+const SHEET_FETCH_BASE_DELAY_MS = 400
+const SHEET_FETCH_MAX_DELAY_MS = 4_000
+
+/** Contexto para el log de reintentos (el sync lo tiene; analyze no). */
+export type SheetFetchContext = { taskId?: string; taskTitle?: string }
+
+/** Deps inyectables — solo para tests (prod usa fetch/sleep/console). */
+export type SheetFetchDeps = {
+  fetchFn?: (url: string, init?: RequestInit) => Promise<Response>
+  sleep?: (ms: number) => Promise<void>
+  log?: (message: string) => void
+  random?: () => number
+}
+
+/** Solo 429 y 5xx son transitorios; 4xx (URL inválida, sin permiso) no. */
+export function isRetryableSheetStatus(status: number): boolean {
+  return status === 429 || (status >= 500 && status <= 599)
+}
+
+/**
+ * Backoff exponencial con jitter ("equal jitter"): intento 1 → ~base,
+ * intento 2 → ~2×base, topado en MAX. `random` inyectable para tests.
+ */
+export function sheetFetchBackoffMs(attempt: number, random: () => number = Math.random): number {
+  const exp = Math.min(SHEET_FETCH_BASE_DELAY_MS * 2 ** (attempt - 1), SHEET_FETCH_MAX_DELAY_MS)
+  return Math.round(exp / 2 + random() * (exp / 2))
+}
+
+/**
+ * Clasifica el error del fetch: reintentable = fallo de red (TypeError de
+ * fetch), timeout/abort (TimeoutError/AbortError) o HTTP con status
+ * transitorio (viaja en `.status`). Cualquier otro error (parseo,
+ * validación, DB) NO reintenta.
+ */
+export function isRetryableSheetFetchError(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null | undefined)?.status
+  if (typeof status === "number") return isRetryableSheetStatus(status)
+  if ((error as { name?: unknown } | null | undefined)?.name === "TimeoutError") return true
+  if ((error as { name?: unknown } | null | undefined)?.name === "AbortError") return true
+  if (error instanceof TypeError) return true
+  const message = error instanceof Error ? error.message : String(error ?? "")
+  return /fetch failed|network|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|timeout|timed out|aborted/i.test(message)
+}
+
+const defaultSheetFetchSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms))
+
+export async function fetchSheetCsv(url: string, ctx?: SheetFetchContext, deps?: SheetFetchDeps): Promise<string> {
+  const fetchFn = deps?.fetchFn ?? fetch
+  const sleep = deps?.sleep ?? defaultSheetFetchSleep
+  const log = deps?.log ?? ((message: string) => console.warn(message))
+  const random = deps?.random ?? Math.random
+  const label = ctx?.taskId ? `"${ctx.taskTitle ?? "?"}" (${ctx.taskId})` : "analyze"
+  let lastError: unknown
+  for (let attempt = 1; attempt <= SHEET_FETCH_MAX_ATTEMPTS; attempt += 1) {
+    const startedAt = Date.now()
+    try {
+      const response = await fetchFn(url, {
+        signal: AbortSignal.timeout(SHEET_FETCH_TIMEOUT_MS),
+        headers: { "User-Agent": "Tracker-Interno/1.0" },
+        cache: "no-store",
+      })
+      if (!response.ok) {
+        const httpError = new Error(`No se pudo descargar la planilla (HTTP ${response.status}).`)
+        ;(httpError as { status?: number }).status = response.status
+        throw httpError
+      }
+      return await response.text()
+    } catch (error) {
+      lastError = error
+      const retryable = isRetryableSheetFetchError(error)
+      const last = attempt === SHEET_FETCH_MAX_ATTEMPTS
+      const message = error instanceof Error ? error.message : String(error ?? "")
+      log(
+        `[task-sheets] fetch planilla ${label} intento ${attempt}/${SHEET_FETCH_MAX_ATTEMPTS} (${Date.now() - startedAt}ms): ${message}${retryable && !last ? " — reintentando" : " (sin reintento)"}`,
+      )
+      if (!retryable || last) throw error
+      await sleep(sheetFetchBackoffMs(attempt, random))
+    }
   }
-  return response.text()
+  throw lastError
 }
 
 /** dd/mm/aaaa → aaaa-mm-dd (fallback tolerante para planillas del cliente). */
@@ -402,7 +482,8 @@ function cellFromColumn(lower: Map<string, string | undefined>, columnName: stri
   return ""
 }
 
-function classifyResult(value: string | undefined): SheetResult | "omitted" {
+/** Clasifica un valor crudo de resultado (misma regla del parseo CSV). */
+export function classifyResult(value: string | undefined): SheetResult | "omitted" {
   const raw = (value ?? "").trim().toLowerCase()
   if (!raw) return "other"
   // "Omitted_Hard_Match": duplicado del mismo GLOBAL_USER_PRODUCT_ID en otro
@@ -464,7 +545,7 @@ function parseTimestampMs(value: string): number {
  * the client's "dd/mm/yyyy HH:MM:SS", or Price Validation "HH:MM:SS a.m./p.m.").
  * Returns elapsed seconds or null when unparseable / non-positive.
  */
-function parseElapsed(startStr: string | undefined, endStr: string | undefined): number | null {
+export function parseElapsed(startStr: string | undefined, endStr: string | undefined): number | null {
   const start = (startStr ?? "").trim()
   const end = (endStr ?? "").trim()
   if (!start || !end) return null
@@ -483,7 +564,7 @@ function parseElapsed(startStr: string | undefined, endStr: string | undefined):
  * (hora local sin fecha → se completa con `date`). Si el parseo falla,
  * devuelve el original sin tocar.
  */
-function normalizeTimestamp(raw: string | undefined, date?: string): string | null {
+export function normalizeTimestamp(raw: string | undefined, date?: string): string | null {
   if (!raw) return null
   const trimmed = raw.trim()
   if (!trimmed) return null
@@ -1192,6 +1273,238 @@ async function preloadAutoMatch(
 }
 
 /**
+ * Recalcula stats SOLO de las fechas dadas, leyendo desde la BD ACUMULADA
+ * (no del CSV) — la misma matemática que el sync: conteos por
+ * (miembro, fecha, resultado) + agregado "done", elapsed, gaps con los
+ * mismos umbrales/ventanas (piso global BACHE_MIN_SECONDS, umbral por tarea,
+ * intra-tarea INTRA_TASK_BACHE_MIN_SECONDS, almuerzo/breaks/reuniones) y
+ * detección post-sync (detectSheetGaps, best-effort). La usan el sync CSV y
+ * el push de Apps Script (POST /api/ingest/sheets): mismos umbrales,
+ * mismas ventanas, mismo resultado.
+ *
+ * Precondición: las filas ya están insertadas (insertSheetRows). No estampa
+ * last_synced_at ni invalida caches — lo hace el caller.
+ */
+export async function recomputeTaskSheetDates(task: Task, affectedDates: string[]): Promise<void> {
+  const taskId = task.id
+  const keyOf = (memberId: string, date: string, result: SheetResult) => `${memberId}|${date}|${result}`
+  const allRows = await listSheetRowsByDates(taskId, affectedDates)
+
+  // Reuniones de Google Calendar de los miembros/fechas afectadas: se
+  // restan del gap (una reunión no es tiempo muerto). 1 query extra.
+  const busyByMemberDate = await buildBusyIndex(allRows)
+
+  const dbCounts = new Map<string, number>()
+  const dbElapsed = new Map<string, ElapsedAccum>()
+  for (const row of allRows) {
+    const result = row.result as SheetResult
+    const key = keyOf(row.memberId, row.date, result)
+    dbCounts.set(key, (dbCounts.get(key) ?? 0) + 1)
+    if (row.timestampStart && row.timestampEnd && row.elapsedSeconds !== null) {
+      accumulateElapsed(dbElapsed, key, row.elapsedSeconds)
+      accumulateElapsed(dbElapsed, keyOf(row.memberId, row.date, "done"), row.elapsedSeconds)
+    }
+  }
+
+  // Gaps desde las rows acumuladas (mismo algoritmo que el sync: ordenar
+  // por timestamp_start, gap entre consecutivas, excluir almuerzo y gaps
+  // bajo el umbral). La primera fila del día ya está en BD (no se borra),
+  // así que coverage_start es la primera fila con timestamp.
+  type GapAccum = {
+    totalGapSeconds: number
+    maxGapSeconds: number
+    gapCount: number
+    coverageStart: string
+    coverageEnd: string
+    /** Ventana de cada gap (fin→inicio, o finish→finish en lote). */
+    gaps: Array<{ from: string; to: string; seconds: number }>
+  }
+  const gapByKey = new Map<string, GapAccum>()
+
+  const rowsByMemberDate = new Map<string, TaskSheetRow[]>()
+  for (const row of allRows) {
+    const k = `${row.memberId}|${row.date}`
+    let arr = rowsByMemberDate.get(k)
+    if (!arr) {
+      arr = []
+      rowsByMemberDate.set(k, arr)
+    }
+    arr.push(row)
+  }
+
+  for (const [k, groupRows] of rowsByMemberDate) {
+    const timed = groupRows.filter((r) => r.timestampStart && r.timestampEnd)
+    if (timed.length === 0) continue
+    timed.sort((a, b) => (a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0))
+
+    const first = timed[0]
+    const coverageStart = first.timestampStart!
+    const busy = busyByMemberDate.get(k)
+    // Baches INTRA-tarea (ventana de UNA fila ≥ 15 min efectivos, fijo
+    // para cualquier iniciativa): con dos timestamps no se distingue
+    // "tarea pesada" de "dejó la compu" — el piso alto hace la anomalía
+    // evidente. Almuerzo y reuniones se restan. Las ventanas SOLAPADAS
+    // del mismo lote (mismo Timestamp_Init) se mergean en una pausa.
+    // En el sync NO se filtra por cobertura cross-fuente (paridad con
+    // los gaps entre tareas de este bloque: el filtro por fuente vive en
+    // los detectores).
+    const intraGaps: Array<{ from: string; to: string; seconds: number }> = []
+    for (const window of mergeOverlappingWindows(
+      timed
+        .filter((row) => row.timestampStart && row.timestampEnd)
+        .map((row) => ({ fromSec: secondsOfDay(row.timestampStart!), toSec: secondsOfDay(row.timestampEnd!) })),
+    )) {
+      const from = dayTimestampOf(k.split("|")[1], window.fromSec)
+      const to = dayTimestampOf(k.split("|")[1], window.toSec)
+      const intraSec = effectiveGapSeconds(from, to, busy)
+      if (Number.isNaN(intraSec) || intraSec < INTRA_TASK_BACHE_MIN_SECONDS) continue
+      intraGaps.push({ from, to, seconds: intraSec })
+    }
+    const intraTotal = intraGaps.reduce((sum, gap) => sum + gap.seconds, 0)
+    const intraMax = intraGaps.reduce((max, gap) => Math.max(max, gap.seconds), 0)
+
+    if (timed.length < 2) {
+      // Una sola fila: la cobertura igual (start=end de esa fila), y los
+      // únicos baches posibles son los intra-tarea de esa fila. Dedupe
+      // por ventana: una copia duplicada del origen no suma doble.
+      const uniqueSingle = new Map<string, { from: string; to: string; seconds: number }>()
+      for (const gap of intraGaps) uniqueSingle.set(`${gap.from}|${gap.to}`, gap)
+      let singleTotal = 0
+      let singleMax = 0
+      for (const gap of uniqueSingle.values()) {
+        singleTotal += gap.seconds
+        if (gap.seconds > singleMax) singleMax = gap.seconds
+      }
+      gapByKey.set(k, {
+        totalGapSeconds: singleTotal,
+        maxGapSeconds: singleMax,
+        gapCount: uniqueSingle.size,
+        coverageStart,
+        coverageEnd: timed[0].timestampEnd!,
+        gaps: [...uniqueSingle.values()],
+      })
+      continue
+    }
+
+    let totalGap = 0
+    let maxGap = 0
+    let gapCount = 0
+    const gaps: Array<{ from: string; to: string; seconds: number }> = []
+    // coverageEnd = fin de la ÚLTIMA fila con timestamp del día (NO solo
+    // el de gaps contados): si la persona trabajó seguido (gaps < umbral)
+    // el día entero, el span de la timeline debe cubrir toda la jornada —
+    // si no, la barra mide contra un span roto y los segmentos quedan
+    // aplastados (ej: intra-tarea de 72 min → "todo rojo").
+    let coverageEnd = timed[0].timestampEnd!
+    for (const row of timed) {
+      if (row.timestampEnd! > coverageEnd) coverageEnd = row.timestampEnd!
+    }
+    for (let i = 1; i < timed.length; i++) {
+      const prev = timed[i - 1]
+      const curr = timed[i]
+      const gapSec = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!, busy)
+      // Piso GLOBAL de 10 min (regla de negocio, lib/domain/baches): los
+      // gaps de 2-3 min son ritmo normal de trabajo. El umbral por tarea
+      // solo aplica cuando es MAYOR al piso.
+      if (Number.isNaN(gapSec) || gapSec < Math.max(task.gapThresholdSeconds, BACHE_MIN_SECONDS)) continue
+      totalGap += gapSec
+      if (gapSec > maxGap) maxGap = gapSec
+      gapCount += 1
+      // Fin de la ventana: caso lote (mismo start) el gap real va del
+      // finish anterior al finish actual — misma regla que buildGapDetails.
+      const to =
+        secondsOfDay(curr.timestampStart!) > secondsOfDay(prev.timestampEnd!)
+          ? curr.timestampStart!
+          : curr.timestampEnd!
+      gaps.push({ from: prev.timestampEnd!, to, seconds: gapSec })
+    }
+    // Los intra-tarea cuentan en los mismos totales (misma moneda).
+    totalGap += intraTotal
+    if (intraMax > maxGap) maxGap = intraMax
+    gapCount += intraGaps.length
+    gaps.push(...intraGaps)
+    // Dedupe por ventana (misma from|to): una copia duplicada del origen
+    // jamás suma dos veces el mismo bache en stats/windows.
+    const uniqueGaps = new Map<string, { from: string; to: string; seconds: number }>()
+    for (const gap of gaps) uniqueGaps.set(`${gap.from}|${gap.to}`, gap)
+    totalGap = 0
+    maxGap = 0
+    for (const gap of uniqueGaps.values()) {
+      totalGap += gap.seconds
+      if (gap.seconds > maxGap) maxGap = gap.seconds
+    }
+    gapCount = uniqueGaps.size
+    gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd, gaps: [...uniqueGaps.values()] })
+  }
+
+  // Aggregate (memberId, date) totals for the "done" virtual stat.
+  const dateTotals = new Map<string, number>()
+  for (const [key, count] of dbCounts) {
+    const [memberId, date] = key.split("|")
+    const dateKey = `${memberId}|${date}`
+    dateTotals.set(dateKey, (dateTotals.get(dateKey) ?? 0) + count)
+  }
+
+  // Upsert per-result + agregado "done" en UN batch (mismo orden que los
+  // 2 loops originales: per-result primero, "done" después pisa — mismo
+  // resultado, 1 roundtrip por chunk de 500 en vez de 1 por stat).
+  // Upsert per-result stats (desde la BD acumulada de las fechas tocadas).
+  const dayStatInputs: Array<{
+    taskId: string
+    memberId: string
+    date: string
+    result: string
+    count: number
+    timeStats?: { avgElapsedSeconds: number | null; minElapsedSeconds: number | null; maxElapsedSeconds: number | null; rowsWithElapsed: number }
+    gapStats?: { totalGapSeconds: number; maxGapSeconds: number; gapCount: number; coverageStart: string | null; coverageEnd: string | null; gapWindowsJson?: string | null }
+  }> = []
+  for (const [key, count] of dbCounts) {
+    const [memberId, date, result] = key.split("|")
+    dayStatInputs.push({ taskId, memberId, date, result, count, timeStats: timeStats(dbElapsed.get(key)) })
+  }
+
+  // Upsert aggregate "done" rows (so UI tabs and goals see real totals).
+  for (const [dateKey, total] of dateTotals) {
+    const [memberId, date] = dateKey.split("|")
+    const doneKey = keyOf(memberId, date, "done")
+    const gapKey = `${memberId}|${date}`
+    const gap = gapByKey.get(gapKey)
+    dayStatInputs.push({
+      taskId,
+      memberId,
+      date,
+      result: "done",
+      count: total,
+      timeStats: timeStats(dbElapsed.get(doneKey)),
+      gapStats: gap
+        ? {
+            totalGapSeconds: gap.totalGapSeconds,
+            maxGapSeconds: gap.maxGapSeconds,
+            gapCount: gap.gapCount,
+            coverageStart: gap.coverageStart,
+            coverageEnd: gap.coverageEnd,
+            gapWindowsJson: JSON.stringify(gap.gaps),
+          }
+        : undefined,
+    })
+  }
+  await upsertDayStatsBatch(dayStatInputs)
+
+  // (No hay zero-out: los stats son acumulados e inmutables — nunca se
+  // borran buckets porque reflejan lo visto, no lo que la hoja muestra.)
+
+  // Post-sync: gaps > 15 min sobre las filas de las fechas afectadas.
+  // Sin filas nuevas no hay señales nuevas (el watermark dedupe), así que
+  // la detección vive dentro de este bloque. Fire-and-forget: un fallo
+  // jamás rompe el sync.
+  try {
+    await detectSheetGaps(task, allRows)
+  } catch {
+    // Best-effort by design.
+  }
+}
+
+/**
  * Pipeline completo de sync de una tarea con planilla vinculada: descarga →
  * parseo → traducción (alias manual gana; auto-match por persona/célula) →
  * agregado → upsert. Lo llaman el cron (todas las tareas), el alta/edición
@@ -1239,7 +1552,7 @@ export async function syncTaskSheet(
     // (Turso free lo penaliza); con cache son ~50.
     const autoMatchCache = new Map<string, string | null>()
 
-    const csv = await fetchSheetCsv(exportUrl)
+    const csv = await fetchSheetCsv(exportUrl, { taskId, taskTitle: task.title })
     // CAPA 1: identidad barata del contenido para el short-circuit del tick.
     const csvHash = sheetCsvHash(csv)
     const rows = parse(csv, {
@@ -1273,8 +1586,6 @@ export async function syncTaskSheet(
       const csvHeaders = rows.length > 0 ? Object.keys(rows[0]) : undefined
       assertMappedRequiredColumns(columnMap, csvHeaders)
     }
-
-    const keyOf = (memberId: string, date: string, result: SheetResult) => `${memberId}|${date}|${result}`
 
     // CAPA 1: pre-resolución batch del auto-match — UNA query IN para todos
     // los usuarios del CSV sin alias manual (siembra el autoMatchCache que
@@ -1631,220 +1942,7 @@ export async function syncTaskSheet(
       : [...new Set(sheetRowsToInsert.map((row) => row.date))].sort()
 
     if (affectedDates.length > 0 && (inserted > 0 || updated > 0 || (opts?.forceRecomputeDates?.length ?? 0) > 0)) {
-      const allRows = await listSheetRowsByDates(taskId, affectedDates)
-
-      // Reuniones de Google Calendar de los miembros/fechas afectadas: se
-      // restan del gap (una reunión no es tiempo muerto). 1 query extra.
-      const busyByMemberDate = await buildBusyIndex(allRows)
-
-      const dbCounts = new Map<string, number>()
-      const dbElapsed = new Map<string, ElapsedAccum>()
-      for (const row of allRows) {
-        const result = row.result as SheetResult
-        const key = keyOf(row.memberId, row.date, result)
-        dbCounts.set(key, (dbCounts.get(key) ?? 0) + 1)
-        if (row.timestampStart && row.timestampEnd && row.elapsedSeconds !== null) {
-          accumulateElapsed(dbElapsed, key, row.elapsedSeconds)
-          accumulateElapsed(dbElapsed, keyOf(row.memberId, row.date, "done"), row.elapsedSeconds)
-        }
-      }
-
-      // Gaps desde las rows acumuladas (mismo algoritmo que el sync: ordenar
-      // por timestamp_start, gap entre consecutivas, excluir almuerzo y gaps
-      // bajo el umbral). La primera fila del día ya está en BD (no se borra),
-      // así que coverage_start es la primera fila con timestamp.
-      type GapAccum = {
-        totalGapSeconds: number
-        maxGapSeconds: number
-        gapCount: number
-        coverageStart: string
-        coverageEnd: string
-        /** Ventana de cada gap (fin→inicio, o finish→finish en lote). */
-        gaps: Array<{ from: string; to: string; seconds: number }>
-      }
-      const gapByKey = new Map<string, GapAccum>()
-
-      const rowsByMemberDate = new Map<string, TaskSheetRow[]>()
-      for (const row of allRows) {
-        const k = `${row.memberId}|${row.date}`
-        let arr = rowsByMemberDate.get(k)
-        if (!arr) {
-          arr = []
-          rowsByMemberDate.set(k, arr)
-        }
-        arr.push(row)
-      }
-
-      for (const [k, groupRows] of rowsByMemberDate) {
-        const timed = groupRows.filter((r) => r.timestampStart && r.timestampEnd)
-        if (timed.length === 0) continue
-        timed.sort((a, b) => (a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0))
-
-        const first = timed[0]
-        const coverageStart = first.timestampStart!
-        const busy = busyByMemberDate.get(k)
-        // Baches INTRA-tarea (ventana de UNA fila ≥ 15 min efectivos, fijo
-        // para cualquier iniciativa): con dos timestamps no se distingue
-        // "tarea pesada" de "dejó la compu" — el piso alto hace la anomalía
-        // evidente. Almuerzo y reuniones se restan. Las ventanas SOLAPADAS
-        // del mismo lote (mismo Timestamp_Init) se mergean en una pausa.
-        // En el sync NO se filtra por cobertura cross-fuente (paridad con
-        // los gaps entre tareas de este bloque: el filtro por fuente vive en
-        // los detectores).
-        const intraGaps: Array<{ from: string; to: string; seconds: number }> = []
-        for (const window of mergeOverlappingWindows(
-          timed
-            .filter((row) => row.timestampStart && row.timestampEnd)
-            .map((row) => ({ fromSec: secondsOfDay(row.timestampStart!), toSec: secondsOfDay(row.timestampEnd!) })),
-        )) {
-          const from = dayTimestampOf(k.split("|")[1], window.fromSec)
-          const to = dayTimestampOf(k.split("|")[1], window.toSec)
-          const intraSec = effectiveGapSeconds(from, to, busy)
-          if (Number.isNaN(intraSec) || intraSec < INTRA_TASK_BACHE_MIN_SECONDS) continue
-          intraGaps.push({ from, to, seconds: intraSec })
-        }
-        const intraTotal = intraGaps.reduce((sum, gap) => sum + gap.seconds, 0)
-        const intraMax = intraGaps.reduce((max, gap) => Math.max(max, gap.seconds), 0)
-
-        if (timed.length < 2) {
-          // Una sola fila: la cobertura igual (start=end de esa fila), y los
-          // únicos baches posibles son los intra-tarea de esa fila. Dedupe
-          // por ventana: una copia duplicada del origen no suma doble.
-          const uniqueSingle = new Map<string, { from: string; to: string; seconds: number }>()
-          for (const gap of intraGaps) uniqueSingle.set(`${gap.from}|${gap.to}`, gap)
-          let singleTotal = 0
-          let singleMax = 0
-          for (const gap of uniqueSingle.values()) {
-            singleTotal += gap.seconds
-            if (gap.seconds > singleMax) singleMax = gap.seconds
-          }
-          gapByKey.set(k, {
-            totalGapSeconds: singleTotal,
-            maxGapSeconds: singleMax,
-            gapCount: uniqueSingle.size,
-            coverageStart,
-            coverageEnd: timed[0].timestampEnd!,
-            gaps: [...uniqueSingle.values()],
-          })
-          continue
-        }
-
-        let totalGap = 0
-        let maxGap = 0
-        let gapCount = 0
-        const gaps: Array<{ from: string; to: string; seconds: number }> = []
-        // coverageEnd = fin de la ÚLTIMA fila con timestamp del día (NO solo
-        // el de gaps contados): si la persona trabajó seguido (gaps < umbral)
-        // el día entero, el span de la timeline debe cubrir toda la jornada —
-        // si no, la barra mide contra un span roto y los segmentos quedan
-        // aplastados (ej: intra-tarea de 72 min → "todo rojo").
-        let coverageEnd = timed[0].timestampEnd!
-        for (const row of timed) {
-          if (row.timestampEnd! > coverageEnd) coverageEnd = row.timestampEnd!
-        }
-        for (let i = 1; i < timed.length; i++) {
-          const prev = timed[i - 1]
-          const curr = timed[i]
-          const gapSec = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!, busy)
-          // Piso GLOBAL de 10 min (regla de negocio, lib/domain/baches): los
-          // gaps de 2-3 min son ritmo normal de trabajo. El umbral por tarea
-          // solo aplica cuando es MAYOR al piso.
-          if (Number.isNaN(gapSec) || gapSec < Math.max(task.gapThresholdSeconds, BACHE_MIN_SECONDS)) continue
-          totalGap += gapSec
-          if (gapSec > maxGap) maxGap = gapSec
-          gapCount += 1
-          // Fin de la ventana: caso lote (mismo start) el gap real va del
-          // finish anterior al finish actual — misma regla que buildGapDetails.
-          const to =
-            secondsOfDay(curr.timestampStart!) > secondsOfDay(prev.timestampEnd!)
-              ? curr.timestampStart!
-              : curr.timestampEnd!
-          gaps.push({ from: prev.timestampEnd!, to, seconds: gapSec })
-        }
-        // Los intra-tarea cuentan en los mismos totales (misma moneda).
-        totalGap += intraTotal
-        if (intraMax > maxGap) maxGap = intraMax
-        gapCount += intraGaps.length
-        gaps.push(...intraGaps)
-        // Dedupe por ventana (misma from|to): una copia duplicada del origen
-        // jamás suma dos veces el mismo bache en stats/windows.
-        const uniqueGaps = new Map<string, { from: string; to: string; seconds: number }>()
-        for (const gap of gaps) uniqueGaps.set(`${gap.from}|${gap.to}`, gap)
-        totalGap = 0
-        maxGap = 0
-        for (const gap of uniqueGaps.values()) {
-          totalGap += gap.seconds
-          if (gap.seconds > maxGap) maxGap = gap.seconds
-        }
-        gapCount = uniqueGaps.size
-        gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd, gaps: [...uniqueGaps.values()] })
-      }
-
-      // Aggregate (memberId, date) totals for the "done" virtual stat.
-      const dateTotals = new Map<string, number>()
-      for (const [key, count] of dbCounts) {
-        const [memberId, date] = key.split("|")
-        const dateKey = `${memberId}|${date}`
-        dateTotals.set(dateKey, (dateTotals.get(dateKey) ?? 0) + count)
-      }
-
-      // Upsert per-result + agregado "done" en UN batch (mismo orden que los
-      // 2 loops originales: per-result primero, "done" después pisa — mismo
-      // resultado, 1 roundtrip por chunk de 500 en vez de 1 por stat).
-      // Upsert per-result stats (desde la BD acumulada de las fechas tocadas).
-      const dayStatInputs: Array<{
-        taskId: string
-        memberId: string
-        date: string
-        result: string
-        count: number
-        timeStats?: { avgElapsedSeconds: number | null; minElapsedSeconds: number | null; maxElapsedSeconds: number | null; rowsWithElapsed: number }
-        gapStats?: { totalGapSeconds: number; maxGapSeconds: number; gapCount: number; coverageStart: string | null; coverageEnd: string | null; gapWindowsJson?: string | null }
-      }> = []
-      for (const [key, count] of dbCounts) {
-        const [memberId, date, result] = key.split("|")
-        dayStatInputs.push({ taskId, memberId, date, result, count, timeStats: timeStats(dbElapsed.get(key)) })
-      }
-
-      // Upsert aggregate "done" rows (so UI tabs and goals see real totals).
-      for (const [dateKey, total] of dateTotals) {
-        const [memberId, date] = dateKey.split("|")
-        const doneKey = keyOf(memberId, date, "done")
-        const gapKey = `${memberId}|${date}`
-        const gap = gapByKey.get(gapKey)
-        dayStatInputs.push({
-          taskId,
-          memberId,
-          date,
-          result: "done",
-          count: total,
-          timeStats: timeStats(dbElapsed.get(doneKey)),
-          gapStats: gap
-            ? {
-                totalGapSeconds: gap.totalGapSeconds,
-                maxGapSeconds: gap.maxGapSeconds,
-                gapCount: gap.gapCount,
-                coverageStart: gap.coverageStart,
-                coverageEnd: gap.coverageEnd,
-                gapWindowsJson: JSON.stringify(gap.gaps),
-              }
-            : undefined,
-        })
-      }
-      await upsertDayStatsBatch(dayStatInputs)
-
-      // (No hay zero-out: los stats son acumulados e inmutables — nunca se
-      // borran buckets porque reflejan lo visto, no lo que la hoja muestra.)
-
-      // Post-sync: gaps > 15 min sobre las filas de las fechas afectadas.
-      // Sin filas nuevas no hay señales nuevas (el watermark dedupe), así que
-      // la detección vive dentro de este bloque. Fire-and-forget: un fallo
-      // jamás rompe el sync.
-      try {
-        await detectSheetGaps(task, allRows)
-      } catch {
-        // Best-effort by design.
-      }
+      await recomputeTaskSheetDates(task, affectedDates)
     }
 
     await setTaskLastSyncedAt(taskId, new Date().toISOString())
@@ -1877,10 +1975,41 @@ export async function syncTaskSheet(
 }
 
 /** Cron path: sync de todas las tareas con planilla, recolectando resultados. */
-export async function syncAllTaskSheets(): Promise<Array<{ taskId: string; ok: boolean; error?: string }>> {
+export type TaskSheetSyncResult = { taskId: string; ok: boolean; skipped?: boolean; error?: string }
+
+/**
+ * Pull CSV desactivable por tarea (push-only M6, sin migración): cuando el id
+ * de la tarea está en `SHEET_PULL_DISABLED_IDS` (coma-separado) o su título
+ * exacto en `SHEET_PULL_DISABLED_TITLES`, el pull automático la saltea. Fuente
+ * única: la usan `syncAllTaskSheets` (worker + cron fallback). El sync manual
+ * (`syncTaskSheet` directo: botón "Sincronizar ahora", alta/edición) NO la
+ * mira a propósito (acción explícita = backfill).
+ */
+function parseSheetPullDisabledList(value: string | undefined): string[] {
+  if (!value) return []
+  return value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+}
+
+export function isSheetPullDisabled(task: { id: string; title: string }): boolean {
+  const ids = parseSheetPullDisabledList(process.env.SHEET_PULL_DISABLED_IDS)
+  if (ids.includes(task.id.trim())) return true
+  const titles = parseSheetPullDisabledList(process.env.SHEET_PULL_DISABLED_TITLES)
+  if (titles.includes(task.title.trim())) return true
+  return false
+}
+
+export async function syncAllTaskSheets(): Promise<TaskSheetSyncResult[]> {
   const tasks = await listAllTasksWithSheetUrl()
-  const results: Array<{ taskId: string; ok: boolean; error?: string }> = []
+  const results: TaskSheetSyncResult[] = []
   for (const task of tasks) {
+    if (isSheetPullDisabled(task)) {
+      console.log(`[task-sheets] pull deshabilitado (push) "${task.title}" (${task.id}) — skip`)
+      results.push({ taskId: task.id, ok: true, skipped: true })
+      continue
+    }
     try {
       await syncTaskSheet(task.id)
       results.push({ taskId: task.id, ok: true })

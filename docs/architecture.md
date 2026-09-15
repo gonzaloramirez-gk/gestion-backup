@@ -689,6 +689,56 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 
 ---
 
+## Fix: justificar-baches-supabase (2026-09-14)
+
+**Qué resuelve**: las iniciativas Supabase mostraban baches pero no se podían justificar: `BachesView` (supervisor) no tenía entrada (Sheets se justifica desde `task-sheet-detail`, Supabase no tiene detalle) y `listActiveGapJustificationsCore` solo aceptaba (task, member) — con memberId "" rechazaba en vez de leer por persona. El diálogo PM ya soportaba `personId` pero la PM es read-only.
+
+**Qué se implementó** (código + validación solamente; prod data/tracker.db NUNCA escrito):
+1. **`lib/actions/gap-justifications-core.ts` + `lib/actions/gap-justifications.ts`**: `listActiveGapJustificationsCore/Action` aceptan `personId?`; Supabase (`supabase:<schema>`) exige persona y lee por `listActiveForTaskPerson` (misma clave `supabase:<schema>|personId|fecha|desde|hasta` que la escritura); sheets intacto (exige `memberId`).
+2. **`components/feature/baches/baches-view.tsx`**: subtotal del día minutes-aware (`min(seconds, justifiedSeconds)`, igual que el agregado y el PM clampado — antes descontaba la ventana completa por boolean) + botón Justificar/Ver por bache Supabase solo en vista supervisor (`celulas === undefined`; PM sigue solo lectura) que abre el MISMO `BachePersonDialog` (misma UX/reglas: clamp a neto, validación, match exacto HH:MM, badges Justificado) con `memberId=""`, `personId=person.key`, `desde=hasta=fecha`; al cerrar hace `router.refresh()`.
+3. **Tests**: `tests/baches-supabase-justify.test.ts` (Supabase crear → descontado igual en overview/card y diálogo + lectura por persona → void restaura; regresión Sheets por member intacta). Suites justificadas + overview + pm en verde; `tsc --noEmit` y `eslint` limpios.
+
+### Reglas de negocio
+
+- **Misma clave en lectura y escritura**: Supabase ancla por persona (`supabase:<schema>|personId|fecha|desde|hasta` HH:MM exacto); sheets por member. Solo `active` descuenta; `voided` nunca.
+- **Se descuenta el aporte, no la ventana**: card/día, overview, PM y diálogo usan `min(wall, net)` por ventana con tope al total; el crudo y el badge/contéo no cambian.
+- **Permisos intactos**: solo el supervisor dueño de la célula justifica/anula (PM read-only); el diálogo resuelve `canJustify`/`canVoid` en el server.
+
+### Pendientes conocidos
+
+- Sheets en `BachesView` sigue sin botón (se justifica desde el detalle de la tarea, intacto); solo Supabase ganó entrada ahí.
+- `MemberTimeline`/`MemberDayDialog` (seguimiento) siguen sin pintado azul ni botón justificar.
+
+---
+
+## Feature: justificar-desde-member-day-dialog (2026-09-15)
+
+**Qué resuelve**: el modal del día de seguimiento (click en timeline "Día en línea" → `MemberDayDialog`) mostraba baches pero no dejaba justificarlos ahí mismo — había que ir a Baches. PM sigue read-only.
+
+**Qué se implementó** (solo agregar, sin remover botones existentes; prod data/tracker.db NUNCA escrito):
+1. **`components/feature/seguimiento/member-dialog.tsx`**: `TaskView` gana `gapAfterFromHM/ToHM` (ventana HH:MM del gap posterior para el match, null sin gap ≥10 min); el diálogo fetchkea justificados del día vía `getBacheWindowsAction(supabase:<schema>, "", fecha, fecha, personId)` (display, no bloquea) y pinta badge Justificado (self exacto `fecha|desde|hasta`, gap exacto o contenidas con cruce lunch/break) + header `pendientes · justificados` minutes-aware; cada fila-bache (self) y cada gapAfter ≥10 min neto trae botón Justificar/Ver (solo supervisor con persona, `!readOnly && personId`) que abre el MISMO `BachePersonDialog` (misma UX/reglas: clamp a neto, validación, HH:MM exacto) con `desde=hasta=fecha`; al cerrar refresca badges + `router.refresh()`. Sheets usa el mismo diálogo por member (`task-sheet-detail`, intacto).
+2. **`components/feature/seguimiento/seguimiento-view.tsx`**: pasa `personId` + `readOnly` al drill-down (PM sin botones, badges visibles).
+3. **Tests**: `tests/baches-supabase-justify.test.ts` suma bloque dialog (`toTaskViews` self 06:40→07:00 + gapAfter 07:00→07:20 → claves `supabase:<schema>|person|fecha|HH:MM` → crear self+gap con clamp 99→20 → descontado 40 min en overview/diálogo → void restaura; regresión Sheets intacta). Suites baches en verde; `tsc --noEmit` y `eslint` limpios.
+
+### Reglas de negocio
+
+- **Misma clave y mismo diálogo**: Supabase ancla por persona (`supabase:<schema>|personId|fecha|desde|hasta` HH:MM); sheets por member — el diálogo y el clamp/validación no se duplican.
+- **Se descuenta el aporte, no la ventana**: listado minutes-aware (`min(seconds, justified)`, tope al total); el crudo y el conteo no cambian; con cruce el gap suma contenidas.
+- **Permisos intactos**: solo supervisor dueño justifica/anula (server `canJustify`/`canVoid`); PM read-only ve badges sin botones.
+
+### Pendientes conocidos
+
+- `MemberTimeline` compacto sigue sin botón (las cards con justificar viven en el drill-down).
+- Fix triple-modal (2026-09-15): `Justificar` del day-dialog abre el mismo `BachePersonDialog` con `initialFormKey=fecha-desde-hasta` → auto-abre el form de esa ventana (un paso); `Ver`/sin clave sigue en detalle; `BachesView` intacto.
+
+---
+
+## Fix: timeline-justificado-azul (2026-09-15)
+
+**Qué resuelve**: el bache justificado (Benjamin Aranda 10:06→10:21 15', badge Justificado, 0 pendientes) seguía ámbar/rojo en `MemberTimeline`; ahora `DayTimelineGap` lleva `justified/justifiedBy/justifiedDate` (match exacto `fecha|desde|hasta` HH:MM ART como el diálogo, vía `TimelineJustifiedOptions` en `buildDayTimeline`/`buildUnifiedDayTimeline` + `buildDailyReport`/`getMemberDayTimeline` con UNA query con autor) y el render pinta azul barra/cards/tooltips ("Justificado por X · fecha") en compact y full con split pendiente/justificado en el header y leyenda azul — severidad y totales intactos. Tests `tests/timeline-justified-blue.test.ts` (Supabase + Sheets, full + compact, regresión pendiente); `tsc`/`eslint` limpios.
+
+---
+
 ## Plantilla para futuras features
 
 ```markdown

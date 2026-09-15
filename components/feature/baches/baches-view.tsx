@@ -1,10 +1,13 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useState } from "react";
 import { ActivityIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/page-header";
 import { AppleCard } from "@/components/feature/card";
+import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -96,6 +99,22 @@ export function BachesView({
   celula = null,
   celulas,
 }: BachesViewProps) {
+  const router = useRouter();
+  // Diálogo de justificar/anular para baches Supabase (supervisor): reutiliza
+  // el MISMO BachePersonDialog del PM (misma UX/reglas/claves
+  // supabase:<schema>|personId|fecha|desde|hasta). Sheets se justifica desde
+  // el detalle de la tarea (task-sheet-detail, intacto). La PM es solo lectura
+  // (celulas definido → sin botones).
+  const [supaJustify, setSupaJustify] = useState<{
+    taskId: string;
+    personId: string;
+    personName: string;
+    initiativeTitle: string;
+    date: string;
+  } | null>(null);
+  // Solo la vista del supervisor (sin selector de célula) ofrece justificar;
+  // la vista PM (celulas definido) es solo lectura.
+  const canOpenSupaJustify = celulas === undefined;
   const prevRef = periodo === "mes" ? addDays(desde, -1) : addDays(refParam, -7);
   const nextRef = periodo === "mes" ? addDays(hasta, 1) : addDays(refParam, 7);
   const canGoNext = hasta < today;
@@ -448,8 +467,17 @@ export function BachesView({
                             {groupBachesByDay(task.baches).map((day, dayIndex) => {
                               // Subtotal neto del día: lo justificado descuenta
                               // pero la fila sigue visible como registro.
+                              // Minutes-aware (igual que el agregado y el PM
+                              // clampado): cada ventana aporta
+                              // min(seconds, justifiedSeconds), no la ventana
+                              // completa por boolean.
                               const dayJustifiedSeconds = day.baches.reduce(
-                                (sum, bache) => sum + (bache.justified ? bache.seconds : 0),
+                                (sum, bache) =>
+                                  sum +
+                                  Math.min(
+                                    bache.seconds,
+                                    bache.justifiedSeconds ?? (bache.justified ? bache.seconds : 0),
+                                  ),
                                 0,
                               );
                               const dayJustifiedCount = day.baches.reduce(
@@ -540,6 +568,25 @@ export function BachesView({
                                         {formatDuration(bache.seconds)}
                                       </p>
                                       </div>
+                                      {canOpenSupaJustify && task.taskId.startsWith("supabase:") ? (
+                                        <div className="mt-1 flex justify-end">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setSupaJustify({
+                                                taskId: task.taskId,
+                                                personId: person.key,
+                                                personName: person.displayName,
+                                                initiativeTitle: task.taskTitle,
+                                                date: bache.date,
+                                              })
+                                            }
+                                            className="shrink-0 rounded-full border border-foreground/15 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+                                          >
+                                            {bache.justified ? "Ver" : "Justificar"}
+                                          </button>
+                                        </div>
+                                      ) : null}
                                       {bache.pieces && bache.pieces.length > 1 ? (
                                         <ul className="mt-0.5 space-y-0.5 pl-4">
                                           {bache.pieces.map((piece) => (
@@ -572,6 +619,22 @@ export function BachesView({
           ))}
         </>
       )}
+      <BachePersonDialog
+        open={supaJustify !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setSupaJustify(null);
+            router.refresh();
+          }
+        }}
+        personName={supaJustify?.personName ?? ""}
+        initiativeTitle={supaJustify?.initiativeTitle ?? ""}
+        taskId={supaJustify?.taskId ?? ""}
+        memberId=""
+        personId={supaJustify?.personId ?? null}
+        desde={supaJustify?.date ?? ""}
+        hasta={supaJustify?.date ?? ""}
+      />
     </div>
   );
 }

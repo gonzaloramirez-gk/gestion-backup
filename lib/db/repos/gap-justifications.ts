@@ -248,6 +248,29 @@ export async function listActiveForTaskPerson(
   return rows.map((row) => ({ ...toGapJustification(row), authorName: row.author_name }))
 }
 
+/**
+ * Activas de UNA tarea Supabase en el rango, TODAS las personas (2026-09-15,
+ * pintado azul de timelines): UNA query con autor para marcar gaps sin N+1.
+ * El match por ventana/persona lo resuelve el caller (misma view-key
+ * `fecha|desde|hasta` HH:MM que el diálogo).
+ */
+export async function listActiveForSupabaseTask(
+  taskId: string,
+  desde: string,
+  hasta: string,
+): Promise<Array<GapJustification & { authorName: string | null }>> {
+  const rows = await query<GapJustificationRow & { author_name: string | null }>(
+    `SELECT j.*, u.username AS author_name
+     FROM gap_justifications j
+     LEFT JOIN users u ON u.id = j.author_user_id
+     WHERE j.task_id = ?
+       AND j.gap_date >= ? AND j.gap_date <= ? AND j.status = 'active'
+     ORDER BY j.gap_date DESC, j.window_from ASC`,
+    [taskId, desde, hasta],
+  )
+  return rows.map((row) => ({ ...toGapJustification(row), authorName: row.author_name }))
+}
+
 /** Anuladas de un (task, member) en el rango — lo que consume el diálogo de baches (sheets). */
 export async function listVoidedForTaskMember(
   taskId: string,

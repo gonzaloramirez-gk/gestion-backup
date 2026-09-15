@@ -40,6 +40,8 @@ import {
 import { query, queryOne } from "@/lib/db/query"
 import type { UserRow } from "@/lib/db/schema"
 import { getPersonByCanonical, getPersonByEmail, getPersonById, listCelulas } from "@/lib/db/repos/people"
+import { listActiveForSupabaseTask, listActiveForTaskPerson } from "@/lib/db/repos/gap-justifications"
+import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import { listSupervisorsByCelula } from "@/lib/db/repos/users"
 import { SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage } from "@/lib/domain/baches"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
@@ -377,13 +379,44 @@ export async function buildDailyReport(
   for (const entry of manualEntries) personIds.add(entry.match.personId)
   const personById = await getPeopleBasicMap([...personIds])
 
+  // Justificados del día para el pintado azul (2026-09-15): UNA query por
+  // reporte (task `supabase:<schema>`, fecha exacta), agrupados por persona.
+  // Display-only: si falla, las timelines igual se ven con severidad.
+  const justifiedByPerson = new Map<string, { keys: Set<string>; meta: Map<string, { authorName: string | null }> }>()
+  if (schemaId) {
+    try {
+      const actives = await listActiveForSupabaseTask(`supabase:${schemaId}`, artDate, artDate)
+      for (const j of actives) {
+        if (!j.personId) continue
+        let entry = justifiedByPerson.get(j.personId)
+        if (!entry) {
+          entry = { keys: new Set(), meta: new Map() }
+          justifiedByPerson.set(j.personId, entry)
+        }
+        const key = justifiedGapViewKey(j.gapDate, j.windowFrom, j.windowTo)
+        entry.keys.add(key)
+        if (!entry.meta.has(key)) entry.meta.set(key, { authorName: j.authorName })
+      }
+    } catch {
+      justifiedByPerson.clear()
+    }
+  }
+
   for (const member of members) {
     const rows = member.personId ? (matchedByPerson.get(member.personId) ?? []) : []
     const person = member.personId ? personById.get(member.personId) : undefined
     // Timeline por miembro sobre las MISMAS deliveries matcheadas del
     // ranking (buildDayTimeline es puro y barato: un día por miembro).
-    // null = sin entregas = sin timeline.
-    timelines[member.id] = rows.length === 0 ? null : buildDayTimeline(rows)
+    // null = sin entregas = sin timeline. El justificado viaja en el gap
+    // (azul en compact y full, totales intactos con split en el header).
+    const justified = member.personId ? justifiedByPerson.get(member.personId) : undefined
+    timelines[member.id] =
+      rows.length === 0
+        ? null
+        : buildDayTimeline(rows, {
+            date: artDate,
+            ...(justified ? { justifiedKeys: justified.keys, justifiedMeta: justified.meta } : null),
+          })
     entries.push({
       key: member.id,
       stats: {
@@ -1050,6 +1083,7 @@ export async function getMemberDayDeliveries(
  * Timeline del día de UN miembro (visual del drill-down): misma validación de
  * roster global que getMemberDayDeliveries — solo agrega presentación
  * (buildDayTimeline) sobre las entregas ya matcheadas, sin tocar agregaciones.
+ * El justificado viaja en el gap (azul en full, totales intactos).
  */
 export async function getMemberDayTimeline(
   supervisorUserId: string,
@@ -1058,7 +1092,25 @@ export async function getMemberDayTimeline(
   memberId: string,
 ): Promise<DayTimeline> {
   const deliveries = await getMemberDayDeliveries(supervisorUserId, artDate, schemaId, memberId)
-  return buildDayTimeline(deliveries)
+  if (deliveries.length === 0 || !schemaId) return buildDayTimeline(deliveries)
+  try {
+    const roster = await listMembersGlobalWithPerson()
+    const member = roster.find((m) => m.id === memberId)
+    const personId = member?.personId?.trim() ? member.personId : null
+    if (!personId) return buildDayTimeline(deliveries)
+    const actives = await listActiveForTaskPerson(`supabase:${schemaId}`, personId, artDate, artDate)
+    if (actives.length === 0) return buildDayTimeline(deliveries)
+    const keys = new Set<string>()
+    const meta = new Map<string, { authorName: string | null }>()
+    for (const j of actives) {
+      const key = justifiedGapViewKey(j.gapDate, j.windowFrom, j.windowTo)
+      keys.add(key)
+      if (!meta.has(key)) meta.set(key, { authorName: j.authorName })
+    }
+    return buildDayTimeline(deliveries, { date: artDate, justifiedKeys: keys, justifiedMeta: meta })
+  } catch {
+    return buildDayTimeline(deliveries)
+  }
 }
 
 export type { DeliveryInput }

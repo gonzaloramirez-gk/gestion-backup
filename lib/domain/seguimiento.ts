@@ -325,6 +325,18 @@ export type DayTimelineGap = {
    * "corta en almuerzo"). Ausente sin cruce.
    */
   cuts?: PauseCutReason[]
+  /**
+   * Justificado (2026-09-15, pinta azul): true = el gap tiene justificación
+   * activa con match exacto de ventana (misma view-key `fecha|desde|hasta`
+   * HH:MM ART que el diálogo/badge). Pisa el color (ámbar/rojo/gris → azul)
+   * pero conserva severidad y minutos en totales (el split pendiente/
+   * justificado lo resuelve la UI). Ausente/false = pendiente.
+   */
+  justified?: boolean
+  /** Autor de la justificación (username, para el tooltip "por X · fecha"). */
+  justifiedBy?: string | null
+  /** Fecha de la justificación (YYYY-MM-DD, para el tooltip). */
+  justifiedDate?: string | null
 }
 
 /** Cambio de iniciativa dentro del día de UNA persona (misma art_date). */
@@ -1235,6 +1247,22 @@ export type DayTimeline = {
 }
 
 /**
+ * Opciones de justificado para las timelines (2026-09-15, pinta azul):
+ * el caller pasa la fecha ART + el set de view-keys `fecha|desde|hasta`
+ * (buildJustifiedGapKeys) + meta opcional autor por key. El match es exacto
+ * de ventana como el diálogo/badge (HH:MM ART vía artMsToHHMM, misma que
+ * buildNetGaps usa para justifiedSeconds). Sin opts = pendientes intactos.
+ */
+export type TimelineJustifiedOptions = {
+  /** YYYY-MM-DD ART del día (requerido si hay justifiedKeys). */
+  date?: string | null
+  /** Set de view-keys justificadas; null/ausente = sin justificados. */
+  justifiedKeys?: ReadonlySet<string> | null
+  /** Autor por view-key (para el tooltip "por X · fecha"); ausente = sin autor. */
+  justifiedMeta?: ReadonlyMap<string, { authorName: string | null }> | null
+}
+
+/**
  * Construye la timeline del día de UN miembro desde sus entregas crudas: por
  * task gana el intento mayor (dedupeDeliveries), inicio = submitted_at −
  * duration (aritmética en ms, nunca strings) y baches canónicos tarea-y-espera
@@ -1246,7 +1274,7 @@ export type DayTimeline = {
  * efectivo o self-bache. Trabajo = NO-idle y NO-self (el verde es solo
  * sub-threshold; los self se pintan ámbar/rojo por severidad del net).
  */
-export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline {
+export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: TimelineJustifiedOptions): DayTimeline {
   const empty: DayTimeline = {
     intervals: [],
     gaps: [],
@@ -1310,9 +1338,19 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline
       source: "supabase",
       initiativeName: row.initiative_name ?? null,
     })),
-    { thresholdSeconds: 0 },
+    {
+      thresholdSeconds: 0,
+      ...(opts?.justifiedKeys && opts?.date ? { justifiedKeys: opts.justifiedKeys, date: opts.date } : null),
+    },
   )
-  const gaps: DayTimelineGap[] = net.raw.map((g) => ({
+  const gaps: DayTimelineGap[] = net.raw.map((g) => {
+    const justified = g.justifiedSeconds > 0
+    const viewKey =
+      opts?.justifiedKeys && opts?.date
+        ? justifiedGapViewKey(opts.date, artMsToHHMM(g.fromMs), artMsToHHMM(g.toMs))
+        : null
+    const meta = viewKey ? opts?.justifiedMeta?.get(viewKey) ?? null : null
+    return {
     fromIso: new Date(g.fromMs).toISOString(),
     toIso: new Date(g.toMs).toISOString(),
     seconds: g.seconds,
@@ -1352,7 +1390,17 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[]): DayTimeline
           ...(g.cuts && g.cuts.length > 0 ? { cuts: [...g.cuts] } : { cuts: [...(g.pieces[0]?.cuts ?? [])] }),
         }
       : null),
-  }))
+    // Justificado (2026-09-15): match exacto como el diálogo/badge; pisa el
+    // color en la UI pero conserva severidad/minutos en totales.
+    ...(justified
+      ? {
+          justified: true as const,
+          justifiedBy: meta?.authorName ?? null,
+          justifiedDate: opts?.date ?? null,
+        }
+      : null),
+    }
+  })
   const lunchWindows: DayTimelineLunchWindow[] = net.lunchWindows.map((w) => ({
     fromIso: new Date(w.fromMs).toISOString(),
     toIso: new Date(w.toMs).toISOString(),
@@ -1550,7 +1598,7 @@ export type UnifiedDayInput = {
  *   coveredGapSeconds; activePct se calcula sobre gapSeconds.
  * - intervals llevan source/taskTitle para el render.
  */
-export function buildUnifiedDayTimeline(input: UnifiedDayInput): DayTimeline {
+export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJustifiedOptions): DayTimeline {
   const empty: DayTimeline = {
     intervals: [],
     gaps: [],
@@ -1608,7 +1656,10 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput): DayTimeline {
       source: item.source,
       initiativeName: item.initiativeName,
     })),
-    { thresholdSeconds: 0 },
+    {
+      thresholdSeconds: 0,
+      ...(opts?.justifiedKeys && opts?.date ? { justifiedKeys: opts.justifiedKeys, date: opts.date } : null),
+    },
   )
   // Metadata de cobertura cross-fuente para el tooltip A→B: se resuelve por
   // posición (prev trabajo → next trabajo) con la misma regla de cursor que
@@ -1647,6 +1698,12 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput): DayTimeline {
       if (coverFromName === null) coverFromName = g.transition.fromInitiative
       if (coverToName === null) coverToName = g.transition.toInitiative
     }
+    const justified = g.justifiedSeconds > 0
+    const viewKey =
+      opts?.justifiedKeys && opts?.date
+        ? justifiedGapViewKey(opts.date, artMsToHHMM(g.fromMs), artMsToHHMM(g.toMs))
+        : null
+    const meta = viewKey ? opts?.justifiedMeta?.get(viewKey) ?? null : null
     return {
       fromIso: new Date(g.fromMs).toISOString(),
       toIso: new Date(g.toMs).toISOString(),
@@ -1678,6 +1735,13 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput): DayTimeline {
               cuts: [...p.cuts],
             })),
             ...(g.cuts && g.cuts.length > 0 ? { cuts: [...g.cuts] } : { cuts: [...(g.pieces[0]?.cuts ?? [])] }),
+          }
+        : null),
+      ...(justified
+        ? {
+            justified: true as const,
+            justifiedBy: meta?.authorName ?? null,
+            justifiedDate: opts?.date ?? null,
           }
         : null),
     }

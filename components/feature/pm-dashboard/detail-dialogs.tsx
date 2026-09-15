@@ -5,7 +5,7 @@
  * ventanas de bache (de → hasta) por persona/inciativa y accesos del día
  * de una persona. Todo on-demand: el fetch de ventanas ocurre al abrir.
  */
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -139,6 +139,37 @@ export type BachePersonDialogProps = {
   personId?: string | null
   desde: string
   hasta: string
+  /**
+   * Apertura directa al form (fix triple-modal 2026-09-15): clave
+   * `fecha-desde-hasta` de la ventana a justificar. Al cargar, si esa
+   * ventana sigue sin justificar y con `canJustify`, el form abre solo;
+   * si ya está justificada o es null → vista detalle (Ver).
+   */
+  initialFormKey?: string | null
+}
+
+/**
+ * Clave del form por ventana (misma que el `formKey` interno
+ * `fecha-desde-hasta`): la usa el day-dialog para pedir apertura directa.
+ */
+export function bacheWindowFormKey(date: string, from: string, to: string): string {
+  return `${date}-${from}-${to}`
+}
+
+/**
+ * Ventana a auto-abrir (pura, testeable): solo sin justificar + canJustify +
+ * clave exacta. Justificadas/permisos/faltantes → null (modo Ver/lista).
+ */
+export function findAutoOpenWindow(
+  windows: JustifiedBacheWindow[],
+  initialFormKey: string | null | undefined,
+): JustifiedBacheWindow | null {
+  if (!initialFormKey) return null
+  const target = windows.find((window) => bacheWindowFormKey(window.date, window.from, window.to) === initialFormKey)
+  if (!target) return null
+  if (target.justification !== null) return null
+  if (!target.canJustify) return null
+  return target
 }
 
 export function BachePersonDialog({
@@ -151,6 +182,7 @@ export function BachePersonDialog({
   personId = null,
   desde,
   hasta,
+  initialFormKey = null,
 }: BachePersonDialogProps) {
   const [windows, setWindows] = useState<JustifiedBacheWindow[] | null>(null)
   const [totalMinutes, setTotalMinutes] = useState<number | null>(null)
@@ -162,6 +194,8 @@ export function BachePersonDialog({
   const [link, setLink] = useState("")
   const [formError, setFormError] = useState<string | null>(null)
   const [formPending, setFormPending] = useState(false)
+  // Una auto-apertura por clave: evita reabrir tras Cancelar/Enviar.
+  const autoOpenedRef = useRef<string | null>(null)
 
   const refresh = useCallback(() => {
     setFormKey(null)
@@ -179,6 +213,9 @@ export function BachePersonDialog({
 
   // Carga on-demand al abrir (los setState viven en el callback de la
   // promesa — patrón suscripción; el reset a "Cargando…" ocurre al cerrar).
+  // Apertura directa al form (day-dialog Justificar): si hay initialFormKey y
+  // esa ventana sigue sin justificar + canJustify, el form abre solo en la
+  // carga, sin el click intermedio. Ver (justificada/null) queda en detalle.
   useEffect(() => {
     if (!open) return
     let cancelled = false
@@ -189,6 +226,16 @@ export function BachePersonDialog({
           setWindows(result.data.windows)
           setTotalMinutes(result.data.totalMinutes)
           setThresholdMinutes(result.data.thresholdMinutes)
+          if (initialFormKey && autoOpenedRef.current !== initialFormKey) {
+            const target = findAutoOpenWindow(result.data.windows, initialFormKey)
+            if (target) {
+              autoOpenedRef.current = initialFormKey
+              setFormKey(initialFormKey)
+              setMotive("")
+              setLink("")
+              setFormError(null)
+            }
+          }
         } else {
           setError(result.error)
         }
@@ -200,7 +247,7 @@ export function BachePersonDialog({
     return () => {
       cancelled = true
     }
-  }, [open, taskId, memberId, personId, desde, hasta])
+  }, [open, taskId, memberId, personId, desde, hasta, initialFormKey])
 
   function handleOpenChange(next: boolean) {
     if (!next) {
@@ -210,6 +257,7 @@ export function BachePersonDialog({
       setFormError(null)
       setMotive("")
       setLink("")
+      autoOpenedRef.current = null
     }
     onOpenChange(next)
   }

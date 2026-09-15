@@ -16,6 +16,7 @@ import {
   getJustificationById,
   isSupabaseTaskId,
   listActiveForTaskMember,
+  listActiveForTaskPerson,
   voidJustificationById,
   type CreateJustificationInput as RepoCreateInput,
   type GapJustification,
@@ -134,10 +135,15 @@ export async function voidGapJustificationCore(
 
 /**
  * Lectura liviana para el pintado azul de la timeline de
- * `task-sheet-detail`: activas de UN (task, member) en el rango, solo
+ * `task-sheet-detail` (sheets) y de vistas Supabase: activas de UN
+ * (task, member) o UN (task, person) en el rango, solo
  * (fecha, desde, hasta) normalizados a HH:MM. Es display de datos que el
  * viewer ya ve en el diálogo — el único gate es sesión válida (mismo
  * nivel que `getTaskWindowsAction`); no expone nada nuevo.
+ *
+ * Supabase (`supabase:<schema>`) ancla por persona: exige `personId` y lee
+ * por `listActiveForTaskPerson` (misma clave `supabase:<schema>|personId|
+ * fecha|desde|hasta` que la escritura); sheets exige `memberId`.
  */
 export async function listActiveGapJustificationsCore(
   currentUserId: string,
@@ -145,10 +151,26 @@ export async function listActiveGapJustificationsCore(
   memberId: string,
   desde: string,
   hasta: string,
+  personId?: string | null,
 ): Promise<ActionResult<JustifiedGapRef[]>> {
   const current = await getUserById(currentUserId)
   if (!current) return { ok: false, error: "No autenticado." }
-  if (!taskId || !memberId || !isISODate(desde) || !isISODate(hasta)) {
+  if (!taskId || !isISODate(desde) || !isISODate(hasta)) {
+    return { ok: false, error: "Parámetros inválidos." }
+  }
+  if (isSupabaseTaskId(taskId)) {
+    const cleanPersonId = (personId ?? "").trim()
+    if (!cleanPersonId) return { ok: false, error: "Parámetros inválidos." }
+    return runActionResult(async () => {
+      const active = await listActiveForTaskPerson(taskId, cleanPersonId, desde, hasta)
+      return active.map((j) => ({
+        date: j.gapDate,
+        from: normalizeGapHM(j.windowFrom),
+        to: normalizeGapHM(j.windowTo),
+      }))
+    })
+  }
+  if (!memberId) {
     return { ok: false, error: "Parámetros inválidos." }
   }
   return runActionResult(async () => {

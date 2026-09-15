@@ -32,17 +32,20 @@ export async function voidGapJustificationAction(justificationId: string): Promi
 }
 
 /**
- * Justificaciones ACTIVAS de UN (task, member) en el rango — solo
- * (fecha, desde, hasta) para el pintado azul de la timeline de
- * `task-sheet-detail`. Mismo guard que la vista (sesión válida).
+ * Justificaciones ACTIVAS de UN (task, member) o UN (task, person) en el
+ * rango — solo (fecha, desde, hasta) para el pintado azul de la timeline de
+ * `task-sheet-detail` (sheets) y vistas Supabase. Mismo guard que la vista
+ * (sesión válida). Supabase (`supabase:<schema>`) exige `personId` y lee por
+ * persona; sheets exige `memberId`.
  */
 export async function listActiveGapJustificationsAction(
   taskId: string,
   memberId: string,
   desde: string,
   hasta: string,
+  personId?: string | null,
 ): Promise<ActionResult<JustifiedGapRef[]>> {
   const userId = await getCurrentUserId()
   if (!userId) return { ok: false, error: "No autenticado." }
-  return listActiveGapJustificationsCore(userId, taskId, memberId, desde, hasta)
+  return listActiveGapJustificationsCore(userId, taskId, memberId, desde, hasta, personId ?? null)
 }

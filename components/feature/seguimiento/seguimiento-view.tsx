@@ -452,7 +452,7 @@ export function SeguimientoReport({
                 <div>
                   <AppleCardTitle>Día en línea</AppleCardTitle>
                   <AppleCardDescription>
-                    Verde trabajo · amarillo pausas · rojo baches largos — tocá una fila.
+                    Verde trabajo · amarillo pausas · rojo baches largos · azul justificados — tocá una fila.
                   </AppleCardDescription>
                 </div>
               </AppleCardHeader>
@@ -692,6 +692,8 @@ export function SeguimientoReport({
         artDate={fecha}
         schemaId={schema}
         memberId={drilldownMember?.stats.memberId ?? ""}
+        personId={drilldownMember?.stats.personId ?? null}
+        readOnly={readOnly}
       />
     </div>
   )

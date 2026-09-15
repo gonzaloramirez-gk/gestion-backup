@@ -7,7 +7,8 @@
  * duración + intento. Carga on-demand al abrir (server actions con scope de
  * roster propio).
  */
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
+import { useRouter } from "next/navigation"
 import { ClockIcon } from "lucide-react"
 
 import {
@@ -33,8 +34,11 @@ import {
   type GapTransition,
 } from "@/lib/domain/seguimiento"
 import { BACHE_MIN_SECONDS, pauseCutExclusionNoun, pauseCutGapLabel, type PauseCutReason } from "@/lib/domain/baches"
+import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
 import { getMemberDayDeliveriesAction, getMemberDayTimelineAction } from "@/app/seguimiento/actions"
+import { getBacheWindowsAction, type JustifiedBacheWindow } from "@/lib/actions/pm-dashboard"
+import { BachePersonDialog, bacheWindowFormKey } from "@/components/feature/pm-dashboard/detail-dialogs"
 import { formatArgTime, formatDuration } from "./format"
 import { MemberTimeline } from "./member-timeline"
 
@@ -45,6 +49,28 @@ export type MemberDrilldownProps = {
   artDate: string
   schemaId: string
   memberId: string
+  /** people.id para justificar Supabase (memberId "" — anclaje por persona). */
+  personId?: string | null
+  /** PM read-only: sin botones Justificar/Ver (badges visibles). */
+  readOnly?: boolean
+  /** Nombre display de la iniciativa para el diálogo de justificar. */
+  initiativeTitle?: string
+}
+
+/**
+ * Clave de apertura directa al form (pura, testeable): Justificar →
+ * `fecha-desde-hasta`; Ver (ya justificado) o ventana incompleta → null
+ * (el diálogo abre en vista detalle/lista, sin auto-form).
+ */
+export function memberBacheInitialFormKey(
+  date: string,
+  from: string | null,
+  to: string | null,
+  alreadyJustified: boolean,
+): string | null {
+  if (alreadyJustified) return null
+  if (!from || !to) return null
+  return bacheWindowFormKey(date, from, to)
 }
 
 type TaskView = {
@@ -65,6 +91,14 @@ type TaskView = {
   isIntraTask: boolean
   /** Bache posterior INTER (segundos netos, waterfill) hasta la siguiente; 0 si no hay o <10 min. */
   gapAfterSeconds: number
+  /**
+   * Ventana HH:MM del gap posterior (from = fin cobertura, to = inicio
+   * siguiente, mismo formato que el diálogo de justificar). Null sin gap
+   * ≥10 min — solo para el match de justificados (el gapAfterSeconds ya es
+   * neto, suma de tramos ≥10 min).
+   */
+  gapAfterFromHM: string | null
+  gapAfterToHM: string | null
   /**
    * Transición de iniciativa del gap posterior (rotación 2026-09-14,
    * informativa): from/to son nombres display (null = desconocido), isRotation
@@ -115,7 +149,11 @@ export function MemberDayDialog({
   artDate,
   schemaId,
   memberId,
+  personId = null,
+  readOnly = false,
+  initiativeTitle,
 }: MemberDrilldownProps) {
+  const router = useRouter()
   const [tasks, setTasks] = useState<TaskView[] | null>(null)
   const [timeline, setTimeline] = useState<DayTimeline | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -124,6 +162,27 @@ export function MemberDayDialog({
   // el caso de mismo key reabierto con datos frescos en camino).
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
   const requestKey = `${artDate}|${schemaId}|${memberId}`
+  // Justificados del día (mismo BachePersonDialog del supervisor): para el
+  // badge + neto pendiente sin tocar el conteo canónico. Sheets usa el mismo
+  // diálogo por member (task-sheet-detail, intacto); acá el scope es
+  // Supabase (supabase:<schema>|personId|fecha|HH:MM).
+  const [justifyWindows, setJustifyWindows] = useState<JustifiedBacheWindow[] | null>(null)
+  const [derivedTitle, setDerivedTitle] = useState<string>(initiativeTitle ?? schemaId.slice(0, 8))
+  // Ventana pedida al diálogo (fix triple-modal 2026-09-15): Justificar guarda
+  // from/to para auto-abrir el form; Ver guarda nulls (solo detalle).
+  const [supaJustify, setSupaJustify] = useState<{ date: string; from: string | null; to: string | null } | null>(null)
+  const cleanPersonId = (personId ?? "").trim() || null
+  // Solo supervisor con persona vinculada justifica (PM read-only sin botones,
+  // badges visibles). El server revalida canJustify/canVoid igual.
+  const canOpenJustify = !readOnly && cleanPersonId !== null
+  const justifyTaskId = `supabase:${schemaId.trim()}`
+
+  const refreshJustified = useCallback(() => {
+    if (!open || !cleanPersonId) return Promise.resolve()
+    return getBacheWindowsAction(justifyTaskId, "", artDate, artDate, cleanPersonId).then((result) => {
+      if (result.ok) setJustifyWindows(result.data.windows)
+    })
+  }, [open, cleanPersonId, justifyTaskId, artDate])
 
   useEffect(() => {
     if (!open || loadedKey === requestKey) return
@@ -138,6 +197,9 @@ export function MemberDayDialog({
         }
         setError(null)
         setTasks(toTaskViews(result.data))
+        // Nombre real para el diálogo de justificar (JOIN initiatives, sin
+        // query extra); fallback al prop o al schema corto.
+        setDerivedTitle(result.data[0]?.initiative_name ?? initiativeTitle ?? schemaId.slice(0, 8))
         setLoadedKey(requestKey)
       })
       .catch(() => {
@@ -158,7 +220,24 @@ export function MemberDayDialog({
     return () => {
       cancelled = true
     }
-  }, [open, artDate, schemaId, memberId, requestKey, loadedKey])
+  }, [open, artDate, schemaId, memberId, requestKey, loadedKey, initiativeTitle])
+
+  // Justificados en paralelo (display): si falla, las filas igual se ven sin
+  // badge — no bloquea el diálogo.
+  useEffect(() => {
+    if (!open || !cleanPersonId) return
+    let cancelled = false
+    getBacheWindowsAction(justifyTaskId, "", artDate, artDate, cleanPersonId).then(
+      (result) => {
+        if (cancelled) return
+        if (result.ok) setJustifyWindows(result.data.windows)
+      },
+      () => {},
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [open, cleanPersonId, justifyTaskId, artDate])
 
   // Al cerrar se limpia: cada apertura parte de "cargando" y refetchea
   // (en handler, no en efecto — react-hooks/set-state-in-effect).
@@ -168,11 +247,41 @@ export function MemberDayDialog({
       setTimeline(null)
       setError(null)
       setLoadedKey(null)
+      setJustifyWindows(null)
+      setSupaJustify(null)
     }
     onOpenChange(next)
   }
 
   const loading = loadedKey !== requestKey
+
+  // Índice de justificadas activas por clave fecha|desde|hasta (misma
+  // normalización que el pintado barra ↔ justificación).
+  const justifiedByKey = new Map<string, JustifiedBacheWindow>()
+  for (const window of justifyWindows ?? []) {
+    if (window.justification !== null) {
+      justifiedByKey.set(justifiedGapViewKey(window.date, window.from, window.to), window)
+    }
+  }
+  function selfJustification(task: TaskView): JustifiedBacheWindow | null {
+    return justifiedByKey.get(justifiedGapViewKey(artDate, task.start, task.end)) ?? null
+  }
+  // Gap posterior: caso simple = clave exacta; con cruce de almuerzo/break el
+  // canónico lo parte en piezas (el gapAfter es la suma) — se consideran las
+  // justificadas contenidas en [from, to] para badge + pendiente minutes-aware.
+  function gapJustifiedSeconds(task: TaskView): number {
+    if (task.gapAfterFromHM === null || task.gapAfterToHM === null) return 0
+    const exact = justifiedByKey.get(justifiedGapViewKey(artDate, task.gapAfterFromHM, task.gapAfterToHM))
+    if (exact) return Math.min(task.gapAfterSeconds, exact.minutes * 60)
+    let sum = 0
+    for (const window of justifyWindows ?? []) {
+      if (window.justification === null || window.date !== artDate) continue
+      if (window.from >= task.gapAfterFromHM && window.to <= task.gapAfterToHM) {
+        sum += window.minutes * 60
+      }
+    }
+    return Math.min(task.gapAfterSeconds, sum)
+  }
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -202,14 +311,50 @@ export function MemberDayDialog({
                   className="mb-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase"
                 >
                   Baches del día
+                  {(() => {
+                    // Neto pendiente del listado (lo justificado descuenta pero
+                    // la fila sigue como registro, igual que la card).
+                    let pending = 0
+                    let justifiedCount = 0
+                    for (const task of tasks) {
+                      const self = justifiedByKey.get(justifiedGapViewKey(artDate, task.start, task.end))
+                      if (self) justifiedCount += 1
+                      else pending += task.durationSeconds
+                      if (task.gapAfterSeconds >= BACHE_MIN_SECONDS) {
+                        const gapJustified = gapJustifiedSeconds(task)
+                        if (gapJustified >= task.gapAfterSeconds) justifiedCount += 1
+                        else pending += task.gapAfterSeconds - gapJustified
+                      }
+                    }
+                    return (
+                      <>
+                        {" · "}
+                        {formatDuration(pending)} pendientes
+                        {justifiedCount > 0 ? ` · ${justifiedCount} justificados` : null}
+                      </>
+                    )
+                  })()}
                 </p>
                 <ul className="divide-y divide-foreground/5">
-                  {tasks.map((task) => (
+                  {tasks.map((task) => {
+                    const selfJust = selfJustification(task)
+                    const gapJustified = gapJustifiedSeconds(task)
+                    const gapFullyJustified =
+                      task.gapAfterSeconds >= BACHE_MIN_SECONDS && gapJustified >= task.gapAfterSeconds
+                    return (
                     <li key={task.key} className="py-2.5">
                       <div className="flex items-center gap-3">
                         <div className="min-w-0 flex-1">
                           <p className="text-sm font-medium tabular-nums text-foreground">
                             {task.start} → {task.end}
+                            {selfJust ? (
+                              <span
+                                title={selfJust.justification?.motive ?? undefined}
+                                className="ml-2 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
+                              >
+                                Justificado
+                              </span>
+                            ) : null}
                           </p>
                           <p className="truncate text-xs text-muted-foreground">
                             Tarea {task.taskId.slice(0, 8)}… · intento {task.attempt}
@@ -238,8 +383,26 @@ export function MemberDayDialog({
                           {formatDuration(task.lunchExcludedSeconds + task.breakExcludedSeconds)} no contados)
                         </p>
                       ) : null}
+                      {canOpenJustify ? (
+                        <div className="mt-1 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSupaJustify(
+                                selfJust
+                                  ? { date: artDate, from: null, to: null }
+                                  : { date: artDate, from: task.start, to: task.end },
+                              )
+                            }
+                            className="shrink-0 rounded-full border border-foreground/15 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+                          >
+                            {selfJust ? "Ver" : "Justificar"}
+                          </button>
+                        </div>
+                      ) : null}
                       {task.gapAfterSeconds >= BACHE_MIN_SECONDS ? (
-                        <p className="mt-1 flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300">
+                        <div className="mt-1">
+                        <p className="flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300">
                           <ClockIcon className="size-3" aria-hidden />
                           bache de {formatDuration(task.gapAfterSeconds)} hasta la siguiente
                           <span
@@ -248,6 +411,11 @@ export function MemberDayDialog({
                           >
                             Entre tareas
                           </span>
+                          {gapFullyJustified ? (
+                            <span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                              Justificado
+                            </span>
+                          ) : null}
                           {task.gapAfterLunchExcludedSeconds + task.gapAfterBreakExcludedSeconds > 0
                             ? ` · ${pauseCutGapLabel(task.gapAfterPauseCuts)}`
                             : null}
@@ -268,14 +436,55 @@ export function MemberDayDialog({
                             </span>
                           ) : null}
                         </p>
+                        {canOpenJustify ? (
+                          <div className="mt-1 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSupaJustify(
+                                  gapFullyJustified || !task.gapAfterFromHM || !task.gapAfterToHM
+                                    ? { date: artDate, from: null, to: null }
+                                    : { date: artDate, from: task.gapAfterFromHM, to: task.gapAfterToHM },
+                                )
+                              }
+                              className="shrink-0 rounded-full border border-foreground/15 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+                            >
+                              {gapFullyJustified ? "Ver" : "Justificar"}
+                            </button>
+                          </div>
+                        ) : null}
+                        </div>
                       ) : null}
                     </li>
-                  ))}
+                    )
+                  })}
                 </ul>
               </div>
             )}
           </div>
         )}
+        <BachePersonDialog
+          open={supaJustify !== null}
+          onOpenChange={(next) => {
+            if (!next) {
+              setSupaJustify(null)
+              // Badge + neto del listado + datos server (misma UX que la card).
+              void refreshJustified().then(() => router.refresh())
+            }
+          }}
+          personName={memberName}
+          initiativeTitle={initiativeTitle ?? derivedTitle}
+          taskId={justifyTaskId}
+          memberId=""
+          personId={cleanPersonId}
+          desde={supaJustify?.date ?? artDate}
+          hasta={supaJustify?.date ?? artDate}
+          initialFormKey={
+            supaJustify?.from && supaJustify?.to
+              ? memberBacheInitialFormKey(supaJustify.date, supaJustify.from, supaJustify.to, false)
+              : null
+          }
+        />
       </DialogContent>
     </Dialog>
   )
@@ -312,7 +521,7 @@ export function toTaskViews(rows: InitiativeDeliveryRow[]): TaskView[] {
   for (const item of adapted) {
     attemptsByTask.set(item.task_id, (attemptsByTask.get(item.task_id) ?? 0) + 1)
   }
-  const views: Array<Omit<TaskView, "gapAfterSeconds" | "gapAfterLunchExcludedSeconds" | "gapAfterBreakExcludedSeconds" | "gapAfterPauseCuts" | "gapAfterFrom" | "gapAfterTo" | "gapAfterIsRotation" | "gapAfterCrossSource" | "gapAfterRotationLabel" | "gapAfterCrossLabel"> & { startMs: number; endMs: number; netSeconds: number; schemaId: string | null; initiativeName: string | null }> = []
+  const views: Array<Omit<TaskView, "gapAfterSeconds" | "gapAfterFromHM" | "gapAfterToHM" | "gapAfterLunchExcludedSeconds" | "gapAfterBreakExcludedSeconds" | "gapAfterPauseCuts" | "gapAfterFrom" | "gapAfterTo" | "gapAfterIsRotation" | "gapAfterCrossSource" | "gapAfterRotationLabel" | "gapAfterCrossLabel"> & { startMs: number; endMs: number; netSeconds: number; schemaId: string | null; initiativeName: string | null }> = []
   for (const item of unique) {
     const interval = toInterval(item.submitted_at, item.duration_seconds)
     if (!interval) continue
@@ -348,6 +557,8 @@ export function toTaskViews(rows: InitiativeDeliveryRow[]): TaskView[] {
   // extendida (waterfill: máximo fin visto, incluye baches para no duplicar)
   // hasta la siguiente. Cada tramo >=10 min suma (igual que counted).
   const gapAfters = new Array<number>(views.length).fill(0)
+  const gapAfterFromHM: Array<string | null> = views.map(() => null)
+  const gapAfterToHM: Array<string | null> = views.map(() => null)
   const gapAfterLunch = new Array<number>(views.length).fill(0)
   const gapAfterBreak = new Array<number>(views.length).fill(0)
   const gapAfterCuts: PauseCutReason[][] = views.map(() => [])
@@ -388,6 +599,12 @@ export function toTaskViews(rows: InitiativeDeliveryRow[]): TaskView[] {
       if (nextStart > taskEnd) {
         const { pieces } = splitGapByWindows(taskEnd, nextStart)
         inter = pieces.filter((p) => p.seconds >= BACHE_MIN_SECONDS).reduce((s, p) => s + p.seconds, 0)
+        // Ventana HH:MM para el match con justificados (mismo formato que el
+        // diálogo: toArgTime/formatArgTime ART). Solo cuando hay gap neto.
+        if (inter >= BACHE_MIN_SECONDS) {
+          gapAfterFromHM[i] = formatArgTime(new Date(taskEnd).toISOString())
+          gapAfterToHM[i] = formatArgTime(new Date(nextStart).toISOString())
+        }
         // Pausa neta: lunch+break ya están split fuera del gapAfter; se
         // exponen aparte para el "pausa neta, {motivo} excluido".
         lunchExcluded = getLunchOverlapSeconds(taskEnd, nextStart)
@@ -430,6 +647,8 @@ export function toTaskViews(rows: InitiativeDeliveryRow[]): TaskView[] {
   const withGaps: Array<TaskView & { startMs: number; endMs: number; netSeconds: number; schemaId: string | null; initiativeName: string | null }> = views.map((view, i) => ({
     ...view,
     gapAfterSeconds: gapAfters[i] ?? 0,
+    gapAfterFromHM: gapAfterFromHM[i] ?? null,
+    gapAfterToHM: gapAfterToHM[i] ?? null,
     gapAfterLunchExcludedSeconds: gapAfterLunch[i] ?? 0,
     gapAfterBreakExcludedSeconds: gapAfterBreak[i] ?? 0,
     gapAfterPauseCuts: gapAfterCuts[i] ?? [],

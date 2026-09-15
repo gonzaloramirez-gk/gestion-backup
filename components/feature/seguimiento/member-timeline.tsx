@@ -74,6 +74,97 @@ const SWITCH_GAP_META = {
   bar: "bg-gray-500/70 dark:bg-gray-400/70",
 } as const
 
+/**
+ * Bache justificado (2026-09-15, pinta azul): mismos tokens que
+ * `task-sheet-detail` (`JUSTIFIED_BAR_COLOR` + card con borde). Pisa el color
+ * de severidad/covered (ámbar/rojo/gris → azul) pero conserva severidad y
+ * minutos en totales (el header hace split pendiente/justificado).
+ */
+const JUSTIFIED_GAP_META = {
+  label: "Justificado",
+  bg: "bg-blue-500/10",
+  text: "text-blue-600 dark:text-blue-400",
+  bar: "bg-blue-500/60 dark:bg-blue-400/60",
+  border: "border border-blue-500/20",
+} as const
+
+/**
+ * Pintado puro de un gap (testeable sin React): justificado → azul;
+ * cubierto → gris; si no, severidad (ámbar/rojo/muted). Misma decisión en
+ * barra y cards, en compact y full.
+ */
+export function timelineGapPaint(gap: {
+  severity: DayTimelineSeverity
+  coveredBySwitch?: boolean | null
+  justified?: boolean | null
+}): { label: string; bg: string; text: string; bar: string; border: string } {
+  if (gap.justified === true) {
+    return {
+      label: JUSTIFIED_GAP_META.label,
+      bg: JUSTIFIED_GAP_META.bg,
+      text: JUSTIFIED_GAP_META.text,
+      bar: JUSTIFIED_GAP_META.bar,
+      border: JUSTIFIED_GAP_META.border,
+    }
+  }
+  if (gap.coveredBySwitch === true) {
+    return {
+      label: SWITCH_GAP_META.label,
+      bg: SWITCH_GAP_META.bg,
+      text: SWITCH_GAP_META.text,
+      bar: SWITCH_GAP_META.bar,
+      border: "",
+    }
+  }
+  const meta = GAP_META[gap.severity]
+  return { label: meta.label, bg: meta.bg, text: meta.text, bar: meta.bar, border: "" }
+}
+
+/**
+ * Split pendiente/justificado de una timeline (totales intactos: la suma
+ * sigue siendo gapSeconds; el header muestra el split donde aplica).
+ */
+export function timelineGapSplit(timeline: DayTimeline): {
+  gapSeconds: number
+  pendingSeconds: number
+  justifiedSeconds: number
+  justifiedCount: number
+} {
+  let justifiedSeconds = 0
+  let justifiedCount = 0
+  for (const gap of timeline.gaps) {
+    if (gap.justified === true) {
+      justifiedSeconds += gap.seconds
+      justifiedCount += 1
+    }
+  }
+  const gapSeconds = timeline.gaps.reduce((sum, gap) => sum + gap.seconds, 0)
+  return {
+    gapSeconds,
+    pendingSeconds: Math.max(0, gapSeconds - justifiedSeconds),
+    justifiedSeconds,
+    justifiedCount,
+  }
+}
+
+/**
+ * Tooltip de un gap ("Justificado por X · fecha" cuando hay autor).
+ */
+export function timelineGapTooltip(
+  gap: { fromIso: string; toIso: string; seconds: number; kind?: "self" | "gap" | null; justified?: boolean | null; justifiedBy?: string | null; justifiedDate?: string | null; coveredBySwitch?: boolean | null },
+  rotation: string | null,
+  cross: string | null,
+  names: string,
+): string {
+  const base = gap.coveredBySwitch
+    ? `${rotation ?? `Cambio de iniciativa${names}`}${cross ? ` · ${cross}` : ""} · ${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)}`
+    : `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)} · ${gap.kind === "self" ? "En tarea" : "Entre tareas"}`
+  if (gap.justified !== true) return base
+  const who = gap.justifiedBy ? ` por ${gap.justifiedBy}` : ""
+  const when = gap.justifiedDate ? ` · ${gap.justifiedDate}` : ""
+  return `${base} · Justificado${who}${when}`
+}
+
 function activeTone(pct: number): string {
   if (pct >= 80) return "bg-green-500/10 text-green-700 dark:text-green-300"
   if (pct >= 50) return "bg-amber-500/10 text-amber-700 dark:text-amber-300"
@@ -98,6 +189,8 @@ type BarSegment = {
   severity: DayTimelineSeverity | null
   /** true = hueco explicado por cambio de iniciativa (se pinta gris). */
   covered: boolean
+  /** true = bache justificado (pinta azul, pisa severidad/covered). */
+  justified: boolean
 }
 
 /** El almuerzo se dibuja en GRIS (muted): rellena el hueco sin parecer bache. */
@@ -168,6 +261,7 @@ export function MemberTimeline({
         gapKey: null,
         severity: null,
         covered: false,
+        justified: false,
       })
     }
     for (const gap of timeline.gaps) {
@@ -188,15 +282,19 @@ export function MemberTimeline({
           if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) continue
           const { left, width, center } = place(fromMs, toMs)
           if (width <= 0.5) continue
+          const justified = gap.justified === true
           result.push({
             left,
             width,
             center,
-            tooltip: `${formatArgTime(piece.fromIso)} → ${formatArgTime(piece.toIso)} · ${formatDuration(piece.seconds)} · En tarea · ${pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])}`,
+            tooltip: justified
+              ? `${formatArgTime(piece.fromIso)} → ${formatArgTime(piece.toIso)} · ${formatDuration(piece.seconds)} · En tarea · ${pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])} · Justificado${gap.justifiedBy ? ` por ${gap.justifiedBy}` : ""}${gap.justifiedDate ? ` · ${gap.justifiedDate}` : ""}`
+              : `${formatArgTime(piece.fromIso)} → ${formatArgTime(piece.toIso)} · ${formatDuration(piece.seconds)} · En tarea · ${pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])}`,
             kind: "gap",
             gapKey,
             severity: getDayTimelineSeverity(piece.seconds),
             covered: gap.coveredBySwitch === true,
+            justified,
           })
         }
         continue
@@ -220,13 +318,12 @@ export function MemberTimeline({
         left,
         width,
         center,
-        tooltip: gap.coveredBySwitch
-          ? `${rotation ?? `Cambio de iniciativa${names}`}${cross ? ` · ${cross}` : ""} · ${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)}`
-          : `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)} · ${gap.kind === "self" ? "En tarea" : "Entre tareas"}`,
+        tooltip: timelineGapTooltip(gap, rotation, cross, names),
         kind: "gap",
         gapKey,
         severity: gap.severity,
         covered: gap.coveredBySwitch === true,
+        justified: gap.justified === true,
       })
     }
     // El almuerzo (12:55–14:05 ART) se dibuja en GRIS: rellena el hueco de
@@ -247,6 +344,7 @@ export function MemberTimeline({
         gapKey: null,
         severity: null,
         covered: false,
+        justified: false,
       })
     }
     // Los breaks oficiales (11:00–11:15 / 16:00–16:15 ART) se dibujan con el
@@ -267,6 +365,7 @@ export function MemberTimeline({
         gapKey: null,
         severity: null,
         covered: false,
+        justified: false,
       })
     }
     result.sort((a, b) => a.left - b.left)
@@ -303,8 +402,9 @@ export function MemberTimeline({
     return <p className="py-2 text-sm text-muted-foreground">Sin entregas este día.</p>
   }
 
-  const { activePct, gapSeconds } = timeline.totals
+  const { activePct } = timeline.totals
   const pauseCount = timeline.gaps.length
+  const split = timelineGapSplit(timeline)
 
   return (
     <div>
@@ -322,7 +422,9 @@ export function MemberTimeline({
             {activePct}% activo
           </span>
           <span className="text-xs tabular-nums text-muted-foreground">
-            {formatDuration(gapSeconds)} libres · {pauseCount} pausa{pauseCount === 1 ? "" : "s"}
+            {split.justifiedCount > 0
+              ? `${formatDuration(split.pendingSeconds)} pendientes · ${formatDuration(split.justifiedSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"}`
+              : `${formatDuration(split.gapSeconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"}`}
           </span>
         </div>
       </div>
@@ -372,7 +474,11 @@ export function MemberTimeline({
                   <span
                     className={cn(
                       "absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full",
-                      s.covered ? SWITCH_GAP_META.bar : GAP_META[s.severity ?? "micro"].bar,
+                      s.justified
+                        ? JUSTIFIED_GAP_META.bar
+                        : s.covered
+                          ? SWITCH_GAP_META.bar
+                          : GAP_META[s.severity ?? "micro"].bar,
                     )}
                   />
                 </span>
@@ -430,6 +536,20 @@ export function MemberTimeline({
             <span>{formatArgTime(timeline.coverage.startIso)}</span>
             <span>{formatArgTime(timeline.coverage.endIso)}</span>
           </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-muted-foreground">
+            <span className="inline-flex items-center gap-1">
+              <span className="size-2 rounded-full bg-green-500/60" /> Trabajo
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="size-2 rounded-full bg-amber-500/70" /> Descanso
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="size-2 rounded-full bg-red-500/70" /> Descanso largo
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="size-2 rounded-full bg-blue-500/60" /> Justificado
+            </span>
+          </div>
         </>
       ) : (
         <div className="relative mt-2 h-3 w-full overflow-hidden rounded-full bg-green-500/40 dark:bg-green-400/40" />
@@ -442,7 +562,8 @@ export function MemberTimeline({
         <div className="mt-3 space-y-1.5">
           {timeline.gaps.map((gap) => {
             const covered = gap.coveredBySwitch === true
-            const meta = covered ? SWITCH_GAP_META : GAP_META[gap.severity]
+            const justified = gap.justified === true
+            const paint = timelineGapPaint(gap)
             const gapKey = `${gap.fromIso}|${gap.toIso}`
             const highlighted = highlightedGap === gapKey
             // Cortes UI: el self partido en barra mantiene UNA card (totales
@@ -455,21 +576,34 @@ export function MemberTimeline({
                 onMouseLeave={() => setHighlightedGap(null)}
                 className={cn(
                   "flex flex-col gap-1 rounded-lg px-3 py-2 transition-all",
-                  meta.bg,
+                  paint.bg,
+                  paint.border,
                   highlighted && "ring-2 ring-foreground/40",
                 )}
               >
               <div className="flex items-center gap-3">
-                <ClockIcon className={cn("size-3.5 shrink-0", meta.text)} aria-hidden />
+                <ClockIcon className={cn("size-3.5 shrink-0", paint.text)} aria-hidden />
                 <span className="text-sm font-medium tabular-nums text-foreground">
                   {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)}
                 </span>
-                <span className={cn("ml-auto text-sm font-semibold tabular-nums", meta.text)}>
+                <span className={cn("ml-auto text-sm font-semibold tabular-nums", paint.text)}>
                   {formatDuration(gap.seconds)}
                 </span>
-                <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", meta.bg, meta.text)}>
-                  {meta.label}
+                <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", paint.bg, paint.text)}>
+                  {paint.label}
                 </span>
+                {justified ? (
+                  <span
+                    title={
+                      gap.justifiedBy || gap.justifiedDate
+                        ? `Justificado${gap.justifiedBy ? ` por ${gap.justifiedBy}` : ""}${gap.justifiedDate ? ` · ${gap.justifiedDate}` : ""}`
+                        : "Bache justificado"
+                    }
+                    className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
+                  >
+                    Justificado{gap.justifiedBy ? ` por ${gap.justifiedBy}` : ""}{gap.justifiedDate ? ` · ${gap.justifiedDate}` : ""}
+                  </span>
+                ) : null}
                 {gap.kind === "self" ? (
                   <span
                     title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo/breaks)"
@@ -486,14 +620,14 @@ export function MemberTimeline({
                   </span>
                 ) : null}
                 {covered && (gap.fromInitiative || gap.toInitiative || gap.coverFromName || gap.coverToName) ? (
-                  <span className={cn("text-[10px] tabular-nums", meta.text)}>
+                  <span className={cn("text-[10px] tabular-nums", paint.text)}>
                     {gap.fromInitiative ?? gap.coverFromName ?? "?"} → {gap.toInitiative ?? gap.coverToName ?? "?"}
                   </span>
                 ) : null}
                 {covered && gap.isRotation === true ? (
                   <span
                     title={`Rotación: volvió a ${gap.toInitiative ?? gap.coverToName ?? "la iniciativa anterior"} en el día`}
-                    className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", meta.bg, meta.text)}
+                    className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", paint.bg, paint.text)}
                   >
                     vuelve a {gap.toInitiative ?? gap.coverToName ?? "?"}
                   </span>
@@ -501,7 +635,7 @@ export function MemberTimeline({
                 {covered && (gap.crossSource === true || gap.coveringSource === "cross") ? (
                   <span
                     title="Cambio de fuente: la persona pasó de planilla a Supabase o viceversa"
-                    className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", meta.bg, meta.text)}
+                    className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", paint.bg, paint.text)}
                   >
                     {gapCrossSourceLabel(gap) ?? "Planilla ↔ Supabase"}
                   </span>
@@ -509,7 +643,7 @@ export function MemberTimeline({
               </div>
               {cuts ? (
                 <div className="pl-6">
-                  <p className={cn("text-[11px]", meta.text)}>
+                  <p className={cn("text-[11px]", paint.text)}>
                     {pauseCutHeaderLabel(gap.cuts ?? cuts[0]?.cuts ?? [])} · {pauseCutPieceLabel(cuts[0]?.cuts ?? gap.cuts ?? [])}
                   </p>
                   <ul className="mt-0.5 space-y-0.5">

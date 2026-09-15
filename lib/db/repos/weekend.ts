@@ -155,20 +155,37 @@ export async function getWeekendPoll(
   return row ? toPoll(row) : undefined
 }
 
-/** Polls recientes (más nuevos primero) — alimentará la vista /guardias. */
-export async function listWeekendPolls(limit = 20): Promise<WeekendPoll[]> {
-  const rows = await query<WeekendPollRow>(
-    "SELECT * FROM weekend_polls ORDER BY scanned_at DESC, message_ts DESC LIMIT ?",
-    [limit],
-  )
+/**
+ * Polls recientes (más nuevos primero) — alimenta la vista /guardias.
+ * El filtro OPCIONAL por canal restringe los resultados a un único canal
+ * (WHERE channel_id = ?): /guardias pasa `weekendGeneralChannelId()` para que
+ * los candidatos salgan SOLO del canal general y los polls viejos de los
+ * canales de célula queden ignorados. Sin filtro se mantiene el contrato
+ * histórico (todos los canales).
+ */
+export async function listWeekendPolls(limit = 20, channelId?: string): Promise<WeekendPoll[]> {
+  const rows = channelId
+    ? await query<WeekendPollRow>(
+        "SELECT * FROM weekend_polls WHERE channel_id = ? ORDER BY scanned_at DESC, message_ts DESC LIMIT ?",
+        [channelId, limit],
+      )
+    : await query<WeekendPollRow>(
+        "SELECT * FROM weekend_polls ORDER BY scanned_at DESC, message_ts DESC LIMIT ?",
+        [limit],
+      )
   return rows.map(toPoll)
 }
 
-/** Polls con sus reacciones agrupadas (2 queries, sin N+1). */
+/**
+ * Polls con sus reacciones agrupadas (2 queries, sin N+1). El filtro OPCIONAL
+ * por canal se delega a `listWeekendPolls` (el IN de reacciones ya va por
+ * poll_id, no cambia): /guardias lo usa para leer SOLO el canal general.
+ */
 export async function listWeekendPollsWithReactions(
   limit = 20,
+  channelId?: string,
 ): Promise<WeekendPollWithReactions[]> {
-  const polls = await listWeekendPolls(limit)
+  const polls = await listWeekendPolls(limit, channelId)
   if (polls.length === 0) return []
   const ids = polls.map((p) => p.id)
   const rows = await query<WeekendPollReactionRow>(
@@ -184,6 +201,61 @@ export async function listWeekendPollsWithReactions(
     byPoll.set(reaction.pollId, list)
   }
   return polls.map((poll) => ({ poll, reactions: byPoll.get(poll.id) ?? [] }))
+}
+
+/** Conteo por canal: encuestas guardadas y reacciones que cuelgan de ellas. */
+export type WeekendPollChannelCount = {
+  channelId: string
+  polls: number
+  reactions: number
+}
+
+/**
+ * Conteo por canal de encuestas guardadas y de las reacciones que cuelgan de
+ * ellas (un solo SELECT agrupado). Lo usa el dry-run de
+ * scripts/purge-weekend-polls-other-channels.ts para mostrar qué se borraría
+ * antes de tocar la base. Ordenado por cantidad de polls DESC (el canal más
+ * pesado primero), con channel_id ASC como desempate estable.
+ */
+export async function listWeekendPollChannelCounts(): Promise<WeekendPollChannelCount[]> {
+  const rows = await query<{ channel_id: string; polls: number; reactions: number }>(
+    `SELECT p.channel_id AS channel_id,
+            COUNT(DISTINCT p.id) AS polls,
+            COUNT(r.id) AS reactions
+       FROM weekend_polls p
+       LEFT JOIN weekend_poll_reactions r ON r.poll_id = p.id
+      GROUP BY p.channel_id
+      ORDER BY polls DESC, p.channel_id ASC`,
+  )
+  return rows.map((row) => ({
+    channelId: row.channel_id,
+    polls: Number(row.polls),
+    reactions: Number(row.reactions),
+  }))
+}
+
+/**
+ * Borra TODAS las encuestas de canales distintos a `channelId` y las
+ * reacciones que cuelgan de ellas. Las reacciones se borran PRIMERO porque el
+ * FK de `weekend_poll_reactions.poll_id` no tiene ON DELETE CASCADE; después
+ * los polls. Devuelve los conteos realmente borrados. Uso único en producción
+ * tras la migración al canal general — NO toca asignaciones reales ni
+ * candidatos manuales (solo polls + reacciones de Slack). Idempotente: sin
+ * nada que borrar devuelve ceros. Un `channelId` vacío NO borra nada: evita el
+ * borrado masivo accidental si el canal objetivo llega sin configurar.
+ */
+export async function deleteWeekendPollsExcept(
+  channelId: string,
+): Promise<{ polls: number; reactions: number }> {
+  const target = channelId?.trim()
+  if (!target) return { polls: 0, reactions: 0 }
+  const reactions = await mutate(
+    `DELETE FROM weekend_poll_reactions
+      WHERE poll_id IN (SELECT id FROM weekend_polls WHERE channel_id <> ?)`,
+    [target],
+  )
+  const polls = await mutate("DELETE FROM weekend_polls WHERE channel_id <> ?", [target])
+  return { polls, reactions }
 }
 
 /** Fechas editables después del scan (el parse es best-effort). */

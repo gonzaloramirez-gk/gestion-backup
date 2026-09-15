@@ -88,10 +88,11 @@ export default async function GuardiasPage({
     user.celula ??
     ""
 
-  // Encuestas de Slack (canal general único): pool agregado de TODAS las
-  // encuestas guardadas. Ante el mismo slackUserId gana la más reciente
+  // Encuestas de Slack: se leen SOLO las del canal general único
+  // (weekendGeneralChannelId()); los polls viejos de los canales de célula
+  // quedan ignorados. Ante el mismo slackUserId gana la más reciente
   // (first-win sobre latestList ordenada).
-  const allPolls = await listWeekendPollsWithReactions(50)
+  const allPolls = await listWeekendPollsWithReactions(50, weekendGeneralChannelId())
   const latestByChannel = new Map<string, (typeof allPolls)[number]>()
   for (const entry of allPolls) {
     const current = latestByChannel.get(entry.poll.channelId)
@@ -434,11 +435,7 @@ export default async function GuardiasPage({
           } catch {
             // ISO crudo como respaldo.
           }
-          const channelsSuffix =
-            latestList.length > 0
-              ? ` · ${latestList.length} ${latestList.length === 1 ? "canal" : "canales"}`
-              : ""
-          return `Último sync por VPS · ${when}${channelsSuffix}${pendingSuffix}`
+          return `Último sync por VPS · ${when}${pendingSuffix}`
         })()}
         syncPending={syncStatus.pending}
         dates={{ saturday: saturdayDate, sunday: sundayDate }}

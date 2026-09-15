@@ -68,6 +68,12 @@ tocar código. La encuesta se puede publicar con "Publicar encuesta" en
 `/guardias` (el worker de la VPS hace `chat.postMessage`) o pegarla a mano en
 ese canal.
 
+El tablero `/guardias` también lee SOLO ese canal: arma los candidatos con
+`listWeekendPollsWithReactions(50, weekendGeneralChannelId())`. Cualquier
+encuesta guardada de otros canales (canales de célula viejos) se **ignora por
+completo** y no aporta candidatos. Para limpiar las filas heredadas de la
+migración, ver la sección de limpieza al final.
+
 ## 5. Flujo semanal
 
 1. Lunes o antes: la encuesta se publica en el canal general (fechas a mano o
@@ -97,3 +103,27 @@ al ocultar/cerrar). Las asignaciones reales solo se escriben con Guardar.
 Kill-switch sin deploy: con `GUARDIAS_DRAFTS_ENABLED=0` la acción
 `saveWeekendDraftAction` responde `{ ok: true, disabled: true }` sin escribir
 en la base. El armado autoritativo sigue funcionando por las server actions.
+
+## 7. Limpieza de encuestas de canales viejos (una vez)
+
+Antes de la migración al canal general, el worker escaneaba ~7 canales de
+célula y esas encuestas (+ reacciones) quedaron guardadas en `weekend_polls` /
+`weekend_poll_reactions`. El tablero ya las ignora, pero conviene borrarlas
+para no dejar basura histórica.
+
+Script (dry-run por defecto; `--apply` ejecuta):
+
+```
+npx tsx scripts/purge-weekend-polls-other-channels.ts          # dry-run
+npx tsx scripts/purge-weekend-polls-other-channels.ts --apply  # borra
+```
+
+Correrlo donde estén las envs `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN`
+(la VPS del worker), contra la base productiva. Conserva íntegramente el canal
+general `C02M096A9B5` (o el que fije `SLACK_WEEKEND_CHANNEL_ID`) y borra los
+polls del resto de los canales con sus reacciones (reacciones primero por el
+FK; los polls después). Es idempotente: correrlo dos veces no rompe.
+
+NO toca asignaciones reales (`weekend_assignments`), candidatos manuales
+(`weekend_manual_candidates`) ni el borrador: solo encuestas y reacciones de
+Slack.

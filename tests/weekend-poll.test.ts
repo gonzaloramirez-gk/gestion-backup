@@ -34,13 +34,17 @@ import {
   backfillWeekendReactionPerson,
   clearWeekendReactionPerson,
   deleteWeekendAssignment,
+  deleteWeekendPollsExcept,
   getWeekendAssignmentsInRange,
   getWorkedLastWeekend,
   getWeekendQuota,
   hasWeekendScanSince,
+  listWeekendPollChannelCounts,
   listWeekendPolls,
   listWeekendPollsWithReactions,
+  replaceWeekendPollReactions,
   upsertWeekendAssignment,
+  upsertWeekendPoll,
   upsertWeekendQuota,
 } from "@/lib/db/repos/weekend"
 import {
@@ -1057,5 +1061,86 @@ describe("weekend poll template (Guardias fin de semana)", () => {
       (await flatReactions()).map((r) => r.slackUserId),
       ["UA"],
     )
+  })
+})
+
+describe("filtro por canal + limpieza de polls de otros canales", () => {
+  /** Guarda una encuesta con una reacción por cada slack_user_id indicado. */
+  async function seedPoll(
+    channelId: string,
+    messageTs: string,
+    slackUsers: string[],
+  ): Promise<string> {
+    const pollId = await upsertWeekendPoll({
+      channelId,
+      messageTs,
+      saturdayDate: "2026-09-12",
+      sundayDate: "2026-09-13",
+      rawText: `encuesta de ${channelId}`,
+    })
+    await replaceWeekendPollReactions(
+      pollId,
+      slackUsers.map((slackUserId) => ({
+        slackUserId,
+        personId: null,
+        dayChoice: "both" as const,
+        conflict: 0,
+      })),
+    )
+    return pollId
+  }
+
+  it("listWeekendPollsWithReactions con canal: solo el canal indicado; sin filtro: todos", async () => {
+    await seedPoll(TEST_CHANNEL, "100.1", ["U1"])
+    await seedPoll("CANAL-VIEJO", "200.2", ["U2", "U3"])
+
+    const filtered = await listWeekendPollsWithReactions(50, TEST_CHANNEL)
+    assert.equal(filtered.length, 1)
+    assert.equal(filtered[0].poll.channelId, TEST_CHANNEL)
+    assert.deepEqual(
+      filtered[0].reactions.map((r) => r.slackUserId),
+      ["U1"],
+    )
+
+    // Contrato viejo sin filtro: se mantienen los dos canales.
+    assert.equal((await listWeekendPollsWithReactions(50)).length, 2)
+  })
+
+  it("listWeekendPollChannelCounts: un item por canal con polls y reacciones, ordenado DESC", async () => {
+    await seedPoll(TEST_CHANNEL, "100.1", ["U1", "U2"])
+    await seedPoll(TEST_CHANNEL, "101.1", ["U3"])
+    await seedPoll("CANAL-VIEJO", "200.2", ["U9"])
+
+    const counts = await listWeekendPollChannelCounts()
+    assert.equal(counts[0].channelId, TEST_CHANNEL)
+    assert.equal(counts[0].polls, 2)
+    assert.equal(counts[0].reactions, 3)
+    const old = counts.find((c) => c.channelId === "CANAL-VIEJO")
+    assert.deepEqual(old, { channelId: "CANAL-VIEJO", polls: 1, reactions: 1 })
+  })
+
+  it("deleteWeekendPollsExcept: borra otros canales + sus reacciones y es idempotente", async () => {
+    const keptPollId = await seedPoll(TEST_CHANNEL, "100.1", ["U1", "U2"])
+    await seedPoll("CANAL-VIEJO-A", "200.2", ["U9"])
+    await seedPoll("CANAL-VIEJO-B", "300.3", ["U8", "U7"])
+
+    const deleted = await deleteWeekendPollsExcept(TEST_CHANNEL)
+    assert.deepEqual(deleted, { polls: 2, reactions: 3 })
+
+    // Solo queda el canal objetivo, con su poll y sus reacciones intactas.
+    const remaining = await listWeekendPollsWithReactions(50)
+    assert.equal(remaining.length, 1)
+    assert.equal(remaining[0].poll.id, keptPollId)
+    assert.equal(remaining[0].poll.channelId, TEST_CHANNEL)
+    assert.equal(remaining[0].reactions.length, 2)
+
+    // Borrado REAL de las reacciones de los otros canales (FK sin cascade).
+    const result = await db.execute("SELECT COUNT(*) AS n FROM weekend_poll_reactions")
+    assert.equal(Number((result.rows[0] as unknown as { n: number }).n), 2)
+
+    // Idempotente + channelId vacío no borra nada.
+    assert.deepEqual(await deleteWeekendPollsExcept(TEST_CHANNEL), { polls: 0, reactions: 0 })
+    assert.deepEqual(await deleteWeekendPollsExcept("   "), { polls: 0, reactions: 0 })
+    assert.equal((await listWeekendPollsWithReactions(50)).length, 1)
   })
 })

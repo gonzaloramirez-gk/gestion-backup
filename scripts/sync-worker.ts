@@ -39,6 +39,10 @@
  * Env opcionales:
  *   SYNC_INTERVAL_MS      (default 300000)
  *   NOTIFICATIONS_ENABLED (default true — misma regla que la app)
+ *   SHEET_PULL_DISABLED_IDS    (coma-separado de task ids con pull CSV
+ *     desactivado — push-only, ej. M6; esas tareas se saltean en el tick con
+ *     log "pull deshabilitado (push)" y cuentan como skipped, no failed)
+ *   SHEET_PULL_DISABLED_TITLES (fallback por título exacto, coma-separado)
  *
  * No expone HTTP: el VPS solo necesita salida a internet (Turso + Google
  * Sheets + Supabase). No hace falta puerto, dominio ni Cloudflare Tunnel.
@@ -91,8 +95,9 @@ async function runSync(): Promise<void> {
   log("sync: arrancando")
   const results = await syncAllTaskSheets()
   const failed = results.filter((r) => !r.ok)
+  const skipped = results.filter((r) => r.skipped)
   log(
-    `sync: ${results.length} tareas, ${failed.length} fallaron (${Date.now() - started}ms)`,
+    `sync: ${results.length} tareas, ${failed.length} fallaron, ${skipped.length} con pull deshabilitado (${Date.now() - started}ms)`,
     failed.length > 0 ? failed.map((r) => `${r.taskId}: ${r.error}`) : "",
   )
 }

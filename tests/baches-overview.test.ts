@@ -143,6 +143,7 @@ describe("getSupervisorBachesOverview — scope forzado a la célula propia", ()
         seconds: 25 * 60,
         justified: false,
         justificationMotive: null,
+        autoBreak: false,
       },
     ])
   })
@@ -317,8 +318,8 @@ describe("getSupervisorBachesOverview — merge de baches Supabase (plataforma)"
     assert.equal(supa.taskTitle, "Init 1")
     assert.equal(supa.totalSeconds, 25 * 60)
     assert.deepEqual(supa.baches, [
-      { date: TUESDAY, from: "09:05", to: "09:20", seconds: 15 * 60, justified: false, justificationMotive: null, kind: "gap" },
-      { date: TUESDAY, from: "09:20", to: "09:30", seconds: 10 * 60, justified: false, justificationMotive: null, kind: "self" },
+      { date: TUESDAY, from: "09:05", to: "09:20", seconds: 15 * 60, justified: false, justificationMotive: null, kind: "gap", autoBreak: false },
+      { date: TUESDAY, from: "09:20", to: "09:30", seconds: 10 * 60, justified: false, justificationMotive: null, kind: "self", autoBreak: false },
     ])
   })
 
@@ -397,6 +398,8 @@ describe("selectPmBachesGroups — ranking plano en Todas las células", () => {
       bacheCount,
       justifiedSeconds: 0,
       justifiedCount: 0,
+      autoBreakSeconds: 0,
+      autoBreakCount: 0,
       netSeconds: totalSeconds,
       netCount: bacheCount,
       tasks: [],
@@ -415,6 +418,8 @@ describe("selectPmBachesGroups — ranking plano en Todas las células", () => {
       bacheCount,
       justifiedSeconds: 0,
       justifiedCount: 0,
+      autoBreakSeconds: 0,
+      autoBreakCount: 0,
       netSeconds: totalSeconds,
       netCount: bacheCount,
       persons,

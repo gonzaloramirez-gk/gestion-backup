@@ -616,13 +616,15 @@ export async function getPmDashboard(
   // la justificación ancla a (task, member|person, fecha, desde, hasta) y sus
   // minutos se restan con tope en el total crudo.
   //
-  // FIX wall-vs-net (2026-09-14): cada justificación aporta
-  // min(wall*60, net de SU ventana) — el net sale de la MISMA matemática del
-  // splitter (lunch/breaks, sin meetings) sin leer filas. Sin esto, una fila
-  // wall (Juana 11:02→11:44 = 41' wall vs 29' net) restaba 41 del total neto
-  // 61 y la card daba 41+20 contra 29+32 del detalle. El agregado es suma de
-  // aportes por ventana; el total crudo queda intacto. Los meetings no entran
-  // en el aporte puro: el total del día (que sí los incluye) cape la suma.
+  // FIX wall-vs-net (2026-09-14, lunch-only desde la regla flexible
+  // 2026-09-16): cada justificación aporta min(wall*60, net de SU ventana) —
+  // el net sale de la MISMA matemática del splitter (solo almuerzo, sin
+  // meetings) sin leer filas. Sin esto, una fila wall restaba de más del
+  // total neto y la card divergía del detalle. El agregado es suma de aportes
+  // por ventana; el total crudo queda intacto. Los meetings no entran en el
+  // aporte puro: el total del día (que sí los incluye) cape la suma. El
+  // auto-break flexible NO entra acá: vive por-gap en el overview de baches,
+  // independiente de las justificaciones.
   //
   // El split alimenta los NETOS que ordenan y totalizan: leaders e insights
   // ordenan por unjustifiedMinutes, los totalMinutes de cada insight y el KPI

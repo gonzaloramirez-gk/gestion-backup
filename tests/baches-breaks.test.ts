@@ -1,14 +1,18 @@
 /**
- * Breaks oficiales de la jornada (spec del usuario 2026-09-14) — mañana
- * 11:00–11:15 y tarde 16:00–16:15 ART. Se tratan IGUAL que el almuerzo (el
- * tramo del gap que cae dentro no es bache) pero SIN gracia: se resta el
- * tramo exacto. Fuente única: lib/domain/baches.ts (BREAK_WINDOWS_SEC).
+ * Break flexible (regla del usuario 2026-09-16, reemplaza a los breaks fijos
+ * de la spec 2026-09-14).
+ *
+ * - Detección lunch-only: los gaps ya NO restan tramos fijos (solo almuerzo
+ *   12:55–14:05 + reuniones). Fuente única: lib/domain/baches.ts
+ *   (FLEX_BREAK_WINDOWS_SEC 11:00–13:00 / 16:00–17:00 + FLEX_BREAK_ALLOWANCE_SEC).
+ * - El permitido (15 min por ventana/persona/día/tarea) vive por-gap en el
+ *   agregado (`aggregateBachesOverview`, ver tests/baches-flex-break.test.ts).
  *
  * Cubre las dos fuentes:
- * - Supabase (dominio): buildDayTimeline emite breakWindows + totales netos.
+ * - Supabase (dominio): buildDayTimeline emite gaps lunch-only + breakWindows vacío.
  * - Sheets: effectiveGapSeconds (cómputo puro) y getBacheWindowsCore
  *   (recompute real contra task_sheet_rows en la BD temporal).
- * - Plataforma con BD: getPmBachesOverview (buildDayTimeline + buildSupabaseBaches).
+ * - Plataforma con BD: getPmBachesOverview (buildNetGaps lunch-only + auto-break).
  *
  * Patrón tests/baches-overview.test.ts / pm-dashboard-baches.test.ts
  * (node:test + temp-file libsql).
@@ -17,6 +21,11 @@ import assert from "node:assert/strict"
 import { beforeEach, describe, it } from "node:test"
 import type { Client } from "@libsql/client"
 
+import {
+  BACHE_MIN_SECONDS,
+  FLEX_BREAK_ALLOWANCE_SEC,
+  FLEX_BREAK_WINDOWS_SEC,
+} from "@/lib/domain/baches"
 import { buildDayTimeline } from "@/lib/domain/seguimiento"
 import { effectiveGapSeconds } from "@/lib/services/task-sheets"
 import { getBacheWindowsCore } from "@/lib/actions/pm-dashboard-core"
@@ -44,62 +53,56 @@ function delivery(taskId: string, endArtHour: number, endArtMinute: number, dura
   }
 }
 
-describe("buildDayTimeline — breaks oficiales (timeline Supabase)", () => {
-  it("break tomado 10:50–11:30 → 10 min + 15 min de bache (25 min) y ventana de break 11:00–11:15", () => {
+describe("constantes flexibles (fuente única lib/domain/baches.ts)", () => {
+  it("dos franjas 11:00–13:00 / 16:00–17:00 ART y permitido de 15 min", () => {
+    assert.deepEqual([...FLEX_BREAK_WINDOWS_SEC], [
+      { startSec: 11 * 3600, endSec: 13 * 3600 },
+      { startSec: 16 * 3600, endSec: 17 * 3600 },
+    ])
+    assert.equal(FLEX_BREAK_ALLOWANCE_SEC, 15 * 60)
+    assert.equal(BACHE_MIN_SECONDS, 10 * 60)
+  })
+})
+
+describe("buildDayTimeline — detección lunch-only (sin breaks fijos)", () => {
+  it("hueco 10:50–11:30 → UN bache de 40 min (la ex-ventana fija ya no resta)", () => {
     const timeline = buildDayTimeline([
       // t1 [10:49–10:50], t2 [11:30–11:31] → gap 10:50→11:30.
       delivery("t1", 10, 50, 60),
       delivery("t2", 11, 31, 60),
     ])
-    // El tramo 11:00–11:15 no es bache: quedan los DOS bordes amarillos.
-    assert.equal(timeline.gaps.length, 2)
-    assert.deepEqual(
-      timeline.gaps.map((gap) => gap.seconds),
-      [10 * 60, 15 * 60],
-    )
-    assert.equal(timeline.totals.gapSeconds, 25 * 60)
+    // Sin cortes fijos: el gap viaja entero (el permitido flexible lo aplica
+    // el agregado, no la timeline).
+    assert.equal(timeline.gaps.length, 1)
+    assert.equal(timeline.gaps[0].seconds, 40 * 60)
+    assert.equal(timeline.totals.gapSeconds, 40 * 60)
     assert.deepEqual(timeline.lunchWindows, [])
-    assert.equal(timeline.breakWindows.length, 1)
-    assert.deepEqual(timeline.breakWindows[0], {
-      fromIso: artIso(11, 0),
-      toIso: artIso(11, 15),
-      seconds: 15 * 60,
-      reason: "break-morning",
-    })
+    assert.deepEqual(timeline.breakWindows, [])
   })
 
-  it("bache ENTERO dentro del break (11:02–11:12) → 0 bache y break expuesto", () => {
+  it("hueco 11:02–11:12 (antes entero dentro del break) → bache de 10 min", () => {
     const timeline = buildDayTimeline([
       delivery("t1", 11, 2, 60),
       delivery("t2", 11, 13, 60),
     ])
-    assert.deepEqual(timeline.gaps, [])
-    assert.equal(timeline.totals.gapSeconds, 0)
-    assert.equal(timeline.breakWindows.length, 1)
-    assert.deepEqual(timeline.breakWindows[0], {
-      fromIso: artIso(11, 2),
-      toIso: artIso(11, 12),
-      seconds: 10 * 60,
-      reason: "break-morning",
-    })
+    assert.equal(timeline.gaps.length, 1)
+    assert.equal(timeline.gaps[0].seconds, 10 * 60)
+    assert.equal(timeline.totals.gapSeconds, 10 * 60)
+    assert.deepEqual(timeline.breakWindows, [])
   })
 
-  it("break de la TARDE (16:00–16:15): gap 15:55–16:20 → 10 min efectivos", () => {
+  it("hueco de TARDE 15:55–16:20 → 25 min (la ex-ventana fija ya no resta)", () => {
     const timeline = buildDayTimeline([
       delivery("t1", 15, 55, 60),
       delivery("t2", 16, 21, 60),
     ])
-    assert.deepEqual(
-      timeline.gaps.map((gap) => gap.seconds),
-      [5 * 60, 5 * 60],
-    )
-    assert.equal(timeline.totals.gapSeconds, 10 * 60)
-    assert.deepEqual(timeline.breakWindows, [
-      { fromIso: artIso(16, 0), toIso: artIso(16, 15), seconds: 15 * 60, reason: "break-afternoon" },
-    ])
+    assert.equal(timeline.gaps.length, 1)
+    assert.equal(timeline.gaps[0].seconds, 25 * 60)
+    assert.equal(timeline.totals.gapSeconds, 25 * 60)
+    assert.deepEqual(timeline.breakWindows, [])
   })
 
-  it("gap que NO toca el break queda intacto (09:00–09:30 → 30 min)", () => {
+  it("gap que no toca ninguna ex-ventana queda intacto (09:00–09:30 → 30 min)", () => {
     const timeline = buildDayTimeline([
       delivery("t1", 9, 0, 60),
       delivery("t2", 9, 30, 0),
@@ -109,40 +112,38 @@ describe("buildDayTimeline — breaks oficiales (timeline Supabase)", () => {
     assert.deepEqual(timeline.breakWindows, [])
   })
 
-  it("SIN gracia: gap 10:59–11:01 resta solo 1 min (no los 5 del almuerzo)", () => {
+  it("borde de ex-ventana sin gracia que restar: 10:59–11:01 → 2 min", () => {
     const timeline = buildDayTimeline([
       delivery("t1", 10, 59, 60),
       delivery("t2", 11, 2, 60),
     ])
     assert.equal(timeline.gaps.length, 1)
-    assert.equal(timeline.gaps[0].seconds, 60)
-    assert.deepEqual(timeline.breakWindows, [
-      { fromIso: artIso(11, 0), toIso: artIso(11, 1), seconds: 60, reason: "break-morning" },
-    ])
+    assert.equal(timeline.gaps[0].seconds, 2 * 60)
+    assert.deepEqual(timeline.breakWindows, [])
   })
 })
 
-describe("effectiveGapSeconds — breaks en Sheets (cómputo puro)", () => {
+describe("effectiveGapSeconds — Sheets lunch-only (cómputo puro)", () => {
   const ts = (time: string): string => `2026-08-24 ${time}`
 
-  it("gap 10:50→11:30 → 25 min (resta exacta del break)", () => {
-    assert.equal(effectiveGapSeconds(ts("10:50:00"), ts("11:30:00")), 25 * 60)
+  it("gap 10:50→11:30 → 40 min (sin resta fija)", () => {
+    assert.equal(effectiveGapSeconds(ts("10:50:00"), ts("11:30:00")), 40 * 60)
   })
 
-  it("gap entero dentro del break → 0", () => {
-    assert.equal(effectiveGapSeconds(ts("11:02:00"), ts("11:12:00")), 0)
+  it("gap en la ex-ventana 11:02→11:12 → 10 min", () => {
+    assert.equal(effectiveGapSeconds(ts("11:02:00"), ts("11:12:00")), 10 * 60)
   })
 
-  it("break de la tarde: 15:55→16:20 → 10 min", () => {
-    assert.equal(effectiveGapSeconds(ts("15:55:00"), ts("16:20:00")), 10 * 60)
+  it("tarde: 15:55→16:20 → 25 min", () => {
+    assert.equal(effectiveGapSeconds(ts("15:55:00"), ts("16:20:00")), 25 * 60)
   })
 
-  it("gap que no toca ningún break no cambia (09:00→09:30 → 30 min)", () => {
+  it("gap que no toca ninguna ex-ventana no cambia (09:00→09:30 → 30 min)", () => {
     assert.equal(effectiveGapSeconds(ts("09:00:00"), ts("09:30:00")), 30 * 60)
   })
 
-  it("sin gracia: 10:59→11:01 → 1 min", () => {
-    assert.equal(effectiveGapSeconds(ts("10:59:00"), ts("11:01:00")), 60)
+  it("borde 10:59→11:01 → 2 min", () => {
+    assert.equal(effectiveGapSeconds(ts("10:59:00"), ts("11:01:00")), 2 * 60)
   })
 
   it("el almuerzo conserva su gracia (12:50→14:10 → 10 min)", () => {
@@ -182,8 +183,8 @@ async function seedPerson(id: string, displayName: string, email: string | null)
   })
 }
 
-describe("getBacheWindowsCore — Sheets con break (BD temporal)", () => {
-  it("gap 10:50→11:30 → UNA ventana de 25 min (break descontado)", async () => {
+describe("getBacheWindowsCore — Sheets lunch-only + break flexible (BD temporal)", () => {
+  it("gap 10:50→11:30 → UNA ventana de 40 min crudos con 15 automáticos (total neto 25)", async () => {
     await seedUser("u-alfa", "alfa", "Alfa")
     const member = await seedMember("u-alfa", "Ana Perez")
     const task = await insertTask("u-alfa", { title: "Planilla A" })
@@ -200,20 +201,23 @@ describe("getBacheWindowsCore — Sheets con break (BD temporal)", () => {
     assert.equal(result.data.windows.length, 1)
     assert.deepEqual(
       { from: result.data.windows[0].from, to: result.data.windows[0].to, minutes: result.data.windows[0].minutes },
-      { from: "10:50", to: "11:30", minutes: 25 },
+      { from: "10:50", to: "11:30", minutes: 40 },
     )
+    // La ventana sigue cruda (40′) pero consume el permitido de la franja.
+    assert.equal(result.data.windows[0].autoBreak, true)
+    assert.equal(result.data.windows[0].autoBreakSeconds, 15 * 60)
     assert.equal(result.data.totalMinutes, 25)
   })
 })
 
-describe("getPmBachesOverview — plataforma con break (BD temporal)", () => {
-  it("bache Supabase 10:50→11:30 → 25 min en DOS tramos (break descontado)", async () => {
+describe("getPmBachesOverview — plataforma lunch-only + break flexible (BD temporal)", () => {
+  it("bache Supabase 10:50→11:30 → UN gap de 40 min con 15 de break automático (neto 25)", async () => {
     await seedUser("u-alfa", "alfa", "Alfa")
     await seedPerson("juan.munoz", "Juan Muñoz", "juan.munoz@grupokelsoft.com")
     await seedMember("u-alfa", "Juan Muñoz")
     await upsertInitiative({ schemaId: "s1", name: "Init 1" })
-    // t1 fin 10:50 ART, t2 inicio 11:30 ART → gap de 40 min con break adentro.
-    // Tareas cortas (<10 min net, sin self) para aislar el split del break.
+    // t1 fin 10:50 ART, t2 inicio 11:30 ART → gap de 40 min lunch-only.
+    // Tareas cortas (<10 min net, sin self) para aislar el gap inter.
     await upsertDelivery({
       eventId: 1,
       schemaId: "s1",
@@ -238,12 +242,170 @@ describe("getPmBachesOverview — plataforma con break (BD temporal)", () => {
     assert.equal(groups.length, 1)
     const [person] = groups[0].persons
     assert.equal(person.displayName, "Juan Muñoz")
-    assert.equal(person.totalSeconds, 25 * 60)
+    assert.equal(person.totalSeconds, 40 * 60)
+    // El primer bache ≥10 min de la franja consume 15 min automáticos.
+    assert.equal(person.autoBreakSeconds, 15 * 60)
+    assert.equal(person.autoBreakCount, 1)
+    assert.equal(person.netSeconds, 25 * 60)
+    // Parcial (15 break + 25 bache): sigue contando como bache pendiente.
+    assert.equal(person.netCount, 1)
     const supa = person.tasks.find((entry) => entry.taskId === "supabase:s1")
     assert.ok(supa)
     assert.deepEqual(supa.baches, [
-      { date: "2026-08-25", from: "10:50", to: "11:00", seconds: 10 * 60, justified: false, justificationMotive: null, kind: "gap" },
-      { date: "2026-08-25", from: "11:15", to: "11:30", seconds: 15 * 60, justified: false, justificationMotive: null, kind: "gap" },
+      { date: "2026-08-25", from: "10:50", to: "11:30", seconds: 40 * 60, justified: false, justificationMotive: null, autoBreak: true, autoBreakSeconds: 15 * 60, kind: "gap" },
     ])
+  })
+})
+
+/**
+ * Consistencia overview ↔ diálogo PM (decisión 2026-09-16): para los MISMOS
+ * gaps, `getBacheWindowsCore` (diálogo, fuente única `applyFlexBreaks`)
+ * descuenta el mismo permitido que `aggregateBachesOverview` (vía
+ * `getPmBachesOverview`): mismas ventanas, mismo piso, mismo alcance por
+ * (persona, tarea, fecha, ventana).
+ */
+describe("consistencia overview ↔ diálogo PM — mismo permitido flexible", () => {
+  async function seedSheetsGap(
+    rows: Array<{ start: string; end: string }>,
+  ): Promise<{ taskId: string; memberId: string; date: string }> {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    const memberId = await seedMember("u-alfa", "Ana Perez")
+    const task = await insertTask("u-alfa", { title: "Planilla A" })
+    const date = "2026-08-25"
+    await insertSheetRows(
+      task.id,
+      rows.map((row, index) => ({
+        memberId,
+        date,
+        result: "done",
+        timestampStart: `${date} ${row.start}`,
+        timestampEnd: `${date} ${row.end}`,
+        elapsedSeconds: 60,
+        sortOrder: index + 1,
+      })),
+    )
+    return { taskId: task.id, memberId, date }
+  }
+
+  async function overviewTask(taskId: string) {
+    const groups = await getPmBachesOverview("2026-08-25", "2026-08-25")
+    assert.equal(groups.length, 1)
+    const [person] = groups[0].persons
+    const task = person.tasks.find((entry) => entry.taskId === taskId)
+    assert.ok(task)
+    return { person, task }
+  }
+
+  it("Sheets 11:30→12:00 (30 min): diálogo y overview netean 15 (parcial, cuenta 1)", async () => {
+    const { taskId, memberId, date } = await seedSheetsGap([
+      { start: "11:25:00", end: "11:30:00" },
+      { start: "12:00:00", end: "12:05:00" },
+    ])
+
+    const dialog = await getBacheWindowsCore(taskId, memberId, date, date)
+    assert.equal(dialog.ok, true)
+    if (!dialog.ok) return
+    assert.equal(dialog.data.windows.length, 1)
+    assert.equal(dialog.data.windows[0].autoBreak, true)
+    assert.equal(dialog.data.windows[0].autoBreakSeconds, 15 * 60)
+    assert.equal(dialog.data.totalMinutes, 15)
+
+    const { task } = await overviewTask(taskId)
+    assert.equal(task.baches.length, 1)
+    assert.equal(task.baches[0].autoBreak, true)
+    assert.equal(task.baches[0].autoBreakSeconds, 15 * 60)
+    assert.equal(task.netSeconds, 15 * 60)
+    assert.equal(task.netCount, 1)
+    // Mismo neto por los dos paths.
+    assert.equal(dialog.data.totalMinutes * 60, task.netSeconds)
+  })
+
+  it("Sheets 11:05→11:18 (13 min, 10–15 total): entero a break en ambos (neto 0)", async () => {
+    const { taskId, memberId, date } = await seedSheetsGap([
+      { start: "11:00:00", end: "11:05:00" },
+      { start: "11:18:00", end: "11:23:00" },
+    ])
+
+    const dialog = await getBacheWindowsCore(taskId, memberId, date, date)
+    assert.equal(dialog.ok, true)
+    if (!dialog.ok) return
+    assert.equal(dialog.data.windows[0].autoBreak, true)
+    assert.equal(dialog.data.windows[0].autoBreakSeconds, 13 * 60)
+    assert.equal(dialog.data.totalMinutes, 0)
+
+    const { task } = await overviewTask(taskId)
+    assert.equal(task.netSeconds, 0)
+    assert.equal(task.netCount, 0)
+    assert.equal(dialog.data.totalMinutes * 60, task.netSeconds)
+  })
+
+  it("Sheets segundo bache en la ventana: solo el primero descuenta en ambos", async () => {
+    const { taskId, memberId, date } = await seedSheetsGap([
+      { start: "11:00:00", end: "11:05:00" },
+      { start: "11:18:00", end: "11:23:00" },
+      { start: "11:43:00", end: "11:48:00" },
+    ])
+
+    const dialog = await getBacheWindowsCore(taskId, memberId, date, date)
+    assert.equal(dialog.ok, true)
+    if (!dialog.ok) return
+    assert.equal(dialog.data.windows.length, 2)
+    const byFrom = new Map(dialog.data.windows.map((w) => [w.from, w]))
+    assert.equal(byFrom.get("11:05")?.autoBreak, true)
+    assert.equal(byFrom.get("11:05")?.autoBreakSeconds, 13 * 60)
+    assert.equal(byFrom.get("11:23")?.autoBreak, false)
+    // Neto: 0 (entero a break) + 20 min del segundo.
+    assert.equal(dialog.data.totalMinutes, 20)
+
+    const { task } = await overviewTask(taskId)
+    assert.equal(task.netSeconds, 20 * 60)
+    assert.equal(task.netCount, 1)
+    assert.equal(dialog.data.totalMinutes * 60, task.netSeconds)
+  })
+
+  it("Supabase 10:50→11:30 (40 min): diálogo y overview netean 25", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    await seedPerson("juan.munoz", "Juan Muñoz", "juan.munoz@grupokelsoft.com")
+    await seedMember("u-alfa", "Juan Muñoz")
+    await upsertInitiative({ schemaId: "s1", name: "Init 1" })
+    await upsertDelivery({
+      eventId: 1,
+      schemaId: "s1",
+      taskId: "t1",
+      rpcUsername: "juan.munoz",
+      rpcFullName: "Juan Muñoz",
+      submittedAt: "2026-08-25T13:50:00.000Z", // 10:50 ART
+      durationSeconds: 300,
+    })
+    await upsertDelivery({
+      eventId: 2,
+      schemaId: "s1",
+      taskId: "t2",
+      rpcUsername: "juan.munoz",
+      rpcFullName: "Juan Muñoz",
+      submittedAt: "2026-08-25T14:35:00.000Z", // 11:35 ART → inicio 11:30 ART
+      durationSeconds: 300,
+    })
+
+    const dialog = await getBacheWindowsCore("supabase:s1", "", "2026-08-25", "2026-08-25", null, "juan.munoz")
+    assert.equal(dialog.ok, true)
+    if (!dialog.ok) return
+    assert.equal(dialog.data.windows.length, 1)
+    assert.deepEqual(
+      { from: dialog.data.windows[0].from, to: dialog.data.windows[0].to, minutes: dialog.data.windows[0].minutes },
+      { from: "10:50", to: "11:30", minutes: 40 },
+    )
+    assert.equal(dialog.data.windows[0].autoBreak, true)
+    assert.equal(dialog.data.windows[0].autoBreakSeconds, 15 * 60)
+    assert.equal(dialog.data.totalMinutes, 25)
+
+    const groups = await getPmBachesOverview("2026-08-25", "2026-08-25")
+    const [person] = groups[0].persons
+    const supa = person.tasks.find((entry) => entry.taskId === "supabase:s1")
+    assert.ok(supa)
+    assert.equal(supa.netSeconds, 25 * 60)
+    assert.equal(supa.baches[0].autoBreakSeconds, 15 * 60)
+    // Mismo neto por los dos paths.
+    assert.equal(dialog.data.totalMinutes * 60, supa.netSeconds)
   })
 })

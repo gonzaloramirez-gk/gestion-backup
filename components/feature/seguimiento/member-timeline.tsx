@@ -5,13 +5,11 @@
  * (verde, SOLO trabajo real sub-threshold no-idle no-self) vs baches
  * (severidad muted/ámbar/rojo, incluye tareas-bache self >=10 min net +
  * esperas) con tooltip flotante y cards cronológicas por bache. El almuerzo
- * (ventana 12:55–14:05 ART) y los breaks oficiales (11:00–11:15 / 16:00–16:15
- * ART) se pintan en GRIS (muted): el almuerzo con tooltip/título
- * "Almuerzo (no cuenta como bache)" y los
- * breaks con "Break" — no son baches, no suman a los totales. Los huecos
- * cubiertos por un cambio de iniciativa (coveredBySwitch, cualquier fuente)
- * se pintan en GRIS neutro con badge/tooltip "Cambio de iniciativa" (+
- * nombres A→B cuando el builder los trae).
+ * (ventana 12:55–14:05 ART) se pinta en GRIS (muted) con tooltip/título
+ * "Almuerzo (no cuenta como bache)" — no es bache, no suma a los totales.
+ * Los huecos cubiertos por un cambio de iniciativa (coveredBySwitch,
+ * cualquier fuente) se pintan en GRIS neutro con badge/tooltip "Cambio de
+ * iniciativa" (+ nombres A→B cuando el builder los trae).
  *
  * Decisión tarea-y-espera 2026-09-14: una tarea con net >=10 min NO es verde
  * (es bache ámbar/rojo por severidad de su net, vía gaps kind=self del
@@ -266,12 +264,13 @@ export function MemberTimeline({
     }
     for (const gap of timeline.gaps) {
       const gapKey = `${gap.fromIso}|${gap.toIso}`
-      // Cortes UI anti-sesgo almuerzo (2026-09-14): el self-bache cruza
-      // lunch/breaks con from/to = bounds wall pero seconds = net. Pintar UNA
-      // barra wall continua sesga ("consume" el almuerzo): se pinta UNA barra
-      // POR PIEZA neta (severidad por pieza) + gris lunch/break en el medio
-      // (esos segmentos ya viajan en lunchWindows/breakWindows). Tooltip de
-      // cada corte: "neto, almuerzo excluido". gapKey compartido = hover sync
+      // Cortes UI anti-sesgo almuerzo (2026-09-14, lunch-only desde la regla
+      // flexible 2026-09-16): el self-bache cruza el almuerzo con from/to =
+      // bounds wall pero seconds = net. Pintar UNA barra wall continua sesga
+      // ("consume" el almuerzo): se pinta UNA barra POR PIEZA neta (severidad
+      // por pieza) + gris de almuerzo en el medio (esos segmentos ya viajan
+      // en lunchWindows). Tooltip de cada corte: "neto, almuerzo excluido".
+      // gapKey compartido = hover sync
       // con la card única (totales/cards intactos, solo el pintado se parte).
       const selfPieces =
         gap.kind === "self" && gap.pieces && gap.pieces.length > 1 ? gap.pieces : null
@@ -347,9 +346,9 @@ export function MemberTimeline({
         justified: false,
       })
     }
-    // Los breaks oficiales (11:00–11:15 / 16:00–16:15 ART) se dibujan con el
-    // MISMO gris del almuerzo y hover "Break" (spec del usuario). El builder
-    // solo emite el tramo de break que cae DENTRO de un gap real.
+    // Los tramos grises legados de break fijo (regla flexible 2026-09-16:
+    // siempre vacíos, sin cómputo) se dibujan con el MISMO gris del almuerzo
+    // si algún payload viejo los trae. El builder ya no los emite.
     for (const brk of timeline.breakWindows) {
       const fromMs = new Date(brk.fromIso).getTime()
       const toMs = new Date(brk.toIso).getTime()

@@ -22,7 +22,11 @@
  *    célula; la PM agrupa todas.
  */
 
-import { BACHE_MIN_SECONDS, clampedJustificationSeconds, type PauseCutReason } from "@/lib/domain/baches";
+import { applyFlexBreaks, BACHE_MIN_SECONDS, clampedJustificationSeconds, type PauseCutReason } from "@/lib/domain/baches";
+// Re-export de compat (la implementación vive en dominio, client-safe): los
+// llamadores existentes (`getBacheWindowsCore`, tests) siguen importando la
+// fuente única desde acá sin cambios.
+export { applyFlexBreaks } from "@/lib/domain/baches";
 import { addDays, eachDateInRange, isISODate, toArgTime, todayISO } from "@/lib/domain/date";
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys";
 import { buildNetGaps, toInterval } from "@/lib/domain/seguimiento";
@@ -76,7 +80,7 @@ export type BacheItem = {
   from: string;
   /** "YYYY-MM-DD HH:MM:SS" — fin (inicio/fin de la tarea siguiente). */
   to: string;
-  /** Duración efectiva en segundos (post-almuerzo, post-reuniones). */
+  /** Duración efectiva en segundos (post-almuerzo, post-reuniones; lunch-only). */
   seconds: number;
   /**
    * True cuando una justificación ACTIVA ancla a esta ventana exacta. El
@@ -95,6 +99,20 @@ export type BacheItem = {
    */
   justifiedSeconds?: number;
   /**
+   * True cuando el bache consumió el permitido flexible de su franja
+   * (regla 2026-09-16: primeros 15 min por ventana, una sola vez por
+   * franja/persona/día/tarea). El bache sigue listado como registro con su
+   * badge pero `autoBreakSeconds` resta en `netSeconds`. Los parciales
+   * (autoBreakSeconds < seconds) siguen contando en `netCount` porque resta
+   * bache; solo los 100 % cubiertos se excluyen del conteo.
+   */
+  autoBreak: boolean;
+  /**
+   * Segundos automáticos de ESTA ventana: min(900, segundos-en-ventana
+   * netos de almuerzo) capeado a `seconds`. Ausente = 0.
+   */
+  autoBreakSeconds?: number;
+  /**
    * Origen canónico Supabase (2026-09-14): "self" = en-tarea (tarea abierta
    * net>=10min), "gap" = entre-tareas (espera neta>=10min). Solo Supabase lo
    * setea (viene de `buildNetGaps` kind); planilla queda undefined (su
@@ -103,16 +121,16 @@ export type BacheItem = {
    */
   kind?: "self" | "gap";
   /**
-   * Cortes UI anti-sesgo almuerzo (2026-09-14, SOLO render): tramos netos del
-   * self que cruza lunch/breaks ("HH:MM", misma matemática del split). La
-   * fila sigue siendo UNA entrada contada (totales intactos); la vista pinta
-   * el header según el motivo (fix etiquetas: "corta en break …" vs
-   * "corta en almuerzo") + subfilas por tramo. Ausente en gap (ya partidos)
-   * o self sin cruce. Cada pieza lleva `cuts` (lunch vs break-morning vs
-   * break-afternoon); el padre lleva `cuts` para el header sin navegar piezas.
+   * Cortes UI anti-sesgo almuerzo (2026-09-14, SOLO render; lunch-only desde
+   * la regla flexible 2026-09-16): tramos netos del self que cruza el
+   * almuerzo ("HH:MM", misma matemática del split). La fila sigue siendo UNA
+   * entrada contada (totales intactos); la vista pinta el header ("corta en
+   * almuerzo") + subfilas por tramo. Ausente en gap (ya partidos) o self sin
+   * cruce. Cada pieza lleva `cuts`; el padre lleva `cuts` para el header sin
+   * navegar piezas. El break flexible NO corta piezas: va con badge propio.
    */
   pieces?: Array<{ from: string; to: string; seconds: number; cuts?: PauseCutReason[] }>;
-  /** Motivos de las pausas que cortaron el self (para el header). */
+  /** Motivos de la pausa que cortó el self (para el header). */
   cuts?: PauseCutReason[];
   /**
    * Transición A→B del gap inter (rotación 2026-09-14, informativa): nombres
@@ -131,17 +149,25 @@ export type BacheItem = {
 export type BacheTaskEntry = {
   taskId: string;
   taskTitle: string;
-  /** Raw: suma de TODAS las ventanas (incluidas las justificadas). */
+  /** Raw: suma de TODAS las ventanas (incluidas justificadas y break automático). */
   totalSeconds: number;
-  /** Raw: cantidad de ventanas (incluidas las justificadas). */
+  /** Raw: cantidad de ventanas (incluidas justificadas y break automático). */
   bacheCount: number;
   /** Segundos en ventanas con justificación activa. */
   justifiedSeconds: number;
   /** Ventanas con justificación activa. */
   justifiedCount: number;
-  /** Neto pendiente = totalSeconds − justifiedSeconds (lo que ordena). */
+  /** Segundos de break automático (regla flexible 2026-09-16). */
+  autoBreakSeconds: number;
+  /** Ventanas que consumieron el permitido flexible. */
+  autoBreakCount: number;
+  /** Neto pendiente = totalSeconds − justifiedSeconds − autoBreakSeconds (lo que ordena). */
   netSeconds: number;
-  /** Neto pendiente = bacheCount − justifiedCount. */
+  /**
+   * Neto pendiente: ventanas NO cubiertas al 100 %. Lo justificado excluye
+   * por boolean (patrón vigente); el break automático excluye SOLO los
+   * ítems 100 % cubiertos (los parciales cuentan 1, porque siguen bache).
+   */
   netCount: number;
   /** Cronológicos (fecha ASC, inicio ASC) — se leen como timeline. */
   baches: BacheItem[];
@@ -151,17 +177,21 @@ export type BachePersonEntry = {
   /** personId global, o `member:<memberId>` sin link a persona. */
   key: string;
   displayName: string;
-  /** Raw: suma de TODAS las ventanas (incluidas las justificadas). */
+  /** Raw: suma de TODAS las ventanas (incluidas justificadas y break automático). */
   totalSeconds: number;
-  /** Raw: cantidad de ventanas (incluidas las justificadas). */
+  /** Raw: cantidad de ventanas (incluidas justificadas y break automático). */
   bacheCount: number;
   /** Segundos en ventanas con justificación activa. */
   justifiedSeconds: number;
   /** Ventanas con justificación activa. */
   justifiedCount: number;
-  /** Neto pendiente = totalSeconds − justifiedSeconds (lo que ordena). */
+  /** Segundos de break automático (regla flexible 2026-09-16). */
+  autoBreakSeconds: number;
+  /** Ventanas que consumieron el permitido flexible. */
+  autoBreakCount: number;
+  /** Neto pendiente = totalSeconds − justifiedSeconds − autoBreakSeconds (lo que ordena). */
   netSeconds: number;
-  /** Neto pendiente = bacheCount − justifiedCount. */
+  /** Neto pendiente: ventanas NO cubiertas al 100 % (parciales cuentan 1). */
   netCount: number;
   /** Ordenados DESC por neto. */
   tasks: BacheTaskEntry[];
@@ -170,17 +200,21 @@ export type BachePersonEntry = {
 export type BacheCelulaGroup = {
   /** Null = miembros cuya owner no tiene célula ("Sin célula"). */
   celula: string | null;
-  /** Raw: suma de TODAS las ventanas (incluidas las justificadas). */
+  /** Raw: suma de TODAS las ventanas (incluidas justificadas y break automático). */
   totalSeconds: number;
-  /** Raw: cantidad de ventanas (incluidas las justificadas). */
+  /** Raw: cantidad de ventanas (incluidas justificadas y break automático). */
   bacheCount: number;
   /** Segundos en ventanas con justificación activa. */
   justifiedSeconds: number;
   /** Ventanas con justificación activa. */
   justifiedCount: number;
-  /** Neto pendiente = totalSeconds − justifiedSeconds (lo que ordena). */
+  /** Segundos de break automático (regla flexible 2026-09-16). */
+  autoBreakSeconds: number;
+  /** Ventanas que consumieron el permitido flexible. */
+  autoBreakCount: number;
+  /** Neto pendiente = totalSeconds − justifiedSeconds − autoBreakSeconds (lo que ordena). */
   netSeconds: number;
-  /** Neto pendiente = bacheCount − justifiedCount. */
+  /** Neto pendiente: ventanas NO cubiertas al 100 % (parciales cuentan 1). */
   netCount: number;
   /** Ordenados DESC por neto de bache. */
   persons: BachePersonEntry[];
@@ -344,12 +378,17 @@ export type BachesOverviewInput = {
   justifications?: GapJustification[];
 };
 
+// ---------------------------------------------------------------------------
+// Agregación pura (testeable sin BD)
+// ---------------------------------------------------------------------------
+
 /**
  * Agrega baches persona → tarea → detalle con cobertura cross-task.
  *
  * Por tarea se reutiliza `buildGapDetails` (umbrales + almuerzo + reuniones
  * + merge de lote + intra-tarea ≥ 15 min) y cada ventana se descarta si pisa
- * trabajo de la MISMA persona+fecha en OTRA tarea.
+ * trabajo de la MISMA persona+fecha en OTRA tarea. El break flexible se
+ * aplica por-gap al final (una vez por ventana/persona/día/tarea).
  */
 export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelulaGroup[] {
   const { tasks, members, rowsByTask, busy, scopeCelulas, supabaseBaches = [], justifications = [] } = input;
@@ -490,6 +529,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
             justified: justification !== undefined,
             justificationMotive: justification?.motive ?? null,
             ...(justification ? { justifiedSeconds } : null),
+            // El break flexible se resuelve al final por (tarea, fecha).
+            autoBreak: false,
           });
         }
       }
@@ -535,6 +576,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         justified: justification !== undefined,
         justificationMotive: justification?.motive ?? null,
         ...(justification ? { justifiedSeconds } : null),
+        // El break flexible se resuelve al final por (tarea, fecha).
+        autoBreak: false,
       };
     });
     const existing = acc.tasks.get(supa.taskId);
@@ -556,16 +599,27 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         const baches = [...entry.baches].sort((a, b) =>
           a.date === b.date ? a.from.localeCompare(b.from) : a.date.localeCompare(b.date),
         );
+        // Break flexible (una vez por ventana/persona/día/tarea): marca el
+        // primer bache eligible de cada franja ANTES de totalizar.
+        applyFlexBreaks(baches);
         const totalSeconds = baches.reduce((sum, bache) => sum + bache.seconds, 0);
         // Minutes-aware (2026-09-14, igual que el PM clampado): cada ventana
         // descuenta min(wall*60, net de SU ventana) capeado a sus seconds, no la
         // ventana completa por boolean. El diálogo ya era exacto por ventana y
-        // se mantiene. justifiedCount/netCount siguen boolean (ventanas).
+        // se mantiene. justifiedCount sigue boolean (ventanas); el neto del
+        // break flexible excluye SOLO los 100 % cubiertos (parciales cuentan).
         const justifiedSeconds = baches.reduce(
           (sum, bache) => sum + Math.min(bache.seconds, bache.justifiedSeconds ?? (bache.justified ? bache.seconds : 0)),
           0,
         );
         const justifiedCount = baches.reduce((sum, bache) => sum + (bache.justified ? 1 : 0), 0);
+        const autoBreakSeconds = baches.reduce(
+          (sum, bache) => sum + Math.min(bache.seconds, bache.autoBreak ? (bache.autoBreakSeconds ?? bache.seconds) : 0),
+          0,
+        );
+        const autoBreakCount = baches.reduce((sum, bache) => sum + (bache.autoBreak ? 1 : 0), 0);
+        const fullyCovered = (bache: BacheItem): boolean =>
+          bache.justified || (bache.autoBreak && (bache.autoBreakSeconds ?? 0) >= bache.seconds);
         return {
           taskId: entry.taskId,
           taskTitle: entry.taskTitle,
@@ -573,19 +627,25 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
           bacheCount: baches.length,
           justifiedSeconds,
           justifiedCount,
-          netSeconds: totalSeconds - justifiedSeconds,
-          netCount: baches.length - justifiedCount,
+          autoBreakSeconds,
+          autoBreakCount,
+          netSeconds: Math.max(0, totalSeconds - justifiedSeconds - autoBreakSeconds),
+          netCount: baches.filter((bache) => !fullyCovered(bache)).length,
           baches,
         };
       })
-      // El ranking ordena por NETO pendiente (lo justificado descuenta pero
-      // la fila sigue visible como registro).
+      // El ranking ordena por NETO pendiente (lo justificado y el break
+      // automático descuentan pero la fila sigue visible como registro).
       .sort((a, b) => b.netSeconds - a.netSeconds || b.netCount - a.netCount);
     if (tasks.length === 0) continue;
     const totalSeconds = tasks.reduce((sum, task) => sum + task.totalSeconds, 0);
     const bacheCount = tasks.reduce((sum, task) => sum + task.bacheCount, 0);
     const justifiedSeconds = tasks.reduce((sum, task) => sum + task.justifiedSeconds, 0);
     const justifiedCount = tasks.reduce((sum, task) => sum + task.justifiedCount, 0);
+    const autoBreakSeconds = tasks.reduce((sum, task) => sum + task.autoBreakSeconds, 0);
+    const autoBreakCount = tasks.reduce((sum, task) => sum + task.autoBreakCount, 0);
+    const netSeconds = Math.max(0, totalSeconds - justifiedSeconds - autoBreakSeconds);
+    const netCount = tasks.reduce((sum, task) => sum + task.netCount, 0);
     const person: BachePersonEntry = {
       key: acc.key,
       displayName: acc.displayName,
@@ -593,8 +653,10 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       bacheCount,
       justifiedSeconds,
       justifiedCount,
-      netSeconds: totalSeconds - justifiedSeconds,
-      netCount: bacheCount - justifiedCount,
+      autoBreakSeconds,
+      autoBreakCount,
+      netSeconds,
+      netCount,
       tasks,
     };
     const list = byCelula.get(acc.celula);
@@ -608,14 +670,18 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     const bacheCount = persons.reduce((sum, person) => sum + person.bacheCount, 0);
     const justifiedSeconds = persons.reduce((sum, person) => sum + person.justifiedSeconds, 0);
     const justifiedCount = persons.reduce((sum, person) => sum + person.justifiedCount, 0);
+    const autoBreakSeconds = persons.reduce((sum, person) => sum + person.autoBreakSeconds, 0);
+    const autoBreakCount = persons.reduce((sum, person) => sum + person.autoBreakCount, 0);
     return {
       celula,
       totalSeconds,
       bacheCount,
       justifiedSeconds,
       justifiedCount,
-      netSeconds: totalSeconds - justifiedSeconds,
-      netCount: bacheCount - justifiedCount,
+      autoBreakSeconds,
+      autoBreakCount,
+      netSeconds: Math.max(0, totalSeconds - justifiedSeconds - autoBreakSeconds),
+      netCount: persons.reduce((sum, person) => sum + person.netCount, 0),
       persons,
     };
   });
@@ -648,6 +714,8 @@ export function selectPmBachesGroups(
   const bacheCount = persons.reduce((sum, person) => sum + person.bacheCount, 0);
   const justifiedSeconds = persons.reduce((sum, person) => sum + person.justifiedSeconds, 0);
   const justifiedCount = persons.reduce((sum, person) => sum + person.justifiedCount, 0);
+  const autoBreakSeconds = persons.reduce((sum, person) => sum + person.autoBreakSeconds, 0);
+  const autoBreakCount = persons.reduce((sum, person) => sum + person.autoBreakCount, 0);
   return [
     {
       celula: null,
@@ -655,8 +723,10 @@ export function selectPmBachesGroups(
       bacheCount,
       justifiedSeconds,
       justifiedCount,
-      netSeconds: totalSeconds - justifiedSeconds,
-      netCount: bacheCount - justifiedCount,
+      autoBreakSeconds,
+      autoBreakCount,
+      netSeconds: Math.max(0, totalSeconds - justifiedSeconds - autoBreakSeconds),
+      netCount: persons.reduce((sum, person) => sum + person.netCount, 0),
       persons,
     },
   ];
@@ -802,6 +872,8 @@ async function buildSupabaseBaches(
         // Sin índice acá (vive en la agregación): se marca al mergear.
         justified: false,
         justificationMotive: null,
+        // El break flexible se resuelve en la agregación por (tarea, fecha).
+        autoBreak: false,
         // Origen visible (self = en-tarea, gap = entre-tareas): viaja hasta
         // la UI para el badge; las piezas heredan la etiqueta del padre.
         kind: gap.kind,
@@ -815,9 +887,9 @@ async function buildSupabaseBaches(
               crossSource: gap.transition.crossSource,
             }
           : null),
-        // Cortes UI (una sola entrada contada): el self que cruza
-        // lunch/breaks expone sus tramos netos + motivos para el header
-        // ("corta en break …" vs "corta en almuerzo").
+        // Cortes UI (una sola entrada contada): el self que cruza el
+        // almuerzo expone sus tramos netos + motivos para el header
+        // ("corta en almuerzo").
         ...(gap.kind === "self" && gap.pieces && gap.pieces.length > 1
           ? {
               pieces: gap.pieces.map((p) => ({

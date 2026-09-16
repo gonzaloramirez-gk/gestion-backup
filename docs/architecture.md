@@ -5,6 +5,27 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Regla: break-flexible (2026-09-16)
+
+**Qué resuelve**: los breaks fijos de la spec 2026-09-14 se eliminan y los reemplazan dos franjas amplias donde los primeros 15 min de inactividad no cuentan, una sola vez por franja: mañana 11:00–13:00 y tarde 16:00–17:00 ART, por persona, por día y por tarea.
+
+**Qué se implementó** (supera a `Feature: breaks-oficiales (2026-09-14)`, que queda como registro histórico):
+1. **`lib/domain/baches.ts`** (fuente ÚNICA): `FLEX_BREAK_WINDOWS_SEC` (11:00–13:00 / 16:00–17:00) + `FLEX_BREAK_ALLOWANCE_SEC` (900) + `parseBacheDaySeconds` ("HH:MM" y "YYYY-MM-DD HH:MM:SS") + `flexWindowNetOverlapSec` (overlap menos almuerzo dentro del tramo). `BREAK_WINDOWS_SEC` / `overlapWithBreaksSec` / `breakReasonOfStartSec` eliminados; `PauseCutReason` achicado a `"lunch"`; `netSecondsOfWindowHM` queda lunch-only (el auto-break vive por-gap en el agregado, independiente de las justificaciones).
+2. **`lib/domain/seguimiento.ts`**: `splitGapByWindows` parte SOLO por almuerzo (`breaks` siempre vacío, compat); `sumGapsLunchAware` lunch-only; `getBreaksOverlapSeconds` eliminado; `member-dialog` (`toTaskViews`) expone solo `lunchExcludedSeconds`.
+3. **`lib/services/baches-overview.ts`**: `applyFlexBreaks` marca el primer bache ≥10 min que solape cada ventana (`auto = min(900, overlap-neto)` capeado a `seconds`); `BacheItem` gana `autoBreak` + `autoBreakSeconds`; tarea/persona/célula ganan `autoBreakSeconds`/`autoBreakCount` con `netSeconds = total − justified − autoBreak` (clamp ≥0) y `netCount` que excluye SOLO los 100 % cubiertos (los parciales cuentan 1).
+4. **UI**: badge "Break automático · X" (esmeralda, espejo del badge azul de justificado) en `baches-view.tsx` + contadores en totales/día/tarea; copy actualizado ("sin almuerzo"; el break flexible no corta piezas).
+5. **Consistencia PM ↔ overview (resuelta 2026-09-16, decisión del usuario)**: `getBacheWindowsCore` (`lib/actions/pm-dashboard-core.ts`, diálogo PM) aplica el MISMO permitido vía `applyFlexBreaks` (fuente única, sin duplicar lógica: adapta cada ventana a ítem temporal con segundos exactos y vuelca `autoBreak`/`autoBreakSeconds`; `totalMinutes` queda neto). El diálogo muestra badge "Break automático · X" por ventana (cruda + badge, igual que el overview). Superficies que siguen con finalización propia (reportadas, no forzadas): `getPmDashboard` (cards/KPI desde `task_daily_stats` agregados por día — ahora netos de flex hacia adelante, pero sin atribución por ventana) y timelines visuales (actividad, no ranking).
+6. **Drill-down `toTaskViews` (resuelto 2026-09-16, decisión "hacia adelante")**: re-finaliza por pieza contada ANTES del merge en `gapAfter` (el merge fusionado diverge: caso 12:50→16:05 consume 300s de mañana fusionado vs 0 partido) con la fuente única (`applyFlexBreaks` vive en `lib/domain/baches.ts`, client-safe, re-exportada desde el overview para compat). Las filas siguen crudas (`durationSeconds`/`gapAfterSeconds`); el automático viaja en `autoBreakSeconds`/`gapAfterAutoBreakSeconds` (badges + neto pendiente del header). Paridad de minutos con el overview salvo knife-edges de truncado HH:MM (<60 s).
+7. **Writer de stats HACIA ADELANTE (régimen 2026-09-16, sin backfill)**: `recomputeTaskSheetDates` (punto único que usan sync CSV y push) persiste `totalGapSeconds` neto del permitido (fuente única, alcance miembro/tarea/fecha/ventana). `gapCount`/`maxGapSeconds`/`gapWindowsJson` siguen crudos de detección. Corte de régimen: fechas nunca re-sincronizadas conservan matemática vieja (breaks fijos); cada fecha que el sync/push vuelve a tocar se reescribe con regla flexible. Notificaciones (`detectSheetGaps`, umbral 15 min sobre rows) siguen crudas a propósito.
+
+### Reglas de negocio
+
+- **Permitido 15 min por ventana, por persona, por día, por tarea**; baches <10 min no existen para la regla ni la consumen; 10–15 min van enteros a break, el resto parcial (ej: 11:30→12:00 = 15 break + 15 bache); almuerzo 12:55–14:05 se resta primero.
+- **PM y supervisores ven lo mismo**: el diálogo PM (`getBacheWindowsCore`) y el overview (`aggregateBachesOverview`) comparten `applyFlexBreaks` (mismos netos para los mismos gaps).
+- **Las stats ya persistidas toman la regla desde el próximo sync** (mismo comportamiento histórico que el almuerzo).
+
+---
+
 ## Push delta 1688: variante del mirror-push sin site-split (2026-09-15)
 
 `apps-script/mirror-push-1688.gs` + sección 1688 en `apps-script/README.md`: misma lógica que M6 (`m1688*`, propiedades `1688_*`, estado propio `_push_state_1688`, slots de mirror vía `desdeFila`/`hastaFila`) sobre headers 1688 (`STATUS`/`USER_ID`/`TIM_DAY`, `TIM_DAY` gana a `SEARCH_DATE`; `Completed` vale como done). Extras propios: `DETAIL`→`detail_json.detail`, decisiones a sus columnas, resto `MSO_*`/`OFFERING_*`→resto de `detail_json` (server sin cambios — ya caía ahí; M6 intacto). Sin site-split (`isPerSiteCounting` solo M6): gate `member|fecha|producto|resultado` igual que el sync, `planilla: "1688"` resuelve por título. Detalle + nuance del gate con distinto resultado en `docs/sheets-ingest.md` (sección 1688). Tests: `tests/mirror-push-1688-parity.test.ts` (4: paridad filas+stats incl. `TIM_DAY` dd/mm/aaaa, mapeo, guards, no-site-split en ambos paths; solo temp DBs).
@@ -41,7 +62,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 
 ---
 
-## Fix: etiquetas-motivo-corte-lunch-vs-break (2026-09-14)
+## Fix: etiquetas-motivo-corte-lunch-vs-break (2026-09-14) — motivos break eliminados en `Regla: break-flexible (2026-09-16)` (`PauseCutReason` = `"lunch"`; ver arriba)
 
 **Qué resuelve**: reporte usuario (PM view, autoritativo): tarea corta 15:49→16:26 mostraba "10′ neto almuerzo excluido / 11′ neto almuerzo excluido" cuando el corte 16:00–16:15 es BREAK tarde, no almuerzo (almuerzo es 13→14). Causa: las etiquetas decían siempre "almuerzo excluido" / "corta en almuerzo" aunque el splitter ya excluía breaks — el motivo del corte no viajaba hasta la UI.
 
@@ -205,7 +226,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 
 ---
 
-## Feature: breaks-oficiales (2026-09-14)
+## Feature: breaks-oficiales (2026-09-14) — SUPERSEDED por `Regla: break-flexible (2026-09-16)` (breaks fijos eliminados; ver arriba)
 
 **Qué resuelve**: la jornada tiene dos breaks oficiales además del almuerzo — **11:00–11:15** y **16:00–16:15 ART** — y hasta ahora ese tiempo se contaba como bache igual que cualquier hueco. Un break tomado dentro de la jornada inflaba el bache y la cuenta de inactividad.
 

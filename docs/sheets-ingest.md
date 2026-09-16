@@ -96,7 +96,8 @@ Reglas:
 Pipeline post-insert: `recomputeTaskSheetDates(task, fechas)` — conteos por
 (miembro, fecha, resultado) + agregado `"done"`, elapsed, gaps (piso global
 10 min, umbral por tarea si mayor, intra-tarea 15 min fijos, almuerzo
-12:55–14:05 + breaks 11:00–11:15/16:00–16:15 + reuniones restados) y
+12:55–14:05 + reuniones restados; el break flexible 11:00–13:00/16:00–17:00
+vive por-gap en el overview, no en el sync) y
 `detectSheetGaps` best-effort. Luego estampa `last_synced_at` e invalida el
 cache derivado. El hash CSV (`sheet_csv_hash`) NO se toca: el próximo tick
 pull con CSV idéntico sigue siendo no-op (los stats ya están al día).

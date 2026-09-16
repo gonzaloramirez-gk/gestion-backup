@@ -35,7 +35,7 @@ import { createHash } from "node:crypto"
 import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task, TaskWindow, UserRole } from "@/lib/domain"
 import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
-import { BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage, overlapWithBreaksSec } from "@/lib/domain/baches"
+import { applyFlexBreaks, BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage, type FlexBreakItem } from "@/lib/domain/baches"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, setTaskLastSyncedAt, setTaskSheetCsvHash, setTaskSyncError } from "@/lib/db/repos/tasks"
@@ -720,14 +720,15 @@ export async function buildBusyIndex(
 
 /**
  * Gap efectivo entre dos timestamps del MISMO día: al gap bruto se le resta
- * la porción que cae dentro de la ventana de almuerzo con gracia, la que cae
- * dentro de un break oficial (11:00–11:15 / 16:00–16:15, SIN gracia) y la que
+ * la porción que cae dentro de la ventana de almuerzo con gracia y la que
  * cae dentro de una reunión de Google Calendar (`busy`). Devuelve 0 cuando el
- * gap cae entero en almuerzo/break/reuniones (ej: tarea 12:55 → 14:01).
+ * gap cae entero en almuerzo/reuniones (ej: tarea 12:55 → 14:01). Regla
+ * flexible 2026-09-16: sin resta de breaks fijos (lunch-only); el break
+ * flexible vive por-gap en el agregado, no en la detección.
  *
- * Shim canónico (baches-unificados 2026-09-14): el split lunch/breaks delega
- * a `splitGapByWindows` (misma matemática que Supabase/timeline); busy sigue
- * como input aditivo (no es parte del splitter).
+ * Shim canónico (baches-unificados 2026-09-14, lunch-only desde 2026-09-16):
+ * el split de almuerzo delega a `splitGapByWindows` (misma matemática que
+ * Supabase/timeline); busy sigue como input aditivo (no es parte del splitter).
  */
 export function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyInterval[] = []): number {
   const fromSec = secondsOfDay(fromISO)
@@ -737,7 +738,7 @@ export function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyIn
   if (rawGap <= 0) return 0
   // Wall ART → ms UTC ficticios anclados a la medianoche ART del día (el
   // splitter evalúa en hora ART; con este anclaje los segundos coinciden con
-  // secondsOfDay y la matemática lunch/break es idéntica).
+  // secondsOfDay y la matemática de almuerzo es idéntica).
   const dateMatch = fromISO.slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/)
   let splitSum: number | null = null
   if (dateMatch) {
@@ -749,15 +750,14 @@ export function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyIn
     const { pieces } = splitGapByWindows(midnightMs + fromSec * 1000, midnightMs + toSec * 1000)
     splitSum = pieces.reduce((s, p) => s + p.seconds, 0)
   }
-  // splitSum ya excluye lunch+breaks; fallback a la fórmula legacy si la fecha
+  // splitSum ya excluye el almuerzo; fallback a la fórmula legacy si la fecha
   // no parsea (nunca en filas reales "YYYY-MM-DD HH:MM:SS").
   const base =
     splitSum ??
     Math.max(
       0,
       rawGap -
-        Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC)) -
-        overlapWithBreaksSec(fromSec, toSec),
+        Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC)),
     )
   const meetingOverlap = overlapWithBusy(fromSec, toSec, busy)
   return Math.max(0, base - meetingOverlap)
@@ -1273,14 +1273,45 @@ async function preloadAutoMatch(
 }
 
 /**
+ * Break flexible HACIA ADELANTE (régimen 2026-09-16): descuenta el permitido
+ * de los gaps individuales de UN (miembro, fecha) con la fuente única
+ * (`applyFlexBreaks`, la misma que overview/diálogos/drill-down) y devuelve
+ * el total automático a restar del persistido. Solo `totalGapSeconds` se
+ * netea (lo que totaliza el dashboard); `gapCount`/`maxGapSeconds`/
+ * cobertura/`gapWindowsJson` siguen crudos de detección (describen las
+ * ventanas detectadas, igual que el `bacheCount` crudo del overview).
+ */
+function flexAutoSecondsOfDayGaps(
+  date: string,
+  gaps: ReadonlyArray<{ from: string; to: string; seconds: number }>,
+): number {
+  const items: FlexBreakItem[] = gaps.map((gap) => ({
+    date,
+    from: gap.from,
+    to: gap.to,
+    seconds: gap.seconds,
+    autoBreak: false,
+  }))
+  applyFlexBreaks(items)
+  return items.reduce((sum, item) => sum + (item.autoBreak ? (item.autoBreakSeconds ?? 0) : 0), 0)
+}
+
+/**
  * Recalcula stats SOLO de las fechas dadas, leyendo desde la BD ACUMULADA
  * (no del CSV) — la misma matemática que el sync: conteos por
  * (miembro, fecha, resultado) + agregado "done", elapsed, gaps con los
  * mismos umbrales/ventanas (piso global BACHE_MIN_SECONDS, umbral por tarea,
- * intra-tarea INTRA_TASK_BACHE_MIN_SECONDS, almuerzo/breaks/reuniones) y
+ * intra-tarea INTRA_TASK_BACHE_MIN_SECONDS, almuerzo/reuniones) y
  * detección post-sync (detectSheetGaps, best-effort). La usan el sync CSV y
  * el push de Apps Script (POST /api/ingest/sheets): mismos umbrales,
  * mismas ventanas, mismo resultado.
+ *
+ * Régimen 2026-09-16 (decisión del usuario, HACIA ADELANTE sin backfill): el
+ * `totalGapSeconds` que se persiste descuenta el permitido flexible con la
+ * fuente única (`applyFlexBreaks`, la misma que overview/diálogos), con
+ * alcance (miembro, tarea, fecha, ventana). Las filas de fechas que nunca se
+ * re-sincronizan conservan la matemática vieja (breaks fijos); cada fecha
+ * que el sync/push vuelve a tocar se reescribe con la regla nueva.
  *
  * Precondición: las filas ya están insertadas (insertSheetRows). No estampa
  * last_synced_at ni invalida caches — lo hace el caller.
@@ -1375,6 +1406,9 @@ export async function recomputeTaskSheetDates(task: Task, affectedDates: string[
         singleTotal += gap.seconds
         if (gap.seconds > singleMax) singleMax = gap.seconds
       }
+      // Régimen 2026-09-16 (hacia adelante): el persistido descuenta el
+      // permitido flexible (solo el total; conteo/máximos crudos).
+      singleTotal -= flexAutoSecondsOfDayGaps(k.split("|")[1] ?? "", [...uniqueSingle.values()])
       gapByKey.set(k, {
         totalGapSeconds: singleTotal,
         maxGapSeconds: singleMax,
@@ -1434,6 +1468,9 @@ export async function recomputeTaskSheetDates(task: Task, affectedDates: string[
       if (gap.seconds > maxGap) maxGap = gap.seconds
     }
     gapCount = uniqueGaps.size
+    // Régimen 2026-09-16 (hacia adelante): el persistido descuenta el
+    // permitido flexible (solo el total; conteo/máximos crudos).
+    totalGap -= flexAutoSecondsOfDayGaps(k.split("|")[1] ?? "", [...uniqueGaps.values()])
     gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd, gaps: [...uniqueGaps.values()] })
   }
 

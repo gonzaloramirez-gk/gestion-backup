@@ -22,6 +22,7 @@ import {
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys"
 import { isSupervisorOwnerOfMember, isSupervisorOwnerOfPerson } from "./gap-justifications-core"
 import { buildBusyIndex, buildGapDetails, gapBetweenRows, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
+import { applyFlexBreaks, type BacheItem } from "@/lib/services/baches-overview"
 
 export type BacheWindow = {
   /** Jornada (fecha de task_sheet_rows, wall-clock local). */
@@ -32,6 +33,21 @@ export type BacheWindow = {
   to: string
   minutes: number
   /**
+   * Break flexible (regla 2026-09-16, MISMO permitido que el overview): true
+   * cuando la ventana consumió el permitido de su franja (primer bache ≥10
+   * min por ventana/persona/día/tarea). La ventana sigue listada con sus
+   * `minutes` crudos (la UI la marca con badge, espejo del justificado);
+   * `autoBreakSeconds` resta en `totalMinutes`. Los parciales siguen siendo
+   * bache (el agregado excluye del conteo solo los 100 % cubiertos; el
+   * diálogo no lleva conteo propio, solo el total neto).
+   */
+  autoBreak: boolean
+  /**
+   * Segundos automáticos de ESTA ventana: min(900, segundos-en-ventana netos
+   * de almuerzo) capeado a la ventana. Ausente = 0.
+   */
+  autoBreakSeconds?: number
+  /**
    * Origen canónico Supabase (2026-09-14): "self" = en-tarea (tarea abierta
    * net>=10min), "gap" = entre-tareas (espera neta>=10min). Solo Supabase lo
    * setea (viene de `buildNetGaps` kind); planilla queda undefined (su
@@ -41,11 +57,12 @@ export type BacheWindow = {
   kind?: "self" | "gap"
   /**
    * Cortes UI anti-sesgo almuerzo (2026-09-14, SOLO render, solo Supabase
-   * self): tramos netos cuando el bache cruza lunch/breaks. La ventana sigue
-   * siendo UNA entrada (totales intactos); el diálogo pinta el header según
-   * el motivo (fix etiquetas) + subfilas por tramo. Ausente en Sheets y en
-   * gap/self sin cruce. Cada pieza lleva `cuts`; el padre lleva `cuts` para
-   * el header.
+   * self; lunch-only desde la regla flexible 2026-09-16): tramos netos
+   * cuando el bache cruza el almuerzo. La ventana sigue siendo UNA entrada
+   * (totales intactos); el diálogo pinta el header ("corta en almuerzo") +
+   * subfilas por tramo. Ausente en Sheets y en gap/self sin cruce. Cada
+   * pieza lleva `cuts`; el padre lleva `cuts` para el header. El break
+   * flexible NO corta piezas (va con badge propio en la ventana).
    */
   pieces?: Array<{ from: string; to: string; minutes: number; cuts?: PauseCutReason[] }>
   /** Motivos de las pausas que cortaron el self (para el header). */
@@ -113,10 +130,15 @@ type RowStamp = {
 /**
  * Ventanas de bache desde las rows ya cargadas — delega al splitter canónico
  * (`gapBetweenRows` → `splitGapByWindows`, fin→inicio, lote, almuerzo con
- * gracia + breaks, reuniones como input aditivo) con AGRUPACIÓN POR DÍA: la
- * jornada termina a las 18:00 y el gap entre la última tarea de un día y la
- * primera del siguiente NUNCA es un bache. Piso canónico `thresholdSeconds`
- * 10 min (el umbral por tarea solo aplica si es mayor).
+ * gracia, reuniones como input aditivo; lunch-only desde la regla flexible
+ * 2026-09-16) con AGRUPACIÓN POR DÍA: la jornada termina a las 18:00 y el gap
+ * entre la última tarea de un día y la primera del siguiente NUNCA es un
+ * bache. Piso canónico `thresholdSeconds` 10 min (el umbral por tarea solo
+ * aplica si es mayor).
+ *
+ * Detección CRUDA (sin permitido flexible): el break flexible se finaliza en
+ * `getBacheWindowsCore` vía `applyFlexBreaks` (fuente única, la misma que
+ * `aggregateBachesOverview`), donde hay segundos exactos + total que netear.
  */
 export function computeBacheWindows(
   rows: Array<{ start: string; end: string | null }>,
@@ -164,6 +186,8 @@ export function computeBacheWindows(
         from: prev.timestampEnd.slice(11, 16),
         to: to.slice(11, 16),
         minutes: Math.round(seconds / 60),
+        // Crudo: el permitido flexible lo finaliza `getBacheWindowsCore`.
+        autoBreak: false,
       })
     }
   }
@@ -172,8 +196,52 @@ export function computeBacheWindows(
 }
 
 /**
+ * Finaliza el permitido flexible sobre las ventanas del diálogo reutilizando
+ * la fuente única (`applyFlexBreaks`, la misma que `aggregateBachesOverview`
+ * — decisión 2026-09-16: PM y supervisores ven los mismos netos).
+ *
+ * Adaptación mínima: cada ventana viaja a ítem temporal con segundos EXACTOS
+ * (los `minutes` del diálogo van redondeados y el capeo a la ventana perdería
+ * precisión) y se aplica en orden cronológico ASC (el agregado consume en ese
+ * orden; el diálogo ordena DESC solo para mostrar, los objetos son los mismos
+ * y la marca persiste). Vuelca `autoBreak`/`autoBreakSeconds` a las ventanas
+ * y devuelve el total automático para netear el total. Las justificaciones no
+ * se tocan (siguen su vía propia, como en el agregado).
+ */
+function applyFlexBreakToWindows(
+  windows: JustifiedBacheWindow[],
+  exactSeconds: readonly number[],
+): number {
+  const items: BacheItem[] = windows.map((window, index) => ({
+    date: window.date,
+    from: window.from,
+    to: window.to,
+    seconds: exactSeconds[index] ?? Math.round(window.minutes * 60),
+    justified: false,
+    justificationMotive: null,
+    autoBreak: false,
+  }))
+  applyFlexBreaks(
+    [...items].sort((a, b) => (a.date === b.date ? a.from.localeCompare(b.from) : a.date.localeCompare(b.date))),
+  )
+  let autoTotal = 0
+  items.forEach((item, index) => {
+    const window = windows[index]
+    if (!window) return
+    window.autoBreak = item.autoBreak
+    if (item.autoBreakSeconds !== undefined) {
+      window.autoBreakSeconds = item.autoBreakSeconds
+      autoTotal += item.autoBreakSeconds
+    }
+  })
+  return autoTotal
+}
+
+/**
  * Ventanas Supabase de una persona en una iniciativa: delega al builder
- * canónico (`buildNetGaps` + piso `thresholdSeconds` 10 min, raw preservado).
+ * canónico (`buildNetGaps` + piso `thresholdSeconds` 10 min, raw preservado)
+ * y finaliza el permitido flexible vía `applyFlexBreaks` (fuente única:
+ * mismos netos que `aggregateBachesOverview` para los mismos gaps).
  * No toca planillas ni busy-index de sheets. Persona vía `preloadRpcMatches`
  * compartido (rpc_username → email → manual). PM siempre read-only
  * (canJustify=false para rol no-supervisor; el supervisor conserva su gate).
@@ -207,6 +275,9 @@ async function getSupabaseBacheWindows(
 
   const windows: JustifiedBacheWindow[] = []
   let totalSeconds = 0
+  // Segundos exactos por ventana (paralelo a `windows`): el permitido flexible
+  // se calcula con la misma precisión que el agregado (ver adapter abajo).
+  const exactSeconds: number[] = []
   for (const [artDay, rows] of byDay) {
     if (artDay < desde || artDay > hasta) continue
     const intervals = rows
@@ -230,6 +301,8 @@ async function getSupabaseBacheWindows(
         voidedJustifications: [],
         canJustify: false,
         canVoid: false,
+        // El permitido flexible se finaliza abajo (fuente única).
+        autoBreak: false,
         // Origen visible (self = en-tarea, gap = entre-tareas): viaja hasta
         // la UI para el badge; las piezas heredan la etiqueta del padre.
         kind: gap.kind,
@@ -243,8 +316,8 @@ async function getSupabaseBacheWindows(
               crossSource: gap.transition.crossSource,
             }
           : null),
-        // Cortes UI (una sola ventana contada): self que cruza lunch/breaks
-        // (+ motivos para el header "corta en break …" vs "corta en almuerzo").
+        // Cortes UI (una sola ventana contada): self que cruza el almuerzo
+        // (+ motivos para el header "corta en almuerzo").
         ...(gap.kind === "self" && gap.pieces && gap.pieces.length > 1
           ? {
               pieces: gap.pieces.map((p) => ({
@@ -257,10 +330,14 @@ async function getSupabaseBacheWindows(
             }
           : null),
       })
+      exactSeconds.push(gap.seconds)
       totalSeconds += gap.seconds
     }
   }
   windows.sort((a, b) => b.date.localeCompare(a.date) || b.from.localeCompare(a.from))
+  // Break flexible: mismo permitido que el overview para los mismos gaps
+  // (decisión 2026-09-16). El total queda neto de automáticos.
+  totalSeconds -= applyFlexBreakToWindows(windows, exactSeconds)
 
   if (windows.length > 0) {
     const [active, voided] = await Promise.all([
@@ -369,6 +446,9 @@ export async function getBacheWindowsCore(
 
   const windows: JustifiedBacheWindow[] = []
   let totalSeconds = 0
+  // Segundos exactos por ventana (paralelo a `windows`): misma precisión que
+  // el agregado para el permitido flexible (ver adapter).
+  const exactSeconds: number[] = []
   const byDate = gapDetails.get(memberId)
   if (byDate) {
     for (const [date, details] of byDate) {
@@ -382,12 +462,18 @@ export async function getBacheWindowsCore(
           voidedJustifications: [],
           canJustify: false,
           canVoid: false,
+          // El permitido flexible se finaliza abajo (fuente única).
+          autoBreak: false,
         })
+        exactSeconds.push(gap.seconds)
         totalSeconds += gap.seconds
       }
     }
   }
   windows.sort((a, b) => b.date.localeCompare(a.date) || b.from.localeCompare(a.from))
+  // Break flexible: mismo permitido que el overview para los mismos gaps
+  // (decisión 2026-09-16). El total queda neto de automáticos.
+  totalSeconds -= applyFlexBreakToWindows(windows, exactSeconds)
 
   // Justificaciones activas del (task, member) en el rango — UNA query, match
   // en memoria por la tupla (fecha, desde, hasta). Las ancladas se pintan

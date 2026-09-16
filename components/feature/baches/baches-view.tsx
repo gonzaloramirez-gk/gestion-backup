@@ -127,6 +127,7 @@ export function BachesView({
   const personCount = groups.reduce((sum, group) => sum + group.persons.length, 0);
   const bacheCount = groups.reduce((sum, group) => sum + group.netCount, 0);
   const justifiedCount = groups.reduce((sum, group) => sum + group.justifiedCount, 0);
+  const autoBreakCount = groups.reduce((sum, group) => sum + group.autoBreakCount, 0);
   // Tope del alcance visible (supervisor = su célula, PM = todas): la barra
   // de cada persona es proporcional a este máximo neto, el peor siempre al 100 %.
   const scopeMax = groups.reduce(
@@ -341,8 +342,8 @@ export function BachesView({
                 <EmptyTitle>Sin baches en el rango</EmptyTitle>
               </EmptyHeader>
               <EmptyContent>
-                <EmptyDescription title="Tarea neta ≥10 min o espera neta ≥10 min · almuerzo 12:55–14:05 y breaks 11:00–11:15/16:00–16:15 excluidos">
-                  Sin baches ≥10′ del {formatShortDate(desde)} al {formatShortDate(hasta)} · sin almuerzo/breaks
+                <EmptyDescription title="Tarea neta ≥10 min o espera neta ≥10 min · almuerzo 12:55–14:05 excluido · break flexible: primeros 15 min por franja (11:00–13:00 / 16:00–17:00) no cuentan">
+                  Sin baches ≥10′ del {formatShortDate(desde)} al {formatShortDate(hasta)} · sin almuerzo
                 </EmptyDescription>
               </EmptyContent>
             </Empty>
@@ -361,6 +362,12 @@ export function BachesView({
               <span className="text-blue-600 dark:text-blue-400">
                 {" "}
                 · {justifiedCount} {justifiedCount === 1 ? "justificado" : "justificados"}
+              </span>
+            ) : null}
+            {autoBreakCount > 0 ? (
+              <span className="text-emerald-600 dark:text-emerald-400">
+                {" "}
+                · {autoBreakCount} {autoBreakCount === 1 ? "break automático" : "breaks automáticos"}
               </span>
             ) : null}
           </p>
@@ -388,6 +395,13 @@ export function BachesView({
                         {group.justifiedCount === 1 ? "justificado" : "justificados"}
                       </span>
                     ) : null}
+                    {group.autoBreakCount > 0 ? (
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        {" "}
+                        · {group.autoBreakCount}{" "}
+                        {group.autoBreakCount === 1 ? "break automático" : "breaks automáticos"}
+                      </span>
+                    ) : null}
                   </p>
                 </div>
               ) : null}
@@ -412,6 +426,13 @@ export function BachesView({
                               {" "}
                               · {person.justifiedCount}{" "}
                               {person.justifiedCount === 1 ? "justificado" : "justificados"}
+                            </span>
+                          ) : null}
+                          {person.autoBreakCount > 0 ? (
+                            <span className="text-emerald-600 dark:text-emerald-400">
+                              {" "}
+                              · {person.autoBreakCount}{" "}
+                              {person.autoBreakCount === 1 ? "break automático" : "breaks automáticos"}
                             </span>
                           ) : null}
                         </p>
@@ -450,6 +471,12 @@ export function BachesView({
                                   {task.justifiedCount === 1 ? "justificado" : "justificados"}
                                 </span>
                               ) : null}
+                              {task.autoBreakCount > 0 ? (
+                                <span className="ml-2 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                                  {task.autoBreakCount}{" "}
+                                  {task.autoBreakCount === 1 ? "break automático" : "breaks automáticos"}
+                                </span>
+                              ) : null}
                             </span>
                             <span className={cn(NUM_COL, "shrink-0 text-sm text-muted-foreground")}>
                               <span className="font-semibold text-foreground">
@@ -465,12 +492,15 @@ export function BachesView({
                               HH:MM–HH:MM sin repetir la fecha. */}
                           <div>
                             {groupBachesByDay(task.baches).map((day, dayIndex) => {
-                              // Subtotal neto del día: lo justificado descuenta
-                              // pero la fila sigue visible como registro.
+                              // Subtotal neto del día: lo justificado y el
+                              // break automático descuentan pero la fila sigue
+                              // visible como registro.
                               // Minutes-aware (igual que el agregado y el PM
                               // clampado): cada ventana aporta
-                              // min(seconds, justifiedSeconds), no la ventana
-                              // completa por boolean.
+                              // min(seconds, justifiedSeconds / autoBreakSeconds),
+                              // no la ventana completa por boolean. El conteo
+                              // excluye SOLO los 100 % cubiertos (los parciales
+                              // del break cuentan porque sigue habiendo bache).
                               const dayJustifiedSeconds = day.baches.reduce(
                                 (sum, bache) =>
                                   sum +
@@ -480,10 +510,28 @@ export function BachesView({
                                   ),
                                 0,
                               );
+                              const dayAutoBreakSeconds = day.baches.reduce(
+                                (sum, bache) =>
+                                  sum +
+                                  Math.min(
+                                    bache.seconds,
+                                    bache.autoBreak ? (bache.autoBreakSeconds ?? bache.seconds) : 0,
+                                  ),
+                                0,
+                              );
                               const dayJustifiedCount = day.baches.reduce(
                                 (sum, bache) => sum + (bache.justified ? 1 : 0),
                                 0,
                               );
+                              const dayAutoBreakCount = day.baches.reduce(
+                                (sum, bache) => sum + (bache.autoBreak ? 1 : 0),
+                                0,
+                              );
+                              const dayPendingCount = day.baches.filter(
+                                (bache) =>
+                                  !bache.justified &&
+                                  !(bache.autoBreak && (bache.autoBreakSeconds ?? 0) >= bache.seconds),
+                              ).length;
                               return (
                               <div
                                 key={day.date}
@@ -492,8 +540,8 @@ export function BachesView({
                                 <div className="flex items-baseline justify-between gap-3 py-1.5">
                                   <p className="min-w-0 truncate text-sm text-muted-foreground">
                                     <span className="font-medium text-foreground">{formatShortDate(day.date)}</span>{" "}
-                                    · {day.bacheCount - dayJustifiedCount}{" "}
-                                    {(day.bacheCount - dayJustifiedCount) === 1 ? "bache pendiente" : "baches pendientes"}
+                                    · {dayPendingCount}{" "}
+                                    {dayPendingCount === 1 ? "bache pendiente" : "baches pendientes"}
                                     {dayJustifiedCount > 0 ? (
                                       <span className="text-blue-600 dark:text-blue-400">
                                         {" "}
@@ -501,9 +549,16 @@ export function BachesView({
                                         {dayJustifiedCount === 1 ? "justificado" : "justificados"}
                                       </span>
                                     ) : null}
+                                    {dayAutoBreakCount > 0 ? (
+                                      <span className="text-emerald-600 dark:text-emerald-400">
+                                        {" "}
+                                        · {dayAutoBreakCount}{" "}
+                                        {dayAutoBreakCount === 1 ? "break automático" : "breaks automáticos"}
+                                      </span>
+                                    ) : null}
                                   </p>
                                   <p className={cn(NUM_COL, NUM_INSET, "shrink-0 text-sm font-medium text-foreground")}>
-                                    {formatDuration(day.totalSeconds - dayJustifiedSeconds)}
+                                    {formatDuration(Math.max(0, day.totalSeconds - dayJustifiedSeconds - dayAutoBreakSeconds))}
                                   </p>
                                 </div>
                                 <ul className="divide-y divide-foreground/5">
@@ -523,9 +578,17 @@ export function BachesView({
                                             Justificado
                                           </span>
                                         ) : null}
+                                        {bache.autoBreak ? (
+                                          <span
+                                            title={`Break automático: ${formatDuration(bache.autoBreakSeconds ?? 0)} no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
+                                            className="ml-2 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
+                                          >
+                                            Break automático · {formatDuration(bache.autoBreakSeconds ?? 0)}
+                                          </span>
+                                        ) : null}
                                         {bache.kind === "self" ? (
                                           <span
-                                            title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo/breaks)"
+                                            title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo)"
                                             className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                                           >
                                             En tarea
@@ -557,7 +620,7 @@ export function BachesView({
                                         ) : null}
                                         {bache.pieces && bache.pieces.length > 1 ? (
                                           <span
-                                            title="El bache cruza el almuerzo o un break: se cuenta neto por tramos, nunca continuo"
+                                            title="El bache cruza el almuerzo: se cuenta neto por tramos, nunca continuo"
                                             className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                                           >
                                             {pauseCutHeaderLabel(bache.cuts ?? bache.pieces[0]?.cuts ?? [])}

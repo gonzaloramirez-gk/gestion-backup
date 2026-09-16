@@ -1,17 +1,21 @@
 /**
- * Fix wall-vs-net en justificaciones (2026-09-14).
+ * Fix wall-vs-net en justificaciones (2026-09-14, lunch-only desde la regla
+ * flexible 2026-09-16).
  *
- * Caso prod (repro read-only en copia temp, sin re-query a prod): fila
- * gap_justifications 6f20a902 (M6/Juana/2026-09-14 11:02→11:44, minutes=41
- * wall, active) vs ventana neta 1757s = 29' tras break 11:00–11:15. La card
- * hacía splitJustified(total 61, SUM 41) => 41+20; el detalle mostraba nets
- * por ventana 29+32 = 61. Dual accounting wall-vs-net.
+ * Caso adaptado (la ex-ventana de break ya no resta): dos ventanas netas
+ * 14:35→15:07 (32', sin pausa) + 13:00→14:30 (90' wall − 65' de almuerzo
+ * 13:00–14:05 = 25' netos). La primera ventana del diálogo (13:00→14:30)
+ * arranca justo en el borde de la franja flexible de la mañana (13:00, el
+ * borde no cuenta) así que NO consume permitido: el suite sigue midiendo
+ * wall-vs-net puro, sin interferencia del break automático. Una
+ * justificación stale wall 41' sobre la segunda ventana se clampeaba a su
+ * neto, igual que antes con el break.
  *
- * Este suite fija la corrección con la MISMA forma prod:
- * - total persistido 3673s = 1757 + 1916 (61' redondeados),
- * - justificación stale wall 41' sobre la ventana 11:02→11:44,
- * - card clampeada por ventana => 29+32 == detalle.
- * Más el clamp en escritura (create-time): wall 41 => se registra 29.
+ * Este suite fija la corrección con la MISMA forma:
+ * - total 3420s = 1920 + 1500 (57' redondeados),
+ * - justificación stale wall 41' sobre la ventana 13:00→14:30,
+ * - card clampeada por ventana => 25+32 == detalle.
+ * Más el clamp en escritura (create-time): wall 41 => se registra 25.
  *
  * Offline: node:test contra BD libsql en archivo temp (tests/helpers/db).
  * Nunca toca data/tracker.db (prod).
@@ -62,8 +66,8 @@ async function insertStaleWallJustification(taskId: string, memberId: string): P
       taskId,
       memberId,
       DAY,
-      "11:02",
-      "11:44",
+      "13:00",
+      "14:30",
       41,
       "Stale wall (pre-fix)",
       "u-m6",
@@ -82,15 +86,16 @@ async function seedJuana(): Promise<{ taskId: string; memberId: string }> {
     joinedAt: "2026-01-01",
   })
   const task = await insertTask("u-m6", { title: "M6" })
-  // Dos ventanas netas: 10:25→10:57 (32', sin pausa) + 11:02→11:44 (42' wall
-  // − 13' break 11:02–11:15 = 29' netos). Tareas cortas (5') para no emitir
-  // intra (≥15'). Total neto 61'.
+  // Dos ventanas netas: 13:00→14:30 (90' wall − 65' de almuerzo 13:00–14:05 =
+  // 25' netos, sin permitido flexible: arranca en el borde 13:00) +
+  // 14:35→15:07 (32', sin pausa). Tareas cortas (5') para no emitir intra
+  // (≥15'). Total neto 57'.
   await insertSheetRows(
     task.id,
     [
-      { memberId: member.id, date: DAY, start: "10:20:00", end: "10:25:00", sortOrder: 1 },
-      { memberId: member.id, date: DAY, start: "10:57:00", end: "11:02:00", sortOrder: 2 },
-      { memberId: member.id, date: DAY, start: "11:44:00", end: "11:49:00", sortOrder: 3 },
+      { memberId: member.id, date: DAY, start: "12:55:00", end: "13:00:00", sortOrder: 1 },
+      { memberId: member.id, date: DAY, start: "14:30:00", end: "14:35:00", sortOrder: 2 },
+      { memberId: member.id, date: DAY, start: "15:07:00", end: "15:12:00", sortOrder: 3 },
     ].map((row) => ({
       memberId: row.memberId,
       date: row.date,
@@ -101,61 +106,61 @@ async function seedJuana(): Promise<{ taskId: string; memberId: string }> {
       sortOrder: row.sortOrder,
     })),
   )
-  // Total persistido prod: 3673s = 1757 + 1916 (61' redondeados).
-  await seedDailyStat(task.id, member.id, DAY, 3673)
+  // Total neto: 3420s = 1500 + 1920 (57' redondeados).
+  await seedDailyStat(task.id, member.id, DAY, 3420)
   return { taskId: task.id, memberId: member.id }
 }
 
 describe("juana wall-vs-net — card clampeada por ventana iguala al detalle", () => {
-  it("stale 41' wall sobre ventana 29' neta => card 29+32 == detalle", async () => {
+  it("stale 41' wall sobre ventana 25' neta => card 25+32 == detalle", async () => {
     const { taskId, memberId } = await seedJuana()
     await insertStaleWallJustification(taskId, memberId)
 
-    // Detalle (ventanas netas recomputadas): 29 justificados + 32 pendientes.
+    // Detalle (ventanas netas recomputadas): 25 justificados + 32 pendientes.
     const detail = await getBacheWindowsCore(taskId, memberId, DAY, DAY, null)
     assert.equal(detail.ok, true)
     if (!detail.ok) return
     assert.equal(detail.data.windows.length, 2)
-    assert.equal(detail.data.totalMinutes, 61)
+    assert.equal(detail.data.totalMinutes, 57)
     const justifiedDetail = detail.data.windows.filter((w) => w.justification !== null)
     const unjustifiedDetail = detail.data.windows.filter((w) => w.justification === null)
     assert.equal(justifiedDetail.length, 1)
     assert.equal(unjustifiedDetail.length, 1)
-    assert.equal(justifiedDetail[0].minutes, 29)
+    assert.equal(justifiedDetail[0].minutes, 25)
     assert.equal(unjustifiedDetail[0].minutes, 32)
 
-    // Card (agregado persistido 3673 + clamp por ventana): mismo 29+32.
+    // Card (agregado 3420 + clamp por ventana): mismo 25+32.
     const data = await getPmDashboard({ desde: DAY, hasta: DAY, celula: null })
     const row = data.topBaches.find((entry) => entry.taskId === taskId)
     assert.ok(row)
-    assert.equal(row?.minutes, 61)
-    assert.equal(row?.justifiedMinutes, 29)
+    assert.equal(row?.minutes, 57)
+    assert.equal(row?.justifiedMinutes, 25)
     assert.equal(row?.unjustifiedMinutes, 32)
     assert.equal(data.kpis.bachesMinutos, 32)
     const insight = data.gapInsights.find((entry) => entry.taskId === taskId)
     assert.equal(insight?.totalMinutes, 32)
-    assert.equal(insight?.leaders[0]?.justifiedMinutes, 29)
+    assert.equal(insight?.leaders[0]?.justifiedMinutes, 25)
     assert.equal(insight?.leaders[0]?.unjustifiedMinutes, 32)
   })
 
-  it("buildGapDetails puro da los mismos nets (29 + 32)", async () => {
+  it("buildGapDetails puro da los mismos nets (25 + 32)", async () => {
     const details = buildGapDetails(
       [
-        { memberId: "m-juana", date: DAY, timestampStart: `${DAY} 10:20:00`, timestampEnd: `${DAY} 10:25:00` },
-        { memberId: "m-juana", date: DAY, timestampStart: `${DAY} 10:57:00`, timestampEnd: `${DAY} 11:02:00` },
-        { memberId: "m-juana", date: DAY, timestampStart: `${DAY} 11:44:00`, timestampEnd: `${DAY} 11:49:00` },
+        { memberId: "m-juana", date: DAY, timestampStart: `${DAY} 12:55:00`, timestampEnd: `${DAY} 13:00:00` },
+        { memberId: "m-juana", date: DAY, timestampStart: `${DAY} 14:30:00`, timestampEnd: `${DAY} 14:35:00` },
+        { memberId: "m-juana", date: DAY, timestampStart: `${DAY} 15:07:00`, timestampEnd: `${DAY} 15:12:00` },
       ] as never,
       600,
     )
     const gaps = details.get("m-juana")?.get(DAY) ?? []
     assert.equal(gaps.length, 2)
     const minutes = gaps.map((g) => Math.round(g.seconds / 60)).sort((a, b) => a - b)
-    assert.deepEqual(minutes, [29, 32])
+    assert.deepEqual(minutes, [25, 32])
   })
 })
 
 describe("create-time — se registra el neto, no el wall", () => {
-  it("wall 41' sobre 11:02→11:44 se registra como 29'", async () => {
+  it("wall 41' sobre 13:00→14:30 se registra como 25'", async () => {
     await seedUser("u-m6", "sup-m6", "M6")
     const member = await insertMember("u-m6", {
       name: "Juana",
@@ -169,13 +174,13 @@ describe("create-time — se registra el neto, no el wall", () => {
       taskId: task.id,
       memberId: member.id,
       gapDate: DAY,
-      windowFrom: "11:02",
-      windowTo: "11:44",
+      windowFrom: "13:00",
+      windowTo: "14:30",
       minutes: 41,
       motive: "Wall que debe clamparse",
       authorUserId: "u-m6",
     })
-    assert.equal(created.minutes, 29)
+    assert.equal(created.minutes, 25)
   })
 
   it("ventana sin pausa pasa intacta (10:14→10:30 = 16')", async () => {

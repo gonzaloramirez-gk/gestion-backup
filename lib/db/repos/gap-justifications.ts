@@ -133,13 +133,13 @@ export async function createJustification(input: CreateJustificationInput): Prom
   if (!Number.isInteger(input.minutes) || input.minutes <= 0) {
     throw new Error("Minutos inválidos.")
   }
-  // FIX wall-vs-net (2026-09-14): se registra el NETO de la ventana
-  // (round(net/60), sin almuerzo/breaks), nunca el wall. Filas viejas con
-  // wall (Juana 11:02→11:44 = 41' wall vs 29' net) se clampean en lectura
+  // FIX wall-vs-net (2026-09-14, lunch-only desde la regla flexible
+  // 2026-09-16): se registra el NETO de la ventana (round(net/60), sin
+  // almuerzo), nunca el wall. Filas viejas con wall se clampean en lectura
   // (dashboard); acá se clampean en escritura para no crear más deuda.
   const netMinutes = netMinutesOfWindowHM(input.windowFrom, input.windowTo)
   if (netMinutes <= 0) {
-    throw new Error("La ventana neta es 0' (almuerzo/breaks excluidos) — no se puede justificar.")
+    throw new Error("La ventana neta es 0' (almuerzo excluido) — no se puede justificar.")
   }
   // Clamp silencioso con hint en UI ("la ventana neta es 29', se registra
   // 29"): el cliente autofillea el neto, esto cubre APIs viejas/manuales.

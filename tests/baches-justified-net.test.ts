@@ -138,6 +138,7 @@ describe("justified sheets bache — active discounts the net, record stays list
         justified: true,
         justificationMotive: "Unscheduled 1:1",
         justifiedSeconds: 25 * 60,
+        autoBreak: false,
       },
     ])
   })
@@ -279,6 +280,7 @@ describe("justified Supabase bache — person-anchored match discounts the net",
         justificationMotive: "Platform rework",
         kind: "gap",
         justifiedSeconds: 15 * 60,
+        autoBreak: false,
       },
       {
         date: TUESDAY,
@@ -288,6 +290,7 @@ describe("justified Supabase bache — person-anchored match discounts the net",
         justified: false,
         justificationMotive: null,
         kind: "self",
+        autoBreak: false,
       },
     ])
   })

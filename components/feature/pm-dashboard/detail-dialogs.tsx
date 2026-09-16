@@ -315,9 +315,9 @@ export function BachePersonDialog({
             Baches · {personName} · {initiativeTitle}
           </DialogTitle>
           <DialogDescription
-            title={`Entre un inicio y el siguiente ≥${thresholdMinutes ?? "…"} min o dentro de una misma tarea ≥${INTRA_TASK_BACHE_MIN_SECONDS / 60} min · almuerzo 12:55–14:05 y breaks 11:00–11:15/16:00–16:15 excluidos`}
+            title={`Entre un inicio y el siguiente ≥${thresholdMinutes ?? "…"} min o dentro de una misma tarea ≥${INTRA_TASK_BACHE_MIN_SECONDS / 60} min · almuerzo 12:55–14:05 excluido`}
           >
-            Tarea ≥10′ o espera ≥10′ · sin almuerzo/breaks
+            Tarea ≥10′ o espera ≥10′ · sin almuerzo
           </DialogDescription>
         </DialogHeader>
 
@@ -351,7 +351,7 @@ export function BachePersonDialog({
                             {window.from} → {window.to}
                             {window.kind === "self" ? (
                               <span
-                                title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo/breaks)"
+                                title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo)"
                                 className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                               >
                                 En tarea
@@ -362,6 +362,14 @@ export function BachePersonDialog({
                                 className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                               >
                                 Entre tareas
+                              </span>
+                            ) : null}
+                            {window.autoBreak ? (
+                              <span
+                                title={`Break automático: ${Math.round((window.autoBreakSeconds ?? 0) / 60)}′ no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
+                                className="ml-2 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
+                              >
+                                Break automático · {Math.round((window.autoBreakSeconds ?? 0) / 60)}′
                               </span>
                             ) : null}
                             {window.fromInitiative || window.toInitiative ? (
@@ -383,7 +391,7 @@ export function BachePersonDialog({
                             ) : null}
                             {window.pieces && window.pieces.length > 1 ? (
                               <span
-                                title="El bache cruza el almuerzo o un break: se cuenta neto por tramos, nunca continuo"
+                                title="El bache cruza el almuerzo: se cuenta neto por tramos, nunca continuo"
                                 className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                               >
                                 {pauseCutHeaderLabel(window.cuts ?? window.pieces?.[0]?.cuts ?? [])}
@@ -463,7 +471,7 @@ export function BachePersonDialog({
                               {window.from} → {window.to}
                               {window.kind === "self" ? (
                                 <span
-                                  title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo/breaks)"
+                                  title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo)"
                                   className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                                 >
                                   En tarea
@@ -474,6 +482,14 @@ export function BachePersonDialog({
                                   className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                                 >
                                   Entre tareas
+                                </span>
+                              ) : null}
+                              {window.autoBreak ? (
+                                <span
+                                  title={`Break automático: ${Math.round((window.autoBreakSeconds ?? 0) / 60)}′ no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
+                                  className="ml-2 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
+                                >
+                                  Break automático · {Math.round((window.autoBreakSeconds ?? 0) / 60)}′
                                 </span>
                               ) : null}
                               {window.fromInitiative || window.toInitiative ? (
@@ -495,7 +511,7 @@ export function BachePersonDialog({
                               ) : null}
                               {window.pieces && window.pieces.length > 1 ? (
                                 <span
-                                  title="El bache cruza el almuerzo o un break: se cuenta neto por tramos, nunca continuo"
+                                  title="El bache cruza el almuerzo: se cuenta neto por tramos, nunca continuo"
                                   className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                                 >
                                   {pauseCutHeaderLabel(window.cuts ?? window.pieces?.[0]?.cuts ?? [])}
@@ -548,7 +564,7 @@ export function BachePersonDialog({
                             <p className="text-[11px] tabular-nums text-muted-foreground">
                               {(() => {
                                 const net = netMinutesOfWindowHM(window.from, window.to)
-                                return `La ventana neta es ${net}′ (sin almuerzo/breaks) — se registra ${net}′.`
+                                return `La ventana neta es ${net}′ (sin almuerzo) — se registra ${net}′.`
                               })()}
                             </p>
                             <div className="grid gap-1.5">

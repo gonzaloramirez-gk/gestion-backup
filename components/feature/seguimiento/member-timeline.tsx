@@ -7,9 +7,10 @@
  * esperas) con tooltip flotante y cards cronológicas por bache. El almuerzo
  * (ventana 12:55–14:05 ART) se pinta en GRIS (muted) con tooltip/título
  * "Almuerzo (no cuenta como bache)" — no es bache, no suma a los totales.
- * Los huecos cubiertos por un cambio de iniciativa (coveredBySwitch,
- * cualquier fuente) se pintan en GRIS neutro con badge/tooltip "Cambio de
- * iniciativa" (+ nombres A→B cuando el builder los trae).
+ * Los huecos cubiertos por un cambio de iniciativa (coveredBySwitch de la
+ * unificada, o coveredByInitiative = trabajo en OTRA iniciativa) se pintan en
+ * GRIS neutro con badge/tooltip "Cambio de iniciativa" (+ nombres A→B cuando el
+ * builder los trae). NUNCA rojo: la persona no estaba inactiva.
  *
  * Decisión tarea-y-espera 2026-09-14: una tarea con net >=10 min NO es verde
  * (es bache ámbar/rojo por severidad de su net, vía gaps kind=self del
@@ -88,13 +89,16 @@ const JUSTIFIED_GAP_META = {
 
 /**
  * Pintado puro de un gap (testeable sin React): justificado → azul;
- * cubierto → gris; si no, severidad (ámbar/rojo/muted). Misma decisión en
- * barra y cards, en compact y full.
+ * cubierto por cambio de iniciativa (switch de la unificada o trabajo en OTRA
+ * iniciativa) → gris; si no, severidad (ámbar/rojo/muted). Misma decisión en
+ * barra y cards, en compact y full. El orden de precedencia no cambia: el
+ * justificado sigue pisando todo.
  */
 export function timelineGapPaint(gap: {
   severity: DayTimelineSeverity
   coveredBySwitch?: boolean | null
   justified?: boolean | null
+  coveredByInitiative?: readonly string[] | null
 }): { label: string; bg: string; text: string; bar: string; border: string } {
   if (gap.justified === true) {
     return {
@@ -105,7 +109,7 @@ export function timelineGapPaint(gap: {
       border: JUSTIFIED_GAP_META.border,
     }
   }
-  if (gap.coveredBySwitch === true) {
+  if (gap.coveredBySwitch === true || (gap.coveredByInitiative?.length ?? 0) > 0) {
     return {
       label: SWITCH_GAP_META.label,
       bg: SWITCH_GAP_META.bg,
@@ -119,44 +123,65 @@ export function timelineGapPaint(gap: {
 }
 
 /**
- * Split pendiente/justificado de una timeline (totales intactos: la suma
- * sigue siendo gapSeconds; el header muestra el split donde aplica).
+ * Split pendiente/justificado/cubierto de una timeline. `gapSeconds` sigue
+ * siendo la suma de los gaps VISIBLES (los cubiertos por otra iniciativa no
+ * son inactividad: van a `coveredSeconds`, igual que en `totals`). Con
+ * timelines sin cobertura externa los números son los de siempre.
  */
 export function timelineGapSplit(timeline: DayTimeline): {
   gapSeconds: number
   pendingSeconds: number
   justifiedSeconds: number
   justifiedCount: number
+  coveredSeconds: number
+  coveredCount: number
 } {
   let justifiedSeconds = 0
   let justifiedCount = 0
+  let coveredSeconds = 0
+  let coveredCount = 0
   for (const gap of timeline.gaps) {
     if (gap.justified === true) {
       justifiedSeconds += gap.seconds
       justifiedCount += 1
     }
+    if ((gap.coveredByInitiative?.length ?? 0) > 0) {
+      coveredSeconds += gap.seconds
+      coveredCount += 1
+    }
   }
-  const gapSeconds = timeline.gaps.reduce((sum, gap) => sum + gap.seconds, 0)
+  // Los cubiertos por otra iniciativa NO son tiempo libre.
+  const gapSeconds = timeline.gaps.reduce(
+    (sum, gap) => sum + ((gap.coveredByInitiative?.length ?? 0) > 0 ? 0 : gap.seconds),
+    0,
+  )
   return {
     gapSeconds,
     pendingSeconds: Math.max(0, gapSeconds - justifiedSeconds),
     justifiedSeconds,
     justifiedCount,
+    coveredSeconds,
+    coveredCount,
   }
 }
 
 /**
- * Tooltip de un gap ("Justificado por X · fecha" cuando hay autor).
+ * Tooltip de un gap. Cambio de iniciativa por trabajo en OTRA iniciativa
+ * (2026-09-16): la persona trabajó en X, así que el tramo no es inactividad.
+ * Justificado agrega "por X · fecha" (sigue pisando el color).
  */
 export function timelineGapTooltip(
-  gap: { fromIso: string; toIso: string; seconds: number; kind?: "self" | "gap" | null; justified?: boolean | null; justifiedBy?: string | null; justifiedDate?: string | null; coveredBySwitch?: boolean | null },
+  gap: { fromIso: string; toIso: string; seconds: number; kind?: "self" | "gap" | null; justified?: boolean | null; justifiedBy?: string | null; justifiedDate?: string | null; coveredBySwitch?: boolean | null; coveredByInitiative?: readonly string[] | null },
   rotation: string | null,
   cross: string | null,
   names: string,
 ): string {
-  const base = gap.coveredBySwitch
-    ? `${rotation ?? `Cambio de iniciativa${names}`}${cross ? ` · ${cross}` : ""} · ${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)}`
-    : `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)} · ${gap.kind === "self" ? "En tarea" : "Entre tareas"}`
+  const coveredBy = gap.coveredByInitiative ?? []
+  const base = coveredBy.length > 0
+    ? `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)} · Cambio de iniciativa: trabajó en ${coveredBy.join(", ")} (no es inactividad)`
+    : gap.coveredBySwitch
+      ? `${rotation ?? `Cambio de iniciativa${names}`}${cross ? ` · ${cross}` : ""} · ${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)}`
+      : `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)} · ${gap.kind === "self" ? "En tarea" : "Entre tareas"}`
   if (gap.justified !== true) return base
   const who = gap.justifiedBy ? ` por ${gap.justifiedBy}` : ""
   const when = gap.justifiedDate ? ` · ${gap.justifiedDate}` : ""
@@ -292,7 +317,9 @@ export function MemberTimeline({
             kind: "gap",
             gapKey,
             severity: getDayTimelineSeverity(piece.seconds),
-            covered: gap.coveredBySwitch === true,
+            // Cambio de iniciativa (unificada o trabajo en OTRA iniciativa):
+            // el tramo se pinta neutro, nunca rojo.
+            covered: gap.coveredBySwitch === true || (gap.coveredByInitiative?.length ?? 0) > 0,
             justified,
           })
         }
@@ -321,7 +348,7 @@ export function MemberTimeline({
         kind: "gap",
         gapKey,
         severity: gap.severity,
-        covered: gap.coveredBySwitch === true,
+        covered: gap.coveredBySwitch === true || (gap.coveredByInitiative?.length ?? 0) > 0,
         justified: gap.justified === true,
       })
     }
@@ -402,7 +429,8 @@ export function MemberTimeline({
   }
 
   const { activePct } = timeline.totals
-  const pauseCount = timeline.gaps.length
+  // Pausas = gaps visibles: los cubiertos por otra iniciativa no son pausas.
+  const pauseCount = timeline.gaps.filter((gap) => (gap.coveredByInitiative?.length ?? 0) === 0).length
   const split = timelineGapSplit(timeline)
 
   return (
@@ -424,6 +452,12 @@ export function MemberTimeline({
             {split.justifiedCount > 0
               ? `${formatDuration(split.pendingSeconds)} pendientes · ${formatDuration(split.justifiedSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"}`
               : `${formatDuration(split.gapSeconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"}`}
+            {split.coveredCount > 0 ? (
+              <span className="text-muted-foreground">
+                {" "}
+                · {formatDuration(split.coveredSeconds)} en otra iniciativa
+              </span>
+            ) : null}
           </span>
         </div>
       </div>
@@ -548,6 +582,9 @@ export function MemberTimeline({
             <span className="inline-flex items-center gap-1">
               <span className="size-2 rounded-full bg-blue-500/60" /> Justificado
             </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="size-2 rounded-full bg-gray-500/70 dark:bg-gray-400/70" /> Cambio de iniciativa
+            </span>
           </div>
         </>
       ) : (
@@ -603,7 +640,9 @@ export function MemberTimeline({
                     Justificado{gap.justifiedBy ? ` por ${gap.justifiedBy}` : ""}{gap.justifiedDate ? ` · ${gap.justifiedDate}` : ""}
                   </span>
                 ) : null}
-                {gap.kind === "self" ? (
+                {/* Cambio de iniciativa: no va "En tarea"/"Entre tareas" (el
+                    tramo no es un bache, lo cubrió trabajo en otra iniciativa). */}
+                {covered ? null : gap.kind === "self" ? (
                   <span
                     title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo/breaks)"
                     className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
@@ -621,6 +660,14 @@ export function MemberTimeline({
                 {covered && (gap.fromInitiative || gap.toInitiative || gap.coverFromName || gap.coverToName) ? (
                   <span className={cn("text-[10px] tabular-nums", paint.text)}>
                     {gap.fromInitiative ?? gap.coverFromName ?? "?"} → {gap.toInitiative ?? gap.coverToName ?? "?"}
+                  </span>
+                ) : null}
+                {(gap.coveredByInitiative?.length ?? 0) > 0 ? (
+                  <span
+                    title={`Cambio de iniciativa: la persona trabajó en ${gap.coveredByInitiative!.join(", ")} en ese rango (no es inactividad)`}
+                    className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", paint.bg, paint.text)}
+                  >
+                    Trabajó en {gap.coveredByInitiative!.join(", ")}
                   </span>
                 ) : null}
                 {covered && gap.isRotation === true ? (

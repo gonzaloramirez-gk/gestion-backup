@@ -332,6 +332,15 @@ export type DayTimelineGap = {
   justifiedBy?: string | null
   /** Fecha de la justificación (YYYY-MM-DD, para el tooltip). */
   justifiedDate?: string | null
+  /**
+   * Iniciativas EXTERNAS que cubren este hueco (2026-09-16): la persona
+   * trabajó ahí, así que el tramo NO es inactividad — se pinta neutro (nunca
+   * rojo) con el badge del cambio de iniciativa. Nombres display deduplicados;
+   * solo se setea cuando el caller pasó `externalWork` (sin la opción queda
+   * ausente y todo es idéntico a siempre). Los gaps marcados NO suman a
+   * `totals.gapSeconds` (van a `totals.coveredGapSeconds`).
+   */
+  coveredByInitiative?: string[]
 }
 
 /** Cambio de iniciativa dentro del día de UNA persona (misma art_date). */
@@ -450,8 +459,8 @@ function artDayUtcMidnightMs(ms: number): number {
   return Date.UTC(art.getUTCFullYear(), art.getUTCMonth(), art.getUTCDate(), 3)
 }
 
-/** Segundos desde medianoche ART de un instante (para la ventana de almuerzo). */
-function msToArtDaySeconds(ms: number): number {
+/** Segundos desde medianoche ART de un instante (para ventanas en hora local). */
+export function msToArtDaySeconds(ms: number): number {
   return (ms - artDayUtcMidnightMs(ms)) / 1000
 }
 
@@ -1196,9 +1205,11 @@ export type DayTimeline = {
     gapSeconds: number
     activePct: number
     /**
-     * Suma de gaps con coveredBySwitch (solo la setea la timeline
-     * unificada). Invariante: sum(gaps.seconds) = gapSeconds +
-     * coveredGapSeconds.
+     * Suma de gaps cubiertos por otra iniciativa (cambio de iniciativa): la
+     * setea la timeline unificada (coveredBySwitch) y `buildDayTimeline`
+     * cuando recibe `externalWork` (`coveredByInitiative`). Esos segundos NO
+     * están en `gapSeconds`. Invariante: sum(gaps.seconds) = gapSeconds +
+     * coveredGapSeconds. Ausente cuando no hay tramos cubiertos.
      */
     coveredGapSeconds?: number
   }
@@ -1227,6 +1238,58 @@ export type TimelineJustifiedOptions = {
 }
 
 /**
+ * Trabajo de la MISMA persona el mismo día en OTRA iniciativa (2026-09-16):
+ * un hueco de la timeline per-iniciativa que pisa alguno de estos intervalos no
+ * es inactividad (la persona estaba trabajando en otro lado).
+ */
+export type ExternalWorkInterval = {
+  startMs: number
+  endMs: number
+  /** Nombre display de la iniciativa; null/"" = desconocida. */
+  initiativeName: string | null
+}
+
+/** Nombre por defecto cuando la iniciativa externa no tiene nombre display. */
+export const EXTERNAL_WORK_FALLBACK_LABEL = "otra iniciativa"
+
+/**
+ * Opciones de `buildDayTimeline`: las de justificado + la cobertura externa.
+ * `buildUnifiedDayTimeline` usa solo las de justificado (ya mergea todas las
+ * fuentes y cubre por switch con su propia regla).
+ */
+export type TimelineOptions = TimelineJustifiedOptions & {
+  /**
+   * Trabajo externo del día (otras iniciativas). OPCIONAL: con la opción
+   * ausente (o sin solapes) el resultado es EXACTAMENTE el de siempre — mismos
+   * gaps, mismas severidades, mismos totales.
+   */
+  externalWork?: ReadonlyArray<ExternalWorkInterval> | null
+}
+
+/**
+ * Nombres display de las iniciativas externas que pisan [fromMs, toMs].
+ * Overlap estricto de interiores (misma semántica que `isCoveredByWindows`:
+ * tocarse en el borde NO cubre) y SIN prorrateo: cualquier solape marca el
+ * hueco entero. Deduplica por nombre preservando el orden de aparición.
+ *
+ * FUENTE ÚNICA de la cobertura externa para las timelines y el drill-down
+ * (no duplicar esta regla).
+ */
+export function externalCoverNames(
+  fromMs: number,
+  toMs: number,
+  externalWork: ReadonlyArray<ExternalWorkInterval>,
+): string[] {
+  const names: string[] = []
+  for (const work of externalWork) {
+    if (!(work.startMs < toMs && work.endMs > fromMs)) continue
+    const label = work.initiativeName?.trim() ? work.initiativeName : EXTERNAL_WORK_FALLBACK_LABEL
+    if (!names.includes(label)) names.push(label)
+  }
+  return names
+}
+
+/**
  * Construye la timeline del día de UN miembro desde sus entregas crudas: por
  * task gana el intento mayor (dedupeDeliveries), inicio = submitted_at −
  * duration (aritmética en ms, nunca strings) y baches canónicos tarea-y-espera
@@ -1237,8 +1300,14 @@ export type TimelineJustifiedOptions = {
  * baches) y el resto queda como gap efectivo o self-bache. Trabajo =
  * NO-idle y NO-self (el verde es solo sub-threshold; los self se pintan
  * ámbar/rojo por severidad del net).
+ *
+ * Cobertura externa (2026-09-16, decisión del usuario): con `externalWork`
+ * (trabajo de la MISMA persona en OTRAS iniciativas ese día) los gaps que
+ * pisan trabajo externo se marcan (`coveredByInitiative`) y NO suman a
+ * `totals.gapSeconds` — van a `totals.coveredGapSeconds`. Sin la opción el
+ * resultado es EXACTAMENTE el de siempre.
  */
-export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: TimelineJustifiedOptions): DayTimeline {
+export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: TimelineOptions): DayTimeline {
   const empty: DayTimeline = {
     intervals: [],
     gaps: [],
@@ -1314,6 +1383,12 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
         ? justifiedGapViewKey(opts.date, artMsToHHMM(g.fromMs), artMsToHHMM(g.toMs))
         : null
     const meta = viewKey ? opts?.justifiedMeta?.get(viewKey) ?? null : null
+    // Cobertura externa (OPT-IN): nombres de las otras iniciativas que pisan el
+    // hueco. Sin `externalWork` (o sin solape) queda undefined y todo igual.
+    const coveredByInitiative =
+      opts?.externalWork && opts.externalWork.length > 0
+        ? externalCoverNames(g.fromMs, g.toMs, opts.externalWork)
+        : []
     return {
     fromIso: new Date(g.fromMs).toISOString(),
     toIso: new Date(g.toMs).toISOString(),
@@ -1363,6 +1438,9 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
           justifiedDate: opts?.date ?? null,
         }
       : null),
+    // Cambio de iniciativa (2026-09-16): la persona trabajó en otra iniciativa
+    // en ese rango — el render lo pinta neutro y NO cuenta como inactividad.
+    ...(coveredByInitiative.length > 0 ? { coveredByInitiative } : null),
     }
   })
   const lunchWindows: DayTimelineLunchWindow[] = net.lunchWindows.map((w) => ({
@@ -1394,7 +1472,15 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
     if (intervals[i]?.isIdle === true || intervals[i]?.isBache === true) continue
     workSeconds += item.row.duration_seconds
   }
-  const gapSeconds = gaps.reduce((sum, gap) => sum + gap.seconds, 0)
+  // Cambio de iniciativa (2026-09-16): los gaps cubiertos por trabajo en OTRA
+  // iniciativa no son inactividad — salen de gapSeconds y se reportan aparte
+  // (mismo bucket que la timeline unificada). Sin cobertura externa es 0 y el
+  // shape de `totals` no cambia.
+  const coveredGapSeconds = gaps.reduce(
+    (sum, gap) => sum + ((gap.coveredByInitiative?.length ?? 0) > 0 ? gap.seconds : 0),
+    0,
+  )
+  const gapSeconds = gaps.reduce((sum, gap) => sum + gap.seconds, 0) - coveredGapSeconds
   const total = workSeconds + gapSeconds
 
   return {
@@ -1403,7 +1489,12 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
     lunchWindows,
     breakWindows,
     coverage: { startIso: new Date(minStart).toISOString(), endIso: new Date(maxEnd).toISOString() },
-    totals: { workSeconds, gapSeconds, activePct: total === 0 ? 100 : Math.round((workSeconds / total) * 100) },
+    totals: {
+      workSeconds,
+      gapSeconds,
+      activePct: total === 0 ? 100 : Math.round((workSeconds / total) * 100),
+      ...(coveredGapSeconds > 0 ? { coveredGapSeconds } : null),
+    },
     switches,
   }
 }

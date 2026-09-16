@@ -24,13 +24,13 @@ import { getPersonById } from "@/lib/db/repos/people"
 import { deleteRpcPersonLink, normalizeRpcUsername, upsertRpcPersonLink } from "@/lib/db/repos/rpc-links"
 import { getUserById } from "@/lib/db/repos/users"
 import { isISODate } from "@/lib/domain/date"
-import { getMemberDayDeliveries, getMemberDayTimeline } from "@/lib/services/seguimiento"
+import { getMemberDayDeliveries, getMemberDayExternalWork, getMemberDayTimeline } from "@/lib/services/seguimiento"
 import {
   isValidSchemaId,
   syncInitiativeDeliveries,
 } from "@/lib/services/supabase-sync"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
-import type { DayTimeline } from "@/lib/domain/seguimiento"
+import type { DayTimeline, ExternalWorkInterval } from "@/lib/domain/seguimiento"
 
 export type RefreshSeguimientoResult =
   | {
@@ -210,7 +210,16 @@ export async function unlinkRpcUserAction(rpcUsername: string): Promise<RpcLinkR
 }
 
 export type MemberDeliveriesResult =
-  | { ok: true; data: InitiativeDeliveryRow[] }
+  | {
+      ok: true
+      data: InitiativeDeliveryRow[]
+      /**
+       * Trabajo de la MISMA persona/fecha en OTRAS iniciativas (drill-down
+       * 2026-09-16): las filas por tarea se rotulan con esto (cambio de
+       * iniciativa, no bache). Misma fuente que el timeline.
+       */
+      externalWork: ExternalWorkInterval[]
+    }
   | { ok: false; error: string }
 
 export async function getMemberDayDeliveriesAction(
@@ -227,8 +236,13 @@ export async function getMemberDayDeliveriesAction(
   }
   const supervisorUserId = await requireAuth()
   try {
-    const data = await getMemberDayDeliveries(supervisorUserId, artDate, normalizedSchema, memberId)
-    return { ok: true, data }
+    // Las dos lecturas en paralelo (entregas + cobertura externa): una sola
+    // query extra la cobertura, con la MISMA fuente que el timeline.
+    const [data, externalWork] = await Promise.all([
+      getMemberDayDeliveries(supervisorUserId, artDate, normalizedSchema, memberId),
+      getMemberDayExternalWork(supervisorUserId, artDate, normalizedSchema, memberId),
+    ])
+    return { ok: true, data, externalWork }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : "No se pudo cargar el detalle" }
   }

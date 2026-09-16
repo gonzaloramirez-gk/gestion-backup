@@ -1,0 +1,665 @@
+/**
+ * Cobertura unificada anti-phantoms (capas 1 y 2): si la persona trabajaba en
+ * OTRA iniciativa durante la ventana (planilla o plataforma, cualquier
+ * schema), es un cambio, no un bache. Sin la cobertura, rotar A→B→A genera un
+ * bache fantasma en A durante el trabajo en B (y viceversa): el tiempo figura
+ * como trabajo en B Y como bache en A (doble conteo).
+ *
+ * - Capa 1 (`aggregateBachesOverview`): el mapa `coverage` suma ventanas de
+ *   trabajo Supabase (todas las schemas, `taskId: "supabase:<id>"`); los
+ *   baches Supabase se chequean con la MISMA semántica exacta que planilla
+ *   (`isCoveredByWindows` + `continue`: overlap estricto de interiores, el
+ *   borde NO cubre, sin prorrateo — el gap entero se descarta). Los baches de
+ *   planilla ganan cobertura cross-source con el mismo mapa/loop.
+ * - Capa 2 (`getBacheWindowsCore` supabase): misma semántica en el
+ *   click-through (carga los intervalos de otros schemas de la persona).
+ *
+ * Patrón mixto: agregación pura sin BD + e2e contra temp-file libsql
+ * (harness de tests/baches-overview.test.ts) para el pipeline real
+ * (`buildSupabaseBaches` + diálogos).
+ */
+import assert from "node:assert/strict"
+import { createRequire } from "node:module"
+import { beforeEach, describe, it } from "node:test"
+import type { Client } from "@libsql/client"
+
+import {
+  aggregateBachesOverview,
+  type BacheCelulaGroup,
+  type BacheItem,
+  type BacheTaskEntry,
+  type SupabaseBacheEntry,
+} from "@/lib/services/baches-overview"
+import { getPmBachesOverview } from "@/lib/services/baches-overview"
+import { getBacheWindowsCore } from "@/lib/actions/pm-dashboard-core"
+import { upsertDelivery, upsertInitiative } from "@/lib/db/repos/initiatives"
+import { insertMember } from "@/lib/db/repos/members"
+import { insertTask } from "@/lib/db/repos/tasks"
+import { insertSheetRows } from "@/lib/db/repos/task-sheets"
+import { resetDb, testDb } from "./helpers/db"
+
+const DATE = "2026-08-25"
+
+type MiniRow = { memberId: string; date: string; timestampStart: string; timestampEnd: string }
+
+function bache(date: string, from: string, to: string, seconds: number): BacheItem {
+  return { date, from, to, seconds, justified: false, justificationMotive: null, autoBreak: false }
+}
+
+function cov(date: string, fromH: number, fromM: number, toH: number, toM: number): { date: string; startSec: number; endSec: number } {
+  return { date, startSec: fromH * 3600 + fromM * 60, endSec: toH * 3600 + toM * 60 }
+}
+
+function supaEntry(
+  personKey: string,
+  taskId: string,
+  baches: BacheItem[],
+  coverage: Array<{ date: string; startSec: number; endSec: number }>,
+  /** Nombre display de la iniciativa (default: el taskId). */
+  title?: string,
+): SupabaseBacheEntry {
+  return { personKey, displayName: personKey, celula: "Alfa", taskId, taskTitle: title ?? taskId, baches, coverage }
+}
+
+function pureOverview(
+  supaEntries: SupabaseBacheEntry[],
+  opts?: {
+    members?: Array<{ id: string; personId: string | null }>;
+    rowsByTask?: ReadonlyMap<string, MiniRow[]>;
+    taskIds?: string[];
+    /** Título display por taskId de planilla (default: el id). */
+    taskTitles?: Record<string, string>;
+  },
+): BacheCelulaGroup[] {
+  const members = (opts?.members ?? [{ id: "m1", personId: "p1" }]).map((m) => ({
+    id: m.id,
+    name: m.id,
+    displayName: m.id,
+    personId: m.personId,
+    celula: "Alfa",
+  }))
+  const taskIds = opts?.taskIds ?? ["t1"]
+  return aggregateBachesOverview({
+    tasks: taskIds.map((id) => ({ id, title: opts?.taskTitles?.[id] ?? id, gapThresholdSeconds: 120 })),
+    members,
+    rowsByTask: (opts?.rowsByTask ?? new Map()) as never,
+    busy: new Map(),
+    scopeCelulas: ["Alfa"],
+    supabaseBaches: supaEntries,
+  })
+}
+
+function personOf(groups: BacheCelulaGroup[], key = "p1") {
+  const person = groups.flatMap((g) => g.persons).find((p) => p.key === key)
+  assert.ok(person, `persona ${key} ausente`)
+  return person
+}
+
+function taskOf(person: { tasks: BacheTaskEntry[] }, taskId: string): BacheTaskEntry {
+  const task = person.tasks.find((entry) => entry.taskId === taskId)
+  assert.ok(task, `tarea ${taskId} ausente`)
+  return task
+}
+
+describe("capa 1 pura — hopping A→B→A no genera phantoms", () => {
+  it("gap en A durante trabajo en B se descarta; el self de B queda", () => {
+    const groups = pureOverview([
+      supaEntry("p1", "supabase:a", [bache(DATE, "09:05", "09:40", 35 * 60)], [cov(DATE, 9, 0, 9, 5), cov(DATE, 9, 40, 9, 45)]),
+      supaEntry("p1", "supabase:b", [bache(DATE, "09:15", "09:35", 20 * 60)], [cov(DATE, 9, 15, 9, 35)]),
+    ])
+    const person = personOf(groups)
+    // Solo el self de B (20 min, fuera de franjas flex): el gap de A era
+    // phantom (09:15–09:35 trabajado en B) y ahora viaja como switch visible.
+    assert.equal(person.totalSeconds, 20 * 60)
+    assert.equal(person.netSeconds, 20 * 60)
+    assert.equal(person.bacheCount, 1)
+    const taskA = taskOf(person, "supabase:a")
+    assert.equal(taskA.baches.length, 0)
+    assert.equal(taskA.autoBreakSeconds, 0)
+    assert.deepEqual(taskA.switches, [
+      { date: DATE, from: "09:05", to: "09:40", seconds: 35 * 60, coveredBy: ["supabase:b"] },
+    ])
+    assert.equal(person.switchCount, 1)
+    assert.equal(person.switchSeconds, 35 * 60)
+    const taskB = taskOf(person, "supabase:b")
+    assert.equal(taskB.switches.length, 0)
+  })
+
+  it("anulación mutua (2 schemas): ambos gaps cubiertos → cero baches, dos switches", () => {
+    const groups = pureOverview([
+      supaEntry("p1", "supabase:a", [bache(DATE, "10:00", "10:30", 30 * 60)], [cov(DATE, 10, 40, 10, 50)]),
+      supaEntry("p1", "supabase:b", [bache(DATE, "10:35", "11:00", 25 * 60)], [cov(DATE, 10, 10, 10, 20)]),
+    ])
+    // A cae por trabajo en B y B cae por trabajo en A: métricas en cero (igual
+    // que antes) y el porqué visible en switches (no en `baches[]`).
+    const person = personOf(groups)
+    assert.equal(person.totalSeconds, 0)
+    assert.equal(person.bacheCount, 0)
+    assert.equal(person.netSeconds, 0)
+    assert.equal(person.netCount, 0)
+    assert.equal(person.switchCount, 2)
+    assert.equal(person.switchSeconds, 30 * 60 + 25 * 60)
+    assert.deepEqual(taskOf(person, "supabase:a").switches.map((s) => s.coveredBy), [["supabase:b"]])
+    assert.deepEqual(taskOf(person, "supabase:b").switches.map((s) => s.coveredBy), [["supabase:a"]])
+  })
+
+  it("3 schemas: C cubre a A, B intacto", () => {
+    const groups = pureOverview([
+      supaEntry("p1", "supabase:a", [bache(DATE, "10:00", "10:30", 30 * 60)], []),
+      supaEntry("p1", "supabase:b", [bache(DATE, "14:00", "14:20", 20 * 60)], []),
+      supaEntry("p1", "supabase:c", [], [cov(DATE, 10, 10, 10, 20)]),
+    ])
+    const person = personOf(groups)
+    // Entrada sin baches igual aporta cobertura (diseño del pre-pass).
+    assert.equal(person.totalSeconds, 20 * 60)
+    assert.equal(person.bacheCount, 1)
+    const taskB = taskOf(person, "supabase:b")
+    assert.equal(taskB.baches.length, 1)
+    assert.equal(taskB.switches.length, 0)
+    assert.deepEqual(taskOf(person, "supabase:a").switches.map((s) => s.coveredBy), [["supabase:c"]])
+    // La entrada que solo aporta cobertura no se lista (sin baches ni switches).
+    assert.equal(person.tasks.some((task) => task.taskId === "supabase:c"), false)
+  })
+
+  it("ociosidad real (sin trabajo en ningún schema) sigue siendo bache", () => {
+    const groups = pureOverview([
+      supaEntry("p1", "supabase:a", [bache(DATE, "10:00", "10:30", 30 * 60)], []),
+      supaEntry("p1", "supabase:b", [], [cov(DATE, 14, 0, 14, 10)]),
+    ])
+    const person = personOf(groups)
+    assert.equal(person.totalSeconds, 30 * 60)
+    assert.equal(person.switchCount, 0)
+    const taskA = taskOf(person, "supabase:a")
+    assert.equal(taskA.baches.length, 1)
+    assert.deepEqual(taskA.switches, [])
+  })
+})
+
+describe("capa 1 pura — cross-source planilla↔Supabase", () => {
+  function sheetsRows(): ReadonlyMap<string, MiniRow[]> {
+    // Gap de planilla 09:05→09:30 (25 min).
+    return new Map([
+      ["t1", [
+        { memberId: "m1", date: DATE, timestampStart: `${DATE} 09:00:00`, timestampEnd: `${DATE} 09:05:00` },
+        { memberId: "m1", date: DATE, timestampStart: `${DATE} 09:30:00`, timestampEnd: `${DATE} 09:40:00` },
+      ]],
+    ])
+  }
+
+  it("trabajo Supabase cubre bache de planilla (el phantom desaparece)", () => {
+    const groups = pureOverview(
+      [supaEntry("p1", "supabase:s1", [], [cov(DATE, 9, 20, 9, 30)])],
+      { rowsByTask: sheetsRows() },
+    )
+    // El gap 09:05→09:30 pisa trabajo 09:20–09:30 → phantom descartado entero
+    // (sin prorrateo: los 15 min ociosos 09:05–09:20 también caen, igual que
+    // cross-task planilla) y visible como switch con el nombre de la iniciativa
+    // que lo cubrió.
+    const person = personOf(groups)
+    assert.equal(person.totalSeconds, 0)
+    assert.equal(person.netSeconds, 0)
+    const task = taskOf(person, "t1")
+    assert.equal(task.baches.length, 0)
+    assert.deepEqual(task.switches, [
+      { date: DATE, from: `${DATE} 09:05:00`, to: `${DATE} 09:30:00`, seconds: 25 * 60, coveredBy: ["supabase:s1"] },
+    ])
+  })
+
+  it("trabajo de planilla cubre bache Supabase (dirección inversa)", () => {
+    const groups = pureOverview(
+      [supaEntry("p1", "supabase:s1", [bache(DATE, "09:05", "09:20", 15 * 60)], [cov(DATE, 9, 0, 9, 5), cov(DATE, 9, 20, 9, 25)])],
+      { rowsByTask: sheetsRows() },
+    )
+    // Gap Supabase 09:05→09:20 vs trabajo planilla 09:00–09:05 (borde) y
+    // 09:30–09:40 (lejos): se conserva (el borde no cubre). Y el gap de
+    // planilla 09:05→09:30 cae por el trabajo Supabase 09:20–09:25 (la
+    // cobertura realista viaja en la entrada, como la arma buildSupabaseBaches).
+    const person = personOf(groups)
+    assert.equal(person.totalSeconds, 15 * 60)
+    const supaTask = taskOf(person, "supabase:s1")
+    assert.equal(supaTask.baches.length, 1)
+    assert.equal(supaTask.switches.length, 0)
+    assert.deepEqual(taskOf(person, "t1").switches.map((s) => s.coveredBy), [["supabase:s1"]])
+  })
+})
+
+describe("capa 1 pura — bordes y semántica espejo de planilla", () => {
+  it("tocarse justo en el borde NO cubre", () => {
+    const groups = pureOverview([
+      supaEntry("p1", "supabase:a", [bache(DATE, "10:00", "10:10", 10 * 60)], []),
+      supaEntry("p1", "supabase:b", [], [cov(DATE, 10, 10, 10, 20)]),
+    ])
+    const person = personOf(groups)
+    assert.equal(person.totalSeconds, 10 * 60)
+    assert.equal(person.switchCount, 0)
+  })
+
+  it("overlap mínimo descarta el gap ENTERO (sin prorrateo)", () => {
+    const groups = pureOverview([
+      supaEntry("p1", "supabase:a", [bache(DATE, "10:00", "10:11", 11 * 60)], []),
+      supaEntry("p1", "supabase:b", [], [cov(DATE, 10, 10, 10, 20)]),
+    ])
+    // 1 min de overlap sobre 11 → el gap completo desaparece (no quedan 10) y
+    // el switch reporta los 11 min enteros.
+    const person = personOf(groups)
+    assert.equal(person.totalSeconds, 0)
+    assert.equal(person.netCount, 0)
+    const task = taskOf(person, "supabase:a")
+    assert.equal(task.switches.length, 1)
+    assert.equal(task.switches[0]?.seconds, 11 * 60)
+  })
+})
+
+describe("switches visibles (front) — nombres y multi-fuente", () => {
+  it("caso CBT: bache en 'CBT TIK TOK MEXICO' cubierto por 'CBT T01 - legacy'", () => {
+    const groups = pureOverview([
+      supaEntry(
+        "p1",
+        "supabase:tiktok",
+        [bache(DATE, "11:05", "11:55", 50 * 60)],
+        [cov(DATE, 10, 0, 10, 5), cov(DATE, 12, 0, 12, 5)],
+        "CBT TIK TOK MEXICO",
+      ),
+      supaEntry(
+        "p1",
+        "supabase:legacy",
+        [bache(DATE, "11:05", "11:35", 30 * 60)],
+        [cov(DATE, 11, 5, 11, 35)],
+        "CBT T01 - legacy",
+      ),
+    ])
+    const person = personOf(groups)
+    // El hueco de TikTok queda cubierto por el trabajo del legacy: se lista como
+    // cambio de iniciativa CON EL NOMBRE visible, no como bache.
+    const tiktok = taskOf(person, "supabase:tiktok")
+    assert.equal(tiktok.baches.length, 0)
+    assert.deepEqual(tiktok.switches, [
+      { date: DATE, from: "11:05", to: "11:55", seconds: 50 * 60, coveredBy: ["CBT T01 - legacy"] },
+    ])
+    // Y el self del legacy sigue siendo bache (con su permitido flexible).
+    const legacy = taskOf(person, "supabase:legacy")
+    assert.equal(legacy.baches.length, 1)
+    assert.equal(legacy.switches.length, 0)
+    assert.equal(legacy.autoBreakSeconds, 15 * 60)
+  })
+
+  it("gap cubierto por DOS fuentes → coveredBy con ambos nombres, sin duplicados", () => {
+    const groups = pureOverview([
+      supaEntry("p1", "supabase:a", [bache(DATE, "14:00", "14:40", 40 * 60)], [], "Iniciativa A"),
+      // B cubre 14:00–14:10 con DOS ventanas propias (mismo nombre: dedupe) y C
+      // cubre 14:15–14:25: el gap lo cubren B y C.
+      supaEntry("p1", "supabase:b", [], [cov(DATE, 14, 0, 14, 5), cov(DATE, 14, 5, 14, 10)], "Iniciativa B"),
+      supaEntry("p1", "supabase:c", [], [cov(DATE, 14, 15, 14, 25)], "Iniciativa C"),
+    ])
+    const person = personOf(groups)
+    const task = taskOf(person, "supabase:a")
+    assert.deepEqual(task.switches, [
+      { date: DATE, from: "14:00", to: "14:40", seconds: 40 * 60, coveredBy: ["Iniciativa B", "Iniciativa C"] },
+    ])
+    assert.equal(person.switchCount, 1)
+  })
+
+  it("criterio de aceptación: los totales valen lo mismo que antes de exponer switches", () => {
+    // Un gap cubierto + uno ocioso. Valores esperados ANTES de este cambio
+    // (los mismos que ya fijaba la suite de cobertura): 1 bache de 30 min.
+    const groups = pureOverview([
+      supaEntry(
+        "p1",
+        "supabase:a",
+        [bache(DATE, "09:00", "09:30", 30 * 60), bache(DATE, "10:00", "10:40", 40 * 60)],
+        [],
+        "Iniciativa A",
+      ),
+      supaEntry("p1", "supabase:b", [], [cov(DATE, 10, 10, 10, 20)], "Iniciativa B"),
+    ])
+    const person = personOf(groups)
+    const task = taskOf(person, "supabase:a")
+    // Literales (no calculados): 1 gap ocioso de 30 min, 40 min cubiertos.
+    assert.equal(task.bacheCount, 1)
+    assert.equal(task.totalSeconds, 30 * 60)
+    assert.equal(task.netCount, 1)
+    assert.equal(task.netSeconds, 30 * 60)
+    assert.equal(task.justifiedSeconds, 0)
+    assert.equal(task.autoBreakSeconds, 0)
+    assert.equal(person.bacheCount, 1)
+    assert.equal(person.totalSeconds, 30 * 60)
+    assert.equal(person.netCount, 1)
+    assert.equal(person.netSeconds, 30 * 60)
+    assert.equal(person.switchCount, 1)
+    assert.equal(person.switchSeconds, 40 * 60)
+    const [group] = groups
+    assert.ok(group)
+    assert.equal(group.bacheCount, 1)
+    assert.equal(group.totalSeconds, 30 * 60)
+    assert.equal(group.netCount, 1)
+    assert.equal(group.netSeconds, 30 * 60)
+    assert.equal(group.switchCount, 1)
+    assert.equal(group.switchSeconds, 40 * 60)
+  })
+
+  it("gap NO cubierto sigue siendo bache normal y no aparece en switches", () => {
+    const groups = pureOverview([
+      supaEntry("p1", "supabase:a", [bache(DATE, "14:00", "14:30", 30 * 60)], [], "Iniciativa A"),
+      supaEntry("p1", "supabase:b", [], [cov(DATE, 16, 0, 16, 10)], "Iniciativa B"),
+    ])
+    const person = personOf(groups)
+    const task = taskOf(person, "supabase:a")
+    assert.equal(task.baches.length, 1)
+    assert.deepEqual(task.switches, [])
+    assert.equal(task.switchCount, 0)
+    assert.equal(person.switchCount, 0)
+  })
+
+  it("cobertura parcial (63%) → switch ENTERO (cualquier overlap descarta, sin prorrateo)", () => {
+    // Gap 30 min cubierto por 19 min (63 %): igual cae completo.
+    const groups = pureOverview([
+      supaEntry("p1", "supabase:a", [bache(DATE, "14:00", "14:30", 30 * 60)], [], "Iniciativa A"),
+      supaEntry("p1", "supabase:b", [], [cov(DATE, 14, 5, 14, 24)], "Iniciativa B"),
+    ])
+    const person = personOf(groups)
+    const task = taskOf(person, "supabase:a")
+    assert.equal(task.baches.length, 0)
+    assert.equal(task.switches.length, 1)
+    // El switch reporta la ventana completa (30 min), no los 19 min pisados.
+    assert.equal(task.switches[0]?.seconds, 30 * 60)
+    assert.equal(person.totalSeconds, 0)
+    assert.equal(person.switchSeconds, 30 * 60)
+  })
+
+  it("trabajo de PLANILLA cubre hueco Supabase: el nombre visible es el título de la tarea", () => {
+    const rowsByTask = new Map([
+      ["t1", [
+        // Trabajo de planilla 10:10–10:20 (cubre el hueco de la iniciativa).
+        { memberId: "m1", date: DATE, timestampStart: `${DATE} 10:10:00`, timestampEnd: `${DATE} 10:20:00` },
+      ]],
+    ])
+    const groups = pureOverview([supaEntry("p1", "supabase:a", [bache(DATE, "10:00", "10:40", 40 * 60)], [], "Iniciativa A")], {
+      rowsByTask,
+      taskTitles: { t1: "Planilla Legacy" },
+    })
+    const person = personOf(groups)
+    const task = taskOf(person, "supabase:a")
+    assert.deepEqual(task.switches, [
+      { date: DATE, from: "10:00", to: "10:40", seconds: 40 * 60, coveredBy: ["Planilla Legacy"] },
+    ])
+    // La tarea de planilla no tiene baches ni switches propios (ese día solo
+    // aporta cobertura): no se lista.
+    assert.equal(person.tasks.some((entry) => entry.taskId === "t1"), false)
+  })
+})
+
+describe("capa 1 pura — flex-break sobre sobrevivientes (orden: cobertura antes que flex)", () => {
+  it("el gap cubierto no consume el permitido; el sobreviviente sí", () => {
+    const groups = pureOverview([
+      supaEntry(
+        "p1",
+        "supabase:a",
+        [bache(DATE, "11:05", "11:18", 13 * 60), bache(DATE, "11:30", "12:00", 30 * 60)],
+        [],
+      ),
+      supaEntry("p1", "supabase:b", [], [cov(DATE, 11, 5, 11, 18)]),
+    ])
+    const person = personOf(groups)
+    const task = person.tasks.find((t) => t.taskId === "supabase:a")
+    assert.ok(task)
+    // El primero (13 min) cayó por cobertura ANTES del flex: no consumió la
+    // mañana, así que el segundo (30 min) toma sus 15 automáticos.
+    assert.equal(task.baches.length, 1)
+    assert.equal(task.baches[0].from, "11:30")
+    assert.equal(task.baches[0].autoBreak, true)
+    assert.equal(task.baches[0].autoBreakSeconds, 15 * 60)
+    assert.equal(task.netSeconds, 15 * 60)
+    assert.equal(task.netCount, 1)
+  })
+})
+
+describe("capa 1 pura — identidad solo por personId", () => {
+  it("miembro planilla sin link (member:x) no recibe cobertura Supabase", () => {
+    const rowsByTask = new Map([
+      ["t1", [
+        { memberId: "m2", date: DATE, timestampStart: `${DATE} 09:00:00`, timestampEnd: `${DATE} 09:05:00` },
+        { memberId: "m2", date: DATE, timestampStart: `${DATE} 09:30:00`, timestampEnd: `${DATE} 09:40:00` },
+      ]],
+    ])
+    const groups = pureOverview(
+      [supaEntry("p1", "supabase:s1", [], [cov(DATE, 9, 20, 9, 30)])],
+      {
+        members: [
+          { id: "m1", personId: "p1" },
+          { id: "m2", personId: null },
+        ],
+        rowsByTask,
+      },
+    )
+    // member:m2 nunca matchea el personId p1: su gap 09:05→09:30 queda intacto
+    // (sub-cobertura segura documentada, sin matchs forzados).
+    const person = personOf(groups, "member:m2")
+    assert.equal(person.totalSeconds, 25 * 60)
+    assert.equal(person.tasks.length, 1)
+  })
+})
+
+let db: Client
+
+beforeEach(async () => {
+  await resetDb()
+  db = await testDb()
+})
+
+async function seedUser(id: string, username: string, celula: string | null): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO users (id, username, password_hash, role, celula, created_at) VALUES (?, ?, ?, 'supervisor', ?, ?)",
+    args: [id, username, "hash", celula, new Date().toISOString()],
+  })
+}
+
+async function seedMember(userId: string, name: string): Promise<string> {
+  const member = await insertMember(userId, {
+    name,
+    role: "",
+    displayColor: "#0a84ff",
+    status: "active",
+    joinedAt: "2026-01-01",
+  })
+  return member.id
+}
+
+async function seedPerson(id: string, displayName: string, email: string | null): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO people (id, canonical_name, display_name, created_at, google_email) VALUES (?, ?, ?, ?, ?)",
+    args: [id, id, displayName, new Date().toISOString(), email],
+  })
+}
+
+/** Hopping Legacy→TikTok→Legacy del mismo usuario y día (caso CBT). */
+async function seedHopping(): Promise<void> {
+  await seedUser("u-alfa", "alfa", "Alfa")
+  await seedPerson("juan.munoz", "Juan Muñoz", "juan.munoz@grupokelsoft.com")
+  await seedMember("u-alfa", "Juan Muñoz")
+  await upsertInitiative({ schemaId: "s-a", name: "Legacy" })
+  await upsertInitiative({ schemaId: "s-b", name: "TikTok Mexico" })
+  // Schema A: trabajo 11:00–11:05 y 11:55–12:00 → gap 11:05–11:55 (50 min).
+  await upsertDelivery({
+    eventId: 1, schemaId: "s-a", taskId: "t1",
+    rpcUsername: "juan.munoz", rpcFullName: "Juan Muñoz",
+    submittedAt: "2026-08-25T14:05:00.000Z", // 11:05 ART
+    durationSeconds: 300,
+  })
+  await upsertDelivery({
+    eventId: 2, schemaId: "s-a", taskId: "t2",
+    rpcUsername: "juan.munoz", rpcFullName: "Juan Muñoz",
+    submittedAt: "2026-08-25T15:00:00.000Z", // 12:00 ART → inicio 11:55 ART
+    durationSeconds: 300,
+  })
+  // Schema B: tarea abierta 11:05–11:35 (self 30, con flex de mañana) en el
+  // medio del gap de A.
+  await upsertDelivery({
+    eventId: 3, schemaId: "s-b", taskId: "t3",
+    rpcUsername: "juan.munoz", rpcFullName: "Juan Muñoz",
+    submittedAt: "2026-08-25T14:35:00.000Z", // 11:35 ART
+    durationSeconds: 1800,
+  })
+}
+
+describe("e2e hopping — overview sin phantoms (capas 1)", () => {
+  it("A→B→A: el gap de A cubierto por B desaparece; el self de B queda con flex", async () => {
+    await seedHopping()
+    const groups = await getPmBachesOverview(DATE, DATE)
+    assert.equal(groups.length, 1)
+    const [first] = groups[0].persons
+    assert.equal(first?.displayName, "Juan Muñoz")
+    // Sin cobertura serían 50 (A) + 30 (B self) = 80 con 11:05–11:35 contado
+    // dos veces. Con cobertura: solo el self de B (30 crudos, 15 auto mañana) y
+    // el cambio de iniciativa visible en A (switches, fuera de los totales).
+    const person = personOf(groups, "juan.munoz")
+    assert.equal(person.totalSeconds, 30 * 60)
+    assert.equal(person.autoBreakSeconds, 15 * 60)
+    assert.equal(person.netSeconds, 15 * 60)
+    assert.equal(person.netCount, 1)
+    const taskB = taskOf(person, "supabase:s-b")
+    assert.equal(taskB.baches.length, 1)
+    assert.equal(taskB.switches.length, 0)
+    const taskA = taskOf(person, "supabase:s-a")
+    assert.equal(taskA.baches.length, 0)
+    assert.deepEqual(taskA.switches, [
+      { date: DATE, from: "11:05", to: "11:55", seconds: 50 * 60, coveredBy: ["TikTok Mexico"] },
+    ])
+    assert.equal(person.switchCount, 1)
+    assert.equal(person.switchSeconds, 50 * 60)
+  })
+})
+
+describe("render (lista) — días con baches y cambios de iniciativa", () => {
+  // `taskDays` vive en un componente client (importa UI + actions): se carga por
+  // require (mismo patrón que `toTaskViews` en tests/baches-canonical.test.ts)
+  // para ejercitar la unión de días del render sin montar React.
+  const req = createRequire(import.meta.url)
+  const { taskDays } = req("../components/feature/baches/baches-view.tsx") as {
+    taskDays: (task: {
+      taskId: string
+      taskTitle: string
+      baches: BacheItem[]
+      switches: Array<{ date: string; from: string; to: string; seconds: number; coveredBy: string[] }>
+    }) => Array<{ date: string; totalSeconds: number; baches: BacheItem[]; switches: Array<{ date: string }> }>
+  }
+
+  function taskWith(dates: { bacheDates?: string[]; switchDates?: string[] }) {
+    return {
+      taskId: "t1",
+      taskTitle: "Tarea",
+      baches: (dates.bacheDates ?? []).map((date) => bache(date, "09:00", "09:30", 30 * 60)),
+      switches: (dates.switchDates ?? []).map((date) => ({
+        date,
+        from: "11:00",
+        to: "11:50",
+        seconds: 50 * 60,
+        coveredBy: ["Otra iniciativa"],
+      })),
+    }
+  }
+
+  it("un día con SOLO cambios de iniciativa se lista (caso 'no hay bache, ¿por qué?')", () => {
+    const days = taskDays(taskWith({ switchDates: ["2026-08-25"] }))
+    assert.equal(days.length, 1)
+    assert.equal(days[0]?.date, "2026-08-25")
+    assert.equal(days[0]?.baches.length, 0)
+    assert.equal(days[0]?.totalSeconds, 0)
+    assert.equal(days[0]?.switches.length, 1)
+  })
+
+  it("días con baches y cambios se fusionan por fecha, en orden cronológico", () => {
+    const days = taskDays(
+      taskWith({
+        bacheDates: ["2026-08-25", "2026-08-27"],
+        switchDates: ["2026-08-25", "2026-08-26"],
+      }),
+    )
+    assert.deepEqual(
+      days.map((day) => day.date),
+      ["2026-08-25", "2026-08-26", "2026-08-27"],
+    )
+    // El día mixto lleva ambas listas; el de solo-cambios y el de solo-baches, una.
+    assert.equal(days[0]?.baches.length, 1)
+    assert.equal(days[0]?.switches.length, 1)
+    assert.equal(days[1]?.baches.length, 0)
+    assert.equal(days[1]?.switches.length, 1)
+    assert.equal(days[2]?.baches.length, 1)
+    assert.equal(days[2]?.switches.length, 0)
+  })
+
+  it("sin baches ni cambios no hay días que renderizar", () => {
+    assert.deepEqual(taskDays(taskWith({})), [])
+  })
+})
+
+describe("capa 2 — diálogo Supabase coverage-aware + switches visibles", () => {
+  it("diálogo de A: gap cubierto por B → cero ventanas y el switch con el nombre de B", async () => {
+    await seedHopping()
+    const dialogA = await getBacheWindowsCore("supabase:s-a", "", DATE, DATE, null, "juan.munoz")
+    assert.equal(dialogA.ok, true)
+    if (!dialogA.ok) return
+    // El gap 11:05–11:55 pisa trabajo en s-b (11:05–11:35) → phantom fuera,
+    // visible como cambio de iniciativa (nombre display del catálogo).
+    assert.deepEqual(dialogA.data.windows, [])
+    assert.deepEqual(dialogA.data.switches, [
+      { date: DATE, from: "11:05", to: "11:55", seconds: 50 * 60, coveredBy: ["TikTok Mexico"] },
+    ])
+    assert.equal(dialogA.data.totalMinutes, 0)
+
+    const dialogB = await getBacheWindowsCore("supabase:s-b", "", DATE, DATE, null, "juan.munoz")
+    assert.equal(dialogB.ok, true)
+    if (!dialogB.ok) return
+    // El self solo toca bordes del trabajo en s-a → intacto + flex mañana.
+    assert.equal(dialogB.data.windows.length, 1)
+    assert.deepEqual(
+      { from: dialogB.data.windows[0].from, to: dialogB.data.windows[0].to, minutes: dialogB.data.windows[0].minutes },
+      { from: "11:05", to: "11:35", minutes: 30 },
+    )
+    assert.equal(dialogB.data.windows[0].autoBreak, true)
+    assert.equal(dialogB.data.windows[0].autoBreakSeconds, 15 * 60)
+    assert.equal(dialogB.data.totalMinutes, 15)
+    // Nada cubierto en B: sin switches.
+    assert.deepEqual(dialogB.data.switches, [])
+  })
+
+  it("sin cobertura: el hueco sigue siendo ventana de bache y no hay switches", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    await seedPerson("ana.sola", "Ana Sola", "ana.sola@grupokelsoft.com")
+    await seedMember("u-alfa", "Ana Sola")
+    await upsertInitiative({ schemaId: "s-solo", name: "Iniciativa Sola" })
+    await upsertDelivery({
+      eventId: 11, schemaId: "s-solo", taskId: "t1",
+      rpcUsername: "ana.sola", rpcFullName: "Ana Sola",
+      submittedAt: "2026-08-25T13:05:00.000Z", // 10:05 ART
+      durationSeconds: 300,
+    })
+    await upsertDelivery({
+      eventId: 12, schemaId: "s-solo", taskId: "t2",
+      rpcUsername: "ana.sola", rpcFullName: "Ana Sola",
+      submittedAt: "2026-08-25T13:40:00.000Z", // 10:40 ART → inicio 10:35 ART
+      durationSeconds: 300,
+    })
+
+    const dialog = await getBacheWindowsCore("supabase:s-solo", "", DATE, DATE, null, "ana.sola")
+    assert.equal(dialog.ok, true)
+    if (!dialog.ok) return
+    assert.equal(dialog.data.windows.length, 1)
+    assert.equal(dialog.data.windows[0].minutes, 30)
+    assert.deepEqual(dialog.data.switches, [])
+  })
+
+  it("path planilla del diálogo: sin switches (no filtra cobertura por diseño)", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    const memberId = await seedMember("u-alfa", "Ana Perez")
+    const task = await insertTask("u-alfa", { title: "Planilla A" })
+    await insertSheetRows(task.id, [
+      { memberId, date: DATE, result: "done", timestampStart: `${DATE} 09:00:00`, timestampEnd: `${DATE} 09:05:00`, elapsedSeconds: 60, sortOrder: 1 },
+      { memberId, date: DATE, result: "done", timestampStart: `${DATE} 09:30:00`, timestampEnd: `${DATE} 09:40:00`, elapsedSeconds: 60, sortOrder: 2 },
+    ])
+    const dialog = await getBacheWindowsCore(task.id, memberId, DATE, DATE)
+    assert.equal(dialog.ok, true)
+    if (!dialog.ok) return
+    assert.equal(dialog.data.windows.length, 1)
+    assert.deepEqual(dialog.data.switches, [])
+  })
+})

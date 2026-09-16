@@ -6,12 +6,12 @@
  * en `lib/actions/pm-dashboard.ts` solo delega acá.
  */
 import { queryOne } from "@/lib/db/query"
-import { BACHE_MIN_SECONDS, type PauseCutReason } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, parseBacheDaySeconds, type PauseCutReason } from "@/lib/domain/baches"
 import { eachDateInRange, isISODate, toArgTime } from "@/lib/domain/date"
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
-import { listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives"
+import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
-import { buildNetGaps, toInterval } from "@/lib/domain/seguimiento"
+import { buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento"
 import {
   gapJustificationKey,
   listActiveForTaskMember,
@@ -21,7 +21,7 @@ import {
 } from "@/lib/db/repos/gap-justifications"
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys"
 import { isSupervisorOwnerOfMember, isSupervisorOwnerOfPerson } from "./gap-justifications-core"
-import { buildBusyIndex, buildGapDetails, gapBetweenRows, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
+import { buildBusyIndex, buildGapDetails, gapBetweenRows, isCoveredByWindows, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
 import { applyFlexBreaks, type BacheItem } from "@/lib/services/baches-overview"
 
 export type BacheWindow = {
@@ -110,10 +110,29 @@ export type JustifiedBacheWindow = BacheWindow & {
   canVoid: boolean
 }
 
+/**
+ * Hueco cubierto por trabajo en OTRA iniciativa (cambio de iniciativa): NO es
+ * bache, así que viaja aparte de `windows` (fuera de todo total) para que el
+ * diálogo pueda explicar el porqué. `coveredBy` son nombres display.
+ */
+export type BacheSwitchWindow = {
+  date: string
+  from: string
+  to: string
+  seconds: number
+  coveredBy: string[]
+}
+
 export type BacheWindowsResult =
   | {
       ok: true
-      data: { windows: JustifiedBacheWindow[]; totalMinutes: number; thresholdMinutes: number }
+      data: {
+        windows: JustifiedBacheWindow[]
+        /** Huecos cubiertos por otra iniciativa (no son baches, no totalizan). */
+        switches: BacheSwitchWindow[]
+        totalMinutes: number
+        thresholdMinutes: number
+      }
     }
   | { ok: false; error: string }
 
@@ -260,7 +279,10 @@ async function getSupabaseBacheWindows(
   const cleanPersonId = personId.trim()
   const deliveries = await listDeliveriesByRangeAndSchema(desde, hasta, schemaId)
   if (deliveries.length === 0) {
-    return { ok: true, data: { windows: [], totalMinutes: 0, thresholdMinutes: Math.round(BACHE_MIN_SECONDS / 60) } }
+    return {
+      ok: true,
+      data: { windows: [], switches: [], totalMinutes: 0, thresholdMinutes: Math.round(BACHE_MIN_SECONDS / 60) },
+    }
   }
   const matches = await preloadRpcMatches(
     deliveries.map((d) => ({ rpcUsername: d.rpc_username, rpcFullName: d.rpc_full_name })),
@@ -273,11 +295,10 @@ async function getSupabaseBacheWindows(
     else byDay.set(delivery.art_date, [delivery])
   }
 
-  const windows: JustifiedBacheWindow[] = []
-  let totalSeconds = 0
-  // Segundos exactos por ventana (paralelo a `windows`): el permitido flexible
-  // se calcula con la misma precisión que el agregado (ver adapter abajo).
-  const exactSeconds: number[] = []
+  // Ventana + segundos exactos en PAR (el sort posterior no debe desalinearlos:
+  // el permitido flexible cape a la ventana y una permutación cruzaría los
+  // segundos entre ventanas).
+  const built: Array<{ window: JustifiedBacheWindow; seconds: number }> = []
   for (const [artDay, rows] of byDay) {
     if (artDay < desde || artDay > hasta) continue
     const intervals = rows
@@ -292,49 +313,151 @@ async function getSupabaseBacheWindows(
       .sort((a, b) => a.startMs - b.startMs)
     const net = buildNetGaps(intervals, { thresholdSeconds: BACHE_MIN_SECONDS })
     for (const gap of net.counted) {
-      windows.push({
-        date: artDay,
-        from: toArgTime(new Date(gap.fromMs)),
-        to: toArgTime(new Date(gap.toMs)),
-        minutes: Math.round(gap.seconds / 60),
-        justification: null,
-        voidedJustifications: [],
-        canJustify: false,
-        canVoid: false,
-        // El permitido flexible se finaliza abajo (fuente única).
-        autoBreak: false,
-        // Origen visible (self = en-tarea, gap = entre-tareas): viaja hasta
-        // la UI para el badge; las piezas heredan la etiqueta del padre.
-        kind: gap.kind,
-        // Transición A→B (rotación/crossover, informativa): viaja hasta la
-        // UI para "Rotación: X → Y" + "Planilla → Supabase" (totales intactos).
-        ...(gap.transition
-          ? {
-              fromInitiative: gap.transition.fromInitiative,
-              toInitiative: gap.transition.toInitiative,
-              isRotation: gap.transition.isRotation,
-              crossSource: gap.transition.crossSource,
-            }
-          : null),
-        // Cortes UI (una sola ventana contada): self que cruza el almuerzo
-        // (+ motivos para el header "corta en almuerzo").
-        ...(gap.kind === "self" && gap.pieces && gap.pieces.length > 1
-          ? {
-              pieces: gap.pieces.map((p) => ({
-                from: toArgTime(new Date(p.fromMs)),
-                to: toArgTime(new Date(p.toMs)),
-                minutes: Math.round(p.seconds / 60),
-                cuts: [...p.cuts],
-              })),
-              ...(gap.cuts && gap.cuts.length > 0 ? { cuts: [...gap.cuts] } : { cuts: [...(gap.pieces[0]?.cuts ?? [])] }),
-            }
-          : null),
+      built.push({
+        window: {
+          date: artDay,
+          from: toArgTime(new Date(gap.fromMs)),
+          to: toArgTime(new Date(gap.toMs)),
+          minutes: Math.round(gap.seconds / 60),
+          justification: null,
+          voidedJustifications: [],
+          canJustify: false,
+          canVoid: false,
+          // El permitido flexible se finaliza abajo (fuente única).
+          autoBreak: false,
+          // Origen visible (self = en-tarea, gap = entre-tareas): viaja hasta
+          // la UI para el badge; las piezas heredan la etiqueta del padre.
+          kind: gap.kind,
+          // Transición A→B (rotación/crossover, informativa): viaja hasta la
+          // UI para "Rotación: X → Y" + "Planilla → Supabase" (totales intactos).
+          ...(gap.transition
+            ? {
+                fromInitiative: gap.transition.fromInitiative,
+                toInitiative: gap.transition.toInitiative,
+                isRotation: gap.transition.isRotation,
+                crossSource: gap.transition.crossSource,
+              }
+            : null),
+          // Cortes UI (una sola ventana contada): self que cruza el almuerzo
+          // (+ motivos para el header "corta en almuerzo").
+          ...(gap.kind === "self" && gap.pieces && gap.pieces.length > 1
+            ? {
+                pieces: gap.pieces.map((p) => ({
+                  from: toArgTime(new Date(p.fromMs)),
+                  to: toArgTime(new Date(p.toMs)),
+                  minutes: Math.round(p.seconds / 60),
+                  cuts: [...p.cuts],
+                })),
+                ...(gap.cuts && gap.cuts.length > 0 ? { cuts: [...gap.cuts] } : { cuts: [...(gap.pieces[0]?.cuts ?? [])] }),
+              }
+            : null),
+        },
+        seconds: gap.seconds,
       })
-      exactSeconds.push(gap.seconds)
-      totalSeconds += gap.seconds
     }
   }
-  windows.sort((a, b) => b.date.localeCompare(a.date) || b.from.localeCompare(a.from))
+  built.sort((a, b) => b.window.date.localeCompare(a.window.date) || b.window.from.localeCompare(a.window.from))
+
+  // Cobertura cross-schema (phantoms A→B→A, capa 2): trabajo de la MISMA
+  // persona en OTROS schemas, por día — UNA query indexada al rango (la misma
+  // que el overview; los diálogos abren típicamente por un día) + match bulk.
+  // Misma semántica exacta que el agregado (`isCoveredByWindows` + drop
+  // entero, sin prorrateo; el borde no cubre) y mismos idle-spans excluidos
+  // (inactividad probada no cubre). Las caídas nunca entran (tampoco al flex).
+  const coverByDay = new Map<string, Array<{ startSec: number; endSec: number; name: string }>>()
+  if (built.length > 0) {
+    const days = new Set(built.map((b) => b.window.date))
+    const rangeDeliveries = await listDeliveriesByRange(desde, hasta)
+    const others = rangeDeliveries.filter((d) => d.schema_id !== schemaId && days.has(d.art_date))
+    if (others.length > 0) {
+      const otherMatches = await preloadRpcMatches(
+        others.map((d) => ({ rpcUsername: d.rpc_username, rpcFullName: d.rpc_full_name })),
+      )
+      type CoverInterval = { startMs: number; endMs: number }
+      const dayAll = new Map<string, CoverInterval[]>()
+      // Ídem día: intervalos de OTROS schemas con el nombre display de su
+      // iniciativa (para el `coveredBy` del switch, JOIN del catálogo).
+      const dayOthers = new Map<string, Array<{ iv: CoverInterval; name: string }>>()
+      for (const [artDay, rows] of byDay) {
+        if (!days.has(artDay)) continue
+        for (const r of rows) {
+          const iv = toInterval(r.submitted_at, r.duration_seconds)
+          if (!iv) continue
+          const list = dayAll.get(artDay)
+          if (list) list.push(iv)
+          else dayAll.set(artDay, [iv])
+        }
+      }
+      for (const d of others) {
+        if (otherMatches.get(d.rpc_username.trim().toLowerCase())?.personId !== cleanPersonId) continue
+        const iv = toInterval(d.submitted_at, d.duration_seconds)
+        if (!iv) continue
+        const all = dayAll.get(d.art_date)
+        if (all) all.push(iv)
+        else dayAll.set(d.art_date, [iv])
+        const list = dayOthers.get(d.art_date)
+        const entry = { iv, name: d.initiative_name ?? d.schema_id }
+        if (list) list.push(entry)
+        else dayOthers.set(d.art_date, [entry])
+      }
+      for (const [artDay, items] of dayOthers) {
+        const context = dayAll.get(artDay) ?? []
+        const entries: Array<{ startSec: number; endSec: number; name: string }> = []
+        for (const item of items) {
+          if (isIdleSpan(item.iv, context)) continue
+          // ms UTC → segundos-del-día ART (wall local, como el resto).
+          const startSec = msToArtDaySeconds(item.iv.startMs)
+          const endSec = msToArtDaySeconds(item.iv.endMs)
+          if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue
+          entries.push({ startSec, endSec, name: item.name })
+        }
+        if (entries.length > 0) coverByDay.set(artDay, entries)
+      }
+    }
+  }
+
+  const windows: JustifiedBacheWindow[] = []
+  // Huecos cubiertos por otra iniciativa: van APARTE (no son baches, no
+  // totalizan) para que el diálogo muestre el porqué igual que el overview.
+  const switches: BacheSwitchWindow[] = []
+  const seenSwitches = new Set<string>()
+  // Segundos exactos por ventana (paralelo a `windows`, mismo orden).
+  const exactSeconds: number[] = []
+  let totalSeconds = 0
+  for (const item of built) {
+    const dayCover = coverByDay.get(item.window.date) ?? []
+    if (dayCover.length > 0) {
+      const fromSec = parseBacheDaySeconds(item.window.from) ?? NaN
+      const toSec = parseBacheDaySeconds(item.window.to) ?? NaN
+      if (Number.isFinite(fromSec) && Number.isFinite(toSec)) {
+        // Misma semántica exacta que el agregado: `isCoveredByWindows` POR
+        // ventana (overlap estricto de interiores; el borde no cubre) y el
+        // hueco se descarta ENTERO (sin prorrateo). Nombres deduplicados.
+        const coveredBy: string[] = []
+        for (const cover of dayCover) {
+          if (!isCoveredByWindows(fromSec, toSec, [{ startSec: cover.startSec, endSec: cover.endSec }])) continue
+          if (!coveredBy.includes(cover.name)) coveredBy.push(cover.name)
+        }
+        if (coveredBy.length > 0) {
+          const key = `${item.window.date}|${item.window.from}|${item.window.to}`
+          if (!seenSwitches.has(key)) {
+            seenSwitches.add(key)
+            switches.push({
+              date: item.window.date,
+              from: item.window.from,
+              to: item.window.to,
+              seconds: item.seconds,
+              coveredBy,
+            })
+          }
+          continue
+        }
+      }
+    }
+    windows.push(item.window)
+    exactSeconds.push(item.seconds)
+    totalSeconds += item.seconds
+  }
   // Break flexible: mismo permitido que el overview para los mismos gaps
   // (decisión 2026-09-16). El total queda neto de automáticos.
   totalSeconds -= applyFlexBreakToWindows(windows, exactSeconds)
@@ -407,6 +530,7 @@ async function getSupabaseBacheWindows(
     ok: true,
     data: {
       windows,
+      switches,
       totalMinutes: Math.round(totalSeconds / 60),
       thresholdMinutes: Math.round(BACHE_MIN_SECONDS / 60),
     },
@@ -444,35 +568,44 @@ export async function getBacheWindowsCore(
   const rows = (await listSheetRowsByDates(taskId, dates)).filter((row) => row.memberId === memberId)
   const gapDetails = buildGapDetails(rows, thresholdSeconds, await buildBusyIndex(rows))
 
-  const windows: JustifiedBacheWindow[] = []
-  let totalSeconds = 0
-  // Segundos exactos por ventana (paralelo a `windows`): misma precisión que
-  // el agregado para el permitido flexible (ver adapter).
-  const exactSeconds: number[] = []
+  // Ventana + segundos exactos en PAR (mismo motivo que el path Supabase).
+  const built: Array<{ window: JustifiedBacheWindow; seconds: number }> = []
   const byDate = gapDetails.get(memberId)
   if (byDate) {
     for (const [date, details] of byDate) {
       for (const gap of details) {
-        windows.push({
-          date,
-          from: gap.from.slice(11, 16),
-          to: gap.to.slice(11, 16),
-          minutes: Math.round(gap.seconds / 60),
-          justification: null,
-          voidedJustifications: [],
-          canJustify: false,
-          canVoid: false,
-          // El permitido flexible se finaliza abajo (fuente única).
-          autoBreak: false,
+        built.push({
+          window: {
+            date,
+            from: gap.from.slice(11, 16),
+            to: gap.to.slice(11, 16),
+            minutes: Math.round(gap.seconds / 60),
+            justification: null,
+            voidedJustifications: [],
+            canJustify: false,
+            canVoid: false,
+            // El permitido flexible se finaliza abajo (fuente única).
+            autoBreak: false,
+          },
+          seconds: gap.seconds,
         })
-        exactSeconds.push(gap.seconds)
-        totalSeconds += gap.seconds
       }
     }
   }
-  windows.sort((a, b) => b.date.localeCompare(a.date) || b.from.localeCompare(a.from))
+  built.sort((a, b) => b.window.date.localeCompare(a.window.date) || b.window.from.localeCompare(a.window.from))
+  const windows: JustifiedBacheWindow[] = []
+  // Segundos exactos por ventana (paralelo a `windows`, mismo orden).
+  const exactSeconds: number[] = []
+  let totalSeconds = 0
+  for (const item of built) {
+    windows.push(item.window)
+    exactSeconds.push(item.seconds)
+    totalSeconds += item.seconds
+  }
   // Break flexible: mismo permitido que el overview para los mismos gaps
   // (decisión 2026-09-16). El total queda neto de automáticos.
+  // NOTA: este path (una sola tarea de planilla) no filtra por cobertura
+  // cross-task/cross-source — el overview sí lo hace (capa 1). Ver reporte.
   totalSeconds -= applyFlexBreakToWindows(windows, exactSeconds)
 
   // Justificaciones activas del (task, member) en el rango — UNA query, match
@@ -535,6 +668,9 @@ export async function getBacheWindowsCore(
     ok: true,
     data: {
       windows,
+      // Path planilla: no filtra por cobertura (ver nota en el cuerpo), así que
+      // no hay switches que exponer.
+      switches: [],
       totalMinutes: Math.round(totalSeconds / 60),
       thresholdMinutes: Math.round(thresholdSeconds / 60),
     },

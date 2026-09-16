@@ -5,6 +5,75 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Timeline per-iniciativa con cobertura externa (2026-09-16)
+
+**Qué resuelve** (decisión del usuario, reemplaza al "Timelines por iniciativa intactas" de la entrada anterior): en `/seguimiento`, al abrir una iniciativa, el hueco en el que la persona estaba **trabajando en otra iniciativa** se pintaba rojo (descanso/descanso-largo) porque `buildDayTimeline` solo ve las filas de SU schema. Ahora ese tramo se pinta neutro y se marca el cambio de iniciativa.
+
+**Qué se implementó** (opt-in, blast radius cero por defecto):
+1. **`lib/domain/seguimiento.ts`**: `buildDayTimeline` acepta `externalWork?: Array<{ startMs, endMs, initiativeName }>` (`TimelineOptions`, opcional). Cada gap que solapa trabajo externo (overlap estricto de interiores — el borde NO cubre — y **sin prorrateo**: cualquier solape marca el hueco entero, espejo del overview de baches) lleva `coveredByInitiative` (nombres display deduplicados, fallback `"otra iniciativa"`), sale de `totals.gapSeconds` y suma a `totals.coveredGapSeconds` (mismo bucket que la timeline unificada). Sin la opción (o sin solapes) el resultado es EXACTAMENTE el de siempre: mismos gaps, severidades, `activePct` y shape de `totals`.
+2. **`lib/services/seguimiento.ts`**: `loadExternalWorkByPerson` carga las entregas de la MISMA persona/fecha en OTROS schemas con **UNA query** (`listDeliveriesByDate`, que ya trae `initiative_name` del JOIN) + `preloadRpcMatches` solo para usernames no resueltos (0 si el caller ya los pasó). Se usa en `buildDailyReport` (roster completo) y en `getMemberDayTimeline` (drill-down); con `schemaId` null **no consulta nada** (la vista ya incluye todas las iniciativas). El reporte de rango agrega 1 query por día con movimiento (mismo orden que su query de justificados por día, nunca por miembro).
+3. **UI** (`member-timeline.tsx` + `seguimiento-view.tsx`): `timelineGapPaint` devuelve el gris "Cambio de iniciativa" (nunca rojo/ámbar) también para `coveredByInitiative`; el tooltip dice "Cambio de iniciativa: trabajó en X (no es inactividad)"; la card agrega el badge "Trabajó en X" y NO muestra "En tarea"/"Entre tareas" en tramos cubiertos; el header muestra "N en otra iniciativa"; `timelineGapSplit` y los `gapBuckets` del donut excluyen los tramos cubiertos (el tiempo cubierto no es descanso). Sirve igual para el timeline completo y el compacto (misma decisión de pintado, barra ↔ cards).
+4. **Drill-down del miembro (2026-09-16, segunda pasada)**: las filas por tarea (`toTaskViews`) también reciben la cobertura (`getMemberDayExternalWork`, misma fuente/regla que el timeline vía `externalCoverNames`): la fila y/o el tramo posterior cubiertos se rotulan "Cambio de iniciativa · trabajó en X", NO dicen `(bache)` ni "En tarea"/"Entre tareas", y salen del neto pendiente (contador aparte en el header). La cobertura se aplica por ÁTOMO (fila self / tramo ≥10 min) antes del flex, igual que el overview ⇒ drill-down, overview y timeline dan los mismos segundos/conteos (test de consistencia con literales).
+
+### Auditoría de superficies (que "todo concuerde")
+
+| Superficie | ¿Muestra el cambio de iniciativa? |
+| --- | --- |
+| `/members/baches` (supervisor) y `/pm/seguimiento/baches` (PM) | ✅ sección muda "Cambios de iniciativa" + `switchCount`/`switchSeconds` |
+| Drill-down del miembro (filas por tarea) | ✅ este cambio (rótulo + fuera del neto) |
+| Timeline full y compacto | ✅ gris + badge + sin "En tarea"/"Entre tareas" |
+| Diálogos del pm-dashboard (Supabase) | ✅ `BacheWindowsResult.switches` + sección muda |
+| Donut/leyenda/stacked de `/seguimiento` | ✅ buckets y totales excluyen los cubiertos |
+| Live "Ahora en mi célula" (`hasRealGap`) | ✅ (n/a hoy: llama sin schemaId; guard defensivo agregado) |
+| Notificaciones de bache Supabase | ✅ n/a: sin schemaId + filtro por cobertura de planilla ya existente |
+| **Detalle de tarea de planilla** (`task-sheet-detail`) | ❌ NO lo muestra (ver Pendientes) |
+| **Dashboard PM (cards/KPI "Min. inactivos")** | ❌ NO lo muestra (totales persistidos por día, ver Pendientes) |
+
+### Pendientes conocidos (reportados, no arreglados por costo)
+
+- **`task-sheet-detail` y dashboard PM**: el pipeline de PLANILLA (`buildGapDetails` + `task_daily_stats` persistido) no aplica cobertura cross-task/cross-source — el overview de baches sí. Caso: gap de planilla 09:05→09:30 con trabajo Supabase 09:20–09:30 en otra iniciativa: el overview lo descarta (25 → 0), el detalle de la tarea lo sigue pintando "Descanso". Arreglarlo exige cargar, por render, las filas de OTRAS tareas de esos miembros/fechas (y las entregas Supabase del roster completo) — el detalle escanea el histórico entero de la tarea: desproporcionado para este cambio.
+
+---
+
+## Optimización de lecturas Turso — índices de task_sheet_rows (2026-09-16)
+
+**Qué resuelve**: tres lecturas calientes pagaban Rows Read de más (auditoría de Insights sobre M6 = 106.000 filas en 37 fechas): el recompute filtrado por fechas leía toda la tarea (~106k × N), la cobertura cross-task por fecha resolvía con skip-scan `ANY(task_id)` (~143k por día) y la vista scoped leía todas las filas para después filtrar por miembro.
+
+**Qué se implementó** (cero cambios de comportamiento — mismos resultados, mismo orden, mismos números):
+1. **`lib/db/migrations/071_sheet_rows_read_indexes.sql`**: `idx_sheet_rows_task_date (task_id, date, member_id, sort_order)` + `idx_sheet_rows_date_member (date, member_id)`, ambos `IF NOT EXISTS` (idempotentes). Ojo: 030 ya había creado `idx_sheet_rows_task_date` con `(task_id, date)` — el `IF NOT EXISTS` es no-op donde existe (mismo seek; las columnas extra no cambian el plan porque la query hace `SELECT *` y ordena) y la crea completa donde falte. Los UNIQUE (`idx_sheet_rows_dedup` / `idx_sheet_rows_unique`) no se tocan: sostienen la idempotencia del insert.
+2. **`listSheetRowsByDates`**: `INDEXED BY idx_sheet_rows_task_date`. Sin forzar, el planner puede elegir `idx_sheet_rows_dedup` (su orden satisface el ORDER BY) y caminar toda la tarea; forzado, `SEARCH (task_id=? AND date=?)` + b-tree temporal. Mismo SELECT/WHERE/ORDER BY.
+3. **`listSheetRowsByMembers(taskId, memberIds)`** (repo nuevo): la rama scoped de `getTaskSheetView` lee solo los miembros visibles en vez de `listAllSheetRows(...).filter(visibleIds)`. Mismo WHERE+ORDER que el filtro ⇒ mismas filas y orden; `[]` sin miembros.
+4. **`listSheetRowsFromDate`**: NO se tocó — no tiene callers (código muerto), así que forzar el índice ahí no ahorraría lecturas.
+
+**Evidencia** (`EXPLAIN QUERY PLAN` sobre temp DB con datos, ver `tests/sheet-rows-read-indexes.test.ts`): `date = ? AND member_id IN (…)` pasa de `idx_sheet_rows_unique (ANY(task_id) AND member_id=? AND date=?)` a `idx_sheet_rows_date_member (date=? AND member_id=?)`; la lectura scoped pasa de 1.920 a 960 filas (payload y orden idénticos); `byDates` mantiene el mismo plan forzado o no (local ya elegía el índice de fecha; el forzado lo garantiza).
+
+---
+
+## Cobertura unificada anti-phantoms (capas 1 y 2)
+
+**Qué resuelve**: rotar A→B→A generaba un bache fantasma en A durante el trabajo en B (y viceversa): el overview agrupaba Supabase por `(día, schema)` sin ver otros schemas, y el merge sumaba esos baches sin chequeo de cobertura (planilla sí lo tenía). Doble conteo: el tiempo figuraba como trabajo en B Y como bache en A.
+
+**Qué se implementó**:
+1. **Capa 1 — agregado** (`lib/services/baches-overview.ts`): `SupabaseBacheEntry` gana `coverage` (ventanas de TRABAJO no-idle por fecha, en segundos ART — los idle-spans son inactividad probada y no cubren); el mapa `coverage` las suma con `taskId: "supabase:<schema>"` y AMBOS loops (planilla + merge Supabase) filtran con la MISMA semántica exacta (`isCoveredByWindows` + `continue`: overlap estricto, borde no cubre, sin prorrateo, antes del flex). Alcance solo por personId (`member:<id>` nunca matchea: sub-cobertura segura documentada).
+2. **Capa 2 — diálogo Supabase** (`lib/actions/pm-dashboard-core.ts`): `getBacheWindowsCore` carga los intervalos de otros schemas de la persona (UNA query indexada al rango + match bulk; en la práctica los diálogos abren por día) con la misma semántica; además se fijó el par ventana↔segundos (el sort los desalineaba: segundos cruzados entre ventanas). Path Sheets del diálogo sin cambios (fuera de scope).
+3. **Timelines por iniciativa (REEMPLAZADO 2026-09-16)**: al principio quedaron intactas (vistas de actividad), pero el usuario decidió lo contrario: el hueco en A durante trabajo en B NO debe pintarse rojo. Ver `Timeline per-iniciativa con cobertura externa (2026-09-16)`.
+
+**Efecto buscado**: baches de planilla que eran phantoms desaparecen del overview (ej: gap 09:05→09:30 con trabajo 09:20–09:30 en otra iniciativa: 50 → 25).
+
+---
+
+## Cambios de iniciativa visibles en el front (2026-09-16)
+
+**Qué resuelve**: los huecos cubiertos se descartaban en silencio (`continue`), así que el PM/supervisor veía "no hay bache" pero no POR QUÉ. Ahora el hueco cubierto se conserva en una estructura SEPARADA y se renderiza como sección muda "Cambios de iniciativa (no cuentan)".
+
+**Qué se implementó**:
+1. **`lib/services/baches-overview.ts`**: nuevo tipo `BacheSwitch` (`date`/`from`/`to`/`seconds`/`coveredBy` con los nombres display deduplicados de lo que cubrió: título de planilla o `initiative_name` de plataforma). Los dos loops de cobertura guardan el hueco ahí en vez de tirarlo; `BacheTaskEntry` expone `switches` + `switchCount`/`switchSeconds` y persona/célula los suman. **Los switches NO entran a `baches[]`**: `bacheCount`/`totalSeconds`/`netCount`/`netSeconds`/justificados/flex quedan idénticos.
+2. **`components/feature/baches/baches-view.tsx`**: sub-lista muda por día (unión de días con baches y con cambios: un día solo-cambios también se ve), contador `· N cambios de iniciativa` en persona y tarea, y el porqué explícito ("No cuenta como bache: la persona trabajó en otra iniciativa en ese rango") como tooltip + línea de ayuda. Estilo apagado (muted), sin barra ni número grande.
+3. **Diálogos (capa 2 ampliada)**: `BacheSwitchWindow` viaja en `BacheWindowsResult.switches` (Supabase coverage-aware; nombres del JOIN de iniciativas; path planilla devuelve `[]` porque no filtra cobertura) y `detail-dialogs.tsx` pinta la misma sección muda + contador en el pie.
+4. **Alcance nuevo**: una tarea (o persona) que quedó SIN baches pero CON cambios ahora aparece listada (métricas en cero) — es el caso "no hay bache, ¿por qué?". No altera ningún total; sí puede cambiar el `N tareas`/`N personas` del encabezado y evitar el empty state.
+
+---
+
 ## Regla: break-flexible (2026-09-16)
 
 **Qué resuelve**: los breaks fijos de la spec 2026-09-14 se eliminan y los reemplazan dos franjas amplias donde los primeros 15 min de inactividad no cuentan, una sola vez por franja: mañana 11:00–13:00 y tarde 16:00–17:00 ART, por persona, por día y por tarea.

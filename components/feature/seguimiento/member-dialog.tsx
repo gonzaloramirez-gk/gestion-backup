@@ -21,6 +21,7 @@ import {
 import { Badge } from "@/components/ui/badge"
 import {
   dedupeDeliveries,
+  externalCoverNames,
   gapCrossSourceLabel,
   gapRotationLabel,
   gapSourceOfKey,
@@ -30,6 +31,7 @@ import {
   splitGapByWindows,
   toInterval,
   type DayTimeline,
+  type ExternalWorkInterval,
   type GapTransition,
 } from "@/lib/domain/seguimiento"
 import { applyFlexBreaks, BACHE_MIN_SECONDS, pauseCutExclusionNoun, pauseCutGapLabel, type FlexBreakItem, type PauseCutReason } from "@/lib/domain/baches"
@@ -90,6 +92,18 @@ type TaskView = {
   isIntraTask: boolean
   /** Bache posterior INTER (segundos netos, waterfill) hasta la siguiente; 0 si no hay o <10 min. */
   gapAfterSeconds: number
+  /**
+   * Iniciativas EXTERNAS que cubren la FILA (2026-09-16): la persona trabajó en
+   * otra iniciativa durante esa ventana, así que la fila NO es bache (mismo
+   * criterio que el overview y el timeline). Nombres deduplicados; [] = bache
+   * normal.
+   */
+  coveredByInitiative: string[]
+  /**
+   * Iniciativas externas que cubren el gap posterior (tramo entero, sin
+   * prorrateo). El tramo cubierto NO suma a `gapAfterSeconds`.
+   */
+  gapAfterCoveredByInitiative: string[]
   /**
    * Break flexible de la FILA (regla 2026-09-16, mismo permitido que el
    * overview): segundos automáticos de la propia tarea (0 sin consumo). La
@@ -200,7 +214,7 @@ export function MemberDayDialog({
           return
         }
         setError(null)
-        setTasks(toTaskViews(result.data, artDate))
+        setTasks(toTaskViews(result.data, artDate, result.externalWork))
         // Nombre real para el diálogo de justificar (JOIN initiatives, sin
         // query extra); fallback al prop o al schema corto.
         setDerivedTitle(result.data[0]?.initiative_name ?? initiativeTitle ?? schemaId.slice(0, 8))
@@ -316,18 +330,23 @@ export function MemberDayDialog({
                 >
                   Baches del día
                   {(() => {
-                    // Neto pendiente del listado (lo justificado y el break
-                    // automático descuentan pero la fila sigue como registro,
-                    // igual que la card y que el overview).
+                    // Neto pendiente del listado (lo justificado, el break
+                    // automático y los cambios de iniciativa descuentan pero la
+                    // fila sigue como registro, igual que la card, el overview y
+                    // el timeline).
                     let pending = 0
                     let justifiedCount = 0
                     let autoBreakCount = 0
+                    let switchCount = 0
                     for (const task of tasks) {
                       const self = justifiedByKey.get(justifiedGapViewKey(artDate, task.start, task.end))
                       const selfAuto = Math.min(task.durationSeconds, task.autoBreakSeconds ?? 0)
+                      // Fila cubierta por otra iniciativa: no es bache.
+                      const selfCovered = task.coveredByInitiative.length > 0
+                      if (selfCovered) switchCount += 1
                       if (selfAuto > 0) autoBreakCount += 1
                       if (self) justifiedCount += 1
-                      else pending += Math.max(0, task.durationSeconds - selfAuto)
+                      else if (!selfCovered) pending += Math.max(0, task.durationSeconds - selfAuto)
                       if (task.gapAfterSeconds >= BACHE_MIN_SECONDS) {
                         const gapJustified = gapJustifiedSeconds(task)
                         const gapAuto = Math.min(task.gapAfterSeconds, task.gapAfterAutoBreakSeconds ?? 0)
@@ -335,6 +354,7 @@ export function MemberDayDialog({
                         if (gapJustified >= task.gapAfterSeconds) justifiedCount += 1
                         else pending += Math.max(0, task.gapAfterSeconds - gapJustified - gapAuto)
                       }
+                      if (task.gapAfterCoveredByInitiative.length > 0) switchCount += 1
                     }
                     return (
                       <>
@@ -342,6 +362,7 @@ export function MemberDayDialog({
                         {formatDuration(pending)} pendientes
                         {justifiedCount > 0 ? ` · ${justifiedCount} justificados` : null}
                         {autoBreakCount > 0 ? ` · ${autoBreakCount} break automático` : null}
+                        {switchCount > 0 ? ` · ${switchCount} cambio de iniciativa` : null}
                       </>
                     )
                   })()}
@@ -352,6 +373,11 @@ export function MemberDayDialog({
                     const gapJustified = gapJustifiedSeconds(task)
                     const gapFullyJustified =
                       task.gapAfterSeconds >= BACHE_MIN_SECONDS && gapJustified >= task.gapAfterSeconds
+                    // Cambio de iniciativa (2026-09-16): la fila y/o el tramo
+                    // posterior los cubrió trabajo en OTRA iniciativa — no son
+                    // bache y no dicen "bache"/"En tarea"/"Entre tareas".
+                    const selfCovered = task.coveredByInitiative.length > 0
+                    const gapCovered = task.gapAfterCoveredByInitiative.length > 0
                     return (
                     <li key={task.key} className="py-2.5">
                       <div className="flex items-center gap-3">
@@ -364,6 +390,14 @@ export function MemberDayDialog({
                                 className="ml-2 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
                               >
                                 Justificado
+                              </span>
+                            ) : null}
+                            {selfCovered ? (
+                              <span
+                                title={`Cambio de iniciativa: la persona trabajó en ${task.coveredByInitiative.join(", ")} en ese rango (no es inactividad)`}
+                                className="ml-2 rounded-full bg-gray-500/10 px-2 py-0.5 text-[10px] font-medium text-gray-700 dark:text-gray-300"
+                              >
+                                Cambio de iniciativa · trabajó en {task.coveredByInitiative.join(", ")}
                               </span>
                             ) : null}
                             {(task.autoBreakSeconds ?? 0) > 0 ? (
@@ -380,9 +414,10 @@ export function MemberDayDialog({
                           </p>
                         </div>
                         <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground">
-                          {formatDuration(task.durationSeconds)} (bache)
+                          {formatDuration(task.durationSeconds)}
+                          {selfCovered ? " (cambio de iniciativa)" : " (bache)"}
                         </span>
-                        {task.isIntraTask ? (
+                        {task.isIntraTask && !selfCovered ? (
                           <span
                             title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo)"
                             className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
@@ -419,7 +454,22 @@ export function MemberDayDialog({
                           </button>
                         </div>
                       ) : null}
-                      {task.gapAfterSeconds >= BACHE_MIN_SECONDS ? (
+                      {gapCovered && task.gapAfterSeconds < BACHE_MIN_SECONDS ? (
+                        // Todo el hueco posterior lo cubrió trabajo en otra
+                        // iniciativa: se muestra como registro (no es bache, no
+                        // se puede justificar).
+                        <div className="mt-1">
+                          <p className="flex items-center gap-1 text-xs text-muted-foreground">
+                            <ClockIcon className="size-3" aria-hidden />
+                            <span
+                              title={`Cambio de iniciativa: la persona trabajó en ${task.gapAfterCoveredByInitiative.join(", ")} en ese rango (no es inactividad)`}
+                              className="rounded-full bg-gray-500/10 px-2 py-0.5 text-[10px] font-medium text-gray-700 dark:text-gray-300"
+                            >
+                              Cambio de iniciativa · trabajó en {task.gapAfterCoveredByInitiative.join(", ")}
+                            </span>
+                          </p>
+                        </div>
+                      ) : task.gapAfterSeconds >= BACHE_MIN_SECONDS ? (
                         <div className="mt-1">
                         <p className="flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300">
                           <ClockIcon className="size-3" aria-hidden />
@@ -441,6 +491,14 @@ export function MemberDayDialog({
                               className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
                             >
                               Break automático · {formatDuration(task.gapAfterAutoBreakSeconds)}
+                            </span>
+                          ) : null}
+                          {gapCovered ? (
+                            <span
+                              title={`Cambio de iniciativa: otra parte del hueco la cubrió trabajo en ${task.gapAfterCoveredByInitiative.join(", ")} (no es inactividad)`}
+                              className="rounded-full bg-gray-500/10 px-2 py-0.5 text-[10px] font-medium text-gray-700 dark:text-gray-300"
+                            >
+                              también trabajó en {task.gapAfterCoveredByInitiative.join(", ")}
                             </span>
                           ) : null}
                           {task.gapAfterLunchExcludedSeconds > 0
@@ -546,8 +604,19 @@ export function MemberDayDialog({
  * viaja en `autoBreakSeconds`/`gapAfterAutoBreakSeconds` para badges + neto
  * pendiente. `artDate` agrupa el consumo por día (las filas son de un solo
  * día por contrato del caller; ausente = un solo grupo).
+ *
+ * Cobertura externa (decisión 2026-09-16): `externalWork` (opcional) es el
+ * trabajo de la MISMA persona/día en OTRAS iniciativas — las filas y los tramos
+ * posteriores que pisan esos intervalos se marcan como cambio de iniciativa y
+ * NO cuentan como bache (misma semántica y misma fuente de nombres que el
+ * timeline: `externalCoverNames`, overlap estricto sin prorrateo). Ausente =
+ * comportamiento idéntico al de siempre.
  */
-export function toTaskViews(rows: InitiativeDeliveryRow[], artDate?: string | null): TaskView[] {
+export function toTaskViews(
+  rows: InitiativeDeliveryRow[],
+  artDate?: string | null,
+  externalWork: ReadonlyArray<ExternalWorkInterval> = [],
+): TaskView[] {
   const adapted = rows.map((row) => ({
     task_id: row.task_id,
     submitted_at: row.submitted_at,
@@ -560,7 +629,7 @@ export function toTaskViews(rows: InitiativeDeliveryRow[], artDate?: string | nu
   for (const item of adapted) {
     attemptsByTask.set(item.task_id, (attemptsByTask.get(item.task_id) ?? 0) + 1)
   }
-  const views: Array<Omit<TaskView, "gapAfterSeconds" | "gapAfterFromHM" | "gapAfterToHM" | "gapAfterLunchExcludedSeconds" | "gapAfterPauseCuts" | "gapAfterFrom" | "gapAfterTo" | "gapAfterIsRotation" | "gapAfterCrossSource" | "gapAfterRotationLabel" | "gapAfterCrossLabel" | "autoBreakSeconds" | "gapAfterAutoBreakSeconds"> & { startMs: number; endMs: number; netSeconds: number; schemaId: string | null; initiativeName: string | null }> = []
+  const views: Array<Omit<TaskView, "gapAfterSeconds" | "gapAfterFromHM" | "gapAfterToHM" | "gapAfterLunchExcludedSeconds" | "gapAfterPauseCuts" | "gapAfterFrom" | "gapAfterTo" | "gapAfterIsRotation" | "gapAfterCrossSource" | "gapAfterRotationLabel" | "gapAfterCrossLabel" | "autoBreakSeconds" | "gapAfterAutoBreakSeconds" | "gapAfterCoveredByInitiative"> & { startMs: number; endMs: number; netSeconds: number; schemaId: string | null; initiativeName: string | null }> = []
   for (const item of unique) {
     const interval = toInterval(item.submitted_at, item.duration_seconds)
     if (!interval) continue
@@ -586,6 +655,9 @@ export function toTaskViews(rows: InitiativeDeliveryRow[], artDate?: string | nu
       // muestra "Excluye {motivo}…" si >0, con motivo lunch-only).
       lunchExcludedSeconds: getLunchOverlapSeconds(interval.startMs, interval.endMs),
       pauseCuts: getPauseCutReasons(interval.startMs, interval.endMs),
+      // Cobertura externa de la FILA: si la persona trabajaba en otra
+      // iniciativa en esa ventana, la fila es un cambio de iniciativa.
+      coveredByInitiative: externalCoverNames(interval.startMs, interval.endMs, externalWork),
     })
   }
   // Orden cronológico por ms (los labels "HH:MM" ya vienen cero-padeados,
@@ -604,6 +676,9 @@ export function toTaskViews(rows: InitiativeDeliveryRow[], artDate?: string | nu
   // `gapAfterSeconds` (el merge fusionado diverge del agregado cuando un
   // tramo bajo el piso toca una franja — caso 12:50→16:05).
   const gapAfterPieces: Array<Array<{ fromHM: string; toHM: string; seconds: number }>> = views.map(() => [])
+  // Iniciativas externas que cubren el gap posterior (tramo entero, sin
+  // prorrateo): esos tramos NO son bache y no cuentan en `gapAfterSeconds`.
+  const gapAfterCovered: string[][] = views.map(() => [])
   // Transición del gap posterior (rotación 2026-09-14, informativa): se
   // resuelve en orden cronológico con TODAS (igual que el gapAfter) — from =
   // la fila actual, to = la siguiente; isRotation = to ya apareció antes en
@@ -640,11 +715,27 @@ export function toTaskViews(rows: InitiativeDeliveryRow[], artDate?: string | nu
       if (nextStart > taskEnd) {
         const { pieces } = splitGapByWindows(taskEnd, nextStart)
         const counted = pieces.filter((p) => p.seconds >= BACHE_MIN_SECONDS)
-        inter = counted.reduce((s, p) => s + p.seconds, 0)
+        // Cobertura externa POR PIEZA (misma unidad que el `counted` canónico:
+        // los tramos bajo el piso no existen para la regla): las cubiertas se
+        // descartan enteras y solo las sobrevivientes suman al bache posterior
+        // (mismo pipeline que el overview: cobertura ANTES del flex).
+        const coveredSlot = gapAfterCovered[i]
+        const surviving: typeof counted = []
+        for (const piece of counted) {
+          const names = externalCoverNames(piece.startMs, piece.endMs, externalWork)
+          if (names.length > 0) {
+            if (coveredSlot) {
+              for (const name of names) if (!coveredSlot.includes(name)) coveredSlot.push(name)
+            }
+            continue
+          }
+          surviving.push(piece)
+        }
+        inter = surviving.reduce((s, p) => s + p.seconds, 0)
         // Piezas contadas para el consumo flexible (antes del merge).
         const slot = gapAfterPieces[i]
         if (slot) {
-          for (const piece of counted) {
+          for (const piece of surviving) {
             slot.push({
               fromHM: formatArgTime(new Date(piece.startMs).toISOString()),
               toHM: formatArgTime(new Date(piece.endMs).toISOString()),
@@ -694,8 +785,7 @@ export function toTaskViews(rows: InitiativeDeliveryRow[], artDate?: string | nu
     gapAfterLunch[i] = lunchExcluded
     gapAfterCuts[i] = pauseCuts
     coverage = taskEnd
-  }
-  // Break flexible (decisión 2026-09-16, fuente única `applyFlexBreaks`): lista
+  }  // Break flexible (decisión 2026-09-16, fuente única `applyFlexBreaks`): lista
   // plana cronológica con filas self + piezas contadas del gap (pre-filtro,
   // para que los tramos de filas cortas ocultas también consuman como en el
   // canónico) en el mismo entrelazado que el `counted` (self, piezas, self…).
@@ -736,6 +826,8 @@ export function toTaskViews(rows: InitiativeDeliveryRow[], artDate?: string | nu
     if (owner.part === "self") selfAuto[owner.row] = (selfAuto[owner.row] ?? 0) + granted
     else gapAuto[owner.row] = (gapAuto[owner.row] ?? 0) + granted
   })
+  // El flex corre sobre los SOBREVIVIENTES (la cobertura externa ya sacó sus
+  // tramos): un átomo cubierto no consume el permitido, igual que el overview.
   const withGaps: Array<TaskView & { startMs: number; endMs: number; netSeconds: number; schemaId: string | null; initiativeName: string | null }> = views.map((view, i) => ({
     ...view,
     gapAfterSeconds: gapAfters[i] ?? 0,
@@ -745,6 +837,7 @@ export function toTaskViews(rows: InitiativeDeliveryRow[], artDate?: string | nu
     gapAfterPauseCuts: gapAfterCuts[i] ?? [],
     autoBreakSeconds: selfAuto[i] ?? 0,
     gapAfterAutoBreakSeconds: gapAuto[i] ?? 0,
+    gapAfterCoveredByInitiative: gapAfterCovered[i] ?? [],
     ...(gapAfterTransitions[i] ?? {
       gapAfterFrom: null,
       gapAfterTo: null,

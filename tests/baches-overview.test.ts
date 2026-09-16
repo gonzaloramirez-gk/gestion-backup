@@ -218,7 +218,21 @@ describe("getSupervisorBachesOverview — scope forzado a la célula propia", ()
     ])
 
     const after = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
-    assert.deepEqual(after.groups, [])
+    // Sin baches pendientes (métricas en cero, igual que antes) pero el porqué
+    // visible: el hueco de Planilla A es un cambio de iniciativa cubierto por
+    // Planilla B.
+    assert.equal(after.groups[0]?.bacheCount, 0)
+    assert.equal(after.groups[0]?.totalSeconds, 0)
+    assert.equal(after.groups[0]?.netSeconds, 0)
+    assert.equal(after.groups[0]?.netCount, 0)
+    const [ana2] = after.groups[0]?.persons ?? []
+    assert.ok(ana2)
+    assert.equal(ana2.switchCount, 1)
+    assert.equal(ana2.switchSeconds, 25 * 60)
+    const taskAEntry = ana2.tasks.find((entry) => entry.taskId === taskA.id)
+    assert.ok(taskAEntry)
+    assert.equal(taskAEntry.baches.length, 0)
+    assert.deepEqual(taskAEntry.switches.map((item) => item.coveredBy), [["Planilla B"]])
   })
 })
 
@@ -303,20 +317,39 @@ describe("getSupervisorBachesOverview — merge de baches Supabase (plataforma)"
     assert.equal(result.groups[0].celula, "Alfa")
     const [person] = result.groups[0].persons
     assert.equal(person.displayName, "Juan Muñoz")
-    // 25 min de planilla + 25 min de plataforma (gap 15 + self 10) en la MISMA
-    // persona (tarea-y-espera: t2 de 10 min net es bache ella misma).
-    assert.equal(person.totalSeconds, 50 * 60)
-    assert.equal(person.bacheCount, 3)
-    assert.equal(person.tasks.length, 2)
+    // Cobertura cross-source (capa 1): el hueco de planilla 09:05→09:30 pisa
+    // trabajo real en plataforma (t2 09:20–09:30) → era un phantom y se
+    // descarta entero (sin prorrateo, igual que cross-task), visible como
+    // cambio de iniciativa. Quedan SOLO los 25 min de plataforma (gap 15 + self
+    // 10: t2 de 10 min net es bache ella misma). Sin el filtro serían 50 con
+    // 09:20–09:30 contado dos veces (trabajo en B + bache en A).
+    assert.equal(person.totalSeconds, 25 * 60)
+    assert.equal(person.bacheCount, 2)
+    assert.equal(person.switchCount, 1)
+    assert.equal(person.switchSeconds, 25 * 60)
 
+    // La tarea de planilla queda SOLO con el switch (0 baches, 0 minutos).
     const sheets = person.tasks.find((entry) => entry.taskId === task.id)
     assert.ok(sheets)
-    assert.equal(sheets.totalSeconds, 25 * 60)
+    assert.equal(sheets.bacheCount, 0)
+    assert.equal(sheets.totalSeconds, 0)
+    assert.equal(sheets.netSeconds, 0)
+    assert.equal(sheets.netCount, 0)
+    assert.deepEqual(sheets.switches, [
+      {
+        date: TUESDAY,
+        from: `${TUESDAY} 09:05:00`,
+        to: `${TUESDAY} 09:30:00`,
+        seconds: 25 * 60,
+        coveredBy: ["Init 1"],
+      },
+    ])
 
     const supa = person.tasks.find((entry) => entry.taskId === "supabase:s1")
     assert.ok(supa)
     assert.equal(supa.taskTitle, "Init 1")
     assert.equal(supa.totalSeconds, 25 * 60)
+    assert.deepEqual(supa.switches, [])
     assert.deepEqual(supa.baches, [
       { date: TUESDAY, from: "09:05", to: "09:20", seconds: 15 * 60, justified: false, justificationMotive: null, kind: "gap", autoBreak: false },
       { date: TUESDAY, from: "09:20", to: "09:30", seconds: 10 * 60, justified: false, justificationMotive: null, kind: "self", autoBreak: false },
@@ -402,6 +435,8 @@ describe("selectPmBachesGroups — ranking plano en Todas las células", () => {
       autoBreakCount: 0,
       netSeconds: totalSeconds,
       netCount: bacheCount,
+      switchCount: 0,
+      switchSeconds: 0,
       tasks: [],
     }
   }
@@ -422,6 +457,8 @@ describe("selectPmBachesGroups — ranking plano en Todas las células", () => {
       autoBreakCount: 0,
       netSeconds: totalSeconds,
       netCount: bacheCount,
+      switchCount: 0,
+      switchSeconds: 0,
       persons,
     }
   }

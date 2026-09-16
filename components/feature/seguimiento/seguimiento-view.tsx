@@ -328,12 +328,17 @@ export function SeguimientoReport({
 
   // Donut "Distribución de baches": minutos por severidad sumando TODAS las
   // timelines del día (los segmentos se filtran si su bucket es 0, el color
-  // se mapea por severidad ANTES del filtro para no correrse de índice).
+  // se mapea por severidad ANTES del filtro para no correrse de índice). Los
+  // tramos cubiertos por otra iniciativa no son descanso (2026-09-16): no
+  // entran a ningún bucket.
   const gapBuckets: Record<DayTimelineSeverity, number> = { micro: 0, descanso: 0, "descanso-largo": 0 }
   for (const member of report.ranked) {
     const tl = report.timelines[member.key]
     if (!tl) continue
-    for (const gap of tl.gaps) gapBuckets[gap.severity] += gap.seconds
+    for (const gap of tl.gaps) {
+      if ((gap.coveredByInitiative?.length ?? 0) > 0) continue
+      gapBuckets[gap.severity] += gap.seconds
+    }
   }
   const donutSegments = [
     { name: "Pausa corta", value: gapBuckets.micro, color: "color-mix(in srgb, var(--muted-foreground) 50%, transparent)" },
@@ -452,7 +457,7 @@ export function SeguimientoReport({
                 <div>
                   <AppleCardTitle>Día en línea</AppleCardTitle>
                   <AppleCardDescription>
-                    Verde trabajo · amarillo pausas · rojo baches largos · azul justificados — tocá una fila.
+                    Verde trabajo · amarillo pausas · rojo baches largos · azul justificados · gris cambio de iniciativa — tocá una fila.
                   </AppleCardDescription>
                 </div>
               </AppleCardHeader>
@@ -577,7 +582,7 @@ export function SeguimientoReport({
                 <div>
                   <AppleCardTitle>Distribución de baches</AppleCardTitle>
                   <AppleCardDescription>
-                    Pausas cortas, descansos y descansos largos del día, en minutos.
+                    Pausas cortas, descansos y descansos largos del día, en minutos (los cambios de iniciativa no cuentan).
                   </AppleCardDescription>
                 </div>
               </AppleCardHeader>

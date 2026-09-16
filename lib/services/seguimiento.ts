@@ -31,8 +31,10 @@ import {
   intervalsOverlapMs,
   parseSheetTimestampMs,
   rankMembers,
+  toInterval,
   type DayTimeline,
   type DayTimelineGap,
+  type ExternalWorkInterval,
   type InitiativeSwitch,
   type MemberDayStats,
   type RankedMember,
@@ -301,6 +303,63 @@ async function getPeopleBasicMap(
 }
 
 /**
+ * Cobertura externa del día por persona (2026-09-16): las entregas de la MISMA
+ * persona+fecha en OTROS schemas (otra iniciativa) — para que la timeline
+ * per-iniciativa no pinte rojo un hueco en el que la persona estaba
+ * trabajando en otro lado.
+ *
+ * Costo: UNA query (`listDeliveriesByDate`, todas las iniciativas del día, que
+ * ya trae `initiative_name` por el JOIN del repo) + los matches de los
+ * usernames que no vinieran ya resueltos (`preloadRpcMatches` bulk; 0 queries
+ * si `knownMatches` cubre a todos). Sin `schemaId` no hay "otra iniciativa"
+ * (la vista ya trae todas) → no se consulta nada.
+ *
+ * Identidad por persona (misma vía que el resto del reporte): rpc_username →
+ * personId vía `preloadRpcMatches`. Solo se devuelven las personas pedidas
+ * (`personIds`) para no cargar intervalos de gente fuera del roster.
+ */
+async function loadExternalWorkByPerson(
+  artDate: string,
+  schemaId: string | null,
+  personIds: ReadonlySet<string>,
+  knownMatches?: Map<string, RpcMatch>,
+): Promise<Map<string, ExternalWorkInterval[]>> {
+  const out = new Map<string, ExternalWorkInterval[]>()
+  if (!schemaId || personIds.size === 0) return out
+
+  const dayDeliveries = await listDeliveriesByDate(artDate)
+  const external = dayDeliveries.filter((d) => d.schema_id !== schemaId)
+  if (external.length === 0) return out
+
+  const byUsername = groupBy(external, (d) => d.rpc_username.trim().toLowerCase())
+  const missing = [...byUsername.entries()].filter(([username]) => !knownMatches?.has(username))
+  const extraMatches =
+    missing.length > 0
+      ? await preloadRpcMatches(
+          missing.map(([, rows]) => ({ rpcUsername: rows[0].rpc_username, rpcFullName: rows[0].rpc_full_name })),
+        )
+      : new Map<string, RpcMatch>()
+
+  for (const [username, rows] of byUsername) {
+    const match = knownMatches?.get(username) ?? extraMatches.get(username)
+    if (!match || match.status !== "matched" || !personIds.has(match.personId)) continue
+    const intervals = out.get(match.personId) ?? []
+    // Sin dedupe: el chequeo es de solape (una copia repetida no cambia nada).
+    for (const row of rows) {
+      const interval = toInterval(row.submitted_at, row.duration_seconds)
+      if (!interval) continue
+      intervals.push({
+        startMs: interval.startMs,
+        endMs: interval.endMs,
+        initiativeName: row.initiative_name ?? row.schema_id,
+      })
+    }
+    if (intervals.length > 0) out.set(match.personId, intervals)
+  }
+  return out
+}
+
+/**
  * Núcleo del reporte diario: agrega las entregas del (artDate, schemaId?)
  * por miembro del roster dado y rankea peor-primero. SOLO entran al ranking
  * los miembros con >= 1 tarea (regla validada con el usuario: los ceros no
@@ -402,6 +461,12 @@ export async function buildDailyReport(
     }
   }
 
+  // Cobertura externa del día (UNA query, ver helper): trabajo de las personas
+  // del roster en OTRAS iniciativas — solo cuando la vista está scoped a un
+  // schema (con "Todas" la timeline ya incluye todas las iniciativas).
+  const rosterPersonIds = new Set(members.map((member) => member.personId).filter((id): id is string => !!id))
+  const externalByPerson = await loadExternalWorkByPerson(artDate, schemaId, rosterPersonIds, matches)
+
   for (const member of members) {
     const rows = member.personId ? (matchedByPerson.get(member.personId) ?? []) : []
     const person = member.personId ? personById.get(member.personId) : undefined
@@ -410,12 +475,16 @@ export async function buildDailyReport(
     // null = sin entregas = sin timeline. El justificado viaja en el gap
     // (azul en compact y full, totales intactos con split en el header).
     const justified = member.personId ? justifiedByPerson.get(member.personId) : undefined
+    // Cobertura externa (2026-09-16): trabajo de la persona en OTRAS
+    // iniciativas ese día — el hueco de ESTA iniciativa deja de ser rojo.
+    const externalWork = member.personId ? externalByPerson.get(member.personId) : undefined
     timelines[member.id] =
       rows.length === 0
         ? null
         : buildDayTimeline(rows, {
             date: artDate,
             ...(justified ? { justifiedKeys: justified.keys, justifiedMeta: justified.meta } : null),
+            ...(externalWork && externalWork.length > 0 ? { externalWork } : null),
           })
     entries.push({
       key: member.id,
@@ -686,6 +755,9 @@ async function buildRangeReport(
   for (const date of eachDateInRange(desde, hasta)) {
     const dayRows = byDate.get(date) ?? []
     if (dayRows.length === 0) continue
+    // NOTA de costo (cobertura externa 2026-09-16): el núcleo agrega UNA query
+    // por día (`listDeliveriesByDate`) cuando hay schemaId — mismo orden que la
+    // query de justificados que ya hace por día, nunca por miembro.
     days.push(
       await buildDailyReport(
         members,
@@ -846,7 +918,13 @@ export async function getLiveCellStatus(
       switchCount: switches.length,
       switches,
       hasRealGap: timeline.gaps.some(
-        (gap) => !gap.coveredBySwitch && (gap.severity === "descanso" || gap.severity === "descanso-largo"),
+        (gap) =>
+          !gap.coveredBySwitch &&
+          // Trabajo en otra iniciativa (2026-09-16): el tramo no es bache. Hoy
+          // esta vista llama con schemaId null (no hay "otra iniciativa"), pero
+          // el guard queda por defensa.
+          (gap.coveredByInitiative?.length ?? 0) === 0 &&
+          (gap.severity === "descanso" || gap.severity === "descanso-largo"),
       ),
       intervalsToday: timeline.intervals.length,
       timeline,
@@ -1080,10 +1158,34 @@ export async function getMemberDayDeliveries(
 }
 
 /**
+ * Cobertura externa del día de UN miembro (drill-down, 2026-09-16): mismo
+ * trabajo externo que alimenta el timeline, expuesto para que las filas por
+ * tarea del diálogo se rotulen igual (una sola fuente, sin duplicar la regla).
+ * Miembro sin persona linkeada o sin schema → [] (no hay "otra iniciativa").
+ */
+export async function getMemberDayExternalWork(
+  supervisorUserId: string,
+  artDate: string,
+  schemaId: string | null,
+  memberId: string,
+): Promise<ExternalWorkInterval[]> {
+  void supervisorUserId
+  if (!schemaId) return []
+  const roster = await listMembersGlobalWithPerson()
+  const member = roster.find((m) => m.id === memberId)
+  const personId = member?.personId?.trim() ? member.personId : null
+  if (!personId) return []
+  const byPerson = await loadExternalWorkByPerson(artDate, schemaId, new Set([personId]))
+  return byPerson.get(personId) ?? []
+}
+
+/**
  * Timeline del día de UN miembro (visual del drill-down): misma validación de
  * roster global que getMemberDayDeliveries — solo agrega presentación
  * (buildDayTimeline) sobre las entregas ya matcheadas, sin tocar agregaciones.
- * El justificado viaja en el gap (azul en full, totales intactos).
+ * El justificado viaja en el gap (azul en full, totales intactos); la
+ * cobertura externa (trabajo en otras iniciativas) marca los huecos para que
+ * no se pinten como descanso (2026-09-16).
  */
 export async function getMemberDayTimeline(
   supervisorUserId: string,
@@ -1098,8 +1200,13 @@ export async function getMemberDayTimeline(
     const member = roster.find((m) => m.id === memberId)
     const personId = member?.personId?.trim() ? member.personId : null
     if (!personId) return buildDayTimeline(deliveries)
+    // Cobertura externa (UNA query extra): entregas de la misma persona/fecha
+    // en otros schemas. Sin ella el hueco se pintaba rojo.
+    const externalByPerson = await loadExternalWorkByPerson(artDate, schemaId, new Set([personId]))
+    const externalWork = externalByPerson.get(personId) ?? []
+    const withExternal = externalWork.length > 0 ? { externalWork } : null
     const actives = await listActiveForTaskPerson(`supabase:${schemaId}`, personId, artDate, artDate)
-    if (actives.length === 0) return buildDayTimeline(deliveries)
+    if (actives.length === 0) return buildDayTimeline(deliveries, withExternal ?? undefined)
     const keys = new Set<string>()
     const meta = new Map<string, { authorName: string | null }>()
     for (const j of actives) {
@@ -1107,7 +1214,7 @@ export async function getMemberDayTimeline(
       keys.add(key)
       if (!meta.has(key)) meta.set(key, { authorName: j.authorName })
     }
-    return buildDayTimeline(deliveries, { date: artDate, justifiedKeys: keys, justifiedMeta: meta })
+    return buildDayTimeline(deliveries, { date: artDate, justifiedKeys: keys, justifiedMeta: meta, ...(withExternal ?? {}) })
   } catch {
     return buildDayTimeline(deliveries)
   }

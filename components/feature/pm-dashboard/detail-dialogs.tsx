@@ -21,7 +21,7 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import type { AccessLogEntry } from "@/lib/db/repos/login-logs"
 import { PersonAvatar } from "@/components/feature/person-avatar"
-import { getBacheWindowsAction, type JustifiedBacheWindow } from "@/lib/actions/pm-dashboard"
+import { getBacheWindowsAction, type BacheSwitchWindow, type JustifiedBacheWindow } from "@/lib/actions/pm-dashboard"
 import {
   createGapJustificationAction,
   voidGapJustificationAction,
@@ -185,6 +185,9 @@ export function BachePersonDialog({
   initialFormKey = null,
 }: BachePersonDialogProps) {
   const [windows, setWindows] = useState<JustifiedBacheWindow[] | null>(null)
+  // Huecos cubiertos por otra iniciativa (cambios de iniciativa): no son
+  // baches y no totalizan — se listan aparte para explicar por qué no cuentan.
+  const [switches, setSwitches] = useState<BacheSwitchWindow[]>([])
   const [totalMinutes, setTotalMinutes] = useState<number | null>(null)
   const [thresholdMinutes, setThresholdMinutes] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -203,6 +206,7 @@ export function BachePersonDialog({
     return getBacheWindowsAction(taskId, memberId, desde, hasta, personId).then((result) => {
       if (result.ok) {
         setWindows(result.data.windows)
+        setSwitches(result.data.switches)
         setTotalMinutes(result.data.totalMinutes)
         setThresholdMinutes(result.data.thresholdMinutes)
       } else {
@@ -224,6 +228,7 @@ export function BachePersonDialog({
         if (cancelled) return
         if (result.ok) {
           setWindows(result.data.windows)
+          setSwitches(result.data.switches)
           setTotalMinutes(result.data.totalMinutes)
           setThresholdMinutes(result.data.thresholdMinutes)
           if (initialFormKey && autoOpenedRef.current !== initialFormKey) {
@@ -252,6 +257,7 @@ export function BachePersonDialog({
   function handleOpenChange(next: boolean) {
     if (!next) {
       setWindows(null)
+      setSwitches([])
       setError(null)
       setFormKey(null)
       setFormError(null)
@@ -325,11 +331,11 @@ export function BachePersonDialog({
           <p className="py-6 text-center text-sm text-destructive">{error}</p>
         ) : windows === null ? (
           <p className="py-6 text-center text-sm text-muted-foreground">Cargando gaps…</p>
-        ) : windows.length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">
-            Sin gaps de bache para esta persona en el período.
-          </p>
-        ) : (
+            ) : windows.length === 0 && switches.length === 0 ? (
+              <p className="py-6 text-center text-sm text-muted-foreground">
+                Sin gaps de bache para esta persona en el período.
+              </p>
+            ) : (
           <>
             {justified.length > 0 ? (
               <div className="space-y-2">
@@ -625,10 +631,47 @@ export function BachePersonDialog({
               </div>
             ) : null}
 
+            {/* Sección MUDA de cambios de iniciativa: huecos cubiertos por
+                trabajo en OTRA iniciativa. No son baches y no totalizan — se
+                listan para explicar el porqué. Estilo apagado a propósito. */}
+            {switches.length > 0 ? (
+              <div
+                title="No cuenta como bache: la persona trabajó en otra iniciativa en ese rango"
+                className="rounded-xl border border-foreground/10 bg-muted/30 px-3 py-2.5"
+              >
+                <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                  Cambios de iniciativa · {switches.length}
+                </p>
+                <ul className="mt-1 space-y-0.5">
+                  {switches.map((item) => (
+                    <li
+                      key={`${item.date}|${item.from}|${item.to}`}
+                      className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
+                    >
+                      <span className="min-w-0 truncate">
+                        {item.date} · {item.from} → {item.to} · {Math.round(item.seconds / 60)}′ ·{" "}
+                        {item.coveredBy.join(", ")}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-1 text-[11px] text-muted-foreground/80">
+                  No cuenta como bache: la persona trabajó en otra iniciativa en ese rango.
+                </p>
+              </div>
+            ) : null}
+
             <p className="border-t border-foreground/5 pt-2 text-center text-xs tabular-nums text-muted-foreground">
               {windows.length} gap(s) · {totalMinutes} min en el período
               {justifiedMinutes > 0 ? (
                 <span className="text-blue-600 dark:text-blue-400"> · {justifiedMinutes} min justificados</span>
+              ) : null}
+              {switches.length > 0 ? (
+                <span className="text-muted-foreground">
+                  {" "}
+                  · {switches.length}{" "}
+                  {switches.length === 1 ? "cambio de iniciativa" : "cambios de iniciativa"}
+                </span>
               ) : null}
             </p>
           </>

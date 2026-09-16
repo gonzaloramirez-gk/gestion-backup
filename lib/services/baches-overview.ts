@@ -14,22 +14,24 @@
  * 2. Un bache NO es un hueco crudo: `buildGapDetails` ya resta almuerzo
  *    (12:55–14:05) y reuniones (busy index) y aplica el piso global de
  *    10 min (`BACHE_MIN_SECONDS`) + `tasks.gap_threshold_seconds`. Acá se
- *    filtra ADEMÁS la cobertura cross-task (`isCoveredByWindows`): si la
- *    persona trabajaba en OTRA iniciativa durante la ventana, es un cambio,
- *    no un bache — si no, los minutos se inflan y el orden DESC miente.
+ *    filtra ADEMÁS la cobertura cross-task y cross-source
+ *    (`isCoveredByWindows`): si la persona trabajaba en OTRA iniciativa
+ *    durante la ventana (planilla o plataforma, cualquier schema), es un
+ *    cambio, no un bache — si no, los minutos se inflan y el orden DESC
+ *    miente (phantoms A→B→A, capa 1).
  * 3. El scope es por la `users.celula` del OWNER (`GlobalMember.celula`),
  *    NUNCA por el creador de la tarea. El supervisor fuerza su propia
  *    célula; la PM agrupa todas.
  */
 
-import { applyFlexBreaks, BACHE_MIN_SECONDS, clampedJustificationSeconds, type PauseCutReason } from "@/lib/domain/baches";
+import { applyFlexBreaks, BACHE_MIN_SECONDS, clampedJustificationSeconds, parseBacheDaySeconds, type PauseCutReason } from "@/lib/domain/baches";
 // Re-export de compat (la implementación vive en dominio, client-safe): los
 // llamadores existentes (`getBacheWindowsCore`, tests) siguen importando la
 // fuente única desde acá sin cambios.
 export { applyFlexBreaks } from "@/lib/domain/baches";
 import { addDays, eachDateInRange, isISODate, toArgTime, todayISO } from "@/lib/domain/date";
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys";
-import { buildNetGaps, toInterval } from "@/lib/domain/seguimiento";
+import { buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento";
 import type { TaskSheetRow } from "@/lib/domain";
 import type { InitiativeDeliveryRow } from "@/lib/db/schema";
 import { listDeliveriesByRange } from "@/lib/db/repos/initiatives";
@@ -50,7 +52,6 @@ import {
   isCoveredByWindows,
   secondsOfDay,
   type BusyInterval,
-  type CoverageWindowSec,
 } from "@/lib/services/task-sheets";
 
 export type BachePeriodo = "semana" | "mes" | "personalizado";
@@ -146,6 +147,30 @@ export type BacheItem = {
   crossSource?: boolean;
 };
 
+/**
+ * Cambio de iniciativa / cobertura (hueco que NO es bache): la ventana pisaba
+ * trabajo de la MISMA persona en otra iniciativa (planilla o plataforma). Es
+ * lo CONTRARIO de un bache, así que vive en una estructura separada (nunca en
+ * `baches[]`: contaminaría conteos, netos y el break flexible). No suma a
+ * ningún total; solo explica POR QUÉ ese hueco no cuenta.
+ */
+export type BacheSwitch = {
+  /** YYYY-MM-DD (fecha de la ventana). */
+  date: string;
+  /** Inicio (mismo formato que `BacheItem.from`: wall completo o "HH:MM"). */
+  from: string;
+  /** Fin (mismo formato que `BacheItem.to`). */
+  to: string;
+  /** Duración cruda de la ventana cubierta en segundos. */
+  seconds: number;
+  /**
+   * Nombres display de las iniciativas/tareas que cubrieron la ventana
+   * (deduplicados, orden de aparición). Puede haber 2+ si el hueco lo
+   * cubrieron varias a la vez.
+   */
+  coveredBy: string[];
+};
+
 export type BacheTaskEntry = {
   taskId: string;
   taskTitle: string;
@@ -171,6 +196,12 @@ export type BacheTaskEntry = {
   netCount: number;
   /** Cronológicos (fecha ASC, inicio ASC) — se leen como timeline. */
   baches: BacheItem[];
+  /** Huecos cubiertos por trabajo en otra iniciativa (NO son baches). */
+  switches: BacheSwitch[];
+  /** Ventanas cubiertas por otra iniciativa (solo informativo, no totaliza). */
+  switchCount: number;
+  /** Segundos cubiertos por otra iniciativa (solo informativo, no totaliza). */
+  switchSeconds: number;
 };
 
 export type BachePersonEntry = {
@@ -193,6 +224,10 @@ export type BachePersonEntry = {
   netSeconds: number;
   /** Neto pendiente: ventanas NO cubiertas al 100 % (parciales cuentan 1). */
   netCount: number;
+  /** Ventanas cubiertas por otra iniciativa (solo informativo, no totaliza). */
+  switchCount: number;
+  /** Segundos cubiertos por otra iniciativa (solo informativo, no totaliza). */
+  switchSeconds: number;
   /** Ordenados DESC por neto. */
   tasks: BacheTaskEntry[];
 };
@@ -216,6 +251,10 @@ export type BacheCelulaGroup = {
   netSeconds: number;
   /** Neto pendiente: ventanas NO cubiertas al 100 % (parciales cuentan 1). */
   netCount: number;
+  /** Ventanas cubiertas por otra iniciativa (solo informativo, no totaliza). */
+  switchCount: number;
+  /** Segundos cubiertos por otra iniciativa (solo informativo, no totaliza). */
+  switchSeconds: number;
   /** Ordenados DESC por neto de bache. */
   persons: BachePersonEntry[];
 };
@@ -353,6 +392,15 @@ export type SupabaseBacheEntry = {
   taskId: string;
   taskTitle: string;
   baches: BacheItem[];
+  /**
+   * Ventanas de TRABAJO de la persona en ESTA iniciativa, por fecha
+   * (phantoms A→B→A, capa 1): intervalos crudos de entrega (ms UTC →
+   * segundos-del-día ART), SIN los idle-spans (inactividad probada no es
+   * trabajo y no cubre). `buildSupabaseBaches` siempre la setea; ausente =
+   * sin cobertura (comportamiento legacy). El `taskId` para el filtro vive
+   * en la entrada (se excluye la propia iniciativa, como en planilla).
+   */
+  coverage?: Array<{ date: string; startSec: number; endSec: number }>;
 };
 
 export type BachesOverviewInput = {
@@ -461,13 +509,70 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     }
   }
 
+  // Cobertura cross-source (phantoms A→B→A, capa 1): las ventanas de trabajo
+  // Supabase (todas las schemas, por persona+fecha) entran al MISMO mapa con
+  // `taskId: "supabase:<schemaId>"` — el filtro existente (`taskId !== task.id`)
+  // excluye la propia e incluye las demás, en ambas direcciones (planilla ve
+  // trabajo Supabase y viceversa). Alcance SOLO por personId: las keys
+  // `member:<id>` de planilla nunca matchean personIds Supabase (sub-cobertura
+  // segura en ese borde, documentada, sin matchs forzados).
+  for (const supa of supabaseBaches) {
+    for (const cov of supa.coverage ?? []) {
+      if (!Number.isFinite(cov.startSec) || !Number.isFinite(cov.endSec) || cov.endSec <= cov.startSec) continue;
+      const key = `${supa.personKey}|${cov.date}`;
+      const list = coverage.get(key);
+      const window = { taskId: supa.taskId, startSec: cov.startSec, endSec: cov.endSec };
+      if (list) list.push(window);
+      else coverage.set(key, [window]);
+    }
+  }
+
   type PersonAcc = {
     key: string;
     displayName: string;
     celula: string | null;
-    tasks: Map<string, { taskId: string; taskTitle: string; baches: BacheItem[] }>;
+    tasks: Map<string, { taskId: string; taskTitle: string; baches: BacheItem[]; switches: BacheSwitch[] }>;
   };
   const persons = new Map<string, PersonAcc>();
+
+  // Nombres display por taskId para el `coveredBy` de los switches: títulos de
+  // planilla (`tasks`) + títulos de iniciativa Supabase (entradas del merge).
+  const taskTitleById = new Map<string, string>();
+  for (const task of tasks) taskTitleById.set(task.id, task.title);
+  for (const supa of supabaseBaches) taskTitleById.set(supa.taskId, supa.taskTitle);
+
+  const taskEntryOf = (
+    acc: PersonAcc,
+    taskId: string,
+    taskTitle: string,
+  ): { taskId: string; taskTitle: string; baches: BacheItem[]; switches: BacheSwitch[] } => {
+    let entry = acc.tasks.get(taskId);
+    if (!entry) {
+      entry = { taskId, taskTitle, baches: [], switches: [] };
+      acc.tasks.set(taskId, entry);
+    }
+    return entry;
+  };
+
+  /**
+   * Nombres de las ventanas que cubren [fromSec, toSec]: reutiliza
+   * `isCoveredByWindows` POR VENTANA (misma semántica exacta de overlap
+   * estricto de interiores, sin duplicar la regla) y deduplica por nombre
+   * preservando el orden de aparición. Lista vacía = nadie cubre.
+   */
+  const coveredByNames = (
+    windows: ReadonlyArray<{ taskId: string; startSec: number; endSec: number }>,
+    fromSec: number,
+    toSec: number,
+  ): string[] => {
+    const names: string[] = [];
+    for (const window of windows) {
+      if (!isCoveredByWindows(fromSec, toSec, [{ startSec: window.startSec, endSec: window.endSec }])) continue;
+      const label = taskTitleById.get(window.taskId) ?? window.taskId;
+      if (!names.includes(label)) names.push(label);
+    }
+    return names;
+  };
 
   for (const task of tasks) {
     const rows = rowsByTask.get(task.id) ?? [];
@@ -491,24 +596,26 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         persons.set(personKey, acc);
       }
       for (const [date, gaps] of byDate) {
-        const otherWindows: CoverageWindowSec[] = (coverage.get(`${personKey}|${date}`) ?? [])
-          .filter((window) => window.taskId !== task.id)
-          .map((window) => ({ startSec: window.startSec, endSec: window.endSec }));
+        const coverEntries = (coverage.get(`${personKey}|${date}`) ?? []).filter(
+          (window) => window.taskId !== task.id,
+        );
         for (const gap of gaps) {
           const fromSec = secondsOfDay(gap.from);
           const toSec = secondsOfDay(gap.to);
-          if (
-            Number.isFinite(fromSec) &&
-            Number.isFinite(toSec) &&
-            otherWindows.length > 0 &&
-            isCoveredByWindows(fromSec, toSec, otherWindows)
-          ) {
-            continue;
-          }
-          let entry = acc.tasks.get(task.id);
-          if (!entry) {
-            entry = { taskId: task.id, taskTitle: task.title, baches: [] };
-            acc.tasks.set(task.id, entry);
+          if (Number.isFinite(fromSec) && Number.isFinite(toSec) && coverEntries.length > 0) {
+            const coveredBy = coveredByNames(coverEntries, fromSec, toSec);
+            if (coveredBy.length > 0) {
+              // Cambio de iniciativa, no bache: va a la colección separada
+              // (fuera de `baches[]`: ningún total ni el flex lo tocan).
+              taskEntryOf(acc, task.id, task.title).switches.push({
+                date,
+                from: gap.from,
+                to: gap.to,
+                seconds: gap.seconds,
+                coveredBy,
+              });
+              continue;
+            }
           }
           const justification = matchSheetsJustification(task.id, memberId, date, gap.from, gap.to);
           // Minutes-aware (igual que el PM clampado): cada ventana aporta
@@ -521,7 +628,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
                 clampedJustificationSeconds(justification.minutes, justification.windowFrom, justification.windowTo),
               )
             : 0;
-          entry.baches.push({
+          taskEntryOf(acc, task.id, task.title).baches.push({
             date,
             from: gap.from,
             to: gap.to,
@@ -556,8 +663,35 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     }
     // Cada ventana se marca contra el MISMO índice de activas (anclaje por
     // persona); la justificada sigue listada pero descuenta solo su aporte
-    // minutes-aware (igual que planilla y que el PM clampado).
-    const marked = supa.baches.map((bache): BacheItem => {
+    // minutes-aware (igual que planilla y que el PM clampado). Antes: mismo
+    // chequeo de cobertura que planilla (phantoms A→B→A, capa 1) — el bache
+    // que pisa trabajo de la MISMA persona+fecha en OTRA iniciativa (cualquier
+    // fuente) es un cambio, no un bache: se descarta entero, sin prorrateo
+    // (misma semántica exacta: overlap estricto de interiores, el borde no
+    // cubre) y viaja a `switches` (visible en el front, fuera de los totales).
+    const marked: BacheItem[] = [];
+    for (const bache of supa.baches) {
+      const coverEntries = (coverage.get(`${supa.personKey}|${bache.date}`) ?? []).filter(
+        (window) => window.taskId !== supa.taskId,
+      );
+      // from/to Supabase viajan "HH:MM" (minuto exacto, segundos truncados en
+      // origen): misma unidad que el resto, con esa precisión heredada.
+      // `?? NaN` para reusar el mismo patrón de guarda que planilla.
+      const fromSec = parseBacheDaySeconds(bache.from) ?? NaN;
+      const toSec = parseBacheDaySeconds(bache.to) ?? NaN;
+      if (Number.isFinite(fromSec) && Number.isFinite(toSec) && coverEntries.length > 0) {
+        const coveredBy = coveredByNames(coverEntries, fromSec, toSec);
+        if (coveredBy.length > 0) {
+          taskEntryOf(acc, supa.taskId, supa.taskTitle).switches.push({
+            date: bache.date,
+            from: bache.from,
+            to: bache.to,
+            seconds: bache.seconds,
+            coveredBy,
+          });
+          continue;
+        }
+      }
       const justification = matchSupabaseJustification(
         supa.taskId,
         supa.personKey,
@@ -571,37 +705,37 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
             clampedJustificationSeconds(justification.minutes, justification.windowFrom, justification.windowTo),
           )
         : 0;
-      return {
+      marked.push({
         ...bache,
         justified: justification !== undefined,
         justificationMotive: justification?.motive ?? null,
         ...(justification ? { justifiedSeconds } : null),
         // El break flexible se resuelve al final por (tarea, fecha).
         autoBreak: false,
-      };
-    });
-    const existing = acc.tasks.get(supa.taskId);
-    if (existing) existing.baches.push(...marked);
-    else {
-      acc.tasks.set(supa.taskId, {
-        taskId: supa.taskId,
-        taskTitle: supa.taskTitle,
-        baches: [...marked],
       });
+    }
+    if (marked.length > 0) {
+      taskEntryOf(acc, supa.taskId, supa.taskTitle).baches.push(...marked);
     }
   }
 
   const byCelula = new Map<string | null, BachePersonEntry[]>();
   for (const acc of persons.values()) {
     const tasks = [...acc.tasks.values()]
-      .filter((entry) => entry.baches.length > 0)
+      // Una tarea entra si tiene baches O solo-cambios: el caso "no hay bache
+      // pero ¿por qué?" (todo cubierto por otra iniciativa) también debe verse.
+      .filter((entry) => entry.baches.length > 0 || entry.switches.length > 0)
       .map((entry): BacheTaskEntry => {
         const baches = [...entry.baches].sort((a, b) =>
           a.date === b.date ? a.from.localeCompare(b.from) : a.date.localeCompare(b.date),
         );
         // Break flexible (una vez por ventana/persona/día/tarea): marca el
-        // primer bache eligible de cada franja ANTES de totalizar.
+        // primer bache eligible de cada franja ANTES de totalizar. Los switches
+        // NUNCA pasan por acá (no son gaps vivos).
         applyFlexBreaks(baches);
+        const switches = [...entry.switches].sort((a, b) =>
+          a.date === b.date ? a.from.localeCompare(b.from) : a.date.localeCompare(b.date),
+        );
         const totalSeconds = baches.reduce((sum, bache) => sum + bache.seconds, 0);
         // Minutes-aware (2026-09-14, igual que el PM clampado): cada ventana
         // descuenta min(wall*60, net de SU ventana) capeado a sus seconds, no la
@@ -632,6 +766,9 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
           netSeconds: Math.max(0, totalSeconds - justifiedSeconds - autoBreakSeconds),
           netCount: baches.filter((bache) => !fullyCovered(bache)).length,
           baches,
+          switches,
+          switchCount: switches.length,
+          switchSeconds: switches.reduce((sum, item) => sum + item.seconds, 0),
         };
       })
       // El ranking ordena por NETO pendiente (lo justificado y el break
@@ -646,6 +783,9 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     const autoBreakCount = tasks.reduce((sum, task) => sum + task.autoBreakCount, 0);
     const netSeconds = Math.max(0, totalSeconds - justifiedSeconds - autoBreakSeconds);
     const netCount = tasks.reduce((sum, task) => sum + task.netCount, 0);
+    // Switches: solo informativo (no entran en ningún neto ni conteo).
+    const switchCount = tasks.reduce((sum, task) => sum + task.switchCount, 0);
+    const switchSeconds = tasks.reduce((sum, task) => sum + task.switchSeconds, 0);
     const person: BachePersonEntry = {
       key: acc.key,
       displayName: acc.displayName,
@@ -657,6 +797,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       autoBreakCount,
       netSeconds,
       netCount,
+      switchCount,
+      switchSeconds,
       tasks,
     };
     const list = byCelula.get(acc.celula);
@@ -682,6 +824,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       autoBreakCount,
       netSeconds: Math.max(0, totalSeconds - justifiedSeconds - autoBreakSeconds),
       netCount: persons.reduce((sum, person) => sum + person.netCount, 0),
+      switchCount: persons.reduce((sum, person) => sum + person.switchCount, 0),
+      switchSeconds: persons.reduce((sum, person) => sum + person.switchSeconds, 0),
       persons,
     };
   });
@@ -727,6 +871,8 @@ export function selectPmBachesGroups(
       autoBreakCount,
       netSeconds: Math.max(0, totalSeconds - justifiedSeconds - autoBreakSeconds),
       netCount: persons.reduce((sum, person) => sum + person.netCount, 0),
+      switchCount: persons.reduce((sum, person) => sum + person.switchCount, 0),
+      switchSeconds: persons.reduce((sum, person) => sum + person.switchSeconds, 0),
       persons,
     },
   ];
@@ -781,7 +927,9 @@ async function loadBachesOverview(
  * Baches de SUPABASE (plataforma): misma semántica que el dashboard PM
  * (`buildDayTimeline` + huecos ≥ `BACHE_MIN_SECONDS`, almuerzo ya descontado),
  * precomputados como entradas por (persona, iniciativa) para mergearlos al
- * overview de planilla.
+ * overview de planilla. Cada entrada además expone su TRABAJO no-idle por
+ * fecha (`coverage`, en segundos ART) para el chequeo cross-source de
+ * phantoms en el merge (capa 1).
  *
  * Identidad y célula: `preloadRpcMatches` resuelve `rpc_username` → personId
  * (manual → email exacto → canónico) y el roster aporta displayName + célula
@@ -833,6 +981,31 @@ async function buildSupabaseBaches(
     const displayName = member?.displayName ?? member?.name ?? personId;
     const celula = member?.celula ?? null;
 
+    // Contexto del día (TODAS las schemas, capa 1): intervalos crudos con su
+    // schema para detectar idle-spans. Un idle (≥60 min cubriendo almuerzo sin
+    // heartbeat) es inactividad PROBADA, no trabajo: NO cubre baches de otros
+    // schemas (si no, escondería inactividad real). Los self-baches (tareas
+    // largas no-idle) SÍ cubren — igual que las filas intra de planilla, que
+    // entran crudas al mapa.
+    type DayWorkInterval = { startMs: number; endMs: number; schemaId: string };
+    const dayIntervals = new Map<string, DayWorkInterval[]>();
+    for (const delivery of personDeliveries) {
+      const iv = toInterval(delivery.submitted_at, delivery.duration_seconds);
+      if (!iv) continue;
+      const item = { ...iv, schemaId: delivery.schema_id };
+      const list = dayIntervals.get(delivery.art_date);
+      if (list) list.push(item);
+      else dayIntervals.set(delivery.art_date, [item]);
+    }
+    const idleOfDay = new Map<string, Set<DayWorkInterval>>();
+    for (const [artDay, items] of dayIntervals) {
+      const idle = new Set<DayWorkInterval>();
+      for (const item of items) {
+        if (isIdleSpan(item, items)) idle.add(item);
+      }
+      idleOfDay.set(artDay, idle);
+    }
+
     // Por (día ART, schema): la timeline del día en ESA iniciativa.
     const byDaySchema = new Map<string, InitiativeDeliveryRow[]>();
     for (const delivery of personDeliveries) {
@@ -840,6 +1013,24 @@ async function buildSupabaseBaches(
       const list = byDaySchema.get(key);
       if (list) list.push(delivery);
       else byDaySchema.set(key, [delivery]);
+    }
+
+    // Cobertura por schema: ventanas NO-idle del día en segundos-del-día ART
+    // (¡ms UTC → wall ART, nunca segundos UTC!). La propia iniciativa se
+    // excluye por taskId en el merge; el resto cubre.
+    const coverageBySchema = new Map<string, Array<{ date: string; startSec: number; endSec: number }>>();
+    for (const [artDay, items] of dayIntervals) {
+      const idle = idleOfDay.get(artDay) ?? new Set<DayWorkInterval>();
+      for (const item of items) {
+        if (idle.has(item)) continue;
+        const startSec = msToArtDaySeconds(item.startMs);
+        const endSec = msToArtDaySeconds(item.endMs);
+        if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue;
+        const list = coverageBySchema.get(item.schemaId);
+        const cov = { date: artDay, startSec, endSec };
+        if (list) list.push(cov);
+        else coverageBySchema.set(item.schemaId, [cov]);
+      }
     }
 
     for (const [key, rows] of byDaySchema) {
@@ -910,6 +1101,9 @@ async function buildSupabaseBaches(
         taskId: `supabase:${schemaId}`,
         taskTitle: rows[0]?.initiative_name ?? schemaId,
         baches,
+        // Ventanas de trabajo propias NO-idle (cubren baches de OTRAS tareas
+        // en el merge; la propia se excluye por taskId).
+        coverage: coverageBySchema.get(schemaId) ?? [],
       });
     }
   }

@@ -30,7 +30,7 @@ import { formatDuration, groupBachesByDay } from "@/components/feature/seguimien
 import { addDays } from "@/lib/domain/date";
 import { pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches";
 import { cn } from "@/lib/utils";
-import type { BacheCelulaGroup, BachePeriodo } from "@/lib/services/baches-overview";
+import type { BacheCelulaGroup, BacheItem, BachePeriodo, BacheSwitch, BacheTaskEntry } from "@/lib/services/baches-overview";
 
 export type BachesViewProps = {
   eyebrow: string;
@@ -82,6 +82,33 @@ function formatShortDate(dateISO: string): string {
 
 function hrefFor(basePath: string, params: Record<string, string>): string {
   return `${basePath}?${new URLSearchParams(params).toString()}`;
+}
+
+/**
+ * Días de una tarea para el detalle: UNIÓN de baches y cambios de iniciativa.
+ * Un día con SOLO cambios (todo el hueco cubierto por trabajo en otra
+ * iniciativa) también tiene que verse — es el caso "no hay bache, ¿por qué?".
+ * Los campos `baches`/`totalSeconds` son los del grupo de baches (0/[] si ese
+ * día no tiene ninguno), así el resto del render no cambia.
+ */
+export function taskDays(task: BacheTaskEntry): Array<{
+  date: string;
+  totalSeconds: number;
+  baches: BacheItem[];
+  switches: BacheSwitch[];
+}> {
+  const bacheDays = groupBachesByDay(task.baches);
+  const switchDays = new Map(groupBachesByDay(task.switches).map((day) => [day.date, day.baches] as const));
+  const dates = [...new Set([...bacheDays.map((day) => day.date), ...switchDays.keys()])].sort();
+  return dates.map((date) => {
+    const bacheDay = bacheDays.find((day) => day.date === date);
+    return {
+      date,
+      totalSeconds: bacheDay?.totalSeconds ?? 0,
+      baches: bacheDay?.baches ?? [],
+      switches: switchDays.get(date) ?? [],
+    };
+  });
 }
 
 export function BachesView({
@@ -435,6 +462,13 @@ export function BachesView({
                               {person.autoBreakCount === 1 ? "break automático" : "breaks automáticos"}
                             </span>
                           ) : null}
+                          {person.switchCount > 0 ? (
+                            <span className="text-muted-foreground">
+                              {" "}
+                              · {person.switchCount}{" "}
+                              {person.switchCount === 1 ? "cambio de iniciativa" : "cambios de iniciativa"}
+                            </span>
+                          ) : null}
                         </p>
                       </div>
                     </div>
@@ -477,6 +511,15 @@ export function BachesView({
                                   {task.autoBreakCount === 1 ? "break automático" : "breaks automáticos"}
                                 </span>
                               ) : null}
+                              {task.switchCount > 0 ? (
+                                <span
+                                  title="Cambios de iniciativa: huecos cubiertos por trabajo en otra iniciativa — no cuentan como bache"
+                                  className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                >
+                                  {task.switchCount}{" "}
+                                  {task.switchCount === 1 ? "cambio de iniciativa" : "cambios de iniciativa"}
+                                </span>
+                              ) : null}
                             </span>
                             <span className={cn(NUM_COL, "shrink-0 text-sm text-muted-foreground")}>
                               <span className="font-semibold text-foreground">
@@ -491,7 +534,7 @@ export function BachesView({
                               día con su subtotal cronológico, luego filas
                               HH:MM–HH:MM sin repetir la fecha. */}
                           <div>
-                            {groupBachesByDay(task.baches).map((day, dayIndex) => {
+                            {taskDays(task).map((day, dayIndex) => {
                               // Subtotal neto del día: lo justificado y el
                               // break automático descuentan pero la fila sigue
                               // visible como registro.
@@ -558,7 +601,9 @@ export function BachesView({
                                     ) : null}
                                   </p>
                                   <p className={cn(NUM_COL, NUM_INSET, "shrink-0 text-sm font-medium text-foreground")}>
-                                    {formatDuration(Math.max(0, day.totalSeconds - dayJustifiedSeconds - dayAutoBreakSeconds))}
+                                    {day.baches.length > 0
+                                      ? formatDuration(Math.max(0, day.totalSeconds - dayJustifiedSeconds - dayAutoBreakSeconds))
+                                      : null}
                                   </p>
                                 </div>
                                 <ul className="divide-y divide-foreground/5">
@@ -668,6 +713,38 @@ export function BachesView({
                                     </li>
                                   ))}
                                 </ul>
+                                {/* Sección MUDA de cambios de iniciativa: no son
+                                    baches (el hueco lo cubrió trabajo en otra
+                                    iniciativa) y no suman a ningún total. Estilo
+                                    apagado a propósito: se lee como "esto NO es un
+                                    bache" de un vistazo, pero queda visible sin
+                                    abrir nada. */}
+                                {day.switches.length > 0 ? (
+                                  <div
+                                    title="No cuenta como bache: la persona trabajó en otra iniciativa en ese rango"
+                                    className="mt-1.5 rounded-lg border border-foreground/10 bg-muted/30 px-3 py-2"
+                                  >
+                                    <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                                      Cambios de iniciativa · {day.switches.length}
+                                    </p>
+                                    <ul className="mt-1 space-y-0.5">
+                                      {day.switches.map((item) => (
+                                        <li
+                                          key={`${item.date}|${item.from}|${item.to}`}
+                                          className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
+                                        >
+                                          <span className="min-w-0 truncate">
+                                            {formatHM(item.from)}–{formatHM(item.to)} ·{" "}
+                                            {formatDuration(item.seconds)} → {item.coveredBy.join(", ")}
+                                          </span>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                    <p className="mt-1 text-[11px] text-muted-foreground/80">
+                                      No cuenta como bache: la persona trabajó en otra iniciativa en ese rango.
+                                    </p>
+                                  </div>
+                                ) : null}
                               </div>
                               );
                             })}

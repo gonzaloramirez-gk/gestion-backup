@@ -59,3 +59,30 @@ export type PfLeaveDetail = {
 
 /** Alias — consumers use `TimeOff` in most places. */
 export type TimeOff = TimeOffEntry
+
+/**
+ * Tipos de ausencia corta de PeopleForce que NO cuentan como licencia para
+ * daily-tasks (fix 2026-09-16): "Turno médico o trámite rápido" es una
+ * ausencia breve — la persona trabaja ese día — y no debe bloquear
+ * asignaciones ni aparecer como licencia en daily-tasks (picker, resumen y
+ * guard de assignTasks la ignoran). La fila sigue oficial=1 en el espejo:
+ * vacaciones, calendario y timeline no cambian.
+ *
+ * Comparación normalizada (minúsculas, sin tildes, espacios colapsados) para
+ * no depender de la capitalización exacta que devuelva la API.
+ */
+const SHORT_LEAVE_TYPES: ReadonlySet<string> = new Set(["turno medico o tramite rapido"])
+
+function normalizeLeaveType(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, " ")
+}
+
+/** True si el leave_type de PF es una ausencia corta (no licencia para daily-tasks). */
+export function isShortLeaveType(leaveType: string): boolean {
+  return SHORT_LEAVE_TYPES.has(normalizeLeaveType(leaveType))
+}

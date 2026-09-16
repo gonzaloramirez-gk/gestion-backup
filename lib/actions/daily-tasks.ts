@@ -21,6 +21,7 @@ import type { GroupWithMembers } from "@/lib/db/repos/task-groups"
 import { mutate, query, queryOne } from "@/lib/db/query"
 import type { PersonRow } from "@/lib/db/schema"
 import { addDays, isISODate } from "@/lib/domain/date"
+import { isShortLeaveType } from "@/lib/domain/timeoff"
 import { listOfficialOnDate } from "@/lib/db/repos/peopleforce"
 import { ensurePeopleForceCached } from "@/lib/services/peopleforce"
 import { reorderBankTasksCore, type ReorderDirection } from "./reorder-core"
@@ -248,7 +249,13 @@ export async function getLeaveByPersonForDateAction(
     if (uniqueIds.length === 0) return { ok: true, data: {} }
     const rows = await listOfficialOnDate(uniqueIds, assignDate)
     const map: Record<string, string> = {}
-    for (const row of rows) map[row.personId] = row.leaveType
+    // Espejo del guard del server (ver assertNoneOnOfficialLeave): las
+    // ausencias cortas (turno médico o trámite rápido) no son licencia y no
+    // deshabilitan a la persona en el picker.
+    for (const row of rows) {
+      if (isShortLeaveType(row.leaveType)) continue
+      map[row.personId] = row.leaveType
+    }
     return { ok: true, data: map }
   } catch {
     return { ok: true, data: {} }

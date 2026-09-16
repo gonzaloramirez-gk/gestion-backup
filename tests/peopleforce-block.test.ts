@@ -13,6 +13,7 @@ import type { Client } from "@libsql/client"
 
 import { resetDb, testDb } from "./helpers/db"
 import { assignTasks, buildSummary } from "@/lib/services/daily-tasks"
+import { isShortLeaveType } from "@/lib/domain/timeoff"
 import { getPmDashboard } from "@/lib/services/pm-dashboard"
 import { listLicensesWeek } from "@/lib/services/peopleforce"
 import { addDays, toArgWeekday, todayISO } from "@/lib/domain/date"
@@ -72,11 +73,40 @@ describe("assignTasks bloquea NEW assignments (REQ-6)", () => {
     await seedPerson("veronica.cedeno", "Veronica Cedeno")
     await seedMember("member-v", "user-m6", "veronica.cedeno", "Veronica Cedeno")
     await seedBankTask("task-1", "T1", "user-m6")
-    await seedPfLeave("pf-1", "veronica.cedeno", "Turno médico o trámite rápido", LEAVE_DATE, LEAVE_DATE)
+    await seedPfLeave("pf-1", "veronica.cedeno", "Enfermedad", LEAVE_DATE, LEAVE_DATE)
 
     await assert.rejects(
       () => assignTasks("user-m6", { taskIds: ["task-1"], personIds: ["veronica.cedeno"], assignDate: LEAVE_DATE }),
       /No se pueden asignar tareas: Veronica Cedeno está de licencia el 2026-09-10\./,
+    )
+    assert.equal(await countAssignments(), 0)
+  })
+
+  it("turno médico o trámite rápido NO bloquea: no es licencia para daily-tasks", async () => {
+    await seedUser("user-m6", "m6", "M6")
+    await seedPerson("veronica.cedeno", "Veronica Cedeno")
+    await seedMember("member-v", "user-m6", "veronica.cedeno", "Veronica Cedeno")
+    await seedBankTask("task-1", "T1", "user-m6")
+    await seedPfLeave("pf-1", "veronica.cedeno", "Turno médico o trámite rápido", LEAVE_DATE, LEAVE_DATE)
+
+    const result = await assignTasks("user-m6", { taskIds: ["task-1"], personIds: ["veronica.cedeno"], assignDate: LEAVE_DATE })
+    assert.deepEqual(result, { assigned: 1, skipped: 0 })
+    assert.equal(await countAssignments(), 1)
+  })
+
+  it("mixto: Vacaciones bloquea y nombra solo a esa persona; el turno médico no suma", async () => {
+    await seedUser("user-m6", "m6", "M6")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedPerson("ana.gomez", "Ana Gomez")
+    await seedMember("member-j", "user-m6", "juan.perez", "Juan Perez")
+    await seedMember("member-a", "user-m6", "ana.gomez", "Ana Gomez")
+    await seedBankTask("task-1", "T1", "user-m6")
+    await seedPfLeave("pf-1", "juan.perez", "Vacaciones", LEAVE_DATE, LEAVE_DATE)
+    await seedPfLeave("pf-2", "ana.gomez", "Turno médico o trámite rápido", LEAVE_DATE, LEAVE_DATE)
+
+    await assert.rejects(
+      () => assignTasks("user-m6", { taskIds: ["task-1"], personIds: ["juan.perez", "ana.gomez"], assignDate: LEAVE_DATE }),
+      /No se pueden asignar tareas: Juan Perez está de licencia el 2026-09-10\./,
     )
     assert.equal(await countAssignments(), 0)
   })
@@ -168,6 +198,25 @@ describe("assignTasks bloquea NEW assignments (REQ-6)", () => {
   })
 })
 
+describe("isShortLeaveType (turno médico no es licencia para daily-tasks)", () => {
+  it("matchea el tipo exacto de la API", () => {
+    assert.equal(isShortLeaveType("Turno médico o trámite rápido"), true)
+  })
+
+  it("matchea variantes de capitalización, tildes y espacios", () => {
+    assert.equal(isShortLeaveType("TURNO MEDICO O TRAMITE RAPIDO"), true)
+    assert.equal(isShortLeaveType("  turno médico o trámite rápido  "), true)
+  })
+
+  it("no matchea licencias reales, parciales ni vacío", () => {
+    assert.equal(isShortLeaveType("Vacaciones"), false)
+    assert.equal(isShortLeaveType("Enfermedad"), false)
+    assert.equal(isShortLeaveType("Duelo"), false)
+    assert.equal(isShortLeaveType("Turno médico"), false)
+    assert.equal(isShortLeaveType(""), false)
+  })
+})
+
 describe("DaySummary.leaveByPerson (REQ-7)", () => {
   it("persona con licencia oficial en la fecha → leaveType en leaveByPerson", async () => {
     await seedUser("user-m6", "m6", "M6")
@@ -184,6 +233,30 @@ describe("DaySummary.leaveByPerson (REQ-7)", () => {
 
     const summary = await buildSummary(LEAVE_DATE)
     assert.equal(summary.leaveByPerson["juan.perez"], "Vacaciones")
+  })
+
+  it("turno médico o trámite rápido NO entra en leaveByPerson (Vacaciones sí)", async () => {
+    await seedUser("user-m6", "m6", "M6")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedPerson("ana.gomez", "Ana Gomez")
+    await seedMember("member-j", "user-m6", "juan.perez", "Juan Perez")
+    await seedMember("member-a", "user-m6", "ana.gomez", "Ana Gomez")
+    await seedBankTask("task-1", "T1", "user-m6")
+    await seedPfLeave("pf-1", "juan.perez", "Vacaciones", LEAVE_DATE, LEAVE_DATE)
+    await seedPfLeave("pf-2", "ana.gomez", "Turno médico o trámite rápido", LEAVE_DATE, LEAVE_DATE)
+    // Asignaciones pre-existentes sembradas directo (assignTasks bloquearía por juan).
+    await db.execute({
+      sql: "INSERT INTO task_assignments (id, task_id, person_id, assign_date, assigned_by, link_snapshot, position, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+      args: ["assign-1", "task-1", "juan.perez", LEAVE_DATE, "user-m6", "https://example.com/t", new Date().toISOString()],
+    })
+    await db.execute({
+      sql: "INSERT INTO task_assignments (id, task_id, person_id, assign_date, assigned_by, link_snapshot, position, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+      args: ["assign-2", "task-1", "ana.gomez", LEAVE_DATE, "user-m6", "https://example.com/t", new Date().toISOString()],
+    })
+
+    const summary = await buildSummary(LEAVE_DATE)
+    assert.equal(summary.leaveByPerson["juan.perez"], "Vacaciones")
+    assert.equal(summary.leaveByPerson["ana.gomez"], undefined)
   })
 
   it("sin licencias → leaveByPerson vacío y el resumen no se rompe", async () => {

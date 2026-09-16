@@ -29,6 +29,7 @@ import { notifyAssignedTasks } from "@/lib/services/slack-notifications"
 import { listOfficialOnDate } from "@/lib/db/repos/peopleforce"
 import { assertNoneOnOfficialLeave, ensurePeopleForceCached } from "@/lib/services/peopleforce"
 import { todayISO, toArgDate } from "@/lib/domain/date"
+import { isShortLeaveType } from "@/lib/domain/timeoff"
 import { isISODate } from "@/lib/domain/date"
 
 const memoBank = cache((userId: string) => listVisibleBankTasks(userId))
@@ -321,7 +322,12 @@ export async function buildSummary(assignDate: string): Promise<DaySummary> {
   const personIds = [...new Set(assignments.map((a) => a.personId))]
   const leaves = personIds.length > 0 ? await listOfficialOnDate(personIds, assignDate) : []
   const leaveByPerson: Record<string, string> = {}
-  for (const leave of leaves) leaveByPerson[leave.personId] = leave.leaveType
+  // Las ausencias cortas (turno médico o trámite rápido) no son licencia
+  // para daily-tasks: no entran al mapa y la persona figura disponible.
+  for (const leave of leaves) {
+    if (isShortLeaveType(leave.leaveType)) continue
+    leaveByPerson[leave.personId] = leave.leaveType
+  }
 
   return {
     assignDate,

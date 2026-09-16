@@ -46,7 +46,7 @@ import {
 import { getUserById } from "@/lib/db/repos/users"
 import { normalizePersonName } from "@/lib/domain/person"
 import { addDays, daysFromNow, isISODate, toArgWeekday, todayISO } from "@/lib/domain/date"
-import type { PfLeaveDetail, TimeOffEntry } from "@/lib/domain/timeoff"
+import { isShortLeaveType, type PfLeaveDetail, type TimeOffEntry } from "@/lib/domain/timeoff"
 
 /** Lopez Sofia — fixed approver for every celula (REQ-1). */
 export const PF_FIXED_APPROVER_ID = 333401
@@ -446,10 +446,11 @@ export async function buildPeopleForceEntries(
 /**
  * Bloque de assignTasks (REQ-6): si alguna persona tiene licencia oficial que
  * cubre `date`, lanza listando nombres y la fecha. All-or-nothing: corre antes
- * de cualquier insert.
+ * de cualquier insert. Las ausencias cortas (`isShortLeaveType`: turno médico
+ * o trámite rápido) NO bloquean — la persona trabaja ese día.
  */
 export async function assertNoneOnOfficialLeave(personIds: string[], date: string): Promise<void> {
-  const rows = await listOfficialOnDate(personIds, date)
+  const rows = (await listOfficialOnDate(personIds, date)).filter((row) => !isShortLeaveType(row.leaveType))
   if (rows.length === 0) return
   const names = rows.map((row) => row.name).join(", ")
   throw new Error(

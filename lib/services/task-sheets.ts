@@ -36,7 +36,7 @@ import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember
 import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import type { ExternalWorkInterval } from "@/lib/domain/seguimiento"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
-import { applyFlexBreaks, BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage, type FlexBreakItem } from "@/lib/domain/baches"
+import { applyFlexBreaks, BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage, meetingOverlapPostLunchSec, overlapBusySeconds, type FlexBreakItem, type MeetingBusyInterval } from "@/lib/domain/baches"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, listTasks, setTaskLastSyncedAt, setTaskSheetCsvHash, setTaskSyncError } from "@/lib/db/repos/tasks"
@@ -650,7 +650,7 @@ export function isoToDaySeconds(iso: string): number {
 }
 
 /** Reuniones → busy intervals válidos del día (misma persona/fecha). */
-function meetingsToBusy(meetings: Meeting[]): BusyInterval[] {
+export function meetingsToBusy(meetings: Meeting[]): BusyInterval[] {
   const busy: BusyInterval[] = []
   for (const m of meetings) {
     const startSec = isoToDaySeconds(m.start)
@@ -665,21 +665,13 @@ function meetingsToBusy(meetings: Meeting[]): BusyInterval[] {
 /**
  * Superposición total de [fromSec, toSec] con los busy intervals. Los busy se
  * procesan ordenados y se mergea el cursor para no contar dos veces cuando las
- * reuniones se solapan entre sí.
+ * reuniones se solapan entre sí. Fuente única en dominio (`overlapBusySeconds`,
+ * client-safe); este wrapper conserva el nombre histórico para callers del
+ * service. OJO: es overlap sobre el WALL — la detección (`effectiveGapSeconds`)
+ * usa `meetingOverlapPostLunchSec` (neto post-lunch, anti doble-resta).
  */
-function overlapWithBusy(fromSec: number, toSec: number, busy: BusyInterval[]): number {
-  if (busy.length === 0) return 0
-  const sorted = [...busy].sort((a, b) => a.startSec - b.startSec)
-  let total = 0
-  let cursor = fromSec
-  for (const b of sorted) {
-    if (b.endSec <= cursor || b.startSec >= toSec) continue
-    const start = Math.max(cursor, b.startSec)
-    const end = Math.min(toSec, b.endSec)
-    total += Math.max(0, end - start)
-    cursor = Math.max(cursor, end)
-  }
-  return total
+export function overlapWithBusy(fromSec: number, toSec: number, busy: BusyInterval[]): number {
+  return overlapBusySeconds(fromSec, toSec, busy as MeetingBusyInterval[])
 }
 
 /**
@@ -699,6 +691,12 @@ export async function buildBusyIndex(
     ...new Set(allRows.map((r) => memberToPerson.get(r.memberId)).filter((x): x is string => Boolean(x))),
   ]
   const dates = [...new Set(allRows.map((r) => r.date))]
+  // Fanout member→person: los members con personId NULL nunca reciben busy
+  // (no hay persona de Calendar que mapear). Se loguea el skip sin romper.
+  const skippedNoPerson = allRows.filter((r) => !memberToPerson.get(r.memberId)).length
+  if (skippedNoPerson > 0) {
+    console.log(`[task-sheets] busy: ${skippedNoPerson} filas sin personId (skip, sin reuniones)`)
+  }
   const meetings = await listMeetingsByPersonsAndDates(personIds, dates)
 
   const byPersonDate = new Map<string, Meeting[]>()
@@ -765,7 +763,10 @@ export function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyIn
       rawGap -
         Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC)),
     )
-  const meetingOverlap = overlapWithBusy(fromSec, toSec, busy)
+  // Reunión DESPUÉS del almuerzo (anti doble-resta 2026-09-16): el overlap se
+  // calcula sobre el neto post-lunch, nunca sobre el wall. Una reunión 100 %
+  // dentro del almuerzo da 0 (el almuerzo ya la excluyó).
+  const meetingOverlap = meetingOverlapPostLunchSec(fromSec, toSec, (busy ?? []) as MeetingBusyInterval[])
   return Math.max(0, base - meetingOverlap)
 }
 
@@ -1298,6 +1299,10 @@ function flexAutoSecondsOfDayGaps(
     seconds: gap.seconds,
     autoBreak: false,
   }))
+  // El consumo sigue el orden cronológico ASC (los llamadores del overview y
+  // los diálogos ordenan antes; acá los gaps llegan en orden inter-luego-intra
+  // y hay que ordenarlos para consumir la misma ventana primero).
+  items.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
   applyFlexBreaks(items)
   return items.reduce((sum, item) => sum + (item.autoBreak ? (item.autoBreakSeconds ?? 0) : 0), 0)
 }
@@ -1340,8 +1345,26 @@ async function loadSheetCoverageByMemberDate(
   affectedDates: string[],
   rows: TaskSheetRow[],
 ): Promise<Map<string, ReadonlyArray<ExternalWorkInterval>>> {
+  return loadSheetCoverageForMembers(
+    taskId,
+    [...new Set(rows.map((row) => row.memberId))],
+    affectedDates,
+  )
+}
+
+/**
+ * Cobertura externa por (miembro, fecha) para LECTURAS (vista de planilla y
+ * diálogo PM): misma evidencia y misma regla que el writer
+ * (`loadSheetCoverageByMemberDate`), pero scoping por miembros explícitos en
+ * vez de filas — el render no siempre tiene las filas a mano. Sin cobertura
+ * el detalle serviría huecos sin marcar mientras el stat ya los excluye.
+ */
+export async function loadSheetCoverageForMembers(
+  taskId: string,
+  memberIds: string[],
+  affectedDates: string[],
+): Promise<Map<string, ReadonlyArray<ExternalWorkInterval>>> {
   const out = new Map<string, ExternalWorkInterval[]>()
-  const memberIds = [...new Set(rows.map((row) => row.memberId))]
   if (affectedDates.length === 0 || memberIds.length === 0) return out
   const { parseSheetRangeMs } = sheetDomain()
 
@@ -1716,6 +1739,45 @@ export async function recomputeTaskSheetDates(
   } catch {
     // Best-effort by design.
   }
+}
+
+/**
+ * Recompute forzado por reuniones nuevas (tick 20min 2026-09-16): el
+ * short-circuit por `sheetCsvHash` saltea el recompute cuando el CSV no
+ * cambió — pero una reunión nueva de Calendar SÍ cambia el neto (la reunión
+ * no viene en el CSV, vive en `person_meetings`). Cuando el refresh de
+ * meetings trae eventos nuevos para ciertas personas, se reescriben los
+ * stats de ESA fecha para las tareas con filas de esos miembros, aunque el
+ * CSV esté idéntico. Scoped por fecha + miembros (nunca full): 1 query
+ * cross-task para ubicar (tarea, fecha) + 1 recompute por tarea afectada.
+ * Best-effort por tarea: un fallo no frena al resto ni rompe el tick.
+ */
+export async function recomputeForMeetingChanges(
+  personIds: string[],
+  dateArt: string,
+): Promise<{ tasks: number; recomputed: number }> {
+  if (personIds.length === 0 || !dateArt) return { tasks: 0, recomputed: 0 }
+  const roster = await listMembersGlobalWithPerson()
+  const wanted = new Set(personIds)
+  const memberIds = roster.filter((m) => m.personId && wanted.has(m.personId)).map((m) => m.id)
+  if (memberIds.length === 0) return { tasks: 0, recomputed: 0 }
+  const rows = await listSheetRowsByMembersAndDate(memberIds, dateArt)
+  const taskIds = [...new Set(rows.map((r) => r.taskId))]
+  if (taskIds.length === 0) return { tasks: 0, recomputed: 0 }
+  const tasks = await listTasks()
+  const byId = new Map(tasks.map((t) => [t.id, t]))
+  let recomputed = 0
+  for (const taskId of taskIds) {
+    const task = byId.get(taskId)
+    if (!task) continue
+    try {
+      await recomputeTaskSheetDates(task, [dateArt])
+      recomputed += 1
+    } catch {
+      // Best-effort por tarea.
+    }
+  }
+  return { tasks: taskIds.length, recomputed }
 }
 
 /**
@@ -2343,6 +2405,13 @@ export function buildGapDetails(
   rows: TaskSheetRow[],
   thresholdSeconds: number,
   busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
+  /**
+   * Tope de ventanas SERVIDAS por (miembro, día) (payload liviano). La
+   * agregación (overview) y los diálogos usan `Infinity` (sin capar): todas
+   * las ventanas cuentan y consumen el flex en orden cronológico, igual que
+   * el writer de stats.
+   */
+  maxPerDay = 5,
 ): Map<string, Map<string, TaskGapDetail[]>> {
   const byMemberDate = new Map<string, TaskSheetRow[]>()
   for (const row of rows) {
@@ -2412,9 +2481,182 @@ export function buildGapDetails(
       byDate = new Map()
       details.set(memberId, byDate)
     }
-    byDate.set(date, gaps.slice(0, 5))
+    byDate.set(date, gaps.slice(0, maxPerDay))
   }
   return details
+}
+
+/**
+ * Marca la cobertura externa sobre detalles ya construidos (misma regla del
+ * writer: overlap estricto, sin prorrateo, nombres deduplicados). Mutación
+ * in-place: cada hueco cubierto gana `coveredBy` y queda excluido de los
+ * netos que consumen las superficies.
+ */
+export function markGapDetailsCoverage(
+  details: Map<string, Map<string, TaskGapDetail[]>>,
+  coverageByMemberDate: ReadonlyMap<string, ReadonlyArray<ExternalWorkInterval>>,
+): void {
+  for (const [memberId, byDate] of details) {
+    for (const [date, gaps] of byDate) {
+      const marked = markCoveredGaps(gaps, coverageByMemberDate.get(`${memberId}|${date}`))
+      byDate.set(date, marked.gaps)
+    }
+  }
+}
+
+/**
+ * Finaliza el permitido flexible sobre detalles ya marcados (misma fuente
+ * única `applyFlexBreaks` que el writer, el overview y los diálogos): por
+ * (miembro, fecha), solo sobrevivientes (los cubiertos no consumen) en orden
+ * cronológico ASC. Mutación in-place: cada hueco gana `autoBreak` /
+ * `autoBreakSeconds` para el badge de la UI.
+ */
+export function applyFlexToGapDetails(details: Map<string, Map<string, TaskGapDetail[]>>): void {
+  for (const [, byDate] of details) {
+    for (const [date, gaps] of byDate) {
+      const eligible = gaps.filter((gap) => !(gap.coveredBy && gap.coveredBy.length > 0))
+      eligible.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
+      const items: FlexBreakItem[] = eligible.map((gap) => ({
+        date,
+        from: gap.from,
+        to: gap.to,
+        seconds: gap.seconds,
+        autoBreak: false,
+      }))
+      applyFlexBreaks(items)
+      items.forEach((item, index) => {
+        const gap = eligible[index]
+        if (!gap) return
+        // Solo se marca el consumo (ausente = sin consumo, como siempre):
+        // así el payload conserva su shape y los deepEqual históricos valen.
+        if (item.autoBreak) {
+          gap.autoBreak = true
+          if (item.autoBreakSeconds !== undefined) gap.autoBreakSeconds = item.autoBreakSeconds
+        } else {
+          delete gap.autoBreak
+          delete gap.autoBreakSeconds
+        }
+      })
+    }
+  }
+}
+
+/** Capa el servido a N ventanas por (miembro, día) (las más largas primero). */
+export function capGapDetails(
+  details: Map<string, Map<string, TaskGapDetail[]>>,
+  maxPerDay = 5,
+): Map<string, Map<string, TaskGapDetail[]>> {
+  for (const [, byDate] of details) {
+    for (const [date, gaps] of byDate) {
+      if (gaps.length > maxPerDay) {
+        byDate.set(
+          date,
+          [...gaps].sort((a, b) => b.seconds - a.seconds).slice(0, maxPerDay),
+        )
+      }
+    }
+  }
+  return details
+}
+
+/**
+ * Totales frescos de UN grupo (miembro, fecha) con la MISMA matemática del
+ * writer (sobrevivientes + flex cronológico): sirve para detectar stats
+ * viejos sin releer ventanas persistidas.
+ */
+function freshGapTotals(gaps: ReadonlyArray<TaskGapDetail>): {
+  totalGapSeconds: number
+  maxGapSeconds: number
+  gapCount: number
+} {
+  let totalGapSeconds = 0
+  let maxGapSeconds = 0
+  let gapCount = 0
+  for (const gap of gaps) {
+    if (gap.coveredBy && gap.coveredBy.length > 0) continue
+    totalGapSeconds += gap.seconds
+    if (gap.seconds > maxGapSeconds) maxGapSeconds = gap.seconds
+    gapCount += 1
+    if (gap.autoBreak) totalGapSeconds -= gap.autoBreakSeconds ?? 0
+  }
+  return { totalGapSeconds, maxGapSeconds, gapCount }
+}
+
+/**
+ * Fechas con stats viejos: los huecos frescos (ya marcados con cobertura y
+ * flex) no coinciden con el stat persistido `done` en total/máximo/conteo.
+ * Solo miembros linkeados (los stats leídos están scoped a ellos; el resto
+ * conserva el comportamiento de siempre). Sin ventanas persistidas que
+ * comparar: la comparación es numérica contra la misma matemática del writer.
+ */
+export function findStaleGapDetailDates(
+  details: Map<string, Map<string, TaskGapDetail[]>>,
+  stats: TaskDayStat[],
+  linkedMemberIds: ReadonlySet<string>,
+  /**
+   * Tope de servido aplicado a `details` (el payload capa en 5 por día): los
+   * grupos que lo alcanzan no son comparables (podrían estar recortados) y se
+   * saltean — el sello de frescura sigue mandando para ellos. El fallback y la
+   * rama scoped comparan sin capar (`Infinity`, ven el set completo).
+   */
+  servedCap = Infinity,
+): string[] {
+  const statByKey = new Map<string, TaskDayStat>()
+  for (const stat of stats) {
+    if (stat.result !== "done") continue
+    if (!linkedMemberIds.has(stat.memberId)) continue
+    statByKey.set(`${stat.memberId}|${stat.date}`, stat)
+  }
+  const stale = new Set<string>()
+  for (const [memberId, byDate] of details) {
+    if (!linkedMemberIds.has(memberId)) continue
+    for (const [date, gaps] of byDate) {
+      if (gaps.length >= servedCap) continue
+      const fresh = freshGapTotals(gaps)
+      const stored = statByKey.get(`${memberId}|${date}`)
+      // Sin stat pero con huecos frescos: fecha nunca recomputada.
+      if (!stored) {
+        if (fresh.gapCount > 0) stale.add(date)
+        continue
+      }
+      if (
+        (stored.totalGapSeconds ?? 0) !== fresh.totalGapSeconds ||
+        (stored.maxGapSeconds ?? 0) !== fresh.maxGapSeconds ||
+        (stored.gapCount ?? 0) !== fresh.gapCount
+      ) {
+        stale.add(date)
+      }
+    }
+  }
+  // Simétrico: stat con huecos pero sin detalle fresco (umbral o reuniones
+  // cambiaron, o filas que ya no generan hueco) también es una fecha vieja.
+  for (const [key, stored] of statByKey) {
+    if ((stored.gapCount ?? 0) <= 0) continue
+    const separator = key.lastIndexOf("|")
+    const memberId = key.slice(0, separator)
+    const date = key.slice(separator + 1)
+    if ((details.get(memberId)?.get(date) ?? []).length === 0) stale.add(date)
+  }
+  return [...stale].sort()
+}
+
+/**
+ * Sanea stats viejos re-sincronizando las fechas afectadas (el mismo writer
+ * que usan el sync CSV y el push: idempotente, mismos números). Best-effort:
+ * un fallo jamás rompe el render (se sirve lo recalculado igual).
+ */
+async function healStaleGapDetailDates(taskId: string, staleDates: string[]): Promise<boolean> {
+  if (staleDates.length === 0) return false
+  try {
+    const task = await getTaskById(taskId)
+    if (!task) return false
+    await recomputeTaskSheetDates(task, staleDates, {
+      syncStamp: task.lastSyncedAt ?? new Date().toISOString(),
+    })
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -2548,16 +2790,16 @@ export function buildSheetDerivedFragments(
   busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
   coverageByMemberDate?: ReadonlyMap<string, ReadonlyArray<ExternalWorkInterval>>,
 ): SheetDerivedFragments {
+  // Mismo pipeline que el render (cobertura → flex sobre el set completo →
+  // capa de servido): las marcas viajan en el payload para que las cards
+  // lean los mismos huecos que los stats netos del writer.
+  const details = buildGapDetails(rows, gapThresholdSeconds, busyByMemberDate, Infinity)
+  if (coverageByMemberDate) markGapDetailsCoverage(details, coverageByMemberDate)
+  applyFlexToGapDetails(details)
+  capGapDetails(details, 5)
   const gapDetailsFlat: SheetDerivedFragments["gapDetails"] = []
-  for (const [memberId, byDate] of buildGapDetails(rows, gapThresholdSeconds, busyByMemberDate)) {
-    for (const [date, gaps] of byDate) {
-      const coverage = coverageByMemberDate?.get(`${memberId}|${date}`)
-      if (!coverage || coverage.length === 0) {
-        gapDetailsFlat.push({ memberId, date, gaps })
-        continue
-      }
-      gapDetailsFlat.push({ memberId, date, gaps: markCoveredGaps(gaps, coverage).gaps })
-    }
+  for (const [memberId, byDate] of details) {
+    for (const [date, gaps] of byDate) gapDetailsFlat.push({ memberId, date, gaps })
   }
   const intensityFlat: SheetDerivedFragments["intensity"] = []
   for (const [memberId, byDate] of buildIntensityFromWindows(buildTaskWindows(rows), stats)) {
@@ -2795,8 +3037,15 @@ async function getSheetDerivedCached(
       (!lastSyncedAt || stored.computed_at >= lastSyncedAt)
     if (fresh && payload) {
       const entry = derivedEntryFromPayload(payload)
-      sheetDerivedCache.set(taskId, entry)
-      return entry
+      // S1: el sello no alcanza — filas que entraron sin recompute dejan el
+      // payload "fresco" por sello pero rancio por contenido (header 0m sobre
+      // cards accionables). Chequeo barato en memoria (sin queries): si el
+      // contenido difiere se cae al fallback, que recalcula y sanea de paso.
+      // Los grupos capados (5) no son comparables y se saltean.
+      if (findStaleGapDetailDates(entry.gapDetails, entry.stats, new Set(memberIds), 5).length === 0) {
+        sheetDerivedCache.set(taskId, entry)
+        return entry
+      }
     }
   }
 
@@ -2805,11 +3054,35 @@ async function getSheetDerivedCached(
     listStatsAllTime(taskId, links.map((link) => link.memberId)),
     buildBusyIndex(allRows),
   ])
+  // S1: el fallback recalculaba huecos SIN cobertura (los servía sin marcar
+  // mientras el stat ya los excluía) y SIN sanar stats viejos (filas que
+  // entraron sin recompute). Pipeline compartido con el writer + saneado
+  // best-effort para que el header sume lo mismo que las cards pintan.
+  // (`memberIds` ya trae los linkeados ordenados, validado contra el payload.)
+  const rawDetails = buildGapDetails(allRows, gapThresholdSeconds, busyByMemberDate, Infinity)
+  const gapDates = [...new Set([...rawDetails.values()].flatMap((byDate) => [...byDate.keys()]))].sort()
+  if (gapDates.length > 0) {
+    markGapDetailsCoverage(
+      rawDetails,
+      await loadSheetCoverageForMembers(taskId, memberIds, gapDates),
+    )
+  }
+  applyFlexToGapDetails(rawDetails)
+  let entryStats = stats
+  const staleDates = findStaleGapDetailDates(rawDetails, stats, new Set(memberIds))
+  if (staleDates.length > 0 && (await healStaleGapDetailDates(taskId, staleDates))) {
+    const patched = await listStatsByDates(taskId, staleDates)
+    const patchedKeys = new Set(patched.map((stat) => `${stat.memberId}|${stat.date}|${stat.result}`))
+    entryStats = [
+      ...stats.filter((stat) => !patchedKeys.has(`${stat.memberId}|${stat.date}|${stat.result}`)),
+      ...patched,
+    ].sort(compareStats)
+  }
   const entry: SheetDerivedCacheEntry = {
     at: Date.now(),
-    stats,
-    gapDetails: buildGapDetails(allRows, gapThresholdSeconds, busyByMemberDate),
-    intensity: buildIntensityFromWindows(buildTaskWindows(allRows), stats),
+    stats: entryStats,
+    gapDetails: capGapDetails(rawDetails, 5),
+    intensity: buildIntensityFromWindows(buildTaskWindows(allRows), entryStats),
   }
   sheetDerivedCache.set(taskId, entry)
   // Poblar/refrescar el payload con el sello actual (el render no conoce el
@@ -2940,12 +3213,30 @@ export async function getTaskSheetView(
   // Reuniones de Calendar de los miembros visibles (para que la vista de gaps
   // coincida con la BD — una reunión no es un bache).
   const busyByMemberDate = await buildBusyIndex(rowsForDetail)
+  // S1 (rama scoped): mismo pipeline que el writer y que el fast path —
+  // cobertura marcada + flex + saneado best-effort de stats viejos.
+  const scopedMemberIds = viewMembers.map((member) => member.memberId)
+  const rawDetails = buildGapDetails(rowsForDetail, task.gapThresholdSeconds, busyByMemberDate, Infinity)
+  const scopedGapDates = [...new Set([...rawDetails.values()].flatMap((byDate) => [...byDate.keys()]))].sort()
+  if (scopedGapDates.length > 0) {
+    markGapDetailsCoverage(
+      rawDetails,
+      await loadSheetCoverageForMembers(taskId, scopedMemberIds, scopedGapDates),
+    )
+  }
+  applyFlexToGapDetails(rawDetails)
+  let scopedStats = stats
+  const scopedStale = findStaleGapDetailDates(rawDetails, stats, new Set(scopedMemberIds))
+  if (scopedStale.length > 0 && (await healStaleGapDetailDates(taskId, scopedStale))) {
+    scopedStats = await listStatsAllTime(taskId, scopedMemberIds)
+  }
+  const gapDetails = capGapDetails(rawDetails, 5)
 
   // Build elapsed map: only "done" rows with time data.
   const elapsed = new Map<string, Map<string, DayElapsed>>()
   // Build gaps map: only "done" rows with gapCount > 0.
   const gaps = new Map<string, Map<string, TaskDayStat>>()
-  for (const stat of stats) {
+  for (const stat of scopedStats) {
     if (stat.result === "done" && stat.rowsWithElapsed && stat.rowsWithElapsed > 0 && stat.avgElapsedSeconds != null) {
       let byDate = elapsed.get(stat.memberId)
       if (!byDate) {
@@ -2974,11 +3265,11 @@ export async function getTaskSheetView(
   return {
     task,
     members: viewMembers,
-    stats: statsToMatrix(stats),
+    stats: statsToMatrix(scopedStats),
     elapsed,
     gaps,
-    gapDetails: buildGapDetails(rowsForDetail, task.gapThresholdSeconds, busyByMemberDate),
-    intensity: buildIntensityFromWindows(buildTaskWindows(rowsForDetail), stats),
+    gapDetails,
+    intensity: buildIntensityFromWindows(buildTaskWindows(rowsForDetail), scopedStats),
     celulas,
   }
 }

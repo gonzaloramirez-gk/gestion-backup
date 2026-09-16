@@ -29,6 +29,36 @@ export const BACHE_MIN_SECONDS = BACHE_MIN_MINUTES * 60
 export const LONG_BACHE_MINUTES = 30
 
 /**
+ * Minutos canónicos de bache (display unificado doble-modal Mai 2026-09-16):
+ * `Math.round(s/60)`. Fuente ÚNICA para member-dialog + detail-dialogs +
+ * pm-dashboard-core (que ya redondeaba). `formatDuration` hace floor y diverge
+ * (1490 s → 24 vs 25); para baches usar siempre este helper, nunca floor.
+ */
+export function bacheMinutes(seconds: number): number {
+  if (!Number.isFinite(seconds)) return 0
+  return Math.max(0, Math.round(seconds / 60))
+}
+
+/**
+ * Display canónico de baches: mismos minutos que `bacheMinutes`, formato
+ * "X min" / "X h Y min" (round, no floor). Solo baches — otros formatos
+ * (`formatDuration`) quedan intactos.
+ */
+export function formatBacheMinutes(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds)) return "—"
+  const minutes = bacheMinutes(seconds)
+  if (minutes < 60) return `${minutes} min`
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`
+}
+
+/** ¿Este neto ES bache largo (≥30 min canónicos)? Misma regla en M1 y M2. */
+export function isLongBacheSeconds(seconds: number): boolean {
+  return bacheMinutes(seconds) >= LONG_BACHE_MINUTES
+}
+
+/**
  * Umbral de bache INTRA-tarea (spec del usuario 2026-09): una fila cuya
  * ventana Init→Finish efectiva supera esto es anómala — la tarea típica
  * dura 1-4 min, y con dos timestamps no se distingue "tarea pesada" de
@@ -396,4 +426,101 @@ export function clampedJustificationSeconds(wallMinutes: number, windowFrom: str
 /** Minutos a registrar (create-time): min(wall, net redondeado). */
 export function clampJustificationMinutesToNet(wallMinutes: number, windowFrom: string, windowTo: string): number {
   return Math.max(0, Math.min(Math.round(wallMinutes), netMinutesOfWindowHM(windowFrom, windowTo)))
+}
+
+// ---------------------------------------------------------------------------
+// Reuniones de Google Calendar (exclusión total de baches, tick 20min
+// 2026-09-16)
+//
+// Orden canónico: lunch → meeting → flex. El almuerzo se resta PRIMERO (vía
+// `splitGapByWindows` o la fórmula lunch-only); la reunión se resta DESPUÉS
+// sobre el neto post-lunch — NUNCA sobre el wall (una reunión dentro del
+// almuerzo 12:55–14:05 no descuenta dos veces); el flex corre AL FINAL solo
+// sobre sobrevivientes (un gap 100 % cubierto por reunión sale del conteo y
+// nunca consume permitido, por el piso de 600 s + el capeo a `seconds`).
+//
+// Client-safe: puro, sin node:fs, importable desde UI y dominio. Los helpers
+// en segundos ART espejan `overlapWithBusy` de task-sheets (que los reusa);
+// los de ms UTC sirven al canónico Supabase (`buildNetGaps`/`buildDayTimeline`)
+// donde los intervalos ya viajan en ms.
+// ---------------------------------------------------------------------------
+
+/** Tramo "ocupado" (reunión) en segundos del día ART — espejo client-safe de `BusyInterval`. */
+export type MeetingBusyInterval = { startSec: number; endSec: number }
+
+/** Ventana de reunión en ms UTC — unidad del canónico Supabase. */
+export type MeetingWindowMs = { fromMs: number; toMs: number }
+
+/**
+ * Superposición total de [fromSec, toSec] con busy (segundos ART). Los busy
+ * se procesan ordenados con cursor mergeado para no contar dos veces cuando
+ * las reuniones se solapan entre sí. Puro, testeable sin BD.
+ */
+export function overlapBusySeconds(
+  fromSec: number,
+  toSec: number,
+  busy: ReadonlyArray<MeetingBusyInterval> = [],
+): number {
+  if (busy.length === 0 || !(toSec > fromSec)) return 0
+  const sorted = [...busy].sort((a, b) => a.startSec - b.startSec)
+  let total = 0
+  let cursor = fromSec
+  for (const b of sorted) {
+    if (b.endSec <= cursor || b.startSec >= toSec) continue
+    const start = Math.max(cursor, b.startSec)
+    const end = Math.min(toSec, b.endSec)
+    total += Math.max(0, end - start)
+    cursor = Math.max(cursor, end)
+  }
+  return total
+}
+
+/**
+ * Overlap de reunión sobre el NETO post-almuerzo (anti doble-resta
+ * 2026-09-16): parte [fromSec, toSec] por la ventana de almuerzo y suma el
+ * overlap por tramo sobreviviente. Una reunión 100 % dentro del almuerzo da
+ * 0 (el almuerzo ya la excluyó); una que lo cruza solo descuenta lo que cae
+ * fuera del almuerzo.
+ */
+export function meetingOverlapPostLunchSec(
+  fromSec: number,
+  toSec: number,
+  busy: ReadonlyArray<MeetingBusyInterval> = [],
+): number {
+  if (busy.length === 0 || !Number.isFinite(fromSec) || !Number.isFinite(toSec) || !(toSec > fromSec)) return 0
+  const lunchStart = Math.max(fromSec, LUNCH_GRACE_START_SEC)
+  const lunchEnd = Math.min(toSec, LUNCH_GRACE_END_SEC)
+  if (lunchEnd > lunchStart) {
+    let total = 0
+    if (fromSec < lunchStart) total += overlapBusySeconds(fromSec, lunchStart, busy)
+    if (lunchEnd < toSec) total += overlapBusySeconds(lunchEnd, toSec, busy)
+    return total
+  }
+  return overlapBusySeconds(fromSec, toSec, busy)
+}
+
+/**
+ * Superposición total de [fromMs, toMs] con ventanas de reunión en ms UTC
+ * (para el canónico: las piezas ya vienen post-lunch desde el splitter, así
+ * que el overlap acá nunca dobla el almuerzo). Merge con cursor, clamp ≥0.
+ */
+export function overlapMeetingMs(
+  fromMs: number,
+  toMs: number,
+  busy: ReadonlyArray<MeetingWindowMs> = [],
+): number {
+  if (busy.length === 0 || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || !(toMs > fromMs)) return 0
+  const sorted = [...busy]
+    .filter((b) => Number.isFinite(b.fromMs) && Number.isFinite(b.toMs) && b.toMs > b.fromMs)
+    .sort((a, b) => a.fromMs - b.fromMs)
+  let totalMs = 0
+  let cursor = fromMs
+  for (const b of sorted) {
+    if (b.toMs <= cursor || b.fromMs >= toMs) continue
+    const start = Math.max(cursor, b.fromMs)
+    const end = Math.min(toMs, b.toMs)
+    totalMs += Math.max(0, end - start)
+    cursor = Math.max(cursor, end)
+  }
+  return totalMs / 1000
 }

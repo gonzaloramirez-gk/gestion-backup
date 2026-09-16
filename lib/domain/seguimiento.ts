@@ -19,9 +19,14 @@
 
 import type { TaskWindow } from "./sheet"
 import {
+  applyFlexBreaks,
   BACHE_MIN_SECONDS,
+  overlapMeetingMs,
+  type FlexBreakItem,
+  type MeetingWindowMs,
   type PauseCutReason,
 } from "./baches"
+import { toArgTime } from "./date"
 import { justifiedGapViewKey } from "./gap-justification-keys"
 
 export type DeliveryLike = {
@@ -148,7 +153,10 @@ export type MemberDayStats = {
  * Agrega las entregas crudas de UN miembro en UN (art_date, schema_id):
  * deduce intentos, promedia, suma baches, cuenta reintentos.
  */
-export function aggregateMemberDeliveries<T extends DeliveryLike>(rows: T[]): MemberDayStats {
+export function aggregateMemberDeliveries<T extends DeliveryLike>(
+  rows: T[],
+  busy?: ReadonlyArray<MeetingWindowMs> | null,
+): MemberDayStats {
   if (rows.length === 0) {
     return { tareas: 0, promedio: null, baches: 0, reintentos: 0, ultima: null }
   }
@@ -176,7 +184,10 @@ export function aggregateMemberDeliveries<T extends DeliveryLike>(rows: T[]): Me
   return {
     tareas: unique.length,
     promedio,
-    baches: buildNetGaps(intervals, { thresholdSeconds: BACHE_MIN_SECONDS }).totalSeconds,
+    baches: buildNetGaps(intervals, {
+      thresholdSeconds: BACHE_MIN_SECONDS,
+      ...(busy && busy.length > 0 ? { busy } : null),
+    }).totalSeconds,
     reintentos: rows.length - unique.length,
     ultima,
   }
@@ -341,6 +352,14 @@ export type DayTimelineGap = {
    * `totals.gapSeconds` (van a `totals.coveredGapSeconds`).
    */
   coveredByInitiative?: string[]
+  /**
+   * Break flexible (2026-09-16, solo /seguimiento): segundos automáticos de
+   * ESTE gap (fuente única `applyFlexBreaks`, misma que overview/PM/drill).
+   * Lo setea `buildDailyReport` (no `buildDayTimeline`, que sigue lunch-only);
+   * ausente = 0. La timeline visual sigue cruda (barras por `seconds`); las
+   * cards netean con `max(0, seconds − autoBreakSeconds)`.
+   */
+  autoBreakSeconds?: number
 }
 
 /** Cambio de iniciativa dentro del día de UNA persona (misma art_date). */
@@ -699,6 +718,16 @@ export type BuildNetGapsOptions = {
   justifiedKeys?: ReadonlySet<string> | null
   /** YYYY-MM-DD ART para la view-key (requerido si hay justifiedKeys). */
   date?: string | null
+  /**
+   * Reuniones de Google Calendar en ms UTC (exclusión total 2026-09-16,
+   * tick 20min): se restan DESPUÉS del almuerzo sobre cada pieza post-lunch
+   * del splitter (nunca sobre el wall — anti doble-resta lunch∩meeting),
+   * clamp ≥0. Pieza 100 % cubierta → se dropea (0, fuera de raw/counted y
+   * de gapSeconds); parcial → neto reducido. Orden: lunch → meeting → flex
+   * (el flex corre después, solo sobre sobrevivientes). null/ausente = sin
+   * reuniones (comportamiento histórico intacto).
+   */
+  busy?: ReadonlyArray<MeetingWindowMs> | null
 }
 
 export type BuildNetGapsResult = {
@@ -721,6 +750,12 @@ export type BuildNetGapsResult = {
    * flexible 2026-09-16 no resta en la detección, siempre vacío).
    */
   breakWindows: Array<{ fromMs: number; toMs: number; seconds: number; reason?: PauseCutReason }>
+  /**
+   * Tramos de reunión restados (ms UTC, exclusión total 2026-09-16): lo que
+   * se quitó del neto post-lunch por `busy`. Vacío sin busy o sin solape.
+   * No son baches: no suman a ningún total (orden lunch → meeting → flex).
+   */
+  meetingWindows: Array<{ fromMs: number; toMs: number; seconds: number }>
 }
 
 /** Duración mínima para ser idle-cover: 60 min fijos (sin tuning p95). */
@@ -988,6 +1023,7 @@ export function buildNetGaps(
   const selfThresholdSeconds = opts?.selfThresholdSeconds ?? BACHE_MIN_SECONDS
   const justifiedKeys = opts?.justifiedKeys ?? null
   const date = opts?.date ?? null
+  const busy = opts?.busy ?? null
   const empty: BuildNetGapsResult = {
     raw: [],
     counted: [],
@@ -995,6 +1031,7 @@ export function buildNetGaps(
     netSeconds: 0,
     lunchWindows: [],
     breakWindows: [],
+    meetingWindows: [],
   }
   if (sortedInput.length === 0) return empty
   const sorted = [...sortedInput].sort((a, b) => a.startMs - b.startMs)
@@ -1005,6 +1042,10 @@ export function buildNetGaps(
   const raw: NetGap[] = []
   const lunchWindows: BuildNetGapsResult["lunchWindows"] = []
   const breakWindows: BuildNetGapsResult["breakWindows"] = []
+  const meetingWindows: BuildNetGapsResult["meetingWindows"] = []
+  const trackMeeting = (fromMs: number, toMs: number, seconds: number): void => {
+    if (seconds > 0 && toMs > fromMs) meetingWindows.push({ fromMs, toMs, seconds })
+  }
   const pushWindows = (
     lunch: { fromIso: string; toIso: string; seconds: number } | null,
     breaks: Array<{ fromIso: string; toIso: string; seconds: number; reason?: PauseCutReason }>,
@@ -1035,15 +1076,22 @@ export function buildNetGaps(
     const { pieces, lunch, breaks } = splitGapByWindows(fromMs, toMs)
     pushWindows(lunch, breaks)
     for (const piece of pieces) {
+      // Reunión DESPUÉS del almuerzo (el splitter ya la excluyó): overlap
+      // sobre la pieza post-lunch, nunca sobre el wall (anti doble-resta
+      // lunch∩meeting). Pieza 100 % cubierta → fuera (0, no es bache).
+      const busySec = busy && busy.length > 0 ? overlapMeetingMs(piece.startMs, piece.endMs, busy) : 0
+      if (busySec > 0) trackMeeting(piece.startMs, piece.endMs, Math.min(piece.seconds, busySec))
+      const netSec = Math.max(0, piece.seconds - busySec)
+      if (netSec <= 0) continue
       let justifiedSeconds = 0
       if (justifiedKeys && date) {
         const key = justifiedGapViewKey(date, artMsToHHMM(piece.startMs), artMsToHHMM(piece.endMs))
-        if (justifiedKeys.has(key)) justifiedSeconds = piece.seconds
+        if (justifiedKeys.has(key)) justifiedSeconds = netSec
       }
       raw.push({
         fromMs: piece.startMs,
         toMs: piece.endMs,
-        seconds: piece.seconds,
+        seconds: netSec,
         justifiedSeconds,
         coveredBySwitch: covered,
         kind: "gap",
@@ -1064,7 +1112,20 @@ export function buildNetGaps(
     if (!(toMs > fromMs)) return
     const { pieces, lunch, breaks, cuts } = splitGapByWindows(fromMs, toMs)
     pushWindows(lunch, breaks)
-    const net = pieces.reduce((s, p) => s + p.seconds, 0)
+    // Self neto de reuniones (misma regla que gaps: pieza post-lunch menos
+    // su overlap de meeting, sin doble-resta del almuerzo).
+    let busyTotal = 0
+    if (busy && busy.length > 0) {
+      for (const p of pieces) {
+        const overlap = overlapMeetingMs(p.startMs, p.endMs, busy)
+        if (overlap > 0) {
+          trackMeeting(p.startMs, p.endMs, Math.min(p.seconds, overlap))
+          busyTotal += Math.min(p.seconds, overlap)
+        }
+      }
+    }
+    const gross = pieces.reduce((s, p) => s + p.seconds, 0)
+    const net = Math.max(0, gross - busyTotal)
     if (net < selfThresholdSeconds) return
     let justifiedSeconds = 0
     if (justifiedKeys && date) {
@@ -1171,6 +1232,7 @@ export function buildNetGaps(
     netSeconds: Math.max(0, totalSeconds - justified),
     lunchWindows,
     breakWindows,
+    meetingWindows,
   }
 }
 
@@ -1189,6 +1251,12 @@ export type DayTimeline = {
    * vacío, sin cómputo). NO son baches: no suman a los totales.
    */
   breakWindows: DayTimelineBreakWindow[]
+  /**
+   * Tramos restados por reuniones (exclusión total 2026-09-16, tick 20min):
+   * lo quitado del neto post-lunch por `busy`. NO son baches. Ausente sin
+   * busy o sin solape (shape compatible hacia atrás).
+   */
+  meetingWindows?: Array<{ fromIso: string; toIso: string; seconds: number }>
   /**
    * Cobertura DINÁMICA: [min inicio, max fin] de los intervalos. Los datos
    * traen cualquier horario (turnos, trasnoches) — nunca jornada hardcodeada.
@@ -1264,6 +1332,12 @@ export type TimelineOptions = TimelineJustifiedOptions & {
    * gaps, mismas severidades, mismos totales.
    */
   externalWork?: ReadonlyArray<ExternalWorkInterval> | null
+  /**
+   * Reuniones del día en ms UTC (exclusión total 2026-09-16): se restan vía
+   * `buildNetGaps` DESPUÉS del almuerzo (anti doble-resta), antes del flex.
+   * Ausente = sin reuniones (comportamiento histórico intacto).
+   */
+  busy?: ReadonlyArray<MeetingWindowMs> | null
 }
 
 /**
@@ -1287,6 +1361,93 @@ export function externalCoverNames(
     if (!names.includes(label)) names.push(label)
   }
   return names
+}
+
+/**
+ * Break flexible para las cards de /seguimiento (2026-09-16, fuente única
+ * `applyFlexBreaks`, misma que overview/PM/drill-down): por (miembro, fecha),
+ * el PRIMER gap con seconds>=600 que solape cada ventana consume
+ * min(900, overlap-neto-almuerzo) capeado a seconds. Orden cronológico ASC.
+ * Los <600 no consumen (pero pasan por la misma vía: van en la lista y quedan
+ * en 0). Los cubiertos (`coveredByInitiative`) nunca consumen ni reciben auto
+ * (espejo de los switches del overview, que nunca pasan por el flex).
+ *
+ * Puro, client-safe, testeable sin BD: `buildDayTimeline` sigue lunch-only
+ * (detección); el neteo vive acá para las cards (agregado). Devuelve un array
+ * alineado con `gaps` (0 = sin auto). El caller clampe sus netos a >=0 y
+ * excluye los 100 % cubiertos del conteo (parciales cuentan 1, espejo overview).
+ */
+export function timelineFlexAutoBreak(
+  gaps: ReadonlyArray<
+    Pick<DayTimelineGap, "fromIso" | "toIso" | "seconds"> & {
+      coveredByInitiative?: string[] | undefined
+    }
+  >,
+  artDate: string,
+): number[] {
+  const out = new Array<number>(gaps.length).fill(0)
+  if (gaps.length === 0 || !artDate) return out
+  type FlexSlot = FlexBreakItem & { index: number; fromMs: number }
+  const slots: FlexSlot[] = []
+  for (let i = 0; i < gaps.length; i++) {
+    const gap = gaps[i]
+    if (!gap) continue
+    if ((gap.coveredByInitiative?.length ?? 0) > 0) continue
+    const fromMs = new Date(gap.fromIso).getTime()
+    const toMs = new Date(gap.toIso).getTime()
+    if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) continue
+    let fromHM: string
+    let toHM: string
+    try {
+      fromHM = toArgTime(new Date(fromMs))
+      toHM = toArgTime(new Date(toMs))
+    } catch {
+      continue
+    }
+    slots.push({ date: artDate, from: fromHM, to: toHM, seconds: gap.seconds, autoBreak: false, index: i, fromMs })
+  }
+  if (slots.length === 0) return out
+  slots.sort((a, b) => a.fromMs - b.fromMs)
+  const items: FlexBreakItem[] = slots.map(({ date, from, to, seconds }) => ({
+    date,
+    from,
+    to,
+    seconds,
+    autoBreak: false,
+  }))
+  applyFlexBreaks(items)
+  for (let s = 0; s < slots.length; s++) {
+    const slot = slots[s]
+    const item = items[s]
+    if (!slot || !item) continue
+    out[slot.index] = item.autoBreak ? Math.min(slot.seconds, item.autoBreakSeconds ?? 0) : 0
+  }
+  return out
+}
+
+/**
+ * Neto visual de un gap con break flexible (caso Mai 2026-09-16, fuente única
+ * `applyFlexBreaks` vía `timelineFlexAutoBreak`, sin duplicar matemática):
+ * `net = max(0, seconds − auto)` con `auto` clampeado a [0, seconds].
+ * Los gaps cubiertos por otra iniciativa nunca consumen flex (auto 0).
+ *
+ * FUENTE ÚNICA del neto para paridad exacta timeline ↔ cards ↔ dialog:
+ * la timeline visual parte neto+auto, el stacked/donut suman nets y el
+ * diálogo netea su pendiente con la misma fórmula. La vista NO recomputa el
+ * flex al vuelo: lee `autoBreakSeconds` que ya setea el servicio
+ * (`buildDailyReport`/`getMemberDayTimeline`); timelines viejas sin el campo
+ * usan 0 (mismo fallback que el fix previo en seguimiento-view).
+ */
+export function timelineGapAutoSeconds(seconds: number, autoBreakSeconds?: number | null): number {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0
+  const auto = Number.isFinite(autoBreakSeconds as number) ? Math.max(0, autoBreakSeconds as number) : 0
+  return Math.min(seconds, auto)
+}
+
+/** Neto de un gap: `max(0, seconds − auto)` (ver `timelineGapAutoSeconds`). */
+export function timelineGapNetSeconds(seconds: number, autoBreakSeconds?: number | null): number {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0
+  return Math.max(0, seconds - timelineGapAutoSeconds(seconds, autoBreakSeconds))
 }
 
 /**
@@ -1374,6 +1535,7 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
     {
       thresholdSeconds: 0,
       ...(opts?.justifiedKeys && opts?.date ? { justifiedKeys: opts.justifiedKeys, date: opts.date } : null),
+      ...(opts?.busy && opts.busy.length > 0 ? { busy: opts.busy } : null),
     },
   )
   const gaps: DayTimelineGap[] = net.raw.map((g) => {
@@ -1454,6 +1616,16 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
     seconds: w.seconds,
     ...(w.reason ? { reason: w.reason } : null),
   }))
+  // Reuniones restadas (exclusión total 2026-09-16): viajan para el render
+  // gris/informativo; ausente sin busy o sin solape (shape compatible).
+  const meetingWindows =
+    net.meetingWindows.length > 0
+      ? net.meetingWindows.map((w) => ({
+          fromIso: new Date(w.fromMs).toISOString(),
+          toIso: new Date(w.toMs).toISOString(),
+          seconds: w.seconds,
+        }))
+      : undefined
 
   let minStart = withMs[0].startMs
   let maxEnd = withMs[0].endMs
@@ -1488,6 +1660,7 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
     gaps,
     lunchWindows,
     breakWindows,
+    ...(meetingWindows ? { meetingWindows } : null),
     coverage: { startIso: new Date(minStart).toISOString(), endIso: new Date(maxEnd).toISOString() },
     totals: {
       workSeconds,

@@ -31,8 +31,8 @@ import { useMemo, useState } from "react"
 import { ClockIcon, TrendingUpIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import type { DayTimeline, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
-import { gapCrossSourceLabel, gapRotationLabel, getDayTimelineSeverity } from "@/lib/domain/seguimiento"
+import type { DayTimeline, DayTimelineGap, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
+import { gapCrossSourceLabel, gapRotationLabel, getDayTimelineSeverity, timelineGapAutoSeconds, timelineGapNetSeconds } from "@/lib/domain/seguimiento"
 import { pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches"
 import { formatArgTime, formatDuration, truncateLabel } from "./format"
 
@@ -123,10 +123,15 @@ export function timelineGapPaint(gap: {
 }
 
 /**
- * Split pendiente/justificado/cubierto de una timeline. `gapSeconds` sigue
- * siendo la suma de los gaps VISIBLES (los cubiertos por otra iniciativa no
- * son inactividad: van a `coveredSeconds`, igual que en `totals`). Con
- * timelines sin cobertura externa los números son los de siempre.
+ * Split pendiente/justificado/cubierto/break-flexible de una timeline.
+ * `gapSeconds` es el NETO visible (crudo − auto, cubiertos fuera — paridad con
+ * stacked/donut/cards del servicio, que netean con la misma fuente única);
+ * `autoBreakSeconds`/`autoBreakCount` reportan el tramo gris aparte. Con
+ * timelines sin flex (auto 0) los números son los de siempre.
+ *
+ * Caso Mai (2026-09-16): gap 11:56→12:46 crudo 50' → neto 35' + auto 15'.
+ * La vista NO recomputa el flex al vuelo (lo setea el servicio en
+ * `gaps[].autoBreakSeconds`); timelines viejas sin el campo usan 0.
  */
 export function timelineGapSplit(timeline: DayTimeline): {
   gapSeconds: number
@@ -135,11 +140,16 @@ export function timelineGapSplit(timeline: DayTimeline): {
   justifiedCount: number
   coveredSeconds: number
   coveredCount: number
+  autoBreakSeconds: number
+  autoBreakCount: number
 } {
   let justifiedSeconds = 0
   let justifiedCount = 0
   let coveredSeconds = 0
   let coveredCount = 0
+  let autoBreakSeconds = 0
+  let autoBreakCount = 0
+  let netGapSeconds = 0
   for (const gap of timeline.gaps) {
     if (gap.justified === true) {
       justifiedSeconds += gap.seconds
@@ -148,20 +158,26 @@ export function timelineGapSplit(timeline: DayTimeline): {
     if ((gap.coveredByInitiative?.length ?? 0) > 0) {
       coveredSeconds += gap.seconds
       coveredCount += 1
+      continue
+    }
+    // Los cubiertos por otra iniciativa NO son tiempo libre ni consumen flex.
+    const auto = timelineGapAutoSeconds(gap.seconds, gap.autoBreakSeconds)
+    const net = timelineGapNetSeconds(gap.seconds, gap.autoBreakSeconds)
+    netGapSeconds += net
+    if (auto > 0) {
+      autoBreakSeconds += auto
+      autoBreakCount += 1
     }
   }
-  // Los cubiertos por otra iniciativa NO son tiempo libre.
-  const gapSeconds = timeline.gaps.reduce(
-    (sum, gap) => sum + ((gap.coveredByInitiative?.length ?? 0) > 0 ? 0 : gap.seconds),
-    0,
-  )
   return {
-    gapSeconds,
-    pendingSeconds: Math.max(0, gapSeconds - justifiedSeconds),
+    gapSeconds: netGapSeconds,
+    pendingSeconds: Math.max(0, netGapSeconds - justifiedSeconds),
     justifiedSeconds,
     justifiedCount,
     coveredSeconds,
     coveredCount,
+    autoBreakSeconds,
+    autoBreakCount,
   }
 }
 
@@ -206,7 +222,7 @@ type BarSegment = {
   width: number
   center: number
   tooltip: string
-  kind: "work" | "gap" | "lunch" | "break"
+  kind: "work" | "gap" | "lunch" | "break" | "auto"
   /** Clave de hover sync barra ↔ cards (gaps). El almuerzo/break no tienen cards. */
   gapKey: string | null
   severity: DayTimelineSeverity | null
@@ -328,8 +344,6 @@ export function MemberTimeline({
       const fromMs = new Date(gap.fromIso).getTime()
       const toMs = new Date(gap.toIso).getTime()
       if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) continue
-      const { left, width, center } = place(fromMs, toMs)
-      if (width <= 0.5) continue
       // Cubierto = cambio de iniciativa: tooltip "Rotación: X → Y" (+
       // "vuelve a X" si retorna en el día, + "Planilla → Supabase" si cruza
       // de fuente) con horarios; los nombres salen de la transición canónica
@@ -340,17 +354,82 @@ export function MemberTimeline({
         gap.fromInitiative || gap.toInitiative || gap.coverFromName || gap.coverToName
           ? ` · ${gap.fromInitiative ?? gap.coverFromName ?? "?"} → ${gap.toInitiative ?? gap.coverToName ?? "?"}`
           : ""
-      result.push({
-        left,
-        width,
-        center,
-        tooltip: timelineGapTooltip(gap, rotation, cross, names),
-        kind: "gap",
-        gapKey,
-        severity: gap.severity,
-        covered: gap.coveredBySwitch === true || (gap.coveredByInitiative?.length ?? 0) > 0,
-        justified: gap.justified === true,
-      })
+      // Break flexible (caso Mai 2026-09-16): el gap viaja crudo en `seconds`
+      // con el auto en `autoBreakSeconds` (lo setea el servicio, misma fuente
+      // única que stacked/donut/dialog). La barra se parte en dos tramos
+      // adyacentes: neto (severidad por neto) + auto en GRIS (mismo gris que
+      // lunch/break). Justificados y cubiertos quedan enteros (azul/gris pisan
+      // el flex en el pintado; sus minutos siguen en el split del header).
+      const flexCovered = gap.coveredBySwitch === true || (gap.coveredByInitiative?.length ?? 0) > 0
+      const flexJustified = gap.justified === true
+      const flexAuto =
+        flexCovered || flexJustified ? 0 : timelineGapAutoSeconds(gap.seconds, gap.autoBreakSeconds)
+      if (flexAuto <= 0) {
+        const { left, width, center } = place(fromMs, toMs)
+        if (width <= 0.5) continue
+        result.push({
+          left,
+          width,
+          center,
+          tooltip: timelineGapTooltip(gap, rotation, cross, names),
+          kind: "gap",
+          gapKey,
+          severity: gap.severity,
+          covered: flexCovered,
+          justified: flexJustified,
+        })
+        continue
+      }
+      const flexNet = timelineGapNetSeconds(gap.seconds, gap.autoBreakSeconds)
+      if (flexNet <= 0) {
+        // 100 % a break: barra toda gris (neto 0, ya fuera de donut/stacked).
+        const { left, width, center } = place(fromMs, toMs)
+        if (width <= 0.5) continue
+        result.push({
+          left,
+          width,
+          center,
+          tooltip: `Break automático · ${formatDuration(flexAuto)} (no cuenta como bache)`,
+          kind: "auto",
+          gapKey,
+          severity: null,
+          covered: false,
+          justified: false,
+        })
+        continue
+      }
+      // Primeros 15 min al break (regla "una vez por franja"): el tramo auto
+      // abre la ventana y el neto la cierra, en proporción a los segundos.
+      const autoEndMs = fromMs + flexAuto * 1000
+      const autoPlace = place(fromMs, Math.min(autoEndMs, toMs))
+      if (autoPlace.width > 0.5) {
+        result.push({
+          left: autoPlace.left,
+          width: autoPlace.width,
+          center: autoPlace.center,
+          tooltip: `Break automático · ${formatDuration(flexAuto)}`,
+          kind: "auto",
+          gapKey,
+          severity: null,
+          covered: false,
+          justified: false,
+        })
+      }
+      const netPlace = place(Math.min(autoEndMs, toMs), toMs)
+      if (netPlace.width > 0.5) {
+        const netFromIso = new Date(Math.min(autoEndMs, toMs)).toISOString()
+        result.push({
+          left: netPlace.left,
+          width: netPlace.width,
+          center: netPlace.center,
+          tooltip: `${timelineGapTooltip({ ...gap, fromIso: netFromIso, seconds: flexNet }, rotation, cross, names)} · Break automático ${formatDuration(flexAuto)} no cuentan`,
+          kind: "gap",
+          gapKey,
+          severity: getDayTimelineSeverity(flexNet),
+          covered: false,
+          justified: false,
+        })
+      }
     }
     // El almuerzo (12:55–14:05 ART) se dibuja en GRIS: rellena el hueco de
     // la barra sin parecer bache (no cuenta en el cómputo). Sin cards — solo
@@ -452,6 +531,12 @@ export function MemberTimeline({
             {split.justifiedCount > 0
               ? `${formatDuration(split.pendingSeconds)} pendientes · ${formatDuration(split.justifiedSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"}`
               : `${formatDuration(split.gapSeconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"}`}
+            {split.autoBreakSeconds > 0 ? (
+              <span className="text-muted-foreground">
+                {" "}
+                · {formatDuration(split.autoBreakSeconds)} break automático
+              </span>
+            ) : null}
             {split.coveredCount > 0 ? (
               <span className="text-muted-foreground">
                 {" "}
@@ -555,6 +640,32 @@ export function MemberTimeline({
                   />
                 </span>
               ))}
+            {/* Break automático (caso Mai 2026-09-16): mismo gris que
+                lunch/break, con hover sync a su card (gapKey compartido). */}
+            {segments
+              .filter((s) => s.kind === "auto")
+              .map((s, i) => (
+                <span
+                  key={`auto-${i}`}
+                  className="absolute inset-y-0"
+                  style={{ left: `${s.left}%`, width: `${s.width}%` }}
+                  onMouseEnter={() => {
+                    if (s.gapKey) setHighlightedGap(s.gapKey)
+                    setTip({ text: s.tooltip, leftPct: s.center })
+                  }}
+                  onMouseLeave={() => {
+                    setHighlightedGap(null)
+                    setTip(null)
+                  }}
+                >
+                  <span
+                    className={cn(
+                      "absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full",
+                      BREAK_BAR,
+                    )}
+                  />
+                </span>
+              ))}
             {switchMarks.map((mark) => (
               <span
                 key={mark.key}
@@ -585,6 +696,11 @@ export function MemberTimeline({
             <span className="inline-flex items-center gap-1">
               <span className="size-2 rounded-full bg-gray-500/70 dark:bg-gray-400/70" /> Cambio de iniciativa
             </span>
+            {split.autoBreakSeconds > 0 ? (
+              <span className="inline-flex items-center gap-1">
+                <span className="size-2 rounded-full bg-muted-foreground/25" /> Break automático
+              </span>
+            ) : null}
           </div>
         </>
       ) : (
@@ -602,6 +718,12 @@ export function MemberTimeline({
             const paint = timelineGapPaint(gap)
             const gapKey = `${gap.fromIso}|${gap.toIso}`
             const highlighted = highlightedGap === gapKey
+            // Break flexible (caso Mai 2026-09-16): badge espejo del diálogo
+            // (crudo + badge, neto en el header). Los cubiertos nunca consumen.
+            const gapAuto =
+              (gap.coveredByInitiative?.length ?? 0) > 0
+                ? 0
+                : timelineGapAutoSeconds(gap.seconds, gap.autoBreakSeconds)
             // Cortes UI: el self partido en barra mantiene UNA card (totales
             // intactos) con nota "corta en almuerzo" + subfilas por tramo neto.
             const cuts = gap.kind === "self" && gap.pieces && gap.pieces.length > 1 ? gap.pieces : null
@@ -628,6 +750,14 @@ export function MemberTimeline({
                 <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", paint.bg, paint.text)}>
                   {paint.label}
                 </span>
+                {gapAuto > 0 ? (
+                  <span
+                    title={`Break automático: ${formatDuration(gapAuto)} no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
+                    className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
+                  >
+                    Break automático · {formatDuration(gapAuto)}
+                  </span>
+                ) : null}
                 {justified ? (
                   <span
                     title={

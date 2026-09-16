@@ -6,12 +6,14 @@
  * en `lib/actions/pm-dashboard.ts` solo delega acá.
  */
 import { queryOne } from "@/lib/db/query"
-import { BACHE_MIN_SECONDS, parseBacheDaySeconds, type PauseCutReason } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, bacheMinutes, parseBacheDaySeconds, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches"
 import { eachDateInRange, isISODate, toArgTime } from "@/lib/domain/date"
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
+import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
 import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento"
+import { externalCoverNames, parseSheetTimestampMs } from "@/lib/domain/seguimiento"
 import {
   gapJustificationKey,
   listActiveForTaskMember,
@@ -21,7 +23,7 @@ import {
 } from "@/lib/db/repos/gap-justifications"
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys"
 import { isSupervisorOwnerOfMember, isSupervisorOwnerOfPerson } from "./gap-justifications-core"
-import { buildBusyIndex, buildGapDetails, gapBetweenRows, isCoveredByWindows, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
+import { buildBusyIndex, buildGapDetails, gapBetweenRows, isCoveredByWindows, loadSheetCoverageForMembers, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
 import { applyFlexBreaks, type BacheItem } from "@/lib/services/baches-overview"
 
 export type BacheWindow = {
@@ -204,7 +206,7 @@ export function computeBacheWindows(
         date,
         from: prev.timestampEnd.slice(11, 16),
         to: to.slice(11, 16),
-        minutes: Math.round(seconds / 60),
+        minutes: bacheMinutes(seconds),
         // Crudo: el permitido flexible lo finaliza `getBacheWindowsCore`.
         autoBreak: false,
       })
@@ -281,7 +283,7 @@ async function getSupabaseBacheWindows(
   if (deliveries.length === 0) {
     return {
       ok: true,
-      data: { windows: [], switches: [], totalMinutes: 0, thresholdMinutes: Math.round(BACHE_MIN_SECONDS / 60) },
+      data: { windows: [], switches: [], totalMinutes: 0, thresholdMinutes: bacheMinutes(BACHE_MIN_SECONDS) },
     }
   }
   const matches = await preloadRpcMatches(
@@ -299,6 +301,26 @@ async function getSupabaseBacheWindows(
   // el permitido flexible cape a la ventana y una permutación cruzaría los
   // segundos entre ventanas).
   const built: Array<{ window: JustifiedBacheWindow; seconds: number }> = []
+  // Reuniones de la persona en el rango en UNA query (exclusión total
+  // 2026-09-16): el bache con reunión no cuenta en el diálogo Supabase
+  // (espejo del overview; lunch primero en el splitter, meeting después).
+  const busyByDay = new Map<string, MeetingWindowMs[]>()
+  try {
+    const dayArts = [...byDay.keys()].filter((d) => d >= desde && d <= hasta)
+    if (dayArts.length > 0) {
+      const meetings = await listMeetingsByPersonsAndDates([cleanPersonId], dayArts)
+      for (const m of meetings) {
+        const fromMs = new Date(m.start).getTime()
+        const toMs = new Date(m.end).getTime()
+        if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || !(toMs > fromMs)) continue
+        const list = busyByDay.get(m.dateArt)
+        if (list) list.push({ fromMs, toMs })
+        else busyByDay.set(m.dateArt, [{ fromMs, toMs }])
+      }
+    }
+  } catch {
+    // Best-effort: sin reuniones, las ventanas quedan como antes.
+  }
   for (const [artDay, rows] of byDay) {
     if (artDay < desde || artDay > hasta) continue
     const intervals = rows
@@ -311,14 +333,18 @@ async function getSupabaseBacheWindows(
       })
       .filter((iv): iv is { startMs: number; endMs: number; key: string; source: string; initiativeName: string | null } => iv !== null)
       .sort((a, b) => a.startMs - b.startMs)
-    const net = buildNetGaps(intervals, { thresholdSeconds: BACHE_MIN_SECONDS })
+    const busy = busyByDay.get(artDay) ?? []
+    const net = buildNetGaps(intervals, {
+      thresholdSeconds: BACHE_MIN_SECONDS,
+      ...(busy.length > 0 ? { busy } : null),
+    })
     for (const gap of net.counted) {
       built.push({
         window: {
           date: artDay,
           from: toArgTime(new Date(gap.fromMs)),
           to: toArgTime(new Date(gap.toMs)),
-          minutes: Math.round(gap.seconds / 60),
+          minutes: bacheMinutes(gap.seconds),
           justification: null,
           voidedJustifications: [],
           canJustify: false,
@@ -345,7 +371,7 @@ async function getSupabaseBacheWindows(
                 pieces: gap.pieces.map((p) => ({
                   from: toArgTime(new Date(p.fromMs)),
                   to: toArgTime(new Date(p.toMs)),
-                  minutes: Math.round(p.seconds / 60),
+                  minutes: bacheMinutes(p.seconds),
                   cuts: [...p.cuts],
                 })),
                 ...(gap.cuts && gap.cuts.length > 0 ? { cuts: [...gap.cuts] } : { cuts: [...(gap.pieces[0]?.cuts ?? [])] }),
@@ -531,8 +557,8 @@ async function getSupabaseBacheWindows(
     data: {
       windows,
       switches,
-      totalMinutes: Math.round(totalSeconds / 60),
-      thresholdMinutes: Math.round(BACHE_MIN_SECONDS / 60),
+      totalMinutes: bacheMinutes(totalSeconds),
+      thresholdMinutes: bacheMinutes(BACHE_MIN_SECONDS),
     },
   }
 }
@@ -564,22 +590,52 @@ export async function getBacheWindowsCore(
   // + intra ≥ 15 min con ventanas solapadas mergeadas): no se leen las
   // ventanas persistidas (gap_windows_json) porque quedan viejas hasta el
   // próximo recompute del sync y mostraban los baches del lote sin merge.
+  // Sin capar por día (el diálogo lista TODAS las ventanas como el overview).
   const dates = eachDateInRange(desde, hasta)
   const rows = (await listSheetRowsByDates(taskId, dates)).filter((row) => row.memberId === memberId)
-  const gapDetails = buildGapDetails(rows, thresholdSeconds, await buildBusyIndex(rows))
+  const gapDetails = buildGapDetails(rows, thresholdSeconds, await buildBusyIndex(rows), Infinity)
+  // Cobertura cross-task/cross-source (misma regla que el overview y que el
+  // writer de stats): el hueco que pisa trabajo en otra iniciativa es un
+  // cambio, no un bache — viaja en `switches` fuera de todo total.
+  const coverageByMemberDate = await loadSheetCoverageForMembers(taskId, [memberId], dates)
 
   // Ventana + segundos exactos en PAR (mismo motivo que el path Supabase).
   const built: Array<{ window: JustifiedBacheWindow; seconds: number }> = []
+  // Huecos cubiertos por otra iniciativa (no son baches, no totalizan).
+  const switches: BacheSwitchWindow[] = []
+  const seenSwitches = new Set<string>()
   const byDate = gapDetails.get(memberId)
   if (byDate) {
     for (const [date, details] of byDate) {
       for (const gap of details) {
+        const coverage = coverageByMemberDate.get(`${memberId}|${date}`)
+        if (coverage && coverage.length > 0) {
+          const fromMs = parseSheetTimestampMs(gap.from)
+          const toMs = parseSheetTimestampMs(gap.to)
+          if (fromMs !== null && toMs !== null) {
+            const coveredBy = externalCoverNames(fromMs, toMs, coverage)
+            if (coveredBy.length > 0) {
+              const key = `${date}|${gap.from}|${gap.to}`
+              if (!seenSwitches.has(key)) {
+                seenSwitches.add(key)
+                switches.push({
+                  date,
+                  from: gap.from.slice(11, 16),
+                  to: gap.to.slice(11, 16),
+                  seconds: gap.seconds,
+                  coveredBy,
+                })
+              }
+              continue
+            }
+          }
+        }
         built.push({
           window: {
             date,
             from: gap.from.slice(11, 16),
             to: gap.to.slice(11, 16),
-            minutes: Math.round(gap.seconds / 60),
+            minutes: bacheMinutes(gap.seconds),
             justification: null,
             voidedJustifications: [],
             canJustify: false,
@@ -603,9 +659,8 @@ export async function getBacheWindowsCore(
     totalSeconds += item.seconds
   }
   // Break flexible: mismo permitido que el overview para los mismos gaps
-  // (decisión 2026-09-16). El total queda neto de automáticos.
-  // NOTA: este path (una sola tarea de planilla) no filtra por cobertura
-  // cross-task/cross-source — el overview sí lo hace (capa 1). Ver reporte.
+  // (decisión 2026-09-16). El total queda neto de automáticos (la cobertura
+  // ya sacó sus tramos: un hueco cubierto no consume el permitido).
   totalSeconds -= applyFlexBreakToWindows(windows, exactSeconds)
 
   // Justificaciones activas del (task, member) en el rango — UNA query, match
@@ -668,11 +723,9 @@ export async function getBacheWindowsCore(
     ok: true,
     data: {
       windows,
-      // Path planilla: no filtra por cobertura (ver nota en el cuerpo), así que
-      // no hay switches que exponer.
-      switches: [],
-      totalMinutes: Math.round(totalSeconds / 60),
-      thresholdMinutes: Math.round(thresholdSeconds / 60),
+      switches,
+      totalMinutes: bacheMinutes(totalSeconds),
+      thresholdMinutes: bacheMinutes(thresholdSeconds),
     },
   }
 }

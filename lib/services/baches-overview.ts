@@ -24,7 +24,7 @@
  *    célula; la PM agrupa todas.
  */
 
-import { applyFlexBreaks, BACHE_MIN_SECONDS, clampedJustificationSeconds, parseBacheDaySeconds, type PauseCutReason } from "@/lib/domain/baches";
+import { applyFlexBreaks, BACHE_MIN_SECONDS, clampedJustificationSeconds, parseBacheDaySeconds, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches";
 // Re-export de compat (la implementación vive en dominio, client-safe): los
 // llamadores existentes (`getBacheWindowsCore`, tests) siguen importando la
 // fuente única desde acá sin cambios.
@@ -36,6 +36,7 @@ import type { TaskSheetRow } from "@/lib/domain";
 import type { InitiativeDeliveryRow } from "@/lib/db/schema";
 import { listDeliveriesByRange } from "@/lib/db/repos/initiatives";
 import { listMembersGlobalWithPerson, type GlobalMember } from "@/lib/db/repos/members";
+import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings";
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets";
 import { listTasks } from "@/lib/db/repos/tasks";
 import { getUserById } from "@/lib/db/repos/users";
@@ -578,9 +579,11 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     const rows = rowsByTask.get(task.id) ?? [];
     if (rows.length === 0) continue;
     // Piso global de 10 min (regla de negocio): el umbral por tarea solo
-    // aplica cuando es MAYOR — misma fórmula que el sync.
+    // aplica cuando es MAYOR — misma fórmula que el sync. Sin capar por día
+    // (la agregación cuenta TODAS las ventanas como el writer de stats; el
+    // tope de 5 es solo de servido en la vista de planilla).
     const threshold = Math.max(Number(task.gapThresholdSeconds ?? 120), BACHE_MIN_SECONDS);
-    const details = buildGapDetails(rows, threshold, busy);
+    const details = buildGapDetails(rows, threshold, busy, Infinity);
     for (const [memberId, byDate] of details) {
       const member = memberById.get(memberId);
       if (!member || !inScope(member.celula)) continue;
@@ -980,6 +983,30 @@ async function buildSupabaseBaches(
   }
 
   const out: SupabaseBacheEntry[] = [];
+  // Reuniones por (persona, fecha) en UNA query (exclusión total 2026-09-16):
+  // un bache con reunión de Calendar no cuenta ni en sheet ni en plataforma.
+  // Orden: lunch (splitter) → meeting (busy) → flex (agregado, sobrevivientes).
+  const busyByPersonDay = new Map<string, MeetingWindowMs[]>();
+  try {
+    const personIds = [...byPerson.keys()];
+    const dateArts = [...new Set([...byPerson.values()].flatMap((rows) => rows.map((r) => r.art_date)))].filter(
+      (d) => d >= desde && d <= hasta,
+    );
+    if (personIds.length > 0 && dateArts.length > 0) {
+      const meetings = await listMeetingsByPersonsAndDates(personIds, dateArts);
+      for (const m of meetings) {
+        const fromMs = new Date(m.start).getTime();
+        const toMs = new Date(m.end).getTime();
+        if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || !(toMs > fromMs)) continue;
+        const key = `${m.personId}|${m.dateArt}`;
+        const list = busyByPersonDay.get(key);
+        if (list) list.push({ fromMs, toMs });
+        else busyByPersonDay.set(key, [{ fromMs, toMs }]);
+      }
+    }
+  } catch {
+    // Best-effort: sin reuniones, los baches quedan como antes.
+  }
   for (const [personId, personDeliveries] of byPerson) {
     const member = memberByPerson.get(personId);
     const displayName = member?.displayName ?? member?.name ?? personId;
@@ -1044,8 +1071,9 @@ async function buildSupabaseBaches(
       if (artDay < desde || artDay > hasta) continue;
       // Canónico (baches-unificados): buildNetGaps con piso 10 min (raw
       // preservado, counted para totales). Misma matemática que Sheets
-      // (splitGapByWindows) + idle-spans; busy/intra quedan como inputs
-      // aditivos en el path de planilla, no acá.
+      // (splitGapByWindows) + idle-spans + busy de reuniones (lunch primero
+      // en el splitter, meeting después sobre piezas post-lunch, flex al
+      // final en el agregado sobre sobrevivientes).
       const intervals = rows
         .map((r) => {
           const iv = toInterval(r.submitted_at, r.duration_seconds)
@@ -1057,7 +1085,11 @@ async function buildSupabaseBaches(
         })
         .filter((iv): iv is { startMs: number; endMs: number; key: string; source: string; initiativeName: string | null } => iv !== null)
         .sort((a, b) => a.startMs - b.startMs);
-      const net = buildNetGaps(intervals, { thresholdSeconds: BACHE_MIN_SECONDS });
+      const busy = busyByPersonDay.get(`${personId}|${artDay}`) ?? [];
+      const net = buildNetGaps(intervals, {
+        thresholdSeconds: BACHE_MIN_SECONDS,
+        ...(busy.length > 0 ? { busy } : null),
+      });
       const baches = net.counted.map((gap): BacheItem => ({
         date: artDay,
         // toArgTime → "HH:MM" ART; la fecha ya viaja en `date`.

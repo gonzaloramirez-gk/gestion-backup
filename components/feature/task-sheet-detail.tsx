@@ -38,7 +38,7 @@ import { listActiveGapJustificationsAction } from "@/lib/actions/gap-justificati
 import { buildJustifiedGapKeys, isGapJustified } from "@/lib/domain/gap-justification-keys"
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
 import type { SheetResult, Task, TaskGapDetail, TaskSheetMember, TaskDayStat, TaskWindow } from "@/lib/domain"
-import { calcIntensity } from "@/lib/domain/sheet"
+import { calcIntensity, countPendingGapDetails } from "@/lib/domain/sheet"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { todayISO } from "@/lib/domain/date"
 import type { DayElapsed, TaskGoalView } from "@/lib/services/task-sheets"
@@ -718,9 +718,13 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
         if (dayElapsed.maxElapsedSeconds > slowest) slowest = dayElapsed.maxElapsedSeconds
       }
       const dayGap = gaps.get(expandedMemberId)?.get(day.date)
+      // Conteo neto como el overview (cubiertos y 100 %-flex afuera): cuando
+      // hay detalle servido manda el detalle (con marcas); sin detalle, el
+      // stat. El total en segundos sigue siendo el del stat (neto de flex).
+      const dayDetails = gapDetails.get(expandedMemberId)?.get(day.date) ?? []
       if (dayGap && dayGap.gapCount && dayGap.gapCount > 0) {
         totalGap += dayGap.totalGapSeconds ?? 0
-        gapCount += dayGap.gapCount
+        gapCount += dayDetails.length > 0 ? countPendingGapDetails(dayDetails) : dayGap.gapCount
         if ((dayGap.maxGapSeconds ?? 0) > maxGap) maxGap = dayGap.maxGapSeconds ?? 0
         if (dayGap.coverageStart && (!covStart || dayGap.coverageStart < covStart)) covStart = dayGap.coverageStart
         if (dayGap.coverageEnd && (!covEnd || dayGap.coverageEnd > covEnd)) covEnd = dayGap.coverageEnd
@@ -739,7 +743,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
       coverageStart: covStart,
       coverageEnd: covEnd,
     }
-  }, [expandedMemberId, memberDays, elapsed, gaps])
+  }, [expandedMemberId, memberDays, elapsed, gaps, gapDetails])
 
   // -- Goal form (shared component; task is fixed to this task) ---------------
   return (
@@ -1186,7 +1190,11 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                             const covStart = secondsOfDay(stat?.coverageStart ?? "")
                             const covEnd = secondsOfDay(stat?.coverageEnd ?? "")
                             const span = covEnd - covStart
-                            const pauseCount = stat?.gapCount ?? details.length
+                            // Conteo neto como el overview (cubiertos y 100 %-flex
+                            // afuera, sin netear justificados — ver helper): con
+                            // detalle servido manda el detalle; sin detalle, el stat.
+                            const pauseCount =
+                              details.length > 0 ? countPendingGapDetails(details) : (stat?.gapCount ?? 0)
                             // Intensity: precalculada en el server (viene con el
                             // payload) — no depende del fetch de ventanas.
                             const intensityPct = intensity.get(member.memberId)?.get(day.date) ?? 0
@@ -1381,6 +1389,14 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                             <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", meta.bg, meta.text)}>
                                               {meta.label}
                                             </span>
+                                            {!covered && gap.autoBreak ? (
+                                              <span
+                                                title={`Break automático: ${formatElapsed(gap.autoBreakSeconds ?? 0)} no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
+                                                className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
+                                              >
+                                                Break automático · {formatElapsed(gap.autoBreakSeconds ?? 0)}
+                                              </span>
+                                            ) : null}
                                             {justified ? (
                                               <span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
                                                 Justificado

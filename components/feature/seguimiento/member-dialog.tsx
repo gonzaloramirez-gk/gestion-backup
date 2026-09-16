@@ -1,11 +1,12 @@
 "use client"
 
 /**
- * Drill-down de un miembro en /seguimiento: timeline visual del día
- * (trabajo-vs-bache) + sus tareas con horario inicio/fin derivado
- * (inicio = submitted_at − duration, patrón lib/domain/seguimiento) +
- * duración + intento. Carga on-demand al abrir (server actions con scope de
- * roster propio).
+ * Drill-down de un miembro en /seguimiento: MODAL ÚNICO día completo (sin
+ * modales encadenados). Timeline visual del día + TODA la lista ≥10′ de esa
+ * iniciativa+día (self tarea-y-espera + gap espera, netos lunch+flex, threshold
+ * 600 canónico), incluidos justificados con badge. Justificar/anular es inline
+ * por fila (mismo payload/reglas que el día completo del PM). Carga on-demand
+ * al abrir (server actions con scope de roster propio).
  */
 import { useCallback, useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
@@ -20,6 +21,7 @@ import {
 } from "@/components/ui/dialog"
 import { Badge } from "@/components/ui/badge"
 import {
+  buildNetGaps,
   dedupeDeliveries,
   externalCoverNames,
   gapCrossSourceLabel,
@@ -34,13 +36,19 @@ import {
   type ExternalWorkInterval,
   type GapTransition,
 } from "@/lib/domain/seguimiento"
-import { applyFlexBreaks, BACHE_MIN_SECONDS, pauseCutExclusionNoun, pauseCutGapLabel, type FlexBreakItem, type PauseCutReason } from "@/lib/domain/baches"
+import { applyFlexBreaks, BACHE_MIN_SECONDS, BACHE_ORIGIN_TIP, bacheMinutes, bacheOriginOfKind, formatBacheMinutes, LONG_BACHE_MINUTES, netMinutesOfWindowHM, pauseCutExclusionNoun, pauseCutGapLabel, pauseCutHeaderLabel, pauseCutPieceLabel, type FlexBreakItem, type PauseCutReason } from "@/lib/domain/baches"
+import { toArgTime } from "@/lib/domain/date"
 import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
 import { getMemberDayDeliveriesAction, getMemberDayTimelineAction } from "@/app/seguimiento/actions"
 import { getBacheWindowsAction, type JustifiedBacheWindow } from "@/lib/actions/pm-dashboard"
-import { BachePersonDialog, bacheWindowFormKey } from "@/components/feature/pm-dashboard/detail-dialogs"
-import { formatArgTime, formatDuration } from "./format"
+import { createGapJustificationAction, voidGapJustificationAction } from "@/lib/actions/gap-justifications"
+import { bacheWindowFormKey } from "@/components/feature/pm-dashboard/detail-dialogs"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Textarea } from "@/components/ui/textarea"
+import { formatArgTime } from "./format"
 import { MemberTimeline } from "./member-timeline"
 
 export type MemberDrilldownProps = {
@@ -59,9 +67,11 @@ export type MemberDrilldownProps = {
 }
 
 /**
- * Clave de apertura directa al form (pura, testeable): Justificar →
- * `fecha-desde-hasta`; Ver (ya justificado) o ventana incompleta → null
- * (el diálogo abre en vista detalle/lista, sin auto-form).
+ * Clave de apertura directa al form (pura, testeable).
+ *
+ * LEGACY modal encadenado (2026-09-16, modal único): ya no abre un segundo
+ * diálogo — el justificar vive inline por fila. Se conserva exportada por
+ * contrato de tests (member-day-justify-direct).
  */
 export function memberBacheInitialFormKey(
   date: string,
@@ -74,20 +84,263 @@ export function memberBacheInitialFormKey(
   return bacheWindowFormKey(date, from, to)
 }
 
+/**
+ * ¿Esta duración neta ES bache (regla ≥10 min)? Fuente única del criterio en
+ * el diálogo: la fila pinta "(bache)"/"En tarea", ofrece justificar su ventana
+ * y suma pendiente propia solo cuando es bache. La fila ancla (S2, tarea corta
+ * con espera posterior ≥10 min) NO es bache: sobrevive como portadora sin
+ * badge ni pendiente propia. La regla ≥10 min no cambia.
+ */
+export function isBacheDuration(durationSeconds: number): boolean {
+  return durationSeconds >= BACHE_MIN_SECONDS
+}
+
+/**
+ * Modal único de /seguimiento (2026-09-16, sin encadenado): UN solo diálogo
+ * con TODO lo ≥10′ del día (self tarea-y-espera + gap espera, netos
+ * lunch+flex, threshold 600 canónico), incluidos justificados con badge.
+ *
+ * Fuente = misma que el día completo del PM (buildNetGaps counted +
+ * applyFlexBreaks + justificados vía justifiedGapViewKey): el click aporta
+ * miembro+fecha+iniciativa para el título, pero la lista es TODA la de esa
+ * iniciativa+día, no solo la fila clickeada. Nada de filtrar por tarea del
+ * click. Pura, testeable sin BD (node:test): no hace fetch — recibe las filas
+ * + externalWork + justificados de la carga inicial, sin segundo fetch.
+ */
+export type SingleModalGap = {
+  key: string
+  date: string
+  from: string
+  to: string
+  kind: "self" | "gap"
+  /** Net lunch-aware exacto (sin flex): el flex viaja aparte en autoBreakSeconds. */
+  seconds: number
+  autoBreakSeconds: number
+  /** Net final max(0, seconds − auto). */
+  netSeconds: number
+  /** Segundos justificados (exacto o contenidas, capeado a seconds). */
+  justifiedSeconds: number
+  isJustified: boolean
+  justification: JustifiedBacheWindow["justification"]
+  canJustify: boolean
+  canVoid: boolean
+  voidedJustifications: JustifiedBacheWindow["voidedJustifications"]
+  minutes: number
+  pieces?: Array<{ from: string; to: string; minutes: number; cuts?: PauseCutReason[] }>
+  cuts?: PauseCutReason[]
+  fromInitiative?: string | null
+  toInitiative?: string | null
+  isRotation?: boolean
+  crossSource?: boolean
+  /** Ancla corta (<10′ netos) cuya espera es este gap: explainer, no bache propio. */
+  anchorTaskId: string | null
+  anchorSeconds: number | null
+}
+
+export type SingleModalSwitch = {
+  key: string
+  date: string
+  from: string
+  to: string
+  seconds: number
+  coveredBy: string[]
+}
+
+export type SingleModalTotals = {
+  count: number
+  totalNetSeconds: number
+  pendingNetSeconds: number
+  justifiedNetSeconds: number
+  breakSeconds: number
+  switchCount: number
+}
+
+export function buildSingleModalGaps(
+  rows: InitiativeDeliveryRow[],
+  artDate: string,
+  externalWork: ReadonlyArray<ExternalWorkInterval> = [],
+  justifyWindows: ReadonlyArray<JustifiedBacheWindow> = [],
+): { gaps: SingleModalGap[]; switches: SingleModalSwitch[]; totals: SingleModalTotals } {
+  const emptyTotals = (switchCount: number): SingleModalTotals => ({
+    count: 0,
+    totalNetSeconds: 0,
+    pendingNetSeconds: 0,
+    justifiedNetSeconds: 0,
+    breakSeconds: 0,
+    switchCount,
+  })
+  if (rows.length === 0) {
+    return { gaps: [], switches: [], totals: emptyTotals(0) }
+  }
+  type BuiltInterval = { startMs: number; endMs: number; key: string | null; source: string; initiativeName: string | null; taskId: string }
+  const intervals: BuiltInterval[] = []
+  for (const row of rows) {
+    const iv = toInterval(row.submitted_at, row.duration_seconds)
+    if (!iv) continue
+    intervals.push({
+      ...iv,
+      key: (row as { schema_id?: string | null }).schema_id ?? null,
+      source: "supabase",
+      initiativeName: (row as { initiative_name?: string | null }).initiative_name ?? null,
+      taskId: row.task_id,
+    })
+  }
+  if (intervals.length === 0) {
+    return { gaps: [], switches: [], totals: emptyTotals(0) }
+  }
+  intervals.sort((a, b) => a.startMs - b.startMs)
+  const net = buildNetGaps(intervals, { thresholdSeconds: BACHE_MIN_SECONDS })
+  const switches: SingleModalSwitch[] = []
+  const seenSwitches = new Set<string>()
+  const survivors: Array<{ gap: (typeof net.counted)[number]; from: string; to: string }> = []
+  for (const gap of net.counted) {
+    const from = toArgTime(new Date(gap.fromMs))
+    const to = toArgTime(new Date(gap.toMs))
+    const coveredBy = externalCoverNames(gap.fromMs, gap.toMs, externalWork)
+    if (coveredBy.length > 0) {
+      const key = `${artDate}|${from}|${to}`
+      if (!seenSwitches.has(key)) {
+        seenSwitches.add(key)
+        switches.push({ key, date: artDate, from, to, seconds: gap.seconds, coveredBy })
+      }
+      continue
+    }
+    survivors.push({ gap, from, to })
+  }
+  // Flex sobre sobrevivientes (los cubiertos nunca consumen, espejo overview).
+  const flexItems: FlexBreakItem[] = survivors.map((s) => ({
+    date: artDate,
+    from: s.from,
+    to: s.to,
+    seconds: s.gap.seconds,
+    autoBreak: false,
+  }))
+  applyFlexBreaks(flexItems)
+  const byViewKey = new Map<string, JustifiedBacheWindow>()
+  for (const window of justifyWindows) {
+    byViewKey.set(justifiedGapViewKey(window.date, window.from, window.to), window)
+  }
+  const gaps: SingleModalGap[] = []
+  let totalNetSeconds = 0
+  let pendingNetSeconds = 0
+  let justifiedNetSeconds = 0
+  let breakSeconds = 0
+  survivors.forEach((survivor, index) => {
+    const { gap, from, to } = survivor
+    const flex = flexItems[index]
+    const auto = flex?.autoBreak ? Math.min(gap.seconds, flex.autoBreakSeconds ?? 0) : 0
+    const netSeconds = Math.max(0, gap.seconds - auto)
+    const exact = byViewKey.get(justifiedGapViewKey(artDate, from, to)) ?? null
+    let justifiedSeconds = 0
+    if (exact?.justification) {
+      justifiedSeconds = Math.min(gap.seconds, exact.minutes * 60)
+    } else {
+      let sum = 0
+      for (const window of justifyWindows) {
+        if (!window.justification || window.date !== artDate) continue
+        if (window.from >= from && window.to <= to) sum += window.minutes * 60
+      }
+      justifiedSeconds = Math.min(gap.seconds, sum)
+    }
+    const isJustified = justifiedSeconds >= gap.seconds
+    const cappedJustifiedNet = Math.min(netSeconds, justifiedSeconds)
+    const pendingNet = Math.max(0, netSeconds - cappedJustifiedNet)
+    totalNetSeconds += netSeconds
+    pendingNetSeconds += pendingNet
+    justifiedNetSeconds += cappedJustifiedNet
+    breakSeconds += auto
+    // Ancla corta: el gap posterior a una tarea <10′ netos conserva su
+    // explainer ("esta tarea no es el bache…"). Solo kind=gap.
+    let anchorTaskId: string | null = null
+    let anchorSeconds: number | null = null
+    if (gap.kind === "gap") {
+      let prev: BuiltInterval | null = null
+      for (const iv of intervals) {
+        if (iv.endMs <= gap.fromMs && (!prev || iv.endMs > prev.endMs)) prev = iv
+      }
+      if (prev) {
+        const prevNet = netTaskSeconds(prev.startMs, prev.endMs)
+        if (prevNet < BACHE_MIN_SECONDS) {
+          anchorTaskId = prev.taskId
+          anchorSeconds = prevNet
+        }
+      }
+    }
+    gaps.push({
+      key: `${artDate}-${from}-${to}-${gap.kind}`,
+      date: artDate,
+      from,
+      to,
+      kind: gap.kind,
+      seconds: gap.seconds,
+      autoBreakSeconds: auto,
+      netSeconds,
+      justifiedSeconds,
+      isJustified,
+      justification: exact?.justification ?? null,
+      canJustify: exact?.canJustify ?? false,
+      canVoid: exact?.canVoid ?? false,
+      voidedJustifications: exact?.voidedJustifications ?? [],
+      minutes: bacheMinutes(gap.seconds),
+      ...(gap.kind === "self" && gap.pieces && gap.pieces.length > 1
+        ? {
+            pieces: gap.pieces.map((p) => ({
+              from: toArgTime(new Date(p.fromMs)),
+              to: toArgTime(new Date(p.toMs)),
+              minutes: bacheMinutes(p.seconds),
+              cuts: [...p.cuts],
+            })),
+            ...(gap.cuts && gap.cuts.length > 0 ? { cuts: [...gap.cuts] } : { cuts: [...(gap.pieces[0]?.cuts ?? [])] }),
+          }
+        : null),
+      ...(gap.transition
+        ? {
+            fromInitiative: gap.transition.fromInitiative,
+            toInitiative: gap.transition.toInitiative,
+            isRotation: gap.transition.isRotation,
+            crossSource: gap.transition.crossSource,
+          }
+        : null),
+      anchorTaskId,
+      anchorSeconds,
+    })
+  })
+  // Cronológico ASC (mañana→tarde): el día se lee en orden, como la timeline.
+  gaps.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
+  return {
+    gaps,
+    switches,
+    totals: {
+      count: gaps.length,
+      totalNetSeconds,
+      pendingNetSeconds,
+      justifiedNetSeconds,
+      breakSeconds,
+      switchCount: switches.length,
+    },
+  }
+}
+
 type TaskView = {
   key: string
   taskId: string
   start: string
   end: string
-  /** Net de la tarea (sin almuerzo): la fila ES bache, se muestra con "(bache)". */
+  /**
+   * Net de la tarea (sin almuerzo). Con net ≥10 min la fila ES bache y se
+   * muestra con "(bache)"; con net menor la fila es solo el ANCLA de su espera
+   * posterior (S2: la espera ≥10 min que le sigue sí es bache y debe tener
+   * detalle) y se muestra como tarea corta, sin badge ni justificado propio.
+   */
   durationSeconds: number
   attempt: number
   reintentos: number
   /**
    * Origen visible de la FILA (2026-09-14): true = en-tarea (la fila misma es
-   * self-bache net>=10min con tarea abierta). Siempre true hoy (el filtro
-   * net>=600 solo deja self); el gap posterior es siempre entre-tareas
-   * (inter) — la UI lo pinta con su propio badge "Entre tareas".
+   * self-bache net>=10min con tarea abierta). Las filas ancla (net<10min, S2)
+   * lo conservan en true pero la UI no les pinta el badge "En tarea" (no son
+   * bache); el gap posterior es siempre entre-tareas (inter) — la UI lo pinta
+   * con su propio badge "Entre tareas".
    */
   isIntraTask: boolean
   /** Bache posterior INTER (segundos netos, waterfill) hasta la siguiente; 0 si no hay o <10 min. */
@@ -172,7 +425,8 @@ export function MemberDayDialog({
   initiativeTitle,
 }: MemberDrilldownProps) {
   const router = useRouter()
-  const [tasks, setTasks] = useState<TaskView[] | null>(null)
+  const [deliveries, setDeliveries] = useState<InitiativeDeliveryRow[] | null>(null)
+  const [externalWorkList, setExternalWorkList] = useState<ExternalWorkInterval[]>([])
   const [timeline, setTimeline] = useState<DayTimeline | null>(null)
   const [error, setError] = useState<string | null>(null)
   // Clave de lo cargado: evita mostrar tareas de otro miembro si el diálogo
@@ -180,15 +434,20 @@ export function MemberDayDialog({
   // el caso de mismo key reabierto con datos frescos en camino).
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
   const requestKey = `${artDate}|${schemaId}|${memberId}`
-  // Justificados del día (mismo BachePersonDialog del supervisor): para el
-  // badge + neto pendiente sin tocar el conteo canónico. Sheets usa el mismo
-  // diálogo por member (task-sheet-detail, intacto); acá el scope es
-  // Supabase (supabase:<schema>|personId|fecha|HH:MM).
+  // Justificados del día para badge + neto pendiente (misma fuente que el
+  // día completo del PM, sin segundo modal): scope Supabase
+  // (supabase:<schema>|personId|fecha|HH:MM). Sheets usa su propio diálogo
+  // por member (task-sheet-detail, intacto).
   const [justifyWindows, setJustifyWindows] = useState<JustifiedBacheWindow[] | null>(null)
   const [derivedTitle, setDerivedTitle] = useState<string>(initiativeTitle ?? schemaId.slice(0, 8))
-  // Ventana pedida al diálogo (fix triple-modal 2026-09-15): Justificar guarda
-  // from/to para auto-abrir el form; Ver guarda nulls (solo detalle).
-  const [supaJustify, setSupaJustify] = useState<{ date: string; from: string | null; to: string | null } | null>(null)
+  // Form inline por fila (modal único, sin encadenado): una sola fila abierta
+  // por vez, mismo payload/reglas que el día completo del PM.
+  const [formKey, setFormKey] = useState<string | null>(null)
+  const [motive, setMotive] = useState("")
+  const [link, setLink] = useState("")
+  const [formError, setFormError] = useState<string | null>(null)
+  const [formPending, setFormPending] = useState(false)
+  const [voidPending, setVoidPending] = useState<string | null>(null)
   const cleanPersonId = (personId ?? "").trim() || null
   // Solo supervisor con persona vinculada justifica (PM read-only sin botones,
   // badges visibles). El server revalida canJustify/canVoid igual.
@@ -214,8 +473,12 @@ export function MemberDayDialog({
           return
         }
         setError(null)
-        setTasks(toTaskViews(result.data, artDate, result.externalWork))
-        // Nombre real para el diálogo de justificar (JOIN initiatives, sin
+        // Modal único: se guardan las filas crudas + cobertura externa; la
+        // lista ≥10′ (self+gap, con ancla corta + flex + justificados) la arma
+        // buildSingleModalGaps en el render, misma fuente que el día completo.
+        setDeliveries(result.data)
+        setExternalWorkList(result.externalWork ?? [])
+        // Nombre real para el título (JOIN initiatives, sin
         // query extra); fallback al prop o al schema corto.
         setDerivedTitle(result.data[0]?.initiative_name ?? initiativeTitle ?? schemaId.slice(0, 8))
         setLoadedKey(requestKey)
@@ -261,44 +524,71 @@ export function MemberDayDialog({
   // (en handler, no en efecto — react-hooks/set-state-in-effect).
   function handleOpenChange(next: boolean) {
     if (!next) {
-      setTasks(null)
+      setDeliveries(null)
+      setExternalWorkList([])
       setTimeline(null)
       setError(null)
       setLoadedKey(null)
       setJustifyWindows(null)
-      setSupaJustify(null)
+      setFormKey(null)
+      setFormError(null)
+      setMotive("")
+      setLink("")
+      setVoidPending(null)
     }
     onOpenChange(next)
   }
 
   const loading = loadedKey !== requestKey
 
-  // Índice de justificadas activas por clave fecha|desde|hasta (misma
-  // normalización que el pintado barra ↔ justificación).
-  const justifiedByKey = new Map<string, JustifiedBacheWindow>()
-  for (const window of justifyWindows ?? []) {
-    if (window.justification !== null) {
-      justifiedByKey.set(justifiedGapViewKey(window.date, window.from, window.to), window)
+  // Modal único día completo (sin segundo fetch): filas + justificados de la
+  // carga inicial → buildSingleModalGaps (buildNetGaps counted + flex +
+  // justificados). El click aporta miembro+fecha+iniciativa para el título;
+  // la lista es TODA la de esa iniciativa+día.
+  const singleModal = buildSingleModalGaps(deliveries ?? [], artDate, externalWorkList, justifyWindows ?? [])
+
+  async function handleVoid(justificationId: string) {
+    setVoidPending(justificationId)
+    setFormError(null)
+    const result = await voidGapJustificationAction(justificationId)
+    setVoidPending(null)
+    if (!result.ok) {
+      setFormError(result.error)
+      return
     }
+    setFormKey(null)
+    await refreshJustified()
+    router.refresh()
   }
-  function selfJustification(task: TaskView): JustifiedBacheWindow | null {
-    return justifiedByKey.get(justifiedGapViewKey(artDate, task.start, task.end)) ?? null
-  }
-  // Gap posterior: caso simple = clave exacta; con cruce de almuerzo el
-  // canónico lo parte en piezas (el gapAfter es la suma) — se consideran las
-  // justificadas contenidas en [from, to] para badge + pendiente minutes-aware.
-  function gapJustifiedSeconds(task: TaskView): number {
-    if (task.gapAfterFromHM === null || task.gapAfterToHM === null) return 0
-    const exact = justifiedByKey.get(justifiedGapViewKey(artDate, task.gapAfterFromHM, task.gapAfterToHM))
-    if (exact) return Math.min(task.gapAfterSeconds, exact.minutes * 60)
-    let sum = 0
-    for (const window of justifyWindows ?? []) {
-      if (window.justification === null || window.date !== artDate) continue
-      if (window.from >= task.gapAfterFromHM && window.to <= task.gapAfterToHM) {
-        sum += window.minutes * 60
-      }
+
+  async function handleSubmit(gap: SingleModalGap) {
+    if (!motive.trim()) {
+      setFormError("El motivo no puede estar vacío.")
+      return
     }
-    return Math.min(task.gapAfterSeconds, sum)
+    setFormPending(true)
+    setFormError(null)
+    const result = await createGapJustificationAction({
+      taskId: justifyTaskId,
+      memberId: "",
+      personId: cleanPersonId,
+      gapDate: gap.date,
+      windowFrom: gap.from,
+      windowTo: gap.to,
+      minutes: gap.minutes,
+      motive: motive.trim(),
+      link: link.trim() ? link.trim() : null,
+    })
+    setFormPending(false)
+    if (!result.ok) {
+      setFormError(result.error)
+      return
+    }
+    setMotive("")
+    setLink("")
+    setFormKey(null)
+    await refreshJustified()
+    router.refresh()
   }
 
   return (
@@ -318,9 +608,13 @@ export function MemberDayDialog({
         ) : (
           <div className="space-y-4">
             {timeline ? <MemberTimeline timeline={timeline} artDate={artDate} /> : null}
-            {tasks === null || tasks.length === 0 ? (
+            {deliveries === null || deliveries.length === 0 ? (
               <p className="py-3 text-center text-sm text-muted-foreground">
                 Sin tareas este día.
+              </p>
+            ) : singleModal.gaps.length === 0 && singleModal.switches.length === 0 ? (
+              <p className="py-3 text-center text-sm text-muted-foreground">
+                Sin baches ≥10′ este día.
               </p>
             ) : (
               <div>
@@ -329,247 +623,278 @@ export function MemberDayDialog({
                   className="mb-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase"
                 >
                   Baches del día
-                  {(() => {
-                    // Neto pendiente del listado (lo justificado, el break
-                    // automático y los cambios de iniciativa descuentan pero la
-                    // fila sigue como registro, igual que la card, el overview y
-                    // el timeline).
-                    let pending = 0
-                    let justifiedCount = 0
-                    let autoBreakCount = 0
-                    let switchCount = 0
-                    for (const task of tasks) {
-                      const self = justifiedByKey.get(justifiedGapViewKey(artDate, task.start, task.end))
-                      const selfAuto = Math.min(task.durationSeconds, task.autoBreakSeconds ?? 0)
-                      // Fila cubierta por otra iniciativa: no es bache.
-                      const selfCovered = task.coveredByInitiative.length > 0
-                      if (selfCovered) switchCount += 1
-                      if (selfAuto > 0) autoBreakCount += 1
-                      if (self) justifiedCount += 1
-                      else if (!selfCovered) pending += Math.max(0, task.durationSeconds - selfAuto)
-                      if (task.gapAfterSeconds >= BACHE_MIN_SECONDS) {
-                        const gapJustified = gapJustifiedSeconds(task)
-                        const gapAuto = Math.min(task.gapAfterSeconds, task.gapAfterAutoBreakSeconds ?? 0)
-                        if (gapAuto > 0) autoBreakCount += 1
-                        if (gapJustified >= task.gapAfterSeconds) justifiedCount += 1
-                        else pending += Math.max(0, task.gapAfterSeconds - gapJustified - gapAuto)
-                      }
-                      if (task.gapAfterCoveredByInitiative.length > 0) switchCount += 1
-                    }
-                    return (
-                      <>
-                        {" · "}
-                        {formatDuration(pending)} pendientes
-                        {justifiedCount > 0 ? ` · ${justifiedCount} justificados` : null}
-                        {autoBreakCount > 0 ? ` · ${autoBreakCount} break automático` : null}
-                        {switchCount > 0 ? ` · ${switchCount} cambio de iniciativa` : null}
-                      </>
-                    )
-                  })()}
+                  {" · "}
+                  {singleModal.totals.count} gap{singleModal.totals.count === 1 ? "" : "s"} ·{" "}
+                  {formatBacheMinutes(singleModal.totals.totalNetSeconds)} total neto ·{" "}
+                  {formatBacheMinutes(singleModal.totals.pendingNetSeconds)} pendientes ·{" "}
+                  {formatBacheMinutes(singleModal.totals.justifiedNetSeconds)} justificados
+                  {singleModal.totals.breakSeconds > 0
+                    ? ` · ${formatBacheMinutes(singleModal.totals.breakSeconds)} break`
+                    : null}
                 </p>
                 <ul className="divide-y divide-foreground/5">
-                  {tasks.map((task) => {
-                    const selfJust = selfJustification(task)
-                    const gapJustified = gapJustifiedSeconds(task)
-                    const gapFullyJustified =
-                      task.gapAfterSeconds >= BACHE_MIN_SECONDS && gapJustified >= task.gapAfterSeconds
-                    // Cambio de iniciativa (2026-09-16): la fila y/o el tramo
-                    // posterior los cubrió trabajo en OTRA iniciativa — no son
-                    // bache y no dicen "bache"/"En tarea"/"Entre tareas".
-                    const selfCovered = task.coveredByInitiative.length > 0
-                    const gapCovered = task.gapAfterCoveredByInitiative.length > 0
+                  {singleModal.gaps.map((gap) => {
+                    const origin = bacheOriginOfKind(gap.kind)
+                    const originLabel = origin === "en-tarea" ? "En tarea" : "Entre tareas"
+                    const formOpen = formKey === gap.key
+                    const hasExact =
+                      gap.justification !== null ||
+                      gap.canJustify ||
+                      gap.canVoid ||
+                      gap.voidedJustifications.length > 0
+                    // Sin segundo modal: el justificar vive inline en la fila.
+                    // Con ventana exacta se respeta su canJustify del server;
+                    // sin exacta (divergencia rara) se ofrece igual y el server valida.
+                    const showJustifyButton =
+                      canOpenJustify && !gap.isJustified && (!hasExact || gap.canJustify)
                     return (
-                    <li key={task.key} className="py-2.5">
-                      <div className="flex items-center gap-3">
-                        <div className="min-w-0 flex-1">
-                          <p className="text-sm font-medium tabular-nums text-foreground">
-                            {task.start} → {task.end}
-                            {selfJust ? (
+                      <li key={gap.key} className="py-2.5">
+                        <div className="flex items-center gap-3">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-medium tabular-nums text-foreground">
+                              {gap.from} → {gap.to}
                               <span
-                                title={selfJust.justification?.motive ?? undefined}
-                                className="ml-2 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
+                                title={BACHE_ORIGIN_TIP[origin]}
+                                className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                               >
-                                Justificado
+                                {originLabel}
                               </span>
+                              {gap.isJustified ? (
+                                <span
+                                  title={gap.justification?.motive ?? undefined}
+                                  className="ml-2 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
+                                >
+                                  Justificado
+                                </span>
+                              ) : null}
+                              {gap.autoBreakSeconds > 0 ? (
+                                <span
+                                  title={`Break automático: ${formatBacheMinutes(gap.autoBreakSeconds)} no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
+                                  className="ml-2 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
+                                >
+                                  Break automático · {formatBacheMinutes(gap.autoBreakSeconds)}
+                                </span>
+                              ) : null}
+                              {gap.pieces && gap.pieces.length > 1 ? (
+                                <span
+                                  title="El bache cruza el almuerzo: se cuenta neto por tramos, nunca continuo"
+                                  className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                >
+                                  {pauseCutHeaderLabel(gap.cuts ?? gap.pieces[0]?.cuts ?? [])}
+                                </span>
+                              ) : null}
+                            </p>
+                            {gap.pieces && gap.pieces.length > 1 ? (
+                              <ul className="mt-0.5 space-y-0.5">
+                                {gap.pieces.map((piece) => (
+                                  <li
+                                    key={`${piece.from}|${piece.to}`}
+                                    className="text-[11px] tabular-nums text-muted-foreground"
+                                  >
+                                    {piece.from} → {piece.to} · {piece.minutes}′ ·{" "}
+                                    {pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])}
+                                  </li>
+                                ))}
+                              </ul>
                             ) : null}
-                            {selfCovered ? (
-                              <span
-                                title={`Cambio de iniciativa: la persona trabajó en ${task.coveredByInitiative.join(", ")} en ese rango (no es inactividad)`}
-                                className="ml-2 rounded-full bg-gray-500/10 px-2 py-0.5 text-[10px] font-medium text-gray-700 dark:text-gray-300"
-                              >
-                                Cambio de iniciativa · trabajó en {task.coveredByInitiative.join(", ")}
-                              </span>
+                            {gap.anchorTaskId !== null && gap.anchorSeconds !== null ? (
+                              <p className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground">
+                                <ClockIcon className="size-3" aria-hidden />
+                                <span>
+                                  Esta tarea no es el bache — el bache es su espera de{" "}
+                                  {formatBacheMinutes(gap.seconds)} hasta la siguiente
+                                </span>
+                              </p>
                             ) : null}
-                            {(task.autoBreakSeconds ?? 0) > 0 ? (
-                              <span
-                                title={`Break automático: ${formatDuration(task.autoBreakSeconds)} no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
-                                className="ml-2 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
-                              >
-                                Break automático · {formatDuration(task.autoBreakSeconds)}
-                              </span>
-                            ) : null}
-                          </p>
-                          <p className="truncate text-xs text-muted-foreground">
-                            Tarea {task.taskId.slice(0, 8)}… · intento {task.attempt}
-                          </p>
-                        </div>
-                        <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground">
-                          {formatDuration(task.durationSeconds)}
-                          {selfCovered ? " (cambio de iniciativa)" : " (bache)"}
-                        </span>
-                        {task.isIntraTask && !selfCovered ? (
+                          </div>
                           <span
-                            title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo)"
-                            className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                            className={`shrink-0 text-sm font-semibold tabular-nums ${
+                              gap.isJustified ? "text-blue-600 dark:text-blue-400" : "text-destructive"
+                            }`}
                           >
-                            En tarea
+                            {formatBacheMinutes(gap.seconds)}
                           </span>
-                        ) : null}
-                        {task.reintentos > 0 ? (
-                          <Badge variant="outline" className="shrink-0">
-                            +{task.reintentos} reintento{task.reintentos === 1 ? "" : "s"}
+                        </div>
+                        {bacheMinutes(gap.seconds) >= LONG_BACHE_MINUTES ? (
+                          <Badge variant="destructive" className="mt-0.5">
+                            Bache largo
                           </Badge>
                         ) : null}
-                      </div>
-                      {task.lunchExcludedSeconds > 0 ? (
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          Excluye {pauseCutExclusionNoun(task.pauseCuts)} (
-                          {formatDuration(task.lunchExcludedSeconds)} no contados)
-                        </p>
-                      ) : null}
-                      {canOpenJustify ? (
-                        <div className="mt-1 flex justify-end">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setSupaJustify(
-                                selfJust
-                                  ? { date: artDate, from: null, to: null }
-                                  : { date: artDate, from: task.start, to: task.end },
-                              )
-                            }
-                            className="shrink-0 rounded-full border border-foreground/15 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
-                          >
-                            {selfJust ? "Ver" : "Justificar"}
-                          </button>
-                        </div>
-                      ) : null}
-                      {gapCovered && task.gapAfterSeconds < BACHE_MIN_SECONDS ? (
-                        // Todo el hueco posterior lo cubrió trabajo en otra
-                        // iniciativa: se muestra como registro (no es bache, no
-                        // se puede justificar).
-                        <div className="mt-1">
-                          <p className="flex items-center gap-1 text-xs text-muted-foreground">
-                            <ClockIcon className="size-3" aria-hidden />
+                        {gap.fromInitiative || gap.toInitiative ? (
+                          <p className="mt-1">
                             <span
-                              title={`Cambio de iniciativa: la persona trabajó en ${task.gapAfterCoveredByInitiative.join(", ")} en ese rango (no es inactividad)`}
-                              className="rounded-full bg-gray-500/10 px-2 py-0.5 text-[10px] font-medium text-gray-700 dark:text-gray-300"
-                            >
-                              Cambio de iniciativa · trabajó en {task.gapAfterCoveredByInitiative.join(", ")}
-                            </span>
-                          </p>
-                        </div>
-                      ) : task.gapAfterSeconds >= BACHE_MIN_SECONDS ? (
-                        <div className="mt-1">
-                        <p className="flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300">
-                          <ClockIcon className="size-3" aria-hidden />
-                          bache de {formatDuration(task.gapAfterSeconds)} hasta la siguiente
-                          <span
-                            title="Entre tareas: espera hasta la próxima ≥10min"
-                            className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
-                          >
-                            Entre tareas
-                          </span>
-                          {gapFullyJustified ? (
-                            <span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
-                              Justificado
-                            </span>
-                          ) : null}
-                          {(task.gapAfterAutoBreakSeconds ?? 0) > 0 ? (
-                            <span
-                              title={`Break automático: ${formatDuration(task.gapAfterAutoBreakSeconds)} no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
-                              className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
-                            >
-                              Break automático · {formatDuration(task.gapAfterAutoBreakSeconds)}
-                            </span>
-                          ) : null}
-                          {gapCovered ? (
-                            <span
-                              title={`Cambio de iniciativa: otra parte del hueco la cubrió trabajo en ${task.gapAfterCoveredByInitiative.join(", ")} (no es inactividad)`}
-                              className="rounded-full bg-gray-500/10 px-2 py-0.5 text-[10px] font-medium text-gray-700 dark:text-gray-300"
-                            >
-                              también trabajó en {task.gapAfterCoveredByInitiative.join(", ")}
-                            </span>
-                          ) : null}
-                          {task.gapAfterLunchExcludedSeconds > 0
-                            ? ` · ${pauseCutGapLabel(task.gapAfterPauseCuts)}`
-                            : null}
-                          {task.gapAfterRotationLabel ? (
-                            <span
-                              title={`Rotación de iniciativa a ${task.gapAfterTo ?? "?"}${task.gapAfterIsRotation ? " (vuelve a la anterior del día)" : ""}`}
+                              title={`Rotación de iniciativa a ${gap.toInitiative ?? "?"}${gap.isRotation ? " (vuelve a la anterior del día)" : ""}`}
                               className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                             >
-                              {task.gapAfterRotationLabel}
+                              Rotación: {gap.fromInitiative ?? "?"} → {gap.toInitiative ?? "?"}
+                              {gap.isRotation ? ` · vuelve a ${gap.toInitiative ?? "?"}` : ""}
                             </span>
-                          ) : null}
-                          {task.gapAfterCrossLabel ? (
+                          </p>
+                        ) : null}
+                        {gap.crossSource ? (
+                          <p className="mt-1">
                             <span
                               title="Cambio de fuente: la persona pasó de planilla a Supabase o viceversa"
                               className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                             >
-                              {task.gapAfterCrossLabel}
+                              Planilla ↔ Supabase
                             </span>
-                          ) : null}
-                        </p>
-                        {canOpenJustify ? (
+                          </p>
+                        ) : null}
+                        {gap.justification ? (
+                          <div className="mt-1.5 rounded-xl border border-blue-500/20 bg-blue-500/10 px-3 py-2.5">
+                            <p className="text-sm text-foreground">{gap.justification.motive}</p>
+                            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                              {gap.justification.link ? (
+                                <a
+                                  href={gap.justification.link}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-full bg-blue-500/10 px-2.5 py-1 text-xs font-medium text-blue-600 transition-colors hover:bg-blue-500/20 dark:text-blue-400"
+                                >
+                                  Ver link justificado
+                                </a>
+                              ) : null}
+                              <span className="text-[11px] text-muted-foreground">
+                                Justificado por {gap.justification.authorName ?? "supervisor"} ·{" "}
+                                {gap.justification.createdAt.slice(0, 10)}
+                              </span>
+                              {gap.canVoid ? (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={voidPending === gap.justification.id}
+                                  onClick={() => handleVoid(gap.justification?.id ?? "")}
+                                  className="ml-auto h-7 text-xs text-muted-foreground hover:text-destructive"
+                                >
+                                  {voidPending === gap.justification.id ? "Anulando…" : "Anular"}
+                                </Button>
+                              ) : null}
+                            </div>
+                            {gap.voidedJustifications.length > 0 ? (
+                              <ul className="mt-2 space-y-1.5">
+                                {gap.voidedJustifications.map((voided) => (
+                                  <li key={voided.id} className="rounded-lg bg-muted/40 px-2.5 py-1.5">
+                                    <p className="text-xs text-muted-foreground">{voided.motive}</p>
+                                    <p className="mt-1 text-[11px] text-muted-foreground">
+                                      {voided.authorName ?? "supervisor"} · anulada el{" "}
+                                      {(voided.voidedAt ?? voided.createdAt).slice(0, 10)}
+                                    </p>
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : null}
+                          </div>
+                        ) : null}
+                        {showJustifyButton && !formOpen ? (
                           <div className="mt-1 flex justify-end">
                             <button
                               type="button"
-                              onClick={() =>
-                                setSupaJustify(
-                                  gapFullyJustified || !task.gapAfterFromHM || !task.gapAfterToHM
-                                    ? { date: artDate, from: null, to: null }
-                                    : { date: artDate, from: task.gapAfterFromHM, to: task.gapAfterToHM },
-                                )
-                              }
+                              onClick={() => {
+                                setFormKey(gap.key)
+                                setMotive("")
+                                setLink("")
+                                setFormError(null)
+                              }}
                               className="shrink-0 rounded-full border border-foreground/15 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
                             >
-                              {gapFullyJustified ? "Ver" : "Justificar"}
+                              Justificar
                             </button>
                           </div>
                         ) : null}
-                        </div>
-                      ) : null}
-                    </li>
+                        {showJustifyButton && formOpen ? (
+                          <div className="mt-2 space-y-2 rounded-xl border border-foreground/10 bg-muted/30 p-3">
+                            <p className="text-[11px] tabular-nums text-muted-foreground">
+                              La ventana neta es {netMinutesOfWindowHM(gap.from, gap.to)}′ (sin almuerzo)
+                              — se registra {netMinutesOfWindowHM(gap.from, gap.to)}′.
+                            </p>
+                            <div className="grid gap-1.5">
+                              <Label htmlFor={`motive-${gap.key}`} className="text-xs">
+                                Motivo
+                              </Label>
+                              <Textarea
+                                id={`motive-${gap.key}`}
+                                value={motive}
+                                onChange={(event) => setMotive(event.target.value)}
+                                placeholder="Ej: 1:1 con gerencia no agendado"
+                                rows={2}
+                                className="text-sm"
+                              />
+                            </div>
+                            <div className="grid gap-1.5">
+                              <Label htmlFor={`link-${gap.key}`} className="text-xs">
+                                Link (opcional)
+                              </Label>
+                              <Input
+                                id={`link-${gap.key}`}
+                                value={link}
+                                onChange={(event) => setLink(event.target.value)}
+                                placeholder="https://…"
+                                inputMode="url"
+                                className="h-8 text-sm"
+                              />
+                            </div>
+                            {formError ? <p className="text-xs text-destructive">{formError}</p> : null}
+                            <div className="flex justify-end gap-2">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                disabled={formPending}
+                                onClick={() => {
+                                  setFormKey(null)
+                                  setFormError(null)
+                                }}
+                              >
+                                Cancelar
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={formPending}
+                                onClick={() => handleSubmit(gap)}
+                              >
+                                {formPending ? "Enviando…" : "Enviar"}
+                              </Button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </li>
                     )
                   })}
                 </ul>
+                {singleModal.switches.length > 0 ? (
+                  <div
+                    title="No cuenta como bache: la persona trabajó en otra iniciativa en ese rango"
+                    className="mt-3 rounded-xl border border-foreground/10 bg-muted/30 px-3 py-2.5"
+                  >
+                    <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                      Cambios de iniciativa · {singleModal.switches.length}
+                    </p>
+                    <ul className="mt-1 space-y-0.5">
+                      {singleModal.switches.map((item) => (
+                        <li
+                          key={item.key}
+                          className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
+                        >
+                          <span className="min-w-0 truncate">
+                            {item.date} · {item.from} → {item.to} · {bacheMinutes(item.seconds)}′ ·{" "}
+                            {item.coveredBy.join(", ")}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="mt-1 text-[11px] text-muted-foreground/80">
+                      No cuenta como bache: la persona trabajó en otra iniciativa en ese rango.
+                    </p>
+                  </div>
+                ) : null}
               </div>
             )}
           </div>
         )}
-        <BachePersonDialog
-          open={supaJustify !== null}
-          onOpenChange={(next) => {
-            if (!next) {
-              setSupaJustify(null)
-              // Badge + neto del listado + datos server (misma UX que la card).
-              void refreshJustified().then(() => router.refresh())
-            }
-          }}
-          personName={memberName}
-          initiativeTitle={initiativeTitle ?? derivedTitle}
-          taskId={justifyTaskId}
-          memberId=""
-          personId={cleanPersonId}
-          desde={supaJustify?.date ?? artDate}
-          hasta={supaJustify?.date ?? artDate}
-          initialFormKey={
-            supaJustify?.from && supaJustify?.to
-              ? memberBacheInitialFormKey(supaJustify.date, supaJustify.from, supaJustify.to, false)
-              : null
-          }
-        />
+        {/* Modal único: sin BachePersonDialog encadenado — justificar/anular es inline por fila. */}
       </DialogContent>
     </Dialog>
   )
@@ -616,6 +941,15 @@ export function toTaskViews(
   rows: InitiativeDeliveryRow[],
   artDate?: string | null,
   externalWork: ReadonlyArray<ExternalWorkInterval> = [],
+  /**
+   * `includeAnchors` (opt-in, default false = contrato de siempre): conserva
+   * la fila ANCLA de un bache posterior ≥10 min aunque la tarea sea corta
+   * (<10 min netos). Sin el ancla, ese bache quedaba sin detalle aunque la
+   * timeline lo pintara rojo (S2). El ancla sobrevive como registro NO-bache
+   * (sin badge ni justificado propio, sin sumar pendiente propia); la regla
+   * ≥10 min no cambia: solo filas y esperas ≥10 min cuentan.
+   */
+  opts?: { includeAnchors?: boolean },
 ): TaskView[] {
   const adapted = rows.map((row) => ({
     task_id: row.task_id,
@@ -847,10 +1181,17 @@ export function toTaskViews(
       gapAfterCrossLabel: null,
     }),
   }))
-  // Solo net >=10 min (cada fila ES bache); el gapAfter ya es el canónico
-  // calculado sobre TODAS (preservado, no recomputado sobre el subset).
+  // Solo net >=10 min (cada fila ES bache), SALVO la fila ancla opt-in de un
+  // bache posterior ≥10 min (S2): el hueco se calcula sobre TODAS (preservado,
+  // no recomputado sobre el subset) pero vivía colgado de su fila anterior —
+  // si esa tarea era corta (<10 min netos) la fila se filtraba y el bache
+  // quedaba sin detalle aunque la timeline lo pintara rojo. El ancla sobrevive
+  // como registro NO-bache (sin badge ni botón propio); su espera posterior
+  // sigue intacta. La regla ≥10 min no cambia: solo filas y esperas ≥10 min
+  // cuentan. Default false = contrato histórico (tests de "oculta <10 min").
+  const includeAnchors = opts?.includeAnchors === true
   return withGaps
-    .filter((view) => view.netSeconds >= BACHE_MIN_SECONDS)
+    .filter((view) => view.netSeconds >= BACHE_MIN_SECONDS || (includeAnchors && view.gapAfterSeconds >= BACHE_MIN_SECONDS))
     .sort((a, b) => b.durationSeconds - a.durationSeconds)
     .map((view) => {
       const { startMs: _omit, endMs: _omit2, netSeconds: _omit3, schemaId: _omit4, initiativeName: _omit5, ...rest } = view

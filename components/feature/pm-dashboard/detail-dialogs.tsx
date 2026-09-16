@@ -26,7 +26,7 @@ import {
   createGapJustificationAction,
   voidGapJustificationAction,
 } from "@/lib/actions/gap-justifications"
-import { INTRA_TASK_BACHE_MIN_SECONDS, LONG_BACHE_MINUTES, netMinutesOfWindowHM, pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches"
+import { bacheMinutes, INTRA_TASK_BACHE_MIN_SECONDS, LONG_BACHE_MINUTES, netMinutesOfWindowHM, pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches"
 
 const argTimeFormatter = new Intl.DateTimeFormat("en-GB", {
   timeZone: "America/Argentina/Buenos_Aires",
@@ -372,10 +372,10 @@ export function BachePersonDialog({
                             ) : null}
                             {window.autoBreak ? (
                               <span
-                                title={`Break automático: ${Math.round((window.autoBreakSeconds ?? 0) / 60)}′ no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
+                                title={`Break automático: ${bacheMinutes(window.autoBreakSeconds ?? 0)}′ no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
                                 className="ml-2 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
                               >
-                                Break automático · {Math.round((window.autoBreakSeconds ?? 0) / 60)}′
+                                Break automático · {bacheMinutes(window.autoBreakSeconds ?? 0)}′
                               </span>
                             ) : null}
                             {window.fromInitiative || window.toInitiative ? (
@@ -492,10 +492,10 @@ export function BachePersonDialog({
                               ) : null}
                               {window.autoBreak ? (
                                 <span
-                                  title={`Break automático: ${Math.round((window.autoBreakSeconds ?? 0) / 60)}′ no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
+                                  title={`Break automático: ${bacheMinutes(window.autoBreakSeconds ?? 0)}′ no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
                                   className="ml-2 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
                                 >
-                                  Break automático · {Math.round((window.autoBreakSeconds ?? 0) / 60)}′
+                                  Break automático · {bacheMinutes(window.autoBreakSeconds ?? 0)}′
                                 </span>
                               ) : null}
                               {window.fromInitiative || window.toInitiative ? (
@@ -649,7 +649,7 @@ export function BachePersonDialog({
                       className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
                     >
                       <span className="min-w-0 truncate">
-                        {item.date} · {item.from} → {item.to} · {Math.round(item.seconds / 60)}′ ·{" "}
+                        {item.date} · {item.from} → {item.to} · {bacheMinutes(item.seconds)}′ ·{" "}
                         {item.coveredBy.join(", ")}
                       </span>
                     </li>

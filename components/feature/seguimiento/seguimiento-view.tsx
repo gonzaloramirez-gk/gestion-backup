@@ -33,6 +33,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { cn } from "@/lib/utils"
 import type { DayTimelineSeverity } from "@/lib/domain/seguimiento"
+import { timelineFlexAutoBreak, timelineGapNetSeconds } from "@/lib/domain/seguimiento"
 import type { SupervisorDailyReport, SupervisorRangeReport } from "@/lib/services/seguimiento"
 import { formatArgTime, formatDuration, formatLongDate, memberFlags, truncateLabel } from "./format"
 import { MemberDayDialog } from "./member-dialog"
@@ -305,39 +306,63 @@ export function SeguimientoReport({
   const zerosCount = report.zeroCount
 
   const tasksChart = report.ranked.map((r) => ({ label: shortName(r.stats.displayName), value: r.stats.tareas }))
-  // Tiempo total en tarea por miembro (suma de duraciones ganadoras =
-  // promedio × tareas): menos trabajo primero, el foco en rojo.
+  // Minutos en tarea (2026-09-16, una sola definición de "trabajo"): verde
+  // real de la timeline (`totals.workSeconds`, sin self/idle ni almuerzo),
+  // MISMA fuente que "Trabajo vs baches" (antes: promedio×tareas wall, que
+  // divergía del verde). Menos trabajo primero. KPIs (tareas/promedio) intactos.
   const workChart = [...report.ranked]
-    .map((r) => ({
-      label: shortName(r.stats.displayName),
-      value: Math.round((r.stats.promedio ?? 0) * r.stats.tareas),
-    }))
+    .map((r) => {
+      const tl = report.timelines[r.key]
+      return {
+        label: shortName(r.stats.displayName),
+        value: Math.round(tl?.totals.workSeconds ?? 0),
+      }
+    })
     .sort((a, b) => a.value - b.value)
 
   // Stacked "Trabajo vs baches": top 8 con entregas en el orden del ranking
-  // (peor-primero), valores en MINUTOS — el tooltip los humaniza.
+  // (peor-primero), valores en MINUTOS — el tooltip los humaniza. El bache es
+  // NETO de break flexible (2026-09-16, misma fuente que overview/PM/drill):
+  // suma de nets por gap (`seconds − autoBreak`, clamp ≥0, cubiertos fuera),
+  // NO `totals.gapSeconds` crudo (el servicio ya lo netea, pero la suma por
+  // gap es robusta a timelines crudas y comparte la vía del donut).
   const stackedMembers = withDeliveries.slice(0, 8)
   const stackedData = stackedMembers.map((m) => {
     const tl = report.timelines[m.key]
+    const gaps = tl?.gaps ?? []
+    const hasAuto = gaps.some((gap) => (gap.autoBreakSeconds ?? 0) > 0)
+    const auto = hasAuto ? gaps.map((gap) => gap.autoBreakSeconds ?? 0) : timelineFlexAutoBreak(gaps, fecha)
+    let netBachesSec = 0
+    for (let i = 0; i < gaps.length; i++) {
+      const gap = gaps[i]
+      if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0) continue
+      netBachesSec += timelineGapNetSeconds(gap.seconds, auto[i])
+    }
     return {
       miembro: truncateLabel(m.stats.displayName, 14),
       trabajo: Math.round((tl?.totals.workSeconds ?? 0) / 60),
-      baches: Math.round((tl?.totals.gapSeconds ?? 0) / 60),
+      baches: Math.round(netBachesSec / 60),
     }
   })
 
-  // Donut "Distribución de baches": minutos por severidad sumando TODAS las
-  // timelines del día (los segmentos se filtran si su bucket es 0, el color
-  // se mapea por severidad ANTES del filtro para no correrse de índice). Los
-  // tramos cubiertos por otra iniciativa no son descanso (2026-09-16): no
-  // entran a ningún bucket.
+  // Donut "Distribución de baches": minutos NETOS por severidad (2026-09-16,
+  // fuente única `timelineFlexAutoBreak` → `applyFlexBreaks`, misma que
+  // overview/PM/drill): `max(0, seconds − autoBreak)`, 100 % a break fuera
+  // (parciales cuentan, espejo `netCount`), micros sin consumo (quedan igual
+  // pero pasan por la misma vía). Cubiertos fuera (no son descanso).
   const gapBuckets: Record<DayTimelineSeverity, number> = { micro: 0, descanso: 0, "descanso-largo": 0 }
   for (const member of report.ranked) {
     const tl = report.timelines[member.key]
     if (!tl) continue
-    for (const gap of tl.gaps) {
-      if ((gap.coveredByInitiative?.length ?? 0) > 0) continue
-      gapBuckets[gap.severity] += gap.seconds
+    const gaps = tl.gaps
+    const hasAuto = gaps.some((gap) => (gap.autoBreakSeconds ?? 0) > 0)
+    const auto = hasAuto ? gaps.map((gap) => gap.autoBreakSeconds ?? 0) : timelineFlexAutoBreak(gaps, fecha)
+    for (let i = 0; i < gaps.length; i++) {
+      const gap = gaps[i]
+      if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0) continue
+      const net = timelineGapNetSeconds(gap.seconds, auto[i])
+      if (net <= 0) continue
+      gapBuckets[gap.severity] += net
     }
   }
   const donutSegments = [

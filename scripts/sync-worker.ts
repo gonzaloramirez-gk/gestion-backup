@@ -8,9 +8,10 @@
  *   2. sync de entregas de iniciativas Supabase → Turso (syncAllInitiatives,
  *      best-effort: nunca rompe el tick),
  * y 1 vez por día dentro de la ventana: rollover de objetivos (a partir de
- * las 11:00 UTC, weekend skip como el cron de Vercel), refresh horario de
- * meetings y refresh diario de feriados (si toca fuera de ventana, corren
- * cuando la ventana abre — no se marcan como hechos).
+ * las 11:00 UTC, weekend skip como el cron de Vercel), refresh de meetings
+ * cada 20 min (`MEETING_REFRESH_MINUTES`, default 20) y refresh diario de
+ * feriados (si toca fuera de ventana, corren cuando la ventana abre — no se
+ * marcan como hechos).
  * Además, sync automático de guardias de finde (mar/mié 9 y 16, jue 9 y 10
  * ART; 1 scan por banda horaria exacta): scanWeekendPolls con force para
  * last-write-wins y lee SOLO el canal general. La decisión de guardias es los
@@ -41,6 +42,7 @@
  *
  * Env opcionales:
  *   SYNC_INTERVAL_MS      (default 300000)
+ *   MEETING_REFRESH_MINUTES (default 20 — tick de reuniones de Calendar)
  *   NOTIFICATIONS_ENABLED (default true — misma regla que la app)
  *   SHEET_PULL_DISABLED_IDS    (coma-separado de task ids con pull CSV
  *     desactivado — push-only, ej. M6; esas tareas se saltean en el tick con
@@ -50,11 +52,12 @@
  * No expone HTTP: el VPS solo necesita salida a internet (Turso + Google
  * Sheets + Supabase). No hace falta puerto, dominio ni Cloudflare Tunnel.
  */
-import { rolloverDailyGoals, syncAllTaskSheets } from "../lib/services/task-sheets"
+import { recomputeForMeetingChanges, rolloverDailyGoals, syncAllTaskSheets } from "../lib/services/task-sheets"
 import { syncAllInitiatives } from "../lib/services/supabase-sync"
 import { detectSupabaseLongGaps } from "../lib/services/seguimiento"
 import { notificationsEnabled } from "../lib/services/notifications"
-import { detectMeetingsNow, refreshAllMeetings } from "../lib/services/google-meetings"
+import { detectMeetingsNow, isMeetingRefreshDue, meetingRefreshIntervalMs, meetingRefreshMinutes, refreshAllMeetings } from "../lib/services/google-meetings"
+import { listMembersGlobalWithPerson } from "../lib/db/repos/members"
 import { refreshHolidaysIfStale } from "../lib/services/holidays"
 import { refreshPeopleForceIfStale } from "../lib/services/peopleforce"
 import {
@@ -67,7 +70,7 @@ import {
   completeWeekendSyncRequest,
 } from "../lib/db/repos/weekend"
 import { isDailyGuardiaDue, runDailyGuardiaForDate } from "../lib/services/daily-guardia"
-import { isWorkDay, isWorkTime, toArgDate, toArgHour } from "../lib/domain/date"
+import { isWorkDay, isWorkTime, toArgDate, toArgHour, todayISO } from "../lib/domain/date"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
 const ONCE = process.argv.includes("--once")
@@ -200,23 +203,62 @@ async function runRolloverIfDue(now: Date): Promise<void> {
   log(`rollover: ${archived} archivados, ${created} creados (${Date.now() - started}ms)`)
 }
 
-let lastMeetingRefreshHour = -1
+let lastMeetingRefreshMs = 0
 
 /**
- * Refresca las reuniones de Calendar de todas las personas vinculadas, UNA vez
- * por hora dentro del horario laboral (guard por hora ART). Los fetch a Google
- * quedan acotados (~10/día/persona). Best-effort: un fallo no rompe el tick.
+ * Refresca las reuniones de Calendar de todas las personas vinculadas, cada
+ * 20 min dentro del horario laboral (`MEETING_REFRESH_MINUTES`, default 20;
+ * `isWorkTime`: lun-vie 9-18 + finde 9-13 ART). El refresh sigue GLOBAL por
+ * persona con token (NO por célula: el scope por célula vive en notis y
+ * recompute, sin cambiar permisos). Best-effort: un fallo no rompe el tick.
+ *
+ * Garantía "imprevista 20min": una reunión que aparece en Calendar tarda a lo
+ * sumo un tick (≈20 min) en estar en `person_meetings` y, si trae eventos
+ * nuevos, fuerza el recompute de ESA fecha aunque el CSV siga idéntico
+ * (el short-circuit por `sheetCsvHash` no la taparía) — el bache con reunión
+ * deja de contar en sheets y plataforma en el siguiente render.
  */
 async function runMeetingRefreshIfDue(now: Date): Promise<void> {
   if (!isWorkTime(now)) return
-  const hour = toArgHour(now)
-  if (hour === lastMeetingRefreshHour) return
-  lastMeetingRefreshHour = hour
+  const intervalMs = meetingRefreshIntervalMs()
+  if (!isMeetingRefreshDue(lastMeetingRefreshMs, now.getTime(), intervalMs)) return
+  lastMeetingRefreshMs = now.getTime()
 
   const started = Date.now()
-  log("meetings: refresh horario")
-  const { refreshed, linked } = await refreshAllMeetings()
+  log(`meetings: refresh cada ${meetingRefreshMinutes()}min`)
+  const { refreshed, linked, changedPersonIds, newEvents } = await refreshAllMeetings()
   log(`meetings: ${refreshed} personas, ${linked} con datos (${Date.now() - started}ms)`)
+  if (changedPersonIds.length === 0) return
+  // Visibilidad interna por célula (solo log: el refresh es global por
+  // persona con token; el scope por célula sigue en notis/recompute).
+  try {
+    const roster = await listMembersGlobalWithPerson()
+    const wanted = new Set(changedPersonIds)
+    const byCelula = new Map<string, number>()
+    let withoutCell = 0
+    for (const member of roster) {
+      if (!member.personId || !wanted.has(member.personId)) continue
+      if (member.celula) byCelula.set(member.celula, (byCelula.get(member.celula) ?? 0) + 1)
+      else withoutCell += 1
+    }
+    const cells = [...byCelula.entries()].map(([celula, n]) => `${celula}:${n}`).join(", ")
+    log(
+      `meetings: ${newEvents} nuevas en ${changedPersonIds.length} personas` +
+        (cells ? ` por célula [${cells}]` : "") +
+        (withoutCell > 0 ? ` +${withoutCell} sin célula` : ""),
+    )
+  } catch {
+    log(`meetings: ${newEvents} nuevas en ${changedPersonIds.length} personas`)
+  }
+  // Recompute forzado aunque el CSV siga igual (las reuniones no vienen en
+  // el CSV: sin esto el short-circuit por hash las ignoraría hasta que la
+  // hoja cambie).
+  try {
+    const { recomputed } = await recomputeForMeetingChanges(changedPersonIds, todayISO())
+    if (recomputed > 0) log(`meetings: recompute forzado en ${recomputed} tareas (CSV igual, meetings nuevas)`)
+  } catch (error) {
+    log("meetings-recompute ERROR:", error instanceof Error ? error.message : error)
+  }
 }
 
 let lastHolidayRefreshDay = ""

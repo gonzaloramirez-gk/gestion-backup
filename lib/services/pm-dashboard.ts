@@ -24,9 +24,11 @@ import { celulaByPersonIndex } from "@/lib/services/daily-tasks"
 import { listOfficialOnDate } from "@/lib/db/repos/peopleforce"
 import { addDays, eachDateInRange, toArgHour, toArgTime, utcMinutesOfDay } from "@/lib/domain/date"
 import { LOCATION_HISTORY_WINDOW, isLocationChange, previousLocations } from "@/lib/domain/location"
-import { normalizeInitiativeName } from "@/lib/domain/seguimiento"
-import { buildDayTimeline } from "@/lib/domain/seguimiento"
-import { BACHE_MIN_SECONDS, clampedJustificationSeconds } from "@/lib/domain/baches"
+import { buildNetGaps, isIdleSpan, msToArtDaySeconds, normalizeInitiativeName, toInterval } from "@/lib/domain/seguimiento"
+import { BACHE_MIN_SECONDS, applyFlexBreaks, clampedJustificationSeconds, parseBacheDaySeconds, type FlexBreakItem, type MeetingWindowMs } from "@/lib/domain/baches"
+import { isCoveredByWindows, secondsOfDay } from "@/lib/services/task-sheets"
+import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
+import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets"
 
 // ---------------------------------------------------------------------------
 // Contratos
@@ -785,8 +787,13 @@ export async function getPmDashboard(
     .sort((a, b) => b.totalMinutes - a.totalMinutes)
 
   // ---- Baches de SUPABASE (plataforma): mismos agregados que sheets, con el
-  // algoritmo de timelines de seguimiento (huecos ≥ 10 min entre entregas,
-  // almuerzo descontado). La vista del PM ahora incluye ambas fuentes. ----
+  // algoritmo canónico (buildNetGaps + piso 10 min, almuerzo descontado) +
+  // cobertura cross-schema y cross-source + break flexible por-gap (S3, mismas
+  // reglas exactas que el overview y que el diálogo: overlap estricto, sin
+  // prorrateo, idle-spans que no cubren, flex cronológico por persona/tarea).
+  // Sin esto el top-10 sumaba tiempo cubierto que el detalle excluye (ej:
+  // 208' + 11' + 15' = 234' en vez de 26'). La vista del PM incluye ambas
+  // fuentes. ----
   const uniqueSupUsernames = new Map<string, { rpcUsername: string; rpcFullName: string | null }>()
   for (const delivery of rangeDeliveries) {
     const key = delivery.rpc_username.trim().toLowerCase()
@@ -804,12 +811,75 @@ export async function getPmDashboard(
     else supaByPerson.set(match.personId, [delivery])
   }
 
-  type SupaAgg = { seconds: number; days: number }
-  const supaBySchema = new Map<string, { title: string; byPerson: Map<string, SupaAgg>; byPersonDay: Map<string, SupaAgg> }>()
-  const supaTopRows: TopBacheRow[] = []
+  // Cobertura cross-schema por (persona, día): trabajo NO-idle por schema
+  // (espejo de buildSupabaseBaches — los idle-spans son inactividad probada y
+  // no cubren). La propia iniciativa se excluye al filtrar por schemaId.
+  type SupaCoverEntry = { startSec: number; endSec: number; schemaId: string }
+  const supaCoverByPersonDay = new Map<string, SupaCoverEntry[]>()
   for (const [personId, deliveries] of supaByPerson) {
     if (!inFilter(personId)) continue
-    const personName = personByMember.get(personId)?.personName ?? "Miembro"
+    const byDay = new Map<string, typeof deliveries>()
+    for (const delivery of deliveries) {
+      const list = byDay.get(delivery.art_date)
+      if (list) list.push(delivery)
+      else byDay.set(delivery.art_date, [delivery])
+    }
+    for (const [artDay, rows] of byDay) {
+      const items = rows
+        .map((d) => {
+          const iv = toInterval(d.submitted_at, d.duration_seconds)
+          return iv ? { ...iv, schemaId: d.schema_id } : null
+        })
+        .filter((iv): iv is { startMs: number; endMs: number; schemaId: string } => iv !== null)
+      const entries: SupaCoverEntry[] = []
+      for (const item of items) {
+        if (isIdleSpan(item, items)) continue
+        const startSec = msToArtDaySeconds(item.startMs)
+        const endSec = msToArtDaySeconds(item.endMs)
+        if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue
+        entries.push({ startSec, endSec, schemaId: item.schemaId })
+      }
+      if (entries.length > 0) supaCoverByPersonDay.set(`${personId}|${artDay}`, entries)
+    }
+  }
+
+  // Huecos contados por (persona, día, schema), ya netos de cobertura
+  // cross-schema (la cobertura de planilla, que necesita queries, se aplica
+  // en el paso siguiente sobre los días candidatos).
+  type SupaCountedGap = {
+    personId: string
+    artDay: string
+    schemaId: string
+    title: string
+    /** HH:MM ART (misma precisión que el overview: minuto truncado). */
+    from: string
+    to: string
+    seconds: number
+  }
+  const countedGaps: SupaCountedGap[] = []
+  // Reuniones por (persona, día) en UNA query (exclusión total 2026-09-16):
+  // el top Supabase no cuenta baches con reunión (espejo del overview).
+  const busyByPersonDay = new Map<string, MeetingWindowMs[]>()
+  try {
+    const personIds = [...supaByPerson.keys()].filter((p) => inFilter(p))
+    const dateArts = [...new Set([...supaByPerson.values()].flatMap((rows) => rows.map((r) => r.art_date)))]
+    if (personIds.length > 0 && dateArts.length > 0) {
+      const meetings = await listMeetingsByPersonsAndDates(personIds, dateArts)
+      for (const m of meetings) {
+        const fromMs = new Date(m.start).getTime()
+        const toMs = new Date(m.end).getTime()
+        if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || !(toMs > fromMs)) continue
+        const key = `${m.personId}|${m.dateArt}`
+        const list = busyByPersonDay.get(key)
+        if (list) list.push({ fromMs, toMs })
+        else busyByPersonDay.set(key, [{ fromMs, toMs }])
+      }
+    }
+  } catch {
+    // Best-effort: sin reuniones, el top queda como antes.
+  }
+  for (const [personId, deliveries] of supaByPerson) {
+    if (!inFilter(personId)) continue
     // Por (día ART, schema): la timeline del día en ESA iniciativa.
     const byDaySchema = new Map<string, typeof deliveries>()
     for (const delivery of deliveries) {
@@ -820,40 +890,149 @@ export async function getPmDashboard(
     }
     for (const [key, rows] of byDaySchema) {
       const [artDay, schemaId] = key.split("|")
-      const timeline = buildDayTimeline(rows)
-      const gapsSeconds = timeline.gaps
-        .filter((gap) => gap.seconds >= BACHE_MIN_SECONDS)
-        .reduce((sum, gap) => sum + gap.seconds, 0)
-      if (gapsSeconds <= 0) continue
-      const title = rows[0]?.initiative_name ?? schemaId
-      let schema = supaBySchema.get(schemaId)
-      if (!schema) {
-        schema = { title, byPerson: new Map(), byPersonDay: new Map() }
-        supaBySchema.set(schemaId, schema)
-      }
-      const personAgg = schema.byPerson.get(personId) ?? { seconds: 0, days: 0 }
-      personAgg.seconds += gapsSeconds
-      personAgg.days += 1
-      schema.byPerson.set(personId, personAgg)
-      // Snapshot por día (copia): byPersonDay guarda el neto de ESA jornada,
-      // nunca la referencia al acumulado (aliasing inflaba longBacheDays cuando
-      // el acumulado superaba el umbral aunque ningún día lo hiciera).
-      schema.byPersonDay.set(`${personId}|${artDay}`, { seconds: gapsSeconds, days: 1 })
-      const supaTaskId = `supabase:${schemaId}`
-      const supaTotal = Math.round(gapsSeconds / 60)
-      const supaSplit = splitJustified(supaTotal, (justifiedSecondsByTaskPersonDay.get(`${supaTaskId}|${personId}|${artDay}`) ?? 0) / 60)
-      supaTopRows.push({
-        memberId: "",
-        personId,
-        personName,
-        celula: celulaOf(personId),
-        taskId: supaTaskId,
-        title,
-        minutes: supaTotal,
-        ...supaSplit,
-        date: artDay,
+      const intervals = rows
+        .map((r) => {
+          const iv = toInterval(r.submitted_at, r.duration_seconds)
+          if (!iv) return null
+          return { ...iv, key: r.schema_id, source: "supabase", initiativeName: r.initiative_name ?? null }
+        })
+        .filter((iv): iv is { startMs: number; endMs: number; key: string; source: string; initiativeName: string | null } => iv !== null)
+        .sort((a, b) => a.startMs - b.startMs)
+      const busy = busyByPersonDay.get(`${personId}|${artDay}`) ?? []
+      const net = buildNetGaps(intervals, {
+        thresholdSeconds: BACHE_MIN_SECONDS,
+        ...(busy.length > 0 ? { busy } : null),
       })
+      const cover = supaCoverByPersonDay.get(`${personId}|${artDay}`) ?? []
+      const title = rows[0]?.initiative_name ?? schemaId
+      for (const gap of net.counted) {
+        const from = toArgTime(new Date(gap.fromMs))
+        const to = toArgTime(new Date(gap.toMs))
+        const fromSec = parseBacheDaySeconds(from) ?? NaN
+        const toSec = parseBacheDaySeconds(to) ?? NaN
+        if (Number.isFinite(fromSec) && Number.isFinite(toSec) && cover.length > 0) {
+          if (isCoveredByWindows(fromSec, toSec, cover.filter((c) => c.schemaId !== schemaId))) continue
+        }
+        countedGaps.push({ personId, artDay, schemaId, title, from, to, seconds: gap.seconds })
+      }
     }
+  }
+
+  // Cobertura de planilla (misma dirección que el overview): filas de la
+  // persona en el día, cualquier tarea. Carga acotada a los (persona, día)
+  // con huecos (1 query indexada por fecha con movimiento).
+  const personIdByMember = new Map<string, string>()
+  const memberIdsByPerson = new Map<string, string[]>()
+  for (const member of roster) {
+    if (!member.personId) continue
+    personIdByMember.set(member.id, member.personId)
+    const list = memberIdsByPerson.get(member.personId)
+    if (list) list.push(member.id)
+    else memberIdsByPerson.set(member.personId, [member.id])
+  }
+  const candidateDays = new Map<string, Set<string>>()
+  for (const gap of countedGaps) {
+    let set = candidateDays.get(gap.artDay)
+    if (!set) {
+      set = new Set()
+      candidateDays.set(gap.artDay, set)
+    }
+    set.add(gap.personId)
+  }
+  const planillaCoverByPersonDay = new Map<string, Array<{ startSec: number; endSec: number }>>()
+  for (const [artDay, personIds] of candidateDays) {
+    const memberIds = [...new Set([...personIds].flatMap((p) => memberIdsByPerson.get(p) ?? []))]
+    if (memberIds.length === 0) continue
+    const rows = await listSheetRowsByMembersAndDate(memberIds, artDay)
+    for (const row of rows) {
+      if (!row.timestampStart || !row.timestampEnd) continue
+      const personId = personIdByMember.get(row.memberId)
+      if (!personId || !personIds.has(personId)) continue
+      const startSec = secondsOfDay(row.timestampStart)
+      const endSec = secondsOfDay(row.timestampEnd)
+      if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue
+      const key = `${personId}|${artDay}`
+      const list = planillaCoverByPersonDay.get(key)
+      if (list) list.push({ startSec, endSec })
+      else planillaCoverByPersonDay.set(key, [{ startSec, endSec }])
+    }
+  }
+
+  // Supervivientes (también netos de planilla) + flex por (persona, tarea).
+  const survivors: SupaCountedGap[] = []
+  for (const gap of countedGaps) {
+    const planilla = planillaCoverByPersonDay.get(`${gap.personId}|${gap.artDay}`) ?? []
+    if (planilla.length > 0) {
+      const fromSec = parseBacheDaySeconds(gap.from) ?? NaN
+      const toSec = parseBacheDaySeconds(gap.to) ?? NaN
+      if (Number.isFinite(fromSec) && Number.isFinite(toSec) && isCoveredByWindows(fromSec, toSec, planilla)) {
+        continue
+      }
+    }
+    survivors.push(gap)
+  }
+  const flexGroups = new Map<string, Array<{ gap: SupaCountedGap; item: FlexBreakItem }>>()
+  for (const gap of survivors) {
+    const key = `${gap.personId}|supabase:${gap.schemaId}`
+    const item: FlexBreakItem = { date: gap.artDay, from: gap.from, to: gap.to, seconds: gap.seconds, autoBreak: false }
+    const list = flexGroups.get(key)
+    if (list) list.push({ gap, item })
+    else flexGroups.set(key, [{ gap, item }])
+  }
+  const autoByGap = new Map<SupaCountedGap, number>()
+  for (const list of flexGroups.values()) {
+    list.sort((a, b) =>
+      a.gap.artDay === b.gap.artDay ? a.gap.from.localeCompare(b.gap.from) : a.gap.artDay.localeCompare(b.gap.artDay),
+    )
+    const items = list.map((entry) => entry.item)
+    applyFlexBreaks(items)
+    list.forEach((entry, index) => {
+      autoByGap.set(entry.gap, items[index].autoBreak ? (items[index].autoBreakSeconds ?? 0) : 0)
+    })
+  }
+  const netSecondsOf = (gap: SupaCountedGap): number => Math.max(0, gap.seconds - (autoByGap.get(gap) ?? 0))
+
+  type SupaAgg = { seconds: number; days: number }
+  const supaBySchema = new Map<string, { title: string; byPerson: Map<string, SupaAgg>; byPersonDay: Map<string, SupaAgg> }>()
+  const supaTopRows: TopBacheRow[] = []
+  const netByPersonDaySchema = new Map<string, { personId: string; artDay: string; schemaId: string; title: string; seconds: number }>()
+  for (const gap of survivors) {
+    const key = `${gap.personId}|${gap.artDay}|${gap.schemaId}`
+    const net = netSecondsOf(gap)
+    const entry = netByPersonDaySchema.get(key)
+    if (entry) entry.seconds += net
+    else netByPersonDaySchema.set(key, { personId: gap.personId, artDay: gap.artDay, schemaId: gap.schemaId, title: gap.title, seconds: net })
+  }
+  for (const entry of netByPersonDaySchema.values()) {
+    if (entry.seconds <= 0) continue
+    const personName = personByMember.get(entry.personId)?.personName ?? "Miembro"
+    let schema = supaBySchema.get(entry.schemaId)
+    if (!schema) {
+      schema = { title: entry.title, byPerson: new Map(), byPersonDay: new Map() }
+      supaBySchema.set(entry.schemaId, schema)
+    }
+    const personAgg = schema.byPerson.get(entry.personId) ?? { seconds: 0, days: 0 }
+    personAgg.seconds += entry.seconds
+    personAgg.days += 1
+    schema.byPerson.set(entry.personId, personAgg)
+    // Snapshot por día (copia): byPersonDay guarda el neto de ESA jornada,
+    // nunca la referencia al acumulado (aliasing inflaba longBacheDays cuando
+    // el acumulado superaba el umbral aunque ningún día lo hiciera).
+    schema.byPersonDay.set(`${entry.personId}|${entry.artDay}`, { seconds: entry.seconds, days: 1 })
+    const supaTaskId = `supabase:${entry.schemaId}`
+    const supaTotal = Math.round(entry.seconds / 60)
+    const supaSplit = splitJustified(supaTotal, (justifiedSecondsByTaskPersonDay.get(`${supaTaskId}|${entry.personId}|${entry.artDay}`) ?? 0) / 60)
+    supaTopRows.push({
+      memberId: "",
+      personId: entry.personId,
+      personName,
+      celula: celulaOf(entry.personId),
+      taskId: supaTaskId,
+      title: entry.title,
+      minutes: supaTotal,
+      ...supaSplit,
+      date: entry.artDay,
+    })
   }
   const supaInsights: GapInitiativeInsight[] = [...supaBySchema.entries()].map(([schemaId, schema]) => {
     const taskId = `supabase:${schemaId}`

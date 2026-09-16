@@ -32,6 +32,7 @@ import {
   isIdleSpan,
   parseSheetTimestampMs,
   rankMembers,
+  timelineFlexAutoBreak,
   toInterval,
   type DayTimeline,
   type DayTimelineGap,
@@ -49,6 +50,8 @@ import { listSupervisorsByCelula } from "@/lib/db/repos/users"
 import { SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage } from "@/lib/domain/baches"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets"
+import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
+import type { MeetingWindowMs } from "@/lib/domain/baches"
 import { getRpcPersonLink, getRpcPersonLinksMap } from "@/lib/db/repos/rpc-links"
 import { listMembers, listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import {
@@ -569,6 +572,27 @@ export async function buildDailyReport(
   const externalByPerson =
     preloadedExternalWork ?? (await loadExternalWorkByPerson(artDate, schemaId, rosterPersonIds, matches))
 
+  // Reuniones del día por persona en UNA query (exclusión total 2026-09-16,
+  // tick 20min): el bache con reunión no cuenta en timeline ni cards.
+  // Best-effort: sin reuniones, todo queda como antes.
+  const busyByPerson = new Map<string, MeetingWindowMs[]>()
+  try {
+    const personIds = [...rosterPersonIds]
+    if (personIds.length > 0) {
+      const meetings = await listMeetingsByPersonsAndDates(personIds, [artDate])
+      for (const m of meetings) {
+        const fromMs = new Date(m.start).getTime()
+        const toMs = new Date(m.end).getTime()
+        if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || !(toMs > fromMs)) continue
+        const list = busyByPerson.get(m.personId)
+        if (list) list.push({ fromMs, toMs })
+        else busyByPerson.set(m.personId, [{ fromMs, toMs }])
+      }
+    }
+  } catch {
+    busyByPerson.clear()
+  }
+
   for (const member of members) {
     const rows = member.personId ? (matchedByPerson.get(member.personId) ?? []) : []
     const person = member.personId ? personById.get(member.personId) : undefined
@@ -580,18 +604,47 @@ export async function buildDailyReport(
     // Cobertura externa (2026-09-16): trabajo de la persona en OTRAS
     // iniciativas ese día — el hueco de ESTA iniciativa deja de ser rojo.
     const externalWork = member.personId ? externalByPerson.get(member.personId) : undefined
-    timelines[member.id] =
+    const busy = member.personId ? (busyByPerson.get(member.personId) ?? []) : []
+    const rawStats = aggregateMemberDeliveries(rows, busy.length > 0 ? busy : undefined)
+    const timeline =
       rows.length === 0
         ? null
         : buildDayTimeline(rows, {
             date: artDate,
             ...(justified ? { justifiedKeys: justified.keys, justifiedMeta: justified.meta } : null),
             ...(externalWork && externalWork.length > 0 ? { externalWork } : null),
+            ...(busy.length > 0 ? { busy } : null),
           })
+    // Break flexible (2026-09-16, fuente única `timelineFlexAutoBreak` →
+    // `applyFlexBreaks`, misma que overview/PM/drill): netea `stats.baches`
+    // y `totals.gapSeconds` (work intacto, cobertura intacta). La timeline
+    // visual sigue cruda (`gaps[].seconds`); el auto viaja en
+    // `gaps[].autoBreakSeconds` para las cards (stacked/donut). `activePct`
+    // se recomputa sobre el gap neto.
+    let netBaches = rawStats.baches
+    if (timeline) {
+      const auto = timelineFlexAutoBreak(timeline.gaps, artDate)
+      let totalAuto = 0
+      for (let i = 0; i < timeline.gaps.length; i++) {
+        const granted = auto[i] ?? 0
+        if (granted > 0) {
+          timeline.gaps[i].autoBreakSeconds = granted
+          totalAuto += granted
+        }
+      }
+      if (totalAuto > 0) {
+        netBaches = Math.max(0, rawStats.baches - totalAuto)
+        timeline.totals.gapSeconds = Math.max(0, timeline.totals.gapSeconds - totalAuto)
+        const total = timeline.totals.workSeconds + timeline.totals.gapSeconds
+        timeline.totals.activePct = total === 0 ? 100 : Math.round((timeline.totals.workSeconds / total) * 100)
+      }
+    }
+    timelines[member.id] = timeline
     entries.push({
       key: member.id,
       stats: {
-        ...aggregateMemberDeliveries(rows),
+        ...rawStats,
+        baches: netBaches,
         memberId: member.id,
         personId: member.personId,
         displayName: person?.displayName ?? member.name,
@@ -1290,7 +1343,9 @@ export async function getMemberDayExternalWork(
  * (buildDayTimeline) sobre las entregas ya matcheadas, sin tocar agregaciones.
  * El justificado viaja en el gap (azul en full, totales intactos); la
  * cobertura externa (trabajo en otras iniciativas) marca los huecos para que
- * no se pinten como descanso (2026-09-16).
+ * no se pinten como descanso (2026-09-16). El break flexible netea
+ * `totals.gapSeconds` (misma fuente que el reporte) con el auto en
+ * `gaps[].autoBreakSeconds`; la barra visual sigue cruda (`seconds`).
  */
 export async function getMemberDayTimeline(
   supervisorUserId: string,
@@ -1299,19 +1354,52 @@ export async function getMemberDayTimeline(
   memberId: string,
 ): Promise<DayTimeline> {
   const deliveries = await getMemberDayDeliveries(supervisorUserId, artDate, schemaId, memberId)
-  if (deliveries.length === 0 || !schemaId) return buildDayTimeline(deliveries)
+  const netFlex = (timeline: DayTimeline): DayTimeline => {
+    if (timeline.gaps.length === 0) return timeline
+    const auto = timelineFlexAutoBreak(timeline.gaps, artDate)
+    let totalAuto = 0
+    for (let i = 0; i < timeline.gaps.length; i++) {
+      const granted = auto[i] ?? 0
+      if (granted > 0) {
+        timeline.gaps[i].autoBreakSeconds = granted
+        totalAuto += granted
+      }
+    }
+    if (totalAuto > 0) {
+      timeline.totals.gapSeconds = Math.max(0, timeline.totals.gapSeconds - totalAuto)
+      const total = timeline.totals.workSeconds + timeline.totals.gapSeconds
+      timeline.totals.activePct = total === 0 ? 100 : Math.round((timeline.totals.workSeconds / total) * 100)
+    }
+    return timeline
+  }
+  if (deliveries.length === 0 || !schemaId) return netFlex(buildDayTimeline(deliveries))
   try {
     const roster = await listMembersGlobalWithPerson()
     const member = roster.find((m) => m.id === memberId)
     const personId = member?.personId?.trim() ? member.personId : null
-    if (!personId) return buildDayTimeline(deliveries)
+    if (!personId) return netFlex(buildDayTimeline(deliveries))
     // Cobertura externa (UNA query extra): entregas de la misma persona/fecha
     // en otros schemas. Sin ella el hueco se pintaba rojo.
     const externalByPerson = await loadExternalWorkByPerson(artDate, schemaId, new Set([personId]))
     const externalWork = externalByPerson.get(personId) ?? []
     const withExternal = externalWork.length > 0 ? { externalWork } : null
+    // Reuniones de la persona/fecha (exclusión total 2026-09-16, best-effort).
+    let busy: MeetingWindowMs[] = []
+    try {
+      const meetings = await listMeetingsByPersonsAndDates([personId], [artDate])
+      for (const m of meetings) {
+        const fromMs = new Date(m.start).getTime()
+        const toMs = new Date(m.end).getTime()
+        if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || !(toMs > fromMs)) continue
+        busy.push({ fromMs, toMs })
+      }
+    } catch {
+      busy = []
+    }
+    const withBusy = busy.length > 0 ? { busy } : null
     const actives = await listActiveForTaskPerson(`supabase:${schemaId}`, personId, artDate, artDate)
-    if (actives.length === 0) return buildDayTimeline(deliveries, withExternal ?? undefined)
+    if (actives.length === 0)
+      return netFlex(buildDayTimeline(deliveries, { ...(withExternal ?? {}), ...(withBusy ?? {}) }))
     const keys = new Set<string>()
     const meta = new Map<string, { authorName: string | null }>()
     for (const j of actives) {
@@ -1319,9 +1407,17 @@ export async function getMemberDayTimeline(
       keys.add(key)
       if (!meta.has(key)) meta.set(key, { authorName: j.authorName })
     }
-    return buildDayTimeline(deliveries, { date: artDate, justifiedKeys: keys, justifiedMeta: meta, ...(withExternal ?? {}) })
+    return netFlex(
+      buildDayTimeline(deliveries, {
+        date: artDate,
+        justifiedKeys: keys,
+        justifiedMeta: meta,
+        ...(withExternal ?? {}),
+        ...(withBusy ?? {}),
+      }),
+    )
   } catch {
-    return buildDayTimeline(deliveries)
+    return netFlex(buildDayTimeline(deliveries))
   }
 }
 

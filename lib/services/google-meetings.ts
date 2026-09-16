@@ -31,6 +31,37 @@ export type RefreshResult = {
   newEventIds: string[]
 }
 
+/**
+ * Tick de reuniones (2026-09-16): cada 20 min dentro del horario laboral
+ * (`isWorkTime` lo decide el worker). `MEETING_REFRESH_MINUTES` (default 20)
+ * permite tunearlo por env sin tocar código. Función pura del guard para
+ * tests (`isMeetingRefreshDue`).
+ */
+export const MEETING_REFRESH_MINUTES_DEFAULT = 20
+
+/** Minutos configurados del tick de meetings (env `MEETING_REFRESH_MINUTES`, default 20). */
+export function meetingRefreshMinutes(): number {
+  const raw = Number(process.env.MEETING_REFRESH_MINUTES ?? MEETING_REFRESH_MINUTES_DEFAULT)
+  return Number.isFinite(raw) && raw > 0 ? raw : MEETING_REFRESH_MINUTES_DEFAULT
+}
+
+/** Intervalo del tick de meetings en ms (para el guard del worker). */
+export function meetingRefreshIntervalMs(): number {
+  return meetingRefreshMinutes() * 60 * 1000
+}
+
+/**
+ * ¿Toca refrescar? Puro: `lastMs <= 0` (primer tick) o `nowMs - lastMs >=
+ * intervalMs`. El worker combina con `isWorkTime` (fuera de ventana no corre
+ * ni se marca).
+ */
+export function isMeetingRefreshDue(lastMs: number, nowMs: number, intervalMs?: number): boolean {
+  const interval = intervalMs ?? meetingRefreshIntervalMs()
+  if (!Number.isFinite(nowMs)) return false
+  if (!Number.isFinite(lastMs) || lastMs <= 0) return true
+  return nowMs - lastMs >= interval
+}
+
 /** Fecha ART → ISO UTC del inicio/fin de ese día calendario (ART = UTC-3). */
 export function dayWindow(dateArt: string): { timeMin: string; timeMax: string } {
   return {
@@ -91,19 +122,31 @@ export async function refreshMeetingsForPerson(
   }
 }
 
-/** Refresca TODAS las personas con calendario vinculado (worker horario). */
-export async function refreshAllMeetings(): Promise<{ refreshed: number; linked: number }> {
+/** Refresca TODAS las personas con calendario vinculado (worker cada 20min). */
+export async function refreshAllMeetings(): Promise<{
+  refreshed: number
+  linked: number
+  /** Personas con eventos NUEVOS en este refresh (para forzar recompute aunque el CSV siga igual). */
+  changedPersonIds: string[]
+  newEvents: number
+}> {
   const persons = await listPersonsWithCalendar()
   let linked = 0
+  const changedPersonIds: string[] = []
+  let newEvents = 0
   for (const person of persons) {
     try {
       const result = await refreshMeetingsForPerson(person.id)
       if (result.status === "linked") linked += 1
+      if (result.newEventIds.length > 0) {
+        changedPersonIds.push(person.id)
+        newEvents += result.newEventIds.length
+      }
     } catch {
       // Best-effort por persona: un fallo no frena al resto.
     }
   }
-  return { refreshed: persons.length, linked }
+  return { refreshed: persons.length, linked, changedPersonIds, newEvents }
 }
 
 /**

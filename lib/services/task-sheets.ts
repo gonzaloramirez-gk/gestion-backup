@@ -3026,7 +3026,16 @@ async function getSheetDerivedCached(
   if (cached && Date.now() - cached.at < SHEET_DERIVED_CACHE_TTL_MS) return cached
 
   const memberIds = [...new Set(linkedMemberIds)].sort()
-  const stored = await getTaskSheetDerived(taskId)
+  // Best-effort (hotfix 500 /seguimiento M6, ERROR 819037059): si en prod
+  // falta la tabla 072 (`task_sheet_derived`) o falla la query, esto es un
+  // miss — nunca un throw al Suspense (misma convención que buildDailyReport).
+  let stored: Awaited<ReturnType<typeof getTaskSheetDerived>>
+  try {
+    stored = await getTaskSheetDerived(taskId)
+  } catch (err) {
+    console.warn(`[task-sheets] derived miss task=${taskId} (getTaskSheetDerived):`, err)
+    stored = undefined
+  }
   if (stored) {
     const payload = parseSheetDerivedPayload(stored.payload)
     const fresh =
@@ -3049,50 +3058,94 @@ async function getSheetDerivedCached(
     }
   }
 
-  const [links, allRows] = await Promise.all([listTaskSheetMembers(taskId), listAllSheetRows(taskId)])
-  const [stats, busyByMemberDate] = await Promise.all([
-    listStatsAllTime(taskId, links.map((link) => link.memberId)),
-    buildBusyIndex(allRows),
-  ])
-  // S1: el fallback recalculaba huecos SIN cobertura (los servía sin marcar
-  // mientras el stat ya los excluía) y SIN sanar stats viejos (filas que
-  // entraron sin recompute). Pipeline compartido con el writer + saneado
-  // best-effort para que el header sume lo mismo que las cards pintan.
-  // (`memberIds` ya trae los linkeados ordenados, validado contra el payload.)
-  const rawDetails = buildGapDetails(allRows, gapThresholdSeconds, busyByMemberDate, Infinity)
-  const gapDates = [...new Set([...rawDetails.values()].flatMap((byDate) => [...byDate.keys()]))].sort()
-  if (gapDates.length > 0) {
-    markGapDetailsCoverage(
-      rawDetails,
-      await loadSheetCoverageForMembers(taskId, memberIds, gapDates),
+  // Recompute best-effort (hotfix 500 /seguimiento M6): busy, cobertura,
+  // heal y persist son opcionales — ante error se sirven stats+detalles sin
+  // busy/cobertura (histórico), nunca un throw al Suspense.
+  try {
+    const [links, allRows] = await Promise.all([listTaskSheetMembers(taskId), listAllSheetRows(taskId)])
+    const stats = await listStatsAllTime(
+      taskId,
+      links.map((link) => link.memberId),
     )
+    let busyByMemberDate = new Map<string, BusyInterval[]>()
+    try {
+      busyByMemberDate = await buildBusyIndex(allRows)
+    } catch (err) {
+      console.warn(`[task-sheets] derived sin busy task=${taskId}:`, err)
+    }
+    // S1: el fallback recalculaba huecos SIN cobertura (los servía sin marcar
+    // mientras el stat ya los excluía) y SIN sanar stats viejos (filas que
+    // entraron sin recompute). Pipeline compartido con el writer + saneado
+    // best-effort para que el header sume lo mismo que las cards pintan.
+    // (`memberIds` ya trae los linkeados ordenados, validado contra el payload.)
+    const rawDetails = buildGapDetails(allRows, gapThresholdSeconds, busyByMemberDate, Infinity)
+    const gapDates = [...new Set([...rawDetails.values()].flatMap((byDate) => [...byDate.keys()]))].sort()
+    if (gapDates.length > 0) {
+      try {
+        markGapDetailsCoverage(
+          rawDetails,
+          await loadSheetCoverageForMembers(taskId, memberIds, gapDates),
+        )
+      } catch (err) {
+        console.warn(`[task-sheets] derived sin cobertura task=${taskId}:`, err)
+      }
+    }
+    applyFlexToGapDetails(rawDetails)
+    let entryStats = stats
+    try {
+      const staleDates = findStaleGapDetailDates(rawDetails, stats, new Set(memberIds))
+      if (staleDates.length > 0 && (await healStaleGapDetailDates(taskId, staleDates))) {
+        const patched = await listStatsByDates(taskId, staleDates)
+        const patchedKeys = new Set(patched.map((stat) => `${stat.memberId}|${stat.date}|${stat.result}`))
+        entryStats = [
+          ...stats.filter((stat) => !patchedKeys.has(`${stat.memberId}|${stat.date}|${stat.result}`)),
+          ...patched,
+        ].sort(compareStats)
+      }
+    } catch (err) {
+      console.warn(`[task-sheets] derived sin heal task=${taskId}:`, err)
+      entryStats = stats
+    }
+    const entry: SheetDerivedCacheEntry = {
+      at: Date.now(),
+      stats: entryStats,
+      gapDetails: capGapDetails(rawDetails, 5),
+      intensity: buildIntensityFromWindows(buildTaskWindows(allRows), entryStats),
+    }
+    sheetDerivedCache.set(taskId, entry)
+    // Poblar/refrescar el payload con el sello actual (el render no conoce el
+    // sello del sync: se usa "ahora", que es >= lastSyncedAt leído).
+    // `persistTaskSheetDerived` ya es best-effort interno (nunca throwea).
+    await persistTaskSheetDerived(
+      taskId,
+      payloadFromEntry(entry, gapThresholdSeconds, memberIds),
+      new Date().toISOString(),
+    )
+    return entry
+  } catch (err) {
+    // Último recurso: filas/stats inaccesibles (M6 = 106k filas) — servir
+    // stats históricos sin detalles antes que un 500 del Suspense.
+    console.warn(`[task-sheets] derived fallback task=${taskId}:`, err)
+    try {
+      const stats = await listStatsAllTime(taskId, [...memberIds])
+      const entry: SheetDerivedCacheEntry = {
+        at: Date.now(),
+        stats,
+        gapDetails: new Map(),
+        intensity: new Map(),
+      }
+      sheetDerivedCache.set(taskId, entry)
+      return entry
+    } catch {
+      const entry: SheetDerivedCacheEntry = {
+        at: Date.now(),
+        stats: [],
+        gapDetails: new Map(),
+        intensity: new Map(),
+      }
+      return entry
+    }
   }
-  applyFlexToGapDetails(rawDetails)
-  let entryStats = stats
-  const staleDates = findStaleGapDetailDates(rawDetails, stats, new Set(memberIds))
-  if (staleDates.length > 0 && (await healStaleGapDetailDates(taskId, staleDates))) {
-    const patched = await listStatsByDates(taskId, staleDates)
-    const patchedKeys = new Set(patched.map((stat) => `${stat.memberId}|${stat.date}|${stat.result}`))
-    entryStats = [
-      ...stats.filter((stat) => !patchedKeys.has(`${stat.memberId}|${stat.date}|${stat.result}`)),
-      ...patched,
-    ].sort(compareStats)
-  }
-  const entry: SheetDerivedCacheEntry = {
-    at: Date.now(),
-    stats: entryStats,
-    gapDetails: capGapDetails(rawDetails, 5),
-    intensity: buildIntensityFromWindows(buildTaskWindows(allRows), entryStats),
-  }
-  sheetDerivedCache.set(taskId, entry)
-  // Poblar/refrescar el payload con el sello actual (el render no conoce el
-  // sello del sync: se usa "ahora", que es >= lastSyncedAt leído).
-  await persistTaskSheetDerived(
-    taskId,
-    payloadFromEntry(entry, gapThresholdSeconds, memberIds),
-    new Date().toISOString(),
-  )
-  return entry
 }
 
 export async function getTaskSheetView(

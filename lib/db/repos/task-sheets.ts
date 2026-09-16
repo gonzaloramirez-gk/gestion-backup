@@ -350,14 +350,41 @@ export async function listSheetRowsFromDate(taskId: string, fromDate: string): P
 /**
  * Filas de UNA LISTA de fechas exactas — el recompute incremental del sync
  * solo relee las fechas que el CSV actual pudo cambiar (no todo el histórico
- * acumulado desde el corte). Usa el índice (task_id, date) de la migración 030.
+ * acumulado desde el corte). Usa `idx_sheet_rows_task_date` (task_id, date).
+ *
+ * `INDEXED BY` es a propósito (auditoría de reads 2026-09-16): el planner
+ * prefiere `idx_sheet_rows_dedup` porque su orden ya satisface el ORDER BY y
+ * termina leyendo TODA la tarea (en M6 ~106.000 filas por corrida) en vez de
+ * las fechas pedidas. Forzado, hace `SEARCH (task_id=? AND date=?)` + un
+ * b-tree temporal para ordenar: el SELECT/WHERE/ORDER BY no cambian, solo el
+ * plan (mismas filas, mismo orden).
  */
 export async function listSheetRowsByDates(taskId: string, dates: string[]): Promise<TaskSheetRow[]> {
   if (dates.length === 0) return []
   const placeholders = dates.map(() => "?").join(",")
   const rows = await query<TaskSheetRowRow>(
-    `SELECT * FROM task_sheet_rows WHERE task_id = ? AND date IN (${placeholders}) ORDER BY member_id ASC, date ASC, sort_order ASC`,
+    `SELECT * FROM task_sheet_rows INDEXED BY idx_sheet_rows_task_date
+     WHERE task_id = ? AND date IN (${placeholders}) ORDER BY member_id ASC, date ASC, sort_order ASC`,
     [taskId, ...dates],
+  )
+  return rows.map(toSheetRow)
+}
+
+/**
+ * Filas de planilla de UNA tarea limitadas a CIERTOS miembros (vista scoped:
+ * el supervisor solo ve su gente y no hay por qué leer las filas de los demás
+ * — auditoría de reads 2026-09-16). Mismo WHERE que `listAllSheetRows` más el
+ * `member_id IN (…)`, y MISMO orden (member_id, date, sort_order), así que
+ * reemplaza a `listAllSheetRows(taskId).filter(visibleIds)` sin cambiar el
+ * resultado. Sin miembros → [] (igual que el filtro sobre un conjunto vacío).
+ */
+export async function listSheetRowsByMembers(taskId: string, memberIds: string[]): Promise<TaskSheetRow[]> {
+  if (memberIds.length === 0) return []
+  const placeholders = memberIds.map(() => "?").join(",")
+  const rows = await query<TaskSheetRowRow>(
+    `SELECT * FROM task_sheet_rows WHERE task_id = ? AND member_id IN (${placeholders})
+     ORDER BY member_id ASC, date ASC, sort_order ASC`,
+    [taskId, ...memberIds],
   )
   return rows.map(toSheetRow)
 }

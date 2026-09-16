@@ -54,6 +54,7 @@ import {
   listAllActiveDailyGoals,
   listAllSheetRows,
   listSheetRowsByDates,
+  listSheetRowsByMembers,
   listStatsAllTime,
   listStatsInRange,
   listTaskGoals,
@@ -2441,11 +2442,14 @@ export async function getTaskSheetView(
     }
   }
 
-  const [stats, allRows] = await Promise.all([
+  const [stats, rowsForDetail] = await Promise.all([
     listStatsAllTime(taskId, viewMembers.map((member) => member.memberId)),
-    listAllSheetRows(taskId),
+    // Solo los miembros VISIBLES (auditoría de reads 2026-09-16): antes se
+    // leían TODAS las filas de la tarea y se filtraban acá, pagando el escaneo
+    // completo para después descartarlo. Mismo WHERE+ORDER que el filtro
+    // (mismas filas, mismo orden) — ver `listSheetRowsByMembers`.
+    listSheetRowsByMembers(taskId, [...visibleIds]),
   ])
-  const rowsForDetail = allRows.filter((row) => visibleIds.has(row.memberId))
   // Reuniones de Calendar de los miembros visibles (para que la vista de gaps
   // coincida con la BD — una reunión no es un bache).
   const busyByMemberDate = await buildBusyIndex(rowsForDetail)

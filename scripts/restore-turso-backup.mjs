@@ -296,7 +296,10 @@ function orderDataByFk(data, tableOrder) {
   const orderedData = [...unattributed];
   for (const t of tableOrder) {
     const stmts = buckets.get(t.toLowerCase());
-    if (stmts) orderedData.push(...stmts);
+    // NOTE: never push(...stmts) — a single table can hold 100k+ INSERTs
+    // (e.g. task_sheet_rows: 145k) and spreading that many call args blows
+    // V8's stack ("Maximum call stack size exceeded"). Iterative push is safe.
+    if (stmts) for (const s of stmts) orderedData.push(s);
   }
   return { orderedData, unattributedCount: unattributed.length };
 }

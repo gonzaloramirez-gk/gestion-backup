@@ -408,6 +408,27 @@ export async function listSheetRowsByMembersAndDate(memberIds: string[], date: s
   return rows.map(toSheetRow)
 }
 
+/**
+ * Filas de planilla de VARIOS miembros en VARIAS fechas, de TODAS las tareas
+ * (batch M6 2026-09-16: UNA query `date IN + member IN` en vez de N ×
+ * `listSheetRowsByMembersAndDate`). Mismo WHERE+ORDER que N llamadas
+ * (mismas filas, mismo orden) — usa `idx_sheet_rows_date_member`.
+ */
+export async function listSheetRowsByMembersAndDates(
+  memberIds: string[],
+  dates: string[],
+): Promise<TaskSheetRow[]> {
+  if (memberIds.length === 0 || dates.length === 0) return []
+  const memberPlaceholders = memberIds.map(() => "?").join(",")
+  const datePlaceholders = [...new Set(dates)].map(() => "?").join(",")
+  const uniqDates = [...new Set(dates)]
+  const rows = await query<TaskSheetRowRow>(
+    `SELECT * FROM task_sheet_rows WHERE date IN (${datePlaceholders}) AND member_id IN (${memberPlaceholders}) ORDER BY member_id ASC, date ASC, sort_order ASC`,
+    [...uniqDates, ...memberIds],
+  )
+  return rows.map(toSheetRow)
+}
+
 // ---------------------------------------------------------------------------
 // Daily stats
 // ---------------------------------------------------------------------------

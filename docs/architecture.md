@@ -5,6 +5,13 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Perf /seguimiento M6: batch + single-fetch + scope chico (2026-09-16)
+
+Batch cobertura Sheets (`listSheetRowsByMembersAndDates` 1 query + `loadSupabaseWorkByPersonByDates` por rango 1 query) y reporte single-fetch (parent trae `listDeliveriesByRange` 1 vez, `rangeDeliveries` evita la duplicada de `buildRangeReport`).
+Detalle Sheets scoped ≤7 días (`listSheetRowsByMembers` + `listStatsByDates`) y TTL derivado 30s→5min; reglas baches/flex/meetings intactas.
+
+---
+
 ## Meetings: tick 20min + exclusión total de baches con reunión (2026-09-16)
 
 **Qué resuelve**: pedido usuario — "cada 20 min asegurar que no haya reunión y no cuente como bache, ni en sheet ni en plataforma". Antes: refresh 1/hora por hora ART (`lastMeetingRefreshHour`) y la plataforma contaba el bache con reunión (buildNetGaps sin busy); el writer además short-circuiteaba por `sheetCsvHash` (CSV igual = sin recompute aunque hubiera reunión nueva) y el overlap de meeting se calculaba sobre el wall (doble-resta con el almuerzo 12:55–14:05).

@@ -398,10 +398,12 @@ async function loadExternalWorkByPersonByDate(
   schemaId: string | null,
   personIds: ReadonlySet<string>,
   knownMatches?: Map<string, RpcMatch>,
+  preloadedRange?: InitiativeDeliveryRow[],
 ): Promise<Map<string, Map<string, ExternalWorkInterval[]>>> {
   const out = new Map<string, Map<string, ExternalWorkInterval[]>>()
   if (!schemaId || personIds.size === 0) return out
-  const rangeDeliveries = await listDeliveriesByRange(desde, hasta)
+  const rangeDeliveries =
+    preloadedRange ?? (await listDeliveriesByRange(desde, hasta))
   const external = rangeDeliveries.filter((d) => d.schema_id !== schemaId)
   if (external.length === 0) return out
   const matches = await matchesForUsernames(external, knownMatches)
@@ -423,7 +425,7 @@ async function loadExternalWorkByPersonByDate(
  * de 4 h taparía huecos reales de planilla y el front (que sí los excluye)
  * mostraría un bache donde el stat dice cero.
  *
- * Costo: UNA query por fecha (`listDeliveriesByDate`, todas las iniciativas,
+ * Costo: UNA query de rango (`listDeliveriesByRange`, todas las iniciativas,
  * con `initiative_name` por el JOIN) + UNA sola pasada de matches para todos
  * los usernames de todas las fechas (no por fecha).
  */
@@ -433,10 +435,17 @@ export async function loadSupabaseWorkByPersonByDates(
 ): Promise<Map<string, Map<string, ExternalWorkInterval[]>>> {
   const out = new Map<string, Map<string, ExternalWorkInterval[]>>()
   if (dates.length === 0 || personIds.size === 0) return out
+  const uniq = [...new Set(dates)].sort()
+  const desde = uniq[0]
+  const hasta = uniq[uniq.length - 1]
+  const wanted = new Set(uniq)
+  const rangeRows = await listDeliveriesByRange(desde, hasta)
   const byDate = new Map<string, InitiativeDeliveryRow[]>()
-  for (const date of [...new Set(dates)]) {
-    const rows = await listDeliveriesByDate(date)
-    if (rows.length > 0) byDate.set(date, rows)
+  for (const row of rangeRows) {
+    if (!wanted.has(row.art_date)) continue
+    const list = byDate.get(row.art_date)
+    if (list) list.push(row)
+    else byDate.set(row.art_date, [row])
   }
   if (byDate.size === 0) return out
   const matches = await matchesForUsernames([...byDate.values()].flat(), undefined)
@@ -726,6 +735,12 @@ export type CelulaReportPreload = {
   deliveries?: InitiativeDeliveryRow[]
   /** Matches de `deliveries` ya calculados (evita el doble preload). */
   matches?: Map<string, RpcMatch>
+  /**
+   * Rango COMPLETO ya cargado (todas las iniciativas, M6 2026-09-16): el
+   * reporte de rango lo reutiliza para la cobertura externa sin repetir
+   * `listDeliveriesByRange` (el parent ya la trajo para derivar `deliveries`).
+   */
+  rangeDeliveries?: InitiativeDeliveryRow[]
 }
 
 /**
@@ -809,6 +824,7 @@ async function buildRangeReport(
   hasta: string,
   schemaId: string | null,
   preloadedMatches?: Map<string, RpcMatch>,
+  preloadedRange?: InitiativeDeliveryRow[],
 ): Promise<SupervisorRangeReport> {
   const byUsername = groupBy(deliveries, (d) => d.rpc_username.trim().toLowerCase())
   // Un solo preload para TODO el rango (los reportes por día lo reutilizan:
@@ -905,9 +921,17 @@ async function buildRangeReport(
   manualLinks.sort((a, b) => a.rpcUsername.localeCompare(b.rpcUsername))
 
   // Cobertura externa del rango: UNA query para todo el rango (antes: 1 por día
-  // con movimiento). El slice del día se pasa al núcleo, que así no consulta.
+  // con movimiento) — o CERO si el parent ya la trajo (`preloadedRange`).
+  // El slice del día se pasa al núcleo, que así no consulta.
   const rangePersonIds = new Set(members.map((member) => member.personId).filter((id): id is string => !!id))
-  const externalByDate = await loadExternalWorkByPersonByDate(desde, hasta, schemaId, rangePersonIds, matches)
+  const externalByDate = await loadExternalWorkByPersonByDate(
+    desde,
+    hasta,
+    schemaId,
+    rangePersonIds,
+    matches,
+    preloadedRange,
+  )
 
   // Un reporte diario por día CON movimiento (reutiliza el núcleo: KPIs,
   // ranking, timelines y buckets por día, sin modelo mergeado nuevo).
@@ -950,13 +974,15 @@ export async function getSupervisorRangeReport(
   desde: string,
   hasta: string,
   schemaId: string | null = null,
+  preloaded?: CelulaReportPreload,
 ): Promise<SupervisorRangeReport> {
   const [roster, deliveries, holidays] = await Promise.all([
     listMembers(supervisorUserId),
-    schemaId ? listDeliveriesByRangeAndSchema(desde, hasta, schemaId) : listDeliveriesByRange(desde, hasta),
+    preloaded?.deliveries ??
+      (schemaId ? listDeliveriesByRangeAndSchema(desde, hasta, schemaId) : listDeliveriesByRange(desde, hasta)),
     getHolidaysByRange(desde, hasta),
   ])
-  return buildRangeReport(roster, deliveries, holidays, desde, hasta, schemaId)
+  return buildRangeReport(roster, deliveries, holidays, desde, hasta, schemaId, preloaded?.matches, preloaded?.rangeDeliveries)
 }
 
 /**
@@ -979,7 +1005,16 @@ export async function getCelulaRangeReport(
     getHolidaysByRange(desde, hasta),
   ])
   const roster = rosterGlobal.filter((m) => m.celula === celula)
-  return buildRangeReport(roster, deliveries, holidays, desde, hasta, schemaId, preloaded?.matches)
+  return buildRangeReport(
+    roster,
+    deliveries,
+    holidays,
+    desde,
+    hasta,
+    schemaId,
+    preloaded?.matches,
+    preloaded?.rangeDeliveries,
+  )
 }
 
 /** Iniciativas activas del día: DISTINCT schema_id con art_date = fecha (global). */

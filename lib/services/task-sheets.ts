@@ -58,6 +58,7 @@ import {
   listSheetRowsByDates,
   listSheetRowsByMembers,
   listSheetRowsByMembersAndDate,
+  listSheetRowsByMembersAndDates,
   listStatsAllTime,
   listStatsByDates,
   listStatsInRange,
@@ -1369,9 +1370,11 @@ export async function loadSheetCoverageForMembers(
   const { parseSheetRangeMs } = sheetDomain()
 
   // 1) Otras tareas de planilla: filas de esos miembros en esas fechas.
+  // Batch M6 (2026-09-16): UNA query `date IN + member IN` en vez de N × día.
   const otherRows: TaskSheetRow[] = []
-  for (const date of affectedDates) {
-    const dayRows = await listSheetRowsByMembersAndDate(memberIds, date)
+  const uniqCoverageDates = [...new Set(affectedDates)]
+  if (uniqCoverageDates.length > 0) {
+    const dayRows = await listSheetRowsByMembersAndDates(memberIds, uniqCoverageDates)
     for (const row of dayRows) if (row.taskId !== taskId) otherRows.push(row)
   }
   if (otherRows.length > 0) {
@@ -2983,11 +2986,11 @@ export function parseSheetDerivedPayload(raw: string): SheetDerivedPayload | nul
  *    viejo (sello del sync posterior), cambió el umbral, o el JSON no parsea →
  *    se recalcula como siempre y se persiste (peor caso = comportamiento
  *    previo, nunca peor).
- * 2. Cache in-process de 30s (`sheetDerivedCache`): evita repetir incluso esa
+ * 2. Cache in-process de 5min (`sheetDerivedCache`): evita repetir incluso esa
  *    lectura dentro del mismo proceso. La invalidación explícita
  *    (`invalidateTaskSheetDerivedCache`) sigue igual tras mutaciones.
  */
-const SHEET_DERIVED_CACHE_TTL_MS = 30_000
+const SHEET_DERIVED_CACHE_TTL_MS = 300_000
 
 type SheetDerivedCacheEntry = {
   at: number
@@ -3152,7 +3155,7 @@ export async function getTaskSheetView(
   viewer: SheetViewer,
   taskId: string,
   celula?: string | null,
-  options?: { unscoped?: boolean },
+  options?: { unscoped?: boolean; desde?: string; hasta?: string },
 ): Promise<TaskSheetView> {
   const task = await getTaskById(taskId)
   if (!task) throw new Error("Tarea no encontrada.")
@@ -3256,7 +3259,33 @@ export async function getTaskSheetView(
   }
 
   const [stats, rowsForDetail] = await Promise.all([
-    listStatsAllTime(taskId, viewMembers.map((member) => member.memberId)),
+    // Scope chico M6 (2026-09-16, ≤7 días): stats por fechas en vez de
+    // histórico completo (`listStatsByDates`); rango grande = path viejo.
+    // `listSheetRowsByMembers` ya scopa por miembro visible.
+    ((): Promise<TaskDayStat[]> => {
+      const desde = options?.desde
+      const hasta = options?.hasta
+      if (desde && hasta && desde <= hasta) {
+        const rangeDates: string[] = []
+        let cursor = desde
+        let guard = 0
+        while (cursor <= hasta && guard < 8) {
+          rangeDates.push(cursor)
+          // Suma 1 día ISO sin dependencias (YYYY-MM-DD lexicográfico).
+          const parts = cursor.split("-").map(Number)
+          const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + 1))
+          cursor = d.toISOString().slice(0, 10)
+          guard += 1
+        }
+        if (rangeDates.length > 0 && rangeDates.length <= 7 && cursor > hasta) {
+          const visible = new Set(viewMembers.map((member) => member.memberId))
+          return listStatsByDates(taskId, rangeDates).then((all) =>
+            all.filter((stat) => visible.has(stat.memberId)),
+          )
+        }
+      }
+      return listStatsAllTime(taskId, viewMembers.map((member) => member.memberId))
+    })(),
     // Solo los miembros VISIBLES (auditoría de reads 2026-09-16): antes se
     // leían TODAS las filas de la tarea y se filtraban acá, pagando el escaneo
     // completo para después descartarlo. Mismo WHERE+ORDER que el filtro

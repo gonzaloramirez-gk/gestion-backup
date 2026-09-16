@@ -32,7 +32,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { requireAuth } from "@/lib/auth-guard"
 import { getUserById, listUsersByRole } from "@/lib/db/repos/users"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { listDeliveriesByRangeAndSchema, listInitiatives } from "@/lib/db/repos/initiatives"
+import { listDeliveriesByRange, listInitiatives } from "@/lib/db/repos/initiatives"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
 import { listCelulas } from "@/lib/db/repos/people"
 import { getTaskElapsedSummary, listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
@@ -149,7 +149,7 @@ async function ReportSection({
 }) {
   const range = celula
     ? await getCelulaRangeReport(celula, desde, hasta, reportSchema, preload)
-    : await getSupervisorRangeReport(userId, desde, hasta, reportSchema)
+    : await getSupervisorRangeReport(userId, desde, hasta, reportSchema, preload)
   return (
     <SeguimientoRangeReport
       range={range}
@@ -163,11 +163,11 @@ async function ReportSection({
 }
 
 /**
- * Detalle Sheets en streaming: se mantiene unscoped:true con historial
- * completo para que el cambio de célula siga siendo instantáneo
- * client-side (scopar por rango rompería ese feel); solo deja de bloquear
- * pills/filtros y reporte. Solo se monta con pill Sheets (las selecciones
- * Supabase nunca pagan este fetch).
+ * Detalle Sheets en streaming: rango chico (≤7 días) scoped a desde/hasta +
+ * célula (`listSheetRowsByMembers` + `listStatsByDates` en vez de histórico
+ * completo); rango grande = path viejo unscoped (cambio de célula 100%
+ * client-side). Solo deja de bloquear pills/filtros y reporte. Solo se monta
+ * con pill Sheets (las selecciones Supabase nunca pagan este fetch).
  */
 async function SheetDetailSection({
   userId,
@@ -185,8 +185,26 @@ async function SheetDetailSection({
   viewerCelula: string | null
 }) {
   const viewer = { id: userId, role: "supervisor" as const }
+  // Rango chico: cuenta días inclusivos (YYYY-MM-DD lexicográfico, guard 31).
+  let rangeDays = 1
+  {
+    let cursor = desde
+    let guard = 0
+    rangeDays = 0
+    while (cursor <= hasta && guard < 31) {
+      rangeDays += 1
+      const parts = cursor.split("-").map(Number)
+      const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + 1))
+      cursor = d.toISOString().slice(0, 10)
+      guard += 1
+    }
+    if (rangeDays === 0) rangeDays = 1
+  }
+  const useScoped = rangeDays <= 7
   const [sheetDetail, taskGoals] = await Promise.all([
-    getTaskSheetView(viewer, taskId, null, { unscoped: true }),
+    useScoped
+      ? getTaskSheetView(viewer, taskId, celula, { desde, hasta })
+      : getTaskSheetView(viewer, taskId, null, { unscoped: true }),
     getTaskGoals(userId),
   ])
   const views = await Promise.all(
@@ -463,13 +481,17 @@ export default async function SeguimientoPage({ searchParams }: Props) {
   // reporte reutiliza vía preload (fetch once, pass down).
   //
   // Stats scoped SOLO de la seleccionada (para la fila Supabase + hasMovement):
-  // una query del rango, nunca global. Sheets puras: sin entregas (vacío).
+  // UNA query del rango (completa) + filtro en memoria: el reporte reutiliza
+  // la misma (`rangeDeliveries`) para la cobertura externa sin repetir
+  // `listDeliveriesByRange` (M6 2026-09-16: 3 queries de rango → 1).
   let detailTareas = 0
   let detailUltimaIso: string | null = null
   let hasMovementScoped = false
   let scopedDeliveries: InitiativeDeliveryRow[] = []
-  if (active?.schemaId) {
-    scopedDeliveries = await listDeliveriesByRangeAndSchema(desde, hasta, active.schemaId)
+  let rangeDeliveries: InitiativeDeliveryRow[] = []
+  if (active && !showEmpty) {
+    rangeDeliveries = await listDeliveriesByRange(desde, hasta)
+    scopedDeliveries = active.schemaId ? rangeDeliveries.filter((d) => d.schema_id === active.schemaId) : []
     const uniq = dedupeDeliveries(scopedDeliveries)
     detailTareas = uniq.length
     detailUltimaIso = null
@@ -684,7 +706,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
             hasMovement={hasMovementScoped}
             ownCelula={ownCelula}
             linkTargets={linkTargets}
-            preload={{ roster: globalMembers, deliveries: scopedDeliveries, matches: scopedMatches }}
+            preload={{ roster: globalMembers, deliveries: scopedDeliveries, matches: scopedMatches, rangeDeliveries }}
           />
         </Suspense>
       ) : null}

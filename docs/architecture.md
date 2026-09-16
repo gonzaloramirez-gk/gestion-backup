@@ -5,6 +5,10 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Perf invocations Vercel: guardias 20s/60s + matcher sin estáticos + sync 300s (2026-09-16)
+
+Guardias adapta el poll de revisión a realtime (`live` 20s, resto 60s, tab visible; antes 2s fijos ≈14.4k/día/viewer), el matcher del proxy excluye `*.png|svg|ico|webmanifest` + `android-chrome-*|apple-touch-icon*` (las API siguen con auth) y SyncWatcher pasa a 300s (el worker emite cada 5min) con leader-election + jitter 0-30s en el refresh. Sin cambios de negocio.
+
 ## Perf /seguimiento M6: batch + single-fetch + scope chico (2026-09-16)
 
 Batch cobertura Sheets (`listSheetRowsByMembersAndDates` 1 query + `loadSupabaseWorkByPersonByDates` por rango 1 query) y reporte single-fetch (parent trae `listDeliveriesByRange` 1 vez, `rangeDeliveries` evita la duplicada de `buildRangeReport`).

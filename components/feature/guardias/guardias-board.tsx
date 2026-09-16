@@ -2091,12 +2091,18 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   }
 
   const pathname = usePathname();
+  /** Estado realtime para el polling adaptativo (live = 20s, resto = 60s). */
+  const realtimeStatus = realtime.status;
   useEffect(() => {
     if (pathname !== "/guardias" && pathname?.startsWith("/guardias/") !== true) {
       return;
     }
     let cancelled = false;
     let interval: ReturnType<typeof setInterval> | null = null;
+    // Polling adaptativo (perf Vercel): intenso 20s solo con realtime live;
+    // basic/connecting/disconnected a 60s (el WS ya avisa los cambios en
+    // vivo y el tab oculto no pollea). Antes: 2s fijos (~14.4k/día/viewer).
+    const pollMs = realtimeStatus === "live" ? 20_000 : 60_000;
     // El intervalo arranca recién tras el primer fetch: así el bootstrap (que
     // crea la fila con el seed del armado visible) corre antes que cualquier
     // chequeo de revisión y no se pierde el estado inicial.
@@ -2105,7 +2111,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       interval = setInterval(() => {
         if (document.hidden) return;
         void syncBoardFromServer();
-      }, 2000);
+      }, pollMs);
     });
     const onWake = () => {
       if (document.hidden) return;
@@ -2120,7 +2126,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       window.removeEventListener("focus", onWake);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pathname]);
+  }, [pathname, realtimeStatus]);
 
   // Snapshot global en Turso (sobrevive a la recarga): debounce 12s sobre la
   // grilla convergente. No revalida ni refresca; al montar todos parten del

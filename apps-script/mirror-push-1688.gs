@@ -54,6 +54,16 @@
  *   M6): a detail-only in-place edit never re-sends, and even a forced
  *   resend is positionally ignored server-side — exactly like a CSV re-pull
  *   (append-only, accepted).
+ * - Server cap: POST /api/ingest/sheets rejects any extras string value
+ *   longer than 2000 chars (400 "extras tiene un valor demasiado largo" —
+ *   see validatePushRow in lib/services/sheets-ingest.ts). The 1688
+ *   MSO_/OFFERING_ attribute blobs exceed it, so EVERY extras value is
+ *   truncated to 2000 chars here (plain cut, no marker — the hash does NOT
+ *   cover extras, so truncation never changes row identity). Truncated
+ *   values are counted in stats.truncatedExtras and logged per tick
+ *   (truncatedExtras=N). M6 needs no such guard (it only sends
+ *   FINAL_RESULT / product / site — all short), so m6-mirror-push.gs is
+ *   intentionally left byte-intact.
  *
  * WHY mirror-row slots (read before "simplifying" this): same as M6 —
  * `task_sheet_rows` has positional UNIQUEs, so slot = mirror row number
@@ -69,6 +79,12 @@
  *
  * SETUP: see apps-script/README.md (trigger every 5-10 min AFTER the mirror
  * sync, properties to set, localhost-vs-prod URL, Executions-log check).
+ *
+ * WORK HOURS: the tick only POSTs during work hours
+ * (America/Argentina/Buenos_Aires wall-clock -- Mon-Fri 09:00-18:00,
+ * Sat-Sun 09:00-13:00, mirroring the server isWorkTime). Off-hours ticks log
+ * and return without touching the spreadsheet or the state sheet.
+ * 1688_DRY_RUN=true bypasses the gate (manual testing).
  */
 
 var M1688_DEFAULTS = {
@@ -77,6 +93,7 @@ var M1688_DEFAULTS = {
   STATE_SHEET: "_push_state_1688",
   BATCH_SIZE: 1000,
   MAX_BATCH_SIZE: 2000,
+  MAX_EXTRAS_VALUE_LEN: 2000, // mirrors the server cap (validatePushRow rejects longer extras strings with 400)
   CHECKPOINT_PAGES: 25, // state save cadence (acked pages); + final save at end
   MAX_PAGES_PER_TICK: 0, // 0 = unlimited; override via 1688_MAX_PAGES_PER_TICK
   SYNC_FROM_DATE: "2026-08-13", // same sealed-history cutoff as the server
@@ -85,6 +102,12 @@ var M1688_DEFAULTS = {
 /** Time-trigger entry point. Create ONE trigger on this function (see README). */
 function m1688MirrorPushTick() {
   var cfg = m1688LoadConfig_();
+  // Work-hours gate: outside work hours the tick does nothing (no POST, no
+  // spreadsheet or state access). DRY_RUN bypasses it (manual testing).
+  if (!cfg.dryRun && !m1688IsWorkTime_()) {
+    console.log("[1688-push] outside work hours (America/Argentina/Buenos_Aires) -- no POST this tick.");
+    return { sent: 0, insertadas: 0, pages: 0, skipped: "off-hours" };
+  }
   var ss = cfg.spreadsheetId
     ? SpreadsheetApp.openById(cfg.spreadsheetId)
     : SpreadsheetApp.getActiveSpreadsheet();
@@ -102,7 +125,8 @@ function m1688MirrorPushTick() {
       " skipped(sameday)=" + built.stats.skippedSameDay +
       " skipped(omitted)=" + built.stats.skippedOmitted +
       " skipped(cutoff)=" + built.stats.skippedCutoff +
-      " skipped(incomplete)=" + built.stats.skippedIncomplete,
+      " skipped(incomplete)=" + built.stats.skippedIncomplete +
+      " truncatedExtras=" + built.stats.truncatedExtras,
   );
 
   var state = m1688LoadState_(ss, cfg.stateSheet);
@@ -199,6 +223,22 @@ function m1688LoadConfig_() {
 }
 
 /**
+ * Work-hours gate (mirrors the server isWorkTime in lib/domain/date.ts):
+ * America/Argentina/Buenos_Aires wall-clock -- Mon-Fri 09:00-18:00,
+ * Sat-Sun 09:00-13:00. Uses explicit-TZ Utilities.formatDate ("u" = ISO
+ * weekday 1 = Monday .. 7 = Sunday, "H" = 0-23 hour), so it does not depend
+ * on the script project's own timezone setting.
+ */
+function m1688IsWorkTime_() {
+  var tz = "America/Argentina/Buenos_Aires";
+  var now = new Date();
+  var dow = Number(Utilities.formatDate(now, tz, "u"));
+  var hour = Number(Utilities.formatDate(now, tz, "H"));
+  if (dow <= 5) return hour >= 9 && hour < 18;
+  return hour >= 9 && hour < 13;
+}
+
+/**
  * Groups changed rows into POST pages: maximal runs of CONSECUTIVE mirror
  * rows (singletons allowed), chunked to `batchSize`. Each page carries
  * desdeFila/hastaFila = its mirror bounds, so the server assigns
@@ -279,7 +319,7 @@ function m1688PageOf_(run) {
 function m1688BuildPushRows_(values) {
   var stats = {
     total: 0, kept: 0, skippedStatus: 0, skippedFecha: 0, skippedSameDay: 0,
-    skippedOmitted: 0, skippedCutoff: 0, skippedIncomplete: 0,
+    skippedOmitted: 0, skippedCutoff: 0, skippedIncomplete: 0, truncatedExtras: 0,
   };
   if (!values || values.length < 2) return { rows: [], stats: stats };
   var header = values[0].map(function (h) { return String(h == null ? "" : h).trim().toLowerCase(); });
@@ -347,22 +387,22 @@ function m1688BuildPushRows_(values) {
     // of the hash on purpose (same as M6): a detail-only edit never re-sends,
     // and a forced resend is positionally ignored like a CSV re-pull.
     var extras = {};
-    if (rawResult !== "") extras.FINAL_RESULT = rawResult;
-    if (product !== "") extras.GLOBAL_USER_PRODUCT_ID = product;
-    if (site !== "") extras.SIT_SITE_ID = site;
+    if (rawResult !== "") m1688PutExtra_(extras, "FINAL_RESULT", rawResult, stats);
+    if (product !== "") m1688PutExtra_(extras, "GLOBAL_USER_PRODUCT_ID", product, stats);
+    if (site !== "") m1688PutExtra_(extras, "SIT_SITE_ID", site, stats);
     var detailRaw = cDetail === -1 ? "" : String(line[cDetail] == null ? "" : line[cDetail]).trim();
-    if (detailRaw !== "") extras.DETAIL = detailRaw;
+    if (detailRaw !== "") m1688PutExtra_(extras, "DETAIL", detailRaw, stats);
     var offeringRaw = cOffering === -1 ? "" : String(line[cOffering] == null ? "" : line[cOffering]).trim();
-    if (offeringRaw !== "") extras.OFFERING_ATT_VALOR_DECISION = offeringRaw;
+    if (offeringRaw !== "") m1688PutExtra_(extras, "OFFERING_ATT_VALOR_DECISION", offeringRaw, stats);
     var rivalRaw = cRival === -1 ? "" : String(line[cRival] == null ? "" : line[cRival]).trim();
-    if (rivalRaw !== "") extras.RIVAL_ATT_VALOR_DECISION = rivalRaw;
+    if (rivalRaw !== "") m1688PutExtra_(extras, "RIVAL_ATT_VALOR_DECISION", rivalRaw, stats);
     for (var e = 0; e < cPrefixExtras.length; e += 1) {
       var colIdx = cPrefixExtras[e];
       var val = String(line[colIdx] == null ? "" : line[colIdx]).trim();
       if (val === "") continue;
       var keyName = String(values[0][colIdx] == null ? "" : values[0][colIdx]).trim();
       if (keyName === "" || extras[keyName] !== undefined) continue;
-      extras[keyName] = val;
+      m1688PutExtra_(extras, keyName, val, stats);
     }
     var body = { mail: mailRaw, inicio: inicio, fin: fin, extras: extras };
     var hash = m1688Hash_(mailRaw.toLowerCase() + "|" + inicio + "|" + fin + "|" + result + "|" + product + "|" + site);
@@ -370,6 +410,22 @@ function m1688BuildPushRows_(values) {
     stats.kept += 1;
   }
   return { rows: rows, stats: stats };
+}
+
+/**
+ * Puts one extras value, truncating to the server cap (2000 chars) when the
+ * 1688 MSO_/OFFERING_ attribute blobs exceed it. Plain cut, no marker: the
+ * hash does NOT cover extras, so truncation never changes row identity and
+ * retries stay byte-identical. Counts every truncated value in
+ * stats.truncatedExtras (logged per tick).
+ */
+function m1688PutExtra_(extras, keyName, val, stats) {
+  if (val.length > M1688_DEFAULTS.MAX_EXTRAS_VALUE_LEN) {
+    extras[keyName] = val.slice(0, M1688_DEFAULTS.MAX_EXTRAS_VALUE_LEN);
+    stats.truncatedExtras += 1;
+  } else {
+    extras[keyName] = val;
+  }
 }
 
 /** Same classification order as classifyResult() on the server — keep in sync. */

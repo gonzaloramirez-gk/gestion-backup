@@ -25,6 +25,11 @@
  *   harmless, the server gate drops the dupe exactly like a CSV re-pull.
  * - Task-title resolution: the parity push goes through planilla "1688" (the
  *   title, not the id) — the same string the prod task carries.
+ * - Extras cap: the server rejects extras string values over 2000 chars
+ *   (400); the .gs plain-cuts them (truncatedExtras counted, hash stable
+ *   because it never covers extras). Covered by a dedicated truncation test
+ *   (long MSO_/OFFERING_ blobs -> cut to 2000, POST 200s, hash unchanged)
+ *   plus a 2000-exact boundary test.
  *
  * Zero writes to data/tracker.db: every case runs on a fresh temp file.
  */
@@ -45,6 +50,8 @@ let db: Client
 
 const SECRET = "test-1688-push-secret"
 const PUSH_MAX_ROWS = 2000
+/** Mirrors M1688_DEFAULTS.MAX_EXTRAS_VALUE_LEN + the server cap (validatePushRow rejects longer extras strings with 400). */
+const MAX_EXTRAS_VALUE_LEN = 2000
 
 beforeEach(async () => {
   await resetDb()
@@ -192,8 +199,11 @@ function fmtDay1688(value: string): string {
  * hash input, same extras (DETAIL + decisions + MSO_* / OFFERING_* prefix).
  * `n` = 1-based mirror row number (header = 1). Uses the server's
  * classifyResult so the .gs port and the server can never drift silently.
+ * Same extras cap as the .gs: every value over 2000 chars is plain-cut
+ * (hash does NOT cover extras, so identity stays stable) and counted in
+ * truncatedExtras.
  */
-function buildPushRows1688(table: string[][]): { rows: BuiltRow[]; kept: number; total: number } {
+function buildPushRows1688(table: string[][]): { rows: BuiltRow[]; kept: number; total: number; truncatedExtras: number } {
   const header = table[0].map((h) => h.trim().toLowerCase())
   const rawHeader = table[0]
   const col = (...names: string[]): number => {
@@ -224,6 +234,15 @@ function buildPushRows1688(table: string[][]): { rows: BuiltRow[]; kept: number;
 
   const rows: BuiltRow[] = []
   let total = 0
+  let truncatedExtras = 0
+  const putExtra = (extras: Record<string, string>, keyName: string, val: string): void => {
+    if (val.length > MAX_EXTRAS_VALUE_LEN) {
+      extras[keyName] = val.slice(0, MAX_EXTRAS_VALUE_LEN)
+      truncatedExtras += 1
+    } else {
+      extras[keyName] = val
+    }
+  }
   for (let r = 1; r < table.length; r += 1) {
     const line = table[r]
     const at = (c: number): string => (c === -1 ? "" : (line[c] ?? "").trim())
@@ -247,25 +266,25 @@ function buildPushRows1688(table: string[][]): { rows: BuiltRow[]; kept: number;
       .update(`${mail.toLowerCase()}|${inicio}|${fin}|${classified}|${product}|${site}`, "utf8")
       .digest("hex")
     const extras: Record<string, string> = {}
-    if (rawResult !== "") extras.FINAL_RESULT = rawResult
-    if (product !== "") extras.GLOBAL_USER_PRODUCT_ID = product
-    if (site !== "") extras.SIT_SITE_ID = site
+    if (rawResult !== "") putExtra(extras, "FINAL_RESULT", rawResult)
+    if (product !== "") putExtra(extras, "GLOBAL_USER_PRODUCT_ID", product)
+    if (site !== "") putExtra(extras, "SIT_SITE_ID", site)
     const detailRaw = at(cDetail)
-    if (detailRaw !== "") extras.DETAIL = detailRaw
+    if (detailRaw !== "") putExtra(extras, "DETAIL", detailRaw)
     const offeringRaw = at(cOffering)
-    if (offeringRaw !== "") extras.OFFERING_ATT_VALOR_DECISION = offeringRaw
+    if (offeringRaw !== "") putExtra(extras, "OFFERING_ATT_VALOR_DECISION", offeringRaw)
     const rivalRaw = at(cRival)
-    if (rivalRaw !== "") extras.RIVAL_ATT_VALOR_DECISION = rivalRaw
+    if (rivalRaw !== "") putExtra(extras, "RIVAL_ATT_VALOR_DECISION", rivalRaw)
     for (const colIdx of cPrefixExtras) {
       const val = (line[colIdx] ?? "").trim()
       if (val === "") continue
       const keyName = (rawHeader[colIdx] ?? "").trim()
       if (keyName === "" || extras[keyName] !== undefined) continue
-      extras[keyName] = val
+      putExtra(extras, keyName, val)
     }
     rows.push({ n: r + 1, key, hash, body: { mail, inicio, fin, extras } })
   }
-  return { rows, kept: rows.length, total }
+  return { rows, kept: rows.length, total, truncatedExtras }
 }
 
 /** New/changed rows vs the _push_state_1688 map (key -> hash). */
@@ -432,9 +451,13 @@ describe("1688 mirror push — parity CSV-pull vs push-delta (temp DB)", () => {
     const built = buildPushRows1688(table)
     assert.equal(built.kept, 4)
     assert.equal(built.total, 7)
+    assert.equal(built.truncatedExtras, 0)
     // Extras stay under the server cap (20 keys) even with the full context.
     for (const row of built.rows) {
       assert.ok(Object.keys(row.body.extras).length <= 20, "extras within server cap")
+      for (const value of Object.values(row.body.extras)) {
+        assert.ok(value.length <= 2000, "extras values within server 2000-char cap")
+      }
     }
     const pages = groupPages(diffState(new Map(), built.rows))
     assert.equal(pages.length, 1)
@@ -460,6 +483,7 @@ describe("1688 mirror push — parity CSV-pull vs push-delta (temp DB)", () => {
     ])
     const built = buildPushRows1688(table)
     assert.equal(built.kept, 1)
+    assert.equal(built.truncatedExtras, 0)
     assert.equal(built.rows[0].body.extras.DETAIL, "match exacto")
     assert.equal(built.rows[0].body.extras.MSO_TITLE, "Zapatilla X")
     assert.equal(built.rows[0].body.extras.OFFERING_TITLE, "Oferta X")
@@ -546,10 +570,73 @@ describe("1688 mirror push — parity CSV-pull vs push-delta (temp DB)", () => {
     const taskB = await insertTask("user-a", { title: "1688" })
     const built = buildPushRows1688(table)
     assert.equal(built.kept, 3)
+    assert.equal(built.truncatedExtras, 0)
     const pages = groupPages(diffState(new Map(), built.rows))
     assert.equal(pages.length, 1)
     const { insertadas } = await postPages(taskB.id, pages)
     assert.equal(insertadas, 2)
     assert.deepEqual(await snapshotCore(taskB.id), viaCsvRows)
+  })
+
+  it("extras over 2000 chars are plain-cut (truncatedExtras counted) so the push never 400s", async () => {
+    const date = todayISO()
+    await seedUser("user-a", "sup-a")
+    await insertMember("user-a", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const task = await insertTask("user-a", { title: "1688" })
+    const longBlob = `ATTR:${"x".repeat(2500)}`
+    const table = mirrorTable1688([
+      { user: "Juan Perez", status: "Completed", timDay: date, result: "Hard_match", product: "U6001", site: "AR", start: `${date} 09:00:00`, end: `${date} 09:05:00` },
+    ])
+    // Real 1688 shape: the MSO_/OFFERING_ attribute blobs exceed the server cap.
+    const idxOfferingAttrs = MIRROR_HEADER_1688.indexOf("OFFERING_ATTRIBUTES")
+    const idxMsoAttrs = MIRROR_HEADER_1688.indexOf("MSO_ATTRIBUTES")
+    table[1][idxOfferingAttrs] = longBlob
+    table[1][idxMsoAttrs] = longBlob
+
+    // Sanity: the raw blob would 400 without the guard (server cap proof).
+    const raw = await callPush({
+      planilla: task.id,
+      desdeFila: 2,
+      hastaFila: 2,
+      filas: [{ mail: "Juan Perez", inicio: `${date} 09:00:00`, fin: `${date} 09:05:00`, extras: { OFFERING_ATTRIBUTES: longBlob } }],
+    })
+    assert.equal(raw.status, 400)
+
+    const built = buildPushRows1688(table)
+    assert.equal(built.kept, 1)
+    assert.equal(built.truncatedExtras, 2)
+    assert.equal(built.rows[0].body.extras.OFFERING_ATTRIBUTES, longBlob.slice(0, 2000))
+    assert.equal(built.rows[0].body.extras.MSO_ATTRIBUTES, longBlob.slice(0, 2000))
+    for (const value of Object.values(built.rows[0].body.extras)) {
+      assert.ok(value.length <= 2000, "every extras value within the server cap")
+    }
+    // Hash does NOT cover extras: same core with a different long tail keeps identity.
+    const tableTail2 = table.map((line) => [...line])
+    tableTail2[1][idxOfferingAttrs] = `${"x".repeat(2000)}TAIL-A`
+    tableTail2[1][idxMsoAttrs] = longBlob
+    const rebuilt = buildPushRows1688(tableTail2)
+    assert.equal(rebuilt.rows[0].hash, built.rows[0].hash)
+
+    const { insertadas } = await postPages(task.id, groupPages(diffState(new Map(), built.rows)))
+    assert.equal(insertadas, 1)
+    const stored = await listAllSheetRows(task.id)
+    assert.equal(stored.length, 1)
+    const detail = JSON.parse(String(stored[0].detailJson)) as Record<string, unknown>
+    assert.equal(String(detail.OFFERING_ATTRIBUTES).length, 2000)
+    assert.equal(String(detail.MSO_ATTRIBUTES).length, 2000)
+  })
+
+  it("extras at exactly 2000 chars pass through untouched (truncatedExtras=0)", () => {
+    const date = todayISO()
+    const exact = `A:${"y".repeat(1998)}` // 2000 chars
+    assert.equal(exact.length, 2000)
+    const table = mirrorTable1688([
+      { user: "Juan Perez", status: "Completed", timDay: date, result: "Hard_match", product: "U6002", site: "AR", start: `${date} 09:00:00`, end: `${date} 09:05:00` },
+    ])
+    table[1][MIRROR_HEADER_1688.indexOf("OFFERING_ATTRIBUTES")] = exact
+    const built = buildPushRows1688(table)
+    assert.equal(built.kept, 1)
+    assert.equal(built.truncatedExtras, 0)
+    assert.equal(built.rows[0].body.extras.OFFERING_ATTRIBUTES, exact)
   })
 })

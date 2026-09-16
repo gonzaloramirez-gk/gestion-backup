@@ -43,7 +43,7 @@ the copy logic or the production CSV polling.
    | `M6_STATE_SHEET` | no | `_push_state` | Hidden state tab |
     | `M6_BATCH_SIZE` | no | `1000` | Rows per page (capped at 2000) |
     | `M6_MAX_PAGES_PER_TICK` | no | `0` (= unlimited) | Pages per tick cap for predictable tick length; un-acked remainder retries next tick |
-    | `M6_DRY_RUN` | no | `false` | `true` = compute + log, no POST/state write |
+    | `M6_DRY_RUN` | no | `false` | `true` = compute + log, no POST/state write (also bypasses the work-hours gate) |
    | `M6_SPREADSHEET_ID` | no | active | Only if the script is container-bound elsewhere |
 
 3. Run `m6MirrorPushTick` once manually with `M6_DRY_RUN=true`: check the
@@ -55,7 +55,11 @@ the copy logic or the production CSV polling.
    `m6MirrorPushTick`, event source Time-driven, every **5–10 minutes**,
    scheduled AFTER the mirror sync (e.g. if the copy runs at :00/:05/:10…,
    run the push at :02/:07/:12…). Overlap is safe anyway (idempotent pages),
-   the offset just minimizes empty ticks.
+   the offset just minimizes empty ticks. NOTE: the tick only POSTs during
+   work hours (America/Argentina/Buenos_Aires — Mon–Fri 09:00–18:00,
+   Sat–Sun 09:00–13:00, mirroring the server `isWorkTime`); off-hours ticks
+   log and skip without touching the spreadsheet. `M6_DRY_RUN=true` bypasses
+   the gate for manual testing (same for 1688 via `1688_DRY_RUN=true`).
 5. Set `M6_DRY_RUN=false` and watch two ticks in Executions (below). For the
    big first run set `M6_MAX_PAGES_PER_TICK=200` (≈100 s at ~0.5 s/POST,
    well under the 6-minute Apps Script limit) and let the backlog converge
@@ -173,7 +177,7 @@ from the INPUT tab, same pattern). Differences are intentional and minimal:
   | `1688_STATE_SHEET` | no | `_push_state_1688` | Hidden state tab (own name: never collides with `_push_state` even if both scripts end up in one spreadsheet) |
   | `1688_BATCH_SIZE` | no | `1000` | Rows per page (capped at 2000) |
   | `1688_MAX_PAGES_PER_TICK` | no | `0` (= unlimited) | Pages per tick cap; remainder retries next tick |
-  | `1688_DRY_RUN` | no | `false` | `true` = compute + log, no POST/state write |
+  | `1688_DRY_RUN` | no | `false` | `true` = compute + log, no POST/state write (also bypasses the work-hours gate) |
   | `1688_SPREADSHEET_ID` | no | active | Only if the script is container-bound elsewhere |
 
 - Header variants covered: `STATUS` (1688 uses `Completed`), `USER_ID`,
@@ -184,6 +188,15 @@ from the INPUT tab, same pattern). Differences are intentional and minimal:
   columns, and every other `MSO_*` / `OFFERING_*` column (any spelling, by
   prefix) → `detail_json` remainder. Only non-empty values are sent; extras
   stay out of the row hash (same as M6).
+- Extras cap: the server rejects any extras string value over 2000 chars
+  (`400 "…extras tiene un valor demasiado largo"` — `validatePushRow` in
+  `lib/services/sheets-ingest.ts`), and the real 1688 `MSO_` /
+  `OFFERING_ATTRIBUTES` blobs exceed it. The script truncates every extras
+  value to 2000 chars (plain cut, no marker — the hash does NOT cover
+  extras, so identity stays stable) and counts truncations in
+  `truncatedExtras` (per-tick log `truncatedExtras=N`). M6 needs no guard:
+  it only sends `FINAL_RESULT` / product / site (all short, no attribute
+  blobs), so `m6-mirror-push.gs` is intentionally left byte-intact.
 - No site-split: the push key keeps the `site` segment (code parity with
   M6), but the server ignores it for 1688 (`isPerSiteCounting` is M6-only) —
   same product on two sites counts once, exactly like a CSV re-pull.

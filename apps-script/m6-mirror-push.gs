@@ -45,6 +45,12 @@
  *
  * SETUP: see apps-script/README.md (trigger every 5-10 min AFTER the mirror
  * sync, properties to set, localhost-vs-prod URL, Executions-log check).
+ *
+ * WORK HOURS: the tick only POSTs during work hours
+ * (America/Argentina/Buenos_Aires wall-clock -- Mon-Fri 09:00-18:00,
+ * Sat-Sun 09:00-13:00, mirroring the server isWorkTime). Off-hours ticks log
+ * and return without touching the spreadsheet or the state sheet.
+ * M6_DRY_RUN=true bypasses the gate (manual testing).
  */
 
 var M6_DEFAULTS = {
@@ -61,6 +67,12 @@ var M6_DEFAULTS = {
 /** Time-trigger entry point. Create ONE trigger on this function (see README). */
 function m6MirrorPushTick() {
   var cfg = m6LoadConfig_();
+  // Work-hours gate: outside work hours the tick does nothing (no POST, no
+  // spreadsheet or state access). DRY_RUN bypasses it (manual testing).
+  if (!cfg.dryRun && !m6IsWorkTime_()) {
+    console.log("[m6-push] outside work hours (America/Argentina/Buenos_Aires) -- no POST this tick.");
+    return { sent: 0, insertadas: 0, pages: 0, skipped: "off-hours" };
+  }
   var ss = cfg.spreadsheetId
     ? SpreadsheetApp.openById(cfg.spreadsheetId)
     : SpreadsheetApp.getActiveSpreadsheet();
@@ -172,6 +184,22 @@ function m6LoadConfig_() {
     maxPagesPerTick: isNaN(maxPagesRaw) || maxPagesRaw < 0 ? M6_DEFAULTS.MAX_PAGES_PER_TICK : maxPagesRaw,
     dryRun: String(props.M6_DRY_RUN || "").trim().toLowerCase() === "true",
   };
+}
+
+/**
+ * Work-hours gate (mirrors the server isWorkTime in lib/domain/date.ts):
+ * America/Argentina/Buenos_Aires wall-clock -- Mon-Fri 09:00-18:00,
+ * Sat-Sun 09:00-13:00. Uses explicit-TZ Utilities.formatDate ("u" = ISO
+ * weekday 1 = Monday .. 7 = Sunday, "H" = 0-23 hour), so it does not depend
+ * on the script project's own timezone setting.
+ */
+function m6IsWorkTime_() {
+  var tz = "America/Argentina/Buenos_Aires";
+  var now = new Date();
+  var dow = Number(Utilities.formatDate(now, tz, "u"));
+  var hour = Number(Utilities.formatDate(now, tz, "H"));
+  if (dow <= 5) return hour >= 9 && hour < 18;
+  return hour >= 9 && hour < 13;
 }
 
 /**

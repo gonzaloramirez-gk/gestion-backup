@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, useTransition } from "react"
 import {
+  ArrowLeftRightIcon,
   ChevronDownIcon,
   ClockIcon,
   ExternalLinkIcon,
@@ -248,6 +249,13 @@ function getGapSeverity(seconds: number): GapSeverity {
  * Dark mode OK. Los totales/stats no cambian — es solo capa visual.
  */
 const JUSTIFIED_BAR_COLOR = "bg-blue-500/70 dark:bg-blue-400/70"
+
+/**
+ * Pintado neutro de "cambio de iniciativa" (2026-09-16): el tramo está cubierto
+ * por trabajo en otra tarea de planilla o en una iniciativa de plataforma, así
+ * que no es tiempo muerto y no debe leerse como descanso (ámbar/rojo).
+ */
+const COVERED_BAR_COLOR = "bg-muted-foreground/40 dark:bg-muted-foreground/40"
 const EMPTY_JUSTIFIED_KEYS: ReadonlySet<string> = new Set()
 
 type IntensityLevel = "alto" | "medio" | "bajo"
@@ -276,7 +284,12 @@ type TimelineSegment = {
   severity?: GapSeverity
   /** Gap detail (only for gap segments) */
   gap?: TaskGapDetail
-  /** Work segment tooltip: "HH:MM · N tareas" (only for work segments) */
+  /**
+   * Cambio de iniciativa (2026-09-16): nombres de lo que cubre el tramo. El
+   * segmento se pinta neutro (gris), nunca ámbar/rojo.
+   */
+  coveredBy?: string[]
+  /** Work segment tooltip: "HH:MM — N tareas" (only for work segments) */
   tooltip?: string
 }
 
@@ -342,6 +355,7 @@ function buildTimeline(
         width,
         severity: getGapSeverity(gap.seconds),
         gap,
+        ...(gap.coveredBy && gap.coveredBy.length > 0 ? { coveredBy: gap.coveredBy } : {}),
       })
     }
   }
@@ -1259,6 +1273,10 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                           const justified = s.gap
                                             ? isGapJustified(justifiedKeys, day.date, s.gap.from, s.gap.to)
                                             : false
+                                          // Cambio de iniciativa: el tramo está cubierto por trabajo
+                                          // en otra tarea/iniciativa → gris neutro, nunca ámbar/rojo.
+                                          const coveredNames = s.coveredBy ?? []
+                                          const covered = coveredNames.length > 0
                                           return (
                                             <span
                                               key={`gap-${i}`}
@@ -1268,7 +1286,9 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                                 if (gapKey) setHighlightedGap(gapKey)
                                                 setTimelineTip({
                                                   text: s.gap
-                                                    ? `${formatTimeHM(s.gap.from)} → ${formatTimeHM(s.gap.to)} · ${formatElapsed(s.gap.seconds)}${justified ? " · Justificado" : ""}`
+                                                    ? covered
+                                                      ? `${formatTimeHM(s.gap.from)} → ${formatTimeHM(s.gap.to)} · Cambio de iniciativa · ${coveredNames.join(", ")}`
+                                                      : `${formatTimeHM(s.gap.from)} → ${formatTimeHM(s.gap.to)} · ${formatElapsed(s.gap.seconds)}${justified ? " · Justificado" : ""}`
                                                     : "",
                                                   leftPct: s.left + s.width / 2,
                                                 })
@@ -1287,9 +1307,11 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                               <span
                                                 className={cn(
                                                   "absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full",
-                                                  justified
-                                                    ? JUSTIFIED_BAR_COLOR
-                                                    : GAP_SEVERITY[s.severity ?? "micro"].barColor,
+                                                  covered
+                                                    ? COVERED_BAR_COLOR
+                                                    : justified
+                                                      ? JUSTIFIED_BAR_COLOR
+                                                      : GAP_SEVERITY[s.severity ?? "micro"].barColor,
                                                 )}
                                               />
                                             </span>
@@ -1315,6 +1337,10 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                     const gapKey = `${gap.from}|${gap.to}`
                                     const highlighted = highlightedGap === gapKey
                                     const justified = isGapJustified(justifiedKeys, day.date, gap.from, gap.to)
+                                    // Cambio de iniciativa (2026-09-16): el tramo tiene trabajo
+                                    // en otra tarea/iniciativa → gris neutro y sin severidad.
+                                    const coveredNames = gap.coveredBy ?? []
+                                    const covered = coveredNames.length > 0
                                     return (
                                       <div
                                         key={`${gap.from}-${gap.to}`}
@@ -1323,38 +1349,45 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                         onMouseLeave={() => setHighlightedGap(null)}
                                         className={cn(
                                           "flex items-center gap-3 rounded-lg px-3 py-2 transition-all",
-                                          justified
-                                            ? "border border-blue-500/20 bg-blue-500/10"
-                                            : meta.bg,
+                                          covered
+                                            ? "bg-muted/60"
+                                            : justified
+                                              ? "border border-blue-500/20 bg-blue-500/10"
+                                              : meta.bg,
                                           highlighted && "ring-2 ring-foreground/40",
                                         )}
                                       >
-                                        <ClockIcon
-                                          className={cn(
-                                            "size-3.5 shrink-0",
-                                            justified ? "text-blue-600 dark:text-blue-400" : meta.text,
-                                          )}
+                                        <ArrowLeftRightIcon
+                                          className="size-3.5 shrink-0 text-muted-foreground"
                                           aria-hidden
                                         />
                                         <span className="text-sm font-medium tabular-nums text-foreground">
                                           {formatTimeHM(gap.from)} → {formatTimeHM(gap.to)}
                                         </span>
-                                        <span
-                                          className={cn(
-                                            "ml-auto text-sm font-semibold tabular-nums",
-                                            justified ? "text-blue-600 dark:text-blue-400" : meta.text,
-                                          )}
-                                        >
+                                        <span className="ml-auto text-sm font-semibold tabular-nums text-muted-foreground">
                                           {formatElapsed(gap.seconds)}
                                         </span>
-                                        <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", meta.bg, meta.text)}>
-                                          {meta.label}
-                                        </span>
-                                        {justified ? (
-                                          <span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
-                                            Justificado
-                                          </span>
-                                        ) : null}
+                                        {covered ? (
+                                          <>
+                                            <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                              Cambio de iniciativa
+                                            </span>
+                                            <span className="max-w-56 truncate text-[10px] text-muted-foreground">
+                                              trabajó en {coveredNames.join(", ")}
+                                            </span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", meta.bg, meta.text)}>
+                                              {meta.label}
+                                            </span>
+                                            {justified ? (
+                                              <span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                                                Justificado
+                                              </span>
+                                            ) : null}
+                                          </>
+                                        )}
                                         {!readOnly &&
                                         (viewerCelula == null || (member.celula ?? null) === viewerCelula) ? (
                                           <button

@@ -34,11 +34,12 @@ import { createHash } from "node:crypto"
 
 import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task, TaskWindow, UserRole } from "@/lib/domain"
 import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
+import type { ExternalWorkInterval } from "@/lib/domain/seguimiento"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
 import { applyFlexBreaks, BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage, type FlexBreakItem } from "@/lib/domain/baches"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { goalRangeForType } from "@/lib/domain/goal"
-import { getTaskById, listAllTasksWithSheetUrl, setTaskLastSyncedAt, setTaskSheetCsvHash, setTaskSyncError } from "@/lib/db/repos/tasks"
+import { getTaskById, listAllTasksWithSheetUrl, listTasks, setTaskLastSyncedAt, setTaskSheetCsvHash, setTaskSyncError } from "@/lib/db/repos/tasks"
 import { getMemberByPersonGlobal, listMembersByPersonIds, listMembersGlobalWithPerson, type StoredMember } from "@/lib/db/repos/members"
 import { listMeetingsByPersonsAndDates, type Meeting } from "@/lib/db/repos/meetings"
 import { listSupervisorsByCelula } from "@/lib/db/repos/users"
@@ -49,13 +50,16 @@ import {
   archiveTaskGoalWithPeriod,
   deleteTaskGoal as deleteTaskGoalRepo,
   getLatestStatDate,
+  getTaskSheetDerived,
   insertSheetRows,
   insertTaskGoal,
   listAllActiveDailyGoals,
   listAllSheetRows,
   listSheetRowsByDates,
   listSheetRowsByMembers,
+  listSheetRowsByMembersAndDate,
   listStatsAllTime,
+  listStatsByDates,
   listStatsInRange,
   listTaskGoals,
   listTaskSheetMembers,
@@ -65,6 +69,7 @@ import {
   updateTaskGoal as updateTaskGoalRepo,
   upsertDayStatsBatch,
   upsertTaskDayFirstRow,
+  upsertTaskSheetDerived,
   upsertTaskSheetMember,
 } from "@/lib/db/repos/task-sheets"
 
@@ -1298,6 +1303,144 @@ function flexAutoSecondsOfDayGaps(
 }
 
 /**
+ * Acceso diferido al dominio de seguimiento: `lib/services/seguimiento.ts`
+ * importa este módulo (NOTIFICATION_GAP_THRESHOLD_SECONDS) y también expone el
+ * loader de plataforma, así que un import top-level acá crearía un ciclo. Mismo
+ * patrón que el splitter de `effectiveGapSeconds`.
+ */
+function sheetDomain(): typeof import("@/lib/domain/seguimiento") {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require("@/lib/domain/seguimiento") as typeof import("@/lib/domain/seguimiento")
+}
+
+/** Loader de plataforma (cobertura cross-source) del service de seguimiento. */
+function loadSupabaseWork(
+  dates: readonly string[],
+  personIds: ReadonlySet<string>,
+): Promise<Map<string, Map<string, import("@/lib/domain/seguimiento").ExternalWorkInterval[]>>> {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const mod = require("@/lib/services/seguimiento") as typeof import("@/lib/services/seguimiento")
+  return mod.loadSupabaseWorkByPersonByDates(dates, personIds)
+}
+
+/**
+ * Cobertura externa por (miembro, fecha) para el writer (2026-09-16, hacia
+ * adelante): ventanas de TRABAJO en OTRA tarea de planilla o en una iniciativa
+ * de plataforma. Misma semántica que el overview de baches (overlap estricto de
+ * interiores, sin prorrateo, nombres deduplicados) — la regla vive en
+ * `externalCoverNames` (dominio), acá solo se junta la evidencia.
+ *
+ * Costo acotado a las fechas afectadas: 1 query por fecha
+ * (`listSheetRowsByMembersAndDate`, ya indexada) + 1 query por fecha de
+ * entregas Supabase (con una sola pasada de matches) + los títulos de las
+ * tareas que cubren (1 query, solo si hace falta). Nunca un escaneo completo.
+ */
+async function loadSheetCoverageByMemberDate(
+  taskId: string,
+  affectedDates: string[],
+  rows: TaskSheetRow[],
+): Promise<Map<string, ReadonlyArray<ExternalWorkInterval>>> {
+  const out = new Map<string, ExternalWorkInterval[]>()
+  const memberIds = [...new Set(rows.map((row) => row.memberId))]
+  if (affectedDates.length === 0 || memberIds.length === 0) return out
+  const { parseSheetRangeMs } = sheetDomain()
+
+  // 1) Otras tareas de planilla: filas de esos miembros en esas fechas.
+  const otherRows: TaskSheetRow[] = []
+  for (const date of affectedDates) {
+    const dayRows = await listSheetRowsByMembersAndDate(memberIds, date)
+    for (const row of dayRows) if (row.taskId !== taskId) otherRows.push(row)
+  }
+  if (otherRows.length > 0) {
+    // Nombre visible de la tarea que cubre (mismo criterio que el overview:
+    // título de la tarea de planilla).
+    const titleByTaskId = new Map<string, string>()
+    for (const other of await listTasks()) titleByTaskId.set(other.id, other.title)
+    for (const row of otherRows) {
+      const range = parseSheetRangeMs(row.timestampStart, row.timestampEnd)
+      if (!range) continue
+      const key = `${row.memberId}|${row.date}`
+      const list = out.get(key) ?? []
+      list.push({
+        startMs: range.startMs,
+        endMs: range.endMs,
+        initiativeName: titleByTaskId.get(row.taskId) ?? row.taskId,
+      })
+      out.set(key, list)
+    }
+  }
+
+  // 2) Plataforma: entregas de esas personas en esas fechas (cualquier schema).
+  const roster = await listMembersGlobalWithPerson()
+  const personIdByMember = new Map(roster.map((member) => [member.id, member.personId]))
+  const memberIdSet = new Set(memberIds)
+  const personIds = new Set(
+    roster
+      .filter((member) => memberIdSet.has(member.id) && member.personId)
+      .map((member) => member.personId as string),
+  )
+  if (personIds.size > 0) {
+    const byDate = await loadSupabaseWork(affectedDates, personIds)
+    for (const memberId of memberIds) {
+      const personId = personIdByMember.get(memberId)
+      if (!personId) continue
+      for (const [date, byPerson] of byDate) {
+        const intervals = byPerson.get(personId)
+        if (!intervals || intervals.length === 0) continue
+        const key = `${memberId}|${date}`
+        const list = out.get(key) ?? []
+        list.push(...intervals)
+        out.set(key, list)
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * Separa los gaps que pisan cobertura externa de los que sobreviven, marcando
+ * los primeros con los nombres de lo que los cubre (misma regla del dominio,
+ * sin prorrateo: cualquier solape descarta el tramo entero). El orden original
+ * se preserva en `gaps`; `survivors` es lo único que suma a los totales y lo
+ * único que puede consumir el permitido flexible.
+ */
+function markCoveredGaps<T extends { from: string; to: string; seconds: number }>(
+  gaps: ReadonlyArray<T>,
+  coverage: ReadonlyArray<ExternalWorkInterval> | undefined,
+): { gaps: Array<T & { coveredBy?: string[] }>; survivors: T[] } {
+  const survivors: T[] = []
+  const out: Array<T & { coveredBy?: string[] }> = []
+  for (const gap of gaps) {
+    const names = sheetCoverNames(gap.from, gap.to, coverage)
+    if (names.length > 0) {
+      out.push({ ...gap, coveredBy: names })
+      continue
+    }
+    survivors.push(gap)
+    out.push(gap)
+  }
+  return { gaps: out, survivors }
+}
+
+/**
+ * Nombres de las iniciativas que cubren [from, to] (wall-clock de planilla).
+ * Usa la MISMA regla del dominio (`externalCoverNames`); [] cuando no hay
+ * cobertura o el timestamp no parsea.
+ */
+function sheetCoverNames(
+  from: string,
+  to: string,
+  coverage: ReadonlyArray<ExternalWorkInterval> | undefined,
+): string[] {
+  if (!coverage || coverage.length === 0) return []
+  const { externalCoverNames, parseSheetTimestampMs } = sheetDomain()
+  const fromMs = parseSheetTimestampMs(from)
+  const toMs = parseSheetTimestampMs(to)
+  if (fromMs === null || toMs === null) return []
+  return externalCoverNames(fromMs, toMs, coverage)
+}
+
+/**
  * Recalcula stats SOLO de las fechas dadas, leyendo desde la BD ACUMULADA
  * (no del CSV) — la misma matemática que el sync: conteos por
  * (miembro, fecha, resultado) + agregado "done", elapsed, gaps con los
@@ -1317,7 +1460,16 @@ function flexAutoSecondsOfDayGaps(
  * Precondición: las filas ya están insertadas (insertSheetRows). No estampa
  * last_synced_at ni invalida caches — lo hace el caller.
  */
-export async function recomputeTaskSheetDates(task: Task, affectedDates: string[]): Promise<void> {
+export async function recomputeTaskSheetDates(
+  task: Task,
+  affectedDates: string[],
+  /**
+   * Sello ISO que el caller va a estampar en `tasks.last_synced_at` (mismo
+   * string): el payload derivado queda con ESE sello para que el render no lo
+   * considere viejo por milisegundos de diferencia. Ausente = `ahora`.
+   */
+  opts?: { syncStamp?: string },
+): Promise<void> {
   const taskId = task.id
   const keyOf = (memberId: string, date: string, result: SheetResult) => `${memberId}|${date}|${result}`
   const allRows = await listSheetRowsByDates(taskId, affectedDates)
@@ -1325,6 +1477,12 @@ export async function recomputeTaskSheetDates(task: Task, affectedDates: string[
   // Reuniones de Google Calendar de los miembros/fechas afectadas: se
   // restan del gap (una reunión no es tiempo muerto). 1 query extra.
   const busyByMemberDate = await buildBusyIndex(allRows)
+
+  // Cobertura externa (2026-09-16, hacia adelante): un hueco con trabajo en OTRA
+  // tarea de planilla o en una iniciativa de plataforma NO es bache. Se aplica
+  // ANTES del flex (mismo orden que el overview) y solo a las fechas afectadas:
+  // lo que no se re-sincroniza queda con la matemática que tenía.
+  const coverageByMemberDate = await loadSheetCoverageByMemberDate(taskId, affectedDates, allRows)
 
   const dbCounts = new Map<string, number>()
   const dbElapsed = new Map<string, ElapsedAccum>()
@@ -1401,22 +1559,24 @@ export async function recomputeTaskSheetDates(task: Task, affectedDates: string[
       // por ventana: una copia duplicada del origen no suma doble.
       const uniqueSingle = new Map<string, { from: string; to: string; seconds: number }>()
       for (const gap of intraGaps) uniqueSingle.set(`${gap.from}|${gap.to}`, gap)
+      // Cobertura PRIMERO (tramo cubierto = no es bache, no suma ni consume el
+      // permitido flexible) y flex DESPUÉS sobre los sobrevivientes.
+      const coverage = coverageByMemberDate.get(k)
+      const marked = markCoveredGaps([...uniqueSingle.values()], coverage)
       let singleTotal = 0
       let singleMax = 0
-      for (const gap of uniqueSingle.values()) {
+      for (const gap of marked.survivors) {
         singleTotal += gap.seconds
         if (gap.seconds > singleMax) singleMax = gap.seconds
       }
-      // Régimen 2026-09-16 (hacia adelante): el persistido descuenta el
-      // permitido flexible (solo el total; conteo/máximos crudos).
-      singleTotal -= flexAutoSecondsOfDayGaps(k.split("|")[1] ?? "", [...uniqueSingle.values()])
+      singleTotal -= flexAutoSecondsOfDayGaps(k.split("|")[1] ?? "", marked.survivors)
       gapByKey.set(k, {
         totalGapSeconds: singleTotal,
         maxGapSeconds: singleMax,
-        gapCount: uniqueSingle.size,
+        gapCount: marked.survivors.length,
         coverageStart,
         coverageEnd: timed[0].timestampEnd!,
-        gaps: [...uniqueSingle.values()],
+        gaps: marked.gaps,
       })
       continue
     }
@@ -1462,17 +1622,20 @@ export async function recomputeTaskSheetDates(task: Task, affectedDates: string[
     // jamás suma dos veces el mismo bache en stats/windows.
     const uniqueGaps = new Map<string, { from: string; to: string; seconds: number }>()
     for (const gap of gaps) uniqueGaps.set(`${gap.from}|${gap.to}`, gap)
+    // Cobertura PRIMERO (2026-09-16): el tramo cubierto por otra tarea/
+    // iniciativa no suma a total/máximo/conteo ni consume el permitido flexible;
+    // queda listado con sus nombres para que la UI lo rotule. Flex DESPUÉS,
+    // solo sobre los sobrevivientes (mismo orden que `aggregateBachesOverview`).
+    const marked = markCoveredGaps([...uniqueGaps.values()], coverageByMemberDate.get(k))
     totalGap = 0
     maxGap = 0
-    for (const gap of uniqueGaps.values()) {
+    for (const gap of marked.survivors) {
       totalGap += gap.seconds
       if (gap.seconds > maxGap) maxGap = gap.seconds
     }
-    gapCount = uniqueGaps.size
-    // Régimen 2026-09-16 (hacia adelante): el persistido descuenta el
-    // permitido flexible (solo el total; conteo/máximos crudos).
-    totalGap -= flexAutoSecondsOfDayGaps(k.split("|")[1] ?? "", [...uniqueGaps.values()])
-    gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd, gaps: [...uniqueGaps.values()] })
+    gapCount = marked.survivors.length
+    totalGap -= flexAutoSecondsOfDayGaps(k.split("|")[1] ?? "", marked.survivors)
+    gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd, gaps: marked.gaps })
   }
 
   // Aggregate (memberId, date) totals for the "done" virtual stat.
@@ -1530,6 +1693,19 @@ export async function recomputeTaskSheetDates(task: Task, affectedDates: string[
 
   // (No hay zero-out: los stats son acumulados e inmutables — nunca se
   // borran buckets porque reflejan lo visto, no lo que la hoja muestra.)
+
+  // Payload derivado persistido (Etapa 2): se mergean SOLO las fechas
+  // afectadas (las filas ya están en memoria + los stats recién leídos por
+  // fecha) para que la vista no vuelva a escanear las filas de la tarea.
+  // Best-effort: nunca rompe el sync.
+  await refreshTaskSheetDerivedPayload(
+    task,
+    affectedDates,
+    allRows,
+    busyByMemberDate,
+    opts?.syncStamp ?? new Date().toISOString(),
+    coverageByMemberDate,
+  )
 
   // Post-sync: gaps > 15 min sobre las filas de las fechas afectadas.
   // Sin filas nuevas no hay señales nuevas (el watermark dedupe), así que
@@ -1980,10 +2156,15 @@ export async function syncTaskSheet(
       : [...new Set(sheetRowsToInsert.map((row) => row.date))].sort()
 
     if (affectedDates.length > 0 && (inserted > 0 || updated > 0 || (opts?.forceRecomputeDates?.length ?? 0) > 0)) {
-      await recomputeTaskSheetDates(task, affectedDates)
+      // Un solo sello para el recompute (payload derivado) y para
+      // `last_synced_at`: así el render no ve el payload "viejo" por la
+      // diferencia de milisegundos entre ambos writes.
+      const syncStamp = new Date().toISOString()
+      await recomputeTaskSheetDates(task, affectedDates, { syncStamp })
+      await setTaskLastSyncedAt(taskId, syncStamp)
+    } else {
+      await setTaskLastSyncedAt(taskId, new Date().toISOString())
     }
-
-    await setTaskLastSyncedAt(taskId, new Date().toISOString())
     // CAPA 1: corrida completa exitosa — estampar el hash para que el
     // próximo tick con el mismo CSV + mapeo sea un no-op barato. En error
     // no se estampa (el próximo tick reintenta completo).
@@ -2292,18 +2473,277 @@ function buildIntensityFromWindows(
 }
 
 // ---------------------------------------------------------------------------
+// Payload derivado persistido por tarea (Etapa 2: la vista no escanea filas)
+//
+// La vista de planilla necesita stats + gaps + intensidad de TODO el histórico
+// de la tarea; reconstruirlos en cada render cuesta `SELECT * FROM
+// task_sheet_rows WHERE task_id = ?` (106k filas en M6 → 55,65M Rows Read/día).
+// El derivado se persiste por tarea (`task_sheet_derived`) y lo escribe el
+// WRITER (`recomputeTaskSheetDates`), que ya lee solo las fechas afectadas:
+// mergea esas fechas en el payload existente. El render lo lee con 1 fila.
+//
+// PARIDAD: el payload es el MISMO derivado que el cache in-process de 30s
+// (`SheetDerivedCacheEntry`); todas las piezas son por (miembro, fecha), así
+// que reemplazar las fechas afectadas y conservar el resto da exactamente lo
+// mismo que recalcular todo (tests de paridad + verificación sobre copia de
+// prod).
+// ---------------------------------------------------------------------------
+
+/** Fragmentos por (miembro, fecha) del derivado. */
+export type SheetDerivedFragments = {
+  /** Stats de las fechas involucradas (todas las columnas, todos los miembros). */
+  stats: TaskDayStat[]
+  gapDetails: Array<{ memberId: string; date: string; gaps: TaskGapDetail[] }>
+  intensity: Array<{ memberId: string; date: string; value: number }>
+}
+
+/**
+ * Payload persistido: el derivado en JSON plano (mismo contenido que
+ * `SheetDerivedCacheEntry`, serializable). `gapThresholdSeconds` viaja porque
+ * `gapDetails` depende del umbral de la tarea: si cambió, el payload no sirve.
+ */
+export type SheetDerivedPayload = {
+  version: 1
+  gapThresholdSeconds: number
+  /**
+   * Miembros linkeados a la planilla cuando se calculó: `stats` viene de
+   * `listStatsAllTime(taskId, links)`, así que si el roster de la tarea cambió
+   * el payload ya no representa lo mismo (un member deslinkeado desaparece del
+   * view). El render compara este set con los links actuales.
+   */
+  memberIds: string[]
+  stats: TaskDayStat[]
+  gapDetails: Array<{ memberId: string; date: string; gaps: TaskGapDetail[] }>
+  intensity: Array<{ memberId: string; date: string; value: number }>
+}
+
+/**
+ * Comparador de stats con el MISMO orden que `listStatsAllTime`
+ * (`ORDER BY date, member_id, result` sobre TEXT = collation BINARY = orden de
+ * code units, igual que `<`/`>` en JS para estos valores ASCII).
+ */
+function compareStats(a: TaskDayStat, b: TaskDayStat): number {
+  if (a.date !== b.date) return a.date < b.date ? -1 : 1
+  if (a.memberId !== b.memberId) return a.memberId < b.memberId ? -1 : 1
+  if (a.result !== b.result) return a.result < b.result ? -1 : 1
+  return 0
+}
+
+/**
+ * Calcula los fragmentos derivados a partir de filas + stats YA cargados (los
+ * que el caller tenga en la mano: todas las filas en el render, solo las
+ * fechas afectadas en el writer). `gapDetails` se capa a 5 por (miembro,
+ * fecha) igual que `buildGapDetails`; `intensity` solo para días done con
+ * gaps/cobertura, igual que `buildIntensityFromWindows`.
+ *
+ * `coverageByMemberDate` (opcional, solo el writer lo pasa): los tramos que
+ * pisan trabajo en otra tarea/iniciativa quedan LISTADOS con `coveredBy` (la UI
+ * los rotula "Cambio de iniciativa") — los números ya los excluye el persistido
+ * (`totalGapSeconds`/`gapCount`), que es lo que consumen las superficies.
+ */
+export function buildSheetDerivedFragments(
+  rows: TaskSheetRow[],
+  stats: TaskDayStat[],
+  gapThresholdSeconds: number,
+  busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
+  coverageByMemberDate?: ReadonlyMap<string, ReadonlyArray<ExternalWorkInterval>>,
+): SheetDerivedFragments {
+  const gapDetailsFlat: SheetDerivedFragments["gapDetails"] = []
+  for (const [memberId, byDate] of buildGapDetails(rows, gapThresholdSeconds, busyByMemberDate)) {
+    for (const [date, gaps] of byDate) {
+      const coverage = coverageByMemberDate?.get(`${memberId}|${date}`)
+      if (!coverage || coverage.length === 0) {
+        gapDetailsFlat.push({ memberId, date, gaps })
+        continue
+      }
+      gapDetailsFlat.push({ memberId, date, gaps: markCoveredGaps(gaps, coverage).gaps })
+    }
+  }
+  const intensityFlat: SheetDerivedFragments["intensity"] = []
+  for (const [memberId, byDate] of buildIntensityFromWindows(buildTaskWindows(rows), stats)) {
+    for (const [date, value] of byDate) intensityFlat.push({ memberId, date, value })
+  }
+  return { stats: [...stats], gapDetails: gapDetailsFlat, intensity: intensityFlat }
+}
+
+/**
+ * Mergea fragmentos (fechas afectadas) en un payload existente: reemplaza las
+ * entradas de esas fechas y conserva el resto. Mismos números que recalcular
+ * todo porque todas las piezas son por (miembro, fecha).
+ */
+export function mergeSheetDerivedPayload(
+  payload: SheetDerivedPayload,
+  fragments: SheetDerivedFragments,
+  affectedDates: ReadonlySet<string>,
+  gapThresholdSeconds: number,
+  memberIds: string[],
+): SheetDerivedPayload {
+  const keepDate = (date: string): boolean => !affectedDates.has(date)
+  const stats = [...payload.stats.filter((stat) => keepDate(stat.date)), ...fragments.stats].sort(compareStats)
+  const gapDetails = [
+    ...payload.gapDetails.filter((entry) => keepDate(entry.date)),
+    ...fragments.gapDetails,
+  ]
+  const intensity = [
+    ...payload.intensity.filter((entry) => keepDate(entry.date)),
+    ...fragments.intensity,
+  ]
+  return { version: 1, gapThresholdSeconds, memberIds, stats, gapDetails, intensity }
+}
+
+/** Payload → entry de cache (mismo shape que el camino viejo). */
+function derivedEntryFromPayload(payload: SheetDerivedPayload): SheetDerivedCacheEntry {
+  const gapDetails = new Map<string, Map<string, TaskGapDetail[]>>()
+  for (const entry of payload.gapDetails) {
+    let byDate = gapDetails.get(entry.memberId)
+    if (!byDate) {
+      byDate = new Map()
+      gapDetails.set(entry.memberId, byDate)
+    }
+    byDate.set(entry.date, entry.gaps)
+  }
+  const intensity = new Map<string, Map<string, number>>()
+  for (const entry of payload.intensity) {
+    let byDate = intensity.get(entry.memberId)
+    if (!byDate) {
+      byDate = new Map()
+      intensity.set(entry.memberId, byDate)
+    }
+    byDate.set(entry.date, entry.value)
+  }
+  return { at: Date.now(), stats: payload.stats, gapDetails, intensity }
+}
+
+/** Entry de cache → payload persistible (para la vía de fallback/poblado). */
+function payloadFromEntry(
+  entry: SheetDerivedCacheEntry,
+  gapThresholdSeconds: number,
+  memberIds: string[],
+): SheetDerivedPayload {
+  const gapDetails: SheetDerivedPayload["gapDetails"] = []
+  for (const [memberId, byDate] of entry.gapDetails) {
+    for (const [date, gaps] of byDate) gapDetails.push({ memberId, date, gaps })
+  }
+  const intensity: SheetDerivedPayload["intensity"] = []
+  for (const [memberId, byDate] of entry.intensity) {
+    for (const [date, value] of byDate) intensity.push({ memberId, date, value })
+  }
+  return { version: 1, gapThresholdSeconds, memberIds, stats: entry.stats, gapDetails, intensity }
+}
+
+/**
+ * Persiste el payload derivado de una tarea (best-effort: un fallo de escritura
+ * no debe romper el render ni el sync — se reintenta en la próxima pasada).
+ */
+async function persistTaskSheetDerived(
+  taskId: string,
+  payload: SheetDerivedPayload,
+  computedAt: string,
+): Promise<void> {
+  try {
+    await upsertTaskSheetDerived(taskId, JSON.stringify(payload), payload.gapThresholdSeconds, computedAt)
+  } catch {
+    // Derivado: nunca bloquea (peor caso se vuelve a calcular).
+  }
+}
+
+/**
+ * Escribe el payload derivado tras un recompute, mergeando SOLO las fechas
+ * afectadas. Si la tarea todavía no tiene payload, NO se crea uno parcial (el
+ * render lo puebla completo la primera vez): un payload incompleto daría
+ * números falsos y el render lo creería fresco.
+ *
+ * `syncStamp` es el sello ISO que el caller estampa en `tasks.last_synced_at`:
+ * el payload queda con el MISMO sello, así el render no lo ve viejo por
+ * segundos de diferencia entre el recompute y el sellado del sync.
+ */
+export async function refreshTaskSheetDerivedPayload(
+  task: Task,
+  affectedDates: string[],
+  rows: TaskSheetRow[],
+  busyByMemberDate: ReadonlyMap<string, BusyInterval[]>,
+  syncStamp: string,
+  coverageByMemberDate?: ReadonlyMap<string, ReadonlyArray<ExternalWorkInterval>>,
+): Promise<void> {
+  if (affectedDates.length === 0) return
+  try {
+    const stored = await getTaskSheetDerived(task.id)
+    if (!stored) return
+    const current = parseSheetDerivedPayload(stored.payload)
+    // Payload de otra versión/umbral: el render lo va a recalcular completo.
+    if (!current || current.gapThresholdSeconds !== task.gapThresholdSeconds) return
+    // Roster de la planilla: los stats del payload están scoped a los miembros
+    // linkeados (`listStatsAllTime`). Si el set cambió, mergear dejaría un
+    // payload inconsistente (miembros viejos/nuevos) → que el render lo
+    // reconstruya completo.
+    const links = await listTaskSheetMembers(task.id)
+    const memberIds = [...new Set(links.map((link) => link.memberId))].sort()
+    if (!sameStringSet(memberIds, current.memberIds)) return
+    const linkIds = new Set(memberIds)
+    const stats = (await listStatsByDates(task.id, affectedDates)).filter((stat) => linkIds.has(stat.memberId))
+    const fragments = buildSheetDerivedFragments(
+      rows,
+      stats,
+      task.gapThresholdSeconds,
+      busyByMemberDate,
+      coverageByMemberDate,
+    )
+    const merged = mergeSheetDerivedPayload(
+      current,
+      fragments,
+      new Set(affectedDates),
+      task.gapThresholdSeconds,
+      memberIds,
+    )
+    await persistTaskSheetDerived(task.id, merged, syncStamp)
+  } catch {
+    // Best-effort: el render recalcula si el payload quedó viejo.
+  }
+}
+
+/** Compara dos listas de ids como sets (el payload las guarda ordenadas). */
+function sameStringSet(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  const setB = new Set(b)
+  return a.every((value) => setB.has(value))
+}
+
+/** Parseo defensivo del payload (versión desconocida o JSON roto → null). */
+export function parseSheetDerivedPayload(raw: string): SheetDerivedPayload | null {
+  try {
+    const parsed = JSON.parse(raw) as Partial<SheetDerivedPayload> | null
+    if (!parsed || parsed.version !== 1) return null
+    if (typeof parsed.gapThresholdSeconds !== "number") return null
+    if (!Array.isArray(parsed.memberIds)) return null
+    if (!Array.isArray(parsed.stats) || !Array.isArray(parsed.gapDetails) || !Array.isArray(parsed.intensity)) return null
+    return {
+      version: 1,
+      gapThresholdSeconds: parsed.gapThresholdSeconds,
+      memberIds: parsed.memberIds as string[],
+      stats: parsed.stats as TaskDayStat[],
+      gapDetails: parsed.gapDetails as SheetDerivedPayload["gapDetails"],
+      intensity: parsed.intensity as SheetDerivedPayload["intensity"],
+    }
+  } catch {
+    return null
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Cache TTL de insumos pesados por tarea (solo proceso del server web)
 // ---------------------------------------------------------------------------
 
 /**
  * La vista de planilla escanea TODAS las filas de la tarea (histórico) y
- * recalcula gaps + busy index + ventanas en CADA request: con planillas
- * grandes, cada click de pill/célula volvía a pagar segundos de query + CPU.
- * El cache guarda los insumos derivados (stats crudos, gapDetails, intensidad)
- * por tarea con TTL corto; el sync (in-process: botón manual + cron route)
- * lo invalida explícitamente. El sync del worker corre en OTRO proceso — sus
- * cambios se ven dentro del TTL (30 s de staleness acotado, aceptable en una
- * vista de monitoreo).
+ * recalcula gaps + busy index + ventanas. Dos capas lo evitan:
+ * 1. PAYLOAD PERSISTIDO por tarea (`task_sheet_derived`): lo escribe el writer
+ *    con las fechas que cambiaron; el render lo lee con 1 fila. Si falta, está
+ *    viejo (sello del sync posterior), cambió el umbral, o el JSON no parsea →
+ *    se recalcula como siempre y se persiste (peor caso = comportamiento
+ *    previo, nunca peor).
+ * 2. Cache in-process de 30s (`sheetDerivedCache`): evita repetir incluso esa
+ *    lectura dentro del mismo proceso. La invalidación explícita
+ *    (`invalidateTaskSheetDerivedCache`) sigue igual tras mutaciones.
  */
 const SHEET_DERIVED_CACHE_TTL_MS = 30_000
 
@@ -2321,9 +2761,44 @@ export function invalidateTaskSheetDerivedCache(taskId: string): void {
   sheetDerivedCache.delete(taskId)
 }
 
-async function getSheetDerivedCached(taskId: string, gapThresholdSeconds: number): Promise<SheetDerivedCacheEntry> {
+/**
+ * Derivado de una tarea: primero el cache in-process, después el payload
+ * persistido (si es fresco) y, si no, el cálculo completo desde las filas
+ * (que además puebla el payload para los próximos renders).
+ *
+ * Frescura: `computed_at` (sello del sync que escribió el payload) debe ser
+ * >= `task.lastSyncedAt`, el umbral no pudo cambiar y el roster linkeado debe
+ * ser el mismo set (los stats del payload están scoped a los links). Cualquier
+ * duda ⇒ recálculo completo (peor caso = comportamiento previo).
+ *
+ * `linkedMemberIds` viene del caller (ya leyó los links de la tarea): evita una
+ * query extra para validar el set.
+ */
+async function getSheetDerivedCached(
+  taskId: string,
+  gapThresholdSeconds: number,
+  lastSyncedAt: string | null | undefined,
+  linkedMemberIds: readonly string[],
+): Promise<SheetDerivedCacheEntry> {
   const cached = sheetDerivedCache.get(taskId)
   if (cached && Date.now() - cached.at < SHEET_DERIVED_CACHE_TTL_MS) return cached
+
+  const memberIds = [...new Set(linkedMemberIds)].sort()
+  const stored = await getTaskSheetDerived(taskId)
+  if (stored) {
+    const payload = parseSheetDerivedPayload(stored.payload)
+    const fresh =
+      payload !== null &&
+      payload.gapThresholdSeconds === gapThresholdSeconds &&
+      stored.gap_threshold_seconds === gapThresholdSeconds &&
+      sameStringSet(memberIds, payload.memberIds) &&
+      (!lastSyncedAt || stored.computed_at >= lastSyncedAt)
+    if (fresh && payload) {
+      const entry = derivedEntryFromPayload(payload)
+      sheetDerivedCache.set(taskId, entry)
+      return entry
+    }
+  }
 
   const [links, allRows] = await Promise.all([listTaskSheetMembers(taskId), listAllSheetRows(taskId)])
   const [stats, busyByMemberDate] = await Promise.all([
@@ -2337,6 +2812,13 @@ async function getSheetDerivedCached(taskId: string, gapThresholdSeconds: number
     intensity: buildIntensityFromWindows(buildTaskWindows(allRows), stats),
   }
   sheetDerivedCache.set(taskId, entry)
+  // Poblar/refrescar el payload con el sello actual (el render no conoce el
+  // sello del sync: se usa "ahora", que es >= lastSyncedAt leído).
+  await persistTaskSheetDerived(
+    taskId,
+    payloadFromEntry(entry, gapThresholdSeconds, memberIds),
+    new Date().toISOString(),
+  )
   return entry
 }
 
@@ -2404,7 +2886,12 @@ export async function getTaskSheetView(
   // (escaneo de todas las filas + gaps + busy index + intensidad) vienen del
   // cache TTL; por request solo se reconstruyen los maps livianos.
   if (options?.unscoped && !celula) {
-    const derived = await getSheetDerivedCached(taskId, task.gapThresholdSeconds)
+    const derived = await getSheetDerivedCached(
+      taskId,
+      task.gapThresholdSeconds,
+      task.lastSyncedAt,
+      links.map((link) => link.memberId),
+    )
     const elapsed = new Map<string, Map<string, DayElapsed>>()
     const gaps = new Map<string, Map<string, TaskDayStat>>()
     for (const stat of derived.stats) {

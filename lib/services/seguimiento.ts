@@ -29,6 +29,7 @@ import {
   aggregateMemberDeliveries,
   buildDayTimeline,
   intervalsOverlapMs,
+  isIdleSpan,
   parseSheetTimestampMs,
   rankMembers,
   toInterval,
@@ -303,45 +304,21 @@ async function getPeopleBasicMap(
 }
 
 /**
- * Cobertura externa del día por persona (2026-09-16): las entregas de la MISMA
- * persona+fecha en OTROS schemas (otra iniciativa) — para que la timeline
- * per-iniciativa no pinte rojo un hueco en el que la persona estaba
- * trabajando en otro lado.
- *
- * Costo: UNA query (`listDeliveriesByDate`, todas las iniciativas del día, que
- * ya trae `initiative_name` por el JOIN del repo) + los matches de los
- * usernames que no vinieran ya resueltos (`preloadRpcMatches` bulk; 0 queries
- * si `knownMatches` cubre a todos). Sin `schemaId` no hay "otra iniciativa"
- * (la vista ya trae todas) → no se consulta nada.
- *
- * Identidad por persona (misma vía que el resto del reporte): rpc_username →
- * personId vía `preloadRpcMatches`. Solo se devuelven las personas pedidas
- * (`personIds`) para no cargar intervalos de gente fuera del roster.
+ * Entregas externas YA cargadas → intervalos por persona (nombre incluido).
+ * Núcleo único de la cobertura externa (misma regla para el día y el rango):
+ * descarta el schema propio, resuelve identidad por username (mapa de matches
+ * ya calculado) y filtra a las personas pedidas (`personIds`).
  */
-async function loadExternalWorkByPerson(
-  artDate: string,
-  schemaId: string | null,
+function externalWorkFromDeliveries(
+  deliveries: InitiativeDeliveryRow[],
   personIds: ReadonlySet<string>,
-  knownMatches?: Map<string, RpcMatch>,
-): Promise<Map<string, ExternalWorkInterval[]>> {
+  matches: ReadonlyMap<string, RpcMatch>,
+): Map<string, ExternalWorkInterval[]> {
   const out = new Map<string, ExternalWorkInterval[]>()
-  if (!schemaId || personIds.size === 0) return out
-
-  const dayDeliveries = await listDeliveriesByDate(artDate)
-  const external = dayDeliveries.filter((d) => d.schema_id !== schemaId)
-  if (external.length === 0) return out
-
-  const byUsername = groupBy(external, (d) => d.rpc_username.trim().toLowerCase())
-  const missing = [...byUsername.entries()].filter(([username]) => !knownMatches?.has(username))
-  const extraMatches =
-    missing.length > 0
-      ? await preloadRpcMatches(
-          missing.map(([, rows]) => ({ rpcUsername: rows[0].rpc_username, rpcFullName: rows[0].rpc_full_name })),
-        )
-      : new Map<string, RpcMatch>()
-
+  if (deliveries.length === 0 || personIds.size === 0) return out
+  const byUsername = groupBy(deliveries, (d) => d.rpc_username.trim().toLowerCase())
   for (const [username, rows] of byUsername) {
-    const match = knownMatches?.get(username) ?? extraMatches.get(username)
+    const match = matches.get(username)
     if (!match || match.status !== "matched" || !personIds.has(match.personId)) continue
     const intervals = out.get(match.personId) ?? []
     // Sin dedupe: el chequeo es de solape (una copia repetida no cambia nada).
@@ -355,6 +332,123 @@ async function loadExternalWorkByPerson(
       })
     }
     if (intervals.length > 0) out.set(match.personId, intervals)
+  }
+  return out
+}
+
+/**
+ * Matches para los usernames que no vinieran ya resueltos: UNA pasada bulk
+ * (`preloadRpcMatches`) por los faltantes, sin N+1 ni repeticiones.
+ */
+async function matchesForUsernames(
+  rows: InitiativeDeliveryRow[],
+  knownMatches?: Map<string, RpcMatch>,
+): Promise<Map<string, RpcMatch>> {
+  const byUsername = groupBy(rows, (d) => d.rpc_username.trim().toLowerCase())
+  const missing = [...byUsername.entries()].filter(([username]) => !knownMatches?.has(username))
+  if (missing.length === 0) return knownMatches ?? new Map()
+  const extra = await preloadRpcMatches(
+    missing.map(([, rowsOfUser]) => ({
+      rpcUsername: rowsOfUser[0].rpc_username,
+      rpcFullName: rowsOfUser[0].rpc_full_name,
+    })),
+  )
+  if (!knownMatches) return extra
+  for (const [username, match] of extra) if (!knownMatches.has(username)) knownMatches.set(username, match)
+  return knownMatches
+}
+
+/**
+ * Cobertura externa de UN día por persona (2026-09-16): las entregas de la
+ * MISMA persona+fecha en OTROS schemas — para que la timeline per-iniciativa
+ * no pinte rojo un hueco en el que la persona estaba trabajando en otro lado.
+ *
+ * Costo: UNA query (`listDeliveriesByDate`, todas las iniciativas del día, que
+ * ya trae `initiative_name` por el JOIN del repo) + los matches de los
+ * usernames que no vinieran ya resueltos (`preloadRpcMatches` bulk; 0 queries
+ * si `knownMatches` cubre a todos). Sin `schemaId` no hay "otra iniciativa"
+ * (la vista ya trae todas) → no se consulta nada.
+ */
+async function loadExternalWorkByPerson(
+  artDate: string,
+  schemaId: string | null,
+  personIds: ReadonlySet<string>,
+  knownMatches?: Map<string, RpcMatch>,
+): Promise<Map<string, ExternalWorkInterval[]>> {
+  if (!schemaId || personIds.size === 0) return new Map()
+  const dayDeliveries = await listDeliveriesByDate(artDate)
+  const external = dayDeliveries.filter((d) => d.schema_id !== schemaId)
+  if (external.length === 0) return new Map()
+  const matches = await matchesForUsernames(external, knownMatches)
+  return externalWorkFromDeliveries(external, personIds, matches)
+}
+
+/**
+ * Cobertura externa de TODO un rango, por (fecha → persona): UNA sola query
+ * (`listDeliveriesByRange`) + UNA pasada de matches para el rango entero — en
+ * lugar de una query por día con movimiento. Mismo resultado que la versión
+ * por día (mismo núcleo `externalWorkFromDeliveries`).
+ */
+async function loadExternalWorkByPersonByDate(
+  desde: string,
+  hasta: string,
+  schemaId: string | null,
+  personIds: ReadonlySet<string>,
+  knownMatches?: Map<string, RpcMatch>,
+): Promise<Map<string, Map<string, ExternalWorkInterval[]>>> {
+  const out = new Map<string, Map<string, ExternalWorkInterval[]>>()
+  if (!schemaId || personIds.size === 0) return out
+  const rangeDeliveries = await listDeliveriesByRange(desde, hasta)
+  const external = rangeDeliveries.filter((d) => d.schema_id !== schemaId)
+  if (external.length === 0) return out
+  const matches = await matchesForUsernames(external, knownMatches)
+  for (const [date, rows] of groupBy(external, (d) => d.art_date)) {
+    const byPerson = externalWorkFromDeliveries(rows, personIds, matches)
+    if (byPerson.size > 0) out.set(date, byPerson)
+  }
+  return out
+}
+
+/**
+ * Trabajo de plataforma (Supabase) por persona y fecha, para las fechas dadas:
+ * lo usa el writer de planilla para aplicar la cobertura cross-source hacia
+ * adelante (un hueco de planilla con trabajo en otra iniciativa no es bache).
+ *
+ * Los IDLE-SPANS (bloques largos sin heartbeat que se comen el almuerzo) se
+ * excluyen de la cobertura con la MISMA regla del overview de baches
+ * (`isIdleSpan`): "inactividad probada no cubre" — si no, un bloque fantasma
+ * de 4 h taparía huecos reales de planilla y el front (que sí los excluye)
+ * mostraría un bache donde el stat dice cero.
+ *
+ * Costo: UNA query por fecha (`listDeliveriesByDate`, todas las iniciativas,
+ * con `initiative_name` por el JOIN) + UNA sola pasada de matches para todos
+ * los usernames de todas las fechas (no por fecha).
+ */
+export async function loadSupabaseWorkByPersonByDates(
+  dates: readonly string[],
+  personIds: ReadonlySet<string>,
+): Promise<Map<string, Map<string, ExternalWorkInterval[]>>> {
+  const out = new Map<string, Map<string, ExternalWorkInterval[]>>()
+  if (dates.length === 0 || personIds.size === 0) return out
+  const byDate = new Map<string, InitiativeDeliveryRow[]>()
+  for (const date of [...new Set(dates)]) {
+    const rows = await listDeliveriesByDate(date)
+    if (rows.length > 0) byDate.set(date, rows)
+  }
+  if (byDate.size === 0) return out
+  const matches = await matchesForUsernames([...byDate.values()].flat(), undefined)
+  for (const [date, rows] of byDate) {
+    const byPerson = externalWorkFromDeliveries(rows, personIds, matches)
+    if (byPerson.size === 0) continue
+    const filtered = new Map<string, ExternalWorkInterval[]>()
+    for (const [personId, intervals] of byPerson) {
+      // `all` = la jornada completa de esa persona en ese día (todas las
+      // iniciativas): el chequeo de interioridad de `isIdleSpan` mira el resto
+      // de los heartbeats del día, igual que el overview.
+      const kept = intervals.filter((interval) => !isIdleSpan(interval, intervals))
+      if (kept.length > 0) filtered.set(personId, kept)
+    }
+    if (filtered.size > 0) out.set(date, filtered)
   }
   return out
 }
@@ -380,6 +474,12 @@ export async function buildDailyReport(
    * reutiliza para no pagar el doble preloadRpcMatches: 3 queries IN).
    */
   preloadedMatches?: Map<string, RpcMatch>,
+  /**
+   * Cobertura externa YA cargada del día (persona → intervalos). El reporte de
+   * rango la preloada UNA vez para todo el rango y pasa el slice del día; si
+   * viene `undefined` se carga con 1 query (`loadExternalWorkByPerson`).
+   */
+  preloadedExternalWork?: ReadonlyMap<string, ExternalWorkInterval[]>,
 ): Promise<SupervisorDailyReport> {
   const rosterByPerson = new Map<string, ReportMemberInput>()
   for (const member of members) {
@@ -461,11 +561,13 @@ export async function buildDailyReport(
     }
   }
 
-  // Cobertura externa del día (UNA query, ver helper): trabajo de las personas
-  // del roster en OTRAS iniciativas — solo cuando la vista está scoped a un
-  // schema (con "Todas" la timeline ya incluye todas las iniciativas).
+  // Cobertura externa del día (1 query, ver helper — o el slice preloadado por
+  // el reporte de rango): trabajo de las personas del roster en OTRAS
+  // iniciativas. Solo con la vista scoped a un schema (con "Todas" la timeline
+  // ya incluye todas las iniciativas).
   const rosterPersonIds = new Set(members.map((member) => member.personId).filter((id): id is string => !!id))
-  const externalByPerson = await loadExternalWorkByPerson(artDate, schemaId, rosterPersonIds, matches)
+  const externalByPerson =
+    preloadedExternalWork ?? (await loadExternalWorkByPerson(artDate, schemaId, rosterPersonIds, matches))
 
   for (const member of members) {
     const rows = member.personId ? (matchedByPerson.get(member.personId) ?? []) : []
@@ -749,15 +851,17 @@ async function buildRangeReport(
   })
   manualLinks.sort((a, b) => a.rpcUsername.localeCompare(b.rpcUsername))
 
+  // Cobertura externa del rango: UNA query para todo el rango (antes: 1 por día
+  // con movimiento). El slice del día se pasa al núcleo, que así no consulta.
+  const rangePersonIds = new Set(members.map((member) => member.personId).filter((id): id is string => !!id))
+  const externalByDate = await loadExternalWorkByPersonByDate(desde, hasta, schemaId, rangePersonIds, matches)
+
   // Un reporte diario por día CON movimiento (reutiliza el núcleo: KPIs,
   // ranking, timelines y buckets por día, sin modelo mergeado nuevo).
   const days: SupervisorDailyReport[] = []
   for (const date of eachDateInRange(desde, hasta)) {
     const dayRows = byDate.get(date) ?? []
     if (dayRows.length === 0) continue
-    // NOTA de costo (cobertura externa 2026-09-16): el núcleo agrega UNA query
-    // por día (`listDeliveriesByDate`) cuando hay schemaId — mismo orden que la
-    // query de justificados que ya hace por día, nunca por miembro.
     days.push(
       await buildDailyReport(
         members,
@@ -766,6 +870,7 @@ async function buildRangeReport(
         date,
         schemaId,
         matches,
+        externalByDate.get(date) ?? new Map(),
       ),
     )
   }

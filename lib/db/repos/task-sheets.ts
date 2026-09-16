@@ -566,6 +566,62 @@ export async function listStatsAllTime(taskId: string, memberIds: string[]): Pro
   return rows.map(toStat)
 }
 
+/**
+ * Stats de UNA tarea en FECHAS exactas (todas las columnas, todos los
+ * miembros): lo usa el writer del payload derivado para mergear solo las
+ * fechas afectadas con el MISMO orden que `listStatsAllTime`
+ * (date, member_id, result) — mismo shape y mismo orden, así el merge es
+ * idéntico a releer todo.
+ */
+export async function listStatsByDates(taskId: string, dates: string[]): Promise<TaskDayStat[]> {
+  if (dates.length === 0) return []
+  const placeholders = dates.map(() => "?").join(",")
+  const rows = await query<TaskDayStatRow>(
+    `SELECT * FROM task_daily_stats
+     WHERE task_id = ? AND date IN (${placeholders})
+     ORDER BY date ASC, member_id ASC, result ASC`,
+    [taskId, ...dates],
+  )
+  return rows.map(toStat)
+}
+
+// ---------------------------------------------------------------------------
+// Payload derivado de planilla (Etapa 2: la vista no escanea task_sheet_rows)
+// ---------------------------------------------------------------------------
+
+export type TaskSheetDerivedRow = {
+  task_id: string
+  payload: string
+  gap_threshold_seconds: number
+  computed_at: string
+}
+
+export async function getTaskSheetDerived(taskId: string): Promise<TaskSheetDerivedRow | undefined> {
+  return queryOne<TaskSheetDerivedRow>("SELECT * FROM task_sheet_derived WHERE task_id = ?", [taskId])
+}
+
+/**
+ * Upsert del derivado de UNA tarea. `computedAt` es el sello del sync que lo
+ * escribió (mismo ISO que `tasks.last_synced_at`): el render lo compara para
+ * decidir si el payload sirve.
+ */
+export async function upsertTaskSheetDerived(
+  taskId: string,
+  payload: string,
+  gapThresholdSeconds: number,
+  computedAt: string,
+): Promise<void> {
+  await mutate(
+    `INSERT INTO task_sheet_derived (task_id, payload, gap_threshold_seconds, computed_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT (task_id) DO UPDATE SET
+       payload = excluded.payload,
+       gap_threshold_seconds = excluded.gap_threshold_seconds,
+       computed_at = excluded.computed_at`,
+    [taskId, payload, gapThresholdSeconds, computedAt],
+  )
+}
+
 // ---------------------------------------------------------------------------
 // Task goals (objetivos de hoja, por usuario)
 // ---------------------------------------------------------------------------

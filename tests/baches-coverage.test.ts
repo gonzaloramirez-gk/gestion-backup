@@ -592,8 +592,55 @@ describe("render (lista) — días con baches y cambios de iniciativa", () => {
   })
 })
 
-describe("capa 2 — diálogo Supabase coverage-aware + switches visibles", () => {
-  it("diálogo de A: gap cubierto por B → cero ventanas y el switch con el nombre de B", async () => {
+describe("día denso de plataforma (sin baches propios) — la cobertura no se cae", () => {
+  /**
+   * Regresión 2026-09-16 (parity sobre copia de prod): `buildSupabaseBaches`
+   * descartaba las entradas sin baches, así que un día de trabajo DENSO en la
+   * iniciativa (sin baches propios ≥10 min) no aportaba su cobertura y el hueco
+   * de planilla volvía como phantom en el overview (mientras el writer de stats
+   * ya lo había descartado). Acá: Supabase trabajando continuo 09:00→09:45 y un
+   * hueco de planilla 09:05→09:30 en el medio.
+   */
+  it("trabajo continuo en la iniciativa cubre el hueco de planilla (switch, sin phantom)", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    await seedPerson("ana.perez", "Ana Perez", "ana.perez@grupokelsoft.com")
+    const memberId = await seedMember("u-alfa", "Ana Perez")
+    const task = await insertTask("u-alfa", { title: "Planilla Densa" })
+    await insertSheetRows(task.id, [
+      { memberId, date: DATE, result: "done", timestampStart: `${DATE} 09:00:00`, timestampEnd: `${DATE} 09:05:00`, elapsedSeconds: 60, sortOrder: 1 },
+      { memberId, date: DATE, result: "done", timestampStart: `${DATE} 09:30:00`, timestampEnd: `${DATE} 09:40:00`, elapsedSeconds: 60, sortOrder: 2 },
+    ])
+    await upsertInitiative({ schemaId: "s-densa", name: "Legacy" })
+    // Tiling 09:00→09:45 ART (12:00→12:45 UTC) sin huecos: cada entrega de 5'
+    // cierra exactamente donde empieza la siguiente ⇒ cero baches propios.
+    for (let tick = 0; tick < 9; tick += 1) {
+      await upsertDelivery({
+        eventId: 100 + tick,
+        schemaId: "s-densa",
+        taskId: `t${tick}`,
+        rpcUsername: "ana.perez",
+        rpcFullName: "Ana Perez",
+        submittedAt: new Date(Date.UTC(2026, 7, 25, 12, 5 + tick * 5)).toISOString(),
+        durationSeconds: 300,
+      })
+    }
+
+    const groups = await getPmBachesOverview(DATE, DATE)
+    const person = personOf(groups, "ana.perez")
+    assert.equal(person.totalSeconds, 0, "sin baches: el hueco de planilla es un cambio, no inactividad")
+    assert.equal(person.bacheCount, 0)
+    assert.equal(person.switchCount, 1)
+    const planilla = taskOf(person, task.id)
+    assert.equal(planilla.baches.length, 0)
+    assert.deepEqual(planilla.switches, [
+      { date: DATE, from: `${DATE} 09:05:00`, to: `${DATE} 09:30:00`, seconds: 25 * 60, coveredBy: ["Legacy"] },
+    ])
+    // La iniciativa que solo aporta cobertura no se lista como tarea vacía.
+    assert.equal(person.tasks.some((entry) => entry.taskId === "supabase:s-densa"), false)
+  })
+})
+
+describe("capa 2 — diálogo Supabase coverage-aware + switches visibles", () => {  it("diálogo de A: gap cubierto por B → cero ventanas y el switch con el nombre de B", async () => {
     await seedHopping()
     const dialogA = await getBacheWindowsCore("supabase:s-a", "", DATE, DATE, null, "juan.munoz")
     assert.equal(dialogA.ok, true)

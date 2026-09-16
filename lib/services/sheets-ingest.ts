@@ -490,10 +490,12 @@ export async function ingestSheetPush(body: SheetsIngestBody): Promise<SheetsIng
   const { inserted, updated } = await insertSheetRows(task.id, inputs)
   const affectedDates = [...new Set(inputs.map((row) => row.date))].sort()
   const changed = inserted > 0 || updated > 0
+  // Un solo sello para el recompute (payload derivado) y para el sync.
+  const syncStamp = new Date().toISOString()
   if (changed) {
-    await recomputeTaskSheetDates(task, affectedDates)
+    await recomputeTaskSheetDates(task, affectedDates, { syncStamp })
   }
-  await setTaskLastSyncedAt(task.id, new Date().toISOString())
+  await setTaskLastSyncedAt(task.id, syncStamp)
   invalidateTaskSheetDerivedCache(task.id)
   return { insertadas: inserted, fechasRecalculadas: changed ? affectedDates : [], omitidas }
 }

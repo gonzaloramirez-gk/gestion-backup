@@ -649,7 +649,11 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
   // subtotales reutilizan la lógica de planilla sin duplicarla. Si la persona
   // ya tiene baches de planilla, la entrada se reusa; si no, entra solo cuando
   // su célula está en scope (el supervisor nunca ve fuera de su célula).
+  //
+  // Las entradas SIN baches se saltean: existen solo por su `coverage` (ya
+  // volcada arriba al mapa de cobertura) y crearían personas/tareas vacías.
   for (const supa of supabaseBaches) {
+    if (supa.baches.length === 0) continue;
     let acc = persons.get(supa.personKey);
     if (!acc) {
       if (!inScope(supa.celula)) continue;
@@ -1093,7 +1097,12 @@ async function buildSupabaseBaches(
             }
           : null),
       }));
-      if (baches.length === 0) continue;
+      // Entrada SIEMPRE (aunque no tenga baches): su `coverage` es la que cubre
+      // baches de OTRA tarea de la misma persona+fecha (capa 1 cross-source). Un
+      // día de trabajo denso en la iniciativa (sin baches propios) igual tapa el
+      // hueco de planilla: si se descartara acá, ese hueco volvería como phantom
+      // en el overview mientras el writer de stats ya lo había descartado. El
+      // merge ignora las entradas sin baches (no crea personas/tareas vacías).
       out.push({
         personKey: personId,
         displayName,

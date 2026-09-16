@@ -5,6 +5,32 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Etapa 2 de lecturas Turso: payload derivado de planilla (2026-09-16)
+
+**Qué resuelve**: `SELECT * FROM task_sheet_rows WHERE task_id = ?` (`listAllSheetRows`) = 55,65M de 55,9M de Rows Read/día: la vista de planilla reconstruía stats + gaps + intensidad escaneando TODO el histórico en cada render de cada instancia efímera (el cache de 30s solo ayudaba dentro de un mismo proceso). Y el reporte de rango hacía 1 query de cobertura externa por día con movimiento.
+
+**Qué se implementó** (mismos números, mismos colores; verificado contra copia de prod):
+1. **Migración `072_task_sheet_derived.sql`**: tabla `task_sheet_derived (task_id PK, payload, gap_threshold_seconds, computed_at)`. El payload es el MISMO derivado que el cache in-process (`stats` + `gapDetails` + `intensity`, en JSON plano por (miembro, fecha)) más `memberIds` (el roster linkeado con el que se calcularon los stats) y `gapThresholdSeconds`.
+2. **Escritura en el WRITER** (`recomputeTaskSheetDates`): después de `upsertDayStatsBatch`, `refreshTaskSheetDerivedPayload` lee los stats de las fechas afectadas (`listStatsByDates`, 1 query indexada) + las filas ya en memoria + el busy index ya calculado, y **mergea solo esas fechas** en el payload existente (saca las entradas de esas fechas y las reemplaza; el resto queda igual — es equivalente a recalcular todo porque todas las piezas son por (miembro, fecha)). Si la tarea no tiene payload, NO se crea uno parcial (lo puebla el render completo la primera vez); si cambió el umbral o el roster linkeado, tampoco se mergea (el render reconstruye).
+3. **Lectura en el render** (`getSheetDerivedCached`): cache in-process 30s → payload persistido (1 fila por PK) si es fresco → si no, cálculo completo desde las filas (que además puebla el payload). Frescura: `computed_at >= tasks.last_synced_at`, mismo umbral y mismo set de miembros linkeados. Los writers pasan el MISMO sello ISO al recompute y a `setTaskLastSyncedAt` (`opts.syncStamp`), así el payload no queda "viejo" por milisegundos.
+4. **Fallback**: payload ausente, JSON roto, versión desconocida → recálculo completo como antes (peor caso = comportamiento previo). `invalidateTaskSheetDerivedCache` sigue igual (in-process).
+5. **Reporte de rango**: la cobertura externa se carga con **UNA query para todo el rango** (`listDeliveriesByRange` + una pasada de `preloadRpcMatches`), y el slice de cada día se pasa por parámetro a `buildDailyReport` (`preloadedExternalWork`); antes era 1 query por día con movimiento. Mismo resultado (test de equivalencia día por día).
+
+**Verificación de paridad (copia de prod, 143k filas de planilla)**: para M6 (106k filas, 38 fechas, payload 1,4 MB), Tag_Dataset, 1688 y Catalog — derivado del payload == derivado del escaneo (0 diferencias), merge incremental del writer (3 fechas y todas) == recálculo completo (0 diferencias), y payload forzado a viejo ⇒ recalcula (0 diferencias). Tiempo del render en M6: 2.378 ms → 8 ms.
+
+**Tarea 3 — IMPLEMENTADA (2026-09-16, hacia adelante)**: las 2 superficies de PLANILLA sin cobertura cross-task/cross-source (`task-sheet-detail` y cards/KPI "Min. inactivos" del dashboard PM) leían `task_daily_stats`/`gap_windows_json`, que no aplicaban cobertura. Ahora la cobertura se aplica **en el writer** (`recomputeTaskSheetDates`), solo sobre las fechas afectadas:
+
+1. **Cobertura por (miembro, fecha)**: `loadSheetCoverageByMemberDate` junta (a) filas de OTRA tarea de planilla de esos miembros/fechas (`listSheetRowsByMembersAndDate`, 1 query por fecha afectada) y (b) entregas Supabase de esas personas/fechas (`loadSupabaseWorkByPersonByDates`, 1 query por fecha + 1 pasada de matches). La regla de solape es la MISMA del dominio (`externalCoverNames` → `isCoveredByWindows`): overlap estricto de interiores (el borde no cubre), sin prorrateo, nombres deduplicados.
+2. **Orden cobertura → flex**: `markCoveredGaps` separa los tramos cubiertos de los sobrevivientes; `total_gap_seconds`/`max_gap_seconds`/`gap_count` persistidos SOLO suman sobrevivientes y el permitido flexible (`flexAutoSecondsOfDayGaps`) se consume únicamente con sobrevivientes — idéntico al overview. Un tramo cubierto no consume permitido (test dedicado).
+3. **Marcado para la UI**: el payload derivado guarda esos tramos en `gapDetails` con `coveredBy: string[]` (segundos intactos, sin prorrateo). `task-sheet-detail.tsx` los pinta gris neutro (`COVERED_BAR_COLOR`) y la card dice "Cambio de iniciativa · trabajó en X" en lugar de Descanso/Descanso largo (nunca ámbar/rojo); la barra y las cards siguen sincronizadas por `from|to`.
+4. **Idle-spans excluidos**: `loadSupabaseWorkByPersonByDates` descarta los bloques que `isIdleSpan` marca como inactividad probada (≥60 min cubriendo el almuerzo sin heartbeat). Sin esto, un bloque fantasma de 4 h tapaba huecos reales de planilla y el stat decía 0 mientras el front mostraba el bache (encontrado en la parity sobre copia de prod).
+5. **Fix de consistencia en el overview**: `buildSupabaseBaches` descartaba las entradas sin baches propios, así que un día de trabajo DENSO en la iniciativa (sin baches ≥10 min) no aportaba su cobertura y el hueco de planilla volvía como phantom en el overview. Ahora la entrada se emite igual (el merge saltea las entradas sin baches para no crear personas/tareas vacías, y el test pura de `pre-pass` ya documentaba esa intención).
+6. **Alcance hacia adelante**: el writer reescribe solo las fechas que re-sincroniza; el histórico conserva la matemática que ya tenía (no se reescribe). El camino de fallback del render (payload roto/ausente) recalcula desde filas SIN cobertura: hasta el próximo sync de esa fecha, el `gapDetails` puede volver a mostrar el tramo sin marcar (los números persistidos siguen siendo los del writer).
+
+**Verificación de paridad (copia de prod `tracker-prod-copy.db`, 24 pares (tarea, fecha) en 11 fechas)**: los tramos cubiertos del writer (payload persistido) contra los `switches` del overview para la misma (tarea, persona, día) — suma de segundos, cantidad y nombres: **0 mismatches, 18.442 s == 18.442 s**. Tests: `tests/task-sheets-coverage.test.ts` (10: línea base, cross-task, cross-source, idle-span, bloque no-idle, borde, vista/stat, forward-only, flex no consumido) + `tests/baches-coverage.test.ts` (día denso de plataforma).
+
+---
+
 ## Timeline per-iniciativa con cobertura externa (2026-09-16)
 
 **Qué resuelve** (decisión del usuario, reemplaza al "Timelines por iniciativa intactas" de la entrada anterior): en `/seguimiento`, al abrir una iniciativa, el hueco en el que la persona estaba **trabajando en otra iniciativa** se pintaba rojo (descanso/descanso-largo) porque `buildDayTimeline` solo ve las filas de SU schema. Ahora ese tramo se pinta neutro y se marca el cambio de iniciativa.
@@ -26,12 +52,13 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 | Donut/leyenda/stacked de `/seguimiento` | ✅ buckets y totales excluyen los cubiertos |
 | Live "Ahora en mi célula" (`hasRealGap`) | ✅ (n/a hoy: llama sin schemaId; guard defensivo agregado) |
 | Notificaciones de bache Supabase | ✅ n/a: sin schemaId + filtro por cobertura de planilla ya existente |
-| **Detalle de tarea de planilla** (`task-sheet-detail`) | ❌ NO lo muestra (ver Pendientes) |
-| **Dashboard PM (cards/KPI "Min. inactivos")** | ❌ NO lo muestra (totales persistidos por día, ver Pendientes) |
+| **Detalle de tarea de planilla** (`task-sheet-detail`) | ✅ tramo gris + card "Cambio de iniciativa · trabajó en X" (writer + `coveredBy` en el payload) |
+| **Dashboard PM (cards/KPI "Min. inactivos")** | ✅ totales persistidos (`total_gap_seconds`/`gap_count`) ya excluyen los tramos cubiertos |
 
 ### Pendientes conocidos (reportados, no arreglados por costo)
 
-- **`task-sheet-detail` y dashboard PM**: el pipeline de PLANILLA (`buildGapDetails` + `task_daily_stats` persistido) no aplica cobertura cross-task/cross-source — el overview de baches sí. Caso: gap de planilla 09:05→09:30 con trabajo Supabase 09:20–09:30 en otra iniciativa: el overview lo descarta (25 → 0), el detalle de la tarea lo sigue pintando "Descanso". Arreglarlo exige cargar, por render, las filas de OTRAS tareas de esos miembros/fechas (y las entregas Supabase del roster completo) — el detalle escanea el histórico entero de la tarea: desproporcionado para este cambio.
+- **Histórico de planilla**: la cobertura del writer es **hacia adelante** — una fecha que no se re-sincroniza conserva los `total_gap_seconds`/`gap_count` que ya tenía (no se reescribe pasado). El overview, que recalcula siempre, puede mostrar menos baches que el stat de un día viejo.
+- **Diálogo de justificación con path planilla** (`getBacheWindowsCore`): recomputa crudo a propósito (no lee cobertura cross-task) — es el flujo de justificar baches, no un agregado de totales.
 
 ---
 

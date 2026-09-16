@@ -63,6 +63,13 @@ export type TaskGapDetail = {
   to: string
   /** Duración del gap en segundos. */
   seconds: number
+  /**
+   * Cambio de iniciativa (2026-09-16, hacia adelante): nombres display de las
+   * OTRAS tareas/iniciativas que cubren este hueco (la persona trabajó ahí, así
+   * que NO es inactividad). Solo lo setea el writer de planilla sobre las
+   * fechas re-sincronizadas; ausente = como siempre (no se inventa).
+   */
+  coveredBy?: string[]
 }
 
 /** Una ventana de trabajo individual (task block con timestamps). */

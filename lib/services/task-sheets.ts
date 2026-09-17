@@ -58,6 +58,7 @@ import {
   listAllActiveDailyGoals,
   listAllSheetRows,
   listSheetRowsByDates,
+  listSheetRowsByMemberAndDates,
   listSheetRowsByMembers,
   listSheetRowsByMembersAndDate,
   listSheetRowsByMembersAndDates,
@@ -3188,6 +3189,36 @@ export function parseSheetDerivedPayload(raw: string): SheetDerivedPayload | nul
  */
 const SHEET_DERIVED_CACHE_TTL_MS = 300_000
 
+/**
+ * Ventana de frescura del derivado persistido (60s): durante una tormenta de
+ * pushes (M6/1688/Shipping, varios por tick de 5 min) cada push — incluso los
+ * no-op sin filas nuevas — estampa `tasks.last_synced_at` y invalida el cache
+ * in-process, así que el chequeo `computed_at >= lastSyncedAt` falla en CADA
+ * page load y el render cae al recálculo completo (scan de filas + busy index
+ * + cobertura + heal + upserts), que a su vez escribe. El gate de abajo
+ * cortocircuita ese ciclo: si el payload se computó hace menos de 60s se sirve
+ * directo, sin S1 ni heal ni fallback.
+ *
+ * INVARIANTE que lo hace seguro: los writers (`recomputeTaskSheetDates`, vía
+ * push o sync) recalculan las fechas afectadas ANTES de persistir el payload,
+ * así que un payload reciente ya contiene los últimos writes — el gate solo
+ * saltea la verificación/saneado EXTRA, nunca los datos. Umbral y roster se
+ * siguen validando; cualquier duda ⇒ camino exacto de siempre.
+ */
+const SHEET_DERIVED_FRESH_WINDOW_SECONDS = 60
+
+/**
+ * `true` si el sello `computed_at` del derivado es de hace menos de
+ * `SHEET_DERIVED_FRESH_WINDOW_SECONDS` (reloj de pared). Sellos inválidos o
+ * futuros ⇒ `false` (camino exacto de siempre).
+ */
+function isSheetDerivedFreshByWallClock(computedAt: string): boolean {
+  const computedMs = Date.parse(computedAt)
+  if (!Number.isFinite(computedMs)) return false
+  const ageMs = Date.now() - computedMs
+  return ageMs >= 0 && ageMs <= SHEET_DERIVED_FRESH_WINDOW_SECONDS * 1000
+}
+
 type SheetDerivedCacheEntry = {
   at: number
   stats: TaskDayStat[]
@@ -3237,6 +3268,23 @@ async function getSheetDerivedCached(
   }
   if (stored) {
     const payload = parseSheetDerivedPayload(stored.payload)
+    // Gate push-storm: payload reciente (ver `SHEET_DERIVED_FRESH_WINDOW_SECONDS`)
+    // ⇒ servir directo, sin S1 ni heal ni fallback. El umbral y el roster se
+    // siguen exigiendo; solo se saltea la verificación EXTRA (el sello
+    // `computed_at >= lastSyncedAt` no aplica acá a propósito: los pushes no-op
+    // estampan `last_synced_at` sin cambiar datos, y el payload reciente ya los
+    // contiene por el invariante del writer).
+    if (
+      payload !== null &&
+      payload.gapThresholdSeconds === gapThresholdSeconds &&
+      stored.gap_threshold_seconds === gapThresholdSeconds &&
+      sameStringSet(memberIds, payload.memberIds) &&
+      isSheetDerivedFreshByWallClock(stored.computed_at)
+    ) {
+      const gated = derivedEntryFromPayload(payload)
+      sheetDerivedCache.set(taskId, gated)
+      return gated
+    }
     const fresh =
       payload !== null &&
       payload.gapThresholdSeconds === gapThresholdSeconds &&
@@ -3530,7 +3578,24 @@ export async function getTaskSheetView(
   applyFlexToGapDetails(rawDetails)
   let scopedStats = stats
   const scopedStale = findStaleGapDetailDates(rawDetails, stats, new Set(scopedMemberIds))
-  if (scopedStale.length > 0 && (await healStaleGapDetailDates(taskId, scopedStale))) {
+  // Gate push-storm (misma ventana que el fast path): con el derivado recién
+  // computado el heal en lectura solo re-escribiría lo que el writer ya dejó
+  // fresco — se saltea (best-effort: ante cualquier duda se sanea igual que
+  // siempre). Solo se exige el umbral vigente, no el roster (esta rama puede
+  // ser un subconjunto visible de los links).
+  let scopedDerivedFresh = false
+  if (scopedStale.length > 0) {
+    try {
+      const scopedStored = await getTaskSheetDerived(taskId)
+      scopedDerivedFresh =
+        !!scopedStored &&
+        scopedStored.gap_threshold_seconds === task.gapThresholdSeconds &&
+        isSheetDerivedFreshByWallClock(scopedStored.computed_at)
+    } catch {
+      scopedDerivedFresh = false
+    }
+  }
+  if (scopedStale.length > 0 && !scopedDerivedFresh && (await healStaleGapDetailDates(taskId, scopedStale))) {
     scopedStats = scopedDates
       ? await listStatsByDates(taskId, scopedDates).then((all) => {
           const visible = new Set(scopedMemberIds)
@@ -3586,7 +3651,10 @@ export async function getTaskSheetView(
  * Ventanas de trabajo de UN miembro en fechas concretas, para la timeline
  * del detalle expandido (bajo demanda: el payload principal ya no embarca
  * todas las ventanas del histórico). Fechas pequeñas (≤ un mes de días con
- * cobertura), una query indexada por (task_id, date).
+ * cobertura), una query indexada por (task_id, date) Y miembro
+ * (`listSheetRowsByMemberAndDates`: mismo WHERE+ORDER que
+ * `listSheetRowsByDates` más `AND member_id = ?`, así el resultado para el
+ * miembro es idéntico al filtro en memoria sin leer el día entero).
  */
 export async function getTaskWindowsForDates(
   taskId: string,
@@ -3594,8 +3662,8 @@ export async function getTaskWindowsForDates(
   dates: string[],
 ): Promise<Map<string, TaskWindow[]>> {
   if (dates.length === 0) return new Map()
-  const rows = await listSheetRowsByDates(taskId, dates)
-  const windowsByMemberDate = buildTaskWindows(rows.filter((row) => row.memberId === memberId))
+  const rows = await listSheetRowsByMemberAndDates(taskId, memberId, dates)
+  const windowsByMemberDate = buildTaskWindows(rows)
   return windowsByMemberDate.get(memberId) ?? new Map()
 }
 

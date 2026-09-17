@@ -371,6 +371,31 @@ export async function listSheetRowsByDates(taskId: string, dates: string[]): Pro
 }
 
 /**
+ * Filas de UN miembro en UNA LISTA de fechas exactas (timeline bajo demanda:
+ * `getTaskWindowsForDates` pedía el día entero y filtraba en memoria — en días
+ * grandes ~10k filas para quedarse con las de un miembro). Mismo WHERE+ORDER
+ * que `listSheetRowsByDates` más `AND member_id = ?` (mismas filas para ese
+ * miembro, mismo orden): reemplaza a
+ * `listSheetRowsByDates(taskId, dates).filter(memberId)` sin cambiar el
+ * resultado. Usa el mismo `INDEXED BY idx_sheet_rows_task_date`
+ * (task_id, date, member_id, sort_order). Sin fechas → [].
+ */
+export async function listSheetRowsByMemberAndDates(
+  taskId: string,
+  memberId: string,
+  dates: string[],
+): Promise<TaskSheetRow[]> {
+  if (dates.length === 0) return []
+  const placeholders = dates.map(() => "?").join(",")
+  const rows = await query<TaskSheetRowRow>(
+    `SELECT * FROM task_sheet_rows INDEXED BY idx_sheet_rows_task_date
+     WHERE task_id = ? AND date IN (${placeholders}) AND member_id = ? ORDER BY member_id ASC, date ASC, sort_order ASC`,
+    [taskId, ...dates, memberId],
+  )
+  return rows.map(toSheetRow)
+}
+
+/**
  * Filas de planilla de UNA tarea limitadas a CIERTOS miembros (vista scoped:
  * el supervisor solo ve su gente y no hay por qué leer las filas de los demás
  * — auditoría de reads 2026-09-16). Mismo WHERE que `listAllSheetRows` más el

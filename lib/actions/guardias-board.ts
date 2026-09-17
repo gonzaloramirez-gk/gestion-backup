@@ -10,7 +10,7 @@
  */
 import { after } from "next/server"
 
-import { listUsersByRole } from "@/lib/db/repos/users"
+import { listGuardiasPreloadedUsers } from "@/lib/db/repos/users"
 import { normalizePersonName } from "@/lib/domain/person"
 import {
   DEFAULT_BOARD_ID,
@@ -21,13 +21,27 @@ import { publishBoardState } from "@/lib/realtime/soketi-publish"
 import {
   applyGuardiasOp,
   coerceBoardPayload,
+  isPlaceOccupied,
   parseBoardOp,
   type BoardPayload,
 } from "./guardias-board-core"
 import { requireGuardiasUser } from "./guardias-auth"
 
 export type GuardiasBoardResult =
-  | { ok: true; revision: number; payload: BoardPayload }
+  | {
+      ok: true
+      revision: number
+      payload: BoardPayload
+      /**
+       * Additive: la op fue recibida pero no se aplicó como se esperaba. El
+       * tablero YA se actualizó de forma autoritativa (por eso sigue `ok: true`),
+       * pero el actor merece feedback específico en vez de ver su ficha
+       * revertirse en silencio.
+       *  - `"occupied"`: la celda pedida quedó en manos de otra persona.
+       *  - `"contention"`: el CAS se agotó por ediciones simultáneas.
+       */
+      rejected?: "occupied" | "contention"
+    }
   | { ok: false; error: string }
 
 export type GuardiasBoardRevisionResult =
@@ -41,12 +55,16 @@ function toError(error: unknown): { ok: false; error: string } {
   }
 }
 
-/** Claves `p:personId` de los supervisores del sistema (roster del server). */
-async function loadSupervisorPersonIds(): Promise<Set<string>> {
-  const supervisors = await listUsersByRole("supervisor").catch(() => [])
+/**
+ * Claves `p:personId` del roster precargado de guardias (supervisores + PMs).
+ * La MISMA fuente que el pool del cliente: así `packRows` ancla a los PMs en la
+ * zona de supervisores idénticamente en ambos lados.
+ */
+async function loadGuardiasRosterPersonIds(): Promise<Set<string>> {
+  const users = await listGuardiasPreloadedUsers()
   const ids = new Set<string>()
-  for (const supervisor of supervisors) {
-    const canonical = normalizePersonName(supervisor.username)
+  for (const user of users) {
+    const canonical = normalizePersonName(user.username)
     if (canonical) ids.add(canonical)
   }
   return ids
@@ -91,10 +109,10 @@ export async function applyGuardiasBoardOpAction(
   try {
     await requireGuardiasUser()
     const op = parseBoardOp(rawOp)
-    const supervisorIds = await loadSupervisorPersonIds()
+    const rosterIds = await loadGuardiasRosterPersonIds()
     const state = await applyBoardMutation(
       (payload) =>
-        applyGuardiasOp(payload, op, (key) => supervisorIds.has(personIdOfKey(key))),
+        applyGuardiasOp(payload, op, (key) => rosterIds.has(personIdOfKey(key))),
       DEFAULT_BOARD_ID,
     )
     // Push autoritativo SOLO cuando el CAS realmente escribió: el actor ya
@@ -113,7 +131,24 @@ export async function applyGuardiasBoardOpAction(
         // fuera de un request scope) JAMÁS puede afectar la mutación.
       }
     }
-    return { ok: true, revision: state.revision, payload: state.payload }
+    // Feedback de rechazo (additive, `ok: true`: el tablero YA es autoritativo).
+    // Contention gana: el CAS se agotó y la op nunca llegó a resolverse.
+    //
+    // `!state.changed` es OBLIGATORIO antes de mirar la celda: `applyPlace`
+    // puede APLICAR el place reubicándolo (drop fuera de la zona preferida →
+    // primer libre de la zona), y en ese caso la celda del índice original
+    // queda en manos de otra persona aunque la colocación SÍ ocurrió. Mirar
+    // sólo la celda daría un "ese lugar ya se ocupó" falso. Con `changed` en
+    // true la op se aplicó: nunca es un rechazo.
+    const rejected: "occupied" | "contention" | undefined =
+      state.reason === "contention"
+        ? "contention"
+        : !state.changed && isPlaceOccupied(state.payload, op)
+          ? "occupied"
+          : undefined
+    return rejected
+      ? { ok: true, revision: state.revision, payload: state.payload, rejected }
+      : { ok: true, revision: state.revision, payload: state.payload }
   } catch (error) {
     return toError(error)
   }

@@ -32,6 +32,12 @@ export type BoardState = {
   revision: number
   /** true SOLO cuando applyBoardMutation escribió (UPDATE ganador del CAS). */
   changed: boolean
+  /**
+   * Motivo cuando NO hubo escritura: `"noop"` si el mutator no cambió nada,
+   * `"contention"` si el CAS se agotó sin ganar. Ausente cuando `changed` es
+   * true.
+   */
+  reason?: "noop" | "contention"
 }
 
 function emptyPayload(): BoardPayload {
@@ -125,7 +131,12 @@ export async function applyBoardMutation(
     const current = await getBoardState(boardId)
     const result = mutator(current.payload)
     if (!result.changed) {
-      return { payload: result.payload, revision: current.revision, changed: false }
+      return {
+        payload: result.payload,
+        revision: current.revision,
+        changed: false,
+        reason: "noop",
+      }
     }
     const nextRevision = current.revision + 1
     const rows = await mutateWithBusyRetry(
@@ -146,7 +157,8 @@ export async function applyBoardMutation(
     // CAS perdido: otro escritor cambió la revisión; se reintenta con el estado fresco.
   }
   // CAS agotado: se devuelve el estado autoritativo sin haber escrito.
-  return getBoardState(boardId)
+  const final = await getBoardState(boardId)
+  return { ...final, reason: "contention" }
 }
 
 // ---------------------------------------------------------------------------
@@ -191,27 +203,39 @@ export async function getBoardLifecycle(
  *
  * NUNCA toca `weekend_assignments`: es la fuente de "quién trabajó el finde
  * pasado" para los colores de sugerencia.
+ *
+ * Devuelve el resultado del ciclo: `null` cuando no había nada que hacer (sin
+ * fila, key inválida o finde ya adoptado/limpiado). `changed: true` SOLO cuando
+ * este proceso ganó el UPDATE del CAS, junto con la `revision` y el `payload`
+ * resultantes para que el caller pueda publicarlos por realtime. Un CAS agotado
+ * devuelve el estado autoritativo con `changed: false`.
  */
+export type WeekendLifecycleOutcome = {
+  changed: boolean
+  revision: number
+  payload: BoardPayload
+}
+
 export async function ensureWeekendLifecycle(
   input: WeekendLifecycleInput,
   boardId = DEFAULT_BOARD_ID,
-): Promise<void> {
+): Promise<WeekendLifecycleOutcome | null> {
   const { weekendKey, weekendOver } = input
-  if (!isValidWeekendKey(weekendKey)) return
+  if (!isValidWeekendKey(weekendKey)) return null
 
   for (let attempt = 0; attempt < CAS_MAX_ATTEMPTS; attempt++) {
     const row = await queryOne<WeekendBoardStateRow>(
       "SELECT * FROM weekend_board_state WHERE id = ?",
       [boardId],
     )
-    if (!row) return
+    if (!row) return null
 
     const storedKey = row.weekend_key ?? null
     const cleanedKey = row.cleaned_weekend_key ?? null
     const keyUninitialized = storedKey === null
     const scopeChanged = storedKey !== null && storedKey !== weekendKey
     const endedCleanupPending = weekendOver && cleanedKey !== weekendKey
-    if (!keyUninitialized && !scopeChanged && !endedCleanupPending) return
+    if (!keyUninitialized && !scopeChanged && !endedCleanupPending) return null
 
     // 1) Candidatos manuales: se borran EXACTAMENTE una vez por finde terminado.
     if (endedCleanupPending) {
@@ -238,7 +262,21 @@ export async function ensureWeekendLifecycle(
         currentRevision,
       ],
     )
-    if (rows > 0) return
+    if (rows > 0) {
+      return { changed: true, revision: nextRevision, payload: nextPayload }
+    }
     // CAS perdido: otro lector/escritor cambió la revisión; se reintenta.
+  }
+  // CAS agotado: no se escribió. Se reporta el estado autoritativo sin cambio
+  // (el caller NO publica); el próximo read reintenta el ciclo.
+  const finalRow = await queryOne<WeekendBoardStateRow>(
+    "SELECT * FROM weekend_board_state WHERE id = ?",
+    [boardId],
+  )
+  if (!finalRow) return null
+  return {
+    changed: false,
+    revision: Number(finalRow.revision) || 0,
+    payload: coerceBoardPayload(safeJson(finalRow.payload)),
   }
 }

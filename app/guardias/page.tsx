@@ -1,7 +1,7 @@
 import { GuardiasBoard, type GuardiasCandidate } from "@/components/feature/guardias/guardias-board"
 import { PageHeader } from "@/components/layout/page-header"
 import { requireAuth } from "@/lib/auth-guard"
-import { getUserById, listUsersByRole } from "@/lib/db/repos/users"
+import { getUserById, listGuardiasPreloadedUsers } from "@/lib/db/repos/users"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import {
   listAllWeekendCelulas,
@@ -17,7 +17,9 @@ import { weekendGeneralChannelId } from "@/lib/services/slack-weekend-poll"
 import { todayISO, addDays } from "@/lib/domain/date"
 import { normalizePersonName } from "@/lib/domain/person"
 import { ensureWeekendLifecycle } from "@/lib/db/repos/weekend-board"
+import { publishBoardState } from "@/lib/realtime/soketi-publish"
 import { isWeekendOver, weekendKeyOf } from "@/lib/actions/guardias-board-core"
+import { after } from "next/server"
 import { redirect } from "next/navigation"
 
 export const metadata = {
@@ -60,13 +62,14 @@ export default async function GuardiasPage({
   // Wave 1 — lecturas independientes entre sí (usuario, catálogos y roster).
   // Un único viaje en paralelo en vez de awaits seriales: menos latencia por
   // render y menos tiempo de instancia (Provisioned Memory) en cada refresh.
-  const [user, allCelulaNames, syncStatus, supervisorsRaw, allMembers, slackLinks] =
+  const [user, allCelulaNames, syncStatus, preloadedRaw, allMembers, slackLinks] =
     await Promise.all([
       getUserById(userId),
       listAllWeekendCelulas(),
       getWeekendSyncStatus(),
-      // Best-effort: sin supervisores el tablero sigue con encuesta + manuales.
-      listUsersByRole("supervisor").catch(() => []),
+      // Best-effort: roster precargado (supervisores + PMs). Sin él el tablero
+      // sigue con encuesta + manuales.
+      listGuardiasPreloadedUsers(),
       listMembersGlobalWithPerson(),
       listSlackPersonLinks(),
     ])
@@ -122,7 +125,20 @@ export default async function GuardiasPage({
   // Resetea el tablero al cambiar de finde y, cuando el finde terminó
   // (hoy > domingo), borra TODOS los candidatos manuales una sola vez por finde.
   // Idempotente; nunca toca `weekend_assignments`.
-  await ensureWeekendLifecycle({ weekendKey, weekendOver })
+  //
+  // Si ESTE render ganó el CAS del reset, publica el estado fresco por realtime
+  // (mismo contrato best-effort que el action): el resto de los clientes
+  // converge al instante en vez de esperar el polling. `after()` es soportado
+  // en Server Components y un fallo al programarlo jamás puede romper el render.
+  const lifecycle = await ensureWeekendLifecycle({ weekendKey, weekendOver })
+  if (lifecycle?.changed) {
+    const { revision, payload } = lifecycle
+    try {
+      after(() => publishBoardState({ revision, payload }))
+    } catch {
+      // Best-effort: un fallo del scheduler no afecta el render.
+    }
+  }
   const rangeStart = saturdayDate < sundayDate ? saturdayDate : sundayDate
   const rangeEnd = saturdayDate < sundayDate ? sundayDate : saturdayDate
   const [workedLastWeekendByDay, assignments, draftRow, manualRows] =
@@ -183,10 +199,13 @@ export default async function GuardiasPage({
   }
   const manualPersonIds = [...new Set(manualRows.map((row) => row.personId))]
 
-  // Supervisores del sistema SIEMPRE precargados en el pool (aunque no hayan
-  // reaccionado). Fuente: users.role = supervisor → personId canónico =
-  // normalizePersonName(username) (los usernames son emails; el dominio se
-  // descarta: diego.martin.ortino@… → diego.martin.ortino = people.id).
+  // Supervisores y PMs del sistema SIEMPRE precargados en el pool (aunque no
+  // hayan reaccionado). Fuente ÚNICA compartida con el server: `role =
+  // supervisor | pm` → personId canónico = normalizePersonName(username) (los
+  // usernames son emails; el dominio se descarta: diego.martin.ortino@… →
+  // diego.martin.ortino = people.id). El server usa el mismo roster para
+  // clasificar `isSupervisor` en `packRows`; si divergieran, cada op
+  // re-empaquetaría a los PMs distinto y el tablero se contradiría.
   // Dedupe por person_id: si ya está (reaccionó o es manual), solo se marca.
   function prettySupervisorName(canonical: string): string {
     const pretty = canonical
@@ -197,19 +216,19 @@ export default async function GuardiasPage({
     return pretty || canonical
   }
   try {
-    const supervisors = supervisorsRaw
-    const supervisorByCanonical = new Map<string, (typeof supervisors)[number]>()
-    for (const supervisor of supervisors) {
-      const canonical = normalizePersonName(supervisor.username)
+    const preloaded = preloadedRaw
+    const preloadedByCanonical = new Map<string, (typeof preloaded)[number]>()
+    for (const entry of preloaded) {
+      const canonical = normalizePersonName(entry.username)
       if (!canonical) continue
-      if (!supervisorByCanonical.has(canonical)) supervisorByCanonical.set(canonical, supervisor)
+      if (!preloadedByCanonical.has(canonical)) preloadedByCanonical.set(canonical, entry)
     }
     for (const candidate of candidates) {
-      if (candidate.personId && supervisorByCanonical.has(candidate.personId)) {
+      if (candidate.personId && preloadedByCanonical.has(candidate.personId)) {
         candidate.isSupervisor = true
       }
     }
-    for (const [canonical] of supervisorByCanonical) {
+    for (const [canonical] of preloadedByCanonical) {
       if (presentPersonIds.has(canonical)) continue
       presentPersonIds.add(canonical)
       candidates.push({
@@ -224,7 +243,7 @@ export default async function GuardiasPage({
       })
     }
   } catch {
-    // Sin supervisores precargados el tablero sigue funcionando con encuesta + manuales.
+    // Sin roster precargado el tablero sigue funcionando con encuesta + manuales.
   }
 
   const initialAssignments = {
@@ -283,7 +302,7 @@ export default async function GuardiasPage({
 
   // Célula por persona para AGRUPAR visualmente el pool de candidatos (solo
   // ordenamiento, sin badge): roster global (members), candidatos manuales y
-  // supervisores (users.celula). personId ausente = sin célula (va al final).
+  // roster precargado (users.celula). personId ausente = sin célula (va al final).
   const celulaByPerson: Record<string, string> = {}
   for (const target of linkTargets) {
     if (target.celula && !celulaByPerson[target.personId]) {
@@ -295,10 +314,10 @@ export default async function GuardiasPage({
       celulaByPerson[manual.personId] = manual.celula
     }
   }
-  for (const supervisor of supervisorsRaw) {
-    const canonical = normalizePersonName(supervisor.username)
-    if (canonical && supervisor.celula && !celulaByPerson[canonical]) {
-      celulaByPerson[canonical] = supervisor.celula
+  for (const preloaded of preloadedRaw) {
+    const canonical = normalizePersonName(preloaded.username)
+    if (canonical && preloaded.celula && !celulaByPerson[canonical]) {
+      celulaByPerson[canonical] = preloaded.celula
     }
   }
 
@@ -311,10 +330,10 @@ export default async function GuardiasPage({
       emailByPerson[member.personId] = member.email
     }
   }
-  for (const supervisor of supervisorsRaw) {
-    const canonical = normalizePersonName(supervisor.username)
+  for (const preloaded of preloadedRaw) {
+    const canonical = normalizePersonName(preloaded.username)
     if (!canonical) continue
-    const email = supervisor.username.includes("@") ? supervisor.username : supervisor.slackEmail
+    const email = preloaded.username.includes("@") ? preloaded.username : preloaded.slackEmail
     if (email && !emailByPerson[canonical]) {
       emailByPerson[canonical] = email
     }

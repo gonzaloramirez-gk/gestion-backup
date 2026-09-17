@@ -117,3 +117,21 @@ export async function listUsersByRole(role: "supervisor" | "pm"): Promise<User[]
   const rows = await query<UserRow>("SELECT * FROM users WHERE role = ?", [role])
   return rows.map(toUser)
 }
+
+/**
+ * Roster precargado del tablero de guardias: supervisores + PMs. Es la ÚNICA
+ * fuente de verdad compartida por el pool del cliente (`app/guardias/page.tsx`)
+ * y por la clasificación de zonas del server (`isSupervisor` en `packRows`,
+ * `lib/actions/guardias-board.ts`). Si ambos lados divergen, cada op re-empaqueta
+ * a los PMs en una zona distinta y el tablero se contradice.
+ *
+ * Best-effort: un fallo de un rol se degrada a `[]` (el tablero sigue con la
+ * encuesta + candidatos manuales) en vez de romper el render.
+ */
+export async function listGuardiasPreloadedUsers(): Promise<User[]> {
+  const [supervisors, pms] = await Promise.all([
+    listUsersByRole("supervisor").catch(() => []),
+    listUsersByRole("pm").catch(() => []),
+  ])
+  return [...supervisors, ...pms]
+}

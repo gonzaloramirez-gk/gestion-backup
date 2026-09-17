@@ -250,6 +250,22 @@ export function applyGuardiasOps(
 }
 
 /**
+ * Detección PURA de un `place` perdido por celda ocupada: en el payload
+ * autoritativo, la fila `index` del día pertenece a OTRA persona (primer-que-
+ * llega-gana). Devuelve `false` si no es un `place`, si el índice cae fuera de
+ * `[0, LINEUP_SLOTS)` (el clamp defensivo del server nunca debe producir un
+ * aviso falso) o si la celda quedó vacía (no hay una clave distinta).
+ */
+export function isPlaceOccupied(payload: BoardPayload, op: BoardOp): boolean {
+  if (op.kind !== "place") return false
+  if (!Number.isInteger(op.index) || op.index < 0 || op.index >= LINEUP_SLOTS) {
+    return false
+  }
+  const cell = payload.rows[op.index]?.[op.day] ?? null
+  return cell !== null && cell !== op.personKey
+}
+
+/**
  * Parser estricto de op remota (`unknown` → tipado). Errores en español: el
  * action los devuelve tal cual y nunca escupe un throw crudo al cliente.
  */

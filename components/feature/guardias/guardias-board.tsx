@@ -2076,6 +2076,14 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           toast.error(result.error);
           break;
         }
+        // `ok: true` con `rejected`: el tablero YA se actualizó de forma
+        // autoritativa; el aviso explica por qué la ficha no quedó donde se
+        // soltó (sin retry automático). El payload igual se adopta abajo.
+        if (result.rejected === "occupied") {
+          toast.error("Ese lugar ya se ocupó — se actualizó el tablero.");
+        } else if (result.rejected === "contention") {
+          toast.error("No se pudo guardar por ediciones simultáneas. Probá de nuevo.");
+        }
         last = { revision: result.revision, payload: result.payload };
       }
       if (last) adoptAuthoritative(last.payload, last.revision);

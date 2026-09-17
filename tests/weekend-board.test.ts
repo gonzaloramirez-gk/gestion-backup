@@ -102,6 +102,51 @@ describe("weekend-board repo", () => {
     assert.equal(final.revision, 2)
     assert.ok(a.revision <= 2 && b.revision <= 2)
   })
+
+  it("reason 'noop' cuando el mutator no cambia nada (y ausente en el éxito)", async () => {
+    const applied = await applyBoardMutation((payload) =>
+      applyGuardiasOp(payload, place("sab", "p:ana", 0)),
+    )
+    assert.equal(applied.changed, true)
+    assert.equal(applied.reason, undefined)
+
+    const noop = await applyBoardMutation((payload) =>
+      applyGuardiasOp(payload, place("sab", "p:beto", 0)),
+    )
+    assert.equal(noop.changed, false)
+    assert.equal(noop.reason, "noop")
+  })
+
+  it("reason 'contention' cuando el CAS se agota sin ganar", async () => {
+    await getBoardState() // crea la fila (revision 0)
+    const client = await testDb()
+    const originalExecute = client.execute.bind(client)
+    // Simula un escritor que SIEMPRE gana el CAS: el UPDATE del repo afecta 0
+    // filas las 8 veces sin tocar la revisión real.
+    const mutable = client as unknown as { execute: typeof client.execute }
+    mutable.execute = (async (stmt: unknown) => {
+      const sql = typeof stmt === "string" ? stmt : (stmt as { sql: string }).sql
+      if (/UPDATE\s+weekend_board_state/i.test(sql) && /\brevision\s*=/i.test(sql)) {
+        return {
+          columns: [],
+          columnTypes: [],
+          rows: [],
+          rowsAffected: 0,
+          lastInsertRowid: undefined,
+        } as unknown as Awaited<ReturnType<typeof originalExecute>>
+      }
+      return originalExecute(stmt as Parameters<typeof originalExecute>[0])
+    }) as typeof client.execute
+    try {
+      const outcome = await applyBoardMutation((payload) => ({ payload, changed: true }))
+      assert.equal(outcome.changed, false)
+      assert.equal(outcome.reason, "contention")
+      // El estado autoritativo queda intacto: la revisión no avanzó.
+      assert.equal((await getBoardState()).revision, 0)
+    } finally {
+      mutable.execute = originalExecute
+    }
+  })
 })
 
 describe("weekend-board lifecycle (migration 068)", () => {
@@ -180,5 +225,39 @@ describe("weekend-board lifecycle (migration 068)", () => {
     await ensureWeekendLifecycle({ weekendKey: KEY_A, weekendOver: false })
     const second = await getBoardState()
     assert.equal(second.revision, first.revision)
+  })
+
+  it("reporta el outcome: sin nada que hacer no hay cambio; al resetear devuelve revision + payload", async () => {
+    // Sin fila todavía / key inválida: nada que hacer.
+    assert.equal(
+      await ensureWeekendLifecycle({ weekendKey: KEY_A, weekendOver: false }),
+      null,
+    )
+    assert.equal(
+      await ensureWeekendLifecycle({ weekendKey: "no-es-key", weekendOver: false }),
+      null,
+    )
+
+    // Fila recién creada (key NULL): adopta y SÍ gana el UPDATE → changed:true.
+    await getBoardState()
+    const adopted = await ensureWeekendLifecycle({ weekendKey: KEY_A, weekendOver: false })
+    assert.ok(adopted)
+    assert.equal(adopted.changed, true)
+    assert.equal(adopted.revision, 1)
+
+    // Ya adoptado: nada que hacer → sin cambio reportado (`changed` false).
+    const idle = await ensureWeekendLifecycle({ weekendKey: KEY_A, weekendOver: false })
+    assert.equal(idle?.changed ?? false, false)
+
+    // Finde nuevo: resetea el payload y reporta la revisión siguiente.
+    await applyBoardMutation((payload) =>
+      applyGuardiasOp(payload, place("sab", "p:ana", 0)),
+    )
+    const before = await getBoardState()
+    const reset = await ensureWeekendLifecycle({ weekendKey: KEY_B, weekendOver: false })
+    assert.ok(reset)
+    assert.equal(reset.changed, true)
+    assert.equal(reset.revision, before.revision + 1)
+    assert.ok(reset.payload.rows.every((row) => row.sab === null && row.dom === null))
   })
 })

@@ -11,6 +11,7 @@ import assert from "node:assert/strict"
 import {
   applyGuardiasOp,
   coerceBoardPayload,
+  isPlaceOccupied,
   isWeekendOver,
   isValidWeekendKey,
   packRows,
@@ -200,6 +201,56 @@ describe("guardias-board-core ciclo de vida semanal", () => {
     assert.equal(isValidWeekendKey("2026-09-12"), false)
     assert.equal(isValidWeekendKey("2026-13-40|2026-09-13"), false)
     assert.equal(isValidWeekendKey(null), false)
+  })
+})
+
+describe("guardias-board-core isPlaceOccupied", () => {
+  it("marca occupied cuando la fila pedida quedó en manos de otra persona", () => {
+    const payload = coerceBoardPayload({
+      rows: [{ sab: "p:ana", dom: null }],
+      onDuty: [],
+    })
+    assert.equal(
+      isPlaceOccupied(payload, { kind: "place", day: "sab", personKey: "p:beto", index: 0 }),
+      true,
+    )
+  })
+
+  it("no marca cuando la persona SÍ quedó en la fila pedida", () => {
+    const payload = coerceBoardPayload({
+      rows: [{ sab: "p:ana", dom: null }],
+      onDuty: [],
+    })
+    assert.equal(
+      isPlaceOccupied(payload, { kind: "place", day: "sab", personKey: "p:ana", index: 0 }),
+      false,
+    )
+  })
+
+  it("no marca celda vacía ni índice fuera de [0, LINEUP_SLOTS)", () => {
+    const payload = coerceBoardPayload({
+      rows: [{ sab: null, dom: null }],
+      onDuty: [],
+    })
+    assert.equal(
+      isPlaceOccupied(payload, { kind: "place", day: "sab", personKey: "p:ana", index: 0 }),
+      false,
+    )
+    assert.equal(
+      isPlaceOccupied(payload, { kind: "place", day: "sab", personKey: "p:ana", index: 999 }),
+      false,
+    )
+  })
+
+  it("ignora ops que no son place", () => {
+    const payload = coerceBoardPayload({
+      rows: [{ sab: "p:ana", dom: null }],
+      onDuty: [],
+    })
+    assert.equal(
+      isPlaceOccupied(payload, { kind: "remove", day: "sab", personKey: "p:beto" }),
+      false,
+    )
   })
 })
 

@@ -1,7 +1,7 @@
 /**
  * M6 mirror push — local proof (TEMP DBs only, tests/helpers/db).
  *
- * Mirrors apps-script/m6-mirror-push.gs WITHOUT touching prod:
+ * Mirrors apps-script/m6-sync-and-push.gs (push section) WITHOUT touching prod:
  * - The TS mapper below ports the SAME rules as the .gs (status gate
  *   done/completed, FECHA == inicio day, same-day pair, SYNC_FROM_DATE
  *   cutoff, omitted skip, stable key LOWER(mail)|day|product|site|result,

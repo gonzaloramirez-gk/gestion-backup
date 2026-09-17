@@ -1,56 +1,45 @@
 /**
- * M6 mirror push — delta push from the M6 mirror ("Hoja 1") to Tracker-Interno.
+ * M6 TODO-EN-UNO — copia pesada + push delta en UN solo archivo y UN solo trigger.
  *
- * CONTEXT (do not change the copy path):
- * - Another script (`sincronizarPlanillasPesadas`) owns the mirror: every ~5 min
- *   it does a full clear+copy of the external sheet into "Hoja 1" (5000-row
- *   batches). THIS FILE MUST NEVER touch that logic.
- * - Production reads the mirror via CSV polling. That path is UNTOUCHED by
- *   this script: we only READ "Hoja 1" and only WRITE the hidden state sheet
- *   `_push_state` (key|hash), which the copy and the polling never read.
+ * POR QUÉ EXISTE ESTE ARCHIVO (leer antes de separarlo de nuevo):
+ * - Antes la copia (`sincronizarPlanillasPesadas`) y el push (`m6MirrorPushTick`)
+ *   corrían en triggers independientes. Si el push leía "Hoja 1" mientras la
+ *   copia la estaba reescribiendo (clear + lotes de 5000), empujaba una foto
+ *   parcial: poco o nada nuevo, y la app "no se actualizaba" aunque el log
+ *   dijera que envió. El manual funcionaba porque se corría después, con la
+ *   copia ya completa.
+ * - Acá el orden es estructural, no por horarios: UN trigger cada 5 min sobre
+ *   `m6SyncAndPush()` corre la copia y, SOLO si terminó OK, el push sobre lo
+ *   recién copiado. Si la copia falla, el push NO corre (la ejecución queda en
+ *   Failed, visible) — nunca se empuja sobre un mirror a medio escribir.
+ * - Un lock de script evita que dos ticks se solapen (un backlog grande + un
+ *   tick cada 5 min): si el anterior sigue corriendo, este tick se saltea con
+ *   un log y el próximo retoma (el push ya checkpointa cada 25 páginas).
  *
- * WHAT THIS DOES (runs on its OWN time trigger, AFTER the copy):
- * 1. Reads all values of the mirror sheet (default "Hoja 1").
- * 2. Keeps only worked rows: TASK_STATUS done/completed (case-insensitive),
- *    FECHA equal to the TIMESTAMP_START calendar day, and TIMESTAMP_START /
- *    TIMESTAMP_END on the same day (the endpoint rejects cross-day pairs).
- * 3. Builds the stable key LOWER(mail)|day|product|site|classified-result and
- *    a SHA-256 hash of the canonical row content.
- * 4. Diffs against the hidden `_push_state` sheet (key|hash, created + hidden
- *    on first run — the ONLY write to this spreadsheet).
- * 5. POSTs ONLY changed/new rows to POST /api/ingest/sheets, grouped into
- *    pages of CONSECUTIVE mirror rows (singletons allowed), each page with
- *    desdeFila/hastaFila = its mirror bounds and at most 2000 rows
- *    (URL + secret come from Script Properties, never from code).
- * 6. Robustness for the big first run (e.g. 3239 changed rows in 1098
- *    fragmented pages): state is checkpointed to `_push_state` every 25
- *    acked pages (+ at end), so a 6-minute timeout keeps progress and the
- *    next tick resumes with the remainder only. Optional Script Property
- *    M6_MAX_PAGES_PER_TICK (0 = unlimited) caps pages per tick for
- *    predictable tick length; the un-acked remainder retries next tick by
- *    design. Resends stay byte-identical; contiguity rule unchanged.
+ * REGLAS DE ESTE ARCHIVO:
+ * - `m6SyncAndPush` es la ÚNICA función con trigger. Borrá los triggers viejos
+ *   de `sincronizarPlanillasPesadas` y `m6MirrorPushTick`.
+ * - `sincronizarPlanillasPesadas` y `m6MirrorPushTick` siguen existiendo para
+ *   corridas manuales / backfill (se comportan igual que antes).
+ * - Este archivo REEMPLAZA a `m6-mirror-push.gs` y a tu copia anterior: no los
+ *   dejes conviviendo en el mismo proyecto (duplicarían funciones).
+ * - La ÚNICA escritura a tu spreadsheet sigue siendo la hoja oculta
+ *   `_push_state` (key|hash). La copia nunca la lee, el CSV nunca la exporta.
  *
- * WHY mirror-row slots (read before "simplifying" this):
- * - `task_sheet_rows` has positional UNIQUEs (migrations 030 without result,
- *   041 with result): INSERT OR IGNORE silently drops any row whose
- *   (member, date, sort_order) slot is already taken — even when the content
- *   is brand new. The CSV path derives the slot from the sheet position, so
- *   the push MUST do the same: slot = mirror row number (header = 1, first
- *   data row = 2). A resend then hits the same slot with the same content and
- *   dedupes to 0 inserts (byte-identical, idempotent); an in-place edit at the
- *   same position is positionally ignored EXACTLY like a CSV re-pull would
- *   ignore it (append-only, accepted — proven by tests/m6-mirror-push-parity).
- * - NEVER send sparse rows with a renumbered base (1..N): their slots would
- *   collide with unrelated old rows and new effective rows would be lost.
+ * PROPIEDADES (Project Settings → Script Properties; el secreto SOLO acá):
+ *   M6_PUSH_URL / M6_PUSH_SECRET (requeridas, como antes),
+ *   M6_PUSH_PLANILLA / M6_MIRROR_SHEET / M6_STATE_SHEET / M6_BATCH_SIZE /
+ *   M6_MAX_PAGES_PER_TICK / M6_DRY_RUN / M6_SPREADSHEET_ID (opcionales, igual),
+ *   M6_COPY_ORIGEN_ID / M6_COPY_DESTINO_ID (requeridas: IDs de los
+ *   spreadsheets — sacalos de tu script de copia actual),
+ *   M6_COPY_ORIGEN_HOJA (default: la pestaña de resultados actual),
+ *   M6_COPY_DESTINO_HOJA (default: "Hoja 1").
  *
- * SETUP: see apps-script/README.md (trigger every 5-10 min AFTER the mirror
- * sync, properties to set, localhost-vs-prod URL, Executions-log check).
- *
- * WORK HOURS: the tick only POSTs during work hours
- * (America/Argentina/Buenos_Aires wall-clock -- Mon-Fri 09:00-18:00,
- * Sat-Sun 09:00-13:00, mirroring the server isWorkTime). Off-hours ticks log
- * and return without touching the spreadsheet or the state sheet.
- * M6_DRY_RUN=true bypasses the gate (manual testing).
+ * PRESUPUESTO DE TIEMPO (límite 6 min por ejecución con trigger):
+ * copia ~40-60s + push (con tope/checkpoints). Si un backlog gigante acerca
+ * el tick al límite, poné M6_MAX_PAGES_PER_TICK=200 y el resto converge en los
+ * ticks siguientes. WORK HOURS: la copia corre siempre; el push mantiene su
+ * gate actual (lun-vie 09:00-18:00, sáb-dom 09:00-13:00 ART).
  */
 
 var M6_DEFAULTS = {
@@ -64,9 +53,145 @@ var M6_DEFAULTS = {
   SYNC_FROM_DATE: "2026-08-13", // same sealed-history cutoff as the server
 };
 
-/** Time-trigger entry point. Create ONE trigger on this function (see README). */
-function m6MirrorPushTick() {
+/**
+ * ÚNICO entry point con trigger (cada 5 min). Copia primero; el push SOLO
+ * corre si la copia terminó OK, leyendo EXACTAMENTE lo recién copiado.
+ */
+function m6SyncAndPush() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(0)) {
+    console.log("[m6] tick anterior en curso — skip (el próximo tick retoma).");
+    return { ok: true, skipped: "locked" };
+  }
+  try {
+    var copyCfg = m6CopyConfig_();
+    var copia = m6CopiarPlanilla_(copyCfg);
+    console.log("[m6-copy] OK: " + copia.filas + " filas x " + copia.columnas + " columnas en " + (Math.round(copia.ms / 100) / 10) + "s.");
+    if (copia.vacio) {
+      // Origen vacío = sospechoso (tab borrado o lectura fallida): no se
+      // empuja sobre un mirror sin verificar.
+      console.log("[m6] origen vacío — push omitido.");
+      return { ok: true, copia: copia, push: { sent: 0, insertadas: 0, pages: 0, skipped: "origen-vacio" } };
+    }
+    // El push lee EXACTAMENTE lo que la copia acaba de escribir (mismo
+    // spreadsheet + misma hoja): imposible leer a medio copiar.
+    var push = m6MirrorPushTick({ spreadsheetId: copyCfg.idDestino, mirrorSheet: copyCfg.nombreHojaDestino });
+    console.log("[m6] tick completo OK: copia " + copia.filas + " filas + push sent=" + push.sent + " insertadas=" + push.insertadas + ".");
+    return { ok: true, copia: copia, push: push };
+  } finally {
+    try { lock.releaseLock(); } catch (err) {}
+  }
+}
+
+/** Compat manual/backfill: la copia sola, como antes (sin trigger propio). */
+function sincronizarPlanillasPesadas() {
+  return m6CopiarPlanilla_(m6CopyConfig_());
+}
+
+/** Config de la copia desde Script Properties (los IDs no van en código). */
+function m6CopyConfig_() {
+  var props = PropertiesService.getScriptProperties().getProperties();
+  function req(name) {
+    var v = String(props[name] == null ? "" : props[name]).trim();
+    if (!v) throw new Error("[m6-copy] falta la Script Property " + name + " (ver apps-script/README.md).");
+    return v;
+  }
+  function opt(name, dflt) {
+    var v = String(props[name] == null ? "" : props[name]).trim();
+    return v || dflt;
+  }
+  return {
+    idOrigen: req("M6_COPY_ORIGEN_ID"),
+    idDestino: req("M6_COPY_DESTINO_ID"),
+    nombreHojaOrigen: opt("M6_COPY_ORIGEN_HOJA", "results-20260512-102433"),
+    nombreHojaDestino: opt("M6_COPY_DESTINO_HOJA", "Hoja 1"),
+    lote: 5000,
+  };
+}
+
+/**
+ * Copia pesada full clear+copy (la lógica de siempre + errores claros y
+ * reporte). Devuelve { filas, columnas, ms, vacio }. LANZA si algo falla —
+ * el orquestador NO corre el push en ese caso.
+ */
+function m6CopiarPlanilla_(cfg) {
+  var t0 = Date.now();
+  var libroOrigen;
+  try {
+    libroOrigen = SpreadsheetApp.openById(cfg.idOrigen);
+  } catch (err) {
+    throw new Error("[m6-copy] no se pudo abrir el spreadsheet origen (" + (err && err.message ? err.message : err) + ").");
+  }
+  var libroDestino;
+  try {
+    libroDestino = SpreadsheetApp.openById(cfg.idDestino);
+  } catch (err) {
+    throw new Error("[m6-copy] no se pudo abrir el spreadsheet destino (" + (err && err.message ? err.message : err) + ").");
+  }
+  var origen = libroOrigen.getSheetByName(cfg.nombreHojaOrigen);
+  if (!origen) throw new Error('[m6-copy] no existe la hoja origen "' + cfg.nombreHojaOrigen + '". Si rotó el nombre del tab de resultados, actualizá M6_COPY_ORIGEN_HOJA.');
+  var destino = libroDestino.getSheetByName(cfg.nombreHojaDestino);
+  if (!destino) throw new Error('[m6-copy] no existe la hoja destino "' + cfg.nombreHojaDestino + '". Revisá M6_COPY_DESTINO_HOJA.');
+
+  var ultimaFila = origen.getLastRow();
+  var ultimaCol = origen.getLastColumn();
+
+  if (ultimaFila === 0 || ultimaCol === 0) {
+    console.log("[m6-copy] origen vacío (0 filas/columnas) — no se tocó el destino.");
+    return { filas: 0, columnas: 0, ms: Date.now() - t0, vacio: true };
+  }
+
+  // Limpiar datos y formatos previos en el destino (CORREGIDO)
+  destino.clearContents();
+  destino.clearFormats();
+
+  var filasFaltantes = ultimaFila - destino.getMaxRows();
+  if (filasFaltantes > 0) destino.insertRowsAfter(destino.getMaxRows(), filasFaltantes);
+
+  var colFaltantes = ultimaCol - destino.getMaxColumns();
+  if (colFaltantes > 0) destino.insertColumnsAfter(destino.getMaxColumns(), colFaltantes);
+
+  var lote = cfg.lote;
+
+  for (var inicio = 1; inicio <= ultimaFila; inicio += lote) {
+    var cantidadFilas = Math.min(lote, ultimaFila - inicio + 1);
+
+    var rangoOrigen = origen.getRange(inicio, 1, cantidadFilas, ultimaCol);
+
+    // Extraer datos y formatos de número/fecha
+    var datos = rangoOrigen.getValues();
+    var formatos = rangoOrigen.getNumberFormats();
+
+    var rangoDestino = destino.getRange(inicio, 1, cantidadFilas, ultimaCol);
+
+    // Pegar datos y aplicar la máscara de formato exacta
+    rangoDestino.setValues(datos);
+    rangoDestino.setNumberFormats(formatos);
+
+    Utilities.sleep(500);
+  }
+  return { filas: ultimaFila, columnas: ultimaCol, ms: Date.now() - t0, vacio: false };
+}
+
+/**
+ * Push delta del mirror a Tracker-Interno (lógica intacta).
+ *
+ * Normalmente lo invoca `m6SyncAndPush` con { spreadsheetId, mirrorSheet }
+ * para leer EXACTAMENTE lo recién copiado. Sin argumentos se comporta igual
+ * que antes (config/active + trigger/manual propio) para backfill.
+ *
+ * (Resto del contrato original: lee "Hoja 1", filtra done/completed +
+ *  FECHA == día de inicio + par same-day, clave estable + SHA-256 vs hoja
+ *  oculta `_push_state` — ÚNICA escritura — y POSTea SOLO cambios en páginas
+ *  de filas consecutivas. Slots posicionales: sort_order == nº de fila del
+ *  mirror, ver explicación larga abajo en "WHY mirror-row slots".)
+ */
+function m6MirrorPushTick(optOverride) {
   var cfg = m6LoadConfig_();
+  // Override del orquestador (misma data recién copiada); sin override vale
+  // la config standalone de siempre.
+  if (optOverride && optOverride.spreadsheetId) cfg.spreadsheetId = String(optOverride.spreadsheetId);
+  if (optOverride && optOverride.mirrorSheet) cfg.mirrorSheet = String(optOverride.mirrorSheet);
   // Work-hours gate: outside work hours the tick does nothing (no POST, no
   // spreadsheet or state access). DRY_RUN bypasses it (manual testing).
   if (!cfg.dryRun && !m6IsWorkTime_()) {
@@ -206,7 +331,7 @@ function m6IsWorkTime_() {
  * Groups changed rows into POST pages: maximal runs of CONSECUTIVE mirror
  * rows (singletons allowed), chunked to `batchSize`. Each page carries
  * desdeFila/hastaFila = its mirror bounds, so the server assigns
- * sort_order = mirror row number (positional stability — see file header).
+ * sort_order = mirror row number (positional stability — see WHY below).
  * Only changed rows are ever sent: runs are consecutive BY CONSTRUCTION
  * (no filler rows), so filas.length always matches the range.
  * Intra-page origin dupes (same mail|day|product|site|result twice, i.e. the
@@ -417,7 +542,8 @@ function m6LoadState_(ss, stateSheetName) {
 
 /**
  * Persists key->hash (creates + hides the sheet on first run). Single batched
- * write. This is the ONLY write this script ever does to the spreadsheet.
+ * write. This is the ONLY write this script ever does besides the mirror copy
+ * itself (which only this file's copy step performs).
  */
 function m6SaveState_(ss, stateSheetName, map) {
   var sheet = ss.getSheetByName(stateSheetName);
@@ -460,3 +586,18 @@ function m6PostBatch_(url, secret, payload) {
   console.log("[m6-push] POST rejected http=" + status + " body=" + String(text).slice(0, 300));
   return { status: status, ok: false, insertadas: 0 };
 }
+
+/**
+ * WHY mirror-row slots (read before "simplifying" the paging):
+ * - `task_sheet_rows` has positional UNIQUEs (migrations 030 without result,
+ *   041 with result): INSERT OR IGNORE silently drops any row whose
+ *   (member, date, sort_order) slot is already taken — even when the content
+ *   is brand new. The CSV path derives the slot from the sheet position, so
+ *   the push MUST do the same: slot = mirror row number (header = 1, first
+ *   data row = 2). A resend then hits the same slot with the same content and
+ *   dedupes to 0 inserts (byte-identical, idempotent); an in-place edit at the
+ *   same position is positionally ignored EXACTLY like a CSV re-pull would
+ *   ignore it (append-only, accepted — proven by tests/m6-mirror-push-parity).
+ * - NEVER send sparse rows with a renumbered base (1..N): their slots would
+ *   collide with unrelated old rows and new effective rows would be lost.
+ */

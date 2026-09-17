@@ -1,5 +1,4 @@
 import type { Metadata } from "next"
-import Link from "next/link"
 import { redirect } from "next/navigation"
 import { Suspense } from "react"
 import { CheckSquareIcon, ChevronDownIcon } from "lucide-react"
@@ -10,6 +9,7 @@ import {
   SeguimientoRangeReport,
 } from "@/components/feature/seguimiento/seguimiento-view"
 import { InitiativePills, type InitiativePillGroup, type PillEntry } from "@/components/feature/seguimiento/initiative-pills"
+import { CelulaTabs } from "@/components/feature/seguimiento/celula-tabs"
 import { InitiativeActions } from "@/components/feature/seguimiento/initiative-actions"
 import {
   RegisterInitiativeForm,
@@ -37,10 +37,10 @@ import type { InitiativeDeliveryRow } from "@/lib/db/schema"
 import { listCelulas } from "@/lib/db/repos/people"
 import { getTaskElapsedSummary, listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks, getArchivedTasks } from "@/lib/services/tasks"
-import { getTaskGoalView, getTaskGoals, getTaskSheetView } from "@/lib/services/task-sheets"
+import { getTaskGoalView, getTaskGoals, getTaskSheetView, scopedSheetRangeDates } from "@/lib/services/task-sheets"
 import { getDataVersion } from "@/lib/db/repos/tasks"
 import { resolveDateRange } from "@/lib/domain/date"
-import { dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
+import { buildSeguimientoCelulaHref, dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
 import type { Task } from "@/lib/domain"
 import {
   getCelulaRangeReport,
@@ -100,7 +100,7 @@ function sortMsOf(value: string | null | undefined): number {
 
 function ReportSkeleton() {
   return (
-    <div className="space-y-4" aria-hidden>
+    <div className="space-y-4" role="status" aria-label="Cargando reporte">
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {Array.from({ length: 4 }).map((_, i) => (
           <Skeleton key={i} className="h-28 rounded-3xl" />
@@ -113,18 +113,96 @@ function ReportSkeleton() {
 
 function SheetDetailSkeleton() {
   return (
-    <div className="space-y-4" aria-hidden>
+    <div className="space-y-4" role="status" aria-label="Cargando detalle de planilla">
       <Skeleton className="h-16 rounded-3xl" />
       <Skeleton className="h-96 rounded-3xl" />
     </div>
   )
 }
 
+function CelulaTabsSkeleton() {
+  return (
+    <div className="rounded-2xl border border-foreground/10 bg-card p-3" role="status" aria-label="Cargando células">
+      <Skeleton className="mb-1.5 h-3 w-16 rounded-full" />
+      <div className="flex flex-wrap gap-1.5" aria-hidden>
+        <Skeleton className="h-7 w-24 rounded-full" />
+        <Skeleton className="h-7 w-20 rounded-full" />
+        <Skeleton className="h-7 w-28 rounded-full" />
+      </div>
+    </div>
+  )
+}
+
+function ChromeSkeleton() {
+  return <Skeleton className="h-10 rounded-2xl" role="status" aria-label="Cargando acciones" />
+}
+
+function SupabaseRowSkeleton() {
+  return <Skeleton className="h-16 rounded-2xl" role="status" aria-label="Cargando iniciativa" />
+}
+
 /**
- * Reporte de rango en streaming: pills/filtros pintan primero y el reporte
- * (agregado del rango + un día por sección) llega después vía Suspense.
- * Recibe roster + scoped deliveries del rango + matches ya cargados por el
- * padre (fetch once, pass down): el reporte no re-queryea ni re-matchea.
+ * Scoped liviano de la iniciativa activa (UNA query de rango + filtro en
+ * memoria + UN preload de matches): lo crea el parent como PROMESA sin
+ * await y lo resuelven los hijos en streaming adentro de <Suspense>
+ * (ReportSection, SupabaseRowSection, DependentCelulasSection). El parent
+ * nunca lo espera: pills/filtros pintan primero y el reporte llega después
+ * (fetch once, pass down vía promesa — mismo patrón que la doc de Next
+ * "fetching-data #with-suspense": el await vive junto al dato, no arriba).
+ */
+type SeguimientoScopedData = {
+  rangeDeliveries: InitiativeDeliveryRow[]
+  scopedDeliveries: InitiativeDeliveryRow[]
+  matches: Map<string, RpcMatch>
+  detailTareas: number
+  detailUltimaIso: string | null
+  hasMovement: boolean
+}
+
+const EMPTY_SCOPED_DATA: SeguimientoScopedData = {
+  rangeDeliveries: [],
+  scopedDeliveries: [],
+  matches: new Map(),
+  detailTareas: 0,
+  detailUltimaIso: null,
+  hasMovement: false,
+}
+
+function createScopedDataPromise(
+  active: UnifiedEntry | undefined,
+  showEmpty: boolean,
+  desde: string,
+  hasta: string,
+): Promise<SeguimientoScopedData> {
+  if (!active || showEmpty) return Promise.resolve(EMPTY_SCOPED_DATA)
+  return (async (): Promise<SeguimientoScopedData> => {
+    const rangeDeliveries = await listDeliveriesByRange(desde, hasta)
+    const scopedDeliveries = active.schemaId ? rangeDeliveries.filter((d) => d.schema_id === active.schemaId) : []
+    const uniq = dedupeDeliveries(scopedDeliveries)
+    let detailUltimaIso: string | null = null
+    for (const row of uniq) {
+      if (!detailUltimaIso || row.submitted_at > detailUltimaIso) detailUltimaIso = row.submitted_at
+    }
+    const matches = await preloadRpcMatches(
+      scopedDeliveries.map((d) => ({ rpcUsername: d.rpc_username, rpcFullName: d.rpc_full_name })),
+    )
+    return {
+      rangeDeliveries,
+      scopedDeliveries,
+      matches,
+      detailTareas: uniq.length,
+      detailUltimaIso,
+      hasMovement: scopedDeliveries.length > 0,
+    }
+  })()
+}
+
+/**
+ * Reporte de rango en streaming: pills/filtros/células pintan primero y el
+ * reporte (agregado del rango + un día por sección) llega después vía
+ * Suspense. Recibe roster + scopedData (promesa creada por el parent SIN
+ * await): el await vive acá, junto al dato — el parent nunca bloquea el
+ * primer paint por este fetch.
  */
 async function ReportSection({
   celula,
@@ -132,28 +210,35 @@ async function ReportSection({
   hasta,
   reportSchema,
   userId,
-  hasMovement,
   ownCelula,
   linkTargets,
-  preload,
+  roster,
+  scopedData,
 }: {
   celula: string | null
   desde: string
   hasta: string
   reportSchema: string
   userId: string
-  hasMovement: boolean
   ownCelula: string | null
   linkTargets: Array<{ personId: string; displayName: string; celula: string | null }>
-  preload: CelulaReportPreload
+  roster: Awaited<ReturnType<typeof listMembersGlobalWithPerson>>
+  scopedData: Promise<SeguimientoScopedData>
 }) {
+  const scoped = await scopedData
+  const preload: CelulaReportPreload = {
+    roster,
+    deliveries: scoped.scopedDeliveries,
+    matches: scoped.matches,
+    rangeDeliveries: scoped.rangeDeliveries,
+  }
   const range = celula
     ? await getCelulaRangeReport(celula, desde, hasta, reportSchema, preload)
     : await getSupervisorRangeReport(userId, desde, hasta, reportSchema, preload)
   return (
     <SeguimientoRangeReport
       range={range}
-      hasMovement={hasMovement}
+      hasMovement={scoped.hasMovement}
       schema={reportSchema}
       celula={celula}
       ownCelula={ownCelula}
@@ -185,28 +270,23 @@ async function SheetDetailSection({
   viewerCelula: string | null
 }) {
   const viewer = { id: userId, role: "supervisor" as const }
-  // Rango chico: cuenta días inclusivos (YYYY-MM-DD lexicográfico, guard 31).
-  let rangeDays = 1
-  {
-    let cursor = desde
-    let guard = 0
-    rangeDays = 0
-    while (cursor <= hasta && guard < 31) {
-      rangeDays += 1
-      const parts = cursor.split("-").map(Number)
-      const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + 1))
-      cursor = d.toISOString().slice(0, 10)
-      guard += 1
-    }
-    if (rangeDays === 0) rangeDays = 1
-  }
-  const useScoped = rangeDays <= 7
+  // Rango chico (≤7 días) scoped a desde/hasta + célula; rango
+  // grande/invertido → null = path viejo unscoped. Una sola fuente de verdad
+  // (scopedSheetRangeDates, mismo helper que el writer): no duplicar el loop.
+  const useScoped = scopedSheetRangeDates(desde, hasta) !== null
   const [sheetDetail, taskGoals] = await Promise.all([
     useScoped
       ? getTaskSheetView(viewer, taskId, celula, { desde, hasta })
       : getTaskSheetView(viewer, taskId, null, { unscoped: true }),
     getTaskGoals(userId),
   ])
+  // Goals SOLO de la task activa, en paralelo (Promise.all, no serial). Cada
+  // getTaskGoalView re-queryea links+roster de la MISMA task: con pocas goals
+  // es barato; si crece, mover a Suspense secundario (TODO). Ya vive dentro
+  // del Suspense del detalle: nunca bloquea pills/filtros/células/reporte.
+  // TODO(heal-writes): getTaskSheetView puede recomputar stats viejos
+  // (recomputeTaskSheetDates) antes de servir; si el detalle tarda, mover el
+  // saneado a background y servir lo persistido primero.
   const views = await Promise.all(
     taskGoals.filter((g) => g.taskId === taskId).map((g) => getTaskGoalView(g)),
   )
@@ -233,6 +313,168 @@ async function SheetDetailSection({
       hideOwnFilters
       subtitle={`Seguimiento ${desde === hasta ? `del ${desde}` : `${desde} → ${hasta}`} · ${celula ?? "sin célula"}`}
       viewerCelula={viewerCelula}
+    />
+  )
+}
+
+type SheetLinks = Awaited<ReturnType<typeof listTaskSheetMembers>>
+
+/**
+ * Células DEPENDIENTES en streaming (debajo de las pills, nunca fila
+ * global): propia primero + células con movimiento en la iniciativa en el
+ * rango. Resuelve sheetLinks/scopedData (promesas del parent, SIN await
+ * arriba) acá adentro y renderiza <CelulaTabs> (client con pending
+ * instantáneo). Mientras resuelve, las pills ya pintaron + el fallback
+ * CelulaTabsSkeleton ocupa la zona: nunca stuck silencioso.
+ */
+async function DependentCelulasSection({
+  basePath,
+  celulas,
+  ownCelula,
+  celula,
+  globalMembers,
+  sheetsPure,
+  sheetLinks,
+  scopedData,
+  desde,
+  hasta,
+  schemaParam,
+  activeFallback,
+}: {
+  basePath: string
+  celulas: string[]
+  ownCelula: string | null
+  celula: string | null
+  globalMembers: Awaited<ReturnType<typeof listMembersGlobalWithPerson>>
+  /** true = Sheets pura (movimiento = miembros vinculados a la planilla). */
+  sheetsPure: boolean
+  sheetLinks: Promise<SheetLinks>
+  scopedData: Promise<SeguimientoScopedData>
+  desde: string
+  hasta: string
+  schemaParam: string
+  activeFallback: string
+}) {
+  let dependentCelulas: string[] = []
+  if (sheetsPure) {
+    const linked = await sheetLinks
+    const withMovement = new Set<string>()
+    for (const link of linked) {
+      const owner = globalMembers.find((m) => m.id === link.memberId)
+      if (owner?.celula) withMovement.add(owner.celula)
+    }
+    const rest = [...withMovement].filter((c) => c !== ownCelula).sort((a, b) => a.localeCompare(b, "es"))
+    dependentCelulas = ownCelula ? [ownCelula, ...rest] : rest
+    if (dependentCelulas.length === 0) dependentCelulas = celulas
+  } else {
+    // Supabase o mergeada: movimiento = entregas scoped del rango matcheadas
+    // a personas del roster global (mismo matching que el reporte; se
+    // reutiliza scopedData, sin segunda query ni segundo preload).
+    const scoped = await scopedData
+    const matchedPersonIds = new Set<string>()
+    for (const match of scoped.matches.values()) {
+      if (match.status === "matched") matchedPersonIds.add(match.personId)
+    }
+    const withMovement = new Set<string>()
+    for (const member of globalMembers) {
+      if (member.personId && matchedPersonIds.has(member.personId) && member.celula) {
+        withMovement.add(member.celula)
+      }
+    }
+    const rest = [...withMovement].filter((c) => c !== ownCelula).sort((a, b) => a.localeCompare(b, "es"))
+    dependentCelulas = ownCelula ? [ownCelula, ...rest] : rest
+    if (dependentCelulas.length === 0) dependentCelulas = celulas
+  }
+  if (dependentCelulas.length === 0) return null
+  return (
+    <CelulaTabs
+      entries={dependentCelulas.map((c) => ({
+        cell: c,
+        href: buildSeguimientoCelulaHref(basePath, { desde, hasta, schemaParam, activeFallback, celula: c }),
+      }))}
+      active={celula}
+      ownCelula={ownCelula}
+    />
+  )
+}
+
+/**
+ * Barra/acciones de la planilla activa en streaming: links + options
+ * (own ∪ linked) + elapsed se resuelven acá (promesa del parent, SIN await
+ * arriba). Sin planilla → TaskItem bare con elapsed; con planilla →
+ * InitiativeActions. En pill Supabase no se monta (cero fetch extra).
+ */
+async function ActiveSheetChrome({
+  task,
+  sheetLinks,
+  allMemberOptions,
+  memberByNameId,
+}: {
+  task: Task
+  sheetLinks: Promise<SheetLinks>
+  allMemberOptions: MemberOption[]
+  memberByNameId: Map<string, MemberOption>
+}) {
+  const links = await sheetLinks
+  // Edit form options: own members ∪ already-linked (cross-celula links
+  // stay visible/editable; supervisors may only ADD their own people).
+  const options = new Map(allMemberOptions.map((o) => [o.id, o]))
+  for (const link of links) {
+    const linked = memberByNameId.get(link.memberId)
+    if (linked && !options.has(linked.id)) options.set(linked.id, linked)
+  }
+  const members = [...options.values()]
+  if (!task.sheetUrl) {
+    const summary = await getTaskElapsedSummary(
+      task.id,
+      links.map((link) => link.memberId),
+    )
+    return (
+      <TaskItem
+        bare
+        task={task}
+        members={members}
+        taskSheetMembers={links}
+        avgElapsedSeconds={summary.avgElapsedSeconds}
+      />
+    )
+  }
+  return <InitiativeActions task={task} members={members} taskSheetMembers={links} />
+}
+
+/**
+ * Fila Supabase en streaming: stats scoped SOLO de la seleccionada
+ * (tareas/última/hasMovement) desde scopedData (promesa del parent, SIN
+ * await arriba). Pills/filtros no esperan este fetch.
+ */
+async function SupabaseRowSection({
+  schemaId,
+  name,
+  href,
+  context,
+  desde,
+  hasta,
+  scopedData,
+}: {
+  schemaId: string
+  name: string
+  href: string
+  context: string | null
+  desde: string
+  hasta: string
+  scopedData: Promise<SeguimientoScopedData>
+}) {
+  const scoped = await scopedData
+  return (
+    <SupabaseInitiativeRow
+      bare
+      schemaId={schemaId}
+      name={name}
+      href={href}
+      tareasHoy={scoped.detailTareas}
+      periodoLabel={desde === hasta ? "hoy" : "en el rango"}
+      ultimaIso={scoped.detailUltimaIso}
+      context={context}
     />
   )
 }
@@ -451,111 +693,26 @@ export default async function SeguimientoPage({ searchParams }: Props) {
     : ""
   const selectedKey = active?.key ?? null
 
-  // Links + elapsed de la ÚNICA planilla que la vista consume (la activa):
-  // links para células dependientes + options del form + badge de tiempo del
-  // TaskItem bare. En pill Supabase o empty no se pega ningún fetch extra.
+  // Links + elapsed + scoped de la ÚNICA planilla/iniciativa que la vista
+  // consume: se crean como PROMESAS sin await (el fetch arranca ya, pero el
+  // parent NO bloquea el primer paint). Los hijos en <Suspense>
+  // (DependentCelulasSection, ActiveSheetChrome, SupabaseRowSection,
+  // ReportSection) los resuelven: pills/filtros pintan primero. En pill
+  // Supabase o empty las promesas resuelven vacío (cero fetch extra).
   const activeTaskId = active?.kind === "sheets" ? active.task.id : null
-  let activeSheetLinks: Awaited<ReturnType<typeof listTaskSheetMembers>> = []
-  let activeAvgElapsed: number | null = null
-  let activeMemberOptions: MemberOption[] = allMemberOptions
-  if (activeTaskId) {
-    activeSheetLinks = await listTaskSheetMembers(activeTaskId)
-    // Edit form options: own members ∪ already-linked (cross-celula links
-    // stay visible/editable; supervisors may only ADD their own people).
-    const options = new Map(allMemberOptions.map((o) => [o.id, o]))
-    for (const link of activeSheetLinks) {
-      const linked = memberByNameId.get(link.memberId)
-      if (linked && !options.has(linked.id)) options.set(linked.id, linked)
-    }
-    activeMemberOptions = [...options.values()]
-    const summary = await getTaskElapsedSummary(
-      activeTaskId,
-      activeSheetLinks.map((link) => link.memberId),
-    )
-    activeAvgElapsed = summary.avgElapsedSeconds
-  }
+  const sheetLinksPromise: Promise<SheetLinks> = activeTaskId
+    ? listTaskSheetMembers(activeTaskId)
+    : Promise.resolve([])
+  const scopedDataPromise = createScopedDataPromise(active, showEmpty, desde, hasta)
 
-  // El reporte de rango se resuelve dentro de <ReportSection> (Suspense):
-  // pills/filtros pintan primero y el reporte (agregado + días con
-  // movimiento) llega después. Acá solo se carga lo scoped liviano que el
-  // reporte reutiliza vía preload (fetch once, pass down).
-  //
-  // Stats scoped SOLO de la seleccionada (para la fila Supabase + hasMovement):
-  // UNA query del rango (completa) + filtro en memoria: el reporte reutiliza
-  // la misma (`rangeDeliveries`) para la cobertura externa sin repetir
-  // `listDeliveriesByRange` (M6 2026-09-16: 3 queries de rango → 1).
-  let detailTareas = 0
-  let detailUltimaIso: string | null = null
-  let hasMovementScoped = false
-  let scopedDeliveries: InitiativeDeliveryRow[] = []
-  let rangeDeliveries: InitiativeDeliveryRow[] = []
-  if (active && !showEmpty) {
-    rangeDeliveries = await listDeliveriesByRange(desde, hasta)
-    scopedDeliveries = active.schemaId ? rangeDeliveries.filter((d) => d.schema_id === active.schemaId) : []
-    const uniq = dedupeDeliveries(scopedDeliveries)
-    detailTareas = uniq.length
-    detailUltimaIso = null
-    for (const row of uniq) {
-      if (!detailUltimaIso || row.submitted_at > detailUltimaIso) detailUltimaIso = row.submitted_at
-    }
-    hasMovementScoped = scopedDeliveries.length > 0
-  }
-  // Matches scoped UNA vez: células dependientes + reporte vía preload (sin
-  // el doble preloadRpcMatches sobre el mismo set; vacío → sin queries).
-  const scopedMatches: Map<string, RpcMatch> = await preloadRpcMatches(
-    scopedDeliveries.map((d) => ({ rpcUsername: d.rpc_username, rpcFullName: d.rpc_full_name })),
-  )
-
-  // Células DEPENDIENTES de la iniciativa (debajo de las pills, nunca fila
-  // global): propia primero + células con movimiento en esa iniciativa en el
-  // rango. Preservan ?schema= (el valor original, para no perder selecciones
-  // por nombre/task-id) + rango. En empty no hay dependientes.
-  function celulaHref(c: string): string {
-    const detailParams = new URLSearchParams({ desde, hasta })
-    if (schemaParam) detailParams.set("schema", schemaParam)
-    // En el camino recién redirigido schemaParam ya es concreto; si por
-    // algún motivo llegara vacío con selección, se preserva la activa.
-    else if (active) {
-      const fallbackFilter =
-        active.kind === "supabase" ? active.schemaId : (active.schemaId ?? active.task.id)
-      detailParams.set("schema", fallbackFilter)
-    }
-    detailParams.set("celula", c)
-    return `/seguimiento?${detailParams.toString()}`
-  }
-  let dependentCelulas: string[] = []
-  if (active) {
-    if (active.kind === "sheets" && !active.schemaId) {
-      // Sheets pura: movimiento = miembros vinculados a la planilla.
-      const linked = activeSheetLinks
-      const withMovement = new Set<string>()
-      for (const link of linked) {
-        const owner = globalMembers.find((m) => m.id === link.memberId)
-        if (owner?.celula) withMovement.add(owner.celula)
-      }
-      const rest = [...withMovement].filter((c) => c !== ownCelula).sort((a, b) => a.localeCompare(b, "es"))
-      dependentCelulas = ownCelula ? [ownCelula, ...rest] : rest
-      if (dependentCelulas.length === 0) dependentCelulas = celulas
-    } else {
-      // Supabase o mergeada: movimiento = entregas scoped del rango
-      // matcheadas a personas del roster global (mismo matching que el
-      // reporte; se reutiliza scopedMatches, sin segunda query ni segundo
-      // preload).
-      const matchedPersonIds = new Set<string>()
-      for (const match of scopedMatches.values()) {
-        if (match.status === "matched") matchedPersonIds.add(match.personId)
-      }
-      const withMovement = new Set<string>()
-      for (const member of globalMembers) {
-        if (member.personId && matchedPersonIds.has(member.personId) && member.celula) {
-          withMovement.add(member.celula)
-        }
-      }
-      const rest = [...withMovement].filter((c) => c !== ownCelula).sort((a, b) => a.localeCompare(b, "es"))
-      dependentCelulas = ownCelula ? [ownCelula, ...rest] : rest
-      if (dependentCelulas.length === 0) dependentCelulas = celulas
-    }
-  }
+  // Href de célula puro y testeable (preserva ?schema= crudo + rango):
+  // lo comparten el server (DependentCelulasSection) y los tests.
+  const activeFallbackFilter = active
+    ? active.kind === "supabase"
+      ? active.schemaId
+      : (active.schemaId ?? active.task.id)
+    : ""
+  const sheetsPure = active?.kind === "sheets" && !active.schemaId ? true : false
 
   // Detalle Sheets INLINE single-view (misma fuente que /tasks/[id]: vista
   // completa + goals) dentro de <SheetDetailSection> (Suspense): el
@@ -622,44 +779,33 @@ export default async function SeguimientoPage({ searchParams }: Props) {
           Archivar (corta el sync del worker) con la MISMA lógica del listado. */}
       {active && !showEmpty ? (
         <div className="space-y-4">
-          {dependentCelulas.length > 0 ? (
-            <div className="rounded-2xl border border-foreground/10 bg-card p-3">
-              <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                Células
-              </p>
-              <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Célula">
-                {dependentCelulas.map((c) => {
-                  const own = c === ownCelula
-                  const active = c === celula
-                  return (
-                    <Link
-                      key={c}
-                      href={celulaHref(c)}
-                      role="tab"
-                      aria-selected={active}
-                      className={`rounded-full px-3 py-1 text-sm transition-colors ${
-                        active
-                          ? "bg-foreground font-medium text-background"
-                          : own
-                            ? "bg-foreground/10 font-medium text-foreground hover:bg-foreground/15"
-                            : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10"
-                      }`}
-                    >
-                      {own ? `Mi célula (${c})` : c}
-                    </Link>
-                  )
-                })}
-              </div>
-            </div>
-          ) : null}
+          <Suspense fallback={<CelulaTabsSkeleton />}>
+            <DependentCelulasSection
+              basePath="/seguimiento"
+              celulas={celulas}
+              ownCelula={ownCelula}
+              celula={celula}
+              globalMembers={globalMembers}
+              sheetsPure={sheetsPure}
+              sheetLinks={sheetLinksPromise}
+              scopedData={scopedDataPromise}
+              desde={desde}
+              hasta={hasta}
+              schemaParam={schemaParam}
+              activeFallback={activeFallbackFilter}
+            />
+          </Suspense>
           {active.kind === "sheets" ? (
             active.task.sheetUrl ? (
               <>
-                <InitiativeActions
-                  task={active.task}
-                  members={activeMemberOptions}
-                  taskSheetMembers={activeSheetLinks}
-                />
+                <Suspense fallback={<ChromeSkeleton />}>
+                  <ActiveSheetChrome
+                    task={active.task}
+                    sheetLinks={sheetLinksPromise}
+                    allMemberOptions={allMemberOptions}
+                    memberByNameId={memberByNameId}
+                  />
+                </Suspense>
                 <Suspense fallback={<SheetDetailSkeleton />}>
                   <SheetDetailSection
                     userId={userId}
@@ -672,25 +818,27 @@ export default async function SeguimientoPage({ searchParams }: Props) {
                 </Suspense>
               </>
             ) : (
-              <TaskItem
-                bare
-                task={active.task}
-                members={activeMemberOptions}
-                taskSheetMembers={activeSheetLinks}
-                avgElapsedSeconds={activeAvgElapsed}
-              />
+              <Suspense fallback={<ChromeSkeleton />}>
+                <ActiveSheetChrome
+                  task={active.task}
+                  sheetLinks={sheetLinksPromise}
+                  allMemberOptions={allMemberOptions}
+                  memberByNameId={memberByNameId}
+                />
+              </Suspense>
             )
           ) : (
-            <SupabaseInitiativeRow
-              bare
-              schemaId={active.schemaId}
-              name={active.name}
-              href={active.href}
-              tareasHoy={detailTareas}
-              periodoLabel={desde === hasta ? "hoy" : "en el rango"}
-              ultimaIso={detailUltimaIso}
-              context={active.context}
-            />
+            <Suspense fallback={<SupabaseRowSkeleton />}>
+              <SupabaseRowSection
+                schemaId={active.schemaId}
+                name={active.name}
+                href={active.href}
+                context={active.context}
+                desde={desde}
+                hasta={hasta}
+                scopedData={scopedDataPromise}
+              />
+            </Suspense>
           )}
         </div>
       ) : null}
@@ -703,10 +851,10 @@ export default async function SeguimientoPage({ searchParams }: Props) {
             hasta={hasta}
             reportSchema={reportSchema}
             userId={userId}
-            hasMovement={hasMovementScoped}
             ownCelula={ownCelula}
             linkTargets={linkTargets}
-            preload={{ roster: globalMembers, deliveries: scopedDeliveries, matches: scopedMatches, rangeDeliveries }}
+            roster={globalMembers}
+            scopedData={scopedDataPromise}
           />
         </Suspense>
       ) : null}

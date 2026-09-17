@@ -5,6 +5,21 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Streaming /seguimiento M6: pills primero, pesado en Suspense + células con pending (2026-09-17)
+
+**Qué resuelve**: entrar a M6 y cambiar de célula se sentía congelado — el parent esperaba `listDeliveriesByRange` + `preloadRpcMatches` + `listTaskSheetMembers` + `getTaskElapsedSummary` antes del primer paint, y el Suspense estaba debajo de esos awaits (no podía ayudar). El scope ≤7d ya estaba; no se reintroduce ni se toca el import estático de `loadSupabaseWorkByPersonByDates` (sin `require` diferido, sin ciclo task-sheets↔seguimiento).
+
+**Qué se implementó** (mismos números, mismas reglas; solo cambia CUÁNDO se espera):
+1. **Promesas sin await en el parent** (`app/seguimiento/page.tsx`): `sheetLinksPromise` + `scopedDataPromise` (1 query de rango + filtro en memoria + 1 preload, igual que antes) se crean sin esperar; las resuelven los hijos en streaming — `DependentCelulasSection`, `ActiveSheetChrome`, `SupabaseRowSection`, `ReportSection` — cada uno en su `<Suspense>` con skeleton (`role="status"`, nunca stuck silencioso). El parent solo espera lo mínimo para las pills (tasks/registered/células/roster).
+2. **Células con feedback instantáneo** (`components/feature/seguimiento/celula-tabs.tsx`, client): `useTransition` + `router.push` con prefetch en hover/focus, spinner en la pill + "Cargando célula…" (`aria-busy`, `role="status"`), pills sin bloqueo. Hrefs puros y testeados (`buildSeguimientoCelulaHref` en `lib/domain/seguimiento.ts`: preserva rango + `?schema=` crudo).
+3. **Scope sin duplicar lógica**: `SheetDetailSection` usa `scopedSheetRangeDates` (una sola fuente con el writer) en vez de su loop propio; goals siguen en `Promise.all` filtradas a la task activa dentro del Suspense del detalle (no bloquean pills) + TODO si crecen; heal-writes (`recomputeTaskSheetDates`) con TODO a background.
+4. **Comentario stale** en `task-sheet-detail.tsx` (decía unscoped siempre): ahora documenta scoped ≤7d + unscoped histórico con filtro client-side.
+5. Existe `app/seguimiento/loading.tsx` (skeleton de ruta): cubre la navegación con prefetch parcial.
+
+**Tests**: `tests/seguimiento-scope-fecha.test.ts` suma regla scoped ≤7d/>7d + 4 de `celulaHref` (schema/rango/fallback/basePath/encoding).
+
+---
+
 ## Perf invocations Vercel: guardias 20s/60s + matcher sin estáticos + sync 300s (2026-09-16)
 
 Guardias adapta el poll de revisión a realtime (`live` 20s, resto 60s, tab visible; antes 2s fijos ≈14.4k/día/viewer), el matcher del proxy excluye `*.png|svg|ico|webmanifest` + `android-chrome-*|apple-touch-icon*` (las API siguen con auth) y SyncWatcher pasa a 300s (el worker emite cada 5min) con leader-election + jitter 0-30s en el refresh. Sin cambios de negocio.

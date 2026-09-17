@@ -2105,3 +2105,28 @@ export function mergeInitiativeNames(
   })
   return [...byName.values()]
 }
+
+/**
+ * Href de pill de célula (/seguimiento y /pm/seguimiento): preserva el rango
+ * [desde, hasta] + el ?schema= ORIGINAL (valor crudo, para no perder
+ * selecciones por nombre/task-id) y fija ?celula=. Puro y client-safe (sin
+ * I/O): la page y <CelulaTabs> lo comparten, y los tests lo fijan.
+ */
+export function buildSeguimientoCelulaHref(
+  basePath: string,
+  args: {
+    desde: string
+    hasta: string
+    /** ?schema= crudo de la URL ("" = ausente: se usa el fallback activo). */
+    schemaParam: string
+    /** Filtro concreto de la iniciativa activa (schema_id o task id). */
+    activeFallback: string
+    celula: string
+  },
+): string {
+  const detailParams = new URLSearchParams({ desde: args.desde, hasta: args.hasta })
+  if (args.schemaParam) detailParams.set("schema", args.schemaParam)
+  else if (args.activeFallback) detailParams.set("schema", args.activeFallback)
+  detailParams.set("celula", args.celula)
+  return `${basePath}?${detailParams.toString()}`
+}

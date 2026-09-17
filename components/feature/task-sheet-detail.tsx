@@ -420,9 +420,11 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
       : goalRangeForType("custom", todayISO(), { start: end, end: start })
   }, [period, customStart, customEnd])
 
-  // Modo embebido (/seguimiento single-view): rango 100% client-side sobre
-  // los maps ya cargados desde la BD local (getTaskSheetView unscoped =
-  // listStatsAllTime + listAllSheetRows). Sin sync (sin syncTaskSheetAction,
+  // Modo embebido (/seguimiento single-view): rango chico (≤7 días) scoped
+  // en el server a ?desde/?hasta + ?celula= (getTaskSheetView scoped =
+  // listSheetRowsByMembers + listStatsByDates, sin histórico); rango grande =
+  // path unscoped histórico con filtro 100% client-side sobre los maps ya
+  // cargados. Sin sync (sin syncTaskSheetAction,
   // sin revalidatePath, sin router.refresh): cambiar fechas solo re-filtra en
   // memoria. El rango padre ?desde=/¿hasta= es el default inicial (custom =
   // el rango completo; Hoy/semana/mes anclados al fin); expandir el rango

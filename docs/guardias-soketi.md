@@ -1,12 +1,16 @@
 # Guardias — Soketi en la VPS (realtime)
 
-La vista `/guardias` sincroniza el tablero SIEMPRE (con o sin Soketi) por
-polling de revisión cada ~2s contra las server actions: el estado es
-server-authoritative (tabla `weekend_board_state`, ver `docs/architecture.md`).
-Soketi agrega **cursors en vivo + presencia**; el socket ya NO transporta ops
-ni avisos de guardado. Sin envs de Soketi la vista funciona en modo básico
-(badge Básico + Reintentar manual) y el polling la mantiene sincronizada igual.
-Vercel no gasta nada: el browser se conecta directo a la VPS.
+La vista `/guardias` sincroniza el tablero SIEMPRE (con o sin Soketi): el
+estado es server-authoritative (tabla `weekend_board_state`, ver
+`docs/architecture.md`) y cada mutación viaja por las server actions.
+Con Soketi encendido, el servidor publica `board-state` (revisión + payload)
+por el canal apenas el CAS commitea, y TODOS los clientes adoptan el estado al
+instante. El polling de revisión (20s con realtime live / 60s degradado) queda
+como **fallback**: sin envs de Soketi la vista funciona en modo básico (badge
+Básico + Reintentar manual) y el polling la mantiene sincronizada igual.
+Soketi también agrega **cursors en vivo + presencia**; el socket nunca
+transporta ops P2P. Vercel no gasta nada: el browser se conecta directo a la
+VPS.
 
 ## 1. Contenedor Soketi (Dokploy)
 
@@ -42,7 +46,12 @@ GUARDEN_REALTIME_SECRET=<igual a SOKETI_DEFAULT_APP_SECRET>
 GUARDEN_REALTIME_HOST=ws.tu-dominio.com
 GUARDEN_REALTIME_PORT=443
 GUARDEN_REALTIME_SECURE=1
+GUARDEN_REALTIME_APP_ID=guardias-app
 ```
+
+`GUARDEN_REALTIME_APP_ID` debe coincidir con `SOKETI_DEFAULT_APP_ID`: es el app
+id que recibe el trigger HTTP server-side de `board-state` (default
+`guardias-app`).
 
 La config se sirve al browser EN RUNTIME vía `/api/guardias/realtime-config`
 (pide sesión supervisor/PM) — no hay envs `NEXT_PUBLIC_*` horneadas en el
@@ -87,14 +96,19 @@ migración, ver la sección de limpieza al final.
    ven los cursors de los demás, y el PM guarda las decisiones.
 4. Los colores del próximo finde salen de lo guardado (asignaciones reales).
 
-## 6. Estado autoritativo + borrador (throttle)
+## 6. Estado autoritativo + push + borrador (throttle)
 
 El estado del tablero vive en `weekend_board_state` (migration 067): cada
 mutación (arrastre, toggle de guardia) va a la server action
-`applyGuardiasBoardOpAction`, que aplica con CAS por `revision`. El cliente
-refresca por polling de revisión (~2s visible y en `/guardias`) y adopta el
-payload autoritativo cuando la revisión cambia. El socket NO participa del
-armado.
+`applyGuardiasBoardOpAction`, que aplica con CAS por `revision`. Cuando el CAS
+realmente escribe, el servidor publica `board-state` (`{revision, payload}`)
+por el canal de Soketi y todos los clientes adoptan el payload autoritativo al
+instante (guard monótono de revisión: una revisión vieja nunca pisa una más
+nueva). El **polling de revisión** (20s con realtime live / 60s en modo
+degradado) queda como fallback y sigue cubriendo a quien no tiene el socket.
+El socket solo lleva el push del servidor + cursores: nunca ops P2P, y los
+clientes no pueden forjar `board-state` (browsers solo emiten eventos
+`client-`-prefijados).
 
 En paralelo, el tablero sigue persistiendo un snapshot en `weekend_drafts`
 para la insignia "cambios recientes" (debounce de 12s, pausa en blur y flush

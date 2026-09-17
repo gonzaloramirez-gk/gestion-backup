@@ -27,7 +27,12 @@ const CAS_MAX_ATTEMPTS = 8
 const BUSY_MAX_RETRIES = 6
 const BUSY_BASE_DELAY_MS = 20
 
-export type BoardState = { payload: BoardPayload; revision: number }
+export type BoardState = {
+  payload: BoardPayload
+  revision: number
+  /** true SOLO cuando applyBoardMutation escribió (UPDATE ganador del CAS). */
+  changed: boolean
+}
 
 function emptyPayload(): BoardPayload {
   return {
@@ -63,6 +68,7 @@ function parseStored(row: WeekendBoardStateRow): BoardState {
   return {
     payload: coerceBoardPayload(safeJson(row.payload)),
     revision: Number(row.revision) || 0,
+    changed: false,
   }
 }
 
@@ -102,7 +108,7 @@ export async function getBoardState(
     [boardId],
   )
   if (created) return parseStored(created)
-  return { payload, revision: 0 }
+  return { payload, revision: 0, changed: false }
 }
 
 /**
@@ -119,7 +125,7 @@ export async function applyBoardMutation(
     const current = await getBoardState(boardId)
     const result = mutator(current.payload)
     if (!result.changed) {
-      return { payload: result.payload, revision: current.revision }
+      return { payload: result.payload, revision: current.revision, changed: false }
     }
     const nextRevision = current.revision + 1
     const rows = await mutateWithBusyRetry(
@@ -134,9 +140,12 @@ export async function applyBoardMutation(
         current.revision,
       ],
     )
-    if (rows > 0) return { payload: result.payload, revision: nextRevision }
+    if (rows > 0) {
+      return { payload: result.payload, revision: nextRevision, changed: true }
+    }
     // CAS perdido: otro escritor cambió la revisión; se reintenta con el estado fresco.
   }
+  // CAS agotado: se devuelve el estado autoritativo sin haber escrito.
   return getBoardState(boardId)
 }
 

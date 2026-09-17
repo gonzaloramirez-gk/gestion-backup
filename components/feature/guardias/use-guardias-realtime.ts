@@ -3,12 +3,13 @@
 /**
  * Realtime de /guardias sobre Soketi (protocolo Pusher) en la VPS.
  *
- * Desde el refactor server-authoritative (migration 067) el socket es SOLO
- * cursor + presencia: el estado del tablero ya no converge por ops
- * cliente-a-cliente. Cada mutación viaja por `applyGuardiasBoardOpAction` y el
- * cliente detecta cambios por polling de revisión (ver guardias-board). Por eso
- * acá no hay `client-op` / `client-saved` / `client-dragging`: se eliminaron
- * junto con el espejo de arrastre remoto.
+ * Estado server-authoritative (migration 067): cada mutación viaja por
+ * `applyGuardiasBoardOpAction` (CAS) y el servidor publica `board-state`
+ * (revisión + payload autoritativo) por este canal; el hook solo parsea ese
+ * evento y lo delega al tablero, que adopta el estado. El polling de revisión
+ * (ver guardias-board) queda como fallback. No hay ops P2P: el socket solo
+ * transporta el push del servidor + cursores (sin `client-op` / `client-saved`
+ * / `client-dragging`, eliminados junto con el espejo de arrastre remoto).
  *
  * Alcance estricto por ruta: solo conecta montado en /guardias. Al desmontar
  * (cambio de vista) desconecta Pusher (unsubscribe + disconnect + dispose de
@@ -32,6 +33,8 @@ import { usePathname } from "next/navigation"
 import Pusher, { type Channel } from "pusher-js"
 import { PerfectCursor } from "perfect-cursors"
 import throttle from "lodash.throttle"
+
+import { GUARDIAS_BOARD_EVENT, GUARDIAS_CHANNEL } from "@/lib/realtime/channels"
 
 export type RealtimeStatus = "live" | "basic" | "connecting" | "disconnected"
 
@@ -92,6 +95,12 @@ type GuardiasRealtimeOptions = {
   currentUserName: string
   /** Elemento contenedor del tablero para coordenadas en %. */
   containerRef: React.RefObject<HTMLElement | null>
+  /**
+   * Estado autoritativo empujado por el SERVIDOR (`board-state`). El hook solo
+   * valida la forma y delega; la adopción (guard monótono de revisión) la
+   * decide el tablero. Se guarda en un ref: cambiar el binding no re-suscribe.
+   */
+  onBoardState?: (data: { revision: number; payload: unknown }) => void
 }
 
 type CursorEntry = { cursor: PerfectCursor }
@@ -111,8 +120,8 @@ type PresenceMembers = {
   members?: Record<string, { name?: string } | undefined>
 }
 
-/** Sala única del tablero agregado. */
-export const GUARDIAS_CHANNEL = "presence-guardias-general"
+/** Sala única del tablero agregado (fuente única: lib/realtime/channels). */
+export { GUARDIAS_CHANNEL }
 /**
  * Canal viejo (`guaridas`) — compat una versión: el auth lo sigue firmando
  * para no romper tabs vivos durante el deploy. El hook solo se suscribe al
@@ -164,6 +173,14 @@ export function useGuardiasRealtime(options: GuardiasRealtimeOptions) {
   useEffect(() => {
     userRef.current = { id: currentUserId, name: currentUserName }
   }, [currentUserId, currentUserName])
+
+  /** Callback `board-state` en ref (latest-callback): re-bindear no re-suscribe. */
+  const onBoardStateRef = useRef<GuardiasRealtimeOptions["onBoardState"]>(
+    options.onBoardState,
+  )
+  useEffect(() => {
+    onBoardStateRef.current = options.onBoardState
+  }, [options.onBoardState])
 
   // Config de Soketi resuelta en runtime (envs server-side). Sin auto-retry:
   // el reintento es manual vía retry() (cero tráfico en loop).
@@ -292,6 +309,21 @@ export function useGuardiasRealtime(options: GuardiasRealtimeOptions) {
 
     const channel = pusher.subscribe(GUARDIAS_CHANNEL)
     channelRef.current = channel
+
+    // Estado autoritativo empujado por el SERVIDOR tras cada mutación de CAS.
+    // Seguridad: en Pusher/Soketi un browser solo puede emitir eventos con
+    // prefijo `client-`, así que `board-state` (sin prefijo) es server-only y
+    // un cliente NO puede forjarlo. Cualquier `client-board-state` que llegara
+    // no está bindeado y se ignora por construcción.
+    channel.bind(GUARDIAS_BOARD_EVENT, (data: unknown) => {
+      // Parseo defensivo: jamás lanza con datos malformados.
+      if (!data || typeof data !== "object") return
+      const candidate = data as { revision?: unknown; payload?: unknown }
+      const revision = candidate.revision
+      if (typeof revision !== "number" || !Number.isFinite(revision)) return
+      if (!candidate.payload || typeof candidate.payload !== "object") return
+      onBoardStateRef.current?.({ revision, payload: candidate.payload })
+    })
 
     const collectMembers = (data: PresenceMembers | null | undefined): RemoteMember[] => {
       const list: RemoteMember[] = []
@@ -424,6 +456,7 @@ export function useGuardiasRealtime(options: GuardiasRealtimeOptions) {
     const netMeta = netMetaRef.current
     return () => {
       // Desmontaje / cambio de vista: desconexión total.
+      channel.unbind(GUARDIAS_BOARD_EVENT)
       channel.unbind_all()
       try {
         pusher.unsubscribe(GUARDIAS_CHANNEL)
@@ -514,6 +547,11 @@ export function useGuardiasRealtime(options: GuardiasRealtimeOptions) {
     const disconnectNow = () => {
       const pusher = pusherRef.current
       if (pusher) {
+        try {
+          channelRef.current?.unbind(GUARDIAS_BOARD_EVENT)
+        } catch {
+          // Canal ya liberado: no-op.
+        }
         try {
           pusher.unsubscribe(GUARDIAS_CHANNEL)
         } catch {

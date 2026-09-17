@@ -392,9 +392,11 @@ export default async function GuardiasPage({
   const weekendLabel = formatWeekendLabel(saturdayDate, sundayDate)
 
   return (
-    <div className="mx-[calc(50%-50vw+1rem)] overflow-x-clip px-4 sm:mx-[calc(50%-50vw+1.5rem)] sm:px-6 lg:px-8">
-      <div className="mx-auto w-full max-w-[1440px] space-y-8">
-      <PageHeader title="Guardias fin de semana" eyebrow={weekendLabel} />
+    <div className="-mt-5 mx-[calc(50%-50vw+1rem)] overflow-x-clip px-4 sm:mx-[calc(50%-50vw+1.5rem)] sm:px-6 lg:px-8">
+      {/* -mt-5 local: cancela casi todo el py-8 del <main> compartido (no se
+          toca el layout global); deja 12px de aire bajo el nav sticky. */}
+      <div className="mx-auto w-full max-w-[1440px] space-y-2">
+      <PageHeader title="Guardias fin de semana" eyebrow={weekendLabel} compact />
       {/* Con el canal general único el tablero no depende de canales
           configurados: se renderiza siempre. */}
       <GuardiasBoard

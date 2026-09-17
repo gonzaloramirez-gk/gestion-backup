@@ -6,6 +6,7 @@ import { motion } from "motion/react"
 import type { LucideIcon } from "lucide-react"
 import {
   ActivityIcon,
+  ArrowLeftIcon,
   ArrowUpRightIcon,
   BarChart3Icon,
   CalendarDaysIcon,
@@ -427,6 +428,61 @@ export function AppNav({
   const items = role === "pm" ? PM_NAV_ITEMS : NAV_ITEMS
   const guardiasActive = isActive(pathname, GUARDIAS_ITEM.href)
   const GuardiasIcon = GUARDIAS_ITEM.icon
+
+  // /guardias gets a slim sheet-style bar instead of the full pill rail:
+  // route-scoped here (pathname check), so no other page is affected. The
+  // board keeps every action (reintentar, rescan, export, guardar live in
+  // the sheet toolbar); only the global nav chrome collapses to a back
+  // affordance + title + the essential user cluster (notifications, profile,
+  // sign out), recovering ~40px of vertical room for the no-scroll fit.
+  const onGuardiasRoute = pathname === "/guardias" || pathname.startsWith("/guardias/")
+  if (onGuardiasRoute) {
+    return (
+      <header className="sticky top-0 z-40 border-b border-foreground/10 bg-background/80 backdrop-blur-xl">
+        <nav
+          aria-label="Navegación mínima de guardias"
+          className="mx-auto flex h-9 w-full max-w-screen-2xl items-center justify-between gap-2 px-3 sm:px-4"
+        >
+          <Link
+            href="/"
+            aria-label="Volver al panel"
+            title="Volver al panel"
+            className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Panel</span>
+          </Link>
+          <p className="min-w-0 flex-1 truncate text-center text-xs font-medium text-foreground">
+            Guardias fin de semana
+          </p>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <NotificationBell />
+            <Link
+              href="/profile"
+              aria-label={`Perfil de ${username}`}
+              title={username}
+              className="inline-flex items-center rounded-full p-1 transition-colors hover:bg-foreground/5"
+            >
+              <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-foreground">
+                <UserIcon className="size-3.5" aria-hidden="true" />
+              </span>
+            </Link>
+            <form action={signOutAction}>
+              <Button
+                type="submit"
+                variant="ghost"
+                size="icon"
+                aria-label="Cerrar sesión"
+                className="size-8 rounded-full"
+              >
+                <LogOutIcon className="size-4" />
+              </Button>
+            </form>
+          </div>
+        </nav>
+      </header>
+    )
+  }
 
   return (
     <header className="sticky top-3 z-40 mx-auto w-full max-w-screen-2xl px-3 sm:px-4">

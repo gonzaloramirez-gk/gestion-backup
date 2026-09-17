@@ -10,43 +10,61 @@
  *    channel form, realtime slug); it renders no UI.
  *  - LEFT "Armado" lineup (protagonist, ~60-65%): synchronized row
  *    grid (one position = Saturday cell + Sunday cell side by side, same
- *    height, real gap between cells, no vertical divider, no outer card).
- *    Day headers are plain text ("Sábado" / "Domingo" + date + n/20),
- *    never bordered wrappers. Same person both days shares the
- *    SAME row (both cells filled). No helper copy. Sheet density: 20 fixed
- *    slots per day (LINEUP_SLOTS, no configuration), compact min-h-9 rows,
- *    page-natural scroll. Empty
- *    cells render "Sin asignar" floating drop zones. Occupied cells are
- *    floating sortable chips (drag handle, full name only, history dot,
- *    ⋮ history menu) with subtle shadow and elevated bg, no card border.
- *    Supervisor/both-days/Sab/Dom data stays internal for grouping/DnD
- *    but renders no visible badge or initials avatar.
+ *    height, real gap between cells + a centered hairline divider that keeps
+ *    the two day columns visually separate, no outer card).
+ *    Day headers are centered stacked labels (sentence case, semibold + a
+ *    muted tabular counter directly below), never bordered wrappers. Same
+ *    person both days shares the SAME row (both cells filled). No helper
+ *    copy. The per-day assigned counters live ONLY here (single source).
+ *    Sheet density: 20 fixed
+ *    slots per day (LINEUP_SLOTS, no configuration), compact min-h-6 rows
+ *    (24px) with hairline dividers (divide-y, no gaps) so pool + full lineup
+ *    fit one notebook viewport (1366x768 / 1280x800) without page scroll —
+ *    same idea as the Google Sheets grid this replaces (19 users + 1 on-duty
+ *    supervisor, all visible at once). Page-natural scroll only on smaller
+ *    screens. Empty cells render "Sin asignar" flat dashed drop zones.
+ *    Occupied cells/chips are softly rounded sheet rows (subtle radius, no
+ *    ring, no shadow): full name only, history dot, ⋮ history menu, subtle
+ *    hover fill.
+ *    State reads as flat cell tints (emerald = already-assigned, sky =
+ *    on-duty, amber text marker = Revisar). Row chrome (grip, ⋮, shield-off,
+ *    ×) stays quiet on desktop and reveals on row hover/focus-within (always
+ *    visible below lg): opacity-only, so keyboard and touch users never lose
+ *    it. Signals (name, last-weekend dot, Revisar marker, on-duty/shield-on,
+ *    locked state) stay always visible. Supervisor/both-days/Sab/Dom data
+ *    stays internal for grouping/DnD but renders no visible badge or initials
+ *    avatar.
  *  - RIGHT "Candidatos" pool panel (35-40%, full width): total
- *    counter, name search, and an aligned Sábado | Domingo grid (same
+ *    counter, name search, and an aligned sábado | domingo sheet grid (same
  *    row-sync idea as the lineup, columns minmax(0,1fr) with min-w-0 cells
- *    + truncate so long names + ⋮ never break the row, gap-3 between
- *    columns, gap-1 between rows, no dividers, no outer card).
+ *    + truncate so long names + ⋮ never break the row, gap-2 between day
+ *    columns, centered day headers + the same centered hairline divider as
+ *    the lineup, hairline dividers between rows, no outer card). Its day
+ *    counters are the pool candidate counts per day (no /20), not the lineup
+ *    quotas.
  *    Same person both days shares the SAME pool row (both cells filled);
- *    empty cells render "–" floating. Supervisors are integrated into the
+ *    empty cells render "–" flat. Supervisors are integrated into the
  *    grid (choice none => own row with both cells), draggable, with no
  *    visible badge. No backend schema change (save ensures people rows
  *    for supervisor personIds).
  *    Pool chips are draggable from any cell into the lineup; unlinked
  *    (s:) chips stay locked. Page-natural scroll, no internal scroll.
- *  - Lineup + pool are two independent columns at full width: outer grid is
- *    grid-cols-1 on mobile (stacked) and
- *    lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] with gap-6 and
- *    items-start, no shared forced height. No internal scroll anywhere.
- *    No Card wrappers. The
- *    bottom "Configuración" section stays collapsed and compact (lower
- *    hierarchy): manual add, poll-dates fix y una fila informativa del canal
- *    general único de Slack (ya no hay editores de canal por célula).
- *  - Debajo de Configuración vive la tarjeta "Slack IDs sin reconocer"
- *    (hermana del <details>, no adentro): usuarios que reaccionaron pero cuyo
- *    email de Slack no matchea con ninguna persona. Se les asigna la persona a
- *    mano (input de texto + datalist) y el vínculo se aplica al instante sobre
- *    las reacciones guardadas; también lista los vínculos manuales con "Quitar
- *    vínculo".
+  *  - Lineup + pool are two independent columns at full width: outer grid is
+  *    grid-cols-1 on mobile (stacked) and
+  *    lg:grid-cols-[minmax(0,1.65fr)_minmax(380px,1fr)] with gap-4/lg:gap-6
+   *    and items-start, no shared forced height. No internal scroll anywhere
+   *    while the content fits (desktop pool keeps overflow-y-auto only as a
+   *    safety net for very long candidate lists). No Card wrappers. The
+   *    bottom configuration is a md:grid-cols-2 grid of collapsed <details>
+   *    (lower hierarchy) with a tiny muted status in each summary: manual add
+   *    (candidates + poll-dates fix), links, and the single general Slack
+   *    channel info.
+   *  - The links disclosure groups "Slack IDs sin reconocer" + "Vínculos
+   *    manuales": usuarios que reaccionaron pero cuyo email de Slack no
+   *    matchea con ninguna persona. Se les asigna la persona a mano (input de
+   *    texto + datalist) y el vínculo se aplica al instante sobre las
+   *    reacciones guardadas; también lista los vínculos manuales con "Quitar
+   *    vínculo". Cerrada por defecto; el summary muestra el conteo (>0).
  *  - DnD flow: pool chip -> Sab/Dom cell of any row only on valid days
  *    (day availability: saturday-only never drops on Sunday and vice versa;
  *    both/supervisor preload fit both days); cell -> cell (day/row change),
@@ -57,17 +75,17 @@
  *    (on-demand fetch via getGuardHistoryAction, last 10 assignments)
  *    plus a green presence dot (worked last weekend).
  *  - Realtime (sala única en la VPS, ver use-guardias-realtime): cursors +
- *    presencia + ops granulares en vivo sobre una grilla global convergente
- *    (cada celda `sab:<índice>` / `dom:<índice>` + on-duty por persona/día
- *    con versión Lamport + actor; todos aplican el mismo log por LWW y ven
- *    lo mismo). Sin estados internos divergentes: sin filas propias vs
- *    ajenas, sin pendientes, sin Aplicar/Descartar. El conflicto en la misma
- *    celda es last-writer-wins con pulso + aviso efímero.
- *    A Vercel solo viaja la carga inicial (RSC + snapshot persistido),
- *    realtime-config/auth y Guardar. Cero polling. Las asignaciones reales
- *    solo llegan a Turso con Guardar; el borrador es un snapshot global en
- *    weekend_drafts (debounce 12s + flush al ocultar/cerrar) para sobrevivir a la recarga, con
- *    updated_by/at solo informativo.
+ *    presencia sobre el canal de Soketi, más el push autoritativo del tablero.
+ *    El estado es server-authoritative: cada mutación viaja por
+ *    `applyGuardiasBoardOpAction` (CAS), el servidor publica `board-state`
+ *    (revisión + payload resultantes) y TODOS los clientes lo adoptan al
+ *    instante con el guard monótono de `adoptAuthoritative`. El polling
+ *    (20s live / 60s degradado) queda como fallback: sin envs de Soketi la
+ *    sincronización degrada a polling sin romper nada.
+ *    Las asignaciones reales solo llegan a Turso con Guardar; el borrador es
+ *    un snapshot global en weekend_drafts (debounce 12s + flush al
+ *    ocultar/cerrar) para sobrevivir a la recarga, con updated_by/at solo
+ *    informativo.
  *  - Copy rule: user-facing strings in neutral/professional Spanish;
  *    identifiers and comments stay in English.
  */
@@ -264,6 +282,13 @@ function keyForCandidate(candidate: GuardiasCandidate): string {
 function isLinkedKey(key: string): boolean {
   return key.startsWith("p:");
 }
+
+/** Row chrome (grip, ⋮ history, shield-off, remove ×): calm by default on
+ *  desktop, revealed on row hover or keyboard focus-within; always visible
+ *  below lg (touch/small screens). Opacity-only: layout never shifts and tab
+ *  order/touch targets stay intact (never display:none). */
+const REVEAL_CHROME =
+  "transition-opacity duration-150 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100 lg:focus-visible:opacity-100";
 
 /** Punto del finde anterior: el domingo gana (naranja) pero el label
  *  menciona ambos días; solo sábado → amarillo; nada → gris. */
@@ -581,9 +606,12 @@ function CandidateHistoryMenu({
           if (!open) placePanel();
           setOpen((value) => !value);
         }}
-        className="flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground/70 hover:bg-muted hover:text-foreground"
+        className={cn(
+          "flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/70 hover:bg-muted hover:text-foreground",
+          REVEAL_CHROME,
+        )}
       >
-        <EllipsisVertical aria-hidden className="size-4" />
+        <EllipsisVertical aria-hidden className="size-3.5" />
       </button>
       {open && typeof document !== "undefined"
         ? createPortal(
@@ -740,17 +768,17 @@ function PoolChip({
   });
   // Origen flotante tipo Swapy (referencia visual, sin migrar de dnd-kit):
   // mientras la card viaja en el DragOverlay, el origen queda como hueco
-  // dashed con silueta (misma altura min-h-11, sin colapso). Al soltar
+  // dashed con silueta (misma altura min-h-6, sin colapso). Al soltar
   // afuera o cancelar, el DragOverlay anima de vuelta (dropAnimation).
   if (isDragging) {
     return (
       <div
         ref={setNodeRef}
         aria-hidden
-        className="flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg bg-muted/30 px-4 py-2 text-[15px] leading-5 text-muted-foreground outline-1 outline-dashed outline-zinc-400/70 transition-colors"
+        className="flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md bg-muted/30 px-2 py-1 text-xs leading-4 text-muted-foreground outline-1 outline-dashed outline-zinc-400/70 transition-colors"
       >
-        <span className="flex size-7 shrink-0 items-center justify-center text-muted-foreground/50">
-          <GripVertical aria-hidden className="size-4" />
+        <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground/50">
+          <GripVertical aria-hidden className="size-3.5" />
         </span>
         <span className="min-w-0 flex-1 truncate">{name}</span>
       </div>
@@ -763,10 +791,10 @@ function PoolChip({
       title={locked ? "Vinculá a esta persona antes de asignar" : name}
       aria-disabled={locked}
       className={cn(
-        "flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-background px-4 py-2 text-[15px] leading-5 shadow-[0_1px_2px_rgb(0_0_0/0.06),0_8px_20px_-10px_rgb(0_0_0/0.18)] transition-colors",
+        "group flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md bg-background px-2 py-1 text-xs leading-4 transition-colors",
         locked ? "cursor-not-allowed opacity-55" : "hover:bg-muted/50",
         alreadyAssigned &&
-          "bg-emerald-500/10 text-emerald-700 ring-1 ring-emerald-500/40 dark:text-emerald-300",
+          "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
       )}
     >
       <button
@@ -781,21 +809,22 @@ function PoolChip({
         {...(locked ? {} : attributes)}
         {...(locked ? {} : listeners)}
         className={cn(
-          "flex size-7 shrink-0 items-center justify-center rounded",
+          "flex size-5 shrink-0 items-center justify-center rounded",
           locked
             ? "cursor-not-allowed text-muted-foreground/40"
             : "cursor-grab touch-none text-muted-foreground/70 hover:text-foreground active:cursor-grabbing",
+          REVEAL_CHROME,
         )}
       >
-        <GripVertical aria-hidden className="size-4" />
+        <GripVertical aria-hidden className="size-3.5" />
       </button>
-      <span className="min-w-0 flex-1 break-words whitespace-normal line-clamp-2 leading-tight">
+      <span className="min-w-0 flex-1 truncate" title={name}>
         {name}
       </span>
       {conflict ? (
         <span
           title="Reaccionó con más de una opción — revisar antes de asignar"
-          className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+          className="shrink-0 text-[10px] font-semibold tracking-wide text-amber-700 uppercase dark:text-amber-300"
         >
           Revisar
         </span>
@@ -807,7 +836,7 @@ function PoolChip({
       />
       <CandidateHistoryMenu personId={personId} displayName={name} />
       {locked ? (
-        <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
+        <span className="shrink-0 text-[10px] text-muted-foreground">
           Falta vincular
         </span>
       ) : null}
@@ -977,10 +1006,10 @@ function AssignedRow({
       <div
         ref={setNodeRef}
         aria-hidden
-        className="flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg bg-muted/30 px-4 py-2 text-[15px] leading-5 text-muted-foreground outline-1 outline-dashed outline-zinc-400/70 transition-colors"
+        className="flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md bg-muted/30 px-2 py-1 text-xs leading-4 text-muted-foreground outline-1 outline-dashed outline-zinc-400/70 transition-colors"
       >
-        <span className="flex size-7 shrink-0 items-center justify-center text-muted-foreground/50">
-          <GripVertical aria-hidden className="size-4" />
+        <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground/50">
+          <GripVertical aria-hidden className="size-3.5" />
         </span>
         <span className="min-w-0 flex-1 truncate">{name}</span>
       </div>
@@ -1000,9 +1029,15 @@ function AssignedRow({
         transition,
       }}
       className={cn(
-        "flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-background px-4 py-2 text-[15px] leading-5 shadow-[0_1px_2px_rgb(0_0_0/0.06),0_8px_20px_-10px_rgb(0_0_0/0.18)] transition-colors",
-        isOnDuty && "bg-sky-100 hover:bg-sky-200/70 dark:bg-sky-950/50",
-        locked ? "opacity-55" : !isOnDuty && "hover:bg-muted/50",
+        // Celda OCUPADA = ficha con superficie propia. Antes usaba
+        // bg-background (el MISMO fondo de la página): en tema oscuro sólo se
+        // leían el nombre y el punto, y la celda vacía punteada pesaba más que
+        // la ocupada. Ahora la ocupada es lo más presente de la grilla y la
+        // vacía recede a guía tenue.
+        "group flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md bg-muted/60 px-2 py-1 text-xs leading-4 ring-1 ring-foreground/10 ring-inset transition-colors",
+        isOnDuty &&
+          "bg-sky-500/15 ring-sky-500/30 hover:bg-sky-500/20 dark:bg-sky-400/15",
+        locked ? "opacity-55" : !isOnDuty && "hover:bg-muted/80",
       )}
     >
       <button
@@ -1017,13 +1052,14 @@ function AssignedRow({
         {...attributes}
         {...listeners}
         className={cn(
-          "flex size-7 shrink-0 items-center justify-center rounded",
+          "flex size-5 shrink-0 items-center justify-center rounded",
           locked
             ? "cursor-not-allowed text-muted-foreground/40"
             : "cursor-grab touch-none text-muted-foreground/70 hover:text-foreground active:cursor-grabbing",
+          REVEAL_CHROME,
         )}
       >
-        <GripVertical aria-hidden className="size-4" />
+        <GripVertical aria-hidden className="size-3.5" />
       </button>
       <span className="min-w-0 flex-1 truncate" title={name}>
         {name}
@@ -1031,7 +1067,7 @@ function AssignedRow({
       {conflict ? (
         <span
           title="Reaccionó con más de una opción — revisar antes de confirmar"
-          className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+          className="shrink-0 text-[10px] font-semibold tracking-wide text-amber-700 uppercase dark:text-amber-300"
         >
           Revisar
         </span>
@@ -1061,13 +1097,15 @@ function AssignedRow({
               : `Marcar de guardia (${name})`
           }
           className={cn(
-            "flex size-7 shrink-0 items-center justify-center rounded",
+            "flex size-5 shrink-0 items-center justify-center rounded",
             isOnDuty
               ? "text-sky-700 hover:bg-sky-200 dark:text-sky-300"
               : "text-muted-foreground/70 hover:bg-muted hover:text-foreground",
+            // On-duty shield is a signal (always visible); off is chrome.
+            !isOnDuty && REVEAL_CHROME,
           )}
         >
-          <ShieldCheck aria-hidden className="size-4" />
+          <ShieldCheck aria-hidden className="size-3.5" />
         </button>
       ) : null}
       <span
@@ -1096,7 +1134,10 @@ function AssignedRow({
         }}
         aria-label={`Quitar a ${name}`}
         title={`Quitar a ${name}`}
-        className="flex size-7 shrink-0 items-center justify-center rounded-full text-sm text-muted-foreground hover:bg-muted hover:text-destructive"
+        className={cn(
+          "flex size-5 shrink-0 items-center justify-center rounded-sm text-xs text-muted-foreground hover:bg-muted hover:text-destructive",
+          REVEAL_CHROME,
+        )}
       >
         ×
       </button>
@@ -1124,16 +1165,16 @@ function EmptyCell({
     <div
       ref={setNodeRef}
       className={cn(
-        "flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-muted/40 px-4 py-2 text-sm shadow-[0_1px_2px_rgb(0_0_0/0.05),0_8px_20px_-12px_rgb(0_0_0/0.15)] transition-colors",
+        "flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md border border-dashed border-foreground/10 bg-transparent px-2 py-1 text-xs transition-colors",
         showValid
-          ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          ? "border-solid border-emerald-500/40 bg-emerald-500/10 text-emerald-700 ring-1 ring-emerald-500/50 ring-inset dark:text-emerald-300"
           : showInvalid
-            ? "bg-destructive/10 text-destructive ring-1 ring-destructive/40"
+            ? "border-solid border-destructive/40 bg-destructive/10 text-destructive ring-1 ring-destructive/40 ring-inset"
             : "text-muted-foreground",
       )}
     >
-      <GripVertical aria-hidden className="size-4 shrink-0 opacity-40" />
-      <span className="min-w-0 flex-1 truncate font-medium">
+      <GripVertical aria-hidden className="size-3.5 shrink-0 opacity-40" />
+      <span className="min-w-0 flex-1 truncate">
         {showValid
           ? "Soltá acá"
           : showInvalid
@@ -1251,37 +1292,37 @@ function WeekendGrid({
     );
   }
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-3">
-      <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4 px-1">
+    <div className="relative flex min-w-0 flex-1 flex-col gap-1.5">
+      {/* Separación de columnas: hairline centrado sobre el gap, del header al
+          pie. pointer-events-none para no interferir con el drag. */}
+      <span
+        aria-hidden
+        className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-foreground/10"
+      />
+      <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2 border-b border-foreground/10 px-1 pb-0.5">
         <div
           className={cn(
-            "flex min-w-0 items-baseline justify-between gap-2 transition-opacity",
+            "flex min-w-0 flex-col items-center gap-0 transition-opacity",
             sabActive && highlightSab === "invalid" && "opacity-60",
           )}
         >
-          <p className="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight text-foreground capitalize">
-            {saturdayWeekday}{" "}
-            <span className="font-normal text-muted-foreground tabular-nums">
-              · {saturdayLabel}
-            </span>
+          <p className="max-w-full truncate text-xs leading-tight font-semibold text-foreground">
+            {saturdayWeekday} · {saturdayLabel}
           </p>
-          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+          <span className="text-[11px] leading-tight text-muted-foreground tabular-nums">
             {sabCount}/{quotaSab}
           </span>
         </div>
         <div
           className={cn(
-            "flex min-w-0 items-baseline justify-between gap-2 transition-opacity",
+            "flex min-w-0 flex-col items-center gap-0 transition-opacity",
             domActive && highlightDom === "invalid" && "opacity-60",
           )}
         >
-          <p className="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight text-foreground capitalize">
-            {sundayWeekday}{" "}
-            <span className="font-normal text-muted-foreground tabular-nums">
-              · {sundayLabel}
-            </span>
+          <p className="max-w-full truncate text-xs leading-tight font-semibold text-foreground">
+            {sundayWeekday} · {sundayLabel}
           </p>
-          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+          <span className="text-[11px] leading-tight text-muted-foreground tabular-nums">
             {domCount}/{quotaDom}
           </span>
         </div>
@@ -1290,11 +1331,11 @@ function WeekendGrid({
         items={allSortable}
         strategy={verticalListSortingStrategy}
       >
-        <div className="flex flex-1 flex-col gap-2">
+        <div className="flex flex-1 flex-col divide-y divide-foreground/10">
           {rows.map(({ row, cellIndex }) => (
             <div
               key={`lineup-row-${cellIndex}`}
-              className="grid min-h-11 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4"
+              className="grid min-h-6 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2"
             >
               <div className="flex min-w-0 flex-col justify-center">
                 {renderCell(saturdayDate, row.sab, cellIndex, highlightSab)}
@@ -1304,15 +1345,15 @@ function WeekendGrid({
               </div>
             </div>
           ))}
-          <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4 px-1">
+          <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2 px-1">
             <div
               ref={setSabFooterRef}
               className={cn(
-                "py-1 text-center text-[11px] transition-colors",
+                "py-0.5 text-center text-[11px] transition-colors",
                 isSabFooterOver && highlightSab !== "invalid"
-                  ? "font-medium text-emerald-700 dark:text-emerald-300"
+                  ? "text-emerald-700 dark:text-emerald-300"
                   : isSabFooterOver && highlightSab === "invalid"
-                    ? "font-medium text-destructive"
+                    ? "text-destructive"
                     : "text-muted-foreground",
               )}
             >
@@ -1327,11 +1368,11 @@ function WeekendGrid({
             <div
               ref={setDomFooterRef}
               className={cn(
-                "py-1 text-center text-[11px] transition-colors",
+                "py-0.5 text-center text-[11px] transition-colors",
                 isDomFooterOver && highlightDom !== "invalid"
-                  ? "font-medium text-emerald-700 dark:text-emerald-300"
+                  ? "text-emerald-700 dark:text-emerald-300"
                   : isDomFooterOver && highlightDom === "invalid"
-                    ? "font-medium text-destructive"
+                    ? "text-destructive"
                     : "text-muted-foreground",
               )}
             >
@@ -1389,7 +1430,7 @@ function PoolPanel({
       return (
         <div
           aria-hidden
-          className="flex min-h-9 min-w-0 items-center justify-center overflow-hidden rounded-lg border-0 bg-muted/40 text-sm text-muted-foreground/60 shadow-[0_1px_2px_rgb(0_0_0/0.05),0_8px_20px_-12px_rgb(0_0_0/0.15)]"
+          className="flex min-h-6 min-w-0 items-center justify-center overflow-hidden rounded-md bg-muted/20 text-xs text-muted-foreground/60"
         >
           –
         </div>
@@ -1416,10 +1457,10 @@ function PoolPanel({
   return (
     <div
     ref={setNodeRef}
-    className="flex min-w-0 flex-col gap-3 lg:h-full lg:min-h-0"
+    className="flex min-w-0 flex-col gap-1.5 lg:h-full lg:min-h-0"
   >
-      <div className="mb-1 flex min-w-0 shrink-0 items-center justify-between gap-2">
-        <p className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
+      <div className="flex min-w-0 shrink-0 items-center justify-between gap-2">
+        <p className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
           Candidatos
         </p>
         {highlightReturn ? (
@@ -1428,7 +1469,7 @@ function PoolPanel({
           </Badge>
         ) : null}
       </div>
-      <p className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[11px] text-muted-foreground">
+      <p className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-0.5 px-1 text-[10px] text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
           <span
             aria-hidden
@@ -1455,40 +1496,44 @@ function PoolPanel({
           onChange={(event) => onQueryChange(event.target.value)}
           placeholder="Buscar candidato…"
           aria-label="Buscar candidatos por nombre"
-          className="h-8 pl-8"
+          className="h-7 pl-8"
         />
       </div>
-      <div className="flex min-w-0 shrink-0 flex-col gap-2">
-        <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4 px-1">
-          <div className="flex min-w-0 items-baseline justify-between gap-2">
-            <p className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
-              Sábado
+      <div className="relative flex min-w-0 flex-1 flex-col gap-1.5 lg:min-h-0">
+        {/* Hairline centrado entre columnas: mismo lenguaje que el armado. */}
+        <span
+          aria-hidden
+          className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-foreground/10"
+        />
+        <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2 border-b border-foreground/10 px-1 pb-0.5">
+          <div className="flex min-w-0 flex-col items-center gap-0">
+            <p className="max-w-full truncate text-xs leading-tight font-semibold text-foreground">
+              sábado
             </p>
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+            <span className="text-[11px] leading-tight text-muted-foreground tabular-nums">
               {sabCount}
             </span>
           </div>
-          <div className="flex min-w-0 items-baseline justify-between gap-2">
-            <p className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
-              Domingo
+          <div className="flex min-w-0 flex-col items-center gap-0">
+            <p className="max-w-full truncate text-xs leading-tight font-semibold text-foreground">
+              domingo
             </p>
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+            <span className="text-[11px] leading-tight text-muted-foreground tabular-nums">
               {domCount}
             </span>
           </div>
         </div>
-      </div>
-      <div className="min-w-0 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+        <div className="min-w-0 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
         {poolRows.length === 0 ? (
           <p className="px-1 py-4 text-center text-xs text-muted-foreground">
             Sin candidatos para mostrar.
           </p>
         ) : (
-          <ul className="flex flex-col gap-2">
+          <ul className="flex flex-col divide-y divide-foreground/10">
             {poolRows.map((row) => (
               <li
                 key={`pool-row-${row.sab ? keyForCandidate(row.sab) : "empty"}-${row.dom ? keyForCandidate(row.dom) : "empty"}`}
-                className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4"
+                className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2"
               >
                 <div className="flex min-w-0 flex-col justify-center">
                   {renderPoolCell(row.sab, "sab")}
@@ -1500,10 +1545,11 @@ function PoolPanel({
             ))}
           </ul>
         )}
+        </div>
       </div>
       {otherGroup.length > 0 || query.trim() !== "" ? (
         <section aria-label="Otros">
-          <p className="mb-2 flex items-baseline justify-between text-xs font-semibold text-foreground">
+            <p className="mb-1 flex items-baseline justify-between text-[11px] font-medium text-foreground">
             <span>Otros</span>
             <span className="font-normal text-muted-foreground tabular-nums">
               {otherGroup.length}
@@ -1514,7 +1560,7 @@ function PoolPanel({
               Ningún otro candidato coincide.
             </p>
           ) : (
-            <ul className="flex flex-col gap-2">
+            <ul className="flex flex-col divide-y divide-foreground/10">
               {otherGroup.map((candidate) => {
                 const otherLastWeekend = lastWeekendDot(
                   candidate.workedLastSaturday,
@@ -1523,10 +1569,10 @@ function PoolPanel({
                 return (
                   <li
                     key={candidate.slackUserId}
-                    className="flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-background px-4 py-2 text-[15px] leading-5 shadow-[0_1px_2px_rgb(0_0_0/0.06),0_8px_20px_-10px_rgb(0_0_0/0.18)]"
+                    className="group flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md bg-background px-2 py-1 text-xs leading-4"
                   >
                     <span
-                      className="min-w-0 flex-1 break-words whitespace-normal line-clamp-2 leading-tight"
+                      className="min-w-0 flex-1 truncate"
                       title={candidate.displayName}
                     >
                       {candidate.displayName}
@@ -1534,7 +1580,7 @@ function PoolPanel({
                     {candidate.conflict ? (
                       <span
                         title="Reaccionó con más de una opción — revisar antes de asignar"
-                        className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+                        className="shrink-0 text-[10px] font-semibold tracking-wide text-amber-700 uppercase dark:text-amber-300"
                       >
                         Revisar
                       </span>
@@ -1579,24 +1625,24 @@ function BoardDndFallback({
   const poolCount = Math.max(4, Math.min(poolRows, 12));
   return (
     <div
-      className="grid w-full max-w-none grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,1.65fr)_minmax(380px,1fr)]"
+      className="grid w-full max-w-none grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1.65fr)_minmax(380px,1fr)] lg:gap-6"
       aria-busy="true"
       aria-label="Cargando tablero"
     >
       <section aria-label="Armado" className="flex min-w-0 flex-col">
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold tracking-tight text-foreground">
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-xs font-semibold text-foreground">
             Armado
           </h2>
         </div>
-        <div className="flex flex-1 flex-col gap-2">
+        <div className="flex flex-1 flex-col gap-1">
           {Array.from({ length: lineupCount }).map((_, index) => (
             <div
               key={`lineup-skeleton-${index}`}
-              className="grid min-h-11 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4"
+              className="grid min-h-6 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2"
             >
-              <div className="h-11 animate-pulse rounded-lg bg-muted/40" />
-              <div className="h-11 animate-pulse rounded-lg bg-muted/40" />
+              <div className="h-6 animate-pulse bg-muted/40" />
+              <div className="h-6 animate-pulse bg-muted/40" />
             </div>
           ))}
           <p className="px-1 py-2 text-center text-xs text-muted-foreground">
@@ -1605,17 +1651,17 @@ function BoardDndFallback({
         </div>
       </section>
       <aside aria-label="Candidatos" className="flex min-w-0 flex-col">
-        <p className="truncate text-sm font-semibold text-foreground">
+        <p className="truncate text-xs font-semibold text-foreground">
           Candidatos
         </p>
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-1">
           {Array.from({ length: poolCount }).map((_, index) => (
             <div
               key={`pool-skeleton-${index}`}
-              className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4"
+              className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2"
             >
-              <div className="h-11 animate-pulse rounded-lg bg-muted/40" />
-              <div className="h-11 animate-pulse rounded-lg bg-muted/40" />
+              <div className="h-6 animate-pulse bg-muted/40" />
+              <div className="h-6 animate-pulse bg-muted/40" />
             </div>
           ))}
         </div>
@@ -1698,6 +1744,13 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     currentUserId: viewer.id,
     currentUserName: viewer.name,
     containerRef: boardRef,
+    // Push autoritativo del servidor (`board-state`): SIEMPRE se adopta si la
+    // revisión es más nueva; el guard monótono vive en adoptAuthoritative. A
+    // diferencia del polling, este camino NO se gatea por mutatingRef: el
+    // estado commiteado por otro usuario debe ganar cuando su revisión es
+    // mayor, aunque este cliente tenga una mutación optimista en vuelo.
+    onBoardState: ({ revision, payload }) =>
+      adoptAuthoritative(payload as BoardPayload, revision),
   });
 
   const isDragging = activeId !== null;
@@ -1769,8 +1822,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     );
   });
   /** Baseline persistido (último Guardar conocido): la grilla se compara
-   *  contra esto para calcular `dirty`. Se actualiza al guardar (propio o
-   *  remoto, con el snapshot que viaja en `client-saved`) sin re-render RSC. */
+   *  contra esto para calcular `dirty`. Lo actualiza el Guardar propio; los
+   *  cambios ajenos llegan por el push `board-state` y no tocan el baseline. */
   const [baseline, setBaseline] = useState<SavedBaseline>(() => ({
     sab: props.initialAssignments.saturday,
     dom: props.initialAssignments.sunday,
@@ -1926,16 +1979,14 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   ]);
 
   const rosterText = useMemo(() => {
-    const line = (person: { name: string; email: string | null }) =>
-      `- ${person.name} — ${person.email ?? "sin email"}`;
     return [
       "Guardias fin de semana",
       "",
-      `Sábado ${roster.satLabel}`,
-      ...roster.saturday.map(line),
+      roster.satLabel,
+      ...roster.saturday.map((person) => person.name),
       "",
-      `Domingo ${roster.sunLabel}`,
-      ...roster.sunday.map(line),
+      roster.sunLabel,
+      ...roster.sunday.map((person) => person.name),
     ].join("\n");
   }, [roster]);
 
@@ -2124,9 +2175,10 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     }
     let cancelled = false;
     let interval: ReturnType<typeof setInterval> | null = null;
-    // Polling adaptativo (perf Vercel): intenso 20s solo con realtime live;
-    // basic/connecting/disconnected a 60s (el WS ya avisa los cambios en
-    // vivo y el tab oculto no pollea). Antes: 2s fijos (~14.4k/día/viewer).
+    // Polling adaptativo (perf Vercel): 20s con realtime live, 60s en
+    // basic/connecting/disconnected. Es solo un FALLBACK: con Soketi el
+    // servidor empuja `board-state` al instante tras cada mutación y el tab
+    // oculto no pollea. Antes: 2s fijos (~14.4k/día/viewer).
     const pollMs = realtimeStatus === "live" ? 20_000 : 60_000;
     // El intervalo arranca recién tras el primer fetch: así el bootstrap (que
     // crea la fila con el seed del armado visible) corre antes que cualquier
@@ -2824,8 +2876,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           // Sin tabla de borradores el Guardar sigue válido.
         }
         // Sin router.refresh(): el baseline local alcanza para marcar limpio.
-        // Los demás clientes detectan el nuevo estado por el polling de revisión
-        // del tablero y por el refresh normal de la vista.
+        // Los demás clientes adoptan el nuevo estado por el push `board-state`
+        // del servidor (fallback: polling de revisión de la vista).
       } else {
         toast.error(result.error ?? "No se pudo guardar");
       }
@@ -3072,7 +3124,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   }
 
   return (
-    <div className="flex w-full max-w-none flex-col gap-6">
+    <div className="flex w-full max-w-none flex-col gap-3">
       {props.weekendOver ? (
         <div className="rounded-xl border border-foreground/10 bg-muted/30 px-6 py-16 text-center">
           <p className="text-base font-medium text-foreground">
@@ -3084,8 +3136,41 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         </div>
       ) : (
         <>
-      <div className="flex flex-wrap items-center justify-end gap-3">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-y border-foreground/10 bg-muted/30 px-2 py-1">
+        {/* Estado de guardado (empresarial, sin metadata interna): "Sin guardar"
+            sutil con punto ámbar, "Guardado · HH:MM" tras Guardar, y borrador
+            ajeno como texto discreto sin ISO. Convergencia/versionado invisibles.
+            Vive en la misma fila del toolbar para no gastar alto vertical. */}
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-2"
+          aria-live="polite"
+        >
+          {dirty ? (
+            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span aria-hidden className="size-1.5 rounded-full bg-amber-500" />
+              Sin guardar
+            </span>
+          ) : lastSavedAt ? (
+            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span
+                aria-hidden
+                className="size-1.5 rounded-full bg-emerald-500"
+              />
+              Guardado · {formatSavedTime(lastSavedAt)}
+            </span>
+          ) : null}
+          {foreignDraft ? (
+            <span
+              title="Otro supervisor dejó cambios recientes"
+              className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+            >
+              <span aria-hidden className="size-1.5 rounded-full bg-zinc-400" />
+              Hay cambios recientes de {foreignDraft.name}
+              {foreignDraft.time ? ` · ${foreignDraft.time}` : ""}
+            </span>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           <span
             title={
               realtime.status === "live"
@@ -3098,12 +3183,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                     : "Conectando con el servidor en vivo…"
             }
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium",
-              realtime.status === "live"
-                ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                : realtime.status === "disconnected"
-                  ? "bg-destructive/10 text-destructive"
-                  : "bg-muted text-muted-foreground",
+              "inline-flex items-center gap-1.5 text-xs text-muted-foreground",
+              realtime.status === "disconnected" && "text-destructive",
             )}
           >
             <span
@@ -3138,7 +3219,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           ) : null}
           {realtime.status === "live" && realtime.members.length > 0 ? (
             <span
-              className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs text-foreground"
+              className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
               title={`En este momento: ${(() => {
                 const names = realtime.members.map((m) =>
                   realtimeDisplayName(m.name),
@@ -3152,14 +3233,14 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                 aria-hidden
                 className="size-1.5 rounded-full bg-emerald-500"
               />
-              <span className="font-medium tabular-nums">
+              <span className="tabular-nums">
                 En vivo · {realtime.members.length}
               </span>
             </span>
           ) : null}
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="sm"
             onClick={handleRescan}
             disabled={pending}
@@ -3173,7 +3254,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           </Button>
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="sm"
             onClick={handleExportImage}
             disabled={pending || exporting}
@@ -3186,7 +3267,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           </Button>
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="sm"
             onClick={() => setRosterOpen(true)}
             title="Lista de guardias (nombre, email y día) para copiar y enviar a RRHH"
@@ -3208,38 +3289,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
 
       {/* Línea "Último escaneo" retirada de producción: scanSummary se conserva
           como prop interna pero no se muestra. */}
-      {/* Estado de guardado (empresarial, sin metadata interna): "Sin guardar"
-          sutil con punto ámbar, "Guardado · HH:MM" tras Guardar, y borrador
-          ajeno como pill discreto sin ISO. Convergencia/versionado invisibles. */}
-      <div
-        className="flex min-h-6 flex-wrap items-center gap-2"
-        aria-live="polite"
-      >
-        {dirty ? (
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
-            <span aria-hidden className="size-1.5 rounded-full bg-amber-500" />
-            Sin guardar
-          </span>
-        ) : lastSavedAt ? (
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
-            <span
-              aria-hidden
-              className="size-1.5 rounded-full bg-emerald-500"
-            />
-            Guardado · {formatSavedTime(lastSavedAt)}
-          </span>
-        ) : null}
-        {foreignDraft ? (
-          <span
-            title="Otro supervisor dejó cambios recientes"
-            className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground"
-          >
-            <span aria-hidden className="size-1.5 rounded-full bg-zinc-400" />
-            Hay cambios recientes de {foreignDraft.name}
-            {foreignDraft.time ? ` · ${foreignDraft.time}` : ""}
-          </span>
-        ) : null}
-      </div>
 
       <div
         ref={boardRef}
@@ -3276,26 +3325,18 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
             onDragEnd={handleDragEnd}
             onDragCancel={handleDragCancel}
           >
-            <div className="grid w-full max-w-none grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,1.65fr)_minmax(380px,1fr)]">
+            <div className="grid w-full max-w-none grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1.65fr)_minmax(380px,1fr)] lg:gap-6">
               {/* LEFT — armado en filas sincronizadas (protagonista ~60-65%, scroll de página natural, sin scroll interno) */}
               <section
                 aria-label="Armado"
                 ref={lineupRef}
                 className="flex min-w-0 flex-col"
               >
-                <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-base font-semibold tracking-tight text-foreground">
-                    Armado
-                  </h2>
-                  <div className="flex items-center gap-3 text-xs text-muted-foreground tabular-nums">
-                    <span>
-                      Sáb {sabKeys.length}/{quotaSab}
-                    </span>
-                    <span>
-                      Dom {domKeys.length}/{quotaDom}
-                    </span>
-                  </div>
-                </div>
+                {/* Los contadores por día viven en el header de columnas del
+                    grid (fuente única): acá queda solo la etiqueta. */}
+                <h2 className="mb-0.5 text-xs font-semibold text-foreground">
+                  Armado
+                </h2>
                 {candidates.length === 0 ? (
                   <p className="py-6 text-center text-sm text-muted-foreground">
                     {props.hasPoll
@@ -3347,7 +3388,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
 
             <DragOverlay dropAnimation={{ duration: 200, easing: "ease-out" }}>
               {activeCandidate ? (
-                <div className="flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border border-zinc-200 bg-background px-4 py-2 text-[15px] leading-5 text-foreground shadow-md dark:border-zinc-800">
+                <div className="flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md bg-muted px-2 py-1 text-xs leading-4 text-foreground ring-1 ring-foreground/15 ring-inset shadow-lg">
                   <span className="min-w-0 flex-1 truncate">
                     {activeCandidate.displayName}
                   </span>
@@ -3365,34 +3406,29 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         </>
       )}
 
-      {/* Configuración compacta y colapsada — jerarquía menor que el tablero. */}
-      <details className="rounded-lg border border-foreground/10 px-3 py-2 text-sm">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-foreground">
-            Configuración{" "}
-            <span className="font-normal text-muted-foreground">
-              {props.weekendOver
-                ? "· Canal general (secundario)"
-                : "· Candidatos, vínculos y canal general (secundario)"}
-            </span>
-          </span>
-          <ChevronDownIcon
-            className="size-4 shrink-0 text-muted-foreground"
-            aria-hidden
-          />
-        </summary>
+      {/* Bottom configuration — two-column grid of collapsed disclosures.
+          Each summary keeps a tiny muted status so nothing is hidden silently;
+          long explanations stay inside the collapsed body. */}
+      <div className="grid gap-3 md:grid-cols-2">
         {props.weekendOver ? null : (
+        <details className="group rounded-xl border border-foreground/10 px-3 py-2 text-sm">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              Agregar candidato
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
+              {props.celulas.length}{" "}
+              {props.celulas.length === 1 ? "célula" : "células"}
+              <ChevronDownIcon
+                className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+                aria-hidden
+              />
+            </span>
+          </summary>
         <>
         <div className="grid gap-4 pt-3 md:grid-cols-2">
           {/* Candidatos manuales — para findes sin Slack. Una fila por célula real del sistema. */}
           <div className="space-y-2">
-            <p className="text-xs font-semibold text-foreground">
-              Agregar candidato{" "}
-              <span className="font-normal text-muted-foreground">
-                · {props.celulas.length}{" "}
-                {props.celulas.length === 1 ? "célula" : "células"}
-              </span>
-            </p>
             <div className="flex flex-wrap items-end gap-2">
               <div className="min-w-40 flex-1 space-y-1">
                 <Label className="text-xs text-muted-foreground">Persona</Label>
@@ -3511,14 +3547,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                   ))}
                 </NativeSelect>
               </div>
-              <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">
-                  En la célula
-                </Label>
-                <p className="text-xs text-muted-foreground">
-                  Elegí la persona y el día, luego agregala en su célula.
-                </p>
-              </div>
             </div>
             <ul className="space-y-1.5">
               {props.celulas.map((celula) => (
@@ -3627,19 +3655,31 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                 className="h-8 w-40"
               />
             </div>
-            <Button type="submit" size="sm" disabled={pending}>
+            <Button type="submit" size="sm" variant="outline" disabled={pending}>
               Guardar fechas
             </Button>
           </form>
         ) : null}
         </>
+        </details>
         )}
 
-        <div className="mt-4 space-y-1 border-t border-foreground/5 pt-3">
-          <p className="text-xs font-semibold text-foreground">
-            Canal general de Slack
-          </p>
-          <p className="text-[11px] text-muted-foreground">
+        <details className="group rounded-xl border border-foreground/10 px-3 py-2 text-sm">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              Canal general de Slack
+            </span>
+            <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+              <span className="max-w-40 truncate font-mono">
+                {props.generalChannelId}
+              </span>
+              <ChevronDownIcon
+                className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+                aria-hidden
+              />
+            </span>
+          </summary>
+          <p className="pt-3 text-[11px] text-muted-foreground">
             El worker de la VPS lee SOLO este canal para armar la encuesta:{" "}
             <span className="font-mono">{props.generalChannelId}</span>. El bot
             debe ser miembro de ese canal. Cadencia del scan: martes y miércoles
@@ -3647,30 +3687,37 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
             sobreescribir con la env{" "}
             <span className="font-mono">SLACK_WEEKEND_CHANNEL_ID</span>.
           </p>
-        </div>
-      </details>
+        </details>
 
-      {/* Slack IDs sin reconocer — vínculo manual, hermana del <details> de
-          Configuración (a nivel superior de la página, siempre visible). */}
-      <section className="rounded-lg border border-foreground/10 px-4 py-3 text-sm">
-        <div className="space-y-1">
-          <h2 className="text-sm font-semibold text-foreground">
-            Slack IDs sin reconocer
-          </h2>
-          <p className="text-[11px] text-muted-foreground">
-            Usuarios que reaccionaron a la encuesta pero cuyo email de Slack no
-            coincide con ninguna persona del sistema. Asignales la persona a
-            mano (id interno o email) para vincularlos; el reemplazo es
-            inmediato. Sus fichas no se pueden arrastrar hasta vincularlas.
-          </p>
-        </div>
+        {/* Slack IDs sin reconocer — vínculo manual; colapsada por defecto,
+            con el conteo de IDs sin reconocer como estado en el summary. */}
+        <details className="group rounded-xl border border-foreground/10 px-3 py-2 text-sm">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              Slack IDs sin reconocer
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
+              {unlinked.length > 0 ? unlinked.length : null}
+              <ChevronDownIcon
+                className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+                aria-hidden
+              />
+            </span>
+          </summary>
+          <div className="space-y-2 pt-3">
+            <p className="text-[11px] text-muted-foreground">
+              Usuarios que reaccionaron a la encuesta pero cuyo email de Slack no
+              coincide con ninguna persona del sistema. Asignales la persona a
+              mano (id interno o email) para vincularlos; el reemplazo es
+              inmediato. Sus fichas no se pueden arrastrar hasta vincularlas.
+            </p>
 
-        {unlinked.length === 0 ? (
-          <p className="mt-3 text-xs text-muted-foreground">
-            Todos los IDs reconocidos.
-          </p>
-        ) : (
-          <ul className="mt-3 space-y-2">
+            {unlinked.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                Todos los IDs reconocidos.
+              </p>
+            ) : (
+              <ul className="space-y-2">
             {unlinked.map((candidate) => (
               <li
                 key={candidate.slackUserId}
@@ -3720,8 +3767,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           </ul>
         )}
 
-        {props.slackLinks.length > 0 ? (
-          <div className="mt-3 space-y-2 border-t border-foreground/5 pt-3">
+            {props.slackLinks.length > 0 ? (
+              <div className="space-y-2 border-t border-foreground/5 pt-3">
             <p className="text-xs font-semibold text-foreground">
               Vínculos manuales
             </p>
@@ -3754,10 +3801,12 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                   </li>
                 );
               })}
-            </ul>
+              </ul>
+            </div>
+            ) : null}
           </div>
-        ) : null}
-      </section>
+        </details>
+      </div>
 
       {/* Hidden clean export table for PNG sharing (white background, no handles or buttons). Off-screen with inline styles only so html-to-image never parses oklch from Tailwind. */}
       <div

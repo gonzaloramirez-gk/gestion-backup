@@ -8,6 +8,8 @@
  * `weekend_board_state` y devuelve `{ ok, revision, payload }` autoritativo.
  * El polling de revisión solo transporta metadatos.
  */
+import { after } from "next/server"
+
 import { listUsersByRole } from "@/lib/db/repos/users"
 import { normalizePersonName } from "@/lib/domain/person"
 import {
@@ -15,6 +17,7 @@ import {
   applyBoardMutation,
   getBoardState,
 } from "@/lib/db/repos/weekend-board"
+import { publishBoardState } from "@/lib/realtime/soketi-publish"
 import {
   applyGuardiasOp,
   coerceBoardPayload,
@@ -94,6 +97,22 @@ export async function applyGuardiasBoardOpAction(
         applyGuardiasOp(payload, op, (key) => supervisorIds.has(personIdOfKey(key))),
       DEFAULT_BOARD_ID,
     )
+    // Push autoritativo SOLO cuando el CAS realmente escribió: el actor ya
+    // recibe el payload en esta respuesta, los demás clientes lo adoptan al
+    // instante. `after()` no bloquea ni puede fallar la respuesta y
+    // `publishBoardState` nunca lanza (best-effort): sin envs de Soketi es un
+    // no-op y el tablero degrada a polling como siempre.
+    if (state.changed) {
+      const { revision, payload } = state
+      try {
+        after(async () => {
+          await publishBoardState({ revision, payload })
+        })
+      } catch {
+        // Programar el push es best-effort: un fallo del scheduler (p. ej.
+        // fuera de un request scope) JAMÁS puede afectar la mutación.
+      }
+    }
     return { ok: true, revision: state.revision, payload: state.payload }
   } catch (error) {
     return toError(error)

@@ -411,12 +411,15 @@ export async function getWeekendAssignmentsInRange(
 }
 
 /**
- * Personas que trabajaron el finde ANTERIOR a referenceDate (sábado + domingo
- * previos, ISO). Es la fuente de verdad de los colores de sugerencia de
- * /guardias. Rango vacío o fecha inválida → Set vacío (nunca lanza).
+ * Personas que trabajaron cada día del finde ANTERIOR a referenceDate
+ * (sábado vs domingo previos, ISO). Una sola query al mismo rango que
+ * `getWorkedLastWeekend`, con los personIds separados por fecha de fila.
+ * Rango vacío o fecha inválida → sets vacíos (nunca lanza).
  */
-export async function getWorkedLastWeekend(referenceDate: string): Promise<Set<string>> {
-  if (!isISODate(referenceDate)) return new Set()
+export async function getWorkedLastWeekendByDay(
+  referenceDate: string,
+): Promise<{ saturday: Set<string>; sunday: Set<string> }> {
+  if (!isISODate(referenceDate)) return { saturday: new Set(), sunday: new Set() }
   const [year, month, day] = referenceDate.split("-").map(Number)
   // getDay() local: 0 = domingo … 6 = sábado. Días hasta el sábado más
   // reciente ESTRICTAMENTE anterior (domingo → 1, lunes → 2, … sábado → 7).
@@ -425,7 +428,23 @@ export async function getWorkedLastWeekend(referenceDate: string): Promise<Set<s
   const saturday = addDays(referenceDate, -daysSinceSaturday)
   const sunday = addDays(saturday, 1)
   const assignments = await getWeekendAssignmentsInRange(saturday, sunday)
-  return new Set(assignments.map((a) => a.personId))
+  const saturdaySet = new Set<string>()
+  const sundaySet = new Set<string>()
+  for (const assignment of assignments) {
+    if (assignment.date === saturday) saturdaySet.add(assignment.personId)
+    else if (assignment.date === sunday) sundaySet.add(assignment.personId)
+  }
+  return { saturday: saturdaySet, sunday: sundaySet }
+}
+
+/**
+ * Personas que trabajaron el finde ANTERIOR a referenceDate (sábado + domingo
+ * previos, ISO). Es la fuente de verdad de los colores de sugerencia de
+ * /guardias. Rango vacío o fecha inválida → Set vacío (nunca lanza).
+ */
+export async function getWorkedLastWeekend(referenceDate: string): Promise<Set<string>> {
+  const { saturday, sunday } = await getWorkedLastWeekendByDay(referenceDate)
+  return new Set([...saturday, ...sunday])
 }
 
 /**

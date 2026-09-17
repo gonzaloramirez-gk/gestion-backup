@@ -177,7 +177,8 @@ export type GuardiasCandidate = {
   slackUserId: string;
   choice: "both" | "saturday" | "sunday" | "none" | "conflict";
   conflict: boolean;
-  workedLastWeekend: boolean;
+  workedLastSaturday: boolean;
+  workedLastSunday: boolean;
   /** System supervisor (users.role = supervisor) — always preloaded in pool. */
   isSupervisor?: boolean;
 };
@@ -262,6 +263,30 @@ function keyForCandidate(candidate: GuardiasCandidate): string {
 
 function isLinkedKey(key: string): boolean {
   return key.startsWith("p:");
+}
+
+/** Punto del finde anterior: el domingo gana (naranja) pero el label
+ *  menciona ambos días; solo sábado → amarillo; nada → gris. */
+function lastWeekendDot(
+  sat: boolean,
+  sun: boolean,
+): { dotClass: string; label: string } {
+  if (sun)
+    return {
+      dotClass: "bg-orange-500 dark:bg-orange-400",
+      label: sat
+        ? "Trabajó el sábado y el domingo anteriores"
+        : "Trabajó el domingo anterior",
+    };
+  if (sat)
+    return {
+      dotClass: "bg-yellow-400 dark:bg-yellow-300",
+      label: "Trabajó el sábado anterior",
+    };
+  return {
+    dotClass: "bg-muted-foreground/30",
+    label: "No trabajó el fin de semana pasado",
+  };
 }
 
 function formatDayHeading(iso: string): { weekday: string; dateLabel: string } {
@@ -692,7 +717,8 @@ function PoolChip({
   dragId,
   name,
   personId,
-  workedLastWeekend,
+  workedLastSaturday,
+  workedLastSunday,
   locked,
   conflict,
   alreadyAssigned,
@@ -700,7 +726,8 @@ function PoolChip({
   dragId: string;
   name: string;
   personId: string | null;
-  workedLastWeekend: boolean;
+  workedLastSaturday: boolean;
+  workedLastSunday: boolean;
   locked: boolean;
   /** Reaccionó con más de un emoji de día: revisar antes de asignar. */
   conflict?: boolean;
@@ -729,6 +756,7 @@ function PoolChip({
       </div>
     );
   }
+  const lastWeekend = lastWeekendDot(workedLastSaturday, workedLastSunday);
   return (
     <div
       ref={setNodeRef}
@@ -773,22 +801,9 @@ function PoolChip({
         </span>
       ) : null}
       <span
-        aria-label={
-          workedLastWeekend
-            ? "Trabajó el fin de semana pasado"
-            : "No trabajó el fin de semana pasado"
-        }
-        title={
-          workedLastWeekend
-            ? "Trabajó el fin de semana pasado"
-            : "No trabajó el fin de semana pasado"
-        }
-        className={cn(
-          "size-2 shrink-0 rounded-full",
-          workedLastWeekend
-            ? "bg-emerald-500 dark:bg-emerald-400"
-            : "bg-muted-foreground/30",
-        )}
+        aria-label={lastWeekend.label}
+        title={lastWeekend.label}
+        className={cn("size-2 shrink-0 rounded-full", lastWeekend.dotClass)}
       />
       <CandidateHistoryMenu personId={personId} displayName={name} />
       {locked ? (
@@ -919,7 +934,8 @@ function AssignedRow({
   id,
   personKey,
   name,
-  workedLastWeekend,
+  workedLastSaturday,
+  workedLastSunday,
   isSupervisor,
   isOnDuty,
   onToggleOnDuty,
@@ -929,7 +945,8 @@ function AssignedRow({
   id: string;
   personKey: string;
   name: string;
-  workedLastWeekend: boolean;
+  workedLastSaturday: boolean;
+  workedLastSunday: boolean;
   bothDays?: boolean;
   isSupervisor?: boolean;
   isOnDuty?: boolean;
@@ -969,6 +986,10 @@ function AssignedRow({
       </div>
     );
   }
+  const assignedLastWeekend = lastWeekendDot(
+    workedLastSaturday,
+    workedLastSunday,
+  );
   return (
     <div
       ref={setNodeRef}
@@ -1050,21 +1071,11 @@ function AssignedRow({
         </button>
       ) : null}
       <span
-        aria-label={
-          workedLastWeekend
-            ? "Trabajó el fin de semana pasado"
-            : "No trabajó el fin de semana pasado"
-        }
-        title={
-          workedLastWeekend
-            ? "Trabajó el fin de semana pasado"
-            : "No trabajó el fin de semana pasado"
-        }
+        aria-label={assignedLastWeekend.label}
+        title={assignedLastWeekend.label}
         className={cn(
           "size-2 shrink-0 rounded-full",
-          workedLastWeekend
-            ? "bg-emerald-500 dark:bg-emerald-400"
-            : "bg-muted-foreground/30",
+          assignedLastWeekend.dotClass,
         )}
       />
       <CandidateHistoryMenu
@@ -1219,7 +1230,8 @@ function WeekendGrid({
           id={slotId}
           personKey={key}
           name={cellName(key)}
-          workedLastWeekend={candidate?.workedLastWeekend ?? false}
+          workedLastSaturday={candidate?.workedLastSaturday ?? false}
+          workedLastSunday={candidate?.workedLastSunday ?? false}
           bothDays={candidate?.choice === "both"}
           isSupervisor={candidate?.isSupervisor ?? false}
           isOnDuty={isOnDuty(date, key)}
@@ -1393,7 +1405,8 @@ function PoolPanel({
         dragId={poolDragId(key, cell)}
         name={candidate.displayName}
         personId={candidate.personId}
-        workedLastWeekend={candidate.workedLastWeekend}
+        workedLastSaturday={candidate.workedLastSaturday}
+        workedLastSunday={candidate.workedLastSunday}
         locked={candidate.personId === null}
         conflict={candidate.conflict}
         alreadyAssigned={alreadyAssigned}
@@ -1415,6 +1428,22 @@ function PoolPanel({
           </Badge>
         ) : null}
       </div>
+      <p className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[11px] text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5">
+          <span
+            aria-hidden
+            className="size-2 shrink-0 rounded-full bg-orange-500 dark:bg-orange-400"
+          />
+          Trabajó el domingo anterior
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span
+            aria-hidden
+            className="size-2 shrink-0 rounded-full bg-yellow-400 dark:bg-yellow-300"
+          />
+          Trabajó el sábado anterior
+        </span>
+      </p>
       <div className="relative shrink-0">
         <Search
           aria-hidden
@@ -1486,49 +1515,45 @@ function PoolPanel({
             </p>
           ) : (
             <ul className="flex flex-col gap-2">
-              {otherGroup.map((candidate) => (
-                <li
-                  key={candidate.slackUserId}
-                  className="flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-background px-4 py-2 text-[15px] leading-5 shadow-[0_1px_2px_rgb(0_0_0/0.06),0_8px_20px_-10px_rgb(0_0_0/0.18)]"
-                >
-                  <span
-                    className="min-w-0 flex-1 break-words whitespace-normal line-clamp-2 leading-tight"
-                    title={candidate.displayName}
+              {otherGroup.map((candidate) => {
+                const otherLastWeekend = lastWeekendDot(
+                  candidate.workedLastSaturday,
+                  candidate.workedLastSunday,
+                );
+                return (
+                  <li
+                    key={candidate.slackUserId}
+                    className="flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg border-0 bg-background px-4 py-2 text-[15px] leading-5 shadow-[0_1px_2px_rgb(0_0_0/0.06),0_8px_20px_-10px_rgb(0_0_0/0.18)]"
                   >
-                    {candidate.displayName}
-                  </span>
-                  {candidate.conflict ? (
                     <span
-                      title="Reaccionó con más de una opción — revisar antes de asignar"
-                      className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+                      className="min-w-0 flex-1 break-words whitespace-normal line-clamp-2 leading-tight"
+                      title={candidate.displayName}
                     >
-                      Revisar
+                      {candidate.displayName}
                     </span>
-                  ) : null}
-                  <span
-                    aria-label={
-                      candidate.workedLastWeekend
-                        ? "Trabajó el fin de semana pasado"
-                        : "No trabajó el fin de semana pasado"
-                    }
-                    title={
-                      candidate.workedLastWeekend
-                        ? "Trabajó el fin de semana pasado"
-                        : "No trabajó el fin de semana pasado"
-                    }
-                    className={cn(
-                      "size-2 shrink-0 rounded-full",
-                      candidate.workedLastWeekend
-                        ? "bg-emerald-500 dark:bg-emerald-400"
-                        : "bg-muted-foreground/30",
-                    )}
-                  />
-                  <CandidateHistoryMenu
-                    personId={candidate.personId}
-                    displayName={candidate.displayName}
-                  />
-                </li>
-              ))}
+                    {candidate.conflict ? (
+                      <span
+                        title="Reaccionó con más de una opción — revisar antes de asignar"
+                        className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+                      >
+                        Revisar
+                      </span>
+                    ) : null}
+                    <span
+                      aria-label={otherLastWeekend.label}
+                      title={otherLastWeekend.label}
+                      className={cn(
+                        "size-2 shrink-0 rounded-full",
+                        otherLastWeekend.dotClass,
+                      )}
+                    />
+                    <CandidateHistoryMenu
+                      personId={candidate.personId}
+                      displayName={candidate.displayName}
+                    />
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>

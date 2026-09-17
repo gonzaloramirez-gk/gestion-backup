@@ -8,7 +8,7 @@ import {
   listWeekendPollsWithReactions,
   getWeekendAssignmentsInRange,
   getWeekendSyncStatus,
-  getWorkedLastWeekend,
+  getWorkedLastWeekendByDay,
   listManualCandidates,
   getWeekendDraft,
 } from "@/lib/db/repos/weekend"
@@ -125,9 +125,9 @@ export default async function GuardiasPage({
   await ensureWeekendLifecycle({ weekendKey, weekendOver })
   const rangeStart = saturdayDate < sundayDate ? saturdayDate : sundayDate
   const rangeEnd = saturdayDate < sundayDate ? sundayDate : saturdayDate
-  const [workedLastWeekend, assignments, draftRow, manualRows] =
+  const [workedLastWeekendByDay, assignments, draftRow, manualRows] =
     await Promise.all([
-      getWorkedLastWeekend(saturdayDate),
+      getWorkedLastWeekendByDay(saturdayDate),
       getWeekendAssignmentsInRange(rangeStart, rangeEnd),
       getWeekendDraft(weekendKey),
       listManualCandidates(),
@@ -148,7 +148,12 @@ export default async function GuardiasPage({
         slackUserId: reaction.slackUserId,
         choice: reaction.dayChoice,
         conflict: reaction.conflict === 1,
-        workedLastWeekend: reaction.personId ? workedLastWeekend.has(reaction.personId) : false,
+        workedLastSaturday: reaction.personId
+          ? workedLastWeekendByDay.saturday.has(reaction.personId)
+          : false,
+        workedLastSunday: reaction.personId
+          ? workedLastWeekendByDay.sunday.has(reaction.personId)
+          : false,
       })
     }
   }
@@ -172,7 +177,8 @@ export default async function GuardiasPage({
       slackUserId: `manual:${manual.personId}`,
       choice: manual.choice,
       conflict: false,
-      workedLastWeekend: workedLastWeekend.has(manual.personId),
+      workedLastSaturday: workedLastWeekendByDay.saturday.has(manual.personId),
+      workedLastSunday: workedLastWeekendByDay.sunday.has(manual.personId),
     })
   }
   const manualPersonIds = [...new Set(manualRows.map((row) => row.personId))]
@@ -212,7 +218,8 @@ export default async function GuardiasPage({
         slackUserId: `supervisor:${canonical}`,
         choice: "none",
         conflict: false,
-        workedLastWeekend: workedLastWeekend.has(canonical),
+        workedLastSaturday: workedLastWeekendByDay.saturday.has(canonical),
+        workedLastSunday: workedLastWeekendByDay.sunday.has(canonical),
         isSupervisor: true,
       })
     }

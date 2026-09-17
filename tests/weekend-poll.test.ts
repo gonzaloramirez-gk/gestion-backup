@@ -37,6 +37,7 @@ import {
   deleteWeekendPollsExcept,
   getWeekendAssignmentsInRange,
   getWorkedLastWeekend,
+  getWorkedLastWeekendByDay,
   getWeekendQuota,
   hasWeekendScanSince,
   listWeekendPollChannelCounts,
@@ -885,6 +886,34 @@ describe("weekend assignments + getWorkedLastWeekend", () => {
     assert.deepEqual([...(await getWorkedLastWeekend("2026-09-11"))].sort(), ["p1", "p2"]) // viernes de la encuesta
     assert.deepEqual([...(await getWorkedLastWeekend("2026-09-12"))].sort(), ["p1", "p2"]) // sábado (finde previo)
     assert.equal((await getWorkedLastWeekend("garbage")).size, 0)
+  })
+
+  it("getWorkedLastWeekendByDay splits Saturday vs Sunday (saturday-only, sunday-only, both, none)", async () => {
+    await seedPerson("p-sat", "P Sat", null)
+    await seedPerson("p-sun", "P Sun", null)
+    await seedPerson("p-both", "P Both", null)
+    await seedPerson("p-none", "P None", null)
+    await upsertWeekendAssignment("2026-09-05", "p-sat", null) // sábado previo
+    await upsertWeekendAssignment("2026-09-06", "p-sun", null) // domingo previo
+    await upsertWeekendAssignment("2026-09-05", "p-both", null)
+    await upsertWeekendAssignment("2026-09-06", "p-both", null)
+    await upsertWeekendAssignment("2026-09-12", "p-none", null) // finde siguiente: no cuenta
+
+    const byDay = await getWorkedLastWeekendByDay("2026-09-07") // lunes
+
+    assert.deepEqual([...byDay.saturday].sort(), ["p-both", "p-sat"])
+    assert.deepEqual([...byDay.sunday].sort(), ["p-both", "p-sun"])
+    // La unión conserva el comportamiento histórico de getWorkedLastWeekend.
+    assert.deepEqual([...(await getWorkedLastWeekend("2026-09-07"))].sort(), [
+      "p-both",
+      "p-sat",
+      "p-sun",
+    ])
+    assert.equal(byDay.saturday.has("p-none"), false)
+    assert.equal(byDay.sunday.has("p-none"), false)
+    const invalid = await getWorkedLastWeekendByDay("garbage")
+    assert.equal(invalid.saturday.size, 0)
+    assert.equal(invalid.sunday.size, 0)
   })
 
   it("assignments: upsert idempotent por (date, person) + delete + range", async () => {

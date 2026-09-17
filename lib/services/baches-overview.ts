@@ -759,8 +759,28 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
           0,
         );
         const autoBreakCount = baches.reduce((sum, bache) => sum + (bache.autoBreak ? 1 : 0), 0);
-        const fullyCovered = (bache: BacheItem): boolean =>
-          bache.justified || (bache.autoBreak && (bache.autoBreakSeconds ?? 0) >= bache.seconds);
+        // Neto pendiente = SOLO lo que cuenta. Por ventana se recorta lo
+        // absorbido (justificado + break, cada uno capeado a sus seconds) y se
+        // aplica el MISMO piso del sistema (`BACHE_MIN_SECONDS`): un residuo
+        // menor a 10 min NO es bache, así que no suma ni cuenta — evita que un
+        // hueco de 15 min con 15 de break deje 17 s contando como bache. Los
+        // agregados de persona/célula/global suman estos netos, así que la
+        // cadena entera queda consistente con la lista que ve el usuario
+        // (misma vista para supervisor y PM).
+        const residualSeconds = (bache: BacheItem): number => {
+          const justified = Math.min(
+            bache.seconds,
+            bache.justifiedSeconds ?? (bache.justified ? bache.seconds : 0),
+          );
+          const autoBreak = Math.min(
+            bache.seconds,
+            bache.autoBreak ? (bache.autoBreakSeconds ?? bache.seconds) : 0,
+          );
+          return Math.max(0, bache.seconds - Math.min(bache.seconds, justified + autoBreak));
+        };
+        const countedResiduals = baches
+          .map((bache) => residualSeconds(bache))
+          .filter((seconds) => seconds >= BACHE_MIN_SECONDS);
         return {
           taskId: entry.taskId,
           taskTitle: entry.taskTitle,
@@ -770,8 +790,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
           justifiedCount,
           autoBreakSeconds,
           autoBreakCount,
-          netSeconds: Math.max(0, totalSeconds - justifiedSeconds - autoBreakSeconds),
-          netCount: baches.filter((bache) => !fullyCovered(bache)).length,
+          netSeconds: countedResiduals.reduce((sum, seconds) => sum + seconds, 0),
+          netCount: countedResiduals.length,
           baches,
           switches,
           switchCount: switches.length,
@@ -788,7 +808,10 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     const justifiedCount = tasks.reduce((sum, task) => sum + task.justifiedCount, 0);
     const autoBreakSeconds = tasks.reduce((sum, task) => sum + task.autoBreakSeconds, 0);
     const autoBreakCount = tasks.reduce((sum, task) => sum + task.autoBreakCount, 0);
-    const netSeconds = Math.max(0, totalSeconds - justifiedSeconds - autoBreakSeconds);
+    // Neto de la persona = SUMA de los netos de sus tareas (no la fórmula):
+    // la fórmula sobre los crudos incluiría los residuos por debajo del piso
+    // que la lista no muestra, y el encabezado no cuadraría con los días.
+    const netSeconds = tasks.reduce((sum, task) => sum + task.netSeconds, 0);
     const netCount = tasks.reduce((sum, task) => sum + task.netCount, 0);
     // Switches: solo informativo (no entran en ningún neto ni conteo).
     const switchCount = tasks.reduce((sum, task) => sum + task.switchCount, 0);
@@ -829,7 +852,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       justifiedCount,
       autoBreakSeconds,
       autoBreakCount,
-      netSeconds: Math.max(0, totalSeconds - justifiedSeconds - autoBreakSeconds),
+      // Mismo criterio que persona/tarea: la suma de los netos visibles.
+      netSeconds: persons.reduce((sum, person) => sum + person.netSeconds, 0),
       netCount: persons.reduce((sum, person) => sum + person.netCount, 0),
       switchCount: persons.reduce((sum, person) => sum + person.switchCount, 0),
       switchSeconds: persons.reduce((sum, person) => sum + person.switchSeconds, 0),
@@ -876,7 +900,8 @@ export function selectPmBachesGroups(
       justifiedCount,
       autoBreakSeconds,
       autoBreakCount,
-      netSeconds: Math.max(0, totalSeconds - justifiedSeconds - autoBreakSeconds),
+      // Mismo criterio que persona/tarea: la suma de los netos visibles.
+      netSeconds: persons.reduce((sum, person) => sum + person.netSeconds, 0),
       netCount: persons.reduce((sum, person) => sum + person.netCount, 0),
       switchCount: persons.reduce((sum, person) => sum + person.switchCount, 0),
       switchSeconds: persons.reduce((sum, person) => sum + person.switchSeconds, 0),

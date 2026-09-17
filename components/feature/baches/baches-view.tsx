@@ -28,7 +28,7 @@ import {
 } from "@/components/ui/empty";
 import { formatDuration, groupBachesByDay } from "@/components/feature/seguimiento/format";
 import { addDays } from "@/lib/domain/date";
-import { pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches";
+import { BACHE_MIN_SECONDS, parseBacheDaySeconds, pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches";
 import { cn } from "@/lib/utils";
 import type { BacheCelulaGroup, BacheItem, BachePeriodo, BacheSwitch, BacheTaskEntry } from "@/lib/services/baches-overview";
 
@@ -68,6 +68,18 @@ const NUM_INSET = "pr-6";
 /** "YYYY-MM-DD HH:MM:SS" (wall-clock ART) → "HH:MM" textual, sin parseo TZ. */
 function formatHM(timestamp: string): string {
   return timestamp.length >= 16 ? timestamp.slice(11, 16) : timestamp;
+}
+
+/**
+ * Segundos desde medianoche → "HH:MM". Lo usa el recorte del bache: el rango
+ * mostrado arranca donde termina lo absorbido (justificado + break), así que
+ * el inicio deja de ser un timestamp real y hay que reconstruirlo.
+ */
+function formatHMFromSeconds(seconds: number): string {
+  const clamped = Math.max(0, Math.min(24 * 3600 - 1, Math.round(seconds)));
+  const hours = Math.floor(clamped / 3600);
+  const minutes = Math.floor((clamped % 3600) / 60);
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
 }
 
 /** "2026-08-24" → "lun 24/08" (constructor local, sin conversión TZ). */
@@ -497,7 +509,7 @@ export function BachesView({
                       <AccordionItem key={task.taskId} value={task.taskId} className="border-foreground/10">
                         <AccordionTrigger>
                           <span className="flex min-w-0 flex-1 items-baseline justify-between gap-3 pr-2">
-                            <span className="min-w-0 truncate text-sm font-medium text-foreground">
+                            <span className="min-w-0 truncate text-base font-semibold tracking-tight text-foreground">
                               {task.taskTitle}
                               {task.justifiedCount > 0 ? (
                                 <span className="ml-2 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
@@ -562,75 +574,78 @@ export function BachesView({
                                   ),
                                 0,
                               );
-                              const dayJustifiedCount = day.baches.reduce(
-                                (sum, bache) => sum + (bache.justified ? 1 : 0),
-                                0,
-                              );
-                              const dayAutoBreakCount = day.baches.reduce(
-                                (sum, bache) => sum + (bache.autoBreak ? 1 : 0),
-                                0,
-                              );
-                              const dayPendingCount = day.baches.filter(
-                                (bache) =>
-                                  !bache.justified &&
-                                  !(bache.autoBreak && (bache.autoBreakSeconds ?? 0) >= bache.seconds),
-                              ).length;
+                              // Solo se LISTA lo que cuenta: cada hueco se recorta por lo
+                              // absorbido (justificado + break) y el rango mostrado arranca
+                              // donde termina ese perdón (ej. 11:00–11:35 con 15 de gracia →
+                              // 11:15–11:35). Y aplica el MISMO piso del sistema: un residuo
+                              // menor a 10 min NO es bache (no se lista ni suma, igual que en
+                              // la detección) — evita fragmentos tipo "14:37–14:37 · 17 s"
+                              // cuando el break se comió casi todo el hueco.
+                              const dayRows = day.baches.flatMap((bache) => {
+                                const justified = Math.min(
+                                  bache.seconds,
+                                  bache.justifiedSeconds ?? (bache.justified ? bache.seconds : 0),
+                                );
+                                const autoBreak = Math.min(
+                                  bache.seconds,
+                                  bache.autoBreak ? (bache.autoBreakSeconds ?? bache.seconds) : 0,
+                                )
+                                const absorbed = Math.min(bache.seconds, justified + autoBreak)
+                                const residual = Math.max(0, bache.seconds - absorbed)
+                                if (residual < BACHE_MIN_SECONDS) return []
+                                const startSec = parseBacheDaySeconds(bache.from)
+                                const shiftedFrom =
+                                  startSec === null ? bache.from : formatHMFromSeconds(startSec + absorbed)
+                                return [{ bache, from: shiftedFrom, seconds: residual }]
+                              })
+                              const dayPendingCount = dayRows.length;
+                              // Total del día = suma de los residuos listados: así lo que se
+                              // ve es exactamente lo que suma (sin fragmentos fantasma).
+                              const dayNetSeconds = dayRows.reduce((sum, row) => sum + row.seconds, 0);
                               return (
                               <div
                                 key={day.date}
                                 className={cn(dayIndex > 0 && "mt-2 border-t border-foreground/10 pt-2")}
                               >
-                                <div className="flex items-baseline justify-between gap-3 py-1.5">
-                                  <p className="min-w-0 truncate text-sm text-muted-foreground">
-                                    <span className="font-medium text-foreground">{formatShortDate(day.date)}</span>{" "}
-                                    · {dayPendingCount}{" "}
-                                    {dayPendingCount === 1 ? "bache pendiente" : "baches pendientes"}
-                                    {dayJustifiedCount > 0 ? (
-                                      <span className="text-blue-600 dark:text-blue-400">
-                                        {" "}
-                                        · {dayJustifiedCount}{" "}
-                                        {dayJustifiedCount === 1 ? "justificado" : "justificados"}
+                                {/* Día: badge de fecha + tiempos agregados (justificado / breaks)
+                                    y el NETO a la derecha. El detalle por ventana ya no repite
+                                    "Break automático · X": la suma vive acá. */}
+                                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 py-1.5">
+                                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                    <span className="rounded-full bg-foreground/10 px-2.5 py-0.5 text-xs font-semibold text-foreground tabular-nums">
+                                      {formatShortDate(day.date)}
+                                    </span>
+                                    <span className="text-xs text-muted-foreground">
+                                      {dayPendingCount}{" "}
+                                      {dayPendingCount === 1 ? "bache pendiente" : "baches pendientes"}
+                                    </span>
+                                    {dayJustifiedSeconds > 0 ? (
+                                      <span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                                        Justificado {formatDuration(dayJustifiedSeconds)}
                                       </span>
                                     ) : null}
-                                    {dayAutoBreakCount > 0 ? (
-                                      <span className="text-emerald-600 dark:text-emerald-400">
-                                        {" "}
-                                        · {dayAutoBreakCount}{" "}
-                                        {dayAutoBreakCount === 1 ? "break automático" : "breaks automáticos"}
+                                    {dayAutoBreakSeconds > 0 ? (
+                                      <span
+                                        title="Break automático: los primeros 15 min de inactividad de cada franja (mañana 11:00–13:00, tarde 16:00–17:00) no cuentan como bache, una vez por franja/persona/día/tarea."
+                                        className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
+                                      >
+                                        Breaks {formatDuration(dayAutoBreakSeconds)}
                                       </span>
                                     ) : null}
-                                  </p>
-                                  <p className={cn(NUM_COL, NUM_INSET, "shrink-0 text-sm font-medium text-foreground")}>
-                                    {day.baches.length > 0
-                                      ? formatDuration(Math.max(0, day.totalSeconds - dayJustifiedSeconds - dayAutoBreakSeconds))
-                                      : null}
+                                  </div>
+                                  <p className={cn(NUM_COL, NUM_INSET, "shrink-0 text-sm font-semibold text-foreground")}>
+                                    {day.baches.length > 0 ? formatDuration(dayNetSeconds) : null}
                                   </p>
                                 </div>
                                 <ul className="divide-y divide-foreground/5">
-                                  {day.baches.map((bache) => (
+                                  {dayRows.map(({ bache, from, seconds }) => (
                                     <li
                                       key={`${bache.date}|${bache.from}|${bache.to}`}
                                       className="py-1.5"
                                     >
                                       <div className="flex items-baseline justify-between gap-3">
                                       <p className="min-w-0 truncate text-sm text-foreground tabular-nums">
-                                        {formatHM(bache.from)}–{formatHM(bache.to)}
-                                        {bache.justified ? (
-                                          <span
-                                            title={bache.justificationMotive ?? undefined}
-                                            className="ml-2 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
-                                          >
-                                            Justificado
-                                          </span>
-                                        ) : null}
-                                        {bache.autoBreak ? (
-                                          <span
-                                            title={`Break automático: ${formatDuration(bache.autoBreakSeconds ?? 0)} no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
-                                            className="ml-2 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
-                                          >
-                                            Break automático · {formatDuration(bache.autoBreakSeconds ?? 0)}
-                                          </span>
-                                        ) : null}
+                                        {from}–{formatHM(bache.to)}
                                         {bache.kind === "self" ? (
                                           <span
                                             title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo)"
@@ -673,7 +688,7 @@ export function BachesView({
                                         ) : null}
                                       </p>
                                       <p className={cn(NUM_COL, NUM_INSET, "shrink-0 text-sm text-muted-foreground")}>
-                                        {formatDuration(bache.seconds)}
+                                        {formatDuration(seconds)}
                                       </p>
                                       </div>
                                       {canOpenSupaJustify && task.taskId.startsWith("supabase:") ? (

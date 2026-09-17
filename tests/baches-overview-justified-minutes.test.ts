@@ -87,9 +87,12 @@ describe("overview minutes-aware — parcial descuenta solo su aporte", () => {
     // Minutes-aware: solo 10' descuentan, 15' siguen pendientes.
     assert.equal(person.justifiedSeconds, 10 * 60);
     assert.equal(person.netSeconds, 15 * 60);
-    // El conteo sigue boolean (1 ventana justificada).
+    // El conteo sigue al residuo (2026-09-17): la ventana aporta 15' netos
+    // (≥10 min) así que CUENTA (1). Antes era booleano (justified → 0 aunque
+    // quedara resto); la lista ahora muestra solo lo que cuenta y el conteo
+    // la acompaña para que ambos cuadren.
     assert.equal(person.justifiedCount, 1);
-    assert.equal(person.netCount, 0);
+    assert.equal(person.netCount, 1);
     assert.equal(person.tasks[0].justifiedSeconds, 10 * 60);
     assert.equal(person.tasks[0].netSeconds, 15 * 60);
     const [bache] = person.tasks[0].baches;

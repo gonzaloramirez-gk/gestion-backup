@@ -117,6 +117,32 @@ export type GapInitiativeInsight = {
   leaders: GapMemberLeader[]
 }
 
+/** Una persona con actividad registrada en una iniciativa (foto de `hasta`). */
+export type TrabajoPersona = {
+  personId: string
+  personName: string
+  celula: string | null
+  /** Google photo URL — null when unknown. */
+  picture: string | null
+}
+
+/**
+ * Una iniciativa con actividad registrada en la fecha `hasta`: quién trabaja
+ * en qué (nombre elegido por consistencia con el resto del dominio en
+ * español: `iniciativas`, `baches`, `ausentes`).
+ */
+export type TrabajoPorIniciativa = {
+  /** Misma key mergeada que `iniciativas` (`sheets:<taskId>` / `supabase:<schemaId>`, primer wins). */
+  key: string
+  /** Mismo título que `iniciativas` (ambas cards acuerdan). */
+  title: string
+  celula: string | null
+  /** taskId/schemaId detrás de `key` — para el link a /seguimiento. */
+  schemaRef: string
+  /** Personas dedupadas de la iniciativa, ordenadas por nombre (es-locale). */
+  personas: TrabajoPersona[]
+}
+
 export type PmDashboardData = {
   kpis: {
     activos: number
@@ -163,6 +189,13 @@ export type PmDashboardData = {
    * vista DEFAULT del ranking; el selector por iniciativa usa gapInsights.
    */
   topBaches: TopBacheRow[]
+  /**
+   * Quién trabaja en qué iniciativa en la fecha `hasta`: snapshot de la
+   * actividad REGISTRADA ese día (explícitamente NO realtime). Una sección
+   * por iniciativa con ≥1 persona; iniciativas ordenadas como `iniciativas`
+   * (doneToday desc, luego título es-locale).
+   */
+  trabajoPorIniciativa: TrabajoPorIniciativa[]
 }
 
 /** Un bache (jornada miembro-día dentro de una iniciativa) del ranking general. */
@@ -1100,6 +1133,105 @@ export async function getPmDashboard(
     .sort((a, b) => b.unjustifiedMinutes - a.unjustifiedMinutes || b.minutes - a.minutes)
     .slice(0, 10)
 
+  // ---- Quién trabaja en qué iniciativa (snapshot `hasta`, NO realtime) ----
+  // Reusa filas YA cargadas (cero queries nuevas, cero N+1):
+  // - Sheets: (taskId → personIds) desde `gapStats` filtrado a `date === hasta`
+  //   (filas done del día), member → person vía roster (mismo patrón que
+  //   gapInsights: se saltean members fuera del roster).
+  // - Supabase: (schemaId → personIds) desde `deliveries` (ya filtrado a
+  //   `hasta`), rpc_username → person vía el bulk `supaMatches`
+  //   (preloadRpcMatches, ya calculado arriba). Unmatched → skip silencioso
+  //   (la superficie unmatched ya existe en otro lado).
+  // - Merge sheets+supabase por nombre normalizado EXACTO como
+  //   `mergedInitiatives` (sheets primero, primer key wins) y títulos de
+  //   `iniciativas` para que ambas cards acuerden. Filtro global de célula
+  //   con la misma regla `inFilter(personId)`; iniciativas vacías se ocultan.
+  const memberById = new Map(roster.map((member) => [member.id, member]))
+  const sheetsPeopleByTask = new Map<string, { title: string; byPerson: Map<string, TrabajoPersona> }>()
+  for (const row of gapStats) {
+    if (row.date !== hasta) continue
+    const member = memberById.get(row.memberId)
+    if (!member?.personId) continue
+    const personId = member.personId
+    if (!inFilter(personId)) continue
+    const info = personByMember.get(personId)
+    let entry = sheetsPeopleByTask.get(row.taskId)
+    if (!entry) {
+      entry = { title: row.title, byPerson: new Map() }
+      sheetsPeopleByTask.set(row.taskId, entry)
+    }
+    if (!entry.byPerson.has(personId)) {
+      entry.byPerson.set(personId, {
+        personId,
+        personName: info?.personName ?? member.displayName ?? member.name,
+        celula: celulaOf(personId) ?? info?.celula ?? member.celula ?? null,
+        picture: info?.picture ?? member.picture ?? null,
+      })
+    }
+  }
+  const supaPeopleBySchema = new Map<string, { title: string; byPerson: Map<string, TrabajoPersona> }>()
+  for (const delivery of deliveries) {
+    const match = supaMatches.get(delivery.rpc_username.trim().toLowerCase())
+    if (!match || match.status !== "matched") continue
+    const personId = match.personId
+    if (!inFilter(personId)) continue
+    const info = personByMember.get(personId)
+    const title = delivery.initiative_name ?? delivery.schema_id
+    let entry = supaPeopleBySchema.get(delivery.schema_id)
+    if (!entry) {
+      entry = { title, byPerson: new Map() }
+      supaPeopleBySchema.set(delivery.schema_id, entry)
+    }
+    if (!entry.byPerson.has(personId)) {
+      entry.byPerson.set(personId, {
+        personId,
+        personName: info?.personName ?? delivery.rpc_full_name ?? delivery.rpc_username,
+        celula: celulaOf(personId) ?? info?.celula ?? null,
+        picture: info?.picture ?? null,
+      })
+    }
+  }
+  // Base ordenada como `iniciativas` (doneToday desc, título es-locale): el
+  // filtrado posterior preserva ese orden.
+  const trabajoByName = new Map<
+    string,
+    { key: string; title: string; celula: string | null; schemaRef: string; byPerson: Map<string, TrabajoPersona> }
+  >()
+  for (const ini of iniciativas) {
+    const name = normalizeInitiativeName(ini.title) || ini.title
+    if (trabajoByName.has(name)) continue
+    trabajoByName.set(name, {
+      key: ini.key,
+      title: ini.title,
+      celula: ini.celula,
+      schemaRef: ini.key.startsWith("sheets:") ? ini.key.slice("sheets:".length) : ini.key.slice("supabase:".length),
+      byPerson: new Map(),
+    })
+  }
+  for (const entry of sheetsPeopleByTask.values()) {
+    const target = trabajoByName.get(normalizeInitiativeName(entry.title) || entry.title)
+    if (!target) continue
+    for (const [personId, persona] of entry.byPerson) {
+      if (!target.byPerson.has(personId)) target.byPerson.set(personId, persona)
+    }
+  }
+  for (const entry of supaPeopleBySchema.values()) {
+    const target = trabajoByName.get(normalizeInitiativeName(entry.title) || entry.title)
+    if (!target) continue
+    for (const [personId, persona] of entry.byPerson) {
+      if (!target.byPerson.has(personId)) target.byPerson.set(personId, persona)
+    }
+  }
+  const trabajoPorIniciativa: TrabajoPorIniciativa[] = [...trabajoByName.values()]
+    .filter((entry) => entry.byPerson.size > 0)
+    .map((entry) => ({
+      key: entry.key,
+      title: entry.title,
+      celula: entry.celula,
+      schemaRef: entry.schemaRef,
+      personas: [...entry.byPerson.values()].sort((a, b) => a.personName.localeCompare(b.personName, "es")),
+    }))
+
   return {
     kpis: {
       activos,
@@ -1118,5 +1250,6 @@ export async function getPmDashboard(
     baches,
     gapInsights: gapInsightsAll,
     topBaches,
+    trabajoPorIniciativa,
   }
 }

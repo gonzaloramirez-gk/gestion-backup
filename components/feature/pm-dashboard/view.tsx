@@ -27,6 +27,7 @@ import {
   IngresosBlock,
   LogsBlock,
   PuntualidadTrendBlock,
+  TrabajoPorIniciativaBlock,
 } from "./blocks"
 import { LicensesWeekBlock } from "./licenses-week-block"
 import type { LicensesWeekDay } from "@/lib/services/peopleforce"
@@ -133,6 +134,10 @@ export function PmDashboardView({ data, filters, celulas, licensesWeek }: PmDash
           iniciativas={data.iniciativas}
           filters={filters}
         />
+      </BentoItem>
+
+      <BentoItem>
+        <TrabajoPorIniciativaBlock trabajo={data.trabajoPorIniciativa} hasta={filters.hasta} celula={filters.celula ?? null} />
       </BentoItem>
 
       {/* Accesos por ubicación: fila propia a ancho completo. */}

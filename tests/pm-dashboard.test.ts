@@ -733,3 +733,75 @@ describe("LicensesWeek por semanas — ruta /api/pm/licenses-week", () => {
     assert.ok(payload.days.every((d) => d.leaves.length === 0))
   })
 })
+
+// ---------------------------------------------------------------------------
+// Trabajo por iniciativa — quién trabaja en qué (snapshot `hasta`)
+// ---------------------------------------------------------------------------
+
+describe("Trabajo por iniciativa — quién trabaja en qué", () => {
+  it("agrupa personas por iniciativa en `hasta`, respeta filtro célula y saltea unmatched", async () => {
+    await seedUser(db, "user-m6", "m6", "M6")
+    await seedUser(db, "user-m9", "m9", "M9")
+    await seedPerson(db, "juan.perez", "Juan Perez")
+    await seedPerson(db, "ana.gomez", "Ana Gomez")
+    await seedPerson(db, "pedro.lopez", "Pedro Lopez")
+    await seedMember(db, "member-juan", "user-m6", "juan.perez", "Juan Perez")
+    await seedMember(db, "member-ana", "user-m6", "ana.gomez", "Ana Gomez")
+    await seedMember(db, "member-pedro", "user-m9", "pedro.lopez", "Pedro Lopez")
+
+    // Iniciativa Sheets "Tarea A": juan + ana con done el día `hasta` (la fila
+    // del 08-11 no cuenta para el snapshot).
+    await seedTask(db, "task-a", "Tarea A", { sheetUrl: "https://docs.google.com/spreadsheets/d/aaa" })
+    await seedDailyStat(db, "task-a", "member-juan", "2026-08-12", 600, 3)
+    await seedDailyStat(db, "task-a", "member-ana", "2026-08-12", 0, 2)
+    await seedDailyStat(db, "task-a", "member-juan", "2026-08-11", 900, 5)
+
+    // Iniciativa Supabase "sch-beta": pedro matcheado (canónico) con 2
+    // entregas → una sola persona (dedupe); ghost sin match → skip silencioso.
+    await seedDelivery(db, "sch-beta", 1, "pedro.lopez", "Pedro Lopez", "2026-08-12T10:00:00.000Z", "2026-08-12", 120)
+    await seedDelivery(db, "sch-beta", 2, "pedro.lopez", "Pedro Lopez", "2026-08-12T11:00:00.000Z", "2026-08-12", 120)
+    await seedDelivery(db, "sch-beta", 3, "ghost.user", "Ghost User", "2026-08-12T12:00:00.000Z", "2026-08-12", 120)
+
+    const data = await getPmDashboard(filters())
+
+    assert.equal(data.trabajoPorIniciativa.length, 2)
+    const byKey = new Map(data.trabajoPorIniciativa.map((t) => [t.key, t]))
+
+    const sheets = byKey.get("sheets:task-a")
+    assert.ok(sheets)
+    assert.equal(sheets.title, "Tarea A")
+    assert.equal(sheets.schemaRef, "task-a")
+    assert.deepEqual(
+      sheets.personas.map((p) => ({ personName: p.personName, celula: p.celula, picture: p.picture })),
+      [
+        { personName: "Ana Gomez", celula: "M6", picture: null },
+        { personName: "Juan Perez", celula: "M6", picture: null },
+      ],
+    )
+
+    const supa = byKey.get("supabase:sch-beta")
+    assert.ok(supa)
+    assert.equal(supa.schemaRef, "sch-beta")
+    assert.deepEqual(
+      supa.personas.map((p) => ({ personName: p.personName, celula: p.celula })),
+      [{ personName: "Pedro Lopez", celula: "M9" }],
+    )
+
+    // Títulos acordados con `iniciativas` y orden igual (doneToday desc:
+    // task-a 5 > sch-beta 3).
+    const iniciativasByKey = new Map(data.iniciativas.map((i) => [i.key, i]))
+    assert.equal(iniciativasByKey.get("sheets:task-a")?.title, sheets.title)
+    assert.deepEqual(
+      data.trabajoPorIniciativa.map((t) => t.key),
+      ["sheets:task-a", "supabase:sch-beta"],
+    )
+
+    // Filtro célula M6: pedro (M9) sale y la iniciativa supabase queda vacía → oculta.
+    const m6 = await getPmDashboard(filters({ celula: "M6" }))
+    assert.deepEqual(m6.trabajoPorIniciativa.map((t) => t.key), ["sheets:task-a"])
+    assert.deepEqual(
+      m6.trabajoPorIniciativa[0].personas.map((p) => p.personName),
+      ["Ana Gomez", "Juan Perez"],
+    )
+  })
+})

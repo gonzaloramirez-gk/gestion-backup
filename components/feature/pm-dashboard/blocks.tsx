@@ -1,10 +1,12 @@
 import { useState } from "react"
+import Link from "next/link"
 import { ChevronLeftIcon, ChevronRightIcon, SearchIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+import { NativeSelect } from "@/components/ui/native-select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import {
   AlertDialog,
@@ -17,6 +19,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { MonoRoundedAreaChart } from "@/components/ui/mono-rounded-area"
 import { MonoRoundedStackedBarChart } from "@/components/ui/mono-rounded-stacked-bar"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { AccessDayDialog } from "./detail-dialogs"
 import { PersonAvatar } from "@/components/feature/person-avatar"
 import { PmChart, PM_SEMANTIC } from "./mono-charts"
@@ -527,6 +530,141 @@ export function IniciativasBlock({ iniciativas }: { iniciativas: PmDashboardData
         </Table>
       )}
     </BlockCard>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Quién trabaja en qué iniciativa (snapshot `hasta`, no realtime)
+// ---------------------------------------------------------------------------
+
+type TrabajoIniciativa = PmDashboardData["trabajoPorIniciativa"][number]
+
+/** Una iniciativa con su gente: header + lista con scroll propio. */
+function IniciativaPeopleBox({
+  ini,
+  hasta,
+  celula,
+  scrollClassName,
+}: {
+  ini: TrabajoIniciativa
+  hasta: string
+  /** Célula del filtro global del dashboard: se preserva en el link. */
+  celula: string | null
+  scrollClassName: string
+}) {
+  const href =
+    `/pm/seguimiento?schema=${encodeURIComponent(ini.schemaRef)}&desde=${hasta}&hasta=${hasta}` +
+    (celula ? `&celula=${encodeURIComponent(celula)}` : "")
+  return (
+    <section className="flex min-h-0 flex-col rounded-xl border border-foreground/10 p-3">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+        <p className="min-w-0 text-sm font-semibold text-foreground">
+          <span className="mr-2">{ini.title}</span>
+          <span className="text-xs font-normal tabular-nums text-muted-foreground">
+            {ini.personas.length === 1 ? "1 persona" : `${ini.personas.length} personas`}
+          </span>
+        </p>
+        <Link
+          href={href}
+          className="shrink-0 text-xs font-medium text-primary hover:underline"
+        >
+          Ir a iniciativa →
+        </Link>
+      </div>
+      {/* El Viewport interno usa max-h:inherit: el Root necesita altura Y
+          tope explícitos o la lista se derrama sobre la caja de abajo. */}
+      <ScrollArea className={`min-h-0 w-full ${scrollClassName}`}>
+        <ul className="divide-y divide-foreground/5 pr-2">
+          {ini.personas.map((persona) => (
+            <li key={persona.personId} className="flex items-center gap-3 py-2">
+              <PersonAvatar
+                name={persona.personName}
+                picture={persona.picture}
+                className="size-8 text-[11px]"
+              />
+              <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                {persona.personName}
+              </span>
+              <CelulaBadge celula={persona.celula} />
+            </li>
+          ))}
+        </ul>
+      </ScrollArea>
+    </section>
+  )
+}
+
+export function TrabajoPorIniciativaBlock({
+  trabajo,
+  hasta,
+  celula,
+}: {
+  trabajo: PmDashboardData["trabajoPorIniciativa"]
+  hasta: string
+  celula: string | null
+}) {
+  const [selectedKey, setSelectedKey] = useState<string>("todas")
+  const [query, setQuery] = useState<string>("")
+  const norm = (value: string): string => value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+  const q = norm(query.trim())
+  const visible = (selectedKey === "todas" ? trabajo : trabajo.filter((ini) => ini.key === selectedKey))
+    .map((ini) => ({ ...ini, personas: ini.personas.filter((persona) => q === "" || norm(persona.personName).includes(q)) }))
+    .filter((ini) => ini.personas.length > 0)
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="min-w-0 pb-1">
+            <CardTitle>Usuarios activos por iniciativa</CardTitle>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <SearchIcon
+                aria-hidden
+                className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+              />
+              <Input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Buscar usuario…"
+                aria-label="Buscar usuario por nombre"
+                className="h-9 w-52 pl-8"
+              />
+            </div>
+            <NativeSelect
+              aria-label="Filtrar por iniciativa"
+              value={selectedKey}
+              onChange={(event) => setSelectedKey(event.target.value)}
+              className="h-9 w-56"
+            >
+              <option value="todas">Todas</option>
+              {trabajo.map((ini) => (
+                <option key={ini.key} value={ini.key}>
+                  {ini.title}
+                </option>
+              ))}
+            </NativeSelect>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent>
+        {trabajo.length === 0 ? (
+          <EmptyHint>Sin actividad registrada en la fecha.</EmptyHint>
+        ) : visible.length === 0 ? (
+          <EmptyHint>Sin usuarios con ese nombre.</EmptyHint>
+        ) : visible.length === 1 ? (
+          <IniciativaPeopleBox ini={visible[0]} hasta={hasta} celula={celula} scrollClassName="h-80 max-h-80" />
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2">
+            {visible.map((ini) => (
+              <IniciativaPeopleBox key={ini.key} ini={ini} hasta={hasta} celula={celula} scrollClassName="h-60 max-h-60" />
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   )
 }
 

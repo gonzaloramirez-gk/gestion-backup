@@ -71,7 +71,7 @@ import {
   notify,
   type NotificationTarget,
 } from "@/lib/services/notifications"
-import { NOTIFICATION_GAP_THRESHOLD_SECONDS } from "@/lib/services/task-sheets"
+import { NOTIFICATION_GAP_THRESHOLD_SECONDS } from "@/lib/domain/baches"
 
 export const SEGUIMIENTO_EMAIL_DOMAIN = "@grupokelsoft.com"
 

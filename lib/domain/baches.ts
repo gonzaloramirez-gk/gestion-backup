@@ -23,6 +23,17 @@ export const BACHE_MIN_MINUTES = 10
 export const BACHE_MIN_SECONDS = BACHE_MIN_MINUTES * 60
 
 /**
+ * Umbral FIJO para notificaciones de gaps (15 min). NO usa
+ * task.gapThresholdSeconds (que es el umbral visual por tarea): la señal de
+ * bache largo es una regla de negocio propia de la notificación. Vive en
+ * dominio (puro, sin node:fs) para que `lib/services/seguimiento.ts` lo
+ * importe sin crear un ciclo con `lib/services/task-sheets.ts` (ese ciclo +
+ * `require` diferido rompía el chunk SSR de prod: `loadSupabaseWorkByPersonByDates
+ * is not a function`, hotfix 2026-09-17).
+ */
+export const NOTIFICATION_GAP_THRESHOLD_SECONDS = 15 * 60
+
+/**
  * Umbral de "bache largo": una jornada (miembro-día) cuyo tiempo inactivo
  * acumulado lo alcanza cuenta como bache largo.
  */

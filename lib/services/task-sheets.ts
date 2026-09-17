@@ -35,8 +35,10 @@ import { createHash } from "node:crypto"
 import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task, TaskWindow, UserRole } from "@/lib/domain"
 import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import type { ExternalWorkInterval } from "@/lib/domain/seguimiento"
+import { externalCoverNames, parseSheetRangeMs, parseSheetTimestampMs, splitGapByWindows } from "@/lib/domain/seguimiento"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
-import { applyFlexBreaks, BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage, meetingOverlapPostLunchSec, overlapBusySeconds, type FlexBreakItem, type MeetingBusyInterval } from "@/lib/domain/baches"
+import { applyFlexBreaks, BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage, meetingOverlapPostLunchSec, overlapBusySeconds, type FlexBreakItem, type MeetingBusyInterval } from "@/lib/domain/baches"
+import { loadSupabaseWorkByPersonByDates } from "@/lib/services/seguimiento"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, listTasks, setTaskLastSyncedAt, setTaskSheetCsvHash, setTaskSyncError } from "@/lib/db/repos/tasks"
@@ -748,10 +750,6 @@ export function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyIn
   let splitSum: number | null = null
   if (dateMatch) {
     const midnightMs = Date.UTC(Number(dateMatch[1]), Number(dateMatch[2]) - 1, Number(dateMatch[3]), 3, 0, 0)
-    // Import diferido para no acoplar el módulo de sync al dominio en el
-    // top-level (mismo patrón que otros shims; la matemática es la canónica).
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { splitGapByWindows } = require("@/lib/domain/seguimiento") as typeof import("@/lib/domain/seguimiento")
     const { pieces } = splitGapByWindows(midnightMs + fromSec * 1000, midnightMs + toSec * 1000)
     splitSum = pieces.reduce((s, p) => s + p.seconds, 0)
   }
@@ -810,11 +808,12 @@ export function gapBetweenRows(prevEnd: string, currStart: string, currEnd: stri
 // ---------------------------------------------------------------------------
 
 /**
- * Umbral FIJO para notificaciones de gaps (15 min). NO usa
- * task.gapThresholdSeconds (que es el umbral visual por tarea): la señal de
- * bache largo es una regla de negocio propia de la notificación.
+ * Umbral FIJO para notificaciones de gaps (15 min). Fuente única:
+ * `lib/domain/baches.ts` (re-export de compat: antes vivía acá y
+ * `lib/services/seguimiento.ts` lo importaba desde este módulo, lo que
+ * forzaba el `require` diferido con ciclo — hotfix 2026-09-17).
  */
-export const NOTIFICATION_GAP_THRESHOLD_SECONDS = 15 * 60
+export { NOTIFICATION_GAP_THRESHOLD_SECONDS } from "@/lib/domain/baches"
 
 /** Un gap notificable: ventana from→to y duración efectiva (post-almuerzo). */
 export type SheetGapSignal = {
@@ -1309,27 +1308,6 @@ function flexAutoSecondsOfDayGaps(
 }
 
 /**
- * Acceso diferido al dominio de seguimiento: `lib/services/seguimiento.ts`
- * importa este módulo (NOTIFICATION_GAP_THRESHOLD_SECONDS) y también expone el
- * loader de plataforma, así que un import top-level acá crearía un ciclo. Mismo
- * patrón que el splitter de `effectiveGapSeconds`.
- */
-function sheetDomain(): typeof import("@/lib/domain/seguimiento") {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return require("@/lib/domain/seguimiento") as typeof import("@/lib/domain/seguimiento")
-}
-
-/** Loader de plataforma (cobertura cross-source) del service de seguimiento. */
-function loadSupabaseWork(
-  dates: readonly string[],
-  personIds: ReadonlySet<string>,
-): Promise<Map<string, Map<string, import("@/lib/domain/seguimiento").ExternalWorkInterval[]>>> {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const mod = require("@/lib/services/seguimiento") as typeof import("@/lib/services/seguimiento")
-  return mod.loadSupabaseWorkByPersonByDates(dates, personIds)
-}
-
-/**
  * Cobertura externa por (miembro, fecha) para el writer (2026-09-16, hacia
  * adelante): ventanas de TRABAJO en OTRA tarea de planilla o en una iniciativa
  * de plataforma. Misma semántica que el overview de baches (overlap estricto de
@@ -1367,7 +1345,6 @@ export async function loadSheetCoverageForMembers(
 ): Promise<Map<string, ReadonlyArray<ExternalWorkInterval>>> {
   const out = new Map<string, ExternalWorkInterval[]>()
   if (affectedDates.length === 0 || memberIds.length === 0) return out
-  const { parseSheetRangeMs } = sheetDomain()
 
   // 1) Otras tareas de planilla: filas de esos miembros en esas fechas.
   // Batch M6 (2026-09-16): UNA query `date IN + member IN` en vez de N × día.
@@ -1406,7 +1383,7 @@ export async function loadSheetCoverageForMembers(
       .map((member) => member.personId as string),
   )
   if (personIds.size > 0) {
-    const byDate = await loadSupabaseWork(affectedDates, personIds)
+    const byDate = await loadSupabaseWorkByPersonByDates(affectedDates, personIds)
     for (const memberId of memberIds) {
       const personId = personIdByMember.get(memberId)
       if (!personId) continue
@@ -1459,7 +1436,6 @@ function sheetCoverNames(
   coverage: ReadonlyArray<ExternalWorkInterval> | undefined,
 ): string[] {
   if (!coverage || coverage.length === 0) return []
-  const { externalCoverNames, parseSheetTimestampMs } = sheetDomain()
   const fromMs = parseSheetTimestampMs(from)
   const toMs = parseSheetTimestampMs(to)
   if (fromMs === null || toMs === null) return []
@@ -3151,6 +3127,31 @@ async function getSheetDerivedCached(
   }
 }
 
+/**
+ * Fechas cerradas [desde, hasta] para la rama scoped de `getTaskSheetView`
+ * (hotfix scope-fecha 2026-09-17): rango chico (≤7 días) → las fechas
+ * exactas (para `listSheetRowsByDates` + `listStatsByDates`, sin tocar el
+ * histórico — en M6 ~106k filas para 1 día); rango grande/inválido → null
+ * (path viejo). YYYY-MM-DD lexicográfico, misma expansión que
+ * `SheetDetailSection` (≤7) y que el writer (guard 8).
+ */
+export function scopedSheetRangeDates(desde: string, hasta: string): string[] | null {
+  if (!desde || !hasta || desde > hasta) return null
+  const rangeDates: string[] = []
+  let cursor = desde
+  let guard = 0
+  while (cursor <= hasta && guard < 8) {
+    rangeDates.push(cursor)
+    // Suma 1 día ISO sin dependencias (YYYY-MM-DD lexicográfico).
+    const parts = cursor.split("-").map(Number)
+    const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + 1))
+    cursor = d.toISOString().slice(0, 10)
+    guard += 1
+  }
+  if (rangeDates.length === 0 || rangeDates.length > 7 || cursor <= hasta) return null
+  return rangeDates
+}
+
 export async function getTaskSheetView(
   viewer: SheetViewer,
   taskId: string,
@@ -3258,39 +3259,39 @@ export async function getTaskSheetView(
     }
   }
 
+  // Scope-fecha (hotfix 2026-09-17, iniciativas 1 día): rango chico (≤7)
+  // → SOLO desde/hasta (`listStatsByDates` + `listSheetRowsByDates` con
+  // filtro visible en memoria — el índice (task_id, date) evita el escaneo
+  // del histórico: en M6 ~106k filas para 1 día). Rango grande/sin fechas =
+  // path viejo. `scopedDates` se reutiliza abajo en el heal (sin
+  // `listStatsAllTime` cuando hay scope).
+  const scopedDates =
+    options?.desde && options?.hasta ? scopedSheetRangeDates(options.desde, options.hasta) : null
   const [stats, rowsForDetail] = await Promise.all([
-    // Scope chico M6 (2026-09-16, ≤7 días): stats por fechas en vez de
-    // histórico completo (`listStatsByDates`); rango grande = path viejo.
-    // `listSheetRowsByMembers` ya scopa por miembro visible.
     ((): Promise<TaskDayStat[]> => {
-      const desde = options?.desde
-      const hasta = options?.hasta
-      if (desde && hasta && desde <= hasta) {
-        const rangeDates: string[] = []
-        let cursor = desde
-        let guard = 0
-        while (cursor <= hasta && guard < 8) {
-          rangeDates.push(cursor)
-          // Suma 1 día ISO sin dependencias (YYYY-MM-DD lexicográfico).
-          const parts = cursor.split("-").map(Number)
-          const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + 1))
-          cursor = d.toISOString().slice(0, 10)
-          guard += 1
-        }
-        if (rangeDates.length > 0 && rangeDates.length <= 7 && cursor > hasta) {
-          const visible = new Set(viewMembers.map((member) => member.memberId))
-          return listStatsByDates(taskId, rangeDates).then((all) =>
-            all.filter((stat) => visible.has(stat.memberId)),
-          )
-        }
+      if (scopedDates) {
+        const visible = new Set(viewMembers.map((member) => member.memberId))
+        return listStatsByDates(taskId, scopedDates).then((all) =>
+          all.filter((stat) => visible.has(stat.memberId)),
+        )
       }
       return listStatsAllTime(taskId, viewMembers.map((member) => member.memberId))
     })(),
     // Solo los miembros VISIBLES (auditoría de reads 2026-09-16): antes se
     // leían TODAS las filas de la tarea y se filtraban acá, pagando el escaneo
     // completo para después descartarlo. Mismo WHERE+ORDER que el filtro
-    // (mismas filas, mismo orden) — ver `listSheetRowsByMembers`.
-    listSheetRowsByMembers(taskId, [...visibleIds]),
+    // (mismas filas, mismo orden) — ver `listSheetRowsByMembers`. Con scope
+    // de fechas: tarea+fechas indexadas y filtro visible en memoria (mismas
+    // filas y mismo orden que `listSheetRowsByMembers` ∩ rango).
+    ((): Promise<TaskSheetRow[]> => {
+      if (scopedDates) {
+        const visible = new Set([...visibleIds])
+        return listSheetRowsByDates(taskId, scopedDates).then((all) =>
+          all.filter((row) => visible.has(row.memberId)),
+        )
+      }
+      return listSheetRowsByMembers(taskId, [...visibleIds])
+    })(),
   ])
   // Reuniones de Calendar de los miembros visibles (para que la vista de gaps
   // coincida con la BD — una reunión no es un bache).
@@ -3310,7 +3311,12 @@ export async function getTaskSheetView(
   let scopedStats = stats
   const scopedStale = findStaleGapDetailDates(rawDetails, stats, new Set(scopedMemberIds))
   if (scopedStale.length > 0 && (await healStaleGapDetailDates(taskId, scopedStale))) {
-    scopedStats = await listStatsAllTime(taskId, scopedMemberIds)
+    scopedStats = scopedDates
+      ? await listStatsByDates(taskId, scopedDates).then((all) => {
+          const visible = new Set(scopedMemberIds)
+          return all.filter((stat) => visible.has(stat.memberId))
+        })
+      : await listStatsAllTime(taskId, scopedMemberIds)
   }
   const gapDetails = capGapDetails(rawDetails, 5)
 

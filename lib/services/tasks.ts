@@ -15,7 +15,7 @@ import {
   updateTaskById,
 } from "@/lib/db/repos/tasks"
 import { getUserById } from "@/lib/db/repos/users"
-import { normalizeSheetUrl, type SheetColumnMap } from "@/lib/services/task-sheets"
+import { isShippingTask, normalizeSheetUrl, type SheetColumnMap } from "@/lib/services/task-sheets"
 
 const memoList = cache(() => listTasks())
 const memoById = cache((id: string) => getTaskById(id))
@@ -32,17 +32,30 @@ export async function getArchivedTasks(): Promise<Task[]> { return memoArchivedL
 /**
  * Normaliza + valida el mapa de columnas del form → JSON crudo para
  * tasks.sheet_column_map. `null`/`undefined` limpian (legacy). Roles
- * requeridos: usuario, fecha y al menos un resultado; el resto son
+ * requeridos: usuario, fecha y al menos un resultado — SALVO Shipping
+ * (`taskTitle` "Shipping", case-insensitive): sin columna de resultados, cada
+ * fila trabajada cuenta como `done`, así que `results: []` vale. Para el
+ * resto, el throw por resultados vacíos queda intacto. El resto son
  * opcionales (string | null). `combineResults` es opcional (boolean,
  * default false): define el modo COMBINAR del sync.
  */
-export function sheetColumnMapToJson(map: SheetColumnMap | null | undefined): string | null {
+export function sheetColumnMapToJson(map: SheetColumnMap | null | undefined, taskTitle?: string): string | null {
   if (map === null || map === undefined) return null
   const user = map.user?.trim() || null
   const date = map.date?.trim() || null
   const results = [...new Set((map.results ?? []).map((r) => r.trim()).filter(Boolean))]
   if (!user || !date) throw new Error("El mapa de columnas necesita usuario y fecha.")
-  if (results.length === 0) throw new Error("El mapa de columnas necesita al menos un resultado.")
+  const shipping = taskTitle !== undefined && isShippingTask({ title: taskTitle })
+  if (results.length === 0 && !shipping) throw new Error("El mapa de columnas necesita al menos un resultado.")
+  if (shipping) {
+    if (results.length > 0)
+      throw new Error(
+        "Para Shipping, IS_COMPLETED va en Estado, no en Resultado: desmapeá la columna de resultado.",
+      )
+    if (!map.status?.trim()) throw new Error("Para Shipping mapeá Estado → IS_COMPLETED.")
+    if (!map.timestampStart?.trim() || !map.timestampEnd?.trim())
+      throw new Error("Para Shipping mapeá inicio/fin → START_TIME / FINISH_TIME.")
+  }
   const optional = (value: string | null | undefined): string | null => (value?.trim() ? value.trim() : null)
   return JSON.stringify({
     user,
@@ -68,7 +81,7 @@ export async function createTask(createdBy: string, input: CreateTaskInput): Pro
     description: input.description?.trim() || undefined,
     sheetUrl,
     gapThresholdSeconds: input.gapThresholdSeconds,
-    sheetColumnMap: sheetColumnMapToJson(input.sheetColumnMap),
+    sheetColumnMap: sheetColumnMapToJson(input.sheetColumnMap, input.title),
   })
 }
 
@@ -76,12 +89,15 @@ export async function updateTask(id: string, patch: UpdateTaskInput): Promise<Ta
   const sheetUrl = patch.sheetUrl === undefined ? undefined : normalizeSheetUrl(patch.sheetUrl)
   if (patch.sheetUrl !== undefined && !sheetUrl) throw new Error("La URL no es una planilla de Google Sheets válida.")
   // sheetColumnMap se normaliza aparte (objeto → JSON crudo); el resto pasa tal cual.
+  // Sin título en el patch, el guard de Shipping (results: []) usa el título
+  // actual de la tarea.
   const { sheetColumnMap, ...rest } = patch
+  const mapTitle = patch.title ?? (await getTaskById(id))?.title
   const updated = await updateTaskById(id, {
     ...rest,
     title: patch.title?.trim(),
     sheetUrl,
-    ...(sheetColumnMap !== undefined ? { sheetColumnMap: sheetColumnMapToJson(sheetColumnMap) } : {}),
+    ...(sheetColumnMap !== undefined ? { sheetColumnMap: sheetColumnMapToJson(sheetColumnMap, mapTitle) } : {}),
   })
   if (!updated) throw new Error(`Tarea ${id} no encontrada.`)
   return updated

@@ -191,20 +191,68 @@ export async function analyzeTaskSheet(sheetUrl: string): Promise<{ headers: str
 
 /**
  * Valida los roles REQUERIDOS del mapa por tarea: usuario, fecha y al menos
- * un resultado. Con `csvHeaders` chequea además que las columnas mapeadas
+ * un resultado — SALVO Shipping (`shipping = true`, título "Shipping"), que
+ * no tiene columna de resultados y cuenta cada fila trabajada como `done`.
+ * Con `csvHeaders` chequea además que las columnas mapeadas
  * existan en la hoja (case-insensitive). Error claro → el catch del sync lo
  * persiste en last_sync_error.
  */
-function assertMappedRequiredColumns(map: SheetColumnMap, csvHeaders?: string[]): void {
+function assertMappedRequiredColumns(map: SheetColumnMap, csvHeaders?: string[], shipping = false): void {
   const hasRole = (value: string | null | undefined): boolean => Boolean(value?.trim())
-  if (!hasRole(map.user) || !hasRole(map.date) || !(map.results.some((r) => r.trim()))) {
+  if (shipping) {
+    if (map.results.some((r) => r.trim())) {
+      throw new Error(
+        "Para Shipping, IS_COMPLETED va en Estado, no en Resultado: desmapeá la columna de resultado.",
+      )
+    }
+    if (!hasRole(map.user) || !hasRole(map.date)) {
+      throw new Error("La iniciativa no tiene mapeadas las columnas requeridas (usuario, fecha, resultado).")
+    }
+    if (!hasRole(map.status)) {
+      throw new Error("Para Shipping mapeá Estado → IS_COMPLETED.")
+    }
+    if (!hasRole(map.timestampStart) || !hasRole(map.timestampEnd)) {
+      throw new Error("Para Shipping mapeá inicio/fin → START_TIME / FINISH_TIME.")
+    }
+    if (csvHeaders) {
+      const normalizedHeaders = csvHeaders.map((h) => normalizeHeaderToken(h))
+      const present = (column: string | null | undefined): boolean =>
+        Boolean(column && normalizedHeaders.includes(normalizeHeaderToken(column)))
+      if (!present(map.user) || !present(map.date)) {
+        throw new Error("La iniciativa no tiene mapeadas las columnas requeridas (usuario, fecha, resultado).")
+      }
+      if (!present(map.status)) {
+        throw new Error("Para Shipping mapeá Estado → IS_COMPLETED.")
+      }
+      if (!present(map.timestampStart) || !present(map.timestampEnd)) {
+        throw new Error("Para Shipping mapeá inicio/fin → START_TIME / FINISH_TIME.")
+      }
+      const allRoles: Array<[string, string | null | undefined]> = [
+        ["usuario", map.user],
+        ["fecha", map.date],
+        ["estado", map.status],
+        ["time start", map.timestampStart],
+        ["time end", map.timestampEnd],
+        ["detalle", map.detail],
+        ["offer att", map.offeringAtt],
+        ["rival att", map.rivalAtt],
+      ]
+      for (const [role, column] of allRoles) {
+        if (column && !present(column)) {
+          throw new Error(`La columna "${column}" mapeada como ${role} no existe en la planilla (¿cambió el nombre?).`)
+        }
+      }
+    }
+    return
+  }
+  if (!hasRole(map.user) || !hasRole(map.date) || (!shipping && !(map.results.some((r) => r.trim())))) {
     throw new Error("La iniciativa no tiene mapeadas las columnas requeridas (usuario, fecha, resultado).")
   }
   if (csvHeaders) {
     const normalizedHeaders = csvHeaders.map((h) => normalizeHeaderToken(h))
     const present = (column: string | null | undefined): boolean =>
       Boolean(column && normalizedHeaders.includes(normalizeHeaderToken(column)))
-    if (!present(map.user) || !present(map.date) || !map.results.some((r) => present(r))) {
+    if (!present(map.user) || !present(map.date) || (!shipping && !map.results.some((r) => present(r)))) {
       throw new Error("La iniciativa no tiene mapeadas las columnas requeridas (usuario, fecha, resultado).")
     }
     // Validación de TODAS las columnas mapeadas (incluidas las opcionales):
@@ -358,7 +406,7 @@ function normalizeDate(value: string | undefined): string | null {
  */
 export const USER_ALIASES = ["USER", "USER_ID"] as const
 export const DATE_ALIASES = ["FECHA", "TIM_DAY", "SEARCH_DATE", "DATE", "UPDATE DATE"] as const
-export const STATUS_ALIASES = ["TASK_STATUS", "STATUS"] as const
+export const STATUS_ALIASES = ["TASK_STATUS", "STATUS", "IS_COMPLETED"] as const
 /**
  * Columnas de ID de producto del origen. Se guardan en task_sheet_rows
  * (product_id) para dedupe de duplicados: el origen exporta la MISMA fila
@@ -387,12 +435,29 @@ export const SITE_ALIASES = ["SIT_SITE_ID"] as const
 export function isPerSiteCounting(task: { title: string }): boolean {
   return task.title.trim().toLowerCase() === "m6"
 }
+/**
+ * Vista unificada + sync sin resultados SOLO para Shipping ("solo se trabaja
+ * con lo hecho": cada fila con IS_COMPLETED verdadero cuenta como `done`,
+ * sin columna de resultados). Se reconoce por TÍTULO — mismo patrón que
+ * `isPerSiteCounting` (el id es un UUID por ambiente y el título es el
+ * identificador estable). Único branch por título del repo además de M6.
+ * Resto de tareas: false → sync y vista byte-idénticos.
+ */
+export function isShippingTask(task: { title: string }): boolean {
+  return task.title.trim().toLowerCase() === "shipping"
+}
 export const RESULT_ALIASES = ["FINAL_RESULT", "DECISION"] as const
-export const TIMESTAMP_START_ALIASES = ["TIMESTAMP_START", "TIMESTAMP_INIT"] as const
-export const TIMESTAMP_END_ALIASES = ["TIMESTAMP_END", "TIMESTAMP_FINISH"] as const
+export const TIMESTAMP_START_ALIASES = ["TIMESTAMP_START", "TIMESTAMP_INIT", "START_TIME"] as const
+export const TIMESTAMP_END_ALIASES = ["TIMESTAMP_END", "TIMESTAMP_FINISH", "FINISH_TIME"] as const
 export const DETAIL_ALIASES = ["DETAIL"] as const
 export const OFFERING_ALIASES = ["OFFERING_ATT_VALOR_DECISION"] as const
 export const RIVAL_ALIASES = ["RIVAL_ATT_VALOR_DECISION"] as const
+/**
+ * Duración por tarea de Shipping (TIME_PER_TASK `H:MM:SS`): SOLO fallback de
+ * `elapsed` cuando los timestamps faltan o no parsean — NUNCA columna de
+ * resultado (no integra RESULT_ALIASES ni la sugerencia de resultados).
+ */
+export const TIME_SPENT_ALIASES = ["TIME_PER_TASK", "TIME_SPENT"] as const
 
 /**
  * Planilla de PRICE VALIDATION: 3 columnas RESULTADO_* (Amazon/Temu/Falabella).
@@ -513,6 +578,28 @@ export function classifyResult(value: string | undefined): SheetResult | "omitte
 }
 
 /**
+ * Gate de estado de Shipping: SOLO cuentan las filas con IS_COMPLETED
+ * verdadero. Truthy (case-insensitive, trimmeado): `true`, `1`, `done`,
+ * `completed`, `yes`, `si`, `sí`, `y`, `t`, `verdadero`. Todo lo demás
+ * (incluido vacío) = skip silencioso, igual que el status gate clásico.
+ */
+export function isCompletedTruthy(value: string | undefined | null): boolean {
+  const raw = (value ?? "").trim().toLowerCase()
+  return (
+    raw === "true" ||
+    raw === "1" ||
+    raw === "done" ||
+    raw === "completed" ||
+    raw === "yes" ||
+    raw === "si" ||
+    raw === "sí" ||
+    raw === "y" ||
+    raw === "t" ||
+    raw === "verdadero"
+  )
+}
+
+/**
  * Planilla de PRICE VALIDATION: 3 columnas RESULTADO_* (Amazon/Temu/Falabella).
  * Cada columna es un resultado INDEPENDIENTE. Devuelve los 3 resultados
  * clasificados, o null si la fila/planilla no es de ese tipo.
@@ -566,6 +653,32 @@ export function parseElapsed(startStr: string | undefined, endStr: string | unde
 }
 
 /**
+ * Parse de TIME_PER_TASK (fallback de `elapsed` SOLO en Shipping, cuando los
+ * timestamps faltan o no parsean — los timestamps siempre mandan). Acepta
+ * `H:MM:SS`, `MM:SS` o número (= segundos). No parsea o <= 0 → null (la fila
+ * igual cuenta como `done`, igual que `fin <= inicio`).
+ */
+export function parseDurationSeconds(value: string | undefined | null): number | null {
+  const trimmed = (value ?? "").trim()
+  if (!trimmed) return null
+  const parts = trimmed.split(":").map((part) => part.trim())
+  if (parts.length > 1) {
+    if (!parts.every((part) => /^\d+$/.test(part))) return null
+    const numbers = parts.map(Number)
+    const seconds =
+      numbers.length === 3
+        ? numbers[0] * 3600 + numbers[1] * 60 + numbers[2]
+        : numbers.length === 2
+          ? numbers[0] * 60 + numbers[1]
+          : NaN
+    return Number.isFinite(seconds) && seconds > 0 ? seconds : null
+  }
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) return null
+  const seconds = Math.round(Number(trimmed))
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null
+}
+
+/**
  * Normaliza un timestamp de la planilla a "YYYY-MM-DD HH:MM:SS". La planilla
  * ya entrega la hora local correcta (el desfase UTC-4 se resolvió del lado
  * de la hoja). Acepta ISO 8601, "YYYY-MM-DD HH:MM:SS", el formato del
@@ -603,6 +716,57 @@ export function normalizeTimestamp(raw: string | undefined, date?: string): stri
   const min = String(d.getMinutes()).padStart(2, "0")
   const sec = String(d.getSeconds()).padStart(2, "0")
   return `${y}-${m}-${day} ${h}:${min}:${sec}`
+}
+
+/** Hora sola `H:MM:SS` (START_TIME/FINISH_TIME de Shipping van sin fecha). */
+const SHIPPING_TIME_ONLY_RE = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/
+
+/**
+ * Combina un timestamp de Shipping con el día de Fecha → "YYYY-MM-DD
+ * HH:MM:SS". La hora sola se ancla al `fallbackDay`; un timestamp que ya trae
+ * fecha propia la conserva (el fallback se ignora). Sin día o sin parseo →
+ * null.
+ */
+function combineShippingTimestamp(raw: string | undefined, fallbackDay: string | null): string | null {
+  const trimmed = (raw ?? "").trim()
+  if (!trimmed) return null
+  const bare = trimmed.match(SHIPPING_TIME_ONLY_RE)
+  if (bare && fallbackDay) {
+    const [, h, m, s] = bare
+    return `${fallbackDay} ${h.padStart(2, "0")}:${m}:${s ?? "00"}`
+  }
+  const normalized = normalizeTimestamp(trimmed, fallbackDay ?? undefined)
+  return normalized && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(normalized) ? normalized : null
+}
+
+/**
+ * Fecha + ventana de UNA fila de Shipping. Fecha = día de START_TIME
+ * combinado con Fecha: si Fecha trae un día distinto al de START_TIME, manda
+ * START_TIME (el fin de hora sola se re-ancla a ese día; un fin con fecha
+ * propia distinta voltea la fila). START y FINISH deben ser mismo día (par
+ * same-day como M6; si no, null = skip). Sin timestamps, la fecha sale de
+ * Fecha (el elapsed cae al fallback TIME_PER_TASK).
+ */
+function shippingWindow(
+  fechaRaw: string,
+  startRaw: string,
+  endRaw: string,
+): { date: string; start: string | null; end: string | null } | null {
+  const fechaDay = normalizeDate(fechaRaw)
+  const start = combineShippingTimestamp(startRaw, fechaDay)
+  let end = combineShippingTimestamp(endRaw, fechaDay)
+  const startDay = start?.slice(0, 10) ?? null
+  // START manda sobre Fecha: el fin de hora sola se re-ancla al día del
+  // inicio cuando difiere del de Fecha.
+  if (startDay && fechaDay && startDay !== fechaDay) {
+    const reAnchored = combineShippingTimestamp(endRaw, startDay)
+    if (reAnchored) end = reAnchored
+  }
+  const endDay = end?.slice(0, 10) ?? null
+  if (startDay && endDay && startDay !== endDay) return null
+  const date = startDay ?? endDay ?? fechaDay
+  if (!date || !isISODate(date)) return null
+  return { date, start, end }
 }
 
 /**
@@ -1494,7 +1658,12 @@ export async function recomputeTaskSheetDates(
     dbCounts.set(key, (dbCounts.get(key) ?? 0) + 1)
     if (row.timestampStart && row.timestampEnd && row.elapsedSeconds !== null) {
       accumulateElapsed(dbElapsed, key, row.elapsedSeconds)
-      accumulateElapsed(dbElapsed, keyOf(row.memberId, row.date, "done"), row.elapsedSeconds)
+      // La fila ya es `done`: per-result y virtual son la MISMA clave — sin
+      // este guard se acumularía dos veces (sum y rowsWithElapsed ×2; el avg
+      // zafaba solo porque ambos se duplicaban). Visible en Shipping, donde
+      // TODAS las filas son done.
+      const doneKey = keyOf(row.memberId, row.date, "done")
+      if (doneKey !== key) accumulateElapsed(dbElapsed, doneKey, row.elapsedSeconds)
     }
   }
 
@@ -1839,7 +2008,7 @@ export async function syncTaskSheet(
       // Hoja vacía → no hay headers que verificar (el warning de filas vacías
       // ya cubre ese caso; acá solo se valida contra headers reales).
       const csvHeaders = rows.length > 0 ? Object.keys(rows[0]) : undefined
-      assertMappedRequiredColumns(columnMap, csvHeaders)
+      assertMappedRequiredColumns(columnMap, csvHeaders, isShippingTask(task))
     }
 
     // CAPA 1: pre-resolución batch del auto-match — UNA query IN para todos
@@ -1909,6 +2078,9 @@ export async function syncTaskSheet(
      */
     const seenProducts = new Set<string>()
     const perSiteCounting = isPerSiteCounting(task)
+    // Shipping (título "Shipping"): sin columna de resultados — cada fila con
+    // IS_COMPLETED verdadero cuenta como `done`. Resto: false → loop idéntico.
+    const shipping = isShippingTask(task)
     /** Primer valor crudo de fecha inválida (para el diagnóstico). */
     let invalidDateExample: string | undefined
 
@@ -1967,7 +2139,21 @@ export async function syncTaskSheet(
       // Valor compuesto del modo COMBINAR: null = fila descartada (todas las
       // columnas de resultado vacías o alguna clasificada "omitted").
       let combineResult: string | null = null
-      if (columnMap) {
+      if (shipping) {
+        // Shipping: gate de estado = IS_COMPLETED truthy (mapeado o alias
+        // legacy); vacío/falsy = skip silencioso como el gate clásico. Sin
+        // modos multi/combine: el resultado se fija en "done" abajo, sin
+        // pasar por `classifyResult`.
+        statusValue = columnMap
+          ? cellFromColumn(lower, columnMap.status)
+          : cellFromMap(lower, ...STATUS_ALIASES)
+        if (!isCompletedTruthy(statusValue)) {
+          skipReasons.status += 1
+          continue
+        }
+        multiResults = null
+        classicGate = false
+      } else if (columnMap) {
         if (columnMap.combineResults === true) {
           multiResults = null
           statusValue = cellFromColumn(lower, columnMap.status).toLowerCase()
@@ -2000,13 +2186,38 @@ export async function syncTaskSheet(
       }
       // Modo COMBINAR: sin valor compuesto (todas las columnas vacías o alguna
       // con valor "omitted") la fila se descarta entera — espejo del multi-site.
-      if (columnMap?.combineResults === true && combineResult === null) {
+      // Shipping no usa modos de resultado (siempre "done"): el gate no aplica.
+      if (!shipping && columnMap?.combineResults === true && combineResult === null) {
         skipReasons.combineEmpty += 1
         continue
       }
-      const date = normalizeDate(
-        columnMap ? cellFromColumn(lower, columnMap.date) : cellFromMap(lower, ...DATE_ALIASES),
-      )
+      // Ventana de Shipping (hora sola anclada a Fecha, par same-day con
+      // START mandando): se calcula acá porque la fecha deriva de ella.
+      let shipStart: string | null = null
+      let shipEnd: string | null = null
+      let date: string | null
+      if (shipping) {
+        const rawFecha = columnMap
+          ? cellFromColumn(lower, columnMap.date)
+          : cellFromMap(lower, ...DATE_ALIASES)
+        const shipWindow = shippingWindow(
+          rawFecha,
+          columnMap ? cellFromColumn(lower, columnMap.timestampStart) : cellFromMap(lower, ...TIMESTAMP_START_ALIASES),
+          columnMap ? cellFromColumn(lower, columnMap.timestampEnd) : cellFromMap(lower, ...TIMESTAMP_END_ALIASES),
+        )
+        if (!shipWindow) {
+          skipReasons.date += 1
+          if (invalidDateExample === undefined) invalidDateExample = rawFecha
+          continue
+        }
+        date = shipWindow.date
+        shipStart = shipWindow.start
+        shipEnd = shipWindow.end
+      } else {
+        date = normalizeDate(
+          columnMap ? cellFromColumn(lower, columnMap.date) : cellFromMap(lower, ...DATE_ALIASES),
+        )
+      }
       if (!date || !isISODate(date)) {
         skipReasons.date += 1
         if (invalidDateExample === undefined) {
@@ -2048,9 +2259,11 @@ export async function syncTaskSheet(
       // un resultado INDEPENDIENTE para el usuario (2 found + 1 not_found =
       // 3). Las planillas clásicas (M6/1688) tienen 1 FINAL_RESULT por fila.
       // Con mapa por tarea: multi-resultado mapeado o la columna única del
-      // rol result.
-      const results: string[] =
-        combineResult !== null
+      // rol result. Shipping no tiene columna de resultados: cada fila
+      // trabajada es `done` directo, sin pasar por `classifyResult`.
+      const results: string[] = shipping
+        ? ["done"]
+        : combineResult !== null
           ? [combineResult]
           : multiResults ??
             [classifyResult(columnMap ? cellFromColumn(lower, columnMap.results[0] ?? null) : cellFromMap(lower, ...RESULT_ALIASES))]
@@ -2089,10 +2302,17 @@ export async function syncTaskSheet(
         const rawTimestampEnd = columnMap
           ? cellFromColumn(lower, columnMap.timestampEnd)
           : cellFromMap(lower, ...TIMESTAMP_END_ALIASES)
-        const timestampStart = normalizeTimestamp(rawTimestampStart, date)
-        const timestampEnd = normalizeTimestamp(rawTimestampEnd, date)
+        // Shipping: la ventana ya viene combinada con Fecha ("YYYY-MM-DD
+        // HH:MM:SS"); elapsed = inicio→fin calculado, con TIME_PER_TASK SOLO
+        // como fallback cuando los timestamps faltan o no parsean (si tampoco
+        // parsea, elapsed null — la fila igual cuenta como `done`).
+        const timestampStart = shipping ? shipStart : normalizeTimestamp(rawTimestampStart, date)
+        const timestampEnd = shipping ? shipEnd : normalizeTimestamp(rawTimestampEnd, date)
         // Elapsed is a difference — unaffected by the offset.
-        const elapsed = parseElapsed(rawTimestampStart, rawTimestampEnd)
+        const elapsed = shipping
+          ? (parseElapsed(shipStart ?? undefined, shipEnd ?? undefined) ??
+            parseDurationSeconds(cellFromMap(lower, ...TIME_SPENT_ALIASES)))
+          : parseElapsed(rawTimestampStart, rawTimestampEnd)
 
         // En Price Validation la fila del CSV aporta 3 resultados con el
         // MISMO timestamp (la tarea se hizo una vez, se validó en 3 sites).
@@ -3156,7 +3376,7 @@ export async function getTaskSheetView(
   viewer: SheetViewer,
   taskId: string,
   celula?: string | null,
-  options?: { unscoped?: boolean; desde?: string; hasta?: string },
+  options?: { unscoped?: boolean; desde?: string; hasta?: string; globalRoster?: boolean },
 ): Promise<TaskSheetView> {
   const task = await getTaskById(taskId)
   if (!task) throw new Error("Tarea no encontrada.")
@@ -3181,7 +3401,7 @@ export async function getTaskSheetView(
   // 100% client-side (sin round-trip); el cliente aplica el filtro visual.
   const visibleIds = new Set<string>()
   for (const member of globalMembers) {
-    if (!options?.unscoped && viewer.role === "supervisor" && !celula && member.userId !== viewer.id) continue
+    if (!options?.unscoped && !options?.globalRoster && viewer.role === "supervisor" && !celula && member.userId !== viewer.id) continue
     if (celula && member.celula !== celula) continue
     visibleIds.add(member.id)
   }

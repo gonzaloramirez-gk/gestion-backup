@@ -200,6 +200,17 @@ function emptyCounts(): Record<SheetResult, number> {
   return { done: 0, found: 0, hard_match: 0, soft_match: 0, not_found: 0, no_match: 0, other: 0 }
 }
 
+/**
+ * Shipping (iniciativa "Shipping"): vista unificada sin células ni
+ * resultados — por persona solo conteo de tareas, baches y timeline. Mismo
+ * criterio de título que `isShippingTask` del servicio (no se importa el
+ * servicio acá: es server-only y arrastraría node:fs al bundle del cliente;
+ * el check es intencionalmente idéntico).
+ */
+function isShippingTitle(title: string): boolean {
+  return title.trim().toLowerCase() === "shipping"
+}
+
 function MemberAvatar({ name, index, picture }: { name: string; index: number; picture?: string | null }) {
   const PALETTE = ["#6366f1", "#0ea5e9", "#14b8a6", "#22c55e", "#eab308", "#f97316", "#ec4899", "#8b5cf6", "#f43f5e", "#3b82f6"]
   return (
@@ -368,6 +379,10 @@ function buildTimeline(
 
 export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, intensity, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false, fecha, desde, hasta, celula, hideOwnFilters = false, subtitle, viewerCelula = null }: TaskSheetDetailProps) {
   const embedded = hideOwnFilters === true
+  // Shipping: modo unificado — sin UI de célula ni secciones basadas en
+  // resultados (tasas, desgloses, gráficos por resultado). Tiempos, baches y
+  // timeline se mantienen (no dependen de resultados).
+  const shipping = isShippingTitle(task.title)
   const [period, setPeriod] = useState<PeriodId>("daily")
   const [isSyncing, startSync] = useTransition()
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null)
@@ -420,56 +435,20 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
       : goalRangeForType("custom", todayISO(), { start: end, end: start })
   }, [period, customStart, customEnd])
 
-  // Modo embebido (/seguimiento single-view): rango chico (≤7 días) scoped
-  // en el server a ?desde/?hasta + ?celula= (getTaskSheetView scoped =
-  // listSheetRowsByMembers + listStatsByDates, sin histórico); rango grande =
-  // path unscoped histórico con filtro 100% client-side sobre los maps ya
-  // cargados. Sin sync (sin syncTaskSheetAction,
-  // sin revalidatePath, sin router.refresh): cambiar fechas solo re-filtra en
-  // memoria. El rango padre ?desde=/¿hasta= es el default inicial (custom =
-  // el rango completo; Hoy/semana/mes anclados al fin); expandir el rango
-  // nunca toca los filtros del padre. Scoped a esta task vía props (el padre
-  // ya filtra por ?schema=).
+  // Modo embebido (/seguimiento single-view): el rango lo manda el padre
+  // (?desde=/¿hasta=) y es la ÚNICA fuente de verdad — sin controles propios.
+  // El server ya acota stats al rango (getTaskSheetView scoped) o entrega el
+  // histórico (unscoped) y acá solo se filtra en memoria. Scoped a esta task
+  // vía props (el padre ya filtra por ?schema=).
   const parentStart = desde ?? fecha ?? todayISO()
   const parentEnd = hasta ?? fecha ?? todayISO()
-  const parentDay = parentEnd
-  const [embeddedPeriod, setEmbeddedPeriod] = useState<PeriodId>(parentStart !== parentEnd ? "custom" : "daily")
-  const [embeddedStartInput, setEmbeddedStartInput] = useState(parentStart)
-  const [embeddedEndInput, setEmbeddedEndInput] = useState(parentEnd)
-  const [debouncedEmbeddedStart, setDebouncedEmbeddedStart] = useState(parentStart)
-  const [debouncedEmbeddedEnd, setDebouncedEmbeddedEnd] = useState(parentEnd)
-
-  // Debounce ~400ms de los inputs custom: evita re-filtrar en cada tecla.
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedEmbeddedStart(embeddedStartInput || parentDay)
-      setDebouncedEmbeddedEnd(embeddedEndInput || parentDay)
-    }, 400)
-    return () => clearTimeout(timer)
-  }, [embeddedStartInput, embeddedEndInput, parentDay])
-
-  // Presets + día padre: el rango visible deriva del preset activo (sin
-  // efecto de sincronización: los inputs muestran el preset salvo en custom,
-  // donde muestran lo editado). Nunca escribe de vuelta a ?fecha= del padre.
-  const embeddedPresetRange =
-    embeddedPeriod === "daily"
-      ? { startDate: parentDay, endDate: parentDay }
-      : goalRangeForType(embeddedPeriod === "custom" ? "daily" : embeddedPeriod, parentDay)
-  const visibleEmbeddedStart = embeddedPeriod === "custom" ? embeddedStartInput : embeddedPresetRange.startDate
-  const visibleEmbeddedEnd = embeddedPeriod === "custom" ? embeddedEndInput : embeddedPresetRange.endDate
-
-  const embeddedRange = useMemo(() => {
-    if (embeddedPeriod !== "custom") {
-      if (embeddedPeriod === "daily") return { startDate: parentDay, endDate: parentDay }
-      return goalRangeForType(embeddedPeriod, parentDay)
-    }
-    const start = debouncedEmbeddedStart || debouncedEmbeddedEnd || parentDay
-    const end = debouncedEmbeddedEnd || debouncedEmbeddedStart || parentDay
-    return start <= end
-      ? goalRangeForType("custom", parentDay, { start, end })
-      : goalRangeForType("custom", parentDay, { start: end, end: start })
-  }, [embeddedPeriod, parentDay, debouncedEmbeddedStart, debouncedEmbeddedEnd])
-  const range = embedded ? embeddedRange : standaloneRange
+  // Identidad estable: `range` alimenta memos/efectos abajo y un objeto
+  // literal nuevo por render los haría correr en loop.
+  const parentRange = useMemo(
+    () => ({ startDate: parentStart, endDate: parentEnd }),
+    [parentStart, parentEnd],
+  )
+  const range = embedded ? parentRange : standaloneRange
 
   function syncNow() {
     startSync(async () => {
@@ -527,7 +506,20 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
     [memberTotals],
   )
 
-  const activePeriod = embedded ? embeddedPeriod : period
+  // Shipping: los usuarios se listan de MAYOR a MENOR por cantidad de tareas
+  // del período (empate → nombre). El resto de las planillas conserva el orden
+  // de los vínculos — no se toca su UI.
+  const orderedMembers = useMemo(() => {
+    if (!shipping) return visibleMembers
+    return [...visibleMembers].sort((a, b) => {
+      const doneA = memberTotals.get(a.memberId)?.done ?? 0
+      const doneB = memberTotals.get(b.memberId)?.done ?? 0
+      if (doneA !== doneB) return doneB - doneA
+      return a.memberName.localeCompare(b.memberName, "es")
+    })
+  }, [shipping, visibleMembers, memberTotals])
+
+  const activePeriod = embedded ? (parentStart !== parentEnd ? "custom" : "daily") : period
   const formatRangeDate = (dateISO: string) => (activePeriod === "custom" ? formatShortDate(dateISO) : formatDate(dateISO))
   const periodLabel =
     range.startDate === range.endDate
@@ -751,8 +743,8 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   return (
     <>
     <div className="space-y-6">
-      {/* ===== Filtro por célula (client-side, instantáneo) ===== */}
-      {!embedded && showCelulaFilter && celulas.length > 1 ? (
+      {/* ===== Filtro por célula (client-side, instantáneo) — oculto en Shipping (vista unificada) ===== */}
+      {!shipping && !embedded && showCelulaFilter && celulas.length > 1 ? (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-sm font-medium text-muted-foreground">Célula:</span>
           {readOnly ? (
@@ -851,55 +843,6 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
 
         {embedded ? (
           <div className="space-y-2">
-            {/* Controles de fecha embebidos: 100% client-side, sin sync ni
-                round-trip — filtran los maps ya cargados desde la BD local.
-                Una sola fila compacta, arriba del Resumen. Sin selector de
-                célula (la manda el padre vía ?celula=). */}
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-              <div role="tablist" aria-label="Período" className="flex w-fit gap-1 rounded-full bg-muted/40 p-1">
-                {PERIOD_TABS.slice(0, 3).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={embeddedPeriod === tab.id}
-                    onClick={() => setEmbeddedPeriod(tab.id)}
-                    className={cn(
-                      "rounded-full px-3 py-1 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
-                      embeddedPeriod === tab.id && "bg-background text-foreground shadow-sm",
-                    )}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <label htmlFor="embedded-range-start">Desde</label>
-                <Input
-                  id="embedded-range-start"
-                  type="date"
-                  value={visibleEmbeddedStart}
-                  onChange={(event) => {
-                    setEmbeddedStartInput(event.target.value)
-                    setEmbeddedPeriod("custom")
-                  }}
-                  className="h-8 w-36"
-                  aria-label="Desde"
-                />
-                <label htmlFor="embedded-range-end">Hasta</label>
-                <Input
-                  id="embedded-range-end"
-                  type="date"
-                  value={visibleEmbeddedEnd}
-                  onChange={(event) => {
-                    setEmbeddedEndInput(event.target.value)
-                    setEmbeddedPeriod("custom")
-                  }}
-                  className="h-8 w-36"
-                  aria-label="Hasta"
-                />
-              </div>
-            </div>
             <p className="text-sm text-muted-foreground">
               <span className="text-xl font-semibold tabular-nums text-foreground">{periodTotal}</span>{" "}
               tareas done · {periodLabel}
@@ -997,10 +940,12 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
           <div>
             <AppleCardTitle>Por miembro</AppleCardTitle>
             <AppleCardDescription>
-              Tareas done y desglose por resultado en {periodLabel.toLowerCase()}.
+              {shipping
+                ? `Tareas done en ${periodLabel.toLowerCase()}.`
+                : `Tareas done y desglose por resultado en ${periodLabel.toLowerCase()}.`}
             </AppleCardDescription>
           </div>
-          {!embedded && celulas.length > 1 ? (
+          {!shipping && !embedded && celulas.length > 1 ? (
             <Select value={celulaFilter} onValueChange={(value) => setCelulaFilter(value ?? "all")}>
               <SelectTrigger className="w-44" aria-label="Filtrar por célula">
                 <SelectValue />
@@ -1025,7 +970,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
           </p>
         ) : (
           <ul className="divide-y divide-foreground/5">
-            {visibleMembers.map((member, index) => {
+            {orderedMembers.map((member, index) => {
               const totals = memberTotals.get(member.memberId) ?? emptyCounts()
               const isExpanded = expandedMemberId === member.memberId
               const days = isExpanded ? (memberDays.get(member.memberId) ?? []) : []
@@ -1078,11 +1023,14 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                       {totals.done}
                     </p>
                     <div className="flex flex-wrap gap-1.5">
-                      {RESULT_ORDER.slice(1).map((result) => (
-                        <span key={result} className={cn("rounded-full px-2 py-0.5 text-xs font-medium tabular-nums", RESULT_META[result].className)}>
-                          {RESULT_META[result].label} {totals[result]}
-                        </span>
-                      ))}
+                      {/* Shipping: sin badges por resultado (no hay resultados) */}
+                      {!shipping
+                        ? RESULT_ORDER.slice(1).map((result) => (
+                            <span key={result} className={cn("rounded-full px-2 py-0.5 text-xs font-medium tabular-nums", RESULT_META[result].className)}>
+                              {RESULT_META[result].label} {totals[result]}
+                            </span>
+                          ))
+                        : null}
                     </div>
                     {memberTotalGap > 0 ? (
                       <span
@@ -1114,6 +1062,8 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                           <p className="text-xs text-muted-foreground">Tareas done</p>
                           <p className="text-lg font-semibold tabular-nums text-foreground">{memberStats.counts.done}</p>
                         </div>
+                        {/* Shipping: sin desglose por resultado */}
+                        {!shipping ? (
                         <div className="rounded-xl bg-muted/40 p-3">
                           <p className="text-xs text-muted-foreground">Desglose</p>
                           <div className="mt-1 flex flex-wrap gap-1">
@@ -1129,6 +1079,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                               ))}
                           </div>
                         </div>
+                        ) : null}
                         {memberStats.timeCount > 0 ? (
                           <>
                             <div className="rounded-xl bg-muted/40 p-3">
@@ -1560,6 +1511,8 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                       )}
                     </p>
                   ) : null}
+                  {/* Shipping: sin chips por resultado (quedan done + tiempo) */}
+                  {!shipping ? (
                   <div className="flex flex-wrap gap-1.5">
                     {RESULT_ORDER.slice(1).map((result) => (
                       <span key={result} className={cn("rounded-full px-2 py-0.5 text-xs font-medium tabular-nums", RESULT_META[result].className)}>
@@ -1567,6 +1520,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                       </span>
                     ))}
                   </div>
+                  ) : null}
                 </li>
               )
             })}

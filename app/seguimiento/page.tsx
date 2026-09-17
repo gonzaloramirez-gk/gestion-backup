@@ -37,7 +37,7 @@ import type { InitiativeDeliveryRow } from "@/lib/db/schema"
 import { listCelulas } from "@/lib/db/repos/people"
 import { getTaskElapsedSummary, listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks, getArchivedTasks } from "@/lib/services/tasks"
-import { getTaskGoalView, getTaskGoals, getTaskSheetView, scopedSheetRangeDates } from "@/lib/services/task-sheets"
+import { getTaskGoalView, getTaskGoals, getTaskSheetView, isShippingTask, scopedSheetRangeDates } from "@/lib/services/task-sheets"
 import { getDataVersion } from "@/lib/db/repos/tasks"
 import { resolveDateRange } from "@/lib/domain/date"
 import { buildSeguimientoCelulaHref, dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
@@ -214,6 +214,7 @@ async function ReportSection({
   linkTargets,
   roster,
   scopedData,
+  shippingMode = false,
 }: {
   celula: string | null
   desde: string
@@ -224,6 +225,7 @@ async function ReportSection({
   linkTargets: Array<{ personId: string; displayName: string; celula: string | null }>
   roster: Awaited<ReturnType<typeof listMembersGlobalWithPerson>>
   scopedData: Promise<SeguimientoScopedData>
+  shippingMode?: boolean
 }) {
   const scoped = await scopedData
   const preload: CelulaReportPreload = {
@@ -243,6 +245,7 @@ async function ReportSection({
       celula={celula}
       ownCelula={ownCelula}
       linkTargets={linkTargets}
+      shippingMode={shippingMode}
     />
   )
 }
@@ -261,6 +264,7 @@ async function SheetDetailSection({
   desde,
   hasta,
   viewerCelula,
+  isShipping = false,
 }: {
   userId: string
   taskId: string
@@ -268,15 +272,19 @@ async function SheetDetailSection({
   desde: string
   hasta: string
   viewerCelula: string | null
+  isShipping?: boolean
 }) {
   const viewer = { id: userId, role: "supervisor" as const }
   // Rango chico (≤7 días) scoped a desde/hasta + célula; rango
   // grande/invertido → null = path viejo unscoped. Una sola fuente de verdad
   // (scopedSheetRangeDates, mismo helper que el writer): no duplicar el loop.
+  // Shipping: mismo rango scoped pero con roster global (globalRoster): los
+  // stats siguen acotados al rango y solo se levanta la restricción de roster
+  // propio del supervisor.
   const useScoped = scopedSheetRangeDates(desde, hasta) !== null
   const [sheetDetail, taskGoals] = await Promise.all([
     useScoped
-      ? getTaskSheetView(viewer, taskId, celula, { desde, hasta })
+      ? getTaskSheetView(viewer, taskId, celula, { desde, hasta, ...(isShipping ? { globalRoster: true } : {}) })
       : getTaskSheetView(viewer, taskId, null, { unscoped: true }),
     getTaskGoals(userId),
   ])
@@ -693,6 +701,15 @@ export default async function SeguimientoPage({ searchParams }: Props) {
     : ""
   const selectedKey = active?.key ?? null
 
+  // Shipping (título "Shipping"): vista unificada sin células — se ignora
+  // ?celula= (sin redirigir, solo no se aplica) y no se renderizan
+  // DependentCelulasSection/CelulaTabs/filtro de célula. El detalle y el
+  // reporte van con celula=null: roster propio unificado (el path
+  // getSupervisorRangeReport con celula=null ya hace eso) y
+  // getTaskSheetView(viewer, id, null, {unscoped:true} | {desde,hasta}).
+  const isShipping = active !== undefined && active.kind === "sheets" && isShippingTask(active.task)
+  const effectiveCelula = isShipping ? null : celula
+
   // Links + elapsed + scoped de la ÚNICA planilla/iniciativa que la vista
   // consume: se crean como PROMESAS sin await (el fetch arranca ya, pero el
   // parent NO bloquea el primer paint). Los hijos en <Suspense>
@@ -713,6 +730,12 @@ export default async function SeguimientoPage({ searchParams }: Props) {
       : (active.schemaId ?? active.task.id)
     : ""
   const sheetsPure = active?.kind === "sheets" && !active.schemaId ? true : false
+  // El reporte Supabase de una Sheets pura CON detalle es vacío por diseño
+  // (scoped vacío) y solo pintaría la card "Sin movimiento" debajo de datos
+  // reales: se saltea la sección entera. Plataforma y sheets sin hoja
+  // quedan intactas.
+  const hideSupabaseReport =
+    active?.kind === "sheets" && !active.schemaId && Boolean(active.task.sheetUrl) ? true : false
 
   // Detalle Sheets INLINE single-view (misma fuente que /tasks/[id]: vista
   // completa + goals) dentro de <SheetDetailSection> (Suspense): el
@@ -748,7 +771,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
           (solo nombres) y células dependientes. */}
       <AppleCard>
         <div className="space-y-4">
-          <SeguimientoFilters desde={desde} hasta={hasta} schema={reportSchema} celula={celula} />
+          <SeguimientoFilters desde={desde} hasta={hasta} schema={reportSchema} celula={effectiveCelula} />
           {showEmpty ? (
             <Empty>
               <EmptyHeader>
@@ -779,6 +802,8 @@ export default async function SeguimientoPage({ searchParams }: Props) {
           Archivar (corta el sync del worker) con la MISMA lógica del listado. */}
       {active && !showEmpty ? (
         <div className="space-y-4">
+          {/* Shipping: sin células dependientes (vista unificada) */}
+          {isShipping ? null : (
           <Suspense fallback={<CelulaTabsSkeleton />}>
             <DependentCelulasSection
               basePath="/seguimiento"
@@ -795,6 +820,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
               activeFallback={activeFallbackFilter}
             />
           </Suspense>
+          )}
           {active.kind === "sheets" ? (
             active.task.sheetUrl ? (
               <>
@@ -810,10 +836,11 @@ export default async function SeguimientoPage({ searchParams }: Props) {
                   <SheetDetailSection
                     userId={userId}
                     taskId={active.task.id}
-                    celula={celula}
+                    celula={effectiveCelula}
                     desde={desde}
                     hasta={hasta}
                     viewerCelula={ownCelula}
+                    isShipping={isShipping}
                   />
                 </Suspense>
               </>
@@ -843,10 +870,10 @@ export default async function SeguimientoPage({ searchParams }: Props) {
         </div>
       ) : null}
 
-      {active && !showEmpty ? (
+      {active && !showEmpty && !hideSupabaseReport ? (
         <Suspense fallback={<ReportSkeleton />}>
           <ReportSection
-            celula={celula}
+            celula={effectiveCelula}
             desde={desde}
             hasta={hasta}
             reportSchema={reportSchema}
@@ -855,6 +882,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
             linkTargets={linkTargets}
             roster={globalMembers}
             scopedData={scopedDataPromise}
+            shippingMode={isShipping}
           />
         </Suspense>
       ) : null}

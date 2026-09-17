@@ -67,6 +67,15 @@ export type SeguimientoReportProps = {
   linkTargets: Array<{ personId: string; displayName: string; celula: string | null }>
   /** PM read-only: oculta los formularios de vínculo manual (sin actions). */
   readOnly?: boolean
+  /**
+   * Shipping (iniciativa "Shipping", la setea el server por `task.title`):
+   * por persona solo tareas (conteo), baches y timeline — oculta la columna
+   * de promedio y neutraliza el copy de célula. Este archivo no tiene
+   * secciones por resultado (found/soft/hard) ni gráficos por resultado:
+   * Día en línea, charts de trabajo/baches y bucket se mantienen (son base
+   * tiempo, no dependen de resultados). Default false = render idéntico.
+   */
+  shippingMode?: boolean
 }
 
 function shortName(name: string): string {
@@ -287,12 +296,13 @@ export function SeguimientoReport({
   ownCelula,
   linkTargets,
   readOnly = false,
+  shippingMode = false,
 }: SeguimientoReportProps) {
   const [drilldownKey, setDrilldownKey] = useState<string | null>(null)
   const drilldownMember = drilldownKey ? report.ranked.find((r) => r.key === drilldownKey) : undefined
 
   const isOwn = celula !== null && celula === ownCelula
-  const celulaLabel = celula === null ? "Mi equipo" : isOwn ? "Mi célula" : celula
+  const celulaLabel = shippingMode ? "Equipo" : celula === null ? "Mi equipo" : isOwn ? "Mi célula" : celula
 
   const totalTareas = report.ranked.reduce((acc, r) => acc + r.stats.tareas, 0)
   const withDeliveries = report.ranked.filter((r) => !r.sinEntregas)
@@ -523,7 +533,10 @@ export function SeguimientoReport({
                   <tr className="text-left text-xs text-muted-foreground">
                     <th className="py-2 pr-3 font-medium">Miembro</th>
                     <th className="py-2 pr-3 text-right font-medium">Tareas</th>
-                    <th className="py-2 pr-3 text-right font-medium">Prom.</th>
+                    {/* Shipping: por persona solo tareas, baches y timeline */}
+                    {shippingMode ? null : (
+                      <th className="py-2 pr-3 text-right font-medium">Prom.</th>
+                    )}
                     <th className="hidden py-2 pr-3 text-right font-medium md:table-cell">Bache total</th>
                     <th className="hidden py-2 pr-3 text-right font-medium sm:table-cell">Última entrega</th>
                   </tr>
@@ -544,14 +557,16 @@ export function SeguimientoReport({
                           </button>
                         </td>
                         <td className="py-2.5 pr-3 text-right tabular-nums">{row.stats.tareas}</td>
-                        <td
-                          className={cn(
-                            "py-2.5 pr-3 text-right tabular-nums",
-                            needsAttention ? "font-semibold text-destructive" : "text-foreground",
-                          )}
-                        >
-                          {formatDuration(row.stats.promedio)}
-                        </td>
+                        {shippingMode ? null : (
+                          <td
+                            className={cn(
+                              "py-2.5 pr-3 text-right tabular-nums",
+                              needsAttention ? "font-semibold text-destructive" : "text-foreground",
+                            )}
+                          >
+                            {formatDuration(row.stats.promedio)}
+                          </td>
+                        )}
                         <td
                           className={cn(
                             "hidden py-2.5 pr-3 text-right tabular-nums md:table-cell",
@@ -743,6 +758,8 @@ export type SeguimientoRangeReportProps = {
   linkTargets: Array<{ personId: string; displayName: string; celula: string | null }>
   /** PM read-only: oculta los formularios de vínculo manual (sin actions). */
   readOnly?: boolean
+  /** Shipping: lo setea el server por `task.title` (ver SeguimientoReportProps). */
+  shippingMode?: boolean
 }
 
 /**
@@ -758,6 +775,7 @@ export function SeguimientoRangeReport({
   ownCelula,
   linkTargets,
   readOnly = false,
+  shippingMode = false,
 }: SeguimientoRangeReportProps) {
   if (!hasMovement || range.days.length === 0) {
     return (
@@ -788,6 +806,7 @@ export function SeguimientoRangeReport({
             ownCelula={ownCelula}
             linkTargets={linkTargets}
             readOnly={readOnly}
+            shippingMode={shippingMode}
           />
         </section>
       ))}

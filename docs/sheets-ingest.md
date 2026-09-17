@@ -125,9 +125,38 @@ e idempotente, así que un reintento de página no duplica.
 
 ## Push delta M6 (mirror `Hoja 1` → push)
 
-Script: `apps-script/m6-mirror-push.gs` (setup completo en
-`apps-script/README.md`). Corre en trigger propio DESPUÉS de la copia
-(`sincronizarPlanillasPesadas`, que no se toca): lee `Hoja 1`, filtra
+## Push Shipping (mirror `Hoja 1` → push)
+
+Script: `apps-script/shipping-sync-and-push.gs` (mismo diseño unificado que
+M6: un solo trigger `shippingSyncAndPush` cada 5 min — copia y, solo si
+terminó OK, push sobre lo recién copiado; setup en `apps-script/README.md`,
+propiedades con prefijo `SHIPPING_`, estado oculto propio
+`_push_state_shipping`). Diferencias con M6, todas del lado de la forma de la
+hoja (el contrato HTTP es el mismo):
+
+- Sin columna de resultados: el `.gs` filtra por `IS_COMPLETED` verdadero y
+  manda solo filas trabajadas; el server defaultea `result = "done"` cuando
+  no vienen extras de resultado (verificado en `tests/shipping-push.test.ts`
+  con 2 filas reales: 2 `done` con elapsed 40/58, reenvío idéntico → 0).
+- Fecha + horas sueltas: `Fecha` (D/M/YYYY, ISO o Date) + `START_TIME` /
+  `FINISH_TIME` como hora sola; el `.gs` las combina en
+  `"YYYY-MM-DD HH:MM:SS"` (par same-day) y el server calcula `elapsed` del
+  par como siempre. `TIME_PER_TASK` se ignora (no viaja, no entra al hash).
+- Clave estable `LOWER(mail)|día|inicio|fin` + SHA-256 del contenido
+  canónico (`TASK_ID` se ignora a propósito: la procedencia la da el slot
+  posicional). Sin site-split ni gate de producto (sin producto).
+- `planilla: "Shipping"` resuelve por título exacto (case-insensitive) vía
+  `resolveIngestTask` — el mismo path que M6/1688, sin código extra de
+  servidor (el push no necesitó ningún cambio: solo el `.gs`, docs y test).
+
+Cutover igual que M6: verificar 2 ticks (push inserta, pull converge a lo
+mismo si sigue activo) y recién entonces sumar `Shipping` a
+`SHEET_PULL_DISABLED_TITLES` (o su id a `SHEET_PULL_DISABLED_IDS`).
+
+Script: `apps-script/m6-sync-and-push.gs` (setup completo en
+`apps-script/README.md`). UN solo trigger cada 5 min sobre `m6SyncAndPush`:
+corre la copia y, SOLO si terminó OK, el push sobre lo recién copiado (así
+es imposible leer a medio copiar). Lee `Hoja 1`, filtra
 `TASK_STATUS` done/completed + `FECHA` == día de `TIMESTAMP_START` + par
 same-day, clave estable `LOWER(mail)|día|producto|site|resultado-clasificado`,
 hash SHA-256 vs hoja oculta `_push_state` (`key|hash`, creada una vez —

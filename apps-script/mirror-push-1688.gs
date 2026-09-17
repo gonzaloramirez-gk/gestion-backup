@@ -9,7 +9,7 @@
  *   this script: we only READ "Hoja 1" and only WRITE the hidden state sheet
  *   `_push_state_1688` (key|hash), which the copy and the polling never read.
  *   The state name is 1688-specific on purpose: if this file and
- *   `m6-mirror-push.gs` ever end up bound to spreadsheets that share tabs, the
+ *   `m6-sync-and-push.gs` ever end up bound to spreadsheets that share tabs, the
  *   two states can never collide.
  *
  * 1688 MIRROR HEADERS (full clear+copy from INPUT, same pattern as M6):
@@ -62,8 +62,8 @@
  *   cover extras, so truncation never changes row identity). Truncated
  *   values are counted in stats.truncatedExtras and logged per tick
  *   (truncatedExtras=N). M6 needs no such guard (it only sends
- *   FINAL_RESULT / product / site — all short), so m6-mirror-push.gs is
- *   intentionally left byte-intact.
+ *   FINAL_RESULT / product / site — all short), so the M6 push section
+ *   carries no such truncation guard (intentional).
  *
  * WHY mirror-row slots (read before "simplifying" this): same as M6 —
  * `task_sheet_rows` has positional UNIQUEs, so slot = mirror row number

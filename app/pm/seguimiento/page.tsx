@@ -28,7 +28,7 @@ import { listDeliveriesByRangeAndSchema, listInitiatives } from "@/lib/db/repos/
 import { listCelulas } from "@/lib/db/repos/people"
 import { listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks } from "@/lib/services/tasks"
-import { getTaskSheetView } from "@/lib/services/task-sheets"
+import { getTaskSheetView, isShippingTask, scopedSheetRangeDates } from "@/lib/services/task-sheets"
 import { resolveDateRange } from "@/lib/domain/date"
 import { dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
 import type { Task } from "@/lib/domain"
@@ -256,6 +256,18 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
     : ""
   const selectedKey = active?.key ?? null
 
+  // Shipping (título "Shipping"): vista unificada sin células — se ignora
+  // ?celula= (sin redirigir, solo no se aplica) y no se renderizan las pills
+  // de célula. El detalle ya es roster global (path existente:
+  // getTaskSheetView(viewer, id, null, {unscoped:true})).
+  const isShipping = active !== undefined && active.kind === "sheets" && isShippingTask(active.task)
+  const effectiveCelula = isShipping ? null : celula
+  // Igual que /seguimiento: el reporte Supabase de una Sheets pura CON
+  // detalle es vacío por diseño y solo pintaría la card "Sin movimiento"
+  // debajo de datos reales.
+  const hideSupabaseReport =
+    active?.kind === "sheets" && !active.schemaId && Boolean(active.task.sheetUrl) ? true : false
+
   // PM solo lee células: sin célula (roster vacío) no hay reporte.
   const range =
     showEmpty || !active || !celula
@@ -329,11 +341,21 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
 
   // Detalle Sheets INLINE single-view embebido readOnly (mismas fechas +
   // Resumen + Por miembro que /seguimiento; objetivos ocultos en embebido así
-  // que la PM no consulta goals: mismas props, cero queries extra).
+  // que la PM no consulta goals: mismas props, cero queries extra). Misma
+  // regla que /seguimiento: rango chico scoped a desde/hasta, rango grande =
+  // path unscoped (si fuera siempre unscoped ignoraría el filtro general de
+  // arriba; globalRoster es no-op para PM pero mantiene la paridad).
   let sheetDetail: Awaited<ReturnType<typeof getTaskSheetView>> | null = null
   if (active?.kind === "sheets" && active.task.sheetUrl) {
     const viewer = { id: userId, role: "pm" as const }
-    sheetDetail = await getTaskSheetView(viewer, active.task.id, null, { unscoped: true })
+    sheetDetail =
+      scopedSheetRangeDates(desde, hasta) !== null
+        ? await getTaskSheetView(viewer, active.task.id, null, {
+            desde,
+            hasta,
+            ...(isShipping ? { globalRoster: true } : {}),
+          })
+        : await getTaskSheetView(viewer, active.task.id, null, { unscoped: true })
   }
 
   return (
@@ -380,7 +402,8 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
           de las pills (spec 2026-09). */}
       {active && !showEmpty ? (
         <div className="space-y-4">
-          {dependentCelulas.length > 0 ? (
+          {/* Shipping: sin pills de célula (vista unificada) */}
+          {!isShipping && dependentCelulas.length > 0 ? (
             <div className="rounded-2xl border border-foreground/10 bg-card p-3">
               <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
                 Células
@@ -424,12 +447,12 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
                   intensity={sheetDetail.intensity}
                   goalViews={[]}
                   readOnly
-                  defaultCelula={celula}
+                  defaultCelula={effectiveCelula}
                   desde={desde}
                   hasta={hasta}
-                  celula={celula}
+                  celula={effectiveCelula}
                   hideOwnFilters
-                  subtitle={`Seguimiento ${desde === hasta ? `del ${desde}` : `${desde} → ${hasta}`} · ${celula ?? "sin célula"}`}
+                  subtitle={`Seguimiento ${desde === hasta ? `del ${desde}` : `${desde} → ${hasta}`} · ${effectiveCelula ?? "sin célula"}`}
                 />
               ) : null}
             </>
@@ -449,7 +472,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
         </div>
       ) : null}
 
-      {range && !showEmpty ? (
+      {range && !showEmpty && !hideSupabaseReport ? (
         <SeguimientoRangeReport
           range={range}
           hasMovement={hasMovementScoped}
@@ -458,6 +481,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
           ownCelula={null}
           linkTargets={[]}
           readOnly
+          shippingMode={isShipping}
         />
       ) : null}
     </div>

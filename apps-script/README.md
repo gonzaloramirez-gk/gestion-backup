@@ -1,9 +1,12 @@
-# Mirror push (Apps Script delta → `POST /api/ingest/sheets`)
+# M6 sync+push (un solo archivo, un solo trigger → `POST /api/ingest/sheets`)
 
-`m6-mirror-push.gs` pushes worked rows from the M6 mirror (`Hoja 1`, owned by
-us, refreshed every ~5 min by the existing `sincronizarPlanillasPesadas`
-full clear+copy) to the Tracker-Interno ingest endpoint — WITHOUT touching
-the copy logic or the production CSV polling.
+`m6-sync-and-push.gs` hace TODO el ciclo M6 en orden garantizado: primero la
+copia pesada full clear+copy (cada ~5 min) y, SOLO si terminó OK, el push de
+filas trabajadas del mirror (`Hoja 1`) al endpoint de ingesta de
+Tracker-Interno. Un solo archivo, un solo trigger (`m6SyncAndPush`): el push
+nunca lee a medio copiar. La lógica de copia y de push es la de siempre; lo
+nuevo es el orden estructural + un lock anti-solapamiento. El polling CSV de
+producción no se toca.
 
 ## What it does per tick
 
@@ -28,10 +31,13 @@ the copy logic or the production CSV polling.
 
 ## Setup (10 min)
 
-1. Open the mirror spreadsheet → Extensions → Apps Script. Create a file
-   `m6-mirror-push` and paste `m6-mirror-push.gs`. Do NOT edit
-   `sincronizarPlanillasPesadas` (separate file, separate trigger).
-2. Set Script Properties (Project Settings → Script Properties — the secret
+1. Open the mirror spreadsheet → Extensions → Apps Script. Dejá UN solo
+   archivo M6: pegá `m6-sync-and-push.gs` y BORRÁ `m6-mirror-push.gs` y tu
+   copia anterior del proyecto (no deben convivir duplicados de funciones).
+   Pegar el archivo no cambia ningún comportamiento hasta que muevas el
+   trigger (paso 4): `sincronizarPlanillasPesadas` y `m6MirrorPushTick`
+   siguen corriendo manual igual que antes.
+2. Set Script Properties (Project Settings → Script Properties — el secreto
    lives ONLY here, never in code):
 
    | Property | Required | Default | What |
@@ -45,18 +51,22 @@ the copy logic or the production CSV polling.
     | `M6_MAX_PAGES_PER_TICK` | no | `0` (= unlimited) | Pages per tick cap for predictable tick length; un-acked remainder retries next tick |
     | `M6_DRY_RUN` | no | `false` | `true` = compute + log, no POST/state write (also bypasses the work-hours gate) |
    | `M6_SPREADSHEET_ID` | no | active | Only if the script is container-bound elsewhere |
+   | `M6_COPY_ORIGEN_ID` | yes | — | Spreadsheet origen (resultados; sale de tu script de copia actual) |
+   | `M6_COPY_DESTINO_ID` | yes | — | Spreadsheet destino (el del mirror `Hoja 1`) |
+   | `M6_COPY_ORIGEN_HOJA` | no | `results-20260512-102433` | Tab origen (si rota de nombre, se actualiza acá sin tocar código) |
+   | `M6_COPY_DESTINO_HOJA` | no | `Hoja 1` | Tab destino = lo que lee el push |
 
 3. Run `m6MirrorPushTick` once manually with `M6_DRY_RUN=true`: check the
    Execution log shows `mirror rows=… kept=… changed=…` and `DRY RUN`.
    On the real M6 mirror the first dry-run reports `changed=3239` in `1098`
    pages (heavy fragmentation by omitted/filtered rows) — that is the
    backlog the capped ticks below will drain, not an error.
-4. Create the time trigger (Triggers → Add Trigger): function
-   `m6MirrorPushTick`, event source Time-driven, every **5–10 minutes**,
-   scheduled AFTER the mirror sync (e.g. if the copy runs at :00/:05/:10…,
-   run the push at :02/:07/:12…). Overlap is safe anyway (idempotent pages),
-   the offset just minimizes empty ticks. NOTE: the tick only POSTs during
-   work hours (America/Argentina/Buenos_Aires — Mon–Fri 09:00–18:00,
+4. Triggers: BORRÁ los viejos (`sincronizarPlanillasPesadas` y
+   `m6MirrorPushTick`) y creá UNO solo (Triggers → Add Trigger): función
+   `m6SyncAndPush`, event source Time-driven, cada **5 minutos**. No hay
+   offset que calcular: copia y push corren encadenados en el mismo tick, y
+   si un tick anterior sigue corriendo el nuevo se saltea solo (lock). NOTE:
+   la copia corre siempre; el push solo POSTea durante work hours (America/Argentina/Buenos_Aires — Mon–Fri 09:00–18:00,
    Sat–Sun 09:00–13:00, mirroring the server `isWorkTime`); off-hours ticks
    log and skip without touching the spreadsheet. `M6_DRY_RUN=true` bypasses
    the gate for manual testing (same for 1688 via `1688_DRY_RUN=true`).
@@ -101,6 +111,8 @@ logged):
 [m6-push] checkpoint saved (X keys, 25/P pages).
 [m6-push] state sheet updated (N keys).
 [m6-push] done: sent=N pages=P insertadas=J
+[m6-copy] OK: 1234 filas x 12 columnas en 41.2s.
+[m6] tick completo OK: copia 1234 filas + push sent=N insertadas=J.
 ```
 
 - Steady tick: `changed=0` → `nothing to send — no POST, state sheet untouched`.
@@ -148,8 +160,11 @@ batch dates), while a CSV tick re-runs the full-sheet pipeline.
 
 ## Safety (why production polling is untouched)
 
-- The mirror tab is read-only for this script (`getValues`); the copy script
-  is a different file/trigger and is never modified.
+- Copia y push viven en el mismo archivo pero en etapas separadas con orden
+  garantizado: el push corre SOLO si la copia terminó OK. Si la copia falla,
+  la ejecución queda en Failed (visible) y el push no toca nada — nunca se
+  empuja sobre un mirror a medio escribir. Un lock de script evita ticks
+  solapados (el que llega tarde se saltea con un log).
 - The ONLY write is the hidden `_push_state` tab (creates it once, keeps it
   hidden): the copy never reads it, the CSV export never includes it, the
   endpoint never sees it.
@@ -196,7 +211,8 @@ from the INPUT tab, same pattern). Differences are intentional and minimal:
   extras, so identity stays stable) and counts truncations in
   `truncatedExtras` (per-tick log `truncatedExtras=N`). M6 needs no guard:
   it only sends `FINAL_RESULT` / product / site (all short, no attribute
-  blobs), so `m6-mirror-push.gs` is intentionally left byte-intact.
+  blobs), so the M6 push section carries no such truncation guard
+  (intentional — only the 1688 side truncates).
 - No site-split: the push key keeps the `site` segment (code parity with
   M6), but the server ignores it for 1688 (`isPerSiteCounting` is M6-only) —
   same product on two sites counts once, exactly like a CSV re-pull.
@@ -208,8 +224,56 @@ notes above apply as-is (read them first). Local proof (temp DBs only):
 node --import tsx --test --test-force-exit tests/mirror-push-1688-parity.test.ts
 ```
 
-4 tests: CSV↔push row+stat parity on 1688 headers (push via planilla title
-`"1688"`, incl. a `TIM_DAY` in dd/mm/yyyy), DETAIL/decisions/context
-mapping, push-side guards (incl. `TIM_DAY`-wins-over-`SEARCH_DATE`), and the
-no-site-split gate on both paths. In the Executions log expect the same
-lines as M6 with the `[1688-push]` tag.
+ 4 tests: CSV↔push row+stat parity on 1688 headers (push via planilla title
+ `"1688"`, incl. a `TIM_DAY` in dd/mm/yyyy), DETAIL/decisions/context
+ mapping, push-side guards (incl. `TIM_DAY`-wins-over-`SEARCH_DATE`), and the
+ no-site-split gate on both paths. In the Executions log expect the same
+ lines as M6 with the `[1688-push]` tag.
+
+## Shipping sync+push (`shipping-sync-and-push.gs`)
+
+Same unified design as the M6 file (single file, single trigger
+`shippingSyncAndPush` every 5 min: full clear+copy first, push only on
+success, script lock against overlap). Differences are all in the sheet
+shape — the pipeline, paging, checkpoints, cap, dry-run and work-hours gate
+are identical:
+
+- Entry points: `shippingSyncAndPush()` (sole trigger) + `sincronizarShipping()`
+  (manual copy) + `shippingMirrorPushTick(opt)` (manual/standalone push).
+  All helpers are `ship*`; log tags `[shipping]` / `[shipping-copy]` /
+  `[shipping-push]`. No name collides with the M6/1688 files.
+- Script Properties use the **`SHIPPING_` prefix** (one-to-one mirror of `M6_`):
+
+  | Property | Required | Default | What |
+  |---|---|---|---|
+  | `SHIPPING_PUSH_URL` | yes | — | Endpoint URL (see Local vs prod) |
+  | `SHIPPING_PUSH_SECRET` | yes | — | Same value as server `SHEETS_INGEST_SECRET` |
+  | `SHIPPING_PUSH_PLANILLA` | no | `Shipping` | Task id or exact title |
+  | `SHIPPING_MIRROR_SHEET` | no | `Hoja 1` | Mirror tab name |
+  | `SHIPPING_STATE_SHEET` | no | `_push_state_shipping` | Hidden state tab (own name: never collides) |
+  | `SHIPPING_BATCH_SIZE` | no | `1000` | Rows per page (capped at 2000) |
+  | `SHIPPING_MAX_PAGES_PER_TICK` | no | `0` (= unlimited) | Pages per tick cap; remainder retries next tick |
+  | `SHIPPING_DRY_RUN` | no | `false` | `true` = compute + log, no POST/state write (also bypasses the work-hours gate) |
+  | `SHIPPING_SPREADSHEET_ID` | no | active | Only if the script is container-bound elsewhere |
+  | `SHIPPING_COPY_ORIGEN_ID` | yes | — | Origin spreadsheet id |
+  | `SHIPPING_COPY_DESTINO_ID` | yes | — | Mirror spreadsheet id |
+  | `SHIPPING_COPY_ORIGEN_HOJA` | no | `Shipping` | Origin tab (update here if it rotates, no code change) |
+  | `SHIPPING_COPY_DESTINO_HOJA` | no | `Hoja 1` | Must match `SHIPPING_MIRROR_SHEET` |
+
+- Headers: `USER_ID`, `IS_COMPLETED` (gate, see below), `Fecha` (day),
+  `START_TIME`/`FINISH_TIME` (bare times anchored to Fecha). All five
+  required — a missing one fails loudly instead of pushing partial data.
+- Gate: only `IS_COMPLETED`-truthy rows travel (native Sheets booleans, 1/0
+  and the server's textual set — same meaning as `isCompletedTruthy`). No
+  result column exists: everything sent counts as `done` server-side.
+- Key = `LOWER(mail)|day|inicio|fin` + SHA-256 of the canonical content.
+  `TASK_ID` and `TIME_PER_TASK` are deliberately ignored (provenance comes
+  from the positional slot; elapsed is always recomputed from the pair).
+- First run: like M6, set `SHIPPING_MAX_PAGES_PER_TICK=200`, watch
+  `changed` shrink over ticks, then remove the cap. In the Executions log
+  expect `[shipping-copy] OK: …` + the usual `[shipping-push]` lines +
+  `[shipping] tick completo OK: …`.
+- Server contract proof (temp DBs only):
+  `tests/shipping-push.test.ts` — the 2 real sample rows via `planilla
+  "Shipping"` become 2 `done` rows with elapsed 40/58, stats done=2,
+  byte-identical resend dedupes to 0. No `result` extras anywhere.

@@ -37,12 +37,12 @@ function argTime(iso: string): string {
 }
 
 /**
- * Jornada ART de un ISO — la app corta el día a las 12:00 UTC (09:00 ART),
- * misma convención que login-logs/hasEarlierLoginToday: restar 12h al ISO
+ * Jornada ART de un ISO — la app corta el día a las 11:00 UTC (08:00 ART),
+ * misma convención que login-logs/hasEarlierLoginToday: restar 11h al ISO
  * y tomar la fecha.
  */
 function artDayOf(iso: string): string {
-  return new Date(new Date(iso).getTime() - 12 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  return new Date(new Date(iso).getTime() - 11 * 60 * 60 * 1000).toISOString().slice(0, 10)
 }
 
 /** "2026-08-25" → "lun 25 ago" para el selector de día. */

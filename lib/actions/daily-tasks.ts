@@ -293,13 +293,13 @@ export async function getPmUserDayAction(
       "SELECT display_name FROM people WHERE id = ?",
       [personId],
     )
-    // Logs de acceso del día ART (12:00 UTC = 09:00 ART boundary).
+    // Logs de acceso del día ART (11:00 UTC = 08:00 ART boundary).
     const nextDay = addDays(date, 1)
     const accessLogs = await query<{ logged_in_at: string; location: string | null; ip: string | null; matched: number }>(
       `SELECT logged_in_at, location, ip, matched FROM login_logs
        WHERE person_id = ? AND logged_in_at >= ? AND logged_in_at < ?
        ORDER BY logged_in_at ASC`,
-      [personId, `${date}T12:00:00.000Z`, `${nextDay}T12:00:00.000Z`],
+      [personId, `${date}T11:00:00.000Z`, `${nextDay}T11:00:00.000Z`],
     )
     const memberNameById = new Map(members.map((m) => [m.id, m.name]))
     return {

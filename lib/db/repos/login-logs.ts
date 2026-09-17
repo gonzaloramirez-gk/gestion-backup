@@ -98,7 +98,7 @@ export async function listRecentByPerson(personId: string, limit = 4, excludeId?
  * ¿La persona ya se logueó HOY antes de `loggedInAt`? El after() corre con el
  * log actual ya insertado, así que excluimos ese id y miramos si hay algún
  * login previo dentro de la MISMA jornada ART (el día ART empieza a las
- * 12:00 UTC). Lo usa el detector de login tardío: el late-login solo aplica
+ * 11:00 UTC = 08:00 ART). Lo usa el detector de login tardío: el late-login solo aplica
  * al PRIMER ingreso del día, no a los re-ingresos posteriores.
  */
 export async function hasEarlierLoginToday(
@@ -109,7 +109,7 @@ export async function hasEarlierLoginToday(
   const row = await queryOne<{ n: number }>(
     `SELECT COUNT(*) AS n FROM login_logs
      WHERE person_id = ? AND id != ? AND logged_in_at >= ? AND logged_in_at < ?`,
-    [personId, excludeId ?? "", `${loggedInAt.slice(0, 10)}T12:00:00.000Z`, `${addDaysUTC(loggedInAt.slice(0, 10), 1)}T12:00:00.000Z`],
+    [personId, excludeId ?? "", `${loggedInAt.slice(0, 10)}T11:00:00.000Z`, `${addDaysUTC(loggedInAt.slice(0, 10), 1)}T11:00:00.000Z`],
   )
   return (row?.n ?? 0) > 0
 }

@@ -116,9 +116,9 @@ function JustifiedMinutes({ justified, unjustified }: { justified: number; unjus
   )
 }
 
-/** Jornada ART de un ISO (misma convención que el resto del dashboard). */
+/** Jornada ART de un ISO (misma convención que el resto del dashboard: corte 08:00 ART = 11:00 UTC). */
 function artDayOf(iso: string): string {
-  return new Date(new Date(iso).getTime() - 12 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  return new Date(new Date(iso).getTime() - 11 * 60 * 60 * 1000).toISOString().slice(0, 10)
 }
 
 /**

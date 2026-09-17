@@ -9,8 +9,9 @@
  * (LATE_LOGIN_THRESHOLD, utcMinutesOfDay, lib/domain/location) — cero drift
  * con el detector de notifications.
  *
- * Día ART: jornada [D 12:00 UTC, D+1 12:00 UTC) — misma convención que
- * listAccessLogs/hasEarlierLoginToday; los bounds se comparan de forma
+ * Día ART: jornada [D 11:00 UTC, D+1 11:00 UTC) = [D 08:00 ART, D+1 08:00 ART)
+ * — misma convención que hasEarlierLoginToday/getPmUserDayAction; los bounds
+ * se comparan de forma
  * lexicográfica sobre el ISO (SQLite parsea el sufijo Z en date()).
  */
 import { query, queryOne } from "@/lib/db/query"
@@ -205,7 +206,7 @@ async function queryFirstLogins(bounds: [string, string]): Promise<FirstLoginRow
     `SELECT l.person_id AS personId,
             p.display_name AS personName,
             p.picture AS picture,
-            date(l.logged_in_at, '-12 hours') AS artDay,
+            date(l.logged_in_at, '-11 hours') AS artDay,
             MIN(l.logged_in_at) AS firstLogin
      FROM login_logs l
      LEFT JOIN people p ON p.id = l.person_id
@@ -364,7 +365,8 @@ export async function getPmDashboard(
 ): Promise<PmDashboardData> {
   const { desde, hasta, celula } = filters
   const celulaIndex = await celulaByPersonIndex()
-  const bounds: [string, string] = [`${desde}T12:00:00.000Z`, `${addDays(hasta, 1)}T12:00:00.000Z`]
+  // Jornada ART [D 08:00 ART, D+1 08:00 ART) = [D 11:00 UTC, D+1 11:00 UTC).
+  const bounds: [string, string] = [`${desde}T11:00:00.000Z`, `${addDays(hasta, 1)}T11:00:00.000Z`]
 
   /** Célula de display de una persona (primera de su índice). */
   const celulaOf = (personId: string | null): string | null =>
@@ -533,8 +535,8 @@ export async function getPmDashboard(
     .sort((a, b) => a.location.localeCompare(b.location, "es"))
 
   // ---- Ausentes: personas del roster (matched) SIN acceso en la fecha `hasta` ----
-  // La jornada acá corta a las 08:00 ART (offset −11h), NO a las 09:00 como el
-  // resto del sistema: quien ingresó 8:52/8:55 YA está presente ese día y no
+  // La jornada corta a las 08:00 ART (offset −11h), igual que el resto del
+  // sistema: quien ingresó 8:52/8:55 YA está presente ese día y no
   // debe figurar como ausente (spec 2026-09: "considerar a partir de las 8am").
   const artDayOfIso = (iso: string): string => new Date(new Date(iso).getTime() - 11 * 60 * 60 * 1000).toISOString().slice(0, 10)
   const accessedOnHasta = new Set<string>()

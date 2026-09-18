@@ -84,11 +84,25 @@ export function dedupeDeliveries<T extends DeliveryLike>(rows: T[]): T[] {
 
 export type TaskInterval = { startMs: number; endMs: number }
 
-/** Inicio derivado de una entrega: submitted_at − duration_seconds. */
+/**
+ * Inicio derivado de una entrega: submitted_at − duration_seconds.
+ *
+ * Devuelve null si `submittedAt` no es una fecha válida O si el span derivado
+ * cruza la medianoche ART (inicio y fin en días ART distintos). Una tarea
+ * dejada abierta de un día para el otro acumula la noche en su duración, así
+ * que el inicio derivado deja de ser confiable y el tramo entero NO es una
+ * unidad de trabajo del día: sin este guard el span caía en `isSelfBache`
+ * (net >= 10 min sobre el tramo absoluto del splitter cross-midnight) y el
+ * aviso de Slack reportaba ~16 h de "bache" que en realidad eran la noche.
+ * Mismo criterio de "los segundos-del-día no son comparables entre días" que
+ * ya aplican `isIdleSpan`, `getLunchOverlapSeconds` y el guard del splitter.
+ */
 export function toInterval(submittedAt: string, durationSeconds: number): TaskInterval | null {
   const endMs = new Date(submittedAt).getTime()
   if (Number.isNaN(endMs)) return null
-  return { startMs: endMs - Math.max(0, durationSeconds) * 1000, endMs }
+  const startMs = endMs - Math.max(0, durationSeconds) * 1000
+  if (artDayUtcMidnightMs(startMs) !== artDayUtcMidnightMs(endMs)) return null
+  return { startMs, endMs }
 }
 
 /**

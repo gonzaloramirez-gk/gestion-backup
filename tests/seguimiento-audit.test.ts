@@ -27,6 +27,7 @@ import {
   dedupeDeliveries,
   mergeInitiativeNames,
   normalizeInitiativeName,
+  toInterval,
 } from "@/lib/domain/seguimiento"
 import { upsertDelivery, upsertInitiative } from "@/lib/db/repos/initiatives"
 import { detectSupabaseLongGaps } from "@/lib/services/seguimiento"
@@ -76,6 +77,25 @@ describe("buildDayTimeline — gap que cruza medianoche ART no se pierde", () =>
     assert.equal(timeline.gaps[0].seconds, 29 * 60)
     assert.equal(timeline.gaps[0].fromIso, "2026-10-10T02:50:00.000Z")
     assert.equal(timeline.gaps[0].toIso, "2026-10-10T03:19:00.000Z")
+  })
+})
+
+describe("tarea dejada abierta de un día para el otro — span cross-midnight ART", () => {
+  it("toInterval descarta el inicio derivado cuando el span cruza la medianoche ART", () => {
+    // 12:10Z = 09:10 ART del 10/10 con 16 h ⇒ inicio 17:10 ART del 09/10.
+    assert.equal(toInterval("2026-10-10T12:10:00.000Z", 16 * 3600), null)
+    // Mismo día ART ⇒ derivado intacto (regresión del caso sano).
+    const endMs = new Date("2026-10-10T12:10:00.000Z").getTime()
+    assert.deepEqual(toInterval("2026-10-10T12:10:00.000Z", 200), { startMs: endMs - 200_000, endMs })
+  })
+
+  it("una entrega overnight no aporta intervalo, trabajo ni self-bache", () => {
+    const timeline = buildDayTimeline([
+      { ...delivery("t-overnight", "s1", "2026-10-10T12:10:00.000Z"), duration_seconds: 16 * 3600 },
+    ])
+    assert.equal(timeline.intervals.length, 0)
+    assert.equal(timeline.gaps.length, 0)
+    assert.equal(timeline.totals.workSeconds, 0)
   })
 })
 

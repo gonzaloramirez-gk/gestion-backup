@@ -180,6 +180,25 @@ describe("detectSupabaseLongGaps — espejo de sheets sobre timelines", () => {
     assert.equal(metadata.severity, "descanso")
   })
 
+  it("tarea dejada abierta de un día para el otro (span cruza medianoche) → no es bache ni notifica", async () => {
+    await seedCelulaA()
+    // 12:24Z = 09:24 ART con 16 h 18 min de duración ⇒ inicio ayer 17:06 ART.
+    // Antes del guard de `toInterval`, ese span se contaba como self-bache de
+    // ~16 h y el detector notificaba (y el DM de Slack decía "entre tareas").
+    await upsertDelivery({
+      eventId: nextEventId++,
+      schemaId: "s1",
+      taskId: "t-overnight",
+      rpcUsername: "juan.munoz",
+      rpcFullName: "Juan Muñoz",
+      submittedAt: at(12, 24),
+      durationSeconds: 16 * 3600 + 18 * 60,
+    })
+
+    assert.equal(await detectSupabaseLongGaps(TODAY), 0)
+    assert.equal((await listNotifications()).length, 0)
+  })
+
   it("solo HOY: baches de otra fecha no notifican y otra fecha no corre", async () => {
     await seedCelulaA()
     // Par con bache largo pero en 2020: el detector de hoy no lo ve…

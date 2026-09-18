@@ -1291,7 +1291,7 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
               await sendSlackDm(
                 token,
                 emails,
-                buildClosedBacheMessage(member.displayName, gap.seconds, member.currentInitiative?.name ?? `Seguimiento ${celula}`, fromHHMM, toHHMM, "inter"),
+                buildClosedBacheMessage(member.displayName, gap.seconds, member.currentInitiative?.name ?? `Seguimiento ${celula}`, fromHHMM, toHHMM, gap.kind === "self" ? "intra" : "inter"),
               )
             }
           }

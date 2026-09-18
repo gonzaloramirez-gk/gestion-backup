@@ -1,0 +1,905 @@
+/**
+ * Task-sheet repository — Drizzle (Supabase Postgres) parallel.
+ *
+ * One-to-one mirror of lib/db/repos/task-sheets.ts: sheet member mapping,
+ * immutable sheet rows (content-dedupe + timestamp backfill), daily stats,
+ * derived payload, goals and day-first rows. Adaptations: multi-row INSERT
+ * placeholders become one Drizzle insert per row in chunks of 500 (same
+ * chunk size), INSERT OR IGNORE becomes onConflictDoNothing, the SQLite
+ * INDEXED BY hints are dropped (Postgres plans the same indexes itself),
+ * and the LIKE backfill predicate is mirrored in JS (same helper) with the
+ * SQL predicate kept as a safety net. The libsql functions stay the live
+ * path — nothing here is called by production code yet (see lib/db/driver.ts).
+ */
+import { randomUUID } from "node:crypto";
+
+import { and, asc, avg, eq, gte, inArray, lte, max, sql } from "drizzle-orm";
+
+import { getDrizzleDb } from "../drizzle";
+import {
+  taskDailyStats,
+  taskDayFirstRows,
+  taskGoals,
+  taskSheetDerived,
+  taskSheetMembers,
+  taskSheetRows,
+  tasks,
+} from "../drizzle-schema";
+import { normalizeRowTimestamps } from "./normalize-row";
+import type {
+  TaskDayStat,
+  TaskGoal,
+  TaskSheetMember,
+  TaskSheetRow,
+} from "@/lib/domain";
+
+type SheetRow = typeof taskSheetRows.$inferSelect;
+type StatRow = typeof taskDailyStats.$inferSelect;
+type GoalRow = typeof taskGoals.$inferSelect;
+
+function toMember(row: typeof taskSheetMembers.$inferSelect): TaskSheetMember {
+  return { taskId: row.taskId, memberId: row.memberId, sheetUser: row.sheetUser };
+}
+
+function toStat(row: StatRow): TaskDayStat {
+  const stat: TaskDayStat = {
+    taskId: row.taskId,
+    memberId: row.memberId,
+    date: row.date,
+    result: row.result as TaskDayStat["result"],
+    count: row.count,
+  };
+  // These columns are nullable in SQLite (INTEGER DEFAULT 0); null behaves
+  // like the 0 default for the gap/elapsed aggregates.
+  const rowsWithElapsed = row.rowsWithElapsed ?? 0;
+  if (rowsWithElapsed > 0) {
+    stat.avgElapsedSeconds = row.avgElapsedSeconds ?? undefined;
+    stat.minElapsedSeconds = row.minElapsedSeconds ?? undefined;
+    stat.maxElapsedSeconds = row.maxElapsedSeconds ?? undefined;
+    stat.rowsWithElapsed = rowsWithElapsed;
+  }
+  // Gap fields only with gaps; COVERAGE always (the timeline needs it even
+  // with gap_count 0 — continuous work).
+  const gapCount = row.gapCount ?? 0;
+  if (gapCount > 0) {
+    stat.totalGapSeconds = row.totalGapSeconds ?? 0;
+    stat.maxGapSeconds = row.maxGapSeconds ?? 0;
+    stat.gapCount = gapCount;
+  }
+  if (row.coverageStart || row.coverageEnd) {
+    stat.coverageStart = row.coverageStart ?? undefined;
+    stat.coverageEnd = row.coverageEnd ?? undefined;
+  }
+  return stat;
+}
+
+function toGoal(row: GoalRow): TaskGoal {
+  let memberIds: string[] = [];
+  try {
+    const parsed = JSON.parse(row.memberIds ?? "[]");
+    if (Array.isArray(parsed)) memberIds = parsed;
+  } catch {
+    // Legacy rows default to empty (all members).
+  }
+  return normalizeRowTimestamps({
+    id: row.id,
+    userId: row.userId,
+    taskId: row.taskId,
+    name: row.name,
+    target: row.target,
+    type: row.type as TaskGoal["type"],
+    status: row.status as TaskGoal["status"],
+    memberIds,
+    startDate: row.startDate ?? null,
+    endDate: row.endDate ?? null,
+    createdAt: row.createdAt,
+  });
+}
+
+function toSheetRow(row: SheetRow): TaskSheetRow {
+  return {
+    id: row.id,
+    taskId: row.taskId,
+    memberId: row.memberId,
+    date: row.date,
+    result: row.result as TaskSheetRow["result"],
+    timestampStart: row.timestampStart,
+    timestampEnd: row.timestampEnd,
+    elapsedSeconds: row.elapsedSeconds,
+    sortOrder: row.sortOrder,
+    detailJson: row.detailJson,
+    offeringAttValorDecision: row.offeringAttValorDecision,
+    rivalAttValorDecision: row.rivalAttValorDecision,
+    productId: row.productId,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Task members (member <-> sheet user)
+// ---------------------------------------------------------------------------
+
+export async function listTaskSheetMembersDrizzle(taskId: string): Promise<TaskSheetMember[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(taskSheetMembers)
+    .where(eq(taskSheetMembers.taskId, taskId))
+    .orderBy(asc(taskSheetMembers.sheetUser));
+  return rows.map(toMember);
+}
+
+/** Replaces the whole member mapping of a task (delete + insert). */
+export async function replaceTaskSheetMembersDrizzle(
+  taskId: string,
+  members: Array<{ memberId: string; sheetUser: string }>,
+): Promise<void> {
+  const db = getDrizzleDb();
+  await db.delete(taskSheetMembers).where(eq(taskSheetMembers.taskId, taskId));
+  for (const member of members) {
+    if (!member.memberId || !member.sheetUser.trim()) continue;
+    await db.insert(taskSheetMembers).values({
+      taskId,
+      memberId: member.memberId,
+      sheetUser: member.sheetUser.trim(),
+    });
+  }
+  // Manual remap is a parse input — a remap with the same CSV must run full.
+  await db.update(tasks).set({ sheetCsvHash: null }).where(eq(tasks.id, taskId));
+}
+
+/** Inserts or updates one member <-> sheet-user link (auto-match persists here). */
+export async function upsertTaskSheetMemberDrizzle(
+  taskId: string,
+  memberId: string,
+  sheetUser: string,
+): Promise<void> {
+  const db = getDrizzleDb();
+  await db
+    .insert(taskSheetMembers)
+    .values({ taskId, memberId, sheetUser: sheetUser.trim() })
+    .onConflictDoUpdate({
+      target: [taskSheetMembers.taskId, taskSheetMembers.memberId],
+      set: { sheetUser: sheetUser.trim() },
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Individual sheet rows (immutable log, CSV order preserved)
+// ---------------------------------------------------------------------------
+
+/**
+ * Exact JS mirror of the backfill `timestamp_start NOT LIKE
+ * '____-__-__ __:__:__'` predicate (`_` = any single char, exact length 19
+ * with `-`,`-`,` `,`:`,`:` at 4,7,10,13,16).
+ */
+function matchesBackfillLikePattern(value: string): boolean {
+  return (
+    value.length === 19 &&
+    value[4] === "-" &&
+    value[7] === "-" &&
+    value[10] === " " &&
+    value[13] === ":" &&
+    value[16] === ":"
+  );
+}
+
+export type SheetRowInput = {
+  memberId: string
+  date: string
+  /** Classified result or raw COMBINAR compound (e.g. "match+not_found"). */
+  result: string
+  timestampStart: string | null
+  timestampEnd: string | null
+  elapsedSeconds: number | null
+  sortOrder: number
+  detailJson?: string | null
+  offeringAttValorDecision?: string | null
+  rivalAttValorDecision?: string | null
+  /** GLOBAL_USER_PRODUCT_ID (optional): second copy with the same (task, member, date, product) is ignored. */
+  productId?: string | null
+};
+
+/**
+ * Appends sheet rows for a task (immutable model: never deletes). Content
+ * dedupe runs in JS over the batch dates; timestamp backfill updates rows
+ * that arrived without usable time. Returns inserted/updated counts — the
+ * sync skips the stats recompute when both are 0.
+ */
+export async function insertSheetRowsDrizzle(
+  taskId: string,
+  rows: SheetRowInput[],
+): Promise<{ inserted: number; updated: number }> {
+  if (rows.length === 0) return { inserted: 0, updated: 0 };
+  const db = getDrizzleDb();
+
+  const batchDates = [...new Set(rows.map((row) => row.date))];
+  const existingRows = await db
+    .select({
+      memberId: taskSheetRows.memberId,
+      date: taskSheetRows.date,
+      result: taskSheetRows.result,
+      timestampStart: taskSheetRows.timestampStart,
+      timestampEnd: taskSheetRows.timestampEnd,
+      elapsedSeconds: taskSheetRows.elapsedSeconds,
+      detailJson: taskSheetRows.detailJson,
+      offeringAttValorDecision: taskSheetRows.offeringAttValorDecision,
+      rivalAttValorDecision: taskSheetRows.rivalAttValorDecision,
+      sortOrder: taskSheetRows.sortOrder,
+    })
+    .from(taskSheetRows)
+    .where(and(eq(taskSheetRows.taskId, taskId), inArray(taskSheetRows.date, batchDates)));
+  const knownKeys = new Set(
+    existingRows.map(
+      (r) =>
+        `${taskId}|${r.memberId}|${r.date}|${r.result}|${r.timestampStart ?? ""}|${r.timestampEnd ?? ""}|${r.elapsedSeconds ?? -1}|${r.detailJson ?? ""}|${r.offeringAttValorDecision ?? ""}|${r.rivalAttValorDecision ?? ""}`,
+    ),
+  );
+  const newRows = rows.filter((row) => {
+    const key =
+      `${taskId}|${row.memberId}|${row.date}|${row.result}|${row.timestampStart ?? ""}|${row.timestampEnd ?? ""}|${row.elapsedSeconds ?? -1}|${row.detailJson ?? ""}|${row.offeringAttValorDecision ?? ""}|${row.rivalAttValorDecision ?? ""}`;
+    return !knownKeys.has(key);
+  });
+
+  const CHUNK = 500;
+  let inserted = 0;
+  let updated = 0;
+  for (let i = 0; i < newRows.length; i += CHUNK) {
+    for (const row of newRows.slice(i, i + CHUNK)) {
+      // No id: GENERATED ALWAYS AS IDENTITY assigns it. Any positional
+      // conflict is ignored (migration 030 safety net).
+      const before = await db
+        .insert(taskSheetRows)
+        .values({
+          taskId,
+          memberId: row.memberId,
+          date: row.date,
+          result: row.result,
+          timestampStart: row.timestampStart,
+          timestampEnd: row.timestampEnd,
+          elapsedSeconds: row.elapsedSeconds,
+          sortOrder: row.sortOrder,
+          detailJson: row.detailJson ?? null,
+          offeringAttValorDecision: row.offeringAttValorDecision ?? null,
+          rivalAttValorDecision: row.rivalAttValorDecision ?? null,
+          productId: row.productId?.trim() || null,
+        })
+        .onConflictDoNothing()
+        .returning({ id: taskSheetRows.id });
+      inserted += before.length;
+    }
+  }
+
+  // Timestamp backfill over the batch's existing rows: rows that arrived
+  // WITHOUT usable time (NULL or raw "HH:MM:SS a.m./p.m.") and now carry
+  // normalized time get updated. In-memory filter + chunked UPDATEs, same
+  // predicate as the original WHERE (kept as a safety net).
+  const backfillKeys = new Set<string>();
+  for (const row of existingRows) {
+    if (row.timestampStart === null || !matchesBackfillLikePattern(row.timestampStart)) {
+      backfillKeys.add(`${row.memberId}|${row.date}|${row.result}|${row.sortOrder}`);
+    }
+  }
+  const backfillRows = rows.filter(
+    (row) =>
+      !!row.timestampStart &&
+      !!row.timestampEnd &&
+      backfillKeys.has(`${row.memberId}|${row.date}|${row.result}|${row.sortOrder}`),
+  );
+  for (let i = 0; i < backfillRows.length; i += CHUNK) {
+    for (const row of backfillRows.slice(i, i + CHUNK)) {
+      const candidates = await db
+        .select({ id: taskSheetRows.id })
+        .from(taskSheetRows)
+        .where(
+          and(
+            eq(taskSheetRows.taskId, taskId),
+            eq(taskSheetRows.memberId, row.memberId),
+            eq(taskSheetRows.date, row.date),
+            eq(taskSheetRows.result, row.result),
+            eq(taskSheetRows.sortOrder, row.sortOrder),
+            sql`(${taskSheetRows.timestampStart} IS NULL OR ${taskSheetRows.timestampStart} NOT LIKE '____-__-__ __:__:__')`,
+          ),
+        );
+      for (const candidate of candidates) {
+        await db
+          .update(taskSheetRows)
+          .set({
+            timestampStart: row.timestampStart,
+            timestampEnd: row.timestampEnd,
+            elapsedSeconds: row.elapsedSeconds,
+          })
+          .where(eq(taskSheetRows.id, candidate.id));
+        updated += 1;
+      }
+    }
+  }
+  return { inserted, updated };
+}
+
+/** Individual rows of a member on a date (sorted by sort_order). */
+export async function listSheetRowsDrizzle(
+  taskId: string,
+  memberId: string,
+  date: string,
+): Promise<TaskSheetRow[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(taskSheetRows)
+    .where(
+      and(
+        eq(taskSheetRows.taskId, taskId),
+        eq(taskSheetRows.memberId, memberId),
+        eq(taskSheetRows.date, date),
+      ),
+    )
+    .orderBy(asc(taskSheetRows.sortOrder));
+  return rows.map(toSheetRow);
+}
+
+/** Every row of a task (builds the view Map). */
+export async function listAllSheetRowsDrizzle(taskId: string): Promise<TaskSheetRow[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(taskSheetRows)
+    .where(eq(taskSheetRows.taskId, taskId))
+    .orderBy(asc(taskSheetRows.memberId), asc(taskSheetRows.date), asc(taskSheetRows.sortOrder));
+  return rows.map(toSheetRow);
+}
+
+/** Every row of a task from a cutoff date on (immutable-model recompute). */
+export async function listSheetRowsFromDateDrizzle(
+  taskId: string,
+  fromDate: string,
+): Promise<TaskSheetRow[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(taskSheetRows)
+    .where(and(eq(taskSheetRows.taskId, taskId), gte(taskSheetRows.date, fromDate)))
+    .orderBy(asc(taskSheetRows.memberId), asc(taskSheetRows.date), asc(taskSheetRows.sortOrder));
+  return rows.map(toSheetRow);
+}
+
+/** Rows of EXACT dates — the sync's incremental recompute (no full history). */
+export async function listSheetRowsByDatesDrizzle(taskId: string, dates: string[]): Promise<TaskSheetRow[]> {
+  if (dates.length === 0) return [];
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(taskSheetRows)
+    .where(and(eq(taskSheetRows.taskId, taskId), inArray(taskSheetRows.date, dates)))
+    .orderBy(asc(taskSheetRows.memberId), asc(taskSheetRows.date), asc(taskSheetRows.sortOrder));
+  return rows.map(toSheetRow);
+}
+
+/** Rows of ONE member on EXACT dates (on-demand timeline). */
+export async function listSheetRowsByMemberAndDatesDrizzle(
+  taskId: string,
+  memberId: string,
+  dates: string[],
+): Promise<TaskSheetRow[]> {
+  if (dates.length === 0) return [];
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(taskSheetRows)
+    .where(
+      and(
+        eq(taskSheetRows.taskId, taskId),
+        inArray(taskSheetRows.date, dates),
+        eq(taskSheetRows.memberId, memberId),
+      ),
+    )
+    .orderBy(asc(taskSheetRows.memberId), asc(taskSheetRows.date), asc(taskSheetRows.sortOrder));
+  return rows.map(toSheetRow);
+}
+
+/** Rows of ONE task limited to members (scoped view). Empty members = []. */
+export async function listSheetRowsByMembersDrizzle(
+  taskId: string,
+  memberIds: string[],
+): Promise<TaskSheetRow[]> {
+  if (memberIds.length === 0) return [];
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(taskSheetRows)
+    .where(and(eq(taskSheetRows.taskId, taskId), inArray(taskSheetRows.memberId, memberIds)))
+    .orderBy(asc(taskSheetRows.memberId), asc(taskSheetRows.date), asc(taskSheetRows.sortOrder));
+  return rows.map(toSheetRow);
+}
+
+/** Rows of SEVERAL members on ONE date, every task (cross-task, no N+1). */
+export async function listSheetRowsByMembersAndDateDrizzle(
+  memberIds: string[],
+  date: string,
+): Promise<TaskSheetRow[]> {
+  if (memberIds.length === 0) return [];
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(taskSheetRows)
+    .where(and(eq(taskSheetRows.date, date), inArray(taskSheetRows.memberId, memberIds)))
+    .orderBy(asc(taskSheetRows.memberId), asc(taskSheetRows.sortOrder));
+  return rows.map(toSheetRow);
+}
+
+/** Rows of SEVERAL members on SEVERAL dates, every task (M6 batch). */
+export async function listSheetRowsByMembersAndDatesDrizzle(
+  memberIds: string[],
+  dates: string[],
+): Promise<TaskSheetRow[]> {
+  if (memberIds.length === 0 || dates.length === 0) return [];
+  const db = getDrizzleDb();
+  const uniqDates = [...new Set(dates)];
+  const rows = await db
+    .select()
+    .from(taskSheetRows)
+    .where(and(inArray(taskSheetRows.date, uniqDates), inArray(taskSheetRows.memberId, memberIds)))
+    .orderBy(asc(taskSheetRows.memberId), asc(taskSheetRows.date), asc(taskSheetRows.sortOrder));
+  return rows.map(toSheetRow);
+}
+
+// ---------------------------------------------------------------------------
+// Daily stats
+// ---------------------------------------------------------------------------
+
+export type DayStatTimeStats = {
+  avgElapsedSeconds: number | null
+  minElapsedSeconds: number | null
+  maxElapsedSeconds: number | null
+  rowsWithElapsed: number
+};
+
+export type DayStatGapStats = {
+  totalGapSeconds: number
+  maxGapSeconds: number
+  gapCount: number
+  coverageStart: string | null
+  coverageEnd: string | null
+  /** JSON array of {from, to, seconds} per gap — read by the PM modal. */
+  gapWindowsJson?: string | null
+};
+
+export type DayStatInput = {
+  taskId: string
+  memberId: string
+  date: string
+  result: string
+  count: number
+  timeStats?: DayStatTimeStats
+  gapStats?: DayStatGapStats
+};
+
+function dayStatValues(input: DayStatInput) {
+  return {
+    taskId: input.taskId,
+    memberId: input.memberId,
+    date: input.date,
+    result: input.result,
+    count: input.count,
+    avgElapsedSeconds: input.timeStats?.avgElapsedSeconds ?? null,
+    minElapsedSeconds: input.timeStats?.minElapsedSeconds ?? null,
+    maxElapsedSeconds: input.timeStats?.maxElapsedSeconds ?? null,
+    rowsWithElapsed: input.timeStats?.rowsWithElapsed ?? 0,
+    totalGapSeconds: input.gapStats?.totalGapSeconds ?? 0,
+    maxGapSeconds: input.gapStats?.maxGapSeconds ?? 0,
+    gapCount: input.gapStats?.gapCount ?? 0,
+    coverageStart: input.gapStats?.coverageStart ?? null,
+    coverageEnd: input.gapStats?.coverageEnd ?? null,
+    gapWindowsJson: input.gapStats?.gapWindowsJson ?? null,
+  };
+}
+
+/** Absolute upsert: the sync recomputes full-day counts each run. */
+export async function upsertDayStatDrizzle(
+  taskId: string,
+  memberId: string,
+  date: string,
+  result: string,
+  count: number,
+  timeStats?: {
+    avgElapsedSeconds: number | null
+    minElapsedSeconds: number | null
+    maxElapsedSeconds: number | null
+    rowsWithElapsed: number
+  },
+  gapStats?: {
+    totalGapSeconds: number
+    maxGapSeconds: number
+    gapCount: number
+    coverageStart: string | null
+    coverageEnd: string | null
+    gapWindowsJson?: string | null
+  },
+): Promise<void> {
+  const db = getDrizzleDb();
+  const values = dayStatValues({ taskId, memberId, date, result, count, timeStats, gapStats });
+  await db
+    .insert(taskDailyStats)
+    .values(values)
+    .onConflictDoUpdate({
+      target: [taskDailyStats.taskId, taskDailyStats.memberId, taskDailyStats.date, taskDailyStats.result],
+      set: {
+        count: values.count,
+        avgElapsedSeconds: values.avgElapsedSeconds,
+        minElapsedSeconds: values.minElapsedSeconds,
+        maxElapsedSeconds: values.maxElapsedSeconds,
+        rowsWithElapsed: values.rowsWithElapsed,
+        totalGapSeconds: values.totalGapSeconds,
+        maxGapSeconds: values.maxGapSeconds,
+        gapCount: values.gapCount,
+        coverageStart: values.coverageStart,
+        coverageEnd: values.coverageEnd,
+        gapWindowsJson: values.gapWindowsJson,
+      },
+    });
+}
+
+/** Batch upsert in chunks of 500 (same column-by-column DO UPDATE). */
+export async function upsertDayStatsBatchDrizzle(inputs: DayStatInput[]): Promise<void> {
+  if (inputs.length === 0) return;
+  for (let i = 0; i < inputs.length; i += 500) {
+    for (const input of inputs.slice(i, i + 500)) {
+      await upsertDayStatDrizzle(
+        input.taskId,
+        input.memberId,
+        input.date,
+        input.result,
+        input.count,
+        input.timeStats,
+        input.gapStats,
+      );
+    }
+  }
+}
+
+export async function listStatsInRangeDrizzle(
+  taskId: string,
+  memberIds: string[],
+  startDate: string,
+  endDate: string,
+): Promise<TaskDayStat[]> {
+  if (memberIds.length === 0) return [];
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(taskDailyStats)
+    .where(
+      and(
+        eq(taskDailyStats.taskId, taskId),
+        inArray(taskDailyStats.memberId, memberIds),
+        gte(taskDailyStats.date, startDate),
+        lte(taskDailyStats.date, endDate),
+      ),
+    )
+    .orderBy(asc(taskDailyStats.date), asc(taskDailyStats.memberId), asc(taskDailyStats.result));
+  return rows.map(toStat);
+}
+
+export async function listStatsAllTimeDrizzle(
+  taskId: string,
+  memberIds: string[],
+): Promise<TaskDayStat[]> {
+  if (memberIds.length === 0) return [];
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(taskDailyStats)
+    .where(and(eq(taskDailyStats.taskId, taskId), inArray(taskDailyStats.memberId, memberIds)))
+    .orderBy(asc(taskDailyStats.date), asc(taskDailyStats.memberId), asc(taskDailyStats.result));
+  return rows.map(toStat);
+}
+
+/** Stats of ONE task on EXACT dates (derived-payload merge source). */
+export async function listStatsByDatesDrizzle(taskId: string, dates: string[]): Promise<TaskDayStat[]> {
+  if (dates.length === 0) return [];
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(taskDailyStats)
+    .where(and(eq(taskDailyStats.taskId, taskId), inArray(taskDailyStats.date, dates)))
+    .orderBy(asc(taskDailyStats.date), asc(taskDailyStats.memberId), asc(taskDailyStats.result));
+  return rows.map(toStat);
+}
+
+// ---------------------------------------------------------------------------
+// Derived sheet payload (the view never scans task_sheet_rows)
+// ---------------------------------------------------------------------------
+
+export type TaskSheetDerivedRow = {
+  taskId: string
+  payload: string
+  gapThresholdSeconds: number
+  computedAt: string
+};
+
+export async function getTaskSheetDerivedDrizzle(taskId: string): Promise<TaskSheetDerivedRow | undefined> {
+  const db = getDrizzleDb();
+  const rows = await db.select().from(taskSheetDerived).where(eq(taskSheetDerived.taskId, taskId));
+  const row = rows[0];
+  return row
+    ? { taskId: row.taskId, payload: row.payload, gapThresholdSeconds: row.gapThresholdSeconds, computedAt: row.computedAt }
+    : undefined;
+}
+
+/** Upsert of ONE task's derived payload (computedAt = the writing sync's stamp). */
+export async function upsertTaskSheetDerivedDrizzle(
+  taskId: string,
+  payload: string,
+  gapThresholdSeconds: number,
+  computedAt: string,
+): Promise<void> {
+  const db = getDrizzleDb();
+  await db
+    .insert(taskSheetDerived)
+    .values({ taskId, payload, gapThresholdSeconds, computedAt })
+    .onConflictDoUpdate({
+      target: taskSheetDerived.taskId,
+      set: { payload, gapThresholdSeconds, computedAt },
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Task goals (per user)
+// ---------------------------------------------------------------------------
+
+export async function insertTaskGoalDrizzle(
+  userId: string,
+  input: {
+    taskId: string
+    name: string
+    target: number
+    type: TaskGoal["type"]
+    memberIds?: string[]
+    /** Fixed period (daily rollover); null = dynamic anchor. */
+    startDate?: string
+    endDate?: string
+  },
+): Promise<TaskGoal> {
+  const db = getDrizzleDb();
+  const id = randomUUID();
+  const memberIds = input.memberIds && input.memberIds.length > 0 ? JSON.stringify(input.memberIds) : "[]";
+  await db.insert(taskGoals).values({
+    id,
+    userId,
+    taskId: input.taskId,
+    name: input.name,
+    target: input.target,
+    type: input.type,
+    status: "active",
+    memberIds,
+    startDate: input.startDate ?? null,
+    endDate: input.endDate ?? null,
+    createdAt: new Date().toISOString(),
+  });
+  const goal = await getTaskGoalDrizzle(userId, id);
+  if (!goal) throw new Error(`Task goal ${id} could not be read after insert.`);
+  return goal;
+}
+
+export async function listTaskGoalsDrizzle(userId: string): Promise<TaskGoal[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(taskGoals)
+    .where(eq(taskGoals.userId, userId))
+    .orderBy(asc(taskGoals.createdAt), asc(taskGoals.id));
+  // Newest first, like the original (created_at DESC, id ASC).
+  return rows
+    .sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? -1 : 1) : a.createdAt < b.createdAt ? 1 : -1))
+    .map(toGoal);
+}
+
+/** Every active daily goal of EVERY tenant (cron rollover). */
+export async function listAllActiveDailyGoalsDrizzle(): Promise<TaskGoal[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(taskGoals)
+    .where(and(eq(taskGoals.type, "daily"), eq(taskGoals.status, "active")))
+    .orderBy(asc(taskGoals.createdAt), asc(taskGoals.id));
+  return rows.map(toGoal);
+}
+
+export async function getTaskGoalDrizzle(userId: string, id: string): Promise<TaskGoal | undefined> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(taskGoals)
+    .where(and(eq(taskGoals.userId, userId), eq(taskGoals.id, id)));
+  return rows[0] ? toGoal(rows[0]) : undefined;
+}
+
+export async function setTaskGoalStatusDrizzle(
+  userId: string,
+  id: string,
+  status: TaskGoal["status"],
+): Promise<TaskGoal | undefined> {
+  const db = getDrizzleDb();
+  await db
+    .update(taskGoals)
+    .set({ status })
+    .where(and(eq(taskGoals.userId, userId), eq(taskGoals.id, id)));
+  return getTaskGoalDrizzle(userId, id);
+}
+
+/** Archives the goal and SNAPSHOTS its period (rollover history stays put). */
+export async function archiveTaskGoalWithPeriodDrizzle(
+  userId: string,
+  id: string,
+  startDate: string,
+  endDate: string,
+): Promise<TaskGoal | undefined> {
+  const db = getDrizzleDb();
+  await db
+    .update(taskGoals)
+    .set({ status: "archived", startDate, endDate })
+    .where(and(eq(taskGoals.userId, userId), eq(taskGoals.id, id)));
+  return getTaskGoalDrizzle(userId, id);
+}
+
+/** Supervisor edit of a goal (name, target and/or members). */
+export async function updateTaskGoalDrizzle(
+  userId: string,
+  id: string,
+  patch: { name?: string; target?: number; memberIds?: string[] },
+): Promise<TaskGoal | undefined> {
+  const set: Partial<typeof taskGoals.$inferInsert> = {};
+  if (patch.name !== undefined) set.name = patch.name;
+  if (patch.target !== undefined) set.target = patch.target;
+  if (patch.memberIds !== undefined) {
+    set.memberIds = patch.memberIds.length > 0 ? JSON.stringify(patch.memberIds) : "[]";
+  }
+  if (Object.keys(set).length === 0) return getTaskGoalDrizzle(userId, id);
+  const db = getDrizzleDb();
+  await db
+    .update(taskGoals)
+    .set(set)
+    .where(and(eq(taskGoals.userId, userId), eq(taskGoals.id, id)));
+  return getTaskGoalDrizzle(userId, id);
+}
+
+export async function deleteTaskGoalDrizzle(userId: string, id: string): Promise<boolean> {
+  const db = getDrizzleDb();
+  const existing = await db
+    .select({ id: taskGoals.id })
+    .from(taskGoals)
+    .where(and(eq(taskGoals.userId, userId), eq(taskGoals.id, id)));
+  if (existing.length === 0) return false;
+  await db.delete(taskGoals).where(and(eq(taskGoals.userId, userId), eq(taskGoals.id, id)));
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Date anchoring + elapsed summary
+// ---------------------------------------------------------------------------
+
+/** Most recent stats date for the task + members. */
+export async function getLatestStatDateDrizzle(
+  taskId: string,
+  memberIds: string[],
+): Promise<string | null> {
+  if (memberIds.length === 0) return null;
+  const db = getDrizzleDb();
+  const rows = await db
+    .select({ value: max(taskDailyStats.date) })
+    .from(taskDailyStats)
+    .where(and(eq(taskDailyStats.taskId, taskId), inArray(taskDailyStats.memberId, memberIds)));
+  return rows[0]?.value ?? null;
+}
+
+/** Global average elapsed time over "done" rows (task-item badge). */
+export async function getTaskElapsedSummaryDrizzle(
+  taskId: string,
+  memberIds: string[],
+): Promise<{ avgElapsedSeconds: number | null }> {
+  if (memberIds.length === 0) return { avgElapsedSeconds: null };
+  const db = getDrizzleDb();
+  const rows = await db
+    .select({ value: avg(taskDailyStats.avgElapsedSeconds) })
+    .from(taskDailyStats)
+    .where(
+      and(
+        eq(taskDailyStats.taskId, taskId),
+        inArray(taskDailyStats.memberId, memberIds),
+        eq(taskDailyStats.result, "done"),
+        sql`${taskDailyStats.avgElapsedSeconds} IS NOT NULL`,
+      ),
+    );
+  const raw = rows[0]?.value;
+  const n = raw === null || raw === undefined ? null : Number(raw);
+  return { avgElapsedSeconds: n ? Math.round(n) : null };
+}
+
+// ---------------------------------------------------------------------------
+// First row of the day (persistent — survives sheet deletions)
+// ---------------------------------------------------------------------------
+
+export type TaskDayFirstRow = {
+  taskId: string
+  memberId: string
+  date: string
+  timestampStart: string
+  timestampEnd: string
+  elapsedSeconds: number | null
+  result: string
+  updatedAt: string
+};
+
+function toDayFirstRow(row: typeof taskDayFirstRows.$inferSelect): TaskDayFirstRow {
+  return normalizeRowTimestamps({
+    taskId: row.taskId,
+    memberId: row.memberId,
+    date: row.date,
+    timestampStart: row.timestampStart,
+    timestampEnd: row.timestampEnd,
+    elapsedSeconds: row.elapsedSeconds,
+    result: row.result,
+    updatedAt: row.updatedAt,
+  });
+}
+
+/**
+ * UPSERT of the day's first timed row. NEVER deletes: once a (member, date)
+ * has a recorded start, later syncs only replace it with an EARLIER start.
+ */
+export async function upsertTaskDayFirstRowDrizzle(
+  taskId: string,
+  memberId: string,
+  date: string,
+  row: { timestampStart: string; timestampEnd: string; elapsedSeconds: number | null; result: string },
+): Promise<void> {
+  const db = getDrizzleDb();
+  const existing = await db
+    .select()
+    .from(taskDayFirstRows)
+    .where(
+      and(
+        eq(taskDayFirstRows.taskId, taskId),
+        eq(taskDayFirstRows.memberId, memberId),
+        eq(taskDayFirstRows.date, date),
+      ),
+    );
+  // Keep the EARLIEST recorded start; ignore later starts for the same day.
+  if (existing[0] && existing[0].timestampStart <= row.timestampStart) return;
+
+  await db
+    .insert(taskDayFirstRows)
+    .values({
+      taskId,
+      memberId,
+      date,
+      timestampStart: row.timestampStart,
+      timestampEnd: row.timestampEnd,
+      elapsedSeconds: row.elapsedSeconds,
+      result: row.result,
+      updatedAt: new Date().toISOString(),
+    })
+    .onConflictDoUpdate({
+      target: [taskDayFirstRows.taskId, taskDayFirstRows.memberId, taskDayFirstRows.date],
+      set: {
+        timestampStart: row.timestampStart,
+        timestampEnd: row.timestampEnd,
+        elapsedSeconds: row.elapsedSeconds,
+        result: row.result,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+}
+
+/** Persisted first rows of a task, for dates (or all when omitted). */
+export async function listTaskDayFirstRowsDrizzle(
+  taskId: string,
+  dates?: string[],
+): Promise<TaskDayFirstRow[]> {
+  if (dates && dates.length === 0) return [];
+  const db = getDrizzleDb();
+  const base = db.select().from(taskDayFirstRows).orderBy(asc(taskDayFirstRows.date), asc(taskDayFirstRows.memberId));
+  const rows = dates
+    ? await base.where(and(eq(taskDayFirstRows.taskId, taskId), inArray(taskDayFirstRows.date, dates)))
+    : await base.where(eq(taskDayFirstRows.taskId, taskId));
+  return rows.map(toDayFirstRow);
+}

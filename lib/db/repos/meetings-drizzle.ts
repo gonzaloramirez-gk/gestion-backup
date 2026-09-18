@@ -1,0 +1,156 @@
+/**
+ * Meetings repository — Drizzle (Supabase Postgres) parallel.
+ *
+ * One-to-one mirror of lib/db/repos/meetings.ts: read-only Google Calendar
+ * mirror. The libsql replaceMeetingsForDay runs in a write transaction;
+ * here the same delete + insert sequence runs as autocommit statements
+ * (Postgres statements are atomic; the sync is single-writer per person/day
+ * and re-runs are idempotent by full replacement). The libsql functions stay
+ * the live path — nothing here is called by production code yet
+ * (see lib/db/driver.ts).
+ */
+import { randomUUID } from "node:crypto";
+
+import { and, asc, count, eq, gte, inArray, isNotNull, lte } from "drizzle-orm";
+
+import { getDrizzleDb } from "../drizzle";
+import { people, personMeetings } from "../drizzle-schema";
+import { normalizeRowTimestamps } from "./normalize-row";
+import type { Meeting, MeetingInput } from "./meetings";
+
+function toMeeting(row: typeof personMeetings.$inferSelect): Meeting {
+  return normalizeRowTimestamps({
+    id: row.id,
+    personId: row.personId,
+    googleEventId: row.googleEventId,
+    title: row.title,
+    start: row.start,
+    end: row.end,
+    dateArt: row.dateArt,
+    status: row.status,
+  });
+}
+
+/**
+ * Replaces one person's meetings on one ART date with Google's list.
+ * Returns the google_event_ids that were NOT there before (new meetings).
+ */
+export async function replaceMeetingsForDayDrizzle(
+  personId: string,
+  dateArt: string,
+  meetings: MeetingInput[],
+): Promise<{ newEventIds: string[] }> {
+  const db = getDrizzleDb();
+  const prev = await db
+    .select({ googleEventId: personMeetings.googleEventId })
+    .from(personMeetings)
+    .where(and(eq(personMeetings.personId, personId), eq(personMeetings.dateArt, dateArt)));
+  const prevIds = new Set(prev.map((r) => r.googleEventId));
+
+  await db
+    .delete(personMeetings)
+    .where(and(eq(personMeetings.personId, personId), eq(personMeetings.dateArt, dateArt)));
+
+  const now = new Date().toISOString();
+  const newEventIds: string[] = [];
+  for (const m of meetings) {
+    if (!prevIds.has(m.googleEventId)) newEventIds.push(m.googleEventId);
+    await db.insert(personMeetings).values({
+      id: randomUUID(),
+      personId,
+      googleEventId: m.googleEventId,
+      title: m.title,
+      start: m.start,
+      end: m.end,
+      dateArt,
+      status: m.status,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+  return { newEventIds };
+}
+
+/** One person's meetings on one ART date (for gap exclusion). */
+export async function listMeetingsByPersonAndDayDrizzle(
+  personId: string,
+  dateArt: string,
+): Promise<Meeting[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(personMeetings)
+    .where(and(eq(personMeetings.personId, personId), eq(personMeetings.dateArt, dateArt)))
+    .orderBy(asc(personMeetings.start));
+  return rows.map(toMeeting);
+}
+
+/** Meetings of several people on several dates (batch, for the sync). */
+export async function listMeetingsByPersonsAndDatesDrizzle(
+  personIds: string[],
+  dateArts: string[],
+): Promise<Meeting[]> {
+  if (personIds.length === 0 || dateArts.length === 0) return [];
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(personMeetings)
+    .where(and(inArray(personMeetings.personId, personIds), inArray(personMeetings.dateArt, dateArts)))
+    .orderBy(asc(personMeetings.personId), asc(personMeetings.start));
+  return rows.map(toMeeting);
+}
+
+/** Meetings overlapping [from, to] (active or upcoming). */
+export async function listMeetingsInWindowDrizzle(from: string, to: string): Promise<Meeting[]> {
+  const db = getDrizzleDb();
+  const rows = await db.select().from(personMeetings).orderBy(asc(personMeetings.start));
+  // Postgres echoes timestamptz as "YYYY-MM-DD HH:MI:SS+00" (space, not T),
+  // so the overlap predicate compares epoch ms — never raw strings — while
+  // keeping the same (start < to AND end > from) semantics.
+  const fromMs = new Date(from).getTime();
+  const toMs = new Date(to).getTime();
+  return rows
+    .filter((row) => new Date(row.start).getTime() < toMs && new Date(row.end).getTime() > fromMs)
+    .map(toMeeting);
+}
+
+/** Meetings of several people inside an ART date range (admin calendar). */
+export async function listMeetingsByPersonsInRangeDrizzle(
+  personIds: string[],
+  fromDate: string,
+  toDate: string,
+): Promise<Meeting[]> {
+  if (personIds.length === 0) return [];
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(personMeetings)
+    .where(
+      and(
+        inArray(personMeetings.personId, personIds),
+        gte(personMeetings.dateArt, fromDate),
+        lte(personMeetings.dateArt, toDate),
+      ),
+    )
+    .orderBy(asc(personMeetings.personId), asc(personMeetings.start));
+  return rows.map(toMeeting);
+}
+
+/** People with a linked calendar (hourly worker refresh). */
+export async function listPersonsWithCalendarDrizzle(): Promise<Array<{ id: string }>> {
+  const db = getDrizzleDb();
+  return db
+    .select({ id: people.id })
+    .from(people)
+    .where(isNotNull(people.googleRefreshToken));
+}
+
+/** Does the person have a linked calendar? */
+export async function personHasCalendarDrizzle(personId: string): Promise<boolean> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select({ n: count() })
+    .from(people)
+    .where(and(eq(people.id, personId), isNotNull(people.googleRefreshToken)));
+  return Number(rows[0]?.n ?? 0) > 0;
+}

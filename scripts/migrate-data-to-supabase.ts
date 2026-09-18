@@ -1,0 +1,524 @@
+/**
+ * Copies EVERYTHING from the LOCAL data/tracker.db file into TEST Supabase
+ * via Drizzle — never touches remote Turso (this module never imports
+ * lib/db/connection or lib/db/query; it opens a snapshot COPY of the local
+ * file, so the live database file is never even opened for reading).
+ *
+ * - Parent-first order (respects FKs, including the >63-char truncated FK
+ *   name on vacation_supervisor_blocks — verified separately below).
+ * - Chunks of 500 rows per INSERT statement.
+ * - Idempotent: every table has a PK/unique target, so re-runs are
+ *   ON CONFLICT DO NOTHING no-ops (the script asserts from the snapshot
+ *   that no table lacks unique, and reports any that does).
+ * - Parity: prints sqlite vs pg-before vs pg-after per table.
+ *
+ * Reads .env.local on its own; only env var NAMES appear in output.
+ * Usage:
+ *   npx tsx scripts/migrate-data-to-supabase.ts
+ *   npx tsx scripts/migrate-data-to-supabase.ts --only=users,people,members
+ *   npx tsx scripts/migrate-data-to-supabase.ts --skip=initiative_deliveries,task_sheet_rows
+ *   npx tsx scripts/migrate-data-to-supabase.ts --dry-run   (counts only, no writes)
+ * Exit codes: 0 = parity on every table, 1 = failures/mismatches, 2 = blocked.
+ */
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createClient, type Client } from "@libsql/client";
+import { count, sql } from "drizzle-orm";
+import type { PgTable } from "drizzle-orm/pg-core";
+
+import { getDrizzleDb, closeDrizzle, type DrizzleDb } from "../lib/db/drizzle";
+import * as schema from "../lib/db/drizzle-schema";
+
+function loadLocalEnv(): void {
+  let raw: string;
+  try {
+    raw = readFileSync(".env.local", "utf8");
+  } catch {
+    return;
+  }
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const i = trimmed.indexOf("=");
+    if (i === -1) continue;
+    const key = trimmed.slice(0, i).trim();
+    if (process.env[key] !== undefined) continue;
+    process.env[key] = trimmed
+      .slice(i + 1)
+      .trim()
+      .replace(/^["']|["']$/g, "");
+  }
+}
+
+type Row = Record<string, unknown>;
+const str = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
+const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
+const num0 = (v: unknown, fallback = 0): number =>
+  v === null || v === undefined ? fallback : Number(v);
+
+type TableSpec = {
+  /** sqlite table name (= Supabase table name). */
+  name: string
+  /** drizzle table object. */
+  table: PgTable
+  /** conflict target columns for idempotent re-runs. */
+  target: unknown[]
+  /** maps one sqlite row to a Drizzle insert value. */
+  map: (row: Row) => Record<string, unknown>;
+};
+
+/** sqlite_name -> drizzle export name (task_sheet_members -> taskSheetMembers). */
+function tableObjectName(sqliteName: string): string {
+  return sqliteName
+    .split("_")
+    .map((part, i) => (i === 0 ? part : part[0].toUpperCase() + part.slice(1)))
+    .join("");
+}
+
+function T(sqliteName: string): PgTable {
+  return (schema as unknown as Record<string, PgTable>)[tableObjectName(sqliteName)];
+}
+
+function C(tableName: string, ...cols: string[]): unknown[] {
+  const obj = (schema as unknown as Record<string, Record<string, unknown>>)[
+    tableObjectName(tableName)
+  ];
+  return cols.map((c) => obj[c]);
+}
+
+async function pgCount(db: DrizzleDb, table: PgTable): Promise<number> {
+  const rows = await db
+    .select({ n: count() })
+    .from(table as never);
+  return Number((rows[0] as unknown as { n: number })?.n ?? 0);
+}
+
+async function insertChunk(db: DrizzleDb, spec: TableSpec, chunk: Record<string, unknown>[]): Promise<void> {
+  await db
+    .insert(spec.table as never)
+    .values(chunk as never)
+    .onConflictDoNothing({ target: spec.target as never });
+}
+
+async function main(): Promise<void> {
+  loadLocalEnv();
+  if (!process.env.SUPABASE_DB_URL && !process.env.DATABASE_URL) {
+    console.error("BLOCKED — missing SUPABASE_DB_URL or DATABASE_URL in .env.local");
+    process.exit(2);
+  }
+  const args = process.argv.slice(2);
+  const only = new Set(
+    (args.find((a) => a.startsWith("--only="))?.slice("--only=".length) ?? "").split(",").filter(Boolean),
+  );
+  const skip = new Set(
+    (args.find((a) => a.startsWith("--skip="))?.slice("--skip=".length) ?? "").split(",").filter(Boolean),
+  );
+  const dryRun = args.includes("--dry-run");
+
+  // Snapshot copy of the LOCAL file: the live data/tracker.db is never opened.
+  const source = join(process.cwd(), "data", "tracker.db");
+  if (!existsSync(source) || statSync(source).size === 0) {
+    console.error("BLOCKED — data/tracker.db is missing or empty (local file only, remote Turso untouched).");
+    console.error("Fallback: run the dev seeds first, then re-run this script.");
+    process.exit(2);
+  }
+  mkdirSync(join(tmpdir(), "tracker-migrate"), { recursive: true });
+  const snapshot = join(tmpdir(), "tracker-migrate", `tracker-snapshot-${Date.now()}.db`);
+  copyFileSync(source, snapshot);
+  console.log(`SNAPSHOT — local data/tracker.db copied (${statSync(snapshot).size} bytes), reading the copy.`);
+
+  const lite: Client = createClient({ url: `file:${snapshot}` });
+
+  // Parent-first (FK-safe) order.
+  const specs: TableSpec[] = [
+    { name: "users", table: T("users"), target: C("users", "id"), map: (r) => ({
+      id: str(r.id), username: str(r.username), passwordHash: str(r.password_hash),
+      role: str(r.role) ?? "supervisor", celula: str(r.celula), slackEmail: str(r.slack_email),
+      createdAt: str(r.created_at),
+    }) },
+    { name: "people", table: T("people"), target: C("people", "id"), map: (r) => ({
+      id: str(r.id), canonicalName: str(r.canonical_name), displayName: str(r.display_name),
+      createdAt: str(r.created_at), googleSub: str(r.google_sub), googleEmail: str(r.google_email),
+      emailVerified: num(r.email_verified), givenName: str(r.given_name), familyName: str(r.family_name),
+      picture: str(r.picture), hd: str(r.hd), locale: str(r.locale),
+      googleRefreshToken: str(r.google_refresh_token), googleCalendarLinkedAt: str(r.google_calendar_linked_at),
+    }) },
+    { name: "members", table: T("members"), target: C("members", "id"), map: (r) => ({
+      id: str(r.id), userId: str(r.user_id), name: str(r.name), role: str(r.role) ?? "",
+      displayColor: str(r.display_color) ?? "#0a84ff", status: str(r.status) ?? "active",
+      joinedAt: str(r.joined_at), notes: str(r.notes), checkinFreqDays: num0(r.checkin_freq_days, 30),
+      lastCheckinAt: str(r.last_checkin_at), nextCheckinAt: str(r.next_checkin_at), personId: str(r.person_id),
+    }) },
+    { name: "tasks", table: T("tasks"), target: C("tasks", "id"), map: (r) => ({
+      id: str(r.id), createdBy: str(r.created_by) ?? "user-admin", title: str(r.title),
+      description: str(r.description), priority: str(r.priority) ?? "medium", status: str(r.status) ?? "queued",
+      dueDate: str(r.due_date), completedAt: str(r.completed_at), sheetUrl: str(r.sheet_url),
+      lastSyncedAt: str(r.last_synced_at), lastSyncError: str(r.last_sync_error),
+      gapThresholdSeconds: num0(r.gap_threshold_seconds, 120), archivedAt: str(r.archived_at),
+      sheetColumnMap: str(r.sheet_column_map), sheetCsvHash: str(r.sheet_csv_hash), createdAt: str(r.created_at),
+    }) },
+    { name: "initiatives", table: T("initiatives"), target: C("initiatives", "schemaId"), map: (r) => ({
+      schemaId: str(r.schema_id), name: str(r.name), teamOwner: str(r.team_owner), bu: str(r.bu),
+      track: str(r.track), createdAt: str(r.created_at), updatedAt: str(r.updated_at),
+    }) },
+    { name: "holidays", table: T("holidays"), target: C("holidays", "date"), map: (r) => ({
+      date: str(r.date), name: str(r.name), type: str(r.type) ?? "feriado", source: str(r.source) ?? "api",
+    }) },
+    { name: "holidays_cache_meta", table: T("holidays_cache_meta"), target: C("holidays_cache_meta", "key"), map: (r) => ({
+      key: str(r.key), value: str(r.value),
+    }) },
+    { name: "holiday_removals", table: T("holiday_removals"), target: C("holiday_removals", "date"), map: (r) => ({
+      date: str(r.date), removedAt: str(r.removed_at),
+    }) },
+    { name: "task_bank", table: T("task_bank"), target: C("task_bank", "id"), map: (r) => ({
+      id: str(r.id), title: str(r.title), link: str(r.link), description: str(r.description),
+      scope: str(r.scope), createdBy: str(r.created_by), createdAt: str(r.created_at),
+      updatedAt: str(r.updated_at), position: num0(r.position),
+    }) },
+    { name: "task_sheet_members", table: T("task_sheet_members"), target: C("task_sheet_members", "taskId", "memberId"), map: (r) => ({
+      taskId: str(r.task_id), memberId: str(r.member_id), sheetUser: str(r.sheet_user),
+    }) },
+    { name: "task_daily_stats", table: T("task_daily_stats"), target: C("task_daily_stats", "taskId", "memberId", "date", "result"), map: (r) => ({
+      taskId: str(r.task_id), memberId: str(r.member_id), date: str(r.date), result: str(r.result),
+      count: num0(r.count), avgElapsedSeconds: num(r.avg_elapsed_seconds),
+      minElapsedSeconds: num(r.min_elapsed_seconds), maxElapsedSeconds: num(r.max_elapsed_seconds),
+      rowsWithElapsed: num0(r.rows_with_elapsed), totalGapSeconds: num0(r.total_gap_seconds),
+      maxGapSeconds: num0(r.max_gap_seconds), gapCount: num0(r.gap_count),
+      coverageStart: str(r.coverage_start), coverageEnd: str(r.coverage_end),
+      gapWindowsJson: str(r.gap_windows_json),
+    }) },
+    // No id: GENERATED ALWAYS AS IDENTITY assigns it; the 5-column unique
+    // target (idx_sheet_rows_unique) keeps re-runs idempotent.
+    { name: "task_sheet_rows", table: T("task_sheet_rows"), target: C("task_sheet_rows", "taskId", "memberId", "date", "result", "sortOrder"), map: (r) => ({
+      taskId: str(r.task_id), memberId: str(r.member_id), date: str(r.date), result: str(r.result),
+      timestampStart: str(r.timestamp_start), timestampEnd: str(r.timestamp_end),
+      elapsedSeconds: num(r.elapsed_seconds), sortOrder: num0(r.sort_order),
+      detailJson: str(r.detail_json), offeringAttValorDecision: str(r.offering_att_valor_decision),
+      rivalAttValorDecision: str(r.rival_att_valor_decision),
+      productId: str(r.product_id)?.trim() || null,
+    }) },
+    { name: "task_day_first_rows", table: T("task_day_first_rows"), target: C("task_day_first_rows", "taskId", "memberId", "date"), map: (r) => ({
+      taskId: str(r.task_id), memberId: str(r.member_id), date: str(r.date),
+      timestampStart: str(r.timestamp_start), timestampEnd: str(r.timestamp_end),
+      elapsedSeconds: num(r.elapsed_seconds), result: str(r.result), updatedAt: str(r.updated_at),
+    }) },
+    { name: "task_sheet_derived", table: T("task_sheet_derived"), target: C("task_sheet_derived", "taskId"), map: (r) => ({
+      taskId: str(r.task_id), payload: str(r.payload),
+      gapThresholdSeconds: num0(r.gap_threshold_seconds, 120), computedAt: str(r.computed_at),
+    }) },
+    { name: "task_goals", table: T("task_goals"), target: C("task_goals", "id"), map: (r) => ({
+      id: str(r.id), userId: str(r.user_id), taskId: str(r.task_id), name: str(r.name),
+      target: num0(r.target), type: str(r.type), status: str(r.status) ?? "active",
+      memberIds: str(r.member_ids) ?? "[]", startDate: str(r.start_date), endDate: str(r.end_date),
+      createdAt: str(r.created_at),
+    }) },
+    { name: "task_progress", table: T("task_progress"), target: C("task_progress", "id"), map: (r) => ({
+      id: str(r.id), taskId: str(r.task_id), value: num0(r.value), progressDate: str(r.progress_date),
+      note: str(r.note), createdAt: str(r.created_at), createdSequence: num(r.created_sequence),
+      userId: str(r.user_id),
+    }) },
+    { name: "feedback", table: T("feedback"), target: C("feedback", "id"), map: (r) => ({
+      id: str(r.id), memberId: str(r.member_id), rating: num0(r.rating), content: str(r.content),
+      category: str(r.category), createdAt: str(r.created_at), createdSequence: num(r.created_sequence),
+      userId: str(r.user_id),
+    }) },
+    { name: "snippets", table: T("snippets"), target: C("snippets", "id"), map: (r) => ({
+      id: str(r.id), title: str(r.title), description: str(r.description), content: str(r.content),
+      usageCount: num0(r.usage_count), lastUsedAt: str(r.last_used_at), createdAt: str(r.created_at),
+      createdSequence: num(r.created_sequence), lastUsedSequence: num(r.last_used_sequence),
+      userId: str(r.user_id),
+    }) },
+    { name: "check_ins", table: T("check_ins"), target: C("check_ins", "id"), map: (r) => ({
+      id: str(r.id), memberId: str(r.member_id), checkinDate: str(r.checkin_date),
+      semaphore: str(r.semaphore), note: str(r.note), createdAt: str(r.created_at), userId: str(r.user_id),
+    }) },
+    { name: "tracking_records", table: T("tracking_records"), target: C("tracking_records", "id"), map: (r) => ({
+      id: str(r.id), userId: str(r.user_id), memberId: str(r.member_id), rating: num(r.rating),
+      contentHtml: str(r.content_html), recordDate: str(r.record_date), createdAt: str(r.created_at),
+      createdSequence: num0(r.created_sequence), updatedAt: str(r.updated_at),
+    }) },
+    { name: "tracking_tasks", table: T("tracking_tasks"), target: C("tracking_tasks", "id"), map: (r) => ({
+      id: str(r.id), userId: str(r.user_id), recordId: str(r.record_id), title: str(r.title),
+      description: str(r.description), progress: num0(r.progress), createdAt: str(r.created_at),
+    }) },
+    { name: "tracking_evaluations", table: T("tracking_evaluations"), target: C("tracking_evaluations", "id"), map: (r) => ({
+      id: str(r.id), userId: str(r.user_id), recordId: str(r.record_id), areaId: str(r.area_id),
+      score: num0(r.score), maxScore: num0(r.max_score, 5), weight: num0(r.weight, 1),
+      createdAt: str(r.created_at),
+    }) },
+    { name: "attendance", table: T("attendance"), target: C("attendance", "id"), map: (r) => ({
+      id: str(r.id), userId: str(r.user_id), memberId: str(r.member_id), date: str(r.date),
+      markedAt: str(r.marked_at), createdAt: str(r.created_at),
+    }) },
+    { name: "time_off", table: T("time_off"), target: C("time_off", "id"), map: (r) => ({
+      id: str(r.id), userId: str(r.user_id), memberId: str(r.member_id),
+      startDate: str(r.start_date), endDate: str(r.end_date), type: str(r.type),
+      status: str(r.status) ?? "pending", note: str(r.note), createdAt: str(r.created_at),
+    }) },
+    { name: "boards", table: T("boards"), target: C("boards", "id"), map: (r) => ({
+      id: str(r.id), userId: str(r.user_id), name: str(r.name), sceneJson: str(r.scene_json) ?? "{}",
+      createdAt: str(r.created_at), updatedAt: str(r.updated_at),
+    }) },
+    { name: "notifications", table: T("notifications"), target: C("notifications", "id"), map: (r) => ({
+      id: str(r.id), recipientUserId: str(r.recipient_user_id), recipientRole: str(r.recipient_role),
+      type: str(r.type), severity: str(r.severity), metadata: str(r.metadata) ?? "{}",
+      uniqueKey: str(r.unique_key), readAt: str(r.read_at), createdAt: str(r.created_at),
+    }) },
+    { name: "notification_prefs", table: T("notification_prefs"), target: C("notification_prefs", "userId"), map: (r) => ({
+      userId: str(r.user_id), prefsJson: str(r.prefs_json) ?? "{}", updatedAt: str(r.updated_at),
+    }) },
+    { name: "task_groups", table: T("task_groups"), target: C("task_groups", "id"), map: (r) => ({
+      id: str(r.id), name: str(r.name), ownerUserId: str(r.owner_user_id), createdAt: str(r.created_at),
+    }) },
+    { name: "task_group_members", table: T("task_group_members"), target: C("task_group_members", "id"), map: (r) => ({
+      id: str(r.id), groupId: str(r.group_id), personId: str(r.person_id), createdAt: str(r.created_at),
+    }) },
+    { name: "vacation_requests", table: T("vacation_requests"), target: C("vacation_requests", "id"), map: (r) => ({
+      id: str(r.id), userId: str(r.user_id), memberId: str(r.member_id), celula: str(r.celula),
+      startDate: str(r.start_date), endDate: str(r.end_date), blocks: num0(r.blocks),
+      statusSupervisor: str(r.status_supervisor) ?? "pending", statusPm: str(r.status_pm) ?? "pending",
+      rejectionReason: str(r.rejection_reason), cancelledAt: str(r.cancelled_at),
+      createdAt: str(r.created_at), updatedAt: str(r.updated_at),
+    }) },
+    { name: "vacation_blocks", table: T("vacation_blocks"), target: C("vacation_blocks", "requestId", "startDate"), map: (r) => ({
+      requestId: str(r.request_id), startDate: str(r.start_date), endDate: str(r.end_date),
+      exclEnd: str(r.excl_end),
+    }) },
+    { name: "vacation_user_config", table: T("vacation_user_config"), target: C("vacation_user_config", "memberId"), map: (r) => ({
+      memberId: str(r.member_id), seniorityYears: num0(r.seniority_years),
+      maxBlocks: num0(r.max_blocks, 2), updatedBy: str(r.updated_by), updatedAt: str(r.updated_at),
+    }) },
+    { name: "vacation_supervisor_requests", table: T("vacation_supervisor_requests"), target: C("vacation_supervisor_requests", "id"), map: (r) => ({
+      id: str(r.id), userId: str(r.user_id), celula: str(r.celula),
+      status: str(r.status) ?? "pending", cancelledAt: str(r.cancelled_at),
+      createdAt: str(r.created_at), updatedAt: str(r.updated_at),
+    }) },
+    { name: "vacation_supervisor_blocks", table: T("vacation_supervisor_blocks"), target: C("vacation_supervisor_blocks", "requestId", "startDate"), map: (r) => ({
+      requestId: str(r.request_id), startDate: str(r.start_date), endDate: str(r.end_date),
+      exclEnd: str(r.excl_end),
+    }) },
+    { name: "vacation_supervisor_config", table: T("vacation_supervisor_config"), target: C("vacation_supervisor_config", "userId"), map: (r) => ({
+      userId: str(r.user_id), maxBlocks: num0(r.max_blocks, 2), updatedBy: str(r.updated_by),
+      updatedAt: str(r.updated_at),
+    }) },
+    { name: "initiative_deliveries", table: T("initiative_deliveries"), target: C("initiative_deliveries", "schemaId", "eventId"), map: (r) => ({
+      eventId: num0(r.event_id), schemaId: str(r.schema_id), taskId: str(r.task_id),
+      rpcUserId: str(r.rpc_user_id), rpcUsername: str(r.rpc_username), rpcFullName: str(r.rpc_full_name),
+      taskType: str(r.task_type), submittedAt: str(r.submitted_at), artDate: str(r.art_date),
+      durationSeconds: num0(r.duration_seconds), attemptNumber: num0(r.attempt_number, 1),
+      teamOwner: str(r.team_owner), bu: str(r.bu), track: str(r.track), activity: str(r.activity),
+    }) },
+    { name: "rpc_person_links", table: T("rpc_person_links"), target: C("rpc_person_links", "rpcUsername"), map: (r) => ({
+      rpcUsername: str(r.rpc_username), personId: str(r.person_id), createdBy: str(r.created_by),
+      createdAt: str(r.created_at),
+    }) },
+    { name: "slack_assign_greeted", table: T("slack_assign_greeted"), target: C("slack_assign_greeted", "personId", "date"), map: (r) => ({
+      personId: str(r.person_id), date: str(r.date), followups: num0(r.followups),
+      updatedAt: str(r.updated_at),
+    }) },
+    { name: "peopleforce_leaves", table: T("peopleforce_leaves"), target: C("peopleforce_leaves", "id"), map: (r) => ({
+      id: str(r.id), personId: str(r.person_id), memberId: str(r.member_id),
+      leaveType: str(r.leave_type), startsOn: str(r.starts_on), endsOn: str(r.ends_on),
+      halfDay: str(r.half_day), official: num0(r.official, 1), employeeEmail: str(r.employee_email),
+      employeeName: str(r.employee_name), comment: str(r.comment),
+      approvalsJson: str(r.approvals_json) ?? "[]", attachmentsJson: str(r.attachments_json) ?? "[]",
+      createdAt: str(r.created_at), updatedAt: str(r.updated_at),
+    }) },
+    { name: "peopleforce_sync_meta", table: T("peopleforce_sync_meta"), target: C("peopleforce_sync_meta", "key"), map: (r) => ({
+      key: str(r.key), value: str(r.value),
+    }) },
+    { name: "peopleforce_unmatched", table: T("peopleforce_unmatched"), target: C("peopleforce_unmatched", "id"), map: (r) => ({
+      id: str(r.id), employeeName: str(r.employee_name), email: str(r.email),
+      leaveType: str(r.leave_type), startsOn: str(r.starts_on), endsOn: str(r.ends_on),
+      createdAt: str(r.created_at),
+    }) },
+    { name: "person_meetings", table: T("person_meetings"), target: C("person_meetings", "id"), map: (r) => ({
+      id: str(r.id), personId: str(r.person_id), googleEventId: str(r.google_event_id),
+      title: str(r.title), start: str(r.start), end: str(r.end), dateArt: str(r.date_art),
+      status: str(r.status) ?? "confirmed", createdAt: str(r.created_at), updatedAt: str(r.updated_at),
+    }) },
+    { name: "login_logs", table: T("login_logs"), target: C("login_logs", "id"), map: (r) => ({
+      id: str(r.id), personId: str(r.person_id), email: str(r.email), loggedInAt: str(r.logged_in_at),
+      ip: str(r.ip), location: str(r.location), userAgent: str(r.user_agent), matched: num0(r.matched),
+    }) },
+    { name: "task_assignments", table: T("task_assignments"), target: C("task_assignments", "id"), map: (r) => ({
+      id: str(r.id), taskId: str(r.task_id), personId: str(r.person_id), assignDate: str(r.assign_date),
+      assignedBy: str(r.assigned_by), linkSnapshot: str(r.link_snapshot), createdAt: str(r.created_at),
+      position: num0(r.position),
+    }) },
+    { name: "task_open_events", table: T("task_open_events"), target: C("task_open_events", "id"), map: (r) => ({
+      id: str(r.id), assignmentId: str(r.assignment_id), openedAt: str(r.opened_at),
+      ip: str(r.ip), userAgent: str(r.user_agent),
+    }) },
+    { name: "weekend_polls", table: T("weekend_polls"), target: C("weekend_polls", "id"), map: (r) => ({
+      id: str(r.id), channelId: str(r.channel_id), messageTs: str(r.message_ts),
+      saturdayDate: str(r.saturday_date), sundayDate: str(r.sunday_date), rawText: str(r.raw_text),
+      scannedAt: str(r.scanned_at),
+    }) },
+    { name: "weekend_poll_reactions", table: T("weekend_poll_reactions"), target: C("weekend_poll_reactions", "id"), map: (r) => ({
+      id: str(r.id), pollId: str(r.poll_id), slackUserId: str(r.slack_user_id), personId: str(r.person_id),
+      dayChoice: str(r.day_choice), conflict: num0(r.conflict), createdAt: str(r.created_at),
+    }) },
+    { name: "weekend_assignments", table: T("weekend_assignments"), target: C("weekend_assignments", "id"), map: (r) => ({
+      id: str(r.id), date: str(r.date), personId: str(r.person_id), createdBy: str(r.created_by),
+      createdAt: str(r.created_at), isOnDuty: num0(r.is_on_duty),
+    }) },
+    { name: "weekend_quotas", table: T("weekend_quotas"), target: C("weekend_quotas", "date"), map: (r) => ({
+      date: str(r.date), slots: num0(r.slots),
+    }) },
+    { name: "weekend_channels", table: T("weekend_channels"), target: C("weekend_channels", "celula"), map: (r) => ({
+      celula: str(r.celula), channelId: str(r.channel_id), updatedAt: str(r.updated_at),
+    }) },
+    { name: "weekend_manual_candidates", table: T("weekend_manual_candidates"), target: C("weekend_manual_candidates", "id"), map: (r) => ({
+      id: str(r.id), celula: str(r.celula), personId: str(r.person_id), dayChoice: str(r.day_choice),
+      createdBy: str(r.created_by), createdAt: str(r.created_at),
+    }) },
+    { name: "weekend_drafts", table: T("weekend_drafts"), target: C("weekend_drafts", "weekendKey"), map: (r) => ({
+      weekendKey: str(r.weekend_key), saturdayDate: str(r.saturday_date), sundayDate: str(r.sunday_date),
+      payload: str(r.payload), updatedBy: str(r.updated_by), updatedByName: str(r.updated_by_name),
+      updatedAt: str(r.updated_at), version: num0(r.version),
+    }) },
+    { name: "weekend_sync_requests", table: T("weekend_sync_requests"), target: C("weekend_sync_requests", "id"), map: (r) => ({
+      id: str(r.id), kind: str(r.kind), status: str(r.status) ?? "pending",
+      payload: str(r.payload) ?? "{}", requestedBy: str(r.requested_by), createdAt: str(r.created_at),
+      startedAt: str(r.started_at), finishedAt: str(r.finished_at), result: str(r.result),
+    }) },
+    { name: "weekend_board_state", table: T("weekend_board_state"), target: C("weekend_board_state", "id"), map: (r) => ({
+      id: str(r.id), payload: str(r.payload), revision: num0(r.revision),
+      updatedAt: str(r.updated_at), weekendKey: str(r.weekend_key), cleanedWeekendKey: str(r.cleaned_weekend_key),
+    }) },
+    { name: "slack_person_links", table: T("slack_person_links"), target: C("slack_person_links", "slackUserId"), map: (r) => ({
+      slackUserId: str(r.slack_user_id), personId: str(r.person_id), createdBy: str(r.created_by),
+      createdAt: str(r.created_at),
+    }) },
+    { name: "daily_guardia_fun_facts", table: T("daily_guardia_fun_facts"), target: C("daily_guardia_fun_facts", "id"), map: (r) => ({
+      id: str(r.id), factText: str(r.fact_text), factHash: str(r.fact_hash),
+      lang: str(r.lang) ?? "es", source: str(r.source), firstSeenAt: str(r.first_seen_at),
+      lastUsedAt: str(r.last_used_at), useCount: num0(r.use_count),
+    }) },
+    { name: "daily_guardia_posts", table: T("daily_guardia_posts"), target: C("daily_guardia_posts", "calendarDate"), map: (r) => ({
+      calendarDate: str(r.calendar_date), businessDayIndex: num0(r.business_day_index),
+      supersGroupKey: str(r.supers_group_key) ?? "", supersLabel: str(r.supers_label) ?? "",
+      ignawebGroupKey: str(r.ignaweb_group_key) ?? "", ignawebLabel: str(r.ignaweb_label) ?? "",
+      funFactId: str(r.fun_fact_id), slackChannelId: str(r.slack_channel_id) ?? "",
+      slackTs: str(r.slack_ts), status: str(r.status) ?? "pending", error: str(r.error),
+      renderedText: str(r.rendered_text), requestedBy: str(r.requested_by) ?? "worker",
+      createdAt: str(r.created_at), postedAt: str(r.posted_at),
+      funFactAttempted: num0(r.fun_fact_attempted),
+    }) },
+    { name: "gap_justifications", table: T("gap_justifications"), target: C("gap_justifications", "id"), map: (r) => ({
+      id: str(r.id), taskId: str(r.task_id), memberId: str(r.member_id) ?? "",
+      personId: str(r.person_id), gapDate: str(r.gap_date), windowFrom: str(r.window_from),
+      windowTo: str(r.window_to), minutes: num0(r.minutes), motive: str(r.motive),
+      link: str(r.link), authorUserId: str(r.author_user_id), status: str(r.status) ?? "active",
+      createdAt: str(r.created_at), voidedAt: str(r.voided_at),
+    }) },
+    { name: "schema_migrations", table: T("schema_migrations"), target: C("schema_migrations", "version"), map: (r) => ({
+      version: str(r.version), appliedAt: str(r.applied_at),
+    }) },
+    { name: "seed_runs", table: T("seed_runs"), target: C("seed_runs", "name"), map: (r) => ({
+      name: str(r.name), appliedAt: str(r.applied_at),
+    }) },
+  ];
+
+  const selected = specs.filter(
+    (s) => (only.size === 0 || only.has(s.name)) && !skip.has(s.name),
+  );
+  console.log(`TABLES TO COPY: ${selected.length}/${specs.length}${dryRun ? " (DRY RUN — no writes)" : ""}`);
+
+  // Pre-flight: every sqlite table must have a PK or unique index, otherwise
+  // re-runs could duplicate. (All 60 have PK — this asserts it on the snapshot.)
+  const withoutUnique: string[] = [];
+  for (const spec of selected) {
+    const info = await lite.execute(`PRAGMA table_info("${spec.name}")`);
+    const hasPk = (info.rows as unknown as Array<{ pk: number }>).some((c) => c.pk > 0);
+    const idx = await lite.execute(`PRAGMA index_list("${spec.name}")`);
+    const hasUnique = (idx.rows as unknown as Array<{ unique: number }>).some((r) => r.unique === 1);
+    if (!hasPk && !hasUnique) withoutUnique.push(spec.name);
+  }
+  if (withoutUnique.length > 0) {
+    console.log(`TABLES WITHOUT UNIQUE (re-run would duplicate): ${withoutUnique.join(", ")}`);
+  } else {
+    console.log("UNIQUE CHECK — every table has PK/unique: re-runs are safe no-ops.");
+  }
+
+  const db = getDrizzleDb();
+  let failed = 0;
+  const parity: Array<{ table: string; sqlite: number; before: number; after: number; ok: boolean }> = [];
+
+  for (const spec of selected) {
+    try {
+      const liteRows = await lite.execute(`SELECT * FROM "${spec.name}"`);
+      const sqliteCount = liteRows.rows.length;
+      const before = await pgCount(db, spec.table);
+      if (!dryRun && sqliteCount > 0) {
+        const CHUNK = 500;
+        const mapped = (liteRows.rows as unknown as Row[]).map(spec.map);
+        for (let i = 0; i < mapped.length; i += CHUNK) {
+          await insertChunk(db, spec, mapped.slice(i, i + CHUNK));
+        }
+      }
+      const after = dryRun ? before : await pgCount(db, spec.table);
+      // Clean first run: after == before + sqlite. Idempotent re-run:
+      // after == before (>= sqlite when the data is already there).
+      const ok = dryRun
+        ? true
+        : after === before + sqliteCount || (after === before && before >= sqliteCount);
+      parity.push({ table: spec.name, sqlite: sqliteCount, before, after, ok });
+      console.log(
+        `${ok ? "PASS" : "FAIL"} — ${spec.name}: sqlite=${sqliteCount} pg_before=${before} pg_after=${after}`,
+      );
+      if (!ok) failed += 1;
+    } catch (error) {
+      failed += 1;
+      console.log(`FAIL — ${spec.name}: ${error instanceof Error ? error.message : error}`);
+    }
+  }
+
+  // Truncated-FK verification: the auto-generated FK name from
+  // vacation_supervisor_blocks to vacation_supervisor_requests exceeds 63
+  // chars, so Postgres truncates it — confirm the constraint exists under
+  // its real (truncated) name, and prove it enforces (orphan insert fails).
+  try {
+    const cons = await db.execute(sql`
+      SELECT conname, pg_get_constraintdef(oid) AS def
+      FROM pg_constraint
+      WHERE conrelid::regclass::text IN ('vacation_supervisor_blocks', 'vacation_blocks')
+        AND contype = 'f'`);
+    for (const c of cons as unknown as Array<{ conname: string; def: string }>) {
+      console.log(`FK — ${c.conname} (len=${c.conname.length}): ${c.def}`);
+    }
+    let enforced = false;
+    try {
+      await db.execute(sql`
+        INSERT INTO vacation_supervisor_blocks (request_id, start_date, end_date)
+        VALUES ('fk-probe-orphan-2099', '2099-01-01', '2099-01-07')`);
+      // No FK (unexpected): remove the probe row so no residue stays behind.
+      await db.execute(sql`
+        DELETE FROM vacation_supervisor_blocks WHERE request_id = 'fk-probe-orphan-2099'`);
+    } catch {
+      enforced = true;
+    }
+    console.log(`${enforced ? "PASS" : "FAIL"} — truncated FK enforces (orphan block rejected)`);
+    if (!enforced) failed += 1;
+  } catch (error) {
+    failed += 1;
+    console.log(`FAIL — FK check: ${error instanceof Error ? error.message : error}`);
+  }
+
+  const mismatched = parity.filter((p) => !p.ok);
+  console.log(
+    `MIGRATE-DATA RESULT: ${failed === 0 ? "PASS" : "FAIL"} — tables=${parity.length} failed=${failed}` +
+      (mismatched.length > 0 ? ` mismatched=[${mismatched.map((m) => m.table).join(", ")}]` : "") +
+      (withoutUnique.length > 0 ? ` no_unique=[${withoutUnique.join(", ")}]` : " no_unique=[]"),
+  );
+  lite.close();
+  await closeDrizzle();
+  process.exit(failed === 0 ? 0 : 1);
+}
+
+main().catch((error) => {
+  console.error("MIGRATE-DATA RESULT: FAIL —", error instanceof Error ? error.message : error);
+  process.exit(1);
+});

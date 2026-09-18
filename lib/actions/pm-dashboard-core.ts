@@ -5,12 +5,12 @@
  * Next (cookies()/revalidatePath) — mismo patrón que reorder-core. El action
  * en `lib/actions/pm-dashboard.ts` solo delega acá.
  */
-import { queryOne } from "@/lib/db/query"
+import { queryOne } from "@/lib/db/query-switch"
 import { BACHE_MIN_SECONDS, bacheMinutes, parseBacheDaySeconds, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches"
 import { eachDateInRange, isISODate, toArgTime } from "@/lib/domain/date"
-import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
-import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
-import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives"
+import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets-switch"
+import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings-switch"
+import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives-switch"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento"
 import { externalCoverNames, parseSheetTimestampMs } from "@/lib/domain/seguimiento"
@@ -20,7 +20,7 @@ import {
   listActiveForTaskPerson,
   listVoidedForTaskMember,
   listVoidedForTaskPerson,
-} from "@/lib/db/repos/gap-justifications"
+} from "@/lib/db/repos/gap-justifications-switch"
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys"
 import { isSupervisorOwnerOfMember, isSupervisorOwnerOfPerson } from "./gap-justifications-core"
 import { buildBusyIndex, buildGapDetails, gapBetweenRows, isCoveredByWindows, loadSheetCoverageForMembers, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"

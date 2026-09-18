@@ -18,15 +18,15 @@ import {
   type BankTask,
   type MoveDirection,
   type UpdateBankTaskInput,
-} from "@/lib/db/repos/task-bank"
-import { assignMany, listByDate, listForPersonOnDate, movePersonAssignment, unassign, type AssignmentWithDetails } from "@/lib/db/repos/task-assignments"
-import { recordOpen, summaryForDate } from "@/lib/db/repos/task-open-events"
-import { queryOne } from "@/lib/db/query"
+} from "@/lib/db/repos/task-bank-switch"
+import { assignMany, listByDate, listForPersonOnDate, movePersonAssignment, unassign, type AssignmentWithDetails } from "@/lib/db/repos/task-assignments-switch"
+import { recordOpen, summaryForDate } from "@/lib/db/repos/task-open-events-switch"
+import { queryOne } from "@/lib/db/query-switch"
 import type { TaskAssignmentRow } from "@/lib/db/schema"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
 import { resolveGroupPersonIds } from "@/lib/services/task-groups"
 import { notifyAssignedTasks } from "@/lib/services/slack-notifications"
-import { listOfficialOnDate } from "@/lib/db/repos/peopleforce"
+import { listOfficialOnDate } from "@/lib/db/repos/peopleforce-switch"
 import { assertNoneOnOfficialLeave, ensurePeopleForceCached } from "@/lib/services/peopleforce"
 import { todayISO, toArgDate } from "@/lib/domain/date"
 import { isShortLeaveType } from "@/lib/domain/timeoff"
@@ -343,7 +343,7 @@ export async function buildSummary(assignDate: string): Promise<DaySummary> {
 // Unmatched logins (design D8 — supervisor alert surface)
 // ---------------------------------------------------------------------------
 
-export { listUnmatched as listUnmatchedLogins } from "@/lib/db/repos/login-logs"
+export { listUnmatched as listUnmatchedLogins } from "@/lib/db/repos/login-logs-switch"
 
 // ---------------------------------------------------------------------------
 // Celula index (PM filter over a day summary)

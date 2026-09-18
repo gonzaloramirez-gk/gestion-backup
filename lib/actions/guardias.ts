@@ -7,17 +7,17 @@
  */
 import { revalidatePath } from "next/cache"
 
-import { mutate } from "@/lib/db/query"
+import { mutate } from "@/lib/db/query-switch"
 import {
   getPersonByCanonical,
   getPersonByEmail,
   getPersonById,
-} from "@/lib/db/repos/people"
+} from "@/lib/db/repos/people-switch"
 import {
   deleteSlackPersonLink,
   getSlackPersonLink,
   upsertSlackPersonLink,
-} from "@/lib/db/repos/slack-person-links"
+} from "@/lib/db/repos/slack-person-links-switch"
 import {
   upsertWeekendQuota,
   setWeekendPollDates,
@@ -33,7 +33,7 @@ import {
   requestWeekendPost,
   backfillWeekendReactionPerson,
   clearWeekendReactionPerson,
-} from "@/lib/db/repos/weekend"
+} from "@/lib/db/repos/weekend-switch"
 import { buildWeekendPollText } from "@/lib/services/slack-weekend-poll"
 import type { WeekendDayChoice } from "@/lib/db/schema"
 import { requireGuardiasUser } from "./guardias-auth"
@@ -347,7 +347,7 @@ export async function saveWeekendDraftAction(input: {
   }
   try {
     const userId = await requireGuardiasUser()
-    const { getUserById } = await import("@/lib/db/repos/users")
+    const { getUserById } = await import("@/lib/db/repos/users-switch")
     const user = await getUserById(userId)
     const weekendKey = input.weekendKey.trim()
     if (!weekendKey || !/^\d{4}-\d{2}-\d{2}$/.test(input.saturdayDate) || !/^\d{4}-\d{2}-\d{2}$/.test(input.sundayDate)) {

@@ -2,8 +2,8 @@
 import { cache } from "react"
 
 import type { Attendance, Member } from "@/lib/domain"
-import { listAttendanceByDate, listAttendanceByMember, markAttendance, unmarkAttendance } from "@/lib/db/repos/attendance"
-import { query } from "@/lib/db/query"
+import { listAttendanceByDate, listAttendanceByMember, markAttendance, unmarkAttendance } from "@/lib/db/repos/attendance-switch"
+import { query } from "@/lib/db/query-switch"
 import { todayISO, toArgTime } from "@/lib/domain/date"
 
 const memoByDate = cache((userId: string, date: string) => listAttendanceByDate(userId, date))

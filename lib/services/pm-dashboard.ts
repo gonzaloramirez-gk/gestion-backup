@@ -14,22 +14,22 @@
  * se comparan de forma
  * lexicográfica sobre el ISO (SQLite parsea el sufijo Z en date()).
  */
-import { query, queryOne } from "@/lib/db/query"
-import { listMembersGlobalWithPerson, type GlobalMember } from "@/lib/db/repos/members"
-import { listDeliveriesByRange } from "@/lib/db/repos/initiatives"
-import { getActiveForRange } from "@/lib/db/repos/gap-justifications"
-import type { AccessLogEntry, AccessLogGroup } from "@/lib/db/repos/login-logs"
+import { query, queryOne } from "@/lib/db/query-switch"
+import { listMembersGlobalWithPerson, type GlobalMember } from "@/lib/db/repos/members-switch"
+import { listDeliveriesByRange } from "@/lib/db/repos/initiatives-switch"
+import { getActiveForRange } from "@/lib/db/repos/gap-justifications-switch"
+import type { AccessLogEntry, AccessLogGroup } from "@/lib/db/repos/login-logs-switch"
 import { LATE_LOGIN_THRESHOLD } from "@/lib/services/notifications"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { celulaByPersonIndex } from "@/lib/services/daily-tasks"
-import { listOfficialOnDate } from "@/lib/db/repos/peopleforce"
+import { listOfficialOnDate } from "@/lib/db/repos/peopleforce-switch"
 import { addDays, eachDateInRange, toArgHour, toArgTime, utcMinutesOfDay } from "@/lib/domain/date"
 import { LOCATION_HISTORY_WINDOW, isLocationChange, previousLocations } from "@/lib/domain/location"
 import { buildNetGaps, isIdleSpan, msToArtDaySeconds, normalizeInitiativeName, toInterval } from "@/lib/domain/seguimiento"
 import { BACHE_MIN_SECONDS, applyFlexBreaks, clampedJustificationSeconds, parseBacheDaySeconds, type FlexBreakItem, type MeetingWindowMs } from "@/lib/domain/baches"
 import { isCoveredByWindows, secondsOfDay } from "@/lib/services/task-sheets"
-import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
-import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets"
+import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings-switch"
+import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets-switch"
 
 // ---------------------------------------------------------------------------
 // Contratos
@@ -236,7 +236,13 @@ type FirstLoginRow = { personId: string; personName: string | null; artDay: stri
 /** Primer ingreso por (persona, jornada ART) — base de M1 y puntualidad. */
 async function queryFirstLogins(bounds: [string, string]): Promise<FirstLoginRow[]> {
   return query<FirstLoginRow>(
-    `SELECT l.person_id AS personId,
+    {
+      // Postgres deltas: unquoted camelCase aliases fold to lowercase (quote
+      // them), `date(x,'-11 hours')` -> to_char over the UTC-shifted timestamp,
+      // and every non-aggregated SELECT column must appear in GROUP BY (SQLite
+      // allowed the bare p.* columns; p.id = l.person_id is a PK join, so the
+      // extra grouping keys do not change the groups).
+      libsql: `SELECT l.person_id AS personId,
             p.display_name AS personName,
             p.picture AS picture,
             date(l.logged_in_at, '-11 hours') AS artDay,
@@ -246,6 +252,17 @@ async function queryFirstLogins(bounds: [string, string]): Promise<FirstLoginRow
      WHERE l.matched = 1 AND l.person_id IS NOT NULL
        AND l.logged_in_at >= ? AND l.logged_in_at < ?
      GROUP BY l.person_id, artDay`,
+      supabase: `SELECT l.person_id AS "personId",
+            p.display_name AS "personName",
+            p.picture AS "picture",
+            to_char((l.logged_in_at - interval '11 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS "artDay",
+            MIN(l.logged_in_at) AS "firstLogin"
+     FROM login_logs l
+     LEFT JOIN people p ON p.id = l.person_id
+     WHERE l.matched = 1 AND l.person_id IS NOT NULL
+       AND l.logged_in_at >= ? AND l.logged_in_at < ?
+     GROUP BY l.person_id, p.display_name, p.picture, "artDay"`,
+    },
     bounds,
   )
 }
@@ -267,7 +284,10 @@ type WindowRow = { personId: string; loggedInAt: string; location: string | null
  */
 async function queryLocationWindow(): Promise<WindowRow[]> {
   return query<WindowRow>(
-    `SELECT person_id AS personId, logged_in_at AS loggedInAt, location, display_name AS personName, rn
+    {
+      // Postgres deltas: quoted camelCase aliases, row_number() is bigint
+      // (cast to int), and a FROM subquery requires an alias.
+      libsql: `SELECT person_id AS personId, logged_in_at AS loggedInAt, location, display_name AS personName, rn
      FROM (
        SELECT l.person_id, l.logged_in_at, l.location, p.display_name,
               ROW_NUMBER() OVER (PARTITION BY l.person_id ORDER BY l.logged_in_at DESC) AS rn
@@ -276,6 +296,16 @@ async function queryLocationWindow(): Promise<WindowRow[]> {
        WHERE l.matched = 1 AND l.person_id IS NOT NULL
      )
      WHERE rn <= ?`,
+      supabase: `SELECT person_id AS "personId", logged_in_at AS "loggedInAt", location, display_name AS "personName", rn
+     FROM (
+       SELECT l.person_id, l.logged_in_at, l.location, p.display_name,
+              ROW_NUMBER() OVER (PARTITION BY l.person_id ORDER BY l.logged_in_at DESC)::int AS rn
+       FROM login_logs l
+       LEFT JOIN people p ON p.id = l.person_id
+       WHERE l.matched = 1 AND l.person_id IS NOT NULL
+     ) AS ranked
+     WHERE rn <= ?`,
+    },
     // El detector compara contra 8 previas EXCLUYENDO el log actual, así que
     // la ventana trae actual + 8 (9 filas) y el slice(1) deja las 8 previas.
     [LOCATION_HISTORY_WINDOW + 1],
@@ -325,9 +355,15 @@ async function queryAccessRows(bounds: [string, string]): Promise<AccessLogEntry
 
 async function queryActivos(celula: string | null): Promise<number> {
   const row = await queryOne<{ n: number }>(
-    `SELECT COUNT(*) AS n FROM members m
+    {
+      // Postgres COUNT() is bigint (string); cast to int.
+      libsql: `SELECT COUNT(*) AS n FROM members m
      JOIN users u ON u.id = m.user_id
      WHERE m.status = 'active'${celula ? " AND u.celula = ?" : ""}`,
+      supabase: `SELECT COUNT(*)::int AS n FROM members m
+     JOIN users u ON u.id = m.user_id
+     WHERE m.status = 'active'${celula ? " AND u.celula = ?" : ""}`,
+    },
     celula ? [celula] : [],
   )
   return Number(row?.n ?? 0)
@@ -335,9 +371,15 @@ async function queryActivos(celula: string | null): Promise<number> {
 
 async function queryPresentesHoy(hasta: string, celula: string | null): Promise<number> {
   const row = await queryOne<{ n: number }>(
-    `SELECT COUNT(DISTINCT a.member_id) AS n FROM attendance a
+    {
+      // Postgres COUNT(DISTINCT ...) is bigint (string); cast to int.
+      libsql: `SELECT COUNT(DISTINCT a.member_id) AS n FROM attendance a
      JOIN users u ON u.id = a.user_id
      WHERE a.date = ?${celula ? " AND u.celula = ?" : ""}`,
+      supabase: `SELECT COUNT(DISTINCT a.member_id)::int AS n FROM attendance a
+     JOIN users u ON u.id = a.user_id
+     WHERE a.date = ?${celula ? " AND u.celula = ?" : ""}`,
+    },
     celula ? [hasta, celula] : [hasta],
   )
   return Number(row?.n ?? 0)
@@ -361,7 +403,9 @@ type GapStatRow = {
 /** Stats 'done' del período con la célula del member y la del creador. */
 async function queryGapStats(desde: string, hasta: string): Promise<GapStatRow[]> {
   return query<GapStatRow>(
-    `SELECT tds.task_id AS taskId, tds.date AS date, tds.member_id AS memberId,
+    {
+      // Postgres folds unquoted camelCase aliases to lowercase; quote them.
+      libsql: `SELECT tds.task_id AS taskId, tds.date AS date, tds.member_id AS memberId,
             tds.total_gap_seconds AS gapSeconds, tds.count AS doneCount,
             t.title, t.sheet_url AS sheetUrl, u.celula AS celula, cu.celula AS taskCelula
      FROM task_daily_stats tds
@@ -370,6 +414,16 @@ async function queryGapStats(desde: string, hasta: string): Promise<GapStatRow[]
      LEFT JOIN users u ON u.id = m.user_id
      LEFT JOIN users cu ON cu.id = t.created_by
      WHERE tds.result = 'done' AND tds.date >= ? AND tds.date <= ?`,
+      supabase: `SELECT tds.task_id AS "taskId", tds.date AS date, tds.member_id AS "memberId",
+            tds.total_gap_seconds AS "gapSeconds", tds.count AS "doneCount",
+            t.title, t.sheet_url AS "sheetUrl", u.celula AS celula, cu.celula AS "taskCelula"
+     FROM task_daily_stats tds
+     JOIN tasks t ON t.id = tds.task_id
+     LEFT JOIN members m ON m.id = tds.member_id
+     LEFT JOIN users u ON u.id = m.user_id
+     LEFT JOIN users cu ON cu.id = t.created_by
+     WHERE tds.result = 'done' AND tds.date >= ? AND tds.date <= ?`,
+    },
     [desde, hasta],
   )
 }

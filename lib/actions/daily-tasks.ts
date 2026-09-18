@@ -15,14 +15,14 @@ import {
   updateBankTaskForUser,
   type CreateBankTaskInput,
 } from "@/lib/services/daily-tasks"
-import { getMemberById, type StoredMember } from "@/lib/db/repos/members"
-import type { AssignmentWithDetails } from "@/lib/db/repos/task-assignments"
-import type { GroupWithMembers } from "@/lib/db/repos/task-groups"
-import { mutate, query, queryOne } from "@/lib/db/query"
+import { getMemberById, type StoredMember } from "@/lib/db/repos/members-switch"
+import type { AssignmentWithDetails } from "@/lib/db/repos/task-assignments-switch"
+import type { GroupWithMembers } from "@/lib/db/repos/task-groups-switch"
+import { mutate, query, queryOne } from "@/lib/db/query-switch"
 import type { PersonRow } from "@/lib/db/schema"
 import { addDays, isISODate } from "@/lib/domain/date"
 import { isShortLeaveType } from "@/lib/domain/timeoff"
-import { listOfficialOnDate } from "@/lib/db/repos/peopleforce"
+import { listOfficialOnDate } from "@/lib/db/repos/peopleforce-switch"
 import { ensurePeopleForceCached } from "@/lib/services/peopleforce"
 import { reorderBankTasksCore, type ReorderDirection } from "./reorder-core"
 import {

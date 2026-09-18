@@ -41,19 +41,19 @@ import {
   type MemberDayStats,
   type RankedMember,
 } from "@/lib/domain/seguimiento"
-import { query, queryOne } from "@/lib/db/query"
+import { query, queryOne } from "@/lib/db/query-switch"
 import type { UserRow } from "@/lib/db/schema"
-import { getPersonByCanonical, getPersonByEmail, getPersonById, listCelulas } from "@/lib/db/repos/people"
-import { listActiveForSupabaseTask, listActiveForTaskPerson } from "@/lib/db/repos/gap-justifications"
+import { getPersonByCanonical, getPersonByEmail, getPersonById, listCelulas } from "@/lib/db/repos/people-switch"
+import { listActiveForSupabaseTask, listActiveForTaskPerson } from "@/lib/db/repos/gap-justifications-switch"
 import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
-import { listSupervisorsByCelula } from "@/lib/db/repos/users"
+import { listSupervisorsByCelula } from "@/lib/db/repos/users-switch"
 import { SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage } from "@/lib/domain/baches"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
-import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets"
-import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
+import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets-switch"
+import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings-switch"
 import type { MeetingWindowMs } from "@/lib/domain/baches"
-import { getRpcPersonLink, getRpcPersonLinksMap } from "@/lib/db/repos/rpc-links"
-import { listMembers, listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { getRpcPersonLink, getRpcPersonLinksMap } from "@/lib/db/repos/rpc-links-switch"
+import { listMembers, listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
 import {
   compareDeliveriesBySubmittedAt,
   listActiveInitiativeSchemas,
@@ -62,9 +62,9 @@ import {
   listDeliveriesByRange,
   listDeliveriesByRangeAndSchema,
   type DeliveryInput,
-} from "@/lib/db/repos/initiatives"
+} from "@/lib/db/repos/initiatives-switch"
 import type { InitiativeDeliveryRow, InitiativeRow } from "@/lib/db/schema"
-import { getHolidaysByRange } from "@/lib/db/repos/holidays"
+import { getHolidaysByRange } from "@/lib/db/repos/holidays-switch"
 import {
   cellSupervisorTargets,
   notificationsEnabled,
@@ -102,7 +102,16 @@ export async function matchRpcUser(rpcUsername: string, rpcFullName: string | nu
   }
 
   // (1) Email exacto: users.username (case-insensitive) o people.google_email.
-  const userHit = await queryOne<UserRow>("SELECT * FROM users WHERE username = ? COLLATE NOCASE", [email])
+  const userHit = await queryOne<UserRow>(
+    {
+      // SQLite COLLATE NOCASE -> Postgres lower(...) comparison, served by the
+      // functional index idx_users_username_lower. ILIKE is avoided because
+      // emails may contain "_", which ILIKE would treat as a wildcard.
+      libsql: "SELECT * FROM users WHERE username = ? COLLATE NOCASE",
+      supabase: "SELECT * FROM users WHERE lower(username) = lower(?)",
+    },
+    [email],
+  )
   if (userHit) {
     const person = await getPersonByEmail(email)
     if (person) return { status: "matched", personId: person.id, via: "email", email }

@@ -25,12 +25,12 @@
  *     task_events, por eso se usa service_role SOLO server-side, nunca al
  *     client)
  */
-import { query } from "@/lib/db/query"
+import { query } from "@/lib/db/query-switch"
 import {
   listInitiatives,
   upsertDeliveriesBatch,
   upsertInitiative,
-} from "@/lib/db/repos/initiatives"
+} from "@/lib/db/repos/initiatives-switch"
 
 export const SUPABASE_SYNC_TIMEOUT_MS = 30_000
 

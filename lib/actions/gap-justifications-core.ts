@@ -10,7 +10,7 @@
  * read-only (rechazada sin efecto en BD). El void además exige
  * `author_user_id === currentUserId`.
  */
-import { query, queryOne } from "@/lib/db/query"
+import { query, queryOne } from "@/lib/db/query-switch"
 import {
   createJustification,
   getJustificationById,
@@ -20,9 +20,9 @@ import {
   voidJustificationById,
   type CreateJustificationInput as RepoCreateInput,
   type GapJustification,
-} from "@/lib/db/repos/gap-justifications"
+} from "@/lib/db/repos/gap-justifications-switch"
 import { normalizeGapHM, type JustifiedGapRef } from "@/lib/domain/gap-justification-keys"
-import { getUserById, listSupervisorsByCelula } from "@/lib/db/repos/users"
+import { getUserById, listSupervisorsByCelula } from "@/lib/db/repos/users-switch"
 import { isISODate } from "@/lib/domain/date"
 import { runActionResult, type ActionResult } from "./result"
 
@@ -32,10 +32,17 @@ type MemberOwner = { userId: string; celula: string | null }
 
 async function resolveMemberOwner(memberId: string): Promise<MemberOwner | undefined> {
   return queryOne<MemberOwner>(
-    `SELECT m.user_id AS userId, u.celula AS celula
+    {
+      // Postgres folds unquoted camelCase aliases to lowercase; quote it.
+      libsql: `SELECT m.user_id AS userId, u.celula AS celula
      FROM members m
      LEFT JOIN users u ON u.id = m.user_id
      WHERE m.id = ?`,
+      supabase: `SELECT m.user_id AS "userId", u.celula AS celula
+     FROM members m
+     LEFT JOIN users u ON u.id = m.user_id
+     WHERE m.id = ?`,
+    },
     [memberId],
   )
 }
@@ -67,10 +74,17 @@ export async function isSupervisorOwnerOfPerson(userId: string, personId: string
   const user = await getUserById(userId)
   if (!user || user.role !== "supervisor" || !personId.trim()) return false
   const links = await query<MemberOwner>(
-    `SELECT m.user_id AS userId, u.celula AS celula
+    {
+      // Postgres folds unquoted camelCase aliases to lowercase; quote it.
+      libsql: `SELECT m.user_id AS userId, u.celula AS celula
      FROM members m
      LEFT JOIN users u ON u.id = m.user_id
      WHERE m.person_id = ?`,
+      supabase: `SELECT m.user_id AS "userId", u.celula AS celula
+     FROM members m
+     LEFT JOIN users u ON u.id = m.user_id
+     WHERE m.person_id = ?`,
+    },
     [personId.trim()],
   )
   if (links.length === 0) return false

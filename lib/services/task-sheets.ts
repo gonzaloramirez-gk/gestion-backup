@@ -41,12 +41,11 @@ import { applyFlexBreaks, BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, NOTIF
 import { loadSupabaseWorkByPersonByDates } from "@/lib/services/seguimiento"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { goalRangeForType } from "@/lib/domain/goal"
-import { getTaskById, listAllTasksWithSheetUrl, listTasks, setTaskLastSyncedAt, setTaskSheetCsvHash, setTaskSyncError } from "@/lib/db/repos/tasks"
-import { getMemberByPersonGlobal, listMembersByPersonIds, listMembersGlobalWithPerson, type StoredMember } from "@/lib/db/repos/members"
-import { listMeetingsByPersonsAndDates, type Meeting } from "@/lib/db/repos/meetings"
-import { listSupervisorsByCelula } from "@/lib/db/repos/users"
+import { getTaskById, listAllTasksWithSheetUrl, listTasks, setTaskLastSyncedAt, setTaskSheetCsvHash, setTaskSyncError } from "@/lib/db/repos/tasks-switch"
+import { getMemberByPersonGlobal, listMembersByPersonIds, listMembersGlobalWithPerson, type StoredMember } from "@/lib/db/repos/members-switch"
+import { listMeetingsByPersonsAndDates, type Meeting } from "@/lib/db/repos/meetings-switch"
+import { listSupervisorsByCelula } from "@/lib/db/repos/users-switch"
 import { notify, notificationsEnabled, type NotificationTarget } from "@/lib/services/notifications"
-import { mutate } from "@/lib/db/query"
 import { normalizePersonName } from "@/lib/domain/person"
 import {
   archiveTaskGoalWithPeriod,
@@ -75,7 +74,7 @@ import {
   upsertTaskDayFirstRow,
   upsertTaskSheetDerived,
   upsertTaskSheetMember,
-} from "@/lib/db/repos/task-sheets"
+} from "@/lib/db/repos/task-sheets-switch"
 
 // ---------------------------------------------------------------------------
 // URL de Google Sheets → CSV export

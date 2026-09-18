@@ -8,8 +8,8 @@
  * this layer adds the user-facing rules. The repo stays pure SQL; this layer
  * adds validation.
  */
-import { queryOne } from "@/lib/db/query"
-import { getPersonById } from "@/lib/db/repos/people"
+import { queryOne } from "@/lib/db/query-switch"
+import { getPersonById } from "@/lib/db/repos/people-switch"
 import {
   createGroup,
   deleteGroup,
@@ -18,7 +18,7 @@ import {
   setGroupMembers,
   updateGroupName,
   type GroupWithMembers,
-} from "@/lib/db/repos/task-groups"
+} from "@/lib/db/repos/task-groups-switch"
 
 export type CreateGroupInput = {
   name: string
@@ -113,7 +113,7 @@ export async function deleteGroupForUser(groupId: string): Promise<boolean> {
 }
 
 /** Every group with its owner — shared selector + edit dialog props (page.tsx). */
-export { listGroups } from "@/lib/db/repos/task-groups"
+export { listGroups } from "@/lib/db/repos/task-groups-switch"
 
 /**
  * Snapshot the ACTIVE personIds of a group at assign time (design D10).

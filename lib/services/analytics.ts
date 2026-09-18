@@ -11,8 +11,8 @@
  *
  * Todas las consultas son de solo lectura.
  */
-import { query } from "@/lib/db/query"
-import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives"
+import { query } from "@/lib/db/query-switch"
+import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives-switch"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
 import { dedupeDeliveries } from "@/lib/domain/seguimiento"
 import { preloadRpcMatches, rpcEmailOf, type RpcMatch } from "@/lib/services/seguimiento"
@@ -131,13 +131,24 @@ const WORK_END_HOUR = 17 // inclusive
 
 async function queryHourlyByDate(taskId: string, memberIds?: Set<string>): Promise<Record<string, HourlyRhythm[]>> {
   const rows = await query<{ member_id: string; date: string; hour: number; starts: number }>(
-    `SELECT member_id, date,
+    {
+      // Postgres returns COUNT(*) as bigint (string); cast it back to a number
+      // so both drivers yield the same type.
+      libsql: `SELECT member_id, date,
             CAST(substr(timestamp_start, 12, 2) AS INTEGER) AS hour,
             COUNT(*) AS starts
      FROM task_sheet_rows
      WHERE task_id = ? AND timestamp_start IS NOT NULL
      GROUP BY member_id, date, hour
      ORDER BY date ASC, hour ASC`,
+      supabase: `SELECT member_id, date,
+            CAST(substr(timestamp_start, 12, 2) AS INTEGER) AS hour,
+            COUNT(*)::int AS starts
+     FROM task_sheet_rows
+     WHERE task_id = ? AND timestamp_start IS NOT NULL
+     GROUP BY member_id, date, hour
+     ORDER BY date ASC, hour ASC`,
+    },
     [taskId],
   )
 
@@ -171,7 +182,10 @@ async function queryCoverage(taskId: string, memberNameById: Map<string, string>
     end_sec: number | null
     days: number
   }>(
-    `SELECT member_id,
+    {
+      // Postgres AVG() returns numeric and COUNT() returns bigint (both as
+      // strings); cast them to float8/int for numeric parity with libsql.
+      libsql: `SELECT member_id,
             AVG(CASE WHEN coverage_start IS NOT NULL
                      THEN CAST(substr(coverage_start, 12, 2) AS INTEGER) * 3600
                         + CAST(substr(coverage_start, 15, 2) AS INTEGER) * 60
@@ -185,6 +199,21 @@ async function queryCoverage(taskId: string, memberNameById: Map<string, string>
      WHERE task_id = ? AND result = 'done' AND coverage_start IS NOT NULL AND coverage_end IS NOT NULL
      GROUP BY member_id
      ORDER BY member_id ASC`,
+      supabase: `SELECT member_id,
+            AVG(CASE WHEN coverage_start IS NOT NULL
+                     THEN CAST(substr(coverage_start, 12, 2) AS INTEGER) * 3600
+                        + CAST(substr(coverage_start, 15, 2) AS INTEGER) * 60
+                     ELSE NULL END)::float8 AS start_sec,
+            AVG(CASE WHEN coverage_end IS NOT NULL
+                     THEN CAST(substr(coverage_end, 12, 2) AS INTEGER) * 3600
+                        + CAST(substr(coverage_end, 15, 2) AS INTEGER) * 60
+                     ELSE NULL END)::float8 AS end_sec,
+            COUNT(*)::int AS days
+     FROM task_daily_stats
+     WHERE task_id = ? AND result = 'done' AND coverage_start IS NOT NULL AND coverage_end IS NOT NULL
+     GROUP BY member_id
+     ORDER BY member_id ASC`,
+    },
     [taskId],
   )
 

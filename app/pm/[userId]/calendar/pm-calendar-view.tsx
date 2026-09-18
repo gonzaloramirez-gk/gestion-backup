@@ -6,7 +6,7 @@ import { LeaveTimeline } from "@/components/feature/leave-timeline"
 import { AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { Switch } from "@/components/ui/switch"
 import type { Member, TimeOffEntry } from "@/lib/domain"
-import type { Meeting } from "@/lib/db/repos/meetings"
+import type { Meeting } from "@/lib/db/repos/meetings-switch"
 
 /**
  * PM calendar timeline with a show/hide switch for Google meetings.

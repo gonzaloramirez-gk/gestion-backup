@@ -17,7 +17,7 @@ import {
 import { requireAuth } from "@/lib/auth-guard"
 import { getMembers } from "@/lib/services/members"
 import { getAttendanceByDate } from "@/lib/services/attendance"
-import { listAccessLogs } from "@/lib/db/repos/login-logs"
+import { listAccessLogs } from "@/lib/db/repos/login-logs-switch"
 import { celulaByPersonIndex } from "@/lib/services/daily-tasks"
 import { AttendanceFilter } from "@/components/feature/attendance-filter"
 import { isISODate, todayISO } from "@/lib/domain/date"

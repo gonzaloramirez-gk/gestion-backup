@@ -1,8 +1,8 @@
 "use server"
 
 import { getCurrentUserId } from "@/lib/auth"
-import { getUserById } from "@/lib/db/repos/users"
-import { getNotificationPrefs, setNotificationPrefs, type PrefsMap } from "@/lib/db/repos/notification-prefs"
+import { getUserById } from "@/lib/db/repos/users-switch"
+import { getNotificationPrefs, setNotificationPrefs, type PrefsMap } from "@/lib/db/repos/notification-prefs-switch"
 import { listAllNotifications, markAllRead, markRead } from "@/lib/services/notifications"
 import { NOTIFICATION_TYPES, type NotificationType } from "@/lib/db/schema"
 import type { Notification } from "@/lib/domain"

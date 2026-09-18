@@ -19,10 +19,10 @@
 import { revalidatePath } from "next/cache"
 
 import { requireAuth } from "@/lib/auth-guard"
-import { deleteInitiative } from "@/lib/db/repos/initiatives"
-import { getPersonById } from "@/lib/db/repos/people"
-import { deleteRpcPersonLink, normalizeRpcUsername, upsertRpcPersonLink } from "@/lib/db/repos/rpc-links"
-import { getUserById } from "@/lib/db/repos/users"
+import { deleteInitiative } from "@/lib/db/repos/initiatives-switch"
+import { getPersonById } from "@/lib/db/repos/people-switch"
+import { deleteRpcPersonLink, normalizeRpcUsername, upsertRpcPersonLink } from "@/lib/db/repos/rpc-links-switch"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import { isISODate } from "@/lib/domain/date"
 import { getMemberDayDeliveries, getMemberDayExternalWork, getMemberDayTimeline } from "@/lib/services/seguimiento"
 import {

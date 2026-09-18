@@ -28,9 +28,9 @@
  * Fail-open: no key or fetch error → warn + serve stale, never throws
  * to the UI (D5).
  */
-import type { StoredMember } from "@/lib/db/repos/members"
-import { getMemberByPersonGlobal, listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { getPersonByCanonical, getPersonByEmail } from "@/lib/db/repos/people"
+import type { StoredMember } from "@/lib/db/repos/members-switch"
+import { getMemberByPersonGlobal, listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
+import { getPersonByCanonical, getPersonByEmail } from "@/lib/db/repos/people-switch"
 import {
   deletePeopleForceLeavesExceptNotIn,
   deletePeopleForceLeavesOutsideWindow,
@@ -42,8 +42,8 @@ import {
   upsertPeopleForceLeaves,
   upsertPeopleForceUnmatched,
   type PeopleForceLeaveInput,
-} from "@/lib/db/repos/peopleforce"
-import { getUserById } from "@/lib/db/repos/users"
+} from "@/lib/db/repos/peopleforce-switch"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import { normalizePersonName } from "@/lib/domain/person"
 import { addDays, daysFromNow, isISODate, toArgWeekday, todayISO } from "@/lib/domain/date"
 import { isShortLeaveType, type PfLeaveDetail, type TimeOffEntry } from "@/lib/domain/timeoff"

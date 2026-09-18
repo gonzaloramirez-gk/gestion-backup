@@ -34,18 +34,18 @@ import { normalizeGapHM } from "@/lib/domain/gap-justification-keys";
 import { buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento";
 import type { TaskSheetRow } from "@/lib/domain";
 import type { InitiativeDeliveryRow } from "@/lib/db/schema";
-import { listDeliveriesByRange } from "@/lib/db/repos/initiatives";
-import { listMembersGlobalWithPerson, type GlobalMember } from "@/lib/db/repos/members";
-import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings";
-import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets";
-import { listTasks } from "@/lib/db/repos/tasks";
-import { getUserById } from "@/lib/db/repos/users";
+import { listDeliveriesByRange } from "@/lib/db/repos/initiatives-switch";
+import { listMembersGlobalWithPerson, type GlobalMember } from "@/lib/db/repos/members-switch";
+import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings-switch";
+import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets-switch";
+import { listTasks } from "@/lib/db/repos/tasks-switch";
+import { getUserById } from "@/lib/db/repos/users-switch";
 import {
   buildActiveJustificationIndex,
   gapJustificationKey,
   getActiveForRange,
   type GapJustification,
-} from "@/lib/db/repos/gap-justifications";
+} from "@/lib/db/repos/gap-justifications-switch";
 import { preloadRpcMatches } from "@/lib/services/seguimiento";
 import {
   buildBusyIndex,

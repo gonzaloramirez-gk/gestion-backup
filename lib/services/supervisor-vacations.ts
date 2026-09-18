@@ -19,7 +19,7 @@
  * config entre pedidos y un cache de proceso devolvería datos viejos; las
  * páginas son force-dynamic.
  */
-import { getUserById } from "@/lib/db/repos/users"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import { getHolidaysSet } from "@/lib/services/holidays"
 import { blockConflictEnd, validateVacationRequest, type VacationBlockInput } from "@/lib/domain/vacations"
 import { todayISO } from "@/lib/domain/date"
@@ -35,7 +35,7 @@ import {
   VacationConflictError,
   type SupervisorVacationConfig,
   type SupervisorVacationRequest,
-} from "@/lib/db/repos/supervisor-vacations"
+} from "@/lib/db/repos/supervisor-vacations-switch"
 
 export type { SupervisorVacationRequest }
 export type { SupervisorVacationConfig }

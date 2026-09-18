@@ -14,8 +14,8 @@ import {
 } from "@/components/ui/empty"
 import { getMembers } from "@/lib/services/members"
 import { getMemberTrackingSummaries } from "@/lib/services/tracking"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { getPersonById } from "@/lib/db/repos/people"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
+import { getPersonById } from "@/lib/db/repos/people-switch"
 import { requireAuth } from "@/lib/auth-guard"
 
 export const metadata = {

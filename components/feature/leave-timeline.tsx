@@ -24,7 +24,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import type { Member, TimeOffEntry, TimeOffType } from "@/lib/domain"
-import type { Meeting } from "@/lib/db/repos/meetings"
+import type { Meeting } from "@/lib/db/repos/meetings-switch"
 import { PersonAvatar } from "@/components/feature/person-avatar"
 import { PfLeaveDialog, type PfLeaveDialogData } from "@/components/feature/pf-leave-dialog"
 

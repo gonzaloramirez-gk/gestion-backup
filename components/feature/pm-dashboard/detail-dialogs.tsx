@@ -19,7 +19,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
-import type { AccessLogEntry } from "@/lib/db/repos/login-logs"
+import type { AccessLogEntry } from "@/lib/db/repos/login-logs-switch"
 import { PersonAvatar } from "@/components/feature/person-avatar"
 import { getBacheWindowsAction, type BacheSwitchWindow, type JustifiedBacheWindow } from "@/lib/actions/pm-dashboard"
 import {

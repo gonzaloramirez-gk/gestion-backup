@@ -1,7 +1,7 @@
 import { PageHeader } from "@/components/layout/page-header";
 import { ActivityView } from "@/components/feature/supervisor-activity/activity-view";
 import { requirePm } from "@/lib/auth-guard";
-import { listHistoryGrouped } from "@/lib/db/repos/gap-justifications";
+import { listHistoryGrouped } from "@/lib/db/repos/gap-justifications-switch";
 import { getSupervisorActivity } from "@/lib/services/supervisor-activity";
 import { isISODate, todayISO } from "@/lib/domain/date";
 

@@ -3,9 +3,9 @@ import { cache } from "react"
 
 import type { Member, MemberStatus } from "@/lib/domain"
 import { todayISO } from "@/lib/domain/date"
-import { getMemberById as getMemberByIdRepo, insertMember, listMembers, searchMembers, updateMember } from "@/lib/db/repos/members"
-import type { StoredMember } from "@/lib/db/repos/members"
-import { setPersonEmail } from "@/lib/db/repos/people"
+import { getMemberById as getMemberByIdRepo, insertMember, listMembers, searchMembers, updateMember } from "@/lib/db/repos/members-switch"
+import type { StoredMember } from "@/lib/db/repos/members-switch"
+import { setPersonEmail } from "@/lib/db/repos/people-switch"
 
 const memoList = cache((userId: string) => listMembers(userId))
 const memoById = cache((userId: string, id: string) => getMemberByIdRepo(userId, id))

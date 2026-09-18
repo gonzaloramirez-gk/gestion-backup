@@ -32,7 +32,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Empty } from "@/components/ui/empty"
-import type { AccessLogGroup } from "@/lib/db/repos/login-logs"
+import type { AccessLogGroup } from "@/lib/db/repos/login-logs-switch"
 import { todayISO } from "@/lib/domain/date"
 
 type AccessLogsProps = {

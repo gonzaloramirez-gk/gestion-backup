@@ -23,7 +23,7 @@ import {
   markDailyGuardiaFactAttempted,
   markDailyGuardiaSkipped,
   upsertDailyGuardiaFunFact,
-} from "@/lib/db/repos/daily-guardia"
+} from "@/lib/db/repos/daily-guardia-switch"
 
 /** Canal de supervisores (ID fijo por código, sin UI). */
 export const DAILY_GUARDIA_CHANNEL_ID = "C0BKXEL4ES3"

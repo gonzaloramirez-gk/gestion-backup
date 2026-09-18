@@ -15,7 +15,7 @@ import {
 } from "./gap-justifications-core"
 import type { JustifiedGapRef } from "@/lib/domain/gap-justification-keys"
 import type { ActionResult } from "./result"
-import type { GapJustification } from "@/lib/db/repos/gap-justifications"
+import type { GapJustification } from "@/lib/db/repos/gap-justifications-switch"
 
 export async function createGapJustificationAction(
   input: CreateGapJustificationInput,

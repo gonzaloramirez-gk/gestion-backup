@@ -10,7 +10,7 @@
  * Sheets ancla por memberId; Supabase por personId ("supabase:<schemaId>").
  */
 import { getCurrentUserId } from "@/lib/auth"
-import { getUserById } from "@/lib/db/repos/users"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import { getBacheWindowsCore, type BacheViewer, type BacheWindowsResult } from "./pm-dashboard-core"
 
 export type { BacheWindow, JustifiedBacheWindow, BacheViewer, BacheSwitchWindow } from "./pm-dashboard-core"

@@ -7,7 +7,7 @@ import { normalizeIp } from "@/lib/ip"
 import { refreshMeetingsForPerson } from "@/lib/services/google-meetings"
 import { detectLocationChange, detectLoginSignals } from "@/lib/services/notifications"
 import { geolocate } from "@/lib/services/geolocate"
-import { updateLocation } from "@/lib/db/repos/login-logs"
+import { updateLocation } from "@/lib/db/repos/login-logs-switch"
 import { createPersonSession, PERSON_SESSION_COOKIE } from "@/lib/auth"
 
 export const dynamic = "force-dynamic"

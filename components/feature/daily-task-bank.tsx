@@ -39,7 +39,7 @@ import {
 import { Textarea } from "@/components/ui/textarea"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { createBankTaskAction, deleteBankTaskAction, updateBankTaskAction } from "@/lib/actions/daily-tasks"
-import type { BankTask } from "@/lib/db/repos/task-bank"
+import type { BankTask } from "@/lib/db/repos/task-bank-switch"
 import { cn } from "@/lib/utils"
 
 type BankFormState = {

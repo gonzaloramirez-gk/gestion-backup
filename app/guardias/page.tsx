@@ -1,8 +1,8 @@
 import { GuardiasBoard, type GuardiasCandidate } from "@/components/feature/guardias/guardias-board"
 import { PageHeader } from "@/components/layout/page-header"
 import { requireAuth } from "@/lib/auth-guard"
-import { getUserById, listGuardiasPreloadedUsers } from "@/lib/db/repos/users"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { getUserById, listGuardiasPreloadedUsers } from "@/lib/db/repos/users-switch"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
 import {
   listAllWeekendCelulas,
   listWeekendPollsWithReactions,
@@ -11,12 +11,12 @@ import {
   getWorkedLastWeekendByDay,
   listManualCandidates,
   getWeekendDraft,
-} from "@/lib/db/repos/weekend"
-import { listSlackPersonLinks } from "@/lib/db/repos/slack-person-links"
+} from "@/lib/db/repos/weekend-switch"
+import { listSlackPersonLinks } from "@/lib/db/repos/slack-person-links-switch"
 import { weekendGeneralChannelId } from "@/lib/services/slack-weekend-poll"
 import { todayISO, addDays } from "@/lib/domain/date"
 import { normalizePersonName } from "@/lib/domain/person"
-import { ensureWeekendLifecycle } from "@/lib/db/repos/weekend-board"
+import { ensureWeekendLifecycle } from "@/lib/db/repos/weekend-board-switch"
 import { publishBoardState } from "@/lib/realtime/soketi-publish"
 import { isWeekendOver, weekendKeyOf } from "@/lib/actions/guardias-board-core"
 import { after } from "next/server"

@@ -4,7 +4,7 @@ import { PageHeader } from "@/components/layout/page-header"
 import { AppleCard } from "@/components/feature/card"
 import { PmVacationsTabs } from "@/components/feature/pm-vacations-tabs"
 import { requirePm } from "@/lib/auth-guard"
-import { listSupervisorsForPm } from "@/lib/db/repos/users"
+import { listSupervisorsForPm } from "@/lib/db/repos/users-switch"
 import { getAllHolidaysCached } from "@/lib/services/holidays"
 import { listVacationsByCelula } from "@/lib/services/vacations"
 import {

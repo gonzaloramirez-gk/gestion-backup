@@ -13,11 +13,11 @@ import {
 } from "@/components/ui/empty"
 import { AppleCard, AppleCardTitle } from "@/components/feature/card"
 import { requireAuth } from "@/lib/auth-guard"
-import { getUserById } from "@/lib/db/repos/users"
-import { listUsersByRole } from "@/lib/db/repos/users"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { getUserById } from "@/lib/db/repos/users-switch"
+import { listUsersByRole } from "@/lib/db/repos/users-switch"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
 import { getArchivedTasks, getAllTasks } from "@/lib/services/tasks"
-import { getTaskElapsedSummary, listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
+import { getTaskElapsedSummary, listTaskSheetMembers } from "@/lib/db/repos/task-sheets-switch"
 
 export const metadata = {
   title: "Tareas",

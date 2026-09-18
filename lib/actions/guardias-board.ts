@@ -10,13 +10,13 @@
  */
 import { after } from "next/server"
 
-import { listGuardiasPreloadedUsers } from "@/lib/db/repos/users"
+import { listGuardiasPreloadedUsers } from "@/lib/db/repos/users-switch"
 import { normalizePersonName } from "@/lib/domain/person"
 import {
   DEFAULT_BOARD_ID,
   applyBoardMutation,
   getBoardState,
-} from "@/lib/db/repos/weekend-board"
+} from "@/lib/db/repos/weekend-board-switch"
 import { publishBoardState } from "@/lib/realtime/soketi-publish"
 import {
   applyGuardiasOp,

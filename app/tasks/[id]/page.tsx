@@ -6,7 +6,7 @@ import { SyncWatcher } from "@/components/feature/sync-watcher"
 import { TaskSheetDetail } from "@/components/feature/task-sheet-detail"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { requireAuth } from "@/lib/auth-guard"
-import { getUserById } from "@/lib/db/repos/users"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import { getTask } from "@/lib/services/tasks"
 import { getTaskSheetView, getTaskGoals, getTaskGoalView } from "@/lib/services/task-sheets"
 

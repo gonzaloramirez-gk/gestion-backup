@@ -15,13 +15,13 @@ import { timingSafeEqual } from "node:crypto"
 import type { Task } from "@/lib/domain"
 import { isISODate } from "@/lib/domain/date"
 import { normalizePersonName } from "@/lib/domain/person"
-import { getMemberByPersonGlobal } from "@/lib/db/repos/members"
-import { getTaskById, listTasks, setTaskLastSyncedAt } from "@/lib/db/repos/tasks"
+import { getMemberByPersonGlobal } from "@/lib/db/repos/members-switch"
+import { getTaskById, listTasks, setTaskLastSyncedAt } from "@/lib/db/repos/tasks-switch"
 import {
   insertSheetRows,
   listTaskSheetMembers,
   upsertTaskSheetMember,
-} from "@/lib/db/repos/task-sheets"
+} from "@/lib/db/repos/task-sheets-switch"
 import {
   SYNC_FROM_DATE,
   classifyResult,

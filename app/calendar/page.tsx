@@ -18,7 +18,7 @@ import { requireAuth } from "@/lib/auth-guard"
 import { getMembers } from "@/lib/services/members"
 import { listAllTimeOff } from "@/lib/services/timeoff"
 import { listMeetingsByMembers } from "@/lib/services/google-meetings"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
 import { addDays, todayISO } from "@/lib/domain/date"
 
 export const metadata: Metadata = {

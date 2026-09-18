@@ -1,7 +1,7 @@
 import { LogOutIcon } from "lucide-react"
 
 import { getPersonSession } from "@/lib/auth"
-import { getPersonById } from "@/lib/db/repos/people"
+import { getPersonById } from "@/lib/db/repos/people-switch"
 import { signOutPersonAction } from "@/lib/actions/person"
 import { toArgHour } from "@/lib/domain/date"
 import { MisTareasNav } from "@/components/feature/mis-tareas-nav"

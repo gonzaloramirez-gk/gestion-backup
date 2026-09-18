@@ -17,19 +17,19 @@
  * `lib/services/task-sheets.ts` junto a `gapBetweenRows`/`effectiveGapSeconds`
  * (evita un import circular y comparten helpers privados de ese módulo).
  */
-import { getPersonById } from "@/lib/db/repos/people"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { listSupervisorsByCelula } from "@/lib/db/repos/users"
+import { getPersonById } from "@/lib/db/repos/people-switch"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
+import { listSupervisorsByCelula } from "@/lib/db/repos/users-switch"
 import {
   insertIdempotent,
   listAll as listAllRepo,
   listUnread as listUnreadRepo,
   markRead as markReadRepo,
   markAllRead as markAllReadRepo,
-} from "@/lib/db/repos/notifications"
-import { listRecentByPerson, hasEarlierLoginToday } from "@/lib/db/repos/login-logs"
+} from "@/lib/db/repos/notifications-switch"
+import { listRecentByPerson, hasEarlierLoginToday } from "@/lib/db/repos/login-logs-switch"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
-import { getNotificationPrefs, isTypeEnabled } from "@/lib/db/repos/notification-prefs"
+import { getNotificationPrefs, isTypeEnabled } from "@/lib/db/repos/notification-prefs-switch"
 import { toArgTime, utcMinutesOfDay } from "@/lib/domain/date"
 import { LOCATION_HISTORY_WINDOW, isLocationChange, previousLocations } from "@/lib/domain/location"
 import type {

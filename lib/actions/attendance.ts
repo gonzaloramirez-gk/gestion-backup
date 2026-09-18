@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache"
 import { mark, unmark, getAttendanceByDate } from "@/lib/services/attendance"
 import { runActionResult, type ActionResult } from "@/lib/actions/result"
 import { getCurrentUserId } from "@/lib/auth"
-import { getUserById } from "@/lib/db/repos/users"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import type { Attendance } from "@/lib/domain"
 
 const PATHS = ["/", "/members", "/asistencias"]

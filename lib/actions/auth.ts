@@ -2,9 +2,9 @@
 
 import { redirect } from "next/navigation"
 
-import { getUserById, getUserByUsername } from "@/lib/db/repos/users"
+import { getUserById, getUserByUsername } from "@/lib/db/repos/users-switch"
 import { hashPassword, verifyPassword, createSession, destroySession, getCurrentUserId } from "@/lib/auth"
-import { updatePassword } from "@/lib/db/repos/users"
+import { updatePassword } from "@/lib/db/repos/users-switch"
 
 export async function loginAction(username: string, password: string): Promise<{ ok: true } | { ok: false; error: string }> {
   const user = await getUserByUsername(username)

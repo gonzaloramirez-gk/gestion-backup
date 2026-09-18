@@ -5,7 +5,7 @@
  * watches. The overview intentionally avoids heavy per-task payloads
  * (no getTaskSheetView): task + goalViews are enough for the comparison.
  */
-import { listSupervisorsForPm } from "@/lib/db/repos/users"
+import { listSupervisorsForPm } from "@/lib/db/repos/users-switch"
 import { getAllTasks } from "@/lib/services/tasks"
 import { getTaskGoalViews } from "@/lib/services/task-sheets"
 export type PmOverviewRow = {

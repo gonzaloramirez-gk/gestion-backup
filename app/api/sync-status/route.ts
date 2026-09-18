@@ -9,7 +9,7 @@
  * (session-gated like any other supervisor route).
  */
 import { requireAuth } from "@/lib/auth-guard"
-import { getDataVersion } from "@/lib/db/repos/tasks"
+import { getDataVersion } from "@/lib/db/repos/tasks-switch"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"

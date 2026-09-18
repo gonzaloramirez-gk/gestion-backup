@@ -2,7 +2,7 @@ import { NextResponse } from "next/server"
 import { cookies } from "next/headers"
 
 import { PERSON_SESSION_COOKIE, verify } from "@/lib/auth"
-import { getPersonById } from "@/lib/db/repos/people"
+import { getPersonById } from "@/lib/db/repos/people-switch"
 import { isBeforeTodayArt } from "@/lib/domain/date"
 
 export const dynamic = "force-dynamic"

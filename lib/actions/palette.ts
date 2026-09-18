@@ -1,7 +1,7 @@
 "use server"
 
 import { getCurrentUserId } from "@/lib/auth"
-import { getUserById } from "@/lib/db/repos/users"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import { getMembers } from "@/lib/services/members"
 import { getAllTasks } from "@/lib/services/tasks"
 import type { Member, Task } from "@/lib/domain"

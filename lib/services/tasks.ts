@@ -13,8 +13,8 @@ import {
   markTaskUncompleted,
   setTaskArchived,
   updateTaskById,
-} from "@/lib/db/repos/tasks"
-import { getUserById } from "@/lib/db/repos/users"
+} from "@/lib/db/repos/tasks-switch"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import { isShippingTask, normalizeSheetUrl, type SheetColumnMap } from "@/lib/services/task-sheets"
 
 const memoList = cache(() => listTasks())

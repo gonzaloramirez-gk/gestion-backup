@@ -15,8 +15,8 @@ import {
   clearHolidayRemoval,
   removeHoliday,
   upsertHolidays,
-} from "@/lib/db/repos/holidays"
-import { getUserById } from "@/lib/db/repos/users"
+} from "@/lib/db/repos/holidays-switch"
+import { getUserById } from "@/lib/db/repos/users-switch"
 
 /** Ventana del módulo de vacaciones (ENABLED_MONTHS 2026-10 → 2027-08). */
 const HOLIDAY_DATE_RE = /^\d{4}-\d{2}-\d{2}$/

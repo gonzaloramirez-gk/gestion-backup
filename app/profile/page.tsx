@@ -1,7 +1,7 @@
 import { ProfileForm } from "@/components/feature/profile-form"
 import { requireAuth } from "@/lib/auth-guard"
-import { getUserById } from "@/lib/db/repos/users"
-import { listCelulas } from "@/lib/db/repos/people"
+import { getUserById } from "@/lib/db/repos/users-switch"
+import { listCelulas } from "@/lib/db/repos/people-switch"
 
 export const metadata = {
   title: "Perfil",

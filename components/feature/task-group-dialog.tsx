@@ -22,8 +22,8 @@ import {
   getWeekendRosterForDateAction,
   updateGroupAction,
 } from "@/lib/actions/daily-tasks"
-import type { CelulaPerson } from "@/lib/db/repos/people"
-import type { GroupWithMembers } from "@/lib/db/repos/task-groups"
+import type { CelulaPerson } from "@/lib/db/repos/people-switch"
+import type { GroupWithMembers } from "@/lib/db/repos/task-groups-switch"
 
 type RosterDay = "saturday" | "sunday"
 

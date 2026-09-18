@@ -7,7 +7,7 @@
  * paths — the guard below is therefore enforced server-side, not only in the
  * UI (REQ-4).
  */
-import { getUserById } from "@/lib/db/repos/users"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import { reorderTaskBankForUser } from "@/lib/services/daily-tasks"
 import { runActionResult, type ActionResult } from "./result"
 

@@ -23,7 +23,7 @@ import {
   listManualHolidayDates,
   setHolidayMeta,
   upsertHolidays,
-} from "@/lib/db/repos/holidays"
+} from "@/lib/db/repos/holidays-switch"
 import { todayISO } from "@/lib/domain/date"
 
 export const HOLIDAY_META_LAST_FETCH = "last_fetch"

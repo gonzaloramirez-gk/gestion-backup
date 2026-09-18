@@ -2,7 +2,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card";
 import { PmAccessPicker } from "@/components/feature/pm-access-picker";
 import { requirePm } from "@/lib/auth-guard";
-import { listPeople } from "@/lib/db/repos/people";
+import { listPeople } from "@/lib/db/repos/people-switch";
 
 export const metadata = {
   title: "Accesos",

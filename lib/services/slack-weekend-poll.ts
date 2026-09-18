@@ -46,13 +46,13 @@
  * por el kill-switch de notificaciones, solo por la ventana horaria.
  */
 import { addDays, toArgDate, toArgHour, toArgWeekday } from "@/lib/domain/date"
-import { getPersonByEmail, getPersonById } from "@/lib/db/repos/people"
-import { getSlackPersonLink } from "@/lib/db/repos/slack-person-links"
+import { getPersonByEmail, getPersonById } from "@/lib/db/repos/people-switch"
+import { getSlackPersonLink } from "@/lib/db/repos/slack-person-links-switch"
 import {
   getWeekendPoll,
   replaceWeekendPollReactions,
   upsertWeekendPoll,
-} from "@/lib/db/repos/weekend"
+} from "@/lib/db/repos/weekend-switch"
 import type { WeekendDayChoice } from "@/lib/db/schema"
 
 const SLACK_API_BASE = "https://slack.com/api"

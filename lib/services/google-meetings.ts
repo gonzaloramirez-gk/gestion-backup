@@ -8,8 +8,8 @@
  * Todo best-effort: un fallo de Google NUNCA rompe el sync.
  */
 import { addDays, todayISO } from "@/lib/domain/date"
-import { getGoogleRefreshToken, getPersonById, setGoogleRefreshToken } from "@/lib/db/repos/people"
-import { getPersonsByIds } from "@/lib/db/repos/people"
+import { getGoogleRefreshToken, getPersonById, setGoogleRefreshToken } from "@/lib/db/repos/people-switch"
+import { getPersonsByIds } from "@/lib/db/repos/people-switch"
 import {
   listMeetingsByPersonsInRange,
   listMeetingsInWindow,
@@ -17,12 +17,12 @@ import {
   replaceMeetingsForDay,
   type Meeting,
   type MeetingInput,
-} from "@/lib/db/repos/meetings"
+} from "@/lib/db/repos/meetings-switch"
 import { CalendarRateLimitError, getCalendarAccessToken, listDayEvents, RevokedTokenError } from "@/lib/services/calendar"
 import { cellSupervisorTargets, notify, type NotificationTarget } from "@/lib/services/notifications"
-import { listSupervisorsByCelula } from "@/lib/db/repos/users"
+import { listSupervisorsByCelula } from "@/lib/db/repos/users-switch"
 import type { User } from "@/lib/domain"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
 
 export type RefreshResult = {
   /** "linked" = había token; "none" = sin calendario vinculado. */

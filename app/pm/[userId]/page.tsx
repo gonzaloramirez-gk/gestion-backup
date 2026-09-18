@@ -2,7 +2,7 @@ import { notFound } from "next/navigation"
 
 import { PmDrilldown } from "@/components/feature/pm-drilldown"
 import { requirePm } from "@/lib/auth-guard"
-import { getUserById } from "@/lib/db/repos/users"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import { getMembers } from "@/lib/services/members"
 import { getMemberTrackingSummaries, getTrackingMetrics } from "@/lib/services/tracking"
 import { listAllTimeOff } from "@/lib/services/timeoff"

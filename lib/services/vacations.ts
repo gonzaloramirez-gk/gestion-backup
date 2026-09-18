@@ -21,7 +21,7 @@
  */
 import { cache } from "react"
 
-import type { VacationRequest } from "@/lib/db/repos/vacations"
+import type { VacationRequest } from "@/lib/db/repos/vacations-switch"
 import {
   cancelVacationRequest as cancelRepo,
   getVacationRequest,
@@ -32,10 +32,10 @@ import {
   updateVacationRequestBlocks,
   VacationConflictError,
   VacationOwnConflictError,
-} from "@/lib/db/repos/vacations"
-import { getVacationUserConfig, upsertVacationUserConfig, type VacationUserConfig } from "@/lib/db/repos/vacation-config"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { getUserById, listSupervisorsByCelula } from "@/lib/db/repos/users"
+} from "@/lib/db/repos/vacations-switch"
+import { getVacationUserConfig, upsertVacationUserConfig, type VacationUserConfig } from "@/lib/db/repos/vacation-config-switch"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
+import { getUserById, listSupervisorsByCelula } from "@/lib/db/repos/users-switch"
 import { getHolidaysSet } from "@/lib/services/holidays"
 import {
   blocksNoticeIssue,

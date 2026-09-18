@@ -14,8 +14,8 @@
  * - No token (SLACK_BOT_TOKEN unset/empty) = silent skip (debug log), so
  *   dev/test environments work normally.
  */
-import { getPersonById } from "@/lib/db/repos/people"
-import { recordAssignNotified } from "@/lib/db/repos/slack-assign-state"
+import { getPersonById } from "@/lib/db/repos/people-switch"
+import { recordAssignNotified } from "@/lib/db/repos/slack-assign-state-switch"
 import { todayISO } from "@/lib/domain/date"
 
 /** Slack DM "channel" for a person (their Slack user id). */

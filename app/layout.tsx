@@ -9,7 +9,7 @@ import { AppNav } from "@/components/layout/app-nav";
 import { Toaster } from "@/components/ui/sonner";
 import { CommandPaletteProvider } from "@/components/feature/command-palette-provider";
 import { getCurrentUserId } from "@/lib/auth";
-import { getUserById, listSupervisorsForPm } from "@/lib/db/repos/users";
+import { getUserById, listSupervisorsForPm } from "@/lib/db/repos/users-switch";
 
 export const metadata: Metadata = {
   title: { default: "Tracker", template: "%s · Tracker" },

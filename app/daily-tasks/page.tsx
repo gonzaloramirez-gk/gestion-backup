@@ -2,8 +2,8 @@ import { PageHeader } from "@/components/layout/page-header"
 import { DailyTasksClient } from "@/components/feature/daily-tasks-client"
 import { DailyTaskPmView } from "@/components/feature/daily-task-pm-view"
 import { requireAuth } from "@/lib/auth-guard"
-import { getUserById } from "@/lib/db/repos/users"
-import { listCelulas, listPersonsByCelula, type CelulaPerson } from "@/lib/db/repos/people"
+import { getUserById } from "@/lib/db/repos/users-switch"
+import { listCelulas, listPersonsByCelula, type CelulaPerson } from "@/lib/db/repos/people-switch"
 import {
   buildSummary,
   celulaByPersonIndex,

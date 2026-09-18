@@ -20,8 +20,8 @@ import { CodeChallengeMethod, OAuth2Client } from "google-auth-library"
 
 import { safeEqual, sign, verify } from "@/lib/auth"
 import { normalizePersonName } from "@/lib/domain/person"
-import { getPersonByCanonical, getPersonByEmail, setGoogleRefreshToken, upsertGoogleClaims } from "@/lib/db/repos/people"
-import { insertLog } from "@/lib/db/repos/login-logs"
+import { getPersonByCanonical, getPersonByEmail, setGoogleRefreshToken, upsertGoogleClaims } from "@/lib/db/repos/people-switch"
+import { insertLog } from "@/lib/db/repos/login-logs-switch"
 
 // ---------------------------------------------------------------------------
 // Configuration (production fails fast, mirroring getSessionSecret)

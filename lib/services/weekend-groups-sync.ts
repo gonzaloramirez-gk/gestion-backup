@@ -16,8 +16,8 @@
  *   the two lists.
  */
 
-import { getPersonById } from "@/lib/db/repos/people"
-import { getWeekendAssignmentsInRange } from "@/lib/db/repos/weekend"
+import { getPersonById } from "@/lib/db/repos/people-switch"
+import { getWeekendAssignmentsInRange } from "@/lib/db/repos/weekend-switch"
 import { isISODate } from "@/lib/domain/date"
 
 export type WeekendRoster = {

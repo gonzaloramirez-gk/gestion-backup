@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server"
 
 import { getCurrentUserId } from "@/lib/auth"
-import { getUserById } from "@/lib/db/repos/users"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import { buildPusherAuth } from "@/lib/realtime/pusher-auth"
 
 export const dynamic = "force-dynamic"

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 
 import { requireAuth } from "@/lib/auth-guard"
-import { getUserById } from "@/lib/db/repos/users"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import { listUnread } from "@/lib/services/notifications"
 
 export const dynamic = "force-dynamic"

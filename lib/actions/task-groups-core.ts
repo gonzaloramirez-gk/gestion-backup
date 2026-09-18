@@ -7,8 +7,8 @@
  * and then revalidate — the guard below is therefore enforced server-side,
  * not only in the UI (spec: PM rejected with no DB effect).
  */
-import { getUserById } from "@/lib/db/repos/users"
-import type { GroupWithMembers } from "@/lib/db/repos/task-groups"
+import { getUserById } from "@/lib/db/repos/users-switch"
+import type { GroupWithMembers } from "@/lib/db/repos/task-groups-switch"
 import {
   createGroupForUser,
   deleteGroupForUser,

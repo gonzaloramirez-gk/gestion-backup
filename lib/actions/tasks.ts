@@ -29,7 +29,7 @@ import {
   type TaskSyncSummary,
   type UpdateTaskGoalInput,
 } from "@/lib/services/task-sheets"
-import { replaceTaskSheetMembers } from "@/lib/db/repos/task-sheets"
+import { replaceTaskSheetMembers } from "@/lib/db/repos/task-sheets-switch"
 import { getTaskWindowsForDates } from "@/lib/services/task-sheets"
 import { runActionResult, type ActionResult } from "@/lib/actions/result"
 import { getCurrentUserId } from "@/lib/auth"

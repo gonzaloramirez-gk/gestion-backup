@@ -25,9 +25,9 @@ import {
   SelectTrigger,
 } from "@/components/ui/select"
 import { assignTasksAction, getLeaveByPersonForDateAction } from "@/lib/actions/daily-tasks"
-import type { BankTask } from "@/lib/db/repos/task-bank"
-import type { CelulaPerson } from "@/lib/db/repos/people"
-import type { GroupWithMembers } from "@/lib/db/repos/task-groups"
+import type { BankTask } from "@/lib/db/repos/task-bank-switch"
+import type { CelulaPerson } from "@/lib/db/repos/people-switch"
+import type { GroupWithMembers } from "@/lib/db/repos/task-groups-switch"
 import { isISODate, todayISO } from "@/lib/domain/date"
 import { cn } from "@/lib/utils"
 import { TaskGroupDialog } from "@/components/feature/task-group-dialog"

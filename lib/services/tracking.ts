@@ -20,8 +20,8 @@ import {
   updateTrackingRecord as updateTrackingRecordRepo,
   type NewTrackingEvaluation,
   type NewTrackingTask,
-} from "@/lib/db/repos/tracking"
-import { getMemberById } from "@/lib/db/repos/members"
+} from "@/lib/db/repos/tracking-switch"
+import { getMemberById } from "@/lib/db/repos/members-switch"
 
 const ALLOWED_TAGS = new Set([
   "P", "H1", "H2", "H3", "B", "STRONG", "I", "EM", "UL", "OL", "LI",

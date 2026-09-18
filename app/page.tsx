@@ -22,9 +22,9 @@ import {
 import { getMembers } from "@/lib/services/members"
 import { getMemberTrackingSummaries, getTrackingMetrics } from "@/lib/services/tracking"
 import { getPresentToday } from "@/lib/services/attendance"
-import { listTaskGoals } from "@/lib/db/repos/task-sheets"
+import { listTaskGoals } from "@/lib/db/repos/task-sheets-switch"
 import { CelulaLive } from "@/components/feature/celula-live"
-import { listCelulas } from "@/lib/db/repos/people"
+import { listCelulas } from "@/lib/db/repos/people-switch"
 import { getLiveCellStatus } from "@/lib/services/seguimiento"
 import { todayISO } from "@/lib/domain/date"
 
@@ -36,8 +36,8 @@ export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 import { requireAuth } from "@/lib/auth-guard"
-import { getUserById } from "@/lib/db/repos/users"
-import { getDataVersion } from "@/lib/db/repos/tasks"
+import { getUserById } from "@/lib/db/repos/users-switch"
+import { getDataVersion } from "@/lib/db/repos/tasks-switch"
 import { redirect } from "next/navigation"
 
 export default async function DashboardPage({

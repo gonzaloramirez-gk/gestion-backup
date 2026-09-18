@@ -6,7 +6,7 @@ import {
   resolveBachesRange,
   selectPmBachesGroups,
 } from "@/lib/services/baches-overview";
-import { listCelulas } from "@/lib/db/repos/people";
+import { listCelulas } from "@/lib/db/repos/people-switch";
 import { BachesView } from "@/components/feature/baches/baches-view";
 
 export const metadata = {

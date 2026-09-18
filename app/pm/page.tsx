@@ -1,7 +1,7 @@
 import { PageHeader } from "@/components/layout/page-header";
 import { PmDashboardView } from "@/components/feature/pm-dashboard/view";
 import { requirePm } from "@/lib/auth-guard";
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members";
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch";
 import { getPmDashboard } from "@/lib/services/pm-dashboard";
 import { listLicensesWeek } from "@/lib/services/peopleforce";
 import { isISODate, todayISO } from "@/lib/domain/date";

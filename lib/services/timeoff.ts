@@ -7,10 +7,10 @@ import {
   insertTimeOff,
   listTimeOffByMember,
   updateTimeOffStatus,
-} from "@/lib/db/repos/timeoff"
-import { listMembers } from "@/lib/db/repos/members"
-import type { StoredMember } from "@/lib/db/repos/members"
-import { listSupervisorsForPm } from "@/lib/db/repos/users"
+} from "@/lib/db/repos/timeoff-switch"
+import { listMembers } from "@/lib/db/repos/members-switch"
+import type { StoredMember } from "@/lib/db/repos/members-switch"
+import { listSupervisorsForPm } from "@/lib/db/repos/users-switch"
 import { getMembers } from "@/lib/services/members"
 import { buildPeopleForceEntries } from "@/lib/services/peopleforce"
 

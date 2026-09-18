@@ -1,7 +1,7 @@
 "use server"
 
 import { getCurrentUserId } from "@/lib/auth"
-import { getUserById, updateCelula, updateSlackEmail } from "@/lib/db/repos/users"
+import { getUserById, updateCelula, updateSlackEmail } from "@/lib/db/repos/users-switch"
 
 const MAX_CELULA_LENGTH = 40
 const MAX_SLACK_EMAIL_LENGTH = 120

@@ -2,7 +2,7 @@ import { notFound } from "next/navigation"
 
 import { BoardEditor } from "@/components/feature/board-editor"
 import { requirePm } from "@/lib/auth-guard"
-import { getUserById } from "@/lib/db/repos/users"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import { getBoardWithScene } from "@/lib/services/boards"
 
 export const dynamic = "force-dynamic"

@@ -1,5 +1,5 @@
 import { getCurrentUserId, getCurrentPersonId } from "./auth"
-import { getUserById } from "@/lib/db/repos/users"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import { redirect } from "next/navigation"
 
 /** Returns the authenticated user id, or redirects to /login. */

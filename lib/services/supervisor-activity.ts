@@ -4,7 +4,7 @@
  * query por rango y agrupado en memoria (diseño de un pase para que la PM
  * haga el seguimiento sin esperas).
  */
-import { listByRange } from "@/lib/db/repos/task-assignments"
+import { listByRange } from "@/lib/db/repos/task-assignments-switch"
 import { toArgTime } from "@/lib/domain/date"
 
 export type ActivityRecipient = {

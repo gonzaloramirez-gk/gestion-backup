@@ -18,7 +18,7 @@ import { LeaveTimeline } from "@/components/feature/leave-timeline"
 import { PmVacationsView, type PmVacationsViewProps } from "@/components/feature/pm-vacations-view"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Switch } from "@/components/ui/switch"
-import type { Meeting } from "@/lib/db/repos/meetings"
+import type { Meeting } from "@/lib/db/repos/meetings-switch"
 import type { TimeOff } from "@/lib/domain"
 import type { UnifiedCalendarMember } from "@/lib/services/timeoff"
 

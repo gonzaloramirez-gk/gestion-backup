@@ -21,7 +21,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { getDaySummaryAction, reorderPersonAssignmentAction, unassignTaskAction } from "@/lib/actions/daily-tasks"
 import { toArgTime, toArgDate, todayISO } from "@/lib/domain/date"
-import type { GroupWithMembers } from "@/lib/db/repos/task-groups"
+import type { GroupWithMembers } from "@/lib/db/repos/task-groups-switch"
 import type { DaySummary } from "@/lib/services/daily-tasks"
 
 /**

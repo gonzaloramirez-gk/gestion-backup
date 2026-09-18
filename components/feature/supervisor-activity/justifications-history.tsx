@@ -2,7 +2,7 @@
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { Badge } from "@/components/ui/badge"
-import type { JustificationSupervisorGroup } from "@/lib/db/repos/gap-justifications"
+import type { JustificationSupervisorGroup } from "@/lib/db/repos/gap-justifications-switch"
 import { cn } from "@/lib/utils"
 import { ChevronDownIcon } from "lucide-react"
 

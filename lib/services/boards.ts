@@ -10,7 +10,7 @@ import {
   listBoards,
   renameBoard as renameBoardRepo,
   updateBoardScene as updateBoardSceneRepo,
-} from "@/lib/db/repos/boards"
+} from "@/lib/db/repos/boards-switch"
 
 const memoList = cache((userId: string) => listBoards(userId))
 

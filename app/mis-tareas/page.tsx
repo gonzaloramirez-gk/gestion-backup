@@ -18,7 +18,7 @@ import { todaysForPerson } from "@/lib/services/daily-tasks"
 import { getOfficialLeaveTypeForPerson } from "@/lib/services/peopleforce"
 import { markAttendanceForPerson } from "@/lib/services/attendance"
 import { toArgDate } from "@/lib/domain/date"
-import type { AssignmentWithDetails } from "@/lib/db/repos/task-assignments"
+import type { AssignmentWithDetails } from "@/lib/db/repos/task-assignments-switch"
 
 export const metadata: Metadata = {
   title: "Mis tareas",

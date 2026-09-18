@@ -13,8 +13,8 @@ import {
 } from "@/components/ui/pagination"
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { requireAuth } from "@/lib/auth-guard"
-import { getPersonById } from "@/lib/db/repos/people"
-import { listLogsByPerson } from "@/lib/db/repos/login-logs"
+import { getPersonById } from "@/lib/db/repos/people-switch"
+import { listLogsByPerson } from "@/lib/db/repos/login-logs-switch"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"

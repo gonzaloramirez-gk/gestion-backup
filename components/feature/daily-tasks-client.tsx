@@ -7,9 +7,9 @@ import { DailyTaskAssign } from "@/components/feature/daily-task-assign"
 import { DailyTaskBank } from "@/components/feature/daily-task-bank"
 import { DailyTaskSummarySection } from "@/components/feature/daily-task-summary"
 import type { DaySummary } from "@/lib/services/daily-tasks"
-import type { BankTask } from "@/lib/db/repos/task-bank"
-import type { CelulaPerson } from "@/lib/db/repos/people"
-import type { GroupWithMembers } from "@/lib/db/repos/task-groups"
+import type { BankTask } from "@/lib/db/repos/task-bank-switch"
+import type { CelulaPerson } from "@/lib/db/repos/people-switch"
+import type { GroupWithMembers } from "@/lib/db/repos/task-groups-switch"
 
 /**
  * Supervisor daily-tasks client: wires "assign" → summary refresh so the

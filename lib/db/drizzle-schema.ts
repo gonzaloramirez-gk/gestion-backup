@@ -1,0 +1,1384 @@
+/**
+ * Postgres (Supabase) schema in Drizzle — full mirror of the SQLite world:
+ * every table from lib/db/migrations/*.sql plus the runner bookkeeping
+ * (schema_migrations / seed_runs), typed against lib/db/schema.ts shapes.
+ *
+ * Translation rules (SQLite -> Postgres), reusing the validated slices 01/02:
+ * - TEXT natural keys (ids, KV keys) map 1:1 to text.
+ * - INTEGER PRIMARY KEY AUTOINCREMENT (task_sheet_rows.id) becomes
+ *   GENERATED ALWAYS AS IDENTITY.
+ * - Pure YYYY-MM-DD date TEXT becomes DATE (mode "string" keeps the TS
+ *   shape as string, serialized back as YYYY-MM-DD).
+ * - ISO datetime TEXT becomes TIMESTAMPTZ (mode "string").
+ * - Wall-clock fragments ("HH:MM" marks, coverage windows, sheet
+ *   timestamps) stay TEXT — their shapes are not real dates.
+ * - COLLATE NOCASE becomes LOWER(col) at query time (no CITEXT extension
+ *   required), so those columns carry functional `lower(col)` indexes instead
+ *   of plain btrees (a plain btree cannot serve lower()). See the NOCASE
+ *   parity section of scripts/supabase-slice-04.sql.
+ * - INTEGER 0/1 flags (matched, conflict, is_on_duty, official,
+ *   email_verified, fun_fact_attempted) stay INTEGER to preserve the exact
+ *   number semantics of lib/db/schema.ts.
+ * - INSERT OR IGNORE maps to onConflictDoNothing, ON CONFLICT DO UPDATE
+ *   maps to onConflictDoUpdate (repo layer, not schema).
+ *
+ * libsql (lib/db/query.ts + lib/db/repos/*) stays the live path.
+ * Nothing here is read by production code yet.
+ */
+import { sql } from "drizzle-orm";
+import {
+  bigint,
+  check,
+  date,
+  doublePrecision,
+  index,
+  integer,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
+
+// ---------------------------------------------------------------------------
+// Identity & tenancy
+// ---------------------------------------------------------------------------
+
+// users: login accounts (migrations 011 + 013_pm_roles + 055 slack_email).
+// slack_email is intentionally NOT unique: test instances may share one
+// Slack account; the env layer dedupes by resolved Slack user id.
+export const users = pgTable("users", {
+  id: text("id").primaryKey(),
+  username: text("username").notNull().unique(),
+  passwordHash: text("password_hash").notNull(),
+  role: text("role").notNull().default("supervisor"),
+  celula: text("celula"),
+  slackEmail: text("slack_email"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+}, (t) => [
+  // Parity with SQLite migration 013_pm_roles.sql.
+  index("idx_users_role").on(t.role),
+  // COLLATE NOCASE parity: seguimiento.ts does a case-insensitive username
+  // lookup and users.ts orders by username NOCASE; people.ts orders cells by
+  // celula NOCASE. The UNIQUE(username) btree is case-sensitive, so these
+  // functional indexes are the access path for the lower() queries.
+  index("idx_users_username_lower").on(sql`lower(${t.username})`),
+  index("idx_users_celula_lower").on(sql`lower(${t.celula})`),
+]);
+
+// people: global person identity, nullable Google identity (028) and
+// encrypted Calendar link columns (036).
+export const people = pgTable(
+  "people",
+  {
+    id: text("id").primaryKey(),
+    canonicalName: text("canonical_name").notNull().unique(),
+    displayName: text("display_name").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    googleSub: text("google_sub"),
+    googleEmail: text("google_email"),
+    emailVerified: integer("email_verified"),
+    givenName: text("given_name"),
+    familyName: text("family_name"),
+    picture: text("picture"),
+    hd: text("hd"),
+    locale: text("locale"),
+    googleRefreshToken: text("google_refresh_token"),
+    googleCalendarLinkedAt: timestamp("google_calendar_linked_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
+  },
+  (t) => [
+    index("idx_people_canonical").on(t.canonicalName),
+    uniqueIndex("idx_people_google_sub").on(t.googleSub),
+    uniqueIndex("idx_people_google_email").on(t.googleEmail),
+    // COLLATE NOCASE parity: people.ts matches google_email NOCASE (the UNIQUE
+    // above is case-sensitive and cannot serve lower()) and orders by
+    // display_name NOCASE.
+    index("idx_people_google_email_lower").on(sql`lower(${t.googleEmail})`),
+    index("idx_people_display_name_lower").on(sql`lower(${t.displayName})`),
+  ],
+);
+
+// members: person-in-cell unit (001 + 011 user_id + 027 person_id).
+// At most one member per (person, celula-owner): partial UNIQUE mirrors the
+// SQLite partial index (NULL person_id = same-cell homonym, manual fix).
+export const members = pgTable(
+  "members",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull().default("user-admin"),
+    name: text("name").notNull(),
+    role: text("role").notNull().default(""),
+    displayColor: text("display_color").notNull().default("#0a84ff"),
+    status: text("status")
+      .notNull()
+      .default("active"),
+    joinedAt: timestamp("joined_at", { withTimezone: true, mode: "string" }).notNull(),
+    notes: text("notes"),
+    checkinFreqDays: integer("checkin_freq_days").notNull().default(30),
+    lastCheckinAt: timestamp("last_checkin_at", { withTimezone: true, mode: "string" }),
+    nextCheckinAt: timestamp("next_checkin_at", { withTimezone: true, mode: "string" }).notNull(),
+    personId: text("person_id").references(() => people.id),
+  },
+  (t) => [
+    check("members_status_check", sql`status IN ('active', 'recess')`),
+    check("members_checkin_freq_check", sql`checkin_freq_days > 0`),
+    index("idx_members_next_checkin").on(t.nextCheckinAt),
+    // 004_member_crud.sql created both as COLLATE NOCASE; the Postgres
+    // equivalent is lower(), so these are functional indexes (same names).
+    index("idx_members_name").on(sql`lower(${t.name})`),
+    index("idx_members_role").on(sql`lower(${t.role})`),
+    index("idx_members_user").on(t.userId),
+    index("idx_members_person_id").on(t.personId),
+    uniqueIndex("idx_members_person_celula")
+      .on(t.personId, t.userId)
+      .where(sql`person_id IS NOT NULL`),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Tasks (sheet-synced initiatives)
+// ---------------------------------------------------------------------------
+
+// tasks: informational tasks, sheet-linked (015), sync freshness (016/017),
+// per-task gap threshold (029), column map + archive flag (048),
+// CSV hash short-circuit (070). created_by is audit-only since 027.
+export const tasks = pgTable(
+  "tasks",
+  {
+    id: text("id").primaryKey(),
+    createdBy: text("created_by").notNull().default("user-admin"),
+    title: text("title").notNull(),
+    description: text("description"),
+    priority: text("priority").notNull().default("medium"),
+    status: text("status").notNull().default("queued"),
+    dueDate: date("due_date", { mode: "string" }),
+    completedAt: timestamp("completed_at", { withTimezone: true, mode: "string" }),
+    sheetUrl: text("sheet_url"),
+    lastSyncedAt: timestamp("last_synced_at", { withTimezone: true, mode: "string" }),
+    lastSyncError: text("last_sync_error"),
+    gapThresholdSeconds: integer("gap_threshold_seconds").notNull().default(120),
+    archivedAt: timestamp("archived_at", { withTimezone: true, mode: "string" }),
+    sheetColumnMap: text("sheet_column_map"),
+    sheetCsvHash: text("sheet_csv_hash"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    check("tasks_priority_check", sql`priority IN ('low', 'medium', 'high')`),
+    check("tasks_status_check", sql`status IN ('queued', 'in-progress', 'done')`),
+    index("idx_tasks_due").on(t.dueDate),
+    index("idx_tasks_created_by").on(t.createdBy),
+    index("idx_tasks_completed").on(t.createdBy, t.completedAt),
+  ],
+);
+
+// task_sheet_members: member -> sheet username mapping per task (015).
+export const taskSheetMembers = pgTable(
+  "task_sheet_members",
+  {
+    taskId: text("task_id").notNull(),
+    memberId: text("member_id").notNull(),
+    sheetUser: text("sheet_user").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.taskId, t.memberId] })],
+);
+
+// task_daily_stats: accumulated per-day counts per (task, member, date,
+// result) (014/015) + elapsed metrics (018) + gap metrics (020) + gap
+// windows JSON for the PM dialog (040).
+export const taskDailyStats = pgTable(
+  "task_daily_stats",
+  {
+    taskId: text("task_id").notNull(),
+    memberId: text("member_id").notNull(),
+    date: date("date", { mode: "string" }).notNull(),
+    result: text("result").notNull(),
+    count: integer("count").notNull(),
+    avgElapsedSeconds: integer("avg_elapsed_seconds"),
+    minElapsedSeconds: integer("min_elapsed_seconds"),
+    maxElapsedSeconds: integer("max_elapsed_seconds"),
+    // Nullable in SQLite (ALTER TABLE ADD COLUMN ... DEFAULT 0 does not
+    // imply NOT NULL): keep the default but not the NOT NULL constraint.
+    rowsWithElapsed: integer("rows_with_elapsed").default(0),
+    totalGapSeconds: integer("total_gap_seconds").default(0),
+    maxGapSeconds: integer("max_gap_seconds").default(0),
+    gapCount: integer("gap_count").default(0),
+    coverageStart: text("coverage_start"),
+    coverageEnd: text("coverage_end"),
+    gapWindowsJson: text("gap_windows_json"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.taskId, t.memberId, t.date, t.result] }),
+    index("idx_task_stats_period").on(t.taskId, t.memberId, t.date),
+    index("idx_task_daily_stats_result_date").on(t.result, t.date),
+  ],
+);
+
+// task_sheet_rows: immutable per-row import log (019/030) + per-row
+// decisions (024) + origin product id for source-dedupe (057).
+//
+// DECISION (id): SQLite's `INTEGER PRIMARY KEY AUTOINCREMENT` becomes
+// `GENERATED ALWAYS AS IDENTITY`, so migrated ids are NOT the SQLite rowids.
+// Accepted as-is: no migration declares an FK on task_sheet_rows.id and no
+// app code persists or compares the value (the only reader is
+// scripts/remediate-dup-rows.ts, which uses MIN(id) purely as an intra-DB
+// tiebreaker). The identity that matters for correctness lives in
+// idx_sheet_rows_dedup / idx_sheet_rows_unique, not in the surrogate key.
+export const taskSheetRows = pgTable(
+  "task_sheet_rows",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    taskId: text("task_id").notNull(),
+    memberId: text("member_id").notNull(),
+    date: date("date", { mode: "string" }).notNull(),
+    result: text("result").notNull(),
+    timestampStart: text("timestamp_start"),
+    timestampEnd: text("timestamp_end"),
+    elapsedSeconds: integer("elapsed_seconds"),
+    sortOrder: integer("sort_order").notNull(),
+    detailJson: text("detail_json"),
+    offeringAttValorDecision: text("offering_att_valor_decision"),
+    rivalAttValorDecision: text("rival_att_valor_decision"),
+    productId: text("product_id"),
+  },
+  (t) => [
+    uniqueIndex("idx_sheet_rows_dedup").on(t.taskId, t.memberId, t.date, t.sortOrder),
+    uniqueIndex("idx_sheet_rows_unique").on(t.taskId, t.memberId, t.date, t.result, t.sortOrder),
+    // Superset of 030's (task_id, date): 071's `CREATE INDEX IF NOT EXISTS
+    // ... (task_id, date, member_id, sort_order)` was a no-op wherever 030 had
+    // already run, but the Postgres push landed the 4-column version. The
+    // leading (task_id, date) still serves every seek from the recompute /
+    // overview queries, so nothing regresses; the extra trailing columns only
+    // add the ordered-by-member_id benefit.
+    index("idx_sheet_rows_task_date").on(t.taskId, t.date, t.memberId, t.sortOrder),
+    index("idx_sheet_rows_date_member").on(t.date, t.memberId),
+  ],
+);
+
+// task_day_first_rows: first timestamped row per (task, member, date),
+// upsert-only so day-start survives sheet deletions (026).
+export const taskDayFirstRows = pgTable(
+  "task_day_first_rows",
+  {
+    taskId: text("task_id").notNull(),
+    memberId: text("member_id").notNull(),
+    date: date("date", { mode: "string" }).notNull(),
+    timestampStart: text("timestamp_start").notNull(),
+    timestampEnd: text("timestamp_end").notNull(),
+    elapsedSeconds: integer("elapsed_seconds"),
+    result: text("result").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.taskId, t.memberId, t.date] }),
+    index("idx_task_day_first_rows_task_date").on(t.taskId, t.date),
+  ],
+);
+
+// task_sheet_derived: recalculable per-task render payload (072) — one row
+// per task, written by the sync writer, read by the detail view.
+export const taskSheetDerived = pgTable("task_sheet_derived", {
+  taskId: text("task_id").primaryKey(),
+  payload: text("payload").notNull(),
+  gapThresholdSeconds: integer("gap_threshold_seconds").notNull(),
+  computedAt: timestamp("computed_at", { withTimezone: true, mode: "string" }).notNull(),
+});
+
+// task_goals: sheet goals with member filter (021) and snapshot period (023).
+export const taskGoals = pgTable(
+  "task_goals",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    taskId: text("task_id").notNull(),
+    name: text("name").notNull(),
+    target: integer("target").notNull(),
+    type: text("type").notNull(),
+    status: text("status").notNull().default("active"),
+    // Nullable in SQLite (021: ADD COLUMN member_ids TEXT DEFAULT '[]').
+    memberIds: text("member_ids").default("[]"),
+    startDate: date("start_date", { mode: "string" }),
+    endDate: date("end_date", { mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    check("task_goals_target_check", sql`target > 0`),
+    check("task_goals_type_check", sql`type IN ('daily', 'weekly', 'monthly')`),
+    check("task_goals_status_check", sql`status IN ('active', 'archived')`),
+    index("idx_sheet_goals_user").on(t.userId),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Legacy tracking tables (kept: migrations still create them)
+// ---------------------------------------------------------------------------
+
+// task_progress: pre-tracking progress entries (001/002/011, unused by app).
+export const taskProgress = pgTable(
+  "task_progress",
+  {
+    id: text("id").primaryKey(),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    value: integer("value").notNull(),
+    progressDate: date("progress_date", { mode: "string" }).notNull(),
+    note: text("note"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }),
+    createdSequence: integer("created_sequence"),
+    userId: text("user_id"),
+  },
+  (t) => [
+    check("task_progress_value_check", sql`value >= 0 AND value <= 100`),
+    index("idx_progress_task_date").on(t.taskId, t.progressDate),
+    index("idx_progress_created_order").on(
+      t.taskId,
+      t.progressDate,
+      t.createdAt,
+      t.createdSequence,
+    ),
+  ],
+);
+
+// feedback: migrated into tracking_records by 005 (kept for history).
+export const feedback = pgTable(
+  "feedback",
+  {
+    id: text("id").primaryKey(),
+    memberId: text("member_id")
+      .notNull()
+      .references(() => members.id, { onDelete: "cascade" }),
+    rating: integer("rating").notNull(),
+    content: text("content").notNull(),
+    category: text("category").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    createdSequence: integer("created_sequence"),
+    userId: text("user_id"),
+  },
+  (t) => [
+    check("feedback_rating_check", sql`rating >= 1 AND rating <= 5`),
+    check("feedback_category_check", sql`category IN ('praise', 'coaching', 'concern')`),
+    index("idx_feedback_member_date").on(t.memberId, t.createdAt),
+    index("idx_feedback_created_order").on(t.memberId, t.createdAt, t.createdSequence),
+  ],
+);
+
+// snippets: reusable supervisor replies (001/002/003/011).
+export const snippets = pgTable(
+  "snippets",
+  {
+    id: text("id").primaryKey(),
+    title: text("title").notNull(),
+    description: text("description"),
+    content: text("content").notNull(),
+    usageCount: integer("usage_count").notNull().default(0),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    createdSequence: integer("created_sequence"),
+    lastUsedSequence: integer("last_used_sequence"),
+    userId: text("user_id"),
+  },
+  (t) => [
+    index("idx_snippets_title").on(t.title),
+    index("idx_snippets_created_order").on(t.createdAt, t.createdSequence),
+    index("idx_snippets_usage_order").on(t.lastUsedAt, t.lastUsedSequence),
+  ],
+);
+
+// check_ins: legacy member check-ins (001/011, kept).
+export const checkIns = pgTable(
+  "check_ins",
+  {
+    id: text("id").primaryKey(),
+    memberId: text("member_id")
+      .notNull()
+      .references(() => members.id, { onDelete: "cascade" }),
+    checkinDate: date("checkin_date", { mode: "string" }).notNull(),
+    semaphore: text("semaphore"),
+    note: text("note"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    userId: text("user_id"),
+  },
+  (t) => [
+    check("check_ins_semaphore_check", sql`semaphore IN ('green', 'yellow', 'red')`),
+    index("idx_checkins_member_date").on(t.memberId, t.checkinDate),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Tracking (follow-up records)
+// ---------------------------------------------------------------------------
+
+// tracking_records: core follow-up entries (005, rating nullable since 009,
+// status dropped in 010, tenant column since 011).
+export const trackingRecords = pgTable(
+  "tracking_records",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull().default("user-admin"),
+    memberId: text("member_id")
+      .notNull()
+      .references(() => members.id, { onDelete: "cascade" }),
+    rating: integer("rating"),
+    contentHtml: text("content_html").notNull(),
+    recordDate: date("record_date", { mode: "string" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    createdSequence: integer("created_sequence").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }),
+  },
+  (t) => [
+    check(
+      "tracking_records_rating_check",
+      sql`rating IS NULL OR (rating >= 1 AND rating <= 5)`,
+    ),
+    index("idx_tracking_member_order").on(t.memberId, t.recordDate, t.createdAt, t.createdSequence),
+    index("idx_tracking_record_date").on(t.recordDate),
+    index("idx_tracking_user").on(t.userId),
+  ],
+);
+
+// tracking_tasks: tasks linked to a record (005/011).
+export const trackingTasks = pgTable(
+  "tracking_tasks",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull().default("user-admin"),
+    recordId: text("record_id")
+      .notNull()
+      .references(() => trackingRecords.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    description: text("description"),
+    progress: integer("progress").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    check("tracking_tasks_progress_check", sql`progress >= 0 AND progress <= 100`),
+    index("idx_tracking_tasks_record").on(t.recordId),
+    index("idx_tracking_tasks_user").on(t.userId),
+  ],
+);
+
+// tracking_evaluations: per-area snapshots, at most one row per
+// (record, area) (008/011).
+export const trackingEvaluations = pgTable(
+  "tracking_evaluations",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull().default("user-admin"),
+    recordId: text("record_id")
+      .notNull()
+      .references(() => trackingRecords.id, { onDelete: "cascade" }),
+    areaId: text("area_id").notNull(),
+    score: integer("score").notNull(),
+    maxScore: integer("max_score").notNull().default(5),
+    weight: integer("weight").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    check(
+      "tracking_evaluations_area_check",
+      sql`area_id IN ('compliance', 'quality', 'communication', 'proactivity', 'teamwork', 'attitude')`,
+    ),
+    check("tracking_evaluations_score_check", sql`score >= 1 AND score <= 5`),
+    check("tracking_evaluations_max_score_check", sql`max_score >= 1`),
+    check("tracking_evaluations_weight_check", sql`weight >= 1`),
+    unique("tracking_evaluations_record_area_unique").on(t.recordId, t.areaId),
+    index("idx_tracking_evaluations_record").on(t.recordId),
+    index("idx_tracking_evals_user").on(t.userId),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Attendance & time off
+// ---------------------------------------------------------------------------
+
+// attendance: one row per (member, day); marked_at is wall-clock "HH:MM"
+// text (007), never a real timestamp.
+export const attendance = pgTable(
+  "attendance",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull().default("user-admin"),
+    memberId: text("member_id")
+      .notNull()
+      .references(() => members.id, { onDelete: "cascade" }),
+    date: date("date", { mode: "string" }).notNull(),
+    markedAt: text("marked_at"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    unique("attendance_member_date_unique").on(t.memberId, t.date),
+    index("idx_attendance_date").on(t.date),
+    index("idx_attendance_user").on(t.userId),
+  ],
+);
+
+// time_off: direct supervisor load (001/011) — coexists with the
+// vacation_requests approval flow, never mixed.
+export const timeOff = pgTable(
+  "time_off",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull().default("user-admin"),
+    memberId: text("member_id")
+      .notNull()
+      .references(() => members.id, { onDelete: "cascade" }),
+    startDate: date("start_date", { mode: "string" }).notNull(),
+    endDate: date("end_date", { mode: "string" }).notNull(),
+    type: text("type").notNull(),
+    status: text("status").notNull().default("pending"),
+    note: text("note"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    check("time_off_type_check", sql`type IN ('vacation', 'license', 'sickness', 'holiday')`),
+    check("time_off_status_check", sql`status IN ('pending', 'approved', 'rejected')`),
+    check("time_off_range_check", sql`end_date >= start_date`),
+    index("idx_timeoff_member").on(t.memberId),
+    index("idx_timeoff_start").on(t.startDate),
+    index("idx_timeoff_user").on(t.userId),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Boards, notifications, groups
+// ---------------------------------------------------------------------------
+
+// boards: Excalidraw scenes per tenant (012).
+export const boards = pgTable(
+  "boards",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    name: text("name").notNull(),
+    sceneJson: text("scene_json").notNull().default("{}"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [index("idx_boards_user_updated").on(t.userId, t.updatedAt)],
+);
+
+// notifications: one row per recipient; exactly one of recipient_user_id /
+// recipient_role (033). Delivery is idempotent via unique_key.
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: text("id").primaryKey(),
+    recipientUserId: text("recipient_user_id").references(() => users.id),
+    recipientRole: text("recipient_role"),
+    type: text("type").notNull(),
+    severity: text("severity").notNull(),
+    metadata: text("metadata").notNull().default("{}"),
+    uniqueKey: text("unique_key").notNull().unique(),
+    readAt: timestamp("read_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    check("notifications_role_check", sql`recipient_role IN ('supervisor', 'pm')`),
+    check("notifications_severity_check", sql`severity IN ('info', 'warning', 'critical')`),
+    check(
+      "notifications_recipient_check",
+      sql`(recipient_user_id IS NULL) <> (recipient_role IS NULL)`,
+    ),
+    index("idx_notifications_user_created").on(t.recipientUserId, t.createdAt),
+    index("idx_notifications_role_created").on(t.recipientRole, t.createdAt),
+  ],
+);
+
+// notification_prefs: one row per user (038).
+export const notificationPrefs = pgTable("notification_prefs", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  prefsJson: text("prefs_json").notNull().default("{}"),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+});
+
+// task_groups + task_group_members: owner-scoped custom person groups (039).
+export const taskGroups = pgTable(
+  "task_groups",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    unique("task_groups_owner_name_unique").on(t.ownerUserId, t.name),
+    index("idx_task_groups_owner").on(t.ownerUserId),
+    // COLLATE NOCASE parity (task-groups.ts ORDER BY g.name NOCASE).
+    index("idx_task_groups_name_lower").on(sql`lower(${t.name})`),
+  ],
+);
+
+export const taskGroupMembers = pgTable(
+  "task_group_members",
+  {
+    id: text("id").primaryKey(),
+    groupId: text("group_id")
+      .notNull()
+      .references(() => taskGroups.id, { onDelete: "cascade" }),
+    personId: text("person_id")
+      .notNull()
+      .references(() => people.id),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    unique("task_group_members_group_person_unique").on(t.groupId, t.personId),
+    index("idx_task_group_members_group").on(t.groupId),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Holidays (validated slices 01/02)
+// ---------------------------------------------------------------------------
+
+// holidays: shared Argentine-holiday cache (041). DATE PK.
+//
+// DECISION (source CHECK): SQLite had no CHECK (041_holidays.sql); the
+// Postgres slice added `source IN ('api','override','fallback','manual')` as
+// intentional hardening. Every write path stays inside that domain:
+// fetchYear -> 'api', FALLBACK_DATASET -> 'fallback', OVERRIDES_2027 ->
+// 'override', PM upsert in lib/actions/holidays.ts -> 'manual'; and
+// Holiday["source"] is a literal union, so an out-of-domain value can only be
+// a bug. Keep the CHECK.
+export const holidays = pgTable(
+  "holidays",
+  {
+    date: date("date", { mode: "string" }).primaryKey(),
+    name: text("name").notNull(),
+    type: text("type").notNull().default("feriado"),
+    source: text("source").notNull().default("api"),
+  },
+  (t) => [
+    check("holidays_source_check", sql`source IN ('api', 'override', 'fallback', 'manual')`),
+  ],
+);
+
+// holidays_cache_meta: opaque string KV (e.g. last_fetch ART date).
+export const holidaysCacheMeta = pgTable("holidays_cache_meta", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+});
+
+// holiday_removals: PM-cancelled dates the daily sync must skip (046).
+export const holidayRemovals = pgTable("holiday_removals", {
+  date: date("date", { mode: "string" }).primaryKey(),
+  removedAt: date("removed_at", { mode: "string" }).notNull(),
+});
+
+// ---------------------------------------------------------------------------
+// Vacations (members + supervisors)
+// ---------------------------------------------------------------------------
+
+// vacation_requests: dual-approval flow (supervisor + PM), multi-block via
+// vacation_blocks (039/042). start/end_date stay as the envelope (min/max).
+export const vacationRequests = pgTable(
+  "vacation_requests",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    memberId: text("member_id")
+      .notNull()
+      .references(() => members.id, { onDelete: "cascade" }),
+    celula: text("celula").notNull(),
+    startDate: date("start_date", { mode: "string" }).notNull(),
+    endDate: date("end_date", { mode: "string" }).notNull(),
+    blocks: integer("blocks").notNull(),
+    statusSupervisor: text("status_supervisor").notNull().default("pending"),
+    statusPm: text("status_pm").notNull().default("pending"),
+    rejectionReason: text("rejection_reason"),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    check("vacation_requests_blocks_check", sql`blocks BETWEEN 1 AND 3`),
+    check(
+      "vacation_requests_status_supervisor_check",
+      sql`status_supervisor IN ('pending', 'approved', 'rejected')`,
+    ),
+    check(
+      "vacation_requests_status_pm_check",
+      sql`status_pm IN ('pending', 'approved', 'rejected')`,
+    ),
+    check("vacation_requests_range_check", sql`end_date >= start_date`),
+  ],
+);
+
+// vacation_blocks: normalized 7-day blocks (042); excl_end (043/044) is the
+// last day that actually blocks the cell (excludes holiday-shifted days).
+export const vacationBlocks = pgTable(
+  "vacation_blocks",
+  {
+    requestId: text("request_id")
+      .notNull()
+      .references(() => vacationRequests.id, { onDelete: "cascade" }),
+    startDate: date("start_date", { mode: "string" }).notNull(),
+    endDate: date("end_date", { mode: "string" }).notNull(),
+    exclEnd: date("excl_end", { mode: "string" }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.requestId, t.startDate] }),
+    check("vacation_blocks_range_check", sql`end_date >= start_date`),
+    index("idx_vacation_blocks_dates").on(t.startDate, t.endDate),
+    index("idx_vacation_blocks_request").on(t.requestId),
+  ],
+);
+
+// vacation_user_config: seniority + max blocks per member (040).
+export const vacationUserConfig = pgTable(
+  "vacation_user_config",
+  {
+    memberId: text("member_id")
+      .primaryKey()
+      .references(() => members.id, { onDelete: "cascade" }),
+    seniorityYears: integer("seniority_years").notNull().default(0),
+    maxBlocks: integer("max_blocks").notNull().default(2),
+    updatedBy: text("updated_by").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [check("vacation_user_config_max_blocks_check", sql`max_blocks BETWEEN 2 AND 3`)],
+);
+
+// vacation_supervisor_requests: supervisor self-service, PM-only approval,
+// no rejection state — pending | approved | cancelled (047).
+export const vacationSupervisorRequests = pgTable(
+  "vacation_supervisor_requests",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    celula: text("celula").notNull(),
+    status: text("status").notNull().default("pending"),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    check(
+      "vacation_supervisor_requests_status_check",
+      sql`status IN ('pending', 'approved', 'cancelled')`,
+    ),
+    index("idx_vac_sup_req_celula").on(t.celula, t.status),
+  ],
+);
+
+export const vacationSupervisorBlocks = pgTable(
+  "vacation_supervisor_blocks",
+  {
+    requestId: text("request_id")
+      .notNull()
+      .references(() => vacationSupervisorRequests.id, { onDelete: "cascade" }),
+    startDate: date("start_date", { mode: "string" }).notNull(),
+    endDate: date("end_date", { mode: "string" }).notNull(),
+    exclEnd: date("excl_end", { mode: "string" }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.requestId, t.startDate] }),
+    check("vacation_supervisor_blocks_range_check", sql`end_date >= start_date`),
+  ],
+);
+
+export const vacationSupervisorConfig = pgTable(
+  "vacation_supervisor_config",
+  {
+    userId: text("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    maxBlocks: integer("max_blocks").notNull().default(2),
+    updatedBy: text("updated_by").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [check("vacation_supervisor_config_max_blocks_check", sql`max_blocks BETWEEN 2 AND 3`)],
+);
+
+// ---------------------------------------------------------------------------
+// Seguimiento (initiative deliveries + manual RPC links)
+// ---------------------------------------------------------------------------
+
+// initiatives: catalog, one row per RPC schema_id (049, first-wins).
+export const initiatives = pgTable("initiatives", {
+  schemaId: text("schema_id").primaryKey(),
+  name: text("name").notNull(),
+  teamOwner: text("team_owner"),
+  bu: text("bu"),
+  track: text("track"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+}, (t) => [
+  // COLLATE NOCASE parity (initiatives.ts ORDER BY name NOCASE).
+  index("idx_initiatives_name_lower").on(sql`lower(${t.name})`),
+]);
+
+// initiative_deliveries: local mirror of the RPC feed. event_id is unique
+// PER initiative, so the PK is composite (schema_id, event_id) (052).
+// duration_seconds arrives as a numeric string and is stored parsed (REAL).
+export const initiativeDeliveries = pgTable(
+  "initiative_deliveries",
+  {
+    // Monotonic surrogate key: Postgres has no rowid, so this identity column
+    // is the O(1) "any new row" marker for the live SyncWatcher version
+    // (MAX(rowid) in SQLite). Inserts bump it, in-place updates do not, and a
+    // delete+insert in the same tick still advances it (COUNT(*) would stay
+    // quiet on equal cardinality). Deliberately NOT xmin: xmin changes on
+    // updates, which would make the version move on updates — a behavior the
+    // original explicitly does not have.
+    seq: bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity(),
+    eventId: integer("event_id").notNull(),
+    schemaId: text("schema_id")
+      .notNull()
+      .references(() => initiatives.schemaId),
+    taskId: text("task_id").notNull(),
+    rpcUserId: text("rpc_user_id"),
+    rpcUsername: text("rpc_username").notNull(),
+    rpcFullName: text("rpc_full_name"),
+    taskType: text("task_type"),
+    submittedAt: timestamp("submitted_at", { withTimezone: true, mode: "string" }).notNull(),
+    artDate: date("art_date", { mode: "string" }).notNull(),
+    durationSeconds: doublePrecision("duration_seconds").notNull(),
+    attemptNumber: integer("attempt_number").notNull().default(1),
+    teamOwner: text("team_owner"),
+    bu: text("bu"),
+    track: text("track"),
+    activity: text("activity"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.schemaId, t.eventId] }),
+    index("idx_initiative_deliveries_schema_date").on(t.schemaId, t.artDate),
+    index("idx_initiative_deliveries_user_date").on(t.rpcUsername, t.artDate),
+    index("idx_initiative_deliveries_art_date").on(t.artDate, t.schemaId),
+    index("idx_initiative_deliveries_submitted_at").on(t.submittedAt),
+    // Backs MAX(seq) as an O(1) index-only max, mirroring MAX(rowid).
+    index("idx_initiative_deliveries_seq").on(t.seq),
+  ],
+);
+
+// rpc_person_links: manual RPC username -> person mapping (053), consulted
+// before the automatic matcher. Never touches people.google_email.
+export const rpcPersonLinks = pgTable(
+  "rpc_person_links",
+  {
+    rpcUsername: text("rpc_username").primaryKey(),
+    personId: text("person_id")
+      .notNull()
+      .references(() => people.id),
+    createdBy: text("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [index("idx_rpc_person_links_person").on(t.personId)],
+);
+
+// slack_assign_greeted: daily greeting state per (person, ART date) (054).
+export const slackAssignGreeted = pgTable(
+  "slack_assign_greeted",
+  {
+    personId: text("person_id")
+      .notNull()
+      .references(() => people.id),
+    date: date("date", { mode: "string" }).notNull(),
+    followups: integer("followups").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.personId, t.date] })],
+);
+
+// ---------------------------------------------------------------------------
+// PeopleForce mirror (read-only, person-scoped)
+// ---------------------------------------------------------------------------
+
+// peopleforce_leaves: official leaves only (058) + detail columns (059).
+export const peopleforceLeaves = pgTable(
+  "peopleforce_leaves",
+  {
+    id: text("id").primaryKey(),
+    personId: text("person_id")
+      .notNull()
+      .references(() => people.id, { onDelete: "cascade" }),
+    memberId: text("member_id").notNull(),
+    leaveType: text("leave_type").notNull(),
+    startsOn: date("starts_on", { mode: "string" }).notNull(),
+    endsOn: date("ends_on", { mode: "string" }).notNull(),
+    halfDay: text("half_day"),
+    official: integer("official").notNull().default(1),
+    employeeEmail: text("employee_email").notNull(),
+    employeeName: text("employee_name"),
+    comment: text("comment"),
+    approvalsJson: text("approvals_json").notNull().default("[]"),
+    attachmentsJson: text("attachments_json").notNull().default("[]"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    check(
+      "peopleforce_leaves_half_day_check",
+      sql`half_day IN ('morning', 'afternoon') OR half_day IS NULL`,
+    ),
+    check("peopleforce_leaves_official_check", sql`official IN (0, 1)`),
+    check("peopleforce_leaves_range_check", sql`ends_on >= starts_on`),
+    index("idx_pf_leaves_person_range").on(t.personId, t.startsOn, t.endsOn),
+  ],
+);
+
+// peopleforce_sync_meta: day-marker KV for the PF sync.
+export const peopleforceSyncMeta = pgTable("peopleforce_sync_meta", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+});
+
+// peopleforce_unmatched: PF employees with no person/member match (058).
+export const peopleforceUnmatched = pgTable("peopleforce_unmatched", {
+  id: text("id").primaryKey(),
+  employeeName: text("employee_name").notNull(),
+  email: text("email").notNull(),
+  leaveType: text("leave_type").notNull(),
+  startsOn: date("starts_on", { mode: "string" }).notNull(),
+  endsOn: date("ends_on", { mode: "string" }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+});
+
+// ---------------------------------------------------------------------------
+// Weekend guardias
+// ---------------------------------------------------------------------------
+
+// weekend_polls: availability polls detected per channel (058).
+export const weekendPolls = pgTable(
+  "weekend_polls",
+  {
+    id: text("id").primaryKey(),
+    channelId: text("channel_id").notNull(),
+    messageTs: text("message_ts").notNull(),
+    saturdayDate: date("saturday_date", { mode: "string" }),
+    sundayDate: date("sunday_date", { mode: "string" }),
+    rawText: text("raw_text").notNull(),
+    scannedAt: timestamp("scanned_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    unique("weekend_polls_channel_ts_unique").on(t.channelId, t.messageTs),
+    index("idx_weekend_polls_channel").on(t.channelId),
+  ],
+);
+
+// weekend_poll_reactions: categorized reactions per (poll, slack user) (058).
+export const weekendPollReactions = pgTable(
+  "weekend_poll_reactions",
+  {
+    id: text("id").primaryKey(),
+    pollId: text("poll_id")
+      .notNull()
+      .references(() => weekendPolls.id),
+    slackUserId: text("slack_user_id").notNull(),
+    personId: text("person_id").references(() => people.id),
+    dayChoice: text("day_choice").notNull(),
+    conflict: integer("conflict").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    check(
+      "weekend_poll_reactions_day_choice_check",
+      sql`day_choice IN ('both', 'saturday', 'sunday', 'none', 'conflict')`,
+    ),
+    unique("weekend_poll_reactions_poll_user_unique").on(t.pollId, t.slackUserId),
+    index("idx_weekend_poll_reactions_person").on(t.personId),
+  ],
+);
+
+// weekend_assignments: REAL weekend work, source of "worked last weekend"
+// (058) + on-duty supervisor flag (060).
+export const weekendAssignments = pgTable(
+  "weekend_assignments",
+  {
+    id: text("id").primaryKey(),
+    date: date("date", { mode: "string" }).notNull(),
+    personId: text("person_id")
+      .notNull()
+      .references(() => people.id),
+    createdBy: text("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    isOnDuty: integer("is_on_duty").notNull().default(0),
+  },
+  (t) => [
+    unique("weekend_assignments_date_person_unique").on(t.date, t.personId),
+    index("idx_weekend_assignments_date").on(t.date),
+    index("idx_weekend_assignments_person").on(t.personId),
+  ],
+);
+
+// weekend_quotas: dynamic slots per date (058).
+export const weekendQuotas = pgTable("weekend_quotas", {
+  date: date("date", { mode: "string" }).primaryKey(),
+  slots: integer("slots").notNull(),
+});
+
+// weekend_channels: cell -> Slack poll channel map (058).
+export const weekendChannels = pgTable("weekend_channels", {
+  celula: text("celula").primaryKey(),
+  channelId: text("channel_id").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+});
+
+// slack_person_links: manual slack_user_id -> person fallback (058).
+export const slackPersonLinks = pgTable(
+  "slack_person_links",
+  {
+    slackUserId: text("slack_user_id").primaryKey(),
+    personId: text("person_id")
+      .notNull()
+      .references(() => people.id),
+    createdBy: text("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [index("idx_slack_person_links_person").on(t.personId)],
+);
+
+// weekend_manual_candidates: manual board candidates per (cell, person) (059).
+export const weekendManualCandidates = pgTable(
+  "weekend_manual_candidates",
+  {
+    id: text("id").primaryKey(),
+    celula: text("celula").notNull(),
+    personId: text("person_id")
+      .notNull()
+      .references(() => people.id),
+    dayChoice: text("day_choice").notNull(),
+    createdBy: text("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    check(
+      "weekend_manual_candidates_day_choice_check",
+      sql`day_choice IN ('both', 'saturday', 'sunday', 'none')`,
+    ),
+    unique("weekend_manual_candidates_celula_person_unique").on(t.celula, t.personId),
+    index("idx_weekend_manual_candidates_celula").on(t.celula),
+  ],
+);
+
+// weekend_drafts: persisted per-weekend draft board (061).
+export const weekendDrafts = pgTable(
+  "weekend_drafts",
+  {
+    weekendKey: text("weekend_key").primaryKey(),
+    saturdayDate: date("saturday_date", { mode: "string" }).notNull(),
+    sundayDate: date("sunday_date", { mode: "string" }).notNull(),
+    payload: text("payload").notNull(),
+    updatedBy: text("updated_by"),
+    updatedByName: text("updated_by_name"),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+    version: integer("version").notNull().default(0),
+  },
+  (t) => [index("idx_weekend_drafts_dates").on(t.saturdayDate, t.sundayDate)],
+);
+
+// weekend_sync_requests: sync queue for the VPS worker (062).
+export const weekendSyncRequests = pgTable(
+  "weekend_sync_requests",
+  {
+    id: text("id").primaryKey(),
+    kind: text("kind").notNull(),
+    status: text("status").notNull().default("pending"),
+    payload: text("payload").notNull().default("{}"),
+    requestedBy: text("requested_by"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true, mode: "string" }),
+    finishedAt: timestamp("finished_at", { withTimezone: true, mode: "string" }),
+    result: text("result"),
+  },
+  (t) => [
+    check("weekend_sync_requests_kind_check", sql`kind IN ('scan', 'post')`),
+    check(
+      "weekend_sync_requests_status_check",
+      sql`status IN ('pending', 'running', 'done', 'error')`,
+    ),
+    index("idx_weekend_sync_requests_status").on(t.status, t.createdAt),
+  ],
+);
+
+// weekend_board_state: server-authoritative board (067) + weekly lifecycle
+// markers (068).
+export const weekendBoardState = pgTable("weekend_board_state", {
+  id: text("id").primaryKey(),
+  payload: text("payload").notNull(),
+  revision: integer("revision").notNull().default(0),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+  weekendKey: text("weekend_key"),
+  cleanedWeekendKey: text("cleaned_weekend_key"),
+});
+
+// ---------------------------------------------------------------------------
+// Daily guardia, meetings, gap justifications
+// ---------------------------------------------------------------------------
+
+// daily_guardia_fun_facts + daily_guardia_posts: supervisor daily brief,
+// deterministic rotation anchored 2026-09-10 (063/064).
+export const dailyGuardiaFunFacts = pgTable(
+  "daily_guardia_fun_facts",
+  {
+    id: text("id").primaryKey(),
+    factText: text("fact_text").notNull(),
+    factHash: text("fact_hash").notNull().unique(),
+    lang: text("lang").notNull().default("es"),
+    source: text("source"),
+    firstSeenAt: timestamp("first_seen_at", { withTimezone: true, mode: "string" }).notNull(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true, mode: "string" }),
+    useCount: integer("use_count").notNull().default(0),
+  },
+  (t) => [index("idx_daily_guardia_fun_facts_last_used").on(t.lastUsedAt)],
+);
+
+export const dailyGuardiaPosts = pgTable(
+  "daily_guardia_posts",
+  {
+    calendarDate: date("calendar_date", { mode: "string" }).primaryKey(),
+    businessDayIndex: integer("business_day_index").notNull(),
+    supersGroupKey: text("supers_group_key").notNull(),
+    supersLabel: text("supers_label").notNull(),
+    ignawebGroupKey: text("ignaweb_group_key").notNull(),
+    ignawebLabel: text("ignaweb_label").notNull(),
+    funFactId: text("fun_fact_id"),
+    slackChannelId: text("slack_channel_id").notNull(),
+    slackTs: text("slack_ts"),
+    status: text("status").notNull().default("pending"),
+    error: text("error"),
+    renderedText: text("rendered_text"),
+    requestedBy: text("requested_by").notNull().default("worker"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    postedAt: timestamp("posted_at", { withTimezone: true, mode: "string" }),
+    funFactAttempted: integer("fun_fact_attempted").notNull().default(0),
+  },
+  (t) => [
+    check(
+      "daily_guardia_posts_status_check",
+      sql`status IN ('pending', 'posted', 'skipped', 'error')`,
+    ),
+    index("idx_daily_guardia_posts_status").on(t.status),
+  ],
+);
+
+// person_meetings: Google Calendar events, read-only mirror (037).
+export const personMeetings = pgTable(
+  "person_meetings",
+  {
+    id: text("id").primaryKey(),
+    personId: text("person_id")
+      .notNull()
+      .references(() => people.id, { onDelete: "cascade" }),
+    googleEventId: text("google_event_id").notNull(),
+    title: text("title"),
+    start: timestamp("start", { withTimezone: true, mode: "string" }).notNull(),
+    end: timestamp("end", { withTimezone: true, mode: "string" }).notNull(),
+    dateArt: date("date_art", { mode: "string" }).notNull(),
+    status: text("status").notNull().default("confirmed"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    unique("person_meetings_person_event_unique").on(t.personId, t.googleEventId),
+    index("idx_person_meetings_person_date").on(t.personId, t.dateArt),
+  ],
+);
+
+// gap_justifications: immutable motive + optional link over a gap window
+// (065); Supabase rows anchor to person_id with member_id "" (066).
+export const gapJustifications = pgTable(
+  "gap_justifications",
+  {
+    id: text("id").primaryKey(),
+    taskId: text("task_id").notNull(),
+    memberId: text("member_id").notNull(),
+    personId: text("person_id"),
+    gapDate: date("gap_date", { mode: "string" }).notNull(),
+    windowFrom: text("window_from").notNull(),
+    windowTo: text("window_to").notNull(),
+    minutes: integer("minutes").notNull(),
+    motive: text("motive").notNull(),
+    link: text("link"),
+    authorUserId: text("author_user_id").notNull(),
+    status: text("status").notNull().default("active"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    voidedAt: timestamp("voided_at", { withTimezone: true, mode: "string" }),
+  },
+  (t) => [
+    check("gap_justifications_status_check", sql`status IN ('active', 'voided')`),
+    index("idx_gap_justifications_lookup").on(t.taskId, t.memberId, t.gapDate),
+    index("idx_gap_justifications_person_lookup").on(t.taskId, t.personId, t.gapDate),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Daily tasks (bank + assignments + open events + login logs)
+// ---------------------------------------------------------------------------
+
+// task_bank: reusable task catalog, shared or private scope (028/034).
+export const taskBank = pgTable(
+  "task_bank",
+  {
+    id: text("id").primaryKey(),
+    title: text("title").notNull(),
+    link: text("link").notNull(),
+    description: text("description"),
+    scope: text("scope").notNull(),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+    position: integer("position").notNull().default(0),
+  },
+  (t) => [
+    check("task_bank_scope_check", sql`scope IN ('shared', 'private')`),
+    index("idx_task_bank_position").on(t.position),
+    // COLLATE NOCASE parity (task-assignments.ts ORDER BY b.title NOCASE).
+    index("idx_task_bank_title_lower").on(sql`lower(${t.title})`),
+  ],
+);
+
+// task_assignments: per-person per-day assignments with frozen link (028)
+// and explicit order (035).
+export const taskAssignments = pgTable(
+  "task_assignments",
+  {
+    id: text("id").primaryKey(),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => taskBank.id),
+    personId: text("person_id")
+      .notNull()
+      .references(() => people.id),
+    assignDate: date("assign_date", { mode: "string" }).notNull(),
+    assignedBy: text("assigned_by")
+      .notNull()
+      .references(() => users.id),
+    linkSnapshot: text("link_snapshot").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    position: integer("position").notNull().default(0),
+  },
+  (t) => [
+    unique("task_assignments_task_person_date_unique").on(t.taskId, t.personId, t.assignDate),
+    index("idx_assign_date").on(t.assignDate),
+    index("idx_assign_person_date").on(t.personId, t.assignDate),
+    index("idx_task_assignments_person_date_position").on(t.personId, t.assignDate, t.position),
+  ],
+);
+
+// task_open_events: passive open tracking (028).
+export const taskOpenEvents = pgTable(
+  "task_open_events",
+  {
+    id: text("id").primaryKey(),
+    assignmentId: text("assignment_id")
+      .notNull()
+      .references(() => taskAssignments.id),
+    openedAt: timestamp("opened_at", { withTimezone: true, mode: "string" }).notNull(),
+    ip: text("ip"),
+    userAgent: text("user_agent"),
+  },
+  (t) => [index("idx_open_assignment").on(t.assignmentId, t.openedAt)],
+);
+
+// login_logs: person login attempts; matched=0 is an unmatched alert (028).
+export const loginLogs = pgTable(
+  "login_logs",
+  {
+    id: text("id").primaryKey(),
+    personId: text("person_id").references(() => people.id),
+    email: text("email").notNull(),
+    loggedInAt: timestamp("logged_in_at", { withTimezone: true, mode: "string" }).notNull(),
+    ip: text("ip"),
+    location: text("location"),
+    userAgent: text("user_agent"),
+    matched: integer("matched").notNull(),
+  },
+  (t) => [
+    index("idx_login_person").on(t.personId, t.loggedInAt),
+    index("idx_login_logs_matched_at").on(t.matched, t.loggedInAt),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Runner bookkeeping (mirrors the libsql migration runner)
+// ---------------------------------------------------------------------------
+
+// schema_migrations: applied .sql files (lib/db/migrate.ts).
+export const schemaMigrations = pgTable("schema_migrations", {
+  version: text("version").primaryKey(),
+  appliedAt: timestamp("applied_at", { withTimezone: true, mode: "string" }).notNull(),
+});
+
+// seed_runs: idempotency log for app seeds (025).
+export const seedRuns = pgTable("seed_runs", {
+  name: text("name").primaryKey(),
+  appliedAt: timestamp("applied_at", { withTimezone: true, mode: "string" }).notNull(),
+});
+
+// Re-exported for exhaustive checks: drizzle-kit push must create all of these.
+export const TABLE_NAMES = [
+  "users",
+  "people",
+  "members",
+  "tasks",
+  "task_sheet_members",
+  "task_daily_stats",
+  "task_sheet_rows",
+  "task_day_first_rows",
+  "task_sheet_derived",
+  "task_goals",
+  "task_progress",
+  "feedback",
+  "snippets",
+  "check_ins",
+  "tracking_records",
+  "tracking_tasks",
+  "tracking_evaluations",
+  "attendance",
+  "time_off",
+  "boards",
+  "notifications",
+  "notification_prefs",
+  "task_groups",
+  "task_group_members",
+  "holidays",
+  "holidays_cache_meta",
+  "holiday_removals",
+  "vacation_requests",
+  "vacation_blocks",
+  "vacation_user_config",
+  "vacation_supervisor_requests",
+  "vacation_supervisor_blocks",
+  "vacation_supervisor_config",
+  "initiatives",
+  "initiative_deliveries",
+  "rpc_person_links",
+  "slack_assign_greeted",
+  "peopleforce_leaves",
+  "peopleforce_sync_meta",
+  "peopleforce_unmatched",
+  "weekend_polls",
+  "weekend_poll_reactions",
+  "weekend_assignments",
+  "weekend_quotas",
+  "weekend_channels",
+  "slack_person_links",
+  "weekend_manual_candidates",
+  "weekend_drafts",
+  "weekend_sync_requests",
+  "weekend_board_state",
+  "daily_guardia_fun_facts",
+  "daily_guardia_posts",
+  "person_meetings",
+  "gap_justifications",
+  "task_bank",
+  "task_assignments",
+  "task_open_events",
+  "login_logs",
+  "schema_migrations",
+  "seed_runs",
+] as const;

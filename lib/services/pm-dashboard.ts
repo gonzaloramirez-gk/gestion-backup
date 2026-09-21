@@ -23,6 +23,7 @@ import { LATE_LOGIN_THRESHOLD } from "@/lib/services/notifications"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { celulaByPersonIndex } from "@/lib/services/daily-tasks"
 import { listOfficialOnDate } from "@/lib/db/repos/peopleforce"
+import { listSanctionsCovering } from "@/lib/db/repos/timeoff"
 import { addDays, eachDateInRange, toArgHour, toArgTime, utcMinutesOfDay } from "@/lib/domain/date"
 import { LOCATION_HISTORY_WINDOW, isLocationChange, previousLocations } from "@/lib/domain/location"
 import { buildNetGaps, isIdleSpan, msToArtDaySeconds, normalizeInitiativeName, toInterval } from "@/lib/domain/seguimiento"
@@ -159,7 +160,7 @@ export type PmDashboardData = {
     gaps: GapRow[]
   }
   /** Personas del roster (matched) que NO ingresaron sesión en la fecha `hasta`. */
-  ausentes: { personId: string; personName: string; celula: string | null; onLeave: boolean; picture: string | null }[]
+  ausentes: { personId: string; personName: string; celula: string | null; onLeave: boolean; onSanction: boolean; picture: string | null }[]
   ingresos: {
     daily: { date: string; onTime: number; late: number }[]
     /** Por célula; null = bucket "Sin célula" (solo matcheados sin member). */
@@ -633,12 +634,28 @@ export async function getPmDashboard(
     const leaves = await listOfficialOnDate(ausentesBase.map(([personId]) => personId), hasta)
     for (const leave of leaves) onLeaveSet.add(leave.personId)
   }
+  // Sanción vigente en `hasta`: se queda LISTADA (nunca se filtra) y se marca
+  // onSanction para el badge — batched single JOIN read, sin N+1. El JOIN de
+  // listSanctionsCovering devuelve memberId, así que se mapea a personId con
+  // el roster ya cargado (memberToPerson).
+  const sanctionedSet = new Set<string>()
+  if (ausentesBase.length > 0) {
+    const sanctions = await listSanctionsCovering(
+      ausentesBase.map(([personId]) => personId),
+      hasta,
+    )
+    for (const sanction of sanctions) {
+      const personId = memberToPerson.get(sanction.memberId)
+      if (personId) sanctionedSet.add(personId)
+    }
+  }
   const ausentes = ausentesBase
     .map(([personId, info]) => ({
       personId,
       personName: info.personName,
       celula: info.celula,
       onLeave: onLeaveSet.has(personId),
+      onSanction: sanctionedSet.has(personId),
       picture: info.picture,
     }))
     .sort((a, b) => a.personName.localeCompare(b.personName, "es"))

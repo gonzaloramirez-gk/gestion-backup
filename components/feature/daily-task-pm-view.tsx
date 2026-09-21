@@ -184,6 +184,15 @@ export function DailyTaskPmView({
                           Licencia
                         </Badge>
                       ) : null}
+                      {summary.sanctionedByPerson[personId] ? (
+                        <Badge
+                          variant="outline"
+                          className="shrink-0 border-transparent bg-timeoff-sanction/10 text-timeoff-sanction"
+                          title="Sanción vigente en la fecha"
+                        >
+                          Sanción
+                        </Badge>
+                      ) : null}
                       <span className="block text-xs text-muted-foreground">
                         {rows.length} tarea{rows.length === 1 ? "" : "s"}
                       </span>

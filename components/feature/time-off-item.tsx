@@ -38,6 +38,10 @@ const TYPE_META: Record<TimeOffType, { label: string; className: string }> = {
     label: "Feriado",
     className: "bg-timeoff-holiday/10 text-timeoff-holiday",
   },
+  sanction: {
+    label: "Sanción",
+    className: "bg-timeoff-sanction/10 text-timeoff-sanction",
+  },
 }
 
 function formatRange(start: string, end: string): string {

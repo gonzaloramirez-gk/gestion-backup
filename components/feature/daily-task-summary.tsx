@@ -173,6 +173,15 @@ export function DailyTaskSummary({
                     Licencia
                   </Badge>
                 ) : null}
+                {summary.sanctionedByPerson[personId] ? (
+                  <Badge
+                    variant="outline"
+                    className="shrink-0 border-transparent bg-timeoff-sanction/10 text-timeoff-sanction"
+                    title="Sanción vigente en la fecha"
+                  >
+                    Sanción
+                  </Badge>
+                ) : null}
               </p>
               <ul className="space-y-2">
                 {rows.map((row) => {

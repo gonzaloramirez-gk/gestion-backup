@@ -2,14 +2,19 @@
 
 import { revalidatePath } from "next/cache"
 
-import type { TimeOff } from "@/lib/domain"
+import type { TimeOff, TimeOffStatus, TimeOffType } from "@/lib/domain"
 import { createTimeOff, deleteTimeOff, approveTimeOff, rejectTimeOff } from "@/lib/services/timeoff"
 import { runActionResult, type ActionResult } from "@/lib/actions/result"
 import { getCurrentUserId } from "@/lib/auth"
 
-type CreateInput = { memberId: string; startDate: string; endDate: string; type: "vacation" | "license" | "sickness" | "holiday"; note?: string }
+type CreateInput = { memberId: string; startDate: string; endDate: string; type: TimeOffType; note?: string; status?: TimeOffStatus }
 
-function revalidate(): void { revalidatePath("/calendar"); revalidatePath("/"); revalidatePath("/members") }
+function revalidate(): void {
+  revalidatePath("/calendar")
+  revalidatePath("/guardias")
+  revalidatePath("/")
+  revalidatePath("/members")
+}
 
 export async function requestTimeOffAction(input: CreateInput): Promise<ActionResult<TimeOff>> {
   const userId = await getCurrentUserId()

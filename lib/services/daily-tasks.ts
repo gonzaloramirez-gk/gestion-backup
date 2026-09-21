@@ -23,11 +23,13 @@ import { assignMany, listByDate, listForPersonOnDate, movePersonAssignment, unas
 import { recordOpen, summaryForDate } from "@/lib/db/repos/task-open-events"
 import { queryOne } from "@/lib/db/query"
 import type { TaskAssignmentRow } from "@/lib/db/schema"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { listMembersByPersonIds, listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { listSanctionsCovering } from "@/lib/db/repos/timeoff"
 import { resolveGroupPersonIds } from "@/lib/services/task-groups"
 import { notifyAssignedTasks } from "@/lib/services/slack-notifications"
 import { listOfficialOnDate } from "@/lib/db/repos/peopleforce"
 import { assertNoneOnOfficialLeave, ensurePeopleForceCached } from "@/lib/services/peopleforce"
+import { assertNoneSanctioned } from "@/lib/services/timeoff"
 import { todayISO, toArgDate } from "@/lib/domain/date"
 import { isShortLeaveType } from "@/lib/domain/timeoff"
 import { isISODate } from "@/lib/domain/date"
@@ -133,6 +135,9 @@ export async function assignTasks(
   // nombres + fecha. Fail-open sin key. Filas pre-existentes nunca se tocan.
   await ensurePeopleForceCached()
   await assertNoneOnOfficialLeave(uniquePersonIds, input.assignDate)
+  // Manual sanctions: same all-or-nothing contract — a sanctioned person on
+  // assignDate fails the whole call with names + date, before any insert.
+  await assertNoneSanctioned(uniquePersonIds, input.assignDate)
 
   // Validar TODAS las tareas primero: si una no es visible, no se asigna
   // ninguna (evita asignaciones parciales por una tarea inválida).
@@ -294,6 +299,12 @@ export type DaySummary = {
    * (REQ-7). Solo personas con asignaciones en la fecha; badge "Licencia".
    */
   leaveByPerson: Record<string, string>
+  /**
+   * Persona sancionada con sanción vigente que cubre assignDate
+   * (sanciones-guardias). Solo personas con asignaciones en la fecha;
+   * badge "Sanción". Se quedan LISTADAS (nunca se filtran), counts intactos.
+   */
+  sanctionedByPerson: Record<string, true>
 }
 
 /** Full plain-language summary for one date (bank + events joined). */
@@ -329,6 +340,26 @@ export async function buildSummary(assignDate: string): Promise<DaySummary> {
     leaveByPerson[leave.personId] = leave.leaveType
   }
 
+  // Sanción vigente en assignDate: se queda LISTADA (nunca se filtra) y se
+  // marca para el badge — batched single JOIN read, sin N+1. El JOIN de
+  // listSanctionsCovering devuelve memberId, así que se mapea a personId con
+  // el roster batched (memberToPerson, mismo patrón que pm-dashboard).
+  const sanctionedByPerson: Record<string, true> = {}
+  if (personIds.length > 0) {
+    const sanctions = await listSanctionsCovering(personIds, assignDate)
+    if (sanctions.length > 0) {
+      const sanctionMembers = await listMembersByPersonIds(personIds)
+      const memberToPerson = new Map<string, string>()
+      for (const member of sanctionMembers) {
+        if (member.personId) memberToPerson.set(member.id, member.personId)
+      }
+      for (const sanction of sanctions) {
+        const sanctionedPersonId = memberToPerson.get(sanction.memberId)
+        if (sanctionedPersonId) sanctionedByPerson[sanctionedPersonId] = true
+      }
+    }
+  }
+
   return {
     assignDate,
     assignments: rows,
@@ -336,6 +367,7 @@ export async function buildSummary(assignDate: string): Promise<DaySummary> {
     opened: rows.filter((r) => r.opens > 0).length,
     unopened: rows.filter((r) => r.opens === 0).length,
     leaveByPerson,
+    sanctionedByPerson,
   }
 }
 

@@ -49,6 +49,11 @@ const TYPE_META: Record<TimeOffType, { label: string; bar: string; dot: string }
     bar: "border-timeoff-holiday/50 bg-timeoff-holiday/15 text-timeoff-holiday",
     dot: "bg-timeoff-holiday",
   },
+  sanction: {
+    label: "Sanción",
+    bar: "border-timeoff-sanction/50 bg-timeoff-sanction/15 text-timeoff-sanction",
+    dot: "bg-timeoff-sanction",
+  },
 }
 
 /**

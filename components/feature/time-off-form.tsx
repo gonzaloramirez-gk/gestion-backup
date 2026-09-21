@@ -22,6 +22,7 @@ const TYPES: Array<{ value: TimeOffType; label: string }> = [
   { value: "license", label: "Licencia" },
   { value: "sickness", label: "Enfermedad" },
   { value: "holiday", label: "Feriado" },
+  { value: "sanction", label: "Sanción" },
 ]
 
 type TimeOffFormProps = {

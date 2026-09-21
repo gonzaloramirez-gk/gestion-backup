@@ -13,6 +13,8 @@ import {
   getWeekendDraft,
 } from "@/lib/db/repos/weekend"
 import { listSlackPersonLinks } from "@/lib/db/repos/slack-person-links"
+import { listSanctionsUpTo } from "@/lib/db/repos/timeoff"
+import { isSanctionedForGuardias } from "@/lib/services/timeoff"
 import { weekendGeneralChannelId } from "@/lib/services/slack-weekend-poll"
 import { todayISO, addDays } from "@/lib/domain/date"
 import { normalizePersonName } from "@/lib/domain/person"
@@ -148,6 +150,33 @@ export default async function GuardiasPage({
       getWeekendDraft(weekendKey),
       listManualCandidates(),
     ])
+
+  // Sanciones con efecto extendido ([start, addMonths(end,1)]): UNA sola
+  // query de rango (start <= domingo) + filtro JS por sábado/domingo. El
+  // badge es keep-listed: los candidatos sancionados siguen en el pool y el
+  // armado, solo se marcan. Los deletes de /guardias quitan el listado, nunca
+  // la sanción (vive en time_off, se borra en /calendar).
+  const latestWeekendDate = saturdayDate > sundayDate ? saturdayDate : sundayDate
+  const sanctionedPersonIds: string[] = await (async () => {
+    if (weekendOver) return [] as string[]
+    const sanctions = await listSanctionsUpTo(latestWeekendDate)
+    if (sanctions.length === 0) return [] as string[]
+    const memberToPerson = new Map<string, string>()
+    for (const member of allMembers) {
+      if (member.personId) memberToPerson.set(member.id, member.personId)
+    }
+    const sanctioned = new Set<string>()
+    for (const sanction of sanctions) {
+      if (
+        isSanctionedForGuardias(sanction.startDate, sanction.endDate, saturdayDate) ||
+        isSanctionedForGuardias(sanction.startDate, sanction.endDate, sundayDate)
+      ) {
+        const personId = memberToPerson.get(sanction.memberId)
+        if (personId) sanctioned.add(personId)
+      }
+    }
+    return [...sanctioned]
+  })()
 
   const candidates: GuardiasCandidate[] = []
   const seenSlackUserIds = new Set<string>()
@@ -472,6 +501,7 @@ export default async function GuardiasPage({
         manualCelulaByPerson={manualCelulaByPerson}
         celulaByPerson={celulaByPerson}
         emailByPerson={emailByPerson}
+        sanctionedPersonIds={sanctionedPersonIds}
         initialDraft={weekendOver ? null : initialDraft}
         weekendOver={weekendOver}
       />

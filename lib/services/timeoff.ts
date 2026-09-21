@@ -1,14 +1,18 @@
 /** Time-off use cases per tenant. */
 import { cache } from "react"
 
-import type { TimeOff, TimeOffType } from "@/lib/domain"
+import type { TimeOff, TimeOffStatus, TimeOffType } from "@/lib/domain"
+import { addMonthsISO } from "@/lib/domain/timeoff"
 import {
   deleteTimeOff as deleteTimeOffRepo,
   insertTimeOff,
+  listSanctionsCovering,
   listTimeOffByMember,
   updateTimeOffStatus,
 } from "@/lib/db/repos/timeoff"
+import { query } from "@/lib/db/query"
 import { listMembers } from "@/lib/db/repos/members"
+import { listMembersByPersonIds } from "@/lib/db/repos/members"
 import type { StoredMember } from "@/lib/db/repos/members"
 import { listSupervisorsForPm } from "@/lib/db/repos/users"
 import { getMembers } from "@/lib/services/members"
@@ -16,7 +20,7 @@ import { buildPeopleForceEntries } from "@/lib/services/peopleforce"
 
 const memoByMember = cache((userId: string, memberId: string) => listTimeOffByMember(userId, memberId))
 
-export type CreateTimeOffInput = { memberId: string; startDate: string; endDate: string; type: TimeOffType; note?: string }
+export type CreateTimeOffInput = { memberId: string; startDate: string; endDate: string; type: TimeOffType; note?: string; status?: TimeOffStatus }
 
 export async function getTimeOffByMember(userId: string, memberId: string): Promise<TimeOff[]> { return memoByMember(userId, memberId) }
 
@@ -38,7 +42,7 @@ export async function listAllTimeOff(userId: string): Promise<TimeOff[]> {
 }
 
 export async function createTimeOff(userId: string, input: CreateTimeOffInput): Promise<TimeOff> {
-  return insertTimeOff(userId, { memberId: input.memberId, startDate: input.startDate, endDate: input.endDate, type: input.type, note: input.note })
+  return insertTimeOff(userId, { memberId: input.memberId, startDate: input.startDate, endDate: input.endDate, type: input.type, note: input.note, status: input.status })
 }
 
 export async function approveTimeOff(userId: string, id: string): Promise<TimeOff> {
@@ -55,6 +59,78 @@ export async function rejectTimeOff(userId: string, id: string): Promise<TimeOff
 
 export async function deleteTimeOff(userId: string, id: string): Promise<void> {
   if (!(await deleteTimeOffRepo(userId, id))) throw new Error("Solicitud no encontrada.")
+}
+
+// ---------------------------------------------------------------------------
+// Sanctions (sanciones-guardias)
+// ---------------------------------------------------------------------------
+
+/**
+ * Guardias extended effect: a sanction [start, end] flags a weekend date when
+ * the date falls inside [start, addMonths(end, 1)] (same-day-next-month with
+ * month-end clamp). Pure — no DB access.
+ */
+export function isSanctionedForGuardias(start: string, end: string, date: string): boolean {
+  if (date < start) return false
+  return date <= addMonthsISO(end, 1)
+}
+
+/**
+ * Assign guard: rejects when `date` falls inside any sanction [start, end]
+ * (inclusive) of the given GLOBAL person ids. Batched single JOIN read —
+ * no per-person N+1. All-or-nothing: runs before any insert, throws listing
+ * names + date. Pre-existing rows are never touched.
+ */
+export async function assertNoneSanctioned(personIds: string[], date: string): Promise<void> {
+  const unique = [...new Set(personIds.filter(Boolean))]
+  if (unique.length === 0) return
+  const sanctions = await listSanctionsCovering(unique, date)
+  if (sanctions.length === 0) return
+  const members = await listMembersByPersonIds(unique)
+  const memberToPerson = new Map(members.map((member) => [member.id, member.personId]))
+  const covered = new Set<string>()
+  for (const sanction of sanctions) {
+    const personId = memberToPerson.get(sanction.memberId)
+    if (personId) covered.add(personId)
+  }
+  // Defensive fallback: the JOIN guarantees every sanction row belongs to an
+  // input person, so an empty `covered` only happens on a concurrent member
+  // delete — still block with the sanctioned member names.
+  const coveredIds = covered.size > 0 ? [...covered] : unique
+  const displayByPerson = new Map<string, string>()
+  for (const member of members) {
+    if (member.personId && coveredIds.includes(member.personId) && !displayByPerson.has(member.personId)) {
+      displayByPerson.set(member.personId, member.name)
+    }
+  }
+  if (displayByPerson.size < coveredIds.length) {
+    const missing = coveredIds.filter((id) => !displayByPerson.has(id))
+    if (missing.length > 0) {
+      const people = await query<{ id: string; display_name: string }>(
+        `SELECT id, display_name FROM people WHERE id IN (${missing.map(() => "?").join(",")})`,
+        missing,
+      )
+      for (const row of people) {
+        if (!displayByPerson.has(row.id)) displayByPerson.set(row.id, row.display_name)
+      }
+      for (const id of missing) {
+        if (!displayByPerson.has(id)) displayByPerson.set(id, id)
+      }
+    }
+  }
+  const names = coveredIds.map((id) => displayByPerson.get(id) ?? id).join(", ")
+  throw new Error(
+    coveredIds.length === 1
+      ? `No se pueden asignar tareas: ${names} está sancionado el ${date}.`
+      : `No se pueden asignar tareas: ${names} están sancionados el ${date}.`,
+  )
+}
+
+/** True when the GLOBAL person has any sanction covering `date` ([start, end]). */
+export async function isPersonSanctionedOn(personId: string, date: string): Promise<boolean> {
+  if (!personId) return false
+  const rows = await listSanctionsCovering([personId], date)
+  return rows.length > 0
 }
 
 /** Miembro del calendario unificado PM: roster global etiquetado por célula. */

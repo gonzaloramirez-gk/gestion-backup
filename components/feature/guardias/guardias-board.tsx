@@ -258,6 +258,9 @@ export type GuardiasBoardProps = {
   emailByPerson?: Record<string, string>;
   /** Borrador persistido más nuevo (si hay): se ofrece con insignia. */
   initialDraft?: WeekendDraftSnapshot | null;
+  /** Personas bajo efecto extendido de sanción ([start, addMonths(end,1)]):
+   *  badge-only, keep-listed — nunca excluye ni bloquea el armado. */
+  sanctionedPersonIds?: string[];
   /** true = el finde efectivo ya terminó (hoy > domingo): la vista muestra el
    *  estado "el finde terminó", sin armado ni candidatos. La configuración de
    *  canales sigue accesible. */
@@ -737,6 +740,18 @@ function CandidateHistoryMenu({
   );
 }
 
+/** Badge de sanción (badge-only, keep-listed): la persona sigue disponible. */
+function SanctionedBadge() {
+  return (
+    <span
+      title="Bajo sanción — sigue disponible para el armado"
+      className="shrink-0 rounded-full bg-timeoff-sanction/10 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-timeoff-sanction uppercase"
+    >
+      Sancionado
+    </span>
+  );
+}
+
 /** Draggable pool chip. Drag starts ONLY from the grip handle so the ⋮
  *  history menu never initiates a drag (see CandidateHistoryMenu isolation).
  *  Visual: full name only (no initials avatar, no Supervisor/Ambos/Sáb/Dom
@@ -750,6 +765,7 @@ function PoolChip({
   locked,
   conflict,
   alreadyAssigned,
+  sanctioned,
 }: {
   dragId: string;
   name: string;
@@ -761,6 +777,8 @@ function PoolChip({
   conflict?: boolean;
   /** Ya trabaja alguno de los días de guardia: tinte verde sutil (no bloquea). */
   alreadyAssigned?: boolean;
+  /** Bajo efecto extendido de sanción: badge-only, sigue arrastrable. */
+  sanctioned?: boolean;
 }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: dragId,
@@ -821,6 +839,7 @@ function PoolChip({
       <span className="min-w-0 flex-1 truncate" title={name}>
         {name}
       </span>
+      {sanctioned ? <SanctionedBadge /> : null}
       {conflict ? (
         <span
           title="Reaccionó con más de una opción — revisar antes de asignar"
@@ -970,6 +989,7 @@ function AssignedRow({
   onToggleOnDuty,
   onRemove,
   conflict,
+  sanctioned,
 }: {
   id: string;
   personKey: string;
@@ -983,6 +1003,8 @@ function AssignedRow({
   onRemove: () => void;
   /** Reaccionó con más de un emoji de día: revisar antes de confirmar. */
   conflict?: boolean;
+  /** Bajo efecto extendido de sanción: badge-only, sigue en el armado. */
+  sanctioned?: boolean;
 }) {
   const locked = !isLinkedKey(personKey);
   const {
@@ -1064,6 +1086,7 @@ function AssignedRow({
       <span className="min-w-0 flex-1 truncate" title={name}>
         {name}
       </span>
+      {sanctioned ? <SanctionedBadge /> : null}
       {conflict ? (
         <span
           title="Reaccionó con más de una opción — revisar antes de confirmar"
@@ -1204,6 +1227,7 @@ function WeekendGrid({
   onRemoveCell,
   isOnDuty,
   onToggleOnDuty,
+  sanctionedPersonIds,
 }: {
   saturdayDate: string;
   sundayDate: string;
@@ -1221,6 +1245,8 @@ function WeekendGrid({
   onRemoveCell: (date: string, key: string) => void;
   isOnDuty: (date: string, key: string) => boolean;
   onToggleOnDuty: (date: string, key: string) => void;
+  /** Personas sancionadas (efecto extendido): badge-only en el armado. */
+  sanctionedPersonIds?: ReadonlySet<string>;
 }) {
   const sabCount = rows.filter((entry) => entry.row.sab !== null).length;
   const domCount = rows.filter((entry) => entry.row.dom !== null).length;
@@ -1266,6 +1292,7 @@ function WeekendGrid({
     if (key) {
       const candidate = candidatesById.get(key);
       const slotId = slotDragId(date, key);
+      const personId = key.startsWith("p:") ? key.slice(2) : null;
       return (
         <AssignedRow
           id={slotId}
@@ -1279,6 +1306,7 @@ function WeekendGrid({
           onToggleOnDuty={() => onToggleOnDuty(date, key)}
           onRemove={() => onRemoveCell(date, key)}
           conflict={candidate?.conflict ?? false}
+          sanctioned={personId !== null && (sanctionedPersonIds?.has(personId) ?? false)}
         />
       );
     }
@@ -1407,6 +1435,7 @@ function PoolPanel({
   assignedSab,
   assignedDom,
   highlightReturn,
+  sanctionedPersonIds,
 }: {
   query: string;
   onQueryChange: (value: string) => void;
@@ -1418,6 +1447,8 @@ function PoolPanel({
   assignedSab: string[];
   assignedDom: string[];
   highlightReturn: boolean;
+  /** Personas sancionadas (efecto extendido): badge-only en el pool. */
+  sanctionedPersonIds?: ReadonlySet<string>;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: DROP_POOL });
   const assignedSabSet = useMemo(() => new Set(assignedSab), [assignedSab]);
@@ -1451,6 +1482,10 @@ function PoolPanel({
         locked={candidate.personId === null}
         conflict={candidate.conflict}
         alreadyAssigned={alreadyAssigned}
+        sanctioned={
+          candidate.personId !== null &&
+          (sanctionedPersonIds?.has(candidate.personId) ?? false)
+        }
       />
     );
   }
@@ -1577,6 +1612,10 @@ function PoolPanel({
                     >
                       {candidate.displayName}
                     </span>
+                    {candidate.personId !== null &&
+                    (sanctionedPersonIds?.has(candidate.personId) ?? false) ? (
+                      <SanctionedBadge />
+                    ) : null}
                     {candidate.conflict ? (
                       <span
                         title="Reaccionó con más de una opción — revisar antes de asignar"
@@ -1887,6 +1926,12 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     }
     return map;
   }, [candidates]);
+
+  /** Personas sancionadas (efecto extendido): badge-only, keep-listed. */
+  const sanctionedSet = useMemo(
+    () => new Set(props.sanctionedPersonIds ?? []),
+    [props.sanctionedPersonIds],
+  );
 
   function onDutyId(date: string, key: string): string {
     return `${date}|${key}`;
@@ -3368,6 +3413,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                     isOnDuty={isCellOnDuty}
                     onToggleOnDuty={handleToggleOnDuty}
                     onRemoveCell={emitRemove}
+                    sanctionedPersonIds={sanctionedSet}
                   />
                 )}
               </section>
@@ -3390,6 +3436,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                   assignedSab={sabKeys}
                   assignedDom={domKeys}
                   highlightReturn={draggingAssigned}
+                  sanctionedPersonIds={sanctionedSet}
                 />
               </aside>
             </div>

@@ -19,7 +19,7 @@ export type TaskPriority = (typeof TASK_PRIORITIES)[number]
 export const FEEDBACK_CATEGORIES = ["praise", "coaching", "concern"] as const
 export type FeedbackCategory = (typeof FEEDBACK_CATEGORIES)[number]
 
-export const TIME_OFF_TYPES = ["vacation", "license", "sickness", "holiday"] as const
+export const TIME_OFF_TYPES = ["vacation", "license", "sickness", "holiday", "sanction"] as const
 export type TimeOffType = (typeof TIME_OFF_TYPES)[number]
 
 export const TIME_OFF_STATUSES = ["pending", "approved", "rejected"] as const

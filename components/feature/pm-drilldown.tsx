@@ -51,6 +51,7 @@ const TIME_OFF_LABELS: Record<TimeOffType, string> = {
   license: "Licencia",
   sickness: "Enfermedad",
   holiday: "Feriado",
+  sanction: "Sanción",
 }
 
 const TIME_OFF_STATUS_LABELS: Record<TimeOffStatus, string> = {

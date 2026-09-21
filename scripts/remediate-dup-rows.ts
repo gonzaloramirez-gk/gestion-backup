@@ -25,6 +25,7 @@
  */
 import { query, mutate } from "../lib/db/query"
 import { getDb } from "../lib/db/connection"
+import { recomputeHourlyStartsForDates } from "../lib/db/repos/task-sheets"
 import { syncTaskSheet } from "../lib/services/task-sheets"
 import { toArgDate } from "../lib/domain/date"
 
@@ -106,6 +107,20 @@ async function main(): Promise<void> {
     [targetDate, targetDate],
   )
   console.log(`[remediate] filas borradas: ${deleted}`)
+
+  // Keep the hourly aggregate in sync: the deleted copies changed the
+  // histogram of the target date, so rebuild those (task, date) buckets from
+  // the surviving rows before the stats recompute below.
+  for (const g of groups) {
+    try {
+      await recomputeHourlyStartsForDates(g.task_id, [targetDate])
+    } catch (error) {
+      console.error(
+        `[remediate] falló recompute hourly de ${g.title}:`,
+        error instanceof Error ? error.message : error,
+      )
+    }
+  }
 
   // 2. Recompute de stats/gaps de cada tarea afectada (desde la BD acumulada;
   //    el dedupe por producto del sync evita que la copia vuelva).

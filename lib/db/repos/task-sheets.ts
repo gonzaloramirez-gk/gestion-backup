@@ -201,7 +201,6 @@ export async function insertSheetRows(
   const batchDates = [...new Set(rows.map((row) => row.date))]
   const datePlaceholders = batchDates.map(() => "?").join(", ")
   const existingRows = await query<{
-    task_id: string
     member_id: string
     date: string
     result: string
@@ -213,7 +212,7 @@ export async function insertSheetRows(
     rival_att_valor_decision: string | null
     sort_order: number
   }>(
-    `SELECT task_id, member_id, date, result, timestamp_start, timestamp_end,
+    `SELECT member_id, date, result, timestamp_start, timestamp_end,
             elapsed_seconds, detail_json, offering_att_valor_decision, rival_att_valor_decision, sort_order
      FROM task_sheet_rows WHERE task_id = ? AND date IN (${datePlaceholders})`,
     [taskId, ...batchDates],
@@ -221,7 +220,7 @@ export async function insertSheetRows(
   const knownKeys = new Set(
     existingRows.map(
       (r) =>
-        `${r.task_id}|${r.member_id}|${r.date}|${r.result}|${r.timestamp_start ?? ""}|${r.timestamp_end ?? ""}|${r.elapsed_seconds ?? -1}|${r.detail_json ?? ""}|${r.offering_att_valor_decision ?? ""}|${r.rival_att_valor_decision ?? ""}`,
+        `${taskId}|${r.member_id}|${r.date}|${r.result}|${r.timestamp_start ?? ""}|${r.timestamp_end ?? ""}|${r.elapsed_seconds ?? -1}|${r.detail_json ?? ""}|${r.offering_att_valor_decision ?? ""}|${r.rival_att_valor_decision ?? ""}`,
     ),
   )
   const newRows = rows.filter((row) => {
@@ -313,7 +312,55 @@ export async function insertSheetRows(
       for (const result of results) updated += Number(result.rowsAffected)
     }
   }
+  // Keep the hourly aggregate in sync for every date this batch touched. Must
+  // run AFTER the INSERT and the conditional timestamp-backfill UPDATE: the
+  // backfill can move a row from hour 0 (unnormalized) to its real hour, so
+  // recomputing before it would write a stale bucket. DELETE+INSERT..SELECT
+  // re-derives from the SAME expression as the raw query (R1 parity), one
+  // atomic batch per call.
+  //
+  // S-4 write-budget gate: only when this batch actually changed rows. A no-op
+  // sync (inserted === 0 && updated === 0) left `task_sheet_rows` untouched, so
+  // the aggregate is already correct — skip the redundant DELETE+INSERT batch.
+  if (inserted > 0 || updated > 0) {
+    await recomputeHourlyStartsForDates(taskId, batchDates)
+  }
   return { inserted, updated }
+}
+
+/**
+ * Rebuilds the `task_hourly_starts` aggregate for the given (task, dates).
+ *
+ * DELETE + INSERT..SELECT over `task_sheet_rows`, derived by the exact SQL
+ * expression the raw analytics query used before the aggregate existed
+ * (`hour = CAST(substr(timestamp_start, 12, 2) AS INTEGER)`, filter
+ * `timestamp_start IS NOT NULL`) — so the aggregate can never drift from the
+ * baseline, even for unnormalized/legacy timestamps. One `client.batch(..., "write")`
+ * keeps the delete and the rebuild atomic.
+ */
+export async function recomputeHourlyStartsForDates(taskId: string, dates: string[]): Promise<void> {
+  if (dates.length === 0) return
+  const datePlaceholders = dates.map(() => "?").join(", ")
+  const client = await getDb()
+  await client.batch(
+    [
+      {
+        sql: `DELETE FROM task_hourly_starts WHERE task_id = ? AND date IN (${datePlaceholders})`,
+        args: [taskId, ...dates],
+      },
+      {
+        sql: `INSERT INTO task_hourly_starts (task_id, member_id, date, hour, starts)
+              SELECT task_id, member_id, date,
+                     CAST(substr(timestamp_start, 12, 2) AS INTEGER) AS hour,
+                     COUNT(*) AS starts
+              FROM task_sheet_rows
+              WHERE task_id = ? AND date IN (${datePlaceholders}) AND timestamp_start IS NOT NULL
+              GROUP BY task_id, member_id, date, CAST(substr(timestamp_start, 12, 2) AS INTEGER)`,
+        args: [taskId, ...dates],
+      },
+    ],
+    "write",
+  )
 }
 
 /** Lists individual sheet rows for a member on a specific date (sorted by sort_order). */

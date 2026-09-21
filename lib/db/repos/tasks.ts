@@ -142,6 +142,7 @@ export async function deleteTaskById(id: string): Promise<boolean> {
   if (changes > 0) {
     await mutate("DELETE FROM task_sheet_members WHERE task_id = ?", [id])
     await mutate("DELETE FROM task_sheet_rows WHERE task_id = ?", [id])
+    await mutate("DELETE FROM task_hourly_starts WHERE task_id = ?", [id])
     await mutate("DELETE FROM task_day_first_rows WHERE task_id = ?", [id])
     await mutate("DELETE FROM task_daily_stats WHERE task_id = ?", [id])
     // Goals are per-user but the task is global: deleting the task removes

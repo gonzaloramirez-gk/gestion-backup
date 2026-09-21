@@ -12,8 +12,9 @@
 import { mutate, query, queryOne } from "../query"
 import { getDb } from "../connection"
 import type { InStatement } from "@libsql/client"
-import type { InitiativeDeliveryRow, InitiativeRow } from "../schema"
+import type { InitiativeDeliveryDailyRow, InitiativeDeliveryRow, InitiativeRow } from "../schema"
 import { toArgDate } from "@/lib/domain/date"
+import { foldDeliveryDaily, type DeliveryDailyRawRow } from "@/lib/domain/delivery-daily"
 import { parseDurationSeconds } from "@/lib/domain/seguimiento"
 
 export type InitiativeInput = {
@@ -52,9 +53,23 @@ export type DeliveryInput = {
   activity?: string | null
 }
 
-/** Upsert idempotente por (schema_id, event_id); art_date se deriva siempre de submitted_at. */
+/**
+ * Upsert idempotente por (schema_id, event_id); art_date se deriva siempre de
+ * submitted_at.
+ *
+ * PRE-IMAGE: an upsert can MOVE a delivery's art_date. `schema_id` is the
+ * conflict target and never changes, so only the `(schema_id, art_date)`
+ * partition can change. The CURRENT partition is read BEFORE the mutation and
+ * both the old and the new partition are recomputed afterwards — the aggregate
+ * must never keep the delivery under its previous day.
+ */
 export async function upsertDelivery(input: DeliveryInput): Promise<void> {
+  const previous = await queryOne<{ art_date: string }>(
+    "SELECT art_date FROM initiative_deliveries WHERE schema_id = ? AND event_id = ?",
+    [input.schemaId, input.eventId],
+  )
   await mutate(UPSERT_DELIVERY_SQL, deliveryArgs(input))
+  await recomputeDeliveryDaily(input.schemaId, [previous?.art_date, toArgDate(input.submittedAt)])
 }
 
 /**
@@ -64,15 +79,46 @@ export async function upsertDelivery(input: DeliveryInput): Promise<void> {
  * aplican todos o ninguno. Mantiene el mismo `ON CONFLICT(schema_id,
  * event_id) DO UPDATE` de upsertDelivery como red de seguridad (duplicados dentro del
  * mismo batch o carreras entre syncs).
+ *
+ * PRE-IMAGE: BEFORE each chunk, the current `art_date` of every event in it is
+ * read, so a chunk that moves deliveries between days recomputes the UNION of
+ * old and new partitions after the write.
  */
 export async function upsertDeliveriesBatch(inputs: DeliveryInput[]): Promise<void> {
   if (inputs.length === 0) return
   const client = await getDb()
+  const touched = new Map<string, Set<string>>()
   for (let i = 0; i < inputs.length; i += 500) {
-    const chunk: InStatement[] = inputs
-      .slice(i, i + 500)
-      .map((input) => ({ sql: UPSERT_DELIVERY_SQL, args: deliveryArgs(input) }))
+    const slice = inputs.slice(i, i + 500)
+    await capturePreviousPartitions(slice, touched)
+    const chunk: InStatement[] = slice.map((input) => ({ sql: UPSERT_DELIVERY_SQL, args: deliveryArgs(input) }))
     await client.batch(chunk, "write")
+    for (const input of slice) addTouchedPartition(touched, input.schemaId, toArgDate(input.submittedAt))
+  }
+  for (const [schemaId, artDates] of touched) await recomputeDeliveryDaily(schemaId, [...artDates])
+}
+
+function addTouchedPartition(touched: Map<string, Set<string>>, schemaId: string, artDate: string | null | undefined): void {
+  if (typeof artDate !== "string" || artDate.length === 0) return
+  const dates = touched.get(schemaId)
+  if (dates) dates.add(artDate)
+  else touched.set(schemaId, new Set([artDate]))
+}
+
+/** PRE-IMAGE helper for {@link upsertDeliveriesBatch}: reads the CURRENT art_date of each event. */
+async function capturePreviousPartitions(inputs: DeliveryInput[], touched: Map<string, Set<string>>): Promise<void> {
+  const eventsBySchema = new Map<string, number[]>()
+  for (const input of inputs) {
+    const events = eventsBySchema.get(input.schemaId)
+    if (events) events.push(input.eventId)
+    else eventsBySchema.set(input.schemaId, [input.eventId])
+  }
+  for (const [schemaId, eventIds] of eventsBySchema) {
+    const rows = await query<{ art_date: string }>(
+      `SELECT art_date FROM initiative_deliveries WHERE schema_id = ? AND event_id IN (${eventIds.map(() => "?").join(", ")})`,
+      [schemaId, ...eventIds],
+    )
+    for (const row of rows) addTouchedPartition(touched, schemaId, row.art_date)
   }
 }
 
@@ -205,6 +251,51 @@ export async function listDeliveriesByRangeAndSchema(
   return rows.map(toDelivery).sort(compareDeliveriesBySubmittedAt)
 }
 
+/**
+ * Aggregate read (migration 077): the per-`(art_date, schema_id, username)`
+ * day totals for a closed range, optionally scoped to one initiative. This is
+ * the `getInitiativeAnalytics` source of truth; the raw `listDeliveriesBy*`
+ * reads are untouched and stay authoritative for the ~16 row-detail callers.
+ *
+ * LEFT JOINs the 16-row `initiatives` catalog for `initiative_name` (the raw
+ * path's value comes from the same catalog join). Deterministic order so the
+ * read fold's first-wins identity is stable.
+ */
+export async function listDeliveryDailyByRange(
+  desde: string,
+  hasta: string,
+  schemaId?: string,
+): Promise<InitiativeDeliveryDailyRow[]> {
+  const where = schemaId
+    ? "WHERE d.art_date >= ? AND d.art_date <= ? AND d.schema_id = ?"
+    : "WHERE d.art_date >= ? AND d.art_date <= ?"
+  const args: string[] = schemaId ? [desde, hasta, schemaId] : [desde, hasta]
+  const rows = await query<InitiativeDeliveryDailyRow>(
+    `${DELIVERY_DAILY_WITH_INITIATIVE} ${where} ORDER BY d.art_date, d.schema_id, d.rpc_username`,
+    args,
+  )
+  return rows.map(toDeliveryDaily)
+}
+
+const DELIVERY_DAILY_WITH_INITIATIVE = `SELECT d.art_date, d.schema_id, d.rpc_username,
+    d.done_count, d.retry_count, d.sum_duration, d.rpc_full_name, d.last_submitted_at,
+    i.name AS initiative_name
+  FROM initiative_delivery_daily d LEFT JOIN initiatives i ON i.schema_id = d.schema_id`
+
+function toDeliveryDaily(row: InitiativeDeliveryDailyRow): InitiativeDeliveryDailyRow {
+  return {
+    art_date: row.art_date,
+    schema_id: row.schema_id,
+    rpc_username: row.rpc_username,
+    done_count: Number(row.done_count),
+    retry_count: Number(row.retry_count),
+    sum_duration: Number(row.sum_duration),
+    rpc_full_name: row.rpc_full_name,
+    last_submitted_at: row.last_submitted_at,
+    initiative_name: row.initiative_name ?? null,
+  }
+}
+
 /** Iniciativas con entregas en un día ART (global, cualquier usuario). */
 export async function listActiveInitiativeSchemas(artDate: string): Promise<InitiativeRow[]> {
   const rows = await query<InitiativeRow>(
@@ -230,8 +321,74 @@ export async function listInitiatives(): Promise<InitiativeRow[]> {
 /**
  * Borra una iniciativa y sus entregas (limpieza de test). Deliveries primero
  * (FK a initiatives), después el catálogo.
+ *
+ * PRE-IMAGE: the schema's existing partitions are read BEFORE the raw DELETE
+ * so the aggregate rows for them are recomputed afterwards — being empty now,
+ * recompute removes them (no stale aggregate rows survive a delete).
  */
 export async function deleteInitiative(schemaId: string): Promise<void> {
+  const partitions = await query<{ art_date: string }>(
+    "SELECT DISTINCT art_date FROM initiative_deliveries WHERE schema_id = ?",
+    [schemaId],
+  )
   await mutate("DELETE FROM initiative_deliveries WHERE schema_id = ?", [schemaId])
   await mutate("DELETE FROM initiatives WHERE schema_id = ?", [schemaId])
+  await recomputeDeliveryDaily(schemaId, partitions.map((row) => row.art_date))
+}
+
+/**
+ * Recomputes the `initiative_delivery_daily` partitions of ONE schema for the
+ * given art dates — the single write-path maintenance primitive.
+ *
+ * RE-APPLIES the winner fold over each partition's RAW rows (`foldDeliveryDaily`
+ * over `initiative_deliveries`): never an incremental arithmetic delta, so an
+ * `attempt_number > 1` insert cannot silently diverge the stored counts.
+ *
+ * One atomic `batch` per call: DELETE the affected partitions, then INSERT the
+ * freshly folded rows, so a concurrent reader never sees a half-built
+ * partition. Partitions with no remaining raw rows end up deleted (the DELETE
+ * runs, the INSERT inserts nothing).
+ */
+export async function recomputeDeliveryDaily(
+  schemaId: string,
+  artDates: Array<string | null | undefined>,
+): Promise<void> {
+  const dates = [...new Set(artDates.filter((date): date is string => typeof date === "string" && date.length > 0))]
+  if (dates.length === 0) return
+
+  const placeholders = dates.map(() => "?").join(", ")
+  const raw = await query<DeliveryDailyRawRow>(
+    `SELECT art_date, schema_id, rpc_username, task_id, rpc_full_name,
+            submitted_at, duration_seconds, attempt_number
+     FROM initiative_deliveries
+     WHERE schema_id = ? AND art_date IN (${placeholders})
+     ORDER BY submitted_at`,
+    [schemaId, ...dates],
+  )
+  const aggregates = foldDeliveryDaily(raw)
+
+  const statements: InStatement[] = [
+    {
+      sql: `DELETE FROM initiative_delivery_daily WHERE schema_id = ? AND art_date IN (${placeholders})`,
+      args: [schemaId, ...dates],
+    },
+    ...aggregates.map((row) => ({
+      sql: `INSERT INTO initiative_delivery_daily
+              (art_date, schema_id, rpc_username, done_count, retry_count,
+               sum_duration, rpc_full_name, last_submitted_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [
+        row.art_date,
+        row.schema_id,
+        row.rpc_username,
+        row.done_count,
+        row.retry_count,
+        row.sum_duration,
+        row.rpc_full_name,
+        row.last_submitted_at,
+      ],
+    })),
+  ]
+  const client = await getDb()
+  await client.batch(statements, "write")
 }

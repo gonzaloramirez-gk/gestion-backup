@@ -49,6 +49,17 @@ export function parseDurationSeconds(raw: string | number | null | undefined): n
 }
 
 /**
+ * Single normalization source for the RPC username key (read path, aggregate
+ * recompute and boot backfill). JS `trim().toLowerCase()` — deliberately NOT
+ * SQL `lower(trim())`: SQLite `lower()` is ASCII-only, so `ÑANDÚ` would stay
+ * uppercase there while this helper yields `ñandú`, splitting the key. Applied
+ * to the raw `rpc_username`; callers must never re-normalize a stored key.
+ */
+export function normalizeDeliveryUsername(raw: string): string {
+  return raw.trim().toLowerCase()
+}
+
+/**
  * Clave de deduplicación: (schema_id, task_id) — el mismo task_id puede
  * existir en dos iniciativas (el event_id de la RPC es único POR iniciativa,
  * no global) y son trabajos distintos que NO deben colapsar entre sí. Las

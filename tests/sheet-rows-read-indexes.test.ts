@@ -11,6 +11,10 @@
  * 4. La rama scoped de `getTaskSheetView` (supervisor con roster parcial) da los
  *    MISMOS gaps que la vista completa para los miembros visibles, y ninguno
  *    para los no visibles.
+ * 5. (W2) `idx_sheet_rows_hourly_cover` is ABSENT after migrating: migration 076
+ *    drops it, 074 no longer recreates it, and the hourly read resolves against
+ *    the `task_hourly_starts` aggregate (PK). The other three 074 cover indexes
+ *    remain present and in use (deliveries + coverage).
  *
  * Patrón node:test + temp-file libsql (tests/helpers/db.ts).
  */
@@ -252,5 +256,66 @@ describe("getTaskSheetView — rama scoped con roster parcial (TAREA 3 end-to-en
     assert.deepEqual(view.members, [])
     assert.equal(view.gapDetails.size, 0)
     assert.equal(view.intensity.size, 0)
+  })
+})
+
+/**
+ * W2 — 074 surgery. The hourly covering index is retired because W1 moved the
+ * hourly read onto the `task_hourly_starts` aggregate; this fixes the intended
+ * end state so a future edit cannot silently resurrect it (074) or forget to
+ * drop it (076). The other three 074 indexes must survive.
+ */
+describe("W2 — retire idx_sheet_rows_hourly_cover (074/076)", () => {
+  it("the full migration leaves the hourly index absent and the other three intact", async () => {
+    const gone = await query<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_sheet_rows_hourly_cover'",
+    )
+    assert.equal(gone.length, 0, "idx_sheet_rows_hourly_cover must not exist after migrating")
+
+    const kept = await query<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type='index' AND name IN " +
+        "('idx_initiative_deliveries_range_cover','idx_task_daily_stats_coverage_cover'," +
+        "'idx_task_daily_stats_series_cover') ORDER BY name",
+    )
+    assert.deepEqual(
+      kept.map((r) => r.name),
+      [
+        "idx_initiative_deliveries_range_cover",
+        "idx_task_daily_stats_coverage_cover",
+        "idx_task_daily_stats_series_cover",
+      ],
+    )
+  })
+
+  it("the hourly read resolves against the aggregate, not task_sheet_rows", async () => {
+    const plan = await query<{ detail: string }>(
+      "EXPLAIN QUERY PLAN SELECT member_id, date, hour, starts FROM task_hourly_starts " +
+        "WHERE task_id = ? ORDER BY date ASC, hour ASC",
+      ["task-x"],
+    )
+    const detail = plan.map((r) => r.detail).join(" | ")
+    assert.match(detail, /task_hourly_starts/)
+    assert.match(detail, /PRIMARY KEY/)
+    assert.doesNotMatch(detail, /task_sheet_rows/)
+  })
+
+  it("the deliveries read keeps its 074 range covering index", async () => {
+    const plan = await query<{ detail: string }>(
+      "EXPLAIN QUERY PLAN SELECT d.* FROM initiative_deliveries d " +
+        "WHERE d.art_date >= ? AND d.art_date <= ?",
+      ["2026-08-01", "2026-08-31"],
+    )
+    const detail = plan.map((r) => r.detail).join(" | ")
+    assert.match(detail, /idx_initiative_deliveries_range_cover/)
+  })
+
+  it("the daily read stays pinned to idx_task_daily_stats_result_date (raw)", async () => {
+    const plan = await query<{ detail: string }>(
+      "EXPLAIN QUERY PLAN SELECT member_id, date, count FROM task_daily_stats " +
+        "WHERE task_id = ? AND result = 'done' ORDER BY date ASC, rowid ASC",
+      ["task-x"],
+    )
+    const detail = plan.map((r) => r.detail).join(" | ")
+    assert.match(detail, /idx_task_daily_stats_result_date/)
   })
 })

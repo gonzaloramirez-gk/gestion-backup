@@ -13,6 +13,7 @@ import { createClient, type Client } from "@libsql/client"
 
 import { migrate } from "./migrate"
 import { backfillPeople } from "./backfill-people"
+import { backfillDeliveryDaily } from "./backfill-delivery-daily"
 import { ensureProdUsers } from "./prod-seed"
 import { DB_DIR, DB_PATH } from "./paths"
 import { hashPassword } from "../auth-password"
@@ -85,6 +86,10 @@ async function init(): Promise<Client> {
     // Global people identity: links members to people rows by normalized
     // name (idempotent; skips once the people table is converged).
     await backfillPeople(client)
+    // Delivery daily aggregate (migration 077 is DDL only). JS fold so the key
+    // normalization matches the live read path; cheap and guarded — skips once
+    // the aggregate has rows, so per-test bootstraps stay fast.
+    await backfillDeliveryDaily(client)
     await ensureDefaultUser(client)
     await ensureDefaultPm(client)
     // Production-only: seeds the real team accounts (emails + initial

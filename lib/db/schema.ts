@@ -584,6 +584,28 @@ export type InitiativeDeliveryRow = {
   initiative_name?: string | null
 }
 
+/**
+ * Aggregate row (migration 077) — one row per (art_date, schema_id,
+ * normalized rpc_username). Column names follow the DB snake_case like the
+ * rest of this file. `rpc_username` holds the JS-normalized key
+ * (`normalizeDeliveryUsername`), never the raw RPC casing.
+ */
+export type InitiativeDeliveryDailyRow = {
+  art_date: string
+  schema_id: string
+  rpc_username: string
+  done_count: number
+  retry_count: number
+  sum_duration: number
+  rpc_full_name: string | null
+  last_submitted_at: string | null
+  /**
+   * Nombre de la iniciativa (JOIN con initiatives, no columna real — solo
+   * presente en filas de listDeliveryDailyByRange; null si no está catalogada).
+   */
+  initiative_name?: string | null
+}
+
 // ---------------------------------------------------------------------------
 // Guardias de finde (migration 058) — encuesta de disponibilidad de Slack,
 // reacciones categorizadas, asignaciones reales y quota por fecha.

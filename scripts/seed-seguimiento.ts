@@ -31,7 +31,7 @@ import { getDb } from "../lib/db/connection"
 import { hashPassword } from "../lib/auth-password"
 import { normalizePersonName } from "../lib/domain/person"
 import { toArgDate } from "../lib/domain/date"
-import { upsertDelivery, upsertInitiative } from "../lib/db/repos/initiatives"
+import { recomputeDeliveryDaily, upsertDelivery, upsertInitiative } from "../lib/db/repos/initiatives"
 import { upsertHolidays } from "../lib/db/repos/holidays"
 
 const SUPERVISOR_ID = "user-seg-sup"
@@ -95,7 +95,22 @@ async function main(): Promise<void> {
   const now = new Date().toISOString()
 
   // 1. Limpieza idempotente (solo scope del seed).
+  // PRE-IMAGE: capture the (schema_id, art_date) partitions of the seed scope
+  // BEFORE the raw DELETE, so the delivery-day aggregate is recomputed for
+  // them afterwards (those deliveries are gone, so their aggregate rows must
+  // go too).
+  const seededPartitions = await db.execute({
+    sql: "SELECT DISTINCT schema_id, art_date FROM initiative_deliveries WHERE event_id BETWEEN 900001 AND 900099",
+    args: [],
+  })
   await db.execute({ sql: "DELETE FROM initiative_deliveries WHERE event_id BETWEEN 900001 AND 900099", args: [] })
+  const partitionsBySchema = new Map<string, string[]>()
+  for (const row of seededPartitions.rows as unknown as { schema_id: string; art_date: string }[]) {
+    const dates = partitionsBySchema.get(row.schema_id)
+    if (dates) dates.push(row.art_date)
+    else partitionsBySchema.set(row.schema_id, [row.art_date])
+  }
+  for (const [schemaId, artDates] of partitionsBySchema) await recomputeDeliveryDaily(schemaId, artDates)
   await db.execute({ sql: "DELETE FROM initiatives WHERE schema_id IN (?, ?)", args: [SCHEMA_A, SCHEMA_B] })
   await db.execute({ sql: "DELETE FROM members WHERE user_id = ?", args: [SUPERVISOR_ID] })
   await db.execute({ sql: "DELETE FROM users WHERE id = ?", args: [SUPERVISOR_ID] })

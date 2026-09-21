@@ -22,6 +22,7 @@ import {
   type GapJustification,
 } from "@/lib/db/repos/gap-justifications"
 import { normalizeGapHM, type JustifiedGapRef } from "@/lib/domain/gap-justification-keys"
+import { clampJustificationMinutesToNet, netMinutesOfWindowHM } from "@/lib/domain/baches"
 import { getUserById, listSupervisorsByCelula } from "@/lib/db/repos/users"
 import { isISODate } from "@/lib/domain/date"
 import { runActionResult, type ActionResult } from "./result"
@@ -102,13 +103,76 @@ export async function createGapJustificationCore(
     if (!owns) {
       return { ok: false, error: "Solo el supervisor de la célula puede justificar estos baches." }
     }
+    const cap = await checkStackCap(input.taskId, "", personId, input.gapDate, input.windowFrom, input.windowTo, input.minutes)
+    if (!cap.ok) return cap
     return runActionResult(() => createJustification({ ...input, memberId: "", personId, authorUserId: currentUserId }))
   }
   const owns = await isSupervisorOwnerOfMember(currentUserId, input.memberId)
   if (!owns) {
     return { ok: false, error: "Solo el supervisor de la célula puede justificar estos baches." }
   }
+  const cap = await checkStackCap(input.taskId, input.memberId, null, input.gapDate, input.windowFrom, input.windowTo, input.minutes)
+  if (!cap.ok) return cap
   return runActionResult(() => createJustification({ ...input, personId: null, authorUserId: currentUserId }))
+}
+
+/**
+ * Tope apilado server-side (spec baches-partial-justify 2026-09-21): la SUMA
+ * de parciales activos de la MISMA clave nunca supera el neto. Se RECHAZA
+ * (no se clampeea en silencio) para preservar la exactitud auditora
+ * motivo→minutos: el slider de la UI ya se pre-clampea al resto, este gate
+ * cubre llamadas directas/API.
+ */
+async function checkStackCap(
+  taskId: string,
+  memberId: string,
+  personId: string | null,
+  gapDate: string,
+  windowFrom: string,
+  windowTo: string,
+  requestedMinutes: number,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const net = netMinutesOfWindowHM(windowFrom, windowTo)
+  // Ventana o minutos inválidos: los valida el repo con su mensaje canónico.
+  if (!(net > 0)) return { ok: true }
+  if (!Number.isInteger(requestedMinutes) || requestedMinutes <= 0) return { ok: true }
+  const stacked = await sumActiveMinutes(taskId, memberId, personId, gapDate, windowFrom, windowTo)
+  if (stacked >= net) {
+    return { ok: false, error: "Esta ventana ya está totalmente justificada." }
+  }
+  const requested = clampJustificationMinutesToNet(requestedMinutes, windowFrom, windowTo)
+  const remaining = net - stacked
+  if (requested > remaining) {
+    return { ok: false, error: `Solo quedan ${remaining}′ pendientes.` }
+  }
+  return { ok: true }
+}
+
+async function sumActiveMinutes(
+  taskId: string,
+  memberId: string,
+  personId: string | null,
+  gapDate: string,
+  windowFrom: string,
+  windowTo: string,
+): Promise<number> {
+  const cleanPersonId = (personId ?? "").trim()
+  if (cleanPersonId) {
+    const row = await queryOne<{ s: number }>(
+      `SELECT COALESCE(SUM(minutes), 0) AS s FROM gap_justifications
+       WHERE task_id = ? AND person_id = ? AND gap_date = ?
+         AND window_from = ? AND window_to = ? AND status = 'active'`,
+      [taskId, cleanPersonId, gapDate, windowFrom, windowTo],
+    )
+    return Number(row?.s ?? 0)
+  }
+  const row = await queryOne<{ s: number }>(
+    `SELECT COALESCE(SUM(minutes), 0) AS s FROM gap_justifications
+     WHERE task_id = ? AND member_id = ? AND gap_date = ?
+       AND window_from = ? AND window_to = ? AND status = 'active'`,
+    [taskId, (memberId ?? "").trim(), gapDate, windowFrom, windowTo],
+  )
+  return Number(row?.s ?? 0)
 }
 
 export async function voidGapJustificationCore(
@@ -167,6 +231,7 @@ export async function listActiveGapJustificationsCore(
         date: j.gapDate,
         from: normalizeGapHM(j.windowFrom),
         to: normalizeGapHM(j.windowTo),
+        minutes: Number(j.minutes),
       }))
     })
   }
@@ -179,6 +244,7 @@ export async function listActiveGapJustificationsCore(
       date: j.gapDate,
       from: normalizeGapHM(j.windowFrom),
       to: normalizeGapHM(j.windowTo),
+      minutes: Number(j.minutes),
     }))
   })
 }

@@ -36,7 +36,7 @@ import {
   type ExternalWorkInterval,
   type GapTransition,
 } from "@/lib/domain/seguimiento"
-import { applyFlexBreaks, BACHE_MIN_SECONDS, BACHE_ORIGIN_TIP, bacheMinutes, bacheOriginOfKind, formatBacheMinutes, LONG_BACHE_MINUTES, netMinutesOfWindowHM, pauseCutExclusionNoun, pauseCutGapLabel, pauseCutHeaderLabel, pauseCutPieceLabel, type FlexBreakItem, type PauseCutReason } from "@/lib/domain/baches"
+import { applyFlexBreaks, BACHE_MIN_SECONDS, BACHE_ORIGIN_TIP, bacheMinutes, bacheOriginOfKind, formatBacheMinutes, LONG_BACHE_MINUTES, pauseCutExclusionNoun, pauseCutGapLabel, pauseCutHeaderLabel, pauseCutPieceLabel, type FlexBreakItem, type PauseCutReason } from "@/lib/domain/baches"
 import { toArgTime } from "@/lib/domain/date"
 import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
@@ -47,6 +47,7 @@ import { bacheWindowFormKey } from "@/components/feature/pm-dashboard/detail-dia
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Slider, minutesSliderProps } from "@/components/ui/slider"
 import { Textarea } from "@/components/ui/textarea"
 import { formatArgTime } from "./format"
 import { MemberTimeline } from "./member-timeline"
@@ -72,16 +73,24 @@ export type MemberDrilldownProps = {
  * LEGACY modal encadenado (2026-09-16, modal único): ya no abre un segundo
  * diálogo — el justificar vive inline por fila. Se conserva exportada por
  * contrato de tests (member-day-justify-direct).
+ *
+ * Parcial con resto (spec baches-partial-justify): `alreadyJustified=true`
+ * con `pendingMinutes > 0` devuelve la clave del remanente; total
+ * (`pendingMinutes <= 0` o ausente) devuelve null (vista detalle).
  */
 export function memberBacheInitialFormKey(
   date: string,
   from: string | null,
   to: string | null,
   alreadyJustified: boolean,
+  pendingMinutes?: number | null,
 ): string | null {
-  if (alreadyJustified) return null
   if (!from || !to) return null
-  return bacheWindowFormKey(date, from, to)
+  if (!alreadyJustified) return bacheWindowFormKey(date, from, to)
+  if (typeof pendingMinutes === "number" && pendingMinutes > 0) {
+    return bacheWindowFormKey(date, from, to)
+  }
+  return null
 }
 
 /**
@@ -118,14 +127,22 @@ export type SingleModalGap = {
   autoBreakSeconds: number
   /** Net final max(0, seconds − auto). */
   netSeconds: number
-  /** Segundos justificados (exacto o contenidas, capeado a seconds). */
+  /** Segundos justificados (suma almacenada, capeada al neto). */
   justifiedSeconds: number
+  /** Resto neto pendiente en segundos (≥ 0). Parcial sigue accionable. */
+  pendingNetSeconds: number
   isJustified: boolean
   justification: JustifiedBacheWindow["justification"]
   canJustify: boolean
   canVoid: boolean
   voidedJustifications: JustifiedBacheWindow["voidedJustifications"]
   minutes: number
+  /** Minutos ya justificados (almacenados, para el chip `20/50`). */
+  justifiedMinutes: number
+  /** Resto pendiente en minutos (para el slider max + `20/50`). */
+  pendingMinutes: number
+  /** Parciales apilados de la ventana exacta (para void exacto por fila). */
+  justifications: JustifiedBacheWindow["justifications"]
   pieces?: Array<{ from: string; to: string; minutes: number; cuts?: PauseCutReason[] }>
   cuts?: PauseCutReason[]
   fromInitiative?: string | null
@@ -231,20 +248,28 @@ export function buildSingleModalGaps(
     const auto = flex?.autoBreak ? Math.min(gap.seconds, flex.autoBreakSeconds ?? 0) : 0
     const netSeconds = Math.max(0, gap.seconds - auto)
     const exact = byViewKey.get(justifiedGapViewKey(artDate, from, to)) ?? null
+    // Suma con minutos ALMACENADOS (spec baches-partial-justify), no con el
+    // neto de la ventana: un parcial 20/50 aporta 20, no 50.
     let justifiedSeconds = 0
-    if (exact?.justification) {
-      justifiedSeconds = Math.min(gap.seconds, exact.minutes * 60)
+    if (exact) {
+      const stored = typeof exact.justifiedMinutes === "number" ? exact.justifiedMinutes * 60 : 0
+      justifiedSeconds = Math.min(gap.seconds, Math.max(0, stored))
     } else {
       let sum = 0
       for (const window of justifyWindows) {
-        if (!window.justification || window.date !== artDate) continue
-        if (window.from >= from && window.to <= to) sum += window.minutes * 60
+        if (window.date !== artDate) continue
+        if (window.from >= from && window.to <= to) {
+          sum += (typeof window.justifiedMinutes === "number" ? window.justifiedMinutes : 0) * 60
+        }
       }
-      justifiedSeconds = Math.min(gap.seconds, sum)
+      justifiedSeconds = Math.min(gap.seconds, Math.max(0, sum))
     }
-    const isJustified = justifiedSeconds >= gap.seconds
     const cappedJustifiedNet = Math.min(netSeconds, justifiedSeconds)
     const pendingNet = Math.max(0, netSeconds - cappedJustifiedNet)
+    // Total = sin resto pendiente (parcial 20/50 sigue abierto).
+    const isJustified = pendingNet <= 0 && netSeconds > 0
+    const justifiedMinutes = bacheMinutes(cappedJustifiedNet)
+    const pendingMinutes = bacheMinutes(pendingNet)
     totalNetSeconds += netSeconds
     pendingNetSeconds += pendingNet
     justifiedNetSeconds += cappedJustifiedNet
@@ -276,12 +301,16 @@ export function buildSingleModalGaps(
       autoBreakSeconds: auto,
       netSeconds,
       justifiedSeconds,
+      pendingNetSeconds: pendingNet,
       isJustified,
       justification: exact?.justification ?? null,
       canJustify: exact?.canJustify ?? false,
       canVoid: exact?.canVoid ?? false,
       voidedJustifications: exact?.voidedJustifications ?? [],
       minutes: bacheMinutes(gap.seconds),
+      justifiedMinutes,
+      pendingMinutes,
+      justifications: exact?.justifications ?? [],
       ...(gap.kind === "self" && gap.pieces && gap.pieces.length > 1
         ? {
             pieces: gap.pieces.map((p) => ({
@@ -448,6 +477,9 @@ export function MemberDayDialog({
   const [formError, setFormError] = useState<string | null>(null)
   const [formPending, setFormPending] = useState(false)
   const [voidPending, setVoidPending] = useState<string | null>(null)
+  // Minutos elegidos en el slider (spec baches-partial-justify): default al
+  // resto pendiente (neto en fresca, remanente en parcial), min 1, max resto.
+  const [selMinutes, setSelMinutes] = useState<number | null>(null)
   const cleanPersonId = (personId ?? "").trim() || null
   // Solo supervisor con persona vinculada justifica (PM read-only sin botones,
   // badges visibles). El server revalida canJustify/canVoid igual.
@@ -532,6 +564,7 @@ export function MemberDayDialog({
       setJustifyWindows(null)
       setFormKey(null)
       setFormError(null)
+      setSelMinutes(null)
       setMotive("")
       setLink("")
       setVoidPending(null)
@@ -557,6 +590,7 @@ export function MemberDayDialog({
       return
     }
     setFormKey(null)
+    setSelMinutes(null)
     await refreshJustified()
     router.refresh()
   }
@@ -566,6 +600,8 @@ export function MemberDayDialog({
       setFormError("El motivo no puede estar vacío.")
       return
     }
+    const pending = Math.max(0, gap.pendingMinutes)
+    const minutes = Math.min(Math.max(1, selMinutes ?? pending), Math.max(1, pending))
     setFormPending(true)
     setFormError(null)
     const result = await createGapJustificationAction({
@@ -575,7 +611,7 @@ export function MemberDayDialog({
       gapDate: gap.date,
       windowFrom: gap.from,
       windowTo: gap.to,
-      minutes: gap.minutes,
+      minutes,
       motive: motive.trim(),
       link: link.trim() ? link.trim() : null,
     })
@@ -587,6 +623,7 @@ export function MemberDayDialog({
     setMotive("")
     setLink("")
     setFormKey(null)
+    setSelMinutes(null)
     await refreshJustified()
     router.refresh()
   }
@@ -645,8 +682,16 @@ export function MemberDayDialog({
                     // Sin segundo modal: el justificar vive inline en la fila.
                     // Con ventana exacta se respeta su canJustify del server;
                     // sin exacta (divergencia rara) se ofrece igual y el server valida.
+                    // Parcial (20/50, con resto) sigue accionable: el remanente
+                    // se justifica con el mismo form (slider al resto).
+                    const netMinutes = bacheMinutes(gap.netSeconds)
+                    const isPartial = gap.justifiedMinutes > 0 && gap.pendingMinutes > 0
+                    const sel = Math.min(
+                      Math.max(1, selMinutes ?? gap.pendingMinutes),
+                      Math.max(1, gap.pendingMinutes),
+                    )
                     const showJustifyButton =
-                      canOpenJustify && !gap.isJustified && (!hasExact || gap.canJustify)
+                      canOpenJustify && gap.pendingMinutes > 0 && !gap.isJustified && (!hasExact || gap.canJustify)
                     return (
                       <li key={gap.key} className="py-2.5">
                         <div className="flex items-center gap-3">
@@ -712,7 +757,7 @@ export function MemberDayDialog({
                               gap.isJustified ? "text-blue-600 dark:text-blue-400" : "text-destructive"
                             }`}
                           >
-                            {formatBacheMinutes(gap.seconds)}
+                            {isPartial ? `${gap.justifiedMinutes}/${netMinutes}` : formatBacheMinutes(gap.seconds)}
                           </span>
                         </div>
                         {bacheMinutes(gap.seconds) >= LONG_BACHE_MINUTES ? (
@@ -741,7 +786,34 @@ export function MemberDayDialog({
                             </span>
                           </p>
                         ) : null}
-                        {gap.justification ? (
+                        {isPartial && gap.justifications.length > 0 ? (
+                          <ul className="mt-1.5 space-y-1.5">
+                            {gap.justifications.map((item) => (
+                              <li key={item.id} className="rounded-lg bg-blue-500/10 px-2.5 py-1.5">
+                                <p className="flex flex-wrap items-center gap-1.5">
+                                  <span className="min-w-0 flex-1 text-xs text-foreground">
+                                    {item.motive} · {item.minutes}′
+                                  </span>
+                                  {gap.canVoid ? (
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      disabled={voidPending === item.id}
+                                      onClick={() => handleVoid(item.id)}
+                                      className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+                                    >
+                                      {voidPending === item.id ? "Anulando…" : "Anular"}
+                                    </Button>
+                                  ) : null}
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                                  Justificado por {item.authorName ?? "supervisor"} · {item.createdAt.slice(0, 10)}
+                                </p>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : gap.justification ? (
                           <div className="mt-1.5 rounded-xl border border-blue-500/20 bg-blue-500/10 px-3 py-2.5">
                             <p className="text-sm text-foreground">{gap.justification.motive}</p>
                             <div className="mt-1.5 flex flex-wrap items-center gap-2">
@@ -793,22 +865,43 @@ export function MemberDayDialog({
                               type="button"
                               onClick={() => {
                                 setFormKey(gap.key)
+                                setSelMinutes(Math.max(1, gap.pendingMinutes))
                                 setMotive("")
                                 setLink("")
                                 setFormError(null)
                               }}
                               className="shrink-0 rounded-full border border-foreground/15 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
                             >
-                              Justificar
+                              {isPartial ? `Justificar restante (${gap.pendingMinutes}′)` : "Justificar"}
                             </button>
                           </div>
                         ) : null}
                         {showJustifyButton && formOpen ? (
                           <div className="mt-2 space-y-2 rounded-xl border border-foreground/10 bg-muted/30 p-3">
                             <p className="text-[11px] tabular-nums text-muted-foreground">
-                              La ventana neta es {netMinutesOfWindowHM(gap.from, gap.to)}′ (sin almuerzo)
-                              — se registra {netMinutesOfWindowHM(gap.from, gap.to)}′.
+                              {gap.justifiedMinutes > 0
+                                ? `La ventana neta es ${netMinutes}′ (sin almuerzo) — ${gap.justifiedMinutes}/${netMinutes} ya justificados.`
+                                : `La ventana neta es ${netMinutes}′ (sin almuerzo) — se registra ${netMinutes}′.`}
                             </p>
+                            <div className="grid gap-1.5">
+                              <Label htmlFor={`minutes-${gap.key}`} className="text-xs">
+                                Minutos a justificar — {sel}′ de {gap.pendingMinutes}′ pendientes ({gap.justifiedMinutes}/{netMinutes})
+                              </Label>
+                              <div className="flex items-center gap-3">
+                                <Slider
+                                  {...minutesSliderProps(selMinutes ?? gap.pendingMinutes, gap.pendingMinutes, setSelMinutes)}
+                                  className="flex-1"
+                                  aria-label="Minutos a justificar"
+                                />
+                                <span
+                                  aria-live="polite"
+                                  title="Minutos a justificar (se actualiza al arrastrar)"
+                                  className="shrink-0 text-xs font-medium tabular-nums text-foreground"
+                                >
+                                  {sel}′
+                                </span>
+                              </div>
+                            </div>
                             <div className="grid gap-1.5">
                               <Label htmlFor={`motive-${gap.key}`} className="text-xs">
                                 Motivo
@@ -845,6 +938,7 @@ export function MemberDayDialog({
                                 onClick={() => {
                                   setFormKey(null)
                                   setFormError(null)
+                                  setSelMinutes(null)
                                 }}
                               >
                                 Cancelar

@@ -91,7 +91,10 @@ describe("overview minutes-aware — parcial descuenta solo su aporte", () => {
     // (≥10 min) así que CUENTA (1). Antes era booleano (justified → 0 aunque
     // quedara resto); la lista ahora muestra solo lo que cuenta y el conteo
     // la acompaña para que ambos cuadren.
-    assert.equal(person.justifiedCount, 1);
+    // Full-only (spec baches-partial-justify 2026-09-21): el parcial 10/25
+    // NO cuenta como justificado — va a `partialCount`.
+    assert.equal(person.justifiedCount, 0);
+    assert.equal(person.partialCount, 1);
     assert.equal(person.netCount, 1);
     assert.equal(person.tasks[0].justifiedSeconds, 10 * 60);
     assert.equal(person.tasks[0].netSeconds, 15 * 60);
@@ -110,5 +113,73 @@ describe("overview minutes-aware — parcial descuenta solo su aporte", () => {
     assert.equal(row.minutes, 25);
     assert.equal(row.justifiedMinutes, 10);
     assert.equal(row.unjustifiedMinutes, 15);
+  });
+
+  it("ventana 50' con dos parciales 20'+20' apilados → 40 justificados / 10 pendientes (R-STACK suma, no last-wins)", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa");
+    const ana = await insertMember("u-alfa", {
+      name: "Ana Perez",
+      role: "",
+      displayColor: "#0a84ff",
+      status: "active",
+      joinedAt: "2026-01-01",
+    });
+    const task = await insertTask("u-alfa", { title: "Planilla A" });
+    await insertSheetRows(
+      task.id,
+      [
+        { memberId: ana.id, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
+        { memberId: ana.id, date: TUESDAY, start: "09:55:00", end: "10:00:00", sortOrder: 2 },
+      ].map((row) => ({
+        memberId: row.memberId,
+        date: row.date,
+        result: "done",
+        timestampStart: `${row.date} ${row.start}`,
+        timestampEnd: `${row.date} ${row.end}`,
+        elapsedSeconds: 60,
+        sortOrder: row.sortOrder,
+      })),
+    );
+    // Apilado: dos filas activas de 20' sobre la MISMA clave (09:05-09:55).
+    // Se insertan por repo (sin stack-cap del core) para probar que el
+    // overview SUMA igual que los diálogos (`buildJustifiedMinutesMap`).
+    await createJustification({
+      taskId: task.id,
+      memberId: ana.id,
+      gapDate: TUESDAY,
+      windowFrom: "09:05",
+      windowTo: "09:55",
+      minutes: 20,
+      motive: "Parcial 1 de 20",
+      authorUserId: "u-alfa",
+    });
+    await createJustification({
+      taskId: task.id,
+      memberId: ana.id,
+      gapDate: TUESDAY,
+      windowFrom: "09:05",
+      windowTo: "09:55",
+      minutes: 20,
+      motive: "Parcial 2 de 20",
+      authorUserId: "u-alfa",
+    });
+
+    const after = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY);
+    const [person] = after.groups[0].persons;
+    assert.equal(person.totalSeconds, 50 * 60);
+    // R-STACK "Se suman": 20+20=40 justificados, 10 pendientes — NO 20/30.
+    assert.equal(person.justifiedSeconds, 40 * 60);
+    assert.equal(person.netSeconds, 10 * 60);
+    // 40/50 es parcial: full-only deja justifiedCount en 0, va a partialCount.
+    assert.equal(person.justifiedCount, 0);
+    assert.equal(person.partialCount, 1);
+    assert.equal(person.netCount, 1);
+    assert.equal(person.tasks[0].justifiedSeconds, 40 * 60);
+    assert.equal(person.tasks[0].netSeconds, 10 * 60);
+    const [bache] = person.tasks[0].baches;
+    assert.equal(bache.justified, true);
+    assert.equal(bache.justifiedSeconds, 40 * 60);
+    // Presencia/motivo siguen last-wins: muestra la fila más nueva.
+    assert.equal(bache.justificationMotive, "Parcial 2 de 20");
   });
 });

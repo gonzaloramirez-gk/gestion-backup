@@ -105,7 +105,26 @@ export type JustifiedBacheWindow = BacheWindow & {
     authorUserId: string
     authorName: string | null
     createdAt: string
+    /** Minutos de ESTA fila (la primaria es la más nueva del apilado). */
+    minutes: number
   } | null
+  /**
+   * Parciales activos apilados en ESTA ventana (orden creación ASC, aditivo:
+   * el display/void existente que lee `justification` sigue funcionando).
+   */
+  justifications: Array<{
+    id: string
+    motive: string
+    link: string | null
+    authorUserId: string
+    authorName: string | null
+    createdAt: string
+    minutes: number
+  }>
+  /** Suma apilada capeada al neto de la ventana. */
+  justifiedMinutes: number
+  /** Neto pendiente = `minutes` − `justifiedMinutes` (≥ 0). */
+  pendingMinutes: number
   /** Anuladas de la MISMA ventana (ciclos justificar→anular→justificar), solo lectura. */
   voidedJustifications: VoidedBacheJustification[]
   canJustify: boolean
@@ -346,6 +365,9 @@ async function getSupabaseBacheWindows(
           to: toArgTime(new Date(gap.toMs)),
           minutes: bacheMinutes(gap.seconds),
           justification: null,
+          justifications: [],
+          justifiedMinutes: 0,
+          pendingMinutes: bacheMinutes(gap.seconds),
           voidedJustifications: [],
           canJustify: false,
           canVoid: false,
@@ -493,9 +515,16 @@ async function getSupabaseBacheWindows(
       listActiveForTaskPerson(taskId, cleanPersonId, desde, hasta),
       listVoidedForTaskPerson(taskId, cleanPersonId, desde, hasta),
     ])
-    const byKey = new Map(
-      active.map((j) => [gapJustificationKey(j.taskId, j.memberId, j.gapDate, j.windowFrom, j.windowTo, j.personId), j]),
-    )
+    // Apilado de parciales (spec baches-partial-justify 2026-09-21): la
+    // MISMA clave puede traer varias filas activas — se agrupan, no se
+    // pisa con la última.
+    const byKey = new Map<string, typeof active>()
+    for (const j of active) {
+      const key = gapJustificationKey(j.taskId, j.memberId, j.gapDate, j.windowFrom, j.windowTo, j.personId)
+      const list = byKey.get(key)
+      if (list) list.push(j)
+      else byKey.set(key, [j])
+    }
     // Anuladas por ventana — misma clave de anclaje que las activas; los
     // extremos pasan por normalizeGapHM (idempotente en HH:MM) para reusar
     // LA MISMA normalización que el pintado barra ↔ justificación.
@@ -524,17 +553,36 @@ async function getSupabaseBacheWindows(
     const ownsCell =
       viewer?.role === "supervisor" ? await isSupervisorOwnerOfPerson(viewer.userId, cleanPersonId) : false
     for (const window of windows) {
-      const match = byKey.get(gapJustificationKey(taskId, "", window.date, window.from, window.to, cleanPersonId)) ?? null
-      window.justification = match
+      const matches =
+        byKey.get(gapJustificationKey(taskId, "", window.date, window.from, window.to, cleanPersonId)) ?? []
+      const ordered = [...matches].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      const stacked = ordered.reduce((sum, j) => sum + Number(j.minutes), 0)
+      // Primaria = la más nueva (el display/void existente que lee
+      // `justification` sigue funcionando sin cambios).
+      const primary = ordered.length > 0 ? ordered[ordered.length - 1] : null
+      const justified = Math.min(window.minutes, stacked)
+      window.justification = primary
         ? {
-            id: match.id,
-            motive: match.motive,
-            link: match.link,
-            authorUserId: match.authorUserId,
-            authorName: match.authorName,
-            createdAt: match.createdAt,
+            id: primary.id,
+            motive: primary.motive,
+            link: primary.link,
+            authorUserId: primary.authorUserId,
+            authorName: primary.authorName,
+            createdAt: primary.createdAt,
+            minutes: Number(primary.minutes),
           }
         : null
+      window.justifications = ordered.map((j) => ({
+        id: j.id,
+        motive: j.motive,
+        link: j.link,
+        authorUserId: j.authorUserId,
+        authorName: j.authorName,
+        createdAt: j.createdAt,
+        minutes: Number(j.minutes),
+      }))
+      window.justifiedMinutes = justified
+      window.pendingMinutes = Math.max(0, window.minutes - justified)
       window.voidedJustifications =
         voidedByKey.get(
           gapJustificationKey(
@@ -546,9 +594,10 @@ async function getSupabaseBacheWindows(
             cleanPersonId,
           ),
         ) ?? []
-      window.canJustify = ownsCell && match === null
+      // Parcial sigue accionable mientras quede neto pendiente.
+      window.canJustify = ownsCell && window.pendingMinutes > 0
       window.canVoid =
-        viewer?.role === "supervisor" && match !== null && match.authorUserId === viewer.userId
+        viewer?.role === "supervisor" && ordered.some((j) => j.authorUserId === viewer.userId)
     }
   }
 
@@ -637,6 +686,9 @@ export async function getBacheWindowsCore(
             to: gap.to.slice(11, 16),
             minutes: bacheMinutes(gap.seconds),
             justification: null,
+            justifications: [],
+            justifiedMinutes: 0,
+            pendingMinutes: bacheMinutes(gap.seconds),
             voidedJustifications: [],
             canJustify: false,
             canVoid: false,
@@ -672,7 +724,16 @@ export async function getBacheWindowsCore(
       listActiveForTaskMember(taskId, memberId, desde, hasta),
       listVoidedForTaskMember(taskId, memberId, desde, hasta),
     ])
-    const byKey = new Map(active.map((j) => [gapJustificationKey(j.taskId, j.memberId, j.gapDate, j.windowFrom, j.windowTo, j.personId), j]))
+    // Apilado de parciales (spec baches-partial-justify 2026-09-21): la
+    // MISMA clave puede traer varias filas activas — se agrupan, no se
+    // pisa con la última.
+    const byKey = new Map<string, typeof active>()
+    for (const j of active) {
+      const key = gapJustificationKey(j.taskId, j.memberId, j.gapDate, j.windowFrom, j.windowTo, j.personId)
+      const list = byKey.get(key)
+      if (list) list.push(j)
+      else byKey.set(key, [j])
+    }
     const voidedByKey = new Map<string, VoidedBacheJustification[]>()
     for (const j of voided) {
       const key = gapJustificationKey(
@@ -698,24 +759,43 @@ export async function getBacheWindowsCore(
     const ownsCell =
       viewer?.role === "supervisor" ? await isSupervisorOwnerOfMember(viewer.userId, memberId) : false
     for (const window of windows) {
-      const match = byKey.get(gapJustificationKey(taskId, memberId, window.date, window.from, window.to)) ?? null
-      window.justification = match
+      const matches = byKey.get(gapJustificationKey(taskId, memberId, window.date, window.from, window.to)) ?? []
+      const ordered = [...matches].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      const stacked = ordered.reduce((sum, j) => sum + Number(j.minutes), 0)
+      // Primaria = la más nueva (el display/void existente que lee
+      // `justification` sigue funcionando sin cambios).
+      const primary = ordered.length > 0 ? ordered[ordered.length - 1] : null
+      const justified = Math.min(window.minutes, stacked)
+      window.justification = primary
         ? {
-            id: match.id,
-            motive: match.motive,
-            link: match.link,
-            authorUserId: match.authorUserId,
-            authorName: match.authorName,
-            createdAt: match.createdAt,
+            id: primary.id,
+            motive: primary.motive,
+            link: primary.link,
+            authorUserId: primary.authorUserId,
+            authorName: primary.authorName,
+            createdAt: primary.createdAt,
+            minutes: Number(primary.minutes),
           }
         : null
+      window.justifications = ordered.map((j) => ({
+        id: j.id,
+        motive: j.motive,
+        link: j.link,
+        authorUserId: j.authorUserId,
+        authorName: j.authorName,
+        createdAt: j.createdAt,
+        minutes: Number(j.minutes),
+      }))
+      window.justifiedMinutes = justified
+      window.pendingMinutes = Math.max(0, window.minutes - justified)
       window.voidedJustifications =
         voidedByKey.get(
           gapJustificationKey(taskId, memberId, window.date, normalizeGapHM(window.from), normalizeGapHM(window.to)),
         ) ?? []
-      window.canJustify = ownsCell && match === null
+      // Parcial sigue accionable mientras quede neto pendiente.
+      window.canJustify = ownsCell && window.pendingMinutes > 0
       window.canVoid =
-        viewer?.role === "supervisor" && match !== null && match.authorUserId === viewer.userId
+        viewer?.role === "supervisor" && ordered.some((j) => j.authorUserId === viewer.userId)
     }
   }
 

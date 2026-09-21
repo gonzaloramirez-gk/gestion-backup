@@ -59,7 +59,7 @@ describe("gap-justification-keys normalización", () => {
   })
 
   it("match barra ↔ justificación; no-matcheadas NO pintan", () => {
-    const keys = buildJustifiedGapKeys([{ date: "2026-09-08", from: "10:14", to: "10:30" }])
+    const keys = buildJustifiedGapKeys([{ date: "2026-09-08", from: "10:14", to: "10:30", minutes: 16 }])
     // El segmento de barra trae ISO — igual matchea.
     assert.equal(isGapJustified(keys, "2026-09-08", "2026-09-08 10:14:00", "2026-09-08 10:30:00"), true)
     // Otra ventana, otro día o set vacío → severidad original.
@@ -130,7 +130,7 @@ describe("listActiveGapJustificationsCore", () => {
     const result = await listActiveGapJustificationsCore("user-pm", task.id, member.id, date, date)
     assert.equal(result.ok, true)
     if (!result.ok) return
-    assert.deepEqual(result.data, [{ date, from: "10:14", to: "10:30" }])
+    assert.deepEqual(result.data, [{ date, from: "10:14", to: "10:30", minutes: 16 }])
 
     const keys = buildJustifiedGapKeys(result.data)
     assert.equal(isGapJustified(keys, date, `${date} 10:14:00`, `${date} 10:30:00`), true)

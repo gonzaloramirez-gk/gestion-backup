@@ -159,7 +159,7 @@ describe("buildNetGaps — threshold filtra totals, raw preserva", () => {
     const date = DAY
     const fromHHMM = toArgTime(new Date(second.fromMs))
     const toHHMM = toArgTime(new Date(second.toMs))
-    const keys = buildJustifiedGapKeys([{ date, from: fromHHMM, to: toHHMM }])
+    const keys = buildJustifiedGapKeys([{ date, from: fromHHMM, to: toHHMM, minutes: 20 }])
     const net = buildNetGaps(sorted, { thresholdSeconds: BACHE_MIN_SECONDS, justifiedKeys: keys, date })
     assert.equal(net.totalSeconds, 50 * 60)
     assert.equal(net.netSeconds, 30 * 60)

@@ -43,6 +43,7 @@ import { getUserById } from "@/lib/db/repos/users";
 import {
   buildActiveJustificationIndex,
   gapJustificationKey,
+  gapJustificationKeyOf,
   getActiveForRange,
   type GapJustification,
 } from "@/lib/db/repos/gap-justifications";
@@ -95,9 +96,11 @@ export type BacheItem = {
   justificationMotive: string | null;
   /**
    * Aporte justificado de ESTA ventana en segundos (minutes-aware 2026-09-14):
-   * min(wall*60, net de SU ventana) capeado a `seconds` (misma matemática del
-   * PM clampado). El booleano `justified` sigue para el badge/contéo;
-   * `justifiedSeconds` es lo que resta en `netSeconds`. Ausente = 0.
+   * min(sum*60, net de SU ventana) capeado a `seconds` (misma matemática del
+   * PM clampado), donde sum es la SUMA apilada de todas las filas activas de
+   * la clave (regla R-STACK "Se suman", 2026-09-21). El booleano `justified`
+   * sigue para el badge/contéo; `justifiedSeconds` es lo que resta en
+   * `netSeconds`. Ausente = 0.
    */
   justifiedSeconds?: number;
   /**
@@ -181,8 +184,10 @@ export type BacheTaskEntry = {
   bacheCount: number;
   /** Segundos en ventanas con justificación activa. */
   justifiedSeconds: number;
-  /** Ventanas con justificación activa. */
+  /** Ventanas TOTALMENTE justificadas (aporte == ventana; spec baches-partial-justify 2026-09-21). */
   justifiedCount: number;
+  /** Ventanas PARCIALMENTE justificadas (aporte > 0 pero < ventana; siguen pendientes). */
+  partialCount: number;
   /** Segundos de break automático (regla flexible 2026-09-16). */
   autoBreakSeconds: number;
   /** Ventanas que consumieron el permitido flexible. */
@@ -191,8 +196,8 @@ export type BacheTaskEntry = {
   netSeconds: number;
   /**
    * Neto pendiente: ventanas NO cubiertas al 100 %. Lo justificado excluye
-   * por boolean (patrón vigente); el break automático excluye SOLO los
-   * ítems 100 % cubiertos (los parciales cuentan 1, porque siguen bache).
+   * SOLO los full (los parciales cuentan 1, porque siguen bache); el break
+   * automático excluye SOLO los ítems 100 % cubiertos.
    */
   netCount: number;
   /** Cronológicos (fecha ASC, inicio ASC) — se leen como timeline. */
@@ -215,8 +220,10 @@ export type BachePersonEntry = {
   bacheCount: number;
   /** Segundos en ventanas con justificación activa. */
   justifiedSeconds: number;
-  /** Ventanas con justificación activa. */
+  /** Ventanas TOTALMENTE justificadas (aporte == ventana; spec baches-partial-justify 2026-09-21). */
   justifiedCount: number;
+  /** Ventanas PARCIALMENTE justificadas (aporte > 0 pero < ventana; siguen pendientes). */
+  partialCount: number;
   /** Segundos de break automático (regla flexible 2026-09-16). */
   autoBreakSeconds: number;
   /** Ventanas que consumieron el permitido flexible. */
@@ -242,8 +249,10 @@ export type BacheCelulaGroup = {
   bacheCount: number;
   /** Segundos en ventanas con justificación activa. */
   justifiedSeconds: number;
-  /** Ventanas con justificación activa. */
+  /** Ventanas TOTALMENTE justificadas (aporte == ventana; spec baches-partial-justify 2026-09-21). */
   justifiedCount: number;
+  /** Ventanas PARCIALMENTE justificadas (aporte > 0 pero < ventana; siguen pendientes). */
+  partialCount: number;
   /** Segundos de break automático (regla flexible 2026-09-16). */
   autoBreakSeconds: number;
   /** Ventanas que consumieron el permitido flexible. */
@@ -432,6 +441,19 @@ export type BachesOverviewInput = {
 // ---------------------------------------------------------------------------
 
 /**
+ * Ventana TOTALMENTE justificada (spec baches-partial-justify 2026-09-21):
+ * el aporte minutes-aware cubre la ventana entera. El parcial
+ * (`justified && !full`) sigue listado, descuenta segundos igual y cuenta en
+ * `partialCount` — nunca en `justifiedCount`. Legacy sin `justifiedSeconds`
+ * conserva el fallback boolean (cubre = full).
+ */
+export function isBacheFullyJustified(bache: Pick<BacheItem, "seconds" | "justified" | "justifiedSeconds">): boolean {
+  if (!bache.justified) return false;
+  const covered = Math.min(bache.seconds, bache.justifiedSeconds ?? (bache.justified ? bache.seconds : 0));
+  return covered >= bache.seconds;
+}
+
+/**
  * Agrega baches persona → tarea → detalle con cobertura cross-task.
  *
  * Por tarea se reutiliza `buildGapDetails` (umbrales + almuerzo + reuniones
@@ -455,6 +477,19 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
   // filtra por status y `buildActiveJustificationIndex` lo reasegura para
   // llamadores puros que pasen filas mixtas.
   const justificationIndex = buildActiveJustificationIndex(justifications);
+  // Suma apilada por clave de anclaje (spec baches-partial-justify
+  // 2026-09-21, regla R-STACK "Se suman"): `buildActiveJustificationIndex`
+  // es last-wins (UNA fila por clave) y sirve para presencia/motivo, pero el
+  // APORTE usa la SUMA de todas las filas activas de la clave, capeada al
+  // neto en cada ventana (igual que `buildJustifiedMinutesMap` en los
+  // diálogos y que el PM clampado). Solo `active` suma — el `if` reasegura
+  // para llamadores puros que pasen filas mixtas.
+  const stackedMinutesByAnchor = new Map<string, number>();
+  for (const row of justifications) {
+    if (row.status !== "active") continue;
+    const key = gapJustificationKeyOf(row);
+    stackedMinutesByAnchor.set(key, (stackedMinutesByAnchor.get(key) ?? 0) + Math.max(0, Math.round(Number(row.minutes))));
+  }
   /**
    * Match de una ventana de PLANILLA: la justificación sheets ancla por
    * `memberId` crudo (nunca por `personKey`). El fallback `member:<id>`
@@ -490,6 +525,38 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     justificationIndex.get(
       gapJustificationKey(taskId, "", date, normalizeGapHM(from), normalizeGapHM(to), personKey),
     );
+  /**
+   * Suma apilada de una ventana de PLANILLA (mismo doble lookup que
+   * `matchSheetsJustification`: clave cruda + fallback legacy `member:<id>`).
+   */
+  const stackedMinutesSheets = (
+    taskId: string,
+    memberId: string,
+    date: string,
+    from: string,
+    to: string,
+  ): number => {
+    const windowFrom = normalizeGapHM(from);
+    const windowTo = normalizeGapHM(to);
+    return (
+      (stackedMinutesByAnchor.get(gapJustificationKey(taskId, memberId, date, windowFrom, windowTo)) ?? 0) +
+      (stackedMinutesByAnchor.get(gapJustificationKey(taskId, `member:${memberId}`, date, windowFrom, windowTo)) ?? 0)
+    );
+  };
+  /**
+   * Suma apilada de una ventana de PLATAFORMA (mismo anclaje por persona
+   * que `matchSupabaseJustification`).
+   */
+  const stackedMinutesSupabase = (
+    taskId: string,
+    personKey: string,
+    date: string,
+    from: string,
+    to: string,
+  ): number =>
+    stackedMinutesByAnchor.get(
+      gapJustificationKey(taskId, "", date, normalizeGapHM(from), normalizeGapHM(to), personKey),
+    ) ?? 0;
 
   // Cobertura cross-task por persona+fecha desde las filas CRUDAS (sin
   // mergear: para el chequeo de overlap, crudas o mergeadas dan lo mismo).
@@ -621,14 +688,18 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
             }
           }
           const justification = matchSheetsJustification(task.id, memberId, date, gap.from, gap.to);
-          // Minutes-aware (igual que el PM clampado): cada ventana aporta
-          // min(wall*60, net de SU ventana) capeado a sus seconds (el neto puro
-          // sin meetings puede sobrestimar 1' en ese borde; el total del día lo
-          // contiene). El diálogo ya era exacto por ventana (neto vivo).
+          // Apilado de parciales (regla R-STACK "Se suman"): el aporte es la
+          // SUMA de todas las filas activas de la clave, no la última fila
+          // (igual que los diálogos vía `buildJustifiedMinutesMap`). Minutes-aware
+          // (igual que el PM clampado): cada ventana aporta min(sum*60, net de
+          // SU ventana) capeado a sus seconds (el neto puro sin meetings puede
+          // sobrestimar 1' en ese borde; el total del día lo contiene). El
+          // diálogo ya era exacto por ventana (neto vivo).
+          const stackedMinutes = stackedMinutesSheets(task.id, memberId, date, gap.from, gap.to);
           const justifiedSeconds = justification
             ? Math.min(
                 gap.seconds,
-                clampedJustificationSeconds(justification.minutes, justification.windowFrom, justification.windowTo),
+                clampedJustificationSeconds(stackedMinutes, justification.windowFrom, justification.windowTo),
               )
             : 0;
           taskEntryOf(acc, task.id, task.title).baches.push({
@@ -706,10 +777,19 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         bache.from,
         bache.to,
       );
+      // Apilado de parciales (regla R-STACK "Se suman"): igual que planilla —
+      // el aporte es la SUMA de la clave, capeada al neto de la ventana.
+      const stackedMinutes = stackedMinutesSupabase(
+        supa.taskId,
+        supa.personKey,
+        bache.date,
+        bache.from,
+        bache.to,
+      );
       const justifiedSeconds = justification
         ? Math.min(
             bache.seconds,
-            clampedJustificationSeconds(justification.minutes, justification.windowFrom, justification.windowTo),
+            clampedJustificationSeconds(stackedMinutes, justification.windowFrom, justification.windowTo),
           )
         : 0;
       marked.push({
@@ -747,13 +827,18 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         // Minutes-aware (2026-09-14, igual que el PM clampado): cada ventana
         // descuenta min(wall*60, net de SU ventana) capeado a sus seconds, no la
         // ventana completa por boolean. El diálogo ya era exacto por ventana y
-        // se mantiene. justifiedCount sigue boolean (ventanas); el neto del
+        // se mantiene. justifiedCount es FULL-only (parciales → partialCount,
+        // spec baches-partial-justify 2026-09-21); el neto del
         // break flexible excluye SOLO los 100 % cubiertos (parciales cuentan).
         const justifiedSeconds = baches.reduce(
           (sum, bache) => sum + Math.min(bache.seconds, bache.justifiedSeconds ?? (bache.justified ? bache.seconds : 0)),
           0,
         );
-        const justifiedCount = baches.reduce((sum, bache) => sum + (bache.justified ? 1 : 0), 0);
+        const justifiedCount = baches.reduce((sum, bache) => sum + (isBacheFullyJustified(bache) ? 1 : 0), 0);
+        const partialCount = baches.reduce(
+          (sum, bache) => sum + (bache.justified && !isBacheFullyJustified(bache) ? 1 : 0),
+          0,
+        );
         const autoBreakSeconds = baches.reduce(
           (sum, bache) => sum + Math.min(bache.seconds, bache.autoBreak ? (bache.autoBreakSeconds ?? bache.seconds) : 0),
           0,
@@ -788,6 +873,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
           bacheCount: baches.length,
           justifiedSeconds,
           justifiedCount,
+          partialCount,
           autoBreakSeconds,
           autoBreakCount,
           netSeconds: countedResiduals.reduce((sum, seconds) => sum + seconds, 0),
@@ -806,6 +892,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     const bacheCount = tasks.reduce((sum, task) => sum + task.bacheCount, 0);
     const justifiedSeconds = tasks.reduce((sum, task) => sum + task.justifiedSeconds, 0);
     const justifiedCount = tasks.reduce((sum, task) => sum + task.justifiedCount, 0);
+    const partialCount = tasks.reduce((sum, task) => sum + task.partialCount, 0);
     const autoBreakSeconds = tasks.reduce((sum, task) => sum + task.autoBreakSeconds, 0);
     const autoBreakCount = tasks.reduce((sum, task) => sum + task.autoBreakCount, 0);
     // Neto de la persona = SUMA de los netos de sus tareas (no la fórmula):
@@ -823,6 +910,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       bacheCount,
       justifiedSeconds,
       justifiedCount,
+      partialCount,
       autoBreakSeconds,
       autoBreakCount,
       netSeconds,
@@ -842,6 +930,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     const bacheCount = persons.reduce((sum, person) => sum + person.bacheCount, 0);
     const justifiedSeconds = persons.reduce((sum, person) => sum + person.justifiedSeconds, 0);
     const justifiedCount = persons.reduce((sum, person) => sum + person.justifiedCount, 0);
+    const partialCount = persons.reduce((sum, person) => sum + person.partialCount, 0);
     const autoBreakSeconds = persons.reduce((sum, person) => sum + person.autoBreakSeconds, 0);
     const autoBreakCount = persons.reduce((sum, person) => sum + person.autoBreakCount, 0);
     return {
@@ -850,6 +939,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       bacheCount,
       justifiedSeconds,
       justifiedCount,
+      partialCount,
       autoBreakSeconds,
       autoBreakCount,
       // Mismo criterio que persona/tarea: la suma de los netos visibles.
@@ -889,6 +979,7 @@ export function selectPmBachesGroups(
   const bacheCount = persons.reduce((sum, person) => sum + person.bacheCount, 0);
   const justifiedSeconds = persons.reduce((sum, person) => sum + person.justifiedSeconds, 0);
   const justifiedCount = persons.reduce((sum, person) => sum + person.justifiedCount, 0);
+  const partialCount = persons.reduce((sum, person) => sum + person.partialCount, 0);
   const autoBreakSeconds = persons.reduce((sum, person) => sum + person.autoBreakSeconds, 0);
   const autoBreakCount = persons.reduce((sum, person) => sum + person.autoBreakCount, 0);
   return [
@@ -898,6 +989,7 @@ export function selectPmBachesGroups(
       bacheCount,
       justifiedSeconds,
       justifiedCount,
+      partialCount,
       autoBreakSeconds,
       autoBreakCount,
       // Mismo criterio que persona/tarea: la suma de los netos visibles.

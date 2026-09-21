@@ -166,6 +166,7 @@ export function BachesView({
   const personCount = groups.reduce((sum, group) => sum + group.persons.length, 0);
   const bacheCount = groups.reduce((sum, group) => sum + group.netCount, 0);
   const justifiedCount = groups.reduce((sum, group) => sum + group.justifiedCount, 0);
+  const partialCount = groups.reduce((sum, group) => sum + group.partialCount, 0);
   const autoBreakCount = groups.reduce((sum, group) => sum + group.autoBreakCount, 0);
   // Tope del alcance visible (supervisor = su célula, PM = todas): la barra
   // de cada persona es proporcional a este máximo neto, el peor siempre al 100 %.
@@ -403,6 +404,12 @@ export function BachesView({
                 · {justifiedCount} {justifiedCount === 1 ? "justificado" : "justificados"}
               </span>
             ) : null}
+            {partialCount > 0 ? (
+              <span className="text-blue-600 dark:text-blue-400">
+                {" "}
+                · {partialCount} {partialCount === 1 ? "parcial" : "parciales"}
+              </span>
+            ) : null}
             {autoBreakCount > 0 ? (
               <span className="text-emerald-600 dark:text-emerald-400">
                 {" "}
@@ -432,6 +439,13 @@ export function BachesView({
                         {" "}
                         · {group.justifiedCount}{" "}
                         {group.justifiedCount === 1 ? "justificado" : "justificados"}
+                      </span>
+                    ) : null}
+                    {group.partialCount > 0 ? (
+                      <span className="text-blue-600 dark:text-blue-400">
+                        {" "}
+                        · {group.partialCount}{" "}
+                        {group.partialCount === 1 ? "parcial" : "parciales"}
                       </span>
                     ) : null}
                     {group.autoBreakCount > 0 ? (
@@ -465,6 +479,13 @@ export function BachesView({
                               {" "}
                               · {person.justifiedCount}{" "}
                               {person.justifiedCount === 1 ? "justificado" : "justificados"}
+                            </span>
+                          ) : null}
+                          {person.partialCount > 0 ? (
+                            <span className="text-blue-600 dark:text-blue-400">
+                              {" "}
+                              · {person.partialCount}{" "}
+                              {person.partialCount === 1 ? "parcial" : "parciales"}
                             </span>
                           ) : null}
                           {person.autoBreakCount > 0 ? (
@@ -515,6 +536,12 @@ export function BachesView({
                                 <span className="ml-2 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
                                   {task.justifiedCount}{" "}
                                   {task.justifiedCount === 1 ? "justificado" : "justificados"}
+                                </span>
+                              ) : null}
+                              {task.partialCount > 0 ? (
+                                <span className="ml-2 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                                  {task.partialCount}{" "}
+                                  {task.partialCount === 1 ? "parcial" : "parciales"}
                                 </span>
                               ) : null}
                               {task.autoBreakCount > 0 ? (

@@ -66,7 +66,7 @@ describe("timeline justificada azul — Supabase (puro)", () => {
     assert.ok(pendingPaint.bar.includes("amber"))
     assert.ok(!pendingPaint.bar.includes("blue"))
 
-    const keys = buildJustifiedGapKeys([{ date: DAY, from: "10:06", to: "10:21" }])
+    const keys = buildJustifiedGapKeys([{ date: DAY, from: "10:06", to: "10:21", minutes: 15 }])
     const meta = new Map([["2026-09-08|10:06|10:21", { authorName: "sup" }]])
     const justified = buildDayTimeline(rows, { date: DAY, justifiedKeys: keys, justifiedMeta: meta })
     assert.equal(justified.gaps.length, 1)
@@ -103,7 +103,7 @@ describe("timeline justificada azul — Supabase (puro)", () => {
 
   it("otra ventana no justifica (match exacto como el diálogo)", () => {
     const rows = [delivery("t1", 10, 6, 60), delivery("t2", 10, 22, 60)]
-    const keys = buildJustifiedGapKeys([{ date: DAY, from: "10:06", to: "10:22" }])
+    const keys = buildJustifiedGapKeys([{ date: DAY, from: "10:06", to: "10:22", minutes: 16 }])
     const timeline = buildDayTimeline(rows, { date: DAY, justifiedKeys: keys })
     assert.equal(timeline.gaps[0].justified, undefined)
     assert.ok(timelineGapPaint(timeline.gaps[0]).bar.includes("amber"))
@@ -132,7 +132,7 @@ describe("timeline justificada azul — Sheets/unificada (puro)", () => {
     assert.equal(pending.gaps[0].justified, undefined)
     assert.ok(timelineGapPaint(pending.gaps[0]).bar.includes("gray"))
 
-    const keys = buildJustifiedGapKeys([{ date: DAY, from: "09:05", to: "09:20" }])
+    const keys = buildJustifiedGapKeys([{ date: DAY, from: "09:05", to: "09:20", minutes: 15 }])
     const meta = new Map([["2026-09-08|09:05|09:20", { authorName: "sup" }]])
     const justified = buildUnifiedDayTimeline(input, { date: DAY, justifiedKeys: keys, justifiedMeta: meta })
     assert.equal(justified.gaps[0].justified, true)

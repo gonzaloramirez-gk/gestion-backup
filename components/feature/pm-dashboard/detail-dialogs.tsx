@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Slider, minutesSliderProps } from "@/components/ui/slider"
 import { Textarea } from "@/components/ui/textarea"
 import type { AccessLogEntry } from "@/lib/db/repos/login-logs"
 import { PersonAvatar } from "@/components/feature/person-avatar"
@@ -26,7 +27,7 @@ import {
   createGapJustificationAction,
   voidGapJustificationAction,
 } from "@/lib/actions/gap-justifications"
-import { bacheMinutes, INTRA_TASK_BACHE_MIN_SECONDS, LONG_BACHE_MINUTES, netMinutesOfWindowHM, pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches"
+import { bacheMinutes, INTRA_TASK_BACHE_MIN_SECONDS, LONG_BACHE_MINUTES, pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches"
 
 const argTimeFormatter = new Intl.DateTimeFormat("en-GB", {
   timeZone: "America/Argentina/Buenos_Aires",
@@ -157,8 +158,10 @@ export function bacheWindowFormKey(date: string, from: string, to: string): stri
 }
 
 /**
- * Ventana a auto-abrir (pura, testeable): solo sin justificar + canJustify +
- * clave exacta. Justificadas/permisos/faltantes → null (modo Ver/lista).
+ * Ventana a auto-abrir (pura, testeable): con resto pendiente + canJustify +
+ * clave exacta. Sin resto (total) / sin permiso / faltante → null (modo
+ * Ver/lista). Un parcial con resto (20/50 + canJustify) auto-abre el form del
+ * remanente; un total (50/50) queda en detalle.
  */
 export function findAutoOpenWindow(
   windows: JustifiedBacheWindow[],
@@ -167,9 +170,38 @@ export function findAutoOpenWindow(
   if (!initialFormKey) return null
   const target = windows.find((window) => bacheWindowFormKey(window.date, window.from, window.to) === initialFormKey)
   if (!target) return null
-  if (target.justification !== null) return null
   if (!target.canJustify) return null
+  const pending =
+    typeof target.pendingMinutes === "number"
+      ? target.pendingMinutes
+      : target.justification !== null
+        ? 0
+        : 1
+  if (pending <= 0) return null
   return target
+}
+
+/**
+ * Minutos ya justificados de la ventana (spec baches-partial-justify):
+ * suma apilada almacenada, no `window.minutes`. Fallback al primario para
+ * fixtures legacy sin `justifiedMinutes`.
+ */
+function windowJustifiedMinutes(window: JustifiedBacheWindow): number {
+  if (typeof window.justifiedMinutes === "number") return window.justifiedMinutes
+  return window.justification ? window.minutes : 0
+}
+
+/** Resto pendiente de la ventana (≥ 0). Fallback legacy como en el auto-open. */
+function windowPendingMinutes(window: JustifiedBacheWindow): number {
+  if (typeof window.pendingMinutes === "number") return window.pendingMinutes
+  return window.justification ? 0 : window.minutes
+}
+
+/** Valor inicial del slider: el resto pendiente (neto en fresca, remanente en parcial). */
+export function defaultJustifyMinutes(window: Pick<JustifiedBacheWindow, "minutes" | "pendingMinutes" | "justifiedMinutes">): number {
+  const pending = typeof window.pendingMinutes === "number" ? window.pendingMinutes : window.minutes
+  const net = window.minutes
+  return Math.min(Math.max(1, pending), Math.max(1, net))
 }
 
 export function BachePersonDialog({
@@ -197,12 +229,16 @@ export function BachePersonDialog({
   const [link, setLink] = useState("")
   const [formError, setFormError] = useState<string | null>(null)
   const [formPending, setFormPending] = useState(false)
+  // Minutos elegidos en el slider (spec baches-partial-justify): default al
+  // resto pendiente (neto en fresca, remanente en parcial), min 1, max resto.
+  const [selMinutes, setSelMinutes] = useState<number | null>(null)
   // Una auto-apertura por clave: evita reabrir tras Cancelar/Enviar.
   const autoOpenedRef = useRef<string | null>(null)
 
   const refresh = useCallback(() => {
     setFormKey(null)
     setFormError(null)
+    setSelMinutes(null)
     return getBacheWindowsAction(taskId, memberId, desde, hasta, personId).then((result) => {
       if (result.ok) {
         setWindows(result.data.windows)
@@ -218,8 +254,8 @@ export function BachePersonDialog({
   // Carga on-demand al abrir (los setState viven en el callback de la
   // promesa — patrón suscripción; el reset a "Cargando…" ocurre al cerrar).
   // Apertura directa al form (day-dialog Justificar): si hay initialFormKey y
-  // esa ventana sigue sin justificar + canJustify, el form abre solo en la
-  // carga, sin el click intermedio. Ver (justificada/null) queda en detalle.
+  // esa ventana tiene resto pendiente + canJustify, el form abre solo en la
+  // carga, sin el click intermedio. Total (sin resto) o null → vista detalle.
   useEffect(() => {
     if (!open) return
     let cancelled = false
@@ -236,6 +272,7 @@ export function BachePersonDialog({
             if (target) {
               autoOpenedRef.current = initialFormKey
               setFormKey(initialFormKey)
+              setSelMinutes(defaultJustifyMinutes(target))
               setMotive("")
               setLink("")
               setFormError(null)
@@ -261,6 +298,7 @@ export function BachePersonDialog({
       setError(null)
       setFormKey(null)
       setFormError(null)
+      setSelMinutes(null)
       setMotive("")
       setLink("")
       autoOpenedRef.current = null
@@ -285,6 +323,8 @@ export function BachePersonDialog({
       setFormError("El motivo no puede estar vacío.")
       return
     }
+    const pending = windowPendingMinutes(window)
+    const minutes = Math.min(Math.max(1, selMinutes ?? pending), Math.max(1, pending))
     setFormPending(true)
     setFormError(null)
     const result = await createGapJustificationAction({
@@ -294,7 +334,7 @@ export function BachePersonDialog({
       gapDate: window.date,
       windowFrom: window.from,
       windowTo: window.to,
-      minutes: window.minutes,
+      minutes,
       motive: motive.trim(),
       link: link.trim() ? link.trim() : null,
     })
@@ -306,12 +346,17 @@ export function BachePersonDialog({
     setMotive("")
     setLink("")
     setFormKey(null)
+    setSelMinutes(null)
     await refresh()
   }
 
-  const justified = windows?.filter((window) => window.justification !== null) ?? []
-  const unjustified = windows?.filter((window) => window.justification === null) ?? []
-  const justifiedMinutes = justified.reduce((sum, window) => sum + window.minutes, 0)
+  // Partición por resto pendiente (spec baches-partial-justify): un parcial
+  // (20/50) sigue en abiertas con acción al remanente; solo el total (50/50,
+  // sin resto) va a justificadas. Suma con minutos almacenados, no con el
+  // neto de la ventana.
+  const fullyJustified = windows?.filter((window) => windowPendingMinutes(window) <= 0) ?? []
+  const openWindows = windows?.filter((window) => windowPendingMinutes(window) > 0) ?? []
+  const justifiedMinutes = (windows ?? []).reduce((sum, window) => sum + windowJustifiedMinutes(window), 0)
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -337,13 +382,13 @@ export function BachePersonDialog({
               </p>
             ) : (
           <>
-            {justified.length > 0 ? (
+            {fullyJustified.length > 0 ? (
               <div className="space-y-2">
                 <p className="text-[11px] font-medium tracking-wide text-blue-600 uppercase dark:text-blue-400">
-                  Justificados ({justified.length})
+                  Justificados ({fullyJustified.length})
                 </p>
                 <ul className="space-y-2">
-                  {justified.map((window) => {
+                  {fullyJustified.map((window) => {
                     const justification = window.justification!
                     const key = `${window.date}-${window.from}-${window.to}`
                     return (
@@ -457,17 +502,22 @@ export function BachePersonDialog({
               </div>
             ) : null}
 
-            {unjustified.length > 0 ? (
+            {openWindows.length > 0 ? (
               <div className="space-y-1">
-                {justified.length > 0 ? (
+                {fullyJustified.length > 0 ? (
                   <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-                    Sin justificar ({unjustified.length})
+                    Sin justificar ({openWindows.length})
                   </p>
                 ) : null}
                 <ul className="divide-y divide-foreground/5">
-                  {unjustified.map((window, index) => {
+                  {openWindows.map((window, index) => {
                     const key = `${window.date}-${window.from}-${window.to}`
                     const formOpen = formKey === key
+                    const net = window.minutes
+                    const justified = windowJustifiedMinutes(window)
+                    const pending = windowPendingMinutes(window)
+                    const sel = Math.min(Math.max(1, selMinutes ?? pending), Math.max(1, pending))
+                    const isPartial = justified > 0 && pending > 0
                     return (
                       <li key={`${window.date}-${window.from}-${index}`} className="gap-3 py-2.5">
                         <div className="flex items-center gap-3">
@@ -543,9 +593,37 @@ export function BachePersonDialog({
                             ) : null}
                           </div>
                           <span className="shrink-0 text-sm font-semibold tabular-nums text-destructive">
-                            {window.minutes}′
+                            {isPartial ? `${justified}/${net}` : `${net}′`}
                           </span>
                         </div>
+                        {isPartial ? (
+                          <ul className="mt-1.5 space-y-1.5">
+                            {(window.justifications ?? []).map((item) => (
+                              <li key={item.id} className="rounded-lg bg-blue-500/10 px-2.5 py-1.5">
+                                <p className="flex flex-wrap items-center gap-1.5">
+                                  <span className="min-w-0 flex-1 text-xs text-foreground">
+                                    {item.motive} · {item.minutes}′
+                                  </span>
+                                  {window.canVoid ? (
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      disabled={voidPending === item.id}
+                                      onClick={() => handleVoid(item.id)}
+                                      className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+                                    >
+                                      {voidPending === item.id ? "Anulando…" : "Anular"}
+                                    </Button>
+                                  ) : null}
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                                  Justificado por {item.authorName ?? "supervisor"} · {item.createdAt.slice(0, 10)}
+                                </p>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
                         <VoidedJustificationTraces items={window.voidedJustifications} />
                         {window.canJustify && !formOpen ? (
                           <div className="mt-1.5 flex justify-end">
@@ -556,23 +634,42 @@ export function BachePersonDialog({
                               className="h-7 text-xs"
                               onClick={() => {
                                 setFormKey(key)
+                                setSelMinutes(pending)
                                 setMotive("")
                                 setLink("")
                                 setFormError(null)
                               }}
                             >
-                              Justificar
+                              {isPartial ? `Justificar restante (${pending}′)` : "Justificar"}
                             </Button>
                           </div>
                         ) : null}
                         {window.canJustify && formOpen ? (
                           <div className="mt-2 space-y-2 rounded-xl border border-foreground/10 bg-muted/30 p-3">
                             <p className="text-[11px] tabular-nums text-muted-foreground">
-                              {(() => {
-                                const net = netMinutesOfWindowHM(window.from, window.to)
-                                return `La ventana neta es ${net}′ (sin almuerzo) — se registra ${net}′.`
-                              })()}
+                              {justified > 0
+                                ? `La ventana neta es ${net}′ (sin almuerzo) — ${justified}/${net} ya justificados.`
+                                : `La ventana neta es ${net}′ (sin almuerzo) — se registra ${net}′.`}
                             </p>
+                            <div className="grid gap-1.5">
+                              <Label htmlFor={`minutes-${key}`} className="text-xs">
+                                Minutos a justificar — {sel}′ de {pending}′ pendientes ({justified}/{net})
+                              </Label>
+                              <div className="flex items-center gap-3">
+                                <Slider
+                                  {...minutesSliderProps(selMinutes ?? pending, pending, setSelMinutes)}
+                                  className="flex-1"
+                                  aria-label="Minutos a justificar"
+                                />
+                                <span
+                                  aria-live="polite"
+                                  title="Minutos a justificar (se actualiza al arrastrar)"
+                                  className="shrink-0 text-xs font-medium tabular-nums text-foreground"
+                                >
+                                  {sel}′
+                                </span>
+                              </div>
+                            </div>
                             <div className="grid gap-1.5">
                               <Label htmlFor={`motive-${key}`} className="text-xs">
                                 Motivo
@@ -609,6 +706,7 @@ export function BachePersonDialog({
                                 onClick={() => {
                                   setFormKey(null)
                                   setFormError(null)
+                                  setSelMinutes(null)
                                 }}
                               >
                                 Cancelar

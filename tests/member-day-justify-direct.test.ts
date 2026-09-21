@@ -72,7 +72,7 @@ describe("member-day justify directo al form", () => {
         date: "2026-09-10",
         from: "10:06",
         to: "10:21",
-        justification: { id: "j1", motive: "1:1", link: null, authorUserId: "u1", authorName: "Sup", createdAt: "2026-09-10" },
+        justification: { id: "j1", motive: "1:1", link: null, authorUserId: "u1", authorName: "Sup", createdAt: "2026-09-10", minutes: 15 },
       }),
     ];
     assert.equal(findAutoOpenWindow(windows, "2026-09-10-10:06-10:21"), null);

@@ -30,6 +30,7 @@ import {
   buildDayTimeline,
   intervalsOverlapMs,
   isIdleSpan,
+  msToArtDaySeconds,
   parseSheetTimestampMs,
   rankMembers,
   timelineFlexAutoBreak,
@@ -1210,35 +1211,70 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
       }
       if (candidates.length === 0) continue
 
-      // Cobertura Sheets cross-task del miembro+día en UNA query (solo cuando
-      // hay candidatos): ventanas "YYYY-MM-DD HH:MM:SS" en hora local ART →
-      // ms UTC para comparar con los gaps (ISO UTC). Un gap que pisa trabajo
-      // en planilla es cambio de iniciativa, no bache.
+      // Cobertura unificada persona|fecha (misma que el overview de baches):
+      // trabajo en planilla (cualquier tarea, vía roster memberId → personId)
+      // + trabajo Supabase en otras iniciativas (idle-spans filtrados: la
+      // inactividad probada no cubre). Todo en segundos ART (`msToArtDaySeconds`
+      // para ms UTC, `parseSheetTimestampMs` + `msToArtDaySeconds` para el wall
+      // de planilla — equivale a `secondsOfDay`, nunca segundos UTC) con la
+      // regla estricta de interiores (`intervalsOverlapMs`: el borde no cubre).
+      // Un gap que pisa esa cobertura es cambio de iniciativa, no bache.
+      const personKeyOf = (memberId: string): string => {
+        const row = memberById.get(memberId)
+        return row?.personId ?? `member:${memberId}`
+      }
+      const coverage = new Map<string, Array<{ startSec: number; endSec: number }>>()
+      const pushWindow = (key: string, startSec: number, endSec: number): void => {
+        if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) return
+        const list = coverage.get(key)
+        if (list) list.push({ startSec, endSec })
+        else coverage.set(key, [{ startSec, endSec }])
+      }
       const sheetRows = await listSheetRowsByMembersAndDate(
         candidates.map((c) => c.member.memberId),
         artDate,
       )
-      const sheetCoverage = new Map<string, Array<{ startMs: number; endMs: number }>>()
       for (const row of sheetRows) {
         if (!row.timestampStart || !row.timestampEnd) continue
         const startMs = parseSheetTimestampMs(row.timestampStart)
         const endMs = parseSheetTimestampMs(row.timestampEnd)
         if (startMs === null || endMs === null || endMs < startMs) continue
-        let list = sheetCoverage.get(row.memberId)
-        if (!list) {
-          list = []
-          sheetCoverage.set(row.memberId, list)
+        pushWindow(
+          `${personKeyOf(row.memberId)}|${row.date}`,
+          msToArtDaySeconds(startMs),
+          msToArtDaySeconds(endMs),
+        )
+      }
+      const candidatePersonIds = new Set<string>()
+      for (const { member } of candidates) {
+        const personId = memberById.get(member.memberId)?.personId
+        if (personId) candidatePersonIds.add(personId)
+      }
+      if (candidatePersonIds.size > 0) {
+        const supaByDate = await loadSupabaseWorkByPersonByDates([artDate], candidatePersonIds)
+        for (const [date, byPerson] of supaByDate) {
+          for (const [personId, intervals] of byPerson) {
+            for (const interval of intervals) {
+              pushWindow(
+                `${personId}|${date}`,
+                msToArtDaySeconds(interval.startMs),
+                msToArtDaySeconds(interval.endMs),
+              )
+            }
+          }
         }
-        list.push({ startMs, endMs })
       }
 
       for (const { member, gaps } of candidates) {
-        const coverage = sheetCoverage.get(member.memberId) ?? []
+        const windows = coverage.get(`${personKeyOf(member.memberId)}|${artDate}`) ?? []
         const signals = gaps.filter((gap) => {
           const fromMs = new Date(gap.fromIso).getTime()
           const toMs = new Date(gap.toIso).getTime()
-          if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) return true
-          return !coverage.some((w) => intervalsOverlapMs(fromMs, toMs, w.startMs, w.endMs))
+          if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || !(toMs > fromMs)) return true
+          const fromSec = msToArtDaySeconds(fromMs)
+          const toSec = msToArtDaySeconds(toMs)
+          if (!Number.isFinite(fromSec) || !Number.isFinite(toSec) || !(toSec > fromSec)) return true
+          return !windows.some((w) => intervalsOverlapMs(fromSec, toSec, w.startSec, w.endSec))
         })
         if (signals.length === 0) continue
 

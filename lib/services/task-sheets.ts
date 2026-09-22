@@ -35,7 +35,7 @@ import { createHash } from "node:crypto"
 import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task, TaskWindow, UserRole } from "@/lib/domain"
 import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import type { ExternalWorkInterval } from "@/lib/domain/seguimiento"
-import { externalCoverNames, parseSheetRangeMs, parseSheetTimestampMs, splitGapByWindows } from "@/lib/domain/seguimiento"
+import { externalCoverNames, msToArtDaySeconds, parseSheetRangeMs, parseSheetTimestampMs, splitGapByWindows } from "@/lib/domain/seguimiento"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
 import { applyFlexBreaks, BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage, meetingOverlapPostLunchSec, overlapBusySeconds, type FlexBreakItem, type MeetingBusyInterval } from "@/lib/domain/baches"
 import { loadSupabaseWorkByPersonByDates } from "@/lib/services/seguimiento"
@@ -1608,6 +1608,33 @@ function sheetCoverNames(
 }
 
 /**
+ * Cobertura externa (ms UTC) → ventanas en segundos ART para los detectores
+ * (`computeSheetGaps`/`computeIntraTaskGaps` vía `isCoveredByWindows`).
+ * Misma conversión que el overview (`msToArtDaySeconds`, ver
+ * `buildSupabaseBaches`): ms UTC → wall ART, nunca segundos UTC. La regla de
+ * overlap sigue siendo la estricta de interiores (`isCoveredByWindows`,
+ * espejo de `intervalsOverlapMs` del dominio: el borde tocado no cubre).
+ * Los idle-spans ya vienen filtrados por `loadSupabaseWorkByPersonByDates`
+ * ("inactividad probada no cubre").
+ */
+function externalCoverageToSec(
+  coverage: ReadonlyMap<string, ReadonlyArray<ExternalWorkInterval>>,
+): Map<string, CoverageWindowSec[]> {
+  const out = new Map<string, CoverageWindowSec[]>()
+  for (const [key, intervals] of coverage) {
+    const windows: CoverageWindowSec[] = []
+    for (const interval of intervals) {
+      const startSec = msToArtDaySeconds(interval.startMs)
+      const endSec = msToArtDaySeconds(interval.endMs)
+      if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue
+      windows.push({ startSec, endSec })
+    }
+    if (windows.length > 0) out.set(key, windows)
+  }
+  return out
+}
+
+/**
  * Recalcula stats SOLO de las fechas dadas, leyendo desde la BD ACUMULADA
  * (no del CSV) — la misma matemática que el sync: conteos por
  * (miembro, fecha, resultado) + agregado "done", elapsed, gaps con los
@@ -1882,9 +1909,11 @@ export async function recomputeTaskSheetDates(
   // Post-sync: gaps > 15 min sobre las filas de las fechas afectadas.
   // Sin filas nuevas no hay señales nuevas (el watermark dedupe), así que
   // la detección vive dentro de este bloque. Fire-and-forget: un fallo
-  // jamás rompe el sync.
+  // jamás rompe el sync. La detección reuse la MISMA cobertura externa del
+  // writer (otra tarea de planilla u otra iniciativa de plataforma): el hueco
+  // cubierto es cambio de iniciativa, no bache (misma regla que el overview).
   try {
-    await detectSheetGaps(task, allRows)
+    await detectSheetGaps(task, allRows, externalCoverageToSec(coverageByMemberDate))
   } catch {
     // Best-effort by design.
   }

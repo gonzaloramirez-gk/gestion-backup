@@ -22,8 +22,9 @@ import {
   parseSheetTimestampMs,
   sheetInitiativeKey,
 } from "@/lib/domain/seguimiento"
-import { computeSheetGaps } from "@/lib/services/task-sheets"
+import { computeSheetGaps, recomputeTaskSheetDates } from "@/lib/services/task-sheets"
 import { upsertDelivery, upsertInitiative } from "@/lib/db/repos/initiatives"
+import { insertTask } from "@/lib/db/repos/tasks"
 import { detectSupabaseLongGaps } from "@/lib/services/seguimiento"
 import { todayISO } from "@/lib/domain/date"
 import { resetDb, testDb } from "./helpers/db"
@@ -362,5 +363,174 @@ describe("detectSupabaseLongGaps — cobertura en planilla suprime el aviso", ()
     await insertSheetRow("15:00:00", "15:10:00")
 
     assert.equal(await detectSupabaseLongGaps(TODAY), 1)
+  })
+})
+
+/**
+ * Paridad Slack ↔ UI (fix 2026-09-22): los detectores worker-side suprimían
+ * menos que el overview — un hueco cubierto por otra iniciativa igual creaba
+ * la notificación in-app (y con token, el DM de Slack >25min, que se manda
+ * solo cuando la señal es nueva). Misma cobertura que la UI en ambas
+ * direcciones + el idle-span nunca cubre ("inactividad probada no cubre").
+ */
+describe("slack-coverage parity — hueco >25min cubierto no notifica (ambas direcciones)", () => {
+  let db: Client
+  const TODAY = todayISO()
+  /** Hora UTC → ISO del día de hoy. */
+  const at = (hourUtc: number, minuteUtc = 0): string =>
+    `${TODAY}T${String(hourUtc).padStart(2, "0")}:${String(minuteUtc).padStart(2, "0")}:00.000Z`
+
+  async function seedRoster(memberIds: string[] = ["m-juan"]): Promise<void> {
+    await db.execute({
+      sql: "INSERT INTO users (id, username, password_hash, role, celula, created_at) VALUES (?, ?, ?, 'supervisor', ?, ?)",
+      args: ["sup-a", "sup.a@grupokelsoft.com", "hash", "Celula A", new Date().toISOString()],
+    })
+    await db.execute({
+      sql: "INSERT INTO users (id, username, password_hash, role, celula, created_at) VALUES (?, ?, ?, 'supervisor', ?, ?)",
+      args: ["sup-b", "sup.b@grupokelsoft.com", "hash", "Celula A", new Date().toISOString()],
+    })
+    await db.execute({
+      sql: "INSERT INTO people (id, canonical_name, display_name, created_at, google_email) VALUES (?, ?, ?, ?, ?)",
+      args: ["juan.munoz", "juan.munoz", "Juan Muñoz", new Date().toISOString(), "juan.munoz@grupokelsoft.com"],
+    })
+    const now = new Date().toISOString()
+    let n = 0
+    for (const memberId of memberIds) {
+      n += 1
+      // Un member por user (UNIQUE person_id+user_id): el segundo member de la
+      // misma persona cuelga de otro user de la misma célula.
+      const userId = n === 1 ? "sup-a" : "sup-b"
+      await db.execute({
+        sql: `INSERT INTO members
+              (id, user_id, name, role, display_color, status, joined_at, notes, checkin_freq_days, last_checkin_at, next_checkin_at, person_id)
+              VALUES (?, ?, ?, '', '#0a84ff', 'active', ?, NULL, 30, NULL, ?, ?)`,
+        args: [`${memberId}`, userId, `Juan Muñoz ${n}`, now, now, "juan.munoz"],
+      })
+    }
+    await upsertInitiative({ schemaId: "s1", name: "Init 1" })
+  }
+
+  beforeEach(async () => {
+    await resetDb()
+    db = await testDb()
+  })
+
+  async function countNotifications(): Promise<number> {
+    const count = await db.execute({ sql: "SELECT COUNT(*) AS n FROM notifications" })
+    return Number((count.rows[0] as unknown as { n: number }).n)
+  }
+
+  /** Entrega Supabase que cubre [fromArt, toArt] (horas ART "HH:MM"). */
+  async function deliverCover(fromArt: string, toArt: string, eventId: number): Promise<void> {
+    const [fh, fm] = fromArt.split(":").map(Number)
+    const [th, tm] = toArt.split(":").map(Number)
+    const endUtcH = th + 3
+    await upsertDelivery({
+      eventId,
+      schemaId: "s1",
+      taskId: `t-cover-${eventId}`,
+      rpcUsername: "juan.munoz",
+      rpcFullName: "Juan Muñoz",
+      submittedAt: `${TODAY}T${String(endUtcH).padStart(2, "0")}:${String(tm).padStart(2, "0")}:00.000Z`,
+      durationSeconds: (th * 60 + tm - (fh * 60 + fm)) * 60,
+    })
+  }
+
+  async function insertSheetRowFor(taskId: string, memberId: string, startWall: string, endWall: string, sortOrder: number): Promise<void> {
+    await db.execute({
+      sql: `INSERT INTO task_sheet_rows
+            (task_id, member_id, date, result, timestamp_start, timestamp_end, elapsed_seconds, sort_order)
+            VALUES (?, ?, ?, 'done', ?, ?, 1800, ?)`,
+      args: [taskId, memberId, TODAY, `${TODAY} ${startWall}`, `${TODAY} ${endWall}`, sortOrder],
+    })
+  }
+
+  it("Sheets→Supabase: bache 40min de planilla cubierto por plataforma → recompute no notifica", async () => {
+    await seedRoster()
+    const task = await insertTask("sup-a", {
+      title: "Planilla A",
+      sheetUrl: "https://docs.google.com/spreadsheets/d/parity-a/edit?gid=0",
+    })
+    // Gap 09:05→09:45 (40min ≥ 15min bell y ≥ 25min Slack).
+    await insertSheetRowFor(task.id, "m-juan", "09:00:00", "09:05:00", 1)
+    await insertSheetRowFor(task.id, "m-juan", "09:45:00", "09:50:00", 2)
+    // Trabajo en plataforma 09:10–09:40: cambio de iniciativa, no bache.
+    await deliverCover("09:10", "09:40", 1)
+
+    await recomputeTaskSheetDates(task, [TODAY], { syncStamp: new Date().toISOString() })
+
+    assert.equal(await countNotifications(), 0)
+  })
+
+  it("idle guard: span fantasma ≥60min sobre el almuerzo NO tapa el bache de planilla → sí notifica", async () => {
+    await seedRoster()
+    const task = await insertTask("sup-a", {
+      title: "Planilla A",
+      sheetUrl: "https://docs.google.com/spreadsheets/d/parity-a/edit?gid=0",
+    })
+    // Gap 10:05→10:50 (45min).
+    await insertSheetRowFor(task.id, "m-juan", "10:00:00", "10:05:00", 1)
+    await insertSheetRowFor(task.id, "m-juan", "10:50:00", "10:55:00", 2)
+    // Span 10:20→15:00 ART (4h40, cubre 12:55–14:05 sin heartbeat): idle —
+    // inactividad probada, no trabajo, no cubre aunque pise la ventana.
+    await deliverCover("10:20", "15:00", 1)
+
+    await recomputeTaskSheetDates(task, [TODAY], { syncStamp: new Date().toISOString() })
+
+    assert.ok((await countNotifications()) > 0)
+  })
+
+  it("Supabase→Sheets: bache 59min de plataforma cubierto por planilla → 0 y sin filas", async () => {
+    await seedRoster()
+    await upsertDelivery({
+      eventId: 1,
+      schemaId: "s1",
+      taskId: "t-1",
+      rpcUsername: "juan.munoz",
+      rpcFullName: "Juan Muñoz",
+      submittedAt: at(12),
+      durationSeconds: 60,
+    })
+    await upsertDelivery({
+      eventId: 2,
+      schemaId: "s1",
+      taskId: "t-2",
+      rpcUsername: "juan.munoz",
+      rpcFullName: "Juan Muñoz",
+      submittedAt: at(13),
+      durationSeconds: 60,
+    })
+    await insertSheetRowFor("task-x", "m-juan", "09:10:00", "09:40:00", 1)
+
+    assert.equal(await detectSupabaseLongGaps(TODAY), 0)
+    assert.equal(await countNotifications(), 0)
+  })
+
+  it("Supabase→Sheets cross-member: la cobertura es por persona (otro memberId, misma persona) → 0", async () => {
+    await seedRoster(["m-juan", "m-juan-2"])
+    await upsertDelivery({
+      eventId: 1,
+      schemaId: "s1",
+      taskId: "t-1",
+      rpcUsername: "juan.munoz",
+      rpcFullName: "Juan Muñoz",
+      submittedAt: at(12),
+      durationSeconds: 60,
+    })
+    await upsertDelivery({
+      eventId: 2,
+      schemaId: "s1",
+      taskId: "t-2",
+      rpcUsername: "juan.munoz",
+      rpcFullName: "Juan Muñoz",
+      submittedAt: at(13),
+      durationSeconds: 60,
+    })
+    // La fila de planilla vive en OTRO memberId de la misma persona: la UI
+    // (mapa persona|fecha) la ve, el detector por memberId la perdía.
+    await insertSheetRowFor("task-x", "m-juan", "09:10:00", "09:40:00", 1)
+
+    assert.equal(await detectSupabaseLongGaps(TODAY), 0)
+    assert.equal(await countNotifications(), 0)
   })
 })

@@ -712,3 +712,16 @@ export type WeekendSyncRequestRow = {
   finished_at: string | null
   result: string | null
 }
+
+/** Async ingest job for Sheets pushes, consumed by the worker VPS (migration 079). */
+export type IngestJobRow = {
+  id: string
+  planilla: string
+  payload: string
+  status: "pending" | "running" | "done" | "error"
+  attempts: number
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+  result: string | null
+}

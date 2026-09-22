@@ -3,6 +3,7 @@ import { PageHeader } from "@/components/layout/page-header"
 import { requireAuth } from "@/lib/auth-guard"
 import { getUserById, listGuardiasPreloadedUsers } from "@/lib/db/repos/users"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { getPersonByEmail, getPersonsByIds } from "@/lib/db/repos/people"
 import {
   listAllWeekendCelulas,
   listWeekendPollsWithReactions,
@@ -300,6 +301,47 @@ export default async function GuardiasPage({
       nameByPerson.set(member.personId, member.displayName ?? member.name)
     }
   }
+  // Supervisores/candidatos sin fila en members: preferir people.display_name
+  // (verbatím, sin pretty) cuando haya match por canonical (people.id) o por
+  // email (people.google_email vs username/slackEmail). Fallback: pretty actual.
+  // Best-effort: sin people el tablero sigue con members + pretty.
+  const missingPersonIds = [
+    ...new Set(candidates.flatMap((c) => (c.personId ? [c.personId] : []))),
+  ].filter((id) => !nameByPerson.has(id))
+  if (missingPersonIds.length > 0) {
+    try {
+      const peopleRows = await getPersonsByIds(missingPersonIds)
+      for (const person of peopleRows) {
+        if (!nameByPerson.has(person.id)) nameByPerson.set(person.id, person.displayName)
+      }
+    } catch {
+      // Best-effort: sin people se conserva el pretty/fallback de abajo.
+    }
+    const stillMissing = missingPersonIds.filter((id) => !nameByPerson.has(id))
+    if (stillMissing.length > 0) {
+      const emailByCanonical = new Map<string, string>()
+      for (const entry of preloadedRaw) {
+        const canonical = normalizePersonName(entry.username)
+        if (!canonical || !stillMissing.includes(canonical) || emailByCanonical.has(canonical)) {
+          continue
+        }
+        const email = entry.username.includes("@") ? entry.username : entry.slackEmail
+        if (email) emailByCanonical.set(canonical, email)
+      }
+      const lookups = await Promise.all(
+        [...emailByCanonical.entries()].map(async ([canonical, email]) => {
+          try {
+            return { canonical, person: await getPersonByEmail(email) } as const
+          } catch {
+            return { canonical, person: undefined } as const
+          }
+        }),
+      )
+      for (const { canonical, person } of lookups) {
+        if (person && !nameByPerson.has(canonical)) nameByPerson.set(canonical, person.displayName)
+      }
+    }
+  }
   for (const candidate of candidates) {
     if (candidate.personId) {
       const resolved = nameByPerson.get(candidate.personId)
@@ -308,8 +350,9 @@ export default async function GuardiasPage({
       } else if (!candidate.isSupervisor) {
         candidate.displayName = `Persona · ${candidate.personId.slice(0, 8)}`
       }
-      // Supervisores sin fila en members conservan el nombre bonito calculado
-      // arriba (prettySupervisorName); el save asegura su fila en people.
+      // Supervisores sin fila en members ni en people conservan el nombre
+      // bonito calculado arriba (prettySupervisorName); el save asegura su
+      // fila en people.
     }
   }
 

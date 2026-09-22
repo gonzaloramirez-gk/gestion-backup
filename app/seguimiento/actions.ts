@@ -15,6 +15,10 @@
  * - getMemberDayDeliveriesAction: drill-down on-demand de las tareas del día
  *   de un miembro (scope: iniciativa concreta + roster global auditable,
  *   sino "No autorizado").
+ *
+ * Los syncs manuales (refresh/register) usan `forceFull: true`: preservan el
+ * comportamiento pre-ventana (conteos sobre todo el historial). La
+ * optimización por ventana vive en el worker (ventana + full diario).
  */
 import { revalidatePath } from "next/cache"
 
@@ -61,7 +65,7 @@ export async function refreshSeguimientoAction(schemaId: string): Promise<Refres
     return { ok: false, error: "El ID de iniciativa no es un uuid válido" }
   }
   try {
-    const result = await syncInitiativeDeliveries(normalized)
+    const result = await syncInitiativeDeliveries(normalized, { forceFull: true })
     revalidatePath("/seguimiento")
     return { ok: true, synced: result.fetched, upserted: result.upserted, errors: [] }
   } catch (error) {
@@ -103,7 +107,7 @@ export async function registerInitiativeAction(schemaId: string): Promise<Initia
     throw error
   }
   try {
-    const result = await syncInitiativeDeliveries(normalized)
+    const result = await syncInitiativeDeliveries(normalized, { forceFull: true })
     revalidatePath("/seguimiento")
     return { ok: true, data: { name: result.name, fetched: result.fetched, upserted: result.upserted } }
   } catch (error) {

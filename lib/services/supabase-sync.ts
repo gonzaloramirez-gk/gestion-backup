@@ -17,6 +17,14 @@
  *     parseDurationSeconds), attempt_number, team_owner, initiative_bu,
  *     track, activity.
  *
+ * La RPC además acepta filtros opcionales (agregados por el equipo
+ * Supabase): `p_date` (date), `p_start_time` (time), `p_end_time` (time),
+ * interpretados en America/Argentina/Buenos_Aires (el SELECT ya trunca
+ * init_time/submitted_at en ART). El sync NUNCA asume `null = todo`: el
+ * fetch completo legacy manda SOLO `p_schema_id` (sin params nuevos) y el
+ * fetch por ventana manda valores ART concretos (nunca null) — ver
+ * buildSupabaseSyncWindows + el fallback a full ante cualquier anomalía.
+ *
  * Env (NUEVAS, solo leídas de `process.env` — el usuario las crea a mano en
  * `.env.local`, que está en `.gitignore` y nunca se commitea):
  *   SUPABASE_URL=https://xxx.supabase.co   (sin barra final)
@@ -31,6 +39,7 @@ import {
   upsertDeliveriesBatch,
   upsertInitiative,
 } from "@/lib/db/repos/initiatives"
+import { addDays, toArgDate, toArgWeekday, WEEKEND_HOURS, WORK_HOURS } from "@/lib/domain/date"
 
 export const SUPABASE_SYNC_TIMEOUT_MS = 30_000
 
@@ -41,6 +50,69 @@ export const SUPABASE_SYNC_TIMEOUT_MS = 30_000
  * get_initiative_task_times` en tests/supabase-sync.test.ts lo garantiza.
  */
 export const SUPABASE_RPC_FUNCTION = "get_initiative_task_times"
+
+/**
+ * Horas que se retrocede el inicio de cada ventana laboral en el fetch por
+ * ventana: cubre entregas en el borde (p. ej. 08:59 ART) y llegadas tardías
+ * a Supabase. Con inicio 09:00 tanto en semana como en finde, la ventana
+ * efectiva arranca 07:00 ART.
+ */
+export const SUPABASE_SYNC_WINDOW_OVERLAP_HOURS = 2
+
+/** Una ventana laboral ART para una llamada RPC con filtros de fecha/hora. */
+export type SupabaseSyncWindow = {
+  /** Fecha calendario ART (YYYY-MM-DD) para `p_date`. */
+  date: string
+  /** Hora ART (HH:MM:SS) para `p_start_time`. */
+  startTime: string
+  /** Hora ART (HH:MM:SS) para `p_end_time`. */
+  endTime: string
+}
+
+function twoDigits(n: number): string {
+  return String(n).padStart(2, "0")
+}
+
+/** Weekday ART (0 = lunes … 6 = domingo) de una fecha calendario ART. */
+function argWeekdayOfArtDate(artDate: string): number {
+  // Mediodía UTC == 09:00 ART (UTC-3 fijo, sin DST): cae seguro dentro del
+  // mismo día ART.
+  return toArgWeekday(new Date(`${artDate}T12:00:00Z`))
+}
+
+/**
+ * Ventanas laborales ART para un sync por ventana: ayer + hoy, cada una
+ * recortada al horario laboral (lun-vie 09–18, finde 09–13 — los mismos
+ * límites que isWorkTime) con el inicio retrocedido
+ * SUPABASE_SYNC_WINDOW_OVERLAP_HOURS. Orden cronológico (ayer primero).
+ */
+export function buildSupabaseSyncWindows(now: Date = new Date()): SupabaseSyncWindow[] {
+  const todayArt = toArgDate(now.toISOString())
+  return [addDays(todayArt, -1), todayArt].map((date) => {
+    const weekend = argWeekdayOfArtDate(date) >= 5
+    const startHour = Math.max(
+      0,
+      (weekend ? WEEKEND_HOURS.startHour : WORK_HOURS.startHour) - SUPABASE_SYNC_WINDOW_OVERLAP_HOURS,
+    )
+    const endHour = weekend ? WEEKEND_HOURS.endHour : WORK_HOURS.endHour
+    return { date, startTime: `${twoDigits(startHour)}:00:00`, endTime: `${twoDigits(endHour)}:00:00` }
+  })
+}
+
+/**
+ * Último día ART con fetch completo legacy exitoso por schema (SOLO
+ * memoria). Es el marcador del "repaso completo diario": el primer sync de
+ * cada día ART trae el historial entero como red ante backfills de Supabase
+ * más viejos que la ventana o cambios silenciosos del filtrado; el resto del
+ * día usa ventanas. Un restart lo vacía y el próximo tick hace full de nuevo
+ * (dirección segura: más datos, nunca menos).
+ */
+const lastFullSyncDayBySchema = new Map<string, string>()
+
+/** Reset solo para tests (aisla el marcador diario entre casos). */
+export function __resetSupabaseSyncWindowStateForTests(): void {
+  lastFullSyncDayBySchema.clear()
+}
 
 /** UUID v4-ish estricta (8-4-4-4-12 hex): el `isValidSchemaId` anterior
  *  (`/^[0-9a-f-]{36}$/i`) aceptaba cualquier cosa con 36 chars. */
@@ -102,33 +174,77 @@ export type SyncDeps = {
    * Sin cache: mismo comportamiento de siempre (una lectura por corrida).
    */
   knownEvents?: Map<string, Set<number>>
+  /**
+   * Reloj inyectable para tests (default: ahora real). Gobierna las ventanas
+   * ART y el marcador del repaso completo diario.
+   */
+  now?: Date
+  /**
+   * Salta el intento por ventana y trae el historial completo (repaso
+   * diario manual, backfill, debug). Los callers de UI lo usan para
+   * preservar el comportamiento pre-ventana (conteos sobre todo el
+   * historial); el worker usa el default (ventana + full diario
+   * automático).
+   */
+  forceFull?: boolean
+}
+
+/** Cuerpo RPC: el full legacy manda SOLO p_schema_id; la ventana agrega valores ART concretos (nunca null). */
+type SupabaseRpcBody = {
+  p_schema_id: string
+  p_date?: string
+  p_start_time?: string
+  p_end_time?: string
 }
 
 /**
- * Registra/actualiza UNA iniciativa y trae sus entregas de la RPC.
- * Upsert catálogo (first-wins con la primera fila) + upsert deliveries por
- * (schema_id, event_id) — el event_id de la RPC es único POR INICIATIVA, no
- * global, por eso el conflict-target incluye el schema. Idempotente:
- * re-correr no duplica.
- *
- * Incremental por high-water: UN solo `SELECT event_id` de la iniciativa y
- * solo se escriben los event_id nuevos (batch atómico en chunks de 500), así
- * los re-syncs son baratos. NOTA (follow-up con el equipo Supabase): el
- * incremental ideal sería server-side con un `p_since` en la RPC para no
- * traer todo el historial en cada sync; hoy la RPC no lo soporta y el fetch
- * trae todo, pero el write ya es incremental.
+ * UN POST a la RPC que nunca lanza: null ante CUALQUIER anomalía (red,
+ * status no-ok — p. ej. si la RPC aún no acepta los params nuevos — o
+ * payload no-array). Solo el fetch completo legacy traduce fallos a los
+ * errores históricos (ver fetchFullHistoryOrThrow).
  */
-export async function syncInitiativeDeliveries(
-  schemaId: string,
-  deps: SyncDeps = {},
-): Promise<SyncInitiativeResult> {
-  const normalized = schemaId.trim()
-  if (!isValidSchemaId(normalized)) {
-    throw new Error("El ID de iniciativa no es un uuid válido")
+async function postSupabaseRpc(
+  url: string,
+  key: string,
+  fetchFn: typeof fetch,
+  body: SupabaseRpcBody,
+): Promise<InitiativeTaskTimeRow[] | null> {
+  let response: Response
+  try {
+    response = await fetchFn(`${url}/rest/v1/rpc/${SUPABASE_RPC_FUNCTION}`, {
+      method: "POST",
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(SUPABASE_SYNC_TIMEOUT_MS),
+    })
+  } catch {
+    return null
   }
-  const { url, key } = supabaseConfig()
-  const fetchFn = deps.fetchFn ?? fetch
+  if (!response.ok) return null
+  try {
+    const payload: unknown = await response.json()
+    if (!Array.isArray(payload)) return null
+    return payload as InitiativeTaskTimeRow[]
+  } catch {
+    return null
+  }
+}
 
+/**
+ * Fetch completo legacy (cuerpo SIN params nuevos: no depende de que
+ * null signifique "todo"). Comportamiento de error idéntico al sync
+ * pre-ventana: mismos mensajes, mismo log server-side del fragmento.
+ */
+async function fetchFullHistoryOrThrow(
+  url: string,
+  key: string,
+  fetchFn: typeof fetch,
+  schemaId: string,
+): Promise<InitiativeTaskTimeRow[]> {
   let response: Response
   try {
     // El timeout de 30 s cubre el fetch completo (la RPC puede tardar con
@@ -140,7 +256,7 @@ export async function syncInitiativeDeliveries(
         Authorization: `Bearer ${key}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ p_schema_id: normalized }),
+      body: JSON.stringify({ p_schema_id: schemaId }),
       signal: AbortSignal.timeout(SUPABASE_SYNC_TIMEOUT_MS),
     })
   } catch (error) {
@@ -154,16 +270,120 @@ export async function syncInitiativeDeliveries(
     // cliente va un mensaje genérico con el status.
     try {
       const fragment = (await response.text()).slice(0, 200)
-      console.error(`[supabase-sync] RPC ${response.status} para ${normalized}: ${fragment}`)
+      console.error(`[supabase-sync] RPC ${response.status} para ${schemaId}: ${fragment}`)
     } catch {
-      console.error(`[supabase-sync] RPC ${response.status} para ${normalized} (sin body)`)
+      console.error(`[supabase-sync] RPC ${response.status} para ${schemaId} (sin body)`)
     }
     throw new Error(`Supabase devolvió ${response.status} al sincronizar`)
   }
 
   const rows = (await response.json()) as InitiativeTaskTimeRow[]
   if (!Array.isArray(rows)) {
-    throw new Error(`Supabase devolvió una respuesta inesperada para la iniciativa ${normalized}`)
+    throw new Error(`Supabase devolvió una respuesta inesperada para la iniciativa ${schemaId}`)
+  }
+  return rows
+}
+
+/**
+ * Intento por ventana: una RPC por ventana ART (ayer + hoy). Null ante
+ * CUALQUIER fallo para que el caller caiga al full legacy. Las filas se
+ * deduplican por event_id (first-wins en orden de ventana) para no
+ * doble-contar `fetched` si las ventanas se solapan. Un éxito vacío NO es
+ * fallo: con historial ya guardado es el tick idle normal (sin entregas
+ * nuevas); los primeros syncs nunca llegan acá (van directo a full).
+ */
+async function tryFetchWindowRows(
+  url: string,
+  key: string,
+  fetchFn: typeof fetch,
+  schemaId: string,
+  windows: SupabaseSyncWindow[],
+): Promise<InitiativeTaskTimeRow[] | null> {
+  const combined: InitiativeTaskTimeRow[] = []
+  for (const w of windows) {
+    const rows = await postSupabaseRpc(url, key, fetchFn, {
+      p_schema_id: schemaId,
+      p_date: w.date,
+      p_start_time: w.startTime,
+      p_end_time: w.endTime,
+    })
+    if (rows === null) return null
+    combined.push(...rows)
+  }
+  const seenIds = new Set<number>()
+  const deduped: InitiativeTaskTimeRow[] = []
+  for (const row of combined) {
+    if (seenIds.has(row.event_id)) continue
+    seenIds.add(row.event_id)
+    deduped.push(row)
+  }
+  return deduped
+}
+
+/**
+ * Registra/actualiza UNA iniciativa y trae sus entregas de la RPC.
+ * Upsert catálogo (first-wins con la primera fila) + upsert deliveries por
+ * (schema_id, event_id) — el event_id de la RPC es único POR INICIATIVA, no
+ * global, por eso el conflict-target incluye el schema. Idempotente:
+ * re-correr no duplica.
+ *
+ * Fetch por ventana con fallback a full legacy: en estado estable (historial
+ * ya guardado + full de hoy ya hecho) trae SOLO ayer+hoy ART con 2 h de
+ * solape; ante cualquier anomalía de ventana (red, status, forma) cae al
+ * fetch completo automáticamente. Full directo cuando: `forceFull`, primer
+ * sync (high-water vacío — la ventana jamás traería el backfill y el
+ * first-wins del catálogo debe ver la fila más vieja como antes), o primer
+ * tick del día ART (repaso completo diario como red ante backfills viejos).
+ * Aguas abajo NADA cambia: mismo upsert (schema_id, event_id), mismo skip
+ * de submitted_at inválido, mismo orden por ventana, mismos contadores.
+ *
+ * DECISIÓN high-water durable: NO hay tabla nueva — el watermark durable
+ * SON las filas de `initiative_deliveries` (SELECT event_id por schema, el
+ * mismo de siempre); `knownEvents` solo evita releerlo. Un restart lo
+ * re-deriva de la BD y el marcador diario se resetea a full (dirección
+ * segura). Sin migración, sin segundo escritor, sin drift.
+ */
+export async function syncInitiativeDeliveries(
+  schemaId: string,
+  deps: SyncDeps = {},
+): Promise<SyncInitiativeResult> {
+  const normalized = schemaId.trim()
+  if (!isValidSchemaId(normalized)) {
+    throw new Error("El ID de iniciativa no es un uuid válido")
+  }
+  const { url, key } = supabaseConfig()
+  const fetchFn = deps.fetchFn ?? fetch
+  const now = deps.now ?? new Date()
+  const todayArt = toArgDate(now.toISOString())
+
+  // High-water durable PRIMERO (ver decisión arriba): la BD es el watermark;
+  // la memoria solo ahorra la re-lectura. Se carga antes del fetch porque la
+  // decisión ventana-vs-full depende de él (vacío = primer sync = full).
+  const cached = deps.knownEvents?.get(normalized)
+  let seen: Set<number>
+  if (cached) {
+    seen = cached
+  } else {
+    const existing = await query<{ event_id: number }>(
+      "SELECT event_id FROM initiative_deliveries WHERE schema_id = ?",
+      [normalized],
+    )
+    seen = new Set(existing.map((row) => row.event_id))
+    deps.knownEvents?.set(normalized, seen)
+  }
+
+  let rows: InitiativeTaskTimeRow[] | null = null
+  if (!deps.forceFull && seen.size > 0 && lastFullSyncDayBySchema.get(normalized) === todayArt) {
+    rows = await tryFetchWindowRows(url, key, fetchFn, normalized, buildSupabaseSyncWindows(now))
+    if (rows === null) {
+      // Sin secretos: solo schema + causa genérica (el detalle con status
+      // vive en el log del full si ese también falla).
+      console.warn(`[supabase-sync] ${normalized}: windowed fetch failed, falling back to full history`)
+    }
+  }
+  if (rows === null) {
+    rows = await fetchFullHistoryOrThrow(url, key, fetchFn, normalized)
+    lastFullSyncDayBySchema.set(normalized, todayArt)
   }
 
   if (rows.length > 0) {
@@ -196,24 +416,8 @@ export async function syncInitiativeDeliveries(
   // schema A PROPÓSITO: el event_id se repite entre iniciativas, así que el
   // high-water global pisaría/omitiría filas); solo se escriben los nuevos
   // (`upserted` = conteo real de nuevos). El ON CONFLICT(schema_id, event_id)
-  // DO UPDATE del batch queda como red de seguridad.
-  //
-  // COSTO (Turso): leer TODO el histórico de event_id por schema en cada
-  // corrida es carísimo (el worker tickea cada 5 min). Con `deps.knownEvents`
-  // el set se carga UNA vez por proceso y se mantiene al día con lo que
-  // insertamos nosotros (somos el único escritor) — mismo resultado.
-  const cached = deps.knownEvents?.get(normalized)
-  let seen: Set<number>
-  if (cached) {
-    seen = cached
-  } else {
-    const existing = await query<{ event_id: number }>(
-      "SELECT event_id FROM initiative_deliveries WHERE schema_id = ?",
-      [normalized],
-    )
-    seen = new Set(existing.map((row) => row.event_id))
-    deps.knownEvents?.set(normalized, seen)
-  }
+  // DO UPDATE del batch queda como red de seguridad. `seen` se cargó arriba
+  // (BD = watermark durable, cache = optimización de lectura).
   const fresh = validRows.filter((row) => !seen.has(row.event_id))
 
   await upsertDeliveriesBatch(

@@ -359,12 +359,12 @@ describe("buildSupabaseSyncWindows — ART windows with 2h overlap", () => {
   })
 })
 
-/** RPC body shape (legacy full = only p_schema_id; windowed = plus ART filters). */
+/** RPC body shape (full-new = 4 params con nulls; legacy full = only p_schema_id; windowed = plus ART filters). */
 type RpcBody = {
   p_schema_id: string
-  p_date?: string
-  p_start_time?: string
-  p_end_time?: string
+  p_date?: string | null
+  p_start_time?: string | null
+  p_end_time?: string | null
 }
 
 function timeToMinutes(t: string): number {
@@ -373,15 +373,17 @@ function timeToMinutes(t: string): number {
 }
 
 /**
- * Simulates the Supabase-side ART filtering: full history when the body has
- * no p_date (legacy), window slice when it does (ART date + [start, end)).
+ * Simulates the Supabase-side ART filtering: full history when the body is
+ * legacy (no p_date key) or full-new (p_date null = sin filtro — el contrato
+ * que el sync exige a la firma nueva); window slice when p_date is concrete
+ * (ART date + [start, end)).
  */
 function artFilteredFetch(history: typeof REAL_ROW[], bodies: RpcBody[]): typeof fetch {
   return (async (_url: unknown, init?: unknown) => {
     const body = JSON.parse(String((init as { body?: unknown })?.body ?? "{}")) as RpcBody
     bodies.push(body)
     let rows = history
-    if (body.p_date !== undefined) {
+    if (body.p_date != null) {
       rows = history.filter((row) => {
         if (toArgDate(row.submitted_at) !== body.p_date) return false
         // Test rows land on :00 minutes, so hour precision is enough.
@@ -426,9 +428,10 @@ describe("syncInitiativeDeliveries — windowed fetch with full fallback", () =>
     })
     assert.deepEqual([first.fetched, first.upserted, first.skipped], [1, 1, 0])
     assert.equal(bodies.length, 1)
-    assert.equal(bodies[0].p_date, undefined)
+    // Full-history con firma nueva: filtros en null (= sin filtro).
+    assert.equal(bodies[0].p_date, null)
 
-    // Steady state: only the two windowed calls go out (no legacy body).
+    // Steady state: only the two windowed calls go out (no full body).
     bodies.length = 0
     const second = await syncInitiativeDeliveries(SCHEMA_A, {
       fetchFn: artFilteredFetch([OLD_ROW, NEW_ROW], bodies),
@@ -451,17 +454,22 @@ describe("syncInitiativeDeliveries — windowed fetch with full fallback", () =>
   })
 
   it("falls back to full history when the RPC rejects the new params", async () => {
+    // Servidor legacy-only (la firma nueva aún no existe): CUALQUIER body
+    // con params nuevos → 404 PGRST202; el legacy (solo p_schema_id) → 200.
+    const PGRST202 =
+      "Searched for the function public.get_initiative_task_times " +
+      "with parameter p_schema_id or with a single unnamed json/jsonb parameter, " +
+      "but no matches were found"
     const bodies: RpcBody[] = []
     const unsupported: typeof fetch = (async (_url: unknown, init?: unknown) => {
       const body = JSON.parse(String((init as { body?: unknown })?.body ?? "{}")) as RpcBody
       bodies.push(body)
-      // The Supabase team has not deployed the new params yet.
-      if (body.p_date !== undefined) {
+      if ("p_date" in body || "p_start_time" in body || "p_end_time" in body) {
         return {
           ok: false,
-          status: 400,
-          json: async () => [],
-          text: async () => "unknown parameter p_date",
+          status: 404,
+          json: async () => ({ code: "PGRST202", message: PGRST202 }),
+          text: async () => PGRST202,
         } as unknown as Response
       }
       const rows = [REAL_ROW]
@@ -475,20 +483,99 @@ describe("syncInitiativeDeliveries — windowed fetch with full fallback", () =>
 
     const first = await syncInitiativeDeliveries(SCHEMA_A, { fetchFn: unsupported, now: NOW, forceFull: true })
     assert.deepEqual([first.fetched, first.upserted, first.skipped], [1, 1, 0])
+    // Full resiliente: primero firma nueva (nulls → 404), después legacy.
+    assert.equal(bodies.length, 2)
+    assert.equal(bodies[0].p_date, null)
+    assert.ok(!("p_date" in bodies[1]), "el fallback legacy manda solo p_schema_id")
 
     bodies.length = 0
     const second = await syncInitiativeDeliveries(SCHEMA_A, { fetchFn: unsupported, now: NOW })
     assert.deepEqual([second.fetched, second.upserted, second.skipped], [1, 0, 0])
-    // Fail-fast: the first windowed call already 400s, so only 1 windowed
-    // attempt goes out before the legacy fallback (no p_date) succeeds.
+    // Fail-fast: la primera ventana (concreta) ya da 404, así que va 1 sola
+    // ventana + full-nuevo (404) + full-legacy (ok).
     assert.equal(
-      bodies.filter((b) => b.p_date !== undefined).length,
+      bodies.filter((b) => b.p_date != null).length,
       1,
     )
     assert.equal(
-      bodies.filter((b) => b.p_date === undefined).length,
+      bodies.filter((b) => b.p_date === null).length,
       1,
     )
+    assert.equal(
+      bodies.filter((b) => !("p_date" in b)).length,
+      1,
+    )
+  })
+
+  it("full sigue funcionando aunque la firma legacy haya desaparecido (PGRST202 de producción)", async () => {
+    // Servidor new-only (reemplazo sin overload legacy — el incidente 19/19):
+    // el body legacy → 404 PGRST202 real; nulls y ventanas concretas → 200.
+    const PGRST202 =
+      "Searched for the function public.get_initiative_task_times " +
+      "with parameter p_schema_id or with a single unnamed json/jsonb parameter, " +
+      "but no matches were found"
+    const bodies: RpcBody[] = []
+    const newOnly: typeof fetch = (async (_url: unknown, init?: unknown) => {
+      const body = JSON.parse(String((init as { body?: unknown })?.body ?? "{}")) as RpcBody
+      bodies.push(body)
+      if (!("p_date" in body)) {
+        return {
+          ok: false,
+          status: 404,
+          json: async () => ({ code: "PGRST202", message: PGRST202 }),
+          text: async () => PGRST202,
+        } as unknown as Response
+      }
+      const rows = [REAL_ROW]
+      return {
+        ok: true,
+        status: 200,
+        json: async () => rows,
+        text: async () => JSON.stringify(rows),
+      } as unknown as Response
+    }) as typeof fetch
+
+    // forceFull (path de UI/backfill): 1 solo call, firma nueva con nulls.
+    const full = await syncInitiativeDeliveries(SCHEMA_A, { fetchFn: newOnly, now: NOW, forceFull: true })
+    assert.deepEqual([full.fetched, full.upserted, full.skipped], [1, 1, 0])
+    assert.equal(bodies.length, 1)
+    assert.deepEqual(bodies[0], {
+      p_schema_id: SCHEMA_A,
+      p_date: null,
+      p_start_time: null,
+      p_end_time: null,
+    })
+
+    // Steady-state windowed: 2 ventanas concretas, sin fallback a legacy.
+    bodies.length = 0
+    const second = await syncInitiativeDeliveries(SCHEMA_A, { fetchFn: newOnly, now: NOW })
+    assert.deepEqual([second.fetched, second.upserted, second.skipped], [1, 0, 0])
+    assert.equal(bodies.length, 2)
+    for (const body of bodies) assert.ok(body.p_date != null)
+    assert.ok(bodies.every((b) => "p_date" in b))
+  })
+
+  it("un 500 del full-nuevo NO dispara fallback a legacy (error histórico)", async () => {
+    const bodies: RpcBody[] = []
+    const broken: typeof fetch = (async (_url: unknown, init?: unknown) => {
+      bodies.push(JSON.parse(String((init as { body?: unknown })?.body ?? "{}")) as RpcBody)
+      return {
+        ok: false,
+        status: 500,
+        json: async () => [],
+        text: async () => "internal error",
+      } as unknown as Response
+    }) as typeof fetch
+    const error = await syncInitiativeDeliveries(SCHEMA_A, {
+      fetchFn: broken,
+      now: NOW,
+      forceFull: true,
+    }).then(
+      () => assert.fail("debería haber fallado"),
+      (e: unknown) => e as Error,
+    )
+    assert.equal(error.message, "Supabase devolvió 500 al sincronizar")
+    assert.equal(bodies.length, 1, "sin reintento con la otra firma ante un 500")
   })
 
   it("invalid submitted_at is still skipped on the windowed path", async () => {
@@ -538,6 +625,6 @@ describe("syncInitiativeDeliveries — windowed fetch with full fallback", () =>
     })
     assert.deepEqual([result.fetched, result.upserted, result.skipped], [1, 0, 0])
     assert.equal(bodies.length, 1)
-    assert.equal(bodies[0].p_date, undefined)
+    assert.equal(bodies[0].p_date, null)
   })
 })

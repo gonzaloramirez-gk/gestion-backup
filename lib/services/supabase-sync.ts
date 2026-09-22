@@ -20,10 +20,28 @@
  * La RPC además acepta filtros opcionales (agregados por el equipo
  * Supabase): `p_date` (date), `p_start_time` (time), `p_end_time` (time),
  * interpretados en America/Argentina/Buenos_Aires (el SELECT ya trunca
- * init_time/submitted_at en ART). El sync NUNCA asume `null = todo`: el
- * fetch completo legacy manda SOLO `p_schema_id` (sin params nuevos) y el
- * fetch por ventana manda valores ART concretos (nunca null) — ver
- * buildSupabaseSyncWindows + el fallback a full ante cualquier anomalía.
+ * init_time/submitted_at en ART).
+ *
+ * RESILIENCIA DE FIRMAS (incidente PGRST202 2026-09-22: el equipo Supabase
+ * reemplazó la firma en vez de agregar un overload con defaults, y el call
+ * legacy con solo `p_schema_id` pasó a dar 404 "no matches were found"):
+ * PostgREST resuelve la sobrecarga por NOMBRES de parámetros presentes en el
+ * body, así que cada camino intenta una firma y ante 404/PGRST202 cae a la
+ * otra — nunca se asume qué firma existe en el servidor:
+ * - Ventana: firma nueva con valores ART concretos → ante CUALQUIER anomalía
+ *   cae al full resiliente (red más amplia, como antes).
+ * - Full: firma nueva con NULLs explícitos (`p_date/p_start_time/p_end_time`
+ *   en null = sin filtro) → ante 404/PGRST202 cae al legacy (solo
+ *   `p_schema_id`). Se eligieron NULLs (y no una "ventana amplísima" de un
+ *   solo día, que jamás sería historial completo) porque es la única forma de
+ *   pedir "todo" en UN call con la firma nueva — ver el pedido pendiente al
+ *   equipo Supabase en fetchFullHistoryOrThrow. Otros statuses (500, 42501…)
+ *   NO disparan fallback: se traducen al error histórico de inmediato.
+ *
+ * El sync NUNCA asume `null = todo` para FILTRAR (la ventana manda valores
+ * ART concretos, nunca null); solo el full-nuevo manda nulls con la
+ * semántica documentada "null = sin filtro", y si el servidor no la cumple
+ * el pedido al equipo Supabase lo cubre.
  *
  * Env (NUEVAS, solo leídas de `process.env` — el usuario las crea a mano en
  * `.env.local`, que está en `.gitignore` y nunca se commitea):
@@ -189,19 +207,84 @@ export type SyncDeps = {
   forceFull?: boolean
 }
 
-/** Cuerpo RPC: el full legacy manda SOLO p_schema_id; la ventana agrega valores ART concretos (nunca null). */
+/**
+ * Cuerpo RPC: el full-nuevo manda los 4 params con nulls (= sin filtro); el
+ * full-legacy manda SOLO p_schema_id; la ventana agrega valores ART
+ * concretos (nunca null). Los nulls viajan explícitos en el JSON para que
+ * PostgREST matchee la sobrecarga de 4 params (una key ausente NO matchea
+ * igual que una key en null si la firma no tiene defaults).
+ */
 type SupabaseRpcBody = {
   p_schema_id: string
-  p_date?: string
-  p_start_time?: string
-  p_end_time?: string
+  p_date?: string | null
+  p_start_time?: string | null
+  p_end_time?: string | null
+}
+
+/**
+ * Body del full-history con la firma nueva: los 3 filtros en null explícito
+ * (= sin filtro — requiere que la función los trate como `p_x IS NULL OR …`;
+ * ver pedido pendiente al equipo Supabase en fetchFullHistoryOrThrow).
+ */
+function fullHistoryNewSignatureBody(schemaId: string): SupabaseRpcBody {
+  return { p_schema_id: schemaId, p_date: null, p_start_time: null, p_end_time: null }
+}
+
+/**
+ * ¿El fallo es "no existe una sobrecarga con esos params" (firma
+ * reemplazada) y por lo tanto vale intentar la OTRA firma? PostgREST
+ * devuelve 404 + código PGRST202 ("…but no matches were found"); se acepta
+ * también el marcador en el body con otro status y el "unknown parameter"
+ * 400-style por robustez ante mocks/variantes. Cualquier otro status (500,
+ * 401, 42501…) es un error real: NO dispara fallback.
+ */
+function isRpcSignatureMismatch(status: number, fragment: string): boolean {
+  if (status === 404) return true
+  return /PGRST202/i.test(fragment) || /no matches were found/i.test(fragment) || /unknown parameter/i.test(fragment)
+}
+
+/**
+ * UN POST crudo a la RPC: devuelve la respuesta sin interpretar (los
+ * callers deciden qué es fallo y qué es fallback). Solo abstrae URL,
+ * headers, body y timeout. Lanza ante error de red (cada caller lo traduce
+ * a su mensaje histórico).
+ */
+async function rawPostSupabaseRpc(
+  url: string,
+  key: string,
+  fetchFn: typeof fetch,
+  body: SupabaseRpcBody,
+): Promise<Response> {
+  return fetchFn(`${url}/rest/v1/rpc/${SUPABASE_RPC_FUNCTION}`, {
+    method: "POST",
+    headers: {
+      apikey: key,
+      Authorization: `Bearer ${key}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(SUPABASE_SYNC_TIMEOUT_MS),
+  })
+}
+
+/** Log server-side del fragmento (el detalle NUNCA viaja al cliente). */
+async function logRpcFailure(response: Response, schemaId: string, label: string): Promise<string> {
+  let fragment: string
+  try {
+    fragment = (await response.text()).slice(0, 200)
+    console.error(`[supabase-sync] RPC ${response.status} (${label}) para ${schemaId}: ${fragment}`)
+  } catch {
+    fragment = ""
+    console.error(`[supabase-sync] RPC ${response.status} (${label}) para ${schemaId} (sin body)`)
+  }
+  return fragment
 }
 
 /**
  * UN POST a la RPC que nunca lanza: null ante CUALQUIER anomalía (red,
  * status no-ok — p. ej. si la RPC aún no acepta los params nuevos — o
- * payload no-array). Solo el fetch completo legacy traduce fallos a los
- * errores históricos (ver fetchFullHistoryOrThrow).
+ * payload no-array). Solo el fetch completo traduce fallos a los errores
+ * históricos (ver fetchFullHistoryOrThrow).
  */
 async function postSupabaseRpc(
   url: string,
@@ -211,16 +294,7 @@ async function postSupabaseRpc(
 ): Promise<InitiativeTaskTimeRow[] | null> {
   let response: Response
   try {
-    response = await fetchFn(`${url}/rest/v1/rpc/${SUPABASE_RPC_FUNCTION}`, {
-      method: "POST",
-      headers: {
-        apikey: key,
-        Authorization: `Bearer ${key}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(SUPABASE_SYNC_TIMEOUT_MS),
-    })
+    response = await rawPostSupabaseRpc(url, key, fetchFn, body)
   } catch {
     return null
   }
@@ -235,9 +309,21 @@ async function postSupabaseRpc(
 }
 
 /**
- * Fetch completo legacy (cuerpo SIN params nuevos: no depende de que
- * null signifique "todo"). Comportamiento de error idéntico al sync
- * pre-ventana: mismos mensajes, mismo log server-side del fragmento.
+ * Fetch completo resiliente a AMBAS firmas (el 404/PGRST202 de una dispara
+ * la otra; cualquier otro fallo se traduce al error histórico SIN reintento
+ * con otra forma):
+ *  1. Firma nueva: los 4 params con filtros en null (= sin filtro).
+ *  2. Solo ante mismatch de firma (404/PGRST202): legacy con solo
+ *     `p_schema_id` (servidor pre-despliegue o con overload legacy).
+ * Si ambas fallan, el error es el histórico (mismo mensaje + mismo log
+ * server-side del fragmento, sin secretos al cliente).
+ *
+ * PENDIENTE equipo Supabase (ver next_recommended del fix): confirmar que la
+ * función trata NULL como sin-filtro (`p_x IS NULL OR …`) y —para no volver
+ * a romper callers viejos— restaurar compat con un overload con
+ * `DEFAULT NULL` (o mantener el legacy de 1 param). Sin null-tolerancia, el
+ * full-nuevo devolvería 200 vacío y el sync creería (mal) que no hay
+ * historial: el fallback por status NO puede detectar ese caso.
  */
 async function fetchFullHistoryOrThrow(
   url: string,
@@ -249,16 +335,7 @@ async function fetchFullHistoryOrThrow(
   try {
     // El timeout de 30 s cubre el fetch completo (la RPC puede tardar con
     // historiales largos; el write posterior es local y barato por high-water).
-    response = await fetchFn(`${url}/rest/v1/rpc/${SUPABASE_RPC_FUNCTION}`, {
-      method: "POST",
-      headers: {
-        apikey: key,
-        Authorization: `Bearer ${key}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ p_schema_id: schemaId }),
-      signal: AbortSignal.timeout(SUPABASE_SYNC_TIMEOUT_MS),
-    })
+    response = await rawPostSupabaseRpc(url, key, fetchFn, fullHistoryNewSignatureBody(schemaId))
   } catch (error) {
     throw new Error(
       `No se pudo contactar a Supabase: ${error instanceof Error ? error.message : "error de red"}`,
@@ -266,15 +343,22 @@ async function fetchFullHistoryOrThrow(
   }
 
   if (!response.ok) {
-    // El detalle de Supabase NO viaja al cliente: se loguea en server y al
-    // cliente va un mensaje genérico con el status.
-    try {
-      const fragment = (await response.text()).slice(0, 200)
-      console.error(`[supabase-sync] RPC ${response.status} para ${schemaId}: ${fragment}`)
-    } catch {
-      console.error(`[supabase-sync] RPC ${response.status} para ${schemaId} (sin body)`)
+    const fragment = await logRpcFailure(response, schemaId, "full-new")
+    if (isRpcSignatureMismatch(response.status, fragment)) {
+      try {
+        response = await rawPostSupabaseRpc(url, key, fetchFn, { p_schema_id: schemaId })
+      } catch (error) {
+        throw new Error(
+          `No se pudo contactar a Supabase: ${error instanceof Error ? error.message : "error de red"}`,
+        )
+      }
+      if (!response.ok) {
+        await logRpcFailure(response, schemaId, "full-legacy")
+        throw new Error(`Supabase devolvió ${response.status} al sincronizar`)
+      }
+    } else {
+      throw new Error(`Supabase devolvió ${response.status} al sincronizar`)
     }
-    throw new Error(`Supabase devolvió ${response.status} al sincronizar`)
   }
 
   const rows = (await response.json()) as InitiativeTaskTimeRow[]

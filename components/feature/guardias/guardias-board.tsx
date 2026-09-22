@@ -2478,8 +2478,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     );
   }
   const { poolRows, poolSabCount, poolDomCount, otherGroup } = useMemo(() => {
-    const sabAssignedSet = new Set(sabKeys);
-    const domAssignedSet = new Set(domKeys);
     const filtered = candidates.filter(matchesPoolQuery);
     const both: GuardiasCandidate[] = [];
     const sabOnly: GuardiasCandidate[] = [];
@@ -2491,21 +2489,16 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         others.push(candidate);
         continue;
       }
-      const key = keyForCandidate(candidate);
       // Ambos días: la ficha queda SIEMPRE en las dos columnas (asignada o
       // no). El verde marca que ya trabaja alguno de los días.
       if (presence.sab && presence.dom) {
         both.push(candidate);
         continue;
       }
-      // Un solo día: si ya está asignado ese día, sale del pool.
-      const available = presence.sab
-        ? !sabAssignedSet.has(key)
-        : !domAssignedSet.has(key);
-      if (available) {
-        if (presence.sab) sabOnly.push(candidate);
-        else domOnly.push(candidate);
-      }
+      // Un solo día: la ficha queda SIEMPRE en su columna (asignada o no),
+      // igual que ambos días. El verde marca que ya trabaja ese día.
+      if (presence.sab) sabOnly.push(candidate);
+      else domOnly.push(candidate);
     }
     // Agrupación VISUAL por célula (misma UI, sin badge): se conserva la
     // disposición de siempre — los "both" en ambas columnas y luego los

@@ -25,9 +25,7 @@ type SheetRow = { member_id: string; date: string; timestamp_start: string; time
 async function main(): Promise<void> {
   const db = await getDb() // aplica la migración 040 si falta.
 
-  const tasks = await query<{ id: string; gap_threshold_seconds: number | null }>(
-    "SELECT id, gap_threshold_seconds FROM tasks",
-  )
+  const tasks = await query<{ id: string }>("SELECT id FROM tasks")
   const doneRows = await query<{ task_id: string; member_id: string; date: string }>(
     "SELECT DISTINCT task_id, member_id, date FROM task_daily_stats WHERE result = 'done'",
   )
@@ -43,7 +41,9 @@ async function main(): Promise<void> {
     if (rows.length === 0) continue
 
     const busy = await buildBusyIndex(rows.map((r) => ({ memberId: r.member_id, date: r.date })))
-    const threshold = Math.max(task.gap_threshold_seconds ?? 120, BACHE_MIN_SECONDS)
+    // Piso ÚNICO de 10 min (R1.3, rework-baches): el umbral legacy por tarea ya
+    // no eleva el piso — mismo conjunto de baches que el overview.
+    const threshold = BACHE_MIN_SECONDS
 
     const byKey = new Map<string, SheetRow[]>()
     for (const row of rows) {

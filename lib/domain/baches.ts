@@ -652,6 +652,77 @@ export function accumulateGapExcessByPeriod(
 }
 
 /**
+ * Tramos netos (post-pausas y post-reuniones) de un hueco en SEGUNDOS DEL DÍA
+ * ART — fuente ÚNICA del walk para el modelo de exceso (rework-baches T6.4):
+ * la comparten el overview, el diálogo y el writer de planilla, así la
+ * extracción no puede divergir entre superficies. El tramo de pausa no aporta
+ * y el solape de reunión se descuenta POR PIEZA (nunca sobre el wall).
+ */
+export function netRangesOfGapSec(
+  fromSec: number,
+  toSec: number,
+  busy: readonly MeetingBusyInterval[] = [],
+): ExcessPiece[] {
+  const out: ExcessPiece[] = []
+  for (const range of netRangesAfterPausesSec(fromSec, toSec)) {
+    out.push(...subtractBusyRanges(range.startSec, range.endSec, busy))
+  }
+  return out
+}
+
+/**
+ * Un hueco crudo con su neto efectivo y sus tramos netos YA calculados
+ * (`netRangesOfGapSec`) — la unidad de entrada del acumulador por (miembro,
+ * fecha).
+ */
+export type ExcessGapRange = {
+  /** Inicio del hueco en segundos del día ART. */
+  fromSec: number
+  /** Fin del hueco en segundos del día ART. */
+  toSec: number
+  /** Neto efectivo del hueco (mismos segundos que el bache del overview). */
+  netSeconds: number
+  /** Tramos netos post-pausas/post-reuniones (`netRangesOfGapSec`). */
+  ranges: readonly ExcessPiece[]
+}
+
+/**
+ * Exceso por (miembro, fecha, período) a partir de huecos ya extraídos —
+ * fuente ÚNICA del acumulador que comparten `computeSheetExcessBuckets`
+ * (overview/diálogo) y el writer de planilla (T6.4). Aplica las reglas duras:
+ * un hueco que ES bache (`netSeconds >= BACHE_MIN_SECONDS`) aporta 0 (R4.3) y
+ * un hueco cubierto por otra iniciativa es un switch (no exceso). Devuelve
+ * solo los pares con exceso > 0, con ambos períodos (orden mañana → tarde).
+ */
+export function accumulateExcessBucketsByMemberDate(
+  gapsByMemberDate: ReadonlyMap<string, ReadonlyMap<string, readonly ExcessGapRange[]>>,
+  maxToleranceSeconds: number,
+  isCovered?: (memberId: string, date: string, fromSec: number, toSec: number) => boolean,
+): Map<string, Map<string, ExcessBucket[]>> {
+  const out = new Map<string, Map<string, ExcessBucket[]>>()
+  for (const [memberId, byDate] of gapsByMemberDate) {
+    for (const [date, gaps] of byDate) {
+      const gapInputs: ExcessGapInput[] = []
+      for (const gap of gaps) {
+        if (gap.netSeconds >= BACHE_MIN_SECONDS) continue
+        if (isCovered?.(memberId, date, gap.fromSec, gap.toSec)) continue
+        gapInputs.push({ netSeconds: gap.netSeconds, ranges: gap.ranges })
+      }
+      if (gapInputs.length === 0) continue
+      const buckets = accumulateGapExcessByPeriod(gapInputs, maxToleranceSeconds)
+      if (!buckets.some((bucket) => bucket.excessSeconds > 0)) continue
+      let byDateOut = out.get(memberId)
+      if (!byDateOut) {
+        byDateOut = new Map()
+        out.set(memberId, byDateOut)
+      }
+      byDateOut.set(date, buckets)
+    }
+  }
+  return out
+}
+
+/**
  * Segundos de exceso justificables de un período (O2): `min(wall, bucket)` —
  * el tope de 1 h del bucket limita la justificación, así el pendiente nunca
  * queda negativo. `wallMinutes` es lo que pidió el slider; `bucketSeconds` el

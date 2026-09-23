@@ -20,21 +20,19 @@
  * de stats (misma matemática, un solo lugar).
  */
 import {
-  BACHE_MIN_SECONDS,
   EXCESS_PERIODS_SEC,
-  accumulateGapExcessByPeriod,
-  subtractBusyRanges,
+  accumulateExcessBucketsByMemberDate,
+  netRangesOfGapSec,
   type ExcessBucket,
-  type ExcessGapInput,
   type ExcessPiece,
 } from "@/lib/domain/baches"
-import { msToArtDaySeconds, parseSheetTimestampMs, splitGapByWindows } from "@/lib/domain/seguimiento"
+import { msToArtDaySeconds, parseSheetTimestampMs } from "@/lib/domain/seguimiento"
 import {
   buildBusyIndex,
+  buildExcessRangesByMemberDate,
   buildGapDetails,
   isCoveredByWindows,
   loadSheetCoverageForMembers,
-  secondsOfDay,
   type BusyInterval,
 } from "@/lib/services/task-sheets"
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
@@ -44,7 +42,8 @@ import type { TaskGapDetail, TaskSheetRow } from "@/lib/domain"
  * Tramos netos de UN hueco en segundos del día ART: piezas del splitter
  * canónico (`splitGapByWindows`) menos el solape de reuniones POR PIEZA
  * (misma semántica que `effectiveGapSeconds`: la reunión se descuenta después
- * de las pausas, nunca sobre el wall).
+ * de las pausas, nunca sobre el wall). Delega en `netRangesOfGapSec`
+ * (lib/domain/baches) — fuente única del walk con el writer (T6.4).
  */
 export function netRangesOfGap(
   fromStamp: string,
@@ -54,14 +53,7 @@ export function netRangesOfGap(
   const fromMs = parseSheetTimestampMs(fromStamp)
   const toMs = parseSheetTimestampMs(toStamp)
   if (fromMs === null || toMs === null || !(toMs > fromMs)) return []
-  const ranges: ExcessPiece[] = []
-  for (const piece of splitGapByWindows(fromMs, toMs).pieces) {
-    const fromSec = msToArtDaySeconds(piece.startMs)
-    const toSec = msToArtDaySeconds(piece.endMs)
-    if (!Number.isFinite(fromSec) || !Number.isFinite(toSec) || !(toSec > fromSec)) continue
-    ranges.push(...subtractBusyRanges(fromSec, toSec, busy))
-  }
-  return ranges
+  return netRangesOfGapSec(msToArtDaySeconds(fromMs), msToArtDaySeconds(toMs), busy)
 }
 
 export type SheetExcessInput = {
@@ -88,40 +80,22 @@ export type SheetExcessInput = {
  * Buckets de exceso por (miembro, fecha) de UNA tarea de planilla. Solo se
  * devuelven los pares con exceso > 0; cada bucket llega con AMBOS períodos
  * (orden mañana → tarde) y ya capeado a `EXCESS_CAP_SEC`.
+ *
+ * Delegates to the shared folds (`buildExcessRangesByMemberDate` +
+ * `accumulateExcessBucketsByMemberDate`) so the writer (T6.4) and this path
+ * cannot diverge: one extraction, one partition, one accumulator.
  */
 export function computeSheetExcessBuckets(
   input: SheetExcessInput,
 ): Map<string, Map<string, ExcessBucket[]>> {
   const gapsByMemberDate =
     input.gapsByMemberDate ?? buildGapDetails(input.rows ?? [], 0, input.busyByMemberDate, Infinity, 0)
-  const out = new Map<string, Map<string, ExcessBucket[]>>()
-  for (const [memberId, byDate] of gapsByMemberDate) {
-    for (const [date, gaps] of byDate) {
-      const busy = input.busyByMemberDate.get(`${memberId}|${date}`) ?? []
-      const gapInputs: ExcessGapInput[] = []
-      for (const gap of gaps) {
-        // Mismo predicado que el gate de `accumulateGapExcessByPeriod`
-        // (R4.2/R4.3): un hueco que ES bache no aporta exceso. Se filtra acá
-        // además para no partir piezas de un hueco que ya está contado.
-        if (gap.seconds >= BACHE_MIN_SECONDS) continue
-        const fromSec = secondsOfDay(gap.from)
-        const toSec = secondsOfDay(gap.to)
-        if (!Number.isFinite(fromSec) || !Number.isFinite(toSec) || !(toSec > fromSec)) continue
-        if (input.isCovered?.(memberId, date, fromSec, toSec)) continue
-        gapInputs.push({ netSeconds: gap.seconds, ranges: netRangesOfGap(gap.from, gap.to, busy) })
-      }
-      if (gapInputs.length === 0) continue
-      const buckets = accumulateGapExcessByPeriod(gapInputs, input.maxToleranceSeconds)
-      if (!buckets.some((bucket) => bucket.excessSeconds > 0)) continue
-      let byDateOut = out.get(memberId)
-      if (!byDateOut) {
-        byDateOut = new Map()
-        out.set(memberId, byDateOut)
-      }
-      byDateOut.set(date, buckets)
-    }
-  }
-  return out
+  const rangesByMemberDate = buildExcessRangesByMemberDate(gapsByMemberDate, input.busyByMemberDate)
+  return accumulateExcessBucketsByMemberDate(
+    rangesByMemberDate,
+    input.maxToleranceSeconds,
+    input.isCovered,
+  )
 }
 
 /** Ambos períodos en 0 (orden mañana → tarde) — forma estable para el caller. */

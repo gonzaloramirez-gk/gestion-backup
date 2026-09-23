@@ -94,11 +94,9 @@ async function main(): Promise<void> {
   let beforeMismatch = 0;
   let updated = 0;
   for (const [taskId, list] of byTask) {
-    const thresholdRow = await query<{ gap_threshold_seconds: number | null }>(
-      "SELECT gap_threshold_seconds FROM tasks WHERE id = ?",
-      [taskId],
-    );
-    const threshold = Math.max(Number(thresholdRow[0]?.gap_threshold_seconds ?? 120), BACHE_MIN_SECONDS);
+    // Piso ÚNICO de 10 min (R1.3, rework-baches): el umbral legacy por tarea
+    // (`gap_threshold_seconds`) ya no eleva el piso.
+    const threshold = BACHE_MIN_SECONDS;
     const dates = [...new Set(list.map((c) => c.date))].sort();
     // Filas acumuladas de esas fechas (no del CSV: la BD staging ya las tiene).
     const placeholders = dates.map(() => "?").join(",");

@@ -251,13 +251,16 @@ describe("payload derivado — ciclo de vida (render, writer, fallback, frescura
     invalidateTaskSheetDerivedCache(taskId)
     const expected = snapshot(await getTaskSheetView(viewer, taskId, undefined, { unscoped: true }))
 
-    // 1) Umbral distinto ⇒ recalcula (gapDetails depende del umbral).
+    // 1) Umbral distinto ⇒ el derivado se recalcula y re-estampa. Desde
+    //    rework-baches R1.3 el piso del derivado es `BACHE_MIN_SECONDS` (el
+    //    legacy ya no eleva el piso), así que los detalles SERVIDOS quedan
+    //    iguales; lo que cambia es el sello persistido del payload.
     await updateTaskById(taskId, { gapThresholdSeconds: 3600 })
     invalidateTaskSheetDerivedCache(taskId)
     const withOtherThreshold = await getTaskSheetView(viewer, taskId, undefined, { unscoped: true })
-    assert.notDeepEqual(snapshot(withOtherThreshold), expected)
+    assert.deepEqual(snapshot(withOtherThreshold), expected, "el piso único no depende del umbral legacy (R1.3)")
     const storedAfterThreshold = await storedPayload(taskId)
-    assert.equal(storedAfterThreshold.payload?.gapThresholdSeconds, 3600)
+    assert.equal(storedAfterThreshold.payload?.gapThresholdSeconds, 3600, "el payload se re-estampó con el umbral nuevo")
     await updateTaskById(taskId, { gapThresholdSeconds: 120 })
 
     // 2) Roster de la planilla cambiado (miembro deslinkeado) ⇒ recalcula en vez
@@ -286,7 +289,7 @@ describe("mergeSheetDerivedPayload — unidades puras", () => {
     const fragments = buildSheetDerivedFragments([], [
       { taskId: "t", memberId: "m1", date: "2026-08-10", result: "done", count: 9 },
       { taskId: "t", memberId: "m1", date: "2026-08-10", result: "not_found", count: 3 },
-    ], 120)
+    ])
     const merged = mergeSheetDerivedPayload(base, fragments, new Set(["2026-08-10"]), 120, ["m1"])
     assert.deepEqual(
       merged.stats.map((stat) => `${stat.date}|${stat.result}|${stat.count}`),

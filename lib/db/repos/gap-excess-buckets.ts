@@ -95,6 +95,45 @@ export async function upsertGapExcessBuckets(
   }
 }
 
+/**
+ * Reemplaza los buckets de UNA tarea para las FECHAS dadas en UN batch
+ * (rework-baches T6.4): DELETE por (task_id, bucket_date) + INSERT de los
+ * frescos. Es el call site del writer de planilla — re-sincronizar una fecha
+ * que quedó sin exceso borra su bucket viejo (nunca queda un valor rancio), y
+ * re-correr con los mismos datos no duplica (unique de la 082). Fechas vacías
+ * ⇒ no escribe nada.
+ */
+export async function replaceGapExcessBucketsForTaskDates(
+  taskId: string,
+  bucketDates: readonly string[],
+  inputs: readonly UpsertGapExcessBucketInput[],
+): Promise<void> {
+  const dates = [...new Set(bucketDates.filter((date) => typeof date === "string" && date.length > 0))]
+  if (dates.length === 0) return
+  const placeholders = dates.map(() => "?").join(", ")
+  const client = await getDb()
+  const statements: InStatement[] = [
+    {
+      sql: `DELETE FROM gap_excess_buckets WHERE task_id = ? AND bucket_date IN (${placeholders})`,
+      args: [taskId, ...dates],
+    },
+    ...inputs.map((input) => ({
+      sql: UPSERT_SQL,
+      args: [
+        randomUUID(),
+        input.scopeKey,
+        input.taskId,
+        input.bucketDate,
+        input.period,
+        Math.max(0, Math.trunc(input.excessSeconds)),
+        input.capSeconds ?? EXCESS_CAP_SEC,
+        input.computedAt ?? new Date().toISOString(),
+      ],
+    })),
+  ]
+  await client.batch(statements, "write")
+}
+
 function toGapExcessBucket(row: GapExcessBucketRow): GapExcessBucket {
   return {
     id: row.id,

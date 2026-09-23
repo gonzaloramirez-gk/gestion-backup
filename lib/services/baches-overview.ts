@@ -13,8 +13,9 @@
  *    neto justificado). Persona vía `preloadRpcMatches` compartido.
  * 2. Un bache NO es un hueco crudo: `buildGapDetails` ya resta almuerzo
  *    (12:55–14:05) y reuniones (busy index) y aplica el piso global de
- *    10 min (`BACHE_MIN_SECONDS`) + `tasks.gap_threshold_seconds`. Acá se
- *    filtra ADEMÁS la cobertura cross-task y cross-source
+ *    10 min (`BACHE_MIN_SECONDS`) — ÚNICO piso desde rework-baches T4.1:
+ *    `tasks.gap_threshold_seconds` quedó deprecado (R1.3) y ya no eleva el
+ *    umbral. Acá se filtra ADEMÁS la cobertura cross-task y cross-source
  *    (`isCoveredByWindows`): si la persona trabajaba en OTRA iniciativa
  *    durante la ventana (planilla o plataforma, cualquier schema), es un
  *    cambio, no un bache — si no, los minutos se inflan y el orden DESC
@@ -382,7 +383,12 @@ export type SupabaseBacheEntry = {
 };
 
 export type BachesOverviewInput = {
-  tasks: Array<{ id: string; title: string; gapThresholdSeconds: number }>;
+  /**
+   * Tareas de planilla en scope. `maxGapToleranceSeconds` es el máximo
+   * tolerable por tarea (migración 081) y la ÚNICA base del modelo de exceso
+   * (R1.1); `gap_threshold_seconds` ya NO se lee (deprecado, R1.3).
+   */
+  tasks: Array<{ id: string; title: string; maxGapToleranceSeconds: number }>;
   members: Array<Pick<GlobalMember, "id" | "name" | "displayName" | "personId" | "celula">>;
   rowsByTask: ReadonlyMap<string, TaskSheetRow[]>;
   busy: ReadonlyMap<string, BusyInterval[]>;
@@ -612,12 +618,14 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
   for (const task of tasks) {
     const rows = rowsByTask.get(task.id) ?? [];
     if (rows.length === 0) continue;
-    // Piso global de 10 min (regla de negocio): el umbral por tarea solo
-    // aplica cuando es MAYOR — misma fórmula que el sync. Sin capar por día
-    // (la agregación cuenta TODAS las ventanas como el writer de stats; el
-    // tope de 5 es solo de servido en la vista de planilla).
-    const threshold = Math.max(Number(task.gapThresholdSeconds ?? 120), BACHE_MIN_SECONDS);
-    const details = buildGapDetails(rows, threshold, busy, Infinity);
+    // Piso ÚNICO de 10 min (regla de negocio, rework-baches T4.1 / R1.3): el
+    // umbral legacy por tarea (`gap_threshold_seconds`) dejó de elevar el piso
+    // de lectura. La base configurable por tarea ahora es
+    // `maxGapToleranceSeconds`, y alimenta el modelo de EXCESO (no el conteo
+    // de baches). Sin capar por día (la agregación cuenta TODAS las ventanas
+    // como el writer de stats; el tope de 5 es solo de servido en la vista de
+    // planilla).
+    const details = buildGapDetails(rows, BACHE_MIN_SECONDS, busy, Infinity);
     for (const [memberId, byDate] of details) {
       const member = memberById.get(memberId);
       if (!member || !inScope(member.celula)) continue;
@@ -969,7 +977,7 @@ async function loadBachesOverview(
     tasks: active.map((task) => ({
       id: task.id,
       title: task.title,
-      gapThresholdSeconds: task.gapThresholdSeconds,
+      maxGapToleranceSeconds: task.maxGapToleranceSeconds,
     })),
     members,
     rowsByTask,

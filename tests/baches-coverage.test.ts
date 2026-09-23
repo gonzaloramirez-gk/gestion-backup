@@ -80,7 +80,7 @@ function pureOverview(
   }))
   const taskIds = opts?.taskIds ?? ["t1"]
   return aggregateBachesOverview({
-    tasks: taskIds.map((id) => ({ id, title: opts?.taskTitles?.[id] ?? id, gapThresholdSeconds: 120 })),
+    tasks: taskIds.map((id) => ({ id, title: opts?.taskTitles?.[id] ?? id, maxGapToleranceSeconds: 120 })),
     members,
     rowsByTask: (opts?.rowsByTask ?? new Map()) as never,
     busy: new Map(),

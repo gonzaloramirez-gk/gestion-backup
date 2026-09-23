@@ -30,18 +30,18 @@
  * otra — nunca se asume qué firma existe en el servidor:
  * - Ventana: firma nueva con valores ART concretos → ante CUALQUIER anomalía
  *   cae al full resiliente (red más amplia, como antes).
- * - Full: firma nueva con NULLs explícitos (`p_date/p_start_time/p_end_time`
- *   en null = sin filtro) → ante 404/PGRST202 cae al legacy (solo
- *   `p_schema_id`). Se eligieron NULLs (y no una "ventana amplísima" de un
- *   solo día, que jamás sería historial completo) porque es la única forma de
- *   pedir "todo" en UN call con la firma nueva — ver el pedido pendiente al
- *   equipo Supabase en fetchFullHistoryOrThrow. Otros statuses (500, 42501…)
- *   NO disparan fallback: se traducen al error histórico de inmediato.
+ * - Full: CAMINATA de ventanas con valores ART concretos (una RPC por día
+ *   ART hacia atrás desde hoy hasta el cutoff) → ante 404/PGRST202 de una
+ *   ventana cae al legacy (solo `p_schema_id`, servidor pre-despliegue).
+ *   Otros statuses (500, 42501…) NO disparan fallback: se traducen al error
+ *   histórico de inmediato.
  *
- * El sync NUNCA asume `null = todo` para FILTRAR (la ventana manda valores
- * ART concretos, nunca null); solo el full-nuevo manda nulls con la
- * semántica documentada "null = sin filtro", y si el servidor no la cumple
- * el pedido al equipo Supabase lo cubre.
+ * PROBE 2026-09-22 (el full de NULLs está CIEGO y ya no se usa): legacy solo
+ * `p_schema_id` → 404 PGRST202 (firma vieja eliminada); firma nueva con
+ * nulls → 200 [] (NO es sin-filtro: filtra TODO); ventana concreta
+ * p_date 2026-09-22 07:00-18:00 → 200 con 12 filas. Por eso el sync NUNCA
+ * manda nulls: TODOS los bodies llevan valores ART concretos o (solo el
+ * fallback legacy) solo `p_schema_id`. Ver fetchFullHistoryOrThrow.
  *
  * Env (NUEVAS, solo leídas de `process.env` — el usuario las crea a mano en
  * `.env.local`, que está en `.gitignore` y nunca se commitea):
@@ -77,6 +77,32 @@ export const SUPABASE_RPC_FUNCTION = "get_initiative_task_times"
  */
 export const SUPABASE_SYNC_WINDOW_OVERLAP_HOURS = 2
 
+/**
+ * Corte del historial sellado: la caminata del full-history no pide días
+ * anteriores a esta fecha ART. MISMO valor que SYNC_FROM_DATE en
+ * lib/services/task-sheets.ts (se duplica como constante propia para no
+ * arrastrar sus imports pesados —react/csv-parse— a este módulo server-only;
+ * si el corte se mueve, mover ambos).
+ */
+export const SUPABASE_SYNC_HISTORY_CUTOFF = "2026-08-13"
+
+/**
+ * Corte temprano de la caminata: tras N días ART consecutivos SIN filas se
+ * deja de retroceder (el historial Supabase es denso por día para
+ * iniciativas activas; N=7 cubre una semana quieta completa + finde sin
+ * cortar denso real). Riesgo documentado: un bache real >7 días (feriados
+ * largos, pausa) ocultaría lo anterior al bache hasta que el cutoff/ventana
+ * lo vuelva a traer — se acepta porque el steady-state por ventana + el
+ * repaso diario cubren el caso común y el tope evita barridas infinitas.
+ */
+export const SUPABASE_SYNC_FULL_WALK_EMPTY_DAYS_CUTOFF = 7
+
+/**
+ * Tope de seguridad de la caminata: nunca más de N calls RPC por full
+ * (cubre 2026-08-13→hoy con margen y frena derivas de reloj/cutoff).
+ */
+export const SUPABASE_SYNC_FULL_WALK_MAX_WINDOWS = 90
+
 /** Una ventana laboral ART para una llamada RPC con filtros de fecha/hora. */
 export type SupabaseSyncWindow = {
   /** Fecha calendario ART (YYYY-MM-DD) para `p_date`. */
@@ -98,6 +124,17 @@ function argWeekdayOfArtDate(artDate: string): number {
   return toArgWeekday(new Date(`${artDate}T12:00:00Z`))
 }
 
+/** Ventana laboral ART de UN día calendario (misma regla que el sync por ventana). */
+function windowForArtDate(date: string): SupabaseSyncWindow {
+  const weekend = argWeekdayOfArtDate(date) >= 5
+  const startHour = Math.max(
+    0,
+    (weekend ? WEEKEND_HOURS.startHour : WORK_HOURS.startHour) - SUPABASE_SYNC_WINDOW_OVERLAP_HOURS,
+  )
+  const endHour = weekend ? WEEKEND_HOURS.endHour : WORK_HOURS.endHour
+  return { date, startTime: `${twoDigits(startHour)}:00:00`, endTime: `${twoDigits(endHour)}:00:00` }
+}
+
 /**
  * Ventanas laborales ART para un sync por ventana: ayer + hoy, cada una
  * recortada al horario laboral (lun-vie 09–18, finde 09–13 — los mismos
@@ -106,15 +143,26 @@ function argWeekdayOfArtDate(artDate: string): number {
  */
 export function buildSupabaseSyncWindows(now: Date = new Date()): SupabaseSyncWindow[] {
   const todayArt = toArgDate(now.toISOString())
-  return [addDays(todayArt, -1), todayArt].map((date) => {
-    const weekend = argWeekdayOfArtDate(date) >= 5
-    const startHour = Math.max(
-      0,
-      (weekend ? WEEKEND_HOURS.startHour : WORK_HOURS.startHour) - SUPABASE_SYNC_WINDOW_OVERLAP_HOURS,
-    )
-    const endHour = weekend ? WEEKEND_HOURS.endHour : WORK_HOURS.endHour
-    return { date, startTime: `${twoDigits(startHour)}:00:00`, endTime: `${twoDigits(endHour)}:00:00` }
-  })
+  return [addDays(todayArt, -1), todayArt].map((date) => windowForArtDate(date))
+}
+
+/**
+ * Caminata del full-history: un SupabaseSyncWindow por día ART, HOY primero
+ * retrocediendo hasta `cutoff` (inclusive), recortado a
+ * SUPABASE_SYNC_FULL_WALK_MAX_WINDOWS. El fetch la recorre en este orden y
+ * corta tras SUPABASE_SYNC_FULL_WALK_EMPTY_DAYS_CUTOFF días vacíos seguidos.
+ */
+export function buildSupabaseFullHistoryWindows(
+  now: Date = new Date(),
+  cutoff: string = SUPABASE_SYNC_HISTORY_CUTOFF,
+): SupabaseSyncWindow[] {
+  const windows: SupabaseSyncWindow[] = []
+  let cursor = toArgDate(now.toISOString())
+  while (cursor >= cutoff && windows.length < SUPABASE_SYNC_FULL_WALK_MAX_WINDOWS) {
+    windows.push(windowForArtDate(cursor))
+    cursor = addDays(cursor, -1)
+  }
+  return windows
 }
 
 /**
@@ -208,26 +256,16 @@ export type SyncDeps = {
 }
 
 /**
- * Cuerpo RPC: el full-nuevo manda los 4 params con nulls (= sin filtro); el
- * full-legacy manda SOLO p_schema_id; la ventana agrega valores ART
- * concretos (nunca null). Los nulls viajan explícitos en el JSON para que
- * PostgREST matchee la sobrecarga de 4 params (una key ausente NO matchea
- * igual que una key en null si la firma no tiene defaults).
+ * Cuerpo RPC: la ventana y la caminata agregan valores ART concretos (nunca
+ * null — el probe 2026-09-22 mostró que nulls filtran TODO); el fallback
+ * legacy manda SOLO p_schema_id. Los valores concretos viajan explícitos en
+ * el JSON para que PostgREST matchee la sobrecarga de 4 params.
  */
 type SupabaseRpcBody = {
   p_schema_id: string
   p_date?: string | null
   p_start_time?: string | null
   p_end_time?: string | null
-}
-
-/**
- * Body del full-history con la firma nueva: los 3 filtros en null explícito
- * (= sin filtro — requiere que la función los trate como `p_x IS NULL OR …`;
- * ver pedido pendiente al equipo Supabase en fetchFullHistoryOrThrow).
- */
-function fullHistoryNewSignatureBody(schemaId: string): SupabaseRpcBody {
-  return { p_schema_id: schemaId, p_date: null, p_start_time: null, p_end_time: null }
 }
 
 /**
@@ -309,63 +347,82 @@ async function postSupabaseRpc(
 }
 
 /**
- * Fetch completo resiliente a AMBAS firmas (el 404/PGRST202 de una dispara
- * la otra; cualquier otro fallo se traduce al error histórico SIN reintento
- * con otra forma):
- *  1. Firma nueva: los 4 params con filtros en null (= sin filtro).
- *  2. Solo ante mismatch de firma (404/PGRST202): legacy con solo
- *     `p_schema_id` (servidor pre-despliegue o con overload legacy).
+ * Fetch completo como CAMINATA de ventanas (una RPC con filtros ART
+ * concretos por día, hoy → cutoff, con dedupe por event_id): reemplaza al
+ * full de NULLs, que el probe 2026-09-22 mostró ciego (200 [] con nulls vs
+ * 200 con 12 filas en ventana concreta 2026-09-22 07:00-18:00).
+ * Resiliencia de firmas: SOLO ante mismatch (404/PGRST202) se intenta UNA
+ * vez el legacy con solo `p_schema_id` (servidor pre-despliegue — barato y
+ * raro); cualquier otro fallo se traduce al error histórico SIN reintento.
  * Si ambas fallan, el error es el histórico (mismo mensaje + mismo log
- * server-side del fragmento, sin secretos al cliente).
- *
- * PENDIENTE equipo Supabase (ver next_recommended del fix): confirmar que la
- * función trata NULL como sin-filtro (`p_x IS NULL OR …`) y —para no volver
- * a romper callers viejos— restaurar compat con un overload con
- * `DEFAULT NULL` (o mantener el legacy de 1 param). Sin null-tolerancia, el
- * full-nuevo devolvería 200 vacío y el sync creería (mal) que no hay
- * historial: el fallback por status NO puede detectar ese caso.
+ * server-side del fragmento, sin secretos al cliente). `fetched` aguas
+ * abajo = filas deduplicadas de la caminata.
  */
 async function fetchFullHistoryOrThrow(
   url: string,
   key: string,
   fetchFn: typeof fetch,
   schemaId: string,
+  now: Date = new Date(),
 ): Promise<InitiativeTaskTimeRow[]> {
-  let response: Response
-  try {
-    // El timeout de 30 s cubre el fetch completo (la RPC puede tardar con
-    // historiales largos; el write posterior es local y barato por high-water).
-    response = await rawPostSupabaseRpc(url, key, fetchFn, fullHistoryNewSignatureBody(schemaId))
-  } catch (error) {
-    throw new Error(
-      `No se pudo contactar a Supabase: ${error instanceof Error ? error.message : "error de red"}`,
-    )
-  }
+  const combined: InitiativeTaskTimeRow[] = []
+  const seenIds = new Set<number>()
+  let emptyStreak = 0
+  for (const w of buildSupabaseFullHistoryWindows(now)) {
+    let response: Response
+    try {
+      response = await rawPostSupabaseRpc(url, key, fetchFn, {
+        p_schema_id: schemaId,
+        p_date: w.date,
+        p_start_time: w.startTime,
+        p_end_time: w.endTime,
+      })
+    } catch (error) {
+      throw new Error(
+        `No se pudo contactar a Supabase: ${error instanceof Error ? error.message : "error de red"}`,
+      )
+    }
 
-  if (!response.ok) {
-    const fragment = await logRpcFailure(response, schemaId, "full-new")
-    if (isRpcSignatureMismatch(response.status, fragment)) {
-      try {
-        response = await rawPostSupabaseRpc(url, key, fetchFn, { p_schema_id: schemaId })
-      } catch (error) {
-        throw new Error(
-          `No se pudo contactar a Supabase: ${error instanceof Error ? error.message : "error de red"}`,
-        )
+    if (!response.ok) {
+      const fragment = await logRpcFailure(response, schemaId, `full-walk:${w.date}`)
+      if (isRpcSignatureMismatch(response.status, fragment)) {
+        try {
+          response = await rawPostSupabaseRpc(url, key, fetchFn, { p_schema_id: schemaId })
+        } catch (error) {
+          throw new Error(
+            `No se pudo contactar a Supabase: ${error instanceof Error ? error.message : "error de red"}`,
+          )
+        }
+        if (!response.ok) {
+          await logRpcFailure(response, schemaId, "full-legacy")
+          throw new Error(`Supabase devolvió ${response.status} al sincronizar`)
+        }
+        const legacyRows = (await response.json()) as InitiativeTaskTimeRow[]
+        if (!Array.isArray(legacyRows)) {
+          throw new Error(`Supabase devolvió una respuesta inesperada para la iniciativa ${schemaId}`)
+        }
+        return legacyRows
       }
-      if (!response.ok) {
-        await logRpcFailure(response, schemaId, "full-legacy")
-        throw new Error(`Supabase devolvió ${response.status} al sincronizar`)
-      }
-    } else {
       throw new Error(`Supabase devolvió ${response.status} al sincronizar`)
     }
-  }
 
-  const rows = (await response.json()) as InitiativeTaskTimeRow[]
-  if (!Array.isArray(rows)) {
-    throw new Error(`Supabase devolvió una respuesta inesperada para la iniciativa ${schemaId}`)
+    const rows = (await response.json()) as InitiativeTaskTimeRow[]
+    if (!Array.isArray(rows)) {
+      throw new Error(`Supabase devolvió una respuesta inesperada para la iniciativa ${schemaId}`)
+    }
+    if (rows.length === 0) {
+      emptyStreak += 1
+      if (emptyStreak >= SUPABASE_SYNC_FULL_WALK_EMPTY_DAYS_CUTOFF) break
+      continue
+    }
+    emptyStreak = 0
+    for (const row of rows) {
+      if (seenIds.has(row.event_id)) continue
+      seenIds.add(row.event_id)
+      combined.push(row)
+    }
   }
-  return rows
+  return combined
 }
 
 /**
@@ -411,10 +468,11 @@ async function tryFetchWindowRows(
  * global, por eso el conflict-target incluye el schema. Idempotente:
  * re-correr no duplica.
  *
- * Fetch por ventana con fallback a full legacy: en estado estable (historial
+ * Fetch por ventana con fallback a full-caminata: en estado estable (historial
  * ya guardado + full de hoy ya hecho) trae SOLO ayer+hoy ART con 2 h de
- * solape; ante cualquier anomalía de ventana (red, status, forma) cae al
- * fetch completo automáticamente. Full directo cuando: `forceFull`, primer
+ * solape; ante cualquier anomalía de ventana (red, status, forma) cae a la
+ * caminata automáticamente. Full directo (caminata hoy→cutoff con valores
+ * concretos, NUNCA nulls) cuando: `forceFull`, primer
  * sync (high-water vacío — la ventana jamás traería el backfill y el
  * first-wins del catálogo debe ver la fila más vieja como antes), o primer
  * tick del día ART (repaso completo diario como red ante backfills viejos).
@@ -466,7 +524,7 @@ export async function syncInitiativeDeliveries(
     }
   }
   if (rows === null) {
-    rows = await fetchFullHistoryOrThrow(url, key, fetchFn, normalized)
+    rows = await fetchFullHistoryOrThrow(url, key, fetchFn, normalized, now)
     lastFullSyncDayBySchema.set(normalized, todayArt)
   }
 

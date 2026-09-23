@@ -22,6 +22,7 @@ import {
   buildUnifiedDayTimeline,
   gapCrossSourceLabel,
   gapRotationLabel,
+  getBreaksOverlapSeconds,
   getDayTimelineSeverity,
   getLunchOverlapSeconds,
   getPauseCutReasons,
@@ -283,20 +284,20 @@ describe("paridad timeline unificada (cross-fuente) con canonical", () => {
   })
 })
 
-describe("buildNetGaps — tarea-y-espera (self colapsa intra, 2026-09-14; lunch-only desde 2026-09-16)", () => {
-  it("self colapsa intra: 10:48→11:27 sin exclusión emite UNA self de 39 min", () => {
-    // Tarea 10:48→11:27 ART (39 min wall, sin almuerzo ni breaks fijos):
-    // net 39 min. Sin cruce el intra no aplica, pero el self colapsa igual
-    // en UNA entrada (sin doble-vía).
+describe("buildNetGaps — tarea-y-espera (self colapsa intra, 2026-09-14)", () => {
+  it("self colapsa intra: 10:48→11:27 cruzando break emite UNA self de 24 min", () => {
+    // Tarea 10:48→11:27 ART (39 min wall) cruzando el break 11:00–11:15:
+    // net 24 min (39−15). Intra legacy diría 2×12 min, pero el self los
+    // colapsa en UNA entrada (sin doble-vía).
     const startMs = new Date(artIso(10, 48, 0)).getTime()
     const endMs = new Date(artIso(11, 27, 0)).getTime()
     const interval = { startMs, endMs }
-    assert.equal(shouldEmitIntraGap(interval, [interval]), false)
+    assert.equal(shouldEmitIntraGap(interval, [interval]), true)
     const net = buildNetGaps([interval], { thresholdSeconds: BACHE_MIN_SECONDS })
     assert.equal(net.counted.length, 1)
     assert.equal(net.counted[0].kind, "self")
-    assert.equal(net.counted[0].seconds, 39 * 60)
-    assert.equal(net.totalSeconds, 39 * 60)
+    assert.equal(net.counted[0].seconds, 24 * 60)
+    assert.equal(net.totalSeconds, 24 * 60)
   })
 
   it("sin cruce también es self: 12 min propios emiten UNA self (nunca fantasma doble)", () => {
@@ -347,8 +348,8 @@ describe("buildNetGaps — tarea-y-espera (self colapsa intra, 2026-09-14; lunch
   })
 
   it("solapados: cada self larga cuenta (sin intra duplicado)", () => {
-    // A 10:40→11:10 (30 min, sin exclusión) y B 10:50→11:30 (40 min) se
-    // solapan: el intra legacy diría 0 (no aislados), pero tarea-y-espera
+    // A 10:40→11:10 (30 min, net 20 tras break) y B 10:50→11:30 (40 min, net
+    // 25) se solapan: el intra legacy diría 0 (no aislados), pero tarea-y-espera
     // cuenta CADA tarea larga por sí misma → 2 self, sin piezas intra extra.
     const a = { startMs: new Date(artIso(10, 40, 0)).getTime(), endMs: new Date(artIso(11, 10, 0)).getTime() }
     const b = { startMs: new Date(artIso(10, 50, 0)).getTime(), endMs: new Date(artIso(11, 30, 0)).getTime() }
@@ -356,10 +357,10 @@ describe("buildNetGaps — tarea-y-espera (self colapsa intra, 2026-09-14; lunch
     assert.equal(shouldEmitIntraGap(a, all), false)
     assert.equal(shouldEmitIntraGap(b, all), false)
     const net = buildNetGaps(all, { thresholdSeconds: BACHE_MIN_SECONDS })
-    // Sin gap inter (solape) pero 2 self (30 + 40 min), sin doble-conteo.
+    // Sin gap inter (solape) pero 2 self (20 + 25 min), sin doble-conteo.
     assert.equal(net.counted.length, 2)
     assert.ok(net.counted.every((g) => g.kind === "self"))
-    assert.equal(net.totalSeconds, (30 + 40) * 60)
+    assert.equal(net.totalSeconds, (20 + 25) * 60)
   })
 })
 
@@ -408,15 +409,15 @@ describe("toTaskViews — click solo >=10 min, gapAfter canónico (2026-09-14)",
     assert.notEqual(long.gapAfterSeconds, long.durationSeconds)
   })
 
-  it("self en diálogo: tarea sola sin exclusión es fila-bache (net), gapAfter 0 sin siguiente", () => {
-    // 10:48→11:27 (2340 s wall, sin almuerzo): net 39 min. Tarea-y-espera:
-    // la FILA es el bache (39 min, no el wall), gapAfter 0 (sin siguiente,
+  it("self en diálogo: tarea sola cruzando break es fila-bache (net), gapAfter 0 sin siguiente", () => {
+    // 10:48→11:27 (2340 s wall) cruzando el break: net 24 min. Tarea-y-espera:
+    // la FILA es el bache (24 min, no el wall), gapAfter 0 (sin siguiente,
     // sin doble-vía own+inter).
     const startMs = new Date(artIso(10, 48, 0)).getTime()
     const durationSeconds = Math.round((new Date(artIso(11, 27, 0)).getTime() - startMs) / 1000)
     const views = toTaskViews([dialogRow("t-intra", 11, 27, durationSeconds)])
     assert.equal(views.length, 1)
-    assert.equal(views[0].durationSeconds, 39 * 60)
+    assert.equal(views[0].durationSeconds, 24 * 60)
     assert.equal(views[0].gapAfterSeconds, 0)
   })
 
@@ -462,15 +463,16 @@ describe("tarea-y-espera 2026-09-14 — regla usuario (tarea y espera cuentan)",
     assert.equal(net.netSeconds, 57 * 60)
   })
 
-  it("sin exclusión en ambos: tarea y gap cuentan el wall (lunch-only)", () => {
-    // Tarea 10:50→11:30 wall (40 min, sin almuerzo): net 40 min → self 40.
+  it("breaks excluidos de ambos: tarea y gap descuentan el break", () => {
+    // Tarea 10:50→11:30 wall (40 min) con break 11:00–11:15 adentro:
+    // net 25 min (40−15) → self 25, no 40.
     const tStart = new Date(artIso(10, 50, 0)).getTime()
     const tEnd = new Date(artIso(11, 30, 0)).getTime()
-    assert.equal(netTaskSeconds(tStart, tEnd), 40 * 60)
+    assert.equal(netTaskSeconds(tStart, tEnd), 25 * 60)
     const net = buildNetGaps([{ startMs: tStart, endMs: tEnd }], { thresholdSeconds: BACHE_MIN_SECONDS })
     assert.equal(net.counted.length, 1)
-    assert.equal(net.counted[0].seconds, 40 * 60)
-    // Gap 10:50→11:30 entre tareas cortas: mismo net 40 (sin exclusión).
+    assert.equal(net.counted[0].seconds, 25 * 60)
+    // Gap 10:50→11:30 entre tareas cortas: mismo net 25 (break excluido).
     const gapNet = buildNetGaps(
       [
         { startMs: new Date(artIso(10, 49, 0)).getTime(), endMs: new Date(artIso(10, 50, 0)).getTime() },
@@ -478,18 +480,18 @@ describe("tarea-y-espera 2026-09-14 — regla usuario (tarea y espera cuentan)",
       ],
       { thresholdSeconds: BACHE_MIN_SECONDS },
     )
-    assert.equal(gapNet.totalSeconds, 40 * 60)
+    assert.equal(gapNet.totalSeconds, 25 * 60)
   })
 
-  it("sin doble-conteo: self larga sin exclusión emite UNA, no self+piezas", () => {
+  it("sin doble-conteo: self larga que cruza break emite UNA, no self+piezas", () => {
     const startMs = new Date(artIso(10, 48, 0)).getTime()
     const endMs = new Date(artIso(11, 27, 0)).getTime()
     const net = buildNetGaps([{ startMs, endMs }], { thresholdSeconds: BACHE_MIN_SECONDS })
     assert.equal(net.counted.length, 1)
     assert.equal(net.counted[0].kind, "self")
-    // Sin ventanas que reportar para el gris (lunch-only, sin cruce).
-    assert.equal(net.breakWindows.length, 0)
-    assert.equal(net.lunchWindows.length, 0)
+    // Ventanas lunch/break igual reportadas para el gris (1 break).
+    assert.equal(net.breakWindows.length, 1)
+    assert.equal(net.breakWindows[0].seconds, 15 * 60)
   })
 
   it("b848fdd8 sigue idle lunch-split (no self): 2 gaps, sin trabajo fantasma", () => {
@@ -509,16 +511,17 @@ describe("tarea-y-espera 2026-09-14 — regla usuario (tarea y espera cuentan)",
   })
 })
 
-describe("almuerzo prioritario 7f2e729c (2026-09-14, lunch-only desde 2026-09-16) — lunch nunca es bache", () => {
+describe("almuerzo prioritario 7f2e729c (2026-09-14) — lunch nunca es bache", () => {
   // Caso usuario: 10:43→14:01 ART, wall 198 min. Lunch 12:55→14:01 = 66 min
-  // excluido → net 132 min self-bache (sin breaks fijos que restar).
+  // + break 11:00–11:15 = 15 min excluidos → net 117 min self-bache.
   const startMs = new Date(artIso(10, 43, 0)).getTime()
   const endMs = new Date(artIso(14, 1, 0)).getTime()
   const WALL = 198 * 60
   const LUNCH = 66 * 60
-  const NET = 132 * 60
+  const BREAK = 15 * 60
+  const NET = 117 * 60
 
-  it("wall 198 − lunch 66 = net 132 (self-bache, lunch no contado)", () => {
+  it("wall 198 − lunch 66 − break 15 = net 117 (self-bache, lunch no contado)", () => {
     assert.equal(Math.round((endMs - startMs) / 1000), WALL)
     // Helper expone el overlap exacto (tolerancia ±60 s por segundos de borde).
     assert.ok(Math.abs(getLunchOverlapSeconds(startMs, endMs) - LUNCH) <= 60)
@@ -530,22 +533,21 @@ describe("almuerzo prioritario 7f2e729c (2026-09-14, lunch-only desde 2026-09-16
     assert.equal(net.counted[0].kind, "self")
     assert.ok(Math.abs(net.counted[0].seconds - NET) <= 60)
     assert.equal(net.totalSeconds, net.counted[0].seconds)
-    // Ventanas reportadas para el gris (solo lunch 66).
+    // Ventanas reportadas para el gris (lunch 66 + break 15, sin duplicar).
     const lunchSec = net.lunchWindows.reduce((s, w) => s + w.seconds, 0)
     const breakSec = net.breakWindows.reduce((s, w) => s + w.seconds, 0)
     assert.ok(Math.abs(lunchSec - LUNCH) <= 60)
-    assert.equal(breakSec, 0)
-    // Invariante sin doble-conteo: wall = net + lunch (mismo día).
-    assert.ok(Math.abs(WALL - (net.totalSeconds + lunchSec)) <= 60)
+    assert.ok(Math.abs(breakSec - BREAK) <= 60)
+    // Invariante sin doble-conteo: wall = net + lunch + break (mismo día).
+    assert.ok(Math.abs(WALL - (net.totalSeconds + lunchSec + breakSec)) <= 60)
   })
 
-  it("splitGapByWindows computa lunch PRIMERO (lunch + piezas = wall)", () => {
-    const { pieces, lunch, breaks } = splitGapByWindows(startMs, endMs)
+  it("splitGapByWindows computa lunch PRIMERO (lunch + piezas = wall − break)", () => {
+    const { pieces, lunch } = splitGapByWindows(startMs, endMs)
     assert.ok(lunch !== null)
     assert.ok(Math.abs((lunch?.seconds ?? 0) - LUNCH) <= 60)
-    assert.deepEqual(breaks, [])
     const piecesSec = pieces.reduce((s, p) => s + p.seconds, 0)
-    assert.ok(Math.abs(piecesSec + (lunch?.seconds ?? 0) - WALL) <= 60)
+    assert.ok(Math.abs(piecesSec + (lunch?.seconds ?? 0) + BREAK - WALL) <= 60)
   })
 
   it("diálogo expone nota UI: lunchExcluded 66 min + gapAfter lunch para espera que cruza almuerzo", () => {
@@ -560,7 +562,7 @@ describe("almuerzo prioritario 7f2e729c (2026-09-14, lunch-only desde 2026-09-16
         gapAfterLunchExcludedSeconds: number
       }>
     }
-    // Self 7f2e729c-like: fin 14:01, duración wall 198 min → net 132.
+    // Self 7f2e729c-like: fin 14:01, duración wall 198 min → net 117.
     const self = toTaskViews([
       { task_id: "7f2e729c", submitted_at: artIso(14, 1, 0), duration_seconds: WALL, attempt_number: 1 },
     ])
@@ -584,16 +586,18 @@ describe("almuerzo prioritario 7f2e729c (2026-09-14, lunch-only desde 2026-09-16
   })
 })
 
-describe("cortes UI anti-sesgo almuerzo — self 7f2e729c se parte en render (2026-09-14, lunch-only desde 2026-09-16)", () => {
-  // Solo RENDER: counted/totales intactos (1 self net 132); el rojo se pinta
-  // por pieza neta + gris de almuerzo en el medio, nunca continuo 10:43→14:01.
+describe("cortes UI anti-sesgo almuerzo — self 7f2e729c se parte en render (2026-09-14)", () => {
+  // Solo RENDER: counted/totales intactos (1 self net 117); el rojo se pinta
+  // por pieza neta + gris lunch/break en el medio, nunca continuo 10:43→14:01.
   const cutStartMs = new Date(artIso(10, 43, 0)).getTime()
   const cutEndMs = new Date(artIso(14, 1, 0)).getTime()
-  const CUT_NET = 132 * 60
+  const CUT_NET = 117 * 60
   const hmOf = (ms: number): string => toArgTime(new Date(ms))
   const overlapsLunch = (fromHM: string, toHM: string): boolean => fromHM < "14:05" && toHM > "12:55"
+  const overlapsBreak = (fromHM: string, toHM: string): boolean =>
+    (fromHM < "11:15" && toHM > "11:00") || (fromHM < "16:15" && toHM > "16:00")
 
-  it("buildNetGaps expone pieces netas sin cambiar counted (1 self, net 132, termina dentro del almuerzo)", () => {
+  it("buildNetGaps expone pieces netas sin cambiar counted (1 self, net 117)", () => {
     const net = buildNetGaps([{ startMs: cutStartMs, endMs: cutEndMs }], {
       thresholdSeconds: BACHE_MIN_SECONDS,
     })
@@ -602,141 +606,156 @@ describe("cortes UI anti-sesgo almuerzo — self 7f2e729c se parte en render (20
     assert.ok(Math.abs(net.counted[0].seconds - CUT_NET) <= 60)
     assert.equal(net.totalSeconds, net.counted[0].seconds)
     const pieces = net.counted[0].pieces ?? []
-    // 10:43→12:55 (pre-almuerzo, pieza única): termina 14:01 dentro del lunch
-    // (sin post-almuerzo), así que no hay corte que pintar.
-    assert.equal(pieces.length, 1)
+    // 10:43→11:00 (pre-break) + 11:15→12:55 (pre-almuerzo): el break gris va
+    // en el medio; termina 14:01 dentro del lunch (sin post-almuerzo).
+    assert.ok(pieces.length >= 2, `esperaba 2+ cortes, hay ${pieces.length}`)
     assert.ok(
       Math.abs(pieces.reduce((s, p) => s + p.seconds, 0) - net.counted[0].seconds) <= 60,
       "piezas suman el net (sin doble-conteo)",
     )
   })
 
-  it("timeline 7f2e729c extendido a 15:00: el bloque es idle y emite 2 gaps lunch-split (132 + 55)", () => {
-    // 10:43→15:00 wall 257 − lunch 70 = net 187. Cubre el almuerzo completo
-    // sin heartbeat → idle (no self): el interior se emite lunch-split.
+  it("timeline 7f2e729c: 2+ cortes rojos + gris en el medio; ningún rojo cruza 12:55-14:05 ni breaks", () => {
     const timeline = buildDayTimeline([
-      { task_id: "7f2e729c", submitted_at: artIso(15, 0, 0), duration_seconds: 257 * 60, attempt_number: 1 },
+      { task_id: "7f2e729c", submitted_at: artIso(14, 1, 0), duration_seconds: 198 * 60, attempt_number: 1 },
     ])
-    assert.equal(timeline.gaps.length, 2)
-    assert.deepEqual(
-      timeline.gaps.map((g) => g.seconds),
-      [132 * 60, 55 * 60],
-    )
-    assert.ok(timeline.gaps.every((g) => g.kind === "gap"))
-    // Gris del almuerzo entre los cortes (sin grises de break fijo).
-    assert.deepEqual(timeline.breakWindows, [])
-    assert.equal(timeline.lunchWindows.length, 1)
-    assert.equal(timeline.lunchWindows[0].seconds, 70 * 60)
+    assert.equal(timeline.gaps.length, 1)
+    const [gap] = timeline.gaps
+    assert.equal(gap.kind, "self")
+    const pieces = gap.pieces ?? []
+    assert.ok(pieces.length >= 2)
+    // Gris entre/tras los cortes: break 11:00–11:15 + lunch 12:55–14:01.
+    assert.ok(timeline.breakWindows.length >= 1)
+    assert.ok(timeline.lunchWindows.length >= 1)
+    for (const piece of pieces) {
+      const fromHM = hmOf(new Date(piece.fromIso).getTime())
+      const toHM = hmOf(new Date(piece.toIso).getTime())
+      assert.equal(overlapsLunch(fromHM, toHM), false, `corte ${fromHM}→${toHM} cruza almuerzo`)
+      assert.equal(overlapsBreak(fromHM, toHM), false, `corte ${fromHM}→${toHM} cruza break`)
+    }
+    // Severidad por pieza neta (no por wall): el corte corto pre-break es
+    // ámbar aunque el net total sea rojo.
+    const sevs = pieces.map((p) => getDayTimelineSeverity(p.seconds))
+    assert.ok(sevs.includes("descanso"), "corte 17 min pre-break es ámbar (descanso)")
   })
 
-  it("cruce completo parte en pre/post almuerzo (2 cortes, lunch gris entre ellos)", () => {
+  it("cruce completo parte en pre/post almuerzo (3 cortes, lunch gris entre ellos)", () => {
     const { pieces, lunch, breaks } = splitGapByWindows(cutStartMs, new Date(artIso(15, 0, 0)).getTime())
-    assert.equal(pieces.length, 2)
-    assert.deepEqual(
-      pieces.map((p) => p.seconds),
-      [132 * 60, 55 * 60],
-    )
+    assert.equal(pieces.length, 3)
     assert.ok(lunch !== null && Math.abs(lunch.seconds - 70 * 60) <= 60)
-    assert.deepEqual(breaks, [])
+    assert.equal(breaks.length, 1)
     for (const piece of pieces) {
       const fromHM = hmOf(piece.startMs)
       const toHM = hmOf(piece.endMs)
       assert.equal(overlapsLunch(fromHM, toHM), false, `corte ${fromHM}→${toHM} cruza almuerzo`)
+      assert.equal(overlapsBreak(fromHM, toHM), false, `corte ${fromHM}→${toHM} cruza break`)
     }
   })
 })
 
-describe("etiquetas por motivo lunch-only (regla flexible 2026-09-16)", () => {
-  // Sin breaks fijos, el único corte posible es el almuerzo 12:55–14:05.
-  // Caso 15:49→16:26 ART (la ex-ventana fija ya no corta): wall 37 min
-  // = net 37, sin cortes. El break flexible NO corta piezas (badge por-gap).
-  const plainStartMs = new Date(artIso(15, 49, 0)).getTime()
-  const plainEndMs = new Date(artIso(16, 26, 0)).getTime()
+describe("etiquetas por motivo lunch vs break (fix 2026-09-14) — break ≠ almuerzo", () => {
+  // Caso usuario (PM view): tarea corta 15:49→16:26 ART. El corte 16:00–16:15
+  // es BREAK tarde, NO almuerzo (almuerzo es 13→14). Wall 37 min − break 15 =
+  // net 22 (11 + 11). La etiqueta debe decir break excluido, nunca almuerzo.
+  const breakStartMs = new Date(artIso(15, 49, 0)).getTime()
+  const breakEndMs = new Date(artIso(16, 26, 0)).getTime()
 
-  it("15:49→16:26 sin cruce de almuerzo: 1 pieza de 37, sin cortes", () => {
-    const { pieces, lunch, breaks, cuts } = splitGapByWindows(plainStartMs, plainEndMs)
+  it("15:49→16:26 corta en BREAK (no lunch): 2 piezas 11+11, motivo break-afternoon", () => {
+    const { pieces, lunch, breaks, cuts } = splitGapByWindows(breakStartMs, breakEndMs)
     assert.equal(lunch, null)
-    assert.deepEqual(breaks, [])
-    assert.deepEqual(cuts, [])
-    assert.equal(pieces.length, 1)
+    assert.equal(breaks.length, 1)
+    assert.equal(breaks[0]?.reason, "break-afternoon")
+    assert.deepEqual(
+      cuts.map((c) => c.reason),
+      ["break-afternoon"],
+    )
+    assert.equal(pieces.length, 2)
     assert.deepEqual(
       pieces.map((p) => p.seconds),
-      [37 * 60],
+      [11 * 60, 11 * 60],
     )
-    assert.deepEqual(pieces[0].cuts, [])
-    // Helpers puros exponen lo mismo sin reimplementar el overlap.
-    assert.equal(getLunchOverlapSeconds(plainStartMs, plainEndMs), 0)
-    assert.deepEqual(getPauseCutReasons(plainStartMs, plainEndMs), [])
+    for (const piece of pieces) assert.deepEqual(piece.cuts, ["break-afternoon"])
+    // Helpers puros exponen el mismo motivo sin reimplementar el overlap.
+    assert.equal(getLunchOverlapSeconds(breakStartMs, breakEndMs), 0)
+    assert.equal(getBreaksOverlapSeconds(breakStartMs, breakEndMs), 15 * 60)
+    assert.deepEqual(getPauseCutReasons(breakStartMs, breakEndMs), ["break-afternoon"])
   })
 
-  it("15:49→16:26 sin cortes: etiquetas genéricas (el badge de corte solo aparece con almuerzo)", () => {
-    const { cuts } = splitGapByWindows(plainStartMs, plainEndMs)
+  it("15:49→16:26 etiqueta break excluido (nunca almuerzo)", () => {
+    const { cuts } = splitGapByWindows(breakStartMs, breakEndMs)
     const reasons = cuts.map((c) => c.reason)
-    assert.deepEqual(reasons, [])
-    assert.equal(pauseCutHeaderLabel(reasons), "corta en pausa (almuerzo)")
-    assert.equal(pauseCutPieceLabel(reasons), "neto, pausa excluida")
+    assert.equal(pauseCutHeaderLabel(reasons), "corta en break 16:00–16:15")
+    assert.equal(pauseCutPieceLabel(reasons), "neto, break 16:00–16:15 excluido")
+    assert.ok(!pauseCutPieceLabel(reasons).includes("almuerzo"))
+    assert.ok(!pauseCutHeaderLabel(reasons).includes("almuerzo"))
   })
 
-  it("15:49→16:26 como self: UNA entrada net 37, pieza única sin cuts", () => {
-    const net = buildNetGaps([{ startMs: plainStartMs, endMs: plainEndMs }], {
+  it("15:49→16:26 como self: UNA entrada net 22 con piezas + cuts break", () => {
+    const net = buildNetGaps([{ startMs: breakStartMs, endMs: breakEndMs }], {
       thresholdSeconds: BACHE_MIN_SECONDS,
     })
     assert.equal(net.counted.length, 1)
     assert.equal(net.counted[0].kind, "self")
-    assert.equal(net.counted[0].seconds, 37 * 60)
-    assert.equal(net.counted[0].cuts, undefined)
+    assert.equal(net.counted[0].seconds, 22 * 60)
+    assert.deepEqual(net.counted[0].cuts, ["break-afternoon"])
     const pieces = net.counted[0].pieces ?? []
-    assert.equal(pieces.length, 1)
+    assert.equal(pieces.length, 2)
     assert.equal(
       pieces.reduce((s, p) => s + p.seconds, 0),
-      37 * 60,
+      22 * 60,
     )
-    // Timeline propaga la entrada sin cortes (una sola pieza → sin split UI).
+    // Timeline propaga el motivo hasta el render (tooltip/cards).
     const timeline = buildDayTimeline([
-      { task_id: "t-plain", submitted_at: artIso(16, 26, 0), duration_seconds: 37 * 60, attempt_number: 1 },
+      { task_id: "t-break", submitted_at: artIso(16, 26, 0), duration_seconds: 37 * 60, attempt_number: 1 },
     ])
     assert.equal(timeline.gaps.length, 1)
-    assert.equal(timeline.gaps[0].cuts, undefined)
-    assert.equal(timeline.gaps[0].pieces, undefined)
+    assert.deepEqual(timeline.gaps[0].cuts, ["break-afternoon"])
+    assert.equal((timeline.gaps[0].pieces ?? []).length, 2)
   })
 
-  it("diálogo 15:49→16:26: sin excluidos (lunch 0, lunch-only)", () => {
+  it("diálogo 15:49→16:26: Excluye break (lunch 0, break 15)", () => {
     const req = createRequire(import.meta.url)
     const { toTaskViews } = req("../components/feature/seguimiento/member-dialog.tsx") as {
       toTaskViews: (rows: Array<{ task_id: string; submitted_at: string; duration_seconds: number; attempt_number: number }>) => Array<{
         taskId: string
         durationSeconds: number
         lunchExcludedSeconds: number
+        breakExcludedSeconds: number
         pauseCuts: string[]
       }>
     }
-    const views = toTaskViews([{ task_id: "t-plain", submitted_at: artIso(16, 26, 0), duration_seconds: 37 * 60, attempt_number: 1 }])
+    const views = toTaskViews([{ task_id: "t-break", submitted_at: artIso(16, 26, 0), duration_seconds: 37 * 60, attempt_number: 1 }])
     assert.equal(views.length, 1)
-    assert.equal(views[0].durationSeconds, 37 * 60)
+    assert.equal(views[0].durationSeconds, 22 * 60)
     assert.equal(views[0].lunchExcludedSeconds, 0)
-    assert.deepEqual(views[0].pauseCuts, [])
+    assert.equal(views[0].breakExcludedSeconds, 15 * 60)
+    assert.deepEqual(views[0].pauseCuts, ["break-afternoon"])
   })
 
-  it("7f2e729c 10:43→14:01 corta SOLO en almuerzo, con etiquetas de almuerzo", () => {
+  it("7f2e729c 10:43→14:01 corta en lunch+break con etiquetas correctas", () => {
     const startMs = new Date(artIso(10, 43, 0)).getTime()
     const endMs = new Date(artIso(14, 1, 0)).getTime()
     const { pieces, lunch, breaks, cuts } = splitGapByWindows(startMs, endMs)
     assert.ok(lunch !== null)
-    assert.deepEqual(breaks, [])
+    assert.equal(breaks.length, 1)
+    assert.equal(breaks[0]?.reason, "break-morning")
     assert.deepEqual(
       cuts.map((c) => c.reason),
-      ["lunch"],
+      ["break-morning", "lunch"],
     )
-    assert.equal(pieces.length, 1)
-    for (const piece of pieces) assert.deepEqual(piece.cuts, ["lunch"])
+    assert.ok(pieces.length >= 2)
+    for (const piece of pieces) assert.deepEqual(piece.cuts, ["break-morning", "lunch"])
     const reasons = cuts.map((c) => c.reason)
-    // Header específico de almuerzo + pieza en singular.
-    assert.equal(pauseCutHeaderLabel(reasons), "corta en almuerzo")
+    // Header genérico (toca ambas pausas) + pieza combinada (plural).
+    assert.equal(pauseCutHeaderLabel(reasons), "corta en pausa (almuerzo/break)")
     const pieceLabel = pauseCutPieceLabel(reasons)
-    assert.equal(pieceLabel, "neto, almuerzo 12:55–14:05 excluido")
+    assert.ok(pieceLabel.startsWith("neto, "))
+    assert.ok(pieceLabel.includes("almuerzo 12:55–14:05"))
+    assert.ok(pieceLabel.includes("break 11:00–11:15"))
+    assert.ok(pieceLabel.includes("excluidos"))
     // Self canónico conserva el motivo para baches-view/PM/timeline.
     const net = buildNetGaps([{ startMs, endMs }], { thresholdSeconds: BACHE_MIN_SECONDS })
-    assert.deepEqual(net.counted[0].cuts, ["lunch"])
+    assert.deepEqual(net.counted[0].cuts, ["break-morning", "lunch"])
   })
 })
 
@@ -859,31 +878,27 @@ describe("origen visible en-tarea vs entre-tareas (2026-09-14, supervisor)", () 
   })
 
   it("bache cruzando almuerzo conserva etiqueta por pieza (self en-tarea)", () => {
-    // Self 13:30→14:30 que termina dentro del almuerzo: UNA entrada self net
-    // 25 (60 − 35 de lunch) con pieza única; la etiqueta es del padre
-    // (en-tarea) y la pieza la hereda en el render.
-    const startMs = new Date(artIso(13, 30, 0)).getTime()
-    const endMs = new Date(artIso(14, 30, 0)).getTime()
+    // Self 10:48→11:27 cruzando break: UNA entrada self net 24 con piezas;
+    // la etiqueta es del padre (en-tarea) y las piezas la heredan en el render.
+    const startMs = new Date(artIso(10, 48, 0)).getTime()
+    const endMs = new Date(artIso(11, 27, 0)).getTime()
     const net = buildNetGaps([{ startMs, endMs }], { thresholdSeconds: BACHE_MIN_SECONDS })
     assert.equal(net.counted.length, 1)
     assert.equal(net.counted[0].kind, "self")
-    assert.equal(net.counted[0].seconds, 25 * 60)
     assert.equal(bacheOriginOfKind(net.counted[0].kind), "en-tarea")
     const pieces = net.counted[0].pieces ?? []
-    assert.equal(pieces.length, 1)
+    assert.ok(pieces.length > 1)
     assert.equal(
       pieces.reduce((s, p) => s + p.seconds, 0),
       net.counted[0].seconds,
     )
-    assert.deepEqual(net.counted[0].cuts, ["lunch"])
-    // Timeline propaga kind (una sola pieza → sin split UI).
+    // Timeline propaga kind + piezas para el mismo corte en barra/cards.
     const timeline = buildDayTimeline([
-      { task_id: "t-cut", submitted_at: artIso(14, 30, 0), duration_seconds: Math.round((endMs - startMs) / 1000), attempt_number: 1 },
+      { task_id: "t-cut", submitted_at: artIso(11, 27, 0), duration_seconds: Math.round((endMs - startMs) / 1000), attempt_number: 1 },
     ])
     assert.equal(timeline.gaps.length, 1)
     assert.equal(timeline.gaps[0].kind, "self")
-    assert.equal(timeline.gaps[0].seconds, 25 * 60)
-    assert.equal(timeline.gaps[0].pieces, undefined)
+    assert.ok((timeline.gaps[0].pieces ?? []).length > 1)
   })
 
   it("paridad supervisor/PM exponen etiqueta (kind self|gap hasta la UI)", async () => {

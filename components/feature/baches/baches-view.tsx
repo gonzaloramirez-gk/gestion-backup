@@ -252,7 +252,6 @@ export function BachesView({
   const bacheCount = groups.reduce((sum, group) => sum + group.netCount, 0);
   const justifiedCount = groups.reduce((sum, group) => sum + group.justifiedCount, 0);
   const partialCount = groups.reduce((sum, group) => sum + group.partialCount, 0);
-  const autoBreakCount = groups.reduce((sum, group) => sum + group.autoBreakCount, 0);
   // Tope del alcance visible (supervisor = su célula, PM = todas): la barra
   // de cada persona es proporcional a este máximo neto, el peor siempre al 100 %.
   const scopeMax = groups.reduce(
@@ -495,12 +494,6 @@ export function BachesView({
                 · {partialCount} {partialCount === 1 ? "parcial" : "parciales"}
               </span>
             ) : null}
-            {autoBreakCount > 0 ? (
-              <span className="text-emerald-600 dark:text-emerald-400">
-                {" "}
-                · {autoBreakCount} {autoBreakCount === 1 ? "break automático" : "breaks automáticos"}
-              </span>
-            ) : null}
           </p>
 
           {groups.map((group) => (
@@ -531,13 +524,6 @@ export function BachesView({
                         {" "}
                         · {group.partialCount}{" "}
                         {group.partialCount === 1 ? "parcial" : "parciales"}
-                      </span>
-                    ) : null}
-                    {group.autoBreakCount > 0 ? (
-                      <span className="text-emerald-600 dark:text-emerald-400">
-                        {" "}
-                        · {group.autoBreakCount}{" "}
-                        {group.autoBreakCount === 1 ? "break automático" : "breaks automáticos"}
                       </span>
                     ) : null}
                   </p>
@@ -571,13 +557,6 @@ export function BachesView({
                               {" "}
                               · {person.partialCount}{" "}
                               {person.partialCount === 1 ? "parcial" : "parciales"}
-                            </span>
-                          ) : null}
-                          {person.autoBreakCount > 0 ? (
-                            <span className="text-emerald-600 dark:text-emerald-400">
-                              {" "}
-                              · {person.autoBreakCount}{" "}
-                              {person.autoBreakCount === 1 ? "break automático" : "breaks automáticos"}
                             </span>
                           ) : null}
                           {person.switchCount > 0 ? (
@@ -635,12 +614,6 @@ export function BachesView({
                                   {task.partialCount === 1 ? "parcial" : "parciales"}
                                 </JustifiedPill>
                               ) : null}
-                              {task.autoBreakCount > 0 ? (
-                                <span className="ml-2 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                                  {task.autoBreakCount}{" "}
-                                  {task.autoBreakCount === 1 ? "break automático" : "breaks automáticos"}
-                                </span>
-                              ) : null}
                               {task.switchCount > 0 ? (
                                 <span
                                   title="Cambios de iniciativa: huecos cubiertos por trabajo en otra iniciativa — no cuentan como bache"
@@ -670,7 +643,7 @@ export function BachesView({
                               // visible como registro.
                               // Minutes-aware (igual que el agregado y el PM
                               // clampado): cada ventana aporta
-                              // min(seconds, justifiedSeconds / autoBreakSeconds),
+                              // min(seconds, justifiedSeconds),
                               // no la ventana completa por boolean. El conteo
                               // excluye SOLO los 100 % cubiertos (los parciales
                               // del break cuentan porque sigue habiendo bache).
@@ -688,12 +661,12 @@ export function BachesView({
                                   sum +
                                   Math.min(
                                     bache.seconds,
-                                    bache.autoBreak ? (bache.autoBreakSeconds ?? bache.seconds) : 0,
+                                    0,
                                   ),
                                 0,
                               );
                               // Solo se LISTA lo que cuenta: cada hueco se recorta por lo
-                              // absorbido (justificado + break) y el rango mostrado arranca
+                              // absorbido (justificado) y el rango mostrado arranca
                               // donde termina ese perdón (ej. 11:00–11:35 con 15 de gracia →
                               // 11:15–11:35). Y aplica el MISMO piso del sistema: un residuo
                               // menor a 10 min NO es bache (no se lista ni suma, igual que en
@@ -704,11 +677,7 @@ export function BachesView({
                                   bache.seconds,
                                   bache.justifiedSeconds ?? (bache.justified ? bache.seconds : 0),
                                 );
-                                const autoBreak = Math.min(
-                                  bache.seconds,
-                                  bache.autoBreak ? (bache.autoBreakSeconds ?? bache.seconds) : 0,
-                                )
-                                const absorbed = Math.min(bache.seconds, justified + autoBreak)
+                                const absorbed = Math.min(bache.seconds, justified)
                                 const residual = Math.max(0, bache.seconds - absorbed)
                                 if (residual < BACHE_MIN_SECONDS) return []
                                 const startSec = parseBacheDaySeconds(bache.from)

@@ -37,7 +37,7 @@ import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import type { ExternalWorkInterval } from "@/lib/domain/seguimiento"
 import { externalCoverNames, msToArtDaySeconds, parseSheetRangeMs, parseSheetTimestampMs, splitGapByWindows } from "@/lib/domain/seguimiento"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
-import { applyFlexBreaks, BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage, meetingOverlapPostLunchSec, overlapBusySeconds, type FlexBreakItem, type MeetingBusyInterval } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage, overlapBusySeconds, overlapWithBreaksSec, type MeetingBusyInterval } from "@/lib/domain/baches"
 import { loadSupabaseWorkByPersonByDates } from "@/lib/services/seguimiento"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { goalRangeForType } from "@/lib/domain/goal"
@@ -836,7 +836,7 @@ export function meetingsToBusy(meetings: Meeting[]): BusyInterval[] {
  * reuniones se solapan entre sí. Fuente única en dominio (`overlapBusySeconds`,
  * client-safe); este wrapper conserva el nombre histórico para callers del
  * service. OJO: es overlap sobre el WALL — la detección (`effectiveGapSeconds`)
- * usa `meetingOverlapPostLunchSec` (neto post-lunch, anti doble-resta).
+ * usa overlap por pieza post-split (neto post-pausas, anti doble-resta).
  */
 export function overlapWithBusy(fromSec: number, toSec: number, busy: BusyInterval[]): number {
   return overlapBusySeconds(fromSec, toSec, busy as MeetingBusyInterval[])
@@ -892,15 +892,15 @@ export async function buildBusyIndex(
 
 /**
  * Gap efectivo entre dos timestamps del MISMO día: al gap bruto se le resta
- * la porción que cae dentro de la ventana de almuerzo con gracia y la que
- * cae dentro de una reunión de Google Calendar (`busy`). Devuelve 0 cuando el
- * gap cae entero en almuerzo/reuniones (ej: tarea 12:55 → 14:01). Regla
- * flexible 2026-09-16: sin resta de breaks fijos (lunch-only); el break
- * flexible vive por-gap en el agregado, no en la detección.
+ * la porción que cae dentro de la ventana de almuerzo con gracia
+ * (12:55–14:05), los breaks fijos (11:00–11:15 / 16:00–16:15, sin gracia) y
+ * la que cae dentro de una reunión de Google Calendar (`busy`). Devuelve 0
+ * cuando el gap cae entero en pausas/reuniones (ej: tarea 12:55 → 14:01).
  *
- * Shim canónico (baches-unificados 2026-09-14, lunch-only desde 2026-09-16):
- * el split de almuerzo delega a `splitGapByWindows` (misma matemática que
- * Supabase/timeline); busy sigue como input aditivo (no es parte del splitter).
+ * Shim canónico (baches-unificados 2026-09-14): el split delega a
+ * `splitGapByWindows` (misma matemática que Supabase/timeline); busy sigue
+ * como input aditivo sobre las piezas post-split (nunca sobre el wall —
+ * anti doble-resta pausas∩meeting).
  */
 export function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyInterval[] = []): number {
   const fromSec = secondsOfDay(fromISO)
@@ -910,27 +910,42 @@ export function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyIn
   if (rawGap <= 0) return 0
   // Wall ART → ms UTC ficticios anclados a la medianoche ART del día (el
   // splitter evalúa en hora ART; con este anclaje los segundos coinciden con
-  // secondsOfDay y la matemática de almuerzo es idéntica).
+  // secondsOfDay y la matemática lunch+breaks es idéntica).
   const dateMatch = fromISO.slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/)
-  let splitSum: number | null = null
   if (dateMatch) {
     const midnightMs = Date.UTC(Number(dateMatch[1]), Number(dateMatch[2]) - 1, Number(dateMatch[3]), 3, 0, 0)
     const { pieces } = splitGapByWindows(midnightMs + fromSec * 1000, midnightMs + toSec * 1000)
-    splitSum = pieces.reduce((s, p) => s + p.seconds, 0)
+    let net = pieces.reduce((s, p) => s + p.seconds, 0)
+    // Reunión DESPUÉS de las pausas (anti doble-resta): overlap por pieza
+    // post-split, nunca sobre el wall. Una reunión 100 % dentro de
+    // almuerzo/breaks da 0 (el splitter ya la excluyó).
+    if (busy.length > 0) {
+      const dayMidnightMs = midnightMs
+      for (const p of pieces) {
+        const pFromSec = (p.startMs - dayMidnightMs) / 1000
+        const pToSec = (p.endMs - dayMidnightMs) / 1000
+        net = Math.max(0, net - overlapWithBusy(pFromSec, pToSec, busy))
+      }
+    }
+    return Math.max(0, net)
   }
-  // splitSum ya excluye el almuerzo; fallback a la fórmula legacy si la fecha
-  // no parsea (nunca en filas reales "YYYY-MM-DD HH:MM:SS").
-  const base =
-    splitSum ??
-    Math.max(
-      0,
-      rawGap -
-        Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC)),
-    )
-  // Reunión DESPUÉS del almuerzo (anti doble-resta 2026-09-16): el overlap se
-  // calcula sobre el neto post-lunch, nunca sobre el wall. Una reunión 100 %
-  // dentro del almuerzo da 0 (el almuerzo ya la excluyó).
-  const meetingOverlap = meetingOverlapPostLunchSec(fromSec, toSec, (busy ?? []) as MeetingBusyInterval[])
+  // Fallback a la fórmula legacy si la fecha no parsea (nunca en filas reales
+  // "YYYY-MM-DD HH:MM:SS"): raw − lunch − breaks − meeting post-pausas.
+  const lunchOverlap = Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC))
+  const breakOverlap = overlapWithBreaksSec(fromSec, toSec)
+  const base = Math.max(0, rawGap - lunchOverlap - breakOverlap)
+  const meetingOverlap = Math.max(
+    0,
+    overlapWithBusy(fromSec, toSec, busy) -
+      overlapWithBusy(
+        Math.max(fromSec, LUNCH_GRACE_START_SEC),
+        Math.min(toSec, LUNCH_GRACE_END_SEC),
+        busy,
+      ),
+  )
+  // Nota: el fallback no descuenta breaks dentro de meetings (edge raro de
+  // 15 min); el camino con fecha (100 % de filas reales) sí es exacto vía
+  // piezas post-split.
   return Math.max(0, base - meetingOverlap)
 }
 
@@ -1445,34 +1460,6 @@ async function preloadAutoMatch(
 }
 
 /**
- * Break flexible HACIA ADELANTE (régimen 2026-09-16): descuenta el permitido
- * de los gaps individuales de UN (miembro, fecha) con la fuente única
- * (`applyFlexBreaks`, la misma que overview/diálogos/drill-down) y devuelve
- * el total automático a restar del persistido. Solo `totalGapSeconds` se
- * netea (lo que totaliza el dashboard); `gapCount`/`maxGapSeconds`/
- * cobertura/`gapWindowsJson` siguen crudos de detección (describen las
- * ventanas detectadas, igual que el `bacheCount` crudo del overview).
- */
-function flexAutoSecondsOfDayGaps(
-  date: string,
-  gaps: ReadonlyArray<{ from: string; to: string; seconds: number }>,
-): number {
-  const items: FlexBreakItem[] = gaps.map((gap) => ({
-    date,
-    from: gap.from,
-    to: gap.to,
-    seconds: gap.seconds,
-    autoBreak: false,
-  }))
-  // El consumo sigue el orden cronológico ASC (los llamadores del overview y
-  // los diálogos ordenan antes; acá los gaps llegan en orden inter-luego-intra
-  // y hay que ordenarlos para consumir la misma ventana primero).
-  items.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
-  applyFlexBreaks(items)
-  return items.reduce((sum, item) => sum + (item.autoBreak ? (item.autoBreakSeconds ?? 0) : 0), 0)
-}
-
-/**
  * Cobertura externa por (miembro, fecha) para el writer (2026-09-16, hacia
  * adelante): ventanas de TRABAJO en OTRA tarea de planilla o en una iniciativa
  * de plataforma. Misma semántica que el overview de baches (overlap estricto de
@@ -1644,12 +1631,11 @@ function externalCoverageToSec(
  * el push de Apps Script (POST /api/ingest/sheets): mismos umbrales,
  * mismas ventanas, mismo resultado.
  *
- * Régimen 2026-09-16 (decisión del usuario, HACIA ADELANTE sin backfill): el
- * `totalGapSeconds` que se persiste descuenta el permitido flexible con la
- * fuente única (`applyFlexBreaks`, la misma que overview/diálogos), con
- * alcance (miembro, tarea, fecha, ventana). Las filas de fechas que nunca se
- * re-sincronizan conservan la matemática vieja (breaks fijos); cada fecha
- * que el sync/push vuelve a tocar se reescribe con la regla nueva.
+ * Régimen 2026-09-23 (decisión del usuario, HACIA ADELANTE sin backfill):
+ * el `totalGapSeconds` que se persiste usa breaks FIJOS (11:00–11:15 /
+ * 16:00–16:15, vía `effectiveGapSeconds` → splitter canónico). Las filas de
+ * fechas que nunca se re-sincronizan conservan la matemática que tenían;
+ * cada fecha que el sync/push vuelve a tocar se reescribe con la regla fija.
  *
  * Precondición: las filas ya están insertadas (insertSheetRows). No estampa
  * last_synced_at ni invalida caches — lo hace el caller.
@@ -1674,8 +1660,8 @@ export async function recomputeTaskSheetDates(
 
   // Cobertura externa (2026-09-16, hacia adelante): un hueco con trabajo en OTRA
   // tarea de planilla o en una iniciativa de plataforma NO es bache. Se aplica
-  // ANTES del flex (mismo orden que el overview) y solo a las fechas afectadas:
-  // lo que no se re-sincroniza queda con la matemática que tenía.
+  // solo a las fechas afectadas: lo que no se re-sincroniza queda con la
+  // matemática que tenía.
   const coverageByMemberDate = await loadSheetCoverageByMemberDate(taskId, affectedDates, allRows)
 
   const dbCounts = new Map<string, number>()
@@ -1758,8 +1744,7 @@ export async function recomputeTaskSheetDates(
       // por ventana: una copia duplicada del origen no suma doble.
       const uniqueSingle = new Map<string, { from: string; to: string; seconds: number }>()
       for (const gap of intraGaps) uniqueSingle.set(`${gap.from}|${gap.to}`, gap)
-      // Cobertura PRIMERO (tramo cubierto = no es bache, no suma ni consume el
-      // permitido flexible) y flex DESPUÉS sobre los sobrevivientes.
+      // Cobertura: tramo cubierto = no es bache, no suma.
       const coverage = coverageByMemberDate.get(k)
       const marked = markCoveredGaps([...uniqueSingle.values()], coverage)
       let singleTotal = 0
@@ -1768,7 +1753,6 @@ export async function recomputeTaskSheetDates(
         singleTotal += gap.seconds
         if (gap.seconds > singleMax) singleMax = gap.seconds
       }
-      singleTotal -= flexAutoSecondsOfDayGaps(k.split("|")[1] ?? "", marked.survivors)
       gapByKey.set(k, {
         totalGapSeconds: singleTotal,
         maxGapSeconds: singleMax,
@@ -1821,10 +1805,9 @@ export async function recomputeTaskSheetDates(
     // jamás suma dos veces el mismo bache en stats/windows.
     const uniqueGaps = new Map<string, { from: string; to: string; seconds: number }>()
     for (const gap of gaps) uniqueGaps.set(`${gap.from}|${gap.to}`, gap)
-    // Cobertura PRIMERO (2026-09-16): el tramo cubierto por otra tarea/
-    // iniciativa no suma a total/máximo/conteo ni consume el permitido flexible;
-    // queda listado con sus nombres para que la UI lo rotule. Flex DESPUÉS,
-    // solo sobre los sobrevivientes (mismo orden que `aggregateBachesOverview`).
+    // Cobertura (2026-09-16): el tramo cubierto por otra tarea/
+    // iniciativa no suma a total/máximo/conteo; queda listado con sus nombres
+    // para que la UI lo rotule.
     const marked = markCoveredGaps([...uniqueGaps.values()], coverageByMemberDate.get(k))
     totalGap = 0
     maxGap = 0
@@ -1833,7 +1816,6 @@ export async function recomputeTaskSheetDates(
       if (gap.seconds > maxGap) maxGap = gap.seconds
     }
     gapCount = marked.survivors.length
-    totalGap -= flexAutoSecondsOfDayGaps(k.split("|")[1] ?? "", marked.survivors)
     gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd, gaps: marked.gaps })
   }
 
@@ -2733,43 +2715,6 @@ export function markGapDetailsCoverage(
   }
 }
 
-/**
- * Finaliza el permitido flexible sobre detalles ya marcados (misma fuente
- * única `applyFlexBreaks` que el writer, el overview y los diálogos): por
- * (miembro, fecha), solo sobrevivientes (los cubiertos no consumen) en orden
- * cronológico ASC. Mutación in-place: cada hueco gana `autoBreak` /
- * `autoBreakSeconds` para el badge de la UI.
- */
-export function applyFlexToGapDetails(details: Map<string, Map<string, TaskGapDetail[]>>): void {
-  for (const [, byDate] of details) {
-    for (const [date, gaps] of byDate) {
-      const eligible = gaps.filter((gap) => !(gap.coveredBy && gap.coveredBy.length > 0))
-      eligible.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
-      const items: FlexBreakItem[] = eligible.map((gap) => ({
-        date,
-        from: gap.from,
-        to: gap.to,
-        seconds: gap.seconds,
-        autoBreak: false,
-      }))
-      applyFlexBreaks(items)
-      items.forEach((item, index) => {
-        const gap = eligible[index]
-        if (!gap) return
-        // Solo se marca el consumo (ausente = sin consumo, como siempre):
-        // así el payload conserva su shape y los deepEqual históricos valen.
-        if (item.autoBreak) {
-          gap.autoBreak = true
-          if (item.autoBreakSeconds !== undefined) gap.autoBreakSeconds = item.autoBreakSeconds
-        } else {
-          delete gap.autoBreak
-          delete gap.autoBreakSeconds
-        }
-      })
-    }
-  }
-}
-
 /** Capa el servido a N ventanas por (miembro, día) (las más largas primero). */
 export function capGapDetails(
   details: Map<string, Map<string, TaskGapDetail[]>>,
@@ -2790,7 +2735,7 @@ export function capGapDetails(
 
 /**
  * Totales frescos de UN grupo (miembro, fecha) con la MISMA matemática del
- * writer (sobrevivientes + flex cronológico): sirve para detectar stats
+ * writer (sobrevivientes): sirve para detectar stats
  * viejos sin releer ventanas persistidas.
  */
 function freshGapTotals(gaps: ReadonlyArray<TaskGapDetail>): {
@@ -2806,7 +2751,6 @@ function freshGapTotals(gaps: ReadonlyArray<TaskGapDetail>): {
     totalGapSeconds += gap.seconds
     if (gap.seconds > maxGapSeconds) maxGapSeconds = gap.seconds
     gapCount += 1
-    if (gap.autoBreak) totalGapSeconds -= gap.autoBreakSeconds ?? 0
   }
   return { totalGapSeconds, maxGapSeconds, gapCount }
 }
@@ -3024,7 +2968,6 @@ export function buildSheetDerivedFragments(
   // lean los mismos huecos que los stats netos del writer.
   const details = buildGapDetails(rows, gapThresholdSeconds, busyByMemberDate, Infinity)
   if (coverageByMemberDate) markGapDetailsCoverage(details, coverageByMemberDate)
-  applyFlexToGapDetails(details)
   capGapDetails(details, 5)
   const gapDetailsFlat: SheetDerivedFragments["gapDetails"] = []
   for (const [memberId, byDate] of details) {
@@ -3366,7 +3309,6 @@ async function getSheetDerivedCached(
         console.warn(`[task-sheets] derived sin cobertura task=${taskId}:`, err)
       }
     }
-    applyFlexToGapDetails(rawDetails)
     let entryStats = stats
     try {
       const staleDates = findStaleGapDetailDates(rawDetails, stats, new Set(memberIds))
@@ -3604,7 +3546,6 @@ export async function getTaskSheetView(
       await loadSheetCoverageForMembers(taskId, scopedMemberIds, scopedGapDates),
     )
   }
-  applyFlexToGapDetails(rawDetails)
   let scopedStats = stats
   const scopedStale = findStaleGapDetailDates(rawDetails, stats, new Set(scopedMemberIds))
   // Gate push-storm (misma ventana que el fast path): con el derivado recién

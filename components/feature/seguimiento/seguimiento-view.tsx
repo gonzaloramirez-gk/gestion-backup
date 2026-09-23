@@ -33,7 +33,6 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { cn } from "@/lib/utils"
 import type { DayTimelineSeverity } from "@/lib/domain/seguimiento"
-import { timelineFlexAutoBreak, timelineGapNetSeconds } from "@/lib/domain/seguimiento"
 import type { SupervisorDailyReport, SupervisorRangeReport } from "@/lib/services/seguimiento"
 import { formatArgTime, formatDuration, formatLongDate, memberFlags, truncateLabel } from "./format"
 import { MemberDayDialog } from "./member-dialog"
@@ -352,21 +351,15 @@ export function SeguimientoReport({
 
   // Stacked "Trabajo vs baches": top 8 con entregas en el orden del ranking
   // (peor-primero), valores en MINUTOS — el tooltip los humaniza. El bache es
-  // NETO de break flexible (2026-09-16, misma fuente que overview/PM/drill):
-  // suma de nets por gap (`seconds − autoBreak`, clamp ≥0, cubiertos fuera),
-  // NO `totals.gapSeconds` crudo (el servicio ya lo netea, pero la suma por
-  // gap es robusta a timelines crudas y comparte la vía del donut).
+  // NETO de pausas fijas (el splitter ya excluye almuerzo/breaks).
   const stackedMembers = withDeliveries.slice(0, 8)
   const stackedData = stackedMembers.map((m) => {
     const tl = report.timelines[m.key]
     const gaps = tl?.gaps ?? []
-    const hasAuto = gaps.some((gap) => (gap.autoBreakSeconds ?? 0) > 0)
-    const auto = hasAuto ? gaps.map((gap) => gap.autoBreakSeconds ?? 0) : timelineFlexAutoBreak(gaps, fecha)
     let netBachesSec = 0
-    for (let i = 0; i < gaps.length; i++) {
-      const gap = gaps[i]
+    for (const gap of gaps) {
       if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0) continue
-      netBachesSec += timelineGapNetSeconds(gap.seconds, auto[i])
+      netBachesSec += Math.max(0, gap.seconds)
     }
     return {
       miembro: truncateLabel(m.stats.displayName, 14),
@@ -376,21 +369,15 @@ export function SeguimientoReport({
   })
 
   // Donut "Distribución de baches": minutos NETOS por severidad (2026-09-16,
-  // fuente única `timelineFlexAutoBreak` → `applyFlexBreaks`, misma que
-  // overview/PM/drill): `max(0, seconds − autoBreak)`, 100 % a break fuera
-  // (parciales cuentan, espejo `netCount`), micros sin consumo (quedan igual
-  // pero pasan por la misma vía). Cubiertos fuera (no son descanso).
+  // Cubiertos fuera (no son descanso).
   const gapBuckets: Record<DayTimelineSeverity, number> = { micro: 0, descanso: 0, "descanso-largo": 0 }
   for (const member of report.ranked) {
     const tl = report.timelines[member.key]
     if (!tl) continue
     const gaps = tl.gaps
-    const hasAuto = gaps.some((gap) => (gap.autoBreakSeconds ?? 0) > 0)
-    const auto = hasAuto ? gaps.map((gap) => gap.autoBreakSeconds ?? 0) : timelineFlexAutoBreak(gaps, fecha)
-    for (let i = 0; i < gaps.length; i++) {
-      const gap = gaps[i]
+    for (const gap of gaps) {
       if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0) continue
-      const net = timelineGapNetSeconds(gap.seconds, auto[i])
+      const net = Math.max(0, gap.seconds)
       if (net <= 0) continue
       gapBuckets[gap.severity] += net
     }

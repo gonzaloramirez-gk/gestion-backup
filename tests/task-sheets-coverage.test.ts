@@ -277,12 +277,12 @@ describe("writer de planilla — cobertura externa del hueco", () => {
     assert.deepEqual(await doneStat(task.id, memberId), { totalGapSeconds: 3300, gapCount: 1 })
   })
 
-  it("un tramo cubierto NO consume el permitido flexible (cubre → flex, en ese orden)", async () => {
+  it("un tramo cubierto no suma (cobertura primero, breaks fijos vía splitter)", async () => {
     await seedUser("user-sup", "sup")
     const memberId = await seedMember("user-sup", "Ana Perez")
-    // Huecos: 11:00→11:20 (1200s, solapa la ventana 11:00-13:00) y
-    // 11:25→14:00 (9300s crudos; el almuerzo 12:55-14:00 no cuenta → 5400s) y
-    // 14:05→14:30 (1500s, fuera de las ventanas).
+    // Huecos: 11:00→11:20 (1200s wall, break 11:00-11:15 → 300s netos <600,
+    // no es bache) y 11:25→14:00 (9300s crudos; almuerzo 12:55-14:00 no cuenta
+    // → 5400s) y 14:05→14:30 (1500s, fuera de pausas).
     const task = await seedTask("user-sup", "Planilla Ventana", memberId, [
       ["10:55", "11:00"],
       ["11:20", "11:25"],
@@ -291,25 +291,23 @@ describe("writer de planilla — cobertura externa del hueco", () => {
     ])
     await primePayload(task.id)
     await recomputeTaskSheetDates(task, [DAY], { syncStamp: SYNC_STAMP })
-    // Piso (sin cobertura): 1200 + 5400 + 1500 = 8100, menos los 900 del
-    // permitido flexible que consume el primer hueco elegible de la ventana.
-    assert.deepEqual(await doneStat(task.id, memberId), { totalGapSeconds: 7200, gapCount: 3 })
+    // Fijo (sin permitido flexible): 5400 + 1500 = 6900, 2 baches (el de
+    // 11:00-11:20 queda bajo el piso tras el break).
+    assert.deepEqual(await doneStat(task.id, memberId), { totalGapSeconds: 6900, gapCount: 2 })
 
-    // Cobertura sobre los DOS huecos de la ventana: 11:10→11:15 y 12:00→13:00.
+    // Cobertura sobre el hueco grande: 12:00→13:00.
     await seedTask("user-sup", "Planilla Otra", memberId, [
-      ["11:10", "11:15"],
       ["12:00", "13:00"],
     ])
     await recomputeTaskSheetDates(task, [DAY], { syncStamp: SYNC_STAMP })
 
-    // Solo sobrevive el hueco de la tarde, y el permitido flexible NO se gastó
-    // en los tramos cubiertos (si se gastara, esto daría 1500 − 900 = 600).
+    // Solo sobrevive el hueco de la tarde (1500s).
     assert.deepEqual(await doneStat(task.id, memberId), { totalGapSeconds: 1500, gapCount: 1 })
     const covered = (await storedGapDetails(task.id)).filter((gap) => gap.coveredBy)
-    assert.equal(covered.length, 2)
+    assert.equal(covered.length, 1)
     assert.deepEqual(
       covered.map((gap) => gap.coveredBy),
-      [["Planilla Otra"], ["Planilla Otra"]],
+      [["Planilla Otra"]],
     )
   })
 })

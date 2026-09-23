@@ -19,14 +19,14 @@
 
 import type { TaskWindow } from "./sheet"
 import {
-  applyFlexBreaks,
   BACHE_MIN_SECONDS,
+  BREAK_WINDOWS_SEC,
+  breakReasonOfStartSec,
   overlapMeetingMs,
-  type FlexBreakItem,
+  overlapWithBreaksSec,
   type MeetingWindowMs,
   type PauseCutReason,
 } from "./baches"
-import { toArgTime } from "./date"
 import { justifiedGapViewKey } from "./gap-justification-keys"
 
 export type DeliveryLike = {
@@ -135,13 +135,13 @@ export function sumGaps(intervals: TaskInterval[]): number {
 }
 
 /**
- * Suma de baches con exclusión de jornada: GRACIA DE ALMUERZO (misma lógica
- * que iniciativas — task-sheets effectiveGapSeconds). El overlap de cada gap
- * con la ventana de almuerzo (12:55–14:05 ART, con gracia) no es bache
- * (regla flexible 2026-09-16: sin resta de breaks fijos, lunch-only). Mismo
- * waterfill que sumGaps; la exclusión se resta del gap bruto ANTES de sumar
- * (y de avanzar el cursor se encarga el gap bruto — el tiempo de la exclusión
- * es real transcurrido, solo no se penaliza).
+ * Suma de baches con exclusiones de jornada: GRACIA DE ALMUERZO + BREAKS
+ * oficiales (misma lógica que iniciativas — task-sheets effectiveGapSeconds).
+ * El overlap de cada gap con la ventana de almuerzo (12:55–14:05 ART, con
+ * gracia) y con los breaks (11:00–11:15 / 16:00–16:15 ART, SIN gracia) no es
+ * bache. Mismo waterfill que sumGaps; las exclusiones se restan del gap bruto
+ * ANTES de sumar (y de avanzar el cursor se encarga el gap bruto — el tiempo
+ * de la exclusión es real transcurrido, solo no se penaliza).
  */
 export function sumGapsLunchAware(intervals: TaskInterval[]): number {
   if (intervals.length === 0) return 0
@@ -152,7 +152,8 @@ export function sumGapsLunchAware(intervals: TaskInterval[]): number {
     const fromSec = msToArtDaySeconds(cursor)
     const toSec = msToArtDaySeconds(ordered[i].startMs)
     const lunchOverlap = Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC))
-    total += Math.max(0, (ordered[i].startMs - cursor) / 1000 - lunchOverlap)
+    const breakOverlap = overlapWithBreaksSec(fromSec, toSec)
+    total += Math.max(0, (ordered[i].startMs - cursor) / 1000 - lunchOverlap - breakOverlap)
     cursor = Math.max(cursor, ordered[i].endMs)
   }
   return total
@@ -344,10 +345,9 @@ export type DayTimelineGap = {
   isRotation?: boolean
   crossSource?: boolean
   /**
-   * Cortes UI anti-sesgo almuerzo (2026-09-14, SOLO render; lunch-only desde
-   * la regla flexible 2026-09-16): piezas netas del self (ISO, misma
+   * Cortes UI anti-sesgo almuerzo (2026-09-14, SOLO render): piezas netas del self (ISO, misma
    * matemática que el split). El render pinta una barra por pieza + gris de
-   * almuerzo en el medio; el tooltip de cada corte dice "neto, almuerzo
+   * pausa en el medio; el tooltip de cada corte dice "neto, {motivo}
    * excluido". Ausente en gap (ya partidos) o self sin cruce.
    */
   pieces?: Array<{ fromIso: string; toIso: string; seconds: number; cuts?: PauseCutReason[] }>
@@ -377,14 +377,6 @@ export type DayTimelineGap = {
    * `totals.gapSeconds` (van a `totals.coveredGapSeconds`).
    */
   coveredByInitiative?: string[]
-  /**
-   * Break flexible (2026-09-16, solo /seguimiento): segundos automáticos de
-   * ESTE gap (fuente única `applyFlexBreaks`, misma que overview/PM/drill).
-   * Lo setea `buildDailyReport` (no `buildDayTimeline`, que sigue lunch-only);
-   * ausente = 0. La timeline visual sigue cruda (barras por `seconds`); las
-   * cards netean con `max(0, seconds − autoBreakSeconds)`.
-   */
-  autoBreakSeconds?: number
 }
 
 /** Cambio de iniciativa dentro del día de UNA persona (misma art_date). */
@@ -515,15 +507,14 @@ export type DayTimelineLunchWindow = {
   seconds: number
 }
 
-/** Tramo gris legado de break fijo dentro de un gap (regla flexible 2026-09-16: siempre vacío, sin cómputo). */
+/** Tramo gris de break fijo dentro de un gap (11:00–11:15 / 16:00–16:15 ART, sin gracia). */
 export type DayTimelineBreakWindow = {
   fromIso: string
   toIso: string
-  /** Segundos del tramo (legado, siempre 0 elementos en la práctica). */
+  /** Segundos del tramo que cae en la ventana de break. */
   seconds: number
   /**
-   * Motivo del corte (legado de la fix de etiquetas 2026-09-14). Opcional por
-   * compat (el splitter lunch-only nunca lo setea con breaks).
+   * Motivo del corte (fix etiquetas 2026-09-14: break ≠ almuerzo).
    */
   reason?: PauseCutReason
 }
@@ -547,20 +538,21 @@ export type SplitCut = {
 
 /**
  * Parte el hueco [cursorMs, nextStartMs] en tramos efectivos que excluyen la
- * ventana de almuerzo (12:55–14:05 ART, lunch-only desde la regla flexible
- * 2026-09-16) — misma evaluación en hora ART que effectiveGapSeconds de
- * task-sheets: un gap que cruza la exclusión no se dibuja como un bloque
- * continuo cuando solo una parte es bache. Devuelve los tramos con sus ms
- * UTC + la ventana de almuerzo. Helper compartido por buildDayTimeline y
- * buildUnifiedDayTimeline (misma matemática, un solo lugar).
+ * ventana de almuerzo (12:55–14:05 ART) y los breaks oficiales (11:00–11:15 /
+ * 16:00–16:15 ART, SIN gracia) — misma evaluación en hora ART que
+ * effectiveGapSeconds de task-sheets: un gap que cruza una exclusión no se
+ * dibuja como un bloque continuo cuando solo una parte es bache. Devuelve los
+ * tramos con sus ms UTC + la ventana de almuerzo + las ventanas de break (una
+ * por break pisado, en orden cronológico). Helper compartido por
+ * buildDayTimeline y buildUnifiedDayTimeline (misma matemática, un solo lugar).
  *
- * El break flexible NO corta piezas: vive por-gap en el agregado. `breaks`
- * se devuelve siempre vacío (compat legado, sin cómputo).
+ * El tramo gris de break es SOLO el pedazo de break que cae DENTRO de un gap:
+ * si la persona trabajó en ese horario no hay hueco y no se emite nada.
  *
- * Exportado como splitter canónico (baches-unificados 2026-09-14, lunch-only
- * desde 2026-09-16): todas las vistas (timeline, overview Sheets/Supabase,
- * PM, diálogo) parten por la misma ventana lunch 12:55–14:05 ART. Incluye el
- * guard de medianoche ART (gap que cruza de día → tramo absoluto).
+ * Exportado como splitter canónico (baches-unificados 2026-09-14): todas las
+ * vistas (timeline, overview Sheets/Supabase, PM, diálogo) parten por las
+ * mismas ventanas lunch 12:55–14:05 + breaks 11:00–11:15/16:00–16:15 ART.
+ * Incluye el guard de medianoche ART (gap que cruza de día → tramo absoluto).
  */
 export function splitGapByWindows(
   cursorMs: number,
@@ -589,19 +581,40 @@ export function splitGapByWindows(
     }
   }
 
-  // Legado flexible 2026-09-16: sin ventanas fijas de break que corten.
   const breaks: DayTimelineBreakWindow[] = []
+  for (const window of BREAK_WINDOWS_SEC) {
+    const startSec = Math.max(fromSec, window.startSec)
+    const endSec = Math.min(toSec, window.endSec)
+    if (endSec <= startSec) continue
+    breaks.push({
+      fromIso: isoSec(startSec),
+      toIso: isoSec(endSec),
+      seconds: endSec - startSec,
+      reason: breakReasonOfStartSec(window.startSec),
+    })
+  }
 
-  // Cortes con motivo (lunch-only): cada pieza neta hereda los motivos del
-  // padre para la etiqueta "almuerzo excluido".
+  // Cortes con motivo (fix etiquetas): lunch + breaks que pisan el gap, en
+  // orden cronológico. Cada pieza neta hereda TODOS los motivos del padre
+  // (misma lista en cada pieza: el label "break 16:00–16:15 excluido" sale de
+  // acá y nunca miente "almuerzo" cuando el corte fue un break).
   const cuts: SplitCut[] = []
   if (lunch) cuts.push({ reason: "lunch", fromIso: lunch.fromIso, toIso: lunch.toIso, seconds: lunch.seconds })
+  for (const b of breaks) {
+    cuts.push({ reason: b.reason ?? breakReasonOfStartSec(fromSec), fromIso: b.fromIso, toIso: b.toIso, seconds: b.seconds })
+  }
   cuts.sort((a, b) => a.fromIso.localeCompare(b.fromIso))
   const cutReasons: PauseCutReason[] = cuts.map((c) => c.reason)
 
-  // Exclusión lunch recortada al gap: el complemento son los tramos efectivos.
+  // Exclusión total (almuerzo + breaks) recortada al gap: se recorren en orden
+  // y se arma el complemento (los tramos efectivos). Reemplaza los dos `if`
+  // hardcodeados del almuerzo por un walk genérico — misma matemática.
   const exclusions: Array<{ startSec: number; endSec: number }> = [
     { startSec: Math.max(fromSec, LUNCH_GRACE_START_SEC), endSec: Math.min(toSec, LUNCH_GRACE_END_SEC) },
+    ...BREAK_WINDOWS_SEC.map((window) => ({
+      startSec: Math.max(fromSec, window.startSec),
+      endSec: Math.min(toSec, window.endSec),
+    })),
   ]
     .filter((window) => window.endSec > window.startSec)
     .sort((a, b) => a.startSec - b.startSec)
@@ -691,7 +704,7 @@ export type GapTransition = {
   crossSource: boolean
 }
 
-/** Un bache neto ya partido por la ventana de almuerzo. */
+/** Un bache neto ya partido por ventanas lunch/breaks. */
 export type NetGap = {
   fromMs: number
   toMs: number
@@ -703,18 +716,18 @@ export type NetGap = {
   /**
    * Origen del bache (tarea-y-espera 2026-09-14): "self" = la propia tarea
    * con net >=10 min (single entry colapsada, from/to = bounds de la tarea,
-   * seconds = net sin almuerzo); "gap" = tramo efectivo inter-tarea o
+   * seconds = net sin lunch/breaks); "gap" = tramo efectivo inter-tarea o
    * interior idle/intra split. Los self nunca son coveredBySwitch.
    */
   kind: "self" | "gap"
   /**
-   * Cortes UI anti-sesgo almuerzo (2026-09-14, SOLO render; lunch-only desde
-   * la regla flexible 2026-09-16): piezas netas del split de almuerzo (copia
-   * de `splitGapByWindows`, misma matemática). Solo se setea en kind=self
-   * (los gap ya viajan partidos como entradas). NO toca counted/totales:
-   * seconds sigue siendo el net colapsado. El render pinta UNA barra roja
-   * por pieza + gris de almuerzo en el medio (nunca una barra continua
-   * cruzando 12:55–14:05). Cada pieza lleva `cuts` con el motivo.
+   * Cortes UI anti-sesgo almuerzo (2026-09-14, SOLO render): piezas netas del
+   * split lunch/breaks (copia de `splitGapByWindows`, misma matemática). Solo
+   * se setea en kind=self (los gap ya viajan partidos como entradas). NO toca
+   * counted/totales: seconds sigue siendo el net colapsado. El render pinta
+   * UNA barra roja por pieza + gris de pausa en el medio (nunca una barra
+   * continua cruzando 12:55–14:05 ni breaks). Cada pieza lleva `cuts` con los
+   * motivos (fix etiquetas: break ≠ almuerzo).
    */
   pieces?: Array<{ fromMs: number; toMs: number; seconds: number; cuts: PauseCutReason[] }>
   /**
@@ -745,12 +758,11 @@ export type BuildNetGapsOptions = {
   date?: string | null
   /**
    * Reuniones de Google Calendar en ms UTC (exclusión total 2026-09-16,
-   * tick 20min): se restan DESPUÉS del almuerzo sobre cada pieza post-lunch
+   * tick 20min): se restan DESPUÉS de las pausas sobre cada pieza post-split
    * del splitter (nunca sobre el wall — anti doble-resta lunch∩meeting),
    * clamp ≥0. Pieza 100 % cubierta → se dropea (0, fuera de raw/counted y
-   * de gapSeconds); parcial → neto reducido. Orden: lunch → meeting → flex
-   * (el flex corre después, solo sobre sobrevivientes). null/ausente = sin
-   * reuniones (comportamiento histórico intacto).
+   * de gapSeconds); parcial → neto reducido. Orden: lunch+breaks → meeting.
+   * null/ausente = sin reuniones (comportamiento histórico intacto).
    */
   busy?: ReadonlyArray<MeetingWindowMs> | null
 }
@@ -771,14 +783,13 @@ export type BuildNetGapsResult = {
   /** Ventanas de almuerzo pisadas (ms UTC, para el render). */
   lunchWindows: Array<{ fromMs: number; toMs: number; seconds: number }>
   /**
-   * Ventanas de break fijo pisadas (legado de la regla 2026-09-14: la regla
-   * flexible 2026-09-16 no resta en la detección, siempre vacío).
+   * Ventanas de break fijo pisadas (12:55–14:05 + 11:00–11:15/16:00–16:15).
    */
   breakWindows: Array<{ fromMs: number; toMs: number; seconds: number; reason?: PauseCutReason }>
   /**
    * Tramos de reunión restados (ms UTC, exclusión total 2026-09-16): lo que
-   * se quitó del neto post-lunch por `busy`. Vacío sin busy o sin solape.
-   * No son baches: no suman a ningún total (orden lunch → meeting → flex).
+   * se quitó del neto post-pausas por `busy`. Vacío sin busy o sin solape.
+   * No son baches: no suman a ningún total (orden lunch+breaks → meeting).
    */
   meetingWindows: Array<{ fromMs: number; toMs: number; seconds: number }>
 }
@@ -827,30 +838,29 @@ export function isIdleCoverSpan(
 }
 
 /**
- * Intra-tarea a 10 min (2026-09-14, gap intra + inter; lunch-only desde la
- * regla flexible 2026-09-16): un span Supabase NO-idle, largo (>=600 s,
- * anomalía — la tarea típica dura 1-4 min), aislado (sin overlap estricto
- * con ningún otro — tocarse en el borde OK) y que cruza el almuerzo con
- * piezas efectivas, emite su interior lunch-split como baches netos. El
- * threshold (>=600) lo aplica `counted` después; acá solo se decide EMITIR
- * al raw.
+ * Intra-tarea a 10 min (2026-09-14, gap intra + inter): un span Supabase
+ * NO-idle, largo (>=600 s, anomalía — la tarea típica dura 1-4 min), aislado
+ * (sin overlap estricto con ningún otro — tocarse en el borde OK) y que cruza
+ * una exclusión lunch/break con piezas efectivas, emite su interior
+ * lunch-split como baches netos. El threshold (>=600) lo aplica `counted`
+ * después; acá solo se decide EMITIR al raw.
  *
  * Guards (cada uno con su porqué):
  * - Solo NO-idle (el idle ya emite por su vía; sin doble-vía).
- * - Duración >=600: las tareas cortas que pisan el lunch son trabajo
- *   normal (tests de timeline con tareas de 60 s intactos).
+ * - Duración >=600: las tareas cortas que pisan un break/lunch son trabajo
+ *   normal (tests breaks/timeline con tareas de 60 s intactos).
  * - Aislado: evita duplicar con cobertura vecina u otros interiores.
  * - Sin namespace sheets: las ventanas de planilla son bloques de trabajo
  *   programado — su intra lo owns `buildGapDetails` (umbral 15 min), no el
  *   canónico (tests cross-fuente unificada intactos).
  * - Cruce CON piezas: sin cruce el split devolvería la propia duración como
- *   pieza única (bache fantasma — nunca); totalmente dentro del almuerzo da
- *   0 piezas (tampoco emite ni duplica ventanas).
+ *   pieza única (bache fantasma — nunca); totalmente excluido (dentro de
+ *   lunch/break) da 0 piezas (tampoco emite ni duplica ventanas).
  * Tradeoff documentado: el span sigue contando como trabajo en `workSeconds`
  * (solo los isIdleSpan se excluyen) — su interior suma como bache SIN
  * restarse del trabajo (doble-conteo parcial consciente, igual que el intra
- * Sheets aditivo; ver docs/architecture.md 2026-09-14). La ventana de lunch
- * no se toca.
+ * Sheets aditivo; ver docs/architecture.md 2026-09-14). No se tocan las
+ * ventanas lunch/break.
  */
 export function shouldEmitIntraGap(
   interval: Pick<NetGapInput, "startMs" | "endMs" | "key">,
@@ -866,8 +876,8 @@ export function shouldEmitIntraGap(
     if (other.startMs === startMs && other.endMs === endMs) continue
     if (other.startMs < endMs && startMs < other.endMs) return false
   }
-  const { pieces, lunch } = splitGapByWindows(startMs, endMs)
-  return pieces.length > 0 && lunch !== null
+  const { pieces, lunch, breaks } = splitGapByWindows(startMs, endMs)
+  return pieces.length > 0 && (lunch !== null || breaks.length > 0)
 }
 
 /** ms UTC → "HH:MM" ART (para view-keys de justificación). */
@@ -881,12 +891,14 @@ function artMsToHHMM(ms: number): string {
 /**
  * Overlap con la ventana prioritaria de almuerzo (12:55–14:05 ART).
  *
- * Prioridad almuerzo (2026-09-14, lunch-only desde la regla flexible
- * 2026-09-16): el almuerzo se computa PRIMERO vía la misma fórmula que
- * `splitGapByWindows` y se resta del wall ANTES del threshold — nunca cuenta
- * como bache ni en self (`netTaskSeconds`) ni en gaps
- * (`buildNetGaps`/`pushSplit`). La UI lo usa para reportar los minutos
- * exactos excluidos ("X min no contados"). Midnight-cross ART → 0 (los
+ * Prioridad almuerzo (2026-09-14): el almuerzo se computa PRIMERO vía la
+ * misma fórmula que `splitGapByWindows` y se resta del wall ANTES del
+ * threshold — nunca cuenta como bache ni en self (`netTaskSeconds`) ni en
+ * gaps (`buildNetGaps`/`pushSplit`). La UI lo usa para reportar los minutos
+ * exactos excluidos ("X min no contados"). Sin doble-conteo con breaks: las
+ * ventanas lunch y breaks no se solapan (11:00–11:15 / 16:00–16:15), y el
+ * walk de exclusiones de `splitGapByWindows` avanza por complemento ordenado
+ * (mismo segundos nunca restados dos veces). Midnight-cross ART → 0 (los
  * segundos-del-día no son comparables entre días, igual que el splitter).
  */
 export function getLunchOverlapSeconds(startMs: number, endMs: number): number {
@@ -898,11 +910,23 @@ export function getLunchOverlapSeconds(startMs: number, endMs: number): number {
 }
 
 /**
- * Motivos de las pausas que cortan [startMs, endMs] (lunch-only desde la
- * regla flexible 2026-09-16): ["lunch"] / [] sin cruce. Misma matemática que
- * `splitGapByWindows` (vía sus `cuts`), sin duplicar números: el diálogo y
- * los tests la usan para etiquetar sin reimplementar el overlap.
- * Midnight-cross → [] (igual que el splitter).
+ * Overlap con los breaks oficiales (11:00–11:15 / 16:00–16:15 ART, SIN gracia).
+ * Misma fórmula que `overlapWithBreaksSec` pero sobre ms UTC (guard
+ * medianoche ART como `getLunchOverlapSeconds`). Para el "Excluye break …"
+ * del diálogo (el lunch ya lo cubre `getLunchOverlapSeconds`).
+ */
+export function getBreaksOverlapSeconds(startMs: number, endMs: number): number {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return 0
+  if (artDayUtcMidnightMs(startMs) !== artDayUtcMidnightMs(endMs)) return 0
+  return overlapWithBreaksSec(msToArtDaySeconds(startMs), msToArtDaySeconds(endMs))
+}
+
+/**
+ * Motivos de las pausas que cortan [startMs, endMs] (fix etiquetas 2026-09-14):
+ * ["lunch"] / ["break-afternoon"] / ["break-morning","lunch"] / [] sin cruce.
+ * Misma matemática que `splitGapByWindows` (vía sus `cuts`), sin duplicar
+ * números: el diálogo y los tests la usan para etiquetar sin reimplementar
+ * el overlap. Midnight-cross → [] (igual que el splitter).
  */
 export function getPauseCutReasons(startMs: number, endMs: number): PauseCutReason[] {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return []
@@ -910,14 +934,13 @@ export function getPauseCutReasons(startMs: number, endMs: number): PauseCutReas
 }
 
 /**
- * Net de UNA tarea (tarea-y-espera 2026-09-14, lunch-only desde la regla
- * flexible 2026-09-16): duración menos overlap de almuerzo vía
- * splitGapByWindows (suma de pieces). Prioridad almuerzo: el overlap lunch
- * se computa PRIMERO dentro del splitter y se resta del wall ANTES de
- * comparar contra el piso de 600 s (ver `getLunchOverlapSeconds` para el
- * valor exacto excluido). Sin cruce = duración cruda; totalmente dentro del
- * almuerzo = 0; midnight-cross = tramo absoluto. Puro, sin threshold (el
- * caller compara contra 600).
+ * Net de UNA tarea (tarea-y-espera 2026-09-14): duración menos overlap
+ * lunch/break vía splitGapByWindows (suma de pieces). Prioridad almuerzo:
+ * el overlap lunch se computa PRIMERO dentro del splitter y se resta del
+ * wall ANTES de comparar contra el piso de 600 s (ver
+ * `getLunchOverlapSeconds` para el valor exacto excluido). Sin cruce =
+ * duración cruda; totalmente dentro de lunch/break = 0; midnight-cross =
+ * tramo absoluto. Puro, sin threshold (el caller compara contra 600).
  */
 export function netTaskSeconds(startMs: number, endMs: number): number {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return 0
@@ -1018,12 +1041,10 @@ export function gapCrossSourceLabel(gap: GapTransitionLike & {
 }
 
 /**
- * Builder canónico de baches netos (tarea-y-espera 2026-09-14, lunch-only
- * desde la regla flexible 2026-09-16): waterfill (cursor = máximo fin visto),
- * split por ventana de almuerzo vía splitGapByWindows, threshold que filtra
- * totals/display (raw siempre intacto) y descuento justificado (net = total
- * − justificadas, clamp ≥ 0). El break flexible NO resta acá: vive por-gap
- * en el agregado.
+ * Builder canónico de baches netos (tarea-y-espera 2026-09-14): waterfill
+ * (cursor = máximo fin visto), split por ventanas lunch/breaks vía
+ * splitGapByWindows, threshold que filtra totals/display (raw siempre
+ * intacto) y descuento justificado (net = total − justificadas, clamp ≥ 0).
  *
  * Emite DOS clases (kind):
  * - self: cada tarea NO-idle con net >= selfThreshold (default 600) cuenta
@@ -1101,9 +1122,9 @@ export function buildNetGaps(
     const { pieces, lunch, breaks } = splitGapByWindows(fromMs, toMs)
     pushWindows(lunch, breaks)
     for (const piece of pieces) {
-      // Reunión DESPUÉS del almuerzo (el splitter ya la excluyó): overlap
-      // sobre la pieza post-lunch, nunca sobre el wall (anti doble-resta
-      // lunch∩meeting). Pieza 100 % cubierta → fuera (0, no es bache).
+      // Reunión DESPUÉS de las pausas (el splitter ya las excluyó): overlap
+      // sobre la pieza post-split, nunca sobre el wall (anti doble-resta
+      // pausas∩meeting). Pieza 100 % cubierta → fuera (0, no es bache).
       const busySec = busy && busy.length > 0 ? overlapMeetingMs(piece.startMs, piece.endMs, busy) : 0
       if (busySec > 0) trackMeeting(piece.startMs, piece.endMs, Math.min(piece.seconds, busySec))
       const netSec = Math.max(0, piece.seconds - busySec)
@@ -1127,7 +1148,7 @@ export function buildNetGaps(
     }
   }
   /**
-   * Self-bache single-entry (tarea-y-espera): reporta el almuerzo para el
+   * Self-bache single-entry (tarea-y-espera): reporta lunch/breaks para el
    * gris del render pero colapsa el interior en UNA entrada neta (sin
    * doble-vía self+intra). from/to = bounds de la tarea, seconds = net.
    * Cortes UI: adjunta `pieces` (copia del split) para que el render pinte
@@ -1137,8 +1158,8 @@ export function buildNetGaps(
     if (!(toMs > fromMs)) return
     const { pieces, lunch, breaks, cuts } = splitGapByWindows(fromMs, toMs)
     pushWindows(lunch, breaks)
-    // Self neto de reuniones (misma regla que gaps: pieza post-lunch menos
-    // su overlap de meeting, sin doble-resta del almuerzo).
+    // Self neto de reuniones (misma regla que gaps: pieza post-split menos
+    // su overlap de meeting, sin doble-resta de las pausas).
     let busyTotal = 0
     if (busy && busy.length > 0) {
       for (const p of pieces) {
@@ -1272,13 +1293,13 @@ export type DayTimeline = {
    */
   lunchWindows: DayTimelineLunchWindow[]
   /**
-   * Tramos grises legados de break fijo (regla flexible 2026-09-16: siempre
-   * vacío, sin cómputo). NO son baches: no suman a los totales.
+   * Tramos de los gaps que caen dentro de un break fijo (11:00–11:15 /
+   * 16:00–16:15 ART, sin gracia). NO son baches: no suman a los totales.
    */
   breakWindows: DayTimelineBreakWindow[]
   /**
    * Tramos restados por reuniones (exclusión total 2026-09-16, tick 20min):
-   * lo quitado del neto post-lunch por `busy`. NO son baches. Ausente sin
+   * lo quitado del neto post-pausas por `busy`. NO son baches. Ausente sin
    * busy o sin solape (shape compatible hacia atrás).
    */
   meetingWindows?: Array<{ fromIso: string; toIso: string; seconds: number }>
@@ -1389,101 +1410,15 @@ export function externalCoverNames(
 }
 
 /**
- * Break flexible para las cards de /seguimiento (2026-09-16, fuente única
- * `applyFlexBreaks`, misma que overview/PM/drill-down): por (miembro, fecha),
- * el PRIMER gap con seconds>=600 que solape cada ventana consume
- * min(900, overlap-neto-almuerzo) capeado a seconds. Orden cronológico ASC.
- * Los <600 no consumen (pero pasan por la misma vía: van en la lista y quedan
- * en 0). Los cubiertos (`coveredByInitiative`) nunca consumen ni reciben auto
- * (espejo de los switches del overview, que nunca pasan por el flex).
- *
- * Puro, client-safe, testeable sin BD: `buildDayTimeline` sigue lunch-only
- * (detección); el neteo vive acá para las cards (agregado). Devuelve un array
- * alineado con `gaps` (0 = sin auto). El caller clampe sus netos a >=0 y
- * excluye los 100 % cubiertos del conteo (parciales cuentan 1, espejo overview).
- */
-export function timelineFlexAutoBreak(
-  gaps: ReadonlyArray<
-    Pick<DayTimelineGap, "fromIso" | "toIso" | "seconds"> & {
-      coveredByInitiative?: string[] | undefined
-    }
-  >,
-  artDate: string,
-): number[] {
-  const out = new Array<number>(gaps.length).fill(0)
-  if (gaps.length === 0 || !artDate) return out
-  type FlexSlot = FlexBreakItem & { index: number; fromMs: number }
-  const slots: FlexSlot[] = []
-  for (let i = 0; i < gaps.length; i++) {
-    const gap = gaps[i]
-    if (!gap) continue
-    if ((gap.coveredByInitiative?.length ?? 0) > 0) continue
-    const fromMs = new Date(gap.fromIso).getTime()
-    const toMs = new Date(gap.toIso).getTime()
-    if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) continue
-    let fromHM: string
-    let toHM: string
-    try {
-      fromHM = toArgTime(new Date(fromMs))
-      toHM = toArgTime(new Date(toMs))
-    } catch {
-      continue
-    }
-    slots.push({ date: artDate, from: fromHM, to: toHM, seconds: gap.seconds, autoBreak: false, index: i, fromMs })
-  }
-  if (slots.length === 0) return out
-  slots.sort((a, b) => a.fromMs - b.fromMs)
-  const items: FlexBreakItem[] = slots.map(({ date, from, to, seconds }) => ({
-    date,
-    from,
-    to,
-    seconds,
-    autoBreak: false,
-  }))
-  applyFlexBreaks(items)
-  for (let s = 0; s < slots.length; s++) {
-    const slot = slots[s]
-    const item = items[s]
-    if (!slot || !item) continue
-    out[slot.index] = item.autoBreak ? Math.min(slot.seconds, item.autoBreakSeconds ?? 0) : 0
-  }
-  return out
-}
-
-/**
- * Neto visual de un gap con break flexible (caso Mai 2026-09-16, fuente única
- * `applyFlexBreaks` vía `timelineFlexAutoBreak`, sin duplicar matemática):
- * `net = max(0, seconds − auto)` con `auto` clampeado a [0, seconds].
- * Los gaps cubiertos por otra iniciativa nunca consumen flex (auto 0).
- *
- * FUENTE ÚNICA del neto para paridad exacta timeline ↔ cards ↔ dialog:
- * la timeline visual parte neto+auto, el stacked/donut suman nets y el
- * diálogo netea su pendiente con la misma fórmula. La vista NO recomputa el
- * flex al vuelo: lee `autoBreakSeconds` que ya setea el servicio
- * (`buildDailyReport`/`getMemberDayTimeline`); timelines viejas sin el campo
- * usan 0 (mismo fallback que el fix previo en seguimiento-view).
- */
-export function timelineGapAutoSeconds(seconds: number, autoBreakSeconds?: number | null): number {
-  if (!Number.isFinite(seconds) || seconds <= 0) return 0
-  const auto = Number.isFinite(autoBreakSeconds as number) ? Math.max(0, autoBreakSeconds as number) : 0
-  return Math.min(seconds, auto)
-}
-
-/** Neto de un gap: `max(0, seconds − auto)` (ver `timelineGapAutoSeconds`). */
-export function timelineGapNetSeconds(seconds: number, autoBreakSeconds?: number | null): number {
-  if (!Number.isFinite(seconds) || seconds <= 0) return 0
-  return Math.max(0, seconds - timelineGapAutoSeconds(seconds, autoBreakSeconds))
-}
-
-/**
  * Construye la timeline del día de UN miembro desde sus entregas crudas: por
  * task gana el intento mayor (dedupeDeliveries), inicio = submitted_at −
  * duration (aritmética en ms, nunca strings) y baches canónicos tarea-y-espera
  * (self nets >=600 + gaps netos vía buildNetGaps raw, threshold 0 para el
- * render con micros). La gracia de almuerzo (12:55–14:05 ART, lunch-only
- * desde la regla flexible 2026-09-16) se resta del gap bruto y del net de
- * tarea: los tramos que caen en esa ventana van a `lunchWindows` (no son
- * baches) y el resto queda como gap efectivo o self-bache. Trabajo =
+ * render con micros). La gracia de almuerzo (12:55–14:05 ART) y los breaks
+ * oficiales (11:00–11:15 / 16:00–16:15 ART, sin gracia) se restan del gap
+ * bruto y del net de tarea: los tramos que caen en esas ventanas van a
+ * `lunchWindows` / `breakWindows` (no son baches) y el resto queda como gap
+ * efectivo o self-bache. Trabajo =
  * NO-idle y NO-self (el verde es solo sub-threshold; los self se pintan
  * ámbar/rojo por severidad del net).
  *
@@ -1604,7 +1539,7 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
       : null),
     // Cortes UI: solo self con split (gap ya viaja partido). Severidad por
     // pieza la resuelve el render (lookup por seconds de cada pieza). Cada
-    // pieza lleva `cuts` (lunch-only).
+    // pieza lleva `cuts` (fix etiquetas: break ≠ almuerzo).
     ...(g.kind === "self" && g.pieces && g.pieces.length > 1
       ? {
           pieces: g.pieces.map((p) => ({
@@ -1842,9 +1777,8 @@ export type UnifiedDayInput = {
 
 /**
  * Timeline unificada de UN miembro en UN día sobre AMBAS fuentes: mergea,
- * ordena, detecta switches (las 4 direcciones) y parte por almuerzo
- * (lunch-only desde la regla flexible 2026-09-16) con la misma matemática
- * que buildDayTimeline. Diferencias deliberadas:
+ * ordena, detecta switches (las 4 direcciones) y parte por almuerzo + breaks
+ * con la misma matemática que buildDayTimeline. Diferencias deliberadas:
  * - gaps con coveredBySwitch llevan coveringSource + coverFromName/coverToName
  *   (tooltip "Cambio de iniciativa A→B" del render).
  * - totals.gapSeconds EXCLUYE los cubiertos (no suman a baches); el resto va

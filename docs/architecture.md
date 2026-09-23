@@ -5,6 +5,50 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Revert: breaks-fijos (2026-09-23, revierte la regla flexible 2026-09-16)
+
+**Qué resuelve**: decisión del usuario (autoritativa) — los breaks flexibles
+(11:00–13:00 / 16:00–17:00 con permitido de 15 min por-gap) se revierten a
+horario fijo **11:00–11:15 y 16:00–16:15**, con la misma semántica que el
+almuerzo pero SIN gracia (tramo exacto). SOLO HACIA ADELANTE, sin backfill:
+las fechas que el sync/push vuelve a tocar se reescriben con fijo; el
+histórico no re-sincronizado conserva la matemática que tenía.
+
+**Qué se implementó** (revierte `Regla: break-flexible (2026-09-16)`; `Feature:
+breaks-oficiales (2026-09-14)` vuelve a VIGENTE):
+1. **`lib/domain/baches.ts`**: vuelve `BREAK_WINDOWS_SEC` (11:00–11:15 /
+   16:00–16:15) + `overlapWithBreaksSec` + `breakReasonOfStartSec`;
+   `PauseCutReason` vuelve a `lunch|break-morning|break-afternoon` con etiquetas
+   "corta en break …" y segmento gris; `netSecondsOfWindowHM` resta breaks;
+   se eliminan `FLEX_BREAK_*`, `flexWindowNetOverlapSec`, `applyFlexBreaks`,
+   `FlexBreakItem` (se conserva `parseBacheDaySeconds` para ventanas Supabase
+   "HH:MM").
+2. **`lib/domain/seguimiento.ts`**: `splitGapByWindows` vuelve a excluir
+   breaks (breaks/cuts con motivo, `getBreaksOverlapSeconds`,
+   `getPauseCutReasons`); se eliminan `timelineFlexAutoBreak`,
+   `timelineGapAutoSeconds`, `timelineGapNetSeconds`; `sumGapsLunchAware` y
+   `netTaskSeconds` restan breaks.
+3. **Servicios**: sin `applyFlexBreaks`/`autoBreak*` en `baches-overview.ts`
+   (neto = total − justificado), `pm-dashboard-core.ts`, `pm-dashboard.ts`,
+   `seguimiento.ts` ni `task-sheets.ts` (`effectiveGapSeconds` vía splitter;
+   el writer persiste fijo hacia adelante, sin backfill).
+4. **UI**: fuera badge/contadores/tooltips "Break automático"; vuelven las
+   etiquetas "corta en break …" y el gris de break (mismos tokens/dark mode).
+5. **Tests**: se eliminan los 4 suites flex puros (`baches-flex-break`,
+   `seguimiento-flex`, `seguimiento-mai-anchor-flex`, `task-sheets-flex-writer`);
+   `baches-breaks` vuelve a fijo (10:50–11:30 = 25 min); fixtures sin
+   expectativas `autoBreak`.
+6. **Docs**: esta entrada + `docs/sheets-ingest.md` (breaks fijos en el
+   pipeline post-insert).
+
+**Reglas de negocio**:
+- **Breaks fijos 11:00–11:15 / 16:00–16:15, sin gracia**; ejemplo canónico:
+  10:50–11:30 = 25 min netos (10 + 15) con 11:00–11:15 en gris.
+- **Forward-only**: sin backfill del histórico (igual que el régimen flexible).
+- **Todo cambio documentado con fecha** (convención permanente del usuario).
+
+---
+
 ## Vista rápida de iniciativas + single-select (2026-09-23, corrige la unión del mismo día)
 
 **Qué resuelve**: corrección del usuario (autoritativa) — la entrada anterior
@@ -247,7 +291,7 @@ Detalle Sheets scoped ≤7 días (`listSheetRowsByMembers` + `listStatsByDates`)
 
 ---
 
-## Regla: break-flexible (2026-09-16)
+## Regla: break-flexible (2026-09-16) — REVERTIDA 2026-09-23 (ver `Revert: breaks-fijos (2026-09-23)` arriba; queda como registro histórico)
 
 **Qué resuelve**: los breaks fijos de la spec 2026-09-14 se eliminan y los reemplazan dos franjas amplias donde los primeros 15 min de inactividad no cuentan, una sola vez por franja: mañana 11:00–13:00 y tarde 16:00–17:00 ART, por persona, por día y por tarea.
 
@@ -471,7 +515,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 
 ---
 
-## Feature: breaks-oficiales (2026-09-14) — SUPERSEDED por `Regla: break-flexible (2026-09-16)` (breaks fijos eliminados; ver arriba)
+## Feature: breaks-oficiales (2026-09-14) — VIGENTE (revert 2026-09-23; la regla flexible 2026-09-16 queda como registro histórico)
 
 **Qué resuelve**: la jornada tiene dos breaks oficiales además del almuerzo — **11:00–11:15** y **16:00–16:15 ART** — y hasta ahora ese tiempo se contaba como bache igual que cualquier hueco. Un break tomado dentro de la jornada inflaba el bache y la cuenta de inactividad.
 

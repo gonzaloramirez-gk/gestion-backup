@@ -27,7 +27,7 @@ import { listSanctionsCovering } from "@/lib/db/repos/timeoff"
 import { addDays, eachDateInRange, toArgHour, toArgTime, utcMinutesOfDay } from "@/lib/domain/date"
 import { LOCATION_HISTORY_WINDOW, isLocationChange, previousLocations } from "@/lib/domain/location"
 import { buildNetGaps, isIdleSpan, msToArtDaySeconds, normalizeInitiativeName, toInterval } from "@/lib/domain/seguimiento"
-import { BACHE_MIN_SECONDS, applyFlexBreaks, clampedJustificationSeconds, parseBacheDaySeconds, type FlexBreakItem, type MeetingWindowMs } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, clampedJustificationSeconds, parseBacheDaySeconds, type MeetingWindowMs } from "@/lib/domain/baches"
 import { isCoveredByWindows, secondsOfDay } from "@/lib/services/task-sheets"
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
 import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets"
@@ -670,15 +670,13 @@ export async function getPmDashboard(
   // la justificación ancla a (task, member|person, fecha, desde, hasta) y sus
   // minutos se restan con tope en el total crudo.
   //
-  // FIX wall-vs-net (2026-09-14, lunch-only desde la regla flexible
-  // 2026-09-16): cada justificación aporta min(wall*60, net de SU ventana) —
-  // el net sale de la MISMA matemática del splitter (solo almuerzo, sin
-  // meetings) sin leer filas. Sin esto, una fila wall restaba de más del
-  // total neto y la card divergía del detalle. El agregado es suma de aportes
-  // por ventana; el total crudo queda intacto. Los meetings no entran en el
-  // aporte puro: el total del día (que sí los incluye) cape la suma. El
-  // auto-break flexible NO entra acá: vive por-gap en el overview de baches,
-  // independiente de las justificaciones.
+  // FIX wall-vs-net (2026-09-14): cada justificación aporta min(wall*60, net de
+  // SU ventana) — el net sale de la MISMA matemática del splitter
+  // (almuerzo+breaks, sin meetings) sin leer filas. Sin esto, una fila wall
+  // restaba de más del total neto y la card divergía del detalle. El agregado
+  // es suma de aportes por ventana; el total crudo queda intacto. Los meetings
+  // no entran en el aporte puro: el total del día (que sí los incluye) cape
+  // la suma.
   //
   // El split alimenta los NETOS que ordenan y totalizan: leaders e insights
   // ordenan por unjustifiedMinutes, los totalMinutes de cada insight y el KPI
@@ -839,13 +837,12 @@ export async function getPmDashboard(
     .sort((a, b) => b.totalMinutes - a.totalMinutes)
 
   // ---- Baches de SUPABASE (plataforma): mismos agregados que sheets, con el
-  // algoritmo canónico (buildNetGaps + piso 10 min, almuerzo descontado) +
-  // cobertura cross-schema y cross-source + break flexible por-gap (S3, mismas
-  // reglas exactas que el overview y que el diálogo: overlap estricto, sin
-  // prorrateo, idle-spans que no cubren, flex cronológico por persona/tarea).
-  // Sin esto el top-10 sumaba tiempo cubierto que el detalle excluye (ej:
-  // 208' + 11' + 15' = 234' en vez de 26'). La vista del PM incluye ambas
-  // fuentes. ----
+  // algoritmo canónico (buildNetGaps + piso 10 min, almuerzo/breaks
+  // descontados) + cobertura cross-schema y cross-source (S3, mismas reglas
+  // exactas que el overview y que el diálogo: overlap estricto, sin prorrateo,
+  // idle-spans que no cubren). Sin esto el top-10 sumaba tiempo cubierto que
+  // el detalle excluye (ej: 208' + 11' + 15' = 234' en vez de 26'). La vista
+  // del PM incluye ambas fuentes. ----
   const uniqueSupUsernames = new Map<string, { rpcUsername: string; rpcFullName: string | null }>()
   for (const delivery of rangeDeliveries) {
     const key = delivery.rpc_username.trim().toLowerCase()
@@ -1010,7 +1007,7 @@ export async function getPmDashboard(
     }
   }
 
-  // Supervivientes (también netos de planilla) + flex por (persona, tarea).
+  // Supervivientes (también netos de planilla).
   const survivors: SupaCountedGap[] = []
   for (const gap of countedGaps) {
     const planilla = planillaCoverByPersonDay.get(`${gap.personId}|${gap.artDay}`) ?? []
@@ -1023,26 +1020,7 @@ export async function getPmDashboard(
     }
     survivors.push(gap)
   }
-  const flexGroups = new Map<string, Array<{ gap: SupaCountedGap; item: FlexBreakItem }>>()
-  for (const gap of survivors) {
-    const key = `${gap.personId}|supabase:${gap.schemaId}`
-    const item: FlexBreakItem = { date: gap.artDay, from: gap.from, to: gap.to, seconds: gap.seconds, autoBreak: false }
-    const list = flexGroups.get(key)
-    if (list) list.push({ gap, item })
-    else flexGroups.set(key, [{ gap, item }])
-  }
-  const autoByGap = new Map<SupaCountedGap, number>()
-  for (const list of flexGroups.values()) {
-    list.sort((a, b) =>
-      a.gap.artDay === b.gap.artDay ? a.gap.from.localeCompare(b.gap.from) : a.gap.artDay.localeCompare(b.gap.artDay),
-    )
-    const items = list.map((entry) => entry.item)
-    applyFlexBreaks(items)
-    list.forEach((entry, index) => {
-      autoByGap.set(entry.gap, items[index].autoBreak ? (items[index].autoBreakSeconds ?? 0) : 0)
-    })
-  }
-  const netSecondsOf = (gap: SupaCountedGap): number => Math.max(0, gap.seconds - (autoByGap.get(gap) ?? 0))
+  const netSecondsOf = (gap: SupaCountedGap): number => Math.max(0, gap.seconds)
 
   type SupaAgg = { seconds: number; days: number }
   const supaBySchema = new Map<string, { title: string; byPerson: Map<string, SupaAgg>; byPersonDay: Map<string, SupaAgg> }>()

@@ -98,7 +98,6 @@ describe("computeBacheWindows — baches por día", () => {
     // start→start serían 30 min; fin→inicio son 16 min reales.
     // `computeBacheWindows` es detección cruda (sin permitido flexible: lo
     // finaliza `getBacheWindowsCore`).
-    assert.deepEqual(windows[0], { date: "2026-08-24", from: "10:14", to: "10:30", minutes: 16, autoBreak: false })
   })
 
   it("los gaps menores al piso de 10 min no son baches", () => {

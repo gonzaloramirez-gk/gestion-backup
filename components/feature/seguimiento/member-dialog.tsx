@@ -27,6 +27,7 @@ import {
   gapCrossSourceLabel,
   gapRotationLabel,
   gapSourceOfKey,
+  getBreaksOverlapSeconds,
   getLunchOverlapSeconds,
   getPauseCutReasons,
   netTaskSeconds,
@@ -36,7 +37,7 @@ import {
   type ExternalWorkInterval,
   type GapTransition,
 } from "@/lib/domain/seguimiento"
-import { applyFlexBreaks, BACHE_MIN_SECONDS, BACHE_ORIGIN_TIP, bacheMinutes, bacheOriginOfKind, formatBacheMinutes, LONG_BACHE_MINUTES, pauseCutExclusionNoun, pauseCutGapLabel, pauseCutHeaderLabel, pauseCutPieceLabel, type FlexBreakItem, type PauseCutReason } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, BACHE_ORIGIN_TIP, bacheMinutes, bacheOriginOfKind, formatBacheMinutes, LONG_BACHE_MINUTES, pauseCutExclusionNoun, pauseCutGapLabel, pauseCutHeaderLabel, pauseCutPieceLabel, type PauseCutReason } from "@/lib/domain/baches"
 import { toArgTime } from "@/lib/domain/date"
 import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
@@ -107,10 +108,10 @@ export function isBacheDuration(durationSeconds: number): boolean {
 /**
  * Modal único de /seguimiento (2026-09-16, sin encadenado): UN solo diálogo
  * con TODO lo ≥10′ del día (self tarea-y-espera + gap espera, netos
- * lunch+flex, threshold 600 canónico), incluidos justificados con badge.
+ * lunch+breaks fijos, threshold 600 canónico), incluidos justificados con badge.
  *
  * Fuente = misma que el día completo del PM (buildNetGaps counted +
- * applyFlexBreaks + justificados vía justifiedGapViewKey): el click aporta
+ * justificados vía justifiedGapViewKey): el click aporta
  * miembro+fecha+iniciativa para el título, pero la lista es TODA la de esa
  * iniciativa+día, no solo la fila clickeada. Nada de filtrar por tarea del
  * click. Pura, testeable sin BD (node:test): no hace fetch — recibe las filas
@@ -122,10 +123,10 @@ export type SingleModalGap = {
   from: string
   to: string
   kind: "self" | "gap"
-  /** Net lunch-aware exacto (sin flex): el flex viaja aparte en autoBreakSeconds. */
+  /** Net exacto (lunch+breaks fijos vía splitter). */
   seconds: number
   autoBreakSeconds: number
-  /** Net final max(0, seconds − auto). */
+  /** Net final (= seconds; campo compat siempre 0 en auto). */
   netSeconds: number
   /** Segundos justificados (suma almacenada, capeada al neto). */
   justifiedSeconds: number
@@ -224,15 +225,7 @@ export function buildSingleModalGaps(
     }
     survivors.push({ gap, from, to })
   }
-  // Flex sobre sobrevivientes (los cubiertos nunca consumen, espejo overview).
-  const flexItems: FlexBreakItem[] = survivors.map((s) => ({
-    date: artDate,
-    from: s.from,
-    to: s.to,
-    seconds: s.gap.seconds,
-    autoBreak: false,
-  }))
-  applyFlexBreaks(flexItems)
+  // Breaks fijos: sin permitido extra (el splitter ya excluye lunch+breaks).
   const byViewKey = new Map<string, JustifiedBacheWindow>()
   for (const window of justifyWindows) {
     byViewKey.set(justifiedGapViewKey(window.date, window.from, window.to), window)
@@ -242,10 +235,9 @@ export function buildSingleModalGaps(
   let pendingNetSeconds = 0
   let justifiedNetSeconds = 0
   let breakSeconds = 0
-  survivors.forEach((survivor, index) => {
+  survivors.forEach((survivor) => {
     const { gap, from, to } = survivor
-    const flex = flexItems[index]
-    const auto = flex?.autoBreak ? Math.min(gap.seconds, flex.autoBreakSeconds ?? 0) : 0
+    const auto = 0
     const netSeconds = Math.max(0, gap.seconds - auto)
     const exact = byViewKey.get(justifiedGapViewKey(artDate, from, to)) ?? null
     // Suma con minutos ALMACENADOS (spec baches-partial-justify), no con el
@@ -424,12 +416,17 @@ type TaskView = {
    * Segundos de almuerzo 12:55–14:05 excluidos del net de la tarea
    * (vía `getLunchOverlapSeconds`, misma fórmula prioritaria que el
    * splitter). >0 → la fila muestra "Excluye … (X no contados)".
-   * Lunch-only desde la regla flexible 2026-09-16 (sin breaks fijos).
    */
   lunchExcludedSeconds: number
   /**
-   * Motivos de la pausa que corta la tarea (lunch-only): ["lunch"] / [] sin
-   * cruce. La fila etiqueta "Excluye {motivo}" en vez del genérico.
+   * Segundos de break 11:00–11:15/16:00–16:15 excluidos del net de la tarea
+   * (vía `getBreaksOverlapSeconds`). Se suman al lunch para el "no contados".
+   */
+  breakExcludedSeconds: number
+  /**
+   * Motivos de las pausas que cortan la tarea (fix etiquetas 2026-09-14):
+   * ["lunch"] / ["break-afternoon"] / ["break-morning","lunch"] / [] sin
+   * cruce. La fila etiqueta "Excluye {motivo}" en vez del genérico almuerzo.
    */
   pauseCuts: PauseCutReason[]
   /**
@@ -438,6 +435,8 @@ type TaskView = {
    * {motivo} excluido" (el gapAfterSeconds ya es neto, sin pausas).
    */
   gapAfterLunchExcludedSeconds: number
+  /** Segundos de break excluidos del gap posterior. */
+  gapAfterBreakExcludedSeconds: number
   /** Motivos de la pausa que corta el gap posterior. */
   gapAfterPauseCuts: PauseCutReason[]
 }
@@ -712,17 +711,9 @@ export function MemberDayDialog({
                                   Justificado
                                 </span>
                               ) : null}
-                              {gap.autoBreakSeconds > 0 ? (
-                                <span
-                                  title={`Break automático: ${formatBacheMinutes(gap.autoBreakSeconds)} no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
-                                  className="ml-2 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
-                                >
-                                  Break automático · {formatBacheMinutes(gap.autoBreakSeconds)}
-                                </span>
-                              ) : null}
                               {gap.pieces && gap.pieces.length > 1 ? (
                                 <span
-                                  title="El bache cruza el almuerzo: se cuenta neto por tramos, nunca continuo"
+                                  title="El bache cruza una pausa: se cuenta neto por tramos, nunca continuo"
                                   className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                                 >
                                   {pauseCutHeaderLabel(gap.cuts ?? gap.pieces[0]?.cuts ?? [])}
@@ -1016,7 +1007,7 @@ export function MemberDayDialog({
  * Break flexible (decisión 2026-09-16): re-finaliza por pieza contada ANTES
  * del merge en `gapAfter` (cada tramo ≥10 min consume por separado — el
  * merge fusionado diverge del agregado, caso 12:50→16:05: 300s de mañana
- * fusionado vs 0 partido). Reutiliza la fuente única `applyFlexBreaks` sobre
+ * fusionado vs 0 partido). Reutiliza la fuente única la lista plana
  * la lista plana cronológica (filas self + piezas del gap, pre-filtro, mismo
  * orden que el `counted` canónico) con alcance (tarea, fecha, ventana). Las
  * filas siguen crudas (`durationSeconds`/`gapAfterSeconds`); el automático
@@ -1057,7 +1048,7 @@ export function toTaskViews(
   for (const item of adapted) {
     attemptsByTask.set(item.task_id, (attemptsByTask.get(item.task_id) ?? 0) + 1)
   }
-  const views: Array<Omit<TaskView, "gapAfterSeconds" | "gapAfterFromHM" | "gapAfterToHM" | "gapAfterLunchExcludedSeconds" | "gapAfterPauseCuts" | "gapAfterFrom" | "gapAfterTo" | "gapAfterIsRotation" | "gapAfterCrossSource" | "gapAfterRotationLabel" | "gapAfterCrossLabel" | "autoBreakSeconds" | "gapAfterAutoBreakSeconds" | "gapAfterCoveredByInitiative"> & { startMs: number; endMs: number; netSeconds: number; schemaId: string | null; initiativeName: string | null }> = []
+  const views: Array<Omit<TaskView, "gapAfterSeconds" | "gapAfterFromHM" | "gapAfterToHM" | "gapAfterLunchExcludedSeconds" | "gapAfterBreakExcludedSeconds" | "gapAfterPauseCuts" | "gapAfterFrom" | "gapAfterTo" | "gapAfterIsRotation" | "gapAfterCrossSource" | "gapAfterRotationLabel" | "gapAfterCrossLabel" | "autoBreakSeconds" | "gapAfterAutoBreakSeconds" | "gapAfterCoveredByInitiative"> & { startMs: number; endMs: number; netSeconds: number; schemaId: string | null; initiativeName: string | null }> = []
   for (const item of unique) {
     const interval = toInterval(item.submitted_at, item.duration_seconds)
     if (!interval) continue
@@ -1080,8 +1071,9 @@ export function toTaskViews(
       schemaId: (item.row as { schema_id?: string | null }).schema_id ?? null,
       initiativeName: (item.row as { initiative_name?: string | null }).initiative_name ?? null,
       // Pausas excluidas del net (misma fórmula que el splitter; la fila
-      // muestra "Excluye {motivo}…" si >0, con motivo lunch-only).
+      // muestra "Excluye {motivo}…" si >0).
       lunchExcludedSeconds: getLunchOverlapSeconds(interval.startMs, interval.endMs),
+      breakExcludedSeconds: getBreaksOverlapSeconds(interval.startMs, interval.endMs),
       pauseCuts: getPauseCutReasons(interval.startMs, interval.endMs),
       // Cobertura externa de la FILA: si la persona trabajaba en otra
       // iniciativa en esa ventana, la fila es un cambio de iniciativa.
@@ -1098,11 +1090,11 @@ export function toTaskViews(
   const gapAfterFromHM: Array<string | null> = views.map(() => null)
   const gapAfterToHM: Array<string | null> = views.map(() => null)
   const gapAfterLunch = new Array<number>(views.length).fill(0)
+  const gapAfterBreak = new Array<number>(views.length).fill(0)
   const gapAfterCuts: PauseCutReason[][] = views.map(() => [])
   // Piezas contadas del gap posterior (cada tramo ≥10 min, con su ventana
-  // HH:MM): el consumo flexible se finaliza SOBRE ELLAS antes del merge en
-  // `gapAfterSeconds` (el merge fusionado diverge del agregado cuando un
-  // tramo bajo el piso toca una franja — caso 12:50→16:05).
+  // HH:MM) para el merge en
+  // `gapAfterSeconds`.
   const gapAfterPieces: Array<Array<{ fromHM: string; toHM: string; seconds: number }>> = views.map(() => [])
   // Iniciativas externas que cubren el gap posterior (tramo entero, sin
   // prorrateo): esos tramos NO son bache y no cuentan en `gapAfterSeconds`.
@@ -1143,10 +1135,8 @@ export function toTaskViews(
       if (nextStart > taskEnd) {
         const { pieces } = splitGapByWindows(taskEnd, nextStart)
         const counted = pieces.filter((p) => p.seconds >= BACHE_MIN_SECONDS)
-        // Cobertura externa POR PIEZA (misma unidad que el `counted` canónico:
-        // los tramos bajo el piso no existen para la regla): las cubiertas se
-        // descartan enteras y solo las sobrevivientes suman al bache posterior
-        // (mismo pipeline que el overview: cobertura ANTES del flex).
+        // Cobertura externa POR PIEZA (misma unidad que el `counted` canónico):
+        // las cubiertas se descartan enteras y solo las sobrevivientes suman.
         const coveredSlot = gapAfterCovered[i]
         const surviving: typeof counted = []
         for (const piece of counted) {
@@ -1180,6 +1170,7 @@ export function toTaskViews(
         // Pausa neta: el almuerzo ya está split fuera del gapAfter; se
         // expone aparte para el "pausa neta, {motivo} excluido".
         lunchExcluded = getLunchOverlapSeconds(taskEnd, nextStart)
+        gapAfterBreak[i] = getBreaksOverlapSeconds(taskEnd, nextStart)
         pauseCuts = getPauseCutReasons(taskEnd, nextStart)
         // Cambio de iniciativa A→B en el hueco (solo informativo).
         const fromKey = views[i].schemaId
@@ -1213,55 +1204,17 @@ export function toTaskViews(
     gapAfterLunch[i] = lunchExcluded
     gapAfterCuts[i] = pauseCuts
     coverage = taskEnd
-  }  // Break flexible (decisión 2026-09-16, fuente única `applyFlexBreaks`): lista
-  // plana cronológica con filas self + piezas contadas del gap (pre-filtro,
-  // para que los tramos de filas cortas ocultas también consuman como en el
-  // canónico) en el mismo entrelazado que el `counted` (self, piezas, self…).
-  // Cada átomo vuelve a su fila+parte para badges + neto pendiente.
-  const flexDay = artDate ?? ""
-  const flexAtoms: FlexBreakItem[] = []
-  const flexOwners: Array<{ row: number; part: "self" | "gap" }> = []
-  views.forEach((view, i) => {
-    if (view.netSeconds >= BACHE_MIN_SECONDS) {
-      flexAtoms.push({
-        date: flexDay,
-        from: view.start,
-        to: view.end,
-        seconds: view.netSeconds,
-        autoBreak: false,
-      })
-      flexOwners.push({ row: i, part: "self" })
-    }
-    for (const piece of gapAfterPieces[i] ?? []) {
-      flexAtoms.push({
-        date: flexDay,
-        from: piece.fromHM,
-        to: piece.toHM,
-        seconds: piece.seconds,
-        autoBreak: false,
-      })
-      flexOwners.push({ row: i, part: "gap" })
-    }
-  })
-  applyFlexBreaks(flexAtoms)
+  }
+  // Breaks fijos: sin permitido extra (el splitter ya excluye lunch+breaks).
   const selfAuto = new Array<number>(views.length).fill(0)
   const gapAuto = new Array<number>(views.length).fill(0)
-  flexAtoms.forEach((atom, index) => {
-    const owner = flexOwners[index]
-    if (!owner) return
-    const granted = atom.autoBreak ? (atom.autoBreakSeconds ?? 0) : 0
-    if (granted <= 0) return
-    if (owner.part === "self") selfAuto[owner.row] = (selfAuto[owner.row] ?? 0) + granted
-    else gapAuto[owner.row] = (gapAuto[owner.row] ?? 0) + granted
-  })
-  // El flex corre sobre los SOBREVIVIENTES (la cobertura externa ya sacó sus
-  // tramos): un átomo cubierto no consume el permitido, igual que el overview.
   const withGaps: Array<TaskView & { startMs: number; endMs: number; netSeconds: number; schemaId: string | null; initiativeName: string | null }> = views.map((view, i) => ({
     ...view,
     gapAfterSeconds: gapAfters[i] ?? 0,
     gapAfterFromHM: gapAfterFromHM[i] ?? null,
     gapAfterToHM: gapAfterToHM[i] ?? null,
     gapAfterLunchExcludedSeconds: gapAfterLunch[i] ?? 0,
+    gapAfterBreakExcludedSeconds: gapAfterBreak[i] ?? 0,
     gapAfterPauseCuts: gapAfterCuts[i] ?? [],
     autoBreakSeconds: selfAuto[i] ?? 0,
     gapAfterAutoBreakSeconds: gapAuto[i] ?? 0,

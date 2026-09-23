@@ -415,14 +415,6 @@ export function BachePersonDialog({
                                 Entre tareas
                               </span>
                             ) : null}
-                            {window.autoBreak ? (
-                              <span
-                                title={`Break automático: ${bacheMinutes(window.autoBreakSeconds ?? 0)}′ no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
-                                className="ml-2 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
-                              >
-                                Break automático · {bacheMinutes(window.autoBreakSeconds ?? 0)}′
-                              </span>
-                            ) : null}
                             {window.fromInitiative || window.toInitiative ? (
                               <span
                                 title={`Rotación de iniciativa a ${window.toInitiative ?? "?"}${window.isRotation ? " (vuelve a la anterior del día)" : ""}`}
@@ -538,14 +530,6 @@ export function BachePersonDialog({
                                   className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                                 >
                                   Entre tareas
-                                </span>
-                              ) : null}
-                              {window.autoBreak ? (
-                                <span
-                                  title={`Break automático: ${bacheMinutes(window.autoBreakSeconds ?? 0)}′ no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
-                                  className="ml-2 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
-                                >
-                                  Break automático · {bacheMinutes(window.autoBreakSeconds ?? 0)}′
                                 </span>
                               ) : null}
                               {window.fromInitiative || window.toInitiative ? (

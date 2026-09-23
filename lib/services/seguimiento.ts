@@ -33,7 +33,6 @@ import {
   msToArtDaySeconds,
   parseSheetTimestampMs,
   rankMembers,
-  timelineFlexAutoBreak,
   toInterval,
   type DayTimeline,
   type DayTimelineGap,
@@ -625,30 +624,9 @@ export async function buildDailyReport(
             ...(externalWork && externalWork.length > 0 ? { externalWork } : null),
             ...(busy.length > 0 ? { busy } : null),
           })
-    // Break flexible (2026-09-16, fuente única `timelineFlexAutoBreak` →
-    // `applyFlexBreaks`, misma que overview/PM/drill): netea `stats.baches`
-    // y `totals.gapSeconds` (work intacto, cobertura intacta). La timeline
-    // visual sigue cruda (`gaps[].seconds`); el auto viaja en
-    // `gaps[].autoBreakSeconds` para las cards (stacked/donut). `activePct`
-    // se recomputa sobre el gap neto.
-    let netBaches = rawStats.baches
-    if (timeline) {
-      const auto = timelineFlexAutoBreak(timeline.gaps, artDate)
-      let totalAuto = 0
-      for (let i = 0; i < timeline.gaps.length; i++) {
-        const granted = auto[i] ?? 0
-        if (granted > 0) {
-          timeline.gaps[i].autoBreakSeconds = granted
-          totalAuto += granted
-        }
-      }
-      if (totalAuto > 0) {
-        netBaches = Math.max(0, rawStats.baches - totalAuto)
-        timeline.totals.gapSeconds = Math.max(0, timeline.totals.gapSeconds - totalAuto)
-        const total = timeline.totals.workSeconds + timeline.totals.gapSeconds
-        timeline.totals.activePct = total === 0 ? 100 : Math.round((timeline.totals.workSeconds / total) * 100)
-      }
-    }
+    // Timeline + stats del día (breaks fijos vía splitter canónico; sin neteo
+    // extra: `buildDayTimeline` ya excluye almuerzo/breaks y reuniones).
+    const netBaches = rawStats.baches
     timelines[member.id] = timeline
     entries.push({
       key: member.id,
@@ -1414,9 +1392,7 @@ export async function getMemberDayExternalWork(
  * (buildDayTimeline) sobre las entregas ya matcheadas, sin tocar agregaciones.
  * El justificado viaja en el gap (azul en full, totales intactos); la
  * cobertura externa (trabajo en otras iniciativas) marca los huecos para que
- * no se pinten como descanso (2026-09-16). El break flexible netea
- * `totals.gapSeconds` (misma fuente que el reporte) con el auto en
- * `gaps[].autoBreakSeconds`; la barra visual sigue cruda (`seconds`).
+ * no se pinten como descanso (2026-09-16).
  */
 export async function getMemberDayTimeline(
   supervisorUserId: string,
@@ -1425,30 +1401,12 @@ export async function getMemberDayTimeline(
   memberId: string,
 ): Promise<DayTimeline> {
   const deliveries = await getMemberDayDeliveries(supervisorUserId, artDate, schemaId, memberId)
-  const netFlex = (timeline: DayTimeline): DayTimeline => {
-    if (timeline.gaps.length === 0) return timeline
-    const auto = timelineFlexAutoBreak(timeline.gaps, artDate)
-    let totalAuto = 0
-    for (let i = 0; i < timeline.gaps.length; i++) {
-      const granted = auto[i] ?? 0
-      if (granted > 0) {
-        timeline.gaps[i].autoBreakSeconds = granted
-        totalAuto += granted
-      }
-    }
-    if (totalAuto > 0) {
-      timeline.totals.gapSeconds = Math.max(0, timeline.totals.gapSeconds - totalAuto)
-      const total = timeline.totals.workSeconds + timeline.totals.gapSeconds
-      timeline.totals.activePct = total === 0 ? 100 : Math.round((timeline.totals.workSeconds / total) * 100)
-    }
-    return timeline
-  }
-  if (deliveries.length === 0 || !schemaId) return netFlex(buildDayTimeline(deliveries))
+  if (deliveries.length === 0 || !schemaId) return buildDayTimeline(deliveries)
   try {
     const roster = await listMembersGlobalWithPerson()
     const member = roster.find((m) => m.id === memberId)
     const personId = member?.personId?.trim() ? member.personId : null
-    if (!personId) return netFlex(buildDayTimeline(deliveries))
+    if (!personId) return buildDayTimeline(deliveries)
     // Cobertura externa (UNA query extra): entregas de la misma persona/fecha
     // en otros schemas. Sin ella el hueco se pintaba rojo.
     const externalByPerson = await loadExternalWorkByPerson(artDate, schemaId, new Set([personId]))
@@ -1470,7 +1428,7 @@ export async function getMemberDayTimeline(
     const withBusy = busy.length > 0 ? { busy } : null
     const actives = await listActiveForTaskPerson(`supabase:${schemaId}`, personId, artDate, artDate)
     if (actives.length === 0)
-      return netFlex(buildDayTimeline(deliveries, { ...(withExternal ?? {}), ...(withBusy ?? {}) }))
+      return buildDayTimeline(deliveries, { ...(withExternal ?? {}), ...(withBusy ?? {}) })
     const keys = new Set<string>()
     const meta = new Map<string, { authorName: string | null }>()
     for (const j of actives) {
@@ -1478,17 +1436,15 @@ export async function getMemberDayTimeline(
       keys.add(key)
       if (!meta.has(key)) meta.set(key, { authorName: j.authorName })
     }
-    return netFlex(
-      buildDayTimeline(deliveries, {
+    return buildDayTimeline(deliveries, {
         date: artDate,
         justifiedKeys: keys,
         justifiedMeta: meta,
         ...(withExternal ?? {}),
         ...(withBusy ?? {}),
-      }),
-    )
+      })
   } catch {
-    return netFlex(buildDayTimeline(deliveries))
+    return buildDayTimeline(deliveries)
   }
 }
 

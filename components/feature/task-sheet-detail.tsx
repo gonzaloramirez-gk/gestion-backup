@@ -1380,14 +1380,6 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                             <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", meta.bg, meta.text)}>
                                               {meta.label}
                                             </span>
-                                            {!covered && gap.autoBreak ? (
-                                              <span
-                                                title={`Break automático: ${formatElapsed(gap.autoBreakSeconds ?? 0)} no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
-                                                className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
-                                              >
-                                                Break automático · {formatElapsed(gap.autoBreakSeconds ?? 0)}
-                                              </span>
-                                            ) : null}
                                             {justified ? (
                                               <span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
                                                 Justificado

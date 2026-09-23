@@ -403,6 +403,35 @@ export function overlapBusySeconds(
 }
 
 /**
+ * Complemento de [fromSec, toSec] sin los tramos ocupados por reuniones
+ * (segundos ART). Espeja EXACTAMENTE la semántica de merge de
+ * `overlapBusySeconds` (reuniones ordenadas, cursor que avanza, solapadas no
+ * cuentan doble): devuelve los tramos libres donde puede vivir el exceso. Un
+ * `busy` vacío devuelve el rango entero.
+ */
+export function subtractBusyRanges(
+  fromSec: number,
+  toSec: number,
+  busy: ReadonlyArray<MeetingBusyInterval> = [],
+): ExcessPiece[] {
+  if (!Number.isFinite(fromSec) || !Number.isFinite(toSec) || !(toSec > fromSec)) return []
+  if (busy.length === 0) return [{ fromSec, toSec }]
+  const sorted = [...busy].sort((a, b) => a.startSec - b.startSec)
+  const ranges: ExcessPiece[] = []
+  let cursor = fromSec
+  for (const interval of sorted) {
+    if (interval.endSec <= cursor) continue
+    if (interval.startSec >= toSec) break
+    const start = Math.max(cursor, interval.startSec)
+    if (start > cursor) ranges.push({ fromSec: cursor, toSec: Math.min(start, toSec) })
+    cursor = Math.max(cursor, Math.min(toSec, interval.endSec))
+    if (cursor >= toSec) break
+  }
+  if (cursor < toSec) ranges.push({ fromSec: cursor, toSec })
+  return ranges
+}
+
+/**
  * Overlap de reunión sobre el NETO post-almuerzo (anti doble-resta
  * 2026-09-16): parte [fromSec, toSec] por la ventana de almuerzo y suma el
  * overlap por tramo sobreviviente. Una reunión 100 % dentro del almuerzo da
@@ -521,13 +550,14 @@ export function classifyPieceSeconds(
 /**
  * Complemento de las pausas excluidas (almuerzo con gracia 12:55–14:05 +
  * breaks fijos 11:00–11:15 / 16:00–16:15) dentro de [fromSec, toSec]: los
- * tramos netos donde corre el modelo de exceso. Espeja EXACTAMENTE el walk de
- * exclusiones de `splitGapByWindows` (lib/domain/seguimiento.ts) — mismas
- * ventanas (la fuente única vive en ESTE archivo), borde no cuenta — sin
- * importar el splitter para no crear un ciclo `baches ↔ seguimiento`
- * (seguimiento ya importa de acá).
+ * tramos netos donde corre el modelo de exceso.
+ *
+ * FUENTE ÚNICA del walk (rework-baches T4.2): `splitGapByWindows`
+ * (lib/domain/seguimiento.ts) lo importa en vez de repetirlo, así el exceso y
+ * el splitter canónico parten EXACTAMENTE por los mismos tramos. Mismas
+ * ventanas (definidas en ESTE archivo), borde no cuenta.
  */
-function netRangesAfterPauses(
+export function netRangesAfterPausesSec(
   fromSec: number,
   toSec: number,
 ): Array<{ startSec: number; endSec: number }> {
@@ -568,7 +598,7 @@ export function accumulateExcessByPeriod(
   const tolerance = Number.isFinite(maxToleranceSeconds) ? Math.max(0, maxToleranceSeconds) : 0
   const totals: Record<ExcessPeriod, number> = { morning: 0, afternoon: 0 }
   for (const piece of pieces) {
-    for (const range of netRangesAfterPauses(piece.fromSec, piece.toSec)) {
+    for (const range of netRangesAfterPausesSec(piece.fromSec, piece.toSec)) {
       for (const period of EXCESS_PERIODS_SEC) {
         const startSec = Math.max(range.startSec, period.startSec)
         const endSec = Math.min(range.endSec, period.endSec)
@@ -583,6 +613,42 @@ export function accumulateExcessByPeriod(
     period: period.period,
     excessSeconds: Math.min(totals[period.period], EXCESS_CAP_SEC),
   }))
+}
+
+/**
+ * Un hueco con su neto efectivo y sus tramos netos (post-pausas y
+ * post-reuniones) — la unidad del modelo de exceso a nivel de hueco.
+ */
+export type ExcessGapInput = {
+  /** Neto efectivo del hueco (mismos segundos que el bache del overview). */
+  netSeconds: number
+  /** Tramos netos del hueco en segundos del día (ver `ExcessPiece`). */
+  ranges: readonly ExcessPiece[]
+}
+
+/**
+ * Exceso acumulado por período de un conjunto de HUECOS, aplicando la regla
+ * dura de cero doble conteo a nivel de hueco (R4.2/R4.3): un hueco cuyo neto
+ * es bache (`>= BACHE_MIN_SECONDS`) aporta 0 exceso — sus tramos ya están
+ * contados como bache, así que re-contarlos como exceso infla el total.
+ *
+ * Solo los huecos sub-10-min aportan, y cada tramo suyo se clasifica por
+ * pieza (`accumulateExcessByPeriod`: descarta pausas, aporta
+ * `max(0, pieza − tolerancia)` y capea el bucket a 1 h sin arrastre).
+ *
+ * Nota: `accumulateExcessByPeriod` es el primitivo por PIEZA; el gate por
+ * hueco vive acá porque solo el caller conoce el neto del hueco padre.
+ */
+export function accumulateGapExcessByPeriod(
+  gaps: readonly ExcessGapInput[],
+  maxToleranceSeconds: number,
+): ExcessBucket[] {
+  const ranges: ExcessPiece[] = []
+  for (const gap of gaps) {
+    if (!Number.isFinite(gap.netSeconds) || gap.netSeconds >= BACHE_MIN_SECONDS) continue
+    ranges.push(...gap.ranges)
+  }
+  return accumulateExcessByPeriod(ranges, maxToleranceSeconds)
 }
 
 /**

@@ -22,6 +22,7 @@ import {
   BACHE_MIN_SECONDS,
   BREAK_WINDOWS_SEC,
   breakReasonOfStartSec,
+  netRangesAfterPausesSec,
   overlapMeetingMs,
   overlapWithBreaksSec,
   type MeetingWindowMs,
@@ -606,26 +607,11 @@ export function splitGapByWindows(
   cuts.sort((a, b) => a.fromIso.localeCompare(b.fromIso))
   const cutReasons: PauseCutReason[] = cuts.map((c) => c.reason)
 
-  // Exclusión total (almuerzo + breaks) recortada al gap: se recorren en orden
-  // y se arma el complemento (los tramos efectivos). Reemplaza los dos `if`
-  // hardcodeados del almuerzo por un walk genérico — misma matemática.
-  const exclusions: Array<{ startSec: number; endSec: number }> = [
-    { startSec: Math.max(fromSec, LUNCH_GRACE_START_SEC), endSec: Math.min(toSec, LUNCH_GRACE_END_SEC) },
-    ...BREAK_WINDOWS_SEC.map((window) => ({
-      startSec: Math.max(fromSec, window.startSec),
-      endSec: Math.min(toSec, window.endSec),
-    })),
-  ]
-    .filter((window) => window.endSec > window.startSec)
-    .sort((a, b) => a.startSec - b.startSec)
-
-  const ranges: Array<{ startSec: number; endSec: number }> = []
-  let cursorSec = fromSec
-  for (const window of exclusions) {
-    if (window.startSec > cursorSec) ranges.push({ startSec: cursorSec, endSec: Math.min(window.startSec, toSec) })
-    cursorSec = Math.max(cursorSec, window.endSec)
-  }
-  if (cursorSec < toSec) ranges.push({ startSec: cursorSec, endSec: toSec })
+  // Exclusión total (almuerzo + breaks) recortada al gap: el complemento se
+  // arma con el walk ÚNICO del dominio de baches (`netRangesAfterPausesSec`,
+  // rework-baches T4.2) — el mismo que usa el modelo de exceso. Un solo lugar
+  // para la matemática de pausas: el exceso y el splitter no pueden divergir.
+  const ranges = netRangesAfterPausesSec(fromSec, toSec)
 
   if (ranges.length === 0 && lunch === null && breaks.length === 0) {
     // Gap que cruza medianoche ART (edge raro, turnos trasnoche): los

@@ -2623,6 +2623,13 @@ export function buildGapDetails(
    * el writer de stats.
    */
   maxPerDay = 5,
+  /**
+   * Piso de segundos servidos (default `BACHE_MIN_SECONDS`, el piso canónico).
+   * El modelo de exceso (rework-baches T4.2) pasa 0 para recibir TAMBIÉN los
+   * huecos sub-10-min y clasificarlos por pieza; el resto de los callers
+   * conserva el piso canónico sin cambios.
+   */
+  minSecondsFloor = BACHE_MIN_SECONDS,
 ): Map<string, Map<string, TaskGapDetail[]>> {
   const byMemberDate = new Map<string, TaskSheetRow[]>()
   for (const row of rows) {
@@ -2647,9 +2654,10 @@ export function buildGapDetails(
       const curr = group[i]
       // Same lunch-aware + task-threshold gap as the sync: lunch
       // (13:00–14:00 + 5min grace) y gaps bajo el piso GLOBAL de 10 min
-      // (o el umbral de la tarea, si es mayor) nunca llegan a la UI.
+      // (o el umbral de la tarea, si es mayor) nunca llegan a la UI. El piso
+      // es configurable (`minSecondsFloor`) para el modelo de exceso.
       const seconds = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!, busy)
-      if (Number.isNaN(seconds) || seconds < Math.max(thresholdSeconds, BACHE_MIN_SECONDS)) continue
+      if (Number.isNaN(seconds) || seconds < Math.max(thresholdSeconds, minSecondsFloor)) continue
       gaps.push({
         from: prev.timestampEnd!,
         // El fin de la ventana: en el caso lote (mismo start) el gap real va

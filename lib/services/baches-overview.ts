@@ -25,7 +25,17 @@
  *    célula; la PM agrupa todas.
  */
 
-import { BACHE_MIN_SECONDS, clampedJustificationSeconds, parseBacheDaySeconds, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches";
+import {
+  BACHE_MIN_SECONDS,
+  EXCESS_CAP_SEC,
+  EXCESS_PERIODS_SEC,
+  clampedJustificationSeconds,
+  parseBacheDaySeconds,
+  type ExcessBucket,
+  type ExcessPeriod,
+  type MeetingWindowMs,
+  type PauseCutReason,
+} from "@/lib/domain/baches";
 import { addDays, eachDateInRange, isISODate, toArgTime, todayISO } from "@/lib/domain/date";
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys";
 import { buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento";
@@ -37,6 +47,7 @@ import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings";
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets";
 import { listTasks } from "@/lib/db/repos/tasks";
 import { getUserById } from "@/lib/db/repos/users";
+import { computeSheetExcessBuckets } from "@/lib/services/gap-excess";
 import {
   buildActiveJustificationIndex,
   gapJustificationKey,
@@ -157,12 +168,27 @@ export type BacheSwitch = {
   coveredBy: string[];
 };
 
+/**
+ * Exceso acumulado de una (fecha, período) — rework-baches T4.2. `seconds` ya
+ * viene capeado a 1 h por (persona, tarea, fecha, período) (R2) y solo se
+ * exponen los períodos con exceso > 0.
+ */
+export type BacheExcessPeriod = {
+  /** YYYY-MM-DD (fecha de la ventana). */
+  date: string
+  period: ExcessPeriod
+  /** Segundos de exceso del período (post-tope). */
+  seconds: number
+};
+
 export type BacheTaskEntry = {
   taskId: string;
   taskTitle: string;
-  /** Raw: suma de TODAS las ventanas (incluidas justificadas). */
+  /**
+   * Raw: bache + exceso (R6.1). Incluye lo justificado (igual que antes).
+   */
   totalSeconds: number;
-  /** Raw: cantidad de ventanas (incluidas justificadas). */
+  /** Raw: cantidad de ventanas de BACHE (el exceso NO cambia el conteo, R6.3). */
   bacheCount: number;
   /** Segundos en ventanas con justificación activa. */
   justifiedSeconds: number;
@@ -170,11 +196,24 @@ export type BacheTaskEntry = {
   justifiedCount: number;
   /** Ventanas PARCIALMENTE justificadas (aporte > 0 pero < ventana; siguen pendientes). */
   partialCount: number;
-  /** Neto pendiente = totalSeconds − justifiedSeconds (lo que ordena). */
+  /**
+   * Segundos de EXCESO acumulados (post-tope por período, R2). Un bache no
+   * aporta exceso (R4.2/R4.3): este número sale solo de huecos sub-10-min.
+   */
+  excessSeconds: number;
+  /**
+   * Exceso justificado (segundos). Siempre 0 hasta que Fase 5 mapee el anclaje
+   * `anchor_kind='excess'` de la 083; el neto YA lo resta (R6.2).
+   */
+  justifiedExcessSeconds: number;
+  /** Detalle por fecha + período (alimenta la sección de exceso de la vista). */
+  excessByPeriod: BacheExcessPeriod[];
+  /** Neto pendiente = bache pendiente + exceso pendiente (R6.2, clamp ≥ 0). */
   netSeconds: number;
   /**
    * Neto pendiente: ventanas NO cubiertas al 100 %. Lo justificado excluye
-   * SOLO los full (los parciales cuentan 1, porque siguen bache).
+   * SOLO los full (los parciales cuentan 1, porque siguen bache). El exceso no
+   * suma conteos (R6.3).
    */
   netCount: number;
   /** Cronológicos (fecha ASC, inicio ASC) — se leen como timeline. */
@@ -191,9 +230,9 @@ export type BachePersonEntry = {
   /** personId global, o `member:<memberId>` sin link a persona. */
   key: string;
   displayName: string;
-  /** Raw: suma de TODAS las ventanas (incluidas justificadas). */
+  /** Raw: bache + exceso (R6.1), incluidas las justificadas. */
   totalSeconds: number;
-  /** Raw: cantidad de ventanas (incluidas justificadas). */
+  /** Raw: cantidad de ventanas de BACHE (el exceso no cambia el conteo, R6.3). */
   bacheCount: number;
   /** Segundos en ventanas con justificación activa. */
   justifiedSeconds: number;
@@ -201,7 +240,11 @@ export type BachePersonEntry = {
   justifiedCount: number;
   /** Ventanas PARCIALMENTE justificadas (aporte > 0 pero < ventana; siguen pendientes). */
   partialCount: number;
-  /** Neto pendiente = totalSeconds − justifiedSeconds (lo que ordena). */
+  /** Segundos de exceso acumulados (suma de sus tareas, post-tope, R2). */
+  excessSeconds: number;
+  /** Exceso justificado (0 hasta Fase 5; el neto ya lo resta, R6.2). */
+  justifiedExcessSeconds: number;
+  /** Neto pendiente = suma de los netos de sus tareas (bache + exceso). */
   netSeconds: number;
   /** Neto pendiente: ventanas NO cubiertas al 100 % (parciales cuentan 1). */
   netCount: number;
@@ -216,9 +259,9 @@ export type BachePersonEntry = {
 export type BacheCelulaGroup = {
   /** Null = miembros cuya owner no tiene célula ("Sin célula"). */
   celula: string | null;
-  /** Raw: suma de TODAS las ventanas (incluidas justificadas). */
+  /** Raw: bache + exceso (R6.1), incluidas las justificadas. */
   totalSeconds: number;
-  /** Raw: cantidad de ventanas (incluidas justificadas). */
+  /** Raw: cantidad de ventanas de BACHE (el exceso no cambia el conteo, R6.3). */
   bacheCount: number;
   /** Segundos en ventanas con justificación activa. */
   justifiedSeconds: number;
@@ -226,7 +269,11 @@ export type BacheCelulaGroup = {
   justifiedCount: number;
   /** Ventanas PARCIALMENTE justificadas (aporte > 0 pero < ventana; siguen pendientes). */
   partialCount: number;
-  /** Neto pendiente = totalSeconds − justifiedSeconds (lo que ordena). */
+  /** Segundos de exceso acumulados (suma de sus personas, post-tope, R2). */
+  excessSeconds: number;
+  /** Exceso justificado (0 hasta Fase 5; el neto ya lo resta, R6.2). */
+  justifiedExcessSeconds: number;
+  /** Neto pendiente = suma de los netos visibles (bache + exceso). */
   netSeconds: number;
   /** Neto pendiente: ventanas NO cubiertas al 100 % (parciales cuentan 1). */
   netCount: number;
@@ -568,11 +615,19 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     }
   }
 
+  type TaskAcc = {
+    taskId: string;
+    taskTitle: string;
+    baches: BacheItem[];
+    switches: BacheSwitch[];
+    /** Exceso por fecha (buckets por período, ya capeados a 1 h, R2). */
+    excessByDate: Map<string, ExcessBucket[]>;
+  };
   type PersonAcc = {
     key: string;
     displayName: string;
     celula: string | null;
-    tasks: Map<string, { taskId: string; taskTitle: string; baches: BacheItem[]; switches: BacheSwitch[] }>;
+    tasks: Map<string, TaskAcc>;
   };
   const persons = new Map<string, PersonAcc>();
 
@@ -586,14 +641,32 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     acc: PersonAcc,
     taskId: string,
     taskTitle: string,
-  ): { taskId: string; taskTitle: string; baches: BacheItem[]; switches: BacheSwitch[] } => {
+  ): TaskAcc => {
     let entry = acc.tasks.get(taskId);
     if (!entry) {
-      entry = { taskId, taskTitle, baches: [], switches: [] };
+      entry = { taskId, taskTitle, baches: [], switches: [], excessByDate: new Map() };
       acc.tasks.set(taskId, entry);
     }
     return entry;
   };
+
+  /**
+   * Fusión de buckets de exceso de la MISMA (fecha, período) cuando dos
+   * members distintos mapean a la misma persona (roster ambiguo): el tope de
+   * 1 h es por (persona, tarea, fecha, período), así que la suma se recorta.
+   */
+  const mergeExcessBuckets = (
+    current: ExcessBucket[] | undefined,
+    incoming: ExcessBucket[],
+  ): ExcessBucket[] =>
+    EXCESS_PERIODS_SEC.map((period) => ({
+      period: period.period,
+      excessSeconds: Math.min(
+        EXCESS_CAP_SEC,
+        (current?.find((bucket) => bucket.period === period.period)?.excessSeconds ?? 0) +
+          (incoming.find((bucket) => bucket.period === period.period)?.excessSeconds ?? 0),
+      ),
+    }));
 
   /**
    * Nombres de las ventanas que cubren [fromSec, toSec]: reutiliza
@@ -625,7 +698,28 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     // de baches). Sin capar por día (la agregación cuenta TODAS las ventanas
     // como el writer de stats; el tope de 5 es solo de servido en la vista de
     // planilla).
-    const details = buildGapDetails(rows, BACHE_MIN_SECONDS, busy, Infinity);
+    //
+    // Extracción con piso 0 (T4.2): el MISMO extractor canónico sirve a los
+    // baches (huecos ≥ 10 min, filtrados abajo) y al exceso (huecos sub-10-min
+    // partidos por pieza) — una sola pasada, una sola matemática de pausas,
+    // reuniones y lote.
+    const details = buildGapDetails(rows, 0, busy, Infinity, 0);
+    // Exceso por (miembro, fecha) de ESTA tarea: piezas < 10 min por encima
+    // del máximo tolerable, acumuladas por período y capeadas a 1 h (R2–R5).
+    // El hueco cubierto por otra iniciativa es un switch, no tiempo muerto.
+    const excessByMemberDate = computeSheetExcessBuckets({
+      gapsByMemberDate: details,
+      busyByMemberDate: busy,
+      maxToleranceSeconds: task.maxGapToleranceSeconds,
+      isCovered: (memberId, date, fromSec, toSec) => {
+        const personKey = personKeyOf(memberId);
+        if (!personKey) return false;
+        const coverEntries = (coverage.get(`${personKey}|${date}`) ?? []).filter(
+          (window) => window.taskId !== task.id,
+        );
+        return coverEntries.length > 0 && coveredByNames(coverEntries, fromSec, toSec).length > 0;
+      },
+    });
     for (const [memberId, byDate] of details) {
       const member = memberById.get(memberId);
       if (!member || !inScope(member.celula)) continue;
@@ -640,11 +734,24 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         };
         persons.set(personKey, acc);
       }
+      // Exceso del (miembro, día) → entrada de la tarea (por persona). Una
+      // persona con SOLO exceso (sin baches) también queda listada: el
+      // sub-10-min es exactamente lo que este modelo vuelve visible (R9.2).
+      const excessOfMember = excessByMemberDate.get(memberId);
+      if (excessOfMember) {
+        const entry = taskEntryOf(acc, task.id, task.title);
+        for (const [date, buckets] of excessOfMember) {
+          entry.excessByDate.set(date, mergeExcessBuckets(entry.excessByDate.get(date), buckets));
+        }
+      }
       for (const [date, gaps] of byDate) {
         const coverEntries = (coverage.get(`${personKey}|${date}`) ?? []).filter(
           (window) => window.taskId !== task.id,
         );
         for (const gap of gaps) {
+          // Hueco sub-10-min: no es bache (su aporte, si lo hay, es exceso).
+          // El conteo de baches NO cambia por el exceso (R6.3).
+          if (gap.seconds < BACHE_MIN_SECONDS) continue;
           const fromSec = secondsOfDay(gap.from);
           const toSec = secondsOfDay(gap.to);
           if (Number.isFinite(fromSec) && Number.isFinite(toSec) && coverEntries.length > 0) {
@@ -782,7 +889,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     const tasks = [...acc.tasks.values()]
       // Una tarea entra si tiene baches O solo-cambios: el caso "no hay bache
       // pero ¿por qué?" (todo cubierto por otra iniciativa) también debe verse.
-      .filter((entry) => entry.baches.length > 0 || entry.switches.length > 0)
+      .filter((entry) => entry.baches.length > 0 || entry.switches.length > 0 || entry.excessByDate.size > 0)
       .map((entry): BacheTaskEntry => {
         const baches = [...entry.baches].sort((a, b) =>
           a.date === b.date ? a.from.localeCompare(b.from) : a.date.localeCompare(b.date),
@@ -790,7 +897,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         const switches = [...entry.switches].sort((a, b) =>
           a.date === b.date ? a.from.localeCompare(b.from) : a.date.localeCompare(b.date),
         );
-        const totalSeconds = baches.reduce((sum, bache) => sum + bache.seconds, 0);
+        const bacheSeconds = baches.reduce((sum, bache) => sum + bache.seconds, 0);
         // Minutes-aware (2026-09-14, igual que el PM clampado): cada ventana
         // descuenta min(wall*60, net de SU ventana) capeado a sus seconds, no la
         // ventana completa por boolean. El diálogo ya era exacto por ventana y
@@ -821,15 +928,36 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         const countedResiduals = baches
           .map((bache) => residualSeconds(bache))
           .filter((seconds) => seconds >= BACHE_MIN_SECONDS);
+        const bacheNetSeconds = countedResiduals.reduce((sum, seconds) => sum + seconds, 0);
+        // Exceso del (persona, tarea): buckets por (fecha, período) ya capeados
+        // a 1 h (R2). Cronológicos por fecha y, dentro del día, mañana → tarde
+        // (orden natural de `EXCESS_PERIODS_SEC`).
+        const excessByPeriod: BacheExcessPeriod[] = [...entry.excessByDate.entries()]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .flatMap(([date, buckets]) =>
+            buckets
+              .filter((bucket) => bucket.excessSeconds > 0)
+              .map((bucket) => ({ date, period: bucket.period, seconds: bucket.excessSeconds })),
+          );
+        const excessSeconds = excessByPeriod.reduce((sum, bucket) => sum + bucket.seconds, 0);
+        // Fase 5 (T5.1) mapea el anclaje de exceso de la 083: hasta entonces no
+        // existen filas `anchor_kind='excess'` y el justificado de exceso es 0.
+        // El neto YA lo resta (R6.2), así que el día que existan baja solo.
+        const justifiedExcessSeconds = 0;
         return {
           taskId: entry.taskId,
           taskTitle: entry.taskTitle,
-          totalSeconds,
+          // Total del día = bache + exceso (R6.1).
+          totalSeconds: bacheSeconds + excessSeconds,
           bacheCount: baches.length,
           justifiedSeconds,
           justifiedCount,
           partialCount,
-          netSeconds: countedResiduals.reduce((sum, seconds) => sum + seconds, 0),
+          excessSeconds,
+          justifiedExcessSeconds,
+          excessByPeriod,
+          // Neto = bache pendiente + exceso pendiente, clamp ≥ 0 (R6.2).
+          netSeconds: bacheNetSeconds + Math.max(0, excessSeconds - justifiedExcessSeconds),
           netCount: countedResiduals.length,
           baches,
           switches,
@@ -846,6 +974,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     const justifiedSeconds = tasks.reduce((sum, task) => sum + task.justifiedSeconds, 0);
     const justifiedCount = tasks.reduce((sum, task) => sum + task.justifiedCount, 0);
     const partialCount = tasks.reduce((sum, task) => sum + task.partialCount, 0);
+    const excessSeconds = tasks.reduce((sum, task) => sum + task.excessSeconds, 0);
+    const justifiedExcessSeconds = tasks.reduce((sum, task) => sum + task.justifiedExcessSeconds, 0);
     // Neto de la persona = SUMA de los netos de sus tareas (no la fórmula):
     // la fórmula sobre los crudos incluiría los residuos por debajo del piso
     // que la lista no muestra, y el encabezado no cuadraría con los días.
@@ -862,6 +992,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       justifiedSeconds,
       justifiedCount,
       partialCount,
+      excessSeconds,
+      justifiedExcessSeconds,
       netSeconds,
       netCount,
       switchCount,
@@ -887,6 +1019,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       justifiedSeconds,
       justifiedCount,
       partialCount,
+      excessSeconds: persons.reduce((sum, person) => sum + person.excessSeconds, 0),
+      justifiedExcessSeconds: persons.reduce((sum, person) => sum + person.justifiedExcessSeconds, 0),
       // Mismo criterio que persona/tarea: la suma de los netos visibles.
       netSeconds: persons.reduce((sum, person) => sum + person.netSeconds, 0),
       netCount: persons.reduce((sum, person) => sum + person.netCount, 0),
@@ -933,6 +1067,8 @@ export function selectPmBachesGroups(
       justifiedSeconds,
       justifiedCount,
       partialCount,
+      excessSeconds: persons.reduce((sum, person) => sum + person.excessSeconds, 0),
+      justifiedExcessSeconds: persons.reduce((sum, person) => sum + person.justifiedExcessSeconds, 0),
       // Mismo criterio que persona/tarea: la suma de los netos visibles.
       netSeconds: persons.reduce((sum, person) => sum + person.netSeconds, 0),
       netCount: persons.reduce((sum, person) => sum + person.netCount, 0),

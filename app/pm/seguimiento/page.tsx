@@ -8,7 +8,8 @@ import {
   SeguimientoFilters,
   SeguimientoRangeReport,
 } from "@/components/feature/seguimiento/seguimiento-view"
-import { InitiativePills, type InitiativePillGroup, type PillEntry } from "@/components/feature/seguimiento/initiative-pills"
+import { InitiativeMultiFilter } from "@/components/feature/seguimiento/initiative-multifilter"
+import type { InitiativePillGroup, PillEntry } from "@/components/feature/seguimiento/initiative-pills"
 import { SupabaseInitiativeRow } from "@/components/feature/seguimiento/supabase-initiative-row"
 import { TaskItem } from "@/components/feature/task-item"
 import { TaskSheetDetail } from "@/components/feature/task-sheet-detail"
@@ -23,8 +24,9 @@ import {
 import { AppleCard } from "@/components/feature/card"
 import { requirePm } from "@/lib/auth-guard"
 import { listUsersByRole } from "@/lib/db/repos/users"
+import { getSeguimientoPrefs } from "@/lib/db/repos/seguimiento-prefs"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { listDeliveriesByRangeAndSchema, listInitiatives } from "@/lib/db/repos/initiatives"
+import { listDeliveriesByRange, listInitiatives } from "@/lib/db/repos/initiatives"
 import { listCelulas } from "@/lib/db/repos/people"
 import { listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks } from "@/lib/services/tasks"
@@ -89,19 +91,23 @@ const BASE_PATH = "/pm/seguimiento"
  * /seguimiento (supervisor), sin acciones de escritura:
  *
  * TOP: rango desde/hasta (sin Actualizar de sync: el sync es solo
- * supervisor) + pills de iniciativas (?schema= siempre concreto) + pills de
- * célula DEPENDIENTES de la iniciativa a través de TODAS las células (scope
- * PM = cada equipo supervisor; default primera célula o ?celula=).
+ * supervisor) + vista rápida de iniciativas (pills favoritas + "+ N más")
+ * con filtrado single-select (?schema= con UN solo valor, siempre concreto)
+ * + pills de célula DEPENDIENTES de la iniciativa a través de TODAS las
+ * células (scope PM = cada equipo supervisor; default primera célula o
+ * ?celula=).
  *
- * La pill seleccionada despliega su detalle INLINE (TaskSheetDetail embebido
+ * La seleccionada despliega su detalle INLINE (TaskSheetDetail embebido
  * readOnly con su rango + Resumen + Por miembro, o SupabaseInitiativeRow
  * bare readOnly) + reporte de rango con nombres + usuarios, switches,
  * timelines y bucket sin vincular SIN formularios (readOnly: sin
  * link/register/refresh/delete/create, sin actions de supervisor).
  *
- * Server-first ?desde=?hasta=?schema=?celula= compat con /seguimiento
- * (?fecha= legacy vale como alias, ?q= eliminado), sin nuevas deps ni
- * cambios de dominio.
+ * URL explícita manda (no pisa prefs, vale fuera de favoritos con pill extra
+ * seleccionada); sin ?schema= se selecciona la primera visible con redirect
+ * a su ?schema= único. Server-first ?desde=?hasta=?schema=?celula= compat
+ * con /seguimiento (?fecha= legacy vale como alias, ?q= eliminado), sin
+ * nuevas deps ni cambios de dominio.
  */
 export default async function PmSeguimientoPage({ searchParams }: Props) {
   const userId = await requirePm()
@@ -145,7 +151,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
   )
 
   // Hrefs de pill: GET server-first que preserva rango/célula y fija
-  // ?schema= (siempre concreto, nunca null — sin "Todas").
+  // ?schema= (siempre concreto y único, nunca null — sin "Todas").
   function pillHref(filterValue: string): string {
     const detailParams = new URLSearchParams({ desde, hasta })
     detailParams.set("schema", filterValue)
@@ -200,9 +206,13 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
     })
   }
 
-  // ?schema=<id|nombre> siempre concreto (compat: "todas" legacy,
-  // ausente o desconocido → redirect a la primera pill, nunca Todas).
-  const schemaParam = (params.schema ?? "").trim()
+  // Vista rápida + single-select (2026-09-23, paridad con /seguimiento):
+  // ?schema= con UN solo valor (las comas NO se parten); URL explícita manda
+  // sin pisar prefs (vale fuera de favoritos con pill extra seleccionada);
+  // sin ?schema= se selecciona la primera visible con redirect; claves stale
+  // se dropean en silencio.
+  const rawSchema = Array.isArray(params.schema) ? (params.schema[0] ?? "") : (params.schema ?? "")
+  const schemaParam = rawSchema.trim()
   const bySchemaId = new Map<string, UnifiedEntry>()
   const byTaskId = new Map<string, UnifiedEntry>()
   for (const entry of byName.values()) {
@@ -212,18 +222,28 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
       if (entry.schemaId) bySchemaId.set(entry.schemaId, entry)
     }
   }
-  const selected: UnifiedEntry | undefined =
-    bySchemaId.get(schemaParam) ??
-    byTaskId.get(schemaParam) ??
-    [...byName.values()].find((entry) => normalizeInitiativeName(entry.name) === normalizeInitiativeName(schemaParam))
+
+  function resolveFilterValue(value: string): UnifiedEntry | undefined {
+    return (
+      bySchemaId.get(value) ??
+      byTaskId.get(value) ??
+      [...byName.values()].find(
+        (entry) => normalizeInitiativeName(entry.name) === normalizeInitiativeName(value),
+      )
+    )
+  }
 
   const visible = [...byName.values()].sort((a, b) => b.sortMs - a.sortMs || a.name.localeCompare(b.name, "es"))
 
-  const pillEntries: PillEntry[] = visible.map((entry) => ({
-    key: entry.key,
-    name: entry.name,
-    href: pillHref(entry.kind === "supabase" ? entry.schemaId : (entry.schemaId ?? entry.task.id)),
-  }))
+  const pillEntries: PillEntry[] = visible.map((entry) => {
+    const filterValue = entry.kind === "supabase" ? entry.schemaId : (entry.schemaId ?? entry.task.id)
+    return {
+      key: entry.key,
+      name: entry.name,
+      href: pillHref(filterValue),
+      filterValue,
+    }
+  })
   // Agrupadas por fuente, ALFABÉTICAS dentro de cada columna (spec 2026-09):
   // "Planillas" (Sheets) y "Plataforma" (Supabase) en dos columnas.
   const pillGroups: InitiativePillGroup[] = [
@@ -243,72 +263,118 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
 
   const showEmpty = visible.length === 0
 
-  if (!showEmpty && !selected) {
-    const first = visible[0]
-    const firstFilter =
-      first.kind === "supabase" ? first.schemaId : (first.schemaId ?? first.task.id)
-    redirect(pillHref(firstFilter))
+  function filterValueOf(entry: UnifiedEntry): string {
+    return entry.kind === "supabase" ? entry.schemaId : (entry.schemaId ?? entry.task.id)
   }
 
-  const active = showEmpty ? undefined : (selected as UnifiedEntry)
+  // Vista rápida (favoritos en orden del usuario): prefs si existen, si no
+  // TODO el catálogo. Stale se dropea; si todo quedó stale, primera del catálogo.
+  let visibleEntries: UnifiedEntry[] = []
+  if (!showEmpty) {
+    const stored = await getSeguimientoPrefs(userId)
+    if (stored.length > 0) {
+      const seen = new Set<string>()
+      for (const value of stored) {
+        const entry = resolveFilterValue(value)
+        if (!entry || seen.has(entry.key)) continue
+        seen.add(entry.key)
+        visibleEntries.push(entry)
+      }
+    }
+    if (visibleEntries.length === 0) visibleEntries = [...visible]
+  }
+  const visibleKeys = visibleEntries.map((entry) => entry.key)
+
+  // Selección single: explícita si resuelve (aunque salga de los favoritos),
+  // si no primera visible. Stale explícito y ausencia → redirect a la primera
+  // visible (redirect-to-first sobre favoritos).
+  let selected: UnifiedEntry | undefined
+  if (!showEmpty) {
+    if (schemaParam) {
+      selected = resolveFilterValue(schemaParam)
+      if (!selected) redirect(pillHref(filterValueOf(visibleEntries[0] as UnifiedEntry)))
+    } else {
+      redirect(pillHref(filterValueOf(visibleEntries[0] as UnifiedEntry)))
+    }
+  }
+  const active = selected as UnifiedEntry | undefined
+
+  const selectedKey = active?.key ?? null
+  const activeFallbackFilter = active ? filterValueOf(active) : ""
+  // reportSchema SIEMPRE concreto (nunca null): Sheets puras usan su task.id
+  // como scope (scoped vacío); mergeadas y Supabase, su schema_id.
   const reportSchema: string = active
     ? (active.schemaId ?? (active.kind === "sheets" ? active.task.id : ""))
     : ""
-  const selectedKey = active?.key ?? null
 
-  // Shipping (título "Shipping"): vista unificada sin células — se ignora
-  // ?celula= (sin redirigir, solo no se aplica) y no se renderizan las pills
-  // de célula. El detalle ya es roster global (path existente:
-  // getTaskSheetView(viewer, id, null, {unscoped:true})).
+  // Shipping: vista unificada sin células (paridad con /seguimiento).
   const isShipping = active !== undefined && active.kind === "sheets" && isShippingTask(active.task)
   const effectiveCelula = isShipping ? null : celula
   // Igual que /seguimiento: el reporte Supabase de una Sheets pura CON
-  // detalle es vacío por diseño y solo pintaría la card "Sin movimiento"
-  // debajo de datos reales.
+  // planilla es vacío por diseño y solo pintaría "Sin movimiento".
+  const sheetsPure = active?.kind === "sheets" && !active.schemaId ? true : false
   const hideSupabaseReport =
     active?.kind === "sheets" && !active.schemaId && Boolean(active.task.sheetUrl) ? true : false
 
-  // PM solo lee células: sin célula (roster vacío) no hay reporte.
-  const range =
-    showEmpty || !active || !celula
-      ? null
-      : await getCelulaRangeReport(celula, desde, hasta, reportSchema)
+  // Scoped con UNA query de rango + filtro en memoria (antes: 2 queries del
+  // mismo scope — scoped + reporte interno). Matches una vez para
+  // dependientes + preload del reporte.
+  const hasSupabaseScope = Boolean(active?.schemaId)
+  const rangeDeliveries =
+    showEmpty || !active || !hasSupabaseScope
+      ? []
+      : await listDeliveriesByRange(desde, hasta)
+  const scopedDeliveries = active?.schemaId
+    ? rangeDeliveries.filter((d) => d.schema_id === active.schemaId)
+    : []
+  const hasMovementScoped = scopedDeliveries.length > 0
+  const scopedMatches =
+    scopedDeliveries.length === 0
+      ? new Map()
+      : await preloadRpcMatches(
+          scopedDeliveries.map((d) => ({ rpcUsername: d.rpc_username, rpcFullName: d.rpc_full_name })),
+        )
 
-  // Stats scoped SOLO de la seleccionada (para la fila Supabase + hasMovement).
-  let detailTareas = 0
-  let detailUltimaIso: string | null = null
-  let hasMovementScoped = false
-  let scopedDeliveries: Awaited<ReturnType<typeof listDeliveriesByRangeAndSchema>> = []
-  if (active?.schemaId) {
-    scopedDeliveries = await listDeliveriesByRangeAndSchema(desde, hasta, active.schemaId)
-    const uniq = dedupeDeliveries(scopedDeliveries)
-    detailTareas = uniq.length
-    detailUltimaIso = null
+  // PM solo lee células: sin célula (roster vacío) no hay reporte. Con el
+  // scope ya cargado se pasa como preload (cero re-fetch).
+  const range =
+    showEmpty || !active || !celula || hideSupabaseReport
+      ? null
+      : await getCelulaRangeReport(celula, desde, hasta, reportSchema, {
+          roster: globalMembers,
+          deliveries: scopedDeliveries,
+          matches: scopedMatches,
+          rangeDeliveries,
+        })
+
+  // Stats por iniciativa para las filas Supabase (en memoria, sin queries).
+  function scopedStatsOf(schemaId: string): { tareas: number; ultimaIso: string | null } {
+    const mine = scopedDeliveries.filter((d) => d.schema_id === schemaId)
+    const uniq = dedupeDeliveries(mine)
+    let ultima: string | null = null
     for (const row of uniq) {
-      if (!detailUltimaIso || row.submitted_at > detailUltimaIso) detailUltimaIso = row.submitted_at
+      if (!ultima || row.submitted_at > ultima) ultima = row.submitted_at
     }
-    hasMovementScoped = scopedDeliveries.length > 0
+    return { tareas: uniq.length, ultimaIso: ultima }
   }
+  const activeSupabaseStats =
+    active?.kind === "supabase" ? scopedStatsOf(active.schemaId) : null
 
   function celulaHref(c: string): string {
     const detailParams = new URLSearchParams({ desde, hasta })
     if (schemaParam) detailParams.set("schema", schemaParam)
-    else if (active) {
-      const fallbackFilter =
-        active.kind === "supabase" ? active.schemaId : (active.schemaId ?? active.task.id)
-      detailParams.set("schema", fallbackFilter)
-    }
+    else if (activeFallbackFilter) detailParams.set("schema", activeFallbackFilter)
     detailParams.set("celula", c)
     return `${BASE_PATH}?${detailParams.toString()}`
   }
 
-  // Células DEPENDIENTES de la iniciativa a través de TODAS las células (sin
-  // propia primero: la PM no tiene célula): con movimiento primero, resto
-  // después; sin movimiento, todas.
+  // Células DEPENDIENTES de la iniciativa a través de TODAS las células
+  // (sin propia primero: la PM no tiene célula): con movimiento primero,
+  // resto después; sin movimiento, todas.
   let dependentCelulas: string[] = []
-  if (active) {
-    if (active.kind === "sheets" && !active.schemaId) {
-      const linked = sheetLinks.get(active.task.id) ?? []
+  if (!showEmpty && active) {
+    if (sheetsPure) {
+      const linked = active.kind === "sheets" ? (sheetLinks.get(active.task.id) ?? []) : []
       const withMovement = new Set<string>()
       for (const link of linked) {
         const owner = globalMembers.find((m) => m.id === link.memberId)
@@ -319,11 +385,8 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
       dependentCelulas = [...ordered, ...rest]
       if (dependentCelulas.length === 0) dependentCelulas = celulas
     } else {
-      const matches = await preloadRpcMatches(
-        scopedDeliveries.map((d) => ({ rpcUsername: d.rpc_username, rpcFullName: d.rpc_full_name })),
-      )
       const matchedPersonIds = new Set<string>()
-      for (const match of matches.values()) {
+      for (const match of scopedMatches.values()) {
         if (match.status === "matched") matchedPersonIds.add(match.personId)
       }
       const withMovement = new Set<string>()
@@ -339,37 +402,38 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
     }
   }
 
-  // Detalle Sheets INLINE single-view embebido readOnly (mismas fechas +
-  // Resumen + Por miembro que /seguimiento; objetivos ocultos en embebido así
-  // que la PM no consulta goals: mismas props, cero queries extra). Misma
-  // regla que /seguimiento: rango chico scoped a desde/hasta, rango grande =
-  // path unscoped (si fuera siempre unscoped ignoraría el filtro general de
-  // arriba; globalRoster es no-op para PM pero mantiene la paridad).
+  // Detalle Sheets INLINE de la planilla seleccionada, embebido readOnly
+  // (mismas fechas + Resumen + Por miembro que /seguimiento; objetivos
+  // ocultos en embebido así que la PM no consulta goals). Misma regla que
+  // /seguimiento: rango chico scoped a desde/hasta, rango grande = unscoped.
+  const activeSheetTask =
+    active?.kind === "sheets" && active.task.sheetUrl ? active.task : null
+  const viewer = { id: userId, role: "pm" as const }
   let sheetDetail: Awaited<ReturnType<typeof getTaskSheetView>> | null = null
-  if (active?.kind === "sheets" && active.task.sheetUrl) {
-    const viewer = { id: userId, role: "pm" as const }
+  if (activeSheetTask) {
     sheetDetail =
       scopedSheetRangeDates(desde, hasta) !== null
-        ? await getTaskSheetView(viewer, active.task.id, null, {
+        ? await getTaskSheetView(viewer, activeSheetTask.id, null, {
             desde,
             hasta,
-            ...(isShipping ? { globalRoster: true } : {}),
+            ...(isShippingTask(activeSheetTask) ? { globalRoster: true } : {}),
           })
-        : await getTaskSheetView(viewer, active.task.id, null, { unscoped: true })
+        : await getTaskSheetView(viewer, activeSheetTask.id, null, { unscoped: true })
   }
 
   return (
     <div className="mx-auto w-full max-w-7xl space-y-6">
       <PageHeader eyebrow="Seguimiento" title="Iniciativas" />
 
-      {/* TOP (parent): rango (sin sync: solo supervisor), pills de
-          iniciativas (solo nombres) y células dependientes. */}
+      {/* TOP (parent): rango (sin sync: solo supervisor), vista rápida de
+          iniciativas (pills favoritas + "+ N más", ?schema= single) y
+          células dependientes. */}
       <AppleCard>
         <div className="space-y-4">
           <SeguimientoFilters
             desde={desde}
             hasta={hasta}
-            schema={reportSchema}
+            schema={activeFallbackFilter}
             celula={celula}
             basePath={BASE_PATH}
             readOnly
@@ -389,18 +453,20 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
               </EmptyContent>
             </Empty>
           ) : (
-            <>
-              <InitiativePills groups={pillGroups} selectedKey={selectedKey} />
-            </>
+            <InitiativeMultiFilter
+              groups={pillGroups}
+              visibleKeys={visibleKeys}
+              selectedKey={selectedKey}
+            />
           )}
         </div>
       </AppleCard>
 
-      {/* Zona dinámica: la pill seleccionada despliega su detalle INLINE
-          (solo lectura, sin badge de fuente extra — igual que /seguimiento).
-          Las células dependientes viven ACÁ — un nivel de jerarquía debajo
-          de las pills (spec 2026-09). */}
-      {active && !showEmpty ? (
+      {/* Zona dinámica: la seleccionada despliega su detalle INLINE (solo
+          lectura, sin badge de fuente extra — igual que /seguimiento). Las
+          células dependientes viven ACÁ — un nivel de jerarquía debajo del
+          filtro (spec 2026-09). */}
+      {!showEmpty && active ? (
         <div className="space-y-4">
           {/* Shipping: sin pills de célula (vista unificada) */}
           {!isShipping && dependentCelulas.length > 0 ? (
@@ -431,7 +497,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
             </div>
           ) : null}
           {active.kind === "sheets" ? (
-            <>
+            <div key={active.key} className="space-y-4">
               {!sheetDetail ? (
                 <TaskItem bare readOnly task={active.task} members={allMemberOptions} />
               ) : null}
@@ -455,20 +521,21 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
                   subtitle={`Seguimiento ${desde === hasta ? `del ${desde}` : `${desde} → ${hasta}`} · ${effectiveCelula ?? "sin célula"}`}
                 />
               ) : null}
-            </>
-          ) : (
+            </div>
+          ) : activeSupabaseStats ? (
             <SupabaseInitiativeRow
+              key={active.key}
               bare
               readOnly
               schemaId={active.schemaId}
               name={active.name}
               href={active.href}
-              tareasHoy={detailTareas}
+              tareasHoy={activeSupabaseStats.tareas}
               periodoLabel={desde === hasta ? "hoy" : "en el rango"}
-              ultimaIso={detailUltimaIso}
+              ultimaIso={activeSupabaseStats.ultimaIso}
               context={active.context}
             />
-          )}
+          ) : null}
         </div>
       ) : null}
 

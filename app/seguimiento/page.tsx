@@ -8,7 +8,8 @@ import {
   SeguimientoFilters,
   SeguimientoRangeReport,
 } from "@/components/feature/seguimiento/seguimiento-view"
-import { InitiativePills, type InitiativePillGroup, type PillEntry } from "@/components/feature/seguimiento/initiative-pills"
+import { type InitiativePillGroup, type PillEntry } from "@/components/feature/seguimiento/initiative-pills"
+import { InitiativeMultiFilter } from "@/components/feature/seguimiento/initiative-multifilter"
 import { CelulaTabs } from "@/components/feature/seguimiento/celula-tabs"
 import { InitiativeActions } from "@/components/feature/seguimiento/initiative-actions"
 import {
@@ -31,6 +32,7 @@ import { AppleCard, AppleCardTitle } from "@/components/feature/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { requireAuth } from "@/lib/auth-guard"
 import { getUserById, listUsersByRole } from "@/lib/db/repos/users"
+import { getSeguimientoPrefs } from "@/lib/db/repos/seguimiento-prefs"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { listDeliveriesByRange, listInitiatives } from "@/lib/db/repos/initiatives"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
@@ -176,6 +178,9 @@ function createScopedDataPromise(
 ): Promise<SeguimientoScopedData> {
   if (!active || showEmpty) return Promise.resolve(EMPTY_SCOPED_DATA)
   return (async (): Promise<SeguimientoScopedData> => {
+    // UNA query de rango + filtro en memoria a la iniciativa seleccionada
+    // (mismo costo que siempre: el reporte y las células dependientes
+    // reutilizan estas promesas, sin re-fetch).
     const rangeDeliveries = await listDeliveriesByRange(desde, hasta)
     const scopedDeliveries = active.schemaId ? rangeDeliveries.filter((d) => d.schema_id === active.schemaId) : []
     const uniq = dedupeDeliveries(scopedDeliveries)
@@ -219,6 +224,7 @@ async function ReportSection({
   celula: string | null
   desde: string
   hasta: string
+  /** schema_id de la iniciativa seleccionada (scope Supabase del reporte). */
   reportSchema: string
   userId: string
   ownCelula: string | null
@@ -356,6 +362,7 @@ async function DependentCelulasSection({
   globalMembers: Awaited<ReturnType<typeof listMembersGlobalWithPerson>>
   /** true = Sheets pura (movimiento = miembros vinculados a la planilla). */
   sheetsPure: boolean
+  /** Links de planilla (solo de la Sheets seleccionada). */
   sheetLinks: Promise<SheetLinks>
   scopedData: Promise<SeguimientoScopedData>
   desde: string
@@ -365,6 +372,7 @@ async function DependentCelulasSection({
 }) {
   let dependentCelulas: string[] = []
   if (sheetsPure) {
+    // Vinculados de la planilla seleccionada.
     const linked = await sheetLinks
     const withMovement = new Set<string>()
     for (const link of linked) {
@@ -451,9 +459,9 @@ async function ActiveSheetChrome({
 }
 
 /**
- * Fila Supabase en streaming: stats scoped SOLO de la seleccionada
- * (tareas/última/hasMovement) desde scopedData (promesa del parent, SIN
- * await arriba). Pills/filtros no esperan este fetch.
+ * Fila Supabase en streaming: stats scoped de ESTA iniciativa (tareas/última)
+ * derivadas en memoria de la unión ya cargada (sin fetch extra).
+ * Pills/filtros no esperan este fetch.
  */
 async function SupabaseRowSection({
   schemaId,
@@ -473,15 +481,21 @@ async function SupabaseRowSection({
   scopedData: Promise<SeguimientoScopedData>
 }) {
   const scoped = await scopedData
+  const mine = scoped.scopedDeliveries.filter((d) => d.schema_id === schemaId)
+  const uniq = dedupeDeliveries(mine)
+  let ultimaIso: string | null = null
+  for (const row of uniq) {
+    if (!ultimaIso || row.submitted_at > ultimaIso) ultimaIso = row.submitted_at
+  }
   return (
     <SupabaseInitiativeRow
       bare
       schemaId={schemaId}
       name={name}
       href={href}
-      tareasHoy={scoped.detailTareas}
+      tareasHoy={uniq.length}
       periodoLabel={desde === hasta ? "hoy" : "en el rango"}
-      ultimaIso={scoped.detailUltimaIso}
+      ultimaIso={ultimaIso}
       context={context}
     />
   )
@@ -491,24 +505,27 @@ async function SupabaseRowSection({
  * /seguimiento (supervisor) — vista ÚNICA de Iniciativas, parent =
  * Iniciativas:
  *
- * TOP: rango desde/hasta + pills (cada nombre, solo nombres, sin "Todas")
- * vía ?schema=<id|nombre> siempre concreto. Un click = server render que
- * despliega TODO el rango de esa iniciativa: KPIs agregados, reporte por
+ * TOP: rango desde/hasta + vista rápida de iniciativas (pills favoritas +
+ * "+ N más" con buscador) y filtrado single-select vía ?schema=<id|nombre>
+ * (UN solo valor, como siempre). Un click en una pill = server render que
+ * despliega TODO el rango de ESA iniciativa: KPIs agregados, reporte por
  * día, timelines y member dialog filtrados (reportSchema = schema_id
- * concreto, nunca null), MÁS las pills de célula DEPENDIENTES de la
- * iniciativa (debajo de las pills: propia primero + células con movimiento
- * en esa iniciativa en el rango). Sin segundo click, sin badge intermedio,
- * sin config separada. Sin ?schema= (ausente, "todas" legacy o desconocido)
- * → redirect (replace) a la primera pill preservando rango/célula: cero
- * dead-ends y CERO fetch de reporte/KPIs/timelines en ese camino.
+ * concreto), MÁS las pills de célula DEPENDIENTES de la iniciativa (debajo
+ * del filtro: propia primero + células con movimiento en el rango). Sin
+ * segundo click, sin badge intermedio, sin config separada. El popover "+ N
+ * más" administra QUÉ pills se ven (favoritos per-user en
+ * seguimiento_prefs); NUNCA concatena iniciativas en la vista. URL explícita
+ * manda (no pisa prefs, vale aunque salga de los favoritos); sin ?schema= se
+ * selecciona la primera visible con redirect: cero dead-ends y CERO fetch de
+ * reporte/KPIs/timelines en ese camino.
  *
- * La pill de Sheets despliega su detalle INLINE (misma getTaskSheetView que
- * /tasks/[id], en modo embebido hideOwnFilters: título compacto + Resumen
- * de tiempo + Por miembro del rango ?desde=/¿hasta= y la ?celula= del padre,
- * sin filtros propios) en vez de linkear afuera — UN solo header, sin TaskItem
- * duplicando el nombre (las tareas sin planilla conservan su TaskItem bare
- * con acciones); la de Supabase, su fila (register/delete) con el reporte
- * ya filtrado debajo.
+ * La Sheets seleccionada despliega su detalle INLINE (misma
+ * getTaskSheetView que /tasks/[id], en modo embebido hideOwnFilters: título
+ * compacto + Resumen de tiempo + Por miembro del rango ?desde=/¿hasta= y la
+ * ?celula= del padre, sin filtros propios) en vez de linkear afuera — UN
+ * solo header por bloque, sin TaskItem duplicando el M6 (las tareas sin
+ * planilla conservan su TaskItem bare con acciones); cada Supabase, su fila
+ * (register/delete) con el reporte ya filtrado debajo.
  * Una sola zona dinámica, misma vista.
  *
  * BOTTOM (último): formas de creación/config — "Nueva tarea" + registro
@@ -518,11 +535,13 @@ async function SupabaseRowSection({
  *
  * searchParams ?desde=YYYY-MM-DD&hasta=YYYY-MM-DD&schema=<id|nombre>&
  * celula=<nombre>: fechas inválidas → hoy (rango de un día); ?fecha= legacy
- * vale como alias (desde=hasta=fecha); schema ausente/"todas"/desconocido →
- * redirect a la primera pill; celula desconocida → la propia (default).
+ * vale como alias (desde=hasta=fecha); schema ausente → primera visible
+ * (redirect); valor desconocido (stale) → redirect a la primera visible;
+ * selección fuera de favoritos → se muestra igual + pill extra seleccionada
+ * (sin persistir); celula desconocida → la propia (default).
  * Default = `user.celula`; sin célula propia → primera de la lista o null.
- * La propia va primera en las pills aunque quede vacía. ?fecha=?celula=
- * compat kept (?q= eliminado: ya no hay búsqueda).
+ * La propia va primera en las dependientes aunque quede vacía.
+ * ?fecha=?celula= compat kept (?q= eliminado: ya no hay búsqueda).
  */
 export default async function SeguimientoPage({ searchParams }: Props) {
   const userId = await requireAuth()
@@ -568,14 +587,14 @@ export default async function SeguimientoPage({ searchParams }: Props) {
     globalMembers.map((member) => [member.id, { id: member.id, name: member.displayName ?? member.name }]),
   )
 
-  // Links + elapsed de planilla: SOLO de la iniciativa activa (ver fetch
-  // después de resolver `active`). Antes se traían de TODAS las planillas
-  // en cada request (N × 2 queries) aunque la vista single-view solo los
-  // consume para la pill seleccionada — ese era parte del congelamiento al
+  // Links + elapsed de planilla: SOLO de las planillas seleccionadas (ver
+  // fetch después de resolver la unión). Antes se traían de TODAS las
+  // planillas en cada request (N × 2 queries) aunque la vista solo los
+  // consume para lo seleccionado — ese era parte del congelamiento al
   // cambiar de célula/pill.
 
   // Hrefs de pill: GET server-first que preserva rango/célula y fija
-  // ?schema= (siempre concreto, nunca null — sin "Todas").
+  // ?schema= (siempre concreto y único, nunca null — sin "Todas").
   function pillHref(filterValue: string): string {
     const detailParams = new URLSearchParams({ desde, hasta })
     detailParams.set("schema", filterValue)
@@ -633,9 +652,22 @@ export default async function SeguimientoPage({ searchParams }: Props) {
     })
   }
 
-  // ?schema=<id|nombre> siempre concreto (compat: "todas" legacy,
-  // ausente o desconocido → redirect a la primera pill, nunca Todas).
-  const schemaParam = (params.schema ?? "").trim()
+  // Vista rápida + single-select (2026-09-23): ?schema= con UN solo valor
+  // (schema_id, task id o nombre por compat legacy — las comas NO se parten:
+  // "a,b" es un token opaco que no resuelve y cae al default).
+  // - URL explícita manda: filtra el reporte y NO toca las prefs (un
+  //   deep-link compartido no pisa lo guardado; solo el popover "+ N más"
+  //   guarda la vista rápida, con debounce en el cliente). Vale aunque la
+  //   iniciativa no esté en los favoritos: se muestra igual + pill extra
+  //   seleccionada (sin persistir).
+  // - Las prefs guardan el conjunto VISIBLE (favoritos en orden del usuario),
+  //   nunca la selección: sin prefs, la vista rápida = TODO el catálogo
+  //   (compat hacia atrás hasta que el usuario la cure).
+  // - Claves que ya no existen se dropean en silencio (nunca rompen la vista).
+  // - Sin ?schema= válido al renderizar → redirect a la primera visible
+  //   (nunca vista "Todas", URL siempre compartible).
+  const rawSchema = Array.isArray(params.schema) ? (params.schema[0] ?? "") : (params.schema ?? "")
+  const schemaParam = rawSchema.trim()
   const bySchemaId = new Map<string, UnifiedEntry>()
   const byTaskId = new Map<string, UnifiedEntry>()
   for (const entry of byName.values()) {
@@ -645,22 +677,33 @@ export default async function SeguimientoPage({ searchParams }: Props) {
       if (entry.schemaId) bySchemaId.set(entry.schemaId, entry)
     }
   }
-  const selected: UnifiedEntry | undefined =
-    bySchemaId.get(schemaParam) ??
-    byTaskId.get(schemaParam) ??
-    [...byName.values()].find((entry) => normalizeInitiativeName(entry.name) === normalizeInitiativeName(schemaParam))
 
-  // Las pills muestran TODO: la selección ?schema= filtra el reporte +
-  // detalle, nunca la lista de pills. Se calculan ANTES del reporte para
-  // poder redirigir sin fetch global.
+  function resolveFilterValue(value: string): UnifiedEntry | undefined {
+    return (
+      bySchemaId.get(value) ??
+      byTaskId.get(value) ??
+      [...byName.values()].find(
+        (entry) => normalizeInitiativeName(entry.name) === normalizeInitiativeName(value),
+      )
+    )
+  }
+
+  // Catálogo completo (para resolver prefs y fallback): la selección
+  // ?schema= filtra el reporte + detalle, nunca esta lista. Se calcula ANTES
+  // del reporte para poder redirigir sin fetch global.
   const visible = [...byName.values()].sort((a, b) => b.sortMs - a.sortMs || a.name.localeCompare(b.name, "es"))
 
-  // Pills serializables: SOLO nombre + href (sin chips, sin metas, sin Todas).
-  const pillEntries: PillEntry[] = visible.map((entry) => ({
-    key: entry.key,
-    name: entry.name,
-    href: pillHref(entry.kind === "supabase" ? entry.schemaId : (entry.schemaId ?? entry.task.id)),
-  }))
+  // Pills serializables: nombre + href single (deep-link/progresivo) +
+  // filterValue (?schema= de ESTA pill) para persistir la vista rápida.
+  const pillEntries: PillEntry[] = visible.map((entry) => {
+    const filterValue = entry.kind === "supabase" ? entry.schemaId : (entry.schemaId ?? entry.task.id)
+    return {
+      key: entry.key,
+      name: entry.name,
+      href: pillHref(filterValue),
+      filterValue,
+    }
+  })
   // Agrupadas por fuente, ALFABÉTICAS dentro de cada columna (spec 2026-09):
   // "Planillas" (Sheets) y "Plataforma" (Supabase) en dos columnas.
   const pillGroups: InitiativePillGroup[] = [
@@ -682,67 +725,90 @@ export default async function SeguimientoPage({ searchParams }: Props) {
   // reporte/KPIs/timelines en ese camino.
   const showEmpty = visible.length === 0
 
-  // Sin ?schema= válido → redirect (replace) a la primera pill preservando
-  // rango/célula. Cero dead-ends y CERO fetch de reporte en el camino sin
-  // selección (el redirect lanza antes de cualquier query scoped).
-  if (!showEmpty && !selected) {
-    const first = visible[0]
-    const firstFilter =
-      first.kind === "supabase" ? first.schemaId : (first.schemaId ?? first.task.id)
-    redirect(pillHref(firstFilter))
+  function filterValueOf(entry: UnifiedEntry): string {
+    return entry.kind === "supabase" ? entry.schemaId : (entry.schemaId ?? entry.task.id)
   }
+
+  // Vista rápida (favoritos en orden del usuario): prefs si existen, si no
+  // TODO el catálogo (compat hacia atrás hasta que el usuario la cure).
+  // Stale se dropea; si todo quedó stale, primera del catálogo.
+  let visibleEntries: UnifiedEntry[] = []
+  if (!showEmpty) {
+    const stored = await getSeguimientoPrefs(userId)
+    if (stored.length > 0) {
+      const seen = new Set<string>()
+      for (const value of stored) {
+        const entry = resolveFilterValue(value)
+        if (!entry || seen.has(entry.key)) continue
+        seen.add(entry.key)
+        visibleEntries.push(entry)
+      }
+    }
+    if (visibleEntries.length === 0) visibleEntries = [...visible]
+  }
+  const visibleKeys = visibleEntries.map((entry) => entry.key)
+
+  // Selección single: explícita si resuelve (aunque salga de los favoritos),
+  // si no primera visible. Stale explícito → redirect a la primera visible;
+  // sin ?schema= → redirect a la primera visible (redirect-to-first de
+  // siempre, ahora sobre favoritos).
+  let selected: UnifiedEntry | undefined
+  if (!showEmpty) {
+    if (schemaParam) {
+      selected = resolveFilterValue(schemaParam)
+      if (!selected) redirect(pillHref(filterValueOf(visibleEntries[0] as UnifiedEntry)))
+    } else {
+      redirect(pillHref(filterValueOf(visibleEntries[0] as UnifiedEntry)))
+    }
+  }
+  const active = selected as UnifiedEntry | undefined
 
   // reportSchema SIEMPRE concreto (nunca null): las Sheets puras usan su
   // task.id como scope (scoped vacío, sin fetch global); las mergeadas y
   // Supabase usan su schema_id. En empty no hay reporte ("").
-  const active = showEmpty ? undefined : (selected as UnifiedEntry)
   const reportSchema: string = active
     ? (active.schemaId ?? (active.kind === "sheets" ? active.task.id : ""))
     : ""
   const selectedKey = active?.key ?? null
+  const activeFallbackFilter = active ? filterValueOf(active) : ""
 
   // Shipping (título "Shipping"): vista unificada sin células — se ignora
   // ?celula= (sin redirigir, solo no se aplica) y no se renderizan
-  // DependentCelulasSection/CelulaTabs/filtro de célula. El detalle y el
-  // reporte van con celula=null: roster propio unificado (el path
-  // getSupervisorRangeReport con celula=null ya hace eso) y
-  // getTaskSheetView(viewer, id, null, {unscoped:true} | {desde,hasta}).
+  // DependentCelulasSection/CelulaTabs/filtro de célula.
   const isShipping = active !== undefined && active.kind === "sheets" && isShippingTask(active.task)
   const effectiveCelula = isShipping ? null : celula
 
-  // Links + elapsed + scoped de la ÚNICA planilla/iniciativa que la vista
-  // consume: se crean como PROMESAS sin await (el fetch arranca ya, pero el
-  // parent NO bloquea el primer paint). Los hijos en <Suspense>
-  // (DependentCelulasSection, ActiveSheetChrome, SupabaseRowSection,
-  // ReportSection) los resuelven: pills/filtros pintan primero. En pill
-  // Supabase o empty las promesas resuelven vacío (cero fetch extra).
+  // Links + scoped de la ÚNICA iniciativa que la vista consume: se crean como
+  // PROMESAS sin await (el fetch arranca ya, pero el parent NO bloquea el
+  // primer paint). Los hijos en <Suspense> los resuelven: pills/filtros
+  // pintan primero. En pill Supabase o empty las promesas resuelven vacío
+  // (cero fetch extra).
   const activeTaskId = active?.kind === "sheets" ? active.task.id : null
   const sheetLinksPromise: Promise<SheetLinks> = activeTaskId
     ? listTaskSheetMembers(activeTaskId)
     : Promise.resolve([])
   const scopedDataPromise = createScopedDataPromise(active, showEmpty, desde, hasta)
 
-  // Href de célula puro y testeable (preserva ?schema= crudo + rango):
-  // lo comparten el server (DependentCelulasSection) y los tests.
-  const activeFallbackFilter = active
-    ? active.kind === "supabase"
-      ? active.schemaId
-      : (active.schemaId ?? active.task.id)
-    : ""
+  // Hrefs de célula puros y testeables (preservan el ?schema= crudo +
+  // rango): los comparten el server (DependentCelulasSection) y los tests.
+  // buildSeguimientoCelulaHref no cambia de firma: el ?schema= único viaja
+  // como siempre.
+  // Solo-Sheets pura (sin scope Supabase): dependientes por links de planilla.
+  // Con scope Supabase, por movimiento scoped de la iniciativa.
   const sheetsPure = active?.kind === "sheets" && !active.schemaId ? true : false
-  // El reporte Supabase de una Sheets pura CON detalle es vacío por diseño
+  // El reporte Supabase de una Sheets pura CON planilla es vacío por diseño
   // (scoped vacío) y solo pintaría la card "Sin movimiento" debajo de datos
-  // reales: se saltea la sección entera. Plataforma y sheets sin hoja
-  // quedan intactas.
+  // reales: se saltea la sección entera.
   const hideSupabaseReport =
     active?.kind === "sheets" && !active.schemaId && Boolean(active.task.sheetUrl) ? true : false
 
-  // Detalle Sheets INLINE single-view (misma fuente que /tasks/[id]: vista
-  // completa + goals) dentro de <SheetDetailSection> (Suspense): el
-  // TaskSheetDetail va en modo embebido (hideOwnFilters) y consume el rango
-  // ?desde=/¿hasta= y ?celula= del padre. Su título compacto es el ÚNICO
-  // header (sin TaskItem bare duplicando el M6); las tareas sin planilla
-  // conservan su TaskItem bare con acciones (render directo, sin fetch pesado).
+  // Detalle Sheets INLINE de la planilla seleccionada (misma fuente que
+  // /tasks/[id]: vista completa + goals) dentro de <SheetDetailSection>
+  // (Suspense): el TaskSheetDetail va en modo embebido (hideOwnFilters) y
+  // consume el rango ?desde=/¿hasta= y ?celula= del padre. Su título compacto
+  // es el ÚNICO header (sin TaskItem bare duplicando el M6); las tareas sin
+  // planilla conservan su TaskItem bare con acciones (render directo, sin
+  // fetch pesado).
 
   // Targets del vínculo manual ("Sin vincular" → combo): TODOS los
   // miembros de TODAS las células (globalMembers sin filtrar por célula),
@@ -767,11 +833,12 @@ export default async function SeguimientoPage({ searchParams }: Props) {
       <SyncWatcher initialDataVersion={dataVersion} />
       <PageHeader eyebrow="Seguimiento" title="Iniciativas" />
 
-      {/* TOP (parent): rango + Actualizar único, pills de iniciativas
-          (solo nombres) y células dependientes. */}
+      {/* TOP (parent): rango + Actualizar único, vista rápida de iniciativas
+          (pills favoritas + "+ N más" con buscador, ?schema= single) y
+          células dependientes. */}
       <AppleCard>
         <div className="space-y-4">
-          <SeguimientoFilters desde={desde} hasta={hasta} schema={reportSchema} celula={effectiveCelula} />
+          <SeguimientoFilters desde={desde} hasta={hasta} schema={activeFallbackFilter} celula={effectiveCelula} />
           {showEmpty ? (
             <Empty>
               <EmptyHeader>
@@ -787,20 +854,21 @@ export default async function SeguimientoPage({ searchParams }: Props) {
               </EmptyContent>
             </Empty>
           ) : (
-            <>
-              <InitiativePills groups={pillGroups} selectedKey={selectedKey} />
-            </>
+            <InitiativeMultiFilter
+              groups={pillGroups}
+              visibleKeys={visibleKeys}
+              selectedKey={selectedKey}
+            />
           )}
         </div>
       </AppleCard>
 
-      {/* Zona dinámica: la pill seleccionada despliega su detalle INLINE
-          (sin badge de fuente, sin second click). Las células dependientes
-          viven ACÁ — un nivel de jerarquía debajo de las pills — como
-          sección propia de la iniciativa seleccionada (spec 2026-09).
-          Barra de acciones de la iniciativa sheets seleccionada: Editar +
-          Archivar (corta el sync del worker) con la MISMA lógica del listado. */}
-      {active && !showEmpty ? (
+      {/* Zona dinámica: la seleccionada despliega su detalle INLINE (sin
+          badge de fuente, sin second click). Las células dependientes viven
+          ACÁ — un nivel de jerarquía debajo del filtro (spec 2026-09).
+          Barra de acciones de la sheets seleccionada: Editar + Archivar
+          (corta el sync del worker) con la MISMA lógica del listado. */}
+      {!showEmpty && active ? (
         <div className="space-y-4">
           {/* Shipping: sin células dependientes (vista unificada) */}
           {isShipping ? null : (
@@ -822,29 +890,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
           </Suspense>
           )}
           {active.kind === "sheets" ? (
-            active.task.sheetUrl ? (
-              <>
-                <Suspense fallback={<ChromeSkeleton />}>
-                  <ActiveSheetChrome
-                    task={active.task}
-                    sheetLinks={sheetLinksPromise}
-                    allMemberOptions={allMemberOptions}
-                    memberByNameId={memberByNameId}
-                  />
-                </Suspense>
-                <Suspense fallback={<SheetDetailSkeleton />}>
-                  <SheetDetailSection
-                    userId={userId}
-                    taskId={active.task.id}
-                    celula={effectiveCelula}
-                    desde={desde}
-                    hasta={hasta}
-                    viewerCelula={ownCelula}
-                    isShipping={isShipping}
-                  />
-                </Suspense>
-              </>
-            ) : (
+            <div key={active.key} className="space-y-4">
               <Suspense fallback={<ChromeSkeleton />}>
                 <ActiveSheetChrome
                   task={active.task}
@@ -853,9 +899,22 @@ export default async function SeguimientoPage({ searchParams }: Props) {
                   memberByNameId={memberByNameId}
                 />
               </Suspense>
-            )
+              {active.task.sheetUrl ? (
+                <Suspense fallback={<SheetDetailSkeleton />}>
+                  <SheetDetailSection
+                    userId={userId}
+                    taskId={active.task.id}
+                    celula={effectiveCelula}
+                    desde={desde}
+                    hasta={hasta}
+                    viewerCelula={ownCelula}
+                    isShipping={isShippingTask(active.task)}
+                  />
+                </Suspense>
+              ) : null}
+            </div>
           ) : (
-            <Suspense fallback={<SupabaseRowSkeleton />}>
+            <Suspense key={active.key} fallback={<SupabaseRowSkeleton />}>
               <SupabaseRowSection
                 schemaId={active.schemaId}
                 name={active.name}
@@ -870,7 +929,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
         </div>
       ) : null}
 
-      {active && !showEmpty && !hideSupabaseReport ? (
+      {!showEmpty && active && !hideSupabaseReport ? (
         <Suspense fallback={<ReportSkeleton />}>
           <ReportSection
             celula={effectiveCelula}

@@ -2155,3 +2155,54 @@ export function buildSeguimientoCelulaHref(
   detailParams.set("celula", args.celula)
   return `${basePath}?${detailParams.toString()}`
 }
+
+/**
+ * Vista rápida de iniciativas (quick-view favorites, 2026-09-23): el popover
+ * "+ N más" administra QUÉ pills se muestran en la fila (favoritos
+ * per-user, en el orden del usuario); el filtrado sigue siendo single-select
+ * (?schema= con UN solo valor, como siempre). Puro y client-safe: lo
+ * comparten las pages (server) y el filtro (client).
+ *
+ * - `toggleVisibleKey`: agrega/quita UNA key del conjunto visible
+ *   (deduplicado, preserva el orden; quitar lo ausente no hace nada).
+ * - `hiddenInitiativeCount`: matemática del contador "+ N más" — cuántas
+ *   iniciativas del catálogo quedan FUERA de la vista rápida
+ *   (total − visibles, clamp ≥ 0). Nunca concatena iniciativas en la vista.
+ */
+export function toggleVisibleKey(current: ReadonlyArray<string>, key: string): string[] {
+  const clean = key.trim()
+  if (!clean) return [...current]
+  if (current.includes(clean)) return current.filter((k) => k !== clean)
+  return [...current, clean]
+}
+
+/**
+ * Conjunto visible efectivo desde lo guardado: orden del usuario, solo keys
+ * conocidas (las stale se dropean), sin duplicados. Los valores son opacos
+ * (las comas NO se parten: "a,b" nunca fue un conjunto válido). Vacío = sin
+ * favoritos: el caller muestra TODO sin persistir (fallback nunca-vacío).
+ */
+export function resolveVisibleKeys(
+  stored: ReadonlyArray<string>,
+  known: ReadonlySet<string>,
+): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of stored) {
+    if (typeof raw !== "string") continue
+    const value = raw.trim()
+    if (!value || !known.has(value) || seen.has(value)) continue
+    seen.add(value)
+    out.push(value)
+  }
+  return out
+}
+
+/**
+ * Matemática del contador "+ N más" de la vista rápida: cuántas iniciativas
+ * quedan fuera de las pills visibles (total del catálogo − visibles
+ * configuradas). Pura para fijarla con tests.
+ */
+export function hiddenInitiativeCount(totalCount: number, visibleCount: number): number {
+  return Math.max(0, totalCount - visibleCount)
+}

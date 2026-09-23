@@ -42,7 +42,10 @@ import { MemberTimeline } from "./member-timeline"
 export type SeguimientoFiltersProps = {
   desde: string
   hasta: string
-  /** Siempre concreto (schema_id o task id); "" solo en empty sin iniciativas. */
+  /**
+   * Filtro concreto (schema_id o task id, UN solo valor); "" solo en empty
+   * sin iniciativas.
+   */
   schema: string
   /** Célula seleccionada (null = sin filtro explícito). */
   celula: string | null
@@ -57,7 +60,10 @@ export type SeguimientoReportProps = {
   /** true = la iniciativa seleccionada tuvo entregas ese día (scoped, no global). */
   hasMovement: boolean
   fecha: string
-  /** Siempre concreto: el reporte/KPIs/timelines/dialog/refresh van scoped. */
+  /**
+   * Filtro concreto: el reporte/KPIs/timelines/dialog van scoped a la
+   * iniciativa seleccionada (single-select, UN solo valor).
+   */
   schema: string
   /** Célula seleccionada (null = roster propio, sin célula). */
   celula: string | null
@@ -82,9 +88,20 @@ function shortName(name: string): string {
   return truncateLabel(name)
 }
 
+/**
+ * Actualizar (sync RPC de la iniciativa seleccionada + revalida): el schema
+ * es SIEMPRE concreto y único (?schema= single). Los ids de planilla pura
+ * (no-uuid) se saltean: su sync es el worker CSV, no la RPC. Sin nada
+ * refrescable no se renderiza.
+ */
+const REFRESHABLE_SCHEMA_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 function RefreshButton({ schema }: { schema: string }) {
   const router = useRouter()
   const [pending, startTransition] = useTransition()
+  const normalized = schema.trim()
+  if (!REFRESHABLE_SCHEMA_RE.test(normalized)) return null
   return (
     <Button
       variant="outline"
@@ -93,16 +110,16 @@ function RefreshButton({ schema }: { schema: string }) {
       onClick={() =>
         startTransition(async () => {
           const { refreshSeguimientoAction } = await import("@/app/seguimiento/actions")
-          const result = await refreshSeguimientoAction(schema)
+          const result = await refreshSeguimientoAction(normalized)
           if (!result.ok) {
             toast.error(result.error)
-          } else if (result.errors.length > 0) {
-            const detail = result.errors
-              .map((e) => `${e.name ?? e.schemaId}: ${e.error}`)
-              .join(" · ")
-            toast.warning(`Sincronizadas ${result.synced} (${result.upserted} nuevas), con errores: ${detail}`)
           } else {
-            toast.success(`Sincronizadas ${result.synced} entregas (${result.upserted} nuevas)`)
+            const failures = result.errors.map((e) => `${e.name ?? e.schemaId}: ${e.error}`)
+            if (failures.length > 0) {
+              toast.warning(`Sincronizadas ${result.synced} (${result.upserted} nuevas), con errores: ${failures.join(" · ")}`)
+            } else {
+              toast.success(`Sincronizadas ${result.synced} entregas (${result.upserted} nuevas)`)
+            }
           }
           router.refresh()
         })
@@ -258,6 +275,9 @@ export function SeguimientoFilters({
   basePath = "/seguimiento",
   readOnly = false,
 }: SeguimientoFiltersProps) {
+  // Single-select: el hidden viaja con el ?schema= único para que el GET
+  // preserve la iniciativa al cambiar el rango.
+  const schemaValue = schema.trim()
   return (
     <form method="get" action={basePath} className="flex flex-wrap items-end gap-3">
       <div className="space-y-1.5">
@@ -272,7 +292,7 @@ export function SeguimientoFilters({
         </Label>
         <Input type="date" id="hasta" name="hasta" defaultValue={hasta} className="w-40" />
       </div>
-      {schema ? <input type="hidden" name="schema" value={schema} /> : null}
+      {schemaValue ? <input type="hidden" name="schema" value={schemaValue} /> : null}
       {celula ? <input type="hidden" name="celula" value={celula} /> : null}
       <Button type="submit" size="sm">
         Actualizar
@@ -281,7 +301,7 @@ export function SeguimientoFilters({
         {/* Scoped-only: en vacío no hay iniciativa seleccionada y el refresh
             global (todas) ya no existe — sin selección no hay qué refrescar.
             En readOnly (PM) no hay sync: el botón es solo supervisor. */}
-        {schema && !readOnly ? <RefreshButton schema={schema} /> : null}
+        {schemaValue && !readOnly ? <RefreshButton schema={schemaValue} /> : null}
       </span>
     </form>
   )
@@ -748,7 +768,7 @@ export type SeguimientoRangeReportProps = {
   range: SupervisorRangeReport
   /** true = la iniciativa seleccionada tuvo entregas en el rango (scoped, no global). */
   hasMovement: boolean
-  /** Siempre concreto: el reporte/KPIs/timelines/dialog/refresh van scoped. */
+  /** Filtro concreto (UN solo valor): reporte y diálogo van scoped. */
   schema: string
   /** Célula seleccionada (null = roster propio, sin célula). */
   celula: string | null
@@ -781,7 +801,7 @@ export function SeguimientoRangeReport({
     return (
       <AppleCard>
         <p className="py-6 text-center text-sm text-muted-foreground">
-          Sin movimiento para esta iniciativa en este rango — todavía no hay entregas registradas.
+          Sin movimiento para esta selección en este rango — todavía no hay entregas registradas.
         </p>
       </AppleCard>
     )

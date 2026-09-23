@@ -5,6 +5,87 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Vista rápida de iniciativas + single-select (2026-09-23, corrige la unión del mismo día)
+
+**Qué resuelve**: corrección del usuario (autoritativa) — la entrada anterior
+implementó unión multi-select (`?schema=a,b` concatenando vistas). MAL. Lo
+correcto: el popover `+ N más` administra QUÉ pills se ven (favoritos
+per-user); el filtrado sigue single-select como siempre. La tabla
+`seguimiento_prefs` se reutiliza TAL CUAL (sin nueva migración): ahora guarda
+el conjunto visible, nunca la selección.
+
+**Qué se implementó**:
+1. **Prefs = visible set** (`080_seguimiento_prefs.sql` solo cambia
+   comentarios + `seguimiento-prefs.ts` repo/action idem): `schemas_json`
+   son los favoritos en orden del usuario. Estructura, auth canónica
+   (`getCurrentUserId`) y debounce-800-solo-si-cambió intactos. El cliente
+   NUNCA guarda el vacío (quitar la última muestra todo sin persistir).
+2. **Fila solo-favoritos** (`initiative-multifilter.tsx`, reescrito, mismo
+   path): pills Links `?schema=` con UN solo valor (clases/tokens exactos de
+   `InitiativePills`) + pill `+ N más` (N = total − visibles). Sin truncado
+   artificial: la fila crece solo por elección del usuario. Selección fuera de
+   favoritos (deep-link explícito) = dato visible + pill extra seleccionada
+   sin persistir. Sin "Limpiar todo" (vaciar caería en el fallback
+   mostrar-todo y confundiría; quitar es un tap por fila).
+3. **Popover = manager de visibilidad** (shadcn Popover + Input): buscador en
+   vivo sin tildes; secciones "Vista rápida (N)" con check + "Otras
+   iniciativas (N)"; cada fila agrega/quita del visible SIN navegar ni
+   cambiar el filtro; nativo afuera/Esc; el toggle no cierra.
+4. **Single-select en todo** (`lib/domain/seguimiento.ts`: fuera
+   `parseSchemaParam`/`serializeSchemaParam`/`schemaFilterValues`; quedan
+   `toggleVisibleKey` + `resolveVisibleKeys` + `hiddenInitiativeCount`
+   re-documentados — las comas NO se parten, "a,b" es token opaco):
+   `lib/services/seguimiento.ts` vuelve a `string | null` (fuera
+   `SchemaFilter`/`toSchemaSet`/`singleSchemaId`, el `IN` y
+   `listDeliveriesForFilter`; justificados por día como antes);
+   `seguimiento-view.tsx`, `member-dialog.tsx`, `actions.ts` y células/hidden
+   a valor único; `initiative-pills.tsx` pierde `selectedKeys` (conserva
+   `filterValue` para persistir favoritos).
+5. **Pages (supervisor + PM en paridad)**: visible = prefs si existen, si no
+   TODO (compat hasta que el usuario cure); seleccionada = explícita si
+   resuelve (aunque salga de favoritos) si no primera visible; stale y
+   ausencia → redirect a la primera visible (el redirect-to-first de siempre,
+   ahora sobre favoritos).
+6. **Shipping**: vuelve a regla de UNA (toda la lógica de "todas Shipping"
+   en unión se elimina con la unión).
+
+**Tests**: `tests/seguimiento-vista-rapida.test.ts` reemplaza a
+`seguimiento-multiselect.test.ts` (14: toggle, resolve incl. comas-opacas,
++N, celulaHref single, prefs roundtrip/aislamiento/saneo + tabla 080).
+Suites verdes: 30 (vista-rápida + scope) + 177 (seguimiento/timeline/justify)
++ 191 (baches/justify). `tsc` limpio; `eslint` 0 errores en tocados (3
+warnings preexistentes en `member-dialog.tsx`).
+
+**Reglas de negocio**:
+- El popover NUNCA filtra y las pills NUNCA concatenan: visibilidad ≠ selección.
+- Prefs por usuario, nunca globales; un deep-link explícito no pisa prefs ajenas.
+- Sin selección válida no hay vista vacía: redirect a la primera visible.
+- Vacío no se persiste: quitar la última muestra todo; el reload restaura.
+
+---
+
+## Multi-selección de iniciativas con unión + prefs per-user (2026-09-23)
+
+**Qué resuelve**: pedido usuario — pasar del filtro único (`?schema=` concrete, redirect-to-first) a multi-selección con unión de iniciativas, con persistencia por usuario y sin que el panel de pills crezca con el catálogo.
+
+**Qué se implementó**:
+1. **URL en unión** (`lib/domain/seguimiento.ts`: `parseSchemaParam`/`serializeSchemaParam`/`schemaFilterValues`, puros y client-safe): `?schema=` acepta lista con comas (schema_id, task id o nombre legacy); un solo valor = deep-link histórico intacto. La **URL explícita manda** sobre lo guardado y nunca lo pisa (un link compartido no contamina prefs ajenas); sin `?schema=` se hidrata desde `seguimiento_prefs` y se redirige a la unión serializada (nunca vista "Todas"); default sin prefs = primera pill (vista inicial idéntica a la anterior); claves stale se dropean en silencio (todo stale → default).
+2. **Filtro multi** (`components/feature/seguimiento/initiative-multifilter.tsx`, client): hasta 4 pills seleccionadas visibles + pill `+ N más ▾` (N = ocultas + no seleccionadas, `hiddenInitiativeCount` pura y testeada); popover shadcn (Popover + Input) con buscador en vivo (normalizado sin tildes), secciones Seleccionadas (N) + Limpiar todo y Otras iniciativas (N), check por fila, scroll `max-h-[320px]`; cierra con click afuera/Esc, el toggle no cierra. Navegación con `useTransition` + `router.push` (como `CelulaTabs`) + prefetch en hover; estado optimista local para toggles rápidos. Mismas clases/tokens que `InitiativePills` (dark-mode gratis, sin rediseño). El filtro nunca queda vacío (quitar la última se ignora; Limpiar todo conserva la primera).
+3. **Persistencia per-user** (migración `080_seguimiento_prefs.sql` + `lib/db/repos/seguimiento-prefs.ts` + `lib/actions/seguimiento-prefs.ts`): tabla `seguimiento_prefs(user_id PK FK users, schemas_json, updated_at)` — **una fila JSON, no filas por key**: 1 write por guardado (presupuesto Turso), espejo del patrón `notification_prefs`. Repo `get/set` con saneo (trim/dedupe/cap 50); actions solo-supervisor/PM sobre la auth canónica `getCurrentUserId` (sin segunda fuente). El cliente guarda con debounce 800 ms y **solo-si-cambió** (A→B→A rápido = 0 writes); el load nunca guarda.
+4. **Reporte en unión** (`lib/services/seguimiento.ts`: `SchemaFilter = string | string[] | null` + `toSchemaSet`/`singleSchemaId`): `buildDailyReport`/`buildRangeReport`/`getCelulaRangeReport`/`getSupervisorRangeReport`/drill-down aceptan conjunto; la cobertura externa mira trabajo **fuera del conjunto** (lo seleccionado no se marca "cambio de iniciativa" entre sí); `reportSchemaId` legacy = el único o null en unión (la UI usa su prop aparte). Justificados azules: el rango trae **1 query** (`getActiveForRange`) en vez de 1 por (día × schema) — mismos números, menos reads. Nuevo repo `listDeliveriesByRangeAndSchemas` (IN, 1 query). Las pages traen **1 query de rango + filtro en memoria** (igual que antes) y preloadean reporte + dependientes.
+5. **Ambos twins en paridad** (supervisor + PM readOnly): misma resolución de selección, mismas secciones por entrada seleccionada en orden (detalle Sheets + fila Supabase c/u con stats en memoria), dependientes por links (solo-Sheets) o movimiento de la unión. La PM además ahorra 1 query (antes: scoped + reporte interno duplicados).
+6. **Acoples definidos**: hidden del form + hrefs de célula (`buildSeguimientoCelulaHref`, sin cambio de firma) preservan la **unión completa**; drill-down muestra la unión pero la **justificación se atribuye a la primera seleccionada** (registros por `supabase:<schema>`, gap de unión no atribuible sin ambigüedad — con una sola vale lo anterior); Actualizar recorre los schema_id válidos en secuencia con un solo toast (ids de planilla se saltean: su sync es el worker CSV; antes el botón en Sheets pura erraba — ahora se oculta).
+
+**Tests**: `tests/seguimiento-multiselect.test.ts` (14: parse/serialize, +N, celulaHref con comas, SchemaFilter, repo roundtrip/aislamiento/saneo + tabla 080). Suites existentes verdes: 46 + 90 + 180 (seguimiento/baches/timeline/justify). `tsc` limpio (ruido preexistente solo en `.next` generado); `eslint` exit 0 en tocados (3 warnings preexistentes en `member-dialog.tsx`).
+
+**Reglas de negocio**:
+- Unión = suma de entregas de las seleccionadas; la cobertura/"cambio de iniciativa" solo aplica contra trabajo fuera de la unión.
+- Prefs por usuario, nunca globales ni hardcodeadas; un usuario no afecta a otro.
+- Sin selección válida no hay vista vacía: redirect al default (primera pill).
+- Shipping unificado solo si TODAS las seleccionadas son Shipping; mezclarla vuelve a vista con célula.
+
+---
+
 ## Streaming /seguimiento M6: pills primero, pesado en Suspense + células con pending (2026-09-17)
 
 **Qué resuelve**: entrar a M6 y cambiar de célula se sentía congelado — el parent esperaba `listDeliveriesByRange` + `preloadRpcMatches` + `listTaskSheetMembers` + `getTaskElapsedSummary` antes del primer paint, y el Suspense estaba debajo de esos awaits (no podía ayudar). El scope ≤7d ya estaba; no se reintroduce ni se toca el import estático de `loadSupabaseWorkByPersonByDates` (sin `require` diferido, sin ciclo task-sheets↔seguimiento).

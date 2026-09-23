@@ -25,6 +25,12 @@ export type PillEntry = {
   name: string
   /** GET server-first que preserva fecha/célula/búsqueda + fija ?schema=. */
   href: string
+  /**
+   * Valor del filtro ?schema= para esta pill (schema_id o task id). Lo usa el
+   * filtro de vista rápida para persistir los favoritos visibles; ausente =
+   * se deriva del href.
+   */
+  filterValue?: string
 }
 
 export type InitiativePillGroup = {

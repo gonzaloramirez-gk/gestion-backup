@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ActivityIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/page-header";
@@ -26,6 +26,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatDuration, groupBachesByDay } from "@/components/feature/seguimiento/format";
 import { addDays } from "@/lib/domain/date";
 import { BACHE_MIN_SECONDS, parseBacheDaySeconds, pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches";
@@ -94,6 +95,90 @@ function formatShortDate(dateISO: string): string {
 
 function hrefFor(basePath: string, params: Record<string, string>): string {
   return `${basePath}?${new URLSearchParams(params).toString()}`;
+}
+
+/**
+ * Motivos distintos no vacíos de las ventanas justificadas de un conjunto de
+ * baches. El dato ya llega en `BacheItem.justificationMotive` (sheets y
+ * Supabase lo pueblan); acá solo se agrega para el pill.
+ */
+function justificationMotives(baches: BacheItem[]): string[] {
+  const motives: string[] = [];
+  const seen = new Set<string>();
+  for (const bache of baches) {
+    const motive = bache.justificationMotive?.trim();
+    if (motive && !seen.has(motive)) {
+      seen.add(motive);
+      motives.push(motive);
+    }
+  }
+  return motives;
+}
+
+/** Recorte razonable para el Tooltip (el detalle completo vive en el diálogo). */
+function truncateMotive(motive: string, max = 160): string {
+  return motive.length > max ? `${motive.slice(0, max - 1).trimEnd()}…` : motive;
+}
+
+/**
+ * Pill "justificado"/"parcial" con el motivo inline vía Tooltip. Sin motivos
+ * cargados se pinta el badge como antes (no rompe). `onOpen` lo vuelve botón
+ * para abrir el BachePersonDialog ya montado (solo día/supabase, donde la
+ * fecha es única); sin `onOpen` es Tooltip no clickeable.
+ */
+function JustifiedPill({
+  className,
+  motives,
+  onOpen,
+  openLabel,
+  children,
+}: {
+  className: string;
+  motives: string[];
+  onOpen?: () => void;
+  openLabel?: string;
+  children: ReactNode;
+}) {
+  if (motives.length === 0) {
+    return onOpen ? (
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-label={openLabel}
+        className={cn(className, "cursor-pointer")}
+      >
+        {children}
+      </button>
+    ) : (
+      <span className={className}>{children}</span>
+    );
+  }
+  const trigger = onOpen ? (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label={openLabel}
+      className={cn(className, "cursor-pointer")}
+    />
+  ) : (
+    <span className={className} />
+  );
+  return (
+    <Tooltip>
+      <TooltipTrigger render={trigger}>{children}</TooltipTrigger>
+      <TooltipContent className="block max-w-xs text-left">
+        {motives.length === 1 ? (
+          <span>{truncateMotive(motives[0])}</span>
+        ) : (
+          <ul className="space-y-1">
+            {motives.map((motive) => (
+              <li key={motive}>• {truncateMotive(motive, 120)}</li>
+            ))}
+          </ul>
+        )}
+      </TooltipContent>
+    </Tooltip>
+  );
 }
 
 /**
@@ -533,16 +618,22 @@ export function BachesView({
                             <span className="min-w-0 truncate text-base font-semibold tracking-tight text-foreground">
                               {task.taskTitle}
                               {task.justifiedCount > 0 ? (
-                                <span className="ml-2 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                                <JustifiedPill
+                                  className="ml-2 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
+                                  motives={justificationMotives(task.baches)}
+                                >
                                   {task.justifiedCount}{" "}
                                   {task.justifiedCount === 1 ? "justificado" : "justificados"}
-                                </span>
+                                </JustifiedPill>
                               ) : null}
                               {task.partialCount > 0 ? (
-                                <span className="ml-2 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                                <JustifiedPill
+                                  className="ml-2 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
+                                  motives={justificationMotives(task.baches)}
+                                >
                                   {task.partialCount}{" "}
                                   {task.partialCount === 1 ? "parcial" : "parciales"}
-                                </span>
+                                </JustifiedPill>
                               ) : null}
                               {task.autoBreakCount > 0 ? (
                                 <span className="ml-2 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
@@ -647,9 +738,25 @@ export function BachesView({
                                       {dayPendingCount === 1 ? "bache pendiente" : "baches pendientes"}
                                     </span>
                                     {dayJustifiedSeconds > 0 ? (
-                                      <span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                                      <JustifiedPill
+                                        className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
+                                        motives={justificationMotives(day.baches)}
+                                        onOpen={
+                                          canOpenSupaJustify && task.taskId.startsWith("supabase:")
+                                            ? () =>
+                                                setSupaJustify({
+                                                  taskId: task.taskId,
+                                                  personId: person.key,
+                                                  personName: person.displayName,
+                                                  initiativeTitle: task.taskTitle,
+                                                  date: day.date,
+                                                })
+                                            : undefined
+                                        }
+                                        openLabel={`Ver justificaciones del ${formatShortDate(day.date)}`}
+                                      >
                                         Justificado {formatDuration(dayJustifiedSeconds)}
-                                      </span>
+                                      </JustifiedPill>
                                     ) : null}
                                     {dayAutoBreakSeconds > 0 ? (
                                       <span

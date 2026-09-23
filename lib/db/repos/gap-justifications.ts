@@ -12,8 +12,19 @@
 import { randomUUID } from "node:crypto"
 
 import { mutate, query, queryOne } from "../query"
-import { clampJustificationMinutesToNet, netMinutesOfWindowHM } from "@/lib/domain/baches"
+import {
+  EXCESS_PERIODS_SEC,
+  clampJustificationMinutesToNet,
+  netMinutesOfWindowHM,
+  type ExcessPeriod,
+} from "@/lib/domain/baches"
 import type { GapJustificationRow, GapJustificationStatus } from "../schema"
+
+/**
+ * Tipo de anclaje (migración 083): `window` = bache por ventana (default,
+ * incluye las filas previas); `excess` = justificación de exceso por período.
+ */
+export type GapJustificationAnchorKind = "window" | "excess"
 
 export type GapJustification = {
   id: string
@@ -21,9 +32,9 @@ export type GapJustification = {
   memberId: string
   /** people.id para Supabase; null para sheets (migración 066). */
   personId: string | null
-  /** Jornada del bache (YYYY-MM-DD). */
+  /** Jornada del bache/exceso (YYYY-MM-DD). */
   gapDate: string
-  /** Ventana justificada ("HH:MM"). */
+  /** Ventana justificada ("HH:MM"). En exceso: bordes del período (083). */
   windowFrom: string
   windowTo: string
   minutes: number
@@ -32,6 +43,12 @@ export type GapJustification = {
   /** users.id del supervisor autor. */
   authorUserId: string
   status: GapJustificationStatus
+  /** 'window' = bache; 'excess' = exceso por período (migración 083). */
+  anchorKind: GapJustificationAnchorKind
+  /** Jornada del exceso (YYYY-MM-DD); null en justificaciones de bache. */
+  excessDate: string | null
+  /** Período del exceso; null en justificaciones de bache. */
+  excessPeriod: ExcessPeriod | null
   createdAt: string
   voidedAt: string | null
 }
@@ -43,13 +60,31 @@ export type CreateJustificationInput = {
   /** people.id para Supabase; omitir/null para sheets. */
   personId?: string | null
   gapDate: string
-  windowFrom: string
-  windowTo: string
+  /** Ventana ("HH:MM") — requerida para `anchorKind='window'`. En exceso se ignora (ancla por fecha + período). */
+  windowFrom?: string
+  windowTo?: string
   minutes: number
   motive: string
   /** Link opcional — solo http(s); vacío/null = sin link. */
   link?: string | null
   authorUserId: string
+  /** Tipo de anclaje (083). Default `'window'` (bache). */
+  anchorKind?: GapJustificationAnchorKind
+  /** Período del exceso ('morning'|'afternoon') — requerido si `anchorKind='excess'`. */
+  excessPeriod?: ExcessPeriod | null
+}
+
+/** Normaliza el período leído de la 083 (string libre) al dominio. */
+function toExcessPeriod(value: string | null | undefined): ExcessPeriod | null {
+  return value === "morning" || value === "afternoon" ? value : null
+}
+
+/** Segundos del día → "HH:MM" (para los bordes del período en filas de exceso). */
+function hmOfSecondsOfDay(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds))
+  const hours = String(Math.floor(safe / 3600)).padStart(2, "0")
+  const minutes = String(Math.floor((safe % 3600) / 60)).padStart(2, "0")
+  return `${hours}:${minutes}`
 }
 
 function toGapJustification(row: GapJustificationRow): GapJustification {
@@ -66,6 +101,9 @@ function toGapJustification(row: GapJustificationRow): GapJustification {
     link: row.link,
     authorUserId: row.author_user_id,
     status: row.status,
+    anchorKind: row.anchor_kind === "excess" ? "excess" : "window",
+    excessDate: row.excess_date ?? null,
+    excessPeriod: toExcessPeriod(row.excess_period),
     createdAt: row.created_at,
     voidedAt: row.voided_at,
   }
@@ -110,11 +148,46 @@ export function gapJustificationKeyOf(row: Pick<GapJustification, "taskId" | "me
   return gapJustificationKey(row.taskId, row.memberId, row.gapDate, row.windowFrom, row.windowTo, row.personId)
 }
 
-/** Índice de activas por clave de anclaje — un solo pase, sin N+1. */
+/**
+ * Clave de anclaje de una justificación de EXCESO (083): (task, member|person,
+ * fecha, período). El literal `excess` separa la clave de las de ventana
+ * (`windowFrom` siempre es "HH:MM", nunca `excess`): no hay colisión posible.
+ * Cuando `personId` viene no vacío, él manda sobre `memberId` (Supabase).
+ */
+export function gapExcessJustificationKey(
+  taskId: string,
+  memberId: string,
+  excessDate: string,
+  excessPeriod: ExcessPeriod,
+  personId?: string | null,
+): string {
+  const anchor = personId?.trim() ? personId.trim() : memberId
+  return `${taskId}|${anchor}|excess|${excessDate}|${excessPeriod}`
+}
+
+/** Clave de anclaje de una fila de exceso ya mapeada (elige persona o member). */
+export function gapExcessJustificationKeyOf(
+  row: Pick<GapJustification, "taskId" | "memberId" | "personId" | "gapDate" | "excessDate" | "excessPeriod">,
+): string {
+  return gapExcessJustificationKey(
+    row.taskId,
+    row.memberId,
+    row.excessDate ?? row.gapDate,
+    row.excessPeriod ?? "morning",
+    row.personId,
+  )
+}
+
+/**
+ * Índice de activas por clave de anclaje — un solo pase, sin N+1. Solo
+ * ventanas: las filas de exceso (`anchorKind='excess'`) anclan por fecha +
+ * período y no comparten el espacio de claves de las ventanas.
+ */
 export function buildActiveJustificationIndex(rows: GapJustification[]): Map<string, GapJustification> {
   const index = new Map<string, GapJustification>()
   for (const row of rows) {
     if (row.status !== "active") continue
+    if (row.anchorKind === "excess") continue
     index.set(gapJustificationKeyOf(row), row)
   }
   return index
@@ -127,23 +200,9 @@ export async function createJustification(input: CreateJustificationInput): Prom
     throw new Error("Faltan datos de la justificación.")
   }
   if (!ISO_DATE.test(input.gapDate)) throw new Error("Fecha inválida.")
-  if (!HH_MM.test(input.windowFrom) || !HH_MM.test(input.windowTo)) {
-    throw new Error("Ventana inválida.")
-  }
   if (!Number.isInteger(input.minutes) || input.minutes <= 0) {
     throw new Error("Minutos inválidos.")
   }
-  // FIX wall-vs-net (2026-09-14, lunch-only desde la regla flexible
-  // 2026-09-16): se registra el NETO de la ventana (round(net/60), sin
-  // almuerzo), nunca el wall. Filas viejas con wall se clampean en lectura
-  // (dashboard); acá se clampean en escritura para no crear más deuda.
-  const netMinutes = netMinutesOfWindowHM(input.windowFrom, input.windowTo)
-  if (netMinutes <= 0) {
-    throw new Error("La ventana neta es 0' (almuerzo excluido) — no se puede justificar.")
-  }
-  // Clamp silencioso con hint en UI ("la ventana neta es 29', se registra
-  // 29"): el cliente autofillea el neto, esto cubre APIs viejas/manuales.
-  const minutes = clampJustificationMinutesToNet(input.minutes, input.windowFrom, input.windowTo)
   const link = assertLink(input.link)
 
   const supabase = isSupabaseTaskId(input.taskId)
@@ -158,13 +217,71 @@ export async function createJustification(input: CreateJustificationInput): Prom
   const storedMemberId = supabase ? "" : memberId
   const storedPersonId = supabase ? personId : null
 
+  const anchorKind: GapJustificationAnchorKind = input.anchorKind === "excess" ? "excess" : "window"
+  let windowFrom: string
+  let windowTo: string
+  let minutes: number
+  let excessDate: string | null = null
+  let excessPeriod: ExcessPeriod | null = null
+  if (anchorKind === "excess") {
+    const period = toExcessPeriod(input.excessPeriod)
+    if (!period) throw new Error("Período inválido.")
+    const bounds = EXCESS_PERIODS_SEC.find((item) => item.period === period)
+    if (!bounds) throw new Error("Período inválido.")
+    // El ancla del exceso son las columnas propias (083, D2): la fecha viaja
+    // en `gap_date`/`excess_date` y el período en `excess_period`. Las columnas
+    // de ventana guardan los bordes del período solo para respetar el NOT NULL
+    // histórico; el anclaje NUNCA es por ventana sintética.
+    excessDate = input.gapDate
+    excessPeriod = period
+    windowFrom = hmOfSecondsOfDay(bounds.startSec)
+    windowTo = hmOfSecondsOfDay(bounds.endSec)
+    // El clamp O2 (min(pedido, bucket)) vive en el core, que conoce el bucket.
+    minutes = Math.round(input.minutes)
+    if (minutes <= 0) throw new Error("Minutos inválidos.")
+  } else {
+    if (!input.windowFrom || !input.windowTo) throw new Error("Ventana inválida.")
+    if (!HH_MM.test(input.windowFrom) || !HH_MM.test(input.windowTo)) {
+      throw new Error("Ventana inválida.")
+    }
+    // FIX wall-vs-net (2026-09-14, lunch-only desde la regla flexible
+    // 2026-09-16): se registra el NETO de la ventana (round(net/60), sin
+    // almuerzo), nunca el wall. Filas viejas con wall se clampean en lectura
+    // (dashboard); acá se clampean en escritura para no crear más deuda.
+    const netMinutes = netMinutesOfWindowHM(input.windowFrom, input.windowTo)
+    if (netMinutes <= 0) {
+      throw new Error("La ventana neta es 0' (almuerzo excluido) — no se puede justificar.")
+    }
+    // Clamp silencioso con hint en UI ("la ventana neta es 29', se registra
+    // 29"): el cliente autofillea el neto, esto cubre APIs viejas/manuales.
+    minutes = clampJustificationMinutesToNet(input.minutes, input.windowFrom, input.windowTo)
+    windowFrom = input.windowFrom
+    windowTo = input.windowTo
+  }
+
   const id = randomUUID()
   const createdAt = new Date().toISOString()
   await mutate(
     `INSERT INTO gap_justifications
-       (id, task_id, member_id, person_id, gap_date, window_from, window_to, minutes, motive, link, author_user_id, status, created_at, voided_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, NULL)`,
-    [id, input.taskId, storedMemberId, storedPersonId, input.gapDate, input.windowFrom, input.windowTo, minutes, motive, link, input.authorUserId, createdAt],
+       (id, task_id, member_id, person_id, gap_date, window_from, window_to, minutes, motive, link, author_user_id, status, anchor_kind, excess_date, excess_period, created_at, voided_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, NULL)`,
+    [
+      id,
+      input.taskId,
+      storedMemberId,
+      storedPersonId,
+      input.gapDate,
+      windowFrom,
+      windowTo,
+      minutes,
+      motive,
+      link,
+      input.authorUserId,
+      anchorKind,
+      excessDate,
+      excessPeriod,
+      createdAt,
+    ],
   )
   const row = await queryOne<GapJustificationRow>("SELECT * FROM gap_justifications WHERE id = ?", [id])
   if (!row) throw new Error("La justificación no se pudo guardar.")
@@ -196,15 +313,32 @@ export async function getJustificationById(id: string): Promise<GapJustification
 }
 
 /**
- * Activas del rango — el join del dashboard carga UNA vez y matchea en
- * memoria. Trae AMBAS variantes: sheets (por member) y Supabase (por
- * persona); el match por clave lo resuelve cada consumidor.
+ * Activas de VENTANA del rango — el join del dashboard carga UNA vez y
+ * matchea en memoria. Trae AMBAS variantes: sheets (por member) y Supabase
+ * (por persona); el match por clave lo resuelve cada consumidor. Las
+ * justificaciones de exceso (`anchor_kind='excess'`) NO entran: se leen por
+ * `getActiveExcessForRange` (espacio de anclaje propio, 083).
  */
 export async function getActiveForRange(desde: string, hasta: string): Promise<GapJustification[]> {
   const rows = await query<GapJustificationRow>(
     `SELECT * FROM gap_justifications
-     WHERE gap_date >= ? AND gap_date <= ? AND status = 'active'
+     WHERE gap_date >= ? AND gap_date <= ? AND status = 'active' AND anchor_kind = 'window'
      ORDER BY gap_date DESC, window_from ASC`,
+    [desde, hasta],
+  )
+  return rows.map(toGapJustification)
+}
+
+/**
+ * Activas de EXCESO del rango (083) — TODAS las tareas y personas, UNA query.
+ * El overview las indexa en memoria por (persona, tarea, fecha, período) para
+ * descontar el exceso justificado del neto (R7.4/R6.2).
+ */
+export async function getActiveExcessForRange(desde: string, hasta: string): Promise<GapJustification[]> {
+  const rows = await query<GapJustificationRow>(
+    `SELECT * FROM gap_justifications
+     WHERE anchor_kind = 'excess' AND excess_date >= ? AND excess_date <= ? AND status = 'active'
+     ORDER BY excess_date DESC, excess_period ASC`,
     [desde, hasta],
   )
   return rows.map(toGapJustification)
@@ -221,7 +355,7 @@ export async function listActiveForTaskMember(
     `SELECT j.*, u.username AS author_name
      FROM gap_justifications j
      LEFT JOIN users u ON u.id = j.author_user_id
-     WHERE j.task_id = ? AND j.member_id = ?
+     WHERE j.task_id = ? AND j.member_id = ? AND j.anchor_kind = 'window'
        AND j.gap_date >= ? AND j.gap_date <= ? AND j.status = 'active'
      ORDER BY j.gap_date DESC, j.window_from ASC`,
     [taskId, memberId, desde, hasta],
@@ -240,7 +374,7 @@ export async function listActiveForTaskPerson(
     `SELECT j.*, u.username AS author_name
      FROM gap_justifications j
      LEFT JOIN users u ON u.id = j.author_user_id
-     WHERE j.task_id = ? AND j.person_id = ?
+     WHERE j.task_id = ? AND j.person_id = ? AND j.anchor_kind = 'window'
        AND j.gap_date >= ? AND j.gap_date <= ? AND j.status = 'active'
      ORDER BY j.gap_date DESC, j.window_from ASC`,
     [taskId, personId, desde, hasta],
@@ -263,7 +397,7 @@ export async function listActiveForSupabaseTask(
     `SELECT j.*, u.username AS author_name
      FROM gap_justifications j
      LEFT JOIN users u ON u.id = j.author_user_id
-     WHERE j.task_id = ?
+     WHERE j.task_id = ? AND j.anchor_kind = 'window'
        AND j.gap_date >= ? AND j.gap_date <= ? AND j.status = 'active'
      ORDER BY j.gap_date DESC, j.window_from ASC`,
     [taskId, desde, hasta],
@@ -282,7 +416,7 @@ export async function listVoidedForTaskMember(
     `SELECT j.*, u.username AS author_name
      FROM gap_justifications j
      LEFT JOIN users u ON u.id = j.author_user_id
-     WHERE j.task_id = ? AND j.member_id = ?
+     WHERE j.task_id = ? AND j.member_id = ? AND j.anchor_kind = 'window'
        AND j.gap_date >= ? AND j.gap_date <= ? AND j.status = 'voided'
      ORDER BY j.gap_date DESC, j.window_from ASC, j.created_at ASC`,
     [taskId, memberId, desde, hasta],
@@ -301,9 +435,53 @@ export async function listVoidedForTaskPerson(
     `SELECT j.*, u.username AS author_name
      FROM gap_justifications j
      LEFT JOIN users u ON u.id = j.author_user_id
-     WHERE j.task_id = ? AND j.person_id = ?
+     WHERE j.task_id = ? AND j.person_id = ? AND j.anchor_kind = 'window'
        AND j.gap_date >= ? AND j.gap_date <= ? AND j.status = 'voided'
      ORDER BY j.gap_date DESC, j.window_from ASC, j.created_at ASC`,
+    [taskId, personId, desde, hasta],
+  )
+  return rows.map((row) => ({ ...toGapJustification(row), authorName: row.author_name }))
+}
+
+/**
+ * Activas de EXCESO de un (task, member) en el rango (083) — lo que consume
+ * el diálogo de baches (sheets). Anclan por `excess_date` + `excess_period`.
+ */
+export async function listActiveExcessForTaskMember(
+  taskId: string,
+  memberId: string,
+  desde: string,
+  hasta: string,
+): Promise<Array<GapJustification & { authorName: string | null }>> {
+  const rows = await query<GapJustificationRow & { author_name: string | null }>(
+    `SELECT j.*, u.username AS author_name
+     FROM gap_justifications j
+     LEFT JOIN users u ON u.id = j.author_user_id
+     WHERE j.task_id = ? AND j.member_id = ? AND j.anchor_kind = 'excess'
+       AND j.excess_date >= ? AND j.excess_date <= ? AND j.status = 'active'
+     ORDER BY j.excess_date DESC, j.excess_period ASC, j.created_at ASC`,
+    [taskId, memberId, desde, hasta],
+  )
+  return rows.map((row) => ({ ...toGapJustification(row), authorName: row.author_name }))
+}
+
+/**
+ * Activas de EXCESO de un (task, person) en el rango (083) — lo que consume
+ * el diálogo de baches (Supabase).
+ */
+export async function listActiveExcessForTaskPerson(
+  taskId: string,
+  personId: string,
+  desde: string,
+  hasta: string,
+): Promise<Array<GapJustification & { authorName: string | null }>> {
+  const rows = await query<GapJustificationRow & { author_name: string | null }>(
+    `SELECT j.*, u.username AS author_name
+     FROM gap_justifications j
+     LEFT JOIN users u ON u.id = j.author_user_id
+     WHERE j.task_id = ? AND j.person_id = ? AND j.anchor_kind = 'excess'
+       AND j.excess_date >= ? AND j.excess_date <= ? AND j.status = 'active'
+     ORDER BY j.excess_date DESC, j.excess_period ASC, j.created_at ASC`,
     [taskId, personId, desde, hasta],
   )
   return rows.map((row) => ({ ...toGapJustification(row), authorName: row.author_name }))

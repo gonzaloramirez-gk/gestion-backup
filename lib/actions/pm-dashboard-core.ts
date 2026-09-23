@@ -6,7 +6,7 @@
  * en `lib/actions/pm-dashboard.ts` solo delega acá.
  */
 import { queryOne } from "@/lib/db/query"
-import { BACHE_MIN_SECONDS, bacheMinutes, parseBacheDaySeconds, type ExcessBucket, type ExcessPeriod, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, bacheMinutes, clampedExcessJustificationSeconds, parseBacheDaySeconds, type ExcessBucket, type ExcessPeriod, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches"
 import { eachDateInRange, isISODate, toArgTime } from "@/lib/domain/date"
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
@@ -15,7 +15,9 @@ import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento"
 import { externalCoverNames, parseSheetTimestampMs } from "@/lib/domain/seguimiento"
 import {
+  gapExcessJustificationKey,
   gapJustificationKey,
+  listActiveExcessForTaskMember,
   listActiveForTaskMember,
   listActiveForTaskPerson,
   listVoidedForTaskMember,
@@ -136,11 +138,11 @@ export type BacheWindowsResult =
         /** Huecos cubiertos por otra iniciativa (no son baches, no totalizan). */
         switches: BacheSwitchWindow[]
         /**
-         * Exceso acumulado por período (rework-baches T4.3, R2/R6.1): piezas
-         * sub-10-min por encima del máximo tolerable de la tarea, acumuladas
-         * dentro de los períodos de trabajo y capeadas a 1 h por período. La
-         * justificación del exceso llega en Fase 5 (hoy `justifiedMinutes` 0 y
-         * `canJustify` false).
+         * Exceso acumulado por período (rework-baches T4.3/T5.2, R2/R6.1/R7):
+         * piezas sub-10-min por encima del máximo tolerable de la tarea,
+         * acumuladas dentro de los períodos de trabajo y capeadas a 1 h por
+         * período. `justifiedMinutes`/`pendingMinutes`/`canJustify` ya reflejan
+         * las justificaciones de exceso (083) con el clamp O2.
          */
         excess: BacheExcessWindow[]
         totalMinutes: number
@@ -160,11 +162,14 @@ export type BacheExcessWindow = {
   period: ExcessPeriod
   /** Segundos de exceso del período (post-tope). */
   seconds: number
-  /** Minutos justificados del período (0 hasta Fase 5: 083 + flujo del slider). */
+  /**
+   * Minutos justificados del período: suma apilada de las filas activas
+   * `anchor_kind='excess'` (083), capeada al bucket con el clamp O2.
+   */
   justifiedMinutes: number
-  /** Minutos pendientes = `seconds` − justificado (≥ 0, R6.2). */
+  /** Minutos pendientes = `seconds` − justificado (≥ 0, R6.2/R7.3). */
   pendingMinutes: number
-  /** El viewer puede justificar este bucket (false hasta Fase 5). */
+  /** El viewer (supervisor dueño) puede justificar este bucket si queda pendiente. */
   canJustify: boolean
 }
 
@@ -692,6 +697,14 @@ export async function getBacheWindowsCore(
     totalSeconds += item.seconds
   }
 
+  const hasExcess = excessByDate.size > 0
+  // Permiso del viewer resuelto UNA vez: ventanas y exceso comparten el gate
+  // del supervisor dueño (isSupervisorOwnerOfMember).
+  const ownsCell =
+    viewer?.role === "supervisor" && (windows.length > 0 || hasExcess)
+      ? await isSupervisorOwnerOfMember(viewer.userId, memberId)
+      : false
+
   // Justificaciones activas del (task, member) en el rango — UNA query, match
   // en memoria por la tupla (fecha, desde, hasta). Las ancladas se pintan
   // azul; las anuladas viajan en `voidedJustifications` (UNA query extra,
@@ -733,8 +746,6 @@ export async function getBacheWindowsCore(
       if (list) list.push(entry)
       else voidedByKey.set(key, [entry])
     }
-    const ownsCell =
-      viewer?.role === "supervisor" ? await isSupervisorOwnerOfMember(viewer.userId, memberId) : false
     for (const window of windows) {
       const matches = byKey.get(gapJustificationKey(taskId, memberId, window.date, window.from, window.to)) ?? []
       const ordered = [...matches].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
@@ -777,22 +788,43 @@ export async function getBacheWindowsCore(
   }
 
   // Exceso por período → shape del diálogo. Orden: fecha DESC (como las
-  // ventanas) y, dentro del día, mañana → tarde. La justificación (slider)
-  // llega en Fase 5: hoy `justifiedMinutes` 0, pendiente = bucket y
-  // `canJustify` false (no hay action de exceso todavía).
+  // ventanas) y, dentro del día, mañana → tarde. El justificado es la suma
+  // apilada de las filas activas `anchor_kind='excess'` (083), capeada al
+  // bucket con el clamp O2 (min(pedido, bucket)): el pendiente nunca queda
+  // negativo (R7.3). El exceso y el bache justifican INDEPENDIENTES (R7.4).
+  const excessJustifications = hasExcess
+    ? await listActiveExcessForTaskMember(taskId, memberId, desde, hasta)
+    : []
+  const stackedExcessByAnchor = new Map<string, number>()
+  for (const justification of excessJustifications) {
+    const key = gapExcessJustificationKey(
+      justification.taskId,
+      justification.memberId,
+      justification.excessDate ?? justification.gapDate,
+      justification.excessPeriod ?? "morning",
+      justification.personId,
+    )
+    stackedExcessByAnchor.set(key, (stackedExcessByAnchor.get(key) ?? 0) + Number(justification.minutes))
+  }
   const excess: BacheExcessWindow[] = [...excessByDate.entries()]
     .sort(([a], [b]) => b.localeCompare(a))
     .flatMap(([date, buckets]) =>
       buckets
         .filter((bucket) => bucket.excessSeconds > 0)
-        .map((bucket) => ({
-          date,
-          period: bucket.period,
-          seconds: bucket.excessSeconds,
-          justifiedMinutes: 0,
-          pendingMinutes: bacheMinutes(bucket.excessSeconds),
-          canJustify: false,
-        })),
+        .map((bucket) => {
+          const bucketMinutes = bacheMinutes(bucket.excessSeconds)
+          const stacked = stackedExcessByAnchor.get(gapExcessJustificationKey(taskId, memberId, date, bucket.period)) ?? 0
+          const justifiedMinutes = bacheMinutes(clampedExcessJustificationSeconds(stacked, bucket.excessSeconds))
+          const pendingMinutes = Math.max(0, bucketMinutes - justifiedMinutes)
+          return {
+            date,
+            period: bucket.period,
+            seconds: bucket.excessSeconds,
+            justifiedMinutes,
+            pendingMinutes,
+            canJustify: ownsCell && pendingMinutes > 0,
+          }
+        }),
     )
 
   return {

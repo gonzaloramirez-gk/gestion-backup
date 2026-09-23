@@ -21,6 +21,7 @@
  */
 import {
   BACHE_MIN_SECONDS,
+  EXCESS_PERIODS_SEC,
   accumulateGapExcessByPeriod,
   subtractBusyRanges,
   type ExcessBucket,
@@ -28,7 +29,15 @@ import {
   type ExcessPiece,
 } from "@/lib/domain/baches"
 import { msToArtDaySeconds, parseSheetTimestampMs, splitGapByWindows } from "@/lib/domain/seguimiento"
-import { buildGapDetails, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
+import {
+  buildBusyIndex,
+  buildGapDetails,
+  isCoveredByWindows,
+  loadSheetCoverageForMembers,
+  secondsOfDay,
+  type BusyInterval,
+} from "@/lib/services/task-sheets"
+import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
 import type { TaskGapDetail, TaskSheetRow } from "@/lib/domain"
 
 /**
@@ -113,4 +122,50 @@ export function computeSheetExcessBuckets(
     }
   }
   return out
+}
+
+/** Ambos períodos en 0 (orden mañana → tarde) — forma estable para el caller. */
+function emptyExcessBuckets(): ExcessBucket[] {
+  return EXCESS_PERIODS_SEC.map((period) => ({ period: period.period, excessSeconds: 0 }))
+}
+
+/**
+ * Buckets de exceso de UN (miembro, tarea, fecha) leídos de la planilla —
+ * misma extracción, partición y cobertura cross-task que el diálogo y el
+ * overview (fuente única). Devuelve SIEMPRE ambos períodos (0 cuando no hay
+ * exceso), ya capeados a 1 h (R2).
+ *
+ * Lo consume el guard de creación de la justificación de exceso para conocer
+ * el tope real del período (O2: el clamp `min(pedido, bucket)` no puede
+ * justificar por encima del bucket acumulado).
+ */
+export async function loadSheetExcessBucketsForMemberDate(
+  taskId: string,
+  memberId: string,
+  date: string,
+  maxToleranceSeconds: number,
+): Promise<ExcessBucket[]> {
+  const rows = (await listSheetRowsByDates(taskId, [date])).filter((row) => row.memberId === memberId)
+  if (rows.length === 0) return emptyExcessBuckets()
+  const busyByMemberDate = await buildBusyIndex(rows)
+  const gapsByMemberDate = buildGapDetails(rows, 0, busyByMemberDate, Infinity, 0)
+  const coverageByMemberDate = await loadSheetCoverageForMembers(taskId, [memberId], [date])
+  const buckets =
+    computeSheetExcessBuckets({
+      gapsByMemberDate,
+      busyByMemberDate,
+      maxToleranceSeconds,
+      isCovered: (coveredMemberId, coveredDate, fromSec, toSec) => {
+        const coverage = coverageByMemberDate.get(`${coveredMemberId}|${coveredDate}`)
+        if (!coverage || coverage.length === 0) return false
+        return coverage.some((work) =>
+          isCoveredByWindows(fromSec, toSec, [
+            { startSec: msToArtDaySeconds(work.startMs), endSec: msToArtDaySeconds(work.endMs) },
+          ]),
+        )
+      },
+    })
+      .get(memberId)
+      ?.get(date) ?? []
+  return buckets.length > 0 ? buckets : emptyExcessBuckets()
 }

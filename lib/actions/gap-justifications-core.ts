@@ -22,9 +22,16 @@ import {
   type GapJustification,
 } from "@/lib/db/repos/gap-justifications"
 import { normalizeGapHM, type JustifiedGapRef } from "@/lib/domain/gap-justification-keys"
-import { clampJustificationMinutesToNet, netMinutesOfWindowHM } from "@/lib/domain/baches"
+import {
+  bacheMinutes,
+  clampJustificationMinutesToNet,
+  clampedExcessJustificationSeconds,
+  netMinutesOfWindowHM,
+  type ExcessPeriod,
+} from "@/lib/domain/baches"
 import { getUserById, listSupervisorsByCelula } from "@/lib/db/repos/users"
 import { isISODate } from "@/lib/domain/date"
+import { loadSheetExcessBucketsForMemberDate } from "@/lib/services/gap-excess"
 import { runActionResult, type ActionResult } from "./result"
 
 export type CreateGapJustificationInput = Omit<RepoCreateInput, "authorUserId">
@@ -96,6 +103,10 @@ export async function createGapJustificationCore(
     return { ok: false, error: "Solo los supervisores pueden justificar baches." }
   }
   if (!isISODate(input.gapDate)) return { ok: false, error: "Fecha inválida." }
+  // Exceso por período (083): ancla propia (fecha + período), no ventana.
+  if (input.anchorKind === "excess") {
+    return createExcessJustificationCore(currentUserId, input)
+  }
   if (isSupabaseTaskId(input.taskId)) {
     const personId = (input.personId ?? "").trim()
     if (!personId) return { ok: false, error: "Faltan datos de la justificación." }
@@ -103,7 +114,15 @@ export async function createGapJustificationCore(
     if (!owns) {
       return { ok: false, error: "Solo el supervisor de la célula puede justificar estos baches." }
     }
-    const cap = await checkStackCap(input.taskId, "", personId, input.gapDate, input.windowFrom, input.windowTo, input.minutes)
+    const cap = await checkStackCap(
+      input.taskId,
+      "",
+      personId,
+      input.gapDate,
+      input.windowFrom ?? "",
+      input.windowTo ?? "",
+      input.minutes,
+    )
     if (!cap.ok) return cap
     return runActionResult(() => createJustification({ ...input, memberId: "", personId, authorUserId: currentUserId }))
   }
@@ -111,9 +130,94 @@ export async function createGapJustificationCore(
   if (!owns) {
     return { ok: false, error: "Solo el supervisor de la célula puede justificar estos baches." }
   }
-  const cap = await checkStackCap(input.taskId, input.memberId, null, input.gapDate, input.windowFrom, input.windowTo, input.minutes)
+  const cap = await checkStackCap(
+    input.taskId,
+    input.memberId,
+    null,
+    input.gapDate,
+    input.windowFrom ?? "",
+    input.windowTo ?? "",
+    input.minutes,
+  )
   if (!cap.ok) return cap
   return runActionResult(() => createJustification({ ...input, personId: null, authorUserId: currentUserId }))
+}
+
+/**
+ * Crea una justificación de EXCESO por período (083, R7). Reusa el flujo del
+ * slider (motivo/link, inmutabilidad y void de la 065) pero con el anclaje
+ * propio (task, member, fecha, período). El guard del tope (O2) es
+ * server-authoritative: el bucket se recomputa con la MISMA extracción que el
+ * diálogo/overview y el pedido se capea a `min(pedido, bucket)`; si supera el
+ * remanente apilado se RECHAZA (no se clampea en silencio), igual que la
+ * ventana. El exceso de plataforma (Supabase) llega con la paridad de fuentes
+ * (R9.1, Fase 6).
+ */
+async function createExcessJustificationCore(
+  currentUserId: string,
+  input: CreateGapJustificationInput,
+): Promise<ActionResult<GapJustification>> {
+  if (isSupabaseTaskId(input.taskId)) {
+    return { ok: false, error: "El exceso de plataforma todavía no es justificable." }
+  }
+  const period = input.excessPeriod
+  if (period !== "morning" && period !== "afternoon") {
+    return { ok: false, error: "Período inválido." }
+  }
+  const memberId = (input.memberId ?? "").trim()
+  if (!memberId) return { ok: false, error: "Faltan datos de la justificación." }
+  const owns = await isSupervisorOwnerOfMember(currentUserId, memberId)
+  if (!owns) {
+    return { ok: false, error: "Solo el supervisor de la célula puede justificar estos baches." }
+  }
+  const task = await queryOne<{ tolerance: number }>(
+    "SELECT max_gap_tolerance_seconds AS tolerance FROM tasks WHERE id = ?",
+    [input.taskId],
+  )
+  const toleranceSeconds = Math.max(0, Number(task?.tolerance ?? 0))
+  const buckets = await loadSheetExcessBucketsForMemberDate(input.taskId, memberId, input.gapDate, toleranceSeconds)
+  const bucketSeconds = buckets.find((bucket) => bucket.period === period)?.excessSeconds ?? 0
+  const bucketMinutes = bacheMinutes(bucketSeconds)
+  if (bucketMinutes <= 0) return { ok: false, error: "No hay exceso pendiente en este período." }
+  // O2: el tope de 1 h del bucket limita lo justificable (min(pedido, bucket)).
+  const requested = bacheMinutes(clampedExcessJustificationSeconds(input.minutes, bucketSeconds))
+  if (requested <= 0) return { ok: false, error: "Minutos inválidos." }
+  const stacked = await sumActiveExcessMinutes(input.taskId, memberId, input.gapDate, period)
+  if (stacked >= bucketMinutes) {
+    return { ok: false, error: "Este período ya está totalmente justificado." }
+  }
+  const remaining = bucketMinutes - stacked
+  if (requested > remaining) {
+    return { ok: false, error: `Solo quedan ${remaining}′ pendientes.` }
+  }
+  return runActionResult(() =>
+    createJustification({
+      ...input,
+      // El clamp O2 se persiste: se guarda `min(pedido, bucket)`, no el pedido crudo.
+      minutes: requested,
+      anchorKind: "excess",
+      excessPeriod: period,
+      memberId,
+      personId: null,
+      authorUserId: currentUserId,
+    }),
+  )
+}
+
+/** Suma apilada de minutos de exceso activos de una (task, member, fecha, período). */
+async function sumActiveExcessMinutes(
+  taskId: string,
+  memberId: string,
+  excessDate: string,
+  period: ExcessPeriod,
+): Promise<number> {
+  const row = await queryOne<{ s: number }>(
+    `SELECT COALESCE(SUM(minutes), 0) AS s FROM gap_justifications
+     WHERE task_id = ? AND member_id = ? AND anchor_kind = 'excess'
+       AND excess_date = ? AND excess_period = ? AND status = 'active'`,
+    [taskId, memberId.trim(), excessDate, period],
+  )
+  return Number(row?.s ?? 0)
 }
 
 /**

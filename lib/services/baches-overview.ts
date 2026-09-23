@@ -29,6 +29,7 @@ import {
   BACHE_MIN_SECONDS,
   EXCESS_CAP_SEC,
   EXCESS_PERIODS_SEC,
+  clampedExcessJustificationSeconds,
   clampedJustificationSeconds,
   parseBacheDaySeconds,
   type ExcessBucket,
@@ -52,6 +53,7 @@ import {
   buildActiveJustificationIndex,
   gapJustificationKey,
   gapJustificationKeyOf,
+  getActiveExcessForRange,
   getActiveForRange,
   type GapJustification,
 } from "@/lib/db/repos/gap-justifications";
@@ -450,11 +452,17 @@ export type BachesOverviewInput = {
    */
   supabaseBaches?: SupabaseBacheEntry[];
   /**
-   * Justificaciones del rango (normalmente `getActiveForRange`). Solo las
-   * `active` descuentan del neto pero el bache sigue listado como registro
-   * marcado; el índice se construye UNA vez en la agregación.
+   * Justificaciones de VENTANA del rango (normalmente `getActiveForRange`).
+   * Solo las `active` descuentan del neto pero el bache sigue listado como
+   * registro marcado; el índice se construye UNA vez en la agregación.
    */
   justifications?: GapJustification[];
+  /**
+   * Justificaciones de EXCESO del rango (`getActiveExcessForRange`, 083).
+   * Anclan por (persona, tarea, fecha, período) y descuentan el exceso
+   * pendiente del neto (R7.4/R6.2) sin tocar el bache justificado.
+   */
+  excessJustifications?: GapJustification[];
 };
 
 // ---------------------------------------------------------------------------
@@ -482,7 +490,16 @@ export function isBacheFullyJustified(bache: Pick<BacheItem, "seconds" | "justif
  * descarta si pisa trabajo de la MISMA persona+fecha en OTRA tarea.
  */
 export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelulaGroup[] {
-  const { tasks, members, rowsByTask, busy, scopeCelulas, supabaseBaches = [], justifications = [] } = input;
+  const {
+    tasks,
+    members,
+    rowsByTask,
+    busy,
+    scopeCelulas,
+    supabaseBaches = [],
+    justifications = [],
+    excessJustifications = [],
+  } = input;
   const memberById = new Map(members.map((member) => [member.id, member]));
   const personKeyOf = (memberId: string): string | null => {
     const member = memberById.get(memberId);
@@ -507,8 +524,22 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
   const stackedMinutesByAnchor = new Map<string, number>();
   for (const row of justifications) {
     if (row.status !== "active") continue;
+    if (row.anchorKind === "excess") continue;
     const key = gapJustificationKeyOf(row);
     stackedMinutesByAnchor.set(key, (stackedMinutesByAnchor.get(key) ?? 0) + Math.max(0, Math.round(Number(row.minutes))));
+  }
+  // Exceso justificado por ancla (persona, tarea, fecha, período): la MISMA
+  // resolución de persona que el resto del overview (`personId` de la fila, o
+  // el personKey derivado del member). Suma apilada, capeada al bucket al
+  // descontar del neto (R7.4/R6.2).
+  const excessJustifiedByAnchor = new Map<string, number>();
+  for (const row of excessJustifications) {
+    if (row.status !== "active" || row.anchorKind !== "excess") continue;
+    if (!row.excessDate || !row.excessPeriod) continue;
+    const personKey = row.personId ?? personKeyOf(row.memberId);
+    if (!personKey) continue;
+    const key = `${personKey}|${row.taskId}|${row.excessDate}|${row.excessPeriod}`;
+    excessJustifiedByAnchor.set(key, (excessJustifiedByAnchor.get(key) ?? 0) + Math.max(0, Math.round(Number(row.minutes))));
   }
   /**
    * Match de una ventana de PLANILLA: la justificación sheets ancla por
@@ -940,10 +971,13 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
               .map((bucket) => ({ date, period: bucket.period, seconds: bucket.excessSeconds })),
           );
         const excessSeconds = excessByPeriod.reduce((sum, bucket) => sum + bucket.seconds, 0);
-        // Fase 5 (T5.1) mapea el anclaje de exceso de la 083: hasta entonces no
-        // existen filas `anchor_kind='excess'` y el justificado de exceso es 0.
-        // El neto YA lo resta (R6.2), así que el día que existan baja solo.
-        const justifiedExcessSeconds = 0;
+        // Exceso justificado de la tarea (R7.4): por bucket, el justificado
+        // apilado capeado a los segundos del bucket (clamp O2, ≥ 0). El bache
+        // justificado no se toca (independencia bache ↔ exceso).
+        const justifiedExcessSeconds = excessByPeriod.reduce((sum, bucket) => {
+          const stacked = excessJustifiedByAnchor.get(`${acc.key}|${entry.taskId}|${bucket.date}|${bucket.period}`) ?? 0;
+          return sum + clampedExcessJustificationSeconds(stacked, bucket.seconds);
+        }, 0);
         return {
           taskId: entry.taskId,
           taskTitle: entry.taskTitle,
@@ -1089,13 +1123,15 @@ async function loadBachesOverview(
   scopeCelulas: string[] | null,
 ): Promise<BacheCelulaGroup[]> {
   // listTasks (repo, sin cache de React): cada request ve el roster real.
-  const [tasks, members, deliveries, justifications] = await Promise.all([
+  const [tasks, members, deliveries, justifications, excessJustifications] = await Promise.all([
     listTasks(),
     listMembersGlobalWithPerson(),
     listDeliveriesByRange(desde, hasta),
-    // Activas del rango (sheets + Supabase) — UNA query; la agregación
-    // matchea en memoria por clave de anclaje.
+    // Activas de VENTANA del rango (sheets + Supabase) — UNA query; la
+    // agregación matchea en memoria por clave de anclaje.
     getActiveForRange(desde, hasta),
+    // Activas de EXCESO del rango (083) — UNA query; descuentan el neto (R7.4).
+    getActiveExcessForRange(desde, hasta),
   ]);
   const active = tasks.filter((task) => !task.archivedAt);
   const dates = eachDateInRange(desde, hasta);
@@ -1121,6 +1157,7 @@ async function loadBachesOverview(
     scopeCelulas,
     supabaseBaches,
     justifications,
+    excessJustifications,
   });
 }
 

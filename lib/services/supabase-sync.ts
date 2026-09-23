@@ -57,6 +57,7 @@ import {
   upsertDeliveriesBatch,
   upsertInitiative,
 } from "@/lib/db/repos/initiatives"
+import { refreshInitiativeMetrics } from "@/lib/services/initiative-metrics"
 import { addDays, toArgDate, toArgWeekday, WEEKEND_HOURS, WORK_HOURS } from "@/lib/domain/date"
 
 export const SUPABASE_SYNC_TIMEOUT_MS = 30_000
@@ -584,6 +585,19 @@ export async function syncInitiativeDeliveries(
   // Mantiene el cache vivo al día (solo tras insertar OK): el próximo tick no
   // vuelve a leer el histórico y los mismos event_id siguen deduplicados.
   for (const row of fresh) seen.add(row.event_id)
+
+  // Métricas por iniciativa (rework-baches T6.2 / M1.1): 1 batch de upsert por
+  // sync, recomputado entero desde los agregados diarios (O3). Best-effort: un
+  // fallo de métricas NUNCA rompe el sync de entregas (la tabla es
+  // descartable y se recomputa en el próximo sync).
+  try {
+    await refreshInitiativeMetrics(normalized)
+  } catch (error) {
+    console.warn(
+      `[supabase-sync] ${normalized}: métricas no refrescadas:`,
+      error instanceof Error ? error.message : error,
+    )
+  }
 
   // El nombre viene de la fila ya traída (upsertInitiative persistió
   // first.initiative_name): evita 1 read extra por sync. Equivalente cuando

@@ -9,7 +9,14 @@
  * key's totals from its RAW rows every time, so a `attempt_number > 1` insert
  * can never silently diverge the stored counts. One fold = one source of truth.
  */
-import { dedupeDeliveries, normalizeDeliveryUsername } from "./seguimiento"
+import { BACHE_MIN_SECONDS } from "./baches"
+import {
+  buildNetGaps,
+  dedupeDeliveries,
+  normalizeDeliveryUsername,
+  toInterval,
+  type TaskInterval,
+} from "./seguimiento"
 
 /** Minimal raw shape the fold consumes (a projection of `initiative_deliveries`). */
 export type DeliveryDailyRawRow = {
@@ -116,6 +123,60 @@ export function foldDeliveryDaily(rows: DeliveryDailyRawRow[]): DeliveryDailyKey
       schema_id: group.schema_id,
       rpc_username: group.rpc_username,
       ...foldDeliveryDailyTotals(group.rows),
+    })
+  }
+  return out
+}
+
+/** One folded `(art_date, schema_id, normalized username)` gap-stat row (084). */
+export type DeliveryGapStatsKey = {
+  art_date: string
+  schema_id: string
+  rpc_username: string
+  /** Baches intra-día (≥ `BACHE_MIN_SECONDS`) del par, en segundos. */
+  bache_seconds: number
+  /** Cantidad de baches contados (mismo criterio que `totalSeconds`). */
+  bache_count: number
+}
+
+/**
+ * Folds the raw rows into the DAILY gap aggregate `initiative_daily_gap_stats`
+ * (migration 084, rework-baches T6.3). Shared by the boot backfill and the
+ * write-path maintenance (`recomputeDeliveryDaily`) so BOTH derive the daily
+ * bache from the same raw rows with the SAME rule the read path
+ * (`aggregateMemberDeliveries`) uses: dedupe per `(schema_id, task_id)` and
+ * `buildNetGaps` counted (threshold `BACHE_MIN_SECONDS`).
+ *
+ * No meetings/busy input: the maintenance rides the raw-row load (no extra
+ * meetings query per render). Dates never re-synced keep whatever the writer
+ * persisted (forward-only, R8.1).
+ */
+export function foldDeliveryGapStats(rows: DeliveryDailyRawRow[]): DeliveryGapStatsKey[] {
+  type Group = { art_date: string; schema_id: string; rpc_username: string; rows: DeliveryDailyRawRow[] }
+  const groups = new Map<string, Group>()
+  for (const row of rows) {
+    const username = normalizeDeliveryUsername(row.rpc_username)
+    const key = `${row.art_date}\u0000${row.schema_id}\u0000${username}`
+    const group = groups.get(key)
+    if (group) group.rows.push(row)
+    else groups.set(key, { art_date: row.art_date, schema_id: row.schema_id, rpc_username: username, rows: [row] })
+  }
+
+  const out: DeliveryGapStatsKey[] = []
+  for (const group of groups.values()) {
+    const winners = dedupeDeliveries(group.rows)
+    const intervals: TaskInterval[] = []
+    for (const winner of winners) {
+      const interval = toInterval(winner.submitted_at, winner.duration_seconds)
+      if (interval) intervals.push(interval)
+    }
+    const gaps = buildNetGaps(intervals, { thresholdSeconds: BACHE_MIN_SECONDS })
+    out.push({
+      art_date: group.art_date,
+      schema_id: group.schema_id,
+      rpc_username: group.rpc_username,
+      bache_seconds: gaps.totalSeconds,
+      bache_count: gaps.counted.length,
     })
   }
   return out

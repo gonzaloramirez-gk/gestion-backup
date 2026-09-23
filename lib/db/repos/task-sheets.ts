@@ -678,6 +678,45 @@ export async function listStatsByDates(taskId: string, dates: string[]): Promise
   return rows.map(toStat)
 }
 
+/**
+ * Fila mínima para las métricas por iniciativa/usuario (T6.1): solo los
+ * agregados diarios `result = 'done'` (M2.2), sin escanear filas crudas.
+ */
+export type TaskDoneStatRow = {
+  member_id: string
+  date: string
+  count: number
+  avg_elapsed_seconds: number | null
+  rows_with_elapsed: number
+  total_gap_seconds: number
+}
+
+/**
+ * Agregados diarios 'done' de UNA tarea (todas las fechas, todos los
+ * miembros) — insumo de `refreshSheetInitiativeMetrics` (O4). UNA query
+ * indexada por (task_id, result, date).
+ */
+export async function listDoneStatsByTask(taskId: string): Promise<TaskDoneStatRow[]> {
+  const rows = await query<TaskDoneStatRow>(
+    `SELECT member_id, date, count, avg_elapsed_seconds, rows_with_elapsed, total_gap_seconds
+     FROM task_daily_stats
+     WHERE task_id = ? AND result = 'done'
+     ORDER BY member_id ASC, date ASC`,
+    [taskId],
+  )
+  return rows.map((row) => ({
+    member_id: row.member_id,
+    date: row.date,
+    count: Number(row.count),
+    avg_elapsed_seconds:
+      row.avg_elapsed_seconds === null || row.avg_elapsed_seconds === undefined
+        ? null
+        : Number(row.avg_elapsed_seconds),
+    rows_with_elapsed: Number(row.rows_with_elapsed ?? 0),
+    total_gap_seconds: Number(row.total_gap_seconds ?? 0),
+  }))
+}
+
 // ---------------------------------------------------------------------------
 // Payload derivado de planilla (Etapa 2: la vista no escanea task_sheet_rows)
 // ---------------------------------------------------------------------------

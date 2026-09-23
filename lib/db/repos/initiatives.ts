@@ -12,9 +12,9 @@
 import { mutate, query, queryOne } from "../query"
 import { getDb } from "../connection"
 import type { InStatement } from "@libsql/client"
-import type { InitiativeDeliveryDailyRow, InitiativeDeliveryRow, InitiativeRow } from "../schema"
+import type { InitiativeDailyGapStatsRow, InitiativeDeliveryDailyRow, InitiativeDeliveryRow, InitiativeRow } from "../schema"
 import { toArgDate } from "@/lib/domain/date"
-import { foldDeliveryDaily, type DeliveryDailyRawRow } from "@/lib/domain/delivery-daily"
+import { foldDeliveryDaily, foldDeliveryGapStats, type DeliveryDailyRawRow } from "@/lib/domain/delivery-daily"
 import { parseDurationSeconds } from "@/lib/domain/seguimiento"
 
 export type InitiativeInput = {
@@ -296,6 +296,44 @@ function toDeliveryDaily(row: InitiativeDeliveryDailyRow): InitiativeDeliveryDai
   }
 }
 
+/**
+ * TODAS las filas del agregado diario de UNA iniciativa (métricas T6.1, O3:
+ * histórico completo desde agregados, nunca escaneo de filas crudas).
+ */
+export async function listDeliveryDailyForSchema(
+  schemaId: string,
+): Promise<InitiativeDeliveryDailyRow[]> {
+  const rows = await query<InitiativeDeliveryDailyRow>(
+    `${DELIVERY_DAILY_WITH_INITIATIVE} WHERE d.schema_id = ? ORDER BY d.art_date, d.rpc_username`,
+    [schemaId],
+  )
+  return rows.map(toDeliveryDaily)
+}
+
+function toInitiativeGapStats(row: InitiativeDailyGapStatsRow): InitiativeDailyGapStatsRow {
+  return {
+    art_date: row.art_date,
+    schema_id: row.schema_id,
+    rpc_username: row.rpc_username,
+    bache_seconds: Number(row.bache_seconds),
+    bache_count: Number(row.bache_count),
+    computed_at: row.computed_at,
+  }
+}
+
+/** Filas del agregado diario de bache de UNA iniciativa (084, T6.1). */
+export async function listInitiativeDailyGapStats(
+  schemaId: string,
+): Promise<InitiativeDailyGapStatsRow[]> {
+  const rows = await query<InitiativeDailyGapStatsRow>(
+    `SELECT * FROM initiative_daily_gap_stats
+     WHERE schema_id = ?
+     ORDER BY art_date ASC, rpc_username ASC`,
+    [schemaId],
+  )
+  return rows.map(toInitiativeGapStats)
+}
+
 /** Iniciativas con entregas en un día ART (global, cualquier usuario). */
 export async function listActiveInitiativeSchemas(artDate: string): Promise<InitiativeRow[]> {
   const rows = await query<InitiativeRow>(
@@ -366,6 +404,10 @@ export async function recomputeDeliveryDaily(
     [schemaId, ...dates],
   )
   const aggregates = foldDeliveryDaily(raw)
+  // Agregado diario de bache (084, rework-baches T6.3): misma carga de filas
+  // crudas, un fold más — el render de métricas nunca agrega al vuelo. Sin
+  // busy/meetings: la mantención monta la carga de raw existente.
+  const gapStats = foldDeliveryGapStats(raw)
 
   const statements: InStatement[] = [
     {
@@ -386,6 +428,23 @@ export async function recomputeDeliveryDaily(
         row.sum_duration,
         row.rpc_full_name,
         row.last_submitted_at,
+      ],
+    })),
+    {
+      sql: `DELETE FROM initiative_daily_gap_stats WHERE schema_id = ? AND art_date IN (${placeholders})`,
+      args: [schemaId, ...dates],
+    },
+    ...gapStats.map((row) => ({
+      sql: `INSERT INTO initiative_daily_gap_stats
+              (art_date, schema_id, rpc_username, bache_seconds, bache_count, computed_at)
+            VALUES (?, ?, ?, ?, ?, ?)`,
+      args: [
+        row.art_date,
+        row.schema_id,
+        row.rpc_username,
+        row.bache_seconds,
+        row.bache_count,
+        new Date().toISOString(),
       ],
     })),
   ]

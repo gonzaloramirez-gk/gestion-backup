@@ -451,3 +451,147 @@ export function overlapMeetingMs(
   }
   return totalMs / 1000
 }
+
+// ---------------------------------------------------------------------------
+// Exceso acumulable por período (rework-baches 2026-09-23)
+//
+// Qué resuelve: hace visible la inactividad SUB-10-min. Una pieza < 10 min
+// (BACHE_MIN_SECONDS) que supera el máximo tolerable por tarea aporta
+// `max(0, pieza − tolerancia)` como EXCESO, acumulado por período (mañana
+// 09:15–13:00 / tarde 14:00–17:00 ART), capeado a 1 h por período.
+//
+// Regla DURA (cero doble conteo, R4): una pieza ≥ 10 min ES un bache y aporta
+// 0 exceso; el exceso nunca re-cuenta segundos ya contados como bache.
+//
+// Puro y client-safe (sin node:fs): lo consumen el dominio, el service y la UI.
+// ---------------------------------------------------------------------------
+
+/** Período de jornada donde acumula el exceso. */
+export type ExcessPeriod = "morning" | "afternoon"
+
+/** Tope de exceso por (persona, tarea, período, fecha): 1 hora. */
+export const EXCESS_CAP_SEC = 3600
+
+/** Períodos de exceso en segundos desde medianoche ART (fuente ÚNICA). */
+export const EXCESS_PERIODS_SEC: ReadonlyArray<{
+  period: ExcessPeriod
+  startSec: number
+  endSec: number
+}> = [
+  { period: "morning", startSec: (9 * 60 + 15) * 60, endSec: 13 * 3600 },
+  { period: "afternoon", startSec: 14 * 3600, endSec: 17 * 3600 },
+]
+
+/** Label legible de cada período (fuente ÚNICA para la UI). */
+export const EXCESS_PERIOD_LABEL: Record<ExcessPeriod, string> = {
+  morning: "Mañana (09:15–13:00)",
+  afternoon: "Tarde (14:00–17:00)",
+}
+
+/** Período de exceso que contiene un instante (segundos del día ART), o null. */
+export function excessPeriodOfSecondsOfDay(sec: number): ExcessPeriod | null {
+  if (!Number.isFinite(sec)) return null
+  for (const period of EXCESS_PERIODS_SEC) {
+    if (sec >= period.startSec && sec < period.endSec) return period.period
+  }
+  return null
+}
+
+/** Tramo de un hueco, en segundos desde medianoche ART (borde = no cuenta). */
+export type ExcessPiece = { fromSec: number; toSec: number }
+
+/** Acumulado de exceso de un período (tope EXCESS_CAP_SEC ya aplicado). */
+export type ExcessBucket = { period: ExcessPeriod; excessSeconds: number }
+
+/**
+ * Clasifica una pieza ya neta de pausas (segundos):
+ * - `>= BACHE_MIN_SECONDS` (600) → "bache" (0 exceso, regla dura R4);
+ * - `< 600` y `> maxToleranceSeconds` → "excess";
+ * - el resto (≤ tolerancia, o no positiva) → "ignored".
+ */
+export function classifyPieceSeconds(
+  pieceSeconds: number,
+  maxToleranceSeconds: number,
+): "bache" | "excess" | "ignored" {
+  if (!Number.isFinite(pieceSeconds) || pieceSeconds <= 0) return "ignored"
+  if (pieceSeconds >= BACHE_MIN_SECONDS) return "bache"
+  return pieceSeconds > maxToleranceSeconds ? "excess" : "ignored"
+}
+
+/**
+ * Complemento de las pausas excluidas (almuerzo con gracia 12:55–14:05 +
+ * breaks fijos 11:00–11:15 / 16:00–16:15) dentro de [fromSec, toSec]: los
+ * tramos netos donde corre el modelo de exceso. Espeja EXACTAMENTE el walk de
+ * exclusiones de `splitGapByWindows` (lib/domain/seguimiento.ts) — mismas
+ * ventanas (la fuente única vive en ESTE archivo), borde no cuenta — sin
+ * importar el splitter para no crear un ciclo `baches ↔ seguimiento`
+ * (seguimiento ya importa de acá).
+ */
+function netRangesAfterPauses(
+  fromSec: number,
+  toSec: number,
+): Array<{ startSec: number; endSec: number }> {
+  if (!Number.isFinite(fromSec) || !Number.isFinite(toSec) || !(toSec > fromSec)) return []
+  const exclusions: Array<{ startSec: number; endSec: number }> = [
+    { startSec: Math.max(fromSec, LUNCH_GRACE_START_SEC), endSec: Math.min(toSec, LUNCH_GRACE_END_SEC) },
+    ...BREAK_WINDOWS_SEC.map((window) => ({
+      startSec: Math.max(fromSec, window.startSec),
+      endSec: Math.min(toSec, window.endSec),
+    })),
+  ]
+    .filter((window) => window.endSec > window.startSec)
+    .sort((a, b) => a.startSec - b.startSec)
+
+  const ranges: Array<{ startSec: number; endSec: number }> = []
+  let cursorSec = fromSec
+  for (const window of exclusions) {
+    if (window.startSec > cursorSec) ranges.push({ startSec: cursorSec, endSec: Math.min(window.startSec, toSec) })
+    cursorSec = Math.max(cursorSec, window.endSec)
+  }
+  if (cursorSec < toSec) ranges.push({ startSec: cursorSec, endSec: toSec })
+  return ranges
+}
+
+/**
+ * Exceso acumulado por período (mañana/tarde) de un conjunto de huecos crudos.
+ *
+ * Cada hueco se parte primero por las pausas (el tramo de pausa no aporta
+ * nada) y después por los límites de período; cada pieza neta < 10 min que
+ * supere la tolerancia suma `max(0, pieza − tolerancia)` a su período, y cada
+ * bucket se capea a `EXCESS_CAP_SEC` (1 h) SIN arrastrar el sobrante. Devuelve
+ * SIEMPRE ambos períodos (0 cuando no hay exceso), en orden mañana → tarde.
+ */
+export function accumulateExcessByPeriod(
+  pieces: readonly ExcessPiece[],
+  maxToleranceSeconds: number,
+): ExcessBucket[] {
+  const tolerance = Number.isFinite(maxToleranceSeconds) ? Math.max(0, maxToleranceSeconds) : 0
+  const totals: Record<ExcessPeriod, number> = { morning: 0, afternoon: 0 }
+  for (const piece of pieces) {
+    for (const range of netRangesAfterPauses(piece.fromSec, piece.toSec)) {
+      for (const period of EXCESS_PERIODS_SEC) {
+        const startSec = Math.max(range.startSec, period.startSec)
+        const endSec = Math.min(range.endSec, period.endSec)
+        const pieceSeconds = endSec - startSec
+        if (pieceSeconds <= 0) continue
+        if (classifyPieceSeconds(pieceSeconds, tolerance) !== "excess") continue
+        totals[period.period] += pieceSeconds - tolerance
+      }
+    }
+  }
+  return EXCESS_PERIODS_SEC.map((period) => ({
+    period: period.period,
+    excessSeconds: Math.min(totals[period.period], EXCESS_CAP_SEC),
+  }))
+}
+
+/**
+ * Segundos de exceso justificables de un período (O2): `min(wall, bucket)` —
+ * el tope de 1 h del bucket limita la justificación, así el pendiente nunca
+ * queda negativo. `wallMinutes` es lo que pidió el slider; `bucketSeconds` el
+ * exceso acumulado del período (ya capeado).
+ */
+export function clampedExcessJustificationSeconds(wallMinutes: number, bucketSeconds: number): number {
+  if (!Number.isFinite(wallMinutes) || !Number.isFinite(bucketSeconds)) return 0
+  return Math.max(0, Math.min(Math.round(wallMinutes * 60), Math.max(0, bucketSeconds)))
+}

@@ -9,8 +9,8 @@ import { mutate, query, queryOne } from "../query"
 import type { TaskRow } from "../schema"
 import type { Task } from "@/lib/domain"
 
-export type NewTask = { title: string; description?: string; sheetUrl?: string | null; gapThresholdSeconds?: number; sheetColumnMap?: string | null }
-export type UpdateTask = { title?: string; description?: string | null; sheetUrl?: string | null; gapThresholdSeconds?: number; sheetColumnMap?: string | null }
+export type NewTask = { title: string; description?: string; sheetUrl?: string | null; gapThresholdSeconds?: number; maxGapToleranceSeconds?: number; sheetColumnMap?: string | null }
+export type UpdateTask = { title?: string; description?: string | null; sheetUrl?: string | null; gapThresholdSeconds?: number; maxGapToleranceSeconds?: number; sheetColumnMap?: string | null }
 
 function toTask(row: TaskRow): Task {
   return {
@@ -23,6 +23,7 @@ function toTask(row: TaskRow): Task {
     lastSyncedAt: row.last_synced_at,
     lastSyncError: row.last_sync_error,
     gapThresholdSeconds: row.gap_threshold_seconds,
+    maxGapToleranceSeconds: row.max_gap_tolerance_seconds,
     completedAt: row.completed_at ?? undefined,
     archivedAt: row.archived_at,
     sheetColumnMap: row.sheet_column_map,
@@ -89,7 +90,7 @@ export async function insertTask(createdBy: string, input: NewTask): Promise<Tas
   const id = randomUUID()
   const createdAt = new Date().toISOString()
   await mutate(
-    "INSERT INTO tasks (id, created_by, title, description, sheet_url, gap_threshold_seconds, sheet_column_map, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO tasks (id, created_by, title, description, sheet_url, gap_threshold_seconds, max_gap_tolerance_seconds, sheet_column_map, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [
       id,
       createdBy,
@@ -97,6 +98,7 @@ export async function insertTask(createdBy: string, input: NewTask): Promise<Tas
       input.description ?? null,
       input.sheetUrl ?? null,
       input.gapThresholdSeconds ?? 120,
+      input.maxGapToleranceSeconds ?? 120,
       input.sheetColumnMap ?? null,
       createdAt,
     ],
@@ -118,16 +120,21 @@ export async function updateTaskById(id: string, patch: UpdateTask): Promise<Tas
   if (patch.gapThresholdSeconds !== undefined) {
     entries.push({ column: "gap_threshold_seconds", value: patch.gapThresholdSeconds })
   }
+  if (patch.maxGapToleranceSeconds !== undefined) {
+    entries.push({ column: "max_gap_tolerance_seconds", value: patch.maxGapToleranceSeconds })
+  }
   if (patch.sheetColumnMap !== undefined) {
     entries.push({ column: "sheet_column_map", value: patch.sheetColumnMap })
   }
   // CAPA 1: el short-circuit por hash solo vale con los mismos inputs de
-  // parseo/agregado — cualquier cambio de hoja, mapa o umbral invalida el
-  // hash guardado (el próximo sync corre completo y lo re-estampa).
+  // parseo/agregado — cualquier cambio de hoja, mapa o umbral (incluida la
+  // tolerancia, que sella el payload derivado) invalida el hash guardado (el
+  // próximo sync corre completo y lo re-estampa).
   if (
     patch.sheetUrl !== undefined ||
     patch.sheetColumnMap !== undefined ||
-    patch.gapThresholdSeconds !== undefined
+    patch.gapThresholdSeconds !== undefined ||
+    patch.maxGapToleranceSeconds !== undefined
   ) {
     entries.push({ column: "sheet_csv_hash", value: null })
   }

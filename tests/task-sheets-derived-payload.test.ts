@@ -158,6 +158,22 @@ describe("payload derivado — ciclo de vida (render, writer, fallback, frescura
     assert.equal(withoutRows.gapDetails.size, 0)
   })
 
+  it("tolerancia cambiada invalida el payload derivado y lo re-estampa (R1.4)", async () => {
+    const { taskId } = await seedSheetTask()
+    invalidateTaskSheetDerivedCache(taskId)
+    await getTaskSheetView(viewer, taskId, undefined, { unscoped: true })
+    assert.equal((await storedPayload(taskId)).payload?.maxGapToleranceSeconds, 120)
+
+    // Cambiar SOLO la tolerancia (el umbral de bache no se toca) debe invalidar:
+    // si el payload se sirviera viejo, seguiría sellado con 120.
+    await updateTaskById(taskId, { maxGapToleranceSeconds: 300 })
+    invalidateTaskSheetDerivedCache(taskId)
+    await getTaskSheetView(viewer, taskId, undefined, { unscoped: true })
+    assert.equal((await storedPayload(taskId)).payload?.maxGapToleranceSeconds, 300)
+    // El umbral de bache del sello sigue siendo el mismo (no se tocó).
+    assert.equal((await storedPayload(taskId)).payload?.gapThresholdSeconds, 120)
+  })
+
   it("el writer mergea SOLO las fechas afectadas y mantiene la paridad con el recálculo completo", async () => {
     const { taskId, memberA } = await seedSheetTask()
     const task = await getTaskById(taskId)

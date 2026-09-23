@@ -2916,10 +2916,16 @@ export type SheetDerivedFragments = {
  * Payload persistido: el derivado en JSON plano (mismo contenido que
  * `SheetDerivedCacheEntry`, serializable). `gapThresholdSeconds` viaja porque
  * `gapDetails` depende del umbral de la tarea: si cambió, el payload no sirve.
+ * `maxGapToleranceSeconds` viaja como sello del modelo de exceso (R1.4): si la
+ * tolerancia de la tarea cambió, el derivado se invalida y se recalcula. Es
+ * opcional para no romper payloads previos: ausente ⇒ se asume igual a
+ * `gapThresholdSeconds` (las tareas existentes conservaron ese valor en el
+ * backfill de la migración 081).
  */
 export type SheetDerivedPayload = {
   version: 1
   gapThresholdSeconds: number
+  maxGapToleranceSeconds?: number
   /**
    * Miembros linkeados a la planilla cuando se calculó: `stats` viene de
    * `listStatsAllTime(taskId, links)`, así que si el roster de la tarea cambió
@@ -2991,6 +2997,7 @@ export function mergeSheetDerivedPayload(
   affectedDates: ReadonlySet<string>,
   gapThresholdSeconds: number,
   memberIds: string[],
+  maxGapToleranceSeconds?: number,
 ): SheetDerivedPayload {
   const keepDate = (date: string): boolean => !affectedDates.has(date)
   const stats = [...payload.stats.filter((stat) => keepDate(stat.date)), ...fragments.stats].sort(compareStats)
@@ -3002,7 +3009,18 @@ export function mergeSheetDerivedPayload(
     ...payload.intensity.filter((entry) => keepDate(entry.date)),
     ...fragments.intensity,
   ]
-  return { version: 1, gapThresholdSeconds, memberIds, stats, gapDetails, intensity }
+  // El sello de tolerancia se preserva/actualiza explícitamente: si el writer
+  // no lo pasa, se conserva el del payload base (nunca se inventa uno nuevo).
+  const tolerance = maxGapToleranceSeconds ?? payload.maxGapToleranceSeconds
+  return {
+    version: 1,
+    gapThresholdSeconds,
+    ...(tolerance !== undefined ? { maxGapToleranceSeconds: tolerance } : {}),
+    memberIds,
+    stats,
+    gapDetails,
+    intensity,
+  }
 }
 
 /** Payload → entry de cache (mismo shape que el camino viejo). */
@@ -3033,6 +3051,7 @@ function payloadFromEntry(
   entry: SheetDerivedCacheEntry,
   gapThresholdSeconds: number,
   memberIds: string[],
+  maxGapToleranceSeconds: number,
 ): SheetDerivedPayload {
   const gapDetails: SheetDerivedPayload["gapDetails"] = []
   for (const [memberId, byDate] of entry.gapDetails) {
@@ -3042,7 +3061,7 @@ function payloadFromEntry(
   for (const [memberId, byDate] of entry.intensity) {
     for (const [date, value] of byDate) intensity.push({ memberId, date, value })
   }
-  return { version: 1, gapThresholdSeconds, memberIds, stats: entry.stats, gapDetails, intensity }
+  return { version: 1, gapThresholdSeconds, maxGapToleranceSeconds, memberIds, stats: entry.stats, gapDetails, intensity }
 }
 
 /**
@@ -3084,8 +3103,10 @@ export async function refreshTaskSheetDerivedPayload(
     const stored = await getTaskSheetDerived(task.id)
     if (!stored) return
     const current = parseSheetDerivedPayload(stored.payload)
-    // Payload de otra versión/umbral: el render lo va a recalcular completo.
+    // Payload de otra versión/umbral/tolerancia: el render lo va a recalcular
+    // completo (R1.4: cambiar la tolerancia invalida el derivado).
     if (!current || current.gapThresholdSeconds !== task.gapThresholdSeconds) return
+    if (payloadToleranceSeconds(current) !== task.maxGapToleranceSeconds) return
     // Roster de la planilla: los stats del payload están scoped a los miembros
     // linkeados (`listStatsAllTime`). Si el set cambió, mergear dejaría un
     // payload inconsistente (miembros viejos/nuevos) → que el render lo
@@ -3108,6 +3129,7 @@ export async function refreshTaskSheetDerivedPayload(
       new Set(affectedDates),
       task.gapThresholdSeconds,
       memberIds,
+      task.maxGapToleranceSeconds,
     )
     await persistTaskSheetDerived(task.id, merged, syncStamp)
   } catch {
@@ -3122,6 +3144,16 @@ function sameStringSet(a: readonly string[], b: readonly string[]): boolean {
   return a.every((value) => setB.has(value))
 }
 
+/**
+ * Tolerancia sellada en el payload (R1.4). Payloads previos a la migración 081
+ * no traen el campo: se asume igual al umbral de bache, que es el valor que la
+ * migración backfilleó en `tasks.max_gap_tolerance_seconds` para las tareas
+ * existentes (evita invalidar todo el histórico en el deploy).
+ */
+function payloadToleranceSeconds(payload: SheetDerivedPayload): number {
+  return payload.maxGapToleranceSeconds ?? payload.gapThresholdSeconds
+}
+
 /** Parseo defensivo del payload (versión desconocida o JSON roto → null). */
 export function parseSheetDerivedPayload(raw: string): SheetDerivedPayload | null {
   try {
@@ -3133,6 +3165,9 @@ export function parseSheetDerivedPayload(raw: string): SheetDerivedPayload | nul
     return {
       version: 1,
       gapThresholdSeconds: parsed.gapThresholdSeconds,
+      ...(typeof parsed.maxGapToleranceSeconds === "number"
+        ? { maxGapToleranceSeconds: parsed.maxGapToleranceSeconds }
+        : {}),
       memberIds: parsed.memberIds as string[],
       stats: parsed.stats as TaskDayStat[],
       gapDetails: parsed.gapDetails as SheetDerivedPayload["gapDetails"],
@@ -3211,9 +3246,10 @@ export function invalidateTaskSheetDerivedCache(taskId: string): void {
  * (que además puebla el payload para los próximos renders).
  *
  * Frescura: `computed_at` (sello del sync que escribió el payload) debe ser
- * >= `task.lastSyncedAt`, el umbral no pudo cambiar y el roster linkeado debe
- * ser el mismo set (los stats del payload están scoped a los links). Cualquier
- * duda ⇒ recálculo completo (peor caso = comportamiento previo).
+ * >= `task.lastSyncedAt`, ni el umbral ni la tolerancia pudieron cambiar y el
+ * roster linkeado debe ser el mismo set (los stats del payload están scoped a
+ * los links). Cualquier duda ⇒ recálculo completo (peor caso = comportamiento
+ * previo).
  *
  * `linkedMemberIds` viene del caller (ya leyó los links de la tarea): evita una
  * query extra para validar el set.
@@ -3221,6 +3257,7 @@ export function invalidateTaskSheetDerivedCache(taskId: string): void {
 async function getSheetDerivedCached(
   taskId: string,
   gapThresholdSeconds: number,
+  maxGapToleranceSeconds: number,
   lastSyncedAt: string | null | undefined,
   linkedMemberIds: readonly string[],
 ): Promise<SheetDerivedCacheEntry> {
@@ -3250,6 +3287,7 @@ async function getSheetDerivedCached(
       payload !== null &&
       payload.gapThresholdSeconds === gapThresholdSeconds &&
       stored.gap_threshold_seconds === gapThresholdSeconds &&
+      payloadToleranceSeconds(payload) === maxGapToleranceSeconds &&
       sameStringSet(memberIds, payload.memberIds) &&
       isSheetDerivedFreshByWallClock(stored.computed_at)
     ) {
@@ -3261,6 +3299,7 @@ async function getSheetDerivedCached(
       payload !== null &&
       payload.gapThresholdSeconds === gapThresholdSeconds &&
       stored.gap_threshold_seconds === gapThresholdSeconds &&
+      payloadToleranceSeconds(payload) === maxGapToleranceSeconds &&
       sameStringSet(memberIds, payload.memberIds) &&
       (!lastSyncedAt || stored.computed_at >= lastSyncedAt)
     if (fresh && payload) {
@@ -3336,7 +3375,7 @@ async function getSheetDerivedCached(
     // `persistTaskSheetDerived` ya es best-effort interno (nunca throwea).
     await persistTaskSheetDerived(
       taskId,
-      payloadFromEntry(entry, gapThresholdSeconds, memberIds),
+      payloadFromEntry(entry, gapThresholdSeconds, memberIds, maxGapToleranceSeconds),
       new Date().toISOString(),
     )
     return entry
@@ -3458,6 +3497,7 @@ export async function getTaskSheetView(
     const derived = await getSheetDerivedCached(
       taskId,
       task.gapThresholdSeconds,
+      task.maxGapToleranceSeconds,
       task.lastSyncedAt,
       links.map((link) => link.memberId),
     )
@@ -3557,9 +3597,12 @@ export async function getTaskSheetView(
   if (scopedStale.length > 0) {
     try {
       const scopedStored = await getTaskSheetDerived(taskId)
+      const scopedPayload = scopedStored ? parseSheetDerivedPayload(scopedStored.payload) : null
       scopedDerivedFresh =
         !!scopedStored &&
         scopedStored.gap_threshold_seconds === task.gapThresholdSeconds &&
+        scopedPayload !== null &&
+        payloadToleranceSeconds(scopedPayload) === task.maxGapToleranceSeconds &&
         isSheetDerivedFreshByWallClock(scopedStored.computed_at)
     } catch {
       scopedDerivedFresh = false

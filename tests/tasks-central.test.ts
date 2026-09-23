@@ -121,18 +121,19 @@ describe("central tasks (tenant-independent CRUD)", () => {
 describe("createTask service", () => {
   it("records the creator and normalizes the sheet URL", async () => {
     await seedUser("user-a", "alice")
-    const task = await createTask("user-a", { title: "  Nueva  ", sheetUrl: ` ${SHEET_URL} ` })
+    const task = await createTask("user-a", { title: "  Nueva  ", sheetUrl: ` ${SHEET_URL} `, maxGapToleranceSeconds: 120 })
 
     assert.equal(task.title, "Nueva")
     assert.equal(task.createdBy, "user-a")
     assert.equal(task.sheetUrl, SHEET_URL)
+    assert.equal(task.maxGapToleranceSeconds, 120)
   })
 
   it("rejects empty titles and invalid sheet URLs", async () => {
     await seedUser("user-a", "alice")
-    await assert.rejects(() => createTask("user-a", { title: "  " }), /obligatorio/)
+    await assert.rejects(() => createTask("user-a", { title: "  ", maxGapToleranceSeconds: 120 }), /obligatorio/)
     await assert.rejects(
-      () => createTask("user-a", { title: "T", sheetUrl: "https://example.com/nope" }),
+      () => createTask("user-a", { title: "T", sheetUrl: "https://example.com/nope", maxGapToleranceSeconds: 120 }),
       /planilla de Google Sheets válida/,
     )
   })

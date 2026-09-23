@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache"
 
 import {
   archiveTask,
+  assertMaxGapToleranceSeconds,
   createTask,
   deleteTask,
   getTask,
@@ -56,6 +57,9 @@ export async function createTaskAction(
   const userId = await getCurrentUserId()
   if (!userId) return { ok: false, error: "No autenticado." }
   const result = await runActionResult(async () => {
+    // O1: el máximo tolerable es OBLIGATORIO en el alta — se valida acá (input
+    // del usuario) además del servicio, sin default silencioso.
+    assertMaxGapToleranceSeconds(input.maxGapToleranceSeconds)
     assertTaskSheetInput({ sheetUrl: input.sheetUrl, sheetMembers: input.sheetMembers ?? [] })
     const task = await createTask(userId, input)
     let sync: TaskSyncSummary | null = null
@@ -76,6 +80,9 @@ export async function updateTaskAction(
   const userId = await getCurrentUserId()
   if (!userId) return { ok: false, error: "No autenticado." }
   const result = await runActionResult(async () => {
+    // La edición exige la tolerancia cuando viaja en el patch (el form la
+    // manda siempre); ausente = se conserva la de la tarea.
+    if (patch.maxGapToleranceSeconds !== undefined) assertMaxGapToleranceSeconds(patch.maxGapToleranceSeconds)
     const sheetUrl = patch.sheetUrl === undefined ? undefined : patch.sheetUrl || null
     assertTaskSheetInput({ sheetUrl: sheetUrl ?? undefined, sheetMembers: patch.sheetMembers ?? [] })
     const task = await updateTask(id, { ...patch, sheetUrl })

@@ -6,7 +6,7 @@
  * en `lib/actions/pm-dashboard.ts` solo delega acá.
  */
 import { queryOne } from "@/lib/db/query"
-import { BACHE_MIN_SECONDS, bacheMinutes, parseBacheDaySeconds, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, bacheMinutes, parseBacheDaySeconds, type ExcessBucket, type ExcessPeriod, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches"
 import { eachDateInRange, isISODate, toArgTime } from "@/lib/domain/date"
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
@@ -24,6 +24,7 @@ import {
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys"
 import { isSupervisorOwnerOfMember, isSupervisorOwnerOfPerson } from "./gap-justifications-core"
 import { buildBusyIndex, buildGapDetails, gapBetweenRows, isCoveredByWindows, loadSheetCoverageForMembers, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
+import { computeSheetExcessBuckets } from "@/lib/services/gap-excess"
 
 export type BacheWindow = {
   /** Jornada (fecha de task_sheet_rows, wall-clock local). */
@@ -134,11 +135,38 @@ export type BacheWindowsResult =
         windows: JustifiedBacheWindow[]
         /** Huecos cubiertos por otra iniciativa (no son baches, no totalizan). */
         switches: BacheSwitchWindow[]
+        /**
+         * Exceso acumulado por período (rework-baches T4.3, R2/R6.1): piezas
+         * sub-10-min por encima del máximo tolerable de la tarea, acumuladas
+         * dentro de los períodos de trabajo y capeadas a 1 h por período. La
+         * justificación del exceso llega en Fase 5 (hoy `justifiedMinutes` 0 y
+         * `canJustify` false).
+         */
+        excess: BacheExcessWindow[]
         totalMinutes: number
         thresholdMinutes: number
       }
     }
   | { ok: false; error: string }
+
+/**
+ * Exceso de UN período de la persona en la tarea (fecha + período). `seconds`
+ * ya viene capeado a 1 h por (persona, tarea, fecha, período) (R2).
+ */
+export type BacheExcessWindow = {
+  /** Jornada del exceso (YYYY-MM-DD, wall-clock local). */
+  date: string
+  /** Período del bucket: mañana 09:15–13:00 / tarde 14:00–17:00 ART. */
+  period: ExcessPeriod
+  /** Segundos de exceso del período (post-tope). */
+  seconds: number
+  /** Minutos justificados del período (0 hasta Fase 5: 083 + flujo del slider). */
+  justifiedMinutes: number
+  /** Minutos pendientes = `seconds` − justificado (≥ 0, R6.2). */
+  pendingMinutes: number
+  /** El viewer puede justificar este bucket (false hasta Fase 5). */
+  canJustify: boolean
+}
 
 /** Viewer resuelto por el action wrapper desde la sesión (null = sin sesión). */
 export type BacheViewer = { userId: string; role: string } | null
@@ -234,7 +262,14 @@ async function getSupabaseBacheWindows(
   if (deliveries.length === 0) {
     return {
       ok: true,
-      data: { windows: [], switches: [], totalMinutes: 0, thresholdMinutes: bacheMinutes(BACHE_MIN_SECONDS) },
+      data: {
+        windows: [],
+        switches: [],
+        // Fase 5/6 completa el exceso de plataforma (R9.1: paridad de fuentes).
+        excess: [],
+        totalMinutes: 0,
+        thresholdMinutes: bacheMinutes(BACHE_MIN_SECONDS),
+      },
     }
   }
   const matches = await preloadRpcMatches(
@@ -530,6 +565,8 @@ async function getSupabaseBacheWindows(
     data: {
       windows,
       switches,
+      // Fase 5/6 completa el exceso de plataforma (R9.1: paridad de fuentes).
+      excess: [],
       totalMinutes: bacheMinutes(totalSeconds),
       thresholdMinutes: bacheMinutes(BACHE_MIN_SECONDS),
     },
@@ -551,26 +588,48 @@ export async function getBacheWindowsCore(
     return { ok: false, error: "Parámetros inválidos." }
   }
 
-  const task = await queryOne<{ threshold: number }>(
-    "SELECT gap_threshold_seconds AS threshold FROM tasks WHERE id = ?",
+  const task = await queryOne<{ tolerance: number }>(
+    "SELECT max_gap_tolerance_seconds AS tolerance FROM tasks WHERE id = ?",
     [taskId],
   )
-  // Piso global de 10 min (regla de negocio) — el umbral por tarea solo
-  // aplica cuando es mayor.
-  const thresholdSeconds = Math.max(Number(task?.threshold ?? 120), BACHE_MIN_SECONDS)
+  // Piso ÚNICO de 10 min (R1.3, rework-baches T4.1/T4.3): `gap_threshold_seconds`
+  // dejó de elevar el umbral; el máximo tolerable de la tarea alimenta el
+  // modelo de EXCESO (no el conteo de baches).
+  const toleranceSeconds = Math.max(0, Number(task?.tolerance ?? 0))
 
   // Recompute desde las filas con la MISMA lógica que el sync (inter ≥ umbral
   // + intra ≥ 15 min con ventanas solapadas mergeadas): no se leen las
   // ventanas persistidas (gap_windows_json) porque quedan viejas hasta el
   // próximo recompute del sync y mostraban los baches del lote sin merge.
   // Sin capar por día (el diálogo lista TODAS las ventanas como el overview).
+  // Piso 0 (T4.3): la MISMA extracción sirve a los baches (≥ 10 min, filtrados
+  // abajo) y al exceso (< 10 min).
   const dates = eachDateInRange(desde, hasta)
   const rows = (await listSheetRowsByDates(taskId, dates)).filter((row) => row.memberId === memberId)
-  const gapDetails = buildGapDetails(rows, thresholdSeconds, await buildBusyIndex(rows), Infinity)
+  const busyByMemberDate = await buildBusyIndex(rows)
+  const gapDetails = buildGapDetails(rows, 0, busyByMemberDate, Infinity, 0)
   // Cobertura cross-task/cross-source (misma regla que el overview y que el
   // writer de stats): el hueco que pisa trabajo en otra iniciativa es un
   // cambio, no un bache — viaja en `switches` fuera de todo total.
   const coverageByMemberDate = await loadSheetCoverageForMembers(taskId, [memberId], dates)
+  // Exceso por (fecha, período) del (task, member): piezas sub-10-min por
+  // encima del máximo tolerable, capeadas a 1 h por período (R2–R5). Un hueco
+  // cubierto por otra iniciativa no aporta exceso (es un cambio, no inactividad).
+  const excessByDate =
+    computeSheetExcessBuckets({
+      gapsByMemberDate: gapDetails,
+      busyByMemberDate,
+      maxToleranceSeconds: toleranceSeconds,
+      isCovered: (coveredMemberId, date, fromSec, toSec) => {
+        const coverage = coverageByMemberDate.get(`${coveredMemberId}|${date}`)
+        if (!coverage || coverage.length === 0) return false
+        return coverage.some((work) =>
+          isCoveredByWindows(fromSec, toSec, [
+            { startSec: msToArtDaySeconds(work.startMs), endSec: msToArtDaySeconds(work.endMs) },
+          ]),
+        )
+      },
+    }).get(memberId) ?? new Map<string, ExcessBucket[]>()
 
   // Ventana + segundos exactos en PAR (mismo motivo que el path Supabase).
   const built: Array<{ window: JustifiedBacheWindow; seconds: number }> = []
@@ -581,6 +640,9 @@ export async function getBacheWindowsCore(
   if (byDate) {
     for (const [date, details] of byDate) {
       for (const gap of details) {
+        // Hueco sub-10-min: no es bache (su aporte, si lo hay, es exceso y
+        // viaja en `excess`). El conteo de baches no cambia por el exceso (R6.3).
+        if (gap.seconds < BACHE_MIN_SECONDS) continue
         const coverage = coverageByMemberDate.get(`${memberId}|${date}`)
         if (coverage && coverage.length > 0) {
           const fromMs = parseSheetTimestampMs(gap.from)
@@ -714,13 +776,33 @@ export async function getBacheWindowsCore(
     }
   }
 
+  // Exceso por período → shape del diálogo. Orden: fecha DESC (como las
+  // ventanas) y, dentro del día, mañana → tarde. La justificación (slider)
+  // llega en Fase 5: hoy `justifiedMinutes` 0, pendiente = bucket y
+  // `canJustify` false (no hay action de exceso todavía).
+  const excess: BacheExcessWindow[] = [...excessByDate.entries()]
+    .sort(([a], [b]) => b.localeCompare(a))
+    .flatMap(([date, buckets]) =>
+      buckets
+        .filter((bucket) => bucket.excessSeconds > 0)
+        .map((bucket) => ({
+          date,
+          period: bucket.period,
+          seconds: bucket.excessSeconds,
+          justifiedMinutes: 0,
+          pendingMinutes: bacheMinutes(bucket.excessSeconds),
+          canJustify: false,
+        })),
+    )
+
   return {
     ok: true,
     data: {
       windows,
       switches,
+      excess,
       totalMinutes: bacheMinutes(totalSeconds),
-      thresholdMinutes: bacheMinutes(thresholdSeconds),
+      thresholdMinutes: bacheMinutes(BACHE_MIN_SECONDS),
     },
   }
 }

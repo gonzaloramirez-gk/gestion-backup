@@ -47,7 +47,8 @@ import { getPersonByCanonical, getPersonByEmail, getPersonById, listCelulas } fr
 import { listActiveForSupabaseTask, listActiveForTaskPerson } from "@/lib/db/repos/gap-justifications"
 import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import { listSupervisorsByCelula } from "@/lib/db/repos/users"
-import { SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage } from "@/lib/domain/baches"
+import { SLACK_BACHE_MIN_SECONDS, BACHE_MIN_SECONDS, buildClosedBacheMessage } from "@/lib/domain/baches"
+import { summarizeBacheTotals } from "@/lib/domain/bache-summary"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets"
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
@@ -549,7 +550,19 @@ export async function buildDailyReport(
           })
     // Timeline + stats del día (breaks fijos vía splitter canónico; sin neteo
     // extra: `buildDayTimeline` ya excluye almuerzo/breaks y reuniones).
-    const netBaches = rawStats.baches
+    // El bache del día sale de la CAPA COMPARTIDA (seguimiento-baches-consistency
+    // R6): las ventanas canónicas de la timeline (mismo `buildNetGaps`, piso 10
+    // min) entran al MISMO net que el overview — 0 agregación nueva, mismos
+    // segundos que `aggregateMemberDeliveries` (la timeline pide threshold 0
+    // para el render, así que el piso se aplica acá).
+    const canonicalBaches = (timeline?.gaps ?? [])
+      .filter((gap) => gap.seconds >= BACHE_MIN_SECONDS)
+      .map((gap) => ({ seconds: gap.seconds }))
+    const netBaches = summarizeBacheTotals({
+      baches: canonicalBaches,
+      excessByPeriod: [],
+      justifiedExcessSeconds: 0,
+    }).bacheSeconds
     timelines[member.id] = timeline
     entries.push({
       key: member.id,

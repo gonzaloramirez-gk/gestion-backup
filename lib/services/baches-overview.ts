@@ -40,6 +40,7 @@ import {
   type MeetingWindowMs,
   type PauseCutReason,
 } from "@/lib/domain/baches";
+import { summarizeBacheTotals } from "@/lib/domain/bache-summary";
 import { addDays, eachDateInRange, isISODate, toArgTime, todayISO } from "@/lib/domain/date";
 import { platformDayExcessGapRanges } from "@/lib/domain/delivery-daily";
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys";
@@ -487,12 +488,12 @@ export type BachesOverviewInput = {
  * (`justified && !full`) sigue listado, descuenta segundos igual y cuenta en
  * `partialCount` — nunca en `justifiedCount`. Legacy sin `justifiedSeconds`
  * conserva el fallback boolean (cubre = full).
+ *
+ * Fuente ÚNICA: el criterio vive en la capa compartida
+ * (`@/lib/domain/bache-summary`, seguimiento-baches-consistency R6). Se
+ * re-exporta acá para no romper el símbolo público de este módulo.
  */
-export function isBacheFullyJustified(bache: Pick<BacheItem, "seconds" | "justified" | "justifiedSeconds">): boolean {
-  if (!bache.justified) return false;
-  const covered = Math.min(bache.seconds, bache.justifiedSeconds ?? (bache.justified ? bache.seconds : 0));
-  return covered >= bache.seconds;
-}
+export { isBacheFullyJustified } from "@/lib/domain/bache-summary";
 
 /**
  * Agrega baches persona → tarea → detalle con cobertura cross-task.
@@ -1018,38 +1019,6 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         const switches = [...entry.switches].sort((a, b) =>
           a.date === b.date ? a.from.localeCompare(b.from) : a.date.localeCompare(b.date),
         );
-        const bacheSeconds = baches.reduce((sum, bache) => sum + bache.seconds, 0);
-        // Minutes-aware (2026-09-14, igual que el PM clampado): cada ventana
-        // descuenta min(wall*60, net de SU ventana) capeado a sus seconds, no la
-        // ventana completa por boolean. El diálogo ya era exacto por ventana y
-        // se mantiene. justifiedCount es FULL-only (parciales → partialCount,
-        // spec baches-partial-justify 2026-09-21).
-        const justifiedSeconds = baches.reduce(
-          (sum, bache) => sum + Math.min(bache.seconds, bache.justifiedSeconds ?? (bache.justified ? bache.seconds : 0)),
-          0,
-        );
-        const justifiedCount = baches.reduce((sum, bache) => sum + (isBacheFullyJustified(bache) ? 1 : 0), 0);
-        const partialCount = baches.reduce(
-          (sum, bache) => sum + (bache.justified && !isBacheFullyJustified(bache) ? 1 : 0),
-          0,
-        );
-        // Neto pendiente = SOLO lo que cuenta. Por ventana se recorta lo
-        // justificado (capeado a sus seconds) y se aplica el MISMO piso del
-        // sistema (`BACHE_MIN_SECONDS`): un residuo menor a 10 min NO es bache,
-        // así que no suma ni cuenta. Los agregados de persona/célula/global
-        // suman estos netos, así que la cadena entera queda consistente con
-        // la lista que ve el usuario (misma vista para supervisor y PM).
-        const residualSeconds = (bache: BacheItem): number => {
-          const justified = Math.min(
-            bache.seconds,
-            bache.justifiedSeconds ?? (bache.justified ? bache.seconds : 0),
-          );
-          return Math.max(0, bache.seconds - justified);
-        };
-        const countedResiduals = baches
-          .map((bache) => residualSeconds(bache))
-          .filter((seconds) => seconds >= BACHE_MIN_SECONDS);
-        const bacheNetSeconds = countedResiduals.reduce((sum, seconds) => sum + seconds, 0);
         // Exceso del (persona, tarea): buckets por (fecha, período) ya capeados
         // a 1 h (R2). Cronológicos por fecha y, dentro del día, mañana → tarde
         // (orden natural de `EXCESS_PERIODS_SEC`).
@@ -1060,7 +1029,6 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
               .filter((bucket) => bucket.excessSeconds > 0)
               .map((bucket) => ({ date, period: bucket.period, seconds: bucket.excessSeconds })),
           );
-        const excessSeconds = excessByPeriod.reduce((sum, bucket) => sum + bucket.seconds, 0);
         // Exceso justificado de la tarea (R7.4): por bucket, el justificado
         // apilado capeado a los segundos del bucket (clamp O2, ≥ 0). El bache
         // justificado no se toca (independencia bache ↔ exceso).
@@ -1068,21 +1036,26 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
           const stacked = excessJustifiedByAnchor.get(`${acc.key}|${entry.taskId}|${bucket.date}|${bucket.period}`) ?? 0;
           return sum + clampedExcessJustificationSeconds(stacked, bucket.seconds);
         }, 0);
+        // Net canónico ÚNICO (seguimiento-baches-consistency R6): extracción
+        // MECÁNICA de la matemática que vivía inline acá (minutos-aware, piso
+        // `BACHE_MIN_SECONDS`, neto = bache pendiente + exceso pendiente) hacia
+        // `@/lib/domain/bache-summary` — mismos números, cero copia divergente.
+        const totals = summarizeBacheTotals({ baches, excessByPeriod, justifiedExcessSeconds });
         return {
           taskId: entry.taskId,
           taskTitle: entry.taskTitle,
           // Total del día = bache + exceso (R6.1).
-          totalSeconds: bacheSeconds + excessSeconds,
-          bacheCount: baches.length,
-          justifiedSeconds,
-          justifiedCount,
-          partialCount,
-          excessSeconds,
-          justifiedExcessSeconds,
+          totalSeconds: totals.bacheSeconds + totals.excessSeconds,
+          bacheCount: totals.bacheCount,
+          justifiedSeconds: totals.justifiedSeconds,
+          justifiedCount: totals.justifiedCount,
+          partialCount: totals.partialCount,
+          excessSeconds: totals.excessSeconds,
+          justifiedExcessSeconds: totals.justifiedExcessSeconds,
           excessByPeriod,
           // Neto = bache pendiente + exceso pendiente, clamp ≥ 0 (R6.2).
-          netSeconds: bacheNetSeconds + Math.max(0, excessSeconds - justifiedExcessSeconds),
-          netCount: countedResiduals.length,
+          netSeconds: totals.netSeconds,
+          netCount: totals.netCount,
           baches,
           switches,
           switchCount: switches.length,

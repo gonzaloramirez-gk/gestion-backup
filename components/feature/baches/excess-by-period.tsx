@@ -140,6 +140,25 @@ export function excessBucketFormKey(date: string, period: ExcessPeriod): string 
 }
 
 /**
+ * Clave del grupo "fuera de período" del audit (fix header-vs-modal
+ * 2026-09-24): los gaps de exceso que empiezan fuera de 09:15–13:00 /
+ * 14:00–17:00 cuentan en las libres del header pero no alimentan ningún
+ * bucket — sin esta clave no aparecían en NINGÚN detalle y el header no
+ * cerraba. Sufijo propio para que `ExcessJustifyList` los renderice en su
+ * sección dedicada (nunca dentro de un bucket: la suma de las filas del
+ * bucket sigue cerrando exactamente con su total).
+ */
+export const EXCESS_OUTSIDE_PERIOD_KEY_SUFFIX = "-fuera-de-periodo";
+
+export function excessOutsidePeriodKey(artDate: string): string {
+  return `excess-${artDate}${EXCESS_OUTSIDE_PERIOD_KEY_SUFFIX}`;
+}
+
+export function isExcessOutsidePeriodKey(key: string): boolean {
+  return key.endsWith(EXCESS_OUTSIDE_PERIOD_KEY_SUFFIX);
+}
+
+/**
  * Valor inicial del slider de exceso: el resto pendiente del bucket (≥ 1),
  * espejo de `defaultJustifyMinutes` para las ventanas.
  */
@@ -158,13 +177,18 @@ export type ExcessJustifyAnchor = {
  * Un cortito que aporta al exceso de UN bucket (usuario/día/período), para
  * auditar. Fuente: los gaps YA cargados de la timeline del usuario/día (misma
  * clasificación que el donut y que `excessAuditGroups`:
- * `excessContributionSeconds(seconds, tolerance) > 0` Y aporte visible en
- * minutos (`bacheMinutes(excessSeconds) > 0` — los que redondean a "0 min"
- * no se listan), cubiertos excluidos,
+ * `excessContributionSeconds(seconds, tolerance) > 0`, cubiertos excluidos,
  * período canónico por inicio ART). `seconds` es la duración cruda del gap;
  * `excessSeconds` su APORTE al total del período: la fila muestra el aporte,
  * no la cruda, así la suma de las filas cierra con el total del bucket. 0
  * queries nuevas, 0 matemática nueva — solo el recorte por bucket.
+ *
+ * Completitud (fix header-vs-modal 2026-09-24): el audit lista TODOS los gaps
+ * de exceso que el header cuenta — incluidos los que redondean a "0 min" de
+ * aporte en display (antes se filtraban por "desplegable limpio" y sus
+ * segundos quedaban sin listar en ningún lado) y los que empiezan fuera de
+ * ambos períodos (`outsidePeriod: true`, bajo `excessOutsidePeriodKey`, con
+ * sección propia: cuentan en libres pero no suman a ningún bucket).
  */
 export type ExcessBucketAuditGap = {
   key: string;
@@ -174,20 +198,27 @@ export type ExcessBucketAuditGap = {
   /** Aporte del gap al total del período (seconds − tolerancia, en segundos). */
   excessSeconds: number;
   justified: boolean;
+  /**
+   * true = empieza fuera de 09:15–13:00 / 14:00–17:00: cuenta en las libres
+   * del header pero aporta 0 a todo bucket (el `excessSeconds` es informativo:
+   * lo que aportaría dentro de período). Opcional por compatibilidad con
+   * mapas armados a mano en tests (ausente = dentro de período).
+   */
+  outsidePeriod?: boolean;
 };
 
 /**
  * Agrupa los gaps de exceso de UNA timeline por bucket (fecha + período)
  * (pura, testeable): misma clasificación y período que `excessAuditGroups` en
- * `seguimiento-view.tsx` (no recalcular con otra lógica). La clave es
- * `excessBucketFormKey(artDate, period)` — el consumidor la mira con la misma
- * clave del bucket de `result.data.excess`. Fuera de ambos períodos no aporta
- * y se saltea; orden cronológico por bucket.
- *
- * FILTRO DE FILAS CON APORTE 0 (2026-09-24, desplegable limpio): igual que
- * `excessAuditGroups`, los aportes que redondean a "0 min" en display
- * (`bacheMinutes(excessSeconds) <= 0` — ej. "3 min − 3 min tol. = 0 min") no
- * se listan. El total en minutos no cambia (sumaban 0), la lista queda limpia.
+ * `seguimiento-view.tsx` (no recalcular con otra lógica), con DOS diferencias
+ * deliberadas (fix header-vs-modal 2026-09-24): (1) NO filtra los aportes que
+ * redondean a "0 min" en display — sus segundos cuentan en las libres del
+ * header y deben estar listados; (2) los gaps que empiezan fuera de ambos
+ * períodos viajan bajo `excessOutsidePeriodKey(artDate)` con
+ * `outsidePeriod: true` (cuentan en libres, suman a ningún bucket).
+ * La clave es `excessBucketFormKey(artDate, period)` — el consumidor la mira
+ * con la misma clave del bucket de `result.data.excess`; orden cronológico
+ * por bucket.
  */
 export function groupTimelineGapsByExcessBucket(
   gaps: ReadonlyArray<{
@@ -206,20 +237,19 @@ export function groupTimelineGapsByExcessBucket(
     if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0 || gap.coveredBySwitch === true) continue;
     const contribution = excessContributionSeconds(gap.seconds, toleranceSeconds);
     if (contribution <= 0) continue;
-    if (bacheMinutes(contribution) <= 0) continue;
     const startMs = new Date(gap.fromIso).getTime();
     if (!Number.isFinite(startMs)) continue;
     const period = excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs));
-    if (!period) continue;
-    const key = excessBucketFormKey(artDate, period);
+    const key = period ? excessBucketFormKey(artDate, period) : excessOutsidePeriodKey(artDate);
     const list = byKey.get(key) ?? [];
     list.push({
-      key: `${artDate}|${period}|${gap.fromIso}|${gap.toIso}`,
+      key: `${artDate}|${period ?? "fuera-de-periodo"}|${gap.fromIso}|${gap.toIso}`,
       fromIso: gap.fromIso,
       toIso: gap.toIso,
       seconds: gap.seconds,
       excessSeconds: contribution,
       justified: gap.justified === true,
+      outsidePeriod: period === null,
     });
     byKey.set(key, list);
   }
@@ -268,7 +298,21 @@ export function ExcessJustifyList({
 }) {
   // Un solo form abierto por vez (misma semántica que el diálogo del PM).
   const [openKey, setOpenKey] = useState<string | null>(null);
-  if (excess.length === 0) return null;
+  // Gaps de exceso fuera de período (fix header-vs-modal 2026-09-24): viajan
+  // en el MISMO mapa bajo `excessOutsidePeriodKey` (los pone
+  // `groupTimelineGapsByExcessBucket`, 0 queries nuevas) y se renderizan en
+  // sección propia NO interactiva — cuentan en las libres del header pero no
+  // alimentan ningún bucket, así que no se justifican por acá.
+  const outsidePeriodGaps: readonly ExcessBucketAuditGap[] = (() => {
+    if (!auditByBucket) return [];
+    const out: ExcessBucketAuditGap[] = [];
+    for (const [mapKey, list] of auditByBucket) {
+      if (isExcessOutsidePeriodKey(mapKey)) out.push(...list);
+    }
+    out.sort((a, b) => (a.fromIso < b.fromIso ? -1 : a.fromIso > b.fromIso ? 1 : 0));
+    return out;
+  })();
+  if (excess.length === 0 && outsidePeriodGaps.length === 0) return null;
   return (
     <div className="space-y-1">
       <p className="text-[11px] font-medium tracking-wide text-amber-600 uppercase dark:text-amber-400">
@@ -293,6 +337,36 @@ export function ExcessJustifyList({
           );
         })}
       </ul>
+      {outsidePeriodGaps.length > 0 ? (
+        <div
+          title="Cuentan en las libres del header; no aportan a ningún bucket por empezar fuera de 09:15–13:00 / 14:00–17:00"
+          className="mt-1.5 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2"
+        >
+          <p className="text-[11px] font-medium tracking-wide text-amber-600 uppercase dark:text-amber-400">
+            Exceso fuera de período ({outsidePeriodGaps.length})
+          </p>
+          <ul className="mt-1 space-y-0.5">
+            {outsidePeriodGaps.map((gap) => (
+              <li
+                key={gap.key}
+                className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
+                title={`${formatBacheMinutes(gap.seconds)} − ${formatBacheMinutes(gap.seconds - gap.excessSeconds)} tolerancia = ${formatBacheMinutes(gap.excessSeconds)} (no suma a ningún bucket)`}
+              >
+                <span className="min-w-0 truncate">
+                  {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)}
+                  {gap.justified ? " · justificado" : ""}
+                  {" · fuera de período"}
+                </span>
+                <span className="shrink-0 font-medium text-foreground">{formatBacheMinutes(gap.seconds)}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1 text-[11px] text-muted-foreground/80">
+            Cuentan en las libres del header; no aportan a ningún bucket por empezar fuera de 09:15–13:00 /
+            14:00–17:00.
+          </p>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -324,10 +398,11 @@ function ExcessBucketRow({
   const total = bacheMinutes(bucket.seconds);
   const isPartial = bucket.justifiedMinutes > 0 && bucket.pendingMinutes > 0;
   const canAct = !readOnly && bucket.canJustify;
-  // Cinturón anti-filas "0 min" (2026-09-24): el agrupador ya excluye los
-  // aportes que redondean a 0, pero un mapa viejo o armado a mano podría
-  // traerlos — el render los filtra igual (misma regla, un solo lugar).
-  const visibleAuditGaps = auditGaps.filter((gap) => bacheMinutes(gap.excessSeconds) > 0);
+  // El agrupador (`groupTimelineGapsByExcessBucket`) ya trae la lista
+  // completa del bucket — sin filtros en el render: cada gap contado en el
+  // header tiene su fila (los aportes que redondean a "0 min" también, con
+  // sus segundos listados) y la suma de las filas cierra con el header.
+  const visibleAuditGaps = auditGaps;
 
   async function handleVoid(justificationId: string) {
     setVoidPending(justificationId);

@@ -667,7 +667,8 @@ export function MemberDayDialog({
 
   // Cortitos por bucket para auditar DENTRO del timeline del usuario (0
   // queries: la timeline YA cargada del diálogo, misma clasificación que el
-  // donut y que `excessAuditGroups` — no recalcular con otra lógica).
+  // donut y que `excessAuditGroups` — no recalcular con otra lógica — más la
+  // sección fuera de período para que el header cierre gap por gap).
   const excessAuditByBucket = useMemo(
     () =>
       timeline

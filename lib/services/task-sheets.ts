@@ -37,7 +37,7 @@ import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import type { ExternalWorkInterval } from "@/lib/domain/seguimiento"
 import { externalCoverNames, msToArtDaySeconds, parseSheetRangeMs, parseSheetTimestampMs, splitGapByWindows } from "@/lib/domain/seguimiento"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
-import { BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, accumulateExcessBucketsByMemberDate, buildClosedBacheMessage, countCountedPauses, netRangesOfGapSec, overlapBusySeconds, overlapWithBreaksSec, type ExcessBucket, type ExcessGapRange, type MeetingBusyInterval, type SheetPauseTotals } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, accumulateExcessBucketsByMemberDate, buildClosedBacheMessage, countCountedPauses, excessPeriodOfSecondsOfDay, netRangesOfGapSec, overlapBusySeconds, overlapWithBreaksSec, parseBacheDaySeconds, type ExcessBucket, type ExcessGapRange, type MeetingBusyInterval, type SheetPauseTotals } from "@/lib/domain/baches"
 import { loadSupabaseWorkByPersonByDates } from "@/lib/services/seguimiento"
 import { refreshSheetInitiativeMetrics } from "@/lib/services/initiative-metrics"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
@@ -3760,7 +3760,17 @@ export async function getTaskSheetView(
   for (const [memberId, byDate] of allDetails) {
     for (const [date, gaps] of byDate) {
       const counted = countCountedPauses(
-        gaps.map((gap) => ({ seconds: gap.seconds, covered: (gap.coveredBy?.length ?? 0) > 0 })),
+        gaps.map((gap) => {
+          // Período por inicio ART (el `from` de planilla es wall-clock local):
+          // el desglose de "libres" del header necesita la misma asignación
+          // que el audit del modal (null = fuera de ambos períodos).
+          const fromSec = parseBacheDaySeconds(gap.from)
+          return {
+            seconds: gap.seconds,
+            covered: (gap.coveredBy?.length ?? 0) > 0,
+            period: fromSec === null ? undefined : excessPeriodOfSecondsOfDay(fromSec),
+          }
+        }),
         task.maxGapToleranceSeconds,
       )
       if (counted.count > 0) {

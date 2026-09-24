@@ -44,7 +44,7 @@ import {
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
 import type { SheetResult, Task, TaskGapDetail, TaskSheetMember, TaskDayStat, TaskWindow } from "@/lib/domain"
 import { calcIntensity, countPendingGapDetails } from "@/lib/domain/sheet"
-import { formatBacheMinutes, type SheetPauseTotals } from "@/lib/domain/baches"
+import { formatBacheMinutes, libresBreakdownParts, type SheetPauseTotals } from "@/lib/domain/baches"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { todayISO } from "@/lib/domain/date"
 import type { DayElapsed, TaskGoalView } from "@/lib/services/task-sheets"
@@ -1200,6 +1200,12 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                             const libresSeconds = counted ? counted.seconds : (stat?.totalGapSeconds ?? 0)
                             const excessCount = counted?.excessCount ?? 0
                             const bacheCount = counted?.bacheCount ?? pauseCount
+                            // Desglose de "libres" (fix header-vs-modal
+                            // 2026-09-24, paridad con `MemberTimeline`): mismos
+                            // términos desde el mismo `SheetPauseTotals` — sin
+                            // él, el copy legacy intacto.
+                            const libresParts = counted ? libresBreakdownParts(counted) : []
+                            const libresParen = libresParts.length > 0 ? ` (${libresParts.join(" + ")})` : ""
                             // Intensity: precalculada en el server (viene con el
                             // payload) — no depende del fetch de ventanas.
                             const intensityPct = intensity.get(member.memberId)?.get(day.date) ?? 0
@@ -1226,7 +1232,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                       {intensityPct}% activo
                                     </span>
                                     <span className="text-xs tabular-nums text-muted-foreground">
-                                      {`${formatBacheMinutes(libresSeconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${excessCount} exceso${excessCount === 1 ? "" : "s"} · ${bacheCount} bache${bacheCount === 1 ? "" : "s"})`}
+                                      {`${formatBacheMinutes(libresSeconds)} libres${libresParen} · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${excessCount} exceso${excessCount === 1 ? "" : "s"} · ${bacheCount} bache${bacheCount === 1 ? "" : "s"})`}
                                     </span>
                                   </div>
                                 </div>

@@ -44,15 +44,42 @@ describe("classifyPieceSeconds — base del conteo", () => {
 describe("countCountedPauses — micro no cuenta, exceso sí, bache sí", () => {
   it("micro bajo tolerancia no cuenta", () => {
     const totals = countCountedPauses([{ seconds: 45 }, { seconds: 120 }], TOLERANCE)
-    assert.deepEqual(totals, { count: 0, excessCount: 0, bacheCount: 0, seconds: 0 })
+    assert.deepEqual(totals, {
+      count: 0,
+      excessCount: 0,
+      bacheCount: 0,
+      seconds: 0,
+      bacheSeconds: 0,
+      excessNetSeconds: 0,
+      offPeriodSeconds: 0,
+      toleranceSeconds: 0,
+    })
   })
   it("exceso sí cuenta (conteo y segundos completos del gap)", () => {
     const totals = countCountedPauses([{ seconds: 300 }], TOLERANCE)
-    assert.deepEqual(totals, { count: 1, excessCount: 1, bacheCount: 0, seconds: 300 })
+    assert.deepEqual(totals, {
+      count: 1,
+      excessCount: 1,
+      bacheCount: 0,
+      seconds: 300,
+      bacheSeconds: 0,
+      excessNetSeconds: 180,
+      offPeriodSeconds: 0,
+      toleranceSeconds: 120,
+    })
   })
   it("bache sí cuenta, inter e intra", () => {
     const totals = countCountedPauses([{ seconds: 720 }, { seconds: 1000 }], TOLERANCE)
-    assert.deepEqual(totals, { count: 2, excessCount: 0, bacheCount: 2, seconds: 1720 })
+    assert.deepEqual(totals, {
+      count: 2,
+      excessCount: 0,
+      bacheCount: 2,
+      seconds: 1720,
+      bacheSeconds: 1720,
+      excessNetSeconds: 0,
+      offPeriodSeconds: 0,
+      toleranceSeconds: 0,
+    })
   })
   it("cubiertos no cuentan aunque sean largos (son switches)", () => {
     const totals = countCountedPauses(
@@ -62,7 +89,16 @@ describe("countCountedPauses — micro no cuenta, exceso sí, bache sí", () => 
       ],
       TOLERANCE,
     )
-    assert.deepEqual(totals, { count: 0, excessCount: 0, bacheCount: 0, seconds: 0 })
+    assert.deepEqual(totals, {
+      count: 0,
+      excessCount: 0,
+      bacheCount: 0,
+      seconds: 0,
+      bacheSeconds: 0,
+      excessNetSeconds: 0,
+      offPeriodSeconds: 0,
+      toleranceSeconds: 0,
+    })
   })
   it("mixto: agrega excesos + baches y excluye micros y cubiertos", () => {
     const totals = countCountedPauses(
@@ -75,6 +111,42 @@ describe("countCountedPauses — micro no cuenta, exceso sí, bache sí", () => 
       ],
       TOLERANCE,
     )
-    assert.deepEqual(totals, { count: 3, excessCount: 2, bacheCount: 1, seconds: 300 + 599 + 600 })
+    assert.deepEqual(totals, {
+      count: 3,
+      excessCount: 2,
+      bacheCount: 1,
+      seconds: 300 + 599 + 600,
+      bacheSeconds: 600,
+      excessNetSeconds: 180 + 479,
+      offPeriodSeconds: 0,
+      toleranceSeconds: 120 + 120,
+    })
+  })
+
+  it("desglose 4 vías: seconds = baches + neto + fuera de período + tolerancia", () => {
+    const totals = countCountedPauses(
+      [
+        { seconds: 900, period: "morning" }, // bache
+        { seconds: 300, period: "morning" }, // exceso in-period: neto 180 + tol 120
+        { seconds: 420, period: null }, // exceso fuera de período: 420 íntegros
+        { seconds: 60, period: "morning" }, // micro → fuera
+      ],
+      TOLERANCE,
+    )
+    assert.equal(totals.count, 3)
+    assert.equal(totals.excessCount, 2)
+    assert.equal(totals.bacheCount, 1)
+    assert.equal(totals.seconds, totals.bacheSeconds + totals.excessNetSeconds + totals.offPeriodSeconds + totals.toleranceSeconds)
+    assert.deepEqual(
+      [totals.bacheSeconds, totals.excessNetSeconds, totals.offPeriodSeconds, totals.toleranceSeconds],
+      [900, 180, 420, 120],
+    )
+  })
+
+  it("sin período (forma legacy) el exceso cuenta como neto en período", () => {
+    const totals = countCountedPauses([{ seconds: 300, period: undefined }], TOLERANCE)
+    assert.equal(totals.seconds, 300)
+    assert.equal(totals.excessNetSeconds, 180)
+    assert.equal(totals.offPeriodSeconds, 0)
   })
 })

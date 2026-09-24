@@ -36,8 +36,8 @@ import { ClockIcon, TrendingUpIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import type { DayTimeline, DayTimelineGap, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
-import { gapCrossSourceLabel, gapRotationLabel, getDayTimelineSeverity } from "@/lib/domain/seguimiento"
-import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, classifyPieceSeconds, countCountedPauses, pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes } from "@/lib/domain/baches"
+import { gapCrossSourceLabel, gapRotationLabel, getDayTimelineSeverity, msToArtDaySeconds } from "@/lib/domain/seguimiento"
+import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, classifyPieceSeconds, countCountedPauses, excessPeriodOfSecondsOfDay, libresBreakdownParts, pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes } from "@/lib/domain/baches"
 import { formatArgTime, formatDuration, truncateLabel } from "./format"
 
 /** Mismo umbral que task-sheet-detail: trabajos a < 2 min se dibujan juntos. */
@@ -481,12 +481,25 @@ export function MemberTimeline({
   // (>= 10 min, inter e intra). Los cubiertos por otra iniciativa no son
   // pausas y los micros bajo tolerancia tampoco (se pintan en VERDE como
   // trabajo —sin categoría visual propia—, pero el NÚMERO y las "libres"
-  // reflejan solo lo que cuenta — ver `countCountedPauses`).
+  // reflejan solo lo que cuenta — ver `countCountedPauses`). Las "libres"
+  // muestran su desglose (baches + exceso neto + fuera de período +
+  // tolerancia, ver `libresBreakdownParts`) porque el total en segundos
+  // completos no se podía rearmar desde el detalle (buckets en neto).
   const visibleGaps = timeline.gaps.filter(
     (gap) => gap.coveredBySwitch !== true && (gap.coveredByInitiative?.length ?? 0) === 0,
   )
   const counted = countCountedPauses(
-    visibleGaps.map((gap) => ({ seconds: gap.seconds })),
+    visibleGaps.map((gap) => {
+      const startMs = new Date(gap.fromIso).getTime()
+      return {
+        seconds: gap.seconds,
+        // Explicit null = starts outside both excess periods (counts as free
+        // time, feeds no bucket — listed in the modal's fuera-de-período
+        // section); undefined (unparseable start, corrupt-data edge) keeps the
+        // historical in-period behavior so the `seconds` total never moves.
+        period: Number.isFinite(startMs) ? excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs)) : undefined,
+      }
+    }),
     toleranceSeconds,
   )
   const pauseCount = counted.count
@@ -494,6 +507,18 @@ export function MemberTimeline({
   // Pendiente sobre lo CONTADO (los justificados son ventanas >= 10 min, así
   // que siempre están dentro de lo contado).
   const pendingCountedSeconds = Math.max(0, counted.seconds - split.justifiedSeconds)
+  // Desglose de "libres" (fix header-vs-modal 2026-09-24): el total solo
+  // mostraba segundos completos mientras el detalle mezcla netos (buckets =
+  // pieza − tolerancia) y baches completos, así ningún usuario podía
+  // reconstruirlo. Cada término se rearma desde el modal (ver
+  // `libresBreakdownParts`).
+  const libresParts = libresBreakdownParts(counted)
+  const libresParen = libresParts.length > 0 ? ` (${libresParts.join(" + ")})` : ""
+  const pendingParts = libresBreakdownParts({
+    ...counted,
+    bacheSeconds: Math.max(0, counted.bacheSeconds - split.justifiedSeconds),
+  })
+  const pendingParen = pendingParts.length > 0 ? ` (${pendingParts.join(" + ")})` : ""
 
   return (
     <div>
@@ -510,10 +535,13 @@ export function MemberTimeline({
             <TrendingUpIcon className="size-3" aria-hidden />
             {activePct}% activo
           </span>
-          <span className="text-xs tabular-nums text-muted-foreground">
+          <span
+            className="text-xs tabular-nums text-muted-foreground"
+            title="Libres = baches (detalle) + exceso neto (buckets) + fuera de período + tolerancia descontada (ver cortitos: bruto − tol. = aporte)"
+          >
             {split.justifiedCount > 0
-              ? `${formatBacheMinutes(pendingCountedSeconds)} pendientes · ${formatBacheMinutes(split.justifiedSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`
-              : `${formatBacheMinutes(counted.seconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`}
+              ? `${formatBacheMinutes(pendingCountedSeconds)} pendientes${pendingParen} · ${formatBacheMinutes(split.justifiedSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`
+              : `${formatBacheMinutes(counted.seconds)} libres${libresParen} · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`}
             {split.coveredCount > 0 ? (
               <span className="text-muted-foreground">
                 {" "}

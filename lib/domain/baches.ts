@@ -586,6 +586,12 @@ export function excessContributionSeconds(
  * Aggregated pause totals of one (member, date) under the NEW pause model.
  * Pure and client-safe: computed server-side by `getTaskSheetView` (sheets)
  * and client-side by `MemberTimeline` (platform) from the same helper.
+ *
+ * Invariant of the 4-way split (seconds-level, exact): every counted second
+ * lives in exactly one term, so the header total is always rebuildable from
+ * the modal detail (baches + buckets + fuera-de-período section + per-row
+ * tolerance discounts):
+ * `seconds === bacheSeconds + excessNetSeconds + offPeriodSeconds + toleranceSeconds`.
  */
 export type SheetPauseTotals = {
   /** Counted pauses: excess + bache (covered and micro gaps excluded). */
@@ -596,6 +602,34 @@ export type SheetPauseTotals = {
   bacheCount: number
   /** Full seconds of the counted gaps (micros below tolerance excluded). */
   seconds: number
+  /**
+   * Full seconds of the bache gaps (>= 10 min). Reconstructible from the
+   * modal: it is the total of the listed bache windows (fix header-vs-modal
+   * 2026-09-24: "2 h 16 libres" could not be rebuilt from the detail).
+   */
+  bacheSeconds: number
+  /**
+   * Net excess seconds of the IN-PERIOD excess gaps (Σ piece − tolerance,
+   * before the 1 h per-period cap). Reconstructible from the modal: it is the
+   * total of the excess buckets (same start-of-gap period assignment as the
+   * audit list — a gap straddling a period boundary may differ by seconds
+   * from the server buckets, which split ranges by period).
+   */
+  excessNetSeconds: number
+  /**
+   * Full seconds of excess-kind gaps starting OUTSIDE both excess periods
+   * (09:15–13:00 / 14:00–17:00 ART). They count as pauses and free time in
+   * the header but feed no bucket — the modal lists them in the dedicated
+   * "fuera de período" section so every header second stays listed.
+   */
+  offPeriodSeconds: number
+  /**
+   * Tolerance discounted from the in-period excess gaps
+   * (exactly `inPeriodExcessCount × tolerance`: each counted excess gap
+   * contributes `full − tolerance`). Visible per audit row
+   * ("X − Y tol. = Z"), never as a lump anywhere else — this term closes it.
+   */
+  toleranceSeconds: number
 }
 
 /** Zero totals (stable shape for members/days without counted pauses). */
@@ -604,6 +638,10 @@ export const EMPTY_PAUSE_TOTALS: SheetPauseTotals = {
   excessCount: 0,
   bacheCount: 0,
   seconds: 0,
+  bacheSeconds: 0,
+  excessNetSeconds: 0,
+  offPeriodSeconds: 0,
+  toleranceSeconds: 0,
 }
 
 /**
@@ -625,22 +663,67 @@ export const EMPTY_PAUSE_TOTALS: SheetPauseTotals = {
  * same view totals. Covered gaps are excluded before classifying.
  */
 export function countCountedPauses(
-  gaps: ReadonlyArray<{ seconds: number; covered?: boolean }>,
+  gaps: ReadonlyArray<{ seconds: number; covered?: boolean; period?: ExcessPeriod | null }>,
   maxToleranceSeconds: number,
 ): SheetPauseTotals {
   const tolerance = Number.isFinite(maxToleranceSeconds) ? Math.max(0, maxToleranceSeconds) : 0
   let excessCount = 0
   let bacheCount = 0
   let seconds = 0
+  let bacheSeconds = 0
+  let excessNetSeconds = 0
+  let offPeriodSeconds = 0
+  let toleranceSeconds = 0
   for (const gap of gaps) {
     if (gap.covered === true) continue
     const kind = classifyPieceSeconds(gap.seconds, tolerance)
     if (kind === "ignored") continue
-    if (kind === "excess") excessCount += 1
-    else bacheCount += 1
-    seconds += Math.max(0, gap.seconds)
+    const full = Math.max(0, gap.seconds)
+    seconds += full
+    if (kind === "excess") {
+      excessCount += 1
+      // Period undefined = caller did not compute periods (legacy shape):
+      // the gap keeps the historical behavior (counts as in-period net).
+      // Explicit null = starts outside both excess periods: full seconds
+      // count as free time but feed no bucket (listed in the modal's
+      // fuera-de-período section instead).
+      if (gap.period === null) {
+        offPeriodSeconds += full
+      } else {
+        const net = excessContributionSeconds(gap.seconds, tolerance)
+        excessNetSeconds += net
+        toleranceSeconds += Math.max(0, full - net)
+      }
+    } else {
+      bacheCount += 1
+      bacheSeconds += full
+    }
   }
-  return { count: excessCount + bacheCount, excessCount, bacheCount, seconds }
+  return { count: excessCount + bacheCount, excessCount, bacheCount, seconds, bacheSeconds, excessNetSeconds, offPeriodSeconds, toleranceSeconds }
+}
+
+/**
+ * Display parts of the "libres" breakdown (fix header-vs-modal 2026-09-24):
+ * `["51 min baches", "40 min exceso", "19 min fuera de período",
+ * "26 min tolerancia"]`. Only terms > 0 are listed (empty when everything is
+ * 0 — the caller then renders the bare total). Every term is rebuildable from
+ * the modal detail: baches from the bache windows, exceso from the buckets,
+ * fuera de período from its dedicated section, tolerancia from the per-row
+ * "X − Y tol. = Z" discounts (`inPeriodExcessCount × tolerance`, exact).
+ * Shared by the platform header (`MemberTimeline`) and the planilla header
+ * (`TaskSheetDetail`) so both surfaces tell the same story (parity R9.1).
+ */
+export function libresBreakdownParts(
+  split: Pick<SheetPauseTotals, "bacheSeconds" | "excessNetSeconds" | "offPeriodSeconds" | "toleranceSeconds">,
+): string[] {
+  const parts: string[] = []
+  if (split.bacheSeconds > 0) {
+    parts.push(`${formatBacheMinutes(split.bacheSeconds)} ${bacheMinutes(split.bacheSeconds) === 1 ? "bache" : "baches"}`)
+  }
+  if (split.excessNetSeconds > 0) parts.push(`${formatBacheMinutes(split.excessNetSeconds)} exceso`)
+  if (split.offPeriodSeconds > 0) parts.push(`${formatBacheMinutes(split.offPeriodSeconds)} fuera de período`)
+  if (split.toleranceSeconds > 0) parts.push(`${formatBacheMinutes(split.toleranceSeconds)} tolerancia`)
+  return parts
 }
 
 /**

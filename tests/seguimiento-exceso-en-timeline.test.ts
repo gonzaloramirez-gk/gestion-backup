@@ -28,6 +28,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import {
   ExcessJustifyList,
   excessBucketFormKey,
+  excessOutsidePeriodKey,
   groupTimelineGapsByExcessBucket,
 } from "@/components/feature/baches/excess-by-period"
 import { excessAuditGroups } from "@/components/feature/seguimiento/seguimiento-view"
@@ -83,7 +84,7 @@ describe("groupTimelineGapsByExcessBucket — recorte por bucket (misma clasific
     assert.equal(afternoon[0]!.toIso, AFTERNOON_GAP.toIso)
   })
 
-  it("excluye micros bajo tolerancia, baches ≥10 min, cubiertos y fuera de período", () => {
+  it("excluye micros bajo tolerancia, baches ≥10 min y cubiertos; fuera de período va a su sección", () => {
     const byBucket = groupTimelineGapsByExcessBucket(
       [
         MORNING_GAP,
@@ -96,16 +97,23 @@ describe("groupTimelineGapsByExcessBucket — recorte por bucket (misma clasific
           toIso: "2026-09-24T13:55:00.000Z",
           coveredByInitiative: ["Otra"],
         },
+        // Fuera de ambos períodos (08:00 ART): cuenta en libres pero no en el
+        // bucket — viaja a la sección fuera de período (fix header-vs-modal).
         { fromIso: "2026-09-24T11:00:00.000Z", toIso: "2026-09-24T11:05:00.000Z", seconds: 300 },
       ],
       DAY,
       120,
     )
-    assert.equal(byBucket.size, 1, "solo mañana aporta")
+    assert.equal(byBucket.size, 2, "mañana + fuera de período")
     assert.deepEqual(
       byBucket.get(excessBucketFormKey(DAY, "morning"))!.map((gap) => gap.fromIso),
       [MORNING_GAP.fromIso],
     )
+    const outside = byBucket.get(excessOutsidePeriodKey(DAY))!
+    assert.equal(outside.length, 1)
+    assert.equal(outside[0]!.fromIso, "2026-09-24T11:00:00.000Z")
+    assert.equal(outside[0]!.outsidePeriod, true, "flag para la sección dedicada")
+    assert.equal(outside[0]!.excessSeconds, 180, "el aporte informativo viaja igual")
   })
 
   it("ordena cronológico y propaga el justificado", () => {
@@ -315,23 +323,23 @@ describe("audit del usuario: los aportes suman el total del período (caso repor
   })
 })
 
-describe("audit sin filas de aporte 0 (2026-09-24, desplegable limpio)", () => {
-  // Caso reportado: "11:45 → 11:48 · 3 min − 3 min tol. = 0 min". Un aporte
-  // en segundos > 0 redondea a "0 min" en display y ensucia la lista sin
-  // aportar nada visible: esas filas no se listan (el total en minutos no
-  // cambia porque sumaban 0).
+describe("audit completo: todo gap contado en el header tiene su fila (fix header-vs-modal)", () => {
+  // Caso reportado: "11:45 → 11:48 · 3 min − 3 min tol. = 0 min". Antes esas
+  // filas se filtraban por "desplegable limpio" y sus segundos quedaban sin
+  // listar en ningún lado mientras el header SÍ los contaba en libres:
+  // ahora se listan (el header cierra gap por gap).
   const ZERO_MIN_GAP = {
     fromIso: "2026-09-24T13:00:00.000Z",
     toIso: "2026-09-24T13:02:20.000Z",
     seconds: 140,
   } // aporte 20 s con tol 120 → "2 min − 2 min tol. = 0 min"
 
-  it("groupTimelineGapsByExcessBucket: excluye aportes que redondean a 0 min", () => {
+  it("groupTimelineGapsByExcessBucket: incluye aportes que redondean a 0 min", () => {
     const byBucket = groupTimelineGapsByExcessBucket([ZERO_MIN_GAP, MORNING_GAP], DAY, 120)
     assert.deepEqual(
       byBucket.get(excessBucketFormKey(DAY, "morning"))!.map((gap) => gap.fromIso),
-      [MORNING_GAP.fromIso],
-      "solo el gap con aporte visible se lista",
+      [ZERO_MIN_GAP.fromIso, MORNING_GAP.fromIso],
+      "todo gap contado en libres tiene su fila",
     )
   })
 
@@ -349,7 +357,7 @@ describe("audit sin filas de aporte 0 (2026-09-24, desplegable limpio)", () => {
     assert.equal(groups[0]!.excessSeconds, 180, "el total es el aporte visible (3 min)")
   })
 
-  it("ExcessJustifyList: filtra filas de aporte 0 aunque el mapa las traiga (mapa viejo)", () => {
+  it("ExcessJustifyList: muestra filas de aporte 0 con sus segundos (nada sin listar)", () => {
     const staleAudit = new Map([
       [
         excessBucketFormKey(DAY, "morning"),
@@ -382,7 +390,27 @@ describe("audit sin filas de aporte 0 (2026-09-24, desplegable limpio)", () => {
         auditByBucket: staleAudit,
       }),
     )
-    assert.match(html, /Ver cortitos \(1\)/, "solo la fila con aporte visible")
-    assert.doesNotMatch(html, /= 0 min/, "ninguna fila muestra aporte 0")
+    assert.match(html, /Ver cortitos \(2\)/, "ambas filas: nada del header queda sin listar")
+    assert.match(html, /= 0 min/, "la fila de aporte 0 muestra sus segundos igual")
+  })
+
+  it("ExcessJustifyList: pinta la sección fuera de período sin buckets", () => {
+    const audit = groupTimelineGapsByExcessBucket(
+      [{ fromIso: "2026-09-24T11:00:00.000Z", toIso: "2026-09-24T11:05:00.000Z", seconds: 300 }],
+      DAY,
+      120,
+    )
+    const html = renderToStaticMarkup(
+      createElement(ExcessJustifyList, {
+        excess: [],
+        anchor: { taskId: "supabase:sch-a", memberId: "", personId: "ana" },
+        onChanged: () => {},
+        showDate: false,
+        auditByBucket: audit,
+      }),
+    )
+    assert.match(html, /Exceso fuera de período \(1\)/, "sección dedicada sin bucket")
+    assert.match(html, /08:00 → 08:05/, "horario del gap fuera de período")
+    assert.doesNotMatch(html, /Ver cortitos/, "sin bucket no hay desplegable de bucket")
   })
 })

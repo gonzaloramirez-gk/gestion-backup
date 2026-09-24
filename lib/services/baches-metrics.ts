@@ -17,6 +17,10 @@ import { type RpcMatch } from "@/lib/db/repos/rpc-links"
 import { sheetInitiativeKey } from "@/lib/domain/seguimiento"
 import type { BacheCelulaGroup } from "@/lib/services/baches-overview"
 
+// Re-export del agregado puro a nivel iniciativa (vive en dominio client-safe
+// para que la vista lo importe sin arrastrar este servicio al bundle).
+export { formatInitiativeTaskSummary, initiativeTaskTotals } from "@/lib/domain/initiative-totals"
+
 export type BacheInitiativeMetricUser = {
   /** Clave persistida: memberId (planilla) o rpc_username (plataforma). */
   userKey: string

@@ -48,6 +48,7 @@ import { buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/d
 import type { TaskSheetRow } from "@/lib/domain";
 import type { InitiativeDeliveryRow } from "@/lib/db/schema";
 import { listDeliveriesByRange } from "@/lib/db/repos/initiatives";
+import { listInitiativeToleranceSeconds } from "@/lib/db/repos/initiatives";
 import { listMembersGlobalWithPerson, type GlobalMember } from "@/lib/db/repos/members";
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings";
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets";
@@ -476,6 +477,13 @@ export type BachesOverviewInput = {
    * pendiente del neto (R7.4/R6.2) sin tocar el bache justificado.
    */
   excessJustifications?: GapJustification[];
+  /**
+   * Máximo tolerable por schema de plataforma (085, UNA carga del catálogo
+   * por el caller async): el exceso de cada tarea `supabase:<schema>` se
+   * acumula con su tolerancia propia. Ausente por schema = constante legacy
+   * (los callers puros/tests que no la pasan no cambian números).
+   */
+  supabaseTolerances?: ReadonlyMap<string, number>;
 };
 
 // ---------------------------------------------------------------------------
@@ -512,6 +520,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     supabaseBaches = [],
     justifications = [],
     excessJustifications = [],
+    supabaseTolerances,
   } = input;
   const memberById = new Map(members.map((member) => [member.id, member]));
   const personKeyOf = (memberId: string): string | null => {
@@ -764,9 +773,16 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
 
   const supabaseExcessByPerson = new Map<string, Map<string, Map<string, ExcessBucket[]>>>();
   for (const group of supabaseGapsByPersonTask.values()) {
+    // Tolerancia propia del schema (085): `supabase:<schema>` → segundos del
+    // catálogo; sin entrada = constante legacy (paridad con tolerancias
+    // iguales, R9.1).
+    const schemaId = group.taskId.startsWith("supabase:")
+      ? group.taskId.slice("supabase:".length)
+      : group.taskId;
+    const toleranceSeconds = supabaseTolerances?.get(schemaId) ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS;
     const bucketsByDate = accumulateExcessBucketsByMemberDate(
       new Map([[group.personKey, group.gapsByDate]]),
-      SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+      toleranceSeconds,
       (_personKey, date, fromSec, toSec) => {
         const coverEntries = (coverage.get(`${group.personKey}|${date}`) ?? []).filter(
           (window) => window.taskId !== group.taskId,
@@ -1186,7 +1202,7 @@ async function loadBachesOverview(
   scopeCelulas: string[] | null,
 ): Promise<BacheCelulaGroup[]> {
   // listTasks (repo, sin cache de React): cada request ve el roster real.
-  const [tasks, members, deliveries, justifications, excessJustifications] = await Promise.all([
+  const [tasks, members, deliveries, justifications, excessJustifications, supabaseTolerances] = await Promise.all([
     listTasks(),
     listMembersGlobalWithPerson(),
     listDeliveriesByRange(desde, hasta),
@@ -1195,6 +1211,9 @@ async function loadBachesOverview(
     getActiveForRange(desde, hasta),
     // Activas de EXCESO del rango (083) — UNA query; descuentan el neto (R7.4).
     getActiveExcessForRange(desde, hasta),
+    // Tolerancias del catálogo de plataforma (085) — UNA query; el exceso de
+    // cada schema se acumula con la suya (sin N+1).
+    listInitiativeToleranceSeconds(),
   ]);
   const active = tasks.filter((task) => !task.archivedAt);
   const dates = eachDateInRange(desde, hasta);
@@ -1221,6 +1240,7 @@ async function loadBachesOverview(
     supabaseBaches,
     justifications,
     excessJustifications,
+    supabaseTolerances,
   });
 }
 

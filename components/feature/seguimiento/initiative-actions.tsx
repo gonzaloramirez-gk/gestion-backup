@@ -11,7 +11,8 @@ import type { Task, TaskSheetMember } from "@/lib/domain"
  * Editar (TaskForm precargado, reemplaza la barra) + Archivar con
  * confirmación — la MISMA lógica y diálogos que la fila de listado
  * (TaskItemActions). Archivar corta el sync del worker; el historial queda.
- * Supabase-pura no la usa: no hay task que archivar.
+ * Las Supabase-puras se gestionan en su propia fila (`SupabaseInitiativeRow`:
+ * editar tolerancia + archivar/desarchivar sobre el catálogo 085).
  */
 export function InitiativeActions({
   task,

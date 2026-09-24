@@ -190,6 +190,12 @@ function toInitiative(row: InitiativeRow): InitiativeRow {
     team_owner: row.team_owner,
     bu: row.bu,
     track: row.track,
+    // Pre-085 (o SELECT sin la columna): default defensivo 120 = constante de
+    // plataforma; NULL/inválido nunca viaja al dominio.
+    max_gap_tolerance_seconds: Number.isFinite(Number(row.max_gap_tolerance_seconds))
+      ? Number(row.max_gap_tolerance_seconds)
+      : SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+    archived_at: row.archived_at ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
   }
@@ -365,6 +371,102 @@ export async function listInitiatives(): Promise<InitiativeRow[]> {
 }
 
 /**
+ * Iniciativas ACTIVAS del catálogo (archived_at IS NULL), ordenadas por
+ * nombre — la fuente de las pills de /seguimiento y del sync (espejo de las
+ * tareas activas de `tasks`). Las archivadas conservan su historial pero no
+ * se listan ni se sincronizan.
+ */
+export async function listActiveInitiatives(): Promise<InitiativeRow[]> {
+  try {
+    const rows = await query<InitiativeRow>(
+      "SELECT * FROM initiatives WHERE archived_at IS NULL ORDER BY name COLLATE NOCASE",
+    )
+    return rows.map(toInitiative)
+  } catch {
+    // Pre-085: sin la columna, todo el catálogo cuenta como activo.
+    return listInitiatives()
+  }
+}
+
+/** Iniciativas ARCHIVADAS del catálogo (sección "Archivadas", reversible). */
+export async function listArchivedInitiatives(): Promise<InitiativeRow[]> {
+  try {
+    const rows = await query<InitiativeRow>(
+      "SELECT * FROM initiatives WHERE archived_at IS NOT NULL ORDER BY name COLLATE NOCASE",
+    )
+    return rows.map(toInitiative)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Máximo tolerable de UN schema (085) para el modelo de exceso. Desconocido o
+ * pre-085 → constante de plataforma (el backstop de DDL es el mismo 120, así
+ * que el fallback solo se nota en DBs sin la migración).
+ */
+export async function getInitiativeToleranceSeconds(schemaId: string): Promise<number> {
+  try {
+    const row = await queryOne<{ t: number }>(
+      "SELECT max_gap_tolerance_seconds AS t FROM initiatives WHERE schema_id = ?",
+      [schemaId],
+    )
+    const value = Number(row?.t)
+    return Number.isFinite(value) && value >= 1 ? Math.trunc(value) : SUPABASE_MAX_GAP_TOLERANCE_SECONDS
+  } catch {
+    return SUPABASE_MAX_GAP_TOLERANCE_SECONDS
+  }
+}
+
+/**
+ * Tolerancias de TODO el catálogo en UNA query (schema_id → segundos): la
+ * agregación multi-iniciativa (`aggregateBachesOverview`) la carga una vez y
+ * resuelve por tarea sin N+1. Pre-085 → mapa vacío (cada schema cae a la
+ * constante).
+ */
+export async function listInitiativeToleranceSeconds(): Promise<Map<string, number>> {
+  try {
+    const rows = await query<{ schema_id: string; t: number }>(
+      "SELECT schema_id, max_gap_tolerance_seconds AS t FROM initiatives",
+    )
+    const out = new Map<string, number>()
+    for (const row of rows) {
+      const value = Number(row.t)
+      if (row.schema_id && Number.isFinite(value) && value >= 1) out.set(row.schema_id, Math.trunc(value))
+    }
+    return out
+  } catch {
+    return new Map()
+  }
+}
+
+/**
+ * Edita la config de UNA iniciativa de plataforma (085): máximo tolerable
+ * y/o flag de archivado. `archivedAt` undefined = no toca el flag; string =
+ * archiva con ese ISO; null = desarchiva (reversible). No toca entregas ni
+ * agregados (el historial se conserva; el sync saltea las archivadas).
+ */
+export async function updateInitiativeConfig(
+  schemaId: string,
+  patch: { maxGapToleranceSeconds?: number; archivedAt?: string | null },
+): Promise<InitiativeRow | undefined> {
+  const entries: Array<{ column: string; value: string | number | null }> = []
+  if (patch.maxGapToleranceSeconds !== undefined) {
+    entries.push({ column: "max_gap_tolerance_seconds", value: patch.maxGapToleranceSeconds })
+  }
+  if (patch.archivedAt !== undefined) {
+    entries.push({ column: "archived_at", value: patch.archivedAt })
+  }
+  if (entries.length === 0) return getInitiative(schemaId)
+  const setClause = entries.map(({ column }) => `${column} = ?`).join(", ")
+  await mutate(
+    `UPDATE initiatives SET ${setClause}, updated_at = ? WHERE schema_id = ?`,
+    [...entries.map((e) => e.value), new Date().toISOString(), schemaId],
+  )
+  return getInitiative(schemaId)
+}
+
+/**
  * Borra una iniciativa y sus entregas (limpieza de test). Deliveries primero
  * (FK a initiatives), después el catálogo.
  *
@@ -487,11 +589,16 @@ async function buildSupabaseExcessStatements(
         usernames.set(key, { rpcUsername: row.rpc_username, rpcFullName: row.rpc_full_name })
       }
     }
-    const matches = await preloadRpcMatches([...usernames.values()])
+    // Tolerancia propia de la iniciativa (085): el writer persiste los buckets
+    // con la misma base que leen el overview/diálogo/justify de ese schema.
+    const [matches, toleranceSeconds] = await Promise.all([
+      preloadRpcMatches([...usernames.values()]),
+      getInitiativeToleranceSeconds(schemaId),
+    ])
     const buckets = foldDeliveryExcessBuckets(
       raw,
       (normalizedUsername) => matches.get(normalizedUsername)?.personId ?? null,
-      SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+      toleranceSeconds,
     )
     return gapExcessBucketStatements(
       `supabase:${schemaId}`,

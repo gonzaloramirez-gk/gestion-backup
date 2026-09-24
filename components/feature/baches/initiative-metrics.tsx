@@ -18,6 +18,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
 import { formatBacheMinutes } from "@/lib/domain/baches"
+import { formatInitiativeTaskSummary } from "@/lib/domain/initiative-totals"
 import { formatDuration } from "@/components/feature/seguimiento/format"
 import type { BacheInitiativeMetricGroup } from "@/lib/services/baches-metrics"
 
@@ -83,6 +84,8 @@ export function BachesInitiativeMetrics({
                 <AppleCardTitle>{group.taskTitle}</AppleCardTitle>
                 <AppleCardDescription>
                   {group.users.length} {group.users.length === 1 ? "usuario" : "usuarios"} con actividad registrada
+                  {" · "}
+                  {formatInitiativeTaskSummary(group.users)}
                 </AppleCardDescription>
               </div>
               <Badge variant="outline" className="shrink-0 font-normal text-muted-foreground">

@@ -35,7 +35,7 @@ import { requireAuth } from "@/lib/auth-guard"
 import { getUserById, listUsersByRole } from "@/lib/db/repos/users"
 import { getSeguimientoPrefs } from "@/lib/db/repos/seguimiento-prefs"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { listDeliveriesByRange, listInitiatives } from "@/lib/db/repos/initiatives"
+import { getInitiativeToleranceSeconds, listDeliveriesByRange, listInitiatives } from "@/lib/db/repos/initiatives"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
 import { listCelulas } from "@/lib/db/repos/people"
 import { getTaskElapsedSummary, listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
@@ -94,6 +94,8 @@ type UnifiedEntry =
       tareasHoy: number
       ultimaIso: string | null
       context: string | null
+      /** Máximo tolerable de la iniciativa (085) para la fila de gestión. */
+      maxGapToleranceSeconds: number
     }
 
 /** ms para ordenar (updatedAt/start): ISO o fecha YYYY-MM-DD; inválido → 0. */
@@ -223,6 +225,7 @@ async function ReportSection({
   roster,
   scopedData,
   shippingMode = false,
+  supabaseToleranceSeconds,
 }: {
   celula: string | null
   desde: string
@@ -235,6 +238,12 @@ async function ReportSection({
   roster: Awaited<ReturnType<typeof listMembersGlobalWithPerson>>
   scopedData: Promise<SeguimientoScopedData>
   shippingMode?: boolean
+  /**
+   * Máximo tolerable de la iniciativa de plataforma vista (085): el parent
+   * lo resuelve UNA vez por reporte y los días lo reutilizan (0 queries por
+   * día). Ausente = constante legacy.
+   */
+  supabaseToleranceSeconds?: number
 }) {
   const scoped = await scopedData
   const preload: CelulaReportPreload = {
@@ -242,6 +251,7 @@ async function ReportSection({
     deliveries: scoped.scopedDeliveries,
     matches: scoped.matches,
     rangeDeliveries: scoped.rangeDeliveries,
+    ...(supabaseToleranceSeconds !== undefined ? { supabaseToleranceSeconds } : null),
   }
   const range = celula
     ? await getCelulaRangeReport(celula, desde, hasta, reportSchema, preload)
@@ -306,8 +316,7 @@ async function SheetDetailSection({
       ? getTaskSheetView(viewer, taskId, celula, { desde, hasta, ...(isShipping ? { globalRoster: true } : {}) })
       : getTaskSheetView(viewer, taskId, null, { unscoped: true }),
     getTaskGoals(userId),
-  ])
-  // Goals SOLO de la task activa, en paralelo (Promise.all, no serial). Cada
+  ])  // Goals SOLO de la task activa, en paralelo (Promise.all, no serial). Cada
   // getTaskGoalView re-queryea links+roster de la MISMA task: con pocas goals
   // es barato; si crece, mover a Suspense secundario (TODO). Ya vive dentro
   // del Suspense del detalle: nunca bloquea pills/filtros/células/reporte.
@@ -339,6 +348,7 @@ async function SheetDetailSection({
           pauseToleranceSeconds={sheetDetail.task.maxGapToleranceSeconds}
           shippingMode={isShipping}
           disableDrilldown
+          initiativeTitle={sheetDetail.task.title}
         />
       ) : null}
       <TaskSheetDetail
@@ -505,6 +515,8 @@ async function SupabaseRowSection({
   desde,
   hasta,
   scopedData,
+  maxGapToleranceSeconds,
+  archivedAt = null,
 }: {
   schemaId: string
   name: string
@@ -513,6 +525,8 @@ async function SupabaseRowSection({
   desde: string
   hasta: string
   scopedData: Promise<SeguimientoScopedData>
+  maxGapToleranceSeconds?: number
+  archivedAt?: string | null
 }) {
   const scoped = await scopedData
   const mine = scoped.scopedDeliveries.filter((d) => d.schema_id === schemaId)
@@ -531,6 +545,8 @@ async function SupabaseRowSection({
       periodoLabel={desde === hasta ? "hoy" : "en el rango"}
       ultimaIso={ultimaIso}
       context={context}
+      {...(maxGapToleranceSeconds !== undefined ? { maxGapToleranceSeconds } : null)}
+      archivedAt={archivedAt}
     />
   )
 }
@@ -588,6 +604,13 @@ export default async function SeguimientoPage({ searchParams }: Props) {
   const { desde, hasta } = resolveDateRange(params)
 
   const registered = await listInitiatives()
+  // Gestión de plataforma (085): las ARCHIVADAS salen de las pills pero
+  // conservan el historial — se listan en su sección propia (reversible) y
+  // siguen resolvibles por ?schema= explícito (deep-link, sin persistir).
+  const activeRegistered = registered.filter((initiative) => !initiative.archived_at)
+  const archivedRegistered = registered
+    .filter((initiative) => initiative.archived_at)
+    .sort((a, b) => a.name.localeCompare(b.name, "es"))
 
   const known = await listCelulas()
   const ownCelula = user.celula
@@ -647,7 +670,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
       title: task.title,
       sortMs: sortMsOf(task.lastSyncedAt ?? task.createdAt),
     })),
-    registered.map((initiative) => ({
+    activeRegistered.map((initiative) => ({
       schemaId: initiative.schema_id,
       name: initiative.name,
       sortMs: Math.max(sortMsOf(initiative.updated_at), sortMsOf(initiative.created_at)),
@@ -667,7 +690,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
       })
       continue
     }
-    const initiative = registered[ref.index]
+    const initiative = activeRegistered[ref.index]
     const context = [initiative.team_owner, initiative.bu, initiative.track]
       .filter((part) => part && part.trim().length > 0)
       .join(" · ")
@@ -683,8 +706,31 @@ export default async function SeguimientoPage({ searchParams }: Props) {
       tareasHoy: 0,
       ultimaIso: null,
       context: context.length > 0 ? context : null,
+      maxGapToleranceSeconds: initiative.max_gap_tolerance_seconds,
     })
   }
+  // Archivadas de plataforma (085): fuera de las pills, pero resolvibles por
+  // ?schema= explícito (deep-link a su reporte histórico, sin persistir).
+  const archivedBySchemaId = new Map(
+    archivedRegistered.map((initiative) => {
+      const context = [initiative.team_owner, initiative.bu, initiative.track]
+        .filter((part) => part && part.trim().length > 0)
+        .join(" · ")
+      const entry: UnifiedEntry = {
+        kind: "supabase",
+        key: `supabase:${initiative.schema_id}`,
+        name: initiative.name,
+        sortMs: 0,
+        schemaId: initiative.schema_id,
+        href: pillHref(initiative.schema_id),
+        tareasHoy: 0,
+        ultimaIso: null,
+        context: context.length > 0 ? context : null,
+        maxGapToleranceSeconds: initiative.max_gap_tolerance_seconds,
+      }
+      return [initiative.schema_id, entry] as const
+    }),
+  )
 
   // Vista rápida + single-select (2026-09-23): ?schema= con UN solo valor
   // (schema_id, task id o nombre por compat legacy — las comas NO se parten:
@@ -715,6 +761,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
   function resolveFilterValue(value: string): UnifiedEntry | undefined {
     return (
       bySchemaId.get(value) ??
+      archivedBySchemaId.get(value) ??
       byTaskId.get(value) ??
       [...byName.values()].find(
         (entry) => normalizeInitiativeName(entry.name) === normalizeInitiativeName(value),
@@ -774,6 +821,9 @@ export default async function SeguimientoPage({ searchParams }: Props) {
       for (const value of stored) {
         const entry = resolveFilterValue(value)
         if (!entry || seen.has(entry.key)) continue
+        // Las archivadas de plataforma no entran a la vista rápida (stale
+        // para las pills): solo se ven por ?schema= explícito o su sección.
+        if (entry.kind === "supabase" && archivedBySchemaId.has(entry.schemaId)) continue
         seen.add(entry.key)
         visibleEntries.push(entry)
       }
@@ -796,6 +846,13 @@ export default async function SeguimientoPage({ searchParams }: Props) {
     }
   }
   const active = selected as UnifiedEntry | undefined
+
+  // Tolerancia propia de la iniciativa de plataforma vista (085, UNA query
+  // por render): el reporte la reutiliza en todos sus días (0 queries por
+  // día). Sin schema (planilla pura) no se consulta.
+  const supabaseToleranceSeconds = active?.schemaId
+    ? await getInitiativeToleranceSeconds(active.schemaId)
+    : undefined
 
   // reportSchema SIEMPRE concreto (nunca null): las Sheets puras usan su
   // task.id como scope (scoped vacío, sin fetch global); las mergeadas y
@@ -977,6 +1034,8 @@ export default async function SeguimientoPage({ searchParams }: Props) {
                 desde={desde}
                 hasta={hasta}
                 scopedData={scopedDataPromise}
+                maxGapToleranceSeconds={active.maxGapToleranceSeconds}
+                archivedAt={registered.find((row) => row.schema_id === active.schemaId)?.archived_at ?? null}
               />
             </Suspense>
           )}
@@ -996,6 +1055,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
             roster={globalMembers}
             scopedData={scopedDataPromise}
             shippingMode={isShipping}
+            {...(supabaseToleranceSeconds !== undefined ? { supabaseToleranceSeconds } : null)}
           />
         </Suspense>
       ) : null}
@@ -1052,6 +1112,36 @@ export default async function SeguimientoPage({ searchParams }: Props) {
             <ul className="mt-2 space-y-3">
               {archivedTasks.map((task) => (
                 <TaskItem key={task.id} task={task} members={allMemberOptions} archived />
+              ))}
+            </ul>
+          </details>
+        </AppleCard>
+      ) : null}
+      {archivedRegistered.length > 0 ? (
+        <AppleCard>
+          <details className="group">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2">
+              <AppleCardTitle>Archivadas plataforma ({archivedRegistered.length})</AppleCardTitle>
+              <ChevronDownIcon className="size-4 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden />
+            </summary>
+            <ul className="mt-2 space-y-3">
+              {archivedRegistered.map((initiative) => (
+                <SupabaseInitiativeRow
+                  key={initiative.schema_id}
+                  schemaId={initiative.schema_id}
+                  name={initiative.name}
+                  href={pillHref(initiative.schema_id)}
+                  tareasHoy={0}
+                  periodoLabel="en el rango"
+                  ultimaIso={null}
+                  context={
+                    [initiative.team_owner, initiative.bu, initiative.track]
+                      .filter((part) => part && part.trim().length > 0)
+                      .join(" · ") || null
+                  }
+                  maxGapToleranceSeconds={initiative.max_gap_tolerance_seconds}
+                  archivedAt={initiative.archived_at}
+                />
               ))}
             </ul>
           </details>

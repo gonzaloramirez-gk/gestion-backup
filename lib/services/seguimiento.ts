@@ -431,6 +431,13 @@ export async function buildDailyReport(
    * `artDate`; solo las de `excessDate === artDate` descuentan (R7.4).
    */
   preloadedExcessJustifications?: readonly GapJustification[],
+  /**
+   * Máximo tolerable de la iniciativa de plataforma vista (085). Solo aplica
+   * con `schemaId` plataforma; ausente = constante legacy. El reporte de
+   * rango lo resuelve UNA vez (el parent lo pasa por preload) para no pagar
+   * 1 query por día.
+   */
+  supabaseToleranceSeconds?: number,
 ): Promise<SupervisorDailyReport> {
   const rosterByPerson = new Map<string, ReportMemberInput>()
   for (const member of members) {
@@ -634,7 +641,7 @@ export async function buildDailyReport(
         .filter((interval): interval is NonNullable<typeof interval> => interval !== null)
         .sort((a, b) => a.startMs - b.startMs),
       ...(busy.length > 0 ? { busy } : null),
-      maxToleranceSeconds: SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+      maxToleranceSeconds: supabaseToleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
     })
     // Cobertura cross-iniciativa: el hueco que pisa trabajo de la persona en
     // OTRA iniciativa es un cambio, no bache (R1.2) — ni exceso.
@@ -642,7 +649,7 @@ export async function buildDailyReport(
     const excessBuckets = schemaId
       ? accumulateExcessBucketsByMemberDate(
           new Map([[personKey, new Map([[artDate, day.excessGaps]])]]),
-          SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+          supabaseToleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
           (_key, _date, fromSec, toSec) => coverNamesOf(fromSec, toSec).length > 0,
         )
           .get(personKey)
@@ -771,6 +778,12 @@ export type CelulaReportPreload = {
    * `listDeliveriesByRange` (el parent ya la trajo para derivar `deliveries`).
    */
   rangeDeliveries?: InitiativeDeliveryRow[]
+  /**
+   * Máximo tolerable de la iniciativa de plataforma vista (085): el parent
+   * lo resuelve UNA vez por reporte y los días lo reutilizan (0 queries por
+   * día). Ausente = constante legacy.
+   */
+  supabaseToleranceSeconds?: number
 }
 
 /**
@@ -871,6 +884,11 @@ async function buildRangeReport(
   schemaId: string | null,
   preloadedMatches?: Map<string, RpcMatch>,
   preloadedRange?: InitiativeDeliveryRow[],
+  /**
+   * Máximo tolerable de la iniciativa de plataforma vista (085): se pasa a
+   * cada día (1 resolución en el caller, 0 queries por día).
+   */
+  supabaseToleranceSeconds?: number,
 ): Promise<SupervisorRangeReport> {
   const byUsername = groupBy(deliveries, (d) => d.rpc_username.trim().toLowerCase())
   // Un solo preload para TODO el rango (los reportes por día lo reutilizan:
@@ -953,6 +971,7 @@ async function buildRangeReport(
         matches,
         externalByDate.get(date) ?? new Map(),
         excessRange,
+        supabaseToleranceSeconds,
       ),
     )
   }
@@ -1037,7 +1056,7 @@ export async function getSupervisorRangeReport(
       (schemaId ? listDeliveriesByRangeAndSchema(desde, hasta, schemaId) : listDeliveriesByRange(desde, hasta)),
     getHolidaysByRange(desde, hasta),
   ])
-  return buildRangeReport(roster, deliveries, holidays, desde, hasta, schemaId, preloaded?.matches, preloaded?.rangeDeliveries)
+  return buildRangeReport(roster, deliveries, holidays, desde, hasta, schemaId, preloaded?.matches, preloaded?.rangeDeliveries, preloaded?.supabaseToleranceSeconds)
 }
 
 /**
@@ -1069,6 +1088,7 @@ export async function getCelulaRangeReport(
     schemaId,
     preloaded?.matches,
     preloaded?.rangeDeliveries,
+    preloaded?.supabaseToleranceSeconds,
   )
 }
 

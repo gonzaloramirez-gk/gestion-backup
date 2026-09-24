@@ -38,6 +38,7 @@ import type { SupervisorDailyReport, SupervisorRangeReport } from "@/lib/service
 import { formatArgTime, formatDuration, formatLongDate, memberFlags, truncateLabel } from "./format"
 import { MemberDayDialog } from "./member-dialog"
 import { MemberTimeline } from "./member-timeline"
+import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
 
 export type SeguimientoFiltersProps = {
   desde: string
@@ -91,15 +92,37 @@ export type SeguimientoReportProps = {
   shippingMode?: boolean
   /**
    * Planilla agregada (rework-baches 2026-09-24): el reporte se construye
-   * desde filas de planilla (sin identidad RPC), así que el drill-down de
-   * miembro (diálogo Supabase) no aplica — las filas no son clickeables y el
-   * diálogo no se monta. Default false = drill-down Supabase intacto.
+   * desde filas de planilla (sin identidad RPC), así que el drill-down
+   * Supabase (MemberDayDialog) no aplica. Las filas SÍ son clickeables: abren
+   * el flujo de justificación de planilla (`BachePersonDialog` con
+   * taskId+memberId, el mismo que usa `TaskSheetDetail`), con el gate
+   * server-side intacto (PM = read-only). Default false = drill-down
+   * Supabase intacto.
    */
   disableDrilldown?: boolean
+  /**
+   * Título display de la iniciativa para el diálogo de justificación de
+   * planilla. Ausente = se muestra el schema recortado.
+   */
+  initiativeTitle?: string
 }
 
 function shortName(name: string): string {
   return truncateLabel(name)
+}
+
+/**
+ * Ancla del flujo de justificación de planilla en la vista agregada (pura,
+ * testeable): la fila del reporte (key = memberId, sin identidad RPC) abre
+ * `BachePersonDialog` con taskId+memberId+fecha — el MISMO flujo que usa
+ * `TaskSheetDetail` para justificar (getBacheWindowsAction con member).
+ */
+export function sheetJustifyAnchor(
+  schema: string,
+  memberKey: string,
+  fecha: string,
+): { taskId: string; memberId: string; desde: string; hasta: string } {
+  return { taskId: schema.trim(), memberId: memberKey, desde: fecha, hasta: fecha }
 }
 
 /**
@@ -333,9 +356,18 @@ export function SeguimientoReport({
   pauseToleranceSeconds = SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
   shippingMode = false,
   disableDrilldown = false,
+  initiativeTitle,
 }: SeguimientoReportProps) {
   const [drilldownKey, setDrilldownKey] = useState<string | null>(null)
   const drilldownMember = drilldownKey ? report.ranked.find((r) => r.key === drilldownKey) : undefined
+  // Justificación de planilla en la vista agregada (disableDrilldown): qué
+  // fila abrió el flujo `BachePersonDialog` (mismo que `TaskSheetDetail`:
+  // taskId+memberId+fecha). El gate server-side decide canJustify/canVoid
+  // (PM = read-only sin cambios de autorización).
+  const [sheetDrillKey, setSheetDrillKey] = useState<string | null>(null)
+  const sheetDrillMember = sheetDrillKey ? report.ranked.find((r) => r.key === sheetDrillKey) : undefined
+  const sheetAnchor =
+    disableDrilldown && sheetDrillMember ? sheetJustifyAnchor(schema, sheetDrillMember.key, fecha) : null
 
   const isOwn = celula !== null && celula === ownCelula
   const celulaLabel = shippingMode ? "Equipo" : celula === null ? "Mi equipo" : isOwn ? "Mi célula" : celula
@@ -435,8 +467,9 @@ export function SeguimientoReport({
 
   // Umbral de scroll de los timelines: una célula típica entra sin scroll;
   // por arriba de 8 miembros la sección se acota para no empujar el resto.
-  // Con disableDrilldown (planilla agregada) las filas son divs estáticos:
-  // mismo layout, sin diálogo Supabase.
+  // Las filas SIEMPRE son clickeables: con drill-down Supabase abren el
+  // MemberDayDialog; en planilla agregada (disableDrilldown) abren el flujo
+  // de justificación de planilla (BachePersonDialog con member).
   const timelineList = (
     <div className="space-y-3">
       {report.ranked.map((member) => {
@@ -447,9 +480,7 @@ export function SeguimientoReport({
           <>
             <p className="mb-2 flex items-center justify-between gap-2 text-sm font-medium text-foreground">
               <span>{member.stats.displayName}</span>
-              {disableDrilldown ? null : (
-                <ChevronRightIcon className="size-4 text-muted-foreground/60" aria-hidden />
-              )}
+              <ChevronRightIcon className="size-4 text-muted-foreground/60" aria-hidden />
             </p>
             {/* ranked solo trae miembros con >= 1 tarea → timeline garantizada
                 (buildDailyReport filtra los ceros; el timeline es null solo sin
@@ -464,12 +495,13 @@ export function SeguimientoReport({
             ) : null}
           </>
         )
-        return disableDrilldown ? (
-          <div key={member.key} className={rowClassName}>
-            {rowBody}
-          </div>
-        ) : (
-          <button key={member.key} type="button" onClick={() => setDrilldownKey(member.key)} className={`${rowClassName} cursor-pointer`}>
+        return (
+          <button
+            key={member.key}
+            type="button"
+            onClick={() => (disableDrilldown ? setSheetDrillKey(member.key) : setDrilldownKey(member.key))}
+            className={`${rowClassName} cursor-pointer`}
+          >
             {rowBody}
           </button>
         )
@@ -546,7 +578,7 @@ export function SeguimientoReport({
                 <div>
                   <AppleCardTitle>Día en línea</AppleCardTitle>
                   <AppleCardDescription>
-                    Cuentan como pausas los excesos (&gt; tolerancia, &lt;10 min) y los baches (≥10 min) — los micros bajo tolerancia se pintan en gris como contexto y no cuentan. Verde trabajo · amarillo descansos · rojo baches largos · azul justificados · gris cambio de iniciativa{disableDrilldown ? "." : " — tocá una fila."}
+                    Cuentan como pausas los excesos (&gt; tolerancia, &lt;10 min) y los baches (≥10 min) — los micros bajo tolerancia se pintan en gris como contexto y no cuentan. Verde trabajo · amarillo descansos · rojo baches largos · azul justificados · gris cambio de iniciativa — tocá una fila.
                   </AppleCardDescription>
                 </div>
               </AppleCardHeader>
@@ -603,17 +635,13 @@ export function SeguimientoReport({
                     return (
                       <tr key={row.key}>
                         <td className="py-2.5 pr-3">
-                          {disableDrilldown ? (
-                            <span className="font-medium text-foreground">{row.stats.displayName}</span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setDrilldownKey(row.key)}
-                              className="cursor-pointer text-left font-medium text-foreground underline-offset-4 hover:underline"
-                            >
-                              {row.stats.displayName}
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => (disableDrilldown ? setSheetDrillKey(row.key) : setDrilldownKey(row.key))}
+                            className="cursor-pointer text-left font-medium text-foreground underline-offset-4 hover:underline"
+                          >
+                            {row.stats.displayName}
+                          </button>
                         </td>
                         <td className="py-2.5 pr-3 text-right tabular-nums">{row.stats.tareas}</td>
                         {shippingMode ? null : (
@@ -802,6 +830,25 @@ export function SeguimientoReport({
         personId={drilldownMember?.stats.personId ?? null}
         readOnly={readOnly}
       />
+      {/* Justificación de planilla en la vista agregada: el MISMO
+          BachePersonDialog que TaskSheetDetail (taskId+memberId+fecha, vía
+          getBacheWindowsAction). El server resuelve canJustify/canVoid por
+          viewer — la PM queda read-only sin gate extra. */}
+      {disableDrilldown ? (
+        <BachePersonDialog
+          key={`sheet|${fecha}|${schema}|${sheetDrillKey ?? "none"}`}
+          open={sheetAnchor !== null}
+          onOpenChange={(open) => {
+            if (!open) setSheetDrillKey(null)
+          }}
+          personName={sheetDrillMember?.stats.displayName ?? ""}
+          initiativeTitle={initiativeTitle ?? schema.slice(0, 8)}
+          taskId={sheetAnchor?.taskId ?? ""}
+          memberId={sheetAnchor?.memberId ?? ""}
+          desde={sheetAnchor?.desde ?? ""}
+          hasta={sheetAnchor?.hasta ?? ""}
+        />
+      ) : null}
     </div>
   )
 }
@@ -824,8 +871,10 @@ export type SeguimientoRangeReportProps = {
   pauseToleranceSeconds?: number
   /** Shipping: lo setea el server por `task.title` (ver SeguimientoReportProps). */
   shippingMode?: boolean
-  /** Planilla agregada: filas no clickeables, sin diálogo Supabase. */
+  /** Planilla agregada: sin diálogo Supabase; las filas abren la justificación de planilla. */
   disableDrilldown?: boolean
+  /** Título display de la iniciativa para el diálogo de justificación de planilla. */
+  initiativeTitle?: string
 }
 
 /**
@@ -844,6 +893,7 @@ export function SeguimientoRangeReport({
   pauseToleranceSeconds,
   shippingMode = false,
   disableDrilldown = false,
+  initiativeTitle,
 }: SeguimientoRangeReportProps) {
   if (!hasMovement || range.days.length === 0) {
     return (
@@ -877,6 +927,7 @@ export function SeguimientoRangeReport({
             {...(pauseToleranceSeconds !== undefined ? { pauseToleranceSeconds } : null)}
             shippingMode={shippingMode}
             disableDrilldown={disableDrilldown}
+            {...(initiativeTitle !== undefined ? { initiativeTitle } : null)}
           />
         </section>
       ))}

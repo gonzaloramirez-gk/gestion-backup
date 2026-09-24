@@ -6,12 +6,13 @@
  * en `lib/actions/pm-dashboard.ts` solo delega acá.
  */
 import { queryOne } from "@/lib/db/query"
-import { BACHE_MIN_SECONDS, SUPABASE_MAX_GAP_TOLERANCE_SECONDS, accumulateExcessBucketsByMemberDate, bacheMinutes, clampedExcessJustificationSeconds, parseBacheDaySeconds, type ExcessBucket, type ExcessPeriod, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, accumulateExcessBucketsByMemberDate, bacheMinutes, clampedExcessJustificationSeconds, parseBacheDaySeconds, type ExcessBucket, type ExcessPeriod, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches"
 import { eachDateInRange, isISODate, toArgTime } from "@/lib/domain/date"
 import { platformDayExcessGapRanges } from "@/lib/domain/delivery-daily"
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
 import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives"
+import { getInitiativeToleranceSeconds } from "@/lib/db/repos/initiatives"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento"
 import { externalCoverNames, parseSheetTimestampMs } from "@/lib/domain/seguimiento"
@@ -507,11 +508,13 @@ async function getSupabaseBacheWindows(
   // Exceso de plataforma (rework-baches F6.5, R9.1): buckets por (fecha,
   // período) con el gate por hueco (R4.3) y la cobertura cross-schema
   // (`coverByDay` = trabajo de la persona en OTROS schemas ese día: un hueco
-  // cubierto es un cambio, no tiempo muerto). Mismo acumulador que planilla.
+  // cubierto es un cambio, no tiempo muerto). Mismo acumulador que planilla,
+  // con la tolerancia PROPIA de la iniciativa (085, no la constante).
+  const toleranceSeconds = await getInitiativeToleranceSeconds(schemaId)
   const excessByDate =
     accumulateExcessBucketsByMemberDate(
       new Map([[cleanPersonId, excessGapsByDay]]),
-      SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+      toleranceSeconds,
       (_personKey, date, fromSec, toSec) => {
         const dayCover = coverByDay.get(date) ?? []
         return dayCover.length > 0 && isCoveredByWindows(fromSec, toSec, dayCover)

@@ -5,6 +5,87 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Promedio por usuario + timeline de planilla cliqueable + gestión de plataforma (2026-09-24)
+
+**Qué resuelve** (pedido usuario, autoritativo, tres cosas en /seguimiento):
+(1) los promedios por iniciativa mostraban tareas por usuario pero no el
+agregado a nivel iniciativa; (2) el timeline de planilla en el reporte
+agregado era estático (sin justificación posible); (3) las iniciativas de
+plataforma no se podían editar (ni su máximo tolerable) ni archivar — solo
+las de planilla.
+
+**Qué se implementó**:
+1. **Promedio por usuario a nivel iniciativa** (`initiativeTaskTotals` +
+   `formatInitiativeTaskSummary` en `lib/domain/initiative-totals.ts`, puros y
+   client-safe, re-exportados por `lib/services/baches-metrics.ts`; header en
+   `components/feature/baches/initiative-metrics.tsx`):
+   cada grupo muestra "X tareas en total · Y promedio por usuario" (total /
+   cantidad de usuarios, 0 sin usuarios; entero sin decimales, fraccionario
+   con 1). Componente COMPARTIDO ⇒ paridad supervisor↔PM por construcción,
+   0 agregación al vuelo (lee las filas 084 ya resueltas).
+2. **Timeline de planilla cliqueable** (`sheetJustifyAnchor` pura +
+   `BachePersonDialog` en `components/feature/seguimiento/seguimiento-view.tsx`):
+   en la agregada de planilla (`disableDrilldown`) las filas y los nombres de
+   la tabla abren el flujo de justificación de planilla (taskId+memberId+fecha,
+   el MISMO `BachePersonDialog`/`getBacheWindowsAction` que usa
+   `TaskSheetDetail` — flujo reusado, no inventado). El diálogo Supabase
+   (`MemberDayDialog`) sigue sin montarse en ese modo; el copy "tocá una fila"
+   vale en ambos. La PM queda read-only por el gate server-side existente
+   (`canJustify`/`canVoid` por viewer, sin gate extra).
+3. **Gestión de iniciativas de plataforma** (migración `085_initiatives_config.sql`
+   + `lib/db/repos/initiatives.ts` + `app/seguimiento/actions.ts` +
+   `components/feature/seguimiento/supabase-initiative-row.tsx`):
+   la fila Supabase edita su máximo tolerable (misma validación obligatoria
+   que planillas, `assertMaxGapToleranceSeconds`, sin default silencioso) y
+   archiva/desarchiva con confirmación. Las archivadas salen de las pills pero
+   conservan TODO el historial y siguen visibles por ?schema= explícito +
+   sección "Archivadas plataforma" (reversible). El sync las saltea
+   (`syncInitiativeDeliveries` rechaza archivadas, `syncAllInitiatives` lista
+   solo activas — espejo de las planillas). Solo supervisor (PM read-only:
+   sin botones).
+4. **Tolerancia por iniciativa de plataforma en TODOS los caminos del exceso**
+   (ataca W-3 de frente): writer de buckets persistidos (`recomputeDeliveryDaily`),
+   diálogo (`getBacheWindowsCore`), guard de justificación de exceso
+   (`createExcessJustificationCore` vía `loadSupabaseExcessBucketsForPersonDate`),
+   reporte de rango (`buildDailyReport`/`buildRangeReport` con tolerancia
+   resuelta UNA vez por reporte en el preload, 0 queries por día) y overview
+   (`aggregateBachesOverview` con mapa bulk `listInitiativeToleranceSeconds`,
+   UNA query por render — sin N+1). Presupuesto Turso: +1 query por render de
+   reporte/overview/diálogo de plataforma, 0 en planilla.
+
+**Decisión de modelo (dónde vive cada cosa)**:
+- El máximo tolerable de una iniciativa Supabase vive en
+  `initiatives.max_gap_tolerance_seconds` (085, NOT NULL DEFAULT 120 como
+  backstop de DDL — mismo valor que la constante legacy, así que las filas
+  viejas no cambian números). `upsertInitiative` solo pisa name/updated_at en
+  conflicto: un sync NUNCA resetea la tolerancia configurada.
+- Su flag de archivado vive en `initiatives.archived_at` (085, NULL = activa):
+  FLAG reversible, nunca DELETE — las entregas (050/052), los agregados
+  (077/084) y los buckets (082) quedan intactos.
+- `SUPABASE_MAX_GAP_TOLERANCE_SECONDS` (120) queda como FALLBACK defensivo
+  (schemas desconocidos, DBs pre-085, callers puros sin catálogo) y como
+  default de DDL — ya no es la base de ninguna iniciativa configurada.
+- Cambio de tolerancia = hacia adelante (igual que planillas): el
+  overview/diálogo/justify leen el catálogo en vivo; los buckets persistidos
+  se reescriben en el próximo sync de esas fechas (sin backfill histórico).
+
+**Reglas de negocio**:
+- Promedio por usuario = total de tareas / cantidad de usuarios de la
+  iniciativa (sobre filas persistidas 084, nunca al vuelo).
+- La justificación de planilla usa SIEMPRE el flujo existente
+  (`BachePersonDialog` + anclaje por member); la PM es read-only por el gate
+  del server.
+- Archivar no borra: reversible, historial intacto, sync salteado.
+- Con tolerancias iguales, planilla↔plataforma siguen dando idéntico exceso
+  (paridad R9.1 intacta).
+
+**Verificación**: suites nuevas (`initiative-metrics-totals`,
+`sheet-drilldown`, `supabase-initiative-config`); sweep verde
+(`seguimiento-*`, `baches-*`, `initiative-*`, `tasks-*`, `pm-dashboard-*`,
+`dialogs-partial`, `gap-*`).
+
+---
+
 ## Paridad planilla/plataforma + pausas del modelo nuevo + KPIs legibles (2026-09-24)
 
 **Qué resuelve** (pedido usuario, autoritativo, tres cosas): (1) el empty state

@@ -53,7 +53,8 @@
  */
 import { query } from "@/lib/db/query"
 import {
-  listInitiatives,
+  getInitiative,
+  listActiveInitiatives,
   upsertDeliveriesBatch,
   upsertInitiative,
 } from "@/lib/db/repos/initiatives"
@@ -494,6 +495,12 @@ export async function syncInitiativeDeliveries(
   if (!isValidSchemaId(normalized)) {
     throw new Error("El ID de iniciativa no es un uuid válido")
   }
+  // Archivadas (085): el sync las saltea — el historial queda, pero no se
+  // vuelve a traer nada (espejo de las planillas archivadas de `tasks`).
+  const catalog = await getInitiative(normalized)
+  if (catalog?.archived_at) {
+    throw new Error(`La iniciativa "${catalog.name}" está archivada — desarchivala para sincronizar.`)
+  }
   const { url, key } = supabaseConfig()
   const fetchFn = deps.fetchFn ?? fetch
   const now = deps.now ?? new Date()
@@ -616,12 +623,13 @@ export type InitiativeSyncOutcome =
   | { schemaId: string; ok: false; name: string | null; error: string }
 
 /**
- * Sincroniza TODAS las registradas, una por una (secuencial, no paralelo).
- * Si una falla, sigue con las demás y reporta el error por iniciativa
- * (nunca aborta todo).
+ * Sincroniza TODAS las ACTIVAS, una por una (secuencial, no paralelo).
+ * Las archivadas (085) se saltean — conservan el historial pero no se
+ * sincronizan (espejo de las planillas archivadas). Si una falla, sigue con
+ * las demás y reporta el error por iniciativa (nunca aborta todo).
  */
 export async function syncAllInitiatives(deps: SyncDeps = {}): Promise<InitiativeSyncOutcome[]> {
-  const registered = await listInitiatives()
+  const registered = await listActiveInitiatives()
   const outcomes: InitiativeSyncOutcome[] = []
   for (const initiative of registered) {
     try {

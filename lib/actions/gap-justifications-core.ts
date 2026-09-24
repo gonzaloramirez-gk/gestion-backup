@@ -27,10 +27,10 @@ import {
   clampJustificationMinutesToNet,
   clampedExcessJustificationSeconds,
   netMinutesOfWindowHM,
-  SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
   type ExcessBucket,
   type ExcessPeriod,
 } from "@/lib/domain/baches"
+import { getInitiativeToleranceSeconds } from "@/lib/db/repos/initiatives"
 import { getUserById, listSupervisorsByCelula } from "@/lib/db/repos/users"
 import { isISODate } from "@/lib/domain/date"
 import { loadSheetExcessBucketsForMemberDate, loadSupabaseExcessBucketsForPersonDate } from "@/lib/services/gap-excess"
@@ -178,7 +178,7 @@ async function createExcessJustificationCore(
       schemaId,
       personId,
       input.gapDate,
-      SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+      await getInitiativeToleranceSeconds(schemaId),
     )
     return createExcessFromBucket(input, buckets, period, {
       memberId: "",

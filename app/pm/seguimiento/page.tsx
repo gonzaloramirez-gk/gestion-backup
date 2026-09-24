@@ -27,7 +27,7 @@ import { requirePm } from "@/lib/auth-guard"
 import { listUsersByRole } from "@/lib/db/repos/users"
 import { getSeguimientoPrefs } from "@/lib/db/repos/seguimiento-prefs"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { listDeliveriesByRange, listInitiatives } from "@/lib/db/repos/initiatives"
+import { getInitiativeToleranceSeconds, listDeliveriesByRange, listInitiatives } from "@/lib/db/repos/initiatives"
 import { listCelulas } from "@/lib/db/repos/people"
 import { listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks } from "@/lib/services/tasks"
@@ -118,6 +118,10 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
   const { desde, hasta } = resolveDateRange(params)
 
   const registered = await listInitiatives()
+  // Paridad con /seguimiento (085): las archivadas de plataforma salen de
+  // las pills (la PM es read-only y no las gestiona); el reporte sigue
+  // mostrando el historial de las activas.
+  const activeRegistered = registered.filter((initiative) => !initiative.archived_at)
 
   // PM scope = TODAS las células (cada equipo supervisor). Sin célula propia:
   // default primera de la lista o null.
@@ -171,7 +175,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
       title: task.title,
       sortMs: sortMsOf(task.lastSyncedAt ?? task.createdAt),
     })),
-    registered.map((initiative) => ({
+    activeRegistered.map((initiative) => ({
       schemaId: initiative.schema_id,
       name: initiative.name,
       sortMs: Math.max(sortMsOf(initiative.updated_at), sortMsOf(initiative.created_at)),
@@ -191,7 +195,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
       })
       continue
     }
-    const initiative = registered[ref.index]
+    const initiative = activeRegistered[ref.index]
     const context = [initiative.team_owner, initiative.bu, initiative.track]
       .filter((part) => part && part.trim().length > 0)
       .join(" · ")
@@ -356,7 +360,11 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
         )
 
   // PM solo lee células: sin célula (roster vacío) no hay reporte. Con el
-  // scope ya cargado se pasa como preload (cero re-fetch).
+  // scope ya cargado se pasa como preload (cero re-fetch). La tolerancia
+  // propia de la iniciativa (085) viaja en el preload (1 resolución, 0 por día).
+  const supabaseToleranceSeconds = active?.schemaId
+    ? await getInitiativeToleranceSeconds(active.schemaId)
+    : undefined
   const range =
     showEmpty || !active || !celula || hideSupabaseReport
       ? null
@@ -365,6 +373,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
           deliveries: scopedDeliveries,
           matches: scopedMatches,
           rangeDeliveries,
+          ...(supabaseToleranceSeconds !== undefined ? { supabaseToleranceSeconds } : null),
         })
 
   // Stats por iniciativa para las filas Supabase (en memoria, sin queries).
@@ -555,6 +564,9 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
               periodoLabel={desde === hasta ? "hoy" : "en el rango"}
               ultimaIso={activeSupabaseStats.ultimaIso}
               context={active.context}
+              maxGapToleranceSeconds={
+                activeRegistered.find((row) => row.schema_id === active.schemaId)?.max_gap_tolerance_seconds
+              }
             />
           ) : null}
         </div>

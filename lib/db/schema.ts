@@ -592,6 +592,19 @@ export type InitiativeRow = {
   team_owner: string | null
   bu: string | null
   track: string | null
+  /**
+   * Máximo tolerable de inactividad (segundos) de la iniciativa de plataforma
+   * (migración 085): base del modelo de exceso (`max(0, pieza − este valor)`
+   * por pieza < 10 min). Espejo de `tasks.max_gap_tolerance_seconds` (081);
+   * default 120 = backstop de DDL (la edición lo exige, sin default
+   * silencioso). Pre-085: ausente → se lee como 120 (fallback defensivo).
+   */
+  max_gap_tolerance_seconds: number
+  /**
+   * Archivada (ISO, migración 085): el sync la saltea pero el historial se
+   * conserva (espejo de `tasks.archived_at`, 048). NULL = activa.
+   */
+  archived_at: string | null
   created_at: string
   updated_at: string
 }

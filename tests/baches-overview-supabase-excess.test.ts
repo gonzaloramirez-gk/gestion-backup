@@ -21,7 +21,8 @@ import {
   type BachePersonEntry,
 } from "@/lib/services/baches-overview"
 import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS } from "@/lib/domain/baches"
-import { upsertDelivery, upsertInitiative } from "@/lib/db/repos/initiatives"
+import { listGapExcessBucketsByRange } from "@/lib/db/repos/gap-excess-buckets"
+import { recomputeDeliveryDaily, upsertDelivery, upsertInitiative } from "@/lib/db/repos/initiatives"
 import { insertMember } from "@/lib/db/repos/members"
 import { insertTask } from "@/lib/db/repos/tasks"
 import { insertSheetRows } from "@/lib/db/repos/task-sheets"
@@ -339,5 +340,91 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     assert.ok(s1)
     // 4 min − 2 min = 2 min, SOLO del hueco B (el A está cubierto).
     assert.equal(s1.excessSeconds, 2 * 60)
+  })
+
+  it("regresión multi-día con bucket PARCIAL: plataforma == planilla == persistido (R2/R6.1/R9.1)", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    await seedPerson("juan.munoz", "Juan Muñoz", "juan.munoz@grupokelsoft.com")
+    const member = await seedMember("u-alfa", "Juan Muñoz")
+
+    // Día 25 PARCIAL: 6 entregas de 1 min cada 10 min desde 09:15 → 5 huecos de
+    // 9 min → 5×(540−120) = 2100 s (< tope de 1 h). Día 26 DENSO: una entrega
+    // back-to-back de 45 min → sin huecos → 0 exceso. El tope de 3600 NO
+    // enmascara el día parcial: es el caso que el bug multiplicaba por los días
+    // de actividad (2) → 3600 (cap), y que el test saturado no detectaba.
+    await upsertInitiative({ schemaId: "s1", name: "Init s1" })
+    let eventId = 900
+    for (let index = 0; index < 6; index++) {
+      const endMin = 9 * 60 + 15 + index * 10 + 1
+      await upsertDelivery({
+        eventId: eventId++,
+        schemaId: "s1",
+        taskId: `t-${index}`,
+        rpcUsername: "juan.munoz",
+        rpcFullName: null,
+        submittedAt: artIsoOn(25, Math.floor(endMin / 60), endMin % 60),
+        durationSeconds: 60,
+      })
+    }
+    await upsertDelivery({
+      eventId: eventId++,
+      schemaId: "s1",
+      taskId: "t-dense",
+      rpcUsername: "juan.munoz",
+      rpcFullName: null,
+      submittedAt: artIsoOn(26, 10, 0),
+      durationSeconds: 45 * 60,
+    })
+
+    // Planilla: MISMA tolerancia que el default de plataforma, MISMOS patrones.
+    const task = await insertTask("u-alfa", {
+      title: "Planilla Parcial Multi-día",
+      maxGapToleranceSeconds: SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+    })
+    const hm = (minutes: number): string =>
+      `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}:00`
+    const rows = Array.from({ length: 6 }, (_, index) => {
+      const startMin = 9 * 60 + 15 + index * 10
+      return {
+        memberId: member,
+        date: "2026-08-25",
+        result: "done" as const,
+        timestampStart: `2026-08-25 ${hm(startMin)}`,
+        timestampEnd: `2026-08-25 ${hm(startMin + 1)}`,
+        elapsedSeconds: 60,
+        sortOrder: index + 1,
+      }
+    })
+    rows.push({
+      memberId: member,
+      date: "2026-08-26",
+      result: "done" as const,
+      timestampStart: `2026-08-26 ${hm(9 * 60 + 15)}`,
+      timestampEnd: `2026-08-26 ${hm(10 * 60)}`,
+      elapsedSeconds: 45 * 60,
+      sortOrder: 100,
+    })
+    await insertSheetRows(task.id, rows)
+
+    const groups = (await getSupervisorBachesOverview("u-alfa", WEEK_FROM, WEEK_TO)).groups
+    const person = personOf(groups, "Juan Muñoz")
+    const sheets = person.tasks.find((entry) => entry.taskId === task.id)
+    const platform = person.tasks.find((entry) => entry.taskId === "supabase:s1")
+    assert.ok(sheets && platform)
+
+    // El bug multiplicaba el bucket parcial por los 2 días de actividad → 3600.
+    assert.equal(platform.excessSeconds, 2100, "el día parcial NO se multiplica por los días de actividad")
+    assert.equal(platform.totalSeconds, 2100, "total = bache + exceso (R6.1)")
+    assert.deepEqual(platform.excessByPeriod, [{ date: "2026-08-25", period: "morning", seconds: 2100 }])
+    // Paridad planilla ↔ plataforma (R9.1).
+    assert.equal(sheets.excessSeconds, 2100, "planilla suma el día parcial una sola vez")
+    assert.equal(sheets.excessSeconds, platform.excessSeconds, "plataforma == planilla")
+    assert.deepEqual(sheets.excessByPeriod, platform.excessByPeriod)
+
+    // Persistido (082): el fold del agregado da el MISMO número.
+    await recomputeDeliveryDaily("s1", ["2026-08-25", "2026-08-26"])
+    const persisted = await listGapExcessBucketsByRange("2026-08-25", "2026-08-26", ["supabase:s1"])
+    const persistedTotal = persisted.reduce((sum, bucket) => sum + bucket.excessSeconds, 0)
+    assert.equal(persistedTotal, 2100, "persistido == plataforma == planilla")
   })
 })

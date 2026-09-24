@@ -902,6 +902,14 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
   // `coverage` (ya volcada arriba al mapa de cobertura) y crearían
   // personas/tareas vacías. Una persona con SOLO exceso de plataforma SÍ entra
   // (R9.2: el sub-10-min es exactamente lo que el modelo vuelve visible).
+  //
+  // `buildSupabaseBaches` emite UNA entrada por (persona, día, schema), pero
+  // `supabaseExcessByPerson` guarda el mapa COMPLETO de fechas de la
+  // (persona, tarea). Mergear ese mapa en CADA entrada lo aplicaría N veces
+  // (N = días de actividad): cada fecha quedaría `bucket × N`, recortada a 1 h.
+  // El tope disimula el día saturado, pero infla el día PARCIAL (el normal en
+  // la semana). Por eso el merge corre UNA sola vez por (persona, tarea).
+  const mergedPlatformExcess = new Set<string>();
   for (const supa of supabaseBaches) {
     const excessOfEntry = supabaseExcessByPerson.get(supa.personKey)?.get(supa.taskId);
     if (supa.baches.length === 0 && !excessOfEntry) continue;
@@ -919,11 +927,17 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     // Exceso de la iniciativa (rework-baches F6.5): buckets ya acumulados con
     // el gate por hueco y la cobertura cross-iniciativa; se mergean al mismo
     // mapa de la tarea que el exceso de planilla (tope compartido si dos
-    // members del roster mapean a la misma persona).
+    // members del roster mapean a la misma persona). El mapa de fechas se
+    // aplica UNA sola vez por (persona, tarea): las demás entradas del mismo
+    // par (otros días) solo aportan sus baches — el mapa ya viene completo.
     if (excessOfEntry) {
-      const entry = taskEntryOf(acc, supa.taskId, supa.taskTitle);
-      for (const [date, buckets] of excessOfEntry) {
-        entry.excessByDate.set(date, mergeExcessBuckets(entry.excessByDate.get(date), buckets));
+      const mergeKey = `${supa.personKey}|${supa.taskId}`;
+      if (!mergedPlatformExcess.has(mergeKey)) {
+        mergedPlatformExcess.add(mergeKey);
+        const entry = taskEntryOf(acc, supa.taskId, supa.taskTitle);
+        for (const [date, buckets] of excessOfEntry) {
+          entry.excessByDate.set(date, mergeExcessBuckets(entry.excessByDate.get(date), buckets));
+        }
       }
     }
     // Cada ventana se marca contra el MISMO índice de activas (anclaje por

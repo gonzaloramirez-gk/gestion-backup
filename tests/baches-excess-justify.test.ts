@@ -172,6 +172,9 @@ describe("diálogo — justificar exceso por período (R7)", () => {
         justifiedMinutes: 0,
         pendingMinutes: 60,
         canJustify: true,
+        // Fase 7: las filas activas viajan con su id para anular desde el slider.
+        canVoid: false,
+        justifications: [],
       },
     ])
 
@@ -191,16 +194,19 @@ describe("diálogo — justificar exceso por período (R7)", () => {
     result = await getBacheWindowsCore(taskId, memberId, DATE, DATE, VIEWER)
     assert.equal(result.ok, true)
     if (!result.ok) return
-    assert.deepEqual(result.data.excess, [
-      {
-        date: DATE,
-        period: "morning",
-        seconds: 3600,
-        justifiedMinutes: 30,
-        pendingMinutes: 30,
-        canJustify: true,
-      },
-    ])
+    assert.equal(result.data.excess.length, 1)
+    const bucket = result.data.excess[0]!
+    assert.equal(bucket.date, DATE)
+    assert.equal(bucket.period, "morning")
+    assert.equal(bucket.seconds, 3600)
+    assert.equal(bucket.justifiedMinutes, 30)
+    assert.equal(bucket.pendingMinutes, 30)
+    assert.equal(bucket.canJustify, true)
+    // Fase 7: la fila activa viaja con su id (anulable desde el slider).
+    assert.equal(bucket.canVoid, true)
+    assert.equal(bucket.justifications.length, 1)
+    assert.equal(bucket.justifications[0]!.id, created.data.id)
+    assert.equal(bucket.justifications[0]!.minutes, 30)
   })
 
   it("PM (no supervisor) ve canJustify false (solo lectura)", async () => {
@@ -368,16 +374,21 @@ describe("exceso y bache son independientes (R7.4)", () => {
     if (!result.ok) return
     assert.equal(result.data.windows.length, 1)
     assert.equal(result.data.windows[0].justifiedMinutes, 12)
-    assert.deepEqual(result.data.excess, [
-      {
-        date: DATE,
-        period: "morning",
-        seconds: 480,
-        justifiedMinutes: 5,
-        pendingMinutes: 3,
-        canJustify: true,
-      },
-    ])
+    // Fase 7: el bucket lleva sus filas activas (id) + canVoid del viewer.
+    assert.equal(result.data.excess.length, 1)
+    const excessBucket = result.data.excess[0]!
+    assert.equal(excessBucket.date, DATE)
+    assert.equal(excessBucket.period, "morning")
+    assert.equal(excessBucket.seconds, 480)
+    assert.equal(excessBucket.justifiedMinutes, 5)
+    assert.equal(excessBucket.pendingMinutes, 3)
+    assert.equal(excessBucket.canJustify, true)
+    assert.equal(excessBucket.canVoid, true)
+    assert.equal(excessBucket.justifications.length, 1)
+    assert.equal(excessBucket.justifications[0]!.id, excess.data.id)
+    assert.equal(excessBucket.justifications[0]!.minutes, 5)
+    assert.equal(excessBucket.justifications[0]!.motive, "espera")
+    assert.equal(excessBucket.justifications[0]!.authorUserId, SUP)
 
     // Anular el EXCESO: el bache queda intacto.
     const voidedExcess = await voidGapJustificationCore(SUP, excess.data.id)

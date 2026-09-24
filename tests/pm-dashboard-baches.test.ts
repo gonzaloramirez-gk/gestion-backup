@@ -200,6 +200,9 @@ describe("getBacheWindowsCore — exceso por período (rework-baches T4.3)", () 
         justifiedMinutes: 0,
         pendingMinutes: 8,
         canJustify: false,
+        // Fase 7: sin viewer ni filas activas.
+        canVoid: false,
+        justifications: [],
       },
     ])
   })
@@ -265,6 +268,9 @@ describe("getBacheWindowsCore — exceso por período (rework-baches T4.3)", () 
         justifiedMinutes: 0,
         pendingMinutes: 60,
         canJustify: false,
+        // Fase 7: sin viewer ni filas activas.
+        canVoid: false,
+        justifications: [],
       },
     ])
   })

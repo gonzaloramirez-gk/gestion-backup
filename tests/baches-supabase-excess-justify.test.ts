@@ -103,6 +103,9 @@ describe("exceso de plataforma — justificación end-to-end (F6.5)", () => {
         justifiedMinutes: 0,
         pendingMinutes: 60,
         canJustify: true,
+        // Fase 7: sin filas activas todavía; el bucket expone la lista vacía.
+        canVoid: false,
+        justifications: [],
       },
     ])
   })

@@ -29,15 +29,19 @@ import {
   BACHE_MIN_SECONDS,
   EXCESS_CAP_SEC,
   EXCESS_PERIODS_SEC,
+  SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+  accumulateExcessBucketsByMemberDate,
   clampedExcessJustificationSeconds,
   clampedJustificationSeconds,
   parseBacheDaySeconds,
   type ExcessBucket,
+  type ExcessGapRange,
   type ExcessPeriod,
   type MeetingWindowMs,
   type PauseCutReason,
 } from "@/lib/domain/baches";
 import { addDays, eachDateInRange, isISODate, toArgTime, todayISO } from "@/lib/domain/date";
+import { platformDayExcessGapRanges } from "@/lib/domain/delivery-daily";
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys";
 import { buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento";
 import type { TaskSheetRow } from "@/lib/domain";
@@ -429,6 +433,14 @@ export type SupabaseBacheEntry = {
    * en la entrada (se excluye la propia iniciativa, como en planilla).
    */
   coverage?: Array<{ date: string; startSec: number; endSec: number }>;
+  /**
+   * Huecos del modelo de EXCESO de la iniciativa, por fecha (rework-baches
+   * F6.5, R9.1): tramos netos con su hueco padre, extraídos con el MISMO
+   * canónico que el bache (`platformDayExcessGapRanges`). La agregación los
+   * convierte en buckets por (persona, tarea, fecha, período) aplicando el gate
+   * por hueco (R4.3) y la cobertura cross-iniciativa, igual que planilla.
+   */
+  excessGaps?: Array<{ date: string; gaps: ExcessGapRange[] }>;
 };
 
 export type BachesOverviewInput = {
@@ -719,6 +731,35 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     return names;
   };
 
+  // Exceso de PLATAFORMA (rework-baches F6.5, R9.1): los MISMOS huecos que el
+  // bache de la iniciativa (extraídos con el canónico), pasados por el MISMO
+  // acumulador de planilla. Gate por hueco (R4.3) y cobertura cross-iniciativa
+  // (un hueco cubierto es un switch, no tiempo muerto) idénticos. El tope de
+  // 1 h es por (persona, tarea, fecha, período) (D1).
+  const supabaseExcessByPerson = new Map<string, Map<string, Map<string, ExcessBucket[]>>>();
+  for (const supa of supabaseBaches) {
+    if (!supa.excessGaps || supa.excessGaps.length === 0) continue;
+    const gapsByDate = new Map<string, readonly ExcessGapRange[]>();
+    for (const entry of supa.excessGaps) gapsByDate.set(entry.date, entry.gaps);
+    const bucketsByDate = accumulateExcessBucketsByMemberDate(
+      new Map([[supa.personKey, gapsByDate]]),
+      SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+      (_personKey, date, fromSec, toSec) => {
+        const coverEntries = (coverage.get(`${supa.personKey}|${date}`) ?? []).filter(
+          (window) => window.taskId !== supa.taskId,
+        );
+        return coverEntries.length > 0 && coveredByNames(coverEntries, fromSec, toSec).length > 0;
+      },
+    ).get(supa.personKey);
+    if (!bucketsByDate || bucketsByDate.size === 0) continue;
+    let byTask = supabaseExcessByPerson.get(supa.personKey);
+    if (!byTask) {
+      byTask = new Map();
+      supabaseExcessByPerson.set(supa.personKey, byTask);
+    }
+    byTask.set(supa.taskId, bucketsByDate);
+  }
+
   for (const task of tasks) {
     const rows = rowsByTask.get(task.id) ?? [];
     if (rows.length === 0) continue;
@@ -835,10 +876,13 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
   // ya tiene baches de planilla, la entrada se reusa; si no, entra solo cuando
   // su célula está en scope (el supervisor nunca ve fuera de su célula).
   //
-  // Las entradas SIN baches se saltean: existen solo por su `coverage` (ya
-  // volcada arriba al mapa de cobertura) y crearían personas/tareas vacías.
+  // Las entradas SIN baches NI exceso se saltean: existen solo por su
+  // `coverage` (ya volcada arriba al mapa de cobertura) y crearían
+  // personas/tareas vacías. Una persona con SOLO exceso de plataforma SÍ entra
+  // (R9.2: el sub-10-min es exactamente lo que el modelo vuelve visible).
   for (const supa of supabaseBaches) {
-    if (supa.baches.length === 0) continue;
+    const excessOfEntry = supabaseExcessByPerson.get(supa.personKey)?.get(supa.taskId);
+    if (supa.baches.length === 0 && !excessOfEntry) continue;
     let acc = persons.get(supa.personKey);
     if (!acc) {
       if (!inScope(supa.celula)) continue;
@@ -849,6 +893,16 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         tasks: new Map(),
       };
       persons.set(supa.personKey, acc);
+    }
+    // Exceso de la iniciativa (rework-baches F6.5): buckets ya acumulados con
+    // el gate por hueco y la cobertura cross-iniciativa; se mergean al mismo
+    // mapa de la tarea que el exceso de planilla (tope compartido si dos
+    // members del roster mapean a la misma persona).
+    if (excessOfEntry) {
+      const entry = taskEntryOf(acc, supa.taskId, supa.taskTitle);
+      for (const [date, buckets] of excessOfEntry) {
+        entry.excessByDate.set(date, mergeExcessBuckets(entry.excessByDate.get(date), buckets));
+      }
     }
     // Cada ventana se marca contra el MISMO índice de activas (anclaje por
     // persona); la justificada sigue listada pero descuenta solo su aporte
@@ -1321,6 +1375,11 @@ async function buildSupabaseBaches(
         thresholdSeconds: BACHE_MIN_SECONDS,
         ...(busy.length > 0 ? { busy } : null),
       });
+      // Exceso del día en ESTA iniciativa (rework-baches F6.5, R9.1): MISMOS
+      // intervalos y busy que el bache, extraídos con el canónico compartido
+      // (`platformDayExcessGapRanges`). La agregación los convierte en buckets
+      // con el gate por hueco (R4.3) y la cobertura cross-iniciativa.
+      const excessGaps = platformDayExcessGapRanges(intervals, busy);
       const baches = net.counted.map((gap): BacheItem => ({
         date: artDay,
         // toArgTime → "HH:MM" ART; la fecha ya viaja en `date`.
@@ -1374,6 +1433,8 @@ async function buildSupabaseBaches(
         // Ventanas de trabajo propias NO-idle (cubren baches de OTRAS tareas
         // en el merge; la propia se excluye por taskId).
         coverage: coverageBySchema.get(schemaId) ?? [],
+        // Huecos del modelo de exceso del día (ver `SupabaseBacheEntry`).
+        excessGaps: [{ date: artDay, gaps: excessGaps }],
       });
     }
   }

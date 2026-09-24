@@ -178,3 +178,44 @@ describe("Problema 2 — Focos de hoy a todo ancho, Trabajo vs baches debajo", (
     )
   })
 })
+
+describe("Regresión 2026-09-24 — el diálogo de planilla NUNCA lista aportes 0", () => {
+  // Filas reportadas ("10:06 → 10:10 · 3 min − 3 min tol. = 0 min"): aportes
+  // en segundos > 0 que redondean a "0 min" en display. Camino: vista
+  // agregada de /seguimiento arma `sheetAuditByBucket` con
+  // `groupTimelineGapsByExcessBucket` desde `report.timelines` y se lo pasa
+  // al `BachePersonDialog` (showDate: true) — el MISMO agrupador que usa el
+  // `MemberDayDialog`, así que el filtro vale para ambos diálogos.
+  // Aporte en segundos > 0 que redondea a "0 min" en display (caso real:
+  // "10:06 → 10:10 · 3 min − 3 min tol. = 0 min").
+  const ZERO_MIN_GAP = { fromIso: "2026-09-24T13:06:00.000Z", toIso: "2026-09-24T13:08:20.000Z", seconds: 140 } // aporte 20 s → "= 0 min"
+
+  it("el agrupador excluye el aporte 0 min del bucket de planilla", () => {
+    const audit = groupTimelineGapsByExcessBucket([...GAPS, ZERO_MIN_GAP], DAY, TOL)
+    assert.deepEqual(
+      audit.get(excessBucketFormKey(DAY, "morning"))!.map((gap) => gap.fromIso),
+      GAPS.map((gap) => gap.fromIso),
+      "solo filas con aporte visible",
+    )
+  })
+
+  it("el bloque con defaults del BachePersonDialog no pinta filas = 0 min y el conteo coincide", () => {
+    const audit = groupTimelineGapsByExcessBucket([...GAPS, ZERO_MIN_GAP], DAY, TOL)
+    const html = renderBucket(audit)
+    assert.match(html, /Ver cortitos \(3\)/, "desplegable con las 3 filas visibles")
+    assert.match(html, /· 3 gaps/, "el conteo del header cuenta solo las filas listadas")
+    assert.doesNotMatch(html, /= 0 min/, "ninguna fila de aporte 0")
+    assert.doesNotMatch(html, /10:06 →/, "el horario del gap filtrado no aparece")
+    assert.match(html, /10:00 → 10:08/, "los gaps con aporte visible siguen listados")
+  })
+
+  it("las filas visibles suman el total del bucket", () => {
+    const audit = groupTimelineGapsByExcessBucket(GAPS, DAY, TOL)
+    const morning = audit.get(excessBucketFormKey(DAY, "morning"))!
+    assert.equal(
+      morning.reduce((sum, gap) => sum + gap.excessSeconds, 0),
+      BUCKET.seconds,
+      "Σ aportes = total del período",
+    )
+  })
+})

@@ -5,57 +5,53 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
-## Header vs modal: "libres" con desglose en 4 términos + audit completo (2026-09-24)
+## Header corto y legible + desglose en tooltip + audit sin aporte 0 (2026-09-24)
 
-**Qué resuelve** (reporte de usuario en `rework-baches`, autoritativo): el
-header de la fila decía "2 h 16 min libres · 19 pausas (16 excesos · 3
-baches)" pero el modal listaba baches por 25′ + 15′ + 11′ = 51′ y buckets de
-exceso por 14′ + 26′ = 40′. Cuenta del usuario: 51 + 40 = 91 ≈ 1 h 31 contra
-2 h 16 — faltaban 45 min sin listar en ningún lado (las pausas sí cerraban:
-16 + 3 = 19).
+**Qué resuelve** (dos reportes de usuario en `rework-baches`, autoritativos):
+(1) el header de la fila decía "2 h 16 min libres (45 min baches + 42 min
+exceso + 48 min tolerancia) · 19 pausas (…)" — ilegible a primera lectura;
+(2) el modal listaba de nuevo filas "3 min − 3 min tol. = 0 min" que no
+aportan nada (regresión del fix "desplegable limpio": el commit intermedio
+les había quitado el filtro al agrupador y al render en nombre de la
+"completitud").
 
-**Diagnóstico término por término** (descartados: micros bajo tolerancia —
-excluidos del conteo Y de los segundos; justificados — el bache de 25′ está
-listado; almuerzo/breaks — viajan en `lunchWindows`/`breakWindows`, fuera de
-ambos; doble conteo — waterfill + self single-entry, no hay):
-1. "Libres" suma DURACIONES COMPLETAS de excesos + baches
-   (`counted.seconds`); los buckets del modal suman NETO (pieza − tolerancia)
-   y solo en período → cada exceso en período esconde `tolerancia` segundos.
-2. Con 13 excesos en período × 120 s = 1560 s = 26 min de descuento por
-   tolerancia (visible por fila como "X − 2 min tol. = Z", sin total).
-3. El header contaba 16 excesos y el audit mostraba 13 (6 + 7): 3 gaps que
-   empiezan fuera de 09:15–13:00 / 14:00–17:00 (hombro del almuerzo,
-   pre-09:15, post-17:00) contaban en libres sin aparecer en NINGÚN detalle
-   (1140 s = 19 min). 26 + 19 = 45 exactos.
+**Diagnóstico del Problema 2** (camino de la fuga): NO es otro helper sin
+filtro — es el MISMO `groupTimelineGapsByExcessBucket`
+(`excess-by-period.tsx`) al que se le removió el filtro
+`bacheMinutes(contribution) <= 0` más el cinturón del render en
+`ExcessBucketRow`. Ese agrupador alimenta a AMBOS diálogos con desplegable:
+`BachePersonDialog` de planilla (vista agregada de /seguimiento arma
+`sheetAuditByBucket` desde `report.timelines` — el caso reportado, fecha
+`2026-09-16` con `showDate`) y `MemberDayDialog` (`excessAuditByBucket`
+desde su propia timeline). `excessAuditGroups` (donut, seguimiento-view)
+conservaba el filtro — por eso solo el camino por bucket regresó.
 
 **Qué se implementó** (0 queries nuevas, tokens/dark mode intactos):
-1. **Desglose en el header** (`libresBreakdownParts` en `lib/domain/baches.ts`,
-   paridad plataforma/planilla por construcción): "2 h 16 min libres (51 min
-   baches + 40 min exceso + 19 min fuera de período + 26 min tolerancia)".
-   Solo términos > 0; la rama pendientes/justificados parte sus baches
-   (`bacheSeconds − justified`). Mismo copy en `MemberTimeline` (supervisor +
-   PM, plataforma) y `TaskSheetDetail` (planilla, vía `SheetPauseTotals`
-   extendido con los 4 términos — `countCountedPauses` acepta
-   `period?: ExcessPeriod | null` por gap; `undefined` = comportamiento
-   histórico).
-2. **Audit completo** (`excess-by-period.tsx`): `groupTimelineGapsByExcessBucket`
-   ya no filtra aportes que redondean a "0 min" en display (sus segundos
-   cuentan en libres y deben estar listados — supera la regla "desplegable
-   limpio" de abajo, que escondía segundos contados) y los gaps fuera de
-   período viajan bajo `excessOutsidePeriodKey` con `outsidePeriod: true`;
-   `ExcessJustifyList` los pinta en sección propia no interactiva (cuentan en
-   libres, no alimentan bucket — no se justifican). Los 3 diálogos (miembro,
-   PM, planilla) lo heredan del componente COMPARTIDO.
+1. **Header corto** (paridad `MemberTimeline` + `TaskSheetDetail`): primera
+   lectura "2 h 16 min libres · 19 pausas (16 excesos · 3 baches)"; el
+   desglose exacto (`libresBreakdownParts`: baches + exceso neto + fuera de
+   período + tolerancia) vive en el `title` del hover
+   ("Desglose: … (ver cortitos: bruto − tol. = aporte)"), no en el texto.
+   La rama pendientes/justificados parte sus baches igual que antes.
+2. **Filtro restaurado en el camino por bucket**: `bacheMinutes(contribution)
+   <= 0 → fuera` en el agrupador + cinturón
+   `auditGaps.filter((gap) => bacheMinutes(gap.excessSeconds) > 0)` en el
+   render — el conteo del header del período ("· N gaps" / "Ver cortitos
+   (N)") sale de la misma lista filtrada, así que cuenta SOLO las filas
+   listadas. La sección fuera de período sigue intacta (sus filas muestran
+   duración completa, nunca "= 0 min"). La reconciliación es a nivel
+   minutos de display (las filas ocultas sumaban 0 min: el total no se
+   mueve).
 
-**Reglas de negocio** (definición exacta de "libres", supera a la anterior):
+**Reglas de negocio** (definición exacta de "libres", vigente):
 - **"Libres" = `bacheSeconds` + `excessNetSeconds` + `offPeriodSeconds` +
   `toleranceSeconds`** (segundos exactos, invariante
   `seconds === suma de los 4`). Micros (≤ tolerancia) y cubiertos siguen sin
-  contar como pausas.
-- **Todo segundo contado está listado**: baches en la lista ≥10′,
-  `excessNetSeconds` en los buckets, `offPeriodSeconds` en su sección,
-  `toleranceSeconds` = excesos en período × tolerancia (una fila "X − Y tol.
-  = Z" cada uno).
+  contar como pausas. El header se lee corto; el tooltip lleva el desglose.
+- **El audit lista solo aportes visibles** (≥ 1 min en display) en TODOS los
+  diálogos; el total del bucket lo define el server, las filas solo lo
+  auditan. `offPeriodSeconds` va en su sección dedicada (cuenta en libres,
+  alimenta ningún bucket).
 - **Residuales documentados** (no rompen la identidad en segundos): buckets
   del server con tope 1 h por período (el header no topea) y buckets que
   parten rangos por período (el header/audit asignan por inicio del gap) —
@@ -63,9 +59,11 @@ ambos; doble conteo — waterfill + self single-entry, no hay):
 
 **Verificación**: `tsc` sin errores nuevos; `eslint` 0 en tocados; suites
 (`timeline-libres-reconcile` reproduce el caso 8160 s = 2 h 16 con 19 · 16 +
-3 y la identidad en 4 términos, `sheet-pauses-count` el split,
-`seguimiento-exceso-en-timeline` el audit completo + sección fuera de
-período); sweep verde (ver reporte del change para deltas).
+3, la identidad en 4 términos, el header corto + tooltip y la exclusión de
+aportes 0; `sheet-pauses-count` el split;
+`seguimiento-exceso-en-timeline` el filtro en agrupador + render + conteo +
+sección fuera de período; `baches-person-dialog-audit` la regresión del
+diálogo de planilla); sweep verde (ver reporte del change para deltas).
 
 ---
 
@@ -102,11 +100,10 @@ con tooltip "2 min por tarea vs 2 min promedio" (ritmo idéntico en display).
 
 **Reglas de negocio**:
 - **El audit lista solo aportes visibles** (≥ 1 min en display); el total del
-  bucket lo define el server, las filas solo lo auditan. SUPERSEDED por el
-  fix header-vs-modal de arriba (misma fecha): `groupTimelineGapsByExcessBucket`
-  + `ExcessJustifyList` listan TODO lo contado (filas ~0 min + sección fuera
-  de período) para que el header cierre; `excessAuditGroups` (donut, sin UI
-  que lo renderice) conserva el filtro.
+  bucket lo define el server, las filas solo lo auditan. Vigente y
+  autoritativo (ver sección de arriba): vale para `excessAuditGroups`,
+  `groupTimelineGapsByExcessBucket` y el render de `ExcessJustifyList` en
+  TODOS los diálogos.
 - **Micro = trabajo a nivel visual** (verde, sin leyenda); **exceso =
   amarillo, bache = naranja**. Prohibido el rojo por severidad en el timeline.
 - **Los badges nunca contradicen lo mostrado**: si usuario y promedio se leen

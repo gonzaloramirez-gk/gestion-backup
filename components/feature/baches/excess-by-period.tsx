@@ -177,18 +177,23 @@ export type ExcessJustifyAnchor = {
  * Un cortito que aporta al exceso de UN bucket (usuario/día/período), para
  * auditar. Fuente: los gaps YA cargados de la timeline del usuario/día (misma
  * clasificación que el donut y que `excessAuditGroups`:
- * `excessContributionSeconds(seconds, tolerance) > 0`, cubiertos excluidos,
+ * `excessContributionSeconds(seconds, tolerance) > 0` Y aporte visible en
+ * minutos (`bacheMinutes(excessSeconds) > 0` — los que redondean a "0 min"
+ * no se listan), cubiertos excluidos,
  * período canónico por inicio ART). `seconds` es la duración cruda del gap;
  * `excessSeconds` su APORTE al total del período: la fila muestra el aporte,
  * no la cruda, así la suma de las filas cierra con el total del bucket. 0
  * queries nuevas, 0 matemática nueva — solo el recorte por bucket.
  *
- * Completitud (fix header-vs-modal 2026-09-24): el audit lista TODOS los gaps
- * de exceso que el header cuenta — incluidos los que redondean a "0 min" de
- * aporte en display (antes se filtraban por "desplegable limpio" y sus
- * segundos quedaban sin listar en ningún lado) y los que empiezan fuera de
- * ambos períodos (`outsidePeriod: true`, bajo `excessOutsidePeriodKey`, con
- * sección propia: cuentan en libres pero no suman a ningún bucket).
+ * FILTRO DE FILAS CON APORTE 0 (autoritativo 2026-09-24, desplegable limpio):
+ * un aporte en segundos > 0 puede redondear a "0 min" en display
+ * (`bacheMinutes`, round — ej. 20 s de aporte se lee "3 min − 3 min tol. =
+ * 0 min"). Esas filas no aportan nada visible y ensucian el audit, así que
+ * se excluyen (`bacheMinutes(excessSeconds) <= 0` → fuera). El total en
+ * minutos no cambia (sumaban 0 min), solo la lista queda limpia. Los gaps
+ * que empiezan fuera de ambos períodos viajan bajo
+ * `excessOutsidePeriodKey(artDate)` con `outsidePeriod: true` (cuentan en
+ * libres, suman a ningún bucket) en sección propia.
  */
 export type ExcessBucketAuditGap = {
   key: string;
@@ -210,15 +215,17 @@ export type ExcessBucketAuditGap = {
 /**
  * Agrupa los gaps de exceso de UNA timeline por bucket (fecha + período)
  * (pura, testeable): misma clasificación y período que `excessAuditGroups` en
- * `seguimiento-view.tsx` (no recalcular con otra lógica), con DOS diferencias
- * deliberadas (fix header-vs-modal 2026-09-24): (1) NO filtra los aportes que
- * redondean a "0 min" en display — sus segundos cuentan en las libres del
- * header y deben estar listados; (2) los gaps que empiezan fuera de ambos
- * períodos viajan bajo `excessOutsidePeriodKey(artDate)` con
- * `outsidePeriod: true` (cuentan en libres, suman a ningún bucket).
- * La clave es `excessBucketFormKey(artDate, period)` — el consumidor la mira
- * con la misma clave del bucket de `result.data.excess`; orden cronológico
- * por bucket.
+ * `seguimiento-view.tsx` (no recalcular con otra lógica). La clave es
+ * `excessBucketFormKey(artDate, period)` — el consumidor la mira con la misma
+ * clave del bucket de `result.data.excess`; orden cronológico por bucket.
+ * Los gaps que empiezan fuera de ambos períodos viajan bajo
+ * `excessOutsidePeriodKey(artDate)` con `outsidePeriod: true` (cuentan en
+ * libres, suman a ningún bucket).
+ *
+ * FILTRO DE FILAS CON APORTE 0 (2026-09-24, desplegable limpio): igual que
+ * `excessAuditGroups`, los aportes que redondean a "0 min" en display
+ * (`bacheMinutes(excessSeconds) <= 0` — ej. "3 min − 3 min tol. = 0 min") no
+ * se listan. El total en minutos no cambia (sumaban 0), la lista queda limpia.
  */
 export function groupTimelineGapsByExcessBucket(
   gaps: ReadonlyArray<{
@@ -237,6 +244,7 @@ export function groupTimelineGapsByExcessBucket(
     if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0 || gap.coveredBySwitch === true) continue;
     const contribution = excessContributionSeconds(gap.seconds, toleranceSeconds);
     if (contribution <= 0) continue;
+    if (bacheMinutes(contribution) <= 0) continue;
     const startMs = new Date(gap.fromIso).getTime();
     if (!Number.isFinite(startMs)) continue;
     const period = excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs));
@@ -398,11 +406,12 @@ function ExcessBucketRow({
   const total = bacheMinutes(bucket.seconds);
   const isPartial = bucket.justifiedMinutes > 0 && bucket.pendingMinutes > 0;
   const canAct = !readOnly && bucket.canJustify;
-  // El agrupador (`groupTimelineGapsByExcessBucket`) ya trae la lista
-  // completa del bucket — sin filtros en el render: cada gap contado en el
-  // header tiene su fila (los aportes que redondean a "0 min" también, con
-  // sus segundos listados) y la suma de las filas cierra con el header.
-  const visibleAuditGaps = auditGaps;
+  // Cinturón anti-filas "0 min" (2026-09-24): el agrupador ya excluye los
+  // aportes que redondean a 0, pero un mapa viejo o armado a mano podría
+  // traerlos — el render los filtra igual (misma regla, un solo lugar).
+  // El conteo del header ("· N gaps" / "Ver cortitos (N)") sale de esta
+  // misma lista, así que cuenta SOLO las filas listadas.
+  const visibleAuditGaps = auditGaps.filter((gap) => bacheMinutes(gap.excessSeconds) > 0);
 
   async function handleVoid(justificationId: string) {
     setVoidPending(justificationId);

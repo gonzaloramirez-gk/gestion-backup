@@ -587,11 +587,13 @@ export function excessContributionSeconds(
  * Pure and client-safe: computed server-side by `getTaskSheetView` (sheets)
  * and client-side by `MemberTimeline` (platform) from the same helper.
  *
- * Invariant of the 4-way split (seconds-level, exact): every counted second
- * lives in exactly one term, so the header total is always rebuildable from
- * the modal detail (baches + buckets + fuera-de-período section + per-row
- * tolerance discounts):
+ * Invariant of the 4-way split (seconds-level, exact, on the totals object):
+ * every counted second lives in exactly one term:
  * `seconds === bacheSeconds + excessNetSeconds + offPeriodSeconds + toleranceSeconds`.
+ * The header reads short ("X libres · N pausas") with this split in the
+ * hover tooltip; the modal audit lists rows at display-minutes level
+ * (aportes rounding to "0 min" excluded — they sum 0 min, so bucket totals
+ * in minutes are unchanged).
  */
 export type SheetPauseTotals = {
   /** Counted pauses: excess + bache (covered and micro gaps excluded). */

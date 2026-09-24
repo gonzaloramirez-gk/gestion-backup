@@ -482,9 +482,9 @@ export function MemberTimeline({
   // pausas y los micros bajo tolerancia tampoco (se pintan en VERDE como
   // trabajo —sin categoría visual propia—, pero el NÚMERO y las "libres"
   // reflejan solo lo que cuenta — ver `countCountedPauses`). Las "libres"
-  // muestran su desglose (baches + exceso neto + fuera de período +
-  // tolerancia, ver `libresBreakdownParts`) porque el total en segundos
-  // completos no se podía rearmar desde el detalle (buckets en neto).
+  // se leen cortas en el header ("X libres · N pausas (…)") y su desglose
+  // (baches + exceso neto + fuera de período + tolerancia, ver
+  // `libresBreakdownParts`) vive en el tooltip del hover, no en el texto.
   const visibleGaps = timeline.gaps.filter(
     (gap) => gap.coveredBySwitch !== true && (gap.coveredByInitiative?.length ?? 0) === 0,
   )
@@ -507,18 +507,24 @@ export function MemberTimeline({
   // Pendiente sobre lo CONTADO (los justificados son ventanas >= 10 min, así
   // que siempre están dentro de lo contado).
   const pendingCountedSeconds = Math.max(0, counted.seconds - split.justifiedSeconds)
-  // Desglose de "libres" (fix header-vs-modal 2026-09-24): el total solo
-  // mostraba segundos completos mientras el detalle mezcla netos (buckets =
-  // pieza − tolerancia) y baches completos, así ningún usuario podía
-  // reconstruirlo. Cada término se rearma desde el modal (ver
-  // `libresBreakdownParts`).
+  // Desglose de "libres" en SEGUNDO NIVEL (2026-09-24, header legible): la
+  // primera lectura es corta ("2 h 16 min libres · 19 pausas (…)"); el
+  // desglose exacto (baches + exceso neto + fuera de período + tolerancia,
+  // ver `libresBreakdownParts`) vive en el tooltip del hover (`title`), no
+  // en el texto visible.
   const libresParts = libresBreakdownParts(counted)
-  const libresParen = libresParts.length > 0 ? ` (${libresParts.join(" + ")})` : ""
+  const libresTitle =
+    libresParts.length > 0
+      ? `Desglose: ${libresParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
+      : "Sin pausas contadas"
   const pendingParts = libresBreakdownParts({
     ...counted,
     bacheSeconds: Math.max(0, counted.bacheSeconds - split.justifiedSeconds),
   })
-  const pendingParen = pendingParts.length > 0 ? ` (${pendingParts.join(" + ")})` : ""
+  const pendingTitle =
+    pendingParts.length > 0
+      ? `Desglose pendiente: ${pendingParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
+      : "Sin pausas pendientes"
 
   return (
     <div>
@@ -537,11 +543,11 @@ export function MemberTimeline({
           </span>
           <span
             className="text-xs tabular-nums text-muted-foreground"
-            title="Libres = baches (detalle) + exceso neto (buckets) + fuera de período + tolerancia descontada (ver cortitos: bruto − tol. = aporte)"
+            title={split.justifiedCount > 0 ? pendingTitle : libresTitle}
           >
             {split.justifiedCount > 0
-              ? `${formatBacheMinutes(pendingCountedSeconds)} pendientes${pendingParen} · ${formatBacheMinutes(split.justifiedSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`
-              : `${formatBacheMinutes(counted.seconds)} libres${libresParen} · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`}
+              ? `${formatBacheMinutes(pendingCountedSeconds)} pendientes · ${formatBacheMinutes(split.justifiedSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`
+              : `${formatBacheMinutes(counted.seconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`}
             {split.coveredCount > 0 ? (
               <span className="text-muted-foreground">
                 {" "}

@@ -323,23 +323,23 @@ describe("audit del usuario: los aportes suman el total del período (caso repor
   })
 })
 
-describe("audit completo: todo gap contado en el header tiene su fila (fix header-vs-modal)", () => {
-  // Caso reportado: "11:45 → 11:48 · 3 min − 3 min tol. = 0 min". Antes esas
-  // filas se filtraban por "desplegable limpio" y sus segundos quedaban sin
-  // listar en ningún lado mientras el header SÍ los contaba en libres:
-  // ahora se listan (el header cierra gap por gap).
+describe("audit sin filas de aporte 0 (2026-09-24, desplegable limpio, autoritativo)", () => {
+  // Caso reportado: "11:45 → 11:48 · 3 min − 3 min tol. = 0 min". Un aporte
+  // en segundos > 0 redondea a "0 min" en display y ensucia la lista sin
+  // aportar nada visible: esas filas no se listan en NINGÚN diálogo (el
+  // total en minutos no cambia porque sumaban 0).
   const ZERO_MIN_GAP = {
     fromIso: "2026-09-24T13:00:00.000Z",
     toIso: "2026-09-24T13:02:20.000Z",
     seconds: 140,
   } // aporte 20 s con tol 120 → "2 min − 2 min tol. = 0 min"
 
-  it("groupTimelineGapsByExcessBucket: incluye aportes que redondean a 0 min", () => {
+  it("groupTimelineGapsByExcessBucket: excluye aportes que redondean a 0 min", () => {
     const byBucket = groupTimelineGapsByExcessBucket([ZERO_MIN_GAP, MORNING_GAP], DAY, 120)
     assert.deepEqual(
       byBucket.get(excessBucketFormKey(DAY, "morning"))!.map((gap) => gap.fromIso),
-      [ZERO_MIN_GAP.fromIso, MORNING_GAP.fromIso],
-      "todo gap contado en libres tiene su fila",
+      [MORNING_GAP.fromIso],
+      "solo el gap con aporte visible se lista",
     )
   })
 
@@ -357,7 +357,7 @@ describe("audit completo: todo gap contado en el header tiene su fila (fix heade
     assert.equal(groups[0]!.excessSeconds, 180, "el total es el aporte visible (3 min)")
   })
 
-  it("ExcessJustifyList: muestra filas de aporte 0 con sus segundos (nada sin listar)", () => {
+  it("ExcessJustifyList: filtra filas de aporte 0 aunque el mapa las traiga (mapa viejo) y el conteo coincide con las filas", () => {
     const staleAudit = new Map([
       [
         excessBucketFormKey(DAY, "morning"),
@@ -390,8 +390,9 @@ describe("audit completo: todo gap contado en el header tiene su fila (fix heade
         auditByBucket: staleAudit,
       }),
     )
-    assert.match(html, /Ver cortitos \(2\)/, "ambas filas: nada del header queda sin listar")
-    assert.match(html, /= 0 min/, "la fila de aporte 0 muestra sus segundos igual")
+    assert.match(html, /Ver cortitos \(1\)/, "solo la fila con aporte visible")
+    assert.match(html, /· 1 gap/, "el conteo del header cuenta solo las filas listadas")
+    assert.doesNotMatch(html, /= 0 min/, "ninguna fila muestra aporte 0")
   })
 
   it("ExcessJustifyList: pinta la sección fuera de período sin buckets", () => {

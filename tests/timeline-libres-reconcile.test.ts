@@ -16,9 +16,12 @@
  *   ningún lado: el header contaba 16 excesos y el audit mostraba 13).
  * - Micros bajo tolerancia y cubiertos: excluidos de ambos (no son la causa).
  *
- * Fix: el header muestra el desglose en 4 términos exactos a nivel segundos
- * (`libresBreakdownParts`) y el audit lista TODO lo contado (sección fuera de
- * período + filas de aporte ~0). Este test fija la identidad:
+ * Fix (decisión autoritativa del usuario): el header vuelve a la forma CORTA
+ * y legible ("2 h 16 min libres · 19 pausas (…)") con el desglose en 4
+ * términos exactos a nivel segundos (`libresBreakdownParts`) en el tooltip
+ * del hover (`title`); el audit NUNCA lista filas de aporte 0 (las que
+ * redondean a "0 min" en display) y los excesos fuera de período van en su
+ * sección dedicada. Este test fija la identidad:
  * `libres == baches + exceso neto + fuera de período + tolerancia`, con los
  * números del reporte (8160 s = 2 h 16; 3060 + 2400 + 1140 + 1560).
  *
@@ -26,12 +29,17 @@
  */
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
 
 import {
+  bacheMinutes,
   countCountedPauses,
   formatBacheMinutes,
   libresBreakdownParts,
 } from "@/lib/domain/baches"
+import { buildDayTimeline } from "@/lib/domain/seguimiento"
+import { MemberTimeline } from "@/components/feature/seguimiento/member-timeline"
 import {
   excessBucketFormKey,
   excessOutsidePeriodKey,
@@ -183,5 +191,91 @@ describe("caso reportado: header 2 h 16 libres == detalle reconstruible", () => 
       libresBreakdownParts({ bacheSeconds: 600, excessNetSeconds: 0, offPeriodSeconds: 0, toleranceSeconds: 0 }),
       ["10 min baches"],
     )
+  })
+})
+
+/** Hora ART wall → ISO UTC (ART = UTC−3 fijo, sin DST), día 2026-09-24. */
+function artIso924(hour: number, minute: number, second = 0): string {
+  return new Date(Date.UTC(2026, 8, 24, hour + 3, minute, second)).toISOString()
+}
+
+function delivery924(taskId: string, endH: number, endM: number, durationSeconds: number) {
+  return {
+    task_id: taskId,
+    submitted_at: artIso924(endH, endM),
+    duration_seconds: durationSeconds,
+    attempt_number: 1,
+    schema_id: "sch-a",
+    initiative_name: "Iniciativa A",
+  }
+}
+
+function headerHtml(rows: ReturnType<typeof delivery924>[]): string {
+  const timeline = buildDayTimeline(rows)
+  return renderToStaticMarkup(
+    createElement(MemberTimeline, { timeline, artDate: DAY, toleranceSeconds: TOL }),
+  )
+}
+
+describe("header corto y legible con desglose en segundo nivel (tooltip)", () => {
+  it("bache solo: primera lectura corta, desglose en el title", () => {
+    // t1 09:59–10:00, t2 10:19–10:20 → gap 10:00→10:19 = 19 min (bache).
+    const html = headerHtml([delivery924("t1", 10, 0, 60), delivery924("t2", 10, 20, 60)])
+    assert.match(html, /19 min libres · 1 pausa \(0 excesos · 1 bache\)/, "forma corta")
+    assert.doesNotMatch(html, /libres \(/, "sin paréntesis de desglose en el texto visible")
+    assert.match(html, /title="Desglose: 19 min bache/, "el desglose vive en el hover")
+  })
+
+  it("mixto exceso + bache: corto visible, 3 términos en el tooltip", () => {
+    // gap 09:30→09:39 = 9 min (exceso en período, neto 7 + tol 2) +
+    // gap 09:40→10:29 = 49 min (bache) → 58 min libres, 2 pausas.
+    const html = headerHtml([
+      delivery924("t1", 9, 30, 60),
+      delivery924("t2", 9, 40, 60),
+      delivery924("t3", 10, 30, 60),
+    ])
+    assert.match(html, /58 min libres · 2 pausas \(1 exceso · 1 bache\)/, "forma corta")
+    assert.doesNotMatch(html, /libres \(/, "sin paréntesis de desglose en el texto visible")
+    assert.match(
+      html,
+      /title="Desglose: 49 min baches \+ 7 min exceso \+ 2 min tolerancia/,
+      "baches + exceso neto + tolerancia en el hover",
+    )
+  })
+})
+
+describe("audit sin aporte 0: minutos de display mandan, fuera de período intacto", () => {
+  it("el agrupador excluye el aporte ~0 pero conserva bucket y fuera de período", () => {
+    const byBucket = groupTimelineGapsByExcessBucket(
+      [
+        { fromIso: "2026-09-24T13:00:00.000Z", toIso: "2026-09-24T13:02:20.000Z", seconds: 140 }, // aporte 20 s → 0 min
+        { fromIso: "2026-09-24T13:10:00.000Z", toIso: "2026-09-24T13:15:00.000Z", seconds: 300 }, // aporte 180 s → 3 min
+        { fromIso: "2026-09-24T11:00:00.000Z", toIso: "2026-09-24T11:05:00.000Z", seconds: 300 }, // 08:00 ART, fuera
+      ],
+      DAY,
+      TOL,
+    )
+    assert.deepEqual(
+      byBucket.get(excessBucketFormKey(DAY, "morning"))!.map((gap) => gap.fromIso),
+      ["2026-09-24T13:10:00.000Z"],
+      "solo la fila con aporte visible",
+    )
+    assert.equal(byBucket.get(excessOutsidePeriodKey(DAY))!.length, 1, "fuera de período intacto")
+  })
+
+  it("reconciliación a nivel minutos: las filas visibles suman el total del bucket", () => {
+    const morning = groupTimelineGapsByExcessBucket(
+      [
+        { fromIso: "2026-09-24T13:00:00.000Z", toIso: "2026-09-24T13:02:20.000Z", seconds: 140 }, // 20 s ocultos
+        { fromIso: "2026-09-24T13:10:00.000Z", toIso: "2026-09-24T13:15:00.000Z", seconds: 300 }, // 180 s visibles
+      ],
+      DAY,
+      TOL,
+    ).get(excessBucketFormKey(DAY, "morning"))!
+    const visibleSum = morning.reduce((sum, gap) => sum + gap.excessSeconds, 0)
+    assert.equal(visibleSum, 180)
+    // El bucket del server sumaría 200 s (180 + 20 ocultos): en minutos de
+    // display es el mismo total (3 min), así que nada visible se pierde.
+    assert.equal(bacheMinutes(visibleSum), bacheMinutes(200), "el total en minutos no se mueve")
   })
 })

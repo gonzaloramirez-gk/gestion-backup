@@ -1200,12 +1200,17 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                             const libresSeconds = counted ? counted.seconds : (stat?.totalGapSeconds ?? 0)
                             const excessCount = counted?.excessCount ?? 0
                             const bacheCount = counted?.bacheCount ?? pauseCount
-                            // Desglose de "libres" (fix header-vs-modal
-                            // 2026-09-24, paridad con `MemberTimeline`): mismos
-                            // términos desde el mismo `SheetPauseTotals` — sin
-                            // él, el copy legacy intacto.
+                            // Desglose de "libres" en SEGUNDO NIVEL (2026-09-24,
+                            // header legible, paridad con `MemberTimeline`):
+                            // primera lectura corta ("X libres · N pausas"),
+                            // mismos términos desde el mismo `SheetPauseTotals`
+                            // en el tooltip del hover — sin él, el copy legacy
+                            // intacto.
                             const libresParts = counted ? libresBreakdownParts(counted) : []
-                            const libresParen = libresParts.length > 0 ? ` (${libresParts.join(" + ")})` : ""
+                            const libresTitle =
+                              libresParts.length > 0
+                                ? `Desglose: ${libresParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
+                                : "Sin pausas contadas"
                             // Intensity: precalculada en el server (viene con el
                             // payload) — no depende del fetch de ventanas.
                             const intensityPct = intensity.get(member.memberId)?.get(day.date) ?? 0
@@ -1231,8 +1236,8 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                       <TrendingUpIcon className="size-3" aria-hidden />
                                       {intensityPct}% activo
                                     </span>
-                                    <span className="text-xs tabular-nums text-muted-foreground">
-                                      {`${formatBacheMinutes(libresSeconds)} libres${libresParen} · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${excessCount} exceso${excessCount === 1 ? "" : "s"} · ${bacheCount} bache${bacheCount === 1 ? "" : "s"})`}
+                                    <span className="text-xs tabular-nums text-muted-foreground" title={libresTitle}>
+                                      {`${formatBacheMinutes(libresSeconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${excessCount} exceso${excessCount === 1 ? "" : "s"} · ${bacheCount} bache${bacheCount === 1 ? "" : "s"})`}
                                     </span>
                                   </div>
                                 </div>

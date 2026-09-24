@@ -2,19 +2,23 @@
 
 /**
  * Timeline del día por miembro (visual de /seguimiento): barra trabajo
- * (verde, SOLO trabajo real sub-threshold no-idle no-self) vs baches
- * (severidad muted/ámbar/rojo, incluye tareas-bache self >=10 min net +
- * esperas) con tooltip flotante y cards cronológicas por bache. El almuerzo
+ * (verde — trabajo real sub-threshold no-idle no-self MÁS micros bajo
+ * tolerancia, que no aportan nada y no se distinguen) vs exceso (amarillo,
+ * gaps entre tolerancia y 10 min que aportan) vs baches (naranja, TODO lo
+ * ≥10 min — inter, intra y tareas-bache self — sin distinción por largo) con
+ * tooltip flotante y cards cronológicas por bache. El almuerzo
  * (ventana 12:55–14:05 ART) se pinta en GRIS (muted) con tooltip/título
  * "Almuerzo (no cuenta como bache)" — no es bache, no suma a los totales.
  * Los huecos cubiertos por un cambio de iniciativa (coveredBySwitch de la
  * unificada, o coveredByInitiative = trabajo en OTRA iniciativa) se pintan en
  * GRIS neutro con badge/tooltip "Cambio de iniciativa" (+ nombres A→B cuando el
- * builder los trae). NUNCA rojo: la persona no estaba inactiva.
+ * builder los trae). NUNCA naranja: la persona no estaba inactiva.
  *
- * Decisión tarea-y-espera 2026-09-14: una tarea con net >=10 min NO es verde
- * (es bache ámbar/rojo por severidad de su net, vía gaps kind=self del
- * builder); el verde queda para trabajo real <10 min net. El merge <2 min es
+ * Decisión tarea-y-espera 2026-09-14 + rework 2026-09-24 (pedido usuario
+ * "lo micro sacalo, dejalo en verde"): una tarea con net >=10 min NO es verde
+ * (es bache naranja, vía gaps kind=self del builder); el verde queda para
+ * trabajo real <10 min net MÁS los micros bajo tolerancia (no aportan, no se
+ * distinguen del trabajo — sin entrada propia en la leyenda). El merge <2 min es
  * SOLO visual entre trabajos reales (los baches nunca se mergean).
  *
  * Adapta el patrón de `task-sheet-detail.tsx` (header fecha + chip % activo +
@@ -33,7 +37,7 @@ import { ClockIcon, TrendingUpIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import type { DayTimeline, DayTimelineGap, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
 import { gapCrossSourceLabel, gapRotationLabel, getDayTimelineSeverity } from "@/lib/domain/seguimiento"
-import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, countCountedPauses, pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes } from "@/lib/domain/baches"
+import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, classifyPieceSeconds, countCountedPauses, pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes } from "@/lib/domain/baches"
 import { formatArgTime, formatDuration, truncateLabel } from "./format"
 
 /** Mismo umbral que task-sheet-detail: trabajos a < 2 min se dibujan juntos. */
@@ -42,27 +46,28 @@ const TIMELINE_MERGE_THRESHOLD_SEC = 2 * 60
 const GAP_META: Record<DayTimelineSeverity, { label: string; bg: string; text: string; bar: string }> = {
   micro: {
     label: "Pausa corta",
-    bg: "bg-muted/40",
-    text: "text-muted-foreground",
-    bar: "bg-muted-foreground/40",
+    bg: "bg-green-500/10",
+    text: "text-green-700 dark:text-green-300",
+    bar: "bg-green-500/60 dark:bg-green-400/60",
   },
   descanso: {
-    label: "Descanso",
+    label: "Exceso",
     bg: "bg-amber-500/10",
     text: "text-amber-700 dark:text-amber-300",
     bar: "bg-amber-500/70 dark:bg-amber-400/70",
   },
   "descanso-largo": {
-    label: "Descanso largo",
-    bg: "bg-red-500/10",
-    text: "text-red-700 dark:text-red-300",
-    bar: "bg-red-500/70 dark:bg-red-400/70",
+    label: "Bache",
+    bg: "bg-orange-500/10",
+    text: "text-orange-700 dark:text-orange-300",
+    bar: "bg-orange-500/70 dark:bg-orange-400/70",
   },
 }
 
 /**
  * Hueco cubierto por cambio de iniciativa (tracker inteligente): GRIS neutro,
- * distinto del bache real (ámbar/rojo), del micro (muted) y del almuerzo
+ * distinto del bache real (naranja), del exceso (amarillo), del micro/trabajo
+ * (verde) y del almuerzo
  * (muted-foreground/25, ver LUNCH_BAR). Solo estilo + tooltip/badge: los
  * totales los decide el builder (la unificada los excluye de gapSeconds).
  */
@@ -76,7 +81,7 @@ const SWITCH_GAP_META = {
 /**
  * Bache justificado (2026-09-15, pinta azul): mismos tokens que
  * `task-sheet-detail` (`JUSTIFIED_BAR_COLOR` + card con borde). Pisa el color
- * de severidad/covered (ámbar/rojo/gris → azul) pero conserva severidad y
+ * de severidad/covered (amarillo/naranja/gris → azul) pero conserva severidad y
  * minutos en totales (el header hace split pendiente/justificado).
  */
 const JUSTIFIED_GAP_META = {
@@ -90,15 +95,25 @@ const JUSTIFIED_GAP_META = {
 /**
  * Pintado puro de un gap (testeable sin React): justificado → azul;
  * cubierto por cambio de iniciativa (switch de la unificada o trabajo en OTRA
- * iniciativa) → gris; si no, severidad (ámbar/rojo/muted). Misma decisión en
- * barra y cards, en compact y full. El orden de precedencia no cambia: el
- * justificado sigue pisando todo.
+ * iniciativa) → gris; si no, categoría del modelo nuevo (2026-09-24, vía
+ * `classifyPieceSeconds` cuando viajan `seconds` + `toleranceSeconds`):
+ * micro/ignorado (≤ tolerancia, no aporta) → VERDE como trabajo (sin
+ * categoría visual propia); exceso (> tolerancia, < 10 min) → AMARILLO;
+ * bache (≥ 10 min) → NARANJA (todos, sin distinción por largo). Sin
+ * `seconds`/`toleranceSeconds` (callers legacy/tests) cae a la severidad
+ * precomputada con los mismos colores (micro verde, descanso amarillo,
+ * descanso-largo naranja). Misma decisión en barra y cards, en compact y
+ * full. El orden de precedencia no cambia: el justificado sigue pisando todo.
  */
 export function timelineGapPaint(gap: {
   severity: DayTimelineSeverity
   coveredBySwitch?: boolean | null
   justified?: boolean | null
   coveredByInitiative?: readonly string[] | null
+  /** Segundos del gap (con `toleranceSeconds` activa la vía tolerancia-aware). */
+  seconds?: number | null
+  /** Máximo tolerable de la vista (el mismo `toleranceSeconds` del timeline). */
+  toleranceSeconds?: number | null
 }): { label: string; bg: string; text: string; bar: string; border: string } {
   if (gap.justified === true) {
     return {
@@ -117,6 +132,16 @@ export function timelineGapPaint(gap: {
       bar: SWITCH_GAP_META.bar,
       border: "",
     }
+  }
+  if (
+    typeof gap.seconds === "number" &&
+    Number.isFinite(gap.seconds) &&
+    typeof gap.toleranceSeconds === "number" &&
+    Number.isFinite(gap.toleranceSeconds)
+  ) {
+    const kind = classifyPieceSeconds(gap.seconds, gap.toleranceSeconds)
+    const meta = kind === "ignored" ? GAP_META.micro : kind === "excess" ? GAP_META.descanso : GAP_META["descanso-largo"]
+    return { label: meta.label, bg: meta.bg, text: meta.text, bar: meta.bar, border: "" }
   }
   const meta = GAP_META[gap.severity]
   return { label: meta.label, bg: meta.bg, text: meta.text, bar: meta.bar, border: "" }
@@ -207,6 +232,8 @@ type BarSegment = {
   /** Clave de hover sync barra ↔ cards (gaps). El almuerzo/break no tienen cards. */
   gapKey: string | null
   severity: DayTimelineSeverity | null
+  /** Segundos del gap (para el pintado tolerancia-aware; null en work/lunch/break). */
+  seconds: number | null
   /** true = hueco explicado por cambio de iniciativa (se pinta gris). */
   covered: boolean
   /** true = bache justificado (pinta azul, pisa severidad/covered). */
@@ -234,7 +261,9 @@ export function MemberTimeline({
    * (constante de plataforma por default; la planilla pasa su
    * `max_gap_tolerance_seconds`). Solo cuentan los gaps que aportan exceso
    * (> tolerancia, < 10 min) + baches (>= 10 min); los micros bajo tolerancia
-   * se siguen pintando en gris (contexto visual) pero no cuentan.
+   * se pintan en VERDE como trabajo (sin categoría visual propia: misma
+   * barra verde, sin entrada en la leyenda) y no cuentan. La tolerancia
+   * también gobierna el PINTADO (vía `timelineGapPaint` tolerancia-aware).
    */
   toleranceSeconds?: number
 }) {
@@ -265,8 +294,8 @@ export function MemberTimeline({
       .sort((a, b) => a.startMs - b.startMs)
 
     // Bloques de trabajo REAL fusionados (< 2 min) para el dibujo: solo
-    // sub-threshold no-bache (los baches self van como gaps ámbar/rojo, nunca
-    // se mergean en verde).
+    // sub-threshold no-bache (los baches self van como gaps amarillos/naranja,
+    // nunca se mergean en verde).
     const merged: Array<{ startMs: number; endMs: number; count: number }> = []
     for (const point of points) {
       const last = merged[merged.length - 1]
@@ -290,6 +319,7 @@ export function MemberTimeline({
         kind: "work",
         gapKey: null,
         severity: null,
+        seconds: null,
         covered: false,
         justified: false,
       })
@@ -324,8 +354,11 @@ export function MemberTimeline({
             kind: "gap",
             gapKey,
             severity: getDayTimelineSeverity(piece.seconds),
+            // Pintado tolerancia-aware (verde/amarillo/naranja) vía el render;
+            // acá viajan los segundos de la pieza.
+            seconds: piece.seconds,
             // Cambio de iniciativa (unificada o trabajo en OTRA iniciativa):
-            // el tramo se pinta neutro, nunca rojo.
+            // el tramo se pinta neutro, nunca naranja.
             covered: gap.coveredBySwitch === true || (gap.coveredByInitiative?.length ?? 0) > 0,
             justified,
           })
@@ -358,6 +391,7 @@ export function MemberTimeline({
           kind: "gap",
           gapKey,
           severity: gap.severity,
+          seconds: gap.seconds,
           covered,
           justified,
         })
@@ -381,6 +415,7 @@ export function MemberTimeline({
         kind: "lunch",
         gapKey: null,
         severity: null,
+        seconds: null,
         covered: false,
         justified: false,
       })
@@ -401,6 +436,7 @@ export function MemberTimeline({
         kind: "break",
         gapKey: null,
         severity: null,
+        seconds: null,
         covered: false,
         justified: false,
       })
@@ -443,9 +479,9 @@ export function MemberTimeline({
   // Pausas contadas con el modelo NUEVO (rework-baches 2026-09-24): solo los
   // gaps que aportan exceso (> tolerancia de la vista, < 10 min) + baches
   // (>= 10 min, inter e intra). Los cubiertos por otra iniciativa no son
-  // pausas y los micros bajo tolerancia tampoco (se siguen pintando en gris
-  // como contexto visual, pero el NÚMERO y las "libres" reflejan solo lo que
-  // cuenta — ver `countCountedPauses`).
+  // pausas y los micros bajo tolerancia tampoco (se pintan en VERDE como
+  // trabajo —sin categoría visual propia—, pero el NÚMERO y las "libres"
+  // reflejan solo lo que cuenta — ver `countCountedPauses`).
   const visibleGaps = timeline.gaps.filter(
     (gap) => gap.coveredBySwitch !== true && (gap.coveredByInitiative?.length ?? 0) === 0,
   )
@@ -533,11 +569,13 @@ export function MemberTimeline({
                   <span
                     className={cn(
                       "absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full",
-                      s.justified
-                        ? JUSTIFIED_GAP_META.bar
-                        : s.covered
-                          ? SWITCH_GAP_META.bar
-                          : GAP_META[s.severity ?? "micro"].bar,
+                      timelineGapPaint({
+                        severity: s.severity ?? "micro",
+                        seconds: s.seconds,
+                        toleranceSeconds,
+                        coveredBySwitch: s.covered,
+                        justified: s.justified,
+                      }).bar,
                     )}
                   />
                 </span>
@@ -596,17 +634,14 @@ export function MemberTimeline({
             <span>{formatArgTime(timeline.coverage.endIso)}</span>
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-muted-foreground">
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center gap-1" title="Trabajo real + micros bajo tolerancia (no aportan, no se distinguen)">
               <span className="size-2 rounded-full bg-green-500/60" /> Trabajo
             </span>
-            <span className="inline-flex items-center gap-1" title="Contexto visual: los micros bajo tolerancia no cuentan como pausa">
-              <span className="size-2 rounded-full bg-muted-foreground/40" /> Micro (no cuenta)
+            <span className="inline-flex items-center gap-1" title="Huecos entre tolerancia y 10 min: aportan al exceso del período">
+              <span className="size-2 rounded-full bg-amber-500/70" /> Exceso
             </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="size-2 rounded-full bg-amber-500/70" /> Descanso
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="size-2 rounded-full bg-red-500/70" /> Descanso largo
+            <span className="inline-flex items-center gap-1" title="Huecos de 10 min o más (inter, intra y en tarea)">
+              <span className="size-2 rounded-full bg-orange-500/70" /> Bache
             </span>
             <span className="inline-flex items-center gap-1">
               <span className="size-2 rounded-full bg-blue-500/60" /> Justificado
@@ -628,7 +663,7 @@ export function MemberTimeline({
           {timeline.gaps.map((gap) => {
             const covered = gap.coveredBySwitch === true
             const justified = gap.justified === true
-            const paint = timelineGapPaint(gap)
+            const paint = timelineGapPaint({ ...gap, toleranceSeconds })
             const gapKey = `${gap.fromIso}|${gap.toIso}`
             const highlighted = highlightedGap === gapKey
             // Cortes UI: el self partido en barra mantiene UNA card (totales

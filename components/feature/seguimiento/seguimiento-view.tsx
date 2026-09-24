@@ -421,6 +421,13 @@ export type ExcessAuditGroup = {
  * la definición canónica (`excessPeriodOfSecondsOfDay` sobre el inicio en
  * segundos ART); fuera de ambos períodos no aporta y se saltea. Orden fijo
  * mañana → tarde; gaps en orden cronológico.
+ *
+ * FILTRO DE FILAS CON APORTE 0 (2026-09-24, desplegable limpio): un aporte en
+ * segundos > 0 puede redondear a "0 min" en display (`bacheMinutes`, round —
+ * ej. 20 s de aporte se lee "3 min − 3 min tol. = 0 min"). Esas filas no
+ * aportan nada visible y ensucian el audit, así que se excluyen
+ * (`bacheMinutes(excessSeconds) <= 0` → fuera). El total en minutos no cambia
+ * (sumaban 0 min), solo la lista queda limpia.
  */
 export function excessAuditGroups(
   timelines: Record<string, DayTimeline | null>,
@@ -435,6 +442,7 @@ export function excessAuditGroups(
       if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0 || gap.coveredBySwitch === true) continue
       const contribution = excessContributionSeconds(gap.seconds, toleranceSeconds)
       if (contribution <= 0) continue
+      if (bacheMinutes(contribution) <= 0) continue
       const startMs = new Date(gap.fromIso).getTime()
       if (!Number.isFinite(startMs)) continue
       const period = excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs))
@@ -563,9 +571,9 @@ export function SeguimientoReport({
     }
   }
   const donutSegments = [
-    { name: "Pausa corta", value: gapBuckets.micro, color: "color-mix(in srgb, var(--muted-foreground) 50%, transparent)" },
+    { name: "Pausa corta", value: gapBuckets.micro, color: "color-mix(in srgb, var(--color-green-500) 60%, transparent)" },
     { name: "Descanso", value: gapBuckets.descanso, color: "#f59e0b" },
-    { name: "Descanso largo", value: gapBuckets["descanso-largo"], color: "#ef4444" },
+    { name: "Descanso largo", value: gapBuckets["descanso-largo"], color: "#f97316" },
   ]
     .map((s) => ({ ...s, value: Math.round(s.value / 60) }))
     .filter((s) => s.value > 0)
@@ -726,8 +734,9 @@ export function SeguimientoReport({
               "Trabajo vs baches" baja a la fila siguiente, también a todo
               ancho; después siguen donut + minutos y tareas. */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            {/* Día en línea: timeline por miembro (verde trabajo, ámbar/rojo
-                baches), peor-primero, TODOS los miembros con ≥1 tarea del día,
+            {/* Día en línea: timeline por miembro (verde trabajo + micros bajo
+                tolerancia, amarillo exceso, naranja baches ≥10 min), peor-primero,
+                TODOS los miembros con ≥1 tarea del día,
                 sin scroll (la card completa queda visible). Fila clickeable →
                 drill-down completo. */}
             <AppleCard className="flex flex-col overflow-hidden lg:col-span-3">

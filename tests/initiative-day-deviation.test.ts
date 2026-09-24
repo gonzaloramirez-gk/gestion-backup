@@ -7,6 +7,11 @@
  *   (> 110% leve, > 150% grave). Hacer bien nunca avisa.
  * - Bordes exactos (90%/70%, 110%/150%) pertenecen al nivel inferior:
  *   solo el cruce estricto avisa (sin ruido por redondeo).
+ * - Guard anti-falso-positivo (bug "Ritmo lento" con "2 min vs 2 min"): los
+ *   tiempos solo avisan cuando el minuto MOSTRADO difiere del promedio
+ *   (ritmo con floor de `formatDuration`, bache con round de
+ *   `bacheMinutes`); mismo minuto → sin badge aunque el ratio cruce.
+ *   Las tareas (conteos exactos) no llevan guard.
  * - Promedio 0/null (día vacío o sin tareas) → sin badges, nunca NaN/throw.
  * - `DeviationBadges` pinta badges solo cuando corresponde (null → nada).
  * - Supervisor y PM ven lo mismo: la vista no gatea por `readOnly` y ambas
@@ -70,12 +75,15 @@ describe("initiative-day-deviation — clasificación de niveles", () => {
     )
   })
 
-  it("tiempo por tarea: bordes 110%/150%", () => {
-    const header = dayHeader() // promedio 100 s
-    assert.equal(classifyDeviation({ tareas: 5, promedio: 110, baches: 300 }, header).taskTime, null)
-    assert.equal(classifyDeviation({ tareas: 5, promedio: 110.01, baches: 300 }, header).taskTime, "mild")
-    assert.equal(classifyDeviation({ tareas: 5, promedio: 150, baches: 300 }, header).taskTime, "mild")
-    assert.equal(classifyDeviation({ tareas: 5, promedio: 150.01, baches: 300 }, header).taskTime, "severe")
+  it("tiempo por tarea: bordes 110%/150% (diferencia real en minutos mostrados)", () => {
+    // OJO: con el guard anti-falso-positivo (mismo minuto mostrado → null),
+    // los bordes se prueban con promedio 600 s (10 min) para que el cruce del
+    // umbral cambie el minuto en display (floor): 660 = 11 min vs 10.
+    const header = { ...dayHeader(), avgTareaSeconds: 600 }
+    assert.equal(classifyDeviation({ tareas: 5, promedio: 660, baches: 300 }, header).taskTime, null)
+    assert.equal(classifyDeviation({ tareas: 5, promedio: 660.01, baches: 300 }, header).taskTime, "mild")
+    assert.equal(classifyDeviation({ tareas: 5, promedio: 900, baches: 300 }, header).taskTime, "mild")
+    assert.equal(classifyDeviation({ tareas: 5, promedio: 900.01, baches: 300 }, header).taskTime, "severe")
   })
 
   it("tiempo por tarea por DEBAJO del promedio (rápido) nunca avisa", () => {
@@ -97,6 +105,40 @@ describe("initiative-day-deviation — clasificación de niveles", () => {
     assert.equal(
       classifyDeviation({ tareas: 5, promedio: 100, baches: 0 }, dayHeader()).bache,
       null,
+    )
+  })
+
+  it("mismo minuto mostrado → sin badge aunque el ratio exacto cruce (bug Ritmo lento 2 vs 2)", () => {
+    // Caso reportado: badge "Ritmo lento" con tooltip "2 min por tarea vs
+    // 2 min promedio". 125 s vs 115 s redondean al mismo minuto en display.
+    assert.equal(
+      classifyDeviation({ tareas: 5, promedio: 125, baches: 300 }, { ...dayHeader(), avgTareaSeconds: 115 }).taskTime,
+      null,
+    )
+    // Falso positivo real: 179 s vs 150 s → ratio 119% (> 110%) pero floor
+    // muestra "2 min vs 2 min" en ambos lados → sin badge.
+    assert.equal(
+      classifyDeviation({ tareas: 5, promedio: 179, baches: 300 }, { ...dayHeader(), avgTareaSeconds: 150 }).taskTime,
+      null,
+    )
+    // Bache igual: 329 s vs 290 s → ratio 113% pero round muestra
+    // "5 min vs 5 min" → sin badge.
+    assert.equal(
+      classifyDeviation({ tareas: 5, promedio: 100, baches: 329 }, { ...dayHeader(), avgBacheSeconds: 290 }).bache,
+      null,
+    )
+  })
+
+  it("minuto mostrado distinto + ratio sobre el umbral → el badge sigue (guard no tapa lo real)", () => {
+    // 200 s vs 100 s: floor "3 min vs 1 min", ratio 200% → grave.
+    assert.equal(
+      classifyDeviation({ tareas: 5, promedio: 200, baches: 300 }, dayHeader()).taskTime,
+      "severe",
+    )
+    // 400 s vs 290 s de bache: round "7 min vs 5 min", ratio 138% → leve.
+    assert.equal(
+      classifyDeviation({ tareas: 5, promedio: 100, baches: 400 }, { ...dayHeader(), avgBacheSeconds: 290 }).bache,
+      "mild",
     )
   })
 

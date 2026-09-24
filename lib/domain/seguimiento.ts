@@ -289,7 +289,11 @@ export function rankMembers<TStats extends MemberDayStats>(entries: Array<{ key:
 
 /**
  * Umbrales de severidad de bache (mismos que task-sheet-detail): micro ≤ 5 min
- * (ruido), descanso ≤ 30 min (ámbar), descanso largo > 30 min (rojo).
+ * (ruido), descanso ≤ 30 min, descanso largo > 30 min. La severidad es dato
+ * (buckets del donut, cards); el PINTADO de la barra del timeline es
+ * tolerancia-aware (`timelineGapPaint` en member-timeline.tsx: micro ≤
+ * tolerancia → verde como trabajo, exceso → amarillo, bache ≥10 min →
+ * naranja para todos — el rojo por severidad ya no se usa ahí).
  */
 export const TIMELINE_MICRO_MAX_SECONDS = 5 * 60
 export const TIMELINE_REST_MAX_SECONDS = 30 * 60

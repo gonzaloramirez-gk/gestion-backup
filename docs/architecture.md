@@ -5,6 +5,54 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Audit sin aporte 0 + timeline verde/amarillo/naranja + badges sin falso positivo (2026-09-24)
+
+**Qué resuelve** (tres reportes de usuario en `rework-baches`, autoritativos):
+(1) el desplegable de cortitos mostraba filas "3 min − 3 min tol. = 0 min" que
+no aportan nada; (2) el micro aparecía en gris en el timeline con entrada
+propia en la leyenda ("¿lo micro qué es?"); (3) el badge "Ritmo lento" salía
+con tooltip "2 min por tarea vs 2 min promedio" (ritmo idéntico en display).
+
+**Qué se implementó**:
+1. **Audit sin aporte 0** (`excessAuditGroups` en `seguimiento-view.tsx` +
+   `groupTimelineGapsByExcessBucket` en `excess-by-period.tsx` + cinturón en
+   `ExcessJustifyList`): los gaps cuyo aporte redondea a 0 min en display
+   (`bacheMinutes(excessSeconds) <= 0`) no se listan. El total en minutos no
+   cambia (sumaban 0), la lista queda limpia.
+2. **Repaint del timeline** (`member-timeline.tsx`, `timelineGapPaint`
+   tolerancia-aware vía `classifyPieceSeconds`): micro (≤ tolerancia, no
+   aporta) → VERDE como trabajo (sin entrada en la leyenda); exceso (> tol.,
+   < 10 min) → AMARILLO ("Exceso"); bache (≥ 10 min, todos) → NARANJA
+   ("Bache"). Justificado sigue azul, cambio de iniciativa sigue gris. Donut
+   alineado en colores (micro verde, largo naranja); el rojo por severidad no
+   se usa más en el timeline (el `destructive` de "Bache largo ≥30 min" en el
+   diálogo es otra semántica y queda).
+3. **Guard anti-falso-positivo en `classifyDeviation`**
+   (`lib/domain/initiative-day-deviation.ts`): los tiempos solo avisan cuando
+   el minuto MOSTRADO difiere del promedio — ritmo con floor de
+   `formatDuration`, bache con round de `bacheMinutes` (cada métrica con SU
+   formatter de display). Mismo minuto → sin badge aunque el ratio exacto
+   cruce el umbral. Las tareas (conteos exactos) no llevan guard. Causa
+   confirmada: la comparación usaba segundos exactos (ratio > 110%) mientras
+   el display redondea ambos lados al mismo minuto.
+
+**Reglas de negocio**:
+- **El audit lista solo aportes visibles** (≥ 1 min en display); el total del
+  bucket lo define el server, las filas solo lo auditan.
+- **Micro = trabajo a nivel visual** (verde, sin leyenda); **exceso =
+  amarillo, bache = naranja**. Prohibido el rojo por severidad en el timeline.
+- **Los badges nunca contradicen lo mostrado**: si usuario y promedio se leen
+  igual en minutos, no hay badge (tiempos); los bordes 90/70/110/150 siguen
+  intactos para diferencias reales (minutos distintos).
+
+**Verificación**: `tsc` limpio; `eslint` 0 en tocados; suites
+(`seguimiento-exceso-en-timeline` filas 0-min ausentes,
+`timeline-external-coverage` verde/amarillo/naranja + leyenda,
+`initiative-day-deviation` mismo-minuto sin badge + bordes con minutos
+distintos); sweep verde (ver reporte del change para deltas).
+
+---
+
 ## Badges de desvío en el timeline + "Focos de hoy" ampliado (2026-09-24)
 
 **Qué resuelve** (pedido de usuario sobre el change anterior): (1) los badges

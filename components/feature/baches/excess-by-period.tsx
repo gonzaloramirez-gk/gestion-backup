@@ -158,7 +158,9 @@ export type ExcessJustifyAnchor = {
  * Un cortito que aporta al exceso de UN bucket (usuario/día/período), para
  * auditar. Fuente: los gaps YA cargados de la timeline del usuario/día (misma
  * clasificación que el donut y que `excessAuditGroups`:
- * `excessContributionSeconds(seconds, tolerance) > 0`, cubiertos excluidos,
+ * `excessContributionSeconds(seconds, tolerance) > 0` Y aporte visible en
+ * minutos (`bacheMinutes(excessSeconds) > 0` — los que redondean a "0 min"
+ * no se listan), cubiertos excluidos,
  * período canónico por inicio ART). `seconds` es la duración cruda del gap;
  * `excessSeconds` su APORTE al total del período: la fila muestra el aporte,
  * no la cruda, así la suma de las filas cierra con el total del bucket. 0
@@ -181,6 +183,11 @@ export type ExcessBucketAuditGap = {
  * `excessBucketFormKey(artDate, period)` — el consumidor la mira con la misma
  * clave del bucket de `result.data.excess`. Fuera de ambos períodos no aporta
  * y se saltea; orden cronológico por bucket.
+ *
+ * FILTRO DE FILAS CON APORTE 0 (2026-09-24, desplegable limpio): igual que
+ * `excessAuditGroups`, los aportes que redondean a "0 min" en display
+ * (`bacheMinutes(excessSeconds) <= 0` — ej. "3 min − 3 min tol. = 0 min") no
+ * se listan. El total en minutos no cambia (sumaban 0), la lista queda limpia.
  */
 export function groupTimelineGapsByExcessBucket(
   gaps: ReadonlyArray<{
@@ -199,6 +206,7 @@ export function groupTimelineGapsByExcessBucket(
     if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0 || gap.coveredBySwitch === true) continue;
     const contribution = excessContributionSeconds(gap.seconds, toleranceSeconds);
     if (contribution <= 0) continue;
+    if (bacheMinutes(contribution) <= 0) continue;
     const startMs = new Date(gap.fromIso).getTime();
     if (!Number.isFinite(startMs)) continue;
     const period = excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs));
@@ -316,6 +324,10 @@ function ExcessBucketRow({
   const total = bacheMinutes(bucket.seconds);
   const isPartial = bucket.justifiedMinutes > 0 && bucket.pendingMinutes > 0;
   const canAct = !readOnly && bucket.canJustify;
+  // Cinturón anti-filas "0 min" (2026-09-24): el agrupador ya excluye los
+  // aportes que redondean a 0, pero un mapa viejo o armado a mano podría
+  // traerlos — el render los filtra igual (misma regla, un solo lugar).
+  const visibleAuditGaps = auditGaps.filter((gap) => bacheMinutes(gap.excessSeconds) > 0);
 
   async function handleVoid(justificationId: string) {
     setVoidPending(justificationId);
@@ -339,9 +351,9 @@ function ExcessBucketRow({
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-1.5 text-sm font-medium tabular-nums text-foreground">
             {EXCESS_PERIOD_LABEL[bucket.period]}
-            {auditGaps.length > 0 ? (
+            {visibleAuditGaps.length > 0 ? (
               <span className="font-normal text-muted-foreground">
-                · {auditGaps.length} {auditGaps.length === 1 ? "gap" : "gaps"}
+                · {visibleAuditGaps.length} {visibleAuditGaps.length === 1 ? "gap" : "gaps"}
               </span>
             ) : null}
             <span
@@ -359,7 +371,7 @@ function ExcessBucketRow({
           {isPartial ? `${bucket.justifiedMinutes}/${total}` : `${total}′`}
         </span>
       </div>
-      {auditGaps.length > 0 ? (
+      {visibleAuditGaps.length > 0 ? (
         <details className="group mt-1.5">
           <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums hover:text-foreground">
             <ChevronDownIcon
@@ -367,11 +379,11 @@ function ExcessBucketRow({
               aria-hidden
             />
             <span>
-              Ver cortitos ({auditGaps.length})
+              Ver cortitos ({visibleAuditGaps.length})
             </span>
           </summary>
           <ul className="mt-1 space-y-0.5 border-l border-amber-500/20 pl-3">
-            {auditGaps.map((gap) => (
+            {visibleAuditGaps.map((gap) => (
               <li
                 key={gap.key}
                 className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"

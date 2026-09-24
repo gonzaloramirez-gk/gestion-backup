@@ -314,3 +314,75 @@ describe("audit del usuario: los aportes suman el total del período (caso repor
     assert.equal(groups[1]!.excessSeconds, 180)
   })
 })
+
+describe("audit sin filas de aporte 0 (2026-09-24, desplegable limpio)", () => {
+  // Caso reportado: "11:45 → 11:48 · 3 min − 3 min tol. = 0 min". Un aporte
+  // en segundos > 0 redondea a "0 min" en display y ensucia la lista sin
+  // aportar nada visible: esas filas no se listan (el total en minutos no
+  // cambia porque sumaban 0).
+  const ZERO_MIN_GAP = {
+    fromIso: "2026-09-24T13:00:00.000Z",
+    toIso: "2026-09-24T13:02:20.000Z",
+    seconds: 140,
+  } // aporte 20 s con tol 120 → "2 min − 2 min tol. = 0 min"
+
+  it("groupTimelineGapsByExcessBucket: excluye aportes que redondean a 0 min", () => {
+    const byBucket = groupTimelineGapsByExcessBucket([ZERO_MIN_GAP, MORNING_GAP], DAY, 120)
+    assert.deepEqual(
+      byBucket.get(excessBucketFormKey(DAY, "morning"))!.map((gap) => gap.fromIso),
+      [MORNING_GAP.fromIso],
+      "solo el gap con aporte visible se lista",
+    )
+  })
+
+  it("excessAuditGroups: excluye aportes que redondean a 0 min", () => {
+    const groups = excessAuditGroups(
+      { m1: fakeTimeline([ZERO_MIN_GAP, MORNING_GAP]) },
+      [{ key: "m1", stats: { displayName: "Ana" } }],
+      120,
+    )
+    assert.equal(groups.length, 1)
+    assert.deepEqual(
+      groups[0]!.gaps.map((gap) => gap.fromIso),
+      [MORNING_GAP.fromIso],
+    )
+    assert.equal(groups[0]!.excessSeconds, 180, "el total es el aporte visible (3 min)")
+  })
+
+  it("ExcessJustifyList: filtra filas de aporte 0 aunque el mapa las traiga (mapa viejo)", () => {
+    const staleAudit = new Map([
+      [
+        excessBucketFormKey(DAY, "morning"),
+        [
+          {
+            key: "stale|morning|zero",
+            fromIso: ZERO_MIN_GAP.fromIso,
+            toIso: ZERO_MIN_GAP.toIso,
+            seconds: ZERO_MIN_GAP.seconds,
+            excessSeconds: 20,
+            justified: false,
+          },
+          {
+            key: "stale|morning|real",
+            fromIso: MORNING_GAP.fromIso,
+            toIso: MORNING_GAP.toIso,
+            seconds: MORNING_GAP.seconds,
+            excessSeconds: 180,
+            justified: false,
+          },
+        ],
+      ],
+    ])
+    const html = renderToStaticMarkup(
+      createElement(ExcessJustifyList, {
+        excess: [bucket()],
+        anchor: { taskId: "supabase:sch-a", memberId: "", personId: "ana" },
+        onChanged: () => {},
+        showDate: false,
+        auditByBucket: staleAudit,
+      }),
+    )
+    assert.match(html, /Ver cortitos \(1\)/, "solo la fila con aporte visible")
+    assert.doesNotMatch(html, /= 0 min/, "ninguna fila muestra aporte 0")
+  })
+})

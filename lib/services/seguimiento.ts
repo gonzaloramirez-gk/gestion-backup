@@ -52,7 +52,7 @@ import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets"
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
 import type { MeetingWindowMs } from "@/lib/domain/baches"
-import { getRpcPersonLink, getRpcPersonLinksMap } from "@/lib/db/repos/rpc-links"
+import { getRpcPersonLink } from "@/lib/db/repos/rpc-links"
 import { listMembers, listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import {
   compareDeliveriesBySubmittedAt,
@@ -72,18 +72,18 @@ import {
   type NotificationTarget,
 } from "@/lib/services/notifications"
 import { NOTIFICATION_GAP_THRESHOLD_SECONDS } from "@/lib/domain/baches"
+import {
+  preloadRpcMatches,
+  rpcEmailOf,
+  SEGUIMIENTO_EMAIL_DOMAIN,
+  type RpcMatch,
+} from "@/lib/db/repos/rpc-links"
 
-export const SEGUIMIENTO_EMAIL_DOMAIN = "@grupokelsoft.com"
-
-/** Email corporativo derivado de un RPC username (`juan.munoz` → email). */
-export function rpcEmailOf(rpcUsername: string): string {
-  const clean = rpcUsername.trim().toLowerCase()
-  return clean.includes("@") ? clean : `${clean}${SEGUIMIENTO_EMAIL_DOMAIN}`
-}
-
-export type RpcMatch =
-  | { status: "matched"; personId: string; via: "email" | "canonical" | "manual"; email: string }
-  | { status: "unlinked"; personId: null; via: null; email: string }
+// El matching bulk RPC → persona vive en el repo (rework-baches F6.5: la
+// mantención del agregado de plataforma lo necesita sin invertir la capa).
+// Acá se re-exporta para no cambiar la API pública del service.
+export { preloadRpcMatches, rpcEmailOf, SEGUIMIENTO_EMAIL_DOMAIN }
+export type { RpcMatch }
 
 /**
  * Resuelve un usuario RPC a persona local. Nunca lanza por filas
@@ -137,83 +137,6 @@ export async function matchRpcUser(rpcUsername: string, rpcFullName: string | nu
  * Clave del Map: rpc_username normalizado (`trim().toLowerCase()`, igual que
  * el groupBy de abajo y consistente con `rpcEmailOf` que también trimmea).
  */
-export async function preloadRpcMatches(
-  inputs: Array<{ rpcUsername: string; rpcFullName: string | null }>,
-): Promise<Map<string, RpcMatch>> {
-  const firstByKey = new Map<string, { rpcUsername: string; rpcFullName: string | null }>()
-  for (const input of inputs) {
-    const key = input.rpcUsername.trim().toLowerCase()
-    if (!firstByKey.has(key)) firstByKey.set(key, input)
-  }
-  const entries = [...firstByKey.entries()]
-  const result = new Map<string, RpcMatch>()
-  if (entries.length === 0) return result
-
-  // (0) Vínculos manuales primero: un IN por todas las claves normalizadas.
-  const manualByKey = await getRpcPersonLinksMap(entries.map(([key]) => key))
-
-  const emails = entries.map(([, input]) => rpcEmailOf(input.rpcUsername).toLowerCase())
-  const emailPlaceholders = emails.map(() => "?").join(", ")
-  // LOWER() en SQL = el COLLATE NOCASE de getPersonByEmail (emails ASCII).
-  const peopleByEmailRows = await query<{ id: string; google_email: string }>(
-    `SELECT id, google_email FROM people WHERE LOWER(google_email) IN (${emailPlaceholders})`,
-    emails,
-  )
-  const personByEmail = new Map<string, string>()
-  for (const row of peopleByEmailRows) {
-    const lowered = row.google_email.toLowerCase()
-    if (!personByEmail.has(lowered)) personByEmail.set(lowered, row.id)
-  }
-
-  const canonicals = new Set<string>()
-  for (const [, input] of entries) {
-    for (const candidate of [input.rpcFullName ?? "", input.rpcUsername]) {
-      const canonical = normalizePersonName(candidate)
-      if (canonical) canonicals.add(canonical)
-    }
-  }
-  const personByCanonical = new Map<string, string>()
-  if (canonicals.size > 0) {
-    const list = [...canonicals]
-    const rows = await query<{ id: string; canonical_name: string }>(
-      `SELECT id, canonical_name FROM people WHERE canonical_name IN (${list.map(() => "?").join(", ")})`,
-      list,
-    )
-    for (const row of rows) {
-      if (!personByCanonical.has(row.canonical_name)) personByCanonical.set(row.canonical_name, row.id)
-    }
-  }
-
-  for (const [key, input] of entries) {
-    const email = rpcEmailOf(input.rpcUsername)
-    // (0) Manual prevalece (people nunca se borra: el vínculo se asume
-    // vigente; el path fila por fila valida existencia para stales).
-    const manualPersonId = manualByKey.get(key)
-    if (manualPersonId) {
-      result.set(key, { status: "matched", personId: manualPersonId, via: "manual", email })
-      continue
-    }
-    const personId = personByEmail.get(email.toLowerCase())
-    if (personId) {
-      result.set(key, { status: "matched", personId, via: "email", email })
-      continue
-    }
-    // Fallback canónico: full name primero, username con puntos después
-    // (mismo orden que matchRpcUser — tradeoff heurístico validado, no tocar).
-    let matched: RpcMatch = { status: "unlinked", personId: null, via: null, email }
-    for (const candidate of [input.rpcFullName ?? "", input.rpcUsername]) {
-      const canonical = normalizePersonName(candidate)
-      if (!canonical) continue
-      const canonicalId = personByCanonical.get(canonical)
-      if (canonicalId) {
-        matched = { status: "matched", personId: canonicalId, via: "canonical", email }
-        break
-      }
-    }
-    result.set(key, matched)
-  }
-  return result
-}
 
 export type SupervisorMemberInfo = {
   memberId: string

@@ -9,12 +9,19 @@
  *   (ambas fuentes); justificar con el slider y anular por id cierra el ciclo.
  * - T7.3: promedios por iniciativa/usuario leídos de filas persistidas, con
  *   ancla de drill-down; degradación segura sin métricas (M3.3).
+ * - WU2 (seguimiento-baches-consistency, delta bache-excess-view): `taskDays` y
+ *   la sección "Exceso por período" viven UNA vez en
+ *   `components/feature/baches/excess-by-period.tsx`; el render del bloque es
+ *   idéntico al que tenía `baches-view.tsx` y sirve a /members/baches y al
+ *   detalle de /seguimiento.
  *
  * Harness: BD temporal (mismo patrón que tests/baches-excess-justify.test.ts).
  */
 import assert from "node:assert/strict"
 import { beforeEach, describe, it } from "node:test"
 import { createRequire } from "node:module"
+import { createElement, type ComponentType } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
 import type { Client } from "@libsql/client"
 
 import { getBacheWindowsCore } from "@/lib/actions/pm-dashboard-core"
@@ -76,7 +83,7 @@ function canonicalMorningRows(memberId: string) {
 
 describe("vista — helpers puros (T7.1)", () => {
   const req = createRequire(import.meta.url)
-  const { taskDays } = req("../components/feature/baches/baches-view.tsx") as {
+  const { taskDays } = req("../components/feature/baches/excess-by-period.tsx") as {
     taskDays: (task: {
       taskId: string
       taskTitle: string
@@ -108,6 +115,91 @@ describe("vista — helpers puros (T7.1)", () => {
 
   it("sin baches, cambios ni exceso no hay días que renderizar", () => {
     assert.deepEqual(taskDays({ taskId: "t1", taskTitle: "T", baches: [], switches: [], excessByPeriod: [] }), [])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Componente compartido `ExcessByPeriod` (WU2 / delta bache-excess-view)
+// ---------------------------------------------------------------------------
+
+describe("componente compartido — ExcessByPeriod (WU2)", () => {
+  const req = createRequire(import.meta.url)
+  const mod = req("../components/feature/baches/excess-by-period.tsx") as {
+    ExcessByPeriod: ComponentType<{
+      excess: ReadonlyArray<{ period: "morning" | "afternoon"; seconds: number }>
+    }>
+    taskDays: (task: {
+      taskId: string
+      taskTitle: string
+      baches: unknown[]
+      switches: unknown[]
+      excessByPeriod?: Array<{ date: string; period: "morning" | "afternoon"; seconds: number }>
+    }) => Array<{ excess: Array<{ period: "morning" | "afternoon"; seconds: number }> }>
+  }
+
+  const render = (excess: ReadonlyArray<{ period: "morning" | "afternoon"; seconds: number }>): string =>
+    renderToStaticMarkup(createElement(mod.ExcessByPeriod, { excess }))
+
+  it("sin exceso no renderiza nada (guard dentro del componente)", () => {
+    assert.equal(render([]), "")
+  })
+
+  it("renderiza la sección con label canónico, minutos y segundos crudos", () => {
+    const html = render([{ period: "morning", seconds: 3600 }])
+    assert.match(html, /Exceso por período/)
+    assert.match(html, /Mañana \(09:15–13:00\)/)
+    // Tope 1 h → "1 h · 3600 s" (formatBacheMinutes, round; nunca formatDuration).
+    assert.match(html, /1 h · 3600 s/)
+    assert.doesNotMatch(html, /1 h 0 min/)
+  })
+
+  it("un bucket chico usa minutos canónicos (round), no floor", () => {
+    const html = render([{ period: "afternoon", seconds: 720 }])
+    assert.match(html, /Tarde \(14:00–17:00\)/)
+    assert.match(html, /12 min · 720 s/)
+  })
+
+  it("conserva tokens/dark mode y el orden de períodos del input", () => {
+    const html = render([
+      { period: "afternoon", seconds: 300 },
+      { period: "morning", seconds: 600 },
+    ])
+    // Tokens intactos tras la extracción (render idéntico al bloque previo).
+    assert.match(html, /border-amber-500\/20/)
+    assert.match(html, /bg-amber-500\/5/)
+    assert.match(html, /dark:text-amber-400/)
+    assert.match(html, /uppercase/)
+    // El orden lo manda el input, no un reordenamiento del componente.
+    assert.ok(html.indexOf("14:00–17:00") < html.indexOf("09:15–13:00"))
+  })
+
+  it("acepta el bucket del diálogo (superset con campos extra) sin cambiar el render", () => {
+    // WU3 pasa `result.data.excess` (pendingMinutes/justifications/canVoid…):
+    // el tipado estructural mínimo del slice deja pasar el objeto tal cual.
+    const dialogBucket = {
+      period: "morning" as const,
+      seconds: 900,
+      pendingMinutes: 15,
+      canJustify: true,
+      canVoid: false,
+      justifications: [{ id: "j1", minutes: 5 }],
+    }
+    const html = render([dialogBucket])
+    assert.match(html, /15 min · 900 s/)
+    // Los campos extra NO se filtran al markup (solo período/segundos).
+    assert.doesNotMatch(html, /pendingMinutes|justifications/)
+  })
+
+  it("compone con taskDays: el día de solo-exceso se pinta igual que el bloque", () => {
+    const days = mod.taskDays({
+      taskId: "t1",
+      taskTitle: "Tarea",
+      baches: [],
+      switches: [],
+      excessByPeriod: [{ date: DATE, period: "morning", seconds: 600 }],
+    })
+    assert.equal(days.length, 1)
+    assert.equal(render(days[0]!.excess), render([{ period: "morning", seconds: 600 }]))
   })
 })
 

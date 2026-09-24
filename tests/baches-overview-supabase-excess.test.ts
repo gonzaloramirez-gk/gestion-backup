@@ -40,7 +40,12 @@ beforeEach(async () => {
 
 /** Hora ART wall → ISO UTC (ART = UTC−3 fijo, sin DST). */
 function artIso(hour: number, minute: number, second = 0): string {
-  return new Date(Date.UTC(2026, 7, 25, hour + 3, minute, second)).toISOString()
+  return artIsoOn(25, hour, minute, second)
+}
+
+/** Igual que `artIso` pero para un día de agosto 2026 (regresión multi-día). */
+function artIsoOn(day: number, hour: number, minute: number, second = 0): string {
+  return new Date(Date.UTC(2026, 7, day, hour + 3, minute, second)).toISOString()
 }
 
 async function seedUser(id: string, username: string, celula: string | null): Promise<void> {
@@ -76,21 +81,32 @@ function personOf(groups: BacheCelulaGroup[], keyOrName: string): BachePersonEnt
   return person
 }
 
-/** 11 entregas de 1 min cada 10 min desde 09:15 ART → 10 huecos de 9 min. */
-async function seedCanonicalSupabase(schemaId: string, username: string, eventBase: number): Promise<void> {
+/**
+ * 11 entregas de 1 min cada 10 min desde 09:15 ART → 10 huecos de 9 min.
+ * `days` permite sembrar el MISMO patrón en varios días (regresión multi-día).
+ */
+async function seedCanonicalSupabase(
+  schemaId: string,
+  username: string,
+  eventBase: number,
+  days: readonly number[] = [25],
+): Promise<void> {
   await upsertInitiative({ schemaId, name: `Init ${schemaId}` })
-  for (let index = 0; index < 11; index++) {
-    const startMin = 9 * 60 + 15 + index * 10
-    const endMin = startMin + 1
-    await upsertDelivery({
-      eventId: eventBase + index,
-      schemaId,
-      taskId: `t-${index}`,
-      rpcUsername: username,
-      rpcFullName: null,
-      submittedAt: artIso(Math.floor(endMin / 60), endMin % 60),
-      durationSeconds: 60,
-    })
+  let eventId = eventBase
+  for (const day of days) {
+    for (let index = 0; index < 11; index++) {
+      const startMin = 9 * 60 + 15 + index * 10
+      const endMin = startMin + 1
+      await upsertDelivery({
+        eventId: eventId++,
+        schemaId,
+        taskId: `t-${index}`,
+        rpcUsername: username,
+        rpcFullName: null,
+        submittedAt: artIsoOn(day, Math.floor(endMin / 60), endMin % 60),
+        durationSeconds: 60,
+      })
+    }
   }
 }
 
@@ -112,6 +128,31 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     assert.equal(entry.netSeconds, 3600)
     assert.deepEqual(entry.excessByPeriod, [{ date: DATE, period: "morning", seconds: 3600 }])
     assert.equal(person.excessSeconds, 3600)
+  })
+
+  it("regresión multi-día: el exceso de plataforma acumula TODAS las fechas del rango (R2/R6.1)", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    await seedPerson("juan.munoz", "Juan Muñoz", "juan.munoz@grupokelsoft.com")
+    await seedMember("u-alfa", "Juan Muñoz")
+    // MISMO patrón (10 huecos de 9 min → tope 60 min) en DOS días del rango.
+    await seedCanonicalSupabase("s1", "juan.munoz", 600, [25, 26])
+
+    const groups = (await getSupervisorBachesOverview("u-alfa", WEEK_FROM, WEEK_TO)).groups
+    const person = personOf(groups, "Juan Muñoz")
+    const entry = person.tasks.find((task) => task.taskId === "supabase:s1")
+    assert.ok(entry)
+
+    assert.equal(entry.bacheCount, 0)
+    // Antes del fix, el mapa de fechas de la (persona, tarea) se REEMPLAZABA
+    // por el del último día: 3600 en vez de 7200.
+    assert.equal(entry.excessSeconds, 7200, "el exceso suma los dos días, no solo el último")
+    assert.equal(entry.totalSeconds, 7200, "total = bache + exceso (R6.1)")
+    assert.equal(entry.netSeconds, 7200)
+    assert.deepEqual(entry.excessByPeriod, [
+      { date: "2026-08-25", period: "morning", seconds: 3600 },
+      { date: "2026-08-26", period: "morning", seconds: 3600 },
+    ])
+    assert.equal(person.excessSeconds, 7200)
   })
 
   it("cero doble conteo: un hueco de 10 min es bache y aporta 0 exceso", async () => {
@@ -219,6 +260,46 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
 
     assert.equal(sheets.excessSeconds, platform.excessSeconds, "mismo input → mismos números (R9.1)")
     assert.equal(sheets.excessSeconds, 3600)
+    assert.deepEqual(sheets.excessByPeriod, platform.excessByPeriod)
+  })
+
+  it("paridad multi-día planilla ↔ plataforma: el MISMO patrón en 2 días da los MISMOS números (R9.1)", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    await seedPerson("juan.munoz", "Juan Muñoz", "juan.munoz@grupokelsoft.com")
+    const member = await seedMember("u-alfa", "Juan Muñoz")
+    // Planilla: MISMA tolerancia que el default de plataforma.
+    const task = await insertTask("u-alfa", {
+      title: "Planilla Paridad Multi-día",
+      maxGapToleranceSeconds: SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+    })
+    const hm = (minutes: number): string =>
+      `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}:00`
+    const rows = [25, 26].flatMap((day) => {
+      const date = `2026-08-${String(day).padStart(2, "0")}`
+      return Array.from({ length: 11 }, (_, index) => {
+        const startMin = 9 * 60 + 15 + index * 10
+        return {
+          memberId: member,
+          date,
+          result: "done" as const,
+          timestampStart: `${date} ${hm(startMin)}`,
+          timestampEnd: `${date} ${hm(startMin + 1)}`,
+          elapsedSeconds: 60,
+          sortOrder: index + 1,
+        }
+      })
+    })
+    await insertSheetRows(task.id, rows)
+    await seedCanonicalSupabase("s1", "juan.munoz", 700, [25, 26])
+
+    const groups = (await getSupervisorBachesOverview("u-alfa", WEEK_FROM, WEEK_TO)).groups
+    const person = personOf(groups, "Juan Muñoz")
+    const sheets = person.tasks.find((entry) => entry.taskId === task.id)
+    const platform = person.tasks.find((entry) => entry.taskId === "supabase:s1")
+    assert.ok(sheets && platform)
+
+    assert.equal(sheets.excessSeconds, 7200, "planilla suma los dos días")
+    assert.equal(sheets.excessSeconds, platform.excessSeconds, "mismo input multi-día → mismos números (R9.1)")
     assert.deepEqual(sheets.excessByPeriod, platform.excessByPeriod)
   })
 

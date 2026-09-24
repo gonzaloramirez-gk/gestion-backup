@@ -736,28 +736,50 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
   // acumulador de planilla. Gate por hueco (R4.3) y cobertura cross-iniciativa
   // (un hueco cubierto es un switch, no tiempo muerto) idénticos. El tope de
   // 1 h es por (persona, tarea, fecha, período) (D1).
-  const supabaseExcessByPerson = new Map<string, Map<string, Map<string, ExcessBucket[]>>>();
+  //
+  // `buildSupabaseBaches` emite UNA entrada por (persona, día, schema), así que
+  // se agrupa por (persona, tarea) ANTES de acumular: el acumulador recibe
+  // TODAS las fechas de la tupla juntas y su cap sigue siendo por fecha. Sin
+  // agrupar, cada día reemplazaba el mapa de fechas del anterior y el overview
+  // perdía todos los días menos uno en rangos multi-día (el rango default de
+  // las vistas es la semana).
+  const supabaseGapsByPersonTask = new Map<
+    string,
+    { personKey: string; taskId: string; gapsByDate: Map<string, ExcessGapRange[]> }
+  >();
   for (const supa of supabaseBaches) {
     if (!supa.excessGaps || supa.excessGaps.length === 0) continue;
-    const gapsByDate = new Map<string, readonly ExcessGapRange[]>();
-    for (const entry of supa.excessGaps) gapsByDate.set(entry.date, entry.gaps);
+    const groupKey = `${supa.personKey}|${supa.taskId}`;
+    let group = supabaseGapsByPersonTask.get(groupKey);
+    if (!group) {
+      group = { personKey: supa.personKey, taskId: supa.taskId, gapsByDate: new Map() };
+      supabaseGapsByPersonTask.set(groupKey, group);
+    }
+    for (const entry of supa.excessGaps) {
+      const previous = group.gapsByDate.get(entry.date);
+      group.gapsByDate.set(entry.date, previous ? [...previous, ...entry.gaps] : [...entry.gaps]);
+    }
+  }
+
+  const supabaseExcessByPerson = new Map<string, Map<string, Map<string, ExcessBucket[]>>>();
+  for (const group of supabaseGapsByPersonTask.values()) {
     const bucketsByDate = accumulateExcessBucketsByMemberDate(
-      new Map([[supa.personKey, gapsByDate]]),
+      new Map([[group.personKey, group.gapsByDate]]),
       SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
       (_personKey, date, fromSec, toSec) => {
-        const coverEntries = (coverage.get(`${supa.personKey}|${date}`) ?? []).filter(
-          (window) => window.taskId !== supa.taskId,
+        const coverEntries = (coverage.get(`${group.personKey}|${date}`) ?? []).filter(
+          (window) => window.taskId !== group.taskId,
         );
         return coverEntries.length > 0 && coveredByNames(coverEntries, fromSec, toSec).length > 0;
       },
-    ).get(supa.personKey);
+    ).get(group.personKey);
     if (!bucketsByDate || bucketsByDate.size === 0) continue;
-    let byTask = supabaseExcessByPerson.get(supa.personKey);
+    let byTask = supabaseExcessByPerson.get(group.personKey);
     if (!byTask) {
       byTask = new Map();
-      supabaseExcessByPerson.set(supa.personKey, byTask);
+      supabaseExcessByPerson.set(group.personKey, byTask);
     }
-    byTask.set(supa.taskId, bucketsByDate);
+    byTask.set(group.taskId, bucketsByDate);
   }
 
   for (const task of tasks) {

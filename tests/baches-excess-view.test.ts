@@ -55,7 +55,7 @@ const hm = (minutes: number): string =>
   `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}:00`
 
 /** 11 tareas de 1 min cada 10 min desde 09:15 → 10 huecos de 9 min → bucket 60 (tope). */
-function canonicalMorningRows(memberId: string, taskId: string, toleranceSeconds: number) {
+function canonicalMorningRows(memberId: string) {
   return Array.from({ length: 11 }, (_, index) => {
     const startMin = 9 * 60 + 15 + index * 10
     return {
@@ -224,7 +224,7 @@ describe("exceso: ids expuestos + round-trip del slider (T7.1/T7.2)", () => {
       joinedAt: "2026-01-01",
     })
     const task = await insertTask(SUP, { title: "Planilla Exceso", maxGapToleranceSeconds: 60 })
-    await insertSheetRows(task.id, canonicalMorningRows(member.id, task.id, 60))
+    await insertSheetRows(task.id, canonicalMorningRows(member.id))
     return { taskId: task.id, memberId: member.id }
   }
 

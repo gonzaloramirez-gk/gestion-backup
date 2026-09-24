@@ -22,11 +22,9 @@
 import {
   EXCESS_PERIODS_SEC,
   accumulateExcessBucketsByMemberDate,
-  netRangesOfGapSec,
   type ExcessBucket,
-  type ExcessPiece,
 } from "@/lib/domain/baches"
-import { msToArtDaySeconds, parseSheetTimestampMs } from "@/lib/domain/seguimiento"
+import { msToArtDaySeconds } from "@/lib/domain/seguimiento"
 import { platformDayExcessGapRanges } from "@/lib/domain/delivery-daily"
 import { dedupeDeliveries, isIdleSpan, toInterval, type TaskInterval } from "@/lib/domain/seguimiento"
 import { isISODate } from "@/lib/domain/date"
@@ -42,24 +40,6 @@ import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
 import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives"
 import { preloadRpcMatches } from "@/lib/db/repos/rpc-links"
 import type { TaskGapDetail, TaskSheetRow } from "@/lib/domain"
-
-/**
- * Tramos netos de UN hueco en segundos del día ART: piezas del splitter
- * canónico (`splitGapByWindows`) menos el solape de reuniones POR PIEZA
- * (misma semántica que `effectiveGapSeconds`: la reunión se descuenta después
- * de las pausas, nunca sobre el wall). Delega en `netRangesOfGapSec`
- * (lib/domain/baches) — fuente única del walk con el writer (T6.4).
- */
-export function netRangesOfGap(
-  fromStamp: string,
-  toStamp: string,
-  busy: readonly BusyInterval[] = [],
-): ExcessPiece[] {
-  const fromMs = parseSheetTimestampMs(fromStamp)
-  const toMs = parseSheetTimestampMs(toStamp)
-  if (fromMs === null || toMs === null || !(toMs > fromMs)) return []
-  return netRangesOfGapSec(msToArtDaySeconds(fromMs), msToArtDaySeconds(toMs), busy)
-}
 
 export type SheetExcessInput = {
   /**

@@ -165,19 +165,6 @@ export function gapExcessJustificationKey(
   return `${taskId}|${anchor}|excess|${excessDate}|${excessPeriod}`
 }
 
-/** Clave de anclaje de una fila de exceso ya mapeada (elige persona o member). */
-export function gapExcessJustificationKeyOf(
-  row: Pick<GapJustification, "taskId" | "memberId" | "personId" | "gapDate" | "excessDate" | "excessPeriod">,
-): string {
-  return gapExcessJustificationKey(
-    row.taskId,
-    row.memberId,
-    row.excessDate ?? row.gapDate,
-    row.excessPeriod ?? "morning",
-    row.personId,
-  )
-}
-
 /**
  * Índice de activas por clave de anclaje — un solo pase, sin N+1. Solo
  * ventanas: las filas de exceso (`anchorKind='excess'`) anclan por fecha +

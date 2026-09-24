@@ -71,6 +71,11 @@ const UPSERT_SQL = `INSERT INTO gap_excess_buckets
 /**
  * Upsert en batch ATÓMICO (chunks de 500) vía `client.batch()`: 1 roundtrip
  * por chunk en vez de 1 por bucket, sin duplicar filas (unique de la 082).
+ *
+ * Superficie de repo para SEED/lectura de pruebas y futuros consumidores: el
+ * writer de producción no la usa (reemplaza por (task, fecha) con
+ * `replaceGapExcessBucketsForTaskDates`, semántica DELETE+INSERT). Se conserva
+ * como primitiva idempotente cubierta por `tests/gap-excess-buckets.test.ts`.
  */
 export async function upsertGapExcessBuckets(
   inputs: readonly UpsertGapExcessBucketInput[],
@@ -165,7 +170,14 @@ function toGapExcessBucket(row: GapExcessBucketRow): GapExcessBucket {
   }
 }
 
-/** Buckets de un rango de fechas (opcionalmente acotado a ciertas tareas). */
+/**
+ * Buckets de un rango de fechas (opcionalmente acotado a ciertas tareas).
+ *
+ * Hoy solo la consumen las pruebas (lectura de verificación del writer); NO
+ * alimenta ninguna vista: el overview de exceso calcula EN VIVO y no lee la
+ * 082 (ver `docs/architecture.md`, forward-only). Se conserva como superficie
+ * de lectura del repo.
+ */
 export async function listGapExcessBucketsByRange(
   desde: string,
   hasta: string,

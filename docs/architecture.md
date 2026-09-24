@@ -5,6 +5,59 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Badges de desvío por usuario + header "Promedio del día" sin subtítulo (2026-09-24)
+
+**Qué resuelve** (pedido de usuario): (1) el encabezado "Promedio del día"
+explicaba su alcance en la UI ("— todos los usuarios que trabajaron ese día
+en esta iniciativa") — ruido, el alcance global ya está decidido y
+documentado; (2) el supervisor no veía de un vistazo quién viene mal
+respecto del promedio del día.
+
+**Qué se implementó** (paridad planilla ↔ plataforma, supervisor ↔ PM por
+construcción — MISMO componente/ruta en todos los casos, solo visual, sin
+cambio de permisos):
+1. **Header pulido** (`initiative-day-header.tsx`): título solo "Promedio del
+   día" + conteo "N usuarios" (sin subtítulo); "Bache por usuario" →
+   "Total baches promedio por usuario"; métricas con más aire
+   (`gap-x-6/gap-y-3`, 4 columnas desde 420px) para que el label largo no se
+   apriete. Tokens + dark mode intactos.
+2. **Clasificación pura** (`lib/domain/initiative-day-deviation.ts`,
+   `classifyDeviation`, client-safe): compara `tareas`/`promedio`/`baches`
+   del usuario contra el MISMO `InitiativeDayHeader` del encabezado.
+3. **Badges en "Focos de hoy"** (`deviation-badges.tsx`, usado en
+   `seguimiento-view.tsx` bajo el nombre del miembro, fuera del botón —
+   el click y los diálogos intactos): hasta 3 badges (tareas / ritmo /
+   bache), nada cuando va bien. Leve = outline ámbar, grave = `destructive`
+   (tokens existentes, sin paleta nueva). Shipping oculta el badge de ritmo
+   junto con su columna.
+
+**Umbrales** (propuesta inicial, pendiente de validación por el usuario):
+- Tareas por debajo del promedio: ratio < 0.90 leve ("Pocas tareas"),
+  ratio < 0.70 grave ("Muy pocas tareas").
+- Tiempo por tarea por encima del promedio: ratio > 1.10 leve
+  ("Ritmo lento"), ratio > 1.50 grave ("Ritmo muy lento").
+- Bache por encima del promedio: ratio > 1.10 leve ("Bache alto"),
+  ratio > 1.50 grave ("Bache muy alto").
+- Hacer bien nunca avisa; bordes exactos pertenecen al nivel inferior
+  (cruce estricto); promedio 0/null → sin badges (nunca NaN/throw).
+
+**Reglas de negocio**:
+- **0 queries nuevas**: los badges derivan del header y las stats YA
+  cargados (`classifyDeviation(row.stats, header)`).
+- **El promedio de referencia es el del encabezado** (global cuando el
+  server pasa `dayHeader`, scoped como fallback) — prohibido un segundo
+  motor de promedios.
+- **Los badges son solo visuales**: prohibido gatearlos por `readOnly` o
+  rol (PM ve lo mismo que el supervisor).
+
+**Verificación**: `tsc` limpio; `eslint` 0 en tocados; suites
+(`initiative-day-header` título sin subtítulo + label nuevo,
+`initiative-day-deviation` bordes 90%/70% y 110%/150% + badges solo cuando
+corresponde + paridad supervisor↔PM); sweep verde (ver reporte del change
+para deltas).
+
+---
+
 ## Encabezado "Promedio del día" — alcance global todas-las-células (2026-09-24)
 
 **Qué resuelve** (bug de alcance reportado por el usuario): estando en una
@@ -34,6 +87,7 @@ alcance de la célula vista.
    componente para planilla/plataforma, supervisor/PM): "Promedio del día —
    todos los usuarios que trabajaron ese día en esta iniciativa" + "N usuarios"
    (total real global).
+    Nota 2026-09-24: el subtitulo de alcance se elimino y el label de bache paso a "Total baches promedio por usuario" (ver entrada "Badges de desvio por usuario" del mismo dia).
 
 **Reglas de negocio**:
 - **El encabezado "Promedio del día" es SIEMPRE global** (todos los usuarios

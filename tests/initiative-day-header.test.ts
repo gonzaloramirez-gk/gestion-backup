@@ -84,7 +84,7 @@ describe("initiative-day-header — los 4 números del día en vista", () => {
     assert.match(markup, /Total tareas/)
     assert.match(markup, /Tareas por usuario/)
     assert.match(markup, /Tiempo por tarea/)
-    assert.match(markup, /Bache por usuario/)
+    assert.match(markup, /Total baches promedio por usuario/)
     // Tiempo de tarea con floor de trabajo, bache con round canónico.
     assert.ok(markup.includes(formatDuration(144)), "tiempo promedio con formatDuration")
     assert.ok(markup.includes(formatBacheMinutes(450)), "bache promedio con formatBacheMinutes")
@@ -155,17 +155,16 @@ describe("initiative-day-header — los 4 números del día en vista", () => {
     assert.notEqual(header.avgTareaSeconds, scopedOnly.avgTareaSeconds, "el global no es el scoped")
   })
 
-  it("el label deja claro el alcance global (todas las células del día)", () => {
+  it("título solo, sin subtítulo (el alcance global ya está decidido y documentado)", () => {
     const header = computeInitiativeDayHeader([
       { tareas: 2, promedio: 60, baches: 0 },
       { tareas: 2, promedio: 60, baches: 0 },
     ])
     const markup = renderToStaticMarkup(createElement(InitiativeDayHeader, { header }))
     assert.match(markup, /Promedio del día/)
-    assert.match(
-      markup,
-      /todos los usuarios que trabajaron ese día en esta iniciativa/,
-      "el encabezado declara su alcance global",
+    assert.ok(
+      !markup.includes("todos los usuarios que trabajaron ese día en esta iniciativa"),
+      "el encabezado ya no explica su alcance en la UI",
     )
     assert.match(markup, /2 usuarios/)
   })

@@ -9,10 +9,10 @@
  * Presentacional puro sobre el header ya calculado por el server
  * (`computeInitiativeDayHeader`, 0 agregación histórica): Total tareas del
  * día, tareas promedio por usuario, tiempo promedio por tarea (floor de
- * trabajo, `formatDuration`) y bache promedio por usuario (canónico,
- * `formatBacheMinutes`). Alcance SIEMPRE global: todos los usuarios de todas
- * las células que trabajaron ese día en la iniciativa (el server lo garantiza:
- * plataforma pliega sin filtro de célula, planilla con fetch global acotado).
+ * trabajo, `formatDuration`) y total de baches promedio por usuario
+ * (canónico, `formatBacheMinutes`). Título solo "Promedio del día" + conteo
+ * "N usuarios" (decisión 2026-09-24: sin subtítulo — el alcance global ya
+ * está decidido y documentado, no se explica en la UI).
  * Tokens + dark mode (bg-card/foreground, como
  * `BachesInitiativeMetrics`). Día vacío → ceros, sin romper.
  */
@@ -44,18 +44,18 @@ export function InitiativeDayHeader({ header }: { header: InitiativeDayHeaderDat
   return (
     <section aria-label="Promedio del día">
       <AppleCard>
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
           <p className="text-sm font-semibold text-foreground">
-            Promedio del día — todos los usuarios que trabajaron ese día en esta iniciativa
+            Promedio del día
             <span className="ml-2 font-normal text-muted-foreground">
               {header.usuarios === 1 ? "1 usuario" : `${header.usuarios} usuarios`}
             </span>
           </p>
-          <div className="grid w-full min-w-0 grid-cols-2 gap-x-4 gap-y-1 sm:w-auto sm:grid-cols-4">
+          <div className="grid w-full min-w-0 grid-cols-2 gap-x-6 gap-y-2 min-[420px]:grid-cols-4 sm:w-auto">
             <Metric label="Total tareas" value={total} />
             <Metric label="Tareas por usuario" value={avgTasks} />
             <Metric label="Tiempo por tarea" value={avgTaskTime} />
-            <Metric label="Bache por usuario" value={avgBache} />
+            <Metric label="Total baches promedio por usuario" value={avgBache} />
           </div>
         </div>
       </AppleCard>

@@ -46,7 +46,9 @@ import {
 import type { SupervisorDailyReport, SupervisorRangeReport } from "@/lib/services/seguimiento"
 import { formatArgTime, formatDuration, formatLongDate, memberFlags, truncateLabel } from "./format"
 import { InitiativeDayHeader } from "./initiative-day-header"
-import { computeInitiativeDayHeader, type InitiativeDayHeader as InitiativeDayHeaderData } from "@/lib/domain/initiative-day-header"
+import { DeviationBadges } from "./deviation-badges"
+import { classifyDeviation } from "@/lib/domain/initiative-day-deviation"
+import { computeInitiativeDayHeader, formatAvgTasksPerUser, type InitiativeDayHeader as InitiativeDayHeaderData } from "@/lib/domain/initiative-day-header"
 import { MemberDayDialog } from "./member-dialog"
 import { MemberTimeline } from "./member-timeline"
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
@@ -799,6 +801,13 @@ export function SeguimientoReport({
                   {report.ranked.map((row) => {
                     const flags = memberFlags(row.stats)
                     const needsAttention = flags.length > 0
+                    // Desvío vs promedio del día (MISMO `header` del
+                    // encabezado: global cuando el server lo pasa vía
+                    // `dayHeader`, scoped como fallback — 0 queries nuevas).
+                    // Solo visual (sin gates de `readOnly`: supervisor y PM
+                    // ven lo mismo). Shipping oculta la columna Prom.: también
+                    // oculta su badge.
+                    const deviation = classifyDeviation(row.stats, header)
                     return (
                       <tr key={row.key}>
                         <td className="py-2.5 pr-3">
@@ -809,6 +818,14 @@ export function SeguimientoReport({
                           >
                             {row.stats.displayName}
                           </button>
+                          <DeviationBadges
+                            flags={shippingMode ? { ...deviation, taskTime: null } : deviation}
+                            details={{
+                              tasks: `${row.stats.tareas} tareas vs ${formatAvgTasksPerUser(header.avgTareasPorUsuario)} promedio`,
+                              taskTime: `${formatDuration(row.stats.promedio)} por tarea vs ${formatDuration(header.avgTareaSeconds)} promedio`,
+                              bache: `${formatBacheMinutes(row.stats.baches)} de bache vs ${formatBacheMinutes(header.avgBacheSeconds)} promedio`,
+                            }}
+                          />
                         </td>
                         <td className="py-2.5 pr-3 text-right tabular-nums">{row.stats.tareas}</td>
                         {shippingMode ? null : (

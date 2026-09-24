@@ -197,6 +197,16 @@ export type MemberDayStats = {
   partialCount?: number
   /** Ventanas de bache pendientes (residuo ≥ piso). */
   netCount?: number
+  /**
+   * Conteos de macheo de entregas por resultado (planilla, rework-baches
+   * 2026-09-24): `hard_match` / `soft_match` / `not_found` del día. Solo la
+   * rama de planilla los setea (vienen de `task_daily_stats`, ya cargados en
+   * `getTaskSheetView` — 0 queries nuevas); plataforma los deja ausentes (sus
+   * entregas no se clasifican por resultado) y la UI los oculta.
+   */
+  hardMatch?: number
+  softMatch?: number
+  notFound?: number
 }
 
 /**

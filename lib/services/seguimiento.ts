@@ -875,6 +875,13 @@ function combineDayStats(days: MemberDayStats[]): MemberDayStats {
     combined.partialCount = days.reduce((acc, d) => acc + (d.partialCount ?? 0), 0)
     combined.netCount = days.reduce((acc, d) => acc + (d.netCount ?? 0), 0)
   }
+  // Conteos de macheo (planilla): se suman solo si algún día los trae; si no,
+  // la clave queda ausente y el consumidor legacy ve el mismo objeto que antes.
+  if (days.some((d) => d.hardMatch !== undefined || d.softMatch !== undefined || d.notFound !== undefined)) {
+    combined.hardMatch = days.reduce((acc, d) => acc + (d.hardMatch ?? 0), 0)
+    combined.softMatch = days.reduce((acc, d) => acc + (d.softMatch ?? 0), 0)
+    combined.notFound = days.reduce((acc, d) => acc + (d.notFound ?? 0), 0)
+  }
   return combined
 }
 

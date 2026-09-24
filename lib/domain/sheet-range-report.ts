@@ -67,6 +67,13 @@ export type SheetReportSource = {
   windowJustified: ReadonlyMap<string, number>
   /** Stacked justified minutes by `memberId|taskId|date|period` (excess). */
   excessJustified: ReadonlyMap<string, number>
+  /**
+   * Conteos de macheo por (miembro, fecha) desde `task_daily_stats`
+   * (hard_match / soft_match / not_found). El server los deriva de la matriz
+   * `stats` YA cargada de `getTaskSheetView` (0 queries nuevas); ausente =
+   * sin datos de macheo (la UI oculta la línea).
+   */
+  matchByMemberDate?: ReadonlyMap<string, ReadonlyMap<string, { hardMatch: number; softMatch: number; notFound: number }>>
   /** Holidays by date (YYYY-MM-DD → name). */
   holidays: ReadonlyMap<string, string>
   desde: string
@@ -102,6 +109,13 @@ function combineSheetDayStats(days: MemberDayStats[]): MemberDayStats {
     combined.justifiedCount = days.reduce((acc, d) => acc + (d.justifiedCount ?? 0), 0)
     combined.partialCount = days.reduce((acc, d) => acc + (d.partialCount ?? 0), 0)
     combined.netCount = days.reduce((acc, d) => acc + (d.netCount ?? 0), 0)
+  }
+  // Conteos de macheo (planilla): se suman solo si algún día los trae; si no,
+  // la clave queda ausente (mismo objeto que antes para plataforma/legacy).
+  if (days.some((d) => d.hardMatch !== undefined || d.softMatch !== undefined || d.notFound !== undefined)) {
+    combined.hardMatch = days.reduce((acc, d) => acc + (d.hardMatch ?? 0), 0)
+    combined.softMatch = days.reduce((acc, d) => acc + (d.softMatch ?? 0), 0)
+    combined.notFound = days.reduce((acc, d) => acc + (d.notFound ?? 0), 0)
   }
   return combined
 }
@@ -170,6 +184,7 @@ export function buildSheetRangeReport(src: SheetReportSource): SupervisorRangeRe
       })
 
       const elapsed = src.elapsedByMemberDate.get(member.memberId)?.get(date)
+      const match = src.matchByMemberDate?.get(member.memberId)?.get(date)
       const stats: SupervisorMemberReportStats = {
         tareas,
         promedio: elapsed ? elapsed.avgSeconds : null,
@@ -185,6 +200,11 @@ export function buildSheetRangeReport(src: SheetReportSource): SupervisorRangeRe
         justifiedCount: totals.justifiedCount,
         partialCount: totals.partialCount,
         netCount: totals.netCount,
+        // Conteos de macheo (planilla, 0 queries: viajan en `matchByMemberDate`);
+        // ausentes = sin datos (plataforma/legacy: la UI oculta la línea).
+        ...(match
+          ? { hardMatch: match.hardMatch, softMatch: match.softMatch, notFound: match.notFound }
+          : null),
       }
       timelines[member.memberId] = timeline
       entries.push({ key: member.memberId, stats })
@@ -203,6 +223,9 @@ export function buildSheetRangeReport(src: SheetReportSource): SupervisorRangeRe
         justifiedCount: stats.justifiedCount,
         partialCount: stats.partialCount,
         netCount: stats.netCount,
+        ...(stats.hardMatch !== undefined || stats.softMatch !== undefined || stats.notFound !== undefined
+          ? { hardMatch: stats.hardMatch, softMatch: stats.softMatch, notFound: stats.notFound }
+          : null),
       })
       canonicalByMember.set(member.memberId, canonical)
     }

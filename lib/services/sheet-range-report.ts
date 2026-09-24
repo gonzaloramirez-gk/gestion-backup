@@ -98,6 +98,27 @@ export async function getSheetRangeReport(args: {
     if (!current || row.timestampEnd > current) byDate.set(row.date, row.timestampEnd)
   }
 
+  // Conteos de macheo por (miembro, fecha) desde la matriz `stats` YA cargada
+  // de `getTaskSheetView` (0 queries nuevas): hard_match / soft_match /
+  // not_found del día. Solo se setean cuando hay algún conteo > 0 para no
+  // inflar el payload de miembros sin resultados de macheo.
+  const matchByMemberDate = new Map<string, Map<string, { hardMatch: number; softMatch: number; notFound: number }>>()
+  for (const [memberId, byDate] of detail.stats) {
+    if (!visibleIds.has(memberId)) continue
+    for (const [date, day] of byDate) {
+      const hardMatch = day.hard_match ?? 0
+      const softMatch = day.soft_match ?? 0
+      const notFound = day.not_found ?? 0
+      if (hardMatch <= 0 && softMatch <= 0 && notFound <= 0) continue
+      let byDateOut = matchByMemberDate.get(memberId)
+      if (!byDateOut) {
+        byDateOut = new Map()
+        matchByMemberDate.set(memberId, byDateOut)
+      }
+      byDateOut.set(date, { hardMatch, softMatch, notFound })
+    }
+  }
+
   const source: SheetReportSource = {
     taskId: detail.task.id,
     taskTitle: detail.task.title,
@@ -110,6 +131,7 @@ export async function getSheetRangeReport(args: {
     excessByMemberDate: detail.excessBuckets ?? new Map(),
     windowJustified,
     excessJustified,
+    matchByMemberDate,
     holidays: new Map(holidays.map((h) => [h.date, h.name])),
     desde,
     hasta,

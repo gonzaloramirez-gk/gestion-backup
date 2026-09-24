@@ -5,6 +5,38 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Badges de desvío en el timeline + "Focos de hoy" ampliado (2026-09-24)
+
+**Qué resuelve** (pedido de usuario sobre el change anterior): (1) los badges
+de desvío estaban en "Focos de hoy" y van en las filas del timeline ("Día en
+línea", junto a cada persona); (2) "Focos de hoy" quedó chico — filas sin
+aire, valores poco legibles.
+
+**Qué se implementó** (paridad planilla ↔ plataforma, supervisor ↔ PM por
+construcción — MISMO `SeguimientoReport` en todos los casos, 0 queries
+nuevas):
+1. **Badges al timeline** (`seguimiento-view.tsx` `timelineList`): el render
+   de `DeviationBadges` se movió de la tabla Focos a la fila del timeline
+   (bajo el nombre, dentro del botón — el click en la fila y el avatar siguen
+   funcionando). La clasificación NO se tocó (`classifyDeviation` y umbrales
+   intactos, mismo `header` del encabezado: global vía `dayHeader`, scoped
+   como fallback). Shipping sigue ocultando el badge de ritmo junto con su
+   columna. Solo visual, sin gates de `readOnly` (PM ve lo mismo).
+2. **Focos ampliado** (misma card y MISMO `ScrollArea` acotado — el scroll
+   visible no se toca): tabla `text-[15px]`, filas `py-3.5`, valores
+   `font-medium`, título `text-[15px]`, card `lg:h-[600px]`. Tokens + dark
+   mode intactos (sin paleta nueva).
+
+**Reglas de negocio** (sin cambios): 0 queries nuevas; el promedio de
+referencia es el del encabezado (prohibido un segundo motor); los badges son
+solo visuales (prohibido gatearlos por `readOnly` o rol).
+
+**Verificación**: `tsc` limpio; `eslint` 0 en tocados; suites
+(`initiative-day-deviation` bordes + badges + paridad, sin cambios) + sweep
+(ver reporte del change para deltas).
+
+---
+
 ## Badges de desvío por usuario + header "Promedio del día" sin subtítulo (2026-09-24)
 
 **Qué resuelve** (pedido de usuario): (1) el encabezado "Promedio del día"
@@ -30,6 +62,9 @@ cambio de permisos):
    bache), nada cuando va bien. Leve = outline ámbar, grave = `destructive`
    (tokens existentes, sin paleta nueva). Shipping oculta el badge de ritmo
    junto con su columna.
+   Nota 2026-09-24 (mismo día, ver entrada superior): los badges se movieron
+   de "Focos de hoy" a las filas de "Día en línea" (lógica y umbrales
+   intactos).
 
 **Umbrales** (propuesta inicial, pendiente de validación por el usuario):
 - Tareas por debajo del promedio: ratio < 0.90 leve ("Pocas tareas"),

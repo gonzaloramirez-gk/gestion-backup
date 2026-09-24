@@ -570,12 +570,25 @@ export function SeguimientoReport({
   // (BachePersonDialog con member). El exceso vive DENTRO de cada usuario,
   // debajo de su timeline (por período, con cortitos auditables) — misma
   // fuente y clasificación que el donut (timelines ya cargadas, 0 queries).
+  // Los badges de desvío vs promedio del día también viven en la fila del
+  // timeline (junto al nombre, dentro del botón — el click y el avatar
+  // intactos): derivan del MISMO `header` del encabezado con
+  // `classifyDeviation`, solo visual, sin gates (supervisor y PM ven lo
+  // mismo). Shipping oculta el badge de ritmo junto con su columna.
   // La sección agregada por día/iniciativa se eliminó (duplicaba): el control
   // es por usuario, y el justificar/anular vive en su diálogo.
   const timelineList = (
     <div className="space-y-3">
       {report.ranked.map((member, index) => {
         const timeline = report.timelines[member.key] ?? null
+        // `row` = la fila del ranking (mismo nombre que en la tabla Focos):
+        // la clasificación usa la firma canónica
+        // `classifyDeviation(row.stats, header)`.
+        const row = member
+        // Desvío vs promedio del día (MISMO `header` del encabezado: global
+        // cuando el server lo pasa vía `dayHeader`, scoped como fallback —
+        // 0 queries nuevas).
+        const deviation = classifyDeviation(row.stats, header)
         // Conteos de macheo de entregas (planilla): hard_match / soft_match /
         // not_found del día, ya agregados en el reporte (0 queries). Plataforma
         // no los trae (ausentes) y la línea se oculta.
@@ -610,6 +623,17 @@ export function SeguimientoReport({
                 {member.stats.notFound ?? 0}
               </p>
             ) : null}
+            {/* Badges de desvío vs promedio del día (dentro de la fila
+                clickeable: el click y el avatar siguen funcionando; null →
+                nada, sin hueco extra por `mt-1` propio). */}
+            <DeviationBadges
+              flags={shippingMode ? { ...deviation, taskTime: null } : deviation}
+              details={{
+                tasks: `${row.stats.tareas} tareas vs ${formatAvgTasksPerUser(header.avgTareasPorUsuario)} promedio`,
+                taskTime: `${formatDuration(row.stats.promedio)} por tarea vs ${formatDuration(header.avgTareaSeconds)} promedio`,
+                bache: `${formatBacheMinutes(row.stats.baches)} de bache vs ${formatBacheMinutes(header.avgBacheSeconds)} promedio`,
+              }}
+            />
             {/* ranked solo trae miembros con >= 1 tarea → timeline garantizada
                 (buildDailyReport filtra los ceros; el timeline es null solo sin
                 entregas). */}
@@ -755,12 +779,17 @@ export function SeguimientoReport({
             </AppleCard>
 
             {/* Tabla general (peor → mejor, el orden del reporte) — zona roja
-                al lado de la capa visual, patrón pm-dashboard */}
-            <AppleCard className="flex flex-col overflow-hidden lg:h-[528px]">
-              <div className="flex items-center gap-2.5">
+                al lado de la capa visual, patrón pm-dashboard. Presentación
+                amplia (decisión 2026-09-24: la tabla quedó chica — filas con
+                más aire y valores más legibles, tokens + dark mode intactos).
+                El scroll visible sigue en el MISMO `ScrollArea` acotado por la
+                altura fija de la card (no se toca). Los badges de desvío ya
+                no viven acá: están en las filas de "Día en línea". */}
+            <AppleCard className="flex flex-col overflow-hidden lg:h-[600px]">
+              <div className="flex items-center gap-3">
                 <span
                   className={cn(
-                    "flex size-8 shrink-0 items-center justify-center rounded-lg",
+                    "flex size-9 shrink-0 items-center justify-center rounded-lg",
                     zerosCount > 0
                       ? "bg-destructive/10 text-destructive"
                       : "bg-amber-500/10 text-amber-600 dark:text-amber-400",
@@ -769,7 +798,7 @@ export function SeguimientoReport({
                   <AlertTriangleIcon className="size-4" aria-hidden />
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-foreground">Focos de hoy</p>
+                  <p className="text-[15px] font-semibold text-foreground">Focos de hoy</p>
                   <p className="text-xs leading-snug text-muted-foreground">
                     Ordenada por atención necesaria — tocá un nombre para ver sus tareas.
                   </p>
@@ -783,7 +812,7 @@ export function SeguimientoReport({
               </div>
               <ScrollArea className="min-h-0 max-h-full flex-1 [&>[data-slot=scroll-area-viewport]]:pb-1">
                 <div className="overflow-x-auto pr-4">
-                  <table className="w-full text-sm">
+                  <table className="w-full text-[15px] leading-relaxed">
                 <thead>
                   <tr className="text-left text-xs text-muted-foreground">
                     <th className="py-2 pr-3 font-medium">Miembro</th>
@@ -801,16 +830,9 @@ export function SeguimientoReport({
                   {report.ranked.map((row) => {
                     const flags = memberFlags(row.stats)
                     const needsAttention = flags.length > 0
-                    // Desvío vs promedio del día (MISMO `header` del
-                    // encabezado: global cuando el server lo pasa vía
-                    // `dayHeader`, scoped como fallback — 0 queries nuevas).
-                    // Solo visual (sin gates de `readOnly`: supervisor y PM
-                    // ven lo mismo). Shipping oculta la columna Prom.: también
-                    // oculta su badge.
-                    const deviation = classifyDeviation(row.stats, header)
                     return (
                       <tr key={row.key}>
-                        <td className="py-2.5 pr-3">
+                        <td className="py-3.5 pr-3">
                           <button
                             type="button"
                             onClick={() => (disableDrilldown ? setSheetDrillKey(row.key) : setDrilldownKey(row.key))}
@@ -818,21 +840,13 @@ export function SeguimientoReport({
                           >
                             {row.stats.displayName}
                           </button>
-                          <DeviationBadges
-                            flags={shippingMode ? { ...deviation, taskTime: null } : deviation}
-                            details={{
-                              tasks: `${row.stats.tareas} tareas vs ${formatAvgTasksPerUser(header.avgTareasPorUsuario)} promedio`,
-                              taskTime: `${formatDuration(row.stats.promedio)} por tarea vs ${formatDuration(header.avgTareaSeconds)} promedio`,
-                              bache: `${formatBacheMinutes(row.stats.baches)} de bache vs ${formatBacheMinutes(header.avgBacheSeconds)} promedio`,
-                            }}
-                          />
                         </td>
-                        <td className="py-2.5 pr-3 text-right tabular-nums">{row.stats.tareas}</td>
+                        <td className="py-3.5 pr-3 text-right font-medium tabular-nums text-foreground">{row.stats.tareas}</td>
                         {shippingMode ? null : (
                           <td
                             className={cn(
-                              "py-2.5 pr-3 text-right tabular-nums",
-                              needsAttention ? "font-semibold text-destructive" : "text-foreground",
+                              "py-3.5 pr-3 text-right tabular-nums",
+                              needsAttention ? "font-semibold text-destructive" : "font-medium text-foreground",
                             )}
                           >
                             {formatDuration(row.stats.promedio)}
@@ -840,16 +854,16 @@ export function SeguimientoReport({
                         )}
                         <td
                           className={cn(
-                            "hidden py-2.5 pr-3 text-right tabular-nums md:table-cell",
-                            needsAttention ? "font-semibold text-destructive" : "text-foreground",
+                            "hidden py-3.5 pr-3 text-right tabular-nums md:table-cell",
+                            needsAttention ? "font-semibold text-destructive" : "font-medium text-foreground",
                           )}
                         >
                           {formatBacheMinutes(row.stats.baches)}
                         </td>
-                        <td className="hidden py-2.5 pr-3 text-right tabular-nums md:table-cell text-foreground">
+                        <td className="hidden py-3.5 pr-3 text-right font-medium tabular-nums md:table-cell text-foreground">
                           {formatBacheMinutes(row.stats.dayTotalSeconds ?? row.stats.baches)}
                         </td>
-                        <td className="hidden py-2.5 pr-3 text-right tabular-nums sm:table-cell">
+                        <td className="hidden py-3.5 pr-3 text-right font-medium tabular-nums text-muted-foreground sm:table-cell">
                           {formatArgTime(row.stats.ultima)}
                         </td>
                       </tr>

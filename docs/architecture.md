@@ -25,7 +25,7 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 - **Períodos de exceso 09:15–13:00 / 14:00–17:00 ART, tope 1 h por (persona, tarea, período, día)**, sin arrastre al otro período ni al día siguiente. El tramo de pausa (almuerzo 12:55–14:05 + breaks fijos 11:00–11:15 / 16:00–16:15) no suma.
 - **El exceso se justifica por período** (anclaje propio 083, clamp al tope del bucket); anular es fila nueva y el pendiente nunca es negativo. Planilla y plataforma comparten el motor.
 - **Paridad planilla↔plataforma**: la tolerancia de plataforma es una CONSTANTE (120 s) hasta que exista config por iniciativa (una migración 085 + superficie de edición si el producto la quiere); con tolerancias iguales el exceso es idéntico.
-- **Forward-only**: sin backfill histórico. El overview calcula el exceso en vivo (una fecha vieja lo muestra aunque su bucket no exista) y el writer reescribe solo las fechas que re-sincroniza.
+- **Forward-only**: sin backfill histórico. El overview calcula el exceso **EN VIVO** desde las filas fuente (`task_sheet_rows` / `initiative_deliveries`) y **NO lee los buckets persistidos (082)** — una fecha vieja lo muestra aunque su bucket no exista. Forward-only aplica a los artefactos PERSISTIDOS (082, payload derivado, stats diarias): el writer reescribe solo las fechas que re-sincroniza y no se backfillea nada.
 - **El exceso NO notifica**: las notificaciones (`detectSheetGaps`, umbral fijo 15 min sobre filas) siguen crudas a propósito.
 - **Rollback**: revertir el código deja las columnas/tablas 081–084 sin uso (descartables, sin migración inversa); el bache ≥10 min y el resto de las reglas quedan intactos.
 

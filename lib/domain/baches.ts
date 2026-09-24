@@ -562,6 +562,22 @@ export function classifyPieceSeconds(
   return pieceSeconds > maxToleranceSeconds ? "excess" : "ignored"
 }
 
+/**
+ * Aporte de UNA pieza neta al exceso de su período (segundos, fuente ÚNICA
+ * para los totales de bucket y para las filas auditables del desplegable):
+ * `pieza − tolerancia` cuando la pieza clasifica como exceso, 0 en otro caso.
+ * Las filas del audit muestran este aporte (no la duración cruda), así la suma
+ * de los aportes cierra exactamente con el total del período.
+ */
+export function excessContributionSeconds(
+  pieceSeconds: number,
+  maxToleranceSeconds: number,
+): number {
+  if (classifyPieceSeconds(pieceSeconds, maxToleranceSeconds) !== "excess") return 0
+  const tolerance = Number.isFinite(maxToleranceSeconds) ? Math.max(0, maxToleranceSeconds) : 0
+  return Math.max(0, pieceSeconds - tolerance)
+}
+
 // ---------------------------------------------------------------------------
 // Counted pauses (rework-baches 2026-09-24, user request: parity + pause model)
 // ---------------------------------------------------------------------------
@@ -684,8 +700,7 @@ export function accumulateExcessByPeriod(
         const endSec = Math.min(range.endSec, period.endSec)
         const pieceSeconds = endSec - startSec
         if (pieceSeconds <= 0) continue
-        if (classifyPieceSeconds(pieceSeconds, tolerance) !== "excess") continue
-        totals[period.period] += pieceSeconds - tolerance
+        totals[period.period] += excessContributionSeconds(pieceSeconds, tolerance)
       }
     }
   }

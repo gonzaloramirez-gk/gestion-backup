@@ -6,6 +6,9 @@
  * - Diálogo de miembro: `ExcessJustifyList` vive junto a su timeline (antes
  *   de la lista ≥10′) con el desplegable de cortitos por bucket
  *   (`auditByBucket` desde la timeline cargada, 0 queries).
+ * - Cada fila del desplegable muestra su APORTE al total del período (cruda −
+ *   tolerancia = exceso, vía `excessContributionSeconds`, fuente única con el
+ *   bucket): la suma de los aportes cierra exactamente con el total.
  * - Justificar/anular desde ahí sigue con el flujo 083 + clamp O2; PM
  *   read-only (sin botones, con audit visible).
  *
@@ -24,7 +27,9 @@ import {
   excessBucketFormKey,
   groupTimelineGapsByExcessBucket,
 } from "@/components/feature/baches/excess-by-period"
+import { excessAuditGroups } from "@/components/feature/seguimiento/seguimiento-view"
 import type { BacheExcessWindow } from "@/lib/actions/pm-dashboard"
+import type { DayTimeline } from "@/lib/domain/seguimiento"
 
 function readSource(relativePath: string): string {
   return readFileSync(join(process.cwd(), relativePath), "utf8")
@@ -202,5 +207,102 @@ describe("exceso dentro del timeline del usuario (fuente, sin queries nuevas)", 
     assert.match(shared, /export function ExcessJustifyList/)
     assert.match(shared, /anchorKind: "excess"/, "un solo flujo de justificar/anular")
     assert.match(shared, /Ver cortitos/, "desplegable por período con los cortitos")
+  })
+})
+
+/** Timeline mínima para el helper puro (solo lee `gaps`). */
+function fakeTimeline(
+  gaps: Array<{
+    fromIso: string
+    toIso: string
+    seconds: number
+    coveredBySwitch?: boolean
+    coveredByInitiative?: string[]
+    justified?: boolean
+  }>,
+): DayTimeline {
+  return { gaps, intervals: [], totals: { workSeconds: 0, gapSeconds: 0 } } as unknown as DayTimeline
+}
+
+describe("audit del usuario: los aportes suman el total del período (caso reportado)", () => {
+  // Caso del usuario (ART = UTC−3): mañana 4 gaps de 8/7/5/7 min con
+  // tolerancia 3 min; tarde 1 gap de 6 min. El desplegable mostraba la
+  // duración cruda por fila (27 min) contra un total de exceso de ~14 min:
+  // ahora cada fila muestra su APORTE (cruda − tolerancia) y la suma de los
+  // aportes cierra exactamente con el total del período.
+  const TOL = 180
+  const USER_MORNING = [
+    { fromIso: "2026-09-24T13:21:00.000Z", toIso: "2026-09-24T13:28:00.000Z", seconds: 480 },
+    { fromIso: "2026-09-24T14:15:00.000Z", toIso: "2026-09-24T14:21:00.000Z", seconds: 420 },
+    { fromIso: "2026-09-24T14:25:00.000Z", toIso: "2026-09-24T14:30:00.000Z", seconds: 300 },
+    { fromIso: "2026-09-24T15:04:00.000Z", toIso: "2026-09-24T15:10:00.000Z", seconds: 420 },
+  ]
+  const USER_AFTERNOON = {
+    fromIso: "2026-09-24T19:15:00.000Z",
+    toIso: "2026-09-24T19:20:00.000Z",
+    seconds: 360,
+  }
+
+  it("cada fila lleva su aporte y la suma da el total del bucket (segundos exactos)", () => {
+    const byBucket = groupTimelineGapsByExcessBucket([...USER_MORNING, USER_AFTERNOON], DAY, TOL)
+    const morning = byBucket.get(excessBucketFormKey(DAY, "morning"))!
+    assert.deepEqual(
+      morning.map((gap) => gap.excessSeconds),
+      [300, 240, 120, 240],
+      "aportes 5/4/2/4 min, no las crudas 8/7/5/7",
+    )
+    assert.equal(
+      morning.reduce((sum, gap) => sum + gap.excessSeconds, 0),
+      900,
+      "Σ aportes = total del período (15 min)",
+    )
+    const afternoon = byBucket.get(excessBucketFormKey(DAY, "afternoon"))!
+    assert.deepEqual(
+      afternoon.map((gap) => gap.excessSeconds),
+      [180],
+      "gap de 6 min aporta 3 min",
+    )
+  })
+
+  it("el render muestra la cuenta por fila (cruda − tolerancia = aporte)", () => {
+    const audit = groupTimelineGapsByExcessBucket([...USER_MORNING, USER_AFTERNOON], DAY, TOL)
+    const html = renderToStaticMarkup(
+      createElement(ExcessJustifyList, {
+        excess: [
+          bucket({ seconds: 900, pendingMinutes: 15 }),
+          bucket({ period: "afternoon", seconds: 180, pendingMinutes: 3 }),
+        ],
+        anchor: { taskId: "supabase:sch-a", memberId: "", personId: "ana" },
+        onChanged: () => {},
+        showDate: false,
+        auditByBucket: audit,
+      }),
+    )
+    assert.match(html, /8 min − 3 min tol\. = 5 min/, "gap 1: cuenta visible")
+    assert.match(html, /7 min − 3 min tol\. = 4 min/, "gap 2: cuenta visible")
+    assert.match(html, /5 min − 3 min tol\. = 2 min/, "gap 3: cuenta visible")
+    assert.match(html, /6 min − 3 min tol\. = 3 min/, "gap único de la tarde")
+    assert.doesNotMatch(html, />8 min</, "la cruda ya no se muestra sola como total de la fila")
+  })
+
+  it("excessAuditGroups: el total del período es la suma exacta de los aportes", () => {
+    const groups = excessAuditGroups(
+      { m1: fakeTimeline([...USER_MORNING, USER_AFTERNOON]) },
+      [{ key: "m1", stats: { displayName: "Ana" } }],
+      TOL,
+    )
+    assert.deepEqual(
+      groups.map((group) => group.period),
+      ["morning", "afternoon"],
+    )
+    for (const group of groups) {
+      assert.equal(
+        group.excessSeconds,
+        group.gaps.reduce((sum, gap) => sum + gap.excessSeconds, 0),
+        `total de ${group.period} = Σ aportes de sus filas`,
+      )
+    }
+    assert.equal(groups[0]!.excessSeconds, 900)
+    assert.equal(groups[1]!.excessSeconds, 180)
   })
 })

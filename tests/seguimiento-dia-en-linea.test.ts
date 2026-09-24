@@ -285,7 +285,7 @@ describe("Día en línea — exceso por período auditable (desplegable por per�
   it("la card pinta el desplegable por período con los gaps (misma fuente que el donut)", () => {
     const view = readSource(VIEW)
     assert.match(view, /excessAuditGroups/, "el helper agrupa desde las timelines ya cargadas")
-    assert.match(view, /classifyPieceSeconds\(gap\.seconds, pauseToleranceSeconds\)/, "misma clasificación que el donut")
+    assert.match(view, /excessContributionSeconds\(gap\.seconds, toleranceSeconds\)/, "mismo aporte que el bucket (fuente única)")
     assert.match(view, /EXCESS_PERIOD_LABEL/, "labels canónicos mañana/tarde")
     assert.match(view, /Exceso por período/, "sección auditable en la card")
     assert.match(view, /<details/, "cada período se expande (nativo, server-friendly)")

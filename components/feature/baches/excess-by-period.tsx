@@ -11,7 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { formatArgTime, groupBachesByDay } from "@/components/feature/seguimiento/format";
 import {
   bacheMinutes,
-  classifyPieceSeconds,
+  excessContributionSeconds,
   EXCESS_PERIOD_LABEL,
   excessPeriodOfSecondsOfDay,
   formatBacheMinutes,
@@ -157,8 +157,11 @@ export type ExcessJustifyAnchor = {
 /**
  * Un cortito que aporta al exceso de UN bucket (usuario/día/período), para
  * auditar. Fuente: los gaps YA cargados de la timeline del usuario/día (misma
- * clasificación que el donut y que `excessAuditGroups`: `classifyPieceSeconds
- * === "excess"`, cubiertos excluidos, período canónico por inicio ART). 0
+ * clasificación que el donut y que `excessAuditGroups`:
+ * `excessContributionSeconds(seconds, tolerance) > 0`, cubiertos excluidos,
+ * período canónico por inicio ART). `seconds` es la duración cruda del gap;
+ * `excessSeconds` su APORTE al total del período: la fila muestra el aporte,
+ * no la cruda, así la suma de las filas cierra con el total del bucket. 0
  * queries nuevas, 0 matemática nueva — solo el recorte por bucket.
  */
 export type ExcessBucketAuditGap = {
@@ -166,6 +169,8 @@ export type ExcessBucketAuditGap = {
   fromIso: string;
   toIso: string;
   seconds: number;
+  /** Aporte del gap al total del período (seconds − tolerancia, en segundos). */
+  excessSeconds: number;
   justified: boolean;
 };
 
@@ -192,7 +197,8 @@ export function groupTimelineGapsByExcessBucket(
   const byKey = new Map<string, ExcessBucketAuditGap[]>();
   for (const gap of gaps) {
     if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0 || gap.coveredBySwitch === true) continue;
-    if (classifyPieceSeconds(gap.seconds, toleranceSeconds) !== "excess") continue;
+    const contribution = excessContributionSeconds(gap.seconds, toleranceSeconds);
+    if (contribution <= 0) continue;
     const startMs = new Date(gap.fromIso).getTime();
     if (!Number.isFinite(startMs)) continue;
     const period = excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs));
@@ -204,6 +210,7 @@ export function groupTimelineGapsByExcessBucket(
       fromIso: gap.fromIso,
       toIso: gap.toIso,
       seconds: gap.seconds,
+      excessSeconds: contribution,
       justified: gap.justified === true,
     });
     byKey.set(key, list);
@@ -363,13 +370,15 @@ function ExcessBucketRow({
               <li
                 key={gap.key}
                 className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
+                title={`${formatBacheMinutes(gap.seconds)} − ${formatBacheMinutes(gap.seconds - gap.excessSeconds)} tolerancia = ${formatBacheMinutes(gap.excessSeconds)} de exceso`}
               >
                 <span className="min-w-0 truncate">
                   {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)}
                   {gap.justified ? " · justificado" : ""}
                 </span>
                 <span className="shrink-0 font-medium text-foreground">
-                  {formatBacheMinutes(gap.seconds)}
+                  {formatBacheMinutes(gap.seconds)} − {formatBacheMinutes(gap.seconds - gap.excessSeconds)} tol. ={" "}
+                  {formatBacheMinutes(gap.excessSeconds)}
                 </span>
               </li>
             ))}

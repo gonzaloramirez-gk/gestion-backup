@@ -37,6 +37,7 @@ import {
   SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
   bacheMinutes,
   classifyPieceSeconds,
+  excessContributionSeconds,
   excessPeriodOfSecondsOfDay,
   formatBacheMinutes,
   EXCESS_PERIOD_LABEL,
@@ -384,7 +385,10 @@ export function SeguimientoFilters({
 /**
  * Un gap individual que aporta exceso (> tolerancia, < 10 min), para auditar.
  * Fuente: las timelines YA cargadas del reporte (misma fuente que el donut de
- * baches) — 0 queries nuevas, 0 matemática nueva.
+ * baches) — 0 queries nuevas. `seconds` es la duración cruda del gap;
+ * `excessSeconds` su APORTE al total del período (`seconds − tolerancia`, vía
+ * `excessContributionSeconds`): la fila muestra el aporte, no la cruda, así la
+ * suma de las filas cierra con el total del período.
  */
 export type ExcessAuditGap = {
   key: string
@@ -392,6 +396,8 @@ export type ExcessAuditGap = {
   fromIso: string
   toIso: string
   seconds: number
+  /** Aporte del gap al total del período (seconds − tolerancia, en segundos). */
+  excessSeconds: number
   justified: boolean
 }
 
@@ -406,11 +412,13 @@ export type ExcessAuditGroup = {
 /**
  * Agrupa los gaps de exceso del día por período (pura, testeable): recorre las
  * timelines YA cargadas del reporte y conserva los gaps que aportan exceso con
- * la MISMA clasificación del donut (`classifyPieceSeconds(seconds,
- * tolerance) === "excess"`, cubiertos por otra iniciativa excluidos). El
- * período sale de la definición canónica (`excessPeriodOfSecondsOfDay` sobre
- * el inicio en segundos ART); fuera de ambos períodos no aporta y se saltea.
- * Orden fijo mañana → tarde; gaps en orden cronológico.
+ * la MISMA clasificación del donut (`excessContributionSeconds(seconds,
+ * tolerance) > 0`, cubiertos por otra iniciativa excluidos). Cada gap lleva su
+ * aporte (`excessSeconds`) y el total del período es la suma exacta de los
+ * aportes — lo que la fila muestra es lo que el total suma. El período sale de
+ * la definición canónica (`excessPeriodOfSecondsOfDay` sobre el inicio en
+ * segundos ART); fuera de ambos períodos no aporta y se saltea. Orden fijo
+ * mañana → tarde; gaps en orden cronológico.
  */
 export function excessAuditGroups(
   timelines: Record<string, DayTimeline | null>,
@@ -423,7 +431,8 @@ export function excessAuditGroups(
     if (!timeline) continue
     for (const gap of timeline.gaps) {
       if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0 || gap.coveredBySwitch === true) continue
-      if (classifyPieceSeconds(gap.seconds, toleranceSeconds) !== "excess") continue
+      const contribution = excessContributionSeconds(gap.seconds, toleranceSeconds)
+      if (contribution <= 0) continue
       const startMs = new Date(gap.fromIso).getTime()
       if (!Number.isFinite(startMs)) continue
       const period = excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs))
@@ -435,6 +444,7 @@ export function excessAuditGroups(
         fromIso: gap.fromIso,
         toIso: gap.toIso,
         seconds: gap.seconds,
+        excessSeconds: contribution,
         justified: gap.justified === true,
       })
       byPeriod.set(period, list)
@@ -448,7 +458,7 @@ export function excessAuditGroups(
     gaps.sort((a, b) => (a.fromIso < b.fromIso ? -1 : a.fromIso > b.fromIso ? 1 : 0))
     groups.push({
       period,
-      excessSeconds: gaps.reduce((sum, gap) => sum + Math.max(0, gap.seconds - toleranceSeconds), 0),
+      excessSeconds: gaps.reduce((sum, gap) => sum + gap.excessSeconds, 0),
       gaps,
     })
   }
@@ -655,13 +665,15 @@ export function SeguimientoReport({
                           <li
                             key={gap.key}
                             className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
+                            title={`${formatBacheMinutes(gap.seconds)} − ${formatBacheMinutes(gap.seconds - gap.excessSeconds)} tolerancia = ${formatBacheMinutes(gap.excessSeconds)} de exceso`}
                           >
                             <span className="min-w-0 truncate">
                               {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)}
                               {gap.justified ? " · justificado" : ""}
                             </span>
                             <span className="shrink-0 font-medium text-foreground">
-                              {formatBacheMinutes(gap.seconds)}
+                              {formatBacheMinutes(gap.seconds)} − {formatBacheMinutes(gap.seconds - gap.excessSeconds)} tol. ={" "}
+                              {formatBacheMinutes(gap.excessSeconds)}
                             </span>
                           </li>
                         ))}

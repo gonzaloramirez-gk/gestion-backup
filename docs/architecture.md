@@ -5,6 +5,39 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Uniformidad de baches: /seguimiento y /members/baches sobre el MISMO motor (2026-09-24)
+
+**Qué resuelve**: `/seguimiento` (supervisor y PM) y `/members/baches` mostraban el mismo label ("Bache") calculado por motores DISTINTOS. La vista de seguimiento derivaba el bache de su propia timeline y NO excluía los huecos cubiertos por trabajo de la persona en otra iniciativa, mientras que el overview de baches ya los filtraba. Resultado: números divergentes para la misma persona/día, y ni el supervisor ni el PM podían apoyarse en la misma data. Este change extrae UNA capa de cálculo compartida y hace que `/seguimiento` la consuma.
+
+**Qué se implementó**:
+1. **Capa de cálculo compartida** (`lib/domain/bache-summary.ts`, pura, client-safe, sin BD): `summarizeInitiativeDay` (un solo `buildNetGaps` + un solo `platformDayExcessGapRanges` + acumulador de exceso), `splitByCoverage` (cobertura inyectada por callback → baches/switches), `summarizeBacheTotals` (net único: bache + exceso − justificado, clamps y conteos) y el re-export del formato canónico `bacheMinutes`/`formatBacheMinutes`. Grafo acíclico: `domain/baches.ts` + `domain/delivery-daily.ts` → `bache-summary.ts` → `services/{baches-overview,seguimiento}.ts`. Ninguna vista ni servicio reimplementa el net ni el formato (R6).
+2. **`/seguimiento` consume la capa** (`lib/services/seguimiento.ts`): `buildDailyReport` arma las stats canónicas con la MISMA ruta que el overview (cobertura `externalWork` en huecos y exceso, justificados minutes-aware); `stats.baches` = bache canónico y `stats.dayTotalSeconds` = neto. `MemberDayStats` gana los campos canónicos opcionales (`excessSeconds`, `justifiedSeconds`, `justifiedExcessSeconds`, `dayTotalSeconds`, `bacheCount`/`justifiedCount`/`partialCount`/`netCount`) y `combineDayStats` los suma (el reporte de rango los agrega de sus días). Los miembros "unlinked" siguen con `aggregateMemberDeliveries`.
+3. **Componente de exceso compartido** (`components/feature/baches/excess-by-period.tsx`): `ExcessByPeriod` + `taskDays` movidos de `baches-view.tsx` (render idéntico, sin re-export duplicado) y `ExcessJustifyList`, el bloque interactivo (slider + motivo + link, anular por id) extraído de `detail-dialogs.tsx` y consumido por AMBOS diálogos de miembro (PM y supervisor). Sin duplicar UI ni inventar un segundo mecanismo.
+4. **Diálogo de miembro** (`components/feature/seguimiento/member-dialog.tsx`): muestra el exceso por período y los "Cambios de iniciativa" desde el MISMO fetch `getBacheWindowsAction` (`result.data.excess` / `result.data.switches`), con **0 queries nuevas**; `buildSingleModalGaps` gana `preloadedSwitches` (default legacy: derivación por `externalWork`). El **supervisor justifica (slider + motivo + link) y anula** el exceso desde acá, reusando el flujo 083 (`anchorKind='excess'`, clamp O2 `min(pedido, bucket)`); el **PM queda READ-only** por el gate server-side (no se relaja autorización).
+5. **Vista** (`components/feature/seguimiento/seguimiento-view.tsx` + `member-timeline.tsx`): DOS KPIs separados (**Bache** y **Total del día**), tabla con ambas columnas y `formatBacheMinutes` en todo valor de bache/exceso (KPIs, tabla, tooltips, timeline y stacked). El donut de "Distribución de baches" sigue siendo distribución de SEVERIDAD (residual).
+6. **Promedios por iniciativa** (`app/seguimiento/page.tsx` + `app/pm/seguimiento/page.tsx`): montan el componente COMPARTIDO `BachesInitiativeMetrics` (paridad supervisor↔PM) con las métricas del ACTIVO (`supabase:<schema>` para plataforma y planilla mergeada; id de tarea para planilla pura), roster reusado (0 queries de más) y **0 agregación al vuelo**. `showEmpty` (opt-in, default false → `/members/baches` intacto): con la tabla vacía la sección queda visible y muestra "Sin datos todavía — los promedios aparecen con la primera sincronización" (requiere sync).
+
+**Qué números cambian en `/seguimiento` (esperado y aceptado — es el objetivo del change)**:
+- **El bache excluye los huecos cubiertos por trabajo de la persona en OTRA iniciativa** (antes la timeline los marcaba pero el KPI de bache no los filtraba) → baja cuando hay cobertura cross-iniciativa. Ahora coincide con `/members/baches`.
+- **Nuevo KPI "Total del día"** = bache + exceso − justificado (clamp ≥ 0). Antes `/seguimiento` no mostraba exceso ni descontaba justificados en el KPI.
+- **Formato canónico** `formatBacheMinutes` (round) reemplaza a `formatDuration` (floor) en todo valor de bache/exceso: 1490 s pasa de "24 min" a "25 min".
+- El **donut** de "Distribución de baches" queda como distribución de severidad (único lugar con micro-huecos <5 min): residual documentado.
+
+**Reglas de negocio**:
+- `/seguimiento` (supervisor y PM) y `/members/baches` leen el MISMO bache, el MISMO exceso y el MISMO total del día de la MISMA capa (`lib/domain/bache-summary.ts`). El día total = bache + exceso − justificado (clamp ≥ 0); el bache queda bache-only (DOS números, nunca uno).
+- Todo valor de bache/exceso se pinta con `formatBacheMinutes` (round); el resto de las duraciones (trabajo, promedio) siguen con `formatDuration` (floor). Sin datos → "—".
+- El exceso se justifica por PERÍODO desde el detalle (día/tarea, diálogo de miembro): el supervisor justifica/anula reusando el anclaje 083 y el clamp O2; el PM es read-only por el gate server.
+- Los promedios por iniciativa se leen de filas persistidas (`initiative_user_metrics`), nunca se agregan al vuelo; con la tabla vacía la sección se ve con "sin datos".
+- La extracción sobre `/members/baches` y `/pm/seguimiento/baches` es NEUTRA: sus números NO cambian (R7).
+- **Decisión documentada — vista "Todas"**: con `schemaId === null` el día se calcula como UNA sola iniciativa, sin cobertura externa ni justificados de exceso (no hay ancla `supabase:<schema>`): es lo correcto para una vista que ya incluye todas las iniciativas. La paridad con `/members/baches` está garantizada en la vista scopéada por schema.
+- **Rollback**: revertir los commits del change borra `bache-summary.ts` y el componente de exceso compartido, y devuelve los servicios a su matemática inline y la vista al KPI único con `formatDuration`. Sin migraciones nuevas ni rollback de DB en este change.
+
+**Pendientes conocidos**:
+- El donut de "Distribución de baches" no usa el bache canónico (es distribución de severidad): residual aceptado.
+- Costo de queries: +1 por reporte diario (`getActiveExcessForRange`) y +1 por rango (preload de exceso); el diálogo de miembro agrega 0 queries.
+
+---
+
 ## Modelo de medición: máximo tolerable + exceso por período (2026-09-24)
 
 **Qué resuelve**: pedido usuario (autoritativo) — el régimen de baches solo miraba piezas ≥10 min, así que TODA inactividad menor era invisible: diez huecos de 9 min (90 min reales de la jornada) no contaban NADA. El nuevo modelo hace visible ese tiempo como **exceso**: cada pieza por debajo de 10 min aporta lo que supera el **máximo tolerable de la tarea** a un bucket por período de jornada, topeado a 1 h. El bache ≥10 min queda intacto.

@@ -18,6 +18,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
 import { formatBacheMinutes } from "@/lib/domain/baches"
+import { formatDuration } from "@/components/feature/seguimiento/format"
 import type { BacheInitiativeMetricGroup } from "@/lib/services/baches-metrics"
 
 type Drill = {
@@ -30,9 +31,9 @@ type Drill = {
 
 function Metric({ label, value }: { label: string; value: string }) {
   return (
-    <span className="shrink-0 text-right">
+    <span className="min-w-0 text-right" title={`${label}: ${value}`}>
       <span className="block text-[10px] uppercase tracking-wide text-muted-foreground">{label}</span>
-      <span className="block text-sm font-semibold tabular-nums text-foreground">{value}</span>
+      <span className="block truncate text-sm font-semibold tabular-nums text-foreground" title={value}>{value}</span>
     </span>
   )
 }
@@ -97,28 +98,32 @@ export function BachesInitiativeMetrics({
                   <span className="min-w-0 flex-1 basis-40 truncate text-sm font-medium text-foreground">
                     {user.displayName}
                   </span>
-                  <Metric label="Tareas" value={String(user.tasksDone)} />
-                  <Metric label="Prom. tarea" value={formatBacheMinutes(user.avgTaskSeconds)} />
-                  <Metric label="Bache" value={formatBacheMinutes(user.bacheSeconds)} />
-                  <Metric label="Prom. bache" value={formatBacheMinutes(user.avgBacheSeconds)} />
+                  <div className="grid w-full min-w-0 grid-cols-2 gap-x-4 gap-y-1 sm:w-auto sm:grid-cols-4">
+                    <Metric label="Tareas" value={String(user.tasksDone)} />
+                    <Metric label="Prom. tarea" value={formatDuration(user.avgTaskSeconds)} />
+                    <Metric label="Bache" value={formatBacheMinutes(user.bacheSeconds)} />
+                    <Metric label="Prom. bache" value={formatBacheMinutes(user.avgBacheSeconds)} />
+                  </div>
                   {canOpen ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 text-xs"
-                      onClick={() =>
-                        setDrill({
-                          taskId: group.taskId,
-                          taskTitle: group.taskTitle,
-                          memberId: user.memberId,
-                          personId: user.personId,
-                          personName: user.displayName,
-                        })
-                      }
-                    >
-                      Ver baches
-                    </Button>
+                    <span className="basis-full sm:basis-auto sm:shrink-0">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-xs"
+                        onClick={() =>
+                          setDrill({
+                            taskId: group.taskId,
+                            taskTitle: group.taskTitle,
+                            memberId: user.memberId,
+                            personId: user.personId,
+                            personName: user.displayName,
+                          })
+                        }
+                      >
+                        Ver baches
+                      </Button>
+                    </span>
                   ) : null}
                 </li>
               )

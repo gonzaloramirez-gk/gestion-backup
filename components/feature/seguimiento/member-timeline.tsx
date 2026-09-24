@@ -431,7 +431,11 @@ export function MemberTimeline({
 
   const { activePct } = timeline.totals
   // Pausas = gaps visibles: los cubiertos por otra iniciativa no son pausas.
-  const pauseCount = timeline.gaps.filter((gap) => (gap.coveredByInitiative?.length ?? 0) === 0).length
+  // Micros = subset de pausas con severidad micro (≤5 min, gris "Pausa corta"):
+  // solo presentación (el threshold 0 del builder no cambia, la barra los necesita).
+  const visibleGaps = timeline.gaps.filter((gap) => (gap.coveredByInitiative?.length ?? 0) === 0)
+  const pauseCount = visibleGaps.length
+  const microCount = visibleGaps.filter((gap) => gap.severity === "micro").length
   const split = timelineGapSplit(timeline)
 
   return (
@@ -451,8 +455,8 @@ export function MemberTimeline({
           </span>
           <span className="text-xs tabular-nums text-muted-foreground">
             {split.justifiedCount > 0
-              ? `${formatBacheMinutes(split.pendingSeconds)} pendientes · ${formatBacheMinutes(split.justifiedSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"}`
-              : `${formatBacheMinutes(split.gapSeconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"}`}
+              ? `${formatBacheMinutes(split.pendingSeconds)} pendientes · ${formatBacheMinutes(split.justifiedSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${microCount} corta${microCount === 1 ? "" : "s"})`
+              : `${formatBacheMinutes(split.gapSeconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${microCount} corta${microCount === 1 ? "" : "s"})`}
             {split.coveredCount > 0 ? (
               <span className="text-muted-foreground">
                 {" "}
@@ -573,6 +577,9 @@ export function MemberTimeline({
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-muted-foreground">
             <span className="inline-flex items-center gap-1">
               <span className="size-2 rounded-full bg-green-500/60" /> Trabajo
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="size-2 rounded-full bg-muted-foreground/40" /> Pausa corta
             </span>
             <span className="inline-flex items-center gap-1">
               <span className="size-2 rounded-full bg-amber-500/70" /> Descanso

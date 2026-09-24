@@ -44,6 +44,7 @@ import {
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
 import type { SheetResult, Task, TaskGapDetail, TaskSheetMember, TaskDayStat, TaskWindow } from "@/lib/domain"
 import { calcIntensity, countPendingGapDetails } from "@/lib/domain/sheet"
+import { formatBacheMinutes } from "@/lib/domain/baches"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { todayISO } from "@/lib/domain/date"
 import type { DayElapsed, TaskGoalView } from "@/lib/services/task-sheets"
@@ -944,6 +945,19 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
         </AppleCard>
       ) : null}
 
+      {/* Paridad planilla/plataforma (mínimo viable UI-ONLY): la vista embebida
+          no trae la sección agregada "Día en línea" de plataforma (requeriría
+          fan-out de cobertura cross-iniciativa + timelines agregadas; el
+          streaming/suspense existe para evitarlo). En vez de silencio, estado
+          explícito. Los headers por día debajo usan el mismo formato que
+          plataforma (% activo / libres · pausas (cortas)). */}
+      {embedded ? (
+        <p className="rounded-xl bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+          Día en línea no disponible para planilla — los timelines por miembro debajo usan el mismo formato
+          (% activo / libres · pausas) pero sin la vista agregada de plataforma.
+        </p>
+      ) : null}
+
       {/* ===== Per-member (with accordion) ===== */}
       <AppleCard>
         <AppleCardHeader>
@@ -1158,6 +1172,13 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                             // detalle servido manda el detalle; sin detalle, el stat.
                             const pauseCount =
                               details.length > 0 ? countPendingGapDetails(details) : (stat?.gapCount ?? 0)
+                            // Desglose de cortas (misma presentación que plataforma):
+                            // micros = pendientes ≤5 min. Solo con detalle servido;
+                            // sin detalle no se inventa el desglose.
+                            const hasMicroBreakdown = details.length > 0
+                            const microCount = hasMicroBreakdown
+                              ? details.filter((d) => (d.coveredBy?.length ?? 0) === 0 && d.seconds <= 300).length
+                              : 0
                             // Intensity: precalculada en el server (viene con el
                             // payload) — no depende del fetch de ventanas.
                             const intensityPct = intensity.get(member.memberId)?.get(day.date) ?? 0
@@ -1184,7 +1205,9 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                       {intensityPct}% activo
                                     </span>
                                     <span className="text-xs tabular-nums text-muted-foreground">
-                                      {formatHours(stat?.totalGapSeconds ?? 0)} libres · {pauseCount} pausas
+                                      {hasMicroBreakdown
+                                        ? `${formatBacheMinutes(stat?.totalGapSeconds ?? 0)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${microCount} corta${microCount === 1 ? "" : "s"})`
+                                        : `${formatBacheMinutes(stat?.totalGapSeconds ?? 0)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"}`}
                                     </span>
                                   </div>
                                 </div>

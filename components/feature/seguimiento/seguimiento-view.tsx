@@ -509,7 +509,7 @@ export function SeguimientoReport({
                 <div>
                   <AppleCardTitle>Día en línea</AppleCardTitle>
                   <AppleCardDescription>
-                    Verde trabajo · amarillo pausas · rojo baches largos · azul justificados · gris cambio de iniciativa — tocá una fila.
+                    Verde trabajo · gris pausas cortas · amarillo descansos · rojo baches largos · azul justificados · gris cambio de iniciativa — tocá una fila.
                   </AppleCardDescription>
                 </div>
               </AppleCardHeader>
@@ -543,8 +543,8 @@ export function SeguimientoReport({
                   {report.ranked.length}
                 </Badge>
               </div>
-              <ScrollArea className="min-h-0 max-h-full flex-1 [&>[data-slot=scroll-area-viewport]]:overflow-x-hidden [&>[data-slot=scroll-area-viewport]]:pb-1">
-                <div className="overflow-x-auto pr-4 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              <ScrollArea className="min-h-0 max-h-full flex-1 [&>[data-slot=scroll-area-viewport]]:pb-1">
+                <div className="overflow-x-auto pr-4">
                   <table className="w-full text-sm">
                 <thead>
                   <tr className="text-left text-xs text-muted-foreground">

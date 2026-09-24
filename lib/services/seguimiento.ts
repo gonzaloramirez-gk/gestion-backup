@@ -28,6 +28,8 @@ import { eachDateInRange, todayISO } from "@/lib/domain/date"
 import {
   aggregateMemberDeliveries,
   buildDayTimeline,
+  dedupeDeliveries,
+  EXTERNAL_WORK_FALLBACK_LABEL,
   intervalsOverlapMs,
   isIdleSpan,
   msToArtDaySeconds,
@@ -44,11 +46,18 @@ import {
 import { query, queryOne } from "@/lib/db/query"
 import type { UserRow } from "@/lib/db/schema"
 import { getPersonByCanonical, getPersonByEmail, getPersonById, listCelulas } from "@/lib/db/repos/people"
-import { listActiveForSupabaseTask, listActiveForTaskPerson } from "@/lib/db/repos/gap-justifications"
-import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
+import { listActiveForSupabaseTask, listActiveForTaskPerson, getActiveExcessForRange, type GapJustification } from "@/lib/db/repos/gap-justifications"
+import { justifiedGapViewKey, normalizeGapHM } from "@/lib/domain/gap-justification-keys"
 import { listSupervisorsByCelula } from "@/lib/db/repos/users"
-import { SLACK_BACHE_MIN_SECONDS, BACHE_MIN_SECONDS, buildClosedBacheMessage } from "@/lib/domain/baches"
-import { summarizeBacheTotals } from "@/lib/domain/bache-summary"
+import {
+  SLACK_BACHE_MIN_SECONDS,
+  buildClosedBacheMessage,
+  SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+  accumulateExcessBucketsByMemberDate,
+  clampedExcessJustificationSeconds,
+  clampedJustificationSeconds,
+} from "@/lib/domain/baches"
+import { summarizeBacheTotals, summarizeInitiativeDay, splitByCoverage } from "@/lib/domain/bache-summary"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets"
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
@@ -416,6 +425,12 @@ export async function buildDailyReport(
    * viene `undefined` se carga con 1 query (`loadExternalWorkByPerson`).
    */
   preloadedExternalWork?: ReadonlyMap<string, ExternalWorkInterval[]>,
+  /**
+   * Justificaciones de EXCESO YA cargadas (el reporte de rango las preloada
+   * UNA vez para todo el rango). Ausente = se cargan con 1 query para
+   * `artDate`; solo las de `excessDate === artDate` descuentan (R7.4).
+   */
+  preloadedExcessJustifications?: readonly GapJustification[],
 ): Promise<SupervisorDailyReport> {
   const rosterByPerson = new Map<string, ReportMemberInput>()
   for (const member of members) {
@@ -477,7 +492,12 @@ export async function buildDailyReport(
   // Justificados del día para el pintado azul (2026-09-15): UNA query por
   // reporte (task `supabase:<schema>`, fecha exacta), agrupados por persona.
   // Display-only: si falla, las timelines igual se ven con severidad.
+  //
+  // `windowJustifiedByPerson` (WU5): la MISMA query alimenta el aporte
+  // minutes-aware de cada ventana (suma apilada por persona+ventana), que el
+  // bache canónico descuenta — idéntico al overview (R-STACK "Se suman").
   const justifiedByPerson = new Map<string, { keys: Set<string>; meta: Map<string, { authorName: string | null }> }>()
+  const windowJustifiedByPerson = new Map<string, number>()
   if (schemaId) {
     try {
       const actives = await listActiveForSupabaseTask(`supabase:${schemaId}`, artDate, artDate)
@@ -491,9 +511,36 @@ export async function buildDailyReport(
         const key = justifiedGapViewKey(j.gapDate, j.windowFrom, j.windowTo)
         entry.keys.add(key)
         if (!entry.meta.has(key)) entry.meta.set(key, { authorName: j.authorName })
+        const stackedKey = `${j.personId}|${normalizeGapHM(j.windowFrom)}|${normalizeGapHM(j.windowTo)}`
+        windowJustifiedByPerson.set(
+          stackedKey,
+          (windowJustifiedByPerson.get(stackedKey) ?? 0) + Math.max(0, Math.round(Number(j.minutes))),
+        )
       }
     } catch {
       justifiedByPerson.clear()
+      windowJustifiedByPerson.clear()
+    }
+  }
+
+  // Justificaciones de EXCESO del día (083): indexadas por
+  // (persona, tarea, fecha, período) con la MISMA clave que el overview, para
+  // que el total del día descuente lo justificado en ambas vistas (R7.4/R6.2).
+  // El reporte de rango las preloada UNA vez; acá son 1 query.
+  const excessJustifiedByAnchor = new Map<string, number>()
+  if (schemaId) {
+    try {
+      const excessRows = preloadedExcessJustifications ?? (await getActiveExcessForRange(artDate, artDate))
+      for (const row of excessRows) {
+        if (row.status !== "active" || row.anchorKind !== "excess") continue
+        if (!row.excessDate || !row.excessPeriod || row.excessDate !== artDate) continue
+        const personKey = row.personId ?? row.memberId
+        if (!personKey) continue
+        const key = `${personKey}|${row.taskId}|${row.excessDate}|${row.excessPeriod}`
+        excessJustifiedByAnchor.set(key, (excessJustifiedByAnchor.get(key) ?? 0) + Math.max(0, Math.round(Number(row.minutes))))
+      }
+    } catch {
+      excessJustifiedByAnchor.clear()
     }
   }
 
@@ -548,31 +595,99 @@ export async function buildDailyReport(
             ...(externalWork && externalWork.length > 0 ? { externalWork } : null),
             ...(busy.length > 0 ? { busy } : null),
           })
-    // Timeline + stats del día (breaks fijos vía splitter canónico; sin neteo
-    // extra: `buildDayTimeline` ya excluye almuerzo/breaks y reuniones).
-    // El bache del día sale de la CAPA COMPARTIDA (seguimiento-baches-consistency
-    // R6): las ventanas canónicas de la timeline (mismo `buildNetGaps`, piso 10
-    // min) entran al MISMO net que el overview — 0 agregación nueva, mismos
-    // segundos que `aggregateMemberDeliveries` (la timeline pide threshold 0
-    // para el render, así que el piso se aplica acá).
-    const canonicalBaches = (timeline?.gaps ?? [])
-      .filter((gap) => gap.seconds >= BACHE_MIN_SECONDS)
-      .map((gap) => ({ seconds: gap.seconds }))
-    const netBaches = summarizeBacheTotals({
-      baches: canonicalBaches,
-      excessByPeriod: [],
-      justifiedExcessSeconds: 0,
-    }).bacheSeconds
+    // --- Bache/exceso/total canónicos (WU5, R1/R6/C1) -----------------------
+    // El bache y el exceso del día salen de la CAPA COMPARTIDA, con los MISMOS
+    // intervalos (deduplicados), `busy` y tolerancia de plataforma que
+    // /members/baches, y la cobertura cross-iniciativa (`externalWork`)
+    // inyectada. Cero matemática local: `summarizeInitiativeDay` +
+    // `splitByCoverage` + `accumulateExcessBucketsByMemberDate` +
+    // `summarizeBacheTotals`.
+    const personKey = member.personId ?? `member:${member.id}`
+    // Cobertura en la unidad de la capa compartida (segundos del día ART):
+    // mismo solape ESTRICTO de interiores que `externalCoverNames` (ms), que
+    // no puede consumirse acá porque `splitByCoverage` /
+    // `accumulateExcessBucketsByMemberDate` hablan segundos.
+    const coverNamesOf = (fromSec: number, toSec: number): string[] => {
+      const names: string[] = []
+      for (const work of externalWork ?? []) {
+        const startSec = msToArtDaySeconds(work.startMs)
+        const endSec = msToArtDaySeconds(work.endMs)
+        if (!(startSec < toSec && endSec > fromSec)) continue
+        const label = work.initiativeName?.trim() ? work.initiativeName : EXTERNAL_WORK_FALLBACK_LABEL
+        if (!names.includes(label)) names.push(label)
+      }
+      return names
+    }
+    const day = summarizeInitiativeDay({
+      date: artDate,
+      intervals: dedupeDeliveries(rows)
+        .map((row) => {
+          const interval = toInterval(row.submitted_at, row.duration_seconds)
+          if (!interval) return null
+          return {
+            ...interval,
+            key: row.schema_id ?? null,
+            source: "supabase",
+            initiativeName: row.initiative_name ?? null,
+          }
+        })
+        .filter((interval): interval is NonNullable<typeof interval> => interval !== null)
+        .sort((a, b) => a.startMs - b.startMs),
+      ...(busy.length > 0 ? { busy } : null),
+      maxToleranceSeconds: SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+    })
+    // Cobertura cross-iniciativa: el hueco que pisa trabajo de la persona en
+    // OTRA iniciativa es un cambio, no bache (R1.2) — ni exceso.
+    const { baches: uncoveredBaches } = splitByCoverage(day.baches, coverNamesOf)
+    const excessBuckets = schemaId
+      ? accumulateExcessBucketsByMemberDate(
+          new Map([[personKey, new Map([[artDate, day.excessGaps]])]]),
+          SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+          (_key, _date, fromSec, toSec) => coverNamesOf(fromSec, toSec).length > 0,
+        )
+          .get(personKey)
+          ?.get(artDate) ?? []
+      : day.excessByPeriod
+    const supabaseTaskId = schemaId ? `supabase:${schemaId}` : null
+    // Aporte minutes-aware por ventana (misma regla que el overview): la suma
+    // apilada por (persona, ventana), capeada al neto de la ventana.
+    const bacheWindows = uncoveredBaches.map((window) => {
+      const stacked =
+        windowJustifiedByPerson.get(
+          `${personKey}|${normalizeGapHM(window.from)}|${normalizeGapHM(window.to)}`,
+        ) ?? 0
+      const justifiedSeconds =
+        stacked > 0 ? Math.min(window.seconds, clampedJustificationSeconds(stacked, window.from, window.to)) : 0
+      return { seconds: window.seconds, justified: justifiedSeconds > 0, justifiedSeconds }
+    })
+    const justifiedExcessSeconds = excessBuckets.reduce((sum, bucket) => {
+      if (!supabaseTaskId) return sum
+      const stacked = excessJustifiedByAnchor.get(`${personKey}|${supabaseTaskId}|${artDate}|${bucket.period}`) ?? 0
+      return sum + clampedExcessJustificationSeconds(stacked, bucket.excessSeconds)
+    }, 0)
+    const totals = summarizeBacheTotals({
+      baches: bacheWindows,
+      excessByPeriod: excessBuckets.map((bucket) => ({ seconds: bucket.excessSeconds })),
+      justifiedExcessSeconds,
+    })
     timelines[member.id] = timeline
     entries.push({
       key: member.id,
       stats: {
         ...rawStats,
-        baches: netBaches,
+        baches: totals.bacheSeconds,
         memberId: member.id,
         personId: member.personId,
         displayName: person?.displayName ?? member.name,
         email: person?.googleEmail ?? null,
+        excessSeconds: totals.excessSeconds,
+        justifiedSeconds: totals.justifiedSeconds,
+        justifiedExcessSeconds: totals.justifiedExcessSeconds,
+        dayTotalSeconds: totals.netSeconds,
+        bacheCount: totals.bacheCount,
+        justifiedCount: totals.justifiedCount,
+        partialCount: totals.partialCount,
+        netCount: totals.netCount,
       },
     })
   }
@@ -714,11 +829,16 @@ export type SupervisorRangeReport = {
  * baches se calculan POR DÍA antes de sumar (aggregateMemberDeliveries sobre
  * filas de un solo día): agregar filas multi-día de corrido contaría la noche
  * como bache.
+ *
+ * Campos canónicos (WU5): se suman SOLO si algún día los trae (el sentinel es
+ * `dayTotalSeconds`); si no, la clave queda ausente y el consumidor legacy ve
+ * exactamente el mismo objeto que antes (sin-vincular / callers de agregación
+ * cruda).
  */
 function combineDayStats(days: MemberDayStats[]): MemberDayStats {
   const tareas = days.reduce((acc, d) => acc + d.tareas, 0)
   const workSeconds = days.reduce((acc, d) => acc + (d.promedio ?? 0) * d.tareas, 0)
-  return {
+  const combined: MemberDayStats = {
     tareas,
     promedio: tareas === 0 ? null : workSeconds / tareas,
     baches: days.reduce((acc, d) => acc + d.baches, 0),
@@ -729,6 +849,17 @@ function combineDayStats(days: MemberDayStats[]): MemberDayStats {
       return new Date(d.ultima).getTime() > new Date(acc).getTime() ? d.ultima : acc
     }, null),
   }
+  if (days.some((d) => d.dayTotalSeconds !== undefined)) {
+    combined.excessSeconds = days.reduce((acc, d) => acc + (d.excessSeconds ?? 0), 0)
+    combined.justifiedSeconds = days.reduce((acc, d) => acc + (d.justifiedSeconds ?? 0), 0)
+    combined.justifiedExcessSeconds = days.reduce((acc, d) => acc + (d.justifiedExcessSeconds ?? 0), 0)
+    combined.dayTotalSeconds = days.reduce((acc, d) => acc + (d.dayTotalSeconds ?? 0), 0)
+    combined.bacheCount = days.reduce((acc, d) => acc + (d.bacheCount ?? 0), 0)
+    combined.justifiedCount = days.reduce((acc, d) => acc + (d.justifiedCount ?? 0), 0)
+    combined.partialCount = days.reduce((acc, d) => acc + (d.partialCount ?? 0), 0)
+    combined.netCount = days.reduce((acc, d) => acc + (d.netCount ?? 0), 0)
+  }
+  return combined
 }
 
 async function buildRangeReport(
@@ -753,15 +884,10 @@ async function buildRangeReport(
       })),
     ))
 
-  const rosterByPerson = new Map<string, ReportMemberInput>()
-  for (const member of members) {
-    if (member.personId) rosterByPerson.set(member.personId, member)
-  }
-
-  // Stats por (persona, día): el match se resuelve una vez por username y se
-  // aplica a las filas de cada día por separado (mismo bucket estricto que
-  // buildDailyReport: lo matcheado fuera del roster se excluye).
-  const dayStatsByPerson = new Map<string, MemberDayStats[]>()
+  // Bucket "sin vincular" por (username, día): el match se resuelve una vez por
+  // username; lo matcheado FUERA del roster se excluye (mismo bucket estricto
+  // que buildDailyReport). El agregado canónico por persona sale de los
+  // reportes diarios (abajo), no de acá.
   const unlinkedDayStats = new Map<string, MemberDayStats[]>()
   const unlinkedMeta = new Map<string, { rpcUsername: string; rpcFullName: string | null }>()
   const byDate = groupBy(deliveries, (d) => d.art_date)
@@ -769,11 +895,7 @@ async function buildRangeReport(
     const dayByUsername = groupBy(rows, (d) => d.rpc_username.trim().toLowerCase())
     for (const [username, dayRows] of dayByUsername) {
       const match = matches.get(username)
-      if (match && match.status === "matched" && rosterByPerson.has(match.personId)) {
-        const list = dayStatsByPerson.get(match.personId) ?? []
-        list.push(aggregateMemberDeliveries(dayRows))
-        dayStatsByPerson.set(match.personId, list)
-      } else if (!match || match.status === "unlinked") {
+      if (!match || match.status === "unlinked") {
         const list = unlinkedDayStats.get(username) ?? []
         list.push(aggregateMemberDeliveries(dayRows))
         unlinkedDayStats.set(username, list)
@@ -798,13 +920,63 @@ async function buildRangeReport(
   for (const entry of manualEntries) personIds.add(entry.match.personId)
   const personById = await getPeopleBasicMap([...personIds])
 
+  // Cobertura externa del rango: UNA query para todo el rango (antes: 1 por día
+  // con movimiento) — o CERO si el parent ya la trajo (`preloadedRange`).
+  // El slice del día se pasa al núcleo, que así no consulta.
+  const rangePersonIds = new Set(members.map((member) => member.personId).filter((id): id is string => !!id))
+  const externalByDate = await loadExternalWorkByPersonByDate(
+    desde,
+    hasta,
+    schemaId,
+    rangePersonIds,
+    matches,
+    preloadedRange,
+  )
+
+  // Justificaciones de EXCESO del rango (083): UNA query para todos los días
+  // (cada reporte diario reutiliza el array y descuenta solo el suyo).
+  const excessRange = await getActiveExcessForRange(desde, hasta)
+
+  // Un reporte diario por día CON movimiento (reutiliza el núcleo: KPIs,
+  // ranking, timelines y buckets por día, sin modelo mergeado nuevo).
+  const days: SupervisorDailyReport[] = []
+  for (const date of eachDateInRange(desde, hasta)) {
+    const dayRows = byDate.get(date) ?? []
+    if (dayRows.length === 0) continue
+    days.push(
+      await buildDailyReport(
+        members,
+        dayRows,
+        holidays.filter((h) => h.date === date),
+        date,
+        schemaId,
+        matches,
+        externalByDate.get(date) ?? new Map(),
+        excessRange,
+      ),
+    )
+  }
+
+  // Agregado canónico por persona (WU5): se combinan las stats DIARIAS ya
+  // canónicas (misma capa compartida) — el bache/exceso/total del rango es la
+  // SUMA de los del día, no una segunda matemática sobre las filas del rango.
+  const canonicalByPerson = new Map<string, MemberDayStats[]>()
+  for (const day of days) {
+    for (const row of day.ranked) {
+      if (!row.stats.personId) continue
+      const list = canonicalByPerson.get(row.stats.personId) ?? []
+      list.push(row.stats)
+      canonicalByPerson.set(row.stats.personId, list)
+    }
+  }
+
   const entries: Array<{ key: string; stats: SupervisorMemberReportStats }> = []
   for (const member of members) {
     const person = member.personId ? personById.get(member.personId) : undefined
     entries.push({
       key: member.id,
       stats: {
-        ...combineDayStats(member.personId ? (dayStatsByPerson.get(member.personId) ?? []) : []),
+        ...combineDayStats(member.personId ? (canonicalByPerson.get(member.personId) ?? []) : []),
         memberId: member.id,
         personId: member.personId,
         displayName: person?.displayName ?? member.name,
@@ -834,38 +1006,6 @@ async function buildRangeReport(
     }
   })
   manualLinks.sort((a, b) => a.rpcUsername.localeCompare(b.rpcUsername))
-
-  // Cobertura externa del rango: UNA query para todo el rango (antes: 1 por día
-  // con movimiento) — o CERO si el parent ya la trajo (`preloadedRange`).
-  // El slice del día se pasa al núcleo, que así no consulta.
-  const rangePersonIds = new Set(members.map((member) => member.personId).filter((id): id is string => !!id))
-  const externalByDate = await loadExternalWorkByPersonByDate(
-    desde,
-    hasta,
-    schemaId,
-    rangePersonIds,
-    matches,
-    preloadedRange,
-  )
-
-  // Un reporte diario por día CON movimiento (reutiliza el núcleo: KPIs,
-  // ranking, timelines y buckets por día, sin modelo mergeado nuevo).
-  const days: SupervisorDailyReport[] = []
-  for (const date of eachDateInRange(desde, hasta)) {
-    const dayRows = byDate.get(date) ?? []
-    if (dayRows.length === 0) continue
-    days.push(
-      await buildDailyReport(
-        members,
-        dayRows,
-        holidays.filter((h) => h.date === date),
-        date,
-        schemaId,
-        matches,
-        externalByDate.get(date) ?? new Map(),
-      ),
-    )
-  }
 
   return {
     desde,

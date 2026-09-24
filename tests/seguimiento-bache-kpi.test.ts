@@ -239,3 +239,39 @@ describe("WU4 — 0 agregación al vuelo / sin queries de más (R8)", () => {
     )
   })
 })
+
+// ---------------------------------------------------------------------------
+// WU5 — KPI doble + formato canónico de bache (C1/C4/R2)
+// ---------------------------------------------------------------------------
+
+describe("WU5 — KPI doble + formato canónico de bache (C1/C4/R2)", () => {
+  it("formatBacheMinutes redondea (1490 s → '25 min'), nunca el floor de formatDuration (24)", () => {
+    assert.equal(formatBacheMinutes(1490), "25 min")
+    assert.equal(formatBacheMinutes(null), "—")
+    assert.equal(formatBacheMinutes(3600), "1 h")
+    assert.equal(formatBacheMinutes(5400), "1 h 30 min")
+  })
+
+  it("la vista de /seguimiento muestra los DOS KPIs de bache y el formato canónico en KPIs, tabla y gráficos", () => {
+    const source = readSource("components/feature/seguimiento/seguimiento-view.tsx")
+    // C1: dos números SEPARADOS — bache y total del día.
+    assert.match(source, /label: "Bache"/)
+    assert.match(source, /label: "Total del día"/)
+    assert.match(source, /formatBacheMinutes\(totalBaches\)/)
+    assert.match(source, /formatBacheMinutes\(totalDayTotal\)/)
+    // Tabla (por fila) y gráficos: mismo helper canónico.
+    assert.match(source, /formatBacheMinutes\(row\.stats\.baches\)/)
+    assert.match(source, /formatBacheMinutes\(row\.stats\.dayTotalSeconds/)
+    assert.match(source, /formatTooltipValue=\{\(value\) => formatBacheMinutes/)
+    // El stacked usa el bache CANÓNICO (stats), no una suma local de gaps.
+    assert.match(source, /bacheMinutes\(m\.stats\.baches\)/)
+  })
+
+  it("el timeline de /seguimiento formatea los baches con formatBacheMinutes (C4)", () => {
+    const source = readSource("components/feature/seguimiento/member-timeline.tsx")
+    assert.match(source, /formatBacheMinutes/)
+    // Los baches de las cards/gaps y el header del split salen del helper canónico.
+    assert.match(source, /formatBacheMinutes\(gap\.seconds\)/)
+    assert.match(source, /formatBacheMinutes\(split\.gapSeconds\)/)
+  })
+})

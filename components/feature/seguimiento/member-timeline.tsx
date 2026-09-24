@@ -33,7 +33,7 @@ import { ClockIcon, TrendingUpIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import type { DayTimeline, DayTimelineGap, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
 import { gapCrossSourceLabel, gapRotationLabel, getDayTimelineSeverity } from "@/lib/domain/seguimiento"
-import { pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches"
+import { pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes } from "@/lib/domain/baches"
 import { formatArgTime, formatDuration, truncateLabel } from "./format"
 
 /** Mismo umbral que task-sheet-detail: trabajos a < 2 min se dibujan juntos. */
@@ -175,10 +175,10 @@ export function timelineGapTooltip(
 ): string {
   const coveredBy = gap.coveredByInitiative ?? []
   const base = coveredBy.length > 0
-    ? `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)} · Cambio de iniciativa: trabajó en ${coveredBy.join(", ")} (no es inactividad)`
+    ? `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatBacheMinutes(gap.seconds)} · Cambio de iniciativa: trabajó en ${coveredBy.join(", ")} (no es inactividad)`
     : gap.coveredBySwitch
-      ? `${rotation ?? `Cambio de iniciativa${names}`}${cross ? ` · ${cross}` : ""} · ${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)}`
-      : `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)} · ${gap.kind === "self" ? "En tarea" : "Entre tareas"}`
+      ? `${rotation ?? `Cambio de iniciativa${names}`}${cross ? ` · ${cross}` : ""} · ${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatBacheMinutes(gap.seconds)}`
+      : `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatBacheMinutes(gap.seconds)} · ${gap.kind === "self" ? "En tarea" : "Entre tareas"}`
   if (gap.justified !== true) return base
   const who = gap.justifiedBy ? ` por ${gap.justifiedBy}` : ""
   const when = gap.justifiedDate ? ` · ${gap.justifiedDate}` : ""
@@ -309,8 +309,8 @@ export function MemberTimeline({
             width,
             center,
             tooltip: justified
-              ? `${formatArgTime(piece.fromIso)} → ${formatArgTime(piece.toIso)} · ${formatDuration(piece.seconds)} · En tarea · ${pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])} · Justificado${gap.justifiedBy ? ` por ${gap.justifiedBy}` : ""}${gap.justifiedDate ? ` · ${gap.justifiedDate}` : ""}`
-              : `${formatArgTime(piece.fromIso)} → ${formatArgTime(piece.toIso)} · ${formatDuration(piece.seconds)} · En tarea · ${pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])}`,
+              ? `${formatArgTime(piece.fromIso)} → ${formatArgTime(piece.toIso)} · ${formatBacheMinutes(piece.seconds)} · En tarea · ${pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])} · Justificado${gap.justifiedBy ? ` por ${gap.justifiedBy}` : ""}${gap.justifiedDate ? ` · ${gap.justifiedDate}` : ""}`
+              : `${formatArgTime(piece.fromIso)} → ${formatArgTime(piece.toIso)} · ${formatBacheMinutes(piece.seconds)} · En tarea · ${pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])}`,
             kind: "gap",
             gapKey,
             severity: getDayTimelineSeverity(piece.seconds),
@@ -451,12 +451,12 @@ export function MemberTimeline({
           </span>
           <span className="text-xs tabular-nums text-muted-foreground">
             {split.justifiedCount > 0
-              ? `${formatDuration(split.pendingSeconds)} pendientes · ${formatDuration(split.justifiedSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"}`
-              : `${formatDuration(split.gapSeconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"}`}
+              ? `${formatBacheMinutes(split.pendingSeconds)} pendientes · ${formatBacheMinutes(split.justifiedSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"}`
+              : `${formatBacheMinutes(split.gapSeconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"}`}
             {split.coveredCount > 0 ? (
               <span className="text-muted-foreground">
                 {" "}
-                · {formatDuration(split.coveredSeconds)} en otra iniciativa
+                · {formatBacheMinutes(split.coveredSeconds)} en otra iniciativa
               </span>
             ) : null}
           </span>
@@ -624,7 +624,7 @@ export function MemberTimeline({
                   {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)}
                 </span>
                 <span className={cn("ml-auto text-sm font-semibold tabular-nums", paint.text)}>
-                  {formatDuration(gap.seconds)}
+                  {formatBacheMinutes(gap.seconds)}
                 </span>
                 <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", paint.bg, paint.text)}>
                   {paint.label}
@@ -700,7 +700,7 @@ export function MemberTimeline({
                         className="text-[11px] tabular-nums text-muted-foreground"
                       >
                         {formatArgTime(piece.fromIso)} → {formatArgTime(piece.toIso)} ·{" "}
-                        {formatDuration(piece.seconds)} · {pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])}
+                        {formatBacheMinutes(piece.seconds)} · {pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])}
                       </li>
                     ))}
                   </ul>

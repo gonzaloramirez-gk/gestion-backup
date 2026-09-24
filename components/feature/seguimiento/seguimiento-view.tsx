@@ -33,6 +33,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { cn } from "@/lib/utils"
 import type { DayTimelineSeverity } from "@/lib/domain/seguimiento"
+import { bacheMinutes, formatBacheMinutes } from "@/lib/domain/baches"
 import type { SupervisorDailyReport, SupervisorRangeReport } from "@/lib/services/seguimiento"
 import { formatArgTime, formatDuration, formatLongDate, memberFlags, truncateLabel } from "./format"
 import { MemberDayDialog } from "./member-dialog"
@@ -330,6 +331,9 @@ export function SeguimientoReport({
       ? null
       : report.ranked.reduce((acc, r) => acc + (r.stats.promedio ?? 0) * r.stats.tareas, 0) / totalTareas
   const totalBaches = report.ranked.reduce((acc, r) => acc + r.stats.baches, 0)
+  // KPI doble (C1): el total del día = bache + exceso − justificado (neto
+  // canónico por persona), con el bache como número SEPARADO — nunca uno solo.
+  const totalDayTotal = report.ranked.reduce((acc, r) => acc + (r.stats.dayTotalSeconds ?? r.stats.baches), 0)
   // KPI "En cero": el reporte NO lista a quienes no trabajaron (regla: 1 tarea
   // para mostrarse) pero los CUENTA — señal útil, no lista.
   const zerosCount = report.zeroCount
@@ -351,20 +355,16 @@ export function SeguimientoReport({
 
   // Stacked "Trabajo vs baches": top 8 con entregas en el orden del ranking
   // (peor-primero), valores en MINUTOS — el tooltip los humaniza. El bache es
-  // NETO de pausas fijas (el splitter ya excluye almuerzo/breaks).
+  // el CANÓNICO de la capa compartida (`stats.baches`: piso 10 min, huecos
+  // cubiertos por otra iniciativa excluidos) — misma fuente que /members/baches
+  // (C4/R2), no la suma local de la timeline.
   const stackedMembers = withDeliveries.slice(0, 8)
   const stackedData = stackedMembers.map((m) => {
     const tl = report.timelines[m.key]
-    const gaps = tl?.gaps ?? []
-    let netBachesSec = 0
-    for (const gap of gaps) {
-      if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0) continue
-      netBachesSec += Math.max(0, gap.seconds)
-    }
     return {
       miembro: truncateLabel(m.stats.displayName, 14),
       trabajo: Math.round((tl?.totals.workSeconds ?? 0) / 60),
-      baches: Math.round(netBachesSec / 60),
+      baches: bacheMinutes(m.stats.baches),
     }
   })
 
@@ -395,7 +395,17 @@ export function SeguimientoReport({
   const kpis = [
     { label: "Tareas hoy", value: String(totalTareas), hint: celulaLabel.toLowerCase(), tone: "default" as const },
     { label: "Tiempo promedio", value: formatDuration(weightedAvg), hint: "por tarea", tone: "default" as const },
-    { label: "Bache total", value: formatDuration(totalBaches), hint: "sin entregas", tone: "default" as const },
+    // KPI doble de bache (C1): DOS números separados — el bache canónico (sin
+    // exceso) y el total del día (bache + exceso − justificado). Igual que
+    // /members/baches; los números cambian vs. el KPI único anterior (objetivo
+    // del change, no un bug).
+    { label: "Bache", value: formatBacheMinutes(totalBaches), hint: "sin exceso", tone: "default" as const },
+    {
+      label: "Total del día",
+      value: formatBacheMinutes(totalDayTotal),
+      hint: "bache + exceso − justificado",
+      tone: "default" as const,
+    },
     {
       label: "En cero",
       value: String(zerosCount),
@@ -470,7 +480,7 @@ export function SeguimientoReport({
           {/* KPIs estilo PM (mono-rounded-kpi): sin sparkline — el reporte es
               un día agregado, no hay serie temporal que inventar. Fila de 4
               (2×2 en pantallas chicas). */}
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
             {kpis.map((kpi) => (
               <Card key={kpi.label} size="sm">
                 <CardContent>
@@ -544,7 +554,8 @@ export function SeguimientoReport({
                     {shippingMode ? null : (
                       <th className="py-2 pr-3 text-right font-medium">Prom.</th>
                     )}
-                    <th className="hidden py-2 pr-3 text-right font-medium md:table-cell">Bache total</th>
+                    <th className="hidden py-2 pr-3 text-right font-medium md:table-cell">Bache</th>
+                    <th className="hidden py-2 pr-3 text-right font-medium md:table-cell">Total del día</th>
                     <th className="hidden py-2 pr-3 text-right font-medium sm:table-cell">Última entrega</th>
                   </tr>
                 </thead>
@@ -580,7 +591,10 @@ export function SeguimientoReport({
                             needsAttention ? "font-semibold text-destructive" : "text-foreground",
                           )}
                         >
-                          {formatDuration(row.stats.baches)}
+                          {formatBacheMinutes(row.stats.baches)}
+                        </td>
+                        <td className="hidden py-2.5 pr-3 text-right tabular-nums md:table-cell text-foreground">
+                          {formatBacheMinutes(row.stats.dayTotalSeconds ?? row.stats.baches)}
                         </td>
                         <td className="hidden py-2.5 pr-3 text-right tabular-nums sm:table-cell">
                           {formatArgTime(row.stats.ultima)}
@@ -620,7 +634,7 @@ export function SeguimientoReport({
                   ]}
                   colors={[PM_SEMANTIC.onTime, PM_SEMANTIC.late]}
                   height={Math.max(220, stackedData.length * 42)}
-                  formatTooltipValue={(value) => formatDuration(Number(value) * 60)}
+                  formatTooltipValue={(value) => formatBacheMinutes(Number(value) * 60)}
                 />
               )}
             </AppleCard>
@@ -641,7 +655,7 @@ export function SeguimientoReport({
                     data={donutData}
                     colors={donutColors}
                     height={240}
-                    formatTooltipValue={(value) => formatDuration(Number(value) * 60)}
+                    formatTooltipValue={(value) => formatBacheMinutes(Number(value) * 60)}
                   />
                 )}
               </div>

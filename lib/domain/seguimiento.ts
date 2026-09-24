@@ -166,14 +166,37 @@ export type MemberDayStats = {
   /** AVG de las duraciones deduplicadas; null sin entregas. */
   promedio: number | null
   /**
-   * Suma de baches intradía canónica (tarea-y-espera 2026-09-14): self nets
-   * >=600 + gaps netos >=600 (buildNetGaps counted). Sub-threshold no suma.
+   * Bache canónico del día (seguimiento-baches-consistency C1/R1): la MISMA
+   * capa compartida que `/members/baches` (`buildNetGaps` piso 10 min, huecos
+   * cubiertos por otra iniciativa excluidos). Sin exceso: esa es la C1 nº 1.
    */
   baches: number
   /** Filas crudas − tareas distintas (intentos extra). */
   reintentos: number
   /** MAX submitted_at; null sin entregas. */
   ultima: string | null
+  /**
+   * Campos canónicos OPCIONALES (seguimiento-baches-consistency WU5, R1/R6):
+   * los computa `buildDailyReport` con la capa compartida; el bucket "sin
+   * vincular" y los callers legacy que solo agregan entregas crudas los dejan
+   * ausentes (mismo objeto que antes). `dayTotalSeconds` = net canónico.
+   */
+  /** Exceso acumulado por período (post-tope 1 h, con cobertura). */
+  excessSeconds?: number
+  /** Aporte justificado de las ventanas de bache (minutes-aware). */
+  justifiedSeconds?: number
+  /** Exceso justificado (clamp O2 por bucket). */
+  justifiedExcessSeconds?: number
+  /** Total del día = bache + exceso − justificado (clamp ≥ 0) — C1 nº 2. */
+  dayTotalSeconds?: number
+  /** Ventanas de bache (el exceso nunca cambia el conteo, R6.3). */
+  bacheCount?: number
+  /** Ventanas totalmente justificadas. */
+  justifiedCount?: number
+  /** Ventanas justificadas parcialmente. */
+  partialCount?: number
+  /** Ventanas de bache pendientes (residuo ≥ piso). */
+  netCount?: number
 }
 
 /**

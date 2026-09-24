@@ -26,6 +26,7 @@ import {
   ExcessJustifyList,
   defaultExcessJustifyMinutes,
   excessBucketFormKey,
+  type ExcessBucketAuditGap,
 } from "@/components/feature/baches/excess-by-period"
 import { getBacheWindowsAction, type BacheExcessWindow, type BacheSwitchWindow, type JustifiedBacheWindow } from "@/lib/actions/pm-dashboard"
 import {
@@ -157,6 +158,16 @@ export type BachePersonDialogProps = {
    * si ya está justificada o es null → vista detalle (Ver).
    */
   initialFormKey?: string | null
+  /**
+   * Cortitos por bucket para auditar (usuario/día/período), ya agrupados con
+   * `groupTimelineGapsByExcessBucket` desde una timeline YA cargada por quien
+   * abre el diálogo (0 queries nuevas). Ausente = sin desplegable (el bucket
+   * sigue con justificar/anular intactos). El `MemberDayDialog` lo arma de su
+   * propia timeline; la vista agregada de planilla (/seguimiento) lo arma de
+   * `report.timelines` — el resto de los consumidores que no tienen timeline
+   * a mano simplemente no lo pasan.
+   */
+  auditByBucket?: ReadonlyMap<string, readonly ExcessBucketAuditGap[]>
 }
 
 /**
@@ -225,6 +236,7 @@ export function BachePersonDialog({
   desde,
   hasta,
   initialFormKey = null,
+  auditByBucket,
 }: BachePersonDialogProps) {
   const [windows, setWindows] = useState<JustifiedBacheWindow[] | null>(null)
   // Huecos cubiertos por otra iniciativa (cambios de iniciativa): no son
@@ -733,11 +745,15 @@ export function BachePersonDialog({
             {/* Exceso por período (rework-baches Fase 7, D7): bloque interactivo
                 COMPARTIDO con el diálogo de miembro (/seguimiento) — una sola
                 implementación de render Y del flujo. Reusa anchorKind=excess
-                (083 + clamp O2); el PM queda en lectura por el gate server-side. */}
+                (083 + clamp O2); el PM queda en lectura por el gate server-side.
+                Los cortitos (`auditByBucket`, HORARIO + aporte por gap que suma
+                el total) los pasa quien abre el diálogo desde su timeline ya
+                cargada; sin ellos el bucket sigue con justificar/anular. */}
             <ExcessJustifyList
               excess={excess}
               anchor={{ taskId, memberId, personId: personId ?? null }}
               onChanged={refresh}
+              auditByBucket={auditByBucket}
             />
 
             {/* Sección MUDA de cambios de iniciativa: huecos cubiertos por

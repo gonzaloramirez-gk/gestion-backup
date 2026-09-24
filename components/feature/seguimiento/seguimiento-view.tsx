@@ -16,7 +16,7 @@
  * "Necesitan atención").
  */
 import { useRouter } from "next/navigation"
-import { useState, useTransition } from "react"
+import { useMemo, useState, useTransition } from "react"
 import { AlertTriangleIcon, CalendarClockIcon, ChevronDownIcon, ChevronRightIcon, RefreshCwIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -50,6 +50,7 @@ import { classifyDeviation } from "@/lib/domain/initiative-day-deviation"
 import { computeInitiativeDayHeader, formatAvgTasksPerUser, type InitiativeDayHeader as InitiativeDayHeaderData } from "@/lib/domain/initiative-day-header"
 import { MemberDayDialog } from "./member-dialog"
 import { MemberTimeline } from "./member-timeline"
+import { groupTimelineGapsByExcessBucket } from "@/components/feature/baches/excess-by-period"
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
 import { PersonAvatar } from "@/components/feature/person-avatar"
 
@@ -491,6 +492,15 @@ export function SeguimientoReport({
   const sheetDrillMember = sheetDrillKey ? report.ranked.find((r) => r.key === sheetDrillKey) : undefined
   const sheetAnchor =
     disableDrilldown && sheetDrillMember ? sheetJustifyAnchor(schema, sheetDrillMember.key, fecha) : null
+  // Cortitos del exceso para el diálogo de planilla (misma clasificación que
+  // el donut y que el `MemberDayDialog`: `groupTimelineGapsByExcessBucket`
+  // sobre la timeline YA cargada del reporte, 0 queries nuevas). Sin timeline
+  // = mapa vacío = bucket sin desplegable (comportamiento intacto).
+  const sheetAuditByBucket = useMemo(() => {
+    const timeline = sheetDrillKey ? report.timelines[sheetDrillKey] : null
+    if (!timeline) return new Map()
+    return groupTimelineGapsByExcessBucket(timeline.gaps, fecha, pauseToleranceSeconds)
+  }, [sheetDrillKey, report.timelines, fecha, pauseToleranceSeconds])
 
   const isOwn = celula !== null && celula === ownCelula
 
@@ -711,8 +721,10 @@ export function SeguimientoReport({
 
           {/* Bento (lg): grilla de 3 columnas. La capa visual principal
               ("Día en línea") ocupa TODO el ancho de la primera fila; la zona
-              roja ("Focos de hoy", 1 col) acompaña a "Trabajo vs baches"
-              (2 col) en la segunda fila. */}
+              roja ("Focos de hoy") va en su PROPIA fila a todo ancho (con
+              muchos miembros la columna de 1/3 se comprimía y se rompía) y
+              "Trabajo vs baches" baja a la fila siguiente, también a todo
+              ancho; después siguen donut + minutos y tareas. */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             {/* Día en línea: timeline por miembro (verde trabajo, ámbar/rojo
                 baches), peor-primero, TODOS los miembros con ≥1 tarea del día,
@@ -726,13 +738,15 @@ export function SeguimientoReport({
             </AppleCard>
 
             {/* Tabla general (peor → mejor, el orden del reporte) — zona roja
-                al lado de la capa visual, patrón pm-dashboard. Presentación
-                amplia (decisión 2026-09-24: la tabla quedó chica — filas con
-                más aire y valores más legibles, tokens + dark mode intactos).
+                a TODO ancho en su propia fila, patrón pm-dashboard.
+                Presentación amplia (decisión 2026-09-24: la tabla quedó chica —
+                filas con más aire y valores más legibles; con muchos miembros
+                la columna de 1/3 se comprimía y se rompía, por eso "Trabajo vs
+                baches" bajó a la fila siguiente — tokens + dark mode intactos).
                 El scroll visible sigue en el MISMO `ScrollArea` acotado por la
                 altura fija de la card (no se toca). Los badges de desvío ya
                 no viven acá: están en las filas de "Día en línea". */}
-            <AppleCard className="flex flex-col overflow-hidden lg:h-[600px]">
+            <AppleCard className="flex flex-col overflow-hidden lg:col-span-3 lg:h-[600px]">
               <div className="flex items-center gap-3">
                 <span
                   className={cn(
@@ -822,10 +836,11 @@ export function SeguimientoReport({
               </ScrollArea>
             </AppleCard>
 
-            {/* Gráficos estilo PM (mono-rounded-*): stacked trabajo-vs-baches
-                2 col + donut de baches 1 col; barras horizontales 2 col +
-                1 col (Minutos en tarea con el ancho, Tareas al costado). */}
-            <AppleCard className="lg:col-span-2">
+            {/* Gráficos estilo PM (mono-rounded-*): "Trabajo vs baches" en su
+                propia fila a todo ancho (antes compartía fila con Focos y la
+                comprimía), después donut de baches 1 col + barras
+                horizontales 2 col (Minutos en tarea) y Tareas a todo ancho. */}
+            <AppleCard className="lg:col-span-3">
               <AppleCardHeader>
                 <div>
                   <AppleCardTitle>Trabajo vs baches</AppleCardTitle>
@@ -979,7 +994,8 @@ export function SeguimientoReport({
       {/* Justificación de planilla en la vista agregada: el MISMO
           BachePersonDialog que TaskSheetDetail (taskId+memberId+fecha, vía
           getBacheWindowsAction). El server resuelve canJustify/canVoid por
-          viewer — la PM queda read-only sin gate extra. */}
+          viewer — la PM queda read-only sin gate extra. Los cortitos del
+          exceso salen de la timeline ya cargada del reporte (0 queries). */}
       {disableDrilldown ? (
         <BachePersonDialog
           key={`sheet|${fecha}|${schema}|${sheetDrillKey ?? "none"}`}
@@ -993,6 +1009,7 @@ export function SeguimientoReport({
           memberId={sheetAnchor?.memberId ?? ""}
           desde={sheetAnchor?.desde ?? ""}
           hasta={sheetAnchor?.hasta ?? ""}
+          auditByBucket={sheetAuditByBucket}
         />
       ) : null}
     </div>

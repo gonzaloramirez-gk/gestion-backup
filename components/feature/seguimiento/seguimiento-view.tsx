@@ -39,6 +39,7 @@ import { formatArgTime, formatDuration, formatLongDate, memberFlags, truncateLab
 import { MemberDayDialog } from "./member-dialog"
 import { MemberTimeline } from "./member-timeline"
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
+import { PersonAvatar } from "@/components/feature/person-avatar"
 
 export type SeguimientoFiltersProps = {
   desde: string
@@ -110,6 +111,25 @@ export type SeguimientoReportProps = {
 function shortName(name: string): string {
   return truncateLabel(name)
 }
+
+/**
+ * Fallback palette for timeline avatars (same set as `TaskSheetDetail`'s
+ * `MemberAvatar`): initials always have color when there is no Google photo.
+ * `PersonAvatar` is the single avatar system (photo primary, initials
+ * fallback) — no new avatar mechanism.
+ */
+const TIMELINE_AVATAR_PALETTE = [
+  "#6366f1",
+  "#0ea5e9",
+  "#14b8a6",
+  "#22c55e",
+  "#eab308",
+  "#f97316",
+  "#ec4899",
+  "#8b5cf6",
+  "#f43f5e",
+  "#3b82f6",
+]
 
 /**
  * Ancla del flujo de justificación de planilla en la vista agregada (pura,
@@ -472,15 +492,21 @@ export function SeguimientoReport({
   // de justificación de planilla (BachePersonDialog con member).
   const timelineList = (
     <div className="space-y-3">
-      {report.ranked.map((member) => {
+      {report.ranked.map((member, index) => {
         const timeline = report.timelines[member.key] ?? null
         const rowClassName =
           "block w-full rounded-xl p-3 text-left ring-1 ring-foreground/5 transition-colors hover:bg-foreground/[0.03] hover:ring-foreground/10"
         const rowBody = (
           <>
-            <p className="mb-2 flex items-center justify-between gap-2 text-sm font-medium text-foreground">
-              <span>{member.stats.displayName}</span>
-              <ChevronRightIcon className="size-4 text-muted-foreground/60" aria-hidden />
+            <p className="mb-2 flex items-center gap-2 text-sm font-medium text-foreground">
+              <PersonAvatar
+                name={member.stats.displayName}
+                picture={member.stats.picture ?? null}
+                displayColor={TIMELINE_AVATAR_PALETTE[index % TIMELINE_AVATAR_PALETTE.length]}
+                className="size-7 shrink-0 text-[10px]"
+              />
+              <span className="min-w-0 flex-1 truncate">{member.stats.displayName}</span>
+              <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground/60" aria-hidden />
             </p>
             {/* ranked solo trae miembros con >= 1 tarea → timeline garantizada
                 (buildDailyReport filtra los ceros; el timeline es null solo sin

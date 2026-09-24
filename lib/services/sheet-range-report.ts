@@ -94,7 +94,7 @@ export async function getSheetRangeReport(args: {
   const source: SheetReportSource = {
     taskId: detail.task.id,
     taskTitle: detail.task.title,
-    members: detail.members.map((member) => ({ memberId: member.memberId, memberName: member.memberName })),
+    members: detail.members.map((member) => ({ memberId: member.memberId, memberName: member.memberName, picture: member.picture ?? null })),
     doneByMemberDate,
     elapsedByMemberDate,
     ultimaByMemberDate,

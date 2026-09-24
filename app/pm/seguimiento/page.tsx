@@ -12,7 +12,6 @@ import { InitiativeMultiFilter } from "@/components/feature/seguimiento/initiati
 import type { InitiativePillGroup, PillEntry } from "@/components/feature/seguimiento/initiative-pills"
 import { SupabaseInitiativeRow } from "@/components/feature/seguimiento/supabase-initiative-row"
 import { TaskItem } from "@/components/feature/task-item"
-import { TaskSheetDetail } from "@/components/feature/task-sheet-detail"
 import { BachesInitiativeMetrics } from "@/components/feature/baches/initiative-metrics"
 import {
   Empty,
@@ -32,6 +31,7 @@ import { listCelulas } from "@/lib/db/repos/people"
 import { listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks } from "@/lib/services/tasks"
 import { getTaskSheetView, isShippingTask, scopedSheetRangeDates } from "@/lib/services/task-sheets"
+import { getSheetRangeReport } from "@/lib/services/sheet-range-report"
 import { getBachesInitiativeMetrics, initiativeMetricsTaskId } from "@/lib/services/baches-metrics"
 import { resolveDateRange } from "@/lib/domain/date"
 import { dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
@@ -99,11 +99,13 @@ const BASE_PATH = "/pm/seguimiento"
  * células (scope PM = cada equipo supervisor; default primera célula o
  * ?celula=).
  *
- * La seleccionada despliega su detalle INLINE (TaskSheetDetail embebido
- * readOnly con su rango + Resumen + Por miembro, o SupabaseInitiativeRow
- * bare readOnly) + reporte de rango con nombres + usuarios, switches,
- * timelines y bucket sin vincular SIN formularios (readOnly: sin
- * link/register/refresh/delete/create, sin actions de supervisor).
+ * La seleccionada despliega SOLO su vista agregada INLINE (2026-09-24,
+ * "una vista = un dato", paridad con /seguimiento): la planilla pura muestra
+ * el MISMO `SeguimientoRangeReport` que plataforma (KPIs + Día en línea +
+ * Focos + diálogo, readOnly) y la Supabase su fila bare readOnly + reporte.
+ * El detalle embebido (`TaskSheetDetail`) YA NO se monta (vive solo en
+ * /tasks/[id]): una sola vista = un solo número. SIN formularios (readOnly:
+ * sin link/register/refresh/delete/create, sin actions de supervisor).
  *
  * URL explícita manda (no pisa prefs, vale fuera de favoritos con pill extra
  * seleccionada); sin ?schema= se selecciona la primera visible con redirect
@@ -143,8 +145,8 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
     .filter((member) => !pmUserIds.has(member.userId))
     .map((member) => ({ id: member.id, name: member.displayName ?? member.name }))
 
-  // Links de planilla por tarea (para las células dependientes de Sheets puras
-  // + el detalle embebido). Sin elapsed summaries (solo display read-only).
+  // Links de planilla por tarea (para las células dependientes de Sheets puras).
+  // Sin elapsed summaries (solo display read-only).
   // En PARALELO como /seguimiento (el loop serial con awaits era un N+1 que
   // bloqueaba el primer paint con una query por tarea).
   const sheetLinks = new Map<string, Awaited<ReturnType<typeof listTaskSheetMembers>>>()
@@ -431,23 +433,32 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
     }
   }
 
-  // Detalle Sheets INLINE de la planilla seleccionada, embebido readOnly
-  // (mismas fechas + Resumen + Por miembro que /seguimiento; objetivos
-  // ocultos en embebido así que la PM no consulta goals). Misma regla que
-  // /seguimiento: rango chico scoped a desde/hasta, rango grande = unscoped.
+  // Vista agregada de planilla pura en /pm/seguimiento (2026-09-24, "una
+  // vista = un dato", paridad con /seguimiento): MISMO `SeguimientoRangeReport`
+  // que plataforma (KPIs + Día en línea + Focos + diálogo, readOnly),
+  // construido desde `getTaskSheetView` + `getSheetRangeReport` con el rango y
+  // la célula del padre. El detalle embebido (`TaskSheetDetail`) YA NO se
+  // monta (vive solo en /tasks/[id]). Misma regla que /seguimiento: rango
+  // chico scoped a desde/hasta + célula efectiva, rango grande = unscoped
+  // (sin filas scoped la agregada queda vacía). Las mergeadas lo omiten (su
+  // agregada ya es el reporte Supabase scoped).
   const activeSheetTask =
-    active?.kind === "sheets" && active.task.sheetUrl ? active.task : null
+    active?.kind === "sheets" && active.task.sheetUrl && !active.schemaId ? active.task : null
   const viewer = { id: userId, role: "pm" as const }
-  let sheetDetail: Awaited<ReturnType<typeof getTaskSheetView>> | null = null
+  let sheetRange: Awaited<ReturnType<typeof getSheetRangeReport>> = null
+  let sheetPauseTolerance: number | undefined = undefined
   if (activeSheetTask) {
-    sheetDetail =
+    const sheetDetail =
       scopedSheetRangeDates(desde, hasta) !== null
-        ? await getTaskSheetView(viewer, activeSheetTask.id, null, {
+        ? await getTaskSheetView(viewer, activeSheetTask.id, effectiveCelula, {
             desde,
             hasta,
             ...(isShippingTask(activeSheetTask) ? { globalRoster: true } : {}),
           })
         : await getTaskSheetView(viewer, activeSheetTask.id, null, { unscoped: true })
+    sheetRange = await getSheetRangeReport({ detail: sheetDetail, desde, hasta })
+    if (sheetRange && sheetRange.days.length === 0) sheetRange = null
+    sheetPauseTolerance = sheetDetail.task.maxGapToleranceSeconds
   }
 
   return (
@@ -491,10 +502,10 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
         </div>
       </AppleCard>
 
-      {/* Zona dinámica: la seleccionada despliega su detalle INLINE (solo
-          lectura, sin badge de fuente extra — igual que /seguimiento). Las
-          células dependientes viven ACÁ — un nivel de jerarquía debajo del
-          filtro (spec 2026-09). */}
+      {/* Zona dinámica: la seleccionada despliega SOLO su vista agregada
+          INLINE (solo lectura, sin badge de fuente extra — igual que
+          /seguimiento). Las células dependientes viven ACÁ — un nivel de
+          jerarquía debajo del filtro (spec 2026-09). */}
       {!showEmpty && active ? (
         <div className="space-y-4">
           {/* Shipping: sin pills de célula (vista unificada) */}
@@ -527,28 +538,22 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
           ) : null}
           {active.kind === "sheets" ? (
             <div key={active.key} className="space-y-4">
-              {!sheetDetail ? (
+              {!active.task.sheetUrl ? (
                 <TaskItem bare readOnly task={active.task} members={allMemberOptions} />
               ) : null}
-              {sheetDetail ? (
-                <TaskSheetDetail
-                  key={`${active.task.id}|${desde}|${hasta}`}
-                  task={sheetDetail.task}
-                  members={sheetDetail.members}
-                  stats={sheetDetail.stats}
-                  elapsed={sheetDetail.elapsed}
-                  gaps={sheetDetail.gaps}
-                  gapDetails={sheetDetail.gapDetails}
-                  intensity={sheetDetail.intensity}
-                  goalViews={[]}
-                  readOnly
-                  defaultCelula={effectiveCelula}
-                  desde={desde}
-                  hasta={hasta}
+              {sheetRange ? (
+                <SeguimientoRangeReport
+                  range={sheetRange}
+                  hasMovement
+                  schema={active.task.id}
                   celula={effectiveCelula}
-                  hideOwnFilters
-                  subtitle={`Seguimiento ${desde === hasta ? `del ${desde}` : `${desde} → ${hasta}`} · ${effectiveCelula ?? "sin célula"}`}
-                  pauseTotals={sheetDetail.pauseTotals}
+                  ownCelula={null}
+                  linkTargets={[]}
+                  readOnly
+                  {...(sheetPauseTolerance !== undefined ? { pauseToleranceSeconds: sheetPauseTolerance } : null)}
+                  shippingMode={isShipping}
+                  disableDrilldown
+                  initiativeTitle={active.task.title}
                 />
               ) : null}
             </div>

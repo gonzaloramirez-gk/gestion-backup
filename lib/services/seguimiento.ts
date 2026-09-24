@@ -153,6 +153,8 @@ export type SupervisorMemberInfo = {
   personId: string | null
   displayName: string
   email: string | null
+  /** people.picture (Google photo) — null when never linked via OAuth. */
+  picture?: string | null
 }
 
 export type SupervisorMemberReportStats = MemberDayStats & SupervisorMemberInfo
@@ -687,6 +689,7 @@ export async function buildDailyReport(
         personId: member.personId,
         displayName: person?.displayName ?? member.name,
         email: person?.googleEmail ?? null,
+        picture: person?.picture ?? null,
         excessSeconds: totals.excessSeconds,
         justifiedSeconds: totals.justifiedSeconds,
         justifiedExcessSeconds: totals.justifiedExcessSeconds,
@@ -1000,6 +1003,7 @@ async function buildRangeReport(
         personId: member.personId,
         displayName: person?.displayName ?? member.name,
         email: person?.googleEmail ?? null,
+        picture: person?.picture ?? null,
       },
     })
   }

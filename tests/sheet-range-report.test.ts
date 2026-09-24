@@ -199,16 +199,23 @@ describe("buildSheetRangeReport — KPIs canónicos y ranking", () => {
 })
 
 describe("buildSheetRangeReport — paridad planilla/plataforma por código", () => {
-  it("la planilla pura monta el MISMO SeguimientoRangeReport que plataforma", () => {
+  it("la planilla pura monta el MISMO SeguimientoRangeReport que plataforma (una vista = un dato)", () => {
     const page = readSource("app/seguimiento/page.tsx")
-    // La sección de planilla construye la agregada desde su propio fetch y la
-    // monta con el mismo componente (sin drill-down Supabase).
+    // La sección agregada de planilla construye desde su propio fetch y la
+    // monta con el mismo componente (sin drill-down Supabase). 2026-09-24:
+    // el bloque embebido se eliminó — ya no hay `withAggregatedReport` ni
+    // `TaskSheetDetail`/`ActiveSheetChrome`/`SheetDetailSection` en
+    // /seguimiento; la única superficie es la agregada.
     assert.match(page, /getSheetRangeReport/)
-    assert.match(page, /withAggregatedReport/)
+    assert.match(page, /SheetAggregatedSection/)
     assert.match(page, /disableDrilldown/)
     // …y la plataforma sigue montando el mismo componente en su sección.
     assert.match(page, /<ReportSection/)
     assert.match(page, /<SeguimientoRangeReport/)
+    assert.ok(!page.includes("<TaskSheetDetail"), "el detalle embebido ya no se monta en /seguimiento")
+    assert.ok(!page.includes("ActiveSheetChrome"), "el chrome embebido ya no se monta en /seguimiento")
+    assert.ok(!page.includes("SheetDetailSection"), "la sección de detalle se reemplazó por la agregada")
+    assert.ok(!page.includes("withAggregatedReport"), "el flag dual se eliminó con el detalle")
   })
 
   it("el empty state 'no disponible para planilla' ya no existe", () => {

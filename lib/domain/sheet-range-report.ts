@@ -39,6 +39,8 @@ import type {
 export type SheetReportMember = {
   memberId: string
   memberName: string
+  /** people.picture (Google photo) — null when never linked via OAuth. */
+  picture?: string | null
 }
 
 /**
@@ -104,8 +106,8 @@ function combineSheetDayStats(days: MemberDayStats[]): MemberDayStats {
   return combined
 }
 
-function memberInfo(member: SheetReportMember): Pick<SupervisorMemberReportStats, "memberId" | "personId" | "displayName" | "email"> {
-  return { memberId: member.memberId, personId: null, displayName: member.memberName, email: null }
+function memberInfo(member: SheetReportMember): Pick<SupervisorMemberReportStats, "memberId" | "personId" | "displayName" | "email" | "picture"> {
+  return { memberId: member.memberId, personId: null, displayName: member.memberName, email: null, picture: member.picture ?? null }
 }
 
 /**

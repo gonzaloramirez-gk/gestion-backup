@@ -5,6 +5,66 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Una vista = un dato + avatar en timeline (2026-09-24)
+
+**Qué resuelve** (decisión usuario, autoritativa, "Todo igual que Supabase"):
+en planilla (/seguimiento) el header agregado decía una cosa ("Eduardo Cardoso
+77% activo, 35 min libres · 7 pausas") y el detalle embebido otra ("95% activo,
+52 min libres · 8 pausas") para el mismo miembro/día. Dos caminos de cálculo
+distintos para la misma persona: el reporte agregado
+(`lib/services/sheet-range-report.ts`) vs el detalle embebido
+(`TaskSheetDetail` con sus propios stats/gapDetails). La solución es eliminar
+la dualidad: UNA sola vista = UN solo dato.
+
+**Qué se implementó**:
+1. **Bloque embebido eliminado de /seguimiento** (supervisor
+   `app/seguimiento/page.tsx` + PM `app/pm/seguimiento/page.tsx`, paridad por
+   construcción): la planilla pura monta SOLO su vista agregada
+   (`SheetAggregatedSection` / `sheetRange` en PM → MISMO
+   `SeguimientoRangeReport` que plataforma: KPIs + Día en línea + Focos +
+   diálogo de miembro `BachePersonDialog` con `disableDrilldown` +
+   `initiativeTitle`). `TaskSheetDetail` YA NO se monta en seguimiento (sigue
+   vivo solo en `/tasks/[id]`, único caller restante verificado — no se borra
+   el componente). `ActiveSheetChrome`/`SheetDetailSection` eliminados como
+   bloque (supervisor conserva `SheetBareSection` mínima solo para tareas SIN
+   planilla; la gestión de la planilla vive en `/tasks/[id]`). Las mergeadas
+   no montan agregada propia (su vista ya es el reporte Supabase scoped).
+   Rango > 7 días en planilla: sin vista (ni agregada ni detalle) — la
+   agregada solo existe en la rama scoped (pendiente conocido, antes era
+   "solo detalle").
+2. **Divergencia desaparece por construcción**: con un solo camino de cálculo
+   (`getTaskSheetView` → `getSheetRangeReport` → `buildSheetRangeReport` con
+   la capa canónica `summarizeBacheTotals`, misma que plataforma) no hay dos
+   números que comparar. Test nuevo fija que ambas pages montan
+   `SeguimientoRangeReport` para planilla y NO montan `TaskSheetDetail`, más
+   equivalencia día por día del fold puro.
+3. **Avatar en el timeline ("Día en línea")**, planilla Y plataforma (mismo
+   componente `SeguimientoRangeReport`, así que un solo cambio cubre ambas
+   fuentes): cada fila muestra `PersonAvatar` (sistema existente, foto Google
+   `people.picture` primaria + iniciales con color fallback — misma paleta que
+   `TaskSheetDetail`, sin sistema nuevo) en `size-7`. Fuente: `picture` ya
+   resuelta por el roster (`getPeopleBasicMap`/`GlobalMember` para plataforma,
+   `detail.members` para planilla) y expuesta en
+   `SupervisorMemberReportStats.picture` / `SheetReportMember.picture`.
+   Tokens/dark mode intactos (los del `Avatar` existente).
+
+**Reglas de negocio**:
+- **Una vista = un dato.** En /seguimiento cada iniciativa tiene UNA sola
+  superficie de números (la agregada). Prohibido montar dos cálculos distintos
+  para el mismo miembro/día en la misma ruta.
+- **Planilla y plataforma montan EXACTAMENTE los mismos componentes de
+  reporte** (`SeguimientoRangeReport` + diálogos + `BachesInitiativeMetrics`
+  compartido); solo cambian los props de scope (taskId vs schema_id,
+  tolerancia, `disableDrilldown` + título en planilla, `readOnly` en PM).
+- **El avatar es presentación**: nunca cambia números; sin foto, iniciales con
+  color (fallback determinista por orden, misma paleta que el detalle).
+
+**Verificación**: `tsc` limpio; `eslint` 0 en tocados; suites nuevas
+(`seguimiento-single-view`, `timeline-avatar`); sweep verde (ver reporte del
+change para deltas).
+
+---
+
 ## Promedio por usuario + timeline de planilla cliqueable + gestión de plataforma (2026-09-24)
 
 **Qué resuelve** (pedido usuario, autoritativo, tres cosas en /seguimiento):

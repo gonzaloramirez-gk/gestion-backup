@@ -11,7 +11,6 @@ import {
 import { type InitiativePillGroup, type PillEntry } from "@/components/feature/seguimiento/initiative-pills"
 import { InitiativeMultiFilter } from "@/components/feature/seguimiento/initiative-multifilter"
 import { CelulaTabs } from "@/components/feature/seguimiento/celula-tabs"
-import { InitiativeActions } from "@/components/feature/seguimiento/initiative-actions"
 import {
   RegisterInitiativeForm,
   SupabaseInitiativeRow,
@@ -19,7 +18,6 @@ import {
 import { TaskForm } from "@/components/feature/task-form"
 import { TaskItem } from "@/components/feature/task-item"
 import { SyncWatcher } from "@/components/feature/sync-watcher"
-import { TaskSheetDetail } from "@/components/feature/task-sheet-detail"
 import { BachesInitiativeMetrics } from "@/components/feature/baches/initiative-metrics"
 import {
   Empty,
@@ -38,9 +36,9 @@ import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { getInitiativeToleranceSeconds, listDeliveriesByRange, listInitiatives } from "@/lib/db/repos/initiatives"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
 import { listCelulas } from "@/lib/db/repos/people"
-import { getTaskElapsedSummary, listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
+import { listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks, getArchivedTasks } from "@/lib/services/tasks"
-import { getTaskGoalView, getTaskGoals, getTaskSheetView, isShippingTask, scopedSheetRangeDates } from "@/lib/services/task-sheets"
+import { getTaskSheetView, isShippingTask, scopedSheetRangeDates } from "@/lib/services/task-sheets"
 import { getSheetRangeReport } from "@/lib/services/sheet-range-report"
 import { getBachesInitiativeMetrics, initiativeMetricsTaskId } from "@/lib/services/baches-metrics"
 import { getDataVersion } from "@/lib/db/repos/tasks"
@@ -120,7 +118,7 @@ function ReportSkeleton() {
 
 function SheetDetailSkeleton() {
   return (
-    <div className="space-y-4" role="status" aria-label="Cargando detalle de planilla">
+    <div className="space-y-4" role="status" aria-label="Cargando reporte de planilla">
       <Skeleton className="h-16 rounded-3xl" />
       <Skeleton className="h-96 rounded-3xl" />
     </div>
@@ -138,10 +136,6 @@ function CelulaTabsSkeleton() {
       </div>
     </div>
   )
-}
-
-function ChromeSkeleton() {
-  return <Skeleton className="h-10 rounded-2xl" role="status" aria-label="Cargando acciones" />
 }
 
 function SupabaseRowSkeleton() {
@@ -270,13 +264,19 @@ async function ReportSection({
 }
 
 /**
- * Detalle Sheets en streaming: rango chico (≤7 días) scoped a desde/hasta +
- * célula (`listSheetRowsByMembers` + `listStatsByDates` en vez de histórico
- * completo); rango grande = path viejo unscoped (cambio de célula 100%
- * client-side). Solo deja de bloquear pills/filtros y reporte. Solo se monta
- * con pill Sheets (las selecciones Supabase nunca pagan este fetch).
+ * Vista agregada de planilla en streaming (2026-09-24, "una vista = un dato"):
+ * EL ÚNICO camino de cálculo para planilla en /seguimiento. Rango chico
+ * (≤7 días) scoped a desde/hasta + célula; rango grande = path viejo
+ * unscoped (sin filas scoped la agregada queda vacía, sin segundo cálculo).
+ * Monta el MISMO `SeguimientoRangeReport` que plataforma (KPIs + Día en
+ * línea + Focos + diálogo de miembro) desde el MISMO fetch
+ * (`getTaskSheetView` + justificaciones/holidays) — sin fetch paralelo que
+ * rompa el streaming. El detalle embebido (`TaskSheetDetail`) YA NO se monta
+ * acá (vive solo en /tasks/[id]): con una sola vista no hay dos números para
+ * el mismo miembro/día. Solo se monta con pill Sheets pura (las mergeadas
+ * usan el reporte Supabase scoped; las Supabase nunca pagan este fetch).
  */
-async function SheetDetailSection({
+async function SheetAggregatedSection({
   userId,
   taskId,
   celula,
@@ -284,7 +284,6 @@ async function SheetDetailSection({
   hasta,
   viewerCelula,
   isShipping = false,
-  withAggregatedReport = false,
 }: {
   userId: string
   taskId: string
@@ -293,15 +292,6 @@ async function SheetDetailSection({
   hasta: string
   viewerCelula: string | null
   isShipping?: boolean
-  /**
-   * Paridad planilla/plataforma (rework-baches 2026-09-24): las planillas
-   * puras (sin scope Supabase) montan el MISMO `SeguimientoRangeReport` que
-   * plataforma, construido desde este MISMO fetch (filas/cobertura/busy que
-   * `getTaskSheetView` ya trae) + justificaciones/holidays del rango — sin
-   * fetch paralelo que rompa el streaming. Las mergeadas lo omiten (su vista
-   * agregada ya es el reporte Supabase scoped).
-   */
-  withAggregatedReport?: boolean
 }) {
   const viewer = { id: userId, role: "supervisor" as const }
   // Rango chico (≤7 días) scoped a desde/hasta + célula; rango
@@ -311,67 +301,31 @@ async function SheetDetailSection({
   // stats siguen acotados al rango y solo se levanta la restricción de roster
   // propio del supervisor.
   const useScoped = scopedSheetRangeDates(desde, hasta) !== null
-  const [sheetDetail, taskGoals] = await Promise.all([
-    useScoped
-      ? getTaskSheetView(viewer, taskId, celula, { desde, hasta, ...(isShipping ? { globalRoster: true } : {}) })
-      : getTaskSheetView(viewer, taskId, null, { unscoped: true }),
-    getTaskGoals(userId),
-  ])  // Goals SOLO de la task activa, en paralelo (Promise.all, no serial). Cada
-  // getTaskGoalView re-queryea links+roster de la MISMA task: con pocas goals
-  // es barato; si crece, mover a Suspense secundario (TODO). Ya vive dentro
-  // del Suspense del detalle: nunca bloquea pills/filtros/células/reporte.
+  const sheetDetail = useScoped
+    ? await getTaskSheetView(viewer, taskId, celula, { desde, hasta, ...(isShipping ? { globalRoster: true } : {}) })
+    : await getTaskSheetView(viewer, taskId, null, { unscoped: true })
   // TODO(heal-writes): getTaskSheetView puede recomputar stats viejos
-  // (recomputeTaskSheetDates) antes de servir; si el detalle tarda, mover el
+  // (recomputeTaskSheetDates) antes de servir; si la agregada tarda, mover el
   // saneado a background y servir lo persistido primero.
-  const views = await Promise.all(
-    taskGoals.filter((g) => g.taskId === taskId).map((g) => getTaskGoalView(g)),
-  )
-  const activeGoalViews = views.filter((v) => v.goal.status === "active")
-  const archivedGoalViews = views
-    .filter((v) => v.goal.status === "archived" && v.goal.endDate)
-    .sort((a, b) => (b.goal.endDate ?? "").localeCompare(a.goal.endDate ?? ""))
   // Vista agregada de planilla (KPIs + Día en línea + Focos): mismo componente
-  // y misma capa canónica que plataforma. Solo con movimiento (sin días, el
-  // detalle de abajo ya muestra sus vacíos).
-  const sheetRange = withAggregatedReport ? await getSheetRangeReport({ detail: sheetDetail, desde, hasta }) : null
+  // y misma capa canónica que plataforma. Solo con movimiento (sin días no hay
+  // nada que mostrar — ya no existe el detalle embebido como fallback).
+  const sheetRange = await getSheetRangeReport({ detail: sheetDetail, desde, hasta })
   const sheetRangeWithMovement = sheetRange && sheetRange.days.length > 0 ? sheetRange : null
+  if (!sheetRangeWithMovement) return null
   return (
-    <>
-      {sheetRangeWithMovement ? (
-        <SeguimientoRangeReport
-          range={sheetRangeWithMovement}
-          hasMovement
-          schema={taskId}
-          celula={celula}
-          ownCelula={viewerCelula}
-          linkTargets={[]}
-          pauseToleranceSeconds={sheetDetail.task.maxGapToleranceSeconds}
-          shippingMode={isShipping}
-          disableDrilldown
-          initiativeTitle={sheetDetail.task.title}
-        />
-      ) : null}
-      <TaskSheetDetail
-        key={`${taskId}|${desde}|${hasta}`}
-        task={sheetDetail.task}
-        members={sheetDetail.members}
-        stats={sheetDetail.stats}
-        elapsed={sheetDetail.elapsed}
-        gaps={sheetDetail.gaps}
-        gapDetails={sheetDetail.gapDetails}
-        intensity={sheetDetail.intensity}
-        goalViews={activeGoalViews}
-        archivedGoalViews={archivedGoalViews}
-        defaultCelula={celula}
-        desde={desde}
-        hasta={hasta}
-        celula={celula}
-        hideOwnFilters
-        subtitle={`Seguimiento ${desde === hasta ? `del ${desde}` : `${desde} → ${hasta}`} · ${celula ?? "sin célula"}`}
-        viewerCelula={viewerCelula}
-        pauseTotals={sheetDetail.pauseTotals}
-      />
-    </>
+    <SeguimientoRangeReport
+      range={sheetRangeWithMovement}
+      hasMovement
+      schema={taskId}
+      celula={celula}
+      ownCelula={viewerCelula}
+      linkTargets={[]}
+      pauseToleranceSeconds={sheetDetail.task.maxGapToleranceSeconds}
+      shippingMode={isShipping}
+      disableDrilldown
+      initiativeTitle={sheetDetail.task.title}
+    />
   )
 }
 
@@ -459,47 +413,32 @@ async function DependentCelulasSection({
 }
 
 /**
- * Barra/acciones de la planilla activa en streaming: links + options
- * (own ∪ linked) + elapsed se resuelven acá (promesa del parent, SIN await
- * arriba). Sin planilla → TaskItem bare con elapsed; con planilla →
- * InitiativeActions. En pill Supabase no se monta (cero fetch extra).
+ * Tarea Sheets SIN planilla vinculada en streaming (2026-09-24, "una vista =
+ * un dato"): las tareas sin `sheetUrl` no tienen agregada de planilla ni
+ * reporte Supabase con movimiento — solo su fila básica con acciones. Vive en
+ * su propio <Suspense> para no bloquear pills/filtros. Con planilla NO se
+ * monta nada acá (la vista es SOLO la agregada `SheetAggregatedSection` +
+ * diálogo, idéntica a plataforma; la gestión de la planilla vive en
+ * /tasks/[id]).
  */
-async function ActiveSheetChrome({
+async function SheetBareSection({
   task,
   sheetLinks,
   allMemberOptions,
-  memberByNameId,
 }: {
   task: Task
   sheetLinks: Promise<SheetLinks>
   allMemberOptions: MemberOption[]
-  memberByNameId: Map<string, MemberOption>
 }) {
   const links = await sheetLinks
-  // Edit form options: own members ∪ already-linked (cross-celula links
-  // stay visible/editable; supervisors may only ADD their own people).
-  const options = new Map(allMemberOptions.map((o) => [o.id, o]))
-  for (const link of links) {
-    const linked = memberByNameId.get(link.memberId)
-    if (linked && !options.has(linked.id)) options.set(linked.id, linked)
-  }
-  const members = [...options.values()]
-  if (!task.sheetUrl) {
-    const summary = await getTaskElapsedSummary(
-      task.id,
-      links.map((link) => link.memberId),
-    )
-    return (
-      <TaskItem
-        bare
-        task={task}
-        members={members}
-        taskSheetMembers={links}
-        avgElapsedSeconds={summary.avgElapsedSeconds}
-      />
-    )
-  }
-  return <InitiativeActions task={task} members={members} taskSheetMembers={links} />
+  return (
+    <TaskItem
+      bare
+      task={task}
+      members={allMemberOptions}
+      taskSheetMembers={links}
+    />
+  )
 }
 
 /**
@@ -569,12 +508,15 @@ async function SupabaseRowSection({
  * selecciona la primera visible con redirect: cero dead-ends y CERO fetch de
  * reporte/KPIs/timelines en ese camino.
  *
- * La Sheets seleccionada despliega su detalle INLINE (misma
- * getTaskSheetView que /tasks/[id], en modo embebido hideOwnFilters: título
- * compacto + Resumen de tiempo + Por miembro del rango ?desde=/¿hasta= y la
- * ?celula= del padre, sin filtros propios) en vez de linkear afuera — UN
- * solo header por bloque, sin TaskItem duplicando el M6 (las tareas sin
- * planilla conservan su TaskItem bare con acciones); cada Supabase, su fila
+ * La Sheets pura seleccionada despliega SOLO su vista agregada INLINE
+ * (2026-09-24, "una vista = un dato"): el MISMO `SeguimientoRangeReport`
+ * que plataforma (KPIs + Día en línea + Focos + diálogo de miembro),
+ * construido desde `getTaskSheetView` + `getSheetRangeReport` con el rango
+ * ?desde=/¿hasta= y la ?celula= del padre. El detalle embebido
+ * (`TaskSheetDetail`) YA NO se monta en /seguimiento (vive solo en
+ * /tasks/[id]): una sola vista = un solo número para el mismo miembro/día.
+ * Las tareas sin planilla conservan su TaskItem bare con acciones; las
+ * mergeadas usan el reporte Supabase scoped; cada Supabase, su fila
  * (register/delete) con el reporte ya filtrado debajo.
  * Una sola zona dinámica, misma vista.
  *
@@ -640,9 +582,6 @@ export default async function SeguimientoPage({ searchParams }: Props) {
   const allMemberOptions: MemberOption[] = globalMembers
     .filter((member) => !pmUserIds.has(member.userId))
     .map((member) => ({ id: member.id, name: member.displayName ?? member.name }))
-  const memberByNameId = new Map(
-    globalMembers.map((member) => [member.id, { id: member.id, name: member.displayName ?? member.name }]),
-  )
 
   // Links + elapsed de planilla: SOLO de las planillas seleccionadas (ver
   // fetch después de resolver la unión). Antes se traían de TODAS las
@@ -912,13 +851,13 @@ export default async function SeguimientoPage({ searchParams }: Props) {
   const hideSupabaseReport =
     active?.kind === "sheets" && !active.schemaId && Boolean(active.task.sheetUrl) ? true : false
 
-  // Detalle Sheets INLINE de la planilla seleccionada (misma fuente que
-  // /tasks/[id]: vista completa + goals) dentro de <SheetDetailSection>
-  // (Suspense): el TaskSheetDetail va en modo embebido (hideOwnFilters) y
-  // consume el rango ?desde=/¿hasta= y ?celula= del padre. Su título compacto
-  // es el ÚNICO header (sin TaskItem bare duplicando el M6); las tareas sin
-  // planilla conservan su TaskItem bare con acciones (render directo, sin
-  // fetch pesado).
+  // Vista agregada de planilla (2026-09-24, "una vista = un dato"): las
+  // planillas puras montan el MISMO `SeguimientoRangeReport` que plataforma
+  // (KPIs + Día en línea + Focos + diálogo). Las mergeadas lo omiten (su vista
+  // agregada ya es el reporte Supabase scoped). El detalle embebido
+  // (`TaskSheetDetail`) YA NO se monta en /seguimiento (vive solo en
+  // /tasks/[id]): una sola vista = un solo dato, sin divergencia. Las tareas
+  // sin planilla conservan su fila básica (`SheetBareSection`).
 
   // Targets del vínculo manual ("Sin vincular" → combo): TODOS los
   // miembros de TODAS las células (globalMembers sin filtrar por célula),
@@ -973,11 +912,13 @@ export default async function SeguimientoPage({ searchParams }: Props) {
         </div>
       </AppleCard>
 
-      {/* Zona dinámica: la seleccionada despliega su detalle INLINE (sin
+      {/* Zona dinámica: la seleccionada despliega su vista INLINE (sin
           badge de fuente, sin second click). Las células dependientes viven
           ACÁ — un nivel de jerarquía debajo del filtro (spec 2026-09).
-          Barra de acciones de la sheets seleccionada: Editar + Archivar
-          (corta el sync del worker) con la MISMA lógica del listado. */}
+          Planilla pura = SOLO su agregada (`SheetAggregatedSection`, mismo
+          `SeguimientoRangeReport` que plataforma); sin planilla = fila básica;
+          mergeada = nada acá (su agregada ya es el reporte Supabase scoped).
+          La gestión de la planilla vive en /tasks/[id]. */}
       {!showEmpty && active ? (
         <div className="space-y-4">
           {/* Shipping: sin células dependientes (vista unificada) */}
@@ -1001,28 +942,29 @@ export default async function SeguimientoPage({ searchParams }: Props) {
           )}
           {active.kind === "sheets" ? (
             <div key={active.key} className="space-y-4">
-              <Suspense fallback={<ChromeSkeleton />}>
-                <ActiveSheetChrome
-                  task={active.task}
-                  sheetLinks={sheetLinksPromise}
-                  allMemberOptions={allMemberOptions}
-                  memberByNameId={memberByNameId}
-                />
-              </Suspense>
               {active.task.sheetUrl ? (
+                sheetsPure ? (
+                  <Suspense fallback={<SheetDetailSkeleton />}>
+                    <SheetAggregatedSection
+                      userId={userId}
+                      taskId={active.task.id}
+                      celula={effectiveCelula}
+                      desde={desde}
+                      hasta={hasta}
+                      viewerCelula={ownCelula}
+                      isShipping={isShippingTask(active.task)}
+                    />
+                  </Suspense>
+                ) : null
+              ) : (
                 <Suspense fallback={<SheetDetailSkeleton />}>
-                  <SheetDetailSection
-                    userId={userId}
-                    taskId={active.task.id}
-                    celula={effectiveCelula}
-                    desde={desde}
-                    hasta={hasta}
-                    viewerCelula={ownCelula}
-                    isShipping={isShippingTask(active.task)}
-                    withAggregatedReport={sheetsPure}
+                  <SheetBareSection
+                    task={active.task}
+                    sheetLinks={sheetLinksPromise}
+                    allMemberOptions={allMemberOptions}
                   />
                 </Suspense>
-              ) : null}
+              )}
             </div>
           ) : (
             <Suspense key={active.key} fallback={<SupabaseRowSkeleton />}>

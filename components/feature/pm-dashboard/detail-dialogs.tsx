@@ -22,12 +22,12 @@ import { Slider, minutesSliderProps } from "@/components/ui/slider"
 import { Textarea } from "@/components/ui/textarea"
 import type { AccessLogEntry } from "@/lib/db/repos/login-logs"
 import { PersonAvatar } from "@/components/feature/person-avatar"
-import { getBacheWindowsAction, type BacheSwitchWindow, type JustifiedBacheWindow } from "@/lib/actions/pm-dashboard"
+import { getBacheWindowsAction, type BacheExcessWindow, type BacheSwitchWindow, type JustifiedBacheWindow } from "@/lib/actions/pm-dashboard"
 import {
   createGapJustificationAction,
   voidGapJustificationAction,
 } from "@/lib/actions/gap-justifications"
-import { bacheMinutes, INTRA_TASK_BACHE_MIN_SECONDS, LONG_BACHE_MINUTES, pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches"
+import { bacheMinutes, EXCESS_PERIOD_LABEL, INTRA_TASK_BACHE_MIN_SECONDS, LONG_BACHE_MINUTES, pauseCutHeaderLabel, pauseCutPieceLabel, type ExcessPeriod } from "@/lib/domain/baches"
 
 const argTimeFormatter = new Intl.DateTimeFormat("en-GB", {
   timeZone: "America/Argentina/Buenos_Aires",
@@ -158,6 +158,23 @@ export function bacheWindowFormKey(date: string, from: string, to: string): stri
 }
 
 /**
+ * Clave del form de EXCESO por (fecha, período) (rework-baches Fase 7):
+ * namespace `excess-…` para que el form del exceso y el de las ventanas no
+ * colisionen aunque compartan estado del diálogo.
+ */
+export function excessBucketFormKey(date: string, period: ExcessPeriod): string {
+  return `excess-${date}-${period}`
+}
+
+/**
+ * Valor inicial del slider de exceso: el resto pendiente del bucket (≥ 1),
+ * espejo de `defaultJustifyMinutes` para las ventanas.
+ */
+export function defaultExcessJustifyMinutes(bucket: Pick<BacheExcessWindow, "pendingMinutes">): number {
+  return Math.max(1, bucket.pendingMinutes)
+}
+
+/**
  * Ventana a auto-abrir (pura, testeable): con resto pendiente + canJustify +
  * clave exacta. Sin resto (total) / sin permiso / faltante → null (modo
  * Ver/lista). Un parcial con resto (20/50 + canJustify) auto-abre el form del
@@ -232,6 +249,15 @@ export function BachePersonDialog({
   // Minutos elegidos en el slider (spec baches-partial-justify): default al
   // resto pendiente (neto en fresca, remanente en parcial), min 1, max resto.
   const [selMinutes, setSelMinutes] = useState<number | null>(null)
+  // Exceso por período (rework-baches Fase 7): viaja en `data.excess` con sus
+  // filas activas (id) para justificar con el MISMO slider y anular por id.
+  const [excess, setExcess] = useState<BacheExcessWindow[]>([])
+  const [excessFormKey, setExcessFormKey] = useState<string | null>(null)
+  const [excessSelMinutes, setExcessSelMinutes] = useState<number | null>(null)
+  const [excessMotive, setExcessMotive] = useState("")
+  const [excessLink, setExcessLink] = useState("")
+  const [excessFormError, setExcessFormError] = useState<string | null>(null)
+  const [excessFormPending, setExcessFormPending] = useState(false)
   // Una auto-apertura por clave: evita reabrir tras Cancelar/Enviar.
   const autoOpenedRef = useRef<string | null>(null)
 
@@ -239,10 +265,14 @@ export function BachePersonDialog({
     setFormKey(null)
     setFormError(null)
     setSelMinutes(null)
+    setExcessFormKey(null)
+    setExcessFormError(null)
+    setExcessSelMinutes(null)
     return getBacheWindowsAction(taskId, memberId, desde, hasta, personId).then((result) => {
       if (result.ok) {
         setWindows(result.data.windows)
         setSwitches(result.data.switches)
+        setExcess(result.data.excess)
         setTotalMinutes(result.data.totalMinutes)
         setThresholdMinutes(result.data.thresholdMinutes)
       } else {
@@ -265,6 +295,7 @@ export function BachePersonDialog({
         if (result.ok) {
           setWindows(result.data.windows)
           setSwitches(result.data.switches)
+          setExcess(result.data.excess)
           setTotalMinutes(result.data.totalMinutes)
           setThresholdMinutes(result.data.thresholdMinutes)
           if (initialFormKey && autoOpenedRef.current !== initialFormKey) {
@@ -295,12 +326,18 @@ export function BachePersonDialog({
     if (!next) {
       setWindows(null)
       setSwitches([])
+      setExcess([])
       setError(null)
       setFormKey(null)
       setFormError(null)
       setSelMinutes(null)
       setMotive("")
       setLink("")
+      setExcessFormKey(null)
+      setExcessFormError(null)
+      setExcessSelMinutes(null)
+      setExcessMotive("")
+      setExcessLink("")
       autoOpenedRef.current = null
     }
     onOpenChange(next)
@@ -350,6 +387,42 @@ export function BachePersonDialog({
     await refresh()
   }
 
+  // Justifica el EXCESO de un período (083): mismo flujo (motivo/link, slider,
+  // inmutabilidad) pero ancla por fecha + período (`anchorKind='excess'`). El
+  // server recomputa el bucket y capea con el clamp O2; el slider se
+  // pre-clampea al resto pendiente.
+  async function handleExcessSubmit(bucket: BacheExcessWindow) {
+    if (!excessMotive.trim()) {
+      setExcessFormError("El motivo no puede estar vacío.")
+      return
+    }
+    const pending = Math.max(1, bucket.pendingMinutes)
+    const minutes = Math.min(Math.max(1, excessSelMinutes ?? pending), pending)
+    setExcessFormPending(true)
+    setExcessFormError(null)
+    const result = await createGapJustificationAction({
+      taskId,
+      memberId,
+      personId: personId ?? null,
+      gapDate: bucket.date,
+      minutes,
+      motive: excessMotive.trim(),
+      link: excessLink.trim() ? excessLink.trim() : null,
+      anchorKind: "excess",
+      excessPeriod: bucket.period,
+    })
+    setExcessFormPending(false)
+    if (!result.ok) {
+      setExcessFormError(result.error)
+      return
+    }
+    setExcessMotive("")
+    setExcessLink("")
+    setExcessFormKey(null)
+    setExcessSelMinutes(null)
+    await refresh()
+  }
+
   // Partición por resto pendiente (spec baches-partial-justify): un parcial
   // (20/50) sigue en abiertas con acción al remanente; solo el total (50/50,
   // sin resto) va a justificadas. Suma con minutos almacenados, no con el
@@ -376,7 +449,7 @@ export function BachePersonDialog({
           <p className="py-6 text-center text-sm text-destructive">{error}</p>
         ) : windows === null ? (
           <p className="py-6 text-center text-sm text-muted-foreground">Cargando gaps…</p>
-            ) : windows.length === 0 && switches.length === 0 ? (
+            ) : windows.length === 0 && switches.length === 0 && excess.length === 0 ? (
               <p className="py-6 text-center text-sm text-muted-foreground">
                 Sin gaps de bache para esta persona en el período.
               </p>
@@ -713,6 +786,188 @@ export function BachePersonDialog({
               </div>
             ) : null}
 
+            {/* Exceso por período (rework-baches Fase 7): piezas sub-10-min por
+                encima del máximo tolerable, acumuladas por período (tope 1 h).
+                Suma al total y el neto descuenta lo justificado (R6/R7). Mismo
+                slider y semántica de anular (por id) que las ventanas. */}
+            {excess.length > 0 ? (
+              <div className="space-y-1">
+                <p className="text-[11px] font-medium tracking-wide text-amber-600 uppercase dark:text-amber-400">
+                  Exceso por período ({excess.length})
+                </p>
+                <ul className="divide-y divide-foreground/5">
+                  {excess.map((bucket) => {
+                    const key = excessBucketFormKey(bucket.date, bucket.period)
+                    const formOpen = excessFormKey === key
+                    const pending = Math.max(1, bucket.pendingMinutes)
+                    const sel = Math.min(Math.max(1, excessSelMinutes ?? pending), pending)
+                    const total = bacheMinutes(bucket.seconds)
+                    const isPartial = bucket.justifiedMinutes > 0 && bucket.pendingMinutes > 0
+                    return (
+                      <li key={key} className="py-2.5">
+                        <div className="flex items-center gap-3">
+                          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{bucket.date}</span>
+                          <div className="min-w-0 flex-1">
+                            <p className="flex flex-wrap items-center gap-1.5 text-sm font-medium tabular-nums text-foreground">
+                              {EXCESS_PERIOD_LABEL[bucket.period]}
+                              <span
+                                title="Exceso: huecos menores a 10 min por encima del máximo tolerable, acumulados por período (tope 1 h). Suma al total; el neto descuenta lo justificado."
+                                className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+                              >
+                                Exceso
+                              </span>
+                            </p>
+                            <p className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
+                              {total}′ · {bucket.justifiedMinutes} justificados · {bucket.pendingMinutes} pendientes
+                            </p>
+                          </div>
+                          <span className="shrink-0 text-sm font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                            {isPartial ? `${bucket.justifiedMinutes}/${total}` : `${total}′`}
+                          </span>
+                        </div>
+                        {bucket.justifications.length > 0 ? (
+                          <ul className="mt-1.5 space-y-1.5">
+                            {bucket.justifications.map((item) => (
+                              <li key={item.id} className="rounded-lg bg-amber-500/10 px-2.5 py-1.5">
+                                <p className="flex flex-wrap items-center gap-1.5">
+                                  <span className="min-w-0 flex-1 text-xs text-foreground">
+                                    {item.motive} · {item.minutes}′
+                                  </span>
+                                  {item.link ? (
+                                    <a
+                                      href={item.link}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+                                    >
+                                      Ver link
+                                    </a>
+                                  ) : null}
+                                  {bucket.canVoid ? (
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      disabled={voidPending === item.id}
+                                      onClick={() => handleVoid(item.id)}
+                                      className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+                                    >
+                                      {voidPending === item.id ? "Anulando…" : "Anular"}
+                                    </Button>
+                                  ) : null}
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                                  Justificado por {item.authorName ?? "supervisor"} · {item.createdAt.slice(0, 10)}
+                                </p>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+                        {bucket.canJustify && !formOpen ? (
+                          <div className="mt-1.5 flex justify-end">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 text-xs"
+                              onClick={() => {
+                                setExcessFormKey(key)
+                                setExcessSelMinutes(pending)
+                                setExcessMotive("")
+                                setExcessLink("")
+                                setExcessFormError(null)
+                              }}
+                            >
+                              {isPartial ? `Justificar restante (${bucket.pendingMinutes}′)` : "Justificar"}
+                            </Button>
+                          </div>
+                        ) : null}
+                        {bucket.canJustify && formOpen ? (
+                          <div className="mt-2 space-y-2 rounded-xl border border-foreground/10 bg-muted/30 p-3">
+                            <p className="text-[11px] tabular-nums text-muted-foreground">
+                              {EXCESS_PERIOD_LABEL[bucket.period]} — {total}′ de exceso
+                              {bucket.justifiedMinutes > 0
+                                ? ` (${bucket.justifiedMinutes}′ ya justificados).`
+                                : " (se registra el período entero)."}
+                            </p>
+                            <div className="grid gap-1.5">
+                              <Label htmlFor={`excess-minutes-${key}`} className="text-xs">
+                                Minutos a justificar — {sel}′ de {bucket.pendingMinutes}′ pendientes
+                              </Label>
+                              <div className="flex items-center gap-3">
+                                <Slider
+                                  {...minutesSliderProps(excessSelMinutes ?? pending, pending, setExcessSelMinutes)}
+                                  className="flex-1"
+                                  aria-label="Minutos de exceso a justificar"
+                                />
+                                <span
+                                  aria-live="polite"
+                                  title="Minutos a justificar (se actualiza al arrastrar)"
+                                  className="shrink-0 text-xs font-medium tabular-nums text-foreground"
+                                >
+                                  {sel}′
+                                </span>
+                              </div>
+                            </div>
+                            <div className="grid gap-1.5">
+                              <Label htmlFor={`excess-motive-${key}`} className="text-xs">
+                                Motivo
+                              </Label>
+                              <Textarea
+                                id={`excess-motive-${key}`}
+                                value={excessMotive}
+                                onChange={(event) => setExcessMotive(event.target.value)}
+                                placeholder="Ej: micro-pausas de coordinación no agendadas"
+                                rows={2}
+                                className="text-sm"
+                              />
+                            </div>
+                            <div className="grid gap-1.5">
+                              <Label htmlFor={`excess-link-${key}`} className="text-xs">
+                                Link (opcional)
+                              </Label>
+                              <Input
+                                id={`excess-link-${key}`}
+                                value={excessLink}
+                                onChange={(event) => setExcessLink(event.target.value)}
+                                placeholder="https://…"
+                                inputMode="url"
+                                className="h-8 text-sm"
+                              />
+                            </div>
+                            {excessFormError ? <p className="text-xs text-destructive">{excessFormError}</p> : null}
+                            <div className="flex justify-end gap-2">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                disabled={excessFormPending}
+                                onClick={() => {
+                                  setExcessFormKey(null)
+                                  setExcessFormError(null)
+                                  setExcessSelMinutes(null)
+                                }}
+                              >
+                                Cancelar
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={excessFormPending}
+                                onClick={() => handleExcessSubmit(bucket)}
+                              >
+                                {excessFormPending ? "Enviando…" : "Enviar"}
+                              </Button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            ) : null}
+
             {/* Sección MUDA de cambios de iniciativa: huecos cubiertos por
                 trabajo en OTRA iniciativa. No son baches y no totalizan — se
                 listan para explicar el porqué. Estilo apagado a propósito. */}
@@ -747,6 +1002,12 @@ export function BachePersonDialog({
               {windows.length} gap(s) · {totalMinutes} min en el período
               {justifiedMinutes > 0 ? (
                 <span className="text-blue-600 dark:text-blue-400"> · {justifiedMinutes} min justificados</span>
+              ) : null}
+              {excess.length > 0 ? (
+                <span className="text-amber-600 dark:text-amber-400">
+                  {" "}
+                  · {excess.length} {excess.length === 1 ? "período con exceso" : "períodos con exceso"}
+                </span>
               ) : null}
               {switches.length > 0 ? (
                 <span className="text-muted-foreground">

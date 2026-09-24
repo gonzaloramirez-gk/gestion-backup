@@ -1,0 +1,125 @@
+"use client"
+
+/**
+ * Promedios por iniciativa/usuario de la vista de baches (rework-baches Fase 7,
+ * capability `initiative-user-metrics`, M4). Lectura pura sobre las filas
+ * persistidas que el server pasa como prop (0 agregación al vuelo, M1.3).
+ * El drill-down por usuario reusa `BachePersonDialog` (mismo patrón que la
+ * justificación de baches) con el ancla resuelta por el server.
+ */
+import { useState } from "react"
+
+import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
+import { formatBacheMinutes } from "@/lib/domain/baches"
+import type { BacheInitiativeMetricGroup } from "@/lib/services/baches-metrics"
+
+type Drill = {
+  taskId: string
+  taskTitle: string
+  memberId: string
+  personId: string | null
+  personName: string
+}
+
+function Metric({ label, value }: { label: string; value: string }) {
+  return (
+    <span className="shrink-0 text-right">
+      <span className="block text-[10px] uppercase tracking-wide text-muted-foreground">{label}</span>
+      <span className="block text-sm font-semibold tabular-nums text-foreground">{value}</span>
+    </span>
+  )
+}
+
+export function BachesInitiativeMetrics({
+  groups,
+  desde,
+  hasta,
+}: {
+  groups: BacheInitiativeMetricGroup[]
+  desde: string
+  hasta: string
+}) {
+  const [drill, setDrill] = useState<Drill | null>(null)
+  if (groups.length === 0) return null
+
+  return (
+    <section aria-label="Promedios por iniciativa" className="space-y-4">
+      <div className="flex items-baseline justify-between gap-3 border-b border-foreground/10 pb-2">
+        <h2 className="text-lg font-semibold tracking-tight text-foreground">Promedios por iniciativa</h2>
+        <p className="shrink-0 text-xs text-muted-foreground">
+          Histórico completo · tareas realizadas y tiempos promedio
+        </p>
+      </div>
+
+      {groups.map((group) => (
+        <AppleCard key={group.taskId}>
+          <AppleCardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <AppleCardTitle>{group.taskTitle}</AppleCardTitle>
+                <AppleCardDescription>
+                  {group.users.length} {group.users.length === 1 ? "usuario" : "usuarios"} con actividad registrada
+                </AppleCardDescription>
+              </div>
+              <Badge variant="outline" className="shrink-0 font-normal text-muted-foreground">
+                {group.source === "supabase" ? "Plataforma" : "Planilla"}
+              </Badge>
+            </div>
+          </AppleCardHeader>
+          <ul className="divide-y divide-foreground/5">
+            {group.users.map((user) => {
+              const canOpen = user.memberId !== "" || user.personId !== null
+              return (
+                <li key={user.userKey} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-2.5">
+                  <span className="min-w-0 flex-1 basis-40 truncate text-sm font-medium text-foreground">
+                    {user.displayName}
+                  </span>
+                  <Metric label="Tareas" value={String(user.tasksDone)} />
+                  <Metric label="Prom. tarea" value={formatBacheMinutes(user.avgTaskSeconds)} />
+                  <Metric label="Bache" value={formatBacheMinutes(user.bacheSeconds)} />
+                  <Metric label="Prom. bache" value={formatBacheMinutes(user.avgBacheSeconds)} />
+                  {canOpen ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={() =>
+                        setDrill({
+                          taskId: group.taskId,
+                          taskTitle: group.taskTitle,
+                          memberId: user.memberId,
+                          personId: user.personId,
+                          personName: user.displayName,
+                        })
+                      }
+                    >
+                      Ver baches
+                    </Button>
+                  ) : null}
+                </li>
+              )
+            })}
+          </ul>
+        </AppleCard>
+      ))}
+
+      <BachePersonDialog
+        open={drill !== null}
+        onOpenChange={(open) => {
+          if (!open) setDrill(null)
+        }}
+        personName={drill?.personName ?? ""}
+        initiativeTitle={drill?.taskTitle ?? ""}
+        taskId={drill?.taskId ?? ""}
+        memberId={drill?.memberId ?? ""}
+        personId={drill?.personId ?? null}
+        desde={desde}
+        hasta={hasta}
+      />
+    </section>
+  )
+}

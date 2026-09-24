@@ -6,6 +6,7 @@ import {
   resolveBachesRange,
   selectPmBachesGroups,
 } from "@/lib/services/baches-overview";
+import { collectInitiativeTasks, getBachesInitiativeMetrics } from "@/lib/services/baches-metrics";
 import { listCelulas } from "@/lib/db/repos/people";
 import { BachesView } from "@/components/feature/baches/baches-view";
 
@@ -33,6 +34,9 @@ export default async function PmBachesPage({ searchParams }: Props) {
   // "Todas las células" → ranking plano global DESC (neto, bacheCount)
   // en un grupo sintético; [] sin personas para reusar el empty de la vista.
   const groups = selectPmBachesGroups(allGroups, celula);
+  // Promedios por iniciativa/usuario: filas persistidas (084), 0 agregación al
+  // vuelo en render (M1.3). El drill-down es solo lectura para la PM.
+  const initiativeMetrics = await getBachesInitiativeMetrics(collectInitiativeTasks(groups));
 
   return (
     <BachesView
@@ -49,6 +53,7 @@ export default async function PmBachesPage({ searchParams }: Props) {
       rangeError={range.rangeError}
       celula={celula}
       celulas={celulas}
+      initiativeMetrics={initiativeMetrics}
     />
   );
 }

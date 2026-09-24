@@ -8,6 +8,7 @@ import { ActivityIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { PageHeader } from "@/components/layout/page-header";
 import { AppleCard } from "@/components/feature/card";
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs";
+import { BachesInitiativeMetrics } from "@/components/feature/baches/initiative-metrics";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -29,9 +30,24 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatDuration, groupBachesByDay } from "@/components/feature/seguimiento/format";
 import { addDays } from "@/lib/domain/date";
-import { BACHE_MIN_SECONDS, parseBacheDaySeconds, pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches";
+import {
+  BACHE_MIN_SECONDS,
+  EXCESS_PERIOD_LABEL,
+  formatBacheMinutes,
+  parseBacheDaySeconds,
+  pauseCutHeaderLabel,
+  pauseCutPieceLabel,
+} from "@/lib/domain/baches";
 import { cn } from "@/lib/utils";
-import type { BacheCelulaGroup, BacheItem, BachePeriodo, BacheSwitch, BacheTaskEntry } from "@/lib/services/baches-overview";
+import type {
+  BacheCelulaGroup,
+  BacheExcessPeriod,
+  BacheItem,
+  BachePeriodo,
+  BacheSwitch,
+  BacheTaskEntry,
+} from "@/lib/services/baches-overview";
+import type { BacheInitiativeMetricGroup } from "@/lib/services/baches-metrics";
 
 export type BachesViewProps = {
   eyebrow: string;
@@ -54,6 +70,12 @@ export type BachesViewProps = {
    */
   celula?: string | null;
   celulas?: string[];
+  /**
+   * Promedios por iniciativa/usuario precomputados (084) — el page los carga
+   * del server (persistidos, 0 agregación al vuelo, M1.3). Ausente/[] → sin
+   * sección (degradación segura, M3.3).
+   */
+  initiativeMetrics?: BacheInitiativeMetricGroup[];
 };
 
 /**
@@ -182,21 +204,31 @@ function JustifiedPill({
 }
 
 /**
- * Días de una tarea para el detalle: UNIÓN de baches y cambios de iniciativa.
- * Un día con SOLO cambios (todo el hueco cubierto por trabajo en otra
- * iniciativa) también tiene que verse — es el caso "no hay bache, ¿por qué?".
- * Los campos `baches`/`totalSeconds` son los del grupo de baches (0/[] si ese
- * día no tiene ninguno), así el resto del render no cambia.
+ * Días de una tarea para el detalle: UNIÓN de baches, cambios de iniciativa y
+ * exceso por período. Un día con SOLO cambios (todo el hueco cubierto por
+ * trabajo en otra iniciativa) o SOLO exceso (todo sub-10-min) también tiene
+ * que verse — es el caso "no hay bache ≥10′, ¿por qué?". Los campos
+ * `baches`/`totalSeconds` son los del grupo de baches (0/[] si ese día no
+ * tiene ninguno), así el resto del render no cambia.
  */
 export function taskDays(task: BacheTaskEntry): Array<{
   date: string;
   totalSeconds: number;
   baches: BacheItem[];
   switches: BacheSwitch[];
+  excess: BacheExcessPeriod[];
 }> {
   const bacheDays = groupBachesByDay(task.baches);
   const switchDays = new Map(groupBachesByDay(task.switches).map((day) => [day.date, day.baches] as const));
-  const dates = [...new Set([...bacheDays.map((day) => day.date), ...switchDays.keys()])].sort();
+  const excessDays = new Map<string, BacheExcessPeriod[]>();
+  for (const bucket of task.excessByPeriod ?? []) {
+    const list = excessDays.get(bucket.date);
+    if (list) list.push(bucket);
+    else excessDays.set(bucket.date, [bucket]);
+  }
+  const dates = [
+    ...new Set([...bacheDays.map((day) => day.date), ...switchDays.keys(), ...excessDays.keys()]),
+  ].sort();
   return dates.map((date) => {
     const bacheDay = bacheDays.find((day) => day.date === date);
     return {
@@ -204,6 +236,7 @@ export function taskDays(task: BacheTaskEntry): Array<{
       totalSeconds: bacheDay?.totalSeconds ?? 0,
       baches: bacheDay?.baches ?? [],
       switches: switchDays.get(date) ?? [],
+      excess: excessDays.get(date) ?? [],
     };
   });
 }
@@ -222,6 +255,7 @@ export function BachesView({
   rangeError,
   celula = null,
   celulas,
+  initiativeMetrics,
 }: BachesViewProps) {
   const router = useRouter();
   // Diálogo de justificar/anular para baches Supabase (supervisor): reutiliza
@@ -252,6 +286,9 @@ export function BachesView({
   const bacheCount = groups.reduce((sum, group) => sum + group.netCount, 0);
   const justifiedCount = groups.reduce((sum, group) => sum + group.justifiedCount, 0);
   const partialCount = groups.reduce((sum, group) => sum + group.partialCount, 0);
+  // Exceso acumulado (sub-10 min por encima del máximo tolerable, por período):
+  // ya está sumado al neto de cada persona/tarea; acá se muestra su composición.
+  const totalExcessSeconds = groups.reduce((sum, group) => sum + group.excessSeconds, 0);
   // Tope del alcance visible (supervisor = su célula, PM = todas): la barra
   // de cada persona es proporcional a este máximo neto, el peor siempre al 100 %.
   const scopeMax = groups.reduce(
@@ -494,6 +531,12 @@ export function BachesView({
                 · {partialCount} {partialCount === 1 ? "parcial" : "parciales"}
               </span>
             ) : null}
+            {totalExcessSeconds > 0 ? (
+              <span className="text-amber-600 dark:text-amber-400">
+                {" "}
+                · exceso {formatBacheMinutes(totalExcessSeconds)}
+              </span>
+            ) : null}
           </p>
 
           {groups.map((group) => (
@@ -566,6 +609,15 @@ export function BachesView({
                               {person.switchCount === 1 ? "cambio de iniciativa" : "cambios de iniciativa"}
                             </span>
                           ) : null}
+                          {person.excessSeconds > 0 ? (
+                            <span
+                              title="Exceso acumulado (sub-10 min por encima del máximo tolerable, por período, tope 1 h). Suma al total; el neto descuenta lo justificado."
+                              className="text-amber-600 dark:text-amber-400"
+                            >
+                              {" "}
+                              · Exceso {formatBacheMinutes(person.excessSeconds)}
+                            </span>
+                          ) : null}
                         </p>
                       </div>
                     </div>
@@ -621,6 +673,17 @@ export function BachesView({
                                 >
                                   {task.switchCount}{" "}
                                   {task.switchCount === 1 ? "cambio de iniciativa" : "cambios de iniciativa"}
+                                </span>
+                              ) : null}
+                              {task.excessSeconds > 0 ? (
+                                <span
+                                  title="Exceso acumulado: huecos <10 min por encima del máximo tolerable, por período (tope 1 h). Suma al total; el neto descuenta lo justificado."
+                                  className="ml-2 rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+                                >
+                                  Exceso {formatBacheMinutes(task.excessSeconds)}
+                                  {task.justifiedExcessSeconds > 0
+                                    ? ` · ${formatBacheMinutes(task.justifiedExcessSeconds)} justificado`
+                                    : ""}
                                 </span>
                               ) : null}
                             </span>
@@ -689,6 +752,8 @@ export function BachesView({
                               // Total del día = suma de los residuos listados: así lo que se
                               // ve es exactamente lo que suma (sin fragmentos fantasma).
                               const dayNetSeconds = dayRows.reduce((sum, row) => sum + row.seconds, 0);
+                              // Exceso del día (todos los períodos), post-tope (R2).
+                              const dayExcessSeconds = day.excess.reduce((sum, bucket) => sum + bucket.seconds, 0);
                               return (
                               <div
                                 key={day.date}
@@ -733,6 +798,14 @@ export function BachesView({
                                         className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
                                       >
                                         Breaks {formatDuration(dayAutoBreakSeconds)}
+                                      </span>
+                                    ) : null}
+                                    {dayExcessSeconds > 0 ? (
+                                      <span
+                                        title="Exceso del día: huecos <10 min por encima del máximo tolerable, acumulados por período (tope 1 h). Suma al total."
+                                        className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+                                      >
+                                        Exceso {formatBacheMinutes(dayExcessSeconds)}
                                       </span>
                                     ) : null}
                                   </div>
@@ -831,6 +904,39 @@ export function BachesView({
                                     </li>
                                   ))}
                                 </ul>
+                                {/* Exceso del día por período (rework-baches Fase 7):
+                                    piezas sub-10-min por encima del máximo tolerable,
+                                    acumuladas por período (tope 1 h) y ya capeadas.
+                                    Suma al total; el neto de la tarea/persona
+                                    descuenta lo justificado. Formato canónico de
+                                    baches (`formatBacheMinutes`), nunca `formatDuration`. */}
+                                {day.excess.length > 0 ? (
+                                  <div
+                                    title="Exceso: huecos menores a 10 min por encima del máximo tolerable, acumulados por período (tope 1 h). Suma al total; el neto descuenta lo justificado."
+                                    className="mt-1.5 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2"
+                                  >
+                                    <p className="text-[11px] font-medium tracking-wide text-amber-600 uppercase dark:text-amber-400">
+                                      Exceso por período
+                                    </p>
+                                    <ul className="mt-1 space-y-0.5">
+                                      {day.excess.map((bucket) => (
+                                        <li
+                                          key={bucket.period}
+                                          className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
+                                        >
+                                          <span>{EXCESS_PERIOD_LABEL[bucket.period]}</span>
+                                          <span className="font-medium text-foreground">
+                                            {formatBacheMinutes(bucket.seconds)} · {bucket.seconds} s
+                                          </span>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                    <p className="mt-1 text-[11px] text-muted-foreground/80">
+                                      Huecos &lt;10 min por encima del máximo tolerable; suman al total y el neto
+                                      descuenta lo justificado.
+                                    </p>
+                                  </div>
+                                ) : null}
                                 {/* Sección MUDA de cambios de iniciativa: no son
                                     baches (el hueco lo cubrió trabajo en otra
                                     iniciativa) y no suman a ningún total. Estilo
@@ -875,6 +981,12 @@ export function BachesView({
               ))}
             </section>
           ))}
+
+          {/* Promedios por iniciativa/usuario (084): filas persistidas que el
+              page pasa como prop — el render no agrega nada (M1.3/M4). */}
+          {initiativeMetrics && initiativeMetrics.length > 0 ? (
+            <BachesInitiativeMetrics groups={initiativeMetrics} desde={desde} hasta={hasta} />
+          ) : null}
         </>
       )}
       <BachePersonDialog

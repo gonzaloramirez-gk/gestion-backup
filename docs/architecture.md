@@ -20,7 +20,7 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 **Qué números cambian en `/seguimiento` (esperado y aceptado — es el objetivo del change)**:
 - **El bache excluye los huecos cubiertos por trabajo de la persona en OTRA iniciativa** (antes la timeline los marcaba pero el KPI de bache no los filtraba) → baja cuando hay cobertura cross-iniciativa. Ahora coincide con `/members/baches`.
 - **Nuevo KPI "Total del día"** = bache + exceso − justificado (clamp ≥ 0). Antes `/seguimiento` no mostraba exceso ni descontaba justificados en el KPI.
-- **Formato canónico** `formatBacheMinutes` (round) reemplaza a `formatDuration` (floor) en todo valor de bache/exceso: 1490 s pasa de "24 min" a "25 min".
+- **Formato canónico** `formatBacheMinutes` (round) reemplaza a `formatDuration` (floor) en todo valor de bache/exceso: 1490 s pasa de "24 min" a "25 min". **Alineación post-verify (cierre WARNING-1)**: `/members/baches` (`baches-view.tsx`) también pasó al formato canónico en TODO valor de bache/net — el total inactivo, el neto por célula/persona/tarea/día, el bache de fila, sus piezas y lo justificado del bache. Antes esa vista era la última que usaba `formatDuration` (floor) para el mismo bache, así que el mismo dato se leía "24 min" acá y "25 min" en `/seguimiento`; ahora ambos leen "25 min". Almuerzo, breaks y switches (no-bache) siguen con `formatDuration`.
 - El **donut** de "Distribución de baches" queda como distribución de severidad (único lugar con micro-huecos <5 min): residual documentado.
 
 **Reglas de negocio**:
@@ -28,7 +28,7 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 - Todo valor de bache/exceso se pinta con `formatBacheMinutes` (round); el resto de las duraciones (trabajo, promedio) siguen con `formatDuration` (floor). Sin datos → "—".
 - El exceso se justifica por PERÍODO desde el detalle (día/tarea, diálogo de miembro): el supervisor justifica/anula reusando el anclaje 083 y el clamp O2; el PM es read-only por el gate server.
 - Los promedios por iniciativa se leen de filas persistidas (`initiative_user_metrics`), nunca se agregan al vuelo; con la tabla vacía la sección se ve con "sin datos".
-- La extracción sobre `/members/baches` y `/pm/seguimiento/baches` es NEUTRA: sus números NO cambian (R7).
+- La extracción sobre `/members/baches` y `/pm/seguimiento/baches` es NEUTRA en NÚMEROS: sus cifras NO cambian (R7). En FORMATO sí queda alineada: `/members/baches` pinta el bache/net con `formatBacheMinutes` (round) igual que `/seguimiento` (antes `formatDuration`, floor) — ver el cierre de WARNING-1 en la entrada; `/pm/seguimiento/baches` reusa el mismo componente.
 - **Decisión documentada — vista "Todas"**: con `schemaId === null` el día se calcula como UNA sola iniciativa, sin cobertura externa ni justificados de exceso (no hay ancla `supabase:<schema>`): es lo correcto para una vista que ya incluye todas las iniciativas. La paridad con `/members/baches` está garantizada en la vista scopéada por schema.
 - **Rollback**: revertir los commits del change borra `bache-summary.ts` y el componente de exceso compartido, y devuelve los servicios a su matemática inline y la vista al KPI único con `formatDuration`. Sin migraciones nuevas ni rollback de DB en este change.
 

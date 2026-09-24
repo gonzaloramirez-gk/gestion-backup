@@ -471,7 +471,7 @@ export function BachesView({
               del conteo pero sigue listado abajo como registro marcado. */}
           <p className="text-sm text-muted-foreground" role="status">
             Total inactivo{" "}
-            <span className="font-semibold text-foreground tabular-nums">{formatDuration(totalSeconds)}</span> ·{" "}
+            <span className="font-semibold text-foreground tabular-nums">{formatBacheMinutes(totalSeconds)}</span> ·{" "}
             {bacheCount} {bacheCount === 1 ? "bache pendiente" : "baches pendientes"} · {personCount}{" "}
             {personCount === 1 ? "persona" : "personas"}
             {justifiedCount > 0 ? (
@@ -507,7 +507,7 @@ export function BachesView({
                   </h2>
                   <p className="shrink-0 text-sm text-muted-foreground">
                     <span className="font-semibold text-foreground tabular-nums">
-                      {formatDuration(group.netSeconds)}
+                      {formatBacheMinutes(group.netSeconds)}
                     </span>{" "}
                     · {group.persons.length} {group.persons.length === 1 ? "persona" : "personas"}
                     {group.justifiedCount > 0 ? (
@@ -578,7 +578,7 @@ export function BachesView({
                     </div>
                     <div className={cn(NUM_COL, NUM_INSET, "text-right")}>
                       <p className="text-xl font-semibold tracking-tight text-foreground tabular-nums sm:text-2xl">
-                        {formatDuration(person.netSeconds)}
+                        {formatBacheMinutes(person.netSeconds)}
                       </p>
                       <p className="text-xs text-muted-foreground">inactivo pendiente</p>
                     </div>
@@ -644,7 +644,7 @@ export function BachesView({
                             </span>
                             <span className={cn(NUM_COL, "shrink-0 text-sm text-muted-foreground")}>
                               <span className="font-semibold text-foreground">
-                                {formatDuration(task.netSeconds)}
+                                {formatBacheMinutes(task.netSeconds)}
                               </span>{" "}
                               · {task.netCount}
                             </span>
@@ -744,7 +744,7 @@ export function BachesView({
                                         }
                                         openLabel={`Ver justificaciones del ${formatShortDate(day.date)}`}
                                       >
-                                        Justificado {formatDuration(dayJustifiedSeconds)}
+                                        Justificado {formatBacheMinutes(dayJustifiedSeconds)}
                                       </JustifiedPill>
                                     ) : null}
                                     {dayAutoBreakSeconds > 0 ? (
@@ -765,7 +765,7 @@ export function BachesView({
                                     ) : null}
                                   </div>
                                   <p className={cn(NUM_COL, NUM_INSET, "shrink-0 text-sm font-semibold text-foreground")}>
-                                    {day.baches.length > 0 ? formatDuration(dayNetSeconds) : null}
+                                    {day.baches.length > 0 ? formatBacheMinutes(dayNetSeconds) : null}
                                   </p>
                                 </div>
                                 <ul className="divide-y divide-foreground/5">
@@ -819,7 +819,7 @@ export function BachesView({
                                         ) : null}
                                       </p>
                                       <p className={cn(NUM_COL, NUM_INSET, "shrink-0 text-sm text-muted-foreground")}>
-                                        {formatDuration(seconds)}
+                                        {formatBacheMinutes(seconds)}
                                       </p>
                                       </div>
                                       {canOpenSupaJustify && task.taskId.startsWith("supabase:") ? (
@@ -851,7 +851,7 @@ export function BachesView({
                                               <span>
                                                 {piece.from}–{piece.to} · {pauseCutPieceLabel(piece.cuts ?? bache.cuts ?? [])}
                                               </span>
-                                              <span>{formatDuration(piece.seconds)}</span>
+                                              <span>{formatBacheMinutes(piece.seconds)}</span>
                                             </li>
                                           ))}
                                         </ul>

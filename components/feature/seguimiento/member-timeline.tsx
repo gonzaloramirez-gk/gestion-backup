@@ -250,6 +250,7 @@ export function MemberTimeline({
   artDate,
   compact = false,
   toleranceSeconds = SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+  justifiedExcessSeconds = 0,
 }: {
   timeline: DayTimeline
   artDate: string
@@ -260,12 +261,22 @@ export function MemberTimeline({
    * (rework-baches 2026-09-24): la tolerancia es la de la iniciativa vista
    * (constante de plataforma por default; la planilla pasa su
    * `max_gap_tolerance_seconds`). Solo cuentan los gaps que aportan exceso
-   * (> tolerancia, < 10 min) + baches (>= 10 min); los micros bajo tolerancia
-   * se pintan en VERDE como trabajo (sin categoría visual propia: misma
-   * barra verde, sin entrada en la leyenda) y no cuentan. La tolerancia
-   * también gobierna el PINTADO (vía `timelineGapPaint` tolerancia-aware).
+   * (> tolerancia, < 10 min, en NETO `pieza − tolerancia`) + baches
+   * (>= 10 min); los micros bajo tolerancia se pintan en VERDE como trabajo
+   * (sin categoría visual propia: misma barra verde, sin entrada en la
+   * leyenda) y no cuentan. La tolerancia también gobierna el PINTADO (vía
+   * `timelineGapPaint` tolerancia-aware). NUNCA suma a "libres" (regla exacta
+   * 2026-09-24).
    */
   toleranceSeconds?: number
+  /**
+   * Exceso justificado del día en segundos (regla exacta 2026-09-24, punto 5:
+   * libres es NETO de justificados). La timeline solo marca justificados de
+   * VENTANA (baches ≥ 10 min); el exceso se justifica por PERÍODO (anclaje
+   * 083) y llega por acá desde `stats.justifiedExcessSeconds` (0 queries
+   * nuevas: el reporte ya lo trae). El header resta ambos.
+   */
+  justifiedExcessSeconds?: number
 }) {
   const [tip, setTip] = useState<{ text: string; leftPct: number } | null>(null)
   const [highlightedGap, setHighlightedGap] = useState<string | null>(null)
@@ -476,15 +487,16 @@ export function MemberTimeline({
   }
 
   const { activePct } = timeline.totals
-  // Pausas contadas con el modelo NUEVO (rework-baches 2026-09-24): solo los
-  // gaps que aportan exceso (> tolerancia de la vista, < 10 min) + baches
-  // (>= 10 min, inter e intra). Los cubiertos por otra iniciativa no son
-  // pausas y los micros bajo tolerancia tampoco (se pintan en VERDE como
-  // trabajo —sin categoría visual propia—, pero el NÚMERO y las "libres"
-  // reflejan solo lo que cuenta — ver `countCountedPauses`). Las "libres"
+  // Pausas contadas con el modelo NUEVO (regla exacta 2026-09-24): solo los
+  // gaps que aportan exceso (> tolerancia de la vista, < 10 min, en NETO
+  // `pieza − tolerancia`) + baches (>= 10 min, inter e intra). Los cubiertos
+  // por otra iniciativa no son pausas y los micros bajo tolerancia tampoco
+  // (se pintan en VERDE como trabajo —sin categoría visual propia—, pero el
+  // NÚMERO y las "libres" reflejan solo lo que cuenta — ver
+  // `countCountedPauses`). La tolerancia NUNCA suma a libres. Las "libres"
   // se leen cortas en el header ("X libres · N pausas (…)") y su desglose
-  // (baches + exceso neto + fuera de período + tolerancia, ver
-  // `libresBreakdownParts`) vive en el tooltip del hover, no en el texto.
+  // (baches + exceso neto + fuera de período, ver `libresBreakdownParts`)
+  // vive en el tooltip del hover, no en el texto.
   const visibleGaps = timeline.gaps.filter(
     (gap) => gap.coveredBySwitch !== true && (gap.coveredByInitiative?.length ?? 0) === 0,
   )
@@ -504,22 +516,34 @@ export function MemberTimeline({
   )
   const pauseCount = counted.count
   const split = timelineGapSplit(timeline)
-  // Pendiente sobre lo CONTADO (los justificados son ventanas >= 10 min, así
-  // que siempre están dentro de lo contado).
-  const pendingCountedSeconds = Math.max(0, counted.seconds - split.justifiedSeconds)
+  // "Libres" NETO de justificados (regla exacta 2026-09-24, punto 5): restan
+  // los baches justificados (ventanas ≥ 10 min, siempre dentro de lo contado)
+  // Y el exceso justificado por período (anclaje 083, prop sin queries nuevas).
+  // El fuera de período no es justificable (sin bucket) y queda íntegro.
+  const justifiedBacheSeconds = split.justifiedSeconds
+  const justifiedExcessClamped = Math.max(
+    0,
+    Number.isFinite(justifiedExcessSeconds) ? justifiedExcessSeconds : 0,
+  )
+  const pendingBacheSeconds = Math.max(0, counted.bacheSeconds - justifiedBacheSeconds)
+  const pendingExcessSeconds = Math.max(0, counted.excessNetSeconds - justifiedExcessClamped)
+  const pendingCountedSeconds = pendingBacheSeconds + pendingExcessSeconds + counted.offPeriodSeconds
+  const justifiedTotalSeconds = justifiedBacheSeconds + justifiedExcessClamped
+  const hasJustified = split.justifiedCount > 0 || justifiedExcessClamped > 0
   // Desglose de "libres" en SEGUNDO NIVEL (2026-09-24, header legible): la
-  // primera lectura es corta ("2 h 16 min libres · 19 pausas (…)"); el
-  // desglose exacto (baches + exceso neto + fuera de período + tolerancia,
-  // ver `libresBreakdownParts`) vive en el tooltip del hover (`title`), no
-  // en el texto visible.
+  // primera lectura es corta ("X libres · N pausas (…)"); el
+  // desglose exacto (baches + exceso neto + fuera de período, NUNCA
+  // tolerancia — ver `libresBreakdownParts`) vive en el tooltip del hover
+  // (`title`), no en el texto visible.
   const libresParts = libresBreakdownParts(counted)
   const libresTitle =
     libresParts.length > 0
       ? `Desglose: ${libresParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
       : "Sin pausas contadas"
   const pendingParts = libresBreakdownParts({
-    ...counted,
-    bacheSeconds: Math.max(0, counted.bacheSeconds - split.justifiedSeconds),
+    bacheSeconds: pendingBacheSeconds,
+    excessNetSeconds: pendingExcessSeconds,
+    offPeriodSeconds: counted.offPeriodSeconds,
   })
   const pendingTitle =
     pendingParts.length > 0
@@ -543,10 +567,10 @@ export function MemberTimeline({
           </span>
           <span
             className="text-xs tabular-nums text-muted-foreground"
-            title={split.justifiedCount > 0 ? pendingTitle : libresTitle}
+            title={hasJustified ? pendingTitle : libresTitle}
           >
-            {split.justifiedCount > 0
-              ? `${formatBacheMinutes(pendingCountedSeconds)} pendientes · ${formatBacheMinutes(split.justifiedSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`
+            {hasJustified
+              ? `${formatBacheMinutes(pendingCountedSeconds)} pendientes · ${formatBacheMinutes(justifiedTotalSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`
               : `${formatBacheMinutes(counted.seconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`}
             {split.coveredCount > 0 ? (
               <span className="text-muted-foreground">

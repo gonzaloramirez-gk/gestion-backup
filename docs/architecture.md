@@ -5,6 +5,75 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Regla exacta de "tiempo libre" (2026-09-24, supera la identidad en 4 términos)
+
+**Qué resuelve** (regla autoritativa del usuario, textual): hasta hoy `libres
+= bacheSeconds + excessNet + offPeriod + tolerance` (commit `401afc9`) — la
+tolerancia SUMABA segundos al total aunque no contaba como pausas. El caso del
+usuario lo prueba: baches 26 + exceso 40 − justificados = libres, sin término
+de tolerancia.
+
+**Regla exacta** (fuente ÚNICA: `countCountedPauses` + `libresBreakdownParts`
+en `lib/domain/baches.ts`):
+1. **Todo lo ≤ tolerancia NO se cuenta** — ni en conteo de pausas ni en
+   segundos. La tolerancia NO suma a "libres".
+2. **Lo > tolerancia y < 10 min se suma en el exceso como NETO**
+   (`pieza − tolerancia`, nunca la duración completa).
+3. **Lo ≥ 10 min es bache tradicional** (duración completa).
+4. **"Libres" = baches + exceso (+ fuera de período neto)**:
+   `seconds === bacheSeconds + excessNetSeconds + offPeriodSeconds`.
+5. **Los justificados SIEMPRE se descuentan**: libres es NETO de justificados,
+   tanto de bache (ventanas ≥ 10 min) como de exceso (por período, anclaje
+   083). El header muestra "pendientes · justificados" y el desglose pendiente
+   en el tooltip; el neto canónico vive en `summarizeBacheTotals`.
+
+**Qué se implementó** (0 queries nuevas, tokens/dark mode intactos, paridad
+planilla/plataforma y supervisor/PM por construcción):
+1. **Dominio** (`lib/domain/baches.ts`): `SheetPauseTotals` pierde el campo
+   `toleranceSeconds` (el término deja de existir, no solo de sumarse);
+   `countCountedPauses` suma NETO en exceso en período Y fuera de período;
+   `libresBreakdownParts` emite 3 términos (baches + exceso + fuera de
+   período). Invariante nueva en 3 vías.
+2. **Headers netos**: `MemberTimeline` resta bache justificado (timeline) Y
+   exceso justificado (prop nueva `justifiedExcessSeconds`, sin queries:
+   viene de `stats.justifiedExcessSeconds` en `SeguimientoReport` y de los
+   buckets ya fetcheados en `MemberDayDialog`); `TaskSheetDetail` resta el
+   bache justificado (minutos por ventana ya cargados, 0 queries nuevas).
+3. **Fuera de período** (decisión vigente mantenida, compatible con la regla
+   nueva porque el neto excluye la tolerancia): los gaps > tolerancia y
+   < 10 min fuera de 09:15–13:00 / 14:00–17:00 cuentan como pausa y tiempo en
+   NETO (`full − tolerancia`), no alimentan buckets ni son justificables. La
+   sección "fuera de período" del modal muestra el NETO (antes el bruto), así
+   cada término del header se rearma desde el detalle.
+4. **Residuo documentado**: el header de `/tasks/[id]` no resta el exceso
+   justificado (sin dato en esa superficie sin queries nuevas — vive en el
+   diálogo por bucket y en el neto del reporte agregado); buckets del server
+   con tope 1 h y partición por rango vs asignación por inicio del gap
+   (divergen solo en bordes y topes, como antes).
+
+**Reglas de negocio** (reemplazan la definición de "libres" en 4 términos de
+las entradas "Header corto…" y "Paridad planilla/plataforma…" del mismo día):
+- **La tolerancia nunca suma.** Prohibido un término de tolerancia en totales
+  y desgloses (el "X − Y tol. = Z" por fila del audit sigue: es el descuento,
+  nunca un sumando).
+- **Pausa = exceso (neto) + bache, nada más.** Micros y cubiertos afuera.
+- **Libres es neto de justificados** en todas las superficies agregadas
+  (seguimiento planilla/plataforma, supervisor/PM, diálogo de miembro).
+
+**Verificación**: `tsc` limpio; `eslint` 0 errores en tocados (5 warnings
+preexistentes); suites (`tiempo-libre-regla-exacta` nueva con la regla
+textual: 3 min/tol 3 → 0 y 0, 8 min → 5 min exceso, 12 min → bache, bache
+justificado 25 resta 25, exceso justificado resta, caso 26+40−justificados,
+header pendientes sin tolerancia; `sheet-pauses-count` y
+`timeline-libres-reconcile` actualizadas a la identidad en 3 vías — caso
+8160 s = 2 h 16 pasa a 6240 s = 1 h 44 con mismo conteo 19 · 16 + 3);
+relacionadas verdes (`baches-person-dialog-audit`, `seguimiento-exceso-en-timeline`,
+`seguimiento-bache-kpi`, `seguimiento-dia-en-linea`, `bache-summary`,
+`bache-summary-uniqueness`); sweep con fallos solo a nivel archivo
+preexistentes (verificados en árbol limpio).
+
+---
+
 ## Header corto y legible + desglose en tooltip + audit sin aporte 0 (2026-09-24)
 
 **Qué resuelve** (dos reportes de usuario en `rework-baches`, autoritativos):

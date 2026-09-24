@@ -657,6 +657,7 @@ export function SeguimientoReport({
                 artDate={fecha}
                 compact
                 toleranceSeconds={pauseToleranceSeconds}
+                justifiedExcessSeconds={member.stats.justifiedExcessSeconds ?? 0}
               />
             ) : null}
           </>

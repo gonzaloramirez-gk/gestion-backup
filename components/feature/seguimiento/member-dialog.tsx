@@ -741,7 +741,17 @@ export function MemberDayDialog({
           <p className="py-6 text-center text-sm text-muted-foreground">Cargando tareas…</p>
         ) : (
           <div className="space-y-4">
-            {timeline ? <MemberTimeline timeline={timeline} artDate={artDate} /> : null}
+            {timeline ? (
+              <MemberTimeline
+                timeline={timeline}
+                artDate={artDate}
+                toleranceSeconds={toleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS}
+                justifiedExcessSeconds={excessBuckets.reduce(
+                  (sum, bucket) => sum + Math.max(0, bucket.justifiedMinutes) * 60,
+                  0,
+                )}
+              />
+            ) : null}
             {deliveries === null || deliveries.length === 0 ? (
               <p className="py-3 text-center text-sm text-muted-foreground">
                 Sin tareas este día.

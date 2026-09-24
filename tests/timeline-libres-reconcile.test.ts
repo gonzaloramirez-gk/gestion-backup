@@ -1,5 +1,5 @@
 /**
- * Header vs modal del timeline (fix 2026-09-24, rama `rework-baches`):
+ * Header vs modal del timeline (regla exacta 2026-09-24, rama `rework-baches`):
  *
  * Caso reportado (Santiago Salinas): el header decía "2 h 16 min libres ·
  * 19 pausas (16 excesos · 3 baches)" mientras el modal listaba baches por
@@ -8,22 +8,20 @@
  * sin listar en ningún lado.
  *
  * Diagnóstico (término por término, ver `docs/architecture.md`):
- * - "libres" suma DURACIONES COMPLETAS de excesos + baches (`counted.seconds`).
+ * - "libres" sumaba DURACIONES COMPLETAS de excesos + baches.
  * - Los buckets del modal suman NETO (pieza − tolerancia) y solo en período.
  * - Los 45 min = descuento por tolerancia (13 excesos en período × 120 s =
- *   1560 s = 26 min, visible por fila como "X − 2 min tol. = Z" pero sin total)
- *   + excesos fuera de período (3 gaps × 1140 s = 19 min, no listados en
- *   ningún lado: el header contaba 16 excesos y el audit mostraba 13).
- * - Micros bajo tolerancia y cubiertos: excluidos de ambos (no son la causa).
+ *   1560 s = 26 min, visible por fila como "X − 2 min tol. = Z" pero sumado al
+ *   total) + excesos fuera de período en bruto (3 gaps × full = 19 min, con
+ *   6 min de tolerancia adentro).
  *
- * Fix (decisión autoritativa del usuario): el header vuelve a la forma CORTA
- * y legible ("2 h 16 min libres · 19 pausas (…)") con el desglose en 4
- * términos exactos a nivel segundos (`libresBreakdownParts`) en el tooltip
- * del hover (`title`); el audit NUNCA lista filas de aporte 0 (las que
- * redondean a "0 min" en display) y los excesos fuera de período van en su
- * sección dedicada. Este test fija la identidad:
- * `libres == baches + exceso neto + fuera de período + tolerancia`, con los
- * números del reporte (8160 s = 2 h 16; 3060 + 2400 + 1140 + 1560).
+ * Regla exacta del usuario (autoritativa, 2026-09-24): la tolerancia NUNCA
+ * suma. El header vuelve a la forma CORTA y legible con el desglose en 3
+ * términos NETOS exactos a nivel segundos (`libresBreakdownParts`) en el
+ * tooltip del hover (`title`); el audit NUNCA lista filas de aporte 0 y los
+ * excesos fuera de período van en su sección dedicada MOSTRANDO EL NETO.
+ * Identidad nueva: `libres == baches + exceso neto + fuera de período
+ * (neto)`, con los números del reporte (6240 s = 1 h 44; 3060 + 2400 + 780).
  *
  * Puro, sin DB: `countCountedPauses` + `groupTimelineGapsByExcessBucket`.
  */
@@ -77,7 +75,7 @@ const AFTERNOON_ISOS: Array<[string, string]> = [
   ["2026-09-24T18:50:00.000Z", "2026-09-24T18:55:00.000Z"],
   ["2026-09-24T19:00:00.000Z", "2026-09-24T19:04:20.000Z"],
 ]
-/** 3 excesos fuera de período (08:10, 13:30, 17:20 ART): 1140 s = 19 min. */
+/** 3 excesos fuera de período (08:10, 13:30, 17:20 ART): neto 780 s = 13 min. */
 const OFF_FULLS = [420, 380, 340]
 const OFF_ISOS: Array<[string, string]> = [
   ["2026-09-24T11:10:00.000Z", "2026-09-24T11:17:00.000Z"],
@@ -114,31 +112,30 @@ function timelineGaps() {
   ]
 }
 
-describe("caso reportado: header 2 h 16 libres == detalle reconstruible", () => {
-  it("counted.seconds = 8160 (2 h 16) con el conteo del reporte (19 · 16 + 3)", () => {
+describe("caso reportado: header neto == detalle reconstruible", () => {
+  it("counted.seconds = 6240 (1 h 44) con el conteo del reporte (19 · 16 + 3)", () => {
     const counted = countCountedPauses(countedInputs(), TOL)
-    assert.equal(counted.seconds, 8160)
-    assert.equal(formatBacheMinutes(counted.seconds), "2 h 16 min")
+    assert.equal(counted.seconds, 6240)
+    assert.equal(formatBacheMinutes(counted.seconds), "1 h 44 min")
     assert.equal(counted.count, 19)
     assert.equal(counted.excessCount, 16)
     assert.equal(counted.bacheCount, 3)
   })
 
-  it("identidad a nivel segundos: libres = baches + neto + fuera + tolerancia", () => {
+  it("identidad a nivel segundos: libres = baches + neto + fuera (neto, sin tolerancia)", () => {
     const counted = countCountedPauses(countedInputs(), TOL)
     assert.deepEqual(
-      [counted.bacheSeconds, counted.excessNetSeconds, counted.offPeriodSeconds, counted.toleranceSeconds],
-      [3060, 2400, 1140, 1560],
-      "51 min baches + 40 min exceso neto + 19 min fuera + 26 min tolerancia",
+      [counted.bacheSeconds, counted.excessNetSeconds, counted.offPeriodSeconds],
+      [3060, 2400, 780],
+      "51 min baches + 40 min exceso neto + 13 min fuera (neto)",
     )
     assert.equal(
       counted.seconds,
-      counted.bacheSeconds + counted.excessNetSeconds + counted.offPeriodSeconds + counted.toleranceSeconds,
+      counted.bacheSeconds + counted.excessNetSeconds + counted.offPeriodSeconds,
     )
-    assert.equal(counted.toleranceSeconds, 13 * TOL, "tolerancia exacta: excesos en período × tol")
   })
 
-  it("el audit lista los 16 excesos: 6 + 7 en buckets y 3 fuera de período", () => {
+  it("el audit lista los 16 excesos: 6 + 7 en buckets y 3 fuera de período (neto)", () => {
     const byBucket = groupTimelineGapsByExcessBucket(timelineGaps(), DAY, TOL)
     const morning = byBucket.get(excessBucketFormKey(DAY, "morning"))!
     const afternoon = byBucket.get(excessBucketFormKey(DAY, "afternoon"))!
@@ -157,38 +154,37 @@ describe("caso reportado: header 2 h 16 libres == detalle reconstruible", () => 
       "Σ aportes tarde = bucket 26′",
     )
     assert.equal(
-      outside.reduce((s, g) => s + g.seconds, 0),
-      1140,
-      "Σ crudas fuera de período = término del header",
+      outside.reduce((s, g) => s + g.excessSeconds, 0),
+      780,
+      "Σ netos fuera de período = término del header (13 min)",
     )
     assert.ok(outside.every((g) => g.outsidePeriod === true))
     const counted = countCountedPauses(countedInputs(), TOL)
     assert.equal(
-      morning.reduce((s, g) => s + g.seconds, 0) +
-        afternoon.reduce((s, g) => s + g.seconds, 0) +
-        outside.reduce((s, g) => s + g.seconds, 0),
-      counted.excessNetSeconds + counted.toleranceSeconds + counted.offPeriodSeconds,
-      "todo segundo de exceso del header está listado en el audit",
+      morning.reduce((s, g) => s + g.excessSeconds, 0) +
+        afternoon.reduce((s, g) => s + g.excessSeconds, 0) +
+        outside.reduce((s, g) => s + g.excessSeconds, 0),
+      counted.excessNetSeconds + counted.offPeriodSeconds,
+      "todo segundo de exceso del header está listado en el audit (en neto)",
     )
   })
 
-  it("libresBreakdownParts: los 4 términos del header con el copy exacto", () => {
+  it("libresBreakdownParts: los 3 términos del header con el copy exacto", () => {
     const counted = countCountedPauses(countedInputs(), TOL)
     assert.deepEqual(libresBreakdownParts(counted), [
       "51 min baches",
       "40 min exceso",
-      "19 min fuera de período",
-      "26 min tolerancia",
+      "13 min fuera de período",
     ])
   })
 
   it("libresBreakdownParts: sin términos > 0 no hay paréntesis", () => {
     assert.deepEqual(
-      libresBreakdownParts({ bacheSeconds: 0, excessNetSeconds: 0, offPeriodSeconds: 0, toleranceSeconds: 0 }),
+      libresBreakdownParts({ bacheSeconds: 0, excessNetSeconds: 0, offPeriodSeconds: 0 }),
       [],
     )
     assert.deepEqual(
-      libresBreakdownParts({ bacheSeconds: 600, excessNetSeconds: 0, offPeriodSeconds: 0, toleranceSeconds: 0 }),
+      libresBreakdownParts({ bacheSeconds: 600, excessNetSeconds: 0, offPeriodSeconds: 0 }),
       ["10 min baches"],
     )
   })
@@ -226,21 +222,22 @@ describe("header corto y legible con desglose en segundo nivel (tooltip)", () =>
     assert.match(html, /title="Desglose: 19 min bache/, "el desglose vive en el hover")
   })
 
-  it("mixto exceso + bache: corto visible, 3 términos en el tooltip", () => {
-    // gap 09:30→09:39 = 9 min (exceso en período, neto 7 + tol 2) +
-    // gap 09:40→10:29 = 49 min (bache) → 58 min libres, 2 pausas.
+  it("mixto exceso + bache: corto visible, 2 términos netos en el tooltip (sin tolerancia)", () => {
+    // gap 09:30→09:39 = 9 min (exceso en período, neto 7) +
+    // gap 09:40→10:29 = 49 min (bache) → 56 min libres, 2 pausas.
     const html = headerHtml([
       delivery924("t1", 9, 30, 60),
       delivery924("t2", 9, 40, 60),
       delivery924("t3", 10, 30, 60),
     ])
-    assert.match(html, /58 min libres · 2 pausas \(1 exceso · 1 bache\)/, "forma corta")
+    assert.match(html, /56 min libres · 2 pausas \(1 exceso · 1 bache\)/, "forma corta en neto")
     assert.doesNotMatch(html, /libres \(/, "sin paréntesis de desglose en el texto visible")
     assert.match(
       html,
-      /title="Desglose: 49 min baches \+ 7 min exceso \+ 2 min tolerancia/,
-      "baches + exceso neto + tolerancia en el hover",
+      /title="Desglose: 49 min baches \+ 7 min exceso/,
+      "baches + exceso neto en el hover, sin término de tolerancia",
     )
+    assert.doesNotMatch(html, /title="Desglose:[^"]*tolerancia/, "el desglose no lleva término de tolerancia")
   })
 })
 

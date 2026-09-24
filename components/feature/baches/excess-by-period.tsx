@@ -205,8 +205,8 @@ export type ExcessBucketAuditGap = {
   justified: boolean;
   /**
    * true = empieza fuera de 09:15–13:00 / 14:00–17:00: cuenta en las libres
-   * del header pero aporta 0 a todo bucket (el `excessSeconds` es informativo:
-   * lo que aportaría dentro de período). Opcional por compatibilidad con
+   * del header en NETO (`excessSeconds = seconds − tolerancia`, regla exacta
+   * 2026-09-24) pero aporta 0 a todo bucket. Opcional por compatibilidad con
    * mapas armados a mano en tests (ausente = dentro de período).
    */
   outsidePeriod?: boolean;
@@ -365,7 +365,11 @@ export function ExcessJustifyList({
                   {gap.justified ? " · justificado" : ""}
                   {" · fuera de período"}
                 </span>
-                <span className="shrink-0 font-medium text-foreground">{formatBacheMinutes(gap.seconds)}</span>
+                {/* Regla exacta 2026-09-24: la fila muestra el NETO (el aporte),
+                    igual que el término "fuera de período" del header — la
+                    tolerancia nunca suma. El bruto y el descuento viven en el
+                    tooltip. */}
+                <span className="shrink-0 font-medium text-foreground">{formatBacheMinutes(gap.excessSeconds)}</span>
               </li>
             ))}
           </ul>

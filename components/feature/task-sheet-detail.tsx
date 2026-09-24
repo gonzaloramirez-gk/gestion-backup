@@ -1200,17 +1200,53 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                             const libresSeconds = counted ? counted.seconds : (stat?.totalGapSeconds ?? 0)
                             const excessCount = counted?.excessCount ?? 0
                             const bacheCount = counted?.bacheCount ?? pauseCount
+                            // "Libres" NETO de bache justificado (regla exacta
+                            // 2026-09-24, punto 5): el pintado azul ya carga los
+                            // minutos justificados por ventana del miembro
+                            // expandido (`justifiedMinutes`, 0 queries nuevas) y
+                            // el header resta esos segundos del término baches.
+                            // El exceso justificado por período vive en el
+                            // diálogo (`BachePersonDialog`, por bucket) y en el
+                            // neto canónico del reporte agregado
+                            // (`summarizeBacheTotals`); esta superficie
+                            // (/tasks/[id]) no lo resta en el header — el
+                            // agregado de /seguimiento sí (vía
+                            // `stats.justifiedExcessSeconds`).
+                            const justifiedBacheSeconds = counted
+                              ? details.reduce((sum, gap) => {
+                                  const minutes = justifiedMinutes.get(justifiedGapViewKey(day.date, gap.from, gap.to)) ?? 0
+                                  return minutes > 0 ? sum + Math.min(gap.seconds, Math.round(minutes * 60)) : sum
+                                }, 0)
+                              : 0
+                            const pendingBacheSeconds = counted
+                              ? Math.max(0, counted.bacheSeconds - justifiedBacheSeconds)
+                              : 0
+                            const pendingLibresSeconds = counted
+                              ? pendingBacheSeconds + counted.excessNetSeconds + counted.offPeriodSeconds
+                              : libresSeconds
                             // Desglose de "libres" en SEGUNDO NIVEL (2026-09-24,
                             // header legible, paridad con `MemberTimeline`):
                             // primera lectura corta ("X libres · N pausas"),
                             // mismos términos desde el mismo `SheetPauseTotals`
-                            // en el tooltip del hover — sin él, el copy legacy
-                            // intacto.
+                            // (baches + exceso neto + fuera de período, NUNCA
+                            // tolerancia) en el tooltip del hover — sin él, el
+                            // copy legacy intacto.
                             const libresParts = counted ? libresBreakdownParts(counted) : []
                             const libresTitle =
                               libresParts.length > 0
                                 ? `Desglose: ${libresParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
                                 : "Sin pausas contadas"
+                            const pendingParts = counted
+                              ? libresBreakdownParts({
+                                  bacheSeconds: pendingBacheSeconds,
+                                  excessNetSeconds: counted.excessNetSeconds,
+                                  offPeriodSeconds: counted.offPeriodSeconds,
+                                })
+                              : []
+                            const pendingTitle =
+                              pendingParts.length > 0
+                                ? `Desglose pendiente: ${pendingParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
+                                : "Sin pausas pendientes"
                             // Intensity: precalculada en el server (viene con el
                             // payload) — no depende del fetch de ventanas.
                             const intensityPct = intensity.get(member.memberId)?.get(day.date) ?? 0
@@ -1236,8 +1272,10 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                       <TrendingUpIcon className="size-3" aria-hidden />
                                       {intensityPct}% activo
                                     </span>
-                                    <span className="text-xs tabular-nums text-muted-foreground" title={libresTitle}>
-                                      {`${formatBacheMinutes(libresSeconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${excessCount} exceso${excessCount === 1 ? "" : "s"} · ${bacheCount} bache${bacheCount === 1 ? "" : "s"})`}
+                                    <span className="text-xs tabular-nums text-muted-foreground" title={justifiedBacheSeconds > 0 ? pendingTitle : libresTitle}>
+                                      {justifiedBacheSeconds > 0
+                                        ? `${formatBacheMinutes(pendingLibresSeconds)} pendientes · ${formatBacheMinutes(justifiedBacheSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${excessCount} exceso${excessCount === 1 ? "" : "s"} · ${bacheCount} bache${bacheCount === 1 ? "" : "s"})`
+                                        : `${formatBacheMinutes(libresSeconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${excessCount} exceso${excessCount === 1 ? "" : "s"} · ${bacheCount} bache${bacheCount === 1 ? "" : "s"})`}
                                     </span>
                                   </div>
                                 </div>

@@ -11,10 +11,22 @@
  */
 import { BACHE_MIN_SECONDS } from "./baches"
 import {
+  accumulateExcessBucketsForGaps,
+  subtractBusyRanges,
+  type ExcessBucket,
+  type ExcessGapRange,
+  type ExcessPeriod,
+  type ExcessPiece,
+  type MeetingBusyInterval,
+  type MeetingWindowMs,
+} from "./baches"
+import {
   buildNetGaps,
   dedupeDeliveries,
+  msToArtDaySeconds,
   normalizeDeliveryUsername,
   toInterval,
+  type NetGap,
   type TaskInterval,
 } from "./seguimiento"
 
@@ -178,6 +190,176 @@ export function foldDeliveryGapStats(rows: DeliveryDailyRawRow[]): DeliveryGapSt
       bache_seconds: gaps.totalSeconds,
       bache_count: gaps.counted.length,
     })
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// Exceso de plataforma (rework-baches F6.5, R9.1) — motor compartido
+// ---------------------------------------------------------------------------
+
+/**
+ * Tramo de un hueco de PLATAFORMA con su hueco PADRE. Es la proyección mínima
+ * de un `NetGap` crudo (`kind="gap"`) que el modelo de exceso necesita: los
+ * tramos del mismo `pushSplit` comparten `gapGroupFromMs`.
+ */
+export type PlatformGapPiece = {
+  /** Borde inicial del hueco padre (ms UTC) — clave de agrupación. */
+  gapGroupFromMs: number
+  /** Borde final del hueco padre (ms UTC) — usado por la cobertura cross-iniciativa. */
+  gapGroupToMs: number
+  /** Inicio del tramo neto (ms UTC). */
+  fromMs: number
+  /** Fin del tramo neto (ms UTC). */
+  toMs: number
+  /** Segundos netos del tramo (post-pausas y post-reuniones). */
+  seconds: number
+}
+
+/** Proyecta los tramos crudos del canónico al shape del modelo de exceso. */
+export function platformGapPieces(netGaps: readonly NetGap[]): PlatformGapPiece[] {
+  const out: PlatformGapPiece[] = []
+  for (const gap of netGaps) {
+    if (gap.kind !== "gap") continue
+    if (typeof gap.gapGroupFromMs !== "number" || typeof gap.gapGroupToMs !== "number") continue
+    out.push({
+      gapGroupFromMs: gap.gapGroupFromMs,
+      gapGroupToMs: gap.gapGroupToMs,
+      fromMs: gap.fromMs,
+      toMs: gap.toMs,
+      seconds: gap.seconds,
+    })
+  }
+  return out
+}
+
+/** Ventanas de reunión en ms UTC → intervalos en segundos del día ART. */
+function busyToDaySeconds(busy: readonly MeetingWindowMs[]): MeetingBusyInterval[] {
+  const out: MeetingBusyInterval[] = []
+  for (const window of busy) {
+    const startSec = msToArtDaySeconds(window.fromMs)
+    const endSec = msToArtDaySeconds(window.toMs)
+    if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue
+    out.push({ startSec, endSec })
+  }
+  return out
+}
+
+/**
+ * Huecos del modelo de exceso a partir de los tramos crudos de plataforma
+ * (`buildNetGaps.raw`): agrupa por hueco padre, suma el neto del padre (el gate
+ * R4.3 lo aplica después el acumulador) y expone los tramos netos como
+ * `ranges`. La reunión se descuenta POR TRAMO (`subtractBusyRanges`, misma
+ * semántica anti doble-resta que planilla).
+ */
+export function platformExcessGapRanges(
+  pieces: readonly PlatformGapPiece[],
+  busy: readonly MeetingWindowMs[] = [],
+): ExcessGapRange[] {
+  const busySec = busyToDaySeconds(busy)
+  const groups = new Map<number, PlatformGapPiece[]>()
+  for (const piece of pieces) {
+    const list = groups.get(piece.gapGroupFromMs)
+    if (list) list.push(piece)
+    else groups.set(piece.gapGroupFromMs, [piece])
+  }
+  const out: ExcessGapRange[] = []
+  for (const group of groups.values()) {
+    const netSeconds = group.reduce((sum, piece) => sum + piece.seconds, 0)
+    const ranges: ExcessPiece[] = []
+    for (const piece of group) {
+      const fromSec = msToArtDaySeconds(piece.fromMs)
+      const toSec = msToArtDaySeconds(piece.toMs)
+      if (!Number.isFinite(fromSec) || !Number.isFinite(toSec) || !(toSec > fromSec)) continue
+      ranges.push(...subtractBusyRanges(fromSec, toSec, busySec))
+    }
+    out.push({
+      fromSec: msToArtDaySeconds(group[0].gapGroupFromMs),
+      toSec: msToArtDaySeconds(group[0].gapGroupToMs),
+      netSeconds,
+      ranges,
+    })
+  }
+  return out
+}
+
+/**
+ * Huecos del modelo de exceso de UN día de UNA iniciativa de plataforma a
+ * partir de sus intervalos YA deduplicados. FUENTE ÚNICA de la extracción del
+ * exceso de plataforma (overview en vivo, diálogo y buckets persistidos
+ * comparten esta llamada): `buildNetGaps` canónico (piso 10 min para el
+ * conteo, raw preservado para el exceso).
+ */
+export function platformDayExcessGapRanges(
+  intervals: ReadonlyArray<TaskInterval>,
+  busy: readonly MeetingWindowMs[] = [],
+): ExcessGapRange[] {
+  const net = buildNetGaps(intervals, {
+    thresholdSeconds: BACHE_MIN_SECONDS,
+    ...(busy.length > 0 ? { busy } : {}),
+  })
+  return platformExcessGapRanges(platformGapPieces(net.raw), busy)
+}
+
+/** Una fila de exceso de plataforma lista para persistir en 082. */
+export type DeliveryExcessBucket = {
+  art_date: string
+  schema_id: string
+  /** `supabase:<schema_id>` — nunca colisiona con taskIds de planilla. */
+  task_id: string
+  /** `person:<personId>` (Supabase no tiene member de planilla). */
+  scope_key: string
+  period: ExcessPeriod
+  excess_seconds: number
+}
+
+/**
+ * Folds the raw delivery rows into the platform excess buckets (082,
+ * rework-baches F6.5). Agrupa por `(art_date, schema_id, personId)` — el mismo
+ * grupo con el que `buildSupabaseBaches` arma la timeline — y acumula el exceso
+ * con el motor puro compartido. Los usernames sin match se saltean (no hay
+ * persona a la que anclar el bucket). `personIdOf` recibe la clave NORMALIZADA
+ * del username (misma que persiste el agregado).
+ */
+export function foldDeliveryExcessBuckets(
+  rows: DeliveryDailyRawRow[],
+  personIdOf: (normalizedUsername: string) => string | null,
+  maxToleranceSeconds: number,
+): DeliveryExcessBucket[] {
+  type Group = { art_date: string; schema_id: string; personId: string; rows: DeliveryDailyRawRow[] }
+  const groups = new Map<string, Group>()
+  for (const row of rows) {
+    const username = normalizeDeliveryUsername(row.rpc_username)
+    const personId = personIdOf(username)
+    if (!personId) continue
+    const key = `${row.art_date}\u0000${row.schema_id}\u0000${personId}`
+    const group = groups.get(key)
+    if (group) group.rows.push(row)
+    else groups.set(key, { art_date: row.art_date, schema_id: row.schema_id, personId, rows: [row] })
+  }
+
+  const out: DeliveryExcessBucket[] = []
+  for (const group of groups.values()) {
+    const intervals: TaskInterval[] = []
+    for (const winner of dedupeDeliveries(group.rows)) {
+      const interval = toInterval(winner.submitted_at, winner.duration_seconds)
+      if (interval) intervals.push(interval)
+    }
+    const buckets: ExcessBucket[] = accumulateExcessBucketsForGaps(
+      platformDayExcessGapRanges(intervals),
+      maxToleranceSeconds,
+    )
+    for (const bucket of buckets) {
+      if (bucket.excessSeconds <= 0) continue
+      out.push({
+        art_date: group.art_date,
+        schema_id: group.schema_id,
+        task_id: `supabase:${group.schema_id}`,
+        scope_key: `person:${group.personId}`,
+        period: bucket.period,
+        excess_seconds: bucket.excessSeconds,
+      })
+    }
   }
   return out
 }

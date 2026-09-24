@@ -501,6 +501,21 @@ export type ExcessPeriod = "morning" | "afternoon"
 /** Tope de exceso por (persona, tarea, período, fecha): 1 hora. */
 export const EXCESS_CAP_SEC = 3600
 
+/**
+ * Máximo tolerable de PLATAFORMA (Supabase), en segundos (rework-baches F6.5).
+ *
+ * Las iniciativas de plataforma NO tienen configuración por tarea: no existe
+ * una fila en `tasks` con `max_gap_tolerance_seconds` para `supabase:<schema>`.
+ * El descuento por pieza del modelo de exceso usa este valor ÚNICO, así que el
+ * cálculo es idéntico al de planilla cuando la tarea de planilla declara la
+ * misma tolerancia (R9.1, paridad de fuentes). Mismo valor que el default de
+ * DDL de la 081, para no inventar una escala nueva.
+ *
+ * Cambiarlo es un cambio de producto: TODO el exceso de plataforma (overview,
+ * diálogo, buckets persistidos y clamp de justificación) se mueve con él.
+ */
+export const SUPABASE_MAX_GAP_TOLERANCE_SECONDS = 120
+
 /** Períodos de exceso en segundos desde medianoche ART (fuente ÚNICA). */
 export const EXCESS_PERIODS_SEC: ReadonlyArray<{
   period: ExcessPeriod
@@ -720,6 +735,30 @@ export function accumulateExcessBucketsByMemberDate(
     }
   }
   return out
+}
+
+/**
+ * Buckets de exceso de un conjunto de huecos YA extraídos (`ExcessGapRange`),
+ * aplicando la MISMA regla dura de cero doble conteo que
+ * `accumulateExcessBucketsByMemberDate` (R4.3): un hueco cuyo neto es bache
+ * (≥ `BACHE_MIN_SECONDS`) aporta 0 exceso. Sin cobertura cross-iniciativa
+ * (el caller que la conoce usa la variante por (miembro, fecha)).
+ *
+ * FUENTE ÚNICA del gate para los callers que acumulan un solo grupo (p. ej. el
+ * fold diario de plataforma): evita re-implementar el `if netSeconds >= 600`.
+ */
+export function accumulateExcessBucketsForGaps(
+  gaps: readonly ExcessGapRange[],
+  maxToleranceSeconds: number,
+): ExcessBucket[] {
+  const gapInputs: ExcessGapInput[] = []
+  for (const gap of gaps) {
+    if (gap.netSeconds >= BACHE_MIN_SECONDS) continue
+    gapInputs.push({ netSeconds: gap.netSeconds, ranges: gap.ranges })
+  }
+  if (gapInputs.length === 0) return []
+  const buckets = accumulateGapExcessByPeriod(gapInputs, maxToleranceSeconds)
+  return buckets.some((bucket) => bucket.excessSeconds > 0) ? buckets : []
 }
 
 /**

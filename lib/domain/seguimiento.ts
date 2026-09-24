@@ -727,6 +727,17 @@ export type NetGap = {
    * Informativa: no descuenta (salvo la regla vigente de covered en unificada).
    */
   transition?: GapTransition
+  /**
+   * Hueco PADRE del tramo (rework-baches F6.5): los tramos que salieron del
+   * MISMO `pushSplit` comparten estos dos bordes (ms UTC). Lo consume el modelo
+   * de EXCESO de plataforma para aplicar el gate por hueco (R4.3): un hueco
+   * cuyo neto post-pausas es bache (≥10 min) aporta 0 exceso aunque cada tramo
+   * suyo sea sub-10-min. Ausente en los tramos que no nacen de un hueco (el
+   * self colapsado), que siempre son bache.
+   */
+  gapGroupFromMs?: number
+  /** Borde final del hueco padre (ver `gapGroupFromMs`). */
+  gapGroupToMs?: number
 }
 
 export type BuildNetGapsOptions = {
@@ -1127,6 +1138,10 @@ export function buildNetGaps(
         justifiedSeconds,
         coveredBySwitch: covered,
         kind: "gap",
+        // Hueco padre (rework-baches F6.5): el gate por hueco del exceso de
+        // plataforma agrupa por estos bordes (los tramos de un mismo gap).
+        gapGroupFromMs: fromMs,
+        gapGroupToMs: toMs,
         // Transición A→B (rotación 2026-09-14, SOLO informativa): viaja por
         // pieza (el gap inter ya viaja partido) sin tocar counted/totales.
         ...(transition ? { transition } : null),

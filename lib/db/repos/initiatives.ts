@@ -14,7 +14,15 @@ import { getDb } from "../connection"
 import type { InStatement } from "@libsql/client"
 import type { InitiativeDailyGapStatsRow, InitiativeDeliveryDailyRow, InitiativeDeliveryRow, InitiativeRow } from "../schema"
 import { toArgDate } from "@/lib/domain/date"
-import { foldDeliveryDaily, foldDeliveryGapStats, type DeliveryDailyRawRow } from "@/lib/domain/delivery-daily"
+import {
+  foldDeliveryDaily,
+  foldDeliveryExcessBuckets,
+  foldDeliveryGapStats,
+  type DeliveryDailyRawRow,
+} from "@/lib/domain/delivery-daily"
+import { EXCESS_CAP_SEC, SUPABASE_MAX_GAP_TOLERANCE_SECONDS } from "@/lib/domain/baches"
+import { gapExcessBucketStatements } from "./gap-excess-buckets"
+import { preloadRpcMatches } from "./rpc-links"
 import { parseDurationSeconds } from "@/lib/domain/seguimiento"
 
 export type InitiativeInput = {
@@ -408,6 +416,11 @@ export async function recomputeDeliveryDaily(
   // crudas, un fold más — el render de métricas nunca agrega al vuelo. Sin
   // busy/meetings: la mantención monta la carga de raw existente.
   const gapStats = foldDeliveryGapStats(raw)
+  // Exceso de plataforma (082, rework-baches F6.5): MISMA carga de filas crudas
+  // y MISMO motor puro que planilla; el bucket se ancla a la persona matcheada
+  // (`person:<id>`). Best-effort: un fallo del matching NUNCA rompe el agregado
+  // (el overview calcula el exceso en vivo igual).
+  const excessStatements = await buildSupabaseExcessStatements(schemaId, raw, dates)
 
   const statements: InStatement[] = [
     {
@@ -447,7 +460,56 @@ export async function recomputeDeliveryDaily(
         new Date().toISOString(),
       ],
     })),
+    ...excessStatements,
   ]
   const client = await getDb()
   await client.batch(statements, "write")
+}
+
+/**
+ * Statements de los buckets de exceso de plataforma de UN schema+fechas
+ * (rework-baches F6.5): resuelve `rpc_username → personId` con el MISMO bulk
+ * que el read path y delega el fold al dominio puro. Sin match no hay bucket
+ * (el overview lo calcula en vivo de todas formas). Best-effort: devuelve []
+ * ante cualquier error de matching, nunca rompe el agregado.
+ */
+async function buildSupabaseExcessStatements(
+  schemaId: string,
+  raw: DeliveryDailyRawRow[],
+  dates: readonly string[],
+): Promise<InStatement[]> {
+  if (raw.length === 0) return []
+  try {
+    const usernames = new Map<string, { rpcUsername: string; rpcFullName: string | null }>()
+    for (const row of raw) {
+      const key = row.rpc_username.trim().toLowerCase()
+      if (!usernames.has(key)) {
+        usernames.set(key, { rpcUsername: row.rpc_username, rpcFullName: row.rpc_full_name })
+      }
+    }
+    const matches = await preloadRpcMatches([...usernames.values()])
+    const buckets = foldDeliveryExcessBuckets(
+      raw,
+      (normalizedUsername) => matches.get(normalizedUsername)?.personId ?? null,
+      SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+    )
+    return gapExcessBucketStatements(
+      `supabase:${schemaId}`,
+      dates,
+      buckets.map((bucket) => ({
+        scopeKey: bucket.scope_key,
+        taskId: bucket.task_id,
+        bucketDate: bucket.art_date,
+        period: bucket.period,
+        excessSeconds: bucket.excess_seconds,
+        capSeconds: EXCESS_CAP_SEC,
+      })),
+    )
+  } catch (error) {
+    console.warn(
+      `[initiatives] ${schemaId}: buckets de exceso no mantenidos:`,
+      error instanceof Error ? error.message : error,
+    )
+    return []
+  }
 }

@@ -96,23 +96,21 @@ export async function upsertGapExcessBuckets(
 }
 
 /**
- * Reemplaza los buckets de UNA tarea para las FECHAS dadas en UN batch
- * (rework-baches T6.4): DELETE por (task_id, bucket_date) + INSERT de los
- * frescos. Es el call site del writer de planilla — re-sincronizar una fecha
- * que quedó sin exceso borra su bucket viejo (nunca queda un valor rancio), y
- * re-correr con los mismos datos no duplica (unique de la 082). Fechas vacías
- * ⇒ no escribe nada.
+ * Statements de reemplazo de los buckets de UNA tarea para las FECHAS dadas:
+ * DELETE por (task_id, bucket_date) + INSERT de los frescos. Fuente ÚNICA de
+ * la sentencia (rework-baches F6.5) para que el writer de planilla y la
+ * mantención del agregado de plataforma puedan montarla en SU batch (1 batch
+ * por sync) sin duplicar el SQL. Fechas vacías ⇒ lista vacía.
  */
-export async function replaceGapExcessBucketsForTaskDates(
+export function gapExcessBucketStatements(
   taskId: string,
   bucketDates: readonly string[],
   inputs: readonly UpsertGapExcessBucketInput[],
-): Promise<void> {
+): InStatement[] {
   const dates = [...new Set(bucketDates.filter((date) => typeof date === "string" && date.length > 0))]
-  if (dates.length === 0) return
+  if (dates.length === 0) return []
   const placeholders = dates.map(() => "?").join(", ")
-  const client = await getDb()
-  const statements: InStatement[] = [
+  return [
     {
       sql: `DELETE FROM gap_excess_buckets WHERE task_id = ? AND bucket_date IN (${placeholders})`,
       args: [taskId, ...dates],
@@ -131,6 +129,24 @@ export async function replaceGapExcessBucketsForTaskDates(
       ],
     })),
   ]
+}
+
+/**
+ * Reemplaza los buckets de UNA tarea para las FECHAS dadas en UN batch
+ * (rework-baches T6.4): DELETE por (task_id, bucket_date) + INSERT de los
+ * frescos. Es el call site del writer de planilla — re-sincronizar una fecha
+ * que quedó sin exceso borra su bucket viejo (nunca queda un valor rancio), y
+ * re-correr con los mismos datos no duplica (unique de la 082). Fechas vacías
+ * ⇒ no escribe nada.
+ */
+export async function replaceGapExcessBucketsForTaskDates(
+  taskId: string,
+  bucketDates: readonly string[],
+  inputs: readonly UpsertGapExcessBucketInput[],
+): Promise<void> {
+  const statements = gapExcessBucketStatements(taskId, bucketDates, inputs)
+  if (statements.length === 0) return
+  const client = await getDb()
   await client.batch(statements, "write")
 }
 

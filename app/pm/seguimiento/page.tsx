@@ -12,7 +12,6 @@ import { InitiativeMultiFilter } from "@/components/feature/seguimiento/initiati
 import type { InitiativePillGroup, PillEntry } from "@/components/feature/seguimiento/initiative-pills"
 import { SupabaseInitiativeRow } from "@/components/feature/seguimiento/supabase-initiative-row"
 import { TaskItem } from "@/components/feature/task-item"
-import { BachesInitiativeMetrics } from "@/components/feature/baches/initiative-metrics"
 import {
   Empty,
   EmptyContent,
@@ -32,7 +31,7 @@ import { listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks } from "@/lib/services/tasks"
 import { getTaskSheetView, isShippingTask, scopedSheetRangeDates } from "@/lib/services/task-sheets"
 import { getSheetRangeReport } from "@/lib/services/sheet-range-report"
-import { getBachesInitiativeMetrics, initiativeMetricsTaskId } from "@/lib/services/baches-metrics"
+import { computeInitiativeDayHeader, headersFromDeliveries } from "@/lib/domain/initiative-day-header"
 import { resolveDateRange } from "@/lib/domain/date"
 import { dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
 import type { Task } from "@/lib/domain"
@@ -101,7 +100,7 @@ const BASE_PATH = "/pm/seguimiento"
  *
  * La seleccionada despliega SOLO su vista agregada INLINE (2026-09-24,
  * "una vista = un dato", paridad con /seguimiento): la planilla pura muestra
- * el MISMO `SeguimientoRangeReport` que plataforma (KPIs + Día en línea +
+ * el MISMO `SeguimientoRangeReport` que plataforma (encabezado del día + Día en línea +
  * Focos + diálogo, readOnly) y la Supabase su fila bare readOnly + reporte.
  * El detalle embebido (`TaskSheetDetail`) YA NO se monta (vive solo en
  * /tasks/[id]): una sola vista = un solo número. SIN formularios (readOnly:
@@ -310,23 +309,6 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
   const selectedKey = active?.key ?? null
   const activeFallbackFilter = active ? filterValueOf(active) : ""
 
-  // Promedios por iniciativa del ACTIVO (R5/C3), paridad con /seguimiento:
-  // SOLO su taskId (`supabase:<schema>` o id de tarea), filas persistidas (084)
-  // sin agregación al vuelo (R8) y roster ya cargado reusado (0 queries de más).
-  const activeMetricsTaskId = active
-    ? initiativeMetricsTaskId({
-        schemaId: active.schemaId,
-        taskId: active.kind === "sheets" ? active.task.id : null,
-      })
-    : ""
-  const initiativeMetrics =
-    active && activeMetricsTaskId
-      ? await getBachesInitiativeMetrics(
-          [{ taskId: activeMetricsTaskId, taskTitle: active.name }],
-          globalMembers,
-        )
-      : []
-
   // reportSchema SIEMPRE concreto (nunca null): Sheets puras usan su task.id
   // como scope (scoped vacío); mergeadas y Supabase, su schema_id.
   const reportSchema: string = active
@@ -377,6 +359,12 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
           rangeDeliveries,
           ...(supabaseToleranceSeconds !== undefined ? { supabaseToleranceSeconds } : null),
         })
+
+  // Encabezado del día (decisión 2026-09, paridad con /seguimiento):
+  // promedio DEL DÍA EN VISTA con TODOS los usuarios del día (sin filtro de
+  // célula), derivado de las entregas scoped YA cargadas (0 agregación
+  // histórica, 0 queries nuevas).
+  const dayHeaders = Object.fromEntries(headersFromDeliveries(scopedDeliveries, scopedMatches))
 
   // Stats por iniciativa para las filas Supabase (en memoria, sin queries).
   function scopedStatsOf(schemaId: string): { tareas: number; ultimaIso: string | null } {
@@ -435,8 +423,8 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
 
   // Vista agregada de planilla pura en /pm/seguimiento (2026-09-24, "una
   // vista = un dato", paridad con /seguimiento): MISMO `SeguimientoRangeReport`
-  // que plataforma (KPIs + Día en línea + Focos + diálogo, readOnly),
-  // construido desde `getTaskSheetView` + `getSheetRangeReport` con el rango y
+  // que plataforma (encabezado del día + Día en línea + Focos + diálogo,
+  // readOnly), construido desde `getTaskSheetView` + `getSheetRangeReport` con el rango y
   // la célula del padre. El detalle embebido (`TaskSheetDetail`) YA NO se
   // monta (vive solo en /tasks/[id]). Misma regla que /seguimiento: rango
   // chico scoped a desde/hasta + célula efectiva, rango grande = unscoped
@@ -459,6 +447,17 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
     sheetRange = await getSheetRangeReport({ detail: sheetDetail, desde, hasta })
     if (sheetRange && sheetRange.days.length === 0) sheetRange = null
     sheetPauseTolerance = sheetDetail.task.maxGapToleranceSeconds
+  }
+  // Encabezado del día de planilla (decisión 2026-09, paridad con
+  // /seguimiento): deriva de los días YA cargados en la agregada (0 queries
+  // nuevas, mismo componente que plataforma). Sigue el alcance visto (ver
+  // riesgo documentado: sin fetch extra no hay scope todas-las-células para
+  // planilla con célula seleccionada).
+  const sheetDayHeaders: Record<string, ReturnType<typeof computeInitiativeDayHeader>> = {}
+  if (sheetRange) {
+    for (const day of sheetRange.days) {
+      sheetDayHeaders[day.artDate] = computeInitiativeDayHeader(day.ranked.map((r) => r.stats))
+    }
   }
 
   return (
@@ -554,6 +553,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
                   shippingMode={isShipping}
                   disableDrilldown
                   initiativeTitle={active.task.title}
+                  dayHeaders={sheetDayHeaders}
                 />
               ) : null}
             </div>
@@ -587,20 +587,11 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
           linkTargets={[]}
           readOnly
           shippingMode={isShipping}
-        />
-      ) : null}
-
-      {/* Promedios por iniciativa del activo (R5/C3), paridad con /seguimiento:
-          mismo componente COMPARTIDO, a nivel de página para verse aunque el
-          reporte se omita (planilla con sheet / sin movimiento). */}
-      {!showEmpty && active ? (
-        <BachesInitiativeMetrics
-          groups={initiativeMetrics}
-          desde={desde}
-          hasta={hasta}
-          showEmpty
+          dayHeaders={dayHeaders}
         />
       ) : null}
     </div>
   )
 }
+
+

@@ -88,7 +88,11 @@ describe("seguimiento single-view — una vista = un dato (sin bloque embebido)"
     for (const file of ["app/seguimiento/page.tsx", "app/pm/seguimiento/page.tsx"]) {
       const src = readSource(file);
       assert.match(src, /SeguimientoRangeReport/, `${file} monta el reporte agregado`);
-      assert.match(src, /BachesInitiativeMetrics/, `${file} monta los promedios compartidos`);
+      // Decisión 2026-09: la sección histórica sale de /seguimiento (sigue
+      // viva en /members/baches y /pm/seguimiento/baches); la reemplaza el
+      // encabezado del día (mismo componente para ambas fuentes y roles).
+      assert.ok(!src.includes("BachesInitiativeMetrics"), `${file} ya no monta los promedios históricos`);
+      assert.match(src, /InitiativeDayHeader/, `${file} monta el encabezado del día compartido`);
     }
     const view = readSource("components/feature/seguimiento/seguimiento-view.tsx");
     assert.match(view, /BachePersonDialog/, "el diálogo de planilla vive en la vista compartida");

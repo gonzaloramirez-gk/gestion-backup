@@ -2,8 +2,9 @@
 
 /**
  * Vista de /seguimiento — client SOLO visual: recibe el reporte ya agregado
- * del service (server-first) y renderiza filtros, KPIs, "Día en línea"
- * (timelines por miembro), tabla con drill-down, gráficos estilo PM
+ * del service (server-first) y renderiza filtros, encabezado del día
+ * ("Promedio del día": 4 números del día en vista, sin histórico), "Día en
+ * línea" (timelines por miembro), tabla con drill-down, gráficos estilo PM
  * (mono-rounded-*) y bucket sin vincular.
  *
  * Filtros server-first (patrón pm-dashboard/view): el form GET y los tabs
@@ -21,10 +22,8 @@ import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { PM_SEMANTIC } from "@/components/feature/pm-dashboard/mono-charts"
-import { Card, CardContent } from "@/components/ui/card"
 import { MonoRoundedBarChart } from "@/components/ui/mono-rounded-bar"
 import { MonoRoundedDonutChart } from "@/components/ui/mono-rounded-donut"
-import { MonoRoundedKpiCardChart } from "@/components/ui/mono-rounded-kpi"
 import { MonoRoundedStackedBarChart } from "@/components/ui/mono-rounded-stacked-bar"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Badge } from "@/components/ui/badge"
@@ -36,6 +35,8 @@ import type { DayTimelineSeverity } from "@/lib/domain/seguimiento"
 import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, bacheMinutes, classifyPieceSeconds, formatBacheMinutes } from "@/lib/domain/baches"
 import type { SupervisorDailyReport, SupervisorRangeReport } from "@/lib/services/seguimiento"
 import { formatArgTime, formatDuration, formatLongDate, memberFlags, truncateLabel } from "./format"
+import { InitiativeDayHeader } from "./initiative-day-header"
+import { computeInitiativeDayHeader, type InitiativeDayHeader as InitiativeDayHeaderData } from "@/lib/domain/initiative-day-header"
 import { MemberDayDialog } from "./member-dialog"
 import { MemberTimeline } from "./member-timeline"
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
@@ -106,6 +107,13 @@ export type SeguimientoReportProps = {
    * planilla. Ausente = se muestra el schema recortado.
    */
   initiativeTitle?: string
+  /**
+   * Encabezado del día YA calculado por el server (TODOS los usuarios del
+   * día en la iniciativa, sin filtro de célula — 0 agregación histórica).
+   * Ausente = se deriva de `report.ranked` (alcance visto, misma fuente que
+   * la tabla, 0 queries nuevas).
+   */
+  dayHeader?: InitiativeDayHeaderData
 }
 
 function shortName(name: string): string {
@@ -377,6 +385,7 @@ export function SeguimientoReport({
   shippingMode = false,
   disableDrilldown = false,
   initiativeTitle,
+  dayHeader,
 }: SeguimientoReportProps) {
   const [drilldownKey, setDrilldownKey] = useState<string | null>(null)
   const drilldownMember = drilldownKey ? report.ranked.find((r) => r.key === drilldownKey) : undefined
@@ -390,20 +399,16 @@ export function SeguimientoReport({
     disableDrilldown && sheetDrillMember ? sheetJustifyAnchor(schema, sheetDrillMember.key, fecha) : null
 
   const isOwn = celula !== null && celula === ownCelula
-  const celulaLabel = shippingMode ? "Equipo" : celula === null ? "Mi equipo" : isOwn ? "Mi célula" : celula
 
-  const totalTareas = report.ranked.reduce((acc, r) => acc + r.stats.tareas, 0)
+  // Encabezado de la iniciativa: promedio DEL DÍA EN VISTA (decisión
+  // 2026-09, reemplaza las KPI cards por célula y la sección histórica).
+  // Con `dayHeader` del server = TODOS los usuarios del día (sin filtro de
+  // célula); sin él = alcance visto (misma fuente que la tabla, 0 queries).
+  const header = dayHeader ?? computeInitiativeDayHeader(report.ranked.map((r) => r.stats))
+
   const withDeliveries = report.ranked.filter((r) => !r.sinEntregas)
-  const weightedAvg =
-    totalTareas === 0
-      ? null
-      : report.ranked.reduce((acc, r) => acc + (r.stats.promedio ?? 0) * r.stats.tareas, 0) / totalTareas
-  const totalBaches = report.ranked.reduce((acc, r) => acc + r.stats.baches, 0)
-  // KPI doble (C1): el total del día = bache + exceso − justificado (neto
-  // canónico por persona), con el bache como número SEPARADO — nunca uno solo.
-  const totalDayTotal = report.ranked.reduce((acc, r) => acc + (r.stats.dayTotalSeconds ?? r.stats.baches), 0)
-  // KPI "En cero": el reporte NO lista a quienes no trabajaron (regla: 1 tarea
-  // para mostrarse) pero los CUENTA — señal útil, no lista.
+  // El reporte NO lista a quienes no trabajaron (regla: 1 tarea para
+  // mostrarse) pero los CUENTA — señal útil en "Focos de hoy", no lista.
   const zerosCount = report.zeroCount
 
   const tasksChart = report.ranked.map((r) => ({ label: shortName(r.stats.displayName), value: r.stats.tareas }))
@@ -462,28 +467,6 @@ export function SeguimientoReport({
     .filter((s) => s.value > 0)
   const donutData = donutSegments.map(({ name, value }) => ({ name, value }))
   const donutColors = donutSegments.map((s) => s.color)
-
-  const kpis = [
-    { label: "Tareas hoy", value: String(totalTareas), hint: celulaLabel.toLowerCase(), tone: "default" as const },
-    { label: "Tiempo promedio", value: formatDuration(weightedAvg), hint: "por tarea", tone: "default" as const },
-    // KPI doble de bache (C1): DOS números separados — el bache canónico (sin
-    // exceso) y el total del día (bache + exceso − justificado). Igual que
-    // /members/baches; los números cambian vs. el KPI único anterior (objetivo
-    // del change, no un bug).
-    { label: "Bache", value: formatBacheMinutes(totalBaches), hint: "sin exceso", tone: "default" as const },
-    {
-      label: "Total del día",
-      value: formatBacheMinutes(totalDayTotal),
-      hint: "bache + exceso − justificado",
-      tone: "default" as const,
-    },
-    {
-      label: "En cero",
-      value: String(zerosCount),
-      hint: "necesitan atención",
-      tone: zerosCount > 0 ? ("danger" as const) : ("default" as const),
-    },
-  ]
 
   // Umbral de scroll de los timelines: una célula típica entra sin scroll;
   // por arriba de 8 miembros la sección se acota para no empujar el resto.
@@ -554,42 +537,33 @@ export function SeguimientoReport({
       ) : null}
 
       {!hasMovement ? (
-        <AppleCard>
-          <p className="py-6 text-center text-sm text-muted-foreground">
-            Sin movimiento para esta iniciativa este día — todavía no hay entregas registradas.
-          </p>
-        </AppleCard>
+        <>
+          <InitiativeDayHeader header={header} />
+          <AppleCard>
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              Sin movimiento para esta iniciativa este día — todavía no hay entregas registradas.
+            </p>
+          </AppleCard>
+        </>
       ) : report.ranked.length === 0 ? (
-        <AppleCard>
-          <p className="py-6 text-center text-sm text-muted-foreground">
-            {report.zeroCount > 0
-              ? "Nadie del equipo entregó todavía este día — el ranking aparece con la primera tarea."
-              : isOwn || celula === null
-                ? "Todavía no tenés miembros en tu equipo — agregalos para empezar el seguimiento."
-                : `${celula} todavía no tiene miembros con seguimiento.`}
-          </p>
-        </AppleCard>
+        <>
+          <InitiativeDayHeader header={header} />
+          <AppleCard>
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              {report.zeroCount > 0
+                ? "Nadie del equipo entregó todavía este día — el ranking aparece con la primera tarea."
+                : isOwn || celula === null
+                  ? "Todavía no tenés miembros en tu equipo — agregalos para empezar el seguimiento."
+                  : `${celula} todavía no tiene miembros con seguimiento.`}
+            </p>
+          </AppleCard>
+        </>
       ) : (
         <>
-          {/* KPIs estilo PM (mono-rounded-kpi): sin sparkline — el reporte es
-              un día agregado, no hay serie temporal que inventar. Grilla que
-              respira: 1 columna en mobile (labels legibles sin corte), 2 en
-              sm, 3 en lg y 5 en xl. */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-            {kpis.map((kpi) => (
-              <Card key={kpi.label} size="sm">
-                <CardContent>
-                  <MonoRoundedKpiCardChart
-                    label={kpi.label}
-                    value={kpi.value}
-                    hint={kpi.hint}
-                    data={[]}
-                    tone={kpi.tone}
-                  />
-                </CardContent>
-              </Card>
-            ))}
-          </div>
+          {/* Encabezado de la iniciativa: promedio DEL DÍA EN VISTA (todos
+              los usuarios del día cuando el server lo pasa vía `dayHeader`,
+              si no el alcance visto) — reemplaza las KPI cards por célula. */}
+          <InitiativeDayHeader header={header} />
 
           {/* Bento (lg): grilla de 3 columnas. La capa visual principal
               ("Día en línea") ocupa TODO el ancho de la primera fila; la zona
@@ -901,12 +875,19 @@ export type SeguimientoRangeReportProps = {
   disableDrilldown?: boolean
   /** Título display de la iniciativa para el diálogo de justificación de planilla. */
   initiativeTitle?: string
+  /**
+   * Encabezados del día YA calculados por el server (YYYY-MM-DD →
+   * TODOS los usuarios del día, sin filtro de célula). Por día ausente se
+   * deriva del reporte visto (0 queries nuevas).
+   */
+  dayHeaders?: Record<string, InitiativeDayHeaderData>
 }
 
 /**
  * Reporte de RANGO: UNA sección diaria por día con movimiento, reutilizando
- * SeguimientoReport (mismos KPIs, timelines, gráficos y bucket sin vincular
- * por día, con su drill-down). Sin tabla agregada ni timeline mergeada.
+ * SeguimientoReport (encabezado del día, timelines, gráficos y bucket sin
+ * vincular por día, con su drill-down). Sin tabla agregada ni timeline
+ * mergeada.
  */
 export function SeguimientoRangeReport({
   range,
@@ -920,22 +901,28 @@ export function SeguimientoRangeReport({
   shippingMode = false,
   disableDrilldown = false,
   initiativeTitle,
+  dayHeaders,
 }: SeguimientoRangeReportProps) {
   if (!hasMovement || range.days.length === 0) {
     return (
-      <AppleCard>
-        <p className="py-6 text-center text-sm text-muted-foreground">
-          Sin movimiento para esta selección en este rango — todavía no hay entregas registradas.
-        </p>
-      </AppleCard>
+      <div className="space-y-4">
+        <InitiativeDayHeader
+          header={computeInitiativeDayHeader([])}
+        />
+        <AppleCard>
+          <p className="py-6 text-center text-sm text-muted-foreground">
+            Sin movimiento para esta selección en este rango — todavía no hay entregas registradas.
+          </p>
+        </AppleCard>
+      </div>
     )
   }
 
   return (
     <div className="space-y-6">
-      {/* Un día por sección, reutilizando la vista diaria completa (KPIs,
-          Día en línea, Focos, gráficos, bucket sin vincular con su vínculo
-          y drill-down del día). */}
+      {/* Un día por sección, reutilizando la vista diaria completa
+          (encabezado del día, Día en línea, Focos, gráficos, bucket sin
+          vincular con su vínculo y drill-down del día). */}
       {range.days.map((day) => (
         <section key={day.artDate} aria-label={formatLongDate(day.artDate)} className="space-y-4">
           <p className="text-sm font-semibold text-foreground first-letter:uppercase">
@@ -954,6 +941,7 @@ export function SeguimientoRangeReport({
             shippingMode={shippingMode}
             disableDrilldown={disableDrilldown}
             {...(initiativeTitle !== undefined ? { initiativeTitle } : null)}
+            {...(dayHeaders?.[day.artDate] !== undefined ? { dayHeader: dayHeaders[day.artDate] } : null)}
           />
         </section>
       ))}

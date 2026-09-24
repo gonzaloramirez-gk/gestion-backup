@@ -1,6 +1,9 @@
 /**
- * Promedios por iniciativa en /seguimiento (supervisor + PM) — WU4 (T8–T9) de
- * `seguimiento-baches-consistency`, 2026-09-24.
+ * Promedios por iniciativa — WU4 (T8–T9) de `seguimiento-baches-consistency`,
+ * 2026-09-24, más decisión de usuario 2026-09 (el encabezado de /seguimiento
+ * pasa a promedio DEL DÍA EN VISTA: las páginas de /seguimiento YA NO montan
+ * `BachesInitiativeMetrics` — vive SOLO en /members/baches y
+ * /pm/seguimiento/baches — y la vista YA NO pinta las KPI cards por célula).
  *
  * Reglas cubiertas:
  * - R5 / C3 / D5: `BachesInitiativeMetrics` con `showEmpty` OPT-IN muestra un
@@ -203,19 +206,28 @@ describe("WU4 — showEmpty opt-in + paridad supervisor↔PM (R5/C3/D5)", () => 
     assert.equal(renderMetrics([]), "")
   })
 
-  it("paridad: supervisor y PM montan el MISMO componente con la prop del activo", () => {
+  it("paridad: supervisor y PM montan el MISMO encabezado del día (decisión 2026-09, sin sección histórica)", () => {
     for (const page of ["app/seguimiento/page.tsx", "app/pm/seguimiento/page.tsx"]) {
       const source = readSource(page)
-      assert.match(source, /BachesInitiativeMetrics/, `${page} debe montar el componente compartido`)
-      assert.match(source, /showEmpty/, `${page} debe activar el estado "sin datos" (C3)`)
-      assert.match(source, /initiativeMetricsTaskId\(/, `${page} debe resolver el taskId del activo`)
-      assert.match(source, /getBachesInitiativeMetrics\(/, `${page} debe leer las métricas persistidas`)
+      // La sección histórica vive SOLO en /members/baches y
+      // /pm/seguimiento/baches — en /seguimiento la reemplaza el encabezado
+      // del día (promedio del día en vista, 0 agregados históricos).
+      assert.ok(!source.includes("BachesInitiativeMetrics"), `${page} no debe montar la sección histórica`)
+      assert.ok(
+        !source.includes("getBachesInitiativeMetrics"),
+        `${page} no debe leer agregados históricos`,
+      )
+      assert.match(source, /InitiativeDayHeader/, `${page} debe montar el encabezado compartido`)
+      assert.match(source, /headersFromDeliveries\(/, `${page} debe derivar de lo ya cargado (0 queries nuevas)`)
+    }
+    for (const page of ["app/members/baches/page.tsx", "app/pm/seguimiento/baches/page.tsx"]) {
+      assert.match(readSource(page), /BachesInitiativeMetrics/, `${page} conserva la sección histórica`)
     }
   })
 })
 
 describe("WU4 — 0 agregación al vuelo / sin queries de más (R8)", () => {
-  it("las páginas piden SOLO el activo (nunca el catálogo) y no computan métricas en render", () => {
+  it("las páginas de /seguimiento piden el encabezado del día (nunca históricos ni cómputo al vuelo)", () => {
     for (const page of ["app/seguimiento/page.tsx", "app/pm/seguimiento/page.tsx"]) {
       const source = readSource(page)
       assert.ok(
@@ -225,6 +237,10 @@ describe("WU4 — 0 agregación al vuelo / sin queries de más (R8)", () => {
       assert.ok(
         !source.includes("refreshInitiativeMetrics") && !source.includes("computeSupabaseUserMetrics"),
         `${page} no debe computar métricas al vuelo`,
+      )
+      assert.ok(
+        !source.includes("getBachesInitiativeMetrics"),
+        `${page} no debe leer agregados históricos (decisión 2026-09)`,
       )
     }
   })
@@ -252,14 +268,17 @@ describe("WU5 — KPI doble + formato canónico de bache (C1/C4/R2)", () => {
     assert.equal(formatBacheMinutes(5400), "1 h 30 min")
   })
 
-  it("la vista de /seguimiento muestra los DOS KPIs de bache y el formato canónico en KPIs, tabla y gráficos", () => {
+  it("la vista de /seguimiento muestra el encabezado del día con el formato canónico (sin KPI cards históricas)", () => {
     const source = readSource("components/feature/seguimiento/seguimiento-view.tsx")
-    // C1: dos números SEPARADOS — bache y total del día.
-    assert.match(source, /label: "Bache"/)
-    assert.match(source, /label: "Total del día"/)
-    assert.match(source, /formatBacheMinutes\(totalBaches\)/)
-    assert.match(source, /formatBacheMinutes\(totalDayTotal\)/)
-    // Tabla (por fila) y gráficos: mismo helper canónico.
+    // Decisión 2026-09: las KPI cards por célula ("Tareas hoy", "Tiempo
+    // promedio", "Bache", "Total del día", "En cero") se eliminan — las
+    // reemplaza `InitiativeDayHeader` (promedio del día en vista).
+    assert.ok(!source.includes('label: "Bache"'), "fuera el KPI 'Bache'")
+    assert.ok(!source.includes('label: "Total del día"'), "fuera el KPI 'Total del día'")
+    assert.ok(!source.includes('label: "Tareas hoy"'), "fuera el KPI 'Tareas hoy'")
+    assert.ok(!source.includes('label: "En cero"'), "fuera el KPI 'En cero'")
+    assert.match(source, /InitiativeDayHeader/, "el encabezado del día reemplaza las KPIs")
+    // Tabla (por fila) y gráficos: mismo helper canónico (intacto).
     assert.match(source, /formatBacheMinutes\(row\.stats\.baches\)/)
     assert.match(source, /formatBacheMinutes\(row\.stats\.dayTotalSeconds/)
     assert.match(source, /formatTooltipValue=\{\(value\) => formatBacheMinutes/)

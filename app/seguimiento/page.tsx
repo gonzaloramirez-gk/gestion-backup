@@ -18,7 +18,6 @@ import {
 import { TaskForm } from "@/components/feature/task-form"
 import { TaskItem } from "@/components/feature/task-item"
 import { SyncWatcher } from "@/components/feature/sync-watcher"
-import { BachesInitiativeMetrics } from "@/components/feature/baches/initiative-metrics"
 import {
   Empty,
   EmptyContent,
@@ -40,7 +39,7 @@ import { listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks, getArchivedTasks } from "@/lib/services/tasks"
 import { getTaskSheetView, isShippingTask, scopedSheetRangeDates } from "@/lib/services/task-sheets"
 import { getSheetRangeReport } from "@/lib/services/sheet-range-report"
-import { getBachesInitiativeMetrics, initiativeMetricsTaskId } from "@/lib/services/baches-metrics"
+import { computeInitiativeDayHeader, headersFromDeliveries } from "@/lib/domain/initiative-day-header"
 import { getDataVersion } from "@/lib/db/repos/tasks"
 import { resolveDateRange } from "@/lib/domain/date"
 import { buildSeguimientoCelulaHref, dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
@@ -250,6 +249,10 @@ async function ReportSection({
   const range = celula
     ? await getCelulaRangeReport(celula, desde, hasta, reportSchema, preload)
     : await getSupervisorRangeReport(userId, desde, hasta, reportSchema, preload)
+  // Encabezado del día (decisión 2026-09): promedio DEL DÍA EN VISTA con
+  // TODOS los usuarios del día (sin filtro de célula), derivado de las
+  // entregas scoped YA cargadas (0 agregación histórica, 0 queries nuevas).
+  const dayHeaders = Object.fromEntries(headersFromDeliveries(scoped.scopedDeliveries, scoped.matches))
   return (
     <SeguimientoRangeReport
       range={range}
@@ -259,6 +262,7 @@ async function ReportSection({
       ownCelula={ownCelula}
       linkTargets={linkTargets}
       shippingMode={shippingMode}
+      dayHeaders={dayHeaders}
     />
   )
 }
@@ -268,8 +272,8 @@ async function ReportSection({
  * EL ÚNICO camino de cálculo para planilla en /seguimiento. Rango chico
  * (≤7 días) scoped a desde/hasta + célula; rango grande = path viejo
  * unscoped (sin filas scoped la agregada queda vacía, sin segundo cálculo).
- * Monta el MISMO `SeguimientoRangeReport` que plataforma (KPIs + Día en
- * línea + Focos + diálogo de miembro) desde el MISMO fetch
+ * Monta el MISMO `SeguimientoRangeReport` que plataforma (encabezado del
+ * día + Día en línea + Focos + diálogo de miembro) desde el MISMO fetch
  * (`getTaskSheetView` + justificaciones/holidays) — sin fetch paralelo que
  * rompa el streaming. El detalle embebido (`TaskSheetDetail`) YA NO se monta
  * acá (vive solo en /tasks/[id]): con una sola vista no hay dos números para
@@ -313,6 +317,14 @@ async function SheetAggregatedSection({
   const sheetRange = await getSheetRangeReport({ detail: sheetDetail, desde, hasta })
   const sheetRangeWithMovement = sheetRange && sheetRange.days.length > 0 ? sheetRange : null
   if (!sheetRangeWithMovement) return null
+  // Encabezado del día (decisión 2026-09): deriva de los días YA cargados en
+  // la agregada (0 queries nuevas, mismo componente que plataforma). Sigue el
+  // alcance visto (ver riesgo documentado: sin fetch extra no hay scope
+  // todas-las-células para planilla con célula seleccionada).
+  const sheetDayHeaders: Record<string, ReturnType<typeof computeInitiativeDayHeader>> = {}
+  for (const day of sheetRangeWithMovement.days) {
+    sheetDayHeaders[day.artDate] = computeInitiativeDayHeader(day.ranked.map((r) => r.stats))
+  }
   return (
     <SeguimientoRangeReport
       range={sheetRangeWithMovement}
@@ -325,6 +337,7 @@ async function SheetAggregatedSection({
       shippingMode={isShipping}
       disableDrilldown
       initiativeTitle={sheetDetail.task.title}
+      dayHeaders={sheetDayHeaders}
     />
   )
 }
@@ -497,7 +510,7 @@ async function SupabaseRowSection({
  * TOP: rango desde/hasta + vista rápida de iniciativas (pills favoritas +
  * "+ N más" con buscador) y filtrado single-select vía ?schema=<id|nombre>
  * (UN solo valor, como siempre). Un click en una pill = server render que
- * despliega TODO el rango de ESA iniciativa: KPIs agregados, reporte por
+ * despliega TODO el rango de ESA iniciativa: encabezado del día, reporte por
  * día, timelines y member dialog filtrados (reportSchema = schema_id
  * concreto), MÁS las pills de célula DEPENDIENTES de la iniciativa (debajo
  * del filtro: propia primero + células con movimiento en el rango). Sin
@@ -742,7 +755,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
   ]
 
   // Un solo empty (sin iniciativas en absoluto): cero fetch de
-  // reporte/KPIs/timelines en ese camino.
+  // reporte/encabezado/timelines en ese camino.
   const showEmpty = visible.length === 0
 
   function filterValueOf(entry: UnifiedEntry): string {
@@ -801,25 +814,6 @@ export default async function SeguimientoPage({ searchParams }: Props) {
     : ""
   const selectedKey = active?.key ?? null
   const activeFallbackFilter = active ? filterValueOf(active) : ""
-
-  // Promedios por iniciativa del ACTIVO (R5/C3): SOLO su taskId
-  // (`supabase:<schema>` para plataforma o la entrada de planilla mergeada, id
-  // de tarea para planilla pura), nunca el catálogo entero. Filas persistidas
-  // (084) leídas por el service — 0 agregación al vuelo (R8) — y se le pasa el
-  // roster ya cargado (`globalMembers`) para no repetir la query.
-  const activeMetricsTaskId = active
-    ? initiativeMetricsTaskId({
-        schemaId: active.schemaId,
-        taskId: active.kind === "sheets" ? active.task.id : null,
-      })
-    : ""
-  const initiativeMetrics =
-    active && activeMetricsTaskId
-      ? await getBachesInitiativeMetrics(
-          [{ taskId: activeMetricsTaskId, taskTitle: active.name }],
-          globalMembers,
-        )
-      : []
 
   // Shipping (título "Shipping"): vista unificada sin células — se ignora
   // ?celula= (sin redirigir, solo no se aplica) y no se renderizan
@@ -1000,21 +994,6 @@ export default async function SeguimientoPage({ searchParams }: Props) {
             {...(supabaseToleranceSeconds !== undefined ? { supabaseToleranceSeconds } : null)}
           />
         </Suspense>
-      ) : null}
-
-      {/* Promedios por iniciativa del activo (R5, C3): se monta a NIVEL de
-          página — no dentro del reporte — porque el reporte Supabase se omite
-          para la planilla con sheet (`hideSupabaseReport`) y también sin
-          movimiento, y la sección debe verse igual (con "sin datos" cuando no
-          hay filas persistidas). Mismo componente COMPARTIDO para supervisor y
-          PM ⇒ paridad por construcción. */}
-      {!showEmpty && active ? (
-        <BachesInitiativeMetrics
-          groups={initiativeMetrics}
-          desde={desde}
-          hasta={hasta}
-          showEmpty
-        />
       ) : null}
 
       {/* BOTTOM: creación al final — 2 cards colapsables en 2 columnas,

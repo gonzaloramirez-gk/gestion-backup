@@ -8,7 +8,7 @@
  * por fila (mismo payload/reglas que el día completo del PM). Carga on-demand
  * al abrir (server actions con scope de roster propio).
  */
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
 import { ClockIcon } from "lucide-react"
 
@@ -37,7 +37,7 @@ import {
   type ExternalWorkInterval,
   type GapTransition,
 } from "@/lib/domain/seguimiento"
-import { BACHE_MIN_SECONDS, BACHE_ORIGIN_TIP, bacheMinutes, bacheOriginOfKind, formatBacheMinutes, LONG_BACHE_MINUTES, pauseCutExclusionNoun, pauseCutGapLabel, pauseCutHeaderLabel, pauseCutPieceLabel, type PauseCutReason } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, BACHE_ORIGIN_TIP, bacheMinutes, bacheOriginOfKind, formatBacheMinutes, LONG_BACHE_MINUTES, pauseCutExclusionNoun, pauseCutGapLabel, pauseCutHeaderLabel, pauseCutPieceLabel, SUPABASE_MAX_GAP_TOLERANCE_SECONDS, type PauseCutReason } from "@/lib/domain/baches"
 import { toArgTime } from "@/lib/domain/date"
 import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
@@ -57,7 +57,7 @@ import { Slider, minutesSliderProps } from "@/components/ui/slider"
 import { Textarea } from "@/components/ui/textarea"
 import { formatArgTime } from "./format"
 import { MemberTimeline } from "./member-timeline"
-import { ExcessJustifyList } from "@/components/feature/baches/excess-by-period"
+import { ExcessJustifyList, groupTimelineGapsByExcessBucket } from "@/components/feature/baches/excess-by-period"
 
 export type MemberDrilldownProps = {
   open: boolean
@@ -72,6 +72,13 @@ export type MemberDrilldownProps = {
   readOnly?: boolean
   /** Nombre display de la iniciativa para el diálogo de justificar. */
   initiativeTitle?: string
+  /**
+   * Máximo tolerable (segundos) para agrupar los cortitos del exceso por
+   * bucket (rework-baches: exceso dentro del timeline del usuario). Default =
+   * constante de plataforma; la vista pasa su `pauseToleranceSeconds` (0
+   * queries nuevas, prop drilling del valor ya cargado).
+   */
+  toleranceSeconds?: number
 }
 
 /**
@@ -495,6 +502,7 @@ export function MemberDayDialog({
   personId = null,
   readOnly = false,
   initiativeTitle,
+  toleranceSeconds = SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
 }: MemberDrilldownProps) {
   const router = useRouter()
   const [deliveries, setDeliveries] = useState<InitiativeDeliveryRow[] | null>(null)
@@ -644,7 +652,8 @@ export function MemberDayDialog({
 
   // Modal único día completo (sin segundo fetch): filas + justificados +
   // switches + exceso de la carga inicial → buildSingleModalGaps (buildNetGaps
-  // counted + flex + justificados) y ExcessByPeriod. El click aporta
+  // counted + flex + justificados) y ExcessJustifyList DENTRO del timeline del
+  // usuario (con cortitos de la timeline cargada). El click aporta
   // miembro+fecha+iniciativa para el título; la lista es TODA la de esa
   // iniciativa+día. `switchWindows ?? undefined`: si todavía no llegó el fetch,
   // se mantiene la derivación legacy (mismo render que antes).
@@ -654,6 +663,17 @@ export function MemberDayDialog({
     externalWorkList,
     justifyWindows ?? [],
     switchWindows ?? undefined,
+  )
+
+  // Cortitos por bucket para auditar DENTRO del timeline del usuario (0
+  // queries: la timeline YA cargada del diálogo, misma clasificación que el
+  // donut y que `excessAuditGroups` — no recalcular con otra lógica).
+  const excessAuditByBucket = useMemo(
+    () =>
+      timeline
+        ? groupTimelineGapsByExcessBucket(timeline.gaps, artDate, toleranceSeconds)
+        : new Map(),
+    [timeline, artDate, toleranceSeconds],
   )
 
   async function handleVoid(justificationId: string) {
@@ -733,6 +753,27 @@ export function MemberDayDialog({
               </p>
             ) : (
               <div>
+                {/* Exceso DENTRO del timeline del usuario (por período, con
+                    cortitos auditables): bloque interactivo COMPARTIDO con el
+                    diálogo del PM — una sola implementación de render Y del
+                    flujo. El supervisor justifica (motivo+link+ slider) y anula
+                    acá mismo reusando `anchorKind='excess'` (083 + clamp O2);
+                    el PM queda read-only (gate server-side). Los datos son los
+                    YA fetcheados por getBacheWindowsAction
+                    (`result.data.excess`), sin query nueva (R8); onChanged
+                    refresca ese MISMO fetch. Los cortitos salen de la timeline
+                    YA cargada (`groupTimelineGapsByExcessBucket`, misma
+                    clasificación que el donut — 0 matemática nueva). Va ANTES
+                    de la lista ≥10′: el control del exceso vive junto a su
+                    timeline, no al pie. */}
+                <ExcessJustifyList
+                  excess={excessBuckets}
+                  anchor={{ taskId: justifyTaskId, memberId: "", personId: cleanPersonId }}
+                  onChanged={refreshAfterExcess}
+                  readOnly={readOnly}
+                  showDate={false}
+                  auditByBucket={excessAuditByBucket}
+                />
                 {singleModal.gaps.length > 0 ? (
                   <p
                     title="Tarea neta ≥10 min o espera neta ≥10 min · almuerzo 12:55–14:05 excluido"
@@ -1030,21 +1071,6 @@ export function MemberDayDialog({
                     )
                   })}
                 </ul>
-                {/* Exceso del día por período (R4/C2/D7): bloque interactivo
-                    COMPARTIDO con el diálogo del PM — una sola implementación
-                    de render Y del flujo. El supervisor justifica (motivo+link+
-                    slider) y anula acá mismo reusando `anchorKind='excess'`
-                    (083 + clamp O2); el PM queda read-only (gate server-side).
-                    Los datos son los YA fetcheados por getBacheWindowsAction
-                    (`result.data.excess`), sin query nueva (R8); onChanged
-                    refresca ese MISMO fetch. */}
-                <ExcessJustifyList
-                  excess={excessBuckets}
-                  anchor={{ taskId: justifyTaskId, memberId: "", personId: cleanPersonId }}
-                  onChanged={refreshAfterExcess}
-                  readOnly={readOnly}
-                  showDate={false}
-                />
                 {singleModal.switches.length > 0 ? (
                   <div
                     title="No cuenta como bache: la persona trabajó en otra iniciativa en ese rango"

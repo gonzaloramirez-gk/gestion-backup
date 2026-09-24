@@ -178,7 +178,7 @@ describe("0 queries nuevas (R8) — aserción de fuente del diálogo", () => {
   it("monta el componente compartido y consume result.data.excess/switches", () => {
     assert.match(
       DIALOG_SOURCE,
-      /import \{ ExcessJustifyList \} from "@\/components\/feature\/baches\/excess-by-period"/,
+      /import \{[^}]*ExcessJustifyList[^}]*\} from "@\/components\/feature\/baches\/excess-by-period"/,
       "debe importar el bloque compartido de exceso",
     )
     assert.match(DIALOG_SOURCE, /<ExcessJustifyList/)

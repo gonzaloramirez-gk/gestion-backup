@@ -555,13 +555,15 @@ export function SeguimientoReport({
   // card completa se controla mejor sin acotar). Las filas SIEMPRE son
   // clickeables: con drill-down Supabase abren el MemberDayDialog; en planilla
   // agregada (disableDrilldown) abren el flujo de justificación de planilla
-  // (BachePersonDialog con member).
+  // (BachePersonDialog con member). El exceso vive DENTRO de cada usuario,
+  // debajo de su timeline (por período, con cortitos auditables) — misma
+  // fuente y clasificación que el donut (timelines ya cargadas, 0 queries).
+  // La sección agregada por día/iniciativa se eliminó (duplicaba): el control
+  // es por usuario, y el justificar/anular vive en su diálogo.
   const timelineList = (
     <div className="space-y-3">
       {report.ranked.map((member, index) => {
         const timeline = report.timelines[member.key] ?? null
-        const rowClassName =
-          "block w-full rounded-xl p-3 text-left ring-1 ring-foreground/5 transition-colors hover:bg-foreground/[0.03] hover:ring-foreground/10"
         // Conteos de macheo de entregas (planilla): hard_match / soft_match /
         // not_found del día, ya agregados en el reporte (0 queries). Plataforma
         // no los trae (ausentes) y la línea se oculta.
@@ -569,6 +571,15 @@ export function SeguimientoReport({
           member.stats.hardMatch !== undefined ||
           member.stats.softMatch !== undefined ||
           member.stats.notFound !== undefined
+        // Exceso del USUARIO por período (misma clasificación que el donut,
+        // recorte por miembro de `excessAuditGroups` — 0 matemática nueva).
+        const memberAudit = timeline
+          ? excessAuditGroups(
+              { [member.key]: timeline },
+              [{ key: member.key, stats: { displayName: member.stats.displayName } }],
+              pauseToleranceSeconds,
+            )
+          : []
         const rowBody = (
           <>
             <p className="mb-2 flex items-center gap-2 text-sm font-medium text-foreground">
@@ -601,23 +612,70 @@ export function SeguimientoReport({
           </>
         )
         return (
-          <button
+          <div
             key={member.key}
-            type="button"
-            onClick={() => (disableDrilldown ? setSheetDrillKey(member.key) : setDrilldownKey(member.key))}
-            className={`${rowClassName} cursor-pointer`}
+            className="rounded-xl p-3 ring-1 ring-foreground/5 transition-colors hover:bg-foreground/[0.03] hover:ring-foreground/10"
           >
-            {rowBody}
-          </button>
+            <button
+              type="button"
+              onClick={() => (disableDrilldown ? setSheetDrillKey(member.key) : setDrilldownKey(member.key))}
+              className="block w-full cursor-pointer text-left"
+              aria-label={`Ver detalle de ${member.stats.displayName}`}
+            >
+              {rowBody}
+            </button>
+            {memberAudit.length > 0 ? (
+              <div
+                title="Exceso: huecos menores a 10 min por encima del máximo tolerable, acumulados por período (tope 1 h)."
+                className="mt-2 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2"
+              >
+                <p className="text-[11px] font-medium tracking-wide text-amber-600 uppercase dark:text-amber-400">
+                  Exceso por período
+                </p>
+                <div className="mt-1 space-y-1">
+                  {memberAudit.map((group) => (
+                    <details key={group.period} className="group">
+                      <summary className="flex cursor-pointer list-none items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <ChevronDownIcon
+                            className="size-3.5 shrink-0 transition-transform group-open:rotate-180"
+                            aria-hidden
+                          />
+                          <span className="truncate">
+                            {EXCESS_PERIOD_LABEL[group.period]} · {group.gaps.length} gap
+                            {group.gaps.length === 1 ? "" : "s"}
+                          </span>
+                        </span>
+                        <span className="shrink-0 font-medium text-foreground">
+                          {formatBacheMinutes(group.excessSeconds)}
+                        </span>
+                      </summary>
+                      <ul className="mt-1 space-y-0.5 border-l border-amber-500/20 pl-3">
+                        {group.gaps.map((gap) => (
+                          <li
+                            key={gap.key}
+                            className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
+                          >
+                            <span className="min-w-0 truncate">
+                              {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)}
+                              {gap.justified ? " · justificado" : ""}
+                            </span>
+                            <span className="shrink-0 font-medium text-foreground">
+                              {formatBacheMinutes(gap.seconds)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </div>
         )
       })}
     </div>
   )
-
-  // Exceso auditable del día (misma fuente que el donut: timelines ya cargadas,
-  // misma clasificación — 0 queries, 0 matemática nueva). Cada período se
-  // expande con el detalle de los gaps que aportan al exceso.
-  const excessAudit = excessAuditGroups(report.timelines, report.ranked, pauseToleranceSeconds)
 
   return (
     <div className="space-y-6">
@@ -680,57 +738,6 @@ export function SeguimientoReport({
                 <AppleCardTitle>Día en línea</AppleCardTitle>
               </AppleCardHeader>
               {timelineList}
-              {/* Exceso por período auditable: cada período (mañana/tarde) se
-                  expande con el detalle de los gaps que aportan al exceso
-                  (horario, duración y dueño). Misma fuente y clasificación que
-                  el donut — sin queries ni matemática nuevas. */}
-              {excessAudit.length > 0 ? (
-                <div
-                  title="Exceso: huecos menores a 10 min por encima del máximo tolerable, acumulados por período (tope 1 h)."
-                  className="mt-3 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2"
-                >
-                  <p className="text-[11px] font-medium tracking-wide text-amber-600 uppercase dark:text-amber-400">
-                    Exceso por período
-                  </p>
-                  <div className="mt-1 space-y-1">
-                    {excessAudit.map((group) => (
-                      <details key={group.period} className="group">
-                        <summary className="flex cursor-pointer list-none items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums">
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <ChevronDownIcon
-                              className="size-3.5 shrink-0 transition-transform group-open:rotate-180"
-                              aria-hidden
-                            />
-                            <span className="truncate">
-                              {EXCESS_PERIOD_LABEL[group.period]} · {group.gaps.length} gap
-                              {group.gaps.length === 1 ? "" : "s"}
-                            </span>
-                          </span>
-                          <span className="shrink-0 font-medium text-foreground">
-                            {formatBacheMinutes(group.excessSeconds)}
-                          </span>
-                        </summary>
-                        <ul className="mt-1 space-y-0.5 border-l border-amber-500/20 pl-3">
-                          {group.gaps.map((gap) => (
-                            <li
-                              key={gap.key}
-                              className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
-                            >
-                              <span className="min-w-0 truncate">
-                                {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)} · {gap.memberName}
-                                {gap.justified ? " · justificado" : ""}
-                              </span>
-                              <span className="shrink-0 font-medium text-foreground">
-                                {formatBacheMinutes(gap.seconds)}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                      </details>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
             </AppleCard>
 
             {/* Tabla general (peor → mejor, el orden del reporte) — zona roja
@@ -977,6 +984,7 @@ export function SeguimientoReport({
         memberId={drilldownMember?.stats.memberId ?? ""}
         personId={drilldownMember?.stats.personId ?? null}
         readOnly={readOnly}
+        toleranceSeconds={pauseToleranceSeconds}
       />
       {/* Justificación de planilla en la vista agregada: el MISMO
           BachePersonDialog que TaskSheetDetail (taskId+memberId+fecha, vía

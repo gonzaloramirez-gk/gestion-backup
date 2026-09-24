@@ -290,6 +290,7 @@ describe("Día en línea — exceso por período auditable (desplegable por per�
     assert.match(view, /Exceso por período/, "sección auditable en la card")
     assert.match(view, /<details/, "cada período se expande (nativo, server-friendly)")
     assert.match(view, /formatArgTime\(gap\.fromIso\)/, "horario del gap")
-    assert.match(view, /gap\.memberName/, "dueño del gap")
+    assert.match(view, /memberAudit/, "el exceso vive DENTRO de cada usuario (recorte por miembro)")
+    assert.doesNotMatch(view, /const excessAudit =/, "sin sección agregada por día/iniciativa (no duplica)")
   })
 })

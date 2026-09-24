@@ -1,14 +1,23 @@
 "use client";
 
 import { useState } from "react";
+import { ChevronDownIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Slider, minutesSliderProps } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
-import { groupBachesByDay } from "@/components/feature/seguimiento/format";
-import { bacheMinutes, EXCESS_PERIOD_LABEL, formatBacheMinutes, type ExcessPeriod } from "@/lib/domain/baches";
+import { formatArgTime, groupBachesByDay } from "@/components/feature/seguimiento/format";
+import {
+  bacheMinutes,
+  classifyPieceSeconds,
+  EXCESS_PERIOD_LABEL,
+  excessPeriodOfSecondsOfDay,
+  formatBacheMinutes,
+  type ExcessPeriod,
+} from "@/lib/domain/baches";
+import { msToArtDaySeconds } from "@/lib/domain/seguimiento";
 import { createGapJustificationAction, voidGapJustificationAction } from "@/lib/actions/gap-justifications";
 import type { BacheExcessWindow } from "@/lib/actions/pm-dashboard";
 import type {
@@ -146,6 +155,66 @@ export type ExcessJustifyAnchor = {
 };
 
 /**
+ * Un cortito que aporta al exceso de UN bucket (usuario/día/período), para
+ * auditar. Fuente: los gaps YA cargados de la timeline del usuario/día (misma
+ * clasificación que el donut y que `excessAuditGroups`: `classifyPieceSeconds
+ * === "excess"`, cubiertos excluidos, período canónico por inicio ART). 0
+ * queries nuevas, 0 matemática nueva — solo el recorte por bucket.
+ */
+export type ExcessBucketAuditGap = {
+  key: string;
+  fromIso: string;
+  toIso: string;
+  seconds: number;
+  justified: boolean;
+};
+
+/**
+ * Agrupa los gaps de exceso de UNA timeline por bucket (fecha + período)
+ * (pura, testeable): misma clasificación y período que `excessAuditGroups` en
+ * `seguimiento-view.tsx` (no recalcular con otra lógica). La clave es
+ * `excessBucketFormKey(artDate, period)` — el consumidor la mira con la misma
+ * clave del bucket de `result.data.excess`. Fuera de ambos períodos no aporta
+ * y se saltea; orden cronológico por bucket.
+ */
+export function groupTimelineGapsByExcessBucket(
+  gaps: ReadonlyArray<{
+    fromIso: string;
+    toIso: string;
+    seconds: number;
+    coveredBySwitch?: boolean | null;
+    coveredByInitiative?: readonly string[] | null;
+    justified?: boolean | null;
+  }>,
+  artDate: string,
+  toleranceSeconds: number,
+): Map<string, ExcessBucketAuditGap[]> {
+  const byKey = new Map<string, ExcessBucketAuditGap[]>();
+  for (const gap of gaps) {
+    if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0 || gap.coveredBySwitch === true) continue;
+    if (classifyPieceSeconds(gap.seconds, toleranceSeconds) !== "excess") continue;
+    const startMs = new Date(gap.fromIso).getTime();
+    if (!Number.isFinite(startMs)) continue;
+    const period = excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs));
+    if (!period) continue;
+    const key = excessBucketFormKey(artDate, period);
+    const list = byKey.get(key) ?? [];
+    list.push({
+      key: `${artDate}|${period}|${gap.fromIso}|${gap.toIso}`,
+      fromIso: gap.fromIso,
+      toIso: gap.toIso,
+      seconds: gap.seconds,
+      justified: gap.justified === true,
+    });
+    byKey.set(key, list);
+  }
+  for (const list of byKey.values()) {
+    list.sort((a, b) => (a.fromIso < b.fromIso ? -1 : a.fromIso > b.fromIso ? 1 : 0));
+  }
+  return byKey;
+}
+
+/**
  * Bloque interactivo del exceso por período, COMPARTIDO por el diálogo del PM
  * (`detail-dialogs.tsx`) y el de miembro (`member-dialog.tsx`) — una sola
  * implementación de la UI y del flujo (D7). Reusa el mismo camino que las
@@ -165,6 +234,7 @@ export function ExcessJustifyList({
   onChanged,
   readOnly = false,
   showDate = true,
+  auditByBucket,
 }: {
   excess: readonly BacheExcessWindow[];
   anchor: ExcessJustifyAnchor;
@@ -174,6 +244,12 @@ export function ExcessJustifyList({
   readOnly?: boolean;
   /** El diálogo de miembro muestra un solo día: oculta la columna de fecha. */
   showDate?: boolean;
+  /**
+   * Cortitos por bucket para auditar (usuario/día/período), ya agrupados con
+   * `groupTimelineGapsByExcessBucket` desde la timeline cargada (0 queries).
+   * Ausente = sin desplegable (p. ej. diálogo sin timeline).
+   */
+  auditByBucket?: ReadonlyMap<string, readonly ExcessBucketAuditGap[]>;
 }) {
   // Un solo form abierto por vez (misma semántica que el diálogo del PM).
   const [openKey, setOpenKey] = useState<string | null>(null);
@@ -194,6 +270,7 @@ export function ExcessJustifyList({
               onChanged={onChanged}
               readOnly={readOnly}
               showDate={showDate}
+              auditGaps={auditByBucket?.get(key) ?? []}
               formOpen={openKey === key}
               onOpenForm={() => setOpenKey(key)}
               onCloseForm={() => setOpenKey((current) => (current === key ? null : current))}
@@ -211,6 +288,7 @@ function ExcessBucketRow({
   onChanged,
   readOnly,
   showDate,
+  auditGaps = [],
   formOpen,
   onOpenForm,
   onCloseForm,
@@ -220,6 +298,8 @@ function ExcessBucketRow({
   onChanged: () => void | Promise<void>;
   readOnly: boolean;
   showDate: boolean;
+  /** Cortitos del bucket (horario, duración, justificada) para auditar. */
+  auditGaps?: readonly ExcessBucketAuditGap[];
   formOpen: boolean;
   onOpenForm: () => void;
   onCloseForm: () => void;
@@ -267,6 +347,35 @@ function ExcessBucketRow({
           {isPartial ? `${bucket.justifiedMinutes}/${total}` : `${total}′`}
         </span>
       </div>
+      {auditGaps.length > 0 ? (
+        <details className="group mt-1.5">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums hover:text-foreground">
+            <ChevronDownIcon
+              className="size-3.5 shrink-0 transition-transform group-open:rotate-180"
+              aria-hidden
+            />
+            <span>
+              Ver cortitos ({auditGaps.length})
+            </span>
+          </summary>
+          <ul className="mt-1 space-y-0.5 border-l border-amber-500/20 pl-3">
+            {auditGaps.map((gap) => (
+              <li
+                key={gap.key}
+                className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
+              >
+                <span className="min-w-0 truncate">
+                  {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)}
+                  {gap.justified ? " · justificado" : ""}
+                </span>
+                <span className="shrink-0 font-medium text-foreground">
+                  {formatBacheMinutes(gap.seconds)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
       {bucket.justifications.length > 0 ? (
         <ul className="mt-1.5 space-y-1.5">
           {bucket.justifications.map((item) => (

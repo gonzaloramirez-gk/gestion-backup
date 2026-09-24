@@ -4,9 +4,10 @@
  * 2. Card completa sin scroll, con TODAS las filas visibles.
  * 3. Conteos hard_match / soft_match / not_found por usuario (planilla, 0
  *    queries nuevas — derivan de la matriz `stats` ya cargada).
- * 4. "Exceso por período" auditable: cada período (mañana/tarde) se expande
- *    con el detalle de los gaps que aportan al exceso (horario, duración y
- *    dueño), reusando los datos que ya alimentan los buckets.
+ * 4. "Exceso por período" SOLO en el modal (decisión 2026-09-24, no
+ *    duplicar): la card era read-only sin justificar/anular, así que la
+ *    sección vive en el diálogo de miembro con `ExcessJustifyList` +
+ *    cortitos auditables (misma fuente que el donut, 0 queries).
  *
  * Patrón repo: node:test + assert; UI por `readSource`, fold puro con
  * fixtures a mano, helper puro con timelines mínimas casteadas.
@@ -209,7 +210,7 @@ describe("Día en línea — hard_match / soft_match / not_found por usuario", (
   })
 })
 
-describe("Día en línea — exceso por período auditable (desplegable por período)", () => {
+describe("Día en línea — exceso por período SOLO en el modal (no duplica)", () => {
   // 10:00 ART = 13:00Z · 15:00 ART = 18:00Z · 08:00 ART = 11:00Z (ART = UTC−3).
   const MORNING_GAP = { fromIso: "2026-09-24T13:00:00.000Z", toIso: "2026-09-24T13:05:00.000Z", seconds: 300 }
   const AFTERNOON_GAP = { fromIso: "2026-09-24T18:00:00.000Z", toIso: "2026-09-24T18:04:00.000Z", seconds: 240 }
@@ -282,15 +283,19 @@ describe("Día en línea — exceso por período auditable (desplegable por per�
     assert.deepEqual(excessAuditGroups({ m1: fakeTimeline([]) }, ranked().slice(0, 1), 120), [])
   })
 
-  it("la card pinta el desplegable por período con los gaps (misma fuente que el donut)", () => {
+  it("la card NO pinta el exceso (vive solo en el modal, sin duplicar)", () => {
     const view = readSource(VIEW)
-    assert.match(view, /excessAuditGroups/, "el helper agrupa desde las timelines ya cargadas")
-    assert.match(view, /excessContributionSeconds\(gap\.seconds, toleranceSeconds\)/, "mismo aporte que el bucket (fuente única)")
-    assert.match(view, /EXCESS_PERIOD_LABEL/, "labels canónicos mañana/tarde")
-    assert.match(view, /Exceso por período/, "sección auditable en la card")
-    assert.match(view, /<details/, "cada período se expande (nativo, server-friendly)")
-    assert.match(view, /formatArgTime\(gap\.fromIso\)/, "horario del gap")
-    assert.match(view, /memberAudit/, "el exceso vive DENTRO de cada usuario (recorte por miembro)")
-    assert.doesNotMatch(view, /const excessAudit =/, "sin sección agregada por día/iniciativa (no duplica)")
+    assert.match(view, /excessAuditGroups/, "el helper puro sigue exportado (misma fuente que el donut)")
+    assert.match(view, /excessContributionSeconds\(gap\.seconds, toleranceSeconds\)/, "el helper conserva la fuente única del aporte")
+    assert.ok(!view.includes("memberAudit"), "sin recorte de exceso por fila en la card (no duplica)")
+    assert.ok(!view.includes("Exceso por período"), "la sección vive solo en el modal")
+    assert.ok(!view.includes("EXCESS_PERIOD_LABEL"), "la card no etiqueta períodos")
+  })
+
+  it("el modal del miembro monta la sección con ambos períodos (mañana + tarde)", () => {
+    const dialog = readSource("components/feature/seguimiento/member-dialog.tsx")
+    assert.match(dialog, /<ExcessJustifyList/, "la sección vive dentro del modal")
+    assert.match(dialog, /auditByBucket=\{excessAuditByBucket\}/, "cada período trae sus cortitos")
+    assert.match(dialog, /groupTimelineGapsByExcessBucket/, "cortitos desde la timeline cargada (0 queries)")
   })
 })

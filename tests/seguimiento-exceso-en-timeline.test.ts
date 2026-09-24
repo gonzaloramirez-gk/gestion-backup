@@ -1,11 +1,14 @@
 /**
- * Exceso DENTRO del timeline del usuario (2026-09-24, rework-baches):
- * - Día en línea: cada usuario trae su "Exceso por período" debajo de su
- *   timeline (por período, con cortitos auditables) — sin sección agregada
- *   por día/iniciativa (no duplica).
+ * Exceso SOLO en el modal del miembro (2026-09-24, rework-baches):
+ * - Decisión no-duplicar: la sección "Exceso por período" vivía en la card
+ *   (read-only, sin justificar/anular) Y en el diálogo. Queda SOLO en el
+ *   modal, con el control completo.
  * - Diálogo de miembro: `ExcessJustifyList` vive junto a su timeline (antes
  *   de la lista ≥10′) con el desplegable de cortitos por bucket
  *   (`auditByBucket` desde la timeline cargada, 0 queries).
+ * - Cada período muestra "Mañana (09:15–13:00) · N gaps → total" y se expande
+ *   con sus cortitos (horario, duración, aporte con tolerancia descontada,
+ *   justificada).
  * - Cada fila del desplegable muestra su APORTE al total del período (cruda −
  *   tolerancia = exceso, vía `excessContributionSeconds`, fuente única con el
  *   bucket): la suma de los aportes cierra exactamente con el total.
@@ -143,7 +146,7 @@ describe("ExcessJustifyList — cortitos auditables por bucket (dentro del usuar
       }),
     )
 
-  it("cada período se expande y lista los cortitos (horario, duración, justificada)", () => {
+  it("cada período muestra label · N gaps → total y se expande con los cortitos", () => {
     const audit = groupTimelineGapsByExcessBucket(
       [{ ...MORNING_GAP, justified: true }, AFTERNOON_GAP],
       DAY,
@@ -152,6 +155,10 @@ describe("ExcessJustifyList — cortitos auditables por bucket (dentro del usuar
     const html = render([bucket(), bucket({ period: "afternoon", seconds: 1560, pendingMinutes: 26 })], audit)
     assert.match(html, /Exceso 14′ · 0 justificados · 14 pendientes|14′ · 0 justificados · 14 pendientes/)
     assert.match(html, /26′ · 0 justificados · 26 pendientes|26 pendientes/)
+    // Formato pedido: "Mañana (09:15–13:00) · N gaps → total del período".
+    assert.match(html, /Mañana \(09:15–13:00\)/, "label canónico con rango")
+    assert.match(html, /Tarde \(14:00–17:00\)/, "ambos períodos (mañana + tarde)")
+    assert.match(html, /· 1 gap</, "conteo de gaps por período en el encabezado")
     assert.match(html, /Ver cortitos \(1\)/)
     assert.match(html, /10:00 → 10:05/)
     assert.match(html, /justificado/)
@@ -192,11 +199,12 @@ describe("exceso dentro del timeline del usuario (fuente, sin queries nuevas)", 
     assert.equal(calls.length, 2, "dos llamadas PRE-EXISTENTES (carga + refresh), 0 nuevas")
   })
 
-  it("el Día en línea trae el exceso dentro de cada fila (sin sección agregada)", () => {
+  it("el Día en línea NO duplica el exceso (vive solo en el modal)", () => {
     const view = readSource(VIEW)
-    assert.match(view, /memberAudit/, "recorte por usuario dentro de su timeline")
-    assert.match(view, /toleranceSeconds=\{pauseToleranceSeconds\}/, "el diálogo hereda la tolerancia vista (0 queries)")
+    assert.ok(!view.includes("memberAudit"), "sin bloque de exceso por fila en la card")
+    assert.ok(!view.includes("Exceso por período"), "la sección vive solo en el modal")
     assert.doesNotMatch(view, /const excessAudit =/, "sin agregado por día/iniciativa (no duplica)")
+    assert.match(view, /toleranceSeconds=\{pauseToleranceSeconds\}/, "el diálogo hereda la tolerancia vista (0 queries)")
     assert.match(view, /setDrilldownKey\(member\.key\)/, "el click en la fila sigue abriendo el diálogo")
     assert.match(view, /setSheetDrillKey\(member\.key\)/, "planilla abre su flujo intacto")
   })

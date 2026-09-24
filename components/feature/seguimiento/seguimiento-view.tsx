@@ -40,7 +40,6 @@ import {
   excessContributionSeconds,
   excessPeriodOfSecondsOfDay,
   formatBacheMinutes,
-  EXCESS_PERIOD_LABEL,
   type ExcessPeriod,
 } from "@/lib/domain/baches"
 import type { SupervisorDailyReport, SupervisorRangeReport } from "@/lib/services/seguimiento"
@@ -567,10 +566,12 @@ export function SeguimientoReport({
   // card completa se controla mejor sin acotar). Las filas SIEMPRE son
   // clickeables: con drill-down Supabase abren el MemberDayDialog; en planilla
   // agregada (disableDrilldown) abren el flujo de justificación de planilla
-  // (BachePersonDialog con member). El exceso vive DENTRO de cada usuario,
-  // debajo de su timeline (por período, con cortitos auditables) — misma
-  // fuente y clasificación que el donut (timelines ya cargadas, 0 queries).
-  // Los badges de desvío vs promedio del día también viven en la fila del
+  // (BachePersonDialog con member). El exceso vive SOLO en el modal (decisión
+  // 2026-09-24: estaba duplicado en la card y en el diálogo; la card era
+  // read-only sin justificar/anular, así que se eliminó de acá — el control
+  // con cortitos auditables + justificar/anular vive junto a su timeline en el
+  // diálogo, misma fuente y clasificación que el donut, timelines ya cargadas,
+  // 0 queries). Los badges de desvío vs promedio del día también viven en la fila del
   // timeline (junto al nombre, dentro del botón — el click y el avatar
   // intactos): derivan del MISMO `header` del encabezado con
   // `classifyDeviation`, solo visual, sin gates (supervisor y PM ven lo
@@ -596,15 +597,10 @@ export function SeguimientoReport({
           member.stats.hardMatch !== undefined ||
           member.stats.softMatch !== undefined ||
           member.stats.notFound !== undefined
-        // Exceso del USUARIO por período (misma clasificación que el donut,
-        // recorte por miembro de `excessAuditGroups` — 0 matemática nueva).
-        const memberAudit = timeline
-          ? excessAuditGroups(
-              { [member.key]: timeline },
-              [{ key: member.key, stats: { displayName: member.stats.displayName } }],
-              pauseToleranceSeconds,
-            )
-          : []
+        // Exceso del USUARIO por período: vive SOLO en el modal (decisión
+        // 2026-09-24, no duplicar: la card era read-only sin justificar/anular).
+        // El diálogo lo monta con `ExcessJustifyList` + `auditByBucket` desde
+        // su timeline cargada (misma clasificación que el donut, 0 queries).
         const rowBody = (
           <>
             <p className="mb-2 flex items-center gap-2 text-sm font-medium text-foreground">
@@ -660,55 +656,6 @@ export function SeguimientoReport({
             >
               {rowBody}
             </button>
-            {memberAudit.length > 0 ? (
-              <div
-                title="Exceso: huecos menores a 10 min por encima del máximo tolerable, acumulados por período (tope 1 h)."
-                className="mt-2 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2"
-              >
-                <p className="text-[11px] font-medium tracking-wide text-amber-600 uppercase dark:text-amber-400">
-                  Exceso por período
-                </p>
-                <div className="mt-1 space-y-1">
-                  {memberAudit.map((group) => (
-                    <details key={group.period} className="group">
-                      <summary className="flex cursor-pointer list-none items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums">
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <ChevronDownIcon
-                            className="size-3.5 shrink-0 transition-transform group-open:rotate-180"
-                            aria-hidden
-                          />
-                          <span className="truncate">
-                            {EXCESS_PERIOD_LABEL[group.period]} · {group.gaps.length} gap
-                            {group.gaps.length === 1 ? "" : "s"}
-                          </span>
-                        </span>
-                        <span className="shrink-0 font-medium text-foreground">
-                          {formatBacheMinutes(group.excessSeconds)}
-                        </span>
-                      </summary>
-                      <ul className="mt-1 space-y-0.5 border-l border-amber-500/20 pl-3">
-                        {group.gaps.map((gap) => (
-                          <li
-                            key={gap.key}
-                            className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
-                            title={`${formatBacheMinutes(gap.seconds)} − ${formatBacheMinutes(gap.seconds - gap.excessSeconds)} tolerancia = ${formatBacheMinutes(gap.excessSeconds)} de exceso`}
-                          >
-                            <span className="min-w-0 truncate">
-                              {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)}
-                              {gap.justified ? " · justificado" : ""}
-                            </span>
-                            <span className="shrink-0 font-medium text-foreground">
-                              {formatBacheMinutes(gap.seconds)} − {formatBacheMinutes(gap.seconds - gap.excessSeconds)} tol. ={" "}
-                              {formatBacheMinutes(gap.excessSeconds)}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  ))}
-                </div>
-              </div>
-            ) : null}
           </div>
         )
       })}

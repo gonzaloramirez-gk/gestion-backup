@@ -339,6 +339,11 @@ function ExcessBucketRow({
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-1.5 text-sm font-medium tabular-nums text-foreground">
             {EXCESS_PERIOD_LABEL[bucket.period]}
+            {auditGaps.length > 0 ? (
+              <span className="font-normal text-muted-foreground">
+                · {auditGaps.length} {auditGaps.length === 1 ? "gap" : "gaps"}
+              </span>
+            ) : null}
             <span
               title={EXCESS_TIP}
               className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400"

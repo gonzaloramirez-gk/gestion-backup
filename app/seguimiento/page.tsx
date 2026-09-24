@@ -41,6 +41,7 @@ import { listCelulas } from "@/lib/db/repos/people"
 import { getTaskElapsedSummary, listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks, getArchivedTasks } from "@/lib/services/tasks"
 import { getTaskGoalView, getTaskGoals, getTaskSheetView, isShippingTask, scopedSheetRangeDates } from "@/lib/services/task-sheets"
+import { getSheetRangeReport } from "@/lib/services/sheet-range-report"
 import { getBachesInitiativeMetrics, initiativeMetricsTaskId } from "@/lib/services/baches-metrics"
 import { getDataVersion } from "@/lib/db/repos/tasks"
 import { resolveDateRange } from "@/lib/domain/date"
@@ -273,6 +274,7 @@ async function SheetDetailSection({
   hasta,
   viewerCelula,
   isShipping = false,
+  withAggregatedReport = false,
 }: {
   userId: string
   taskId: string
@@ -281,6 +283,15 @@ async function SheetDetailSection({
   hasta: string
   viewerCelula: string | null
   isShipping?: boolean
+  /**
+   * Paridad planilla/plataforma (rework-baches 2026-09-24): las planillas
+   * puras (sin scope Supabase) montan el MISMO `SeguimientoRangeReport` que
+   * plataforma, construido desde este MISMO fetch (filas/cobertura/busy que
+   * `getTaskSheetView` ya trae) + justificaciones/holidays del rango — sin
+   * fetch paralelo que rompa el streaming. Las mergeadas lo omiten (su vista
+   * agregada ya es el reporte Supabase scoped).
+   */
+  withAggregatedReport?: boolean
 }) {
   const viewer = { id: userId, role: "supervisor" as const }
   // Rango chico (≤7 días) scoped a desde/hasta + célula; rango
@@ -310,26 +321,47 @@ async function SheetDetailSection({
   const archivedGoalViews = views
     .filter((v) => v.goal.status === "archived" && v.goal.endDate)
     .sort((a, b) => (b.goal.endDate ?? "").localeCompare(a.goal.endDate ?? ""))
+  // Vista agregada de planilla (KPIs + Día en línea + Focos): mismo componente
+  // y misma capa canónica que plataforma. Solo con movimiento (sin días, el
+  // detalle de abajo ya muestra sus vacíos).
+  const sheetRange = withAggregatedReport ? await getSheetRangeReport({ detail: sheetDetail, desde, hasta }) : null
+  const sheetRangeWithMovement = sheetRange && sheetRange.days.length > 0 ? sheetRange : null
   return (
-    <TaskSheetDetail
-      key={`${taskId}|${desde}|${hasta}`}
-      task={sheetDetail.task}
-      members={sheetDetail.members}
-      stats={sheetDetail.stats}
-      elapsed={sheetDetail.elapsed}
-      gaps={sheetDetail.gaps}
-      gapDetails={sheetDetail.gapDetails}
-      intensity={sheetDetail.intensity}
-      goalViews={activeGoalViews}
-      archivedGoalViews={archivedGoalViews}
-      defaultCelula={celula}
-      desde={desde}
-      hasta={hasta}
-      celula={celula}
-      hideOwnFilters
-      subtitle={`Seguimiento ${desde === hasta ? `del ${desde}` : `${desde} → ${hasta}`} · ${celula ?? "sin célula"}`}
-      viewerCelula={viewerCelula}
-    />
+    <>
+      {sheetRangeWithMovement ? (
+        <SeguimientoRangeReport
+          range={sheetRangeWithMovement}
+          hasMovement
+          schema={taskId}
+          celula={celula}
+          ownCelula={viewerCelula}
+          linkTargets={[]}
+          pauseToleranceSeconds={sheetDetail.task.maxGapToleranceSeconds}
+          shippingMode={isShipping}
+          disableDrilldown
+        />
+      ) : null}
+      <TaskSheetDetail
+        key={`${taskId}|${desde}|${hasta}`}
+        task={sheetDetail.task}
+        members={sheetDetail.members}
+        stats={sheetDetail.stats}
+        elapsed={sheetDetail.elapsed}
+        gaps={sheetDetail.gaps}
+        gapDetails={sheetDetail.gapDetails}
+        intensity={sheetDetail.intensity}
+        goalViews={activeGoalViews}
+        archivedGoalViews={archivedGoalViews}
+        defaultCelula={celula}
+        desde={desde}
+        hasta={hasta}
+        celula={celula}
+        hideOwnFilters
+        subtitle={`Seguimiento ${desde === hasta ? `del ${desde}` : `${desde} → ${hasta}`} · ${celula ?? "sin célula"}`}
+        viewerCelula={viewerCelula}
+        pauseTotals={sheetDetail.pauseTotals}
+      />
+    </>
   )
 }
 
@@ -930,6 +962,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
                     hasta={hasta}
                     viewerCelula={ownCelula}
                     isShipping={isShippingTask(active.task)}
+                    withAggregatedReport={sheetsPure}
                   />
                 </Suspense>
               ) : null}

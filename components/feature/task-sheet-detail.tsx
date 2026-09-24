@@ -44,7 +44,7 @@ import {
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
 import type { SheetResult, Task, TaskGapDetail, TaskSheetMember, TaskDayStat, TaskWindow } from "@/lib/domain"
 import { calcIntensity, countPendingGapDetails } from "@/lib/domain/sheet"
-import { formatBacheMinutes } from "@/lib/domain/baches"
+import { formatBacheMinutes, type SheetPauseTotals } from "@/lib/domain/baches"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { todayISO } from "@/lib/domain/date"
 import type { DayElapsed, TaskGoalView } from "@/lib/services/task-sheets"
@@ -184,6 +184,13 @@ type TaskSheetDetailProps = {
    * null/omitido = sin filtro client-side (el server igualmente rechaza).
    */
   viewerCelula?: string | null
+  /**
+   * Pausas contadas por (miembro, fecha) con el modelo NUEVO (rework-baches
+   * 2026-09-24): exceso (> tolerancia de la tarea, < 10 min) + baches
+   * (>= 10 min); micros bajo tolerancia y cubiertos afuera. Lo calcula el
+   * server en la rama scoped; ausente = headers legacy (bache-only).
+   */
+  pauseTotals?: Map<string, Map<string, SheetPauseTotals>>
 }
 
 function formatDate(dateISO: string): string {
@@ -383,7 +390,7 @@ function buildTimeline(
   return segments
 }
 
-export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, intensity, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false, fecha, desde, hasta, celula, hideOwnFilters = false, subtitle, viewerCelula = null }: TaskSheetDetailProps) {
+export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, intensity, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false, fecha, desde, hasta, celula, hideOwnFilters = false, subtitle, viewerCelula = null, pauseTotals }: TaskSheetDetailProps) {
   const embedded = hideOwnFilters === true
   // Shipping: modo unificado — sin UI de célula ni secciones basadas en
   // resultados (tasas, desgloses, gráficos por resultado). Tiempos, baches y
@@ -700,9 +707,15 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   }
 
   // Aggregated stats for the expanded member across the whole period.
+  // Gap count/seconds follow the NEW pause model when the server sent
+  // `pauseTotals` (scoped branch): excess + bache, micros below tolerance
+  // excluded. Without it (unscoped historic view) the legacy bache-only
+  // stat/detail fallback applies.
   const expandedMemberStats = useMemo<MemberStatSummary | null>(() => {
     if (!expandedMemberId) return null
     const days = memberDays.get(expandedMemberId) ?? []
+    const countedByDate = pauseTotals?.get(expandedMemberId)
+    const useCounted = countedByDate !== undefined
     const counts = emptyCounts()
     let avgSum = 0
     let timeCount = 0
@@ -723,13 +736,23 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
         if (dayElapsed.maxElapsedSeconds > slowest) slowest = dayElapsed.maxElapsedSeconds
       }
       const dayGap = gaps.get(expandedMemberId)?.get(day.date)
-      // Conteo neto como el overview (cubiertos y 100 %-flex afuera): cuando
-      // hay detalle servido manda el detalle (con marcas); sin detalle, el
-      // stat. El total en segundos sigue siendo el del stat (neto de flex).
-      const dayDetails = gapDetails.get(expandedMemberId)?.get(day.date) ?? []
-      if (dayGap && dayGap.gapCount && dayGap.gapCount > 0) {
-        totalGap += dayGap.totalGapSeconds ?? 0
-        gapCount += dayDetails.length > 0 ? countPendingGapDetails(dayDetails) : dayGap.gapCount
+      if (useCounted) {
+        const counted = countedByDate?.get(day.date)
+        if (counted) {
+          totalGap += counted.seconds
+          gapCount += counted.count
+        }
+      } else {
+        // Conteo neto como el overview (cubiertos y 100 %-flex afuera): cuando
+        // hay detalle servido manda el detalle (con marcas); sin detalle, el
+        // stat. El total en segundos sigue siendo el del stat (neto de flex).
+        const dayDetails = gapDetails.get(expandedMemberId)?.get(day.date) ?? []
+        if (dayGap && dayGap.gapCount && dayGap.gapCount > 0) {
+          totalGap += dayGap.totalGapSeconds ?? 0
+          gapCount += dayDetails.length > 0 ? countPendingGapDetails(dayDetails) : dayGap.gapCount
+        }
+      }
+      if (dayGap) {
         if ((dayGap.maxGapSeconds ?? 0) > maxGap) maxGap = dayGap.maxGapSeconds ?? 0
         if (dayGap.coverageStart && (!covStart || dayGap.coverageStart < covStart)) covStart = dayGap.coverageStart
         if (dayGap.coverageEnd && (!covEnd || dayGap.coverageEnd > covEnd)) covEnd = dayGap.coverageEnd
@@ -748,7 +771,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
       coverageStart: covStart,
       coverageEnd: covEnd,
     }
-  }, [expandedMemberId, memberDays, elapsed, gaps, gapDetails])
+  }, [expandedMemberId, memberDays, elapsed, gaps, gapDetails, pauseTotals])
 
   // -- Goal form (shared component; task is fixed to this task) ---------------
   return (
@@ -925,7 +948,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
               </AppleCardDescription>
             </div>
           </AppleCardHeader>
-          <div className="grid grid-cols-3 gap-4 text-center">
+          <div className="grid grid-cols-1 gap-4 text-center sm:grid-cols-3">
             <div className="rounded-xl bg-muted/40 p-3">
               <GaugeIcon className="mx-auto size-4 text-muted-foreground" aria-hidden />
               <p className="mt-1 text-xs text-muted-foreground">Promedio</p>
@@ -943,19 +966,6 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
             </div>
           </div>
         </AppleCard>
-      ) : null}
-
-      {/* Paridad planilla/plataforma (mínimo viable UI-ONLY): la vista embebida
-          no trae la sección agregada "Día en línea" de plataforma (requeriría
-          fan-out de cobertura cross-iniciativa + timelines agregadas; el
-          streaming/suspense existe para evitarlo). En vez de silencio, estado
-          explícito. Los headers por día debajo usan el mismo formato que
-          plataforma (% activo / libres · pausas (cortas)). */}
-      {embedded ? (
-        <p className="rounded-xl bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-          Día en línea no disponible para planilla — los timelines por miembro debajo usan el mismo formato
-          (% activo / libres · pausas) pero sin la vista agregada de plataforma.
-        </p>
       ) : null}
 
       {/* ===== Per-member (with accordion) ===== */}
@@ -1010,19 +1020,28 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                   })
                 : []
 
-              // Member total gap for the header indicator
+              // Member total gap for the header indicator (modelo NUEVO de
+              // pausas cuando el server mandó `pauseTotals`: segundos contados
+              // de exceso + bache; si no, el stat bache-only legacy).
+              const memberCounted = pauseTotals?.get(member.memberId)
               let memberTotalGap = 0
               let memberCovSpan = 0
+              if (memberCounted) {
+                for (const [date, counted] of memberCounted) {
+                  if (date >= range.startDate && date <= range.endDate) memberTotalGap += counted.seconds
+                }
+              }
               const memberGapByDate = gaps.get(member.memberId)
               if (memberGapByDate) {
                 for (const [date, stat] of memberGapByDate) {
-                  if (date >= range.startDate && date <= range.endDate && stat.gapCount && stat.gapCount > 0) {
+                  if (date < range.startDate || date > range.endDate) continue
+                  if (!memberCounted && stat.gapCount && stat.gapCount > 0) {
                     memberTotalGap += stat.totalGapSeconds ?? 0
-                    if (stat.coverageStart && stat.coverageEnd) {
-                      const cs = secondsOfDay(stat.coverageStart)
-                      const ce = secondsOfDay(stat.coverageEnd)
-                      memberCovSpan += Math.max(0, ce - cs)
-                    }
+                  }
+                  if (stat.coverageStart && stat.coverageEnd) {
+                    const cs = secondsOfDay(stat.coverageStart)
+                    const ce = secondsOfDay(stat.coverageEnd)
+                    memberCovSpan += Math.max(0, ce - cs)
                   }
                 }
               }
@@ -1167,18 +1186,20 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                             const covStart = secondsOfDay(stat?.coverageStart ?? "")
                             const covEnd = secondsOfDay(stat?.coverageEnd ?? "")
                             const span = covEnd - covStart
-                            // Conteo neto como el overview (cubiertos y 100 %-flex
-                            // afuera, sin netear justificados — ver helper): con
-                            // detalle servido manda el detalle; sin detalle, el stat.
-                            const pauseCount =
-                              details.length > 0 ? countPendingGapDetails(details) : (stat?.gapCount ?? 0)
-                            // Desglose de cortas (misma presentación que plataforma):
-                            // micros = pendientes ≤5 min. Solo con detalle servido;
-                            // sin detalle no se inventa el desglose.
-                            const hasMicroBreakdown = details.length > 0
-                            const microCount = hasMicroBreakdown
-                              ? details.filter((d) => (d.coveredBy?.length ?? 0) === 0 && d.seconds <= 300).length
-                              : 0
+                            // Conteo con el modelo NUEVO de pausas cuando el server
+                            // lo mandó (`pauseTotals`, rama scoped): exceso +
+                            // bache; micros bajo tolerancia y cubiertos afuera.
+                            // Sin él, el fallback legacy bache-only (detalle
+                            // servido o stat).
+                            const counted = pauseTotals?.get(member.memberId)?.get(day.date)
+                            const pauseCount = counted
+                              ? counted.count
+                              : details.length > 0
+                                ? countPendingGapDetails(details)
+                                : (stat?.gapCount ?? 0)
+                            const libresSeconds = counted ? counted.seconds : (stat?.totalGapSeconds ?? 0)
+                            const excessCount = counted?.excessCount ?? 0
+                            const bacheCount = counted?.bacheCount ?? pauseCount
                             // Intensity: precalculada en el server (viene con el
                             // payload) — no depende del fetch de ventanas.
                             const intensityPct = intensity.get(member.memberId)?.get(day.date) ?? 0
@@ -1205,9 +1226,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                       {intensityPct}% activo
                                     </span>
                                     <span className="text-xs tabular-nums text-muted-foreground">
-                                      {hasMicroBreakdown
-                                        ? `${formatBacheMinutes(stat?.totalGapSeconds ?? 0)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${microCount} corta${microCount === 1 ? "" : "s"})`
-                                        : `${formatBacheMinutes(stat?.totalGapSeconds ?? 0)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"}`}
+                                      {`${formatBacheMinutes(libresSeconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${excessCount} exceso${excessCount === 1 ? "" : "s"} · ${bacheCount} bache${bacheCount === 1 ? "" : "s"})`}
                                     </span>
                                   </div>
                                 </div>

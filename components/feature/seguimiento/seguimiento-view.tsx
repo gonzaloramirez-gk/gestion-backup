@@ -33,7 +33,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { cn } from "@/lib/utils"
 import type { DayTimelineSeverity } from "@/lib/domain/seguimiento"
-import { bacheMinutes, formatBacheMinutes } from "@/lib/domain/baches"
+import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, bacheMinutes, classifyPieceSeconds, formatBacheMinutes } from "@/lib/domain/baches"
 import type { SupervisorDailyReport, SupervisorRangeReport } from "@/lib/services/seguimiento"
 import { formatArgTime, formatDuration, formatLongDate, memberFlags, truncateLabel } from "./format"
 import { MemberDayDialog } from "./member-dialog"
@@ -74,6 +74,13 @@ export type SeguimientoReportProps = {
   /** PM read-only: oculta los formularios de vínculo manual (sin actions). */
   readOnly?: boolean
   /**
+   * Máximo tolerable (segundos) para el conteo de pausas del modelo nuevo
+   * (rework-baches 2026-09-24): solo cuentan los gaps que aportan exceso
+   * (> tolerancia, < 10 min) + baches (>= 10 min). Default = constante de
+   * plataforma; la planilla pasa su `max_gap_tolerance_seconds`.
+   */
+  pauseToleranceSeconds?: number
+  /**
    * Shipping (iniciativa "Shipping", la setea el server por `task.title`):
    * por persona solo tareas (conteo), baches y timeline — oculta la columna
    * de promedio y neutraliza el copy de célula. Este archivo no tiene
@@ -82,6 +89,13 @@ export type SeguimientoReportProps = {
    * tiempo, no dependen de resultados). Default false = render idéntico.
    */
   shippingMode?: boolean
+  /**
+   * Planilla agregada (rework-baches 2026-09-24): el reporte se construye
+   * desde filas de planilla (sin identidad RPC), así que el drill-down de
+   * miembro (diálogo Supabase) no aplica — las filas no son clickeables y el
+   * diálogo no se monta. Default false = drill-down Supabase intacto.
+   */
+  disableDrilldown?: boolean
 }
 
 function shortName(name: string): string {
@@ -316,7 +330,9 @@ export function SeguimientoReport({
   ownCelula,
   linkTargets,
   readOnly = false,
+  pauseToleranceSeconds = SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
   shippingMode = false,
+  disableDrilldown = false,
 }: SeguimientoReportProps) {
   const [drilldownKey, setDrilldownKey] = useState<string | null>(null)
   const drilldownMember = drilldownKey ? report.ranked.find((r) => r.key === drilldownKey) : undefined
@@ -369,14 +385,17 @@ export function SeguimientoReport({
   })
 
   // Donut "Distribución de baches": minutos NETOS por severidad (2026-09-16,
-  // Cubiertos fuera (no son descanso).
+  // Cubiertos fuera (no son descanso). Modelo nuevo de pausas (rework-baches
+  // 2026-09-24): los micros bajo la tolerancia NO son pausas — se excluyen
+  // (siguen pintados en gris en la barra como contexto visual).
   const gapBuckets: Record<DayTimelineSeverity, number> = { micro: 0, descanso: 0, "descanso-largo": 0 }
   for (const member of report.ranked) {
     const tl = report.timelines[member.key]
     if (!tl) continue
     const gaps = tl.gaps
     for (const gap of gaps) {
-      if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0) continue
+      if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0 || gap.coveredBySwitch === true) continue
+      if (classifyPieceSeconds(gap.seconds, pauseToleranceSeconds) === "ignored") continue
       const net = Math.max(0, gap.seconds)
       if (net <= 0) continue
       gapBuckets[gap.severity] += net
@@ -416,25 +435,42 @@ export function SeguimientoReport({
 
   // Umbral de scroll de los timelines: una célula típica entra sin scroll;
   // por arriba de 8 miembros la sección se acota para no empujar el resto.
+  // Con disableDrilldown (planilla agregada) las filas son divs estáticos:
+  // mismo layout, sin diálogo Supabase.
   const timelineList = (
     <div className="space-y-3">
       {report.ranked.map((member) => {
         const timeline = report.timelines[member.key] ?? null
-        return (
-          <button
-            key={member.key}
-            type="button"
-            onClick={() => setDrilldownKey(member.key)}
-            className="block w-full cursor-pointer rounded-xl p-3 text-left ring-1 ring-foreground/5 transition-colors hover:bg-foreground/[0.03] hover:ring-foreground/10"
-          >
+        const rowClassName =
+          "block w-full rounded-xl p-3 text-left ring-1 ring-foreground/5 transition-colors hover:bg-foreground/[0.03] hover:ring-foreground/10"
+        const rowBody = (
+          <>
             <p className="mb-2 flex items-center justify-between gap-2 text-sm font-medium text-foreground">
               <span>{member.stats.displayName}</span>
-              <ChevronRightIcon className="size-4 text-muted-foreground/60" aria-hidden />
+              {disableDrilldown ? null : (
+                <ChevronRightIcon className="size-4 text-muted-foreground/60" aria-hidden />
+              )}
             </p>
             {/* ranked solo trae miembros con >= 1 tarea → timeline garantizada
                 (buildDailyReport filtra los ceros; el timeline es null solo sin
                 entregas). */}
-            {timeline ? <MemberTimeline timeline={timeline} artDate={fecha} compact /> : null}
+            {timeline ? (
+              <MemberTimeline
+                timeline={timeline}
+                artDate={fecha}
+                compact
+                toleranceSeconds={pauseToleranceSeconds}
+              />
+            ) : null}
+          </>
+        )
+        return disableDrilldown ? (
+          <div key={member.key} className={rowClassName}>
+            {rowBody}
+          </div>
+        ) : (
+          <button key={member.key} type="button" onClick={() => setDrilldownKey(member.key)} className={`${rowClassName} cursor-pointer`}>
+            {rowBody}
           </button>
         )
       })}
@@ -478,9 +514,10 @@ export function SeguimientoReport({
       ) : (
         <>
           {/* KPIs estilo PM (mono-rounded-kpi): sin sparkline — el reporte es
-              un día agregado, no hay serie temporal que inventar. Fila de 4
-              (2×2 en pantallas chicas). */}
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+              un día agregado, no hay serie temporal que inventar. Grilla que
+              respira: 1 columna en mobile (labels legibles sin corte), 2 en
+              sm, 3 en lg y 5 en xl. */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
             {kpis.map((kpi) => (
               <Card key={kpi.label} size="sm">
                 <CardContent>
@@ -509,7 +546,7 @@ export function SeguimientoReport({
                 <div>
                   <AppleCardTitle>Día en línea</AppleCardTitle>
                   <AppleCardDescription>
-                    Verde trabajo · gris pausas cortas · amarillo descansos · rojo baches largos · azul justificados · gris cambio de iniciativa — tocá una fila.
+                    Cuentan como pausas los excesos (&gt; tolerancia, &lt;10 min) y los baches (≥10 min) — los micros bajo tolerancia se pintan en gris como contexto y no cuentan. Verde trabajo · amarillo descansos · rojo baches largos · azul justificados · gris cambio de iniciativa{disableDrilldown ? "." : " — tocá una fila."}
                   </AppleCardDescription>
                 </div>
               </AppleCardHeader>
@@ -566,13 +603,17 @@ export function SeguimientoReport({
                     return (
                       <tr key={row.key}>
                         <td className="py-2.5 pr-3">
-                          <button
-                            type="button"
-                            onClick={() => setDrilldownKey(row.key)}
-                            className="cursor-pointer text-left font-medium text-foreground underline-offset-4 hover:underline"
-                          >
-                            {row.stats.displayName}
-                          </button>
+                          {disableDrilldown ? (
+                            <span className="font-medium text-foreground">{row.stats.displayName}</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setDrilldownKey(row.key)}
+                              className="cursor-pointer text-left font-medium text-foreground underline-offset-4 hover:underline"
+                            >
+                              {row.stats.displayName}
+                            </button>
+                          )}
                         </td>
                         <td className="py-2.5 pr-3 text-right tabular-nums">{row.stats.tareas}</td>
                         {shippingMode ? null : (
@@ -750,7 +791,7 @@ export function SeguimientoReport({
 
       <MemberDayDialog
         key={`${fecha}|${schema}|${celula ?? "propio"}|${drilldownKey ?? "none"}`}
-        open={drilldownKey !== null}
+        open={drilldownKey !== null && !disableDrilldown}
         onOpenChange={(open) => {
           if (!open) setDrilldownKey(null)
         }}
@@ -779,8 +820,12 @@ export type SeguimientoRangeReportProps = {
   linkTargets: Array<{ personId: string; displayName: string; celula: string | null }>
   /** PM read-only: oculta los formularios de vínculo manual (sin actions). */
   readOnly?: boolean
+  /** Máximo tolerable (segundos) para el conteo de pausas del modelo nuevo. */
+  pauseToleranceSeconds?: number
   /** Shipping: lo setea el server por `task.title` (ver SeguimientoReportProps). */
   shippingMode?: boolean
+  /** Planilla agregada: filas no clickeables, sin diálogo Supabase. */
+  disableDrilldown?: boolean
 }
 
 /**
@@ -796,7 +841,9 @@ export function SeguimientoRangeReport({
   ownCelula,
   linkTargets,
   readOnly = false,
+  pauseToleranceSeconds,
   shippingMode = false,
+  disableDrilldown = false,
 }: SeguimientoRangeReportProps) {
   if (!hasMovement || range.days.length === 0) {
     return (
@@ -827,7 +874,9 @@ export function SeguimientoRangeReport({
             ownCelula={ownCelula}
             linkTargets={linkTargets}
             readOnly={readOnly}
+            {...(pauseToleranceSeconds !== undefined ? { pauseToleranceSeconds } : null)}
             shippingMode={shippingMode}
+            disableDrilldown={disableDrilldown}
           />
         </section>
       ))}

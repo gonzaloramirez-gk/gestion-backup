@@ -1,0 +1,245 @@
+/**
+ * Sheet → range-report adapter (paridad planilla/plataforma, rework-baches
+ * 2026-09-24).
+ *
+ * PURE (no DB, no node:fs): folds pre-extracted sheet inputs into the SAME
+ * `SupervisorRangeReport` shape the platform views consume, with the SAME
+ * shared math (`summarizeBacheTotals`, `rankMembers`,
+ * `buildUnifiedDayTimeline`, `formatBacheMinutes` at render). The server
+ * (`lib/services/sheet-range-report.ts`) assembles the inputs from
+ * `getTaskSheetView` (same fetch as the detail, no parallel fetch) plus the
+ * range justifications/holidays.
+ *
+ * Numbers: tareas/promedio come from the sheet stats/elapsed maps; bache is
+ * the canonical gross (>= 10 min, uncovered, uncapped); excess is the
+ * canonical per-period buckets (capped 1 h); the day total is the canonical
+ * net (bache pending + excess pending, clamp >= 0) — identical semantics to
+ * `buildDailyReport` for platform, keyed by memberId instead of personId
+ * (sheets have no RPC identity; `personId` stays null and the drill-down is
+ * disabled by the caller).
+ */
+
+import { summarizeBacheTotals } from "@/lib/domain/bache-summary"
+import { clampedExcessJustificationSeconds, clampedJustificationSeconds, type ExcessBucket } from "@/lib/domain/baches"
+import { eachDateInRange } from "@/lib/domain/date"
+import { normalizeGapHM, justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
+import {
+  buildUnifiedDayTimeline,
+  rankMembers,
+  type DayTimeline,
+  type MemberDayStats,
+} from "@/lib/domain/seguimiento"
+import type { TaskGapDetail, TaskWindow } from "@/lib/domain/sheet"
+import type {
+  SupervisorDailyReport,
+  SupervisorMemberReportStats,
+  SupervisorRangeReport,
+} from "@/lib/services/seguimiento"
+
+export type SheetReportMember = {
+  memberId: string
+  memberName: string
+}
+
+/**
+ * Pre-extracted inputs (the server assembles them; this module only folds).
+ * All maps are keyed by memberId → YYYY-MM-DD unless noted.
+ */
+export type SheetReportSource = {
+  taskId: string
+  taskTitle: string
+  members: SheetReportMember[]
+  /** Done counts from the sheet stats matrix. */
+  doneByMemberDate: ReadonlyMap<string, ReadonlyMap<string, number>>
+  /** Elapsed averages ({avgSeconds, rows}) from the elapsed map. */
+  elapsedByMemberDate: ReadonlyMap<string, ReadonlyMap<string, { avgSeconds: number; rows: number }>>
+  /** Latest row end stamp per (member, date) for "Última entrega". */
+  ultimaByMemberDate: ReadonlyMap<string, ReadonlyMap<string, string>>
+  /** Work windows per (member, date) for the unified timelines. */
+  windowsByMemberDate: ReadonlyMap<string, ReadonlyMap<string, TaskWindow[]>>
+  /** Uncovered bache windows (>= 10 min, UNCAPPED) per (member, date). */
+  bachesByMemberDate: ReadonlyMap<string, ReadonlyMap<string, TaskGapDetail[]>>
+  /** Canonical excess buckets (capped) per (member, date). */
+  excessByMemberDate: ReadonlyMap<string, ReadonlyMap<string, ExcessBucket[]>>
+  /** Stacked justified minutes by `justifiedGapViewKey` (window anchors). */
+  windowJustified: ReadonlyMap<string, number>
+  /** Stacked justified minutes by `memberId|taskId|date|period` (excess). */
+  excessJustified: ReadonlyMap<string, number>
+  /** Holidays by date (YYYY-MM-DD → name). */
+  holidays: ReadonlyMap<string, string>
+  desde: string
+  hasta: string
+}
+
+/**
+ * Combines canonical day stats of ONE member across the range: tasks/baches/
+ * excess/justified sum, promedio weighted by tasks, ultima = MAX — the same
+ * formula as `combineDayStats` in the platform report (kept local so this
+ * module stays dependency-free of the service implementation).
+ */
+function combineSheetDayStats(days: MemberDayStats[]): MemberDayStats {
+  const tareas = days.reduce((acc, d) => acc + d.tareas, 0)
+  const workSeconds = days.reduce((acc, d) => acc + (d.promedio ?? 0) * d.tareas, 0)
+  const combined: MemberDayStats = {
+    tareas,
+    promedio: tareas === 0 ? null : workSeconds / tareas,
+    baches: days.reduce((acc, d) => acc + d.baches, 0),
+    reintentos: days.reduce((acc, d) => acc + (d.reintentos ?? 0), 0),
+    ultima: days.reduce<string | null>((acc, d) => {
+      if (!d.ultima) return acc
+      if (!acc) return d.ultima
+      return new Date(d.ultima).getTime() > new Date(acc).getTime() ? d.ultima : acc
+    }, null),
+  }
+  if (days.some((d) => d.dayTotalSeconds !== undefined)) {
+    combined.excessSeconds = days.reduce((acc, d) => acc + (d.excessSeconds ?? 0), 0)
+    combined.justifiedSeconds = days.reduce((acc, d) => acc + (d.justifiedSeconds ?? 0), 0)
+    combined.justifiedExcessSeconds = days.reduce((acc, d) => acc + (d.justifiedExcessSeconds ?? 0), 0)
+    combined.dayTotalSeconds = days.reduce((acc, d) => acc + (d.dayTotalSeconds ?? 0), 0)
+    combined.bacheCount = days.reduce((acc, d) => acc + (d.bacheCount ?? 0), 0)
+    combined.justifiedCount = days.reduce((acc, d) => acc + (d.justifiedCount ?? 0), 0)
+    combined.partialCount = days.reduce((acc, d) => acc + (d.partialCount ?? 0), 0)
+    combined.netCount = days.reduce((acc, d) => acc + (d.netCount ?? 0), 0)
+  }
+  return combined
+}
+
+function memberInfo(member: SheetReportMember): Pick<SupervisorMemberReportStats, "memberId" | "personId" | "displayName" | "email"> {
+  return { memberId: member.memberId, personId: null, displayName: member.memberName, email: null }
+}
+
+/**
+ * Builds the sheet range report: ONE daily section per day with movement
+ * (same policy as the platform range report: days without done tasks are not
+ * listed, members rank with >= 1 task, the rest count as zero).
+ */
+export function buildSheetRangeReport(src: SheetReportSource): SupervisorRangeReport {
+  const days: SupervisorDailyReport[] = []
+  const canonicalByMember = new Map<string, MemberDayStats[]>()
+
+  for (const date of eachDateInRange(src.desde, src.hasta)) {
+    const entries: Array<{ key: string; stats: SupervisorMemberReportStats }> = []
+    const timelines: Record<string, DayTimeline | null> = {}
+    let movement = false
+
+    for (const member of src.members) {
+      const tareas = src.doneByMemberDate.get(member.memberId)?.get(date) ?? 0
+      if (tareas <= 0) continue
+      movement = true
+
+      // Timeline from the member's own work windows (unified builder, same
+      // canonical waterfill + lunch/break split as platform). Members whose
+      // rows carry no timestamps have done tasks but no windows: they rank
+      // (their tasks count) with a null timeline, same as a platform member
+      // without valid intervals.
+      const windows = src.windowsByMemberDate.get(member.memberId)?.get(date) ?? []
+      const timeline =
+        windows.length > 0
+          ? buildUnifiedDayTimeline({
+              sheetTasks: [{ taskId: src.taskId, taskTitle: src.taskTitle, windows }],
+            })
+          : null
+
+      // Canonical totals (same layer as platform `buildDailyReport`): gross
+      // bache windows minutes-aware netted + capped excess buckets with
+      // per-period justification clamp.
+      const bacheList = src.bachesByMemberDate.get(member.memberId)?.get(date) ?? []
+      const buckets = src.excessByMemberDate.get(member.memberId)?.get(date) ?? []
+      const bacheWindows = bacheList.map((window) => {
+        const stacked = src.windowJustified.get(justifiedGapViewKey(date, window.from, window.to)) ?? 0
+        const justifiedSeconds =
+          stacked > 0
+            ? Math.min(
+                window.seconds,
+                clampedJustificationSeconds(stacked, normalizeGapHM(window.from), normalizeGapHM(window.to)),
+              )
+            : 0
+        return { seconds: window.seconds, justified: justifiedSeconds > 0, justifiedSeconds }
+      })
+      const justifiedExcessSeconds = buckets.reduce((sum, bucket) => {
+        const stacked =
+          src.excessJustified.get(`${member.memberId}|${src.taskId}|${date}|${bucket.period}`) ?? 0
+        return sum + clampedExcessJustificationSeconds(stacked, bucket.excessSeconds)
+      }, 0)
+      const totals = summarizeBacheTotals({
+        baches: bacheWindows,
+        excessByPeriod: buckets.map((bucket) => ({ seconds: bucket.excessSeconds })),
+        justifiedExcessSeconds,
+      })
+
+      const elapsed = src.elapsedByMemberDate.get(member.memberId)?.get(date)
+      const stats: SupervisorMemberReportStats = {
+        tareas,
+        promedio: elapsed ? elapsed.avgSeconds : null,
+        baches: totals.bacheSeconds,
+        reintentos: 0,
+        ultima: src.ultimaByMemberDate.get(member.memberId)?.get(date) ?? null,
+        ...memberInfo(member),
+        excessSeconds: totals.excessSeconds,
+        justifiedSeconds: totals.justifiedSeconds,
+        justifiedExcessSeconds: totals.justifiedExcessSeconds,
+        dayTotalSeconds: totals.netSeconds,
+        bacheCount: totals.bacheCount,
+        justifiedCount: totals.justifiedCount,
+        partialCount: totals.partialCount,
+        netCount: totals.netCount,
+      }
+      timelines[member.memberId] = timeline
+      entries.push({ key: member.memberId, stats })
+      const canonical = canonicalByMember.get(member.memberId) ?? []
+      canonical.push({
+        tareas: stats.tareas,
+        promedio: stats.promedio,
+        baches: stats.baches,
+        reintentos: stats.reintentos,
+        ultima: stats.ultima,
+        excessSeconds: stats.excessSeconds,
+        justifiedSeconds: stats.justifiedSeconds,
+        justifiedExcessSeconds: stats.justifiedExcessSeconds,
+        dayTotalSeconds: stats.dayTotalSeconds,
+        bacheCount: stats.bacheCount,
+        justifiedCount: stats.justifiedCount,
+        partialCount: stats.partialCount,
+        netCount: stats.netCount,
+      })
+      canonicalByMember.set(member.memberId, canonical)
+    }
+
+    if (!movement) continue
+    days.push({
+      artDate: date,
+      schemaId: src.taskId,
+      ranked: rankMembers(entries).filter((r) => r.stats.tareas >= 1),
+      zeroCount: src.members.length - entries.length,
+      unlinked: [],
+      manualLinks: [],
+      holiday: src.holidays.has(date) ? { date, name: src.holidays.get(date) as string } : null,
+      timelines,
+    })
+  }
+
+  const rangeEntries = src.members.map((member) => ({
+    key: member.memberId,
+    stats: {
+      ...combineSheetDayStats(canonicalByMember.get(member.memberId) ?? []),
+      ...memberInfo(member),
+    } satisfies SupervisorMemberReportStats,
+  }))
+
+  const holidaysInRange = [...src.holidays.entries()]
+    .filter(([date]) => date >= src.desde && date <= src.hasta)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, name]) => ({ date, name }))
+
+  return {
+    desde: src.desde,
+    hasta: src.hasta,
+    schemaId: src.taskId,
+    ranked: rankMembers(rangeEntries).filter((r) => r.stats.tareas >= 1),
+    zeroCount: rangeEntries.filter((e) => e.stats.tareas === 0).length,
+    unlinked: [],
+    manualLinks: [],
+    days,
+    holidays: holidaysInRange,
+  }
+}

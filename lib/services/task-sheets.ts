@@ -37,7 +37,7 @@ import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import type { ExternalWorkInterval } from "@/lib/domain/seguimiento"
 import { externalCoverNames, msToArtDaySeconds, parseSheetRangeMs, parseSheetTimestampMs, splitGapByWindows } from "@/lib/domain/seguimiento"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
-import { BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, accumulateExcessBucketsByMemberDate, buildClosedBacheMessage, netRangesOfGapSec, overlapBusySeconds, overlapWithBreaksSec, type ExcessGapRange, type MeetingBusyInterval } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, accumulateExcessBucketsByMemberDate, buildClosedBacheMessage, countCountedPauses, netRangesOfGapSec, overlapBusySeconds, overlapWithBreaksSec, type ExcessBucket, type ExcessGapRange, type MeetingBusyInterval, type SheetPauseTotals } from "@/lib/domain/baches"
 import { loadSupabaseWorkByPersonByDates } from "@/lib/services/seguimiento"
 import { refreshSheetInitiativeMetrics } from "@/lib/services/initiative-metrics"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
@@ -1564,8 +1564,11 @@ export async function loadSheetCoverageForMembers(
  * sin prorrateo: cualquier solape descarta el tramo entero). El orden original
  * se preserva en `gaps`; `survivors` es lo único que suma a los totales y lo
  * único que puede consumir el permitido flexible.
+ *
+ * Exported for the sheet aggregated report (`sheet-range-report` service):
+ * same marking, no second math.
  */
-function markCoveredGaps<T extends { from: string; to: string; seconds: number }>(
+export function markCoveredGaps<T extends { from: string; to: string; seconds: number }>(
   gaps: ReadonlyArray<T>,
   coverage: ReadonlyArray<ExternalWorkInterval> | undefined,
 ): { gaps: Array<T & { coveredBy?: string[] }>; survivors: T[] } {
@@ -2701,6 +2704,34 @@ export type TaskSheetView = {
    * El supervisor la usa para elegir qué célula mirar — default: la suya.
    */
   celulas: string[]
+  /**
+   * Pausas contadas por (miembro, fecha) con el modelo NUEVO (rework-baches
+   * 2026-09-24): solo gaps que aportan exceso (> tolerancia de la tarea,
+   * < 10 min) + baches (>= 10 min, inter e intra); micros bajo tolerancia y
+   * cubiertos afuera. Solo rama scoped (el fast path unscoped no tiene las
+   * filas en memoria): ausente = headers legacy (bache-only).
+   */
+  pauseTotals?: Map<string, Map<string, SheetPauseTotals>>
+  /**
+   * Buckets canónicos de exceso por (miembro, fecha) (misma extracción,
+   * partición y cobertura que el overview/writer: floor-0 + gate por hueco +
+   * tope 1 h). Solo rama scoped; ausente = sin exceso.
+   */
+  excessBuckets?: Map<string, Map<string, ExcessBucket[]>>
+  /**
+   * Ventanas de bache SIN capar por (miembro, fecha): descubiertas, >= 10 min
+   * (misma extracción que `gapDetails` pero sin el cap de 5 para que los
+   * totales canónicos no subcuenten días con > 5 baches). Solo rama scoped.
+   */
+  bacheWindows?: Map<string, Map<string, TaskGapDetail[]>>
+  /**
+   * Filas scoped ya cargadas (miembros visibles × rango) + cobertura usada
+   * para marcarlas: las consume el reporte agregado de planilla
+   * (`sheet-range-report`) SIN re-query (server-to-server, nunca al cliente).
+   * Solo rama scoped.
+   */
+  reportRows?: TaskSheetRow[]
+  reportCoverage?: Map<string, ReadonlyArray<ExternalWorkInterval>>
 }
 
 function statsToMatrix(stats: TaskDayStat[]): TaskSheetView["stats"] {
@@ -2962,7 +2993,11 @@ async function healStaleGapDetailDates(taskId: string, staleDates: string[]): Pr
  * Agrupa las ventanas de trabajo (task blocks con timestamp) por (memberId, date),
  * ordenadas por timestampStart. Se usa en la UI para construir la timeline completa.
  */
-function buildTaskWindows(rows: TaskSheetRow[]): Map<string, Map<string, TaskWindow[]>> {
+/**
+ * Ventanas de trabajo por (miembro, fecha) desde filas con timestamps.
+ * Exported for the sheet aggregated report (same grouping, no second math).
+ */
+export function buildTaskWindows(rows: TaskSheetRow[]): Map<string, Map<string, TaskWindow[]>> {
   const byMemberDate = new Map<string, TaskSheetRow[]>()
   for (const row of rows) {
     if (!row.timestampStart || !row.timestampEnd) continue
@@ -3703,14 +3738,71 @@ export async function getTaskSheetView(
   // S1 (rama scoped): mismo pipeline que el writer y que el fast path —
   // cobertura marcada + flex + saneado best-effort de stats viejos.
   const scopedMemberIds = viewMembers.map((member) => member.memberId)
-  const rawDetails = buildGapDetails(rowsForDetail, BACHE_MIN_SECONDS, busyByMemberDate, Infinity)
-  const scopedGapDates = [...new Set([...rawDetails.values()].flatMap((byDate) => [...byDate.keys()]))].sort()
-  if (scopedGapDates.length > 0) {
-    markGapDetailsCoverage(
-      rawDetails,
-      await loadSheetCoverageForMembers(taskId, scopedMemberIds, scopedGapDates),
-    )
+  // Extracción floor-0 (rework-baches 2026-09-24): UNA extracción sirve al
+  // detalle servido (>= 10 min, el mismo conjunto que el viejo
+  // `buildGapDetails(rows, 600, ...)`), a las pausas contadas (exceso +
+  // bache) y a los buckets canónicos de exceso — mismas filas, mismo busy,
+  // 0 queries nuevas. Los micros (<= tolerancia) y los cubiertos nunca
+  // cuentan (ver `countCountedPauses`).
+  const allDetails = buildGapDetails(rowsForDetail, 0, busyByMemberDate, Infinity, 0)
+  const allGapDates = [...new Set([...allDetails.values()].flatMap((byDate) => [...byDate.keys()]))].sort()
+  let coverageByMemberDate = new Map<string, ReadonlyArray<ExternalWorkInterval>>()
+  if (allGapDates.length > 0) {
+    coverageByMemberDate = await loadSheetCoverageForMembers(taskId, scopedMemberIds, allGapDates)
+    markGapDetailsCoverage(allDetails, coverageByMemberDate)
   }
+  // Detalle servido (>= 10 min, con covered marcado para el gris de la UI) +
+  // agregados contados + ventanas de bache sin capar (para que los totales
+  // canónicos no subcuenten días con > 5 baches).
+  const rawDetails = new Map<string, Map<string, TaskGapDetail[]>>()
+  const pauseTotals = new Map<string, Map<string, SheetPauseTotals>>()
+  const bacheWindows = new Map<string, Map<string, TaskGapDetail[]>>()
+  for (const [memberId, byDate] of allDetails) {
+    for (const [date, gaps] of byDate) {
+      const counted = countCountedPauses(
+        gaps.map((gap) => ({ seconds: gap.seconds, covered: (gap.coveredBy?.length ?? 0) > 0 })),
+        task.maxGapToleranceSeconds,
+      )
+      if (counted.count > 0) {
+        let byDateTotals = pauseTotals.get(memberId)
+        if (!byDateTotals) {
+          byDateTotals = new Map()
+          pauseTotals.set(memberId, byDateTotals)
+        }
+        byDateTotals.set(date, counted)
+      }
+      const served = gaps.filter((gap) => gap.seconds >= BACHE_MIN_SECONDS)
+      if (served.length > 0) {
+        let byDateServed = rawDetails.get(memberId)
+        if (!byDateServed) {
+          byDateServed = new Map()
+          rawDetails.set(memberId, byDateServed)
+        }
+        byDateServed.set(date, served)
+        const uncovered = served.filter((gap) => (gap.coveredBy?.length ?? 0) === 0)
+        if (uncovered.length > 0) {
+          let byDateBaches = bacheWindows.get(memberId)
+          if (!byDateBaches) {
+            byDateBaches = new Map()
+            bacheWindows.set(memberId, byDateBaches)
+          }
+          byDateBaches.set(date, uncovered)
+        }
+      }
+    }
+  }
+  // Buckets canónicos de exceso (misma extracción, partición y cobertura que
+  // el overview/writer: `buildExcessRangesByMemberDate` + acumulador con gate
+  // por hueco + tope 1 h — ver `persistSheetExcessBuckets`).
+  const coverageSec = externalCoverageToSec(coverageByMemberDate)
+  const excessBuckets = accumulateExcessBucketsByMemberDate(
+    buildExcessRangesByMemberDate(allDetails, busyByMemberDate),
+    task.maxGapToleranceSeconds,
+    (memberId, date, fromSec, toSec) => {
+      const windows = coverageSec.get(`${memberId}|${date}`)
+      return !!windows && windows.length > 0 && isCoveredByWindows(fromSec, toSec, windows)
+    },
+  )
   let scopedStats = stats
   const scopedStale = findStaleGapDetailDates(rawDetails, stats, new Set(scopedMemberIds))
   // Gate push-storm (misma ventana que el fast path): con el derivado recién
@@ -3782,6 +3874,11 @@ export async function getTaskSheetView(
     gapDetails,
     intensity: buildIntensityFromWindows(buildTaskWindows(rowsForDetail), scopedStats),
     celulas,
+    pauseTotals,
+    excessBuckets,
+    bacheWindows,
+    reportRows: rowsForDetail,
+    reportCoverage: coverageByMemberDate,
   }
 }
 

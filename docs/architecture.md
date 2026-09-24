@@ -5,6 +5,78 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Paridad planilla/plataforma + pausas del modelo nuevo + KPIs legibles (2026-09-24)
+
+**Qué resuelve** (pedido usuario, autoritativo, tres cosas): (1) el empty state
+"Día en línea no disponible para planilla" NO va — la planilla se trata igual
+que Supabase a nivel UI y cálculos; (2) las KPI cards estaban apretadas
+(labels cortados, valores ilegibles); (3) el conteo de "pausas" contaba cada
+micro-gap (cientos) en vez de reflejar el modelo nuevo.
+
+**Qué se implementó**:
+1. **Vista agregada de planilla** (`lib/domain/sheet-range-report.ts` puro +
+   `lib/services/sheet-range-report.ts` assembly + `SheetDetailSection` en
+   `app/seguimiento/page.tsx`): las planillas puras montan el MISMO
+   `SeguimientoRangeReport` que plataforma (KPIs + Día en línea + Focos +
+   gráficos), plegado desde el MISMO fetch del detalle (filas/cobertura/busy
+   que `getTaskSheetView` ya trae + justificaciones/holidays del rango — 0
+   fetch paralelo que rompa el streaming). Tareas/promedio de stats/elapsed,
+   bache bruto canónico (ventanas descubiertas ≥ 10 min sin capar),
+   exceso de los buckets canónicos (tope 1 h), neto minutes-aware con clamp
+   por período, timelines vía `buildUnifiedDayTimeline`, ranking peor-primero
+   y `zeroCount` con la misma regla (≥ 1 tarea para rankearse). Las mergeadas
+   lo omiten (su agregada ya es el reporte Supabase scoped). El drill-down se
+   deshabilita en la agregada de planilla (`disableDrilldown`: sin identidad
+   RPC no hay diálogo Supabase que abrir) y el botón Actualizar no aparece
+   (el schema `task-id` no matchea el regex uuid, como antes).
+2. **`getTaskSheetView` devuelve lo contado** (solo rama scoped ≤ 7 días, 0
+   queries nuevas): UNA extracción floor-0 sirve al detalle servido (mismo
+   conjunto ≥ 10 min que antes), a `pauseTotals` (exceso + bache por
+   miembro/fecha), a `excessBuckets` (misma extracción/partición/cobertura que
+   overview/writer) y a `bacheWindows` (descubiertas sin el cap de 5) más
+   `reportRows`/`reportCoverage` para el assembly. La rama unscoped (histórico
+   > 7 días) no los trae: headers legacy + solo detalle.
+3. **Pausas del modelo nuevo** (`countCountedPauses` en `lib/domain/baches.ts`,
+   sobre `classifyPieceSeconds`, fuente ÚNICA): cuentan exceso (> tolerancia,
+   < 10 min) + baches (≥ 10 min, inter e intra); micros bajo tolerancia y
+   cubiertos afuera. Lo usan el header de plataforma (`MemberTimeline` con
+   prop `toleranceSeconds`, default constante Supabase), los headers de
+   planilla (`TaskSheetDetail` vía `pauseTotals`), el donut (filtra lo
+   ignorado) y el número + "libres" de ambas superficies. La barra SIGUE
+   pintando los micros en gris (contexto visual) y la leyenda lo explica
+   ("Micro (no cuenta)"); el desglose "(M cortas)" pasa a
+   "(E excesos · B baches)". El empty state "no disponible para planilla" se
+   eliminó (`task-sheet-detail.tsx`).
+4. **KPIs legibles** (`mono-rounded-kpi.tsx` + grilla del reporte): labels con
+   wrap (sin truncate), hints a `text-xs` legible, valores a 28 px con wrap, y
+   grilla `1 → sm:2 → lg:3 → xl:5` (apila en mobile, respira en desktop).
+   Vale para ambas fuentes (mismo componente) + `Resumen de tiempo` de
+   planilla apila en mobile (`1 → sm:3`). Tokens/dark mode intactos.
+
+**Reglas de negocio**:
+- **Pausa = exceso + bache, nada más.** Un gap ≤ tolerancia no es pausa (ni se
+  cuenta ni se presenta como tal); uno cubierto por otra iniciativa es un
+  switch (tampoco cuenta).
+- **La tolerancia es la de la iniciativa vista**, no la de ninguno de los dos
+  lados del gap: planilla usa el `max_gap_tolerance_seconds` de la tarea
+  vista (sus gaps son intra-tarea de esa misma hoja); plataforma usa la
+  constante `SUPABASE_MAX_GAP_TOLERANCE_SECONDS` (sin config por iniciativa).
+  Con tolerancias iguales el conteo es idéntico (paridad R9.1).
+- **"Libres" = segundos completos de las pausas contadas** (no el exceso
+  neto capeado por período: ese vive en el Total del día).
+- **Planilla pura y plataforma montan los mismos componentes de reporte**
+  (`SeguimientoRangeReport`, `MemberTimeline`, KPI cards) sobre la misma capa
+  (`summarizeBacheTotals`, `formatBacheMinutes`).
+
+**Pendientes conocidos**:
+- Rango > 7 días en planilla: solo detalle (sin agregada ni `pauseTotals`).
+- La agregada de planilla no netea reuniones en la barra (los totales sí):
+  `buildUnifiedDayTimeline` no acepta `busy` (igual que antes en el detalle).
+- La PM (`/pm/seguimiento`) recibe los headers contados pero aún no la
+  sección agregada (mismo builder, pendiente de montar).
+
+---
+
 ## Uniformidad de baches: /seguimiento y /members/baches sobre el MISMO motor (2026-09-24)
 
 **Qué resuelve**: `/seguimiento` (supervisor y PM) y `/members/baches` mostraban el mismo label ("Bache") calculado por motores DISTINTOS. La vista de seguimiento derivaba el bache de su propia timeline y NO excluía los huecos cubiertos por trabajo de la persona en otra iniciativa, mientras que el overview de baches ya los filtraba. Resultado: números divergentes para la misma persona/día, y ni el supervisor ni el PM podían apoyarse en la misma data. Este change extrae UNA capa de cálculo compartida y hace que `/seguimiento` la consuma.

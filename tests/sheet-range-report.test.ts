@@ -1,0 +1,230 @@
+/**
+ * Adapter planilla → reporte de rango (paridad planilla/plataforma,
+ * rework-baches 2026-09-24).
+ *
+ * Cubre el fold puro `buildSheetRangeReport` (`@/lib/domain/sheet-range-report`):
+ * KPIs agregados con la MISMA capa canónica que plataforma
+ * (`summarizeBacheTotals`: bache bruto + exceso − justificado), timelines vía
+ * el builder unificado, ranking peor-primero y cero-días.
+ *
+ * Puro, sin DB: fixtures a mano con ventanas "YYYY-MM-DD HH:MM:SS" (hora ART
+ * de planilla), fuera de almuerzo/breaks para no partir los gaps.
+ */
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { describe, it } from "node:test"
+
+import { buildSheetRangeReport, type SheetReportSource } from "@/lib/domain/sheet-range-report"
+import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
+
+function readSource(relativePath: string): string {
+  return readFileSync(join(process.cwd(), relativePath), "utf8")
+}
+
+const TASK_ID = "task-m6"
+const DAY = "2026-09-24"
+const NEXT = "2026-09-25"
+
+function windowOn(day: string, from: string, to: string) {
+  return { start: `${day} ${from}`, end: `${day} ${to}` }
+}
+
+function baseSource(): SheetReportSource {
+  return {
+    taskId: TASK_ID,
+    taskTitle: "M6",
+    members: [
+      { memberId: "m1", memberName: "Ana" },
+      { memberId: "m2", memberName: "Beto" },
+      { memberId: "m3", memberName: "Cora" },
+      { memberId: "m4", memberName: "Dora" },
+    ],
+    doneByMemberDate: new Map([
+      ["m1", new Map([[DAY, 5]])],
+      ["m2", new Map([[DAY, 3]])],
+      ["m4", new Map([[DAY, 2]])],
+    ]),
+    elapsedByMemberDate: new Map([
+      ["m1", new Map([[DAY, { avgSeconds: 120, rows: 5 }]])],
+      ["m2", new Map([[DAY, { avgSeconds: 60, rows: 3 }]])],
+    ]),
+    ultimaByMemberDate: new Map([
+      ["m1", new Map([[DAY, `${DAY} 09:16:00`]])],
+      ["m2", new Map([[DAY, `${DAY} 09:06:00`]])],
+    ]),
+    windowsByMemberDate: new Map([
+      [
+        "m1",
+        new Map([
+          [
+            DAY,
+            [windowOn(DAY, "09:00:00", "09:02:00"), windowOn(DAY, "09:14:00", "09:16:00")],
+          ],
+        ]),
+      ],
+      [
+        "m2",
+        new Map([
+          [DAY, [windowOn(DAY, "09:00:00", "09:01:00"), windowOn(DAY, "09:05:00", "09:06:00")]],
+        ]),
+      ],
+    ]),
+    // Baches canónicos descubiertos (>= 10 min, sin capar): m1 tiene uno de
+    // 12 min; m2 solo exceso (su gap de 4 min no es bache).
+    bachesByMemberDate: new Map([
+      ["m1", new Map([[DAY, [{ from: `${DAY} 09:02:00`, to: `${DAY} 09:14:00`, seconds: 720 }]]])],
+    ]),
+    excessByMemberDate: new Map([
+      ["m1", new Map([[DAY, [{ period: "morning", excessSeconds: 300 }]]])],
+      ["m2", new Map([[DAY, [{ period: "morning", excessSeconds: 120 }]]])],
+    ]),
+    windowJustified: new Map(),
+    excessJustified: new Map(),
+    holidays: new Map(),
+    desde: DAY,
+    hasta: DAY,
+  }
+}
+
+describe("buildSheetRangeReport — KPIs canónicos y ranking", () => {
+  it("bache bruto + exceso − justificado, con el mismo neto que plataforma", () => {
+    const range = buildSheetRangeReport(baseSource())
+    assert.equal(range.schemaId, TASK_ID)
+    assert.equal(range.days.length, 1)
+    const day = range.days[0]
+    assert.equal(day.artDate, DAY)
+    // Peor-primero: menos tareas primero (m2 con 3 antes que m1 con 5; m4 con
+    // 2 primera de todas).
+    assert.deepEqual(
+      day.ranked.map((r) => r.key),
+      ["m4", "m2", "m1"],
+    )
+    const m1 = day.ranked.find((r) => r.key === "m1")?.stats
+    assert.equal(m1?.tareas, 5)
+    assert.equal(m1?.promedio, 120)
+    assert.equal(m1?.baches, 720, "bache bruto canónico")
+    assert.equal(m1?.excessSeconds, 300)
+    assert.equal(m1?.dayTotalSeconds, 1020, "total del día = bache + exceso")
+    assert.equal(m1?.bacheCount, 1)
+    const m2 = day.ranked.find((r) => r.key === "m2")?.stats
+    assert.equal(m2?.baches, 0, "el gap de 4 min no es bache")
+    assert.equal(m2?.excessSeconds, 120)
+    assert.equal(m2?.dayTotalSeconds, 120)
+    // Cora (m3) no trabajó: no rankea pero cuenta en cero.
+    assert.equal(day.zeroCount, 1)
+    assert.equal(range.zeroCount, 1)
+    assert.deepEqual(range.unlinked, [])
+  })
+
+  it("miembros con tareas pero sin ventanas rankean con timeline null", () => {
+    const range = buildSheetRangeReport(baseSource())
+    const m4 = range.days[0].ranked.find((r) => r.key === "m4")
+    assert.ok(m4, "Dora rankea por sus 2 tareas")
+    assert.equal(m4?.stats.tareas, 2)
+    assert.equal(range.days[0].timelines["m4"], null)
+  })
+
+  it("timelines unificadas desde las ventanas de planilla", () => {
+    const range = buildSheetRangeReport(baseSource())
+    const m1 = range.days[0].timelines["m1"]
+    assert.ok(m1?.coverage, "con ventanas hay cobertura")
+    assert.equal(m1?.gaps.length, 1, "un gap inter de 12 min")
+    assert.equal(m1?.gaps[0].seconds, 720)
+    assert.equal(m1?.gaps[0].kind, "gap")
+  })
+
+  it("días sin movimiento no se listan", () => {
+    const src = baseSource()
+    src.hasta = NEXT
+    const range = buildSheetRangeReport(src)
+    assert.deepEqual(
+      range.days.map((d) => d.artDate),
+      [DAY],
+    )
+  })
+
+  it("justificación de ventana minutes-aware netea el bache", () => {
+    const src = baseSource()
+    // 12 min justificados sobre la ventana 09:02 → 09:14 de Ana.
+    src.windowJustified = new Map([[justifiedGapViewKey(DAY, `${DAY} 09:02:00`, `${DAY} 09:14:00`), 12]])
+    const range = buildSheetRangeReport(src)
+    const m1 = range.days[0].ranked.find((r) => r.key === "m1")?.stats
+    assert.equal(m1?.baches, 720, "el bruto no cambia")
+    assert.equal(m1?.justifiedSeconds, 720)
+    assert.equal(m1?.dayTotalSeconds, 300, "pendiente = 0 bache + 300 exceso")
+    assert.equal(m1?.netCount, 0, "el residuo bajo el piso no cuenta")
+  })
+
+  it("justificación de exceso con clamp al bucket (nunca negativo)", () => {
+    const src = baseSource()
+    src.excessJustified = new Map([[`m1|${TASK_ID}|${DAY}|morning`, 10000]])
+    const range = buildSheetRangeReport(src)
+    const m1 = range.days[0].ranked.find((r) => r.key === "m1")?.stats
+    assert.equal(m1?.justifiedExcessSeconds, 300, "clamp min(pedido, bucket)")
+    assert.equal(m1?.dayTotalSeconds, 720, "720 bache + max(0, 300 − 300)")
+  })
+
+  it("agregado del rango: suma tareas/baches/exceso y pondera el promedio", () => {
+    const src = baseSource()
+    // Segundo día con movimiento para Ana: 1 tarea, sin bache ni exceso.
+    src.hasta = NEXT
+    const withDay = <K, V>(map: ReadonlyMap<K, V>, key: K, value: V): Map<K, V> => new Map([...map, [key, value]])
+    src.doneByMemberDate = withDay(src.doneByMemberDate, "m1", withDay(src.doneByMemberDate.get("m1") ?? new Map(), NEXT, 1))
+    src.elapsedByMemberDate = withDay(
+      src.elapsedByMemberDate,
+      "m1",
+      withDay(src.elapsedByMemberDate.get("m1") ?? new Map(), NEXT, { avgSeconds: 60, rows: 1 }),
+    )
+    src.ultimaByMemberDate = withDay(
+      src.ultimaByMemberDate,
+      "m1",
+      withDay(src.ultimaByMemberDate.get("m1") ?? new Map(), NEXT, `${NEXT} 09:01:00`),
+    )
+    src.windowsByMemberDate = withDay(
+      src.windowsByMemberDate,
+      "m1",
+      withDay(src.windowsByMemberDate.get("m1") ?? new Map(), NEXT, [windowOn(NEXT, "09:00:00", "09:01:00")]),
+    )
+    const range = buildSheetRangeReport(src)
+    assert.equal(range.days.length, 2)
+    const ana = range.ranked.find((r) => r.key === "m1")?.stats
+    assert.equal(ana?.tareas, 6)
+    assert.equal(ana?.baches, 720)
+    assert.equal(ana?.excessSeconds, 300)
+    assert.equal(ana?.dayTotalSeconds, 1020)
+    assert.equal(ana?.promedio, (120 * 5 + 60 * 1) / 6, "promedio ponderado por tareas")
+    assert.equal(ana?.ultima, `${NEXT} 09:01:00`, "última = MAX")
+  })
+})
+
+describe("buildSheetRangeReport — paridad planilla/plataforma por código", () => {
+  it("la planilla pura monta el MISMO SeguimientoRangeReport que plataforma", () => {
+    const page = readSource("app/seguimiento/page.tsx")
+    // La sección de planilla construye la agregada desde su propio fetch y la
+    // monta con el mismo componente (sin drill-down Supabase).
+    assert.match(page, /getSheetRangeReport/)
+    assert.match(page, /withAggregatedReport/)
+    assert.match(page, /disableDrilldown/)
+    // …y la plataforma sigue montando el mismo componente en su sección.
+    assert.match(page, /<ReportSection/)
+    assert.match(page, /<SeguimientoRangeReport/)
+  })
+
+  it("el empty state 'no disponible para planilla' ya no existe", () => {
+    const detail = readSource("components/feature/task-sheet-detail.tsx")
+    assert.ok(
+      !detail.includes("Día en línea no disponible para planilla"),
+      "la vista agregada reemplaza al empty state",
+    )
+  })
+
+  it("ambas superficies cuentan pausas con la misma función", () => {
+    const platform = readSource("components/feature/seguimiento/member-timeline.tsx")
+    const sheet = readSource("components/feature/task-sheet-detail.tsx")
+    assert.match(platform, /countCountedPauses/)
+    // La planilla la consume vía `pauseTotals` del server (misma función).
+    assert.match(sheet, /pauseTotals/)
+    assert.match(readSource("lib/services/task-sheets.ts"), /countCountedPauses/)
+  })
+})

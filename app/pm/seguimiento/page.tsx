@@ -539,6 +539,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
                   celula={effectiveCelula}
                   hideOwnFilters
                   subtitle={`Seguimiento ${desde === hasta ? `del ${desde}` : `${desde} → ${hasta}`} · ${effectiveCelula ?? "sin célula"}`}
+                  pauseTotals={sheetDetail.pauseTotals}
                 />
               ) : null}
             </div>

@@ -562,6 +562,71 @@ export function classifyPieceSeconds(
   return pieceSeconds > maxToleranceSeconds ? "excess" : "ignored"
 }
 
+// ---------------------------------------------------------------------------
+// Counted pauses (rework-baches 2026-09-24, user request: parity + pause model)
+// ---------------------------------------------------------------------------
+
+/**
+ * Aggregated pause totals of one (member, date) under the NEW pause model.
+ * Pure and client-safe: computed server-side by `getTaskSheetView` (sheets)
+ * and client-side by `MemberTimeline` (platform) from the same helper.
+ */
+export type SheetPauseTotals = {
+  /** Counted pauses: excess + bache (covered and micro gaps excluded). */
+  count: number
+  /** Gaps contributing excess (> tolerance, < 10 min). */
+  excessCount: number
+  /** Baches (>= 10 min, inter- and intra-task alike). */
+  bacheCount: number
+  /** Full seconds of the counted gaps (micros below tolerance excluded). */
+  seconds: number
+}
+
+/** Zero totals (stable shape for members/days without counted pauses). */
+export const EMPTY_PAUSE_TOTALS: SheetPauseTotals = {
+  count: 0,
+  excessCount: 0,
+  bacheCount: 0,
+  seconds: 0,
+}
+
+/**
+ * A gap window in the unit the pause count understands: net seconds plus
+ * whether it is covered by work in another initiative (a switch, never a
+ * pause). Inter- and intra-task gaps travel in the SAME gap lists on both
+ * surfaces (`DayTimeline.gaps` on platform, `TaskGapDetail[]` on sheets),
+ * so the helper is agnostic to that distinction: anything >= 10 min counts
+ * as bache either way.
+ *
+ * Tolerance attribution (domain decision, 2026-09-24): the gap is read with
+ * the tolerance of the INITIATIVE BEING VIEWED, not with the tolerance of
+ * the task on either side of the gap. Rationale: the report is scoped to one
+ * initiative and its bache/excess buckets are computed per (person, task)
+ * with that task's own tolerance (`computeSheetExcessBuckets` / the writer
+ * persist per task; platform uses the single `SUPABASE_MAX_GAP_TOLERANCE_SECONDS`
+ * constant because Supabase initiatives have no per-task row). Reading the
+ * count with any other task's tolerance would diverge from the buckets the
+ * same view totals. Covered gaps are excluded before classifying.
+ */
+export function countCountedPauses(
+  gaps: ReadonlyArray<{ seconds: number; covered?: boolean }>,
+  maxToleranceSeconds: number,
+): SheetPauseTotals {
+  const tolerance = Number.isFinite(maxToleranceSeconds) ? Math.max(0, maxToleranceSeconds) : 0
+  let excessCount = 0
+  let bacheCount = 0
+  let seconds = 0
+  for (const gap of gaps) {
+    if (gap.covered === true) continue
+    const kind = classifyPieceSeconds(gap.seconds, tolerance)
+    if (kind === "ignored") continue
+    if (kind === "excess") excessCount += 1
+    else bacheCount += 1
+    seconds += Math.max(0, gap.seconds)
+  }
+  return { count: excessCount + bacheCount, excessCount, bacheCount, seconds }
+}
+
 /**
  * Complemento de las pausas excluidas (almuerzo con gracia 12:55–14:05 +
  * breaks fijos 11:00–11:15 / 16:00–16:15) dentro de [fromSec, toSec]: los

@@ -267,11 +267,15 @@ describe("WU5 — KPI doble + formato canónico de bache (C1/C4/R2)", () => {
     assert.match(source, /bacheMinutes\(m\.stats\.baches\)/)
   })
 
-  it("el timeline de /seguimiento formatea los baches con formatBacheMinutes (C4)", () => {
+  it("el timeline de /seguimiento formatea los baches con formatBacheMinutes (C4) + conteo del modelo nuevo", () => {
     const source = readSource("components/feature/seguimiento/member-timeline.tsx")
     assert.match(source, /formatBacheMinutes/)
     // Los baches de las cards/gaps y el header del split salen del helper canónico.
     assert.match(source, /formatBacheMinutes\(gap\.seconds\)/)
-    assert.match(source, /formatBacheMinutes\(split\.gapSeconds\)/)
+    // Modelo nuevo de pausas (rework-baches 2026-09-24): el header cuenta
+    // exceso + bache y muestra los segundos CONTADOS (micros bajo tolerancia
+    // afuera) — ver `countCountedPauses`.
+    assert.match(source, /countCountedPauses/)
+    assert.match(source, /formatBacheMinutes\(counted\.seconds\)/)
   })
 })

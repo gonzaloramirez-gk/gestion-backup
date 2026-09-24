@@ -33,7 +33,7 @@ import { ClockIcon, TrendingUpIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import type { DayTimeline, DayTimelineGap, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
 import { gapCrossSourceLabel, gapRotationLabel, getDayTimelineSeverity } from "@/lib/domain/seguimiento"
-import { pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes } from "@/lib/domain/baches"
+import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, countCountedPauses, pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes } from "@/lib/domain/baches"
 import { formatArgTime, formatDuration, truncateLabel } from "./format"
 
 /** Mismo umbral que task-sheet-detail: trabajos a < 2 min se dibujan juntos. */
@@ -222,11 +222,21 @@ export function MemberTimeline({
   timeline,
   artDate,
   compact = false,
+  toleranceSeconds = SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
 }: {
   timeline: DayTimeline
   artDate: string
   /** Compacto (vista principal): sin fecha ni cards de baches. */
   compact?: boolean
+  /**
+   * Máximo tolerable (segundos) para el conteo de pausas del modelo nuevo
+   * (rework-baches 2026-09-24): la tolerancia es la de la iniciativa vista
+   * (constante de plataforma por default; la planilla pasa su
+   * `max_gap_tolerance_seconds`). Solo cuentan los gaps que aportan exceso
+   * (> tolerancia, < 10 min) + baches (>= 10 min); los micros bajo tolerancia
+   * se siguen pintando en gris (contexto visual) pero no cuentan.
+   */
+  toleranceSeconds?: number
 }) {
   const [tip, setTip] = useState<{ text: string; leftPct: number } | null>(null)
   const [highlightedGap, setHighlightedGap] = useState<string | null>(null)
@@ -430,13 +440,24 @@ export function MemberTimeline({
   }
 
   const { activePct } = timeline.totals
-  // Pausas = gaps visibles: los cubiertos por otra iniciativa no son pausas.
-  // Micros = subset de pausas con severidad micro (≤5 min, gris "Pausa corta"):
-  // solo presentación (el threshold 0 del builder no cambia, la barra los necesita).
-  const visibleGaps = timeline.gaps.filter((gap) => (gap.coveredByInitiative?.length ?? 0) === 0)
-  const pauseCount = visibleGaps.length
-  const microCount = visibleGaps.filter((gap) => gap.severity === "micro").length
+  // Pausas contadas con el modelo NUEVO (rework-baches 2026-09-24): solo los
+  // gaps que aportan exceso (> tolerancia de la vista, < 10 min) + baches
+  // (>= 10 min, inter e intra). Los cubiertos por otra iniciativa no son
+  // pausas y los micros bajo tolerancia tampoco (se siguen pintando en gris
+  // como contexto visual, pero el NÚMERO y las "libres" reflejan solo lo que
+  // cuenta — ver `countCountedPauses`).
+  const visibleGaps = timeline.gaps.filter(
+    (gap) => gap.coveredBySwitch !== true && (gap.coveredByInitiative?.length ?? 0) === 0,
+  )
+  const counted = countCountedPauses(
+    visibleGaps.map((gap) => ({ seconds: gap.seconds })),
+    toleranceSeconds,
+  )
+  const pauseCount = counted.count
   const split = timelineGapSplit(timeline)
+  // Pendiente sobre lo CONTADO (los justificados son ventanas >= 10 min, así
+  // que siempre están dentro de lo contado).
+  const pendingCountedSeconds = Math.max(0, counted.seconds - split.justifiedSeconds)
 
   return (
     <div>
@@ -455,8 +476,8 @@ export function MemberTimeline({
           </span>
           <span className="text-xs tabular-nums text-muted-foreground">
             {split.justifiedCount > 0
-              ? `${formatBacheMinutes(split.pendingSeconds)} pendientes · ${formatBacheMinutes(split.justifiedSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${microCount} corta${microCount === 1 ? "" : "s"})`
-              : `${formatBacheMinutes(split.gapSeconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${microCount} corta${microCount === 1 ? "" : "s"})`}
+              ? `${formatBacheMinutes(pendingCountedSeconds)} pendientes · ${formatBacheMinutes(split.justifiedSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`
+              : `${formatBacheMinutes(counted.seconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`}
             {split.coveredCount > 0 ? (
               <span className="text-muted-foreground">
                 {" "}
@@ -578,8 +599,8 @@ export function MemberTimeline({
             <span className="inline-flex items-center gap-1">
               <span className="size-2 rounded-full bg-green-500/60" /> Trabajo
             </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="size-2 rounded-full bg-muted-foreground/40" /> Pausa corta
+            <span className="inline-flex items-center gap-1" title="Contexto visual: los micros bajo tolerancia no cuentan como pausa">
+              <span className="size-2 rounded-full bg-muted-foreground/40" /> Micro (no cuenta)
             </span>
             <span className="inline-flex items-center gap-1">
               <span className="size-2 rounded-full bg-amber-500/70" /> Descanso

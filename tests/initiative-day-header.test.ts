@@ -123,6 +123,52 @@ describe("initiative-day-header — los 4 números del día en vista", () => {
     assert.equal(header.usuarios, 1)
     assert.equal(header.totalTareas, 2)
   })
+
+  it("plataforma con 2 células (3 en vista + 2 fuera): el header reporta 5 usuarios y promedia sobre 5", () => {
+    // Las entregas scoped por iniciativa YA vienen sin filtro de célula (el
+    // filtro de célula vive en el roster del reporte, no en el header): 3
+    // usuarios de la célula vista + 2 de otra célula, 2 tareas cada uno.
+    const deliveries = [
+      { task_id: "t1", submitted_at: "2026-09-10T09:00:00Z", duration_seconds: 60, attempt_number: 1, schema_id: "s1", art_date: "2026-09-10", rpc_username: "ana.vista" },
+      { task_id: "t2", submitted_at: "2026-09-10T09:05:00Z", duration_seconds: 60, attempt_number: 1, schema_id: "s1", art_date: "2026-09-10", rpc_username: "ana.vista" },
+      { task_id: "t3", submitted_at: "2026-09-10T09:10:00Z", duration_seconds: 120, attempt_number: 1, schema_id: "s1", art_date: "2026-09-10", rpc_username: "beto.vista" },
+      { task_id: "t4", submitted_at: "2026-09-10T09:15:00Z", duration_seconds: 120, attempt_number: 1, schema_id: "s1", art_date: "2026-09-10", rpc_username: "beto.vista" },
+      { task_id: "t5", submitted_at: "2026-09-10T09:20:00Z", duration_seconds: 180, attempt_number: 1, schema_id: "s1", art_date: "2026-09-10", rpc_username: "cora.vista" },
+      { task_id: "t6", submitted_at: "2026-09-10T09:25:00Z", duration_seconds: 180, attempt_number: 1, schema_id: "s1", art_date: "2026-09-10", rpc_username: "cora.vista" },
+      { task_id: "t7", submitted_at: "2026-09-10T10:00:00Z", duration_seconds: 300, attempt_number: 1, schema_id: "s1", art_date: "2026-09-10", rpc_username: "dora.fuera" },
+      { task_id: "t8", submitted_at: "2026-09-10T10:05:00Z", duration_seconds: 300, attempt_number: 1, schema_id: "s1", art_date: "2026-09-10", rpc_username: "dora.fuera" },
+      { task_id: "t9", submitted_at: "2026-09-10T10:10:00Z", duration_seconds: 60, attempt_number: 1, schema_id: "s1", art_date: "2026-09-10", rpc_username: "emi.fuera" },
+      { task_id: "t10", submitted_at: "2026-09-10T10:15:00Z", duration_seconds: 60, attempt_number: 1, schema_id: "s1", art_date: "2026-09-10", rpc_username: "emi.fuera" },
+    ]
+    const header = headersFromDeliveries(deliveries).get("2026-09-10")
+    assert.ok(header, "hay encabezado para el día con movimiento")
+    assert.equal(header.usuarios, 5, "el header cuenta TODAS las células, no solo la vista")
+    assert.equal(header.totalTareas, 10)
+    assert.equal(header.avgTareasPorUsuario, 2, "promedio sobre 5 usuarios")
+    // Media ponderada por tareas: (2×60 + 2×120 + 2×180 + 2×300 + 2×60) / 10 = 144 s.
+    assert.equal(header.avgTareaSeconds, 144)
+    // El subconjunto de la célula vista (3 usuarios) daría otro número — el
+    // bug era pintar ese: 6 tareas / 3 usuarios.
+    const scopedOnly = headersFromDeliveries(deliveries.slice(0, 6)).get("2026-09-10")
+    assert.ok(scopedOnly)
+    assert.equal(scopedOnly.usuarios, 3)
+    assert.notEqual(header.avgTareaSeconds, scopedOnly.avgTareaSeconds, "el global no es el scoped")
+  })
+
+  it("el label deja claro el alcance global (todas las células del día)", () => {
+    const header = computeInitiativeDayHeader([
+      { tareas: 2, promedio: 60, baches: 0 },
+      { tareas: 2, promedio: 60, baches: 0 },
+    ])
+    const markup = renderToStaticMarkup(createElement(InitiativeDayHeader, { header }))
+    assert.match(markup, /Promedio del día/)
+    assert.match(
+      markup,
+      /todos los usuarios que trabajaron ese día en esta iniciativa/,
+      "el encabezado declara su alcance global",
+    )
+    assert.match(markup, /2 usuarios/)
+  })
 })
 
 describe("initiative-day-header — paridad supervisor↔PM y limpieza de lo actual", () => {

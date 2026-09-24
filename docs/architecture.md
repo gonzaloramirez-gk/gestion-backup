@@ -5,6 +5,51 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Encabezado "Promedio del día" — alcance global todas-las-células (2026-09-24)
+
+**Qué resuelve** (bug de alcance reportado por el usuario): estando en una
+célula, el encabezado "Promedio del día" decía "3 usuarios" y promediaba sobre
+esos 3. Debe decir y calcular sobre **TODOS los usuarios de TODAS las células
+que trabajaron ese día en esa iniciativa**, sin filtro de célula. Solo el
+encabezado es global — el resto de la vista (Día en línea, Focos) SIGUE con el
+alcance de la célula vista.
+
+**Qué se implementó** (paridad supervisor ↔ PM por construcción):
+1. **Plataforma: ya estaba bien, no se toca.** `headersFromDeliveries`
+   (`lib/domain/initiative-day-header.ts`, puro) pliega las entregas scoped
+   por iniciativa SIN filtro de célula (el filtro de célula vive en el roster
+   del reporte, no en el header). Ambas pages (`app/seguimiento/page.tsx` +
+   `app/pm/seguimiento/page.tsx`) derivan `dayHeaders` de `scopedDeliveries`
+   ya cargados (0 queries nuevas).
+2. **Planilla: UNA query extra acotada solo para el header**
+   (`getSheetGlobalDayHeaders` en `lib/services/sheet-range-report.ts`,
+   server-only): trae la vista SIN filtro de célula en el mismo rango chico
+   (≤ 7 días, mismos índices que la vista) y la pliega con la MISMA capa
+   canónica (`getSheetRangeReport` + `computeInitiativeDayHeader`). El
+   supervisor levanta además su restricción de roster propio (`globalRoster`)
+   para el header; la PM ya ve todo sin célula. Best-effort con fallback a la
+   derivación scoped (la vista nunca rompe): shipping unificado y rango grande
+   unscoped ya son globales y no pagan el fetch extra.
+3. **Label con alcance explícito** (`initiative-day-header.tsx`, MISMO
+   componente para planilla/plataforma, supervisor/PM): "Promedio del día —
+   todos los usuarios que trabajaron ese día en esta iniciativa" + "N usuarios"
+   (total real global).
+
+**Reglas de negocio**:
+- **El encabezado "Promedio del día" es SIEMPRE global** (todos los usuarios
+  que trabajaron ese día en la iniciativa, todas las células); **Día en línea
+  y Focos son SIEMPRE scoped** a la célula vista. Prohibido derivar el header
+  del agregado ya filtrado por célula.
+- **Una query extra acotada como máximo** para el header de planilla (rango
+  chico + misma capa canónica, nunca un segundo motor de cálculo).
+
+**Verificación**: `tsc` limpio; `eslint` 0 en tocados; suites
+(`initiative-day-header` caso plataforma 3+2→5, `sheet-range-report` caso
+planilla 3+2→5 + wiring supervisor↔PM); sweep verde (ver reporte del change
+para deltas).
+
+---
+
 ## Una vista = un dato + avatar en timeline (2026-09-24)
 
 **Qué resuelve** (decisión usuario, autoritativa, "Todo igual que Supabase"):

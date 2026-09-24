@@ -38,7 +38,7 @@ import { listCelulas } from "@/lib/db/repos/people"
 import { listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks, getArchivedTasks } from "@/lib/services/tasks"
 import { getTaskSheetView, isShippingTask, scopedSheetRangeDates } from "@/lib/services/task-sheets"
-import { getSheetRangeReport } from "@/lib/services/sheet-range-report"
+import { getSheetRangeReport, getSheetGlobalDayHeaders } from "@/lib/services/sheet-range-report"
 import { computeInitiativeDayHeader, headersFromDeliveries } from "@/lib/domain/initiative-day-header"
 import { getDataVersion } from "@/lib/db/repos/tasks"
 import { resolveDateRange } from "@/lib/domain/date"
@@ -317,14 +317,21 @@ async function SheetAggregatedSection({
   const sheetRange = await getSheetRangeReport({ detail: sheetDetail, desde, hasta })
   const sheetRangeWithMovement = sheetRange && sheetRange.days.length > 0 ? sheetRange : null
   if (!sheetRangeWithMovement) return null
-  // Encabezado del día (decisión 2026-09): deriva de los días YA cargados en
-  // la agregada (0 queries nuevas, mismo componente que plataforma). Sigue el
-  // alcance visto (ver riesgo documentado: sin fetch extra no hay scope
-  // todas-las-células para planilla con célula seleccionada).
-  const sheetDayHeaders: Record<string, ReturnType<typeof computeInitiativeDayHeader>> = {}
-  for (const day of sheetRangeWithMovement.days) {
-    sheetDayHeaders[day.artDate] = computeInitiativeDayHeader(day.ranked.map((r) => r.stats))
-  }
+  // Encabezado del día GLOBAL (2026-09-24, todas las células, sin filtro):
+  // UNA query extra acotada solo para el header (`getSheetGlobalDayHeaders`:
+  // vista sin célula + misma capa canónica). La vista (Día en línea, Focos)
+  // SIGUE con la célula vista. Sin fetch global necesario (ya global) o ante
+  // fallo, fallback a la derivación scoped (la vista nunca rompe).
+  const globalHeaders = await getSheetGlobalDayHeaders({
+    viewer,
+    taskId,
+    desde,
+    hasta,
+    scopedCelula: celula,
+    ...(isShipping ? { isShipping: true as const } : null),
+  })
+  const sheetDayHeaders: Record<string, ReturnType<typeof computeInitiativeDayHeader>> =
+    globalHeaders ?? Object.fromEntries(sheetRangeWithMovement.days.map((day) => [day.artDate, computeInitiativeDayHeader(day.ranked.map((r) => r.stats))]))
   return (
     <SeguimientoRangeReport
       range={sheetRangeWithMovement}

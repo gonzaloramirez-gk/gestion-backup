@@ -30,7 +30,7 @@ import { listCelulas } from "@/lib/db/repos/people"
 import { listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks } from "@/lib/services/tasks"
 import { getTaskSheetView, isShippingTask, scopedSheetRangeDates } from "@/lib/services/task-sheets"
-import { getSheetRangeReport } from "@/lib/services/sheet-range-report"
+import { getSheetRangeReport, getSheetGlobalDayHeaders } from "@/lib/services/sheet-range-report"
 import { computeInitiativeDayHeader, headersFromDeliveries } from "@/lib/domain/initiative-day-header"
 import { resolveDateRange } from "@/lib/domain/date"
 import { dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
@@ -448,17 +448,26 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
     if (sheetRange && sheetRange.days.length === 0) sheetRange = null
     sheetPauseTolerance = sheetDetail.task.maxGapToleranceSeconds
   }
-  // Encabezado del día de planilla (decisión 2026-09, paridad con
-  // /seguimiento): deriva de los días YA cargados en la agregada (0 queries
-  // nuevas, mismo componente que plataforma). Sigue el alcance visto (ver
-  // riesgo documentado: sin fetch extra no hay scope todas-las-células para
-  // planilla con célula seleccionada).
-  const sheetDayHeaders: Record<string, ReturnType<typeof computeInitiativeDayHeader>> = {}
-  if (sheetRange) {
-    for (const day of sheetRange.days) {
-      sheetDayHeaders[day.artDate] = computeInitiativeDayHeader(day.ranked.map((r) => r.stats))
-    }
-  }
+  // Encabezado del día de planilla GLOBAL (2026-09-24, paridad con
+  // /seguimiento): TODOS los usuarios de TODAS las células que trabajaron ese
+  // día en la iniciativa, sin filtro de célula — UNA query extra acotada solo
+  // para el header (`getSheetGlobalDayHeaders`). La vista (Día en línea,
+  // Focos) SIGUE con la célula vista. Sin fetch global necesario o ante
+  // fallo, fallback a la derivación scoped (la vista nunca rompe).
+  const sheetGlobalHeaders =
+    activeSheetTask && sheetRange
+      ? await getSheetGlobalDayHeaders({
+          viewer,
+          taskId: activeSheetTask.id,
+          desde,
+          hasta,
+          scopedCelula: effectiveCelula,
+          ...(isShipping ? { isShipping: true as const } : null),
+        })
+      : null
+  const sheetDayHeaders: Record<string, ReturnType<typeof computeInitiativeDayHeader>> =
+    sheetGlobalHeaders ??
+    Object.fromEntries((sheetRange?.days ?? []).map((day) => [day.artDate, computeInitiativeDayHeader(day.ranked.map((r) => r.stats))]))
 
   return (
     <div className="mx-auto w-full max-w-7xl space-y-6">

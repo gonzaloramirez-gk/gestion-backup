@@ -10,7 +10,10 @@
  * (`computeInitiativeDayHeader`, 0 agregación histórica): Total tareas del
  * día, tareas promedio por usuario, tiempo promedio por tarea (floor de
  * trabajo, `formatDuration`) y bache promedio por usuario (canónico,
- * `formatBacheMinutes`). Tokens + dark mode (bg-card/foreground, como
+ * `formatBacheMinutes`). Alcance SIEMPRE global: todos los usuarios de todas
+ * las células que trabajaron ese día en la iniciativa (el server lo garantiza:
+ * plataforma pliega sin filtro de célula, planilla con fetch global acotado).
+ * Tokens + dark mode (bg-card/foreground, como
  * `BachesInitiativeMetrics`). Día vacío → ceros, sin romper.
  */
 
@@ -43,7 +46,7 @@ export function InitiativeDayHeader({ header }: { header: InitiativeDayHeaderDat
       <AppleCard>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm font-semibold text-foreground">
-            Promedio del día
+            Promedio del día — todos los usuarios que trabajaron ese día en esta iniciativa
             <span className="ml-2 font-normal text-muted-foreground">
               {header.usuarios === 1 ? "1 usuario" : `${header.usuarios} usuarios`}
             </span>

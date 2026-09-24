@@ -16,6 +16,7 @@ import { join } from "node:path"
 import { describe, it } from "node:test"
 
 import { buildSheetRangeReport, type SheetReportSource } from "@/lib/domain/sheet-range-report"
+import { computeInitiativeDayHeader } from "@/lib/domain/initiative-day-header"
 import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 
 function readSource(relativePath: string): string {
@@ -233,5 +234,59 @@ describe("buildSheetRangeReport — paridad planilla/plataforma por código", ()
     // La planilla la consume vía `pauseTotals` del server (misma función).
     assert.match(sheet, /pauseTotals/)
     assert.match(readSource("lib/services/task-sheets.ts"), /countCountedPauses/)
+  })
+})
+
+describe("sheet global day header — 2 células (3 en vista + 2 fuera), header sobre 5", () => {
+  function fiveMemberSource(memberIds: string[]): SheetReportSource {
+    const doneByMemberDate = new Map<string, Map<string, number>>()
+    const elapsedByMemberDate = new Map<string, Map<string, { avgSeconds: number; rows: number }>>()
+    const ultimaByMemberDate = new Map<string, Map<string, string>>()
+    for (const memberId of memberIds) {
+      doneByMemberDate.set(memberId, new Map([[DAY, 2]]))
+      elapsedByMemberDate.set(memberId, new Map([[DAY, { avgSeconds: 60, rows: 2 }]]))
+      ultimaByMemberDate.set(memberId, new Map([[DAY, `${DAY} 09:16:00`]]))
+    }
+    return {
+      taskId: TASK_ID,
+      taskTitle: "M6",
+      members: memberIds.map((memberId, i) => ({ memberId, memberName: `M${i + 1}` })),
+      doneByMemberDate,
+      elapsedByMemberDate,
+      ultimaByMemberDate,
+      windowsByMemberDate: new Map(),
+      bachesByMemberDate: new Map(),
+      excessByMemberDate: new Map(),
+      windowJustified: new Map(),
+      excessJustified: new Map(),
+      holidays: new Map(),
+      desde: DAY,
+      hasta: DAY,
+    }
+  }
+
+  it("el header global reporta 5 usuarios aunque la vista muestre 3", () => {
+    // Vista scoped a la célula (3 miembros) vs header global (5 miembros).
+    const scoped = buildSheetRangeReport(fiveMemberSource(["m1", "m2", "m3"]))
+    const global = buildSheetRangeReport(fiveMemberSource(["m1", "m2", "m3", "m4", "m5"]))
+    assert.equal(scoped.days.length, 1)
+    assert.equal(scoped.days[0].ranked.length, 3, "la vista sigue con la célula vista")
+    const globalHeader = computeInitiativeDayHeader(global.days[0].ranked.map((r) => r.stats))
+    assert.equal(globalHeader.usuarios, 5, "el header cuenta TODAS las células")
+    assert.equal(globalHeader.totalTareas, 10)
+    assert.equal(globalHeader.avgTareasPorUsuario, 2, "promedios sobre 5, no sobre 3")
+    const scopedHeader = computeInitiativeDayHeader(scoped.days[0].ranked.map((r) => r.stats))
+    assert.equal(scopedHeader.usuarios, 3, "el alcance por célula daría 3 (el bug)")
+  })
+
+  it("supervisor y PM traen el header global con UNA query extra acotada (paridad)", () => {
+    for (const page of ["app/seguimiento/page.tsx", "app/pm/seguimiento/page.tsx"]) {
+      const source = readSource(page)
+      assert.match(source, /getSheetGlobalDayHeaders/, `${page} trae el header sin filtro de célula`)
+      assert.match(source, /scopedCelula/, `${page} pasa la célula vista para el fetch global`)
+    }
+    const service = readSource("lib/services/sheet-range-report.ts")
+    assert.match(service, /export async function getSheetGlobalDayHeaders/)
+    assert.match(service, /globalRoster/, "el supervisor levanta su restricción de roster para el header")
   })
 })

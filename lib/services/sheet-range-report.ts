@@ -15,10 +15,17 @@
 
 import { getActiveExcessForRange, getActiveForRange } from "@/lib/db/repos/gap-justifications"
 import { buildJustifiedMinutesMap, type JustifiedGapRef } from "@/lib/domain/gap-justification-keys"
+import { computeInitiativeDayHeader, type InitiativeDayHeader } from "@/lib/domain/initiative-day-header"
 import { buildSheetRangeReport, type SheetReportSource } from "@/lib/domain/sheet-range-report"
 import { getHolidaysByRange } from "@/lib/db/repos/holidays"
 import type { SupervisorRangeReport } from "@/lib/services/seguimiento"
-import { buildTaskWindows, type TaskSheetView } from "@/lib/services/task-sheets"
+import {
+  buildTaskWindows,
+  getTaskSheetView,
+  scopedSheetRangeDates,
+  type SheetViewer,
+  type TaskSheetView,
+} from "@/lib/services/task-sheets"
 
 export async function getSheetRangeReport(args: {
   detail: TaskSheetView
@@ -108,4 +115,55 @@ export async function getSheetRangeReport(args: {
     hasta,
   }
   return buildSheetRangeReport(source)
+}
+
+/**
+ * Encabezado "Promedio del día" de planilla con alcance GLOBAL (2026-09-24):
+ * TODOS los usuarios de TODAS las células que trabajaron ese día en la
+ * iniciativa, sin filtro de célula. La vista scoped (Día en línea, Focos)
+ * sigue con la célula vista — solo el encabezado es global.
+ *
+ * UNA query extra acotada solo para el header (rango chico ≤ 7 días, mismos
+ * índices que la vista): trae la vista SIN filtro de célula y la pliega con
+ * la MISMA capa canónica (`getSheetRangeReport` + `computeInitiativeDayHeader`).
+ * El supervisor levanta además su restricción de roster propio
+ * (`globalRoster`) para el header; la PM ya ve todo sin célula.
+ *
+ * Retorna null cuando el fetch extra es innecesario (la vista scoped YA es
+ * global: shipping unificado, rango grande unscoped, o PM sin célula) o
+ * cuando falla (best-effort: el caller usa la derivación scoped como
+ * fallback y la vista nunca rompe). Con movimiento global vacío retorna un
+ * mapa vacío (el caller pinta ceros/"sin datos").
+ */
+export async function getSheetGlobalDayHeaders(args: {
+  viewer: SheetViewer
+  taskId: string
+  desde: string
+  hasta: string
+  /** Célula usada en la vista scoped (null = sin filtro). */
+  scopedCelula: string | null
+  isShipping?: boolean
+}): Promise<Record<string, InitiativeDayHeader> | null> {
+  const { viewer, taskId, desde, hasta, scopedCelula, isShipping = false } = args
+  // La vista scoped ya es global: sin fetch extra.
+  if (isShipping) return null
+  if (scopedSheetRangeDates(desde, hasta) === null) return null
+  if (!scopedCelula && viewer.role !== "supervisor") return null
+  try {
+    const globalDetail = await getTaskSheetView(viewer, taskId, null, {
+      desde,
+      hasta,
+      ...(viewer.role === "supervisor" ? { globalRoster: true } : null),
+    })
+    const globalRange = await getSheetRangeReport({ detail: globalDetail, desde, hasta })
+    if (!globalRange) return {}
+    const headers: Record<string, InitiativeDayHeader> = {}
+    for (const day of globalRange.days) {
+      headers[day.artDate] = computeInitiativeDayHeader(day.ranked.map((r) => r.stats))
+    }
+    return headers
+  } catch (err) {
+    console.warn(`[sheet-range-report] global day headers fallback task=${taskId}:`, err)
+    return null
+  }
 }

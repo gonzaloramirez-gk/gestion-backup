@@ -3,10 +3,13 @@
  * histórico (decisión de usuario 2026-09, reemplaza las KPI cards por célula y
  * la sección histórica `BachesInitiativeMetrics` en /seguimiento).
  *
- * Puro y client-safe (sin BD ni node:fs): el server deriva los 4 números de
- * lo YA cargado para el reporte (0 agregación histórica, 0 queries nuevas) y
- * la vista los pinta con el MISMO componente para planilla y plataforma,
- * supervisor y PM (paridad por construcción).
+ * Puro y client-safe (sin BD ni node:fs): plataforma deriva los 4 números de
+ * lo YA cargado para el reporte (`headersFromDeliveries` sobre entregas
+ * scoped por iniciativa, SIN filtro de célula — 0 agregación histórica, 0
+ * queries nuevas); planilla los pliega con la misma capa canónica desde una
+ * vista global acotada SIN célula (`getSheetGlobalDayHeaders`, UNA query
+ * extra solo para el header) y la vista los pinta con el MISMO componente
+ * para planilla y plataforma, supervisor y PM (paridad por construcción).
  *
  * Los 4 números del día (TODOS los usuarios del día en la iniciativa, sin
  * filtro de célula):

@@ -45,6 +45,21 @@ export function initiativeKeyOfTask(taskId: string): string {
 }
 
 /**
+ * taskId de métricas de la iniciativa ACTIVA de /seguimiento (supervisor + PM):
+ * `supabase:<schemaId>` cuando hay schema (plataforma o planilla mergeada — la
+ * entrada de planilla que capturó el schema Supabase del mismo nombre), si no el
+ * id de tarea de la planilla. "" sin iniciativa activa. No recorre el catálogo:
+ * la vista pide SOLO el activo (0 queries de más).
+ */
+export function initiativeMetricsTaskId(input: {
+  schemaId: string | null
+  taskId: string | null
+}): string {
+  if (input.schemaId) return `supabase:${input.schemaId}`
+  return input.taskId ?? ""
+}
+
+/**
  * Tareas- iniciativa presentes en el overview de baches (dedupe por taskId):
  * la vista de promedios solo muestra lo que la supervisión ya está viendo.
  */
@@ -64,12 +79,14 @@ export function collectInitiativeTasks(
 
 /**
  * Carga y resuelve los promedios de las iniciativas `tasks` (taskId + título de
- * la vista). 1 query de métricas + 1 de roster; las de plataforma resuelven
+ * la vista). 1 query de métricas + 1 de roster (o el `roster` que el caller ya
+ * cargó — /seguimiento lo reusa, 0 queries extra); las de plataforma resuelven
  * `rpc_username` → personId con `preloadRpcMatches` (mismo matcher que el
  * overview). Devuelve solo las iniciativas con filas persistidas (M3.3).
  */
 export async function getBachesInitiativeMetrics(
   tasks: ReadonlyArray<{ taskId: string; taskTitle: string }>,
+  roster?: Awaited<ReturnType<typeof listMembersGlobalWithPerson>>,
 ): Promise<BacheInitiativeMetricGroup[]> {
   const byTask = new Map<string, { taskId: string; taskTitle: string }>()
   for (const task of tasks) if (!byTask.has(task.taskId)) byTask.set(task.taskId, task)
@@ -82,8 +99,9 @@ export async function getBachesInitiativeMetrics(
 
   // Roster global: nombre + personId del member (planilla) y displayName de la
   // persona (plataforma). Mismo criterio "primer member por personId" que
-  // `buildSupabaseBaches`.
-  const members = await listMembersGlobalWithPerson()
+  // `buildSupabaseBaches`. El caller puede pasar el suyo (misma fuente) para no
+  // repetir la query en el mismo request.
+  const members = roster ?? (await listMembersGlobalWithPerson())
   const memberById = new Map(members.map((member) => [member.id, member]))
   const personNameById = new Map<string, string>()
   for (const member of members) {

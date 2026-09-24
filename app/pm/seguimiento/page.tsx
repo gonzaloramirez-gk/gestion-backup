@@ -13,6 +13,7 @@ import type { InitiativePillGroup, PillEntry } from "@/components/feature/seguim
 import { SupabaseInitiativeRow } from "@/components/feature/seguimiento/supabase-initiative-row"
 import { TaskItem } from "@/components/feature/task-item"
 import { TaskSheetDetail } from "@/components/feature/task-sheet-detail"
+import { BachesInitiativeMetrics } from "@/components/feature/baches/initiative-metrics"
 import {
   Empty,
   EmptyContent,
@@ -31,6 +32,7 @@ import { listCelulas } from "@/lib/db/repos/people"
 import { listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks } from "@/lib/services/tasks"
 import { getTaskSheetView, isShippingTask, scopedSheetRangeDates } from "@/lib/services/task-sheets"
+import { getBachesInitiativeMetrics, initiativeMetricsTaskId } from "@/lib/services/baches-metrics"
 import { resolveDateRange } from "@/lib/domain/date"
 import { dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
 import type { Task } from "@/lib/domain"
@@ -301,6 +303,24 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
 
   const selectedKey = active?.key ?? null
   const activeFallbackFilter = active ? filterValueOf(active) : ""
+
+  // Promedios por iniciativa del ACTIVO (R5/C3), paridad con /seguimiento:
+  // SOLO su taskId (`supabase:<schema>` o id de tarea), filas persistidas (084)
+  // sin agregación al vuelo (R8) y roster ya cargado reusado (0 queries de más).
+  const activeMetricsTaskId = active
+    ? initiativeMetricsTaskId({
+        schemaId: active.schemaId,
+        taskId: active.kind === "sheets" ? active.task.id : null,
+      })
+    : ""
+  const initiativeMetrics =
+    active && activeMetricsTaskId
+      ? await getBachesInitiativeMetrics(
+          [{ taskId: activeMetricsTaskId, taskTitle: active.name }],
+          globalMembers,
+        )
+      : []
+
   // reportSchema SIEMPRE concreto (nunca null): Sheets puras usan su task.id
   // como scope (scoped vacío); mergeadas y Supabase, su schema_id.
   const reportSchema: string = active
@@ -549,6 +569,18 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
           linkTargets={[]}
           readOnly
           shippingMode={isShipping}
+        />
+      ) : null}
+
+      {/* Promedios por iniciativa del activo (R5/C3), paridad con /seguimiento:
+          mismo componente COMPARTIDO, a nivel de página para verse aunque el
+          reporte se omita (planilla con sheet / sin movimiento). */}
+      {!showEmpty && active ? (
+        <BachesInitiativeMetrics
+          groups={initiativeMetrics}
+          desde={desde}
+          hasta={hasta}
+          showEmpty
         />
       ) : null}
     </div>

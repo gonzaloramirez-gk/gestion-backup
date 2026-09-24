@@ -20,6 +20,7 @@ import { TaskForm } from "@/components/feature/task-form"
 import { TaskItem } from "@/components/feature/task-item"
 import { SyncWatcher } from "@/components/feature/sync-watcher"
 import { TaskSheetDetail } from "@/components/feature/task-sheet-detail"
+import { BachesInitiativeMetrics } from "@/components/feature/baches/initiative-metrics"
 import {
   Empty,
   EmptyContent,
@@ -40,6 +41,7 @@ import { listCelulas } from "@/lib/db/repos/people"
 import { getTaskElapsedSummary, listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks, getArchivedTasks } from "@/lib/services/tasks"
 import { getTaskGoalView, getTaskGoals, getTaskSheetView, isShippingTask, scopedSheetRangeDates } from "@/lib/services/task-sheets"
+import { getBachesInitiativeMetrics, initiativeMetricsTaskId } from "@/lib/services/baches-metrics"
 import { getDataVersion } from "@/lib/db/repos/tasks"
 import { resolveDateRange } from "@/lib/domain/date"
 import { buildSeguimientoCelulaHref, dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
@@ -772,6 +774,25 @@ export default async function SeguimientoPage({ searchParams }: Props) {
   const selectedKey = active?.key ?? null
   const activeFallbackFilter = active ? filterValueOf(active) : ""
 
+  // Promedios por iniciativa del ACTIVO (R5/C3): SOLO su taskId
+  // (`supabase:<schema>` para plataforma o la entrada de planilla mergeada, id
+  // de tarea para planilla pura), nunca el catálogo entero. Filas persistidas
+  // (084) leídas por el service — 0 agregación al vuelo (R8) — y se le pasa el
+  // roster ya cargado (`globalMembers`) para no repetir la query.
+  const activeMetricsTaskId = active
+    ? initiativeMetricsTaskId({
+        schemaId: active.schemaId,
+        taskId: active.kind === "sheets" ? active.task.id : null,
+      })
+    : ""
+  const initiativeMetrics =
+    active && activeMetricsTaskId
+      ? await getBachesInitiativeMetrics(
+          [{ taskId: activeMetricsTaskId, taskTitle: active.name }],
+          globalMembers,
+        )
+      : []
+
   // Shipping (título "Shipping"): vista unificada sin células — se ignora
   // ?celula= (sin redirigir, solo no se aplica) y no se renderizan
   // DependentCelulasSection/CelulaTabs/filtro de célula.
@@ -944,6 +965,21 @@ export default async function SeguimientoPage({ searchParams }: Props) {
             shippingMode={isShipping}
           />
         </Suspense>
+      ) : null}
+
+      {/* Promedios por iniciativa del activo (R5, C3): se monta a NIVEL de
+          página — no dentro del reporte — porque el reporte Supabase se omite
+          para la planilla con sheet (`hideSupabaseReport`) y también sin
+          movimiento, y la sección debe verse igual (con "sin datos" cuando no
+          hay filas persistidas). Mismo componente COMPARTIDO para supervisor y
+          PM ⇒ paridad por construcción. */}
+      {!showEmpty && active ? (
+        <BachesInitiativeMetrics
+          groups={initiativeMetrics}
+          desde={desde}
+          hasta={hasta}
+          showEmpty
+        />
       ) : null}
 
       {/* BOTTOM: creación al final — 2 cards colapsables en 2 columnas,

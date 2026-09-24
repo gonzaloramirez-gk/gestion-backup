@@ -6,6 +6,10 @@
  * persistidas que el server pasa como prop (0 agregación al vuelo, M1.3).
  * El drill-down por usuario reusa `BachePersonDialog` (mismo patrón que la
  * justificación de baches) con el ancla resuelta por el server.
+ *
+ * `showEmpty` (opt-in, default false) hace visible un estado "sin datos" cuando
+ * no hay métricas persistidas (R5/C3 de seguimiento-baches-consistency, D5):
+ * /seguimiento lo activa; /members/baches conserva el ocultamiento previo.
  */
 import { useState } from "react"
 
@@ -37,13 +41,21 @@ export function BachesInitiativeMetrics({
   groups,
   desde,
   hasta,
+  showEmpty = false,
 }: {
   groups: BacheInitiativeMetricGroup[]
   desde: string
   hasta: string
+  /**
+   * Opt-in (R5/C3, D5): sin métricas persistidas, mostrar un estado "sin datos"
+   * visible en vez de ocultar la sección. Default false → /members/baches y
+   * /pm/seguimiento/baches quedan idénticos (ocultan la sección vacía).
+   */
+  showEmpty?: boolean
 }) {
   const [drill, setDrill] = useState<Drill | null>(null)
-  if (groups.length === 0) return null
+  // Reglas de Hooks: el early return va DESPUÉS de useState (siempre se llama).
+  if (groups.length === 0 && !showEmpty) return null
 
   return (
     <section aria-label="Promedios por iniciativa" className="space-y-4">
@@ -53,6 +65,14 @@ export function BachesInitiativeMetrics({
           Histórico completo · tareas realizadas y tiempos promedio
         </p>
       </div>
+
+      {groups.length === 0 ? (
+        <AppleCard>
+          <p className="py-6 text-center text-sm text-muted-foreground">
+            Sin datos todavía — los promedios aparecen con la primera sincronización.
+          </p>
+        </AppleCard>
+      ) : null}
 
       {groups.map((group) => (
         <AppleCard key={group.taskId}>

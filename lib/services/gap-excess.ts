@@ -27,6 +27,9 @@ import {
   type ExcessPiece,
 } from "@/lib/domain/baches"
 import { msToArtDaySeconds, parseSheetTimestampMs } from "@/lib/domain/seguimiento"
+import { platformDayExcessGapRanges } from "@/lib/domain/delivery-daily"
+import { dedupeDeliveries, isIdleSpan, toInterval, type TaskInterval } from "@/lib/domain/seguimiento"
+import { isISODate } from "@/lib/domain/date"
 import {
   buildBusyIndex,
   buildExcessRangesByMemberDate,
@@ -36,6 +39,8 @@ import {
   type BusyInterval,
 } from "@/lib/services/task-sheets"
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
+import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives"
+import { preloadRpcMatches } from "@/lib/db/repos/rpc-links"
 import type { TaskGapDetail, TaskSheetRow } from "@/lib/domain"
 
 /**
@@ -140,6 +145,84 @@ export async function loadSheetExcessBucketsForMemberDate(
       },
     })
       .get(memberId)
+      ?.get(date) ?? []
+  return buckets.length > 0 ? buckets : emptyExcessBuckets()
+}
+
+/**
+ * Cobertura cross-iniciativa de PLATAFORMA de UN (persona, fecha): ventanas
+ * (segundos del día ART) del trabajo NO-idle de la persona en OTROS schemas —
+ * mismo criterio que el overview (`buildSupabaseBaches.coverage`): un idle-span
+ * es inactividad probada y NO cubre.
+ */
+async function loadSupabaseCoverageForPersonDate(
+  personId: string,
+  excludeSchemaId: string,
+  date: string,
+): Promise<Array<{ startSec: number; endSec: number }>> {
+  const all = await listDeliveriesByRange(date, date)
+  const others = all.filter((delivery) => delivery.schema_id !== excludeSchemaId)
+  if (others.length === 0) return []
+  const matches = await preloadRpcMatches(
+    others.map((delivery) => ({ rpcUsername: delivery.rpc_username, rpcFullName: delivery.rpc_full_name })),
+  )
+  const own = others.filter(
+    (delivery) => matches.get(delivery.rpc_username.trim().toLowerCase())?.personId === personId,
+  )
+  if (own.length === 0) return []
+  const intervals = own
+    .map((delivery) => toInterval(delivery.submitted_at, delivery.duration_seconds))
+    .filter((interval): interval is TaskInterval => interval !== null)
+  const out: Array<{ startSec: number; endSec: number }> = []
+  for (const interval of intervals) {
+    if (isIdleSpan(interval, intervals)) continue
+    const startSec = msToArtDaySeconds(interval.startMs)
+    const endSec = msToArtDaySeconds(interval.endMs)
+    if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue
+    out.push({ startSec, endSec })
+  }
+  return out
+}
+
+/**
+ * Buckets de exceso de UN (persona, iniciativa, fecha) de PLATAFORMA — MISMA
+ * extracción (`platformDayExcessGapRanges`, el canónico compartido), misma
+ * cobertura cross-iniciativa y mismo acumulador que el overview (fuente única).
+ * Devuelve SIEMPRE ambos períodos (0 cuando no hay exceso), ya capeados a 1 h
+ * (R2). Lo consume el guard de creación de la justificación de exceso
+ * `supabase:*` para conocer el tope real del período (O2: `min(pedido, bucket)`).
+ */
+export async function loadSupabaseExcessBucketsForPersonDate(
+  schemaId: string,
+  personId: string,
+  date: string,
+  maxToleranceSeconds: number,
+): Promise<ExcessBucket[]> {
+  const cleanPersonId = personId.trim()
+  if (!cleanPersonId || !schemaId.trim() || !isISODate(date)) return emptyExcessBuckets()
+  const deliveries = await listDeliveriesByRangeAndSchema(date, date, schemaId)
+  if (deliveries.length === 0) return emptyExcessBuckets()
+  const matches = await preloadRpcMatches(
+    deliveries.map((delivery) => ({ rpcUsername: delivery.rpc_username, rpcFullName: delivery.rpc_full_name })),
+  )
+  const own = deliveries.filter(
+    (delivery) => matches.get(delivery.rpc_username.trim().toLowerCase())?.personId === cleanPersonId,
+  )
+  if (own.length === 0) return emptyExcessBuckets()
+  const intervals: TaskInterval[] = []
+  for (const winner of dedupeDeliveries(own)) {
+    const interval = toInterval(winner.submitted_at, winner.duration_seconds)
+    if (interval) intervals.push(interval)
+  }
+  const coverWindows = await loadSupabaseCoverageForPersonDate(cleanPersonId, schemaId, date)
+  const buckets =
+    accumulateExcessBucketsByMemberDate(
+      new Map([[cleanPersonId, new Map([[date, platformDayExcessGapRanges(intervals)]])]]),
+      maxToleranceSeconds,
+      (_personKey, _date, fromSec, toSec) =>
+        coverWindows.length > 0 && isCoveredByWindows(fromSec, toSec, coverWindows),
+    )
+      .get(cleanPersonId)
       ?.get(date) ?? []
   return buckets.length > 0 ? buckets : emptyExcessBuckets()
 }

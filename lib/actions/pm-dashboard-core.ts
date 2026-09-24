@@ -6,8 +6,9 @@
  * en `lib/actions/pm-dashboard.ts` solo delega acá.
  */
 import { queryOne } from "@/lib/db/query"
-import { BACHE_MIN_SECONDS, bacheMinutes, clampedExcessJustificationSeconds, parseBacheDaySeconds, type ExcessBucket, type ExcessPeriod, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, SUPABASE_MAX_GAP_TOLERANCE_SECONDS, accumulateExcessBucketsByMemberDate, bacheMinutes, clampedExcessJustificationSeconds, parseBacheDaySeconds, type ExcessBucket, type ExcessPeriod, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches"
 import { eachDateInRange, isISODate, toArgTime } from "@/lib/domain/date"
+import { platformDayExcessGapRanges } from "@/lib/domain/delivery-daily"
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
 import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives"
@@ -18,6 +19,7 @@ import {
   gapExcessJustificationKey,
   gapJustificationKey,
   listActiveExcessForTaskMember,
+  listActiveExcessForTaskPerson,
   listActiveForTaskMember,
   listActiveForTaskPerson,
   listVoidedForTaskMember,
@@ -292,6 +294,9 @@ async function getSupabaseBacheWindows(
   // el permitido flexible cape a la ventana y una permutación cruzaría los
   // segundos entre ventanas).
   const built: Array<{ window: JustifiedBacheWindow; seconds: number }> = []
+  // Huecos del modelo de EXCESO por día (rework-baches F6.5, R9.1): los mismos
+  // intervalos/busy que el bache, extraídos con el canónico compartido.
+  const excessGapsByDay = new Map<string, ReturnType<typeof platformDayExcessGapRanges>>()
   // Reuniones de la persona en el rango en UNA query (exclusión total
   // 2026-09-16): el bache con reunión no cuenta en el diálogo Supabase
   // (espejo del overview; lunch primero en el splitter, meeting después).
@@ -329,6 +334,7 @@ async function getSupabaseBacheWindows(
       thresholdSeconds: BACHE_MIN_SECONDS,
       ...(busy.length > 0 ? { busy } : null),
     })
+    excessGapsByDay.set(artDay, platformDayExcessGapRanges(intervals, busy))
     for (const gap of net.counted) {
       built.push({
         window: {
@@ -383,8 +389,8 @@ async function getSupabaseBacheWindows(
   // entero, sin prorrateo; el borde no cubre) y mismos idle-spans excluidos
   // (inactividad probada no cubre). Las caídas nunca entran.
   const coverByDay = new Map<string, Array<{ startSec: number; endSec: number; name: string }>>()
-  if (built.length > 0) {
-    const days = new Set(built.map((b) => b.window.date))
+  if (built.length > 0 || excessGapsByDay.size > 0) {
+    const days = new Set([...built.map((b) => b.window.date), ...excessGapsByDay.keys()])
     const rangeDeliveries = await listDeliveriesByRange(desde, hasta)
     const others = rangeDeliveries.filter((d) => d.schema_id !== schemaId && days.has(d.art_date))
     if (others.length > 0) {
@@ -474,6 +480,27 @@ async function getSupabaseBacheWindows(
     totalSeconds += item.seconds
   }
 
+  // Exceso de plataforma (rework-baches F6.5, R9.1): buckets por (fecha,
+  // período) con el gate por hueco (R4.3) y la cobertura cross-schema
+  // (`coverByDay` = trabajo de la persona en OTROS schemas ese día: un hueco
+  // cubierto es un cambio, no tiempo muerto). Mismo acumulador que planilla.
+  const excessByDate =
+    accumulateExcessBucketsByMemberDate(
+      new Map([[cleanPersonId, excessGapsByDay]]),
+      SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+      (_personKey, date, fromSec, toSec) => {
+        const dayCover = coverByDay.get(date) ?? []
+        return dayCover.length > 0 && isCoveredByWindows(fromSec, toSec, dayCover)
+      },
+    ).get(cleanPersonId) ?? new Map<string, ExcessBucket[]>()
+  const hasExcess = excessByDate.size > 0
+  // Permiso del viewer resuelto UNA vez: ventanas y exceso comparten el gate
+  // del supervisor dueño de la persona.
+  const ownsCell =
+    viewer?.role === "supervisor" && (windows.length > 0 || hasExcess)
+      ? await isSupervisorOwnerOfPerson(viewer.userId, cleanPersonId)
+      : false
+
   if (windows.length > 0) {
     const [active, voided] = await Promise.all([
       listActiveForTaskPerson(taskId, cleanPersonId, desde, hasta),
@@ -514,8 +541,6 @@ async function getSupabaseBacheWindows(
       if (list) list.push(entry)
       else voidedByKey.set(key, [entry])
     }
-    const ownsCell =
-      viewer?.role === "supervisor" ? await isSupervisorOwnerOfPerson(viewer.userId, cleanPersonId) : false
     for (const window of windows) {
       const matches =
         byKey.get(gapJustificationKey(taskId, "", window.date, window.from, window.to, cleanPersonId)) ?? []
@@ -565,13 +590,54 @@ async function getSupabaseBacheWindows(
     }
   }
 
+  // Exceso por período → shape del diálogo (mismo shape que planilla): fecha
+  // DESC y, dentro del día, mañana → tarde. El justificado es la suma apilada
+  // de las filas activas `anchor_kind='excess'` (083) capeada al bucket con el
+  // clamp O2; bache y exceso justifican INDEPENDIENTES (R7.4).
+  const excessJustifications = hasExcess
+    ? await listActiveExcessForTaskPerson(taskId, cleanPersonId, desde, hasta)
+    : []
+  const stackedExcessByAnchor = new Map<string, number>()
+  for (const justification of excessJustifications) {
+    const key = gapExcessJustificationKey(
+      justification.taskId,
+      justification.memberId,
+      justification.excessDate ?? justification.gapDate,
+      justification.excessPeriod ?? "morning",
+      justification.personId,
+    )
+    stackedExcessByAnchor.set(key, (stackedExcessByAnchor.get(key) ?? 0) + Number(justification.minutes))
+  }
+  const excess: BacheExcessWindow[] = [...excessByDate.entries()]
+    .sort(([a], [b]) => b.localeCompare(a))
+    .flatMap(([date, buckets]) =>
+      buckets
+        .filter((bucket) => bucket.excessSeconds > 0)
+        .map((bucket) => {
+          const bucketMinutes = bacheMinutes(bucket.excessSeconds)
+          const stacked =
+            stackedExcessByAnchor.get(
+              gapExcessJustificationKey(taskId, "", date, bucket.period, cleanPersonId),
+            ) ?? 0
+          const justifiedMinutes = bacheMinutes(clampedExcessJustificationSeconds(stacked, bucket.excessSeconds))
+          const pendingMinutes = Math.max(0, bucketMinutes - justifiedMinutes)
+          return {
+            date,
+            period: bucket.period,
+            seconds: bucket.excessSeconds,
+            justifiedMinutes,
+            pendingMinutes,
+            canJustify: ownsCell && pendingMinutes > 0,
+          }
+        }),
+    )
+
   return {
     ok: true,
     data: {
       windows,
       switches,
-      // Fase 5/6 completa el exceso de plataforma (R9.1: paridad de fuentes).
-      excess: [],
+      excess,
       totalMinutes: bacheMinutes(totalSeconds),
       thresholdMinutes: bacheMinutes(BACHE_MIN_SECONDS),
     },

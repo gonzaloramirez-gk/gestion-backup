@@ -8,7 +8,8 @@
  *   `buildSingleModalGaps` gana `preloadedSwitches` con **default legacy**: sin
  *   el quinto argumento el comportamiento es exactamente el de siempre.
  * - R4/C2: el exceso por período se pinta con el componente COMPARTIDO
- *   `ExcessByPeriod` alimentado por `result.data.excess` (render-only).
+ *   `ExcessJustifyList` alimentado por `result.data.excess` (WU3.5: además de
+ *   mostrarlo, el supervisor lo justifica/anula con el MISMO flujo 083/D7).
  * - R8: 0 queries nuevas — el exceso y los switches salen del MISMO fetch que
  *   ya traía los justificados (aserción de fuente sobre `member-dialog.tsx`).
  *
@@ -177,10 +178,11 @@ describe("0 queries nuevas (R8) — aserción de fuente del diálogo", () => {
   it("monta el componente compartido y consume result.data.excess/switches", () => {
     assert.match(
       DIALOG_SOURCE,
-      /import \{ ExcessByPeriod \} from "@\/components\/feature\/baches\/excess-by-period"/,
-      "debe importar el componente compartido de exceso",
+      /import \{ ExcessJustifyList \} from "@\/components\/feature\/baches\/excess-by-period"/,
+      "debe importar el bloque compartido de exceso",
     )
-    assert.match(DIALOG_SOURCE, /<ExcessByPeriod excess=\{excessBuckets\} \/>/)
+    assert.match(DIALOG_SOURCE, /<ExcessJustifyList/)
+    assert.match(DIALOG_SOURCE, /excess=\{excessBuckets\}/)
     assert.match(DIALOG_SOURCE, /result\.data\.excess/)
     assert.match(DIALOG_SOURCE, /result\.data\.switches/)
   })

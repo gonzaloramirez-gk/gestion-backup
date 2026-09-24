@@ -57,7 +57,7 @@ import { Slider, minutesSliderProps } from "@/components/ui/slider"
 import { Textarea } from "@/components/ui/textarea"
 import { formatArgTime } from "./format"
 import { MemberTimeline } from "./member-timeline"
-import { ExcessByPeriod } from "@/components/feature/baches/excess-by-period"
+import { ExcessJustifyList } from "@/components/feature/baches/excess-by-period"
 
 export type MemberDrilldownProps = {
   open: boolean
@@ -547,6 +547,14 @@ export function MemberDayDialog({
     })
   }, [open, cleanPersonId, justifyTaskId, artDate])
 
+  // Igual que el justificar de baches inline: refresca los datos del diálogo
+  // (MISMO fetch, 0 queries nuevas) y luego la página para que los KPIs/tabla
+  // reflejen el exceso justificado/anulado.
+  const refreshAfterExcess = useCallback(async () => {
+    await refreshJustified()
+    router.refresh()
+  }, [refreshJustified, router])
+
   useEffect(() => {
     if (!open || loadedKey === requestKey) return
     let cancelled = false
@@ -1022,11 +1030,21 @@ export function MemberDayDialog({
                     )
                   })}
                 </ul>
-                {/* Exceso del día por período (R4/C2): componente COMPARTIDO
-                    con /members/baches — una sola implementación de render.
+                {/* Exceso del día por período (R4/C2/D7): bloque interactivo
+                    COMPARTIDO con el diálogo del PM — una sola implementación
+                    de render Y del flujo. El supervisor justifica (motivo+link+
+                    slider) y anula acá mismo reusando `anchorKind='excess'`
+                    (083 + clamp O2); el PM queda read-only (gate server-side).
                     Los datos son los YA fetcheados por getBacheWindowsAction
-                    (`result.data.excess`), sin query nueva (R8). */}
-                <ExcessByPeriod excess={excessBuckets} />
+                    (`result.data.excess`), sin query nueva (R8); onChanged
+                    refresca ese MISMO fetch. */}
+                <ExcessJustifyList
+                  excess={excessBuckets}
+                  anchor={{ taskId: justifyTaskId, memberId: "", personId: cleanPersonId }}
+                  onChanged={refreshAfterExcess}
+                  readOnly={readOnly}
+                  showDate={false}
+                />
                 {singleModal.switches.length > 0 ? (
                   <div
                     title="No cuenta como bache: la persona trabajó en otra iniciativa en ese rango"

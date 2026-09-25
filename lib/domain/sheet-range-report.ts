@@ -151,9 +151,19 @@ export function buildSheetRangeReport(src: SheetReportSource): SupervisorRangeRe
       const windows = src.windowsByMemberDate.get(member.memberId)?.get(date) ?? []
       const timeline =
         windows.length > 0
-          ? buildUnifiedDayTimeline({
-              sheetTasks: [{ taskId: src.taskId, taskTitle: src.taskTitle, windows }],
-            })
+          ? buildUnifiedDayTimeline(
+              {
+                sheetTasks: [{ taskId: src.taskId, taskTitle: src.taskTitle, windows }],
+              },
+              // Paridad plataforma (fix R5): las ventanas justificadas del día
+              // viajan a la timeline unificada para que el bache se pinte AZUL
+              // y el header lo netee (antes el sheet-agregado perdía ambos: la
+              // justificación existía en `stats` pero no en los gaps).
+              {
+                date,
+                justifiedKeys: new Set(src.windowJustified.keys()),
+              },
+            )
           : null
 
       // Canonical totals (same layer as platform `buildDailyReport`): gross

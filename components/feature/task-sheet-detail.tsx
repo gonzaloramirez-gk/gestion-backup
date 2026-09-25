@@ -42,6 +42,10 @@ import {
   justifiedGapViewKey,
 } from "@/lib/domain/gap-justification-keys"
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
+import {
+  collectOutsidePeriodGaps,
+  groupSheetGapsByExcessBucket,
+} from "@/components/feature/baches/excess-by-period"
 import type { SheetResult, Task, TaskGapDetail, TaskSheetMember, TaskDayStat, TaskWindow } from "@/lib/domain"
 import { calcIntensity, countPendingGapDetails } from "@/lib/domain/sheet"
 import { formatBacheMinutes, libresBreakdownParts, pendingTaskDayLibres, type SheetPauseTotals } from "@/lib/domain/baches"
@@ -874,6 +878,43 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
       coverageEnd: covEnd,
     }
   }, [expandedMemberId, memberDays, elapsed, gaps, gapDetails, pauseTotals, onDemandNetByMember])
+
+  // -- Cierre del diálogo de planilla (fix R5) --------------------------------
+  // El modal de justificación de planilla recibía SOLO los buckets del server:
+  // el término "fuera de período" que el header cuenta (y sus cortitos) no
+  // llegaba a ningún lado. Con los gaps YA cargados del miembro/día
+  // (`gapDetails`, 0 queries) se arma el mismo audit que el diálogo de miembro
+  // y se calcula el cierre con la MISMA fórmula del header
+  // (`pendingTaskDayLibres`), así el total del modal == header por construcción.
+  const sheetDialog = (() => {
+    if (!justifyTarget) return null
+    const { memberId, date } = justifyTarget
+    const dayGaps = gapDetails.get(memberId)?.get(date) ?? []
+    const audit = groupSheetGapsByExcessBucket(dayGaps, date, task.maxGapToleranceSeconds)
+    const outside = collectOutsidePeriodGaps(audit)
+    const counted = countedFor(memberId, date)
+    const memberJustified = memberId === expandedMemberId ? justifiedMinutes : EMPTY_JUSTIFIED_MINUTES
+    const justifiedBacheSeconds = counted
+      ? dayGaps.reduce((sum, gap) => {
+          const minutes = memberJustified.get(justifiedGapViewKey(date, gap.from, gap.to)) ?? 0
+          return minutes > 0 ? sum + Math.min(gap.seconds, Math.round(minutes * 60)) : sum
+        }, 0)
+      : 0
+    const pending = counted
+      ? pendingTaskDayLibres(counted, justifiedBacheSeconds, justifiedExcessFor(memberId, date))
+      : null
+    return {
+      audit,
+      outside,
+      reconcile: pending
+        ? {
+            bacheSeconds: pending.pendingBacheSeconds,
+            excessSeconds: pending.pendingExcessSeconds,
+            offPeriodSeconds: Math.max(0, counted?.offPeriodSeconds ?? 0),
+          }
+        : undefined,
+    }
+  })()
 
   // -- Goal form (shared component; task is fixed to this task) ---------------
   return (
@@ -1911,6 +1952,9 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
       memberId={justifyTarget?.memberId ?? ""}
       desde={justifyTarget?.date ?? ""}
       hasta={justifyTarget?.date ?? ""}
+      auditByBucket={sheetDialog?.audit}
+      outsidePeriod={sheetDialog?.outside}
+      reconcile={sheetDialog?.reconcile}
     />
     </>
   )

@@ -50,7 +50,7 @@ import { DeviationBadges } from "./deviation-badges"
 import { classifyDeviation } from "@/lib/domain/initiative-day-deviation"
 import { computeInitiativeDayHeader, formatAvgTasksPerUser, type InitiativeDayHeader as InitiativeDayHeaderData } from "@/lib/domain/initiative-day-header"
 import { MemberDayDialog } from "./member-dialog"
-import { MemberTimeline } from "./member-timeline"
+import { MemberTimeline, timelinePauseReconcile } from "./member-timeline"
 import { groupTimelineGapsByExcessBucket } from "@/components/feature/baches/excess-by-period"
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
 import { PersonAvatar } from "@/components/feature/person-avatar"
@@ -513,6 +513,25 @@ export function SeguimientoReport({
     if (!timeline) return new Map()
     return groupTimelineGapsByExcessBucket(timeline.gaps, fecha, pauseToleranceSeconds)
   }, [sheetDrillKey, report.timelines, fecha, pauseToleranceSeconds])
+
+  // Footer de cierre del diálogo de planilla (fix R5): los tres términos
+  // PENDIENTES del header, con la MISMA matemática que `MemberTimeline`
+  // (`timelinePauseReconcile`) y la MISMA timeline — el total del modal no
+  // puede divergir del header. Fuente: `report.timelines` + stats ya cargados.
+  const sheetDialogReconcile = useMemo(() => {
+    const timeline = sheetDrillKey ? report.timelines[sheetDrillKey] : null
+    if (!timeline || !sheetDrillMember) return undefined
+    const r = timelinePauseReconcile(
+      timeline,
+      pauseToleranceSeconds,
+      Math.max(0, sheetDrillMember.stats.justifiedExcessSeconds ?? 0),
+    )
+    return {
+      bacheSeconds: r.pendingBacheSeconds,
+      excessSeconds: r.pendingExcessSeconds,
+      offPeriodSeconds: r.offPeriodSeconds,
+    }
+  }, [sheetDrillKey, report.timelines, sheetDrillMember, pauseToleranceSeconds])
 
   const isOwn = celula !== null && celula === ownCelula
 
@@ -1024,6 +1043,7 @@ export function SeguimientoReport({
           desde={sheetAnchor?.desde ?? ""}
           hasta={sheetAnchor?.hasta ?? ""}
           auditByBucket={sheetAuditByBucket}
+          reconcile={sheetDialogReconcile}
         />
       ) : null}
     </div>

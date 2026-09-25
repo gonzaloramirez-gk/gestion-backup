@@ -160,6 +160,40 @@ export function isExcessOutsidePeriodKey(key: string): boolean {
 }
 
 /**
+ * Filas "fuera de período" de un mapa de audit, ordenadas y ya listas para el
+ * render (fuente ÚNICA para la sección dedicada). Exportado para que callers
+ * que arman el audit a mano puedan reusar la MISMA extracción que el componente.
+ */
+export function collectOutsidePeriodGaps(
+  auditByBucket: ReadonlyMap<string, readonly ExcessBucketAuditGap[]> | undefined | null,
+): ExcessBucketAuditGap[] {
+  if (!auditByBucket) return [];
+  const out: ExcessBucketAuditGap[] = [];
+  for (const [mapKey, list] of auditByBucket) {
+    if (isExcessOutsidePeriodKey(mapKey)) out.push(...list);
+  }
+  out.sort((a, b) => (a.fromIso < b.fromIso ? -1 : a.fromIso > b.fromIso ? 1 : 0));
+  return out;
+}
+
+/**
+ * Términos PENDIENTES del header para el footer de cierre del modal. Los
+ * provee el MISMO cálculo que alimenta el header (`timelinePauseReconcile` en
+ * `member-timeline.tsx` o `pendingTaskDayLibres` en planilla): el footer los
+ * re-suma y muestra el total, así `header.libres == Σ(secciones del modal)`
+ * queda garantizado por construcción (invariante cubierta por tests).
+ */
+export type ExcessJustifyReconcile = {
+  /** Baches ≥10 min PENDIENTES (total − justificados). */
+  bacheSeconds: number;
+  /** Exceso neto PENDIENTE (Σ pieza − tol. − justificado). */
+  excessSeconds: number;
+  /** Fuera de período (neto, no justificable) — íntegro. */
+  offPeriodSeconds: number;
+};
+
+
+/**
  * Valor inicial del slider de exceso: el resto pendiente del bucket (≥ 1),
  * espejo de `defaultJustifyMinutes` para las ventanas.
  */
@@ -276,6 +310,64 @@ export function groupTimelineGapsByExcessBucket(
 }
 
 /**
+ * "YYYY-MM-DD HH:MM[:SS]" (wall-clock ART de planilla) → ISO UTC real de ese
+ * instante. Sin esto, `new Date(stamp)` de un stamp de planilla se
+ * interpretaría en la zona del runtime y el período del exceso saldría
+ * corrido. Fallback null (stamp ilegible): el caller lo descarta.
+ */
+export function sheetStampToArtIso(stamp: string): string | null {
+  const m = stamp.trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!m) return null;
+  const ms = Date.UTC(
+    Number(m[1]),
+    Number(m[2]) - 1,
+    Number(m[3]),
+    Number(m[4]) + 3, // ART = UTC−3 fijo (sin DST)
+    Number(m[5]),
+    m[6] !== undefined ? Number(m[6]) : 0,
+  );
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+/**
+ * Agrupa los gaps YA cargados de la planilla (`TaskGapDetail`: stamp ART sin
+ * zona + `coveredBy`) por bucket + fuera de período. Misma clasificación que
+ * `groupTimelineGapsByExcessBucket` (una sola implementación del recorte): el
+ * diálogo de planilla puede así rendir el desplegable Y la sección "fuera de
+ * período" sin timeline completa ni queries nuevas. Ausente un stamp legible
+ * por gap → el gap se descarta (no rompe el resto).
+ */
+export function groupSheetGapsByExcessBucket(
+  details: ReadonlyArray<{
+    from: string;
+    to: string;
+    seconds: number;
+    coveredBy?: readonly string[] | null;
+  }>,
+  artDate: string,
+  toleranceSeconds: number,
+): Map<string, ExcessBucketAuditGap[]> {
+  const input: Array<{
+    fromIso: string;
+    toIso: string;
+    seconds: number;
+    coveredByInitiative?: readonly string[] | null;
+  }> = [];
+  for (const detail of details) {
+    const fromIso = sheetStampToArtIso(detail.from);
+    const toIso = sheetStampToArtIso(detail.to);
+    if (!fromIso || !toIso) continue;
+    input.push({
+      fromIso,
+      toIso,
+      seconds: detail.seconds,
+      coveredByInitiative: detail.coveredBy ?? null,
+    });
+  }
+  return groupTimelineGapsByExcessBucket(input, artDate, toleranceSeconds);
+}
+
+/**
  * Bloque interactivo del exceso por período, COMPARTIDO por el diálogo del PM
  * (`detail-dialogs.tsx`) y el de miembro (`member-dialog.tsx`) — una sola
  * implementación de la UI y del flujo (D7). Reusa el mismo camino que las
@@ -296,6 +388,8 @@ export function ExcessJustifyList({
   readOnly = false,
   showDate = true,
   auditByBucket,
+  outsidePeriod,
+  reconcile,
 }: {
   excess: readonly BacheExcessWindow[];
   anchor: ExcessJustifyAnchor;
@@ -308,9 +402,23 @@ export function ExcessJustifyList({
   /**
    * Cortitos por bucket para auditar (usuario/día/período), ya agrupados con
    * `groupTimelineGapsByExcessBucket` desde la timeline cargada (0 queries).
-   * Ausente = sin desplegable (p. ej. diálogo sin timeline).
+   * La sección "fuera de período" sale de este MISMO mapa (clave sufijo).
+   * Ausente = sin desplegable de bucket.
    */
   auditByBucket?: ReadonlyMap<string, readonly ExcessBucketAuditGap[]>;
+  /**
+   * Filas "fuera de período" first-class (fix R5): permite que un caller sin
+   * timeline pero con los gaps YA cargados (p. ej. planilla) las rinda sin
+   * construir un mapa completo. Se MERGEAN con las del `auditByBucket` (dedupe
+   * por `key`), así ningún camino puede perder el término del header.
+   */
+  outsidePeriod?: readonly ExcessBucketAuditGap[];
+  /**
+   * Footer de cierre: restates los términos PENDIENTES del header y muestra su
+   * suma ("Total …"). Garantiza que el modal no oculte minutos que el header
+   * cuenta (invariante header == Σ secciones). Sin él no se pinta el footer.
+   */
+  reconcile?: ExcessJustifyReconcile;
 }) {
   // Un solo form abierto por vez (misma semántica que el diálogo del PM).
   const [openKey, setOpenKey] = useState<string | null>(null);
@@ -318,26 +426,36 @@ export function ExcessJustifyList({
   // en el MISMO mapa bajo `excessOutsidePeriodKey` (los pone
   // `groupTimelineGapsByExcessBucket`, 0 queries nuevas) y se renderizan en
   // sección propia NO interactiva — cuentan en las libres del header pero no
-  // alimentan ningún bucket, así que no se justifican por acá.
+  // alimentan ningún bucket, así que no se justifican por acá. El prop
+  // `outsidePeriod` (fix R5) permite lo MISMO a callers sin timeline: se
+  // mergea por `key`.
   const outsidePeriodGaps: readonly ExcessBucketAuditGap[] = (() => {
-    if (!auditByBucket) return [];
-    const out: ExcessBucketAuditGap[] = [];
-    for (const [mapKey, list] of auditByBucket) {
-      if (isExcessOutsidePeriodKey(mapKey)) out.push(...list);
-    }
-    out.sort((a, b) => (a.fromIso < b.fromIso ? -1 : a.fromIso > b.fromIso ? 1 : 0));
-    return out;
+    const byKey = new Map<string, ExcessBucketAuditGap>();
+    for (const gap of collectOutsidePeriodGaps(auditByBucket)) byKey.set(gap.key, gap);
+    for (const gap of outsidePeriod ?? []) byKey.set(gap.key, gap);
+    return [...byKey.values()].sort((a, b) => (a.fromIso < b.fromIso ? -1 : a.fromIso > b.fromIso ? 1 : 0));
   })();
   // Total neto de la sección (regla exacta: Σ aportes, tolerancia nunca suma):
   // es el tercer término del header ("N fuera de período"), así el modal
   // rearma el pendiente sin cuentas a mano.
   const outsidePeriodSeconds = outsidePeriodGaps.reduce((sum, gap) => sum + Math.max(0, gap.excessSeconds), 0);
-  if (excess.length === 0 && outsidePeriodGaps.length === 0) return null;
+  // Footer de cierre (fix R5): la suma de los tres términos PENDIENTES del
+  // header. Se computa ACÁ desde los términos para que el total nunca discrepe
+  // de su propia descomposición; los términos vienen del MISMO cálculo del
+  // header, así `total == header.libres` por construcción.
+  const reconcileTotalSeconds = reconcile
+    ? Math.max(0, reconcile.bacheSeconds) +
+      Math.max(0, reconcile.excessSeconds) +
+      Math.max(0, reconcile.offPeriodSeconds)
+    : 0;
+  if (excess.length === 0 && outsidePeriodGaps.length === 0 && !reconcile) return null;
   return (
     <div className="space-y-1">
-      <p className="text-[11px] font-medium tracking-wide text-amber-600 uppercase dark:text-amber-400">
-        Exceso por período ({excess.length})
-      </p>
+      {excess.length > 0 ? (
+        <p className="text-[11px] font-medium tracking-wide text-amber-600 uppercase dark:text-amber-400">
+          Exceso por período ({excess.length})
+        </p>
+      ) : null}
       <ul className="divide-y divide-foreground/5">
         {excess.map((bucket) => {
           const key = excessBucketFormKey(bucket.date, bucket.period);
@@ -396,6 +514,19 @@ export function ExcessJustifyList({
             14:00–17:00.
           </p>
         </div>
+      ) : null}
+      {reconcile ? (
+        <p
+          title="Cierre de la cuenta: los tres términos PENDIENTES del header (baches ≥10′ + exceso por período + fuera de período). Suma exactamente las libres/pendientes del header."
+          className="mt-1.5 rounded-lg border border-foreground/10 bg-muted/30 px-3 py-2 text-xs tabular-nums text-muted-foreground"
+        >
+          Total{" "}
+          <span className="font-semibold text-foreground">{formatBacheMinutes(reconcileTotalSeconds)}</span>
+          {" · "}
+          {formatBacheMinutes(Math.max(0, reconcile.bacheSeconds))} baches +{" "}
+          {formatBacheMinutes(Math.max(0, reconcile.excessSeconds))} exceso +{" "}
+          {formatBacheMinutes(Math.max(0, reconcile.offPeriodSeconds))} fuera de período
+        </p>
       ) : null}
     </div>
   );

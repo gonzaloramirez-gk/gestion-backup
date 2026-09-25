@@ -27,6 +27,7 @@ import {
   defaultExcessJustifyMinutes,
   excessBucketFormKey,
   type ExcessBucketAuditGap,
+  type ExcessJustifyReconcile,
 } from "@/components/feature/baches/excess-by-period"
 import { getBacheWindowsAction, type BacheExcessWindow, type BacheSwitchWindow, type JustifiedBacheWindow } from "@/lib/actions/pm-dashboard"
 import {
@@ -165,9 +166,22 @@ export type BachePersonDialogProps = {
    * sigue con justificar/anular intactos). El `MemberDayDialog` lo arma de su
    * propia timeline; la vista agregada de planilla (/seguimiento) lo arma de
    * `report.timelines` — el resto de los consumidores que no tienen timeline
-   * a mano simplemente no lo pasan.
+   * a mano pasan `outsidePeriod` con sus gaps ya cargados.
    */
   auditByBucket?: ReadonlyMap<string, readonly ExcessBucketAuditGap[]>
+  /**
+   * Filas "fuera de período" first-class (fix R5): el término del header que
+   * NO alimenta ningún bucket. Permite que un caller con gaps ya cargados pero
+   * sin timeline completa (p. ej. planilla) igual rinda la sección — sin esto
+   * el modal ocultaba minutos que el header cuenta.
+   */
+  outsidePeriod?: readonly ExcessBucketAuditGap[]
+  /**
+   * Footer de cierre (fix R5): términos PENDIENTES del header (baches + exceso
+   * + fuera de período). El modal muestra su suma como "Total …", garantizando
+   * que no oculte minutos del header. Sin él no se pinta el footer.
+   */
+  reconcile?: ExcessJustifyReconcile
 }
 
 /**
@@ -237,6 +251,8 @@ export function BachePersonDialog({
   hasta,
   initialFormKey = null,
   auditByBucket,
+  outsidePeriod,
+  reconcile,
 }: BachePersonDialogProps) {
   const [windows, setWindows] = useState<JustifiedBacheWindow[] | null>(null)
   // Huecos cubiertos por otra iniciativa (cambios de iniciativa): no son
@@ -754,6 +770,8 @@ export function BachePersonDialog({
               anchor={{ taskId, memberId, personId: personId ?? null }}
               onChanged={refresh}
               auditByBucket={auditByBucket}
+              outsidePeriod={outsidePeriod}
+              reconcile={reconcile}
             />
 
             {/* Sección MUDA de cambios de iniciativa: huecos cubiertos por

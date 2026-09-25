@@ -37,7 +37,7 @@ import { ClockIcon, TrendingUpIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import type { DayTimeline, DayTimelineGap, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
 import { gapCrossSourceLabel, gapRotationLabel, getDayTimelineSeverity, msToArtDaySeconds } from "@/lib/domain/seguimiento"
-import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, classifyPieceSeconds, countCountedPauses, excessPeriodOfSecondsOfDay, libresBreakdownParts, pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes } from "@/lib/domain/baches"
+import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, classifyPieceSeconds, countCountedPauses, excessPeriodOfSecondsOfDay, libresBreakdownParts, pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes, type SheetPauseTotals } from "@/lib/domain/baches"
 import { formatArgTime, formatDuration, truncateLabel } from "./format"
 
 /** Mismo umbral que task-sheet-detail: trabajos a < 2 min se dibujan juntos. */
@@ -184,6 +184,85 @@ export function timelineGapSplit(timeline: DayTimeline): {
     justifiedCount,
     coveredSeconds,
     coveredCount,
+  }
+}
+
+/**
+ * Reconciliación canónica de las "libres" del header (modelo de pausas
+ * 2026-09-24, punto 5): a partir de la MISMA timeline que pinta el header,
+ * devuelve el conteo, el split de justificados y los tres términos PENDIENTES
+ * cuya suma ES el número del header cuando hay justificados:
+ *
+ *   header.pendientes === bachesPendientes + excesoPendiente + fueraDePeríodo
+ *
+ * Fuente ÚNICA para el header (`MemberTimeline`) y para el footer de cierre
+ * del modal (`ExcessJustifyList.reconcile` vía `MemberDayDialog`/`seguimiento`):
+ * así el total del modal no puede divergir del header por construcción.
+ * `justifiedExcessSeconds` (anclaje 083, prop sin queries nuevas) se capea al
+ * término exceso neto; el fuera de período no es justificable y queda íntegro.
+ */
+export type TimelinePauseReconcile = {
+  counted: SheetPauseTotals
+  /** Ventanas ≥10 min justificadas (split del pintado azul). */
+  justifiedBacheSeconds: number
+  /** Exceso justificado por período, capeado al término exceso neto. */
+  justifiedExcessSeconds: number
+  /** Baches ≥10 min PENDIENTES (total − justificados), ≥ 0. */
+  pendingBacheSeconds: number
+  /** Exceso neto PENDIENTE (Σ pieza − tol. − justificado), ≥ 0. */
+  pendingExcessSeconds: number
+  /** Fuera de período (neto, no justificable) — íntegro. */
+  offPeriodSeconds: number
+  /** Total PENDIENTE del header: baches + exceso + fuera. */
+  pendingCountedSeconds: number
+  /** Total justificado (baches ventana + exceso período). */
+  justifiedTotalSeconds: number
+  hasJustified: boolean
+}
+
+export function timelinePauseReconcile(
+  timeline: DayTimeline,
+  toleranceSeconds: number,
+  justifiedExcessSeconds = 0,
+): TimelinePauseReconcile {
+  const visibleGaps = timeline.gaps.filter(
+    (gap) => gap.coveredBySwitch !== true && (gap.coveredByInitiative?.length ?? 0) === 0,
+  )
+  const counted = countCountedPauses(
+    visibleGaps.map((gap) => {
+      const startMs = new Date(gap.fromIso).getTime()
+      return {
+        seconds: gap.seconds,
+        // Explicit null = empieza fuera de ambos períodos (cuenta como libre,
+        // no alimenta bucket — sección "fuera de período" del modal);
+        // undefined (inicio ilegible) conserva el comportamiento histórico.
+        period: Number.isFinite(startMs) ? excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs)) : undefined,
+        ...(gap.parentNetSeconds !== undefined ? { parentNetSeconds: gap.parentNetSeconds } : null),
+      }
+    }),
+    toleranceSeconds,
+  )
+  const split = timelineGapSplit(timeline)
+  const justifiedBacheSeconds = split.justifiedSeconds
+  const justifiedExcessClamped = Math.max(
+    0,
+    Number.isFinite(justifiedExcessSeconds) ? justifiedExcessSeconds : 0,
+  )
+  const pendingBacheSeconds = Math.max(0, counted.bacheSeconds - justifiedBacheSeconds)
+  const pendingExcessSeconds = Math.max(0, counted.excessNetSeconds - justifiedExcessClamped)
+  const offPeriodSeconds = counted.offPeriodSeconds
+  const pendingCountedSeconds = pendingBacheSeconds + pendingExcessSeconds + offPeriodSeconds
+  const justifiedTotalSeconds = justifiedBacheSeconds + justifiedExcessClamped
+  return {
+    counted,
+    justifiedBacheSeconds,
+    justifiedExcessSeconds: justifiedExcessClamped,
+    pendingBacheSeconds,
+    pendingExcessSeconds,
+    offPeriodSeconds,
+    pendingCountedSeconds,
+    justifiedTotalSeconds,
+    hasJustified: split.justifiedCount > 0 || justifiedExcessClamped > 0,
   }
 }
 
@@ -487,52 +566,21 @@ export function MemberTimeline({
   }
 
   const { activePct } = timeline.totals
-  // Pausas contadas con el modelo NUEVO (regla exacta 2026-09-24): solo los
-  // gaps que aportan exceso (> tolerancia de la vista, < 10 min, en NETO
-  // `pieza − tolerancia`) + baches (>= 10 min, inter e intra). Los cubiertos
-  // por otra iniciativa no son pausas y los micros bajo tolerancia tampoco
-  // (se pintan en VERDE como trabajo —sin categoría visual propia—, pero el
-  // NÚMERO y las "libres" reflejan solo lo que cuenta — ver
-  // `countCountedPauses`). La tolerancia NUNCA suma a libres. Las "libres"
-  // se leen cortas en el header ("X libres · N pausas (…)") y su desglose
-  // (baches + exceso neto + fuera de período, ver `libresBreakdownParts`)
-  // vive en el tooltip del hover, no en el texto.
-  const visibleGaps = timeline.gaps.filter(
-    (gap) => gap.coveredBySwitch !== true && (gap.coveredByInitiative?.length ?? 0) === 0,
-  )
-  const counted = countCountedPauses(
-    visibleGaps.map((gap) => {
-      const startMs = new Date(gap.fromIso).getTime()
-      return {
-        seconds: gap.seconds,
-        // Explicit null = starts outside both excess periods (counts as free
-        // time, feeds no bucket — listed in the modal's fuera-de-período
-        // section); undefined (unparseable start, corrupt-data edge) keeps the
-        // historical in-period behavior so the `seconds` total never moves.
-        period: Number.isFinite(startMs) ? excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs)) : undefined,
-        // Gate R4.3: el tramo sub-10-min de un padre bache no aporta exceso
-        // (misma regla que los buckets del server).
-        ...(gap.parentNetSeconds !== undefined ? { parentNetSeconds: gap.parentNetSeconds } : null),
-      }
-    }),
-    toleranceSeconds,
-  )
+  // Pausas contadas con el modelo NUEVO (regla exacta 2026-09-24) — fuente
+  // ÚNICA compartida con el footer de cierre del modal (`timelinePauseReconcile`,
+  // ver arriba): solo los gaps que aportan exceso (> tolerancia de la vista,
+  // < 10 min, en NETO `pieza − tolerancia`) + baches (>= 10 min, inter e intra).
+  // Los cubiertos por otra iniciativa no son pausas y los micros bajo tolerancia
+  // tampoco (se pintan en VERDE como trabajo —sin categoría visual propia—,
+  // pero el NÚMERO y las "libres" reflejan solo lo que cuenta). La tolerancia
+  // NUNCA suma a libres.
+  const reconcile = timelinePauseReconcile(timeline, toleranceSeconds, justifiedExcessSeconds)
+  const counted = reconcile.counted
   const pauseCount = counted.count
   const split = timelineGapSplit(timeline)
-  // "Libres" NETO de justificados (regla exacta 2026-09-24, punto 5): restan
-  // los baches justificados (ventanas ≥ 10 min, siempre dentro de lo contado)
-  // Y el exceso justificado por período (anclaje 083, prop sin queries nuevas).
-  // El fuera de período no es justificable (sin bucket) y queda íntegro.
-  const justifiedBacheSeconds = split.justifiedSeconds
-  const justifiedExcessClamped = Math.max(
-    0,
-    Number.isFinite(justifiedExcessSeconds) ? justifiedExcessSeconds : 0,
-  )
-  const pendingBacheSeconds = Math.max(0, counted.bacheSeconds - justifiedBacheSeconds)
-  const pendingExcessSeconds = Math.max(0, counted.excessNetSeconds - justifiedExcessClamped)
-  const pendingCountedSeconds = pendingBacheSeconds + pendingExcessSeconds + counted.offPeriodSeconds
-  const justifiedTotalSeconds = justifiedBacheSeconds + justifiedExcessClamped
-  const hasJustified = split.justifiedCount > 0 || justifiedExcessClamped > 0
+  const pendingCountedSeconds = reconcile.pendingCountedSeconds
+  const justifiedTotalSeconds = reconcile.justifiedTotalSeconds
+  const hasJustified = reconcile.hasJustified
   // Desglose de "libres" en SEGUNDO NIVEL (2026-09-24, header legible): la
   // primera lectura es corta ("X libres · N pausas (…)"); el
   // desglose exacto (baches + exceso neto + fuera de período, NUNCA
@@ -544,9 +592,9 @@ export function MemberTimeline({
       ? `Desglose: ${libresParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
       : "Sin pausas contadas"
   const pendingParts = libresBreakdownParts({
-    bacheSeconds: pendingBacheSeconds,
-    excessNetSeconds: pendingExcessSeconds,
-    offPeriodSeconds: counted.offPeriodSeconds,
+    bacheSeconds: reconcile.pendingBacheSeconds,
+    excessNetSeconds: reconcile.pendingExcessSeconds,
+    offPeriodSeconds: reconcile.offPeriodSeconds,
   })
   const pendingTitle =
     pendingParts.length > 0

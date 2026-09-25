@@ -56,7 +56,7 @@ import { Label } from "@/components/ui/label"
 import { Slider, minutesSliderProps } from "@/components/ui/slider"
 import { Textarea } from "@/components/ui/textarea"
 import { formatArgTime } from "./format"
-import { MemberTimeline } from "./member-timeline"
+import { MemberTimeline, timelinePauseReconcile } from "./member-timeline"
 import { ExcessJustifyList, groupTimelineGapsByExcessBucket } from "@/components/feature/baches/excess-by-period"
 
 export type MemberDrilldownProps = {
@@ -677,6 +677,24 @@ export function MemberDayDialog({
     [timeline, artDate, toleranceSeconds],
   )
 
+  // Exceso justificado por período (anclaje 083) del día: mismo valor que el
+  // header resta vía `justifiedExcessSeconds`. Fuente: `excessBuckets` ya
+  // fetcheados (0 queries nuevas).
+  const justifiedExcessSeconds = excessBuckets.reduce(
+    (sum, bucket) => sum + Math.max(0, bucket.justifiedMinutes) * 60,
+    0,
+  )
+  // Footer de cierre del modal (fix R5): los TRES términos PENDIENTES que el
+  // header muestra, computados con la MISMA fuente y matemática que el header
+  // (`timelinePauseReconcile`), así `total == header.libres` por construcción.
+  const modalReconcile = timeline
+    ? timelinePauseReconcile(
+        timeline,
+        toleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+        justifiedExcessSeconds,
+      )
+    : null
+
   async function handleVoid(justificationId: string) {
     setVoidPending(justificationId)
     setFormError(null)
@@ -746,10 +764,7 @@ export function MemberDayDialog({
                 timeline={timeline}
                 artDate={artDate}
                 toleranceSeconds={toleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS}
-                justifiedExcessSeconds={excessBuckets.reduce(
-                  (sum, bucket) => sum + Math.max(0, bucket.justifiedMinutes) * 60,
-                  0,
-                )}
+                justifiedExcessSeconds={justifiedExcessSeconds}
               />
             ) : null}
             {deliveries === null || deliveries.length === 0 ? (
@@ -784,6 +799,15 @@ export function MemberDayDialog({
                   readOnly={readOnly}
                   showDate={false}
                   auditByBucket={excessAuditByBucket}
+                  reconcile={
+                    modalReconcile
+                      ? {
+                          bacheSeconds: modalReconcile.pendingBacheSeconds,
+                          excessSeconds: modalReconcile.pendingExcessSeconds,
+                          offPeriodSeconds: modalReconcile.offPeriodSeconds,
+                        }
+                      : undefined
+                  }
                 />
                 {singleModal.gaps.length > 0 ? (
                   <p

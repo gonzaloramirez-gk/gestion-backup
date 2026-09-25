@@ -177,21 +177,89 @@ export function collectOutsidePeriodGaps(
 }
 
 /**
- * Términos PENDIENTES del header para el footer de cierre del modal. Los
- * provee el MISMO cálculo que alimenta el header (`timelinePauseReconcile` en
- * `member-timeline.tsx` o `pendingTaskDayLibres` en planilla): el footer los
- * re-suma y muestra el total, así `header.libres == Σ(secciones del modal)`
- * queda garantizado por construcción (invariante cubierta por tests).
+ * Términos de cierre del footer del modal (bruto + justificado + pendiente).
+ *
+ * El footer NO puede mostrar solo el pendiente: el usuario lee "Total X" como
+ * el total de libres del día y ese número tiene que cerrar con el header
+ * EXACTAMENTE. Por eso el reconcile viaja con los dos splits (justificado y
+ * pendiente) de baches y exceso, y el bruto se reconstruye sumándolos. La
+ * cuenta legible: `libres = baches bruto + exceso neto + fuera de período`,
+ * `justificados + pendientes = libres`.
+ *
+ * Los cinco términos provienen del MISMO cálculo que alimenta el header
+ * (`timelinePauseReconcile` en `member-timeline.tsx` o `pendingTaskDayLibres`
+ * en planilla); los justificados son el espejo del split azul. Así
+ * `footer.libres == header.libres` por construcción (invariante cubierta por
+ * tests).
  */
 export type ExcessJustifyReconcile = {
-  /** Baches ≥10 min PENDIENTES (total − justificados). */
-  bacheSeconds: number;
+  /** Baches ≥10 min PENDIENTES (bruto − justificados). */
+  pendingBacheSeconds: number;
   /** Exceso neto PENDIENTE (Σ pieza − tol. − justificado). */
-  excessSeconds: number;
+  pendingExcessSeconds: number;
+  /** Baches ≥10 min JUSTIFICADOS (ventana). */
+  justifiedBacheSeconds: number;
+  /** Exceso neto JUSTIFICADO (capeado al término exceso). */
+  justifiedExcessSeconds: number;
   /** Fuera de período (neto, no justificable) — íntegro. */
   offPeriodSeconds: number;
 };
 
+/**
+ * Cuenta de cierre del footer (pura, testeable): todo lo que el render necesita
+ * derivado de los cinco términos del `reconcile`. El bruto de cada categoría es
+ * `justificado + pendiente`; `libres` es la suma de los brutos + fuera de
+ * período. Nunca puede discrepar de su propia descomposición porque el render
+ * NO re-suma a mano: lee esto.
+ */
+export type ReconcileFooterTotals = {
+  /** Total de libres = baches bruto + exceso neto + fuera de período. */
+  libresSeconds: number;
+  /** Total justificado (baches ventana + exceso período). */
+  justifiedSeconds: number;
+  /** Total pendiente (baches + exceso + fuera de período). */
+  pendingSeconds: number;
+  bacheTotalSeconds: number;
+  bacheJustifiedSeconds: number;
+  bachePendingSeconds: number;
+  excessTotalSeconds: number;
+  excessJustifiedSeconds: number;
+  excessPendingSeconds: number;
+  offPeriodSeconds: number;
+};
+
+export function reconcileFooterTotals(reconcile: ExcessJustifyReconcile): ReconcileFooterTotals {
+  const bachePending = Math.max(0, reconcile.pendingBacheSeconds);
+  const bacheJustified = Math.max(0, reconcile.justifiedBacheSeconds);
+  const excessPending = Math.max(0, reconcile.pendingExcessSeconds);
+  const excessJustified = Math.max(0, reconcile.justifiedExcessSeconds);
+  const offPeriod = Math.max(0, reconcile.offPeriodSeconds);
+  const bacheTotal = bacheJustified + bachePending;
+  const excessTotal = excessJustified + excessPending;
+  return {
+    libresSeconds: bacheTotal + excessTotal + offPeriod,
+    justifiedSeconds: bacheJustified + excessJustified,
+    pendingSeconds: bachePending + excessPending + offPeriod,
+    bacheTotalSeconds: bacheTotal,
+    bacheJustifiedSeconds: bacheJustified,
+    bachePendingSeconds: bachePending,
+    excessTotalSeconds: excessTotal,
+    excessJustifiedSeconds: excessJustified,
+    excessPendingSeconds: excessPending,
+    offPeriodSeconds: offPeriod,
+  };
+}
+
+/**
+ * Detalle de una categoría del footer: `"45 min"` o, con justificado,
+ * `"45 min (25 justificados + 20 pendientes)"`. Una sola línea por categoría,
+ * legible en dark mode y mobile.
+ */
+function reconcileCategoryDetail(totalSeconds: number, justifiedSeconds: number, pendingSeconds: number): string {
+  const total = formatBacheMinutes(totalSeconds);
+  if (justifiedSeconds <= 0) return total;
+  return `${total} (${formatBacheMinutes(justifiedSeconds)} justificados + ${formatBacheMinutes(pendingSeconds)} pendientes)`;
+}
 
 /**
  * Valor inicial del slider de exceso: el resto pendiente del bucket (≥ 1),
@@ -414,9 +482,11 @@ export function ExcessJustifyList({
    */
   outsidePeriod?: readonly ExcessBucketAuditGap[];
   /**
-   * Footer de cierre: restates los términos PENDIENTES del header y muestra su
-   * suma ("Total …"). Garantiza que el modal no oculte minutos que el header
-   * cuenta (invariante header == Σ secciones). Sin él no se pinta el footer.
+   * Footer de cierre: los términos del header (bruto justificado + pendiente,
+   * por categoría) para mostrar la cuenta completa ("Total … libres ·
+   * justificados · pendientes" + una línea de detalle). Garantiza que el modal
+   * no oculte minutos que el header cuenta y que el total cierre con él
+   * (invariante header == Σ secciones). Sin él no se pinta el footer.
    */
   reconcile?: ExcessJustifyReconcile;
 }) {
@@ -439,16 +509,13 @@ export function ExcessJustifyList({
   // es el tercer término del header ("N fuera de período"), así el modal
   // rearma el pendiente sin cuentas a mano.
   const outsidePeriodSeconds = outsidePeriodGaps.reduce((sum, gap) => sum + Math.max(0, gap.excessSeconds), 0);
-  // Footer de cierre (fix R5): la suma de los tres términos PENDIENTES del
-  // header. Se computa ACÁ desde los términos para que el total nunca discrepe
-  // de su propia descomposición; los términos vienen del MISMO cálculo del
-  // header, así `total == header.libres` por construcción.
-  const reconcileTotalSeconds = reconcile
-    ? Math.max(0, reconcile.bacheSeconds) +
-      Math.max(0, reconcile.excessSeconds) +
-      Math.max(0, reconcile.offPeriodSeconds)
-    : 0;
-  if (excess.length === 0 && outsidePeriodGaps.length === 0 && !reconcile) return null;
+  // Footer de cierre (fix R5): cuenta COMPLETA del día. El total de libres es
+  // la suma de los brutos (justificado + pendiente) de cada categoría, así
+  // cierra con el header exactamente y el usuario ve el bruto, lo justificado
+  // y el pendiente sin sumar a mano. La matemática vive en
+  // `reconcileFooterTotals` (pura); el render NO re-suma.
+  const reconcileTotals = reconcile ? reconcileFooterTotals(reconcile) : null;
+  if (excess.length === 0 && outsidePeriodGaps.length === 0 && !reconcileTotals) return null;
   return (
     <div className="space-y-1">
       {excess.length > 0 ? (
@@ -515,18 +582,44 @@ export function ExcessJustifyList({
           </p>
         </div>
       ) : null}
-      {reconcile ? (
-        <p
-          title="Cierre de la cuenta: los tres términos PENDIENTES del header (baches ≥10′ + exceso por período + fuera de período). Suma exactamente las libres/pendientes del header."
-          className="mt-1.5 rounded-lg border border-foreground/10 bg-muted/30 px-3 py-2 text-xs tabular-nums text-muted-foreground"
+      {reconcileTotals ? (
+        <div
+          title="Cierre de la cuenta: el total de libres del header = baches (justificados + pendientes) + exceso (justificado + pendiente) + fuera de período. Justificados + pendientes = total."
+          className="mt-1.5 space-y-0.5 rounded-lg border border-foreground/10 bg-muted/30 px-3 py-2 text-xs tabular-nums text-muted-foreground"
         >
-          Total{" "}
-          <span className="font-semibold text-foreground">{formatBacheMinutes(reconcileTotalSeconds)}</span>
-          {" · "}
-          {formatBacheMinutes(Math.max(0, reconcile.bacheSeconds))} baches +{" "}
-          {formatBacheMinutes(Math.max(0, reconcile.excessSeconds))} exceso +{" "}
-          {formatBacheMinutes(Math.max(0, reconcile.offPeriodSeconds))} fuera de período
-        </p>
+          <p>
+            Total{" "}
+            <span className="font-semibold text-foreground">
+              {formatBacheMinutes(reconcileTotals.libresSeconds)}
+            </span>{" "}
+            libres
+            {" · "}
+            <span className="font-medium text-foreground">
+              {formatBacheMinutes(reconcileTotals.justifiedSeconds)}
+            </span>{" "}
+            justificados
+            {" · "}
+            <span className="font-medium text-foreground">
+              {formatBacheMinutes(reconcileTotals.pendingSeconds)}
+            </span>{" "}
+            pendientes
+          </p>
+          <p className="text-[11px]">
+            Baches{" "}
+            {reconcileCategoryDetail(
+              reconcileTotals.bacheTotalSeconds,
+              reconcileTotals.bacheJustifiedSeconds,
+              reconcileTotals.bachePendingSeconds,
+            )}
+            {" · "}Exceso{" "}
+            {reconcileCategoryDetail(
+              reconcileTotals.excessTotalSeconds,
+              reconcileTotals.excessJustifiedSeconds,
+              reconcileTotals.excessPendingSeconds,
+            )}
+            {" · "}Fuera de período {formatBacheMinutes(reconcileTotals.offPeriodSeconds)}
+          </p>
+        </div>
       ) : null}
     </div>
   );

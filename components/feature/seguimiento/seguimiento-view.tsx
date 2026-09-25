@@ -527,8 +527,10 @@ export function SeguimientoReport({
       Math.max(0, sheetDrillMember.stats.justifiedExcessSeconds ?? 0),
     )
     return {
-      bacheSeconds: r.pendingBacheSeconds,
-      excessSeconds: r.pendingExcessSeconds,
+      pendingBacheSeconds: r.pendingBacheSeconds,
+      pendingExcessSeconds: r.pendingExcessSeconds,
+      justifiedBacheSeconds: r.justifiedBacheSeconds,
+      justifiedExcessSeconds: r.justifiedExcessSeconds,
       offPeriodSeconds: r.offPeriodSeconds,
     }
   }, [sheetDrillKey, report.timelines, sheetDrillMember, pauseToleranceSeconds])

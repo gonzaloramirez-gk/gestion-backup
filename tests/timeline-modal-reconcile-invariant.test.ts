@@ -20,6 +20,8 @@
  * (barra azul del justificado) y `groupSheetGapsByExcessBucket` (planilla).
  */
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { describe, it } from "node:test"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
@@ -33,6 +35,7 @@ import {
   excessBucketFormKey,
   groupSheetGapsByExcessBucket,
   groupTimelineGapsByExcessBucket,
+  reconcileFooterTotals,
 } from "@/components/feature/baches/excess-by-period"
 
 const DAY = "2026-09-25"
@@ -144,8 +147,10 @@ describe("caso usuario 85 vs 66: el modal rinde el fuera de período y cierra el
         showDate: false,
         auditByBucket: audit,
         reconcile: {
-          bacheSeconds: r.pendingBacheSeconds,
-          excessSeconds: r.pendingExcessSeconds,
+          pendingBacheSeconds: r.pendingBacheSeconds,
+          pendingExcessSeconds: r.pendingExcessSeconds,
+          justifiedBacheSeconds: r.justifiedBacheSeconds,
+          justifiedExcessSeconds: r.justifiedExcessSeconds,
           offPeriodSeconds: r.offPeriodSeconds,
         },
       }),
@@ -154,8 +159,12 @@ describe("caso usuario 85 vs 66: el modal rinde el fuera de período y cierra el
     assert.match(html, /Total fuera de período:[\s\S]*?19 min/, "total de la sección")
     assert.match(html, /· 5 gaps/, "cortitos de Mañana")
     assert.match(html, /· 7 gaps/, "cortitos de Tarde")
-    assert.match(html, /Total[\s\S]*?1 h 25 min/, "total de cierre = header")
-    assert.match(html, /26 min baches \+ 40 min exceso \+ 19 min fuera de período/, "desglose del cierre")
+    assert.match(
+      html,
+      /Total[\s\S]*?1 h 25 min<\/span> libres[\s\S]*?justificados[\s\S]*?1 h 25 min<\/span> pendientes/,
+      "total de cierre = header (sin justificados)",
+    )
+    assert.match(html, /Baches 26 min · Exceso 40 min · Fuera de período 19 min/, "una línea de detalle por categoría")
   })
 
   it("el header de la barra muestra el mismo 1 h 25", () => {
@@ -300,5 +309,142 @@ describe("paridad planilla: la timeline unificada pinta azul el bache justificad
     const justified = timeline!.gaps.filter((g) => g.justified === true)
     assert.equal(justified.length, 1, "el gap justificado viaja marcado (antes se perdía)")
     assert.equal(justified[0]!.seconds, 600, "bache 10:05→10:15")
+  })
+})
+
+describe("caso usuario exacto: 85 = 45 baches (25 just + 20 pend) + 40 exceso + 0 fuera", () => {
+  /**
+   * Fixture autoritativo del reporte: baches 25′ (justificado) + 20′ (pendiente)
+   * = 45′, exceso 40′ (5 gaps de mañana → 14′ + 7 de tarde → 26′), fuera de
+   * período 0. Header pendiente 1 h (60′) + 25′ justificados = 1 h 25 (85′).
+   * ANTES: el término "baches" del footer sumaba SOLO el pendiente (20′), así
+   * que el total daba 60′ y no cerraba con el día.
+   */
+  function exactUserGaps(): DayTimelineGap[] {
+    return [
+      // Bache justificado 25′ (la ventana 12:49→14:24 que el supervisor justificó).
+      gap(12, 49, 1500, { justified: true }),
+      // Bache pendiente 20′.
+      gap(13, 30, 1200),
+      // Mañana (09:15–13:00): 5 gaps, neto 840 s (14′).
+      gap(9, 30, 300),
+      gap(10, 0, 300),
+      gap(10, 30, 280),
+      gap(11, 20, 280),
+      gap(12, 0, 280),
+      // Tarde (14:00–17:00): 7 gaps, neto 1560 s (26′).
+      gap(14, 5, 360),
+      gap(14, 20, 360),
+      gap(14, 40, 360),
+      gap(15, 5, 360),
+      gap(15, 30, 320),
+      gap(16, 0, 320),
+      gap(16, 20, 320),
+    ]
+  }
+
+  function exactReconcile() {
+    const r = timelinePauseReconcile(timelineOf(exactUserGaps()), TOL)
+    return {
+      r,
+      reconcile: {
+        pendingBacheSeconds: r.pendingBacheSeconds,
+        pendingExcessSeconds: r.pendingExcessSeconds,
+        justifiedBacheSeconds: r.justifiedBacheSeconds,
+        justifiedExcessSeconds: r.justifiedExcessSeconds,
+        offPeriodSeconds: r.offPeriodSeconds,
+      },
+    }
+  }
+
+  it("los términos cierran: 45 baches (25 just + 20 pend) + 40 exceso + 0 fuera = 85", () => {
+    const { r } = exactReconcile()
+    assert.equal(r.counted.bacheSeconds, 2700, "baches bruto 45′")
+    assert.equal(r.justifiedBacheSeconds, 1500, "justificado 25′")
+    assert.equal(r.pendingBacheSeconds, 1200, "pendiente 20′")
+    assert.equal(r.counted.excessNetSeconds, 2400, "exceso neto 40′")
+    assert.equal(r.pendingExcessSeconds, 2400, "sin exceso justificado")
+    assert.equal(r.offPeriodSeconds, 0, "fuera de período 0")
+    assert.equal(r.justifiedTotalSeconds, 1500, "total justificado 25′")
+    assert.equal(r.pendingCountedSeconds, 3600, "header pendiente 1 h (60′)")
+    assert.equal(r.counted.seconds, 5100, "total libres 1 h 25 (85′)")
+    assert.equal(
+      r.justifiedTotalSeconds + r.pendingCountedSeconds,
+      r.counted.seconds,
+      "justificados + pendientes = total",
+    )
+  })
+
+  it("reconcileFooterTotals reconstruye el bruto, el justificado y el pendiente", () => {
+    const { reconcile } = exactReconcile()
+    const footer = reconcileFooterTotals(reconcile)
+    assert.equal(footer.libresSeconds, 5100)
+    assert.equal(footer.justifiedSeconds, 1500)
+    assert.equal(footer.pendingSeconds, 3600)
+    assert.equal(footer.bacheTotalSeconds, 2700, "el término baches AHORA es el bruto (45′)")
+    assert.equal(footer.bacheJustifiedSeconds, 1500)
+    assert.equal(footer.bachePendingSeconds, 1200)
+    assert.equal(footer.excessTotalSeconds, 2400)
+    assert.equal(footer.offPeriodSeconds, 0)
+    assert.equal(footer.libresSeconds, footer.justifiedSeconds + footer.pendingSeconds)
+  })
+
+  it("el footer único cierra con el header y desglosa por categoría (bruto + just + pend)", () => {
+    const { r, reconcile } = exactReconcile()
+    const audit = groupTimelineGapsByExcessBucket(exactUserGaps(), DAY, TOL)
+    const html = renderToStaticMarkup(
+      createElement(ExcessJustifyList, {
+        excess: [
+          bucket({ seconds: 840, pendingMinutes: 14 }),
+          bucket({ period: "afternoon", seconds: 1560, pendingMinutes: 26 }),
+        ],
+        anchor: { taskId: "supabase:sch-a", memberId: "", personId: "ana" },
+        onChanged: () => {},
+        readOnly: true,
+        showDate: false,
+        auditByBucket: audit,
+        reconcile,
+      }),
+    )
+    assert.match(html, /Total[\s\S]*?1 h 25 min<\/span> libres/, "total libres = 85′ = header")
+    assert.match(html, /25 min<\/span> justificados/, "justificados 25′")
+    assert.match(html, /1 h<\/span> pendientes/, "pendientes 1 h = header")
+    assert.match(
+      html,
+      /Baches 45 min \(25 min justificados \+ 20 min pendientes\)/,
+      "el término baches incluye el justificado (bruto 45′)",
+    )
+    assert.match(html, /Exceso 40 min/)
+    assert.match(html, /Fuera de período 0 min/)
+    // El header muestra exactamente la misma cuenta (1 h + 25 min).
+    const header = renderToStaticMarkup(
+      createElement(MemberTimeline, { timeline: timelineOf(exactUserGaps()), artDate: DAY, toleranceSeconds: TOL }),
+    )
+    assert.match(header, /1 h pendientes · 25 min justificados/)
+    assert.equal(r.pendingCountedSeconds, 3600, "el header pendiente es 1 h")
+  })
+
+  it("un solo footer: el pie resumido legacy se eliminó del diálogo y del render", () => {
+    const { reconcile } = exactReconcile()
+    const html = renderToStaticMarkup(
+      createElement(ExcessJustifyList, {
+        excess: [],
+        anchor: { taskId: "t", memberId: "", personId: "ana" },
+        onChanged: () => {},
+        reconcile,
+      }),
+    )
+    for (const legacy of [/gap\(s\) ·/, /min en el período/, /períodos? con exceso/]) {
+      assert.doesNotMatch(html, legacy, `el footer único no repite "${legacy}"`)
+    }
+    const dialogSource = readFileSync(
+      join(process.cwd(), "components/feature/pm-dashboard/detail-dialogs.tsx"),
+      "utf8",
+    )
+    assert.doesNotMatch(dialogSource, /gap\(s\) ·/, "sin el pie 'N gap(s) · …'")
+    assert.doesNotMatch(dialogSource, /min en el período/, "sin el segundo footer")
+    assert.doesNotMatch(dialogSource, /período con exceso/, "sin el conteo duplicado de exceso")
+    assert.match(dialogSource, /<ExcessJustifyList/, "el footer único vive en el bloque compartido")
+    assert.match(dialogSource, /reconcile=\{reconcile\}/, "el diálogo alimenta el cierre")
   })
 })

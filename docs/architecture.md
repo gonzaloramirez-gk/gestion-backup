@@ -5,6 +5,65 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Footer único y cuenta completa del modal (85 = 45 + 40 + 0, 2026-09-25)
+
+**Síntoma autoritativo**: header `1 h pendientes · 25 min justificados · 18
+pausas (15 excesos · 3 baches)` (total 85 min) vs modal con DOS footers:
+`Total 1 h · 20 min baches + 40 min exceso + 0 min fuera de período` (el del
+reconcile) y `3 gap(s) · 51 min en el período · 25 min justificados · 2
+períodos con exceso` (el pie resumido legacy de `BachePersonDialog`). El
+término "baches" del primer footer mostraba solo el PENDIENTE (20′) y el total
+(60′) no cerraba con el día (85′); el segundo footer mostraba otros números
+(51′, 25′) que no se podían casar con el header.
+
+**Diagnóstico (causa raíz, verificada)**: `ExcessJustifyReconcile` viajaba con
+solo los TRES términos PENDIENTES (`bacheSeconds`, `excessSeconds`,
+`offPeriodSeconds`, estos dos últimos con nombre engañoso). El self bache
+justificado de 25′ vive en el split azul (`timelineGapSplit.justifiedSeconds` /
+`pendingTaskDayLibres.justifiedBacheSeconds`) y NUNCA entraba al payload del
+footer, así que "baches" salía como el pendiente y el total como la suma
+pendiente. No era una query ni una matemática distinta: faltaba el término
+justificado en la interfaz del footer.
+
+**Qué se implementó** (0 queries nuevas, tokens/dark mode intactos, paridad
+planilla/plataforma y supervisor/PM):
+1. **Payload simétrico**: `ExcessJustifyReconcile` ahora lleva
+   `pendingBacheSeconds` + `pendingExcessSeconds` + `justifiedBacheSeconds` +
+   `justifiedExcessSeconds` + `offPeriodSeconds` (nombres explícitos, sin
+   ambigüedad pendiente/bruto). Los 4 callers (`MemberDayDialog`,
+   `SeguimientoReport` de planilla agregada, `TaskSheetDetail` y
+   `BachePersonDialog`) pasan el split completo desde el MISMO cálculo del
+   header (`timelinePauseReconcile` / `pendingTaskDayLibres`, que ahora también
+   devuelve sus justificados capeados).
+2. **`reconcileFooterTotals`** (pura, `excess-by-period.tsx`): deriva bruto,
+   justificado y pendiente por categoría. El render NO re-suma: lee los totales,
+   así el footer no puede discrepar de su propia descomposición.
+3. **Footer único** (reemplaza el legacy): dos líneas legibles en dark
+   mode/mobile:
+   `Total 1 h 25 min libres · 25 min justificados · 1 h pendientes` +
+   `Baches 45 min (25 min justificados + 20 min pendientes) · Exceso 40 min ·
+   Fuera de período 0 min`.
+4. **Se eliminó el segundo footer** de `BachePersonDialog` ("N gap(s) · … min
+   en el período · …") junto con su estado muerto (`totalMinutes`,
+   `justifiedMinutes`); el cierre vive SOLO en `ExcessJustifyList`.
+
+**Invariante (obligatoria, extendida)**:
+`header.libres == Σ(secciones del modal) == baches bruto (justificados +
+pendientes) + exceso neto + fuera de período`, y
+`footer.libres == footer.justificados + footer.pendientes` con
+`footer.libres == header.libres`. Cubierta por `timeline-modal-reconcile-invariant`
+(caso exacto del usuario: 85 = 45 baches [25 just + 20 pend] + 40 exceso + 0
+fuera; header pendiente 60; un solo footer en el SSR y ausencia de los patrones
+del pie legacy en `detail-dialogs.tsx`).
+
+**Verificación**: `npx tsc --noEmit` limpio; `npx eslint` 0 errores en tocados
+(4 warnings preexistentes); sweep `seguimiento-*` + `baches-*` + `member-*` +
+`timeline-*` + `dialogs-partial` + `gap-*` + `task-sheet-detail-*` + `sheet-*`
+= 685/686 (el único fallo es el preexistente `sheet-rows-read-indexes`, plan
+SQLite); `npm run build` verde. Sin cambios de número en fixtures existentes.
+
+---
+
 ## 85 vs 66 (R5): la sección "fuera de período" del modal no se renderizaba (2026-09-25)
 
 **Síntoma autoritativo**: header del timeline `1 h 25 min libres · 18 pausas

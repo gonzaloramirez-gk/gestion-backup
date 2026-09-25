@@ -177,9 +177,12 @@ export type BachePersonDialogProps = {
    */
   outsidePeriod?: readonly ExcessBucketAuditGap[]
   /**
-   * Footer de cierre (fix R5): términos PENDIENTES del header (baches + exceso
-   * + fuera de período). El modal muestra su suma como "Total …", garantizando
-   * que no oculte minutos del header. Sin él no se pinta el footer.
+   * Footer ÚNICO de cierre: términos COMPLETOS del header por categoría (bruto
+   * justificado + pendiente). `ExcessJustifyList` lo usa para mostrar "Total …
+   * libres · justificados · pendientes" y una línea de detalle por categoría,
+   * así el total cierra con el header. El pie resumido legacy (conteo de gaps y
+   * minutos del período) se eliminó: era el segundo footer con números que no
+   * cerraban.
    */
   reconcile?: ExcessJustifyReconcile
 }
@@ -258,7 +261,6 @@ export function BachePersonDialog({
   // Huecos cubiertos por otra iniciativa (cambios de iniciativa): no son
   // baches y no totalizan — se listan aparte para explicar por qué no cuentan.
   const [switches, setSwitches] = useState<BacheSwitchWindow[]>([])
-  const [totalMinutes, setTotalMinutes] = useState<number | null>(null)
   const [thresholdMinutes, setThresholdMinutes] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [voidPending, setVoidPending] = useState<string | null>(null)
@@ -286,7 +288,6 @@ export function BachePersonDialog({
         setWindows(result.data.windows)
         setSwitches(result.data.switches)
         setExcess(result.data.excess)
-        setTotalMinutes(result.data.totalMinutes)
         setThresholdMinutes(result.data.thresholdMinutes)
       } else {
         setError(result.error)
@@ -309,7 +310,6 @@ export function BachePersonDialog({
           setWindows(result.data.windows)
           setSwitches(result.data.switches)
           setExcess(result.data.excess)
-          setTotalMinutes(result.data.totalMinutes)
           setThresholdMinutes(result.data.thresholdMinutes)
           if (initialFormKey && autoOpenedRef.current !== initialFormKey) {
             const target = findAutoOpenWindow(result.data.windows, initialFormKey)
@@ -401,7 +401,6 @@ export function BachePersonDialog({
   // neto de la ventana.
   const fullyJustified = windows?.filter((window) => windowPendingMinutes(window) <= 0) ?? []
   const openWindows = windows?.filter((window) => windowPendingMinutes(window) > 0) ?? []
-  const justifiedMinutes = (windows ?? []).reduce((sum, window) => sum + windowJustifiedMinutes(window), 0)
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -803,26 +802,6 @@ export function BachePersonDialog({
                 </p>
               </div>
             ) : null}
-
-            <p className="border-t border-foreground/5 pt-2 text-center text-xs tabular-nums text-muted-foreground">
-              {windows.length} gap(s) · {totalMinutes} min en el período
-              {justifiedMinutes > 0 ? (
-                <span className="text-blue-600 dark:text-blue-400"> · {justifiedMinutes} min justificados</span>
-              ) : null}
-              {excess.length > 0 ? (
-                <span className="text-amber-600 dark:text-amber-400">
-                  {" "}
-                  · {excess.length} {excess.length === 1 ? "período con exceso" : "períodos con exceso"}
-                </span>
-              ) : null}
-              {switches.length > 0 ? (
-                <span className="text-muted-foreground">
-                  {" "}
-                  · {switches.length}{" "}
-                  {switches.length === 1 ? "cambio de iniciativa" : "cambios de iniciativa"}
-                </span>
-              ) : null}
-            </p>
           </>
         )}
       </DialogContent>

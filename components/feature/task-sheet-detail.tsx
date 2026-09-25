@@ -908,8 +908,10 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
       outside,
       reconcile: pending
         ? {
-            bacheSeconds: pending.pendingBacheSeconds,
-            excessSeconds: pending.pendingExcessSeconds,
+            pendingBacheSeconds: pending.pendingBacheSeconds,
+            pendingExcessSeconds: pending.pendingExcessSeconds,
+            justifiedBacheSeconds: pending.justifiedBacheSeconds,
+            justifiedExcessSeconds: pending.justifiedExcessSeconds,
             offPeriodSeconds: Math.max(0, counted?.offPeriodSeconds ?? 0),
           }
         : undefined,

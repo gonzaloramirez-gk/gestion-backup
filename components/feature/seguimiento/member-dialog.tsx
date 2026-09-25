@@ -802,8 +802,10 @@ export function MemberDayDialog({
                   reconcile={
                     modalReconcile
                       ? {
-                          bacheSeconds: modalReconcile.pendingBacheSeconds,
-                          excessSeconds: modalReconcile.pendingExcessSeconds,
+                          pendingBacheSeconds: modalReconcile.pendingBacheSeconds,
+                          pendingExcessSeconds: modalReconcile.pendingExcessSeconds,
+                          justifiedBacheSeconds: modalReconcile.justifiedBacheSeconds,
+                          justifiedExcessSeconds: modalReconcile.justifiedExcessSeconds,
                           offPeriodSeconds: modalReconcile.offPeriodSeconds,
                         }
                       : undefined

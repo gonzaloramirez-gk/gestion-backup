@@ -785,6 +785,8 @@ export function pendingTaskDayLibres(
   pendingBacheSeconds: number
   pendingExcessSeconds: number
   pendingLibresSeconds: number
+  justifiedBacheSeconds: number
+  justifiedExcessSeconds: number
   justifiedTotalSeconds: number
 } {
   const bache = Math.max(0, counted.bacheSeconds)
@@ -804,6 +806,8 @@ export function pendingTaskDayLibres(
     pendingBacheSeconds,
     pendingExcessSeconds,
     pendingLibresSeconds: pendingBacheSeconds + pendingExcessSeconds + offPeriod,
+    justifiedBacheSeconds: justifiedBacheClamped,
+    justifiedExcessSeconds: justifiedExcessClamped,
     justifiedTotalSeconds: justifiedBacheClamped + justifiedExcessClamped,
   }
 }

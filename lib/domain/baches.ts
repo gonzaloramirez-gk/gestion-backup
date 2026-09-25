@@ -742,6 +742,57 @@ export function libresBreakdownParts(
 }
 
 /**
+ * Pendiente neto de UN día de planilla (regla exacta 2026-09-24, punto 5 +
+ * cierre del residual de `/tasks/[id]` 2026-09-25): `libres = baches
+ * pendientes + exceso pendiente + fuera de período`.
+ *
+ * - `justifiedBacheSeconds`: minutos por ventana ya cargados (pintado azul,
+ *   0 queries nuevas) — se capea al término baches.
+ * - `justifiedExcessSeconds`: exceso justificado por período (anclaje propio
+ *   083, `excess_date` + `excess_period`) — se capea al término exceso neto.
+ *   El caller lo agrega desde UNA lectura acotada al rango (`getActiveExcess-
+ *   ForRange` filtrada a la tarea, o `listActiveExcessForTaskMember` por
+ *   miembro expandido); sin buckets a mano el cap por `excessNetSeconds` es
+ *   exacto mientras el apilado respete el clamp O2 (`min(pedido, bucket)` en
+ *   escritura) y evita pendientes negativos ante datos rancios.
+ * - Fuera de período: NO justificable (sin bucket), queda íntegro.
+ *
+ * Puro y client-safe: lo comparten `TaskSheetDetail` (planilla) y los tests
+ * sin BD. Paridad con `MemberTimeline` (plataforma), que aplica la misma
+ * fórmula con `split.justifiedSeconds` + prop `justifiedExcessSeconds`.
+ */
+export function pendingTaskDayLibres(
+  counted: Pick<SheetPauseTotals, "bacheSeconds" | "excessNetSeconds" | "offPeriodSeconds">,
+  justifiedBacheSeconds: number,
+  justifiedExcessSeconds: number,
+): {
+  pendingBacheSeconds: number
+  pendingExcessSeconds: number
+  pendingLibresSeconds: number
+  justifiedTotalSeconds: number
+} {
+  const bache = Math.max(0, counted.bacheSeconds)
+  const excessNet = Math.max(0, counted.excessNetSeconds)
+  const offPeriod = Math.max(0, counted.offPeriodSeconds)
+  const justifiedBacheClamped = Math.max(
+    0,
+    Math.min(Number.isFinite(justifiedBacheSeconds) ? justifiedBacheSeconds : 0, bache),
+  )
+  const justifiedExcessClamped = Math.max(
+    0,
+    Math.min(Number.isFinite(justifiedExcessSeconds) ? justifiedExcessSeconds : 0, excessNet),
+  )
+  const pendingBacheSeconds = Math.max(0, bache - justifiedBacheClamped)
+  const pendingExcessSeconds = Math.max(0, excessNet - justifiedExcessClamped)
+  return {
+    pendingBacheSeconds,
+    pendingExcessSeconds,
+    pendingLibresSeconds: pendingBacheSeconds + pendingExcessSeconds + offPeriod,
+    justifiedTotalSeconds: justifiedBacheClamped + justifiedExcessClamped,
+  }
+}
+
+/**
  * Complemento de las pausas excluidas (almuerzo con gracia 12:55–14:05 +
  * breaks fijos 11:00–11:15 / 16:00–16:15) dentro de [fromSec, toSec]: los
  * tramos netos donde corre el modelo de exceso.

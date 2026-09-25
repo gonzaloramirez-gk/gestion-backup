@@ -31,10 +31,11 @@ import {
   type UpdateTaskGoalInput,
 } from "@/lib/services/task-sheets"
 import { replaceTaskSheetMembers } from "@/lib/db/repos/task-sheets"
-import { getTaskWindowsForDates } from "@/lib/services/task-sheets"
+import { getTaskWindowsForDates, getTaskMemberPauseNetForDates } from "@/lib/services/task-sheets"
 import { runActionResult, type ActionResult } from "@/lib/actions/result"
 import { getCurrentUserId } from "@/lib/auth"
 import type { Task, TaskGoal, TaskSheetMember, TaskWindow } from "@/lib/domain"
+import type { SheetPauseTotals } from "@/lib/domain/baches"
 
 function revalidate(taskId?: string): void {
   revalidatePath("/tasks")
@@ -144,6 +145,33 @@ export async function getTaskWindowsAction(
   return runActionResult(async () => {
     const byDate = await getTaskWindowsForDates(taskId, memberId, dates)
     return [...byDate.entries()].map(([date, windows]) => ({ date, windows }))
+  })
+}
+
+/**
+ * Neto de pausas + exceso justificado de UN (task, member) en fechas
+ * concretas (cierre del residual de `/tasks/[id]` 2026-09-25): lo consume el
+ * header del día expandido cuando la vista NO trae `pauseTotals` (rama
+ * unscoped de `/tasks/[id]`). UNA llamada por miembro expandido, acotada a
+ * sus días con cobertura — nunca N por gap/día. Mismo gate que
+ * `getTaskWindowsAction` (sesión válida; display de datos que el viewer ya ve
+ * en el diálogo).
+ */
+export async function getTaskMemberPauseNetAction(
+  taskId: string,
+  memberId: string,
+  dates: string[],
+): Promise<
+  ActionResult<{ pauseTotals: Array<{ date: string; totals: SheetPauseTotals }>; justifiedExcess: Array<{ date: string; seconds: number }> }>
+> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  return runActionResult(async () => {
+    const net = await getTaskMemberPauseNetForDates(taskId, memberId, dates)
+    return {
+      pauseTotals: [...net.pauseTotals.entries()].map(([date, totals]) => ({ date, totals })),
+      justifiedExcess: [...net.justifiedExcess.entries()].map(([date, seconds]) => ({ date, seconds })),
+    }
   })
 }
 

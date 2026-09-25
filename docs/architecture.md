@@ -37,19 +37,28 @@ planilla/plataforma y supervisor/PM por construcción):
 2. **Headers netos**: `MemberTimeline` resta bache justificado (timeline) Y
    exceso justificado (prop nueva `justifiedExcessSeconds`, sin queries:
    viene de `stats.justifiedExcessSeconds` en `SeguimientoReport` y de los
-   buckets ya fetcheados en `MemberDayDialog`); `TaskSheetDetail` resta el
-   bache justificado (minutos por ventana ya cargados, 0 queries nuevas).
+   buckets ya fetcheados en `MemberDayDialog`); `TaskSheetDetail` resta bache
+   justificado (minutos por ventana ya cargados) Y exceso justificado
+   (cierre del residual 2026-09-25, ver punto 4).
 3. **Fuera de período** (decisión vigente mantenida, compatible con la regla
    nueva porque el neto excluye la tolerancia): los gaps > tolerancia y
    < 10 min fuera de 09:15–13:00 / 14:00–17:00 cuentan como pausa y tiempo en
    NETO (`full − tolerancia`), no alimentan buckets ni son justificables. La
    sección "fuera de período" del modal muestra el NETO (antes el bruto), así
    cada término del header se rearma desde el detalle.
-4. **Residuo documentado**: el header de `/tasks/[id]` no resta el exceso
-   justificado (sin dato en esa superficie sin queries nuevas — vive en el
-   diálogo por bucket y en el neto del reporte agregado); buckets del server
-   con tope 1 h y partición por rango vs asignación por inicio del gap
-   (divergen solo en bordes y topes, como antes).
+4. **Cierre del residual de `/tasks/[id]` (2026-09-25)**: el header descuenta
+   el exceso justificado igual que el agregado y el diálogo —
+   `pendingTaskDayLibres` (`lib/domain/baches.ts`, pura:
+   `libres = baches pendientes + exceso pendiente + fuera de período`, exceso
+   capeado al neto, fuera íntegro) + prop `justifiedExcessByMemberDate` en
+   `TaskSheetDetail` (chip y día) + UNA lectura acotada al rango en la page
+   (`getActiveExcessForRange` filtrada a la tarea, anclaje 083) + neto
+   on-demand al expandir en la rama unscoped (`getTaskMemberPauseNetAction`,
+   UNA llamada por miembro a sus días con cobertura: contados con la misma
+   matemática scoped + exceso apilado; refresh del día al cerrar el diálogo).
+   Sin justificaciones el número no cambia. Residual restante (como antes):
+   buckets del server con tope 1 h y partición por rango vs asignación por
+   inicio del gap (divergen solo en bordes y topes).
 
 **Reglas de negocio** (reemplazan la definición de "libres" en 4 términos de
 las entradas "Header corto…" y "Paridad planilla/plataforma…" del mismo día):

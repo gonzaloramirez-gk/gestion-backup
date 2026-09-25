@@ -82,6 +82,7 @@ import {
   replaceGapExcessBucketsForTaskDates,
   type UpsertGapExcessBucketInput,
 } from "@/lib/db/repos/gap-excess-buckets"
+import { listActiveExcessForTaskMember } from "@/lib/db/repos/gap-justifications"
 
 // ---------------------------------------------------------------------------
 // URL de Google Sheets → CSV export
@@ -3910,6 +3911,82 @@ export async function getTaskWindowsForDates(
   const rows = await listSheetRowsByMemberAndDates(taskId, memberId, dates)
   const windowsByMemberDate = buildTaskWindows(rows)
   return windowsByMemberDate.get(memberId) ?? new Map()
+}
+
+/**
+ * Neto de pausas + exceso justificado de UN (task, member) en fechas
+ * concretas (cierre del residual de `/tasks/[id]` 2026-09-25): la vista
+ * unscoped (histórico) no trae `pauseTotals` y el header quedaba en
+ * bache-only legacy — este fetch chico (UNA llamada por miembro expandido,
+ * acotada a sus días con cobertura, nunca N por gap/día) calcula lo contado
+ * con la MISMA matemática que la rama scoped (`buildGapDetails` floor-0 +
+ * cobertura + `countCountedPauses` con período por inicio) y suma el exceso
+ * justificado apilado por día (`listActiveExcessForTaskMember`, anclaje
+ * propio 083). El header capea al exceso neto (ver `pendingTaskDayLibres`).
+ *
+ * Server-only (lee filas + justificaciones). El caller serializa a arrays.
+ */
+export async function getTaskMemberPauseNetForDates(
+  taskId: string,
+  memberId: string,
+  dates: string[],
+): Promise<{ pauseTotals: Map<string, SheetPauseTotals>; justifiedExcess: Map<string, number> }> {
+  const pauseTotals = new Map<string, SheetPauseTotals>()
+  const justifiedExcess = new Map<string, number>()
+  if (dates.length === 0 || !taskId || !memberId) return { pauseTotals, justifiedExcess }
+  const task = await getTaskById(taskId)
+  if (!task) return { pauseTotals, justifiedExcess }
+  const rows = await listSheetRowsByMemberAndDates(taskId, memberId, dates)
+  if (rows.length === 0) return { pauseTotals, justifiedExcess }
+  const busyByMemberDate = await buildBusyIndex(rows)
+  const allDetails = buildGapDetails(rows, 0, busyByMemberDate, Infinity, 0)
+  const byDate = allDetails.get(memberId)
+  if (byDate) {
+    let coverageByMemberDate = new Map<string, ReadonlyArray<ExternalWorkInterval>>()
+    try {
+      coverageByMemberDate = await loadSheetCoverageForMembers(taskId, [memberId], dates)
+    } catch {
+      coverageByMemberDate = new Map()
+    }
+    for (const [date, gaps] of byDate) {
+      const coverage = coverageByMemberDate.get(`${memberId}|${date}`)
+      const uncovered = coverage && coverage.length > 0
+        ? gaps.filter((gap) => {
+            const fromMs = parseSheetTimestampMs(gap.from)
+            const toMs = parseSheetTimestampMs(gap.to)
+            if (fromMs === null || toMs === null) return true
+            return externalCoverNames(fromMs, toMs, coverage).length === 0
+          })
+        : gaps
+      // Misma asignación de período que la rama scoped (inicio ART; null =
+      // fuera de ambos períodos, neto sin bucket ni justificable).
+      const counted = countCountedPauses(
+        uncovered.map((gap) => {
+          const fromSec = parseBacheDaySeconds(gap.from)
+          return {
+            seconds: gap.seconds,
+            covered: false,
+            period: fromSec === null ? undefined : excessPeriodOfSecondsOfDay(fromSec),
+          }
+        }),
+        task.maxGapToleranceSeconds,
+      )
+      if (counted.count > 0) pauseTotals.set(date, counted)
+    }
+  }
+  const sorted = [...dates].sort()
+  try {
+    const active = await listActiveExcessForTaskMember(taskId, memberId, sorted[0], sorted[sorted.length - 1])
+    for (const row of active) {
+      if (!row.excessDate || !row.excessPeriod) continue
+      const seconds = Math.max(0, Math.round(Number(row.minutes) * 60))
+      if (seconds <= 0) continue
+      justifiedExcess.set(row.excessDate, (justifiedExcess.get(row.excessDate) ?? 0) + seconds)
+    }
+  } catch {
+    // Best-effort: sin justificaciones el header muestra el bruto.
+  }
+  return { pauseTotals, justifiedExcess }
 }
 
 /**

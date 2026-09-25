@@ -7,8 +7,10 @@ import { TaskSheetDetail } from "@/components/feature/task-sheet-detail"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { requireAuth } from "@/lib/auth-guard"
 import { getUserById } from "@/lib/db/repos/users"
+import { getActiveExcessForRange } from "@/lib/db/repos/gap-justifications"
 import { getTask } from "@/lib/services/tasks"
 import { getTaskSheetView, getTaskGoals, getTaskGoalView } from "@/lib/services/task-sheets"
+import { todayISO } from "@/lib/domain/date"
 
 export const metadata = {
   title: "Tarea",
@@ -65,6 +67,52 @@ export default async function TaskDetailPage({ params, searchParams }: Props) {
     taskGoals.map((g) => getTaskGoalView(g)),
   )
 
+  // Exceso justificado por (miembro, fecha) para el header NETO de
+  // `/tasks/[id]` (cierre del residual 2026-09-25): UNA sola lectura acotada
+  // al rango de la vista (min/max de los stats servidos, no N queries por
+  // miembro/día), anclaje por columnas propias 083 (`excess_date` +
+  // `excess_period`, nunca ventana sintética). Se filtra a la tarea y al
+  // roster visible en memoria, igual que el reporte agregado
+  // (`getSheetRangeReport`); el header capea al exceso neto por día (ver
+  // `pendingTaskDayLibres`), así que sin buckets a mano el número es exacto
+  // mientras el apilado respete el clamp O2 de escritura.
+  let justifiedExcessByMemberDate: Map<string, Map<string, number>> | undefined
+  {
+    let minDate: string | null = null
+    let maxDate: string | null = null
+    for (const byDate of fullView.stats.values()) {
+      for (const date of byDate.keys()) {
+        if (minDate === null || date < minDate) minDate = date
+        if (maxDate === null || date > maxDate) maxDate = date
+      }
+    }
+    const desde = minDate ?? todayISO()
+    const hasta = maxDate ?? todayISO()
+    const visibleIds = new Set(fullView.members.map((member) => member.memberId))
+    try {
+      const excessRows = await getActiveExcessForRange(desde, hasta)
+      const byMember = new Map<string, Map<string, number>>()
+      for (const row of excessRows) {
+        if (row.anchorKind !== "excess" || row.taskId !== id) continue
+        if (!row.memberId || !visibleIds.has(row.memberId)) continue
+        if (!row.excessDate || !row.excessPeriod || row.excessDate < desde || row.excessDate > hasta) continue
+        const seconds = Math.max(0, Math.round(Number(row.minutes) * 60))
+        if (seconds <= 0) continue
+        let byDate = byMember.get(row.memberId)
+        if (!byDate) {
+          byDate = new Map()
+          byMember.set(row.memberId, byDate)
+        }
+        byDate.set(row.excessDate, (byDate.get(row.excessDate) ?? 0) + seconds)
+      }
+      if (byMember.size > 0) justifiedExcessByMemberDate = byMember
+    } catch {
+      // Best-effort: sin justificaciones el header muestra el bruto (el número
+      // no cambia) — la vista nunca rompe por esta lectura.
+      justifiedExcessByMemberDate = undefined
+    }
+  }
+
   // Activos para la lista; archivados CON período fijo para el historial.
   const activeGoalViews = taskGoalViews.filter((v) => v.goal.status === "active")
   const archivedGoalViews = taskGoalViews
@@ -98,6 +146,7 @@ export default async function TaskDetailPage({ params, searchParams }: Props) {
         gaps={fullView.gaps}
         gapDetails={fullView.gapDetails}
         intensity={fullView.intensity}
+        justifiedExcessByMemberDate={justifiedExcessByMemberDate}
         defaultCelula={defaultCelula}
         showCelulaFilter
         goalViews={activeGoalViews}

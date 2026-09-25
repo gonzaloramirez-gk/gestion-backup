@@ -9,7 +9,8 @@ import { requireAuth } from "@/lib/auth-guard"
 import { getUserById } from "@/lib/db/repos/users"
 import { getActiveExcessForRange } from "@/lib/db/repos/gap-justifications"
 import { getTask } from "@/lib/services/tasks"
-import { getTaskSheetView, getTaskGoals, getTaskGoalView } from "@/lib/services/task-sheets"
+import { getTaskPauseTotalsForRange, getTaskSheetView, getTaskGoals, getTaskGoalView } from "@/lib/services/task-sheets"
+import type { SheetPauseTotals } from "@/lib/domain/baches"
 import { todayISO } from "@/lib/domain/date"
 
 export const metadata = {
@@ -67,16 +68,21 @@ export default async function TaskDetailPage({ params, searchParams }: Props) {
     taskGoals.map((g) => getTaskGoalView(g)),
   )
 
-  // Exceso justificado por (miembro, fecha) para el header NETO de
-  // `/tasks/[id]` (cierre del residual 2026-09-25): UNA sola lectura acotada
-  // al rango de la vista (min/max de los stats servidos, no N queries por
-  // miembro/día), anclaje por columnas propias 083 (`excess_date` +
-  // `excess_period`, nunca ventana sintética). Se filtra a la tarea y al
-  // roster visible en memoria, igual que el reporte agregado
-  // (`getSheetRangeReport`); el header capea al exceso neto por día (ver
-  // `pendingTaskDayLibres`), así que sin buckets a mano el número es exacto
-  // mientras el apilado respete el clamp O2 de escritura.
+  // Neto de entrada para el chip por miembro SIN alcance (cierre del residual
+  // 2026-09-25): contados (`pauseTotals`, modelo nuevo exceso+bache+fuera) +
+  // exceso justificado, AMBOS con UNA sola lectura acotada al rango de la vista
+  // (min/max de los stats servidos, no N queries por miembro/día).
+  //
+  // - Exceso: `getActiveExcessForRange` filtrada a la tarea y al roster en
+  //   memoria (anclaje propio 083, nunca ventana sintética), capeada al exceso
+  //   neto por día (ver `pendingTaskDayLibres`).
+  // - Contados: `getTaskPauseTotalsForRange` (UN escaneo del rango: seek
+  //   indexado <= 92 días, si no UN scan por miembros filtrado en memoria —
+  //   mismo costo que la vista ya paga vía derivado; busy+cobertura en batch).
+  // Fail-open: si alguna lectura falla, esa prop queda undefined y el chip usa
+  // el legacy bache-only SOLO en ese caso (nunca como estado normal).
   let justifiedExcessByMemberDate: Map<string, Map<string, number>> | undefined
+  let pauseTotals: Map<string, Map<string, SheetPauseTotals>> | undefined
   {
     let minDate: string | null = null
     let maxDate: string | null = null
@@ -110,6 +116,14 @@ export default async function TaskDetailPage({ params, searchParams }: Props) {
       // Best-effort: sin justificaciones el header muestra el bruto (el número
       // no cambia) — la vista nunca rompe por esta lectura.
       justifiedExcessByMemberDate = undefined
+    }
+    try {
+      const counted = await getTaskPauseTotalsForRange(id, [...visibleIds], desde, hasta)
+      if (counted.size > 0) pauseTotals = counted
+    } catch {
+      // Fail-open: sin contados el chip usa el legacy bache-only SOLO en este
+      // caso — la vista nunca rompe por esta lectura.
+      pauseTotals = undefined
     }
   }
 
@@ -146,6 +160,7 @@ export default async function TaskDetailPage({ params, searchParams }: Props) {
         gaps={fullView.gaps}
         gapDetails={fullView.gapDetails}
         intensity={fullView.intensity}
+        pauseTotals={pauseTotals}
         justifiedExcessByMemberDate={justifiedExcessByMemberDate}
         defaultCelula={defaultCelula}
         showCelulaFilter

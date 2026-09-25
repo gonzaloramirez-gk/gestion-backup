@@ -187,8 +187,10 @@ type TaskSheetDetailProps = {
   /**
    * Pausas contadas por (miembro, fecha) con el modelo NUEVO (rework-baches
    * 2026-09-24): exceso (> tolerancia de la tarea, < 10 min) + baches
-   * (>= 10 min); micros bajo tolerancia y cubiertos afuera. Lo calcula el
-   * server en la rama scoped; ausente = headers legacy (bache-only).
+   * (>= 10 min) + fuera de período; micros bajo tolerancia y cubiertos afuera.
+   * Lo calcula el server en la rama scoped y en `/tasks/[id]` sin alcance
+   * (bulk de rango en la page, UN escaneo acotado); ausente = SOLO si la
+   * lectura falló (fail-open a headers legacy bache-only, nunca normal).
    */
   pauseTotals?: Map<string, Map<string, SheetPauseTotals>>
   /**
@@ -618,11 +620,12 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   // modal (sin refetch de ventanas).
   const [justifiedMinutesByMember, setJustifiedMinutesByMember] = useState<Map<string, Map<string, number>>>(new Map())
   const justifiedRequestedRef = useRef<Set<string>>(new Set())
-  // Neto on-demand para la rama unscoped (`/tasks/[id]`, sin `pauseTotals`):
-  // contados + exceso justificado por día del miembro expandido, UNA llamada
-  // acotada a sus días con cobertura (nunca N por gap/día). Con `pauseTotals`
-  // (rama scoped) no se usa — el server ya mandó lo contado y el exceso viaja
-  // por prop (`justifiedExcessByMemberDate`, UNA lectura de rango en la page).
+  // Neto on-demand SOLO como retry fail-open (sin `pauseTotals` porque el bulk
+  // de rango de la page falló): contados + exceso justificado por día del
+  // miembro expandido, UNA llamada acotada a sus días con cobertura (nunca N
+  // por gap/día). Con `pauseTotals` (scoped + unscoped `/tasks/[id]` vía bulk)
+  // no se usa — el server ya mandó lo contado y el exceso viaja por prop
+  // (`justifiedExcessByMemberDate`, UNA lectura de rango en la page).
   const [onDemandNetByMember, setOnDemandNetByMember] = useState<
     Map<string, { totals: Map<string, SheetPauseTotals>; excess: Map<string, number> }>
   >(new Map())
@@ -684,10 +687,10 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
         }
       })
     }
-    // Neto on-demand (solo rama unscoped, sin `pauseTotals`): contados +
-    // exceso justificado del miembro expandido en SUS días — UNA llamada
-    // acotada, mismo ciclo que ventanas/justificadas. Display-only: si falla,
-    // el header queda en legacy y se reintenta al re-expandir.
+    // Neto on-demand SOLO fail-open (sin `pauseTotals` porque el bulk falló):
+    // contados + exceso justificado del miembro expandido en SUS días — UNA
+    // llamada acotada, mismo ciclo que ventanas/justificadas. Display-only: si
+    // falla, el header queda en legacy y se reintenta al re-expandir.
     if (!pauseTotals && !onDemandNetRequestedRef.current.has(expandedWindowsKey)) {
       onDemandNetRequestedRef.current.add(expandedWindowsKey)
       const netMemberId = expandedMemberId
@@ -768,8 +771,9 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   }
 
   /**
-   * Contados del (miembro, día) para el header neto: prop `pauseTotals` (rama
-   * scoped) u on-demand (rama unscoped `/tasks/[id]`). Ausente = legacy.
+   * Contados del (miembro, día) para el header neto: prop `pauseTotals` (scoped
+   * + unscoped `/tasks/[id]` vía bulk) u on-demand SOLO fail-open (bulk falló).
+   * Ausente = legacy (solo ante fallo).
    */
   function countedFor(memberId: string, date: string): SheetPauseTotals | undefined {
     return pauseTotals?.get(memberId)?.get(date) ?? onDemandNetByMember.get(memberId)?.totals.get(date)
@@ -804,10 +808,10 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
 
   // Aggregated stats for the expanded member across the whole period.
   // Gap count/seconds follow the NEW pause model when the server sent
-  // `pauseTotals` (scoped branch) or the on-demand net arrived (unscoped
-  // `/tasks/[id]` al expandir): excess + bache, micros below tolerance
-  // excluded. Without either, the legacy bache-only stat/detail fallback
-  // applies.
+  // `pauseTotals` (scoped + unscoped `/tasks/[id]` vía bulk) or the on-demand
+  // net arrived (SOLO fail-open cuando el bulk falló, al expandir): excess +
+  // bache, micros below tolerance excluded. Without either (bulk falló y aún
+  // sin on-demand), the legacy bache-only stat/detail fallback applies.
   const expandedMemberStats = useMemo<MemberStatSummary | null>(() => {
     if (!expandedMemberId) return null
     const days = memberDays.get(expandedMemberId) ?? []
@@ -1118,33 +1122,32 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                   })
                 : []
 
-              // Member total gap for the header indicator (modelo NUEVO de
-              // pausas cuando el server mandó `pauseTotals`: segundos contados
-              // de exceso + bache; si no, el stat bache-only legacy).
+              // Member total gap for the header indicator: NETO de entrada desde
+              // la carga (`pendingTaskDayLibres` por día: baches pendientes +
+              // exceso pendiente + fuera de período). Con `pauseTotals` (scoped
+              // + unscoped `/tasks/[id]` vía bulk de rango en la page) el número
+              // es neto; sin `pauseTotals` (SOLO si la lectura falló, fail-open)
+              // el stat bache-only legacy.
               const memberCounted = pauseTotals?.get(member.memberId)
               let memberTotalGap = 0
               let memberCovSpan = 0
-              if (memberCounted) {
-                for (const [date, counted] of memberCounted) {
-                  if (date >= range.startDate && date <= range.endDate) memberTotalGap += counted.seconds
-                }
-              }
-              // Exceso justificado del miembro en el rango (cierre del residual
-              // 2026-09-25, misma fórmula que el header del día): suma apilada
-              // por día capeada al exceso neto de ese día (nunca resta de más;
-              // sin `pauseTotals` no hay término exceso y no resta nada).
+              let memberPendingGap = 0
+              // Exceso justificado del miembro en el rango (misma fórmula que el
+              // header del día): suma apilada por día capeada al exceso neto de
+              // ese día vía `pendingTaskDayLibres` (nunca resta de más; sin
+              // `pauseTotals` no hay término exceso y no resta nada).
               let memberJustifiedExcess = 0
-              if (memberCounted && justifiedExcessByMemberDate) {
-                const justifiedByDate = justifiedExcessByMemberDate.get(member.memberId)
-                if (justifiedByDate) {
-                  for (const [date, counted] of memberCounted) {
-                    if (date < range.startDate || date > range.endDate) continue
-                    const stacked = justifiedByDate.get(date) ?? 0
-                    if (stacked > 0) memberJustifiedExcess += Math.max(0, Math.min(stacked, counted.excessNetSeconds))
-                  }
+              if (memberCounted) {
+                const justifiedByDate = justifiedExcessByMemberDate?.get(member.memberId)
+                for (const [date, counted] of memberCounted) {
+                  if (date < range.startDate || date > range.endDate) continue
+                  const stacked = justifiedByDate?.get(date) ?? 0
+                  const pending = pendingTaskDayLibres(counted, 0, stacked)
+                  memberTotalGap += counted.seconds
+                  memberPendingGap += pending.pendingLibresSeconds
+                  memberJustifiedExcess += pending.justifiedTotalSeconds
                 }
               }
-              const memberPendingGap = Math.max(0, memberTotalGap - memberJustifiedExcess)
               const memberGapByDate = gaps.get(member.memberId)
               if (memberGapByDate) {
                 for (const [date, stat] of memberGapByDate) {
@@ -1159,6 +1162,9 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                   }
                 }
               }
+              // Fail-open legacy: sin contados (SOLO si la lectura falló) el
+              // pendiente es el bruto bache-only — nunca como estado normal.
+              if (!memberCounted) memberPendingGap = memberTotalGap
               const memberGapPct = memberCovSpan > 0 ? (memberPendingGap / memberCovSpan) * 100 : 0
               const memberGapSeverity = memberGapPct > 25 ? "descanso-largo" : memberGapPct > 10 ? "descanso" : null
 
@@ -1306,10 +1312,11 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                             const covEnd = secondsOfDay(stat?.coverageEnd ?? "")
                             const span = covEnd - covStart
                             // Conteo con el modelo NUEVO de pausas: prop `pauseTotals`
-                            // (rama scoped) u on-demand (rama unscoped
-                            // `/tasks/[id]`, fetch chico al expandir); micros
-                            // bajo tolerancia y cubiertos afuera. Sin ambos, el
-                            // fallback legacy bache-only (detalle servido o stat).
+                            // (scoped + unscoped `/tasks/[id]` vía bulk) u
+                            // on-demand SOLO fail-open (bulk falló, fetch chico
+                            // al expandir); micros bajo tolerancia y cubiertos
+                            // afuera. Sin ambos (bulk falló y aún sin on-demand),
+                            // el fallback legacy bache-only (detalle o stat).
                             const counted = countedFor(member.memberId, day.date)
                             const pauseCount = counted
                               ? counted.count

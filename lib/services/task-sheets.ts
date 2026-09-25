@@ -3990,6 +3990,100 @@ export async function getTaskMemberPauseNetForDates(
 }
 
 /**
+ * Pausas contadas de TODOS los miembros en [desde, hasta] en UN solo escaneo
+ * acotado (cierre del residual `/tasks/[id]` sin alcance 2026-09-25): la vista
+ * unscoped no trae `pauseTotals` y el chip quedaba en bache-only legacy — este
+ * bulk calcula lo contado con la MISMA matemática que la rama scoped y que
+ * `getTaskMemberPauseNetForDates` (`buildGapDetails` floor-0 + cobertura +
+ * `countCountedPauses` con período por inicio ART), pero en UNA pasada para
+ * todos los miembros (nunca N queries por miembro).
+ *
+ * Acotación: MISMO rango que ya carga la vista (min/max de los stats servidos,
+ * igual que `getActiveExcessForRange` en la page). Rango chico (<= 92 días) →
+ * seek indexado `listSheetRowsByDates` (task_id, date); rango grande → UN scan
+ * por miembros `listSheetRowsByMembers` filtrado en memoria (mismo costo que la
+ * vista ya paga vía derivado). Cobertura y busy en batch (no N+1).
+ *
+ * Server-only. Best-effort en cobertura/busy como la rama scoped: si la
+ * lectura base falla el caller hace fail-open a legacy (pauseTotals undefined).
+ */
+export async function getTaskPauseTotalsForRange(
+  taskId: string,
+  memberIds: string[],
+  desde: string,
+  hasta: string,
+): Promise<Map<string, Map<string, SheetPauseTotals>>> {
+  const empty = new Map<string, Map<string, SheetPauseTotals>>()
+  const uniqMembers = [...new Set(memberIds.filter(Boolean))]
+  if (!taskId || uniqMembers.length === 0 || !desde || !hasta || desde > hasta) return empty
+  const task = await getTaskById(taskId)
+  if (!task) return empty
+  const visible = new Set(uniqMembers)
+  // Días del rango para decidir el path (sin enumerar de más: guard 400).
+  const rangeDates: string[] = []
+  {
+    let cursor = desde
+    let guard = 0
+    while (cursor <= hasta && guard < 400) {
+      rangeDates.push(cursor)
+      const parts = cursor.split("-").map(Number)
+      const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + 1))
+      cursor = d.toISOString().slice(0, 10)
+      guard += 1
+    }
+    // Rango absurdo (> 400 días): acota a lo visible reciente (últimos 92 días
+    // del rango pedido, que cubre daily/weekly/monthly sin N queries).
+    if (cursor <= hasta) {
+      const tail = rangeDates.slice(-92)
+      rangeDates.length = 0
+      rangeDates.push(...tail)
+    }
+  }
+  const useIndexed = rangeDates.length > 0 && rangeDates.length <= 92
+  const rows = useIndexed
+    ? (await listSheetRowsByDates(taskId, rangeDates)).filter((row) => visible.has(row.memberId))
+    : (await listSheetRowsByMembers(taskId, uniqMembers)).filter((row) => row.date >= desde && row.date <= hasta)
+  if (rows.length === 0) return empty
+  const busyByMemberDate = await buildBusyIndex(rows)
+  const allDetails = buildGapDetails(rows, 0, busyByMemberDate, Infinity, 0)
+  const gapDates = [...new Set([...allDetails.values()].flatMap((byDate) => [...byDate.keys()]))]
+    .filter((date) => date >= desde && date <= hasta)
+    .sort()
+  let coverageByMemberDate = new Map<string, ReadonlyArray<ExternalWorkInterval>>()
+  if (gapDates.length > 0) {
+    coverageByMemberDate = await loadSheetCoverageForMembers(taskId, uniqMembers, gapDates)
+    markGapDetailsCoverage(allDetails, coverageByMemberDate)
+  }
+  const pauseTotals = new Map<string, Map<string, SheetPauseTotals>>()
+  for (const [memberId, byDate] of allDetails) {
+    if (!visible.has(memberId)) continue
+    for (const [date, gaps] of byDate) {
+      if (date < desde || date > hasta) continue
+      const counted = countCountedPauses(
+        gaps.map((gap) => {
+          const fromSec = parseBacheDaySeconds(gap.from)
+          return {
+            seconds: gap.seconds,
+            covered: (gap.coveredBy?.length ?? 0) > 0,
+            period: fromSec === null ? undefined : excessPeriodOfSecondsOfDay(fromSec),
+          }
+        }),
+        task.maxGapToleranceSeconds,
+      )
+      if (counted.count > 0) {
+        let byDateTotals = pauseTotals.get(memberId)
+        if (!byDateTotals) {
+          byDateTotals = new Map()
+          pauseTotals.set(memberId, byDateTotals)
+        }
+        byDateTotals.set(date, counted)
+      }
+    }
+  }
+  return pauseTotals
+}
+
+/**
  * Miembros mapeados a la planilla de una tarea, con su nombre legible
  * (resolución global member→person). Lo usa el form de creación de
  * objetivos para los checkboxes de usuarios.

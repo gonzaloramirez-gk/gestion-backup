@@ -37,7 +37,7 @@ import { ClockIcon, TrendingUpIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import type { DayTimeline, DayTimelineGap, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
 import { gapCrossSourceLabel, gapRotationLabel, getDayTimelineSeverity, msToArtDaySeconds } from "@/lib/domain/seguimiento"
-import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, classifyPieceSeconds, countCountedPauses, excessPeriodOfSecondsOfDay, libresBreakdownParts, pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes, type SheetPauseTotals } from "@/lib/domain/baches"
+import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, classifyPieceSeconds, excessPeriodOfSecondsOfDay, libresBreakdownParts, pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes, summarizePauseSplit, type SheetPauseTotals } from "@/lib/domain/baches"
 import { formatArgTime, formatDuration, truncateLabel } from "./format"
 
 /** Mismo umbral que task-sheet-detail: trabajos a < 2 min se dibujan juntos. */
@@ -225,44 +225,38 @@ export function timelinePauseReconcile(
   toleranceSeconds: number,
   justifiedExcessSeconds = 0,
 ): TimelinePauseReconcile {
-  const visibleGaps = timeline.gaps.filter(
-    (gap) => gap.coveredBySwitch !== true && (gap.coveredByInitiative?.length ?? 0) === 0,
-  )
-  const counted = countCountedPauses(
-    visibleGaps.map((gap) => {
+  // Canonical split (fix 2026-09-25): the header used to over-discount the
+  // bache term with the justified seconds of gaps the classifier had excluded
+  // (a sub-10-min piece of a justified parent window). `summarizePauseSplit`
+  // walks the gaps ONCE with the SAME classifier and only attributes justified
+  // seconds to gaps counted as baches — see `lib/domain/baches.ts`.
+  const split = summarizePauseSplit(
+    timeline.gaps.map((gap) => {
       const startMs = new Date(gap.fromIso).getTime()
       return {
         seconds: gap.seconds,
+        covered: gap.coveredBySwitch === true || (gap.coveredByInitiative?.length ?? 0) > 0,
         // Explicit null = empieza fuera de ambos períodos (cuenta como libre,
         // no alimenta bucket — sección "fuera de período" del modal);
         // undefined (inicio ilegible) conserva el comportamiento histórico.
         period: Number.isFinite(startMs) ? excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs)) : undefined,
         ...(gap.parentNetSeconds !== undefined ? { parentNetSeconds: gap.parentNetSeconds } : null),
+        justified: gap.justified === true,
       }
     }),
     toleranceSeconds,
+    justifiedExcessSeconds,
   )
-  const split = timelineGapSplit(timeline)
-  const justifiedBacheSeconds = split.justifiedSeconds
-  const justifiedExcessClamped = Math.max(
-    0,
-    Number.isFinite(justifiedExcessSeconds) ? justifiedExcessSeconds : 0,
-  )
-  const pendingBacheSeconds = Math.max(0, counted.bacheSeconds - justifiedBacheSeconds)
-  const pendingExcessSeconds = Math.max(0, counted.excessNetSeconds - justifiedExcessClamped)
-  const offPeriodSeconds = counted.offPeriodSeconds
-  const pendingCountedSeconds = pendingBacheSeconds + pendingExcessSeconds + offPeriodSeconds
-  const justifiedTotalSeconds = justifiedBacheSeconds + justifiedExcessClamped
   return {
-    counted,
-    justifiedBacheSeconds,
-    justifiedExcessSeconds: justifiedExcessClamped,
-    pendingBacheSeconds,
-    pendingExcessSeconds,
-    offPeriodSeconds,
-    pendingCountedSeconds,
-    justifiedTotalSeconds,
-    hasJustified: split.justifiedCount > 0 || justifiedExcessClamped > 0,
+    counted: split.counted,
+    justifiedBacheSeconds: split.justifiedBacheSeconds,
+    justifiedExcessSeconds: split.justifiedExcessSeconds,
+    pendingBacheSeconds: split.pendingBacheSeconds,
+    pendingExcessSeconds: split.pendingExcessSeconds,
+    offPeriodSeconds: split.offPeriodSeconds,
+    pendingCountedSeconds: split.pendingCountedSeconds,
+    justifiedTotalSeconds: split.justifiedTotalSeconds,
+    hasJustified: split.hasJustified,
   }
 }
 

@@ -293,8 +293,11 @@ describe("WU5 — KPI doble + formato canónico de bache (C1/C4/R2)", () => {
     assert.match(source, /formatBacheMinutes\(gap\.seconds\)/)
     // Modelo nuevo de pausas (rework-baches 2026-09-24): el header cuenta
     // exceso + bache y muestra los segundos CONTADOS (micros bajo tolerancia
-    // afuera) — ver `countCountedPauses`.
-    assert.match(source, /countCountedPauses/)
+    // afuera). Desde el fix 2026-09-25 el split canónico vive en
+    // `summarizePauseSplit` (que internamente usa `countCountedPauses`), para
+    // que header y modal no vuelvan a divergir.
+    assert.match(source, /summarizePauseSplit/)
+    assert.match(readSource("lib/domain/baches.ts"), /countCountedPauses/)
     assert.match(source, /formatBacheMinutes\(counted\.seconds\)/)
   })
 })

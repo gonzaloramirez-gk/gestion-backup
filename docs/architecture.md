@@ -5,62 +5,85 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
-## Footer único y cuenta completa del modal (85 = 45 + 40 + 0, 2026-09-25)
+## Baches/exceso: causa raíz del 60 vs 66 y fuente canónica única (2026-09-25)
 
-**Síntoma autoritativo**: header `1 h pendientes · 25 min justificados · 18
-pausas (15 excesos · 3 baches)` (total 85 min) vs modal con DOS footers:
-`Total 1 h · 20 min baches + 40 min exceso + 0 min fuera de período` (el del
-reconcile) y `3 gap(s) · 51 min en el período · 25 min justificados · 2
-períodos con exceso` (el pie resumido legacy de `BachePersonDialog`). El
-término "baches" del primer footer mostraba solo el PENDIENTE (20′) y el total
-(60′) no cerraba con el día (85′); el segundo footer mostraba otros números
-(51′, 25′) que no se podían casar con el header.
+**Síntoma autoritativo** (mismo usuario/día): header `1 h pendientes · 25 min
+justificados · 18 pausas (15 excesos · 3 baches)`; filas del modal `16:17→16:32
+(15′) + 14:51→15:02 (11′) = 26′` pendientes de bache; buckets de exceso `14′ +
+26′ = 40′`. El pendiente reconstruible desde las filas es **66′ (26 + 40)**,
+pero el header/footer mostraban **60′** (bache 20′ + exceso 40′).
 
-**Diagnóstico (causa raíz, verificada)**: `ExcessJustifyReconcile` viajaba con
-solo los TRES términos PENDIENTES (`bacheSeconds`, `excessSeconds`,
-`offPeriodSeconds`, estos dos últimos con nombre engañoso). El self bache
-justificado de 25′ vive en el split azul (`timelineGapSplit.justifiedSeconds` /
-`pendingTaskDayLibres.justifiedBacheSeconds`) y NUNCA entraba al payload del
-footer, así que "baches" salía como el pendiente y el total como la suma
-pendiente. No era una query ni una matemática distinta: faltaba el término
-justificado en la interfaz del footer.
+**Causa raíz exacta (verificada con fixture)**: el header (`MemberTimeline`)
+computaba el split pendiente/justificado con DOS sumatorias incompatibles:
+- `countCountedPauses` cuenta un gap como bache solo si clasifica como bache y
+  su hueco PADRE no es bache (gate R4.3). Un tramo sub-10-min de una ventana
+  justificada partida por una pausa queda FUERA de `bacheSeconds`.
+- `timelineGapSplit` (usado por `timelinePauseReconcile`) sumaba `seconds` de
+  TODO gap marcado `justified`, **incluido ese tramo sub-10-min**.
+Así, una ventana padre justificada de 25′ netos partida por el break
+16:00–16:15 en 19′ + 6′ descontaba 25′ de un bruto de 45′, dejando 20′ en lugar
+de 26′. El header restaba 6′ de más: `pendingBacheSeconds = bacheSeconds −
+justifiedBacheSeconds` con `justifiedBacheSeconds` inflado por el tramo de 6′.
+El round anterior (commit `632bb1b`) "cerró" el total de 60 derivando el bruto
+del propio pendiente (`bruto = justificado + pendiente`), lo que enmascaró la
+divergencia en vez de arreglarla. **Número correcto: 66′ pendientes** (26′
+bache + 40′ exceso) y **19′ justificados** (solo el tramo bache de la ventana),
+libres 85′.
 
-**Qué se implementó** (0 queries nuevas, tokens/dark mode intactos, paridad
-planilla/plataforma y supervisor/PM):
-1. **Payload simétrico**: `ExcessJustifyReconcile` ahora lleva
-   `pendingBacheSeconds` + `pendingExcessSeconds` + `justifiedBacheSeconds` +
-   `justifiedExcessSeconds` + `offPeriodSeconds` (nombres explícitos, sin
-   ambigüedad pendiente/bruto). Los 4 callers (`MemberDayDialog`,
-   `SeguimientoReport` de planilla agregada, `TaskSheetDetail` y
-   `BachePersonDialog`) pasan el split completo desde el MISMO cálculo del
-   header (`timelinePauseReconcile` / `pendingTaskDayLibres`, que ahora también
-   devuelve sus justificados capeados).
-2. **`reconcileFooterTotals`** (pura, `excess-by-period.tsx`): deriva bruto,
-   justificado y pendiente por categoría. El render NO re-suma: lee los totales,
-   así el footer no puede discrepar de su propia descomposición.
-3. **Footer único** (reemplaza el legacy): dos líneas legibles en dark
-   mode/mobile:
-   `Total 1 h 25 min libres · 25 min justificados · 1 h pendientes` +
-   `Baches 45 min (25 min justificados + 20 min pendientes) · Exceso 40 min ·
-   Fuera de período 0 min`.
-4. **Se eliminó el segundo footer** de `BachePersonDialog` ("N gap(s) · … min
-   en el período · …") junto con su estado muerto (`totalMinutes`,
-   `justifiedMinutes`); el cierre vive SOLO en `ExcessJustifyList`.
+**Fuente canónica única (fix)**:
+1. `summarizePauseSplit` (`lib/domain/baches.ts`): recorre los gaps UNA vez con
+   el MISMO clasificador (`countCountedPauses`) y atribuye segundos justificados
+   SOLO a los gaps contados como bache. Devuelve bache/exceso/fuera brutos +
+   justificados + pendientes + `pendingCountedSeconds`. `justifiedBacheSecondsOf`
+   es el helper compartido para superficies que ya tienen los gaps.
+2. `timelinePauseReconcile` (`member-timeline.tsx`) es ahora un wrapper delgado
+   del motor: header, footer del modal (`ExcessJustifyList.reconcile`) y planilla
+   consumen la misma cuenta.
+3. `buildSingleModalGaps` (`member-dialog.tsx`) matchea también la ventana PADRE
+   de un gap partido por pausa (paridad con `buildDayTimeline`), así las filas del
+   modal y el header no divergen en ventanas justificadas partidas.
+4. `task-sheet-detail.tsx` calcula `justifiedBacheSeconds` con
+   `justifiedBacheSecondsOf` (solo gaps bache) en vez de sumar todo gap con
+   minutos justificados.
+5. **Sin términos derivados por resta**: cada número sale de su fuente; la
+   identidad `justificados + pendientes = libres` cierra sola.
 
-**Invariante (obligatoria, extendida)**:
-`header.libres == Σ(secciones del modal) == baches bruto (justificados +
-pendientes) + exceso neto + fuera de período`, y
-`footer.libres == footer.justificados + footer.pendientes` con
-`footer.libres == header.libres`. Cubierta por `timeline-modal-reconcile-invariant`
-(caso exacto del usuario: 85 = 45 baches [25 just + 20 pend] + 40 exceso + 0
-fuera; header pendiente 60; un solo footer en el SSR y ausencia de los patrones
-del pie legacy en `detail-dialogs.tsx`).
+**Invariante (obligatoria)**: para el mismo (persona, día, iniciativa):
+`header.pendientes == Σ(filas del modal) == bachesPendientes + excesoPendiente +
+fueraDePeríodo`, con `bachesBruto ≡ bacheJustificado (solo gaps bache) +
+bachePendiente`. Cubierta por `tests/bache-cross-surface-parity.test.ts`
+(header `buildDayTimeline`+`timelinePauseReconcile` vs filas
+`buildSingleModalGaps` sobre las MISMAS deliveries) y
+`tests/timeline-modal-reconcile-invariant.test.ts` (reconstrucción independiente
+del término bache + caso exacto del usuario corregido).
 
-**Verificación**: `npx tsc --noEmit` limpio; `npx eslint` 0 errores en tocados
-(4 warnings preexistentes); sweep `seguimiento-*` + `baches-*` + `member-*` +
-`timeline-*` + `dialogs-partial` + `gap-*` + `task-sheet-detail-*` + `sheet-*`
-= 685/686 (el único fallo es el preexistente `sheet-rows-read-indexes`, plan
-SQLite); `npm run build` verde. Sin cambios de número en fixtures existentes.
+### Matriz de superficies (minutos/conteos de bache/exceso)
+
+| Superficie | Archivo | Fuente del dato | Redondeo | ¿Descuenta justificados? | Filtro |
+|---|---|---|---|---|---|
+| `/seguimiento` fila usuario (header "Día en línea"), supervisor y PM | `components/feature/seguimiento/member-timeline.tsx` (`MemberTimeline` compact) | `timelinePauseReconcile` → `summarizePauseSplit` sobre `report.timelines[key]` (`buildDayTimeline`) | `formatBacheMinutes` (round) | Sí (neto, gaps bache + exceso período) | célula/schema/fecha de la vista |
+| `/seguimiento` tabla "Focos" (Bache/Total) y stacked | `components/feature/seguimiento/seguimiento-view.tsx` | `stats.baches` / `stats.dayTotalSeconds` → `summarizeBacheTotals` (`bache-summary.ts`) | round | Sí (minutes-aware, piso ≥10′ sobre el residuo) | ranking de la vista |
+| `/seguimiento` modal drill-down (header + filas + footer) | `components/feature/seguimiento/member-dialog.tsx` + `excess-by-period.tsx` | header/footer `timelinePauseReconcile` (timeline de `getMemberDayTimelineAction`); filas `buildSingleModalGaps`; buckets `getBacheWindowsAction` + audit `groupTimelineGapsByExcessBucket`; footer `reconcileFooterTotals` | `formatBacheMinutes`/`bacheMinutes` (round) | Sí (header y filas, minutos almacenados) | persona/día/schema |
+| `/seguimiento` planilla agregada + `/tasks/[id]` | `components/feature/task-sheet-detail.tsx` | `pauseTotals` del server (`countCountedPauses`) + `pendingTaskDayLibres` + `justifiedBacheSecondsOf` + `groupSheetGapsByExcessBucket` | round | Sí (ventana + exceso período) | miembro/día/tarea |
+| `/members/baches` y `/pm/seguimiento/baches` | `components/feature/baches/baches-view.tsx` + `lib/services/baches-overview.ts` | `summarizeBacheTotals` sobre `summarizeInitiativeDay` + `splitByCoverage` + `accumulateExcessBucketsByMemberDate` | round | Sí (neto, cap 1 h/período) | rango + célula |
+| Dialogs PM (`BachePersonDialog`, dashboard PM `/pm/[userId]`) | `components/feature/pm-dashboard/detail-dialogs.tsx` + `lib/actions/pm-dashboard-core.ts` | `getBacheWindowsAction` (`buildNetGaps` piso 10′, `bacheMinutes`, `clampedExcessJustificationSeconds`) + `ExcessJustifyList` con `reconcile` de `timelinePauseReconcile`/`pendingTaskDayLibres` | `bacheMinutes` (round) | Sí (minutos almacenados por ventana/bucket) | persona/día/tarea |
+| `/iniciativas` métricas (Bache / Prom. bache) | `components/feature/baches/initiative-metrics.tsx` + `lib/services/baches-metrics.ts` | `formatBacheMinutes(user.bacheSeconds/avgBacheSeconds)` sobre el overview agregado | round | Sí (agregado del overview) | rango + iniciativa |
+| `/analytics` | — | **no muestra minutos/conteos de bache/exceso** (verificado) | — | — | — |
+
+**Nota de política conocida (seguimiento)**: los KPIs agregados
+(`summarizeBacheTotals` vía `stats`) aplican el piso ≥10′ al RESIDUO de un bache
+parcialmente justificado (un resto < 10′ no cuenta como bache pendiente), mientras
+que el header/filas del día muestran el resto crudo. Es una diferencia de política
+deliberada del neto agregado, no una divergencia de fuente; queda como follow-up
+si el producto quiere que el header adopte el mismo piso.
+
+**Verificación**: `npx tsc --noEmit` limpio; `npx eslint` 0 errores en tocados;
+`npm run build` verde; `tests/bache-cross-surface-parity.test.ts` +
+`tests/timeline-modal-reconcile-invariant.test.ts` (caso exacto corregido: 85 =
+45 baches [19 just + 26 pend] + 40 exceso, header 66′) verdes. Fallos
+preexistentes ajenos: `sheet-rows-read-indexes` (plan SQLite del entorno) y
+flakiness de `ingest-jobs`/`slack-notifications` al correr la suite completa.
+
 
 ---
 

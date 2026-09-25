@@ -48,7 +48,7 @@ import {
 } from "@/components/feature/baches/excess-by-period"
 import type { SheetResult, Task, TaskGapDetail, TaskSheetMember, TaskDayStat, TaskWindow } from "@/lib/domain"
 import { calcIntensity, countPendingGapDetails } from "@/lib/domain/sheet"
-import { formatBacheMinutes, libresBreakdownParts, pendingTaskDayLibres, type SheetPauseTotals } from "@/lib/domain/baches"
+import { formatBacheMinutes, justifiedBacheSecondsOf, libresBreakdownParts, pendingTaskDayLibres, type SheetPauseTotals } from "@/lib/domain/baches"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { todayISO } from "@/lib/domain/date"
 import type { DayElapsed, TaskGoalView } from "@/lib/services/task-sheets"
@@ -895,10 +895,14 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
     const counted = countedFor(memberId, date)
     const memberJustified = memberId === expandedMemberId ? justifiedMinutes : EMPTY_JUSTIFIED_MINUTES
     const justifiedBacheSeconds = counted
-      ? dayGaps.reduce((sum, gap) => {
-          const minutes = memberJustified.get(justifiedGapViewKey(date, gap.from, gap.to)) ?? 0
-          return minutes > 0 ? sum + Math.min(gap.seconds, Math.round(minutes * 60)) : sum
-        }, 0)
+      ? justifiedBacheSecondsOf(
+          dayGaps.map((gap) => ({
+            seconds: gap.seconds,
+            covered: (gap.coveredBy?.length ?? 0) > 0,
+            justifiedMinutes: memberJustified.get(justifiedGapViewKey(date, gap.from, gap.to)) ?? 0,
+          })),
+          task.maxGapToleranceSeconds,
+        )
       : 0
     const pending = counted
       ? pendingTaskDayLibres(counted, justifiedBacheSeconds, justifiedExcessFor(memberId, date))
@@ -1384,10 +1388,15 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                             // (vía `stats.justifiedExcessSeconds`). Fuera de
                             // período: no justificable, queda íntegro.
                             const justifiedBacheSeconds = counted
-                              ? details.reduce((sum, gap) => {
-                                  const minutes = justifiedMinutes.get(justifiedGapViewKey(day.date, gap.from, gap.to)) ?? 0
-                                  return minutes > 0 ? sum + Math.min(gap.seconds, Math.round(minutes * 60)) : sum
-                                }, 0)
+                              ? justifiedBacheSecondsOf(
+                                  details.map((gap) => ({
+                                    seconds: gap.seconds,
+                                    covered: (gap.coveredBy?.length ?? 0) > 0,
+                                    justifiedMinutes:
+                                      justifiedMinutes.get(justifiedGapViewKey(day.date, gap.from, gap.to)) ?? 0,
+                                  })),
+                                  task.maxGapToleranceSeconds,
+                                )
                               : 0
                             const justifiedExcessForDay = counted ? justifiedExcessFor(member.memberId, day.date) : 0
                             const pending = counted

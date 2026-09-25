@@ -290,7 +290,19 @@ export function buildSingleModalGaps(
     const { gap, from, to } = survivor
     const auto = 0
     const netSeconds = Math.max(0, gap.seconds - auto)
-    const exact = byViewKey.get(justifiedGapViewKey(artDate, from, to)) ?? null
+    // Justificación de la ventana PADRE (paridad con `buildDayTimeline`, que
+    // matchea `parentKey` para gaps partidos por pausa): un tramo de un gap
+    // partido hereda la justificación de su ventana padre, no solo el match
+    // exacto por tramo. Sin esto, la fila mostraba pendiente un tramo que el
+    // header ya contaba justificado (divergencia modal ↔ header).
+    const parentFrom =
+      gap.gapGroupFromMs !== undefined ? toArgTime(new Date(gap.gapGroupFromMs)) : null
+    const parentTo = gap.gapGroupToMs !== undefined ? toArgTime(new Date(gap.gapGroupToMs)) : null
+    const exact =
+      byViewKey.get(justifiedGapViewKey(artDate, from, to)) ??
+      (parentFrom && parentTo
+        ? byViewKey.get(justifiedGapViewKey(artDate, parentFrom, parentTo)) ?? null
+        : null)
     // Suma con minutos ALMACENADOS (spec baches-partial-justify), no con el
     // neto de la ventana: un parcial 20/50 aporta 20, no 50.
     let justifiedSeconds = 0

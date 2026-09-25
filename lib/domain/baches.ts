@@ -1020,3 +1020,148 @@ export function clampedExcessJustificationSeconds(wallMinutes: number, bucketSec
   if (!Number.isFinite(wallMinutes) || !Number.isFinite(bucketSeconds)) return 0
   return Math.max(0, Math.min(Math.round(wallMinutes * 60), Math.max(0, bucketSeconds)))
 }
+
+// ---------------------------------------------------------------------------
+// Canonical pause split (single source for header, footer and dialogs)
+// ---------------------------------------------------------------------------
+//
+// WHY THIS EXISTS (fix 2026-09-25, root cause of "header 60 vs rows 66"):
+// the header used to split the "libres" of a day into pending/justified with
+// TWO incompatible summations:
+//   - `countCountedPauses` counts a gap as bache only when it classifies as
+//     bache AND its parent is not a bache (R4.3 gate). A sub-10-min piece of a
+//     justified parent window is therefore NOT part of `bacheSeconds`.
+//   - the justified split (`timelineGapSplit`) summed `seconds` of EVERY gap
+//     flagged `justified`, including those sub-10-min pieces.
+// Result: the bache term was over-discounted by the justified pieces the
+// classifier had already excluded (a 25' window split by a pause into 19'+6'
+// discounted 25' from a 45' brute, leaving 20' instead of 26'). The header
+// then showed a total that could NOT be rebuilt from the modal rows.
+//
+// This engine is the ONLY place that splits a day's pause model: it walks the
+// gaps ONCE, classifies each exactly like `countCountedPauses`, and only
+// attributes justified seconds to gaps that are actually counted as baches.
+// `MemberTimeline` (header + modal footer) and the planilla header both
+// consume it, so the same (person, day) can no longer diverge by surface.
+
+/** One gap in the canonical pause-model shape. */
+export type PauseSplitGap = {
+  seconds: number
+  covered?: boolean
+  period?: ExcessPeriod | null
+  parentNetSeconds?: number
+  /**
+   * Stored/derived justified minutes of THIS gap's own window. Bache windows
+   * carry the minutes-aware value; absent => fall back to the `justified`
+   * boolean (full-window) used by timelines without minute granularity.
+   */
+  justifiedMinutes?: number | null
+  /** Boolean full-window justification (timeline without minutes-aware data). */
+  justified?: boolean | null
+}
+
+/** Canonical split of a day's pause model (pending + justified per category). */
+export type PauseSplitTotals = {
+  /** Same aggregate `countCountedPauses` produces (bache/exceso/fuera counts). */
+  counted: SheetPauseTotals
+  /** Justified seconds of gaps COUNTED AS BACHES (never excess/micro/gated). */
+  justifiedBacheSeconds: number
+  /** Exceso justificado, clamped to the excess term (never negative pending). */
+  justifiedExcessSeconds: number
+  /** Baches pendientes = bacheSeconds − justifiedBacheSeconds (≥ 0). */
+  pendingBacheSeconds: number
+  /** Exceso neto pendiente = excessNetSeconds − justifiedExcess (≥ 0). */
+  pendingExcessSeconds: number
+  /** Fuera de período (no justificable) — íntegro. */
+  offPeriodSeconds: number
+  /** Total pendiente = bache + exceso + fuera. */
+  pendingCountedSeconds: number
+  /** Total justificado = bache ventana + exceso período. */
+  justifiedTotalSeconds: number
+  hasJustified: boolean
+  /** Gaps counted as baches whose justified contribution covers them fully. */
+  bacheJustifiedCount: number
+}
+
+/** Justified seconds of ONE gap: minutes-aware when present, boolean fallback. */
+function justifiedSecondsOfGap(gap: PauseSplitGap): number {
+  const full = Math.max(0, gap.seconds)
+  if (typeof gap.justifiedMinutes === "number" && Number.isFinite(gap.justifiedMinutes)) {
+    return Math.min(full, Math.max(0, Math.round(gap.justifiedMinutes * 60)))
+  }
+  return gap.justified === true ? full : 0
+}
+
+/**
+ * Justified seconds attributable to gaps the classifier counts as BACHES.
+ * Excludes covered, micro/ignored and parent-gated (R4.3) pieces — the exact
+ * correction for the over-subtraction bug. Shared by `summarizePauseSplit` and
+ * the planilla header (which computes it per member/day from served details).
+ */
+export function justifiedBacheSecondsOf(
+  gaps: readonly PauseSplitGap[],
+  maxToleranceSeconds: number,
+): number {
+  const tolerance = Number.isFinite(maxToleranceSeconds) ? Math.max(0, maxToleranceSeconds) : 0
+  let justified = 0
+  for (const gap of gaps) {
+    if (gap.covered === true) continue
+    if (classifyPieceSeconds(gap.seconds, tolerance) !== "bache") continue
+    justified += justifiedSecondsOfGap(gap)
+  }
+  return justified
+}
+
+/**
+ * Canonical pause split of a day. `counted` is computed with the SAME
+ * classifier as `countCountedPauses`; the justified split only ever touches
+ * bache-classified gaps, so `pendingCountedSeconds` is always rebuildable from
+ * the listed windows + buckets (invariant pinned by tests).
+ */
+export function summarizePauseSplit(
+  gaps: readonly PauseSplitGap[],
+  maxToleranceSeconds: number,
+  justifiedExcessSeconds = 0,
+): PauseSplitTotals {
+  const tolerance = Number.isFinite(maxToleranceSeconds) ? Math.max(0, maxToleranceSeconds) : 0
+  const counted = countCountedPauses(
+    gaps.map((gap) => ({
+      seconds: gap.seconds,
+      covered: gap.covered,
+      period: gap.period,
+      ...(gap.parentNetSeconds !== undefined ? { parentNetSeconds: gap.parentNetSeconds } : null),
+    })),
+    tolerance,
+  )
+  let justifiedBacheSeconds = 0
+  let bacheJustifiedCount = 0
+  for (const gap of gaps) {
+    if (gap.covered === true) continue
+    if (classifyPieceSeconds(gap.seconds, tolerance) !== "bache") continue
+    const full = Math.max(0, gap.seconds)
+    const justified = justifiedSecondsOfGap(gap)
+    if (justified <= 0) continue
+    justifiedBacheSeconds += justified
+    if (justified >= full) bacheJustifiedCount += 1
+  }
+  const excessNet = counted.excessNetSeconds
+  const offPeriodSeconds = counted.offPeriodSeconds
+  const justifiedExcessClamped = Math.max(
+    0,
+    Math.min(Number.isFinite(justifiedExcessSeconds) ? justifiedExcessSeconds : 0, excessNet),
+  )
+  const pendingBacheSeconds = Math.max(0, counted.bacheSeconds - justifiedBacheSeconds)
+  const pendingExcessSeconds = Math.max(0, excessNet - justifiedExcessClamped)
+  return {
+    counted,
+    justifiedBacheSeconds,
+    justifiedExcessSeconds: justifiedExcessClamped,
+    pendingBacheSeconds,
+    pendingExcessSeconds,
+    offPeriodSeconds,
+    pendingCountedSeconds: pendingBacheSeconds + pendingExcessSeconds + offPeriodSeconds,
+    justifiedTotalSeconds: justifiedBacheSeconds + justifiedExcessClamped,
+    hasJustified: justifiedBacheSeconds > 0 || justifiedExcessClamped > 0,
+    bacheJustifiedCount,
+  }
+}

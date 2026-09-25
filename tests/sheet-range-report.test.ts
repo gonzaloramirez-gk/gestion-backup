@@ -230,9 +230,12 @@ describe("buildSheetRangeReport — paridad planilla/plataforma por código", ()
   it("ambas superficies cuentan pausas con la misma función", () => {
     const platform = readSource("components/feature/seguimiento/member-timeline.tsx")
     const sheet = readSource("components/feature/task-sheet-detail.tsx")
-    assert.match(platform, /countCountedPauses/)
+    // Desde el fix 2026-09-25 el split canónico (header + footer) vive en
+    // `summarizePauseSplit`, que internamente usa `countCountedPauses`.
+    assert.match(platform, /summarizePauseSplit/)
     // La planilla la consume vía `pauseTotals` del server (misma función).
     assert.match(sheet, /pauseTotals/)
+    assert.match(readSource("lib/domain/baches.ts"), /countCountedPauses/)
     assert.match(readSource("lib/services/task-sheets.ts"), /countCountedPauses/)
   })
 })

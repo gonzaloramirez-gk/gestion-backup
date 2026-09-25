@@ -5,7 +5,61 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
-## 89 vs 66: header/modal reconcilian + gate R4 por hueco + % activo (2026-09-25)
+## 85 vs 66 (R5): la sección "fuera de período" del modal no se renderizaba (2026-09-25)
+
+**Síntoma autoritativo**: header del timeline `1 h 25 min libres · 18 pausas
+(15 excesos · 3 baches)` vs modal del mismo usuario/día con 15′ + 11′ + 14′ +
+26′ = 66: los 3 gaps "fuera de período" (~19 min) que el header suma no
+aparecían en el modal.
+
+**Diagnóstico (causa raíz, verificada)**: la sección "fuera de período" se
+derivaba de un prop OPCIONAL `auditByBucket`. Solo dos superficies lo
+construían (`SeguimientoReport` de planilla agregada y `MemberDayDialog`); los
+otros cuatro callers de `BachePersonDialog` (`task-sheet-detail`,
+`baches-view`, `initiative-metrics`, `alert-cards`) NO lo pasaban → el modal
+descartaba en silencio el tercer término del header. Además el modal no tenía
+un total de cierre, así que cualquier residuo quedaba invisible. La aritmética
+del grouper y del header es idéntica para la MISMA timeline (verificado por
+fuerza bruta: la única diferencia es el filtro de filas que redondean a 0 min).
+
+**Qué se implementó** (0 queries nuevas, tokens/dark mode intactos, paridad
+planilla/plataforma y supervisor/PM):
+1. **Fuente única de reconciliación**: `timelinePauseReconcile`
+   (`member-timeline.tsx`) extrae la matemática del header y devuelve los tres
+   términos PENDIENTES + el total. `MemberTimeline` la usa para el header; los
+   diálogos la usan para el footer, así `total == header.libres` por
+   construcción.
+2. **Footer de cierre** en `ExcessJustifyList`: "Total X min · N baches + M
+   exceso + K fuera de período" (suma de sus propios términos). Presente en
+   `MemberDayDialog`, `BachePersonDialog` (planilla agregada) y
+   `BachePersonDialog` (planilla por tarea).
+3. **Sección fuera asegurada**: `outsidePeriod` first-class (merge por `key`
+   con el mapa) + `groupSheetGapsByExcessBucket` para que `TaskSheetDetail`
+   arme el audit y el fuera de período desde sus `gapDetails` YA cargados
+   (stamps ART → ISO con `sheetStampToArtIso`; cubiertos excluidos).
+4. **Azul del justificado en planilla agregada**: `buildSheetRangeReport`
+   pasaba las ventanas a la timeline unificada SIN `justifiedKeys`, así que el
+   bache justificado no se pintaba azul ni se neteaba en el header de esa
+   superficie. Ahora propaga `date` + `justifiedKeys` (misma vista que
+   plataforma).
+
+**Invariante (obligatoria)**: `header.libres == Σ(secciones del modal) ==
+baches (justificados + sin justificar) + exceso por período + fuera de
+período`. Cubierta por `timeline-modal-reconcile-invariant` en varios casos
+(sin justificados, bache justificado, exceso justificado, cubiertos por otra
+iniciativa, tramo sub-10 de padre bache).
+
+**Verificación**: caso usuario 85 = 66 visibles + 19 fuera con el conteo
+15 = 12 + 3 (segundos exactos como el caso 89); SSR del modal con la sección
+fuera, su total de sección (19′) y el total de cierre (1 h 25); header de la
+barra 1 h 25; clase azul `bg-blue-500/60` en la barra del justificado.
+`npx tsc --noEmit` limpio; `npx eslint` 0 errores en tocados (5 warnings
+preexistentes); sweep 849 tests / 847 pass (2 fallos preexistentes verificados
+en árbol limpio: `sheet-rows-read-indexes` plan SQLite y un fallo a nivel
+archivo por concurrencia); `npm run build` verde.
+
+---
+
 
 **Qué resuelve** (reporte autoritativo): header del timeline 1:29 (89 min) vs
 modal del mismo usuario/día con 66 netos (justificado 12:49→14:24 de 25′; sin

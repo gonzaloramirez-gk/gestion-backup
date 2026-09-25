@@ -263,6 +263,7 @@ async function ReportSection({
       linkTargets={linkTargets}
       shippingMode={shippingMode}
       dayHeaders={dayHeaders}
+      {...(supabaseToleranceSeconds !== undefined ? { pauseToleranceSeconds: supabaseToleranceSeconds } : null)}
     />
   )
 }

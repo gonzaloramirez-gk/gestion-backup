@@ -415,6 +415,14 @@ export type DayTimelineGap = {
    * `totals.gapSeconds` (van a `totals.coveredGapSeconds`).
    */
   coveredByInitiative?: string[]
+  /**
+   * Neto post-pausas/post-reuniones del hueco PADRE (Σ de sus tramos, espejo
+   * de `NetGap.parentNetSeconds`). El header y los audits lo usan para el
+   * gate por hueco del exceso (R4.3): un tramo sub-10-min de un padre con
+   * neto ≥10 min no aporta exceso. Ausente = tramo sin padre (self o tramo
+   * único: el gate usa los propios `seconds`, idéntico a siempre).
+   */
+  parentNetSeconds?: number
 }
 
 /** Cambio de iniciativa dentro del día de UNA persona (misma art_date). */
@@ -775,6 +783,15 @@ export type NetGap = {
   gapGroupFromMs?: number
   /** Borde final del hueco padre (ver `gapGroupFromMs`). */
   gapGroupToMs?: number
+  /**
+   * Neto post-pausas/post-reuniones del hueco PADRE (Σ de sus tramos, misma
+   * unidad que `seconds`). Lo consumen el header y los audits para aplicar el
+   * gate por hueco del exceso (R4.3, misma regla que el canónico de
+   * plataforma): un tramo sub-10-min de un padre con neto ≥10 min NO aporta
+   * exceso (el padre ya cuenta como bache). Sin el campo el caller usa los
+   * propios `seconds` (comportamiento histórico intacto).
+   */
+  parentNetSeconds?: number
 }
 
 export type BuildNetGapsOptions = {
@@ -1155,18 +1172,31 @@ export function buildNetGaps(
     if (!(toMs > fromMs)) return
     const { pieces, lunch, breaks } = splitGapByWindows(fromMs, toMs)
     pushWindows(lunch, breaks)
-    for (const piece of pieces) {
-      // Reunión DESPUÉS de las pausas (el splitter ya las excluyó): overlap
-      // sobre la pieza post-split, nunca sobre el wall (anti doble-resta
-      // pausas∩meeting). Pieza 100 % cubierta → fuera (0, no es bache).
+    // Neto del PADRE (gate R4.3 del exceso): Σ post-pausas/post-reuniones de
+    // sus tramos, misma unidad que el `netSeconds` del canónico de plataforma
+    // (`platformExcessGapRanges`). Un padre con neto >= 10 min es bache y sus
+    // tramos sub-10-min aportan 0 exceso aunque cada tramo clasifique solo.
+    const parentNets: number[] = pieces.map((piece) => {
       const busySec = busy && busy.length > 0 ? overlapMeetingMs(piece.startMs, piece.endMs, busy) : 0
       if (busySec > 0) trackMeeting(piece.startMs, piece.endMs, Math.min(piece.seconds, busySec))
-      const netSec = Math.max(0, piece.seconds - busySec)
+      return Math.max(0, piece.seconds - busySec)
+    })
+    const parentNetSeconds = parentNets.reduce((s, n) => s + n, 0)
+    // Justificado por ventana PADRE (la que ve el usuario y la que guarda la
+    // justificación): un hueco partido por el almuerzo nunca matchearía por
+    // tramo ("12:49|12:55" vs ventana "12:49|14:24"). El match por tramo se
+    // conserva (ventanas exactas de tramo), el de padre lo agrega.
+    const parentKey =
+      justifiedKeys && date ? justifiedGapViewKey(date, artMsToHHMM(fromMs), artMsToHHMM(toMs)) : null
+    const parentJustified = parentKey !== null && justifiedKeys !== null && justifiedKeys.has(parentKey)
+    for (let pi = 0; pi < pieces.length; pi++) {
+      const piece = pieces[pi]!
+      const netSec = parentNets[pi]!
       if (netSec <= 0) continue
       let justifiedSeconds = 0
       if (justifiedKeys && date) {
         const key = justifiedGapViewKey(date, artMsToHHMM(piece.startMs), artMsToHHMM(piece.endMs))
-        if (justifiedKeys.has(key)) justifiedSeconds = netSec
+        if (justifiedKeys.has(key) || parentJustified) justifiedSeconds = netSec
       }
       raw.push({
         fromMs: piece.startMs,
@@ -1179,6 +1209,7 @@ export function buildNetGaps(
         // plataforma agrupa por estos bordes (los tramos de un mismo gap).
         gapGroupFromMs: fromMs,
         gapGroupToMs: toMs,
+        parentNetSeconds,
         // Transición A→B (rotación 2026-09-14, SOLO informativa): viaja por
         // pieza (el gap inter ya viaja partido) sin tocar counted/totales.
         ...(transition ? { transition } : null),
@@ -1557,6 +1588,9 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
     severity: getDayTimelineSeverity(g.seconds),
     coveredBySwitch: g.coveredBySwitch,
     kind: g.kind,
+    // Gate R4.3 del exceso (header + audits): el neto del hueco padre viaja
+    // por tramo para que el tramo sub-10-min de un padre bache no aporte.
+    ...(g.parentNetSeconds !== undefined ? { parentNetSeconds: g.parentNetSeconds } : null),
     // Transición A→B (rotación 2026-09-14, informativa): nombres para el
     // tooltip/cards "Rotación: X → Y" (+ "vuelve a X"). En la timeline simple
     // todo es Supabase (crossSource solo si alguna key viene namespaced
@@ -1941,6 +1975,8 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJ
       coverFromName,
       coverToName,
       kind: g.kind,
+      // Gate R4.3 del exceso (igual que buildDayTimeline).
+      ...(g.parentNetSeconds !== undefined ? { parentNetSeconds: g.parentNetSeconds } : null),
       // Transición A→B (rotación/crossover, informativa): atajos para la UI.
       ...(g.transition
         ? {

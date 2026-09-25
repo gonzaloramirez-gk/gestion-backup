@@ -5,6 +5,80 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## 89 vs 66: header/modal reconcilian + gate R4 por hueco + % activo (2026-09-25)
+
+**Qué resuelve** (reporte autoritativo): header del timeline 1:29 (89 min) vs
+modal del mismo usuario/día con 66 netos (justificado 12:49→14:24 de 25′; sin
+justificar 16:17→16:32 de 15′ y 14:51→15:02 de 11′; exceso mañana 14′ + tarde
+26′; cuenta del usuario 25+15+11+14+26 = 91 − 25 = 66).
+
+**Diagnóstico término por término** (fijado en `timeline-header-modal-89`):
+- El justificado de 25′ SÍ se descuenta en el header: el self ancla por bounds
+  de la tarea y la vista pasa `justifiedKeys` (sin keys el mismo día da
+  6840 s = 1 h 54 de pendiente, con keys 5340 s = 1 h 29). Descartada la
+  hipótesis del descuento faltante.
+- Redondeos (`bacheMinutes`, round por término vs round del total): acotados a
+  ±1 min por término, no explican 23 min.
+- Los 23 min = 1380 s de excesos fuera de período (09:15–13:00 / 14:00–17:00):
+  el header los suma (`offPeriodSeconds`) y el modal los listaba en su sección
+  dedicada SIN total — el usuario sumó 26 + 40 y no pudo cerrar 26 + 40 + 23
+  = 89. Sin divergencia aritmética en este día; la historia no se podía
+  rearmar a mano.
+- Ejes latentes reales (no activos ese día, corregidos igual): (a) tramos
+  sub-10-min de un padre bache (hueco que cruza almuerzo/breaks con neto ≥ 10
+  min) contaban como exceso en header/audits mientras los buckets del server
+  los gatean a 0 por hueco (R4.3); (b) justificado por ventana padre nunca
+  matcheaba sus tramos partidos en la timeline; (c) la vista de plataforma
+  usaba tolerancia fija 120 en la UI mientras buckets/stats usan la tolerancia
+  propia de la iniciativa (085).
+
+**Qué se implementó** (0 queries nuevas, tokens/dark mode intactos, paridad
+planilla/plataforma y supervisor/PM por construcción):
+1. **Gate R4 por hueco en header + audits**: `pushSplit` (`buildNetGaps`)
+   calcula el neto del padre y lo sella por tramo (`NetGap.parentNetSeconds` →
+   `DayTimelineGap.parentNetSeconds`, también en la unificada); lo aplican
+   `countCountedPauses`, `groupTimelineGapsByExcessBucket` y `excessAuditGroups`
+   (tramo sub-10 de padre bache ⇒ 0 exceso, sin tocar el término bache que ya
+   cuenta por tramo como el modal). Sin el campo todo queda como antes
+   (planilla intacta).
+2. **Justificado por ventana padre**: el match por tramo se conserva y se suma
+   el match por bounds del padre (el usuario justifica la ventana que ve).
+3. **Total neto en la sección fuera de período** (`ExcessJustifyList`,
+   compartido por ambos diálogos): "Total fuera de período: X min · Y s", el
+   tercer término del header ahora se rearma desde el detalle.
+4. **Tolerancia vista en plataforma**: `ReportSection` (/seguimiento) y el
+   reporte de plataforma (/pm/seguimiento) propagan `supabaseToleranceSeconds`
+   a `pauseToleranceSeconds` (header + diálogo heredan; default 120 intacto).
+
+**% activo (definición exacta, verificado sin cambio — pedía el usuario)**:
+`totals.activePct = round(workSeconds / (workSeconds + gapSeconds) × 100)`,
+donde `workSeconds` excluye idle/self-baches y `gapSeconds` es neto
+post-pausas/post-reuniones. Almuerzo (12:55–14:05), breaks fijos
+(11:00–11:15 / 16:00–16:15) y reuniones viajan en `lunchWindows` /
+`breakWindows` / `meetingWindows`: NO entran al denominador, así que nunca
+bajan el % (un hueco 100 % en pausa da 100 %). Matiz documentado (no es bug
+vigente): `workSeconds` suma duraciones wall, así que una tarea corta que pisa
+una pausa aporta esos segundos al numerador.
+
+**Reglas de negocio** (suman a la regla exacta vigente, no la cambian):
+- Identidad del pendiente: header == baches pendientes + exceso pendiente +
+  fuera de período (netos, tolerancia nunca suma).
+- Tramo sub-10 de padre bache ⇒ 0 exceso en TODAS las superficies vivas
+  (header, audits, buckets).
+- Residuales que NO rompen la identidad en segundos (ya documentados):
+  partición por período del server vs asignación por inicio del gap, tope
+  1 h por período solo en buckets, y padre bache con TODOS los tramos < 10
+  min (canónico 0 en ambos: ni filas ni exceso).
+
+**Verificación**: suite nueva `timeline-header-modal-89` (10 tests: repro
+89 = 26+40+23, gate R4 + justificado padre, total fuera, % activo, drilling de
+tolerancia); sweep verde sin cambios de número en fixtures existentes
+(seguimiento 179, baches 256, member/timeline/dialogs/gap 126);
+`npx tsc --noEmit` limpio; `npx eslint` 0 errores en tocados (1 warning
+preexistente); `npm run build` verde.
+
+---
+
 ## Regla exacta de "tiempo libre" (2026-09-24, supera la identidad en 4 términos)
 
 **Qué resuelve** (regla autoritativa del usuario, textual): hasta hoy `libres

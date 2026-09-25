@@ -510,6 +510,9 @@ export function MemberTimeline({
         // section); undefined (unparseable start, corrupt-data edge) keeps the
         // historical in-period behavior so the `seconds` total never moves.
         period: Number.isFinite(startMs) ? excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs)) : undefined,
+        // Gate R4.3: el tramo sub-10-min de un padre bache no aporta exceso
+        // (misma regla que los buckets del server).
+        ...(gap.parentNetSeconds !== undefined ? { parentNetSeconds: gap.parentNetSeconds } : null),
       }
     }),
     toleranceSeconds,

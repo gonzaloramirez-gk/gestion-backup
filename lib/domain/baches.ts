@@ -21,6 +21,10 @@
  * 2. Lo > tolerancia y < 10 min se suma en el EXCESO como NETO
  *    (`pieza − tolerancia`, nunca la duración completa).
  * 3. Lo ≥ 10 min es bache tradicional (duración completa).
+ * 3b. Gate por hueco (R4.3, 2026-09-25): un tramo sub-10-min de un hueco
+ *    padre con neto ≥ 10 min post-pausas NO aporta exceso (el padre ya
+ *    cuenta como bache). Misma regla que los buckets del server, que agrupan
+ *    por hueco padre.
  * 4. "Libres" = baches + exceso (+ fuera de período, ver abajo).
  * 5. Los justificados SIEMPRE se descuentan: libres es NETO de justificados,
  *    tanto de bache como de exceso.
@@ -677,9 +681,15 @@ export const EMPTY_PAUSE_TOTALS: SheetPauseTotals = {
  * constant because Supabase initiatives have no per-task row). Reading the
  * count with any other task's tolerance would diverge from the buckets the
  * same view totals. Covered gaps are excluded before classifying.
+ *
+ * Parent gate (2026-09-25, R4.3 — misma regla que el canónico de plataforma):
+ * un tramo sub-10-min de un hueco padre con neto >= 10 min NO aporta exceso
+ * (el padre ya cuenta como bache). El caller pasa `parentNetSeconds` cuando
+ * el tramo viene partido por pausas; ausente = tramo único (el gate usa los
+ * propios `seconds`, idéntico a siempre).
  */
 export function countCountedPauses(
-  gaps: ReadonlyArray<{ seconds: number; covered?: boolean; period?: ExcessPeriod | null }>,
+  gaps: ReadonlyArray<{ seconds: number; covered?: boolean; period?: ExcessPeriod | null; parentNetSeconds?: number }>,
   maxToleranceSeconds: number,
 ): SheetPauseTotals {
   const tolerance = Number.isFinite(maxToleranceSeconds) ? Math.max(0, maxToleranceSeconds) : 0
@@ -695,6 +705,12 @@ export function countCountedPauses(
     if (kind === "ignored") continue
     const full = Math.max(0, gap.seconds)
     if (kind === "excess") {
+      // Gate por hueco (R4.3): el tramo es sub-10-min pero su padre es bache
+      // (>= 10 min netos post-pausas) — esos segundos ya cuentan como bache
+      // en los tramos hermanos, acá aportan 0 exceso (igual que los buckets
+      // del server, que agrupan por hueco padre).
+      const parentNet = gap.parentNetSeconds ?? full
+      if (parentNet >= BACHE_MIN_SECONDS) continue
       excessCount += 1
       // Period undefined = caller did not compute periods (legacy shape):
       // the gap keeps the historical behavior (counts as in-period net).

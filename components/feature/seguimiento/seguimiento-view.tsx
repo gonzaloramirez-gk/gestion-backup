@@ -34,6 +34,7 @@ import { cn } from "@/lib/utils"
 import type { DayTimeline, DayTimelineSeverity } from "@/lib/domain/seguimiento"
 import { msToArtDaySeconds } from "@/lib/domain/seguimiento"
 import {
+  BACHE_MIN_SECONDS,
   SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
   bacheMinutes,
   classifyPieceSeconds,
@@ -440,6 +441,9 @@ export function excessAuditGroups(
     if (!timeline) continue
     for (const gap of timeline.gaps) {
       if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0 || gap.coveredBySwitch === true) continue
+      // Gate R4.3 (igual que el header y los buckets del server): el tramo
+      // sub-10-min de un padre bache no audita exceso.
+      if ((gap.parentNetSeconds ?? gap.seconds) >= BACHE_MIN_SECONDS) continue
       const contribution = excessContributionSeconds(gap.seconds, toleranceSeconds)
       if (contribution <= 0) continue
       if (bacheMinutes(contribution) <= 0) continue

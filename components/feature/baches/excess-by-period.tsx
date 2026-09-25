@@ -10,6 +10,7 @@ import { Slider, minutesSliderProps } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
 import { formatArgTime, groupBachesByDay } from "@/components/feature/seguimiento/format";
 import {
+  BACHE_MIN_SECONDS,
   bacheMinutes,
   excessContributionSeconds,
   EXCESS_PERIOD_LABEL,
@@ -235,6 +236,12 @@ export function groupTimelineGapsByExcessBucket(
     coveredBySwitch?: boolean | null;
     coveredByInitiative?: readonly string[] | null;
     justified?: boolean | null;
+    /**
+     * Neto post-pausas del hueco padre (ver `DayTimelineGap.parentNetSeconds`):
+     * tramo sub-10-min de un padre bache (≥ 10 min) no lista (gate R4.3,
+     * misma regla que los buckets del server). Ausente = tramo único.
+     */
+    parentNetSeconds?: number | null;
   }>,
   artDate: string,
   toleranceSeconds: number,
@@ -242,6 +249,7 @@ export function groupTimelineGapsByExcessBucket(
   const byKey = new Map<string, ExcessBucketAuditGap[]>();
   for (const gap of gaps) {
     if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0 || gap.coveredBySwitch === true) continue;
+    if ((gap.parentNetSeconds ?? gap.seconds) >= BACHE_MIN_SECONDS) continue;
     const contribution = excessContributionSeconds(gap.seconds, toleranceSeconds);
     if (contribution <= 0) continue;
     if (bacheMinutes(contribution) <= 0) continue;
@@ -320,6 +328,10 @@ export function ExcessJustifyList({
     out.sort((a, b) => (a.fromIso < b.fromIso ? -1 : a.fromIso > b.fromIso ? 1 : 0));
     return out;
   })();
+  // Total neto de la sección (regla exacta: Σ aportes, tolerancia nunca suma):
+  // es el tercer término del header ("N fuera de período"), así el modal
+  // rearma el pendiente sin cuentas a mano.
+  const outsidePeriodSeconds = outsidePeriodGaps.reduce((sum, gap) => sum + Math.max(0, gap.excessSeconds), 0);
   if (excess.length === 0 && outsidePeriodGaps.length === 0) return null;
   return (
     <div className="space-y-1">
@@ -373,6 +385,12 @@ export function ExcessJustifyList({
               </li>
             ))}
           </ul>
+          <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+            Total fuera de período:{" "}
+            <span className="font-medium text-foreground">
+              {formatBacheMinutes(outsidePeriodSeconds)} · {outsidePeriodSeconds} s
+            </span>
+          </p>
           <p className="mt-1 text-[11px] text-muted-foreground/80">
             Cuentan en las libres del header; no aportan a ningún bucket por empezar fuera de 09:15–13:00 /
             14:00–17:00.

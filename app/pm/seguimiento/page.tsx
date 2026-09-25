@@ -597,6 +597,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
           readOnly
           shippingMode={isShipping}
           dayHeaders={dayHeaders}
+          {...(supabaseToleranceSeconds !== undefined ? { pauseToleranceSeconds: supabaseToleranceSeconds } : null)}
         />
       ) : null}
     </div>

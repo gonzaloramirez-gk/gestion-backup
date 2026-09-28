@@ -53,10 +53,13 @@
  */
 import { query } from "@/lib/db/query"
 import {
-  listInitiatives,
+  getInitiative,
+  listActiveInitiatives,
+  repairDirtyDeliveryProjection,
   upsertDeliveriesBatch,
   upsertInitiative,
 } from "@/lib/db/repos/initiatives"
+import { refreshInitiativeMetrics } from "@/lib/services/initiative-metrics"
 import { addDays, toArgDate, toArgWeekday, WEEKEND_HOURS, WORK_HOURS } from "@/lib/domain/date"
 
 export const SUPABASE_SYNC_TIMEOUT_MS = 30_000
@@ -234,10 +237,8 @@ export type SyncDeps = {
   /** Inyectable para tests (default: fetch global con timeout acotado). */
   fetchFn?: typeof fetch
   /**
-   * Cache VIVO de event_id ya vistos por schema, que el caller puede mantener
-   * entre corridas (el worker lo hace). Evita releer TODO el histórico de
-   * `initiative_deliveries` en cada tick (costo de rows-read de Turso).
-   * Sin cache: mismo comportamiento de siempre (una lectura por corrida).
+   * Cache VIVO de event_id ya vistos por schema. Los IDs del payload que no
+   * están en él se comprueban por PK en la BD, nunca con un scan histórico.
    */
   knownEvents?: Map<string, Set<number>>
   /**
@@ -479,11 +480,10 @@ async function tryFetchWindowRows(
  * Aguas abajo NADA cambia: mismo upsert (schema_id, event_id), mismo skip
  * de submitted_at inválido, mismo orden por ventana, mismos contadores.
  *
- * DECISIÓN high-water durable: NO hay tabla nueva — el watermark durable
- * SON las filas de `initiative_deliveries` (SELECT event_id por schema, el
- * mismo de siempre); `knownEvents` solo evita releerlo. Un restart lo
- * re-deriva de la BD y el marcador diario se resetea a full (dirección
- * segura). Sin migración, sin segundo escritor, sin drift.
+ * DECISIÓN high-water durable: la fuente de verdad siguen siendo las filas de
+ * `initiative_deliveries`; el caché en memoria solo evita probes repetidos.
+ * Cada event_id recibido y no cacheado se verifica por PK, incluso tras un
+ * restart, sin descargar todos los IDs históricos de Turso.
  */
 export async function syncInitiativeDeliveries(
   schemaId: string,
@@ -493,29 +493,34 @@ export async function syncInitiativeDeliveries(
   if (!isValidSchemaId(normalized)) {
     throw new Error("El ID de iniciativa no es un uuid válido")
   }
+  // Archivadas (085): el sync las saltea — el historial queda, pero no se
+  // vuelve a traer nada (espejo de las planillas archivadas de `tasks`).
+  const catalog = await getInitiative(normalized)
+  if (catalog?.archived_at) {
+    throw new Error(`La iniciativa "${catalog.name}" está archivada — desarchivala para sincronizar.`)
+  }
+  // A prior sync may have committed raw events but failed while rebuilding
+  // its aggregate/projection. Repair before dedupe can skip those event IDs.
+  await repairDirtyDeliveryProjection(normalized)
   const { url, key } = supabaseConfig()
   const fetchFn = deps.fetchFn ?? fetch
   const now = deps.now ?? new Date()
   const todayArt = toArgDate(now.toISOString())
 
-  // High-water durable PRIMERO (ver decisión arriba): la BD es el watermark;
-  // la memoria solo ahorra la re-lectura. Se carga antes del fetch porque la
-  // decisión ventana-vs-full depende de él (vacío = primer sync = full).
+  // A one-row existence probe decides window-vs-full. Do NOT materialize all
+  // historical event_id values on every cold start/UI sync: that alone read
+  // hundreds of thousands of Turso rows before knowing whether the RPC works.
+  // The actual IDs in the RPC payload are checked by PK below.
   const cached = deps.knownEvents?.get(normalized)
-  let seen: Set<number>
-  if (cached) {
-    seen = cached
-  } else {
-    const existing = await query<{ event_id: number }>(
-      "SELECT event_id FROM initiative_deliveries WHERE schema_id = ?",
-      [normalized],
-    )
-    seen = new Set(existing.map((row) => row.event_id))
-    deps.knownEvents?.set(normalized, seen)
-  }
+  const seen = cached ?? new Set<number>()
+  const hasHistory = seen.size > 0 || (await query<{ present: number }>(
+    "SELECT 1 AS present FROM initiative_deliveries WHERE schema_id = ? LIMIT 1",
+    [normalized],
+  )).length > 0
+  if (!cached) deps.knownEvents?.set(normalized, seen)
 
   let rows: InitiativeTaskTimeRow[] | null = null
-  if (!deps.forceFull && seen.size > 0 && lastFullSyncDayBySchema.get(normalized) === todayArt) {
+  if (!deps.forceFull && hasHistory && lastFullSyncDayBySchema.get(normalized) === todayArt) {
     rows = await tryFetchWindowRows(url, key, fetchFn, normalized, buildSupabaseSyncWindows(now))
     if (rows === null) {
       // Sin secretos: solo schema + causa genérica (el detalle con status
@@ -560,6 +565,24 @@ export async function syncInitiativeDeliveries(
   // (`upserted` = conteo real de nuevos). El ON CONFLICT(schema_id, event_id)
   // DO UPDATE del batch queda como red de seguridad. `seen` se cargó arriba
   // (BD = watermark durable, cache = optimización de lectura).
+  const unknownIds = [...new Set(validRows.map((row) => row.event_id).filter((id) => !seen.has(id)))]
+  // Full-history RPCs can contain tens of thousands of events. In that case
+  // one covering-index scan is cheaper than hundreds of IN-roundtrips; small
+  // windowed payloads use selective PK probes instead of a full scan.
+  if (unknownIds.length > 5_000) {
+    const existing = await query<{ event_id: number }>(
+      "SELECT event_id FROM initiative_deliveries WHERE schema_id = ?",
+      [normalized],
+    )
+    for (const row of existing) seen.add(Number(row.event_id))
+  } else for (let i = 0; i < unknownIds.length; i += 500) {
+    const chunk = unknownIds.slice(i, i + 500)
+    const existing = await query<{ event_id: number }>(
+      `SELECT event_id FROM initiative_deliveries WHERE schema_id = ? AND event_id IN (${chunk.map(() => "?").join(",")})`,
+      [normalized, ...chunk],
+    )
+    for (const row of existing) seen.add(Number(row.event_id))
+  }
   const fresh = validRows.filter((row) => !seen.has(row.event_id))
 
   await upsertDeliveriesBatch(
@@ -585,6 +608,19 @@ export async function syncInitiativeDeliveries(
   // vuelve a leer el histórico y los mismos event_id siguen deduplicados.
   for (const row of fresh) seen.add(row.event_id)
 
+  // Métricas por iniciativa (rework-baches T6.2 / M1.1): 1 batch de upsert por
+  // sync, recomputado entero desde los agregados diarios (O3). Best-effort: un
+  // fallo de métricas NUNCA rompe el sync de entregas (la tabla es
+  // descartable y se recomputa en el próximo sync).
+  try {
+    await refreshInitiativeMetrics(normalized)
+  } catch (error) {
+    console.warn(
+      `[supabase-sync] ${normalized}: métricas no refrescadas:`,
+      error instanceof Error ? error.message : error,
+    )
+  }
+
   // El nombre viene de la fila ya traída (upsertInitiative persistió
   // first.initiative_name): evita 1 read extra por sync. Equivalente cuando
   // rows non-empty; con rows vacío cae a normalized (sin catálogo leído).
@@ -602,12 +638,13 @@ export type InitiativeSyncOutcome =
   | { schemaId: string; ok: false; name: string | null; error: string }
 
 /**
- * Sincroniza TODAS las registradas, una por una (secuencial, no paralelo).
- * Si una falla, sigue con las demás y reporta el error por iniciativa
- * (nunca aborta todo).
+ * Sincroniza TODAS las ACTIVAS, una por una (secuencial, no paralelo).
+ * Las archivadas (085) se saltean — conservan el historial pero no se
+ * sincronizan (espejo de las planillas archivadas). Si una falla, sigue con
+ * las demás y reporta el error por iniciativa (nunca aborta todo).
  */
 export async function syncAllInitiatives(deps: SyncDeps = {}): Promise<InitiativeSyncOutcome[]> {
-  const registered = await listInitiatives()
+  const registered = await listActiveInitiatives()
   const outcomes: InitiativeSyncOutcome[] = []
   for (const initiative of registered) {
     try {

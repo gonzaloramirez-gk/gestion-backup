@@ -80,7 +80,7 @@ function pureOverview(
   }))
   const taskIds = opts?.taskIds ?? ["t1"]
   return aggregateBachesOverview({
-    tasks: taskIds.map((id) => ({ id, title: opts?.taskTitles?.[id] ?? id, gapThresholdSeconds: 120 })),
+    tasks: taskIds.map((id) => ({ id, title: opts?.taskTitles?.[id] ?? id, maxGapToleranceSeconds: 120 })),
     members,
     rowsByTask: (opts?.rowsByTask ?? new Map()) as never,
     busy: new Map(),
@@ -526,9 +526,11 @@ describe("e2e hopping — overview sin phantoms (capas 1)", () => {
 describe("render (lista) — días con baches y cambios de iniciativa", () => {
   // `taskDays` vive en un componente client (importa UI + actions): se carga por
   // require (mismo patrón que `toTaskViews` en tests/baches-canonical.test.ts)
-  // para ejercitar la unión de días del render sin montar React.
+  // para ejercitar la unión de días del render sin montar React. Desde WU2
+  // (seguimiento-baches-consistency) vive en `excess-by-period.tsx`, compartido
+  // con el detalle de /seguimiento.
   const req = createRequire(import.meta.url)
-  const { taskDays } = req("../components/feature/baches/baches-view.tsx") as {
+  const { taskDays } = req("../components/feature/baches/excess-by-period.tsx") as {
     taskDays: (task: {
       taskId: string
       taskTitle: string

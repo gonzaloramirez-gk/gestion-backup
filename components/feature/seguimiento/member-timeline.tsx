@@ -2,19 +2,23 @@
 
 /**
  * Timeline del día por miembro (visual de /seguimiento): barra trabajo
- * (verde, SOLO trabajo real sub-threshold no-idle no-self) vs baches
- * (severidad muted/ámbar/rojo, incluye tareas-bache self >=10 min net +
- * esperas) con tooltip flotante y cards cronológicas por bache. El almuerzo
+ * (verde — trabajo real sub-threshold no-idle no-self MÁS micros bajo
+ * tolerancia, que no aportan nada y no se distinguen) vs exceso (amarillo,
+ * gaps entre tolerancia y 10 min que aportan) vs baches (naranja, TODO lo
+ * ≥10 min — inter, intra y tareas-bache self — sin distinción por largo) con
+ * tooltip flotante y cards cronológicas por bache. El almuerzo
  * (ventana 12:55–14:05 ART) se pinta en GRIS (muted) con tooltip/título
  * "Almuerzo (no cuenta como bache)" — no es bache, no suma a los totales.
  * Los huecos cubiertos por un cambio de iniciativa (coveredBySwitch de la
  * unificada, o coveredByInitiative = trabajo en OTRA iniciativa) se pintan en
  * GRIS neutro con badge/tooltip "Cambio de iniciativa" (+ nombres A→B cuando el
- * builder los trae). NUNCA rojo: la persona no estaba inactiva.
+ * builder los trae). NUNCA naranja: la persona no estaba inactiva.
  *
- * Decisión tarea-y-espera 2026-09-14: una tarea con net >=10 min NO es verde
- * (es bache ámbar/rojo por severidad de su net, vía gaps kind=self del
- * builder); el verde queda para trabajo real <10 min net. El merge <2 min es
+ * Decisión tarea-y-espera 2026-09-14 + rework 2026-09-24 (pedido usuario
+ * "lo micro sacalo, dejalo en verde"): una tarea con net >=10 min NO es verde
+ * (es bache naranja, vía gaps kind=self del builder); el verde queda para
+ * trabajo real <10 min net MÁS los micros bajo tolerancia (no aportan, no se
+ * distinguen del trabajo — sin entrada propia en la leyenda). El merge <2 min es
  * SOLO visual entre trabajos reales (los baches nunca se mergean).
  *
  * Adapta el patrón de `task-sheet-detail.tsx` (header fecha + chip % activo +
@@ -32,8 +36,8 @@ import { ClockIcon, TrendingUpIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import type { DayTimeline, DayTimelineGap, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
-import { gapCrossSourceLabel, gapRotationLabel, getDayTimelineSeverity } from "@/lib/domain/seguimiento"
-import { pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches"
+import { gapCrossSourceLabel, gapRotationLabel, getDayTimelineSeverity, msToArtDaySeconds } from "@/lib/domain/seguimiento"
+import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, activePctOfPending, classifyPieceSeconds, excessPeriodOfSecondsOfDay, libresBreakdownParts, pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes, summarizePauseSplit, type SheetPauseTotals } from "@/lib/domain/baches"
 import { formatArgTime, formatDuration, truncateLabel } from "./format"
 
 /** Mismo umbral que task-sheet-detail: trabajos a < 2 min se dibujan juntos. */
@@ -42,27 +46,28 @@ const TIMELINE_MERGE_THRESHOLD_SEC = 2 * 60
 const GAP_META: Record<DayTimelineSeverity, { label: string; bg: string; text: string; bar: string }> = {
   micro: {
     label: "Pausa corta",
-    bg: "bg-muted/40",
-    text: "text-muted-foreground",
-    bar: "bg-muted-foreground/40",
+    bg: "bg-green-500/10",
+    text: "text-green-700 dark:text-green-300",
+    bar: "bg-green-500/60 dark:bg-green-400/60",
   },
   descanso: {
-    label: "Descanso",
+    label: "Exceso",
     bg: "bg-amber-500/10",
     text: "text-amber-700 dark:text-amber-300",
     bar: "bg-amber-500/70 dark:bg-amber-400/70",
   },
   "descanso-largo": {
-    label: "Descanso largo",
-    bg: "bg-red-500/10",
-    text: "text-red-700 dark:text-red-300",
-    bar: "bg-red-500/70 dark:bg-red-400/70",
+    label: "Bache",
+    bg: "bg-orange-500/10",
+    text: "text-orange-700 dark:text-orange-300",
+    bar: "bg-orange-500/70 dark:bg-orange-400/70",
   },
 }
 
 /**
  * Hueco cubierto por cambio de iniciativa (tracker inteligente): GRIS neutro,
- * distinto del bache real (ámbar/rojo), del micro (muted) y del almuerzo
+ * distinto del bache real (naranja), del exceso (amarillo), del micro/trabajo
+ * (verde) y del almuerzo
  * (muted-foreground/25, ver LUNCH_BAR). Solo estilo + tooltip/badge: los
  * totales los decide el builder (la unificada los excluye de gapSeconds).
  */
@@ -76,7 +81,7 @@ const SWITCH_GAP_META = {
 /**
  * Bache justificado (2026-09-15, pinta azul): mismos tokens que
  * `task-sheet-detail` (`JUSTIFIED_BAR_COLOR` + card con borde). Pisa el color
- * de severidad/covered (ámbar/rojo/gris → azul) pero conserva severidad y
+ * de severidad/covered (amarillo/naranja/gris → azul) pero conserva severidad y
  * minutos en totales (el header hace split pendiente/justificado).
  */
 const JUSTIFIED_GAP_META = {
@@ -90,15 +95,25 @@ const JUSTIFIED_GAP_META = {
 /**
  * Pintado puro de un gap (testeable sin React): justificado → azul;
  * cubierto por cambio de iniciativa (switch de la unificada o trabajo en OTRA
- * iniciativa) → gris; si no, severidad (ámbar/rojo/muted). Misma decisión en
- * barra y cards, en compact y full. El orden de precedencia no cambia: el
- * justificado sigue pisando todo.
+ * iniciativa) → gris; si no, categoría del modelo nuevo (2026-09-24, vía
+ * `classifyPieceSeconds` cuando viajan `seconds` + `toleranceSeconds`):
+ * micro/ignorado (≤ tolerancia, no aporta) → VERDE como trabajo (sin
+ * categoría visual propia); exceso (> tolerancia, < 10 min) → AMARILLO;
+ * bache (≥ 10 min) → NARANJA (todos, sin distinción por largo). Sin
+ * `seconds`/`toleranceSeconds` (callers legacy/tests) cae a la severidad
+ * precomputada con los mismos colores (micro verde, descanso amarillo,
+ * descanso-largo naranja). Misma decisión en barra y cards, en compact y
+ * full. El orden de precedencia no cambia: el justificado sigue pisando todo.
  */
 export function timelineGapPaint(gap: {
   severity: DayTimelineSeverity
   coveredBySwitch?: boolean | null
   justified?: boolean | null
   coveredByInitiative?: readonly string[] | null
+  /** Segundos del gap (con `toleranceSeconds` activa la vía tolerancia-aware). */
+  seconds?: number | null
+  /** Máximo tolerable de la vista (el mismo `toleranceSeconds` del timeline). */
+  toleranceSeconds?: number | null
 }): { label: string; bg: string; text: string; bar: string; border: string } {
   if (gap.justified === true) {
     return {
@@ -117,6 +132,16 @@ export function timelineGapPaint(gap: {
       bar: SWITCH_GAP_META.bar,
       border: "",
     }
+  }
+  if (
+    typeof gap.seconds === "number" &&
+    Number.isFinite(gap.seconds) &&
+    typeof gap.toleranceSeconds === "number" &&
+    Number.isFinite(gap.toleranceSeconds)
+  ) {
+    const kind = classifyPieceSeconds(gap.seconds, gap.toleranceSeconds)
+    const meta = kind === "ignored" ? GAP_META.micro : kind === "excess" ? GAP_META.descanso : GAP_META["descanso-largo"]
+    return { label: meta.label, bg: meta.bg, text: meta.text, bar: meta.bar, border: "" }
   }
   const meta = GAP_META[gap.severity]
   return { label: meta.label, bg: meta.bg, text: meta.text, bar: meta.bar, border: "" }
@@ -163,6 +188,85 @@ export function timelineGapSplit(timeline: DayTimeline): {
 }
 
 /**
+ * Reconciliación canónica de las "libres" del header (modelo de pausas
+ * 2026-09-24, punto 5): a partir de la MISMA timeline que pinta el header,
+ * devuelve el conteo, el split de justificados y los tres términos PENDIENTES
+ * cuya suma ES el número del header cuando hay justificados:
+ *
+ *   header.pendientes === bachesPendientes + excesoPendiente + fueraDePeríodo
+ *
+ * Fuente ÚNICA para el header (`MemberTimeline`) y para el footer de cierre
+ * del modal (`ExcessJustifyList.reconcile` vía `MemberDayDialog`/`seguimiento`):
+ * así el total del modal no puede divergir del header por construcción.
+ * `justifiedExcessSeconds` (anclaje 083, prop sin queries nuevas) se capea al
+ * término exceso neto; el fuera de período no es justificable y queda íntegro.
+ */
+export type TimelinePauseReconcile = {
+  counted: SheetPauseTotals
+  /** Ventanas ≥10 min justificadas (split del pintado azul). */
+  justifiedBacheSeconds: number
+  /** Exceso justificado por período, capeado al término exceso neto. */
+  justifiedExcessSeconds: number
+  /** Baches ≥10 min PENDIENTES (total − justificados), ≥ 0. */
+  pendingBacheSeconds: number
+  /** Exceso neto PENDIENTE (Σ pieza − tol. − justificado), ≥ 0. */
+  pendingExcessSeconds: number
+  /** Fuera de período (neto, no justificable) — íntegro. */
+  offPeriodSeconds: number
+  /** Total PENDIENTE del header: baches + exceso + fuera. */
+  pendingCountedSeconds: number
+  /** Total justificado (baches ventana + exceso período). */
+  justifiedTotalSeconds: number
+  hasJustified: boolean
+}
+
+export function timelinePauseReconcile(
+  timeline: DayTimeline,
+  toleranceSeconds: number,
+  justifiedExcessSeconds = 0,
+): TimelinePauseReconcile {
+  // Canonical split (fix 2026-09-25): the header used to over-discount the
+  // bache term with the justified seconds of gaps the classifier had excluded
+  // (a sub-10-min piece of a justified parent window). `summarizePauseSplit`
+  // walks the gaps ONCE with the SAME classifier and only attributes justified
+  // seconds to gaps counted as baches — see `lib/domain/baches.ts`.
+  const split = summarizePauseSplit(
+    timeline.gaps.map((gap) => {
+      const startMs = new Date(gap.fromIso).getTime()
+      return {
+        seconds: gap.seconds,
+        covered: gap.coveredBySwitch === true || (gap.coveredByInitiative?.length ?? 0) > 0,
+        // Explicit null = empieza fuera de ambos períodos (cuenta como libre,
+        // no alimenta bucket — sección "fuera de período" del modal);
+        // undefined (inicio ilegible) conserva el comportamiento histórico.
+        period: Number.isFinite(startMs) ? excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs)) : undefined,
+        ...(gap.parentNetSeconds !== undefined ? { parentNetSeconds: gap.parentNetSeconds } : null),
+        // Identidad del hueco padre: los tramos del mismo gap partido la
+        // comparten, así el motor los cuenta como UN bache.
+        parentKey:
+          gap.gapGroupFromMs !== undefined && gap.gapGroupToMs !== undefined
+            ? `${gap.gapGroupFromMs}|${gap.gapGroupToMs}`
+            : null,
+        justified: gap.justified === true,
+      }
+    }),
+    toleranceSeconds,
+    justifiedExcessSeconds,
+  )
+  return {
+    counted: split.counted,
+    justifiedBacheSeconds: split.justifiedBacheSeconds,
+    justifiedExcessSeconds: split.justifiedExcessSeconds,
+    pendingBacheSeconds: split.pendingBacheSeconds,
+    pendingExcessSeconds: split.pendingExcessSeconds,
+    offPeriodSeconds: split.offPeriodSeconds,
+    pendingCountedSeconds: split.pendingCountedSeconds,
+    justifiedTotalSeconds: split.justifiedTotalSeconds,
+    hasJustified: split.hasJustified,
+  }
+}
+
+/**
  * Tooltip de un gap. Cambio de iniciativa por trabajo en OTRA iniciativa
  * (2026-09-16): la persona trabajó en X, así que el tramo no es inactividad.
  * Justificado agrega "por X · fecha" (sigue pisando el color).
@@ -175,10 +279,10 @@ export function timelineGapTooltip(
 ): string {
   const coveredBy = gap.coveredByInitiative ?? []
   const base = coveredBy.length > 0
-    ? `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)} · Cambio de iniciativa: trabajó en ${coveredBy.join(", ")} (no es inactividad)`
+    ? `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatBacheMinutes(gap.seconds)} · Cambio de iniciativa: trabajó en ${coveredBy.join(", ")} (no es inactividad)`
     : gap.coveredBySwitch
-      ? `${rotation ?? `Cambio de iniciativa${names}`}${cross ? ` · ${cross}` : ""} · ${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)}`
-      : `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatDuration(gap.seconds)} · ${gap.kind === "self" ? "En tarea" : "Entre tareas"}`
+      ? `${rotation ?? `Cambio de iniciativa${names}`}${cross ? ` · ${cross}` : ""} · ${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatBacheMinutes(gap.seconds)}`
+      : `${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)} · ${formatBacheMinutes(gap.seconds)} · ${gap.kind === "self" ? "En tarea" : "Entre tareas"}`
   if (gap.justified !== true) return base
   const who = gap.justifiedBy ? ` por ${gap.justifiedBy}` : ""
   const when = gap.justifiedDate ? ` · ${gap.justifiedDate}` : ""
@@ -207,6 +311,8 @@ type BarSegment = {
   /** Clave de hover sync barra ↔ cards (gaps). El almuerzo/break no tienen cards. */
   gapKey: string | null
   severity: DayTimelineSeverity | null
+  /** Segundos del gap (para el pintado tolerancia-aware; null en work/lunch/break). */
+  seconds: number | null
   /** true = hueco explicado por cambio de iniciativa (se pinta gris). */
   covered: boolean
   /** true = bache justificado (pinta azul, pisa severidad/covered). */
@@ -222,11 +328,34 @@ export function MemberTimeline({
   timeline,
   artDate,
   compact = false,
+  toleranceSeconds = SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+  justifiedExcessSeconds = 0,
 }: {
   timeline: DayTimeline
   artDate: string
   /** Compacto (vista principal): sin fecha ni cards de baches. */
   compact?: boolean
+  /**
+   * Máximo tolerable (segundos) para el conteo de pausas del modelo nuevo
+   * (rework-baches 2026-09-24): la tolerancia es la de la iniciativa vista
+   * (constante de plataforma por default; la planilla pasa su
+   * `max_gap_tolerance_seconds`). Solo cuentan los gaps que aportan exceso
+   * (> tolerancia, < 10 min, en NETO `pieza − tolerancia`) + baches
+   * (>= 10 min); los micros bajo tolerancia se pintan en VERDE como trabajo
+   * (sin categoría visual propia: misma barra verde, sin entrada en la
+   * leyenda) y no cuentan. La tolerancia también gobierna el PINTADO (vía
+   * `timelineGapPaint` tolerancia-aware). NUNCA suma a "libres" (regla exacta
+   * 2026-09-24).
+   */
+  toleranceSeconds?: number
+  /**
+   * Exceso justificado del día en segundos (regla exacta 2026-09-24, punto 5:
+   * libres es NETO de justificados). La timeline solo marca justificados de
+   * VENTANA (baches ≥ 10 min); el exceso se justifica por PERÍODO (anclaje
+   * 083) y llega por acá desde `stats.justifiedExcessSeconds` (0 queries
+   * nuevas: el reporte ya lo trae). El header resta ambos.
+   */
+  justifiedExcessSeconds?: number
 }) {
   const [tip, setTip] = useState<{ text: string; leftPct: number } | null>(null)
   const [highlightedGap, setHighlightedGap] = useState<string | null>(null)
@@ -255,8 +384,8 @@ export function MemberTimeline({
       .sort((a, b) => a.startMs - b.startMs)
 
     // Bloques de trabajo REAL fusionados (< 2 min) para el dibujo: solo
-    // sub-threshold no-bache (los baches self van como gaps ámbar/rojo, nunca
-    // se mergean en verde).
+    // sub-threshold no-bache (los baches self van como gaps amarillos/naranja,
+    // nunca se mergean en verde).
     const merged: Array<{ startMs: number; endMs: number; count: number }> = []
     for (const point of points) {
       const last = merged[merged.length - 1]
@@ -280,6 +409,7 @@ export function MemberTimeline({
         kind: "work",
         gapKey: null,
         severity: null,
+        seconds: null,
         covered: false,
         justified: false,
       })
@@ -309,13 +439,16 @@ export function MemberTimeline({
             width,
             center,
             tooltip: justified
-              ? `${formatArgTime(piece.fromIso)} → ${formatArgTime(piece.toIso)} · ${formatDuration(piece.seconds)} · En tarea · ${pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])} · Justificado${gap.justifiedBy ? ` por ${gap.justifiedBy}` : ""}${gap.justifiedDate ? ` · ${gap.justifiedDate}` : ""}`
-              : `${formatArgTime(piece.fromIso)} → ${formatArgTime(piece.toIso)} · ${formatDuration(piece.seconds)} · En tarea · ${pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])}`,
+              ? `${formatArgTime(piece.fromIso)} → ${formatArgTime(piece.toIso)} · ${formatBacheMinutes(piece.seconds)} · En tarea · ${pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])} · Justificado${gap.justifiedBy ? ` por ${gap.justifiedBy}` : ""}${gap.justifiedDate ? ` · ${gap.justifiedDate}` : ""}`
+              : `${formatArgTime(piece.fromIso)} → ${formatArgTime(piece.toIso)} · ${formatBacheMinutes(piece.seconds)} · En tarea · ${pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])}`,
             kind: "gap",
             gapKey,
             severity: getDayTimelineSeverity(piece.seconds),
+            // Pintado tolerancia-aware (verde/amarillo/naranja) vía el render;
+            // acá viajan los segundos de la pieza.
+            seconds: piece.seconds,
             // Cambio de iniciativa (unificada o trabajo en OTRA iniciativa):
-            // el tramo se pinta neutro, nunca rojo.
+            // el tramo se pinta neutro, nunca naranja.
             covered: gap.coveredBySwitch === true || (gap.coveredByInitiative?.length ?? 0) > 0,
             justified,
           })
@@ -348,6 +481,7 @@ export function MemberTimeline({
           kind: "gap",
           gapKey,
           severity: gap.severity,
+          seconds: gap.seconds,
           covered,
           justified,
         })
@@ -371,6 +505,7 @@ export function MemberTimeline({
         kind: "lunch",
         gapKey: null,
         severity: null,
+        seconds: null,
         covered: false,
         justified: false,
       })
@@ -391,6 +526,7 @@ export function MemberTimeline({
         kind: "break",
         gapKey: null,
         severity: null,
+        seconds: null,
         covered: false,
         justified: false,
       })
@@ -429,10 +565,46 @@ export function MemberTimeline({
     return <p className="py-2 text-sm text-muted-foreground">Sin entregas este día.</p>
   }
 
-  const { activePct } = timeline.totals
-  // Pausas = gaps visibles: los cubiertos por otra iniciativa no son pausas.
-  const pauseCount = timeline.gaps.filter((gap) => (gap.coveredByInitiative?.length ?? 0) === 0).length
+  // Pausas contadas con el modelo NUEVO (regla exacta 2026-09-24) — fuente
+  // ÚNICA compartida con el footer de cierre del modal (`timelinePauseReconcile`,
+  // ver arriba): solo los gaps que aportan exceso (> tolerancia de la vista,
+  // < 10 min, en NETO `pieza − tolerancia`) + baches (>= 10 min, inter e intra).
+  // Los cubiertos por otra iniciativa no son pausas y los micros bajo tolerancia
+  // tampoco (se pintan en VERDE como trabajo —sin categoría visual propia—,
+  // pero el NÚMERO y las "libres" reflejan solo lo que cuenta). La tolerancia
+  // NUNCA suma a libres.
+  const reconcile = timelinePauseReconcile(timeline, toleranceSeconds, justifiedExcessSeconds)
+  const counted = reconcile.counted
+  const pauseCount = counted.count
   const split = timelineGapSplit(timeline)
+  const pendingCountedSeconds = reconcile.pendingCountedSeconds
+  // % activo: trabajo / (trabajo + libres PENDIENTES del modelo de pausas).
+  // Mismo denominador que cierra el header/footer (`pendingCountedSeconds`), así
+  // el % y las "libres" hablan del mismo tiempo: justificados afuera (no
+  // penalizan) y micro-huecos bajo tolerancia afuera (el modelo los ignora).
+  // Ver `activePctOfPending` (el `totals.activePct` de los builders quedó legacy).
+  const activePct = activePctOfPending(timeline.totals.workSeconds, pendingCountedSeconds)
+  const justifiedTotalSeconds = reconcile.justifiedTotalSeconds
+  const hasJustified = reconcile.hasJustified
+  // Desglose de "libres" en SEGUNDO NIVEL (2026-09-24, header legible): la
+  // primera lectura es corta ("X libres · N pausas (…)"); el
+  // desglose exacto (baches + exceso neto + fuera de período, NUNCA
+  // tolerancia — ver `libresBreakdownParts`) vive en el tooltip del hover
+  // (`title`), no en el texto visible.
+  const libresParts = libresBreakdownParts(counted)
+  const libresTitle =
+    libresParts.length > 0
+      ? `Desglose: ${libresParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
+      : "Sin pausas contadas"
+  const pendingParts = libresBreakdownParts({
+    bacheSeconds: reconcile.pendingBacheSeconds,
+    excessNetSeconds: reconcile.pendingExcessSeconds,
+    offPeriodSeconds: reconcile.offPeriodSeconds,
+  })
+  const pendingTitle =
+    pendingParts.length > 0
+      ? `Desglose pendiente: ${pendingParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
+      : "Sin pausas pendientes"
 
   return (
     <div>
@@ -449,14 +621,17 @@ export function MemberTimeline({
             <TrendingUpIcon className="size-3" aria-hidden />
             {activePct}% activo
           </span>
-          <span className="text-xs tabular-nums text-muted-foreground">
-            {split.justifiedCount > 0
-              ? `${formatDuration(split.pendingSeconds)} pendientes · ${formatDuration(split.justifiedSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"}`
-              : `${formatDuration(split.gapSeconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"}`}
+          <span
+            className="text-xs tabular-nums text-muted-foreground"
+            title={hasJustified ? pendingTitle : libresTitle}
+          >
+            {hasJustified
+              ? `${formatBacheMinutes(pendingCountedSeconds)} pendientes · ${formatBacheMinutes(justifiedTotalSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`
+              : `${formatBacheMinutes(counted.seconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`}
             {split.coveredCount > 0 ? (
               <span className="text-muted-foreground">
                 {" "}
-                · {formatDuration(split.coveredSeconds)} en otra iniciativa
+                · {formatBacheMinutes(split.coveredSeconds)} en otra iniciativa
               </span>
             ) : null}
           </span>
@@ -508,11 +683,13 @@ export function MemberTimeline({
                   <span
                     className={cn(
                       "absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full",
-                      s.justified
-                        ? JUSTIFIED_GAP_META.bar
-                        : s.covered
-                          ? SWITCH_GAP_META.bar
-                          : GAP_META[s.severity ?? "micro"].bar,
+                      timelineGapPaint({
+                        severity: s.severity ?? "micro",
+                        seconds: s.seconds,
+                        toleranceSeconds,
+                        coveredBySwitch: s.covered,
+                        justified: s.justified,
+                      }).bar,
                     )}
                   />
                 </span>
@@ -571,14 +748,14 @@ export function MemberTimeline({
             <span>{formatArgTime(timeline.coverage.endIso)}</span>
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-muted-foreground">
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center gap-1" title="Trabajo real + micros bajo tolerancia (no aportan, no se distinguen)">
               <span className="size-2 rounded-full bg-green-500/60" /> Trabajo
             </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="size-2 rounded-full bg-amber-500/70" /> Descanso
+            <span className="inline-flex items-center gap-1" title="Huecos entre tolerancia y 10 min: aportan al exceso del período">
+              <span className="size-2 rounded-full bg-amber-500/70" /> Exceso
             </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="size-2 rounded-full bg-red-500/70" /> Descanso largo
+            <span className="inline-flex items-center gap-1" title="Huecos de 10 min o más (inter, intra y en tarea)">
+              <span className="size-2 rounded-full bg-orange-500/70" /> Bache
             </span>
             <span className="inline-flex items-center gap-1">
               <span className="size-2 rounded-full bg-blue-500/60" /> Justificado
@@ -600,7 +777,7 @@ export function MemberTimeline({
           {timeline.gaps.map((gap) => {
             const covered = gap.coveredBySwitch === true
             const justified = gap.justified === true
-            const paint = timelineGapPaint(gap)
+            const paint = timelineGapPaint({ ...gap, toleranceSeconds })
             const gapKey = `${gap.fromIso}|${gap.toIso}`
             const highlighted = highlightedGap === gapKey
             // Cortes UI: el self partido en barra mantiene UNA card (totales
@@ -624,7 +801,7 @@ export function MemberTimeline({
                   {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)}
                 </span>
                 <span className={cn("ml-auto text-sm font-semibold tabular-nums", paint.text)}>
-                  {formatDuration(gap.seconds)}
+                  {formatBacheMinutes(gap.seconds)}
                 </span>
                 <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", paint.bg, paint.text)}>
                   {paint.label}
@@ -700,7 +877,7 @@ export function MemberTimeline({
                         className="text-[11px] tabular-nums text-muted-foreground"
                       >
                         {formatArgTime(piece.fromIso)} → {formatArgTime(piece.toIso)} ·{" "}
-                        {formatDuration(piece.seconds)} · {pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])}
+                        {formatBacheMinutes(piece.seconds)} · {pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])}
                       </li>
                     ))}
                   </ul>

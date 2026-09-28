@@ -4,6 +4,7 @@ import {
   getSupervisorBachesOverview,
   resolveBachesRange,
 } from "@/lib/services/baches-overview";
+import { collectInitiativeTasks, getBachesInitiativeMetrics } from "@/lib/services/baches-metrics";
 import { BachesView } from "@/components/feature/baches/baches-view";
 
 export const metadata = {
@@ -25,6 +26,9 @@ export default async function MembersBachesPage({ searchParams }: Props) {
   const userId = await requireAuth();
   const range = resolveBachesRange(await searchParams);
   const { celula, groups } = await getSupervisorBachesOverview(userId, range.desde, range.hasta);
+  // Promedios por iniciativa/usuario: filas persistidas (084), 0 agregación al
+  // vuelo en render (M1.3). El drill-down por usuario sale de la vista.
+  const initiativeMetrics = await getBachesInitiativeMetrics(collectInitiativeTasks(groups));
 
   return (
     <BachesView
@@ -39,6 +43,7 @@ export default async function MembersBachesPage({ searchParams }: Props) {
       showCelulaSections={false}
       groups={groups}
       rangeError={range.rangeError}
+      initiativeMetrics={initiativeMetrics}
     />
   );
 }

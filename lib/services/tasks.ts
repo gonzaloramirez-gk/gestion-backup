@@ -3,6 +3,7 @@ import { cache } from "react"
 
 import type { Task } from "@/lib/domain"
 import { todayISO } from "@/lib/domain/date"
+import { isValidMaxGapToleranceSeconds, MAX_GAP_TOLERANCE_MIN_SECONDS } from "@/lib/domain/task"
 import {
   deleteTaskById,
   getTaskById,
@@ -21,8 +22,21 @@ const memoList = cache(() => listTasks())
 const memoById = cache((id: string) => getTaskById(id))
 const memoArchivedList = cache(() => listArchivedTasksWithSheetUrl())
 
-export type CreateTaskInput = { title: string; description?: string; sheetUrl?: string | null; gapThresholdSeconds?: number; sheetColumnMap?: SheetColumnMap | null }
-export type UpdateTaskInput = { title?: string; description?: string | null; sheetUrl?: string | null; gapThresholdSeconds?: number; sheetColumnMap?: SheetColumnMap | null }
+export type CreateTaskInput = { title: string; description?: string; sheetUrl?: string | null; gapThresholdSeconds?: number; maxGapToleranceSeconds: number; sheetColumnMap?: SheetColumnMap | null }
+export type UpdateTaskInput = { title?: string; description?: string | null; sheetUrl?: string | null; gapThresholdSeconds?: number; maxGapToleranceSeconds?: number; sheetColumnMap?: SheetColumnMap | null }
+
+/**
+ * Exige un máximo tolerable válido (O1: es OBLIGATORIO al definir/editar la
+ * tarea, sin default silencioso — R1.1). Entrada inválida → error de dominio
+ * que la action propaga como `{ ok: false, error }`.
+ */
+export function assertMaxGapToleranceSeconds(value: unknown): asserts value is number {
+  if (!isValidMaxGapToleranceSeconds(value)) {
+    throw new Error(
+      `El máximo tolerable es obligatorio y debe ser un entero positivo en segundos (mínimo ${MAX_GAP_TOLERANCE_MIN_SECONDS}).`,
+    )
+  }
+}
 
 export async function getAllTasks(): Promise<Task[]> { return memoList() }
 export async function getTask(id: string): Promise<Task | undefined> { return memoById(id) }
@@ -74,6 +88,7 @@ export function sheetColumnMapToJson(map: SheetColumnMap | null | undefined, tas
 /** Creates a task; `createdBy` is the current user (audit, not ownership). */
 export async function createTask(createdBy: string, input: CreateTaskInput): Promise<Task> {
   if (!input.title.trim()) throw new Error("El título de la tarea es obligatorio.")
+  assertMaxGapToleranceSeconds(input.maxGapToleranceSeconds)
   const sheetUrl = normalizeSheetUrl(input.sheetUrl)
   if (input.sheetUrl && !sheetUrl) throw new Error("La URL no es una planilla de Google Sheets válida.")
   return insertTask(createdBy, {
@@ -81,11 +96,13 @@ export async function createTask(createdBy: string, input: CreateTaskInput): Pro
     description: input.description?.trim() || undefined,
     sheetUrl,
     gapThresholdSeconds: input.gapThresholdSeconds,
+    maxGapToleranceSeconds: input.maxGapToleranceSeconds,
     sheetColumnMap: sheetColumnMapToJson(input.sheetColumnMap, input.title),
   })
 }
 
 export async function updateTask(id: string, patch: UpdateTaskInput): Promise<Task> {
+  if (patch.maxGapToleranceSeconds !== undefined) assertMaxGapToleranceSeconds(patch.maxGapToleranceSeconds)
   const sheetUrl = patch.sheetUrl === undefined ? undefined : normalizeSheetUrl(patch.sheetUrl)
   if (patch.sheetUrl !== undefined && !sheetUrl) throw new Error("La URL no es una planilla de Google Sheets válida.")
   // sheetColumnMap se normaliza aparte (objeto → JSON crudo); el resto pasa tal cual.

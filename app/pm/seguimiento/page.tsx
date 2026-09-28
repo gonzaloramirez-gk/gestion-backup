@@ -12,7 +12,6 @@ import { InitiativeMultiFilter } from "@/components/feature/seguimiento/initiati
 import type { InitiativePillGroup, PillEntry } from "@/components/feature/seguimiento/initiative-pills"
 import { SupabaseInitiativeRow } from "@/components/feature/seguimiento/supabase-initiative-row"
 import { TaskItem } from "@/components/feature/task-item"
-import { TaskSheetDetail } from "@/components/feature/task-sheet-detail"
 import {
   Empty,
   EmptyContent,
@@ -26,11 +25,13 @@ import { requirePm } from "@/lib/auth-guard"
 import { listUsersByRole } from "@/lib/db/repos/users"
 import { getSeguimientoPrefs } from "@/lib/db/repos/seguimiento-prefs"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { listDeliveriesByRange, listInitiatives } from "@/lib/db/repos/initiatives"
+import { getInitiativeToleranceSeconds, listDeliveriesByRange, listInitiatives } from "@/lib/db/repos/initiatives"
 import { listCelulas } from "@/lib/db/repos/people"
 import { listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks } from "@/lib/services/tasks"
 import { getTaskSheetView, isShippingTask, scopedSheetRangeDates } from "@/lib/services/task-sheets"
+import { getSheetRangeReport, getSheetGlobalDayHeaders } from "@/lib/services/sheet-range-report"
+import { computeInitiativeDayHeader, computeSheetInitiativeDayHeader, headersFromDeliveries } from "@/lib/domain/initiative-day-header"
 import { resolveDateRange } from "@/lib/domain/date"
 import { dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
 import type { Task } from "@/lib/domain"
@@ -97,11 +98,13 @@ const BASE_PATH = "/pm/seguimiento"
  * células (scope PM = cada equipo supervisor; default primera célula o
  * ?celula=).
  *
- * La seleccionada despliega su detalle INLINE (TaskSheetDetail embebido
- * readOnly con su rango + Resumen + Por miembro, o SupabaseInitiativeRow
- * bare readOnly) + reporte de rango con nombres + usuarios, switches,
- * timelines y bucket sin vincular SIN formularios (readOnly: sin
- * link/register/refresh/delete/create, sin actions de supervisor).
+ * La seleccionada despliega SOLO su vista agregada INLINE (2026-09-24,
+ * "una vista = un dato", paridad con /seguimiento): la planilla pura muestra
+ * el MISMO `SeguimientoRangeReport` que plataforma (encabezado del día + Día en línea +
+ * Focos + diálogo, readOnly) y la Supabase su fila bare readOnly + reporte.
+ * El detalle embebido (`TaskSheetDetail`) YA NO se monta (vive solo en
+ * /tasks/[id]): una sola vista = un solo número. SIN formularios (readOnly:
+ * sin link/register/refresh/delete/create, sin actions de supervisor).
  *
  * URL explícita manda (no pisa prefs, vale fuera de favoritos con pill extra
  * seleccionada); sin ?schema= se selecciona la primera visible con redirect
@@ -116,6 +119,10 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
   const { desde, hasta } = resolveDateRange(params)
 
   const registered = await listInitiatives()
+  // Paridad con /seguimiento (085): las archivadas de plataforma salen de
+  // las pills (la PM es read-only y no las gestiona); el reporte sigue
+  // mostrando el historial de las activas.
+  const activeRegistered = registered.filter((initiative) => !initiative.archived_at)
 
   // PM scope = TODAS las células (cada equipo supervisor). Sin célula propia:
   // default primera de la lista o null.
@@ -137,8 +144,8 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
     .filter((member) => !pmUserIds.has(member.userId))
     .map((member) => ({ id: member.id, name: member.displayName ?? member.name }))
 
-  // Links de planilla por tarea (para las células dependientes de Sheets puras
-  // + el detalle embebido). Sin elapsed summaries (solo display read-only).
+  // Links de planilla por tarea (para las células dependientes de Sheets puras).
+  // Sin elapsed summaries (solo display read-only).
   // En PARALELO como /seguimiento (el loop serial con awaits era un N+1 que
   // bloqueaba el primer paint con una query por tarea).
   const sheetLinks = new Map<string, Awaited<ReturnType<typeof listTaskSheetMembers>>>()
@@ -169,7 +176,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
       title: task.title,
       sortMs: sortMsOf(task.lastSyncedAt ?? task.createdAt),
     })),
-    registered.map((initiative) => ({
+    activeRegistered.map((initiative) => ({
       schemaId: initiative.schema_id,
       name: initiative.name,
       sortMs: Math.max(sortMsOf(initiative.updated_at), sortMsOf(initiative.created_at)),
@@ -189,7 +196,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
       })
       continue
     }
-    const initiative = registered[ref.index]
+    const initiative = activeRegistered[ref.index]
     const context = [initiative.team_owner, initiative.bu, initiative.track]
       .filter((part) => part && part.trim().length > 0)
       .join(" · ")
@@ -223,9 +230,32 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
     }
   }
 
+  // Deep-link/histórico de una iniciativa ARCHIVADA (paridad con
+  // /seguimiento): no entra a la lista de pills (las archivadas no se listan),
+  // pero ?schema= la resuelve y el reporte la lee con includeArchived=true.
+  const archivedBySchemaId = new Map<string, UnifiedEntry>()
+  for (const initiative of registered) {
+    if (!initiative.archived_at) continue
+    const context = [initiative.team_owner, initiative.bu, initiative.track]
+      .filter((part) => part && part.trim().length > 0)
+      .join(" · ")
+    archivedBySchemaId.set(initiative.schema_id, {
+      kind: "supabase",
+      key: `supabase:${initiative.schema_id}`,
+      name: initiative.name,
+      sortMs: Math.max(sortMsOf(initiative.updated_at), sortMsOf(initiative.created_at)),
+      schemaId: initiative.schema_id,
+      href: pillHref(initiative.schema_id),
+      tareasHoy: 0,
+      ultimaIso: null,
+      context: context.length > 0 ? context : null,
+    })
+  }
+
   function resolveFilterValue(value: string): UnifiedEntry | undefined {
     return (
       bySchemaId.get(value) ??
+      archivedBySchemaId.get(value) ??
       byTaskId.get(value) ??
       [...byName.values()].find(
         (entry) => normalizeInitiativeName(entry.name) === normalizeInitiativeName(value),
@@ -301,6 +331,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
 
   const selectedKey = active?.key ?? null
   const activeFallbackFilter = active ? filterValueOf(active) : ""
+
   // reportSchema SIEMPRE concreto (nunca null): Sheets puras usan su task.id
   // como scope (scoped vacío); mergeadas y Supabase, su schema_id.
   const reportSchema: string = active
@@ -320,10 +351,16 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
   // mismo scope — scoped + reporte interno). Matches una vez para
   // dependientes + preload del reporte.
   const hasSupabaseScope = Boolean(active?.schemaId)
+  // Deep-link/histórico explícito de una iniciativa archivada: la lectura la
+  // incluye; las vistas vivas la excluyen por default (misma regla que
+  // /seguimiento, para mantener la paridad PM ↔ supervisor).
+  const activeArchived = Boolean(
+    active?.schemaId && registered.find((row) => row.schema_id === active.schemaId)?.archived_at,
+  )
   const rangeDeliveries =
     showEmpty || !active || !hasSupabaseScope
       ? []
-      : await listDeliveriesByRange(desde, hasta)
+      : await listDeliveriesByRange(desde, hasta, { includeArchived: activeArchived })
   const scopedDeliveries = active?.schemaId
     ? rangeDeliveries.filter((d) => d.schema_id === active.schemaId)
     : []
@@ -336,7 +373,11 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
         )
 
   // PM solo lee células: sin célula (roster vacío) no hay reporte. Con el
-  // scope ya cargado se pasa como preload (cero re-fetch).
+  // scope ya cargado se pasa como preload (cero re-fetch). La tolerancia
+  // propia de la iniciativa (085) viaja en el preload (1 resolución, 0 por día).
+  const supabaseToleranceSeconds = active?.schemaId
+    ? await getInitiativeToleranceSeconds(active.schemaId)
+    : undefined
   const range =
     showEmpty || !active || !celula || hideSupabaseReport
       ? null
@@ -345,7 +386,14 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
           deliveries: scopedDeliveries,
           matches: scopedMatches,
           rangeDeliveries,
+          ...(supabaseToleranceSeconds !== undefined ? { supabaseToleranceSeconds } : null),
         })
+
+  // Encabezado del día (decisión 2026-09, paridad con /seguimiento):
+  // promedio DEL DÍA EN VISTA con TODOS los usuarios del día (sin filtro de
+  // célula), derivado de las entregas scoped YA cargadas (0 agregación
+  // histórica, 0 queries nuevas).
+  const dayHeaders = Object.fromEntries(headersFromDeliveries(scopedDeliveries, scopedMatches))
 
   // Stats por iniciativa para las filas Supabase (en memoria, sin queries).
   function scopedStatsOf(schemaId: string): { tareas: number; ultimaIso: string | null } {
@@ -402,24 +450,53 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
     }
   }
 
-  // Detalle Sheets INLINE de la planilla seleccionada, embebido readOnly
-  // (mismas fechas + Resumen + Por miembro que /seguimiento; objetivos
-  // ocultos en embebido así que la PM no consulta goals). Misma regla que
-  // /seguimiento: rango chico scoped a desde/hasta, rango grande = unscoped.
+  // Vista agregada de planilla pura en /pm/seguimiento (2026-09-24, "una
+  // vista = un dato", paridad con /seguimiento): MISMO `SeguimientoRangeReport`
+  // que plataforma (encabezado del día + Día en línea + Focos + diálogo,
+  // readOnly), construido desde `getTaskSheetView` + `getSheetRangeReport` con el rango y
+  // la célula del padre. El detalle embebido (`TaskSheetDetail`) YA NO se
+  // monta (vive solo en /tasks/[id]). Misma regla que /seguimiento: rango
+  // chico scoped a desde/hasta + célula efectiva, rango grande = unscoped
+  // (sin filas scoped la agregada queda vacía). Las mergeadas lo omiten (su
+  // agregada ya es el reporte Supabase scoped).
   const activeSheetTask =
-    active?.kind === "sheets" && active.task.sheetUrl ? active.task : null
+    active?.kind === "sheets" && active.task.sheetUrl && !active.schemaId ? active.task : null
   const viewer = { id: userId, role: "pm" as const }
-  let sheetDetail: Awaited<ReturnType<typeof getTaskSheetView>> | null = null
+  let sheetRange: Awaited<ReturnType<typeof getSheetRangeReport>> = null
+  let sheetPauseTolerance: number | undefined = undefined
   if (activeSheetTask) {
-    sheetDetail =
+    const sheetDetail =
       scopedSheetRangeDates(desde, hasta) !== null
-        ? await getTaskSheetView(viewer, activeSheetTask.id, null, {
+        ? await getTaskSheetView(viewer, activeSheetTask.id, effectiveCelula, {
             desde,
             hasta,
             ...(isShippingTask(activeSheetTask) ? { globalRoster: true } : {}),
           })
         : await getTaskSheetView(viewer, activeSheetTask.id, null, { unscoped: true })
+    sheetRange = await getSheetRangeReport({ detail: sheetDetail, desde, hasta })
+    if (sheetRange && sheetRange.days.length === 0) sheetRange = null
+    sheetPauseTolerance = sheetDetail.task.maxGapToleranceSeconds
   }
+  // Encabezado del día de planilla GLOBAL (2026-09-24, paridad con
+  // /seguimiento): TODOS los usuarios de TODAS las células que trabajaron ese
+  // día en la iniciativa, sin filtro de célula — UNA query extra acotada solo
+  // para el header (`getSheetGlobalDayHeaders`). La vista (Día en línea,
+  // Focos) SIGUE con la célula vista. Sin fetch global necesario o ante
+  // fallo, fallback a la derivación scoped (la vista nunca rompe).
+  const sheetGlobalReport =
+    activeSheetTask && sheetRange
+      ? await getSheetGlobalDayHeaders({
+          viewer,
+          taskId: activeSheetTask.id,
+          desde,
+          hasta,
+          scopedCelula: effectiveCelula,
+          ...(isShipping ? { isShipping: true as const } : null),
+        })
+      : null
+  const sheetDayHeaders: Record<string, ReturnType<typeof computeInitiativeDayHeader>> =
+    sheetGlobalReport?.headers ??
+    Object.fromEntries((sheetRange?.days ?? []).map((day) => [day.artDate, computeSheetInitiativeDayHeader(day)]))
 
   return (
     <div className="mx-auto w-full max-w-7xl space-y-6">
@@ -462,10 +539,10 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
         </div>
       </AppleCard>
 
-      {/* Zona dinámica: la seleccionada despliega su detalle INLINE (solo
-          lectura, sin badge de fuente extra — igual que /seguimiento). Las
-          células dependientes viven ACÁ — un nivel de jerarquía debajo del
-          filtro (spec 2026-09). */}
+      {/* Zona dinámica: la seleccionada despliega SOLO su vista agregada
+          INLINE (solo lectura, sin badge de fuente extra — igual que
+          /seguimiento). Las células dependientes viven ACÁ — un nivel de
+          jerarquía debajo del filtro (spec 2026-09). */}
       {!showEmpty && active ? (
         <div className="space-y-4">
           {/* Shipping: sin pills de célula (vista unificada) */}
@@ -498,27 +575,24 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
           ) : null}
           {active.kind === "sheets" ? (
             <div key={active.key} className="space-y-4">
-              {!sheetDetail ? (
+              {!active.task.sheetUrl ? (
                 <TaskItem bare readOnly task={active.task} members={allMemberOptions} />
               ) : null}
-              {sheetDetail ? (
-                <TaskSheetDetail
-                  key={`${active.task.id}|${desde}|${hasta}`}
-                  task={sheetDetail.task}
-                  members={sheetDetail.members}
-                  stats={sheetDetail.stats}
-                  elapsed={sheetDetail.elapsed}
-                  gaps={sheetDetail.gaps}
-                  gapDetails={sheetDetail.gapDetails}
-                  intensity={sheetDetail.intensity}
-                  goalViews={[]}
-                  readOnly
-                  defaultCelula={effectiveCelula}
-                  desde={desde}
-                  hasta={hasta}
+              {sheetRange ? (
+                <SeguimientoRangeReport
+                  range={sheetRange}
+                  hasMovement
+                  schema={active.task.id}
                   celula={effectiveCelula}
-                  hideOwnFilters
-                  subtitle={`Seguimiento ${desde === hasta ? `del ${desde}` : `${desde} → ${hasta}`} · ${effectiveCelula ?? "sin célula"}`}
+                  ownCelula={null}
+                  linkTargets={[]}
+                  readOnly
+                  {...(sheetPauseTolerance !== undefined ? { pauseToleranceSeconds: sheetPauseTolerance } : null)}
+                  shippingMode={isShipping}
+                  disableDrilldown
+                  initiativeTitle={active.task.title}
+                  dayHeaders={sheetDayHeaders}
+                  {...(sheetGlobalReport?.hourlyTasks ? { hourlyTasks: sheetGlobalReport.hourlyTasks } : null)}
                 />
               ) : null}
             </div>
@@ -534,6 +608,9 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
               periodoLabel={desde === hasta ? "hoy" : "en el rango"}
               ultimaIso={activeSupabaseStats.ultimaIso}
               context={active.context}
+              maxGapToleranceSeconds={
+                activeRegistered.find((row) => row.schema_id === active.schemaId)?.max_gap_tolerance_seconds
+              }
             />
           ) : null}
         </div>
@@ -549,8 +626,12 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
           linkTargets={[]}
           readOnly
           shippingMode={isShipping}
+          dayHeaders={dayHeaders}
+          {...(supabaseToleranceSeconds !== undefined ? { pauseToleranceSeconds: supabaseToleranceSeconds } : null)}
         />
       ) : null}
     </div>
   )
 }
+
+

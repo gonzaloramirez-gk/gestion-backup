@@ -14,7 +14,7 @@
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useState, useTransition } from "react"
-import { Trash2Icon } from "lucide-react"
+import { ArchiveIcon, ArchiveRestoreIcon, PencilIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { TaskSourceChips, type TaskSource } from "@/components/feature/task-item"
@@ -48,6 +48,17 @@ export type SupabaseInitiativeRowProps = {
   bare?: boolean
   /** PM read-only: oculta el botón Eliminar (solo supervisor). */
   readOnly?: boolean
+  /**
+   * Máximo tolerable de la iniciativa en segundos (085): base del modelo de
+   * exceso de plataforma. Null/ausente = legacy pre-085 (se lee como 120).
+   */
+  maxGapToleranceSeconds?: number | null
+  /**
+   * ISO de archivado (085): no-null = archivada (el sync la saltea, el
+   * historial queda). La fila muestra "Archivada" + Desarchivar en vez de
+   * Editar/Archivar.
+   */
+  archivedAt?: string | null
 }
 
 export function SupabaseInitiativeRow({
@@ -61,10 +72,17 @@ export function SupabaseInitiativeRow({
   sources,
   bare = false,
   readOnly = false,
+  maxGapToleranceSeconds = null,
+  archivedAt = null,
 }: SupabaseInitiativeRowProps) {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
+  const [editing, setEditing] = useState(false)
+  const [tolerance, setTolerance] = useState(() =>
+    typeof maxGapToleranceSeconds === "number" ? String(maxGapToleranceSeconds) : "",
+  )
   const Root = bare ? "div" : "li"
+  const archived = archivedAt !== null && archivedAt !== undefined
 
   function remove() {
     if (!confirm(`Eliminar "${name}" y todas sus entregas? (limpieza de test)`)) return
@@ -77,8 +95,49 @@ export function SupabaseInitiativeRow({
     })
   }
 
+  function archive() {
+    if (!confirm(`Archivar "${name}"? Deja de sincronizarse pero conserva el historial.`)) return
+    startTransition(async () => {
+      const { archiveSupabaseInitiativeAction } = await import("@/app/seguimiento/actions")
+      const result = await archiveSupabaseInitiativeAction(schemaId)
+      if (result.ok) toast.success(`"${name}" archivada`)
+      else toast.error(result.error)
+      router.refresh()
+    })
+  }
+
+  function unarchive() {
+    startTransition(async () => {
+      const { unarchiveSupabaseInitiativeAction } = await import("@/app/seguimiento/actions")
+      const result = await unarchiveSupabaseInitiativeAction(schemaId)
+      if (result.ok) toast.success(`"${name}" desarchivada`)
+      else toast.error(result.error)
+      router.refresh()
+    })
+  }
+
+  function saveTolerance() {
+    const value = Number(tolerance)
+    if (!Number.isInteger(value) || value < 1) {
+      toast.error("El máximo tolerable debe ser un entero positivo en segundos (mínimo 1).")
+      return
+    }
+    startTransition(async () => {
+      const { updateSupabaseInitiativeAction } = await import("@/app/seguimiento/actions")
+      const result = await updateSupabaseInitiativeAction(schemaId, value)
+      if (result.ok) {
+        toast.success(`"${name}": tolerancia ${result.data.maxGapToleranceSeconds}s`)
+        setEditing(false)
+      } else {
+        toast.error(result.error)
+      }
+      router.refresh()
+    })
+  }
+
   return (
-    <Root className="flex items-start justify-between gap-3 rounded-2xl bg-muted/40 px-4 py-3">
+    <Root className="rounded-2xl bg-muted/40 px-4 py-3">
+      <div className="flex items-start justify-between gap-3">
       <Link
         href={href}
         aria-label={`Ver reporte de ${name}`}
@@ -88,18 +147,67 @@ export function SupabaseInitiativeRow({
           <span className="truncate text-sm font-medium text-foreground transition-colors group-hover:text-primary">
             {name}
           </span>
-        {sources && sources.length > 0 ? <TaskSourceChips sources={sources} /> : null}
+          {sources && sources.length > 0 ? <TaskSourceChips sources={sources} /> : null}
+          {archived ? (
+            <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+              Archivada
+            </span>
+          ) : null}
         </p>
         <p className="text-xs text-muted-foreground">
           {tareasHoy === 0
             ? `Sin entregas ${periodoLabel}`
             : `${tareasHoy} tarea${tareasHoy === 1 ? "" : "s"} ${periodoLabel}${ultimaIso ? ` · última ${formatArgTime(ultimaIso)}` : ""}`}
+          {typeof maxGapToleranceSeconds === "number" ? ` · tolerancia ${maxGapToleranceSeconds}s` : null}
         </p>
         {context ? <p className="truncate text-xs text-muted-foreground">{context}</p> : null}
       </Link>
 
       {!readOnly ? (
         <div className="flex shrink-0 items-center gap-1">
+          {archived ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={`Desarchivar ${name}`}
+              title="Desarchivar iniciativa (vuelve al sync normal)"
+              onClick={unarchive}
+              disabled={isPending}
+            >
+              <ArchiveRestoreIcon className="size-4" aria-hidden />
+            </Button>
+          ) : (
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={`Editar ${name}`}
+                title="Editar máximo tolerable"
+                onClick={() => {
+                  setTolerance(
+                    typeof maxGapToleranceSeconds === "number" ? String(maxGapToleranceSeconds) : "",
+                  )
+                  setEditing((value) => !value)
+                }}
+                disabled={isPending}
+              >
+                <PencilIcon className="size-4" aria-hidden />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={`Archivar ${name}`}
+                title="Archivar iniciativa (deja de sincronizarse, conserva el historial)"
+                onClick={archive}
+                disabled={isPending}
+              >
+                <ArchiveIcon className="size-4" aria-hidden />
+              </Button>
+            </>
+          )}
           <Button
             type="button"
             variant="ghost"
@@ -113,6 +221,37 @@ export function SupabaseInitiativeRow({
             <Trash2Icon className="size-4" aria-hidden />
           </Button>
         </div>
+      ) : null}
+      </div>
+      {!readOnly && editing && !archived ? (
+        <form
+          className="mt-2 flex flex-wrap items-end gap-2 border-t border-foreground/5 pt-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            saveTolerance()
+          }}
+        >
+          <div className="space-y-1">
+            <Label htmlFor={`tolerancia-${schemaId}`} className="text-xs text-muted-foreground">
+              Máximo tolerable (segundos)
+            </Label>
+            <Input
+              id={`tolerancia-${schemaId}`}
+              value={tolerance}
+              onChange={(event) => setTolerance(event.target.value)}
+              placeholder="120"
+              inputMode="numeric"
+              className="h-8 w-28"
+              spellCheck={false}
+            />
+          </div>
+          <Button type="submit" size="sm" disabled={isPending}>
+            {isPending ? "Guardando…" : "Guardar"}
+          </Button>
+          <Button type="button" variant="ghost" size="sm" disabled={isPending} onClick={() => setEditing(false)}>
+            Cancelar
+          </Button>
+        </form>
       ) : null}
     </Root>
   )

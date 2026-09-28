@@ -295,7 +295,11 @@ describe("W2 — retire idx_sheet_rows_hourly_cover (074/076)", () => {
     )
     const detail = plan.map((r) => r.detail).join(" | ")
     assert.match(detail, /task_hourly_starts/)
-    assert.match(detail, /PRIMARY KEY/)
+    // 086 agregó idx_task_hourly_starts_task_date (task_id, date) para el
+    // DELETE del worker: el planner ahora lo prefiere sobre la PK. Sigue
+    // siendo SEEK con las mismas filas (el invariante real es la línea de
+    // abajo: nunca lee la tabla cruda).
+    assert.match(detail, /PRIMARY KEY|idx_task_hourly_starts_task_date/)
     assert.doesNotMatch(detail, /task_sheet_rows/)
   })
 

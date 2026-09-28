@@ -5,6 +5,1077 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Badges de desvío reactivos al tramo (2026-09-25)
+
+**Qué**: los badges de cada usuario (`tasks`/`taskTime`/`bache`) reaccionan al
+toggle `Día | Mañana | Tarde` del encabezado: comparan el dato DEL TRAMO del
+usuario contra el promedio DEL TRAMO (mismo `activeHeader` que pinta el
+encabezado). Sin tramo elegido, comparan día contra día (como siempre).
+
+- **Fuente**: `initiativePeriodUserStatsFromTimeline` (dominio puro) deriva los
+  stats del tramo de la timeline YA cargada (0 queries): intervals no
+  idle/bache por inicio + baches con regla de padre por inicio. Vale para
+  planilla y plataforma, supervisor y PM (mismo componente).
+- **Fallback**: el miembro sin tareas ni baches en el tramo usa su dato del
+  día contra el promedio del tramo (documentado en el código).
+- **UI**: `InitiativeDayHeader` acepta `period`/`onPeriodChange` (controlado);
+  sin props mantiene su estado local. Tests:
+  `tests/initiative-day-header-period-stats.test.ts`.
+
+---
+
+## Encabezado por tramos: Mañana/Tarde (2026-09-25)
+
+**Qué**: el "Promedio del día" de cada iniciativa suma un toggle sutil
+`Día | Mañana | Tarde` (default Día). Mañana **09:15–13:00** y Tarde
+**14:00–17:00** ART — ventanas EXACTAS de exceso (`excessPeriodOfSecondsOfDay`,
+reuso, sin ventanas nuevas). Una tarea (y un bache) pertenece al tramo donde
+cae su **INICIO**; lo que arranca en el almuerzo/fuera de horario no entra a
+ningún tramo (solo al Día). **El Día NO cambia** (verificado con datos reales:
+M6 33 usuarios / 4054 tareas / 122.8 /usuario / 2 min / 34 min baches).
+
+- **Plataforma**: `headersFromDeliveries` parte las entregas por el tramo del
+  inicio (`submitted_at − duration_seconds`) y agrega cada subset con la MISMA
+  capa canónica (`aggregateMemberDeliveries` + `computeInitiativeDayHeader`).
+- **Planilla**: `initiativePeriodHeadersFromTimelines` (dominio puro) deriva
+  los tramos de las timelines YA cargadas (0 queries nuevas): tareas =
+  `intervals` no idle/bache cuyo inicio cae en el tramo; baches = gaps con la
+  regla de padre (≥10 min neto) cuyo inicio cae en el tramo.
+  `getSheetGlobalDayHeaders` lo pliega en el header global.
+- **UI**: `components/feature/seguimiento/initiative-day-header.tsx` (mismo
+  componente supervisor/PM — paridad por construcción) con botones de texto
+  sutiles (`aria-pressed`, sin bordes/fondos). Tests:
+  `tests/initiative-day-header-periods.test.ts`.
+
+---
+
+## Agregado horario incremental con triggers (rows-read, 2026-09-25)
+
+El `Top Queries` de Turso del 25/9 mostró ~5.2K recomputes/día de
+`task_hourly_starts` (DELETE+INSERT) leyendo ~63M filas: el ingestor pushea
+cada 5 min por planilla y cada batch con cambios re-derivaba el agregado de
+SUS fechas enteras. La solución vigente (migración 089) mantiene el agregado
+**incrementalmente con 4 triggers** sobre `task_sheet_rows` (INSERT suma,
+DELETE resta y limpia el bucket en 0, UPDATE mueve de a pares con guards de
+NULL en ambos lados). `recomputeHourlyStartsForDates` queda como **repair
+manual explícito** para scripts que corrigen históricos. El agregado solo lo
+lee `/analytics` (ritmo por hora). Tests:
+`tests/hourly-starts-cooldown.test.ts` (triggers: pushes consecutivos,
+NULL/legacy, claves de agrupación, DELETE exacto y reconcile de la
+migración) + contrato en `tests/analytics-hourly-aggregate.test.ts`.
+
+---
+
+## Gráfico de área por iniciativa: tareas por franja horaria (2026-09-25)
+
+**Qué**: `SeguimientoRangeReport` (mismo componente en `/seguimiento` y
+`/pm/seguimiento`, paridad supervisor/PM) muestra un gráfico de área con **una
+curva por franja del turno** y un selector **con buscador interno en el dropdown** para comparar **una
+célula entera o un usuario** contra el **promedio de la iniciativa** (verde =
+línea de referencia; la selección = azul). Con rango de **un día** el gráfico
+vive **entre "Día en línea" y "Focos de hoy"** del día; con varios días va
+arriba del rango (el dato promedia el rango, no un día).
+
+**Cómo**:
+1. **Franjas** (`INITIATIVE_HOURLY_BUCKETS`, `lib/domain/initiative-hourly-tasks.ts`):
+   `09:15–10` (45′), `10–11` … `16–17` (60′) y `17–17:05` (5′), en segundos ART
+   del día. El tooltip aclara los minutos disponibles de las franjas parciales.
+2. **Métrica**: por franja, **promedio de tareas por usuario activo**. Se cuenta
+   **1 tarea por unidad de trabajo** (delivery de plataforma = 1; ventana/fila de
+   planilla = 1) en la franja donde cae su **INICIO**; el denominador son los
+   usuarios activos del scope ese día (con ≥ 1 tarea) — misma convención que
+   `computeInitiativeDayHeader`. Con varios días, promedio por los días **con
+   movimiento** del scope (un solo día ⇒ /1).
+3. **Series (2)**: `Promedio iniciativa` (siempre) + la selección. El selector
+   arranca en la célula en vista (`celula`) si está en los datos; si no, la
+   primera opción.
+4. **Eje Y FIJO**: `yMax` = máximo sobre todos los scopes (iniciativa + cada
+   célula + cada usuario) redondeado hacia arriba a múltiplo de 5 (mínimo 5).
+   `MonoRoundedAreaChart` ganó props opcionales y retrocompatibles `yDomain`,
+   `yTickCount` y `tooltipLabel`; el default no cambia el comportamiento previo.
+5. **0 queries nuevas**: `SupervisorRangeReport` gana `hourlyTasks` y se
+   construye en `buildRangeReport` (plataforma, con las entregas YA cargadas:
+   inicio = `submitted_at` − `duration_seconds`, y el roster global YA cargado
+   para cubrir todas las células) y en `buildSheetRangeReport` (planilla, con
+   las `workWindows` YA cargadas y la célula del `detail`). En la vista de
+   planilla acotada a una célula el detalle ya cargado trae solo esa célula,
+   así que el gráfico reusa el MISMO fetch global que ya hace el encabezado
+   (`getSheetGlobalDayHeaders`, que ahora también devuelve `hourlyTasks`) para
+   que "promedio iniciativa" cubra todas las células sin una query extra.
+
+**Tests**: `tests/initiative-hourly-tasks.test.ts` (franjas incl. parciales,
+conteo por inicio, promedio por usuario activo, multi-día, `yMax` fijo, usuario
+sin tareas, series del chart y render del título/selector).
+
+---
+
+## El dashboard PM consume la capa canónica de baches (2026-09-25)
+
+**Decisión**: `/pm` deja de leer `task_daily_stats.total_gap_seconds` con el
+split propio `splitJustified` y pasa a proyectar el MISMO agregado canónico que
+`/pm/seguimiento/baches` y `/members/baches` (`loadBachesOverview` →
+`BacheCelulaGroup[]` + `summarizeBacheTotals`). Una sola carga por render
+(rango + célula) alimenta KPI, zona roja, ranking/top-10, insights y donut vía
+`buildPmBacheSummary` (`lib/services/pm-dashboard.ts`, función pura). El "número
+del supervisor" para el mismo scope es `Σ netSeconds`, así que ambos lados no
+pueden divergir.
+
+**Antes / después**:
+- Antes: baches de planilla desde stats persistidos; split por agregado
+  (`(task, member[, día])`), SIN piso ≥10′ al residuo justificado y SIN exceso.
+- Después: recálculo en vivo desde `task_sheet_rows` con `buildGapDetails`; piso
+  ≥10′ al residuo de cada ventana, justificado POR VENTANA (minutes-aware), y
+  exceso por período sumado al neto. El KPI es `round(Σ netSeconds / 60)`.
+
+**Datos**: `task_daily_stats` SIGUE usándose solo para DONE counts de
+iniciativas y para el snapshot "quién trabaja en qué"; los baches ya no se leen
+de ahí. El filtro de célula de los baches es el del roster (`member.celula`, la
+misma fuente que `celulaByPersonIndex`), aplicado por la capa canónica para
+garantizar paridad con el supervisor.
+
+**Diálogos**: ya eran paridad por construcción (`BachePersonDialog` +
+`getBacheWindowsAction` + `ExcessJustifyList`) y no se tocaron.
+
+**Verificación**: `tests/pm-baches-summary.test.ts` (puro, sin BD) fija piso,
+justificado por ventana, exceso y corte del top-10; y
+`scripts/_diag-pm-parity.ts` (temporal, READ-ONLY) comparó PM ↔ supervisor con
+delta 0.
+
+---
+
+## Filas repetidas de planilla no suman dos veces (2026-09-25)
+
+**Decisión**: si el insumo repite la MISMA fila (`Timestamp_Start|Timestamp_End`
+exactos, aunque cambie id/site), el span cuenta UNA sola vez en el modelo de
+pausas y en las ventanas de trabajo. Se colapsa dentro de cada (miembro, fecha)
+en `buildGapDetails` (antes de los gaps inter-lote) y en `buildTaskWindows`. NO
+se tocan el listado crudo de filas ni el conteo de tareas (M6 cuenta por site).
+
+**Aclaración de pausas (misma decisión)**: las pausas oficiales se descuentan
+SOLO de los huecos (separación entre tareas, vía `splitGapByWindows`, ya
+implementado); si hay trabajo cargado dentro del break/almuerzo, ese tiempo
+CUENTA como trabajo — la fila es evidencia. `workSeconds` sigue siendo el span
+crudo de cada ventana de trabajo.
+
+**Caso real** (M6 · Célula 5 · 2026-09-16): Martina Lapenta tenía
+`10:51:00→11:20:13` duplicada; el total de la célula pasa de 1253' a 958' de
+trabajo (−295' de spans repetidos). Verificación: `scripts/_diag-pausas.ts`
+(temporal, READ-ONLY) y `tests/sheet-duplicate-rows-dedupe.test.ts`.
+
+---
+
+## % activo = trabajo / (trabajo + libres PENDIENTES) (2026-09-25)
+
+**Decisión**: el "% activo" del header mide `trabajo / (trabajo + libres
+pendientes)` con el MISMO `pendingCountedSeconds` que cierra el header/footer
+(modelo de pausas). Los **justificados NO penalizan** (quedan fuera de ambos
+términos) y los **micro-huecos bajo la tolerancia** de la vista tampoco cuentan.
+Helper único: `activePctOfPending` (`lib/domain/baches.ts`), consumido por
+`MemberTimeline`; los builders exponen el ratio viejo como `totals.activePct`
+(comentado como LEGACY en el tipo).
+
+- **Antes**: `trabajo / (trabajo + Σ gapSeconds)` — sumaba TODOS los huecos
+  (micro incluidos) → el mismo día mostraba `1 h 31 min libres` y un % calculado
+  con 2 h 27 min de inactividad (98 micro-huecos de ~1' en Santiago Salinas).
+- **Caso real** (Santiago Salinas · M6 · 2026-09-16): 44% → **73%** (177' de
+  trabajo, 1 h 6 min pendientes = 2 baches 15'+11' + exceso 14'+26'; 25'
+  justificados afuera). Célula 5: Mailén 80→95 · Benjamín 83→100 · Franco 81→98
+  · Martina 85→98 · Eduardo 70→94.
+- **Verificación**: `tests/active-pct-pendientes.test.ts` (helper + render: un
+  micro-hueco no baja el %, un bache justificado no penaliza).
+- **Follow-up (decisión del dueño)**: (a) si el numerador debe descontar además
+  breaks/almuerzo que caen DENTRO de una fila (hoy el trabajo es el span crudo);
+  (b) si el almuerzo restado debe ser 13:00–14:00 (60') en vez de 12:55–14:05
+  (70' con gracia); (c) filas repetidas de planilla que hoy se suman dos veces.
+
+---
+
+## El span de una fila de planilla es TRABAJO, nunca un bache (2026-09-25)
+
+**Decisión**: el span de UNA fila de planilla (una tarea del operador) es
+TRABAJO. `buildGapDetails` ya no crea la ventana de bache "intra-tarea" que
+antes generaba con el span de toda fila ≥15 min; el bache queda SOLO entre
+tareas (gap fin→inicio, o fin→fin del mismo lote con `Timestamp_Init` igual).
+
+**Por qué**: esa rama duplicaba el mismo minuto. El timeline unificado ya
+descartaba el hueco solapado —la barra de trabajo de la propia fila lo cubre—
+y los KPIs tampoco lo contaban, pero `getBacheWindowsCore` (el modal de
+planilla) SÍ lo listaba como bache. Resultado: el modal mostraba "justificados
+31'" mientras el header y los KPIs contaban 0'.
+
+**Consecuencia**:
+
+- Modal == timeline == KPIs: una sola lectura del mismo día.
+- Las justificaciones ya guardadas sobre esas ventanas quedan HUÉRFANAS: no
+  aplican a ninguna ventana vigente. `getBacheWindowsCore` las lee igual (las
+  2 queries acotadas por rango ahora corren aunque no haya ventanas) y las
+  expone en `orphanJustifications`: se listan aparte en el modal bajo
+  "Ya no aplican (N)", NO suman a ningún total (`totalMinutes` intacto) y su
+  autor puede anularlas con el mismo flujo `voidGapJustificationAction`.
+- `computeIntraTaskGaps` (señales de notificación) conserva su umbral propio de
+  15 min: queda como **follow-up** con su señal independiente.
+
+**Caso real verificado** (planilla M6, 2026-09-16): Martina Lapenta 31' → 0'
+(su ventana 14:06→14:37 pasa a la sección "Ya no aplican"), Franco Gegon 21' →
+0' (14:08→14:29 huérfana), Santiago Salinas 25' = 25' (ventana real entre
+tareas 12:49→14:24) y Eduardo Cardoso 33' = 33' (12:45→14:28). El script
+`scripts/_diag-sheet-20260916.ts` ya no reporta líneas DIVERGENCE.
+
+**Dónde**: `lib/services/task-sheets.ts` (`buildGapDetails`),
+`lib/actions/pm-dashboard-core.ts` (`getBacheWindowsCore` +
+`OrphanBacheJustification`), `components/feature/pm-dashboard/detail-dialogs.tsx`
+(sección "Ya no aplican"), `tests/sheet-row-span-is-work.test.ts`.
+
+---
+
+## Hueco PADRE como unidad canónica del bache (2026-09-25)
+
+**Decisión**: el hueco PADRE es la unidad del modelo de pausas. Una ventana
+justificada ≥10 min netos partida por almuerzo/break en tramos (p. ej. 19' + 6')
+es UN bache: cada tramo visible aporta su duración completa al término bache y
+sus minutos justificados, y el hueco cuenta como un bache aunque ningún tramo
+llegue solo a 10 min.
+
+- `countCountedPauses` (`lib/domain/baches.ts`) agrupa tramos CONSECUTIVOS que
+  comparten `parentKey` y clasifica el run por el neto del padre
+  (`parentNetSeconds` o la suma de sus segundos): si el padre es bache, los
+  tramos suman a `bacheSeconds` (cero exceso) y el run aporta 1 a `bacheCount`
+  (o uno por tramo que clasifique bache, si los hay). Sin `parentKey`, el gate
+  R4.3 por `parentNetSeconds` atribuye igual el tramo sub-10 al bache del padre.
+- `justifiedBacheSecondsOf` y `summarizePauseSplit` cuentan un tramo si su PADRE
+  es bache (o sus propios `seconds` cuando no hay padre), así los minutos
+  justificados del tramo sub-10 ya no se pierden.
+- Números del caso reportado: bache bruto **51'** (25' justificado + 26'
+  pendiente), exceso 40', fuera 0, libres **91' (1 h 31)**, pendientes **66'
+  (1 h 6 min)**, justificados **25'**. Cierra `justificados + pendientes =
+  libres`.
+- Superficies que YA usaban el padre como unidad (coherentes con la regla): la
+  fila "Justificados (1)" del modal (`detail-dialogs.tsx`, `window.minutes`),
+  `buildSingleModalGaps` (`member-dialog.tsx`, cabecera "Baches del día") y la
+  ventana guardada en DB.
+
+**Por qué la entrada de abajo quedó en 85/19**: clasificaba por TRAMO —el gate
+R4.3 descartaba el tramo sub-10 del término bache y el split de justificados no
+le atribuía minutos—, así que el bruto daba 45' y el justificado 19'. Queda
+SUPERADA por esta entrada.
+
+---
+
+## Baches/exceso: causa raíz del 60 vs 66 y fuente canónica única (2026-09-25) — SUPERADA por la entrada de arriba
+
+**Síntoma autoritativo** (mismo usuario/día): header `1 h pendientes · 25 min
+justificados · 18 pausas (15 excesos · 3 baches)`; filas del modal `16:17→16:32
+(15′) + 14:51→15:02 (11′) = 26′` pendientes de bache; buckets de exceso `14′ +
+26′ = 40′`. El pendiente reconstruible desde las filas es **66′ (26 + 40)**,
+pero el header/footer mostraban **60′** (bache 20′ + exceso 40′).
+
+**Causa raíz exacta (verificada con fixture)**: el header (`MemberTimeline`)
+computaba el split pendiente/justificado con DOS sumatorias incompatibles:
+- `countCountedPauses` cuenta un gap como bache solo si clasifica como bache y
+  su hueco PADRE no es bache (gate R4.3). Un tramo sub-10-min de una ventana
+  justificada partida por una pausa queda FUERA de `bacheSeconds`.
+- `timelineGapSplit` (usado por `timelinePauseReconcile`) sumaba `seconds` de
+  TODO gap marcado `justified`, **incluido ese tramo sub-10-min**.
+Así, una ventana padre justificada de 25′ netos partida por el break
+16:00–16:15 en 19′ + 6′ descontaba 25′ de un bruto de 45′, dejando 20′ en lugar
+de 26′. El header restaba 6′ de más: `pendingBacheSeconds = bacheSeconds −
+justifiedBacheSeconds` con `justifiedBacheSeconds` inflado por el tramo de 6′.
+El round anterior (commit `632bb1b`) "cerró" el total de 60 derivando el bruto
+del propio pendiente (`bruto = justificado + pendiente`), lo que enmascaró la
+divergencia en vez de arreglarla. **Números de esa iteración (SUPERADOS por la
+entrada de arriba): 66′ pendientes** (26′ bache + 40′ exceso) y **19′
+justificados** (solo el tramo bache de la ventana), libres 85′. Con el hueco
+PADRE como unidad son 25′ justificados, 51′ de bache bruto y 91′ libres.
+
+**Fuente canónica única (fix)**:
+1. `summarizePauseSplit` (`lib/domain/baches.ts`): recorre los gaps UNA vez con
+   el MISMO clasificador (`countCountedPauses`) y atribuye segundos justificados
+   SOLO a los gaps contados como bache (unidad TRAMO en esta iteración; hoy la
+   unidad es el hueco PADRE — ver entrada de arriba). Devuelve bache/exceso/fuera
+   brutos + justificados + pendientes + `pendingCountedSeconds`.
+   `justifiedBacheSecondsOf` es el helper compartido para superficies que ya
+   tienen los gaps.
+2. `timelinePauseReconcile` (`member-timeline.tsx`) es ahora un wrapper delgado
+   del motor: header, footer del modal (`ExcessJustifyList.reconcile`) y planilla
+   consumen la misma cuenta.
+3. `buildSingleModalGaps` (`member-dialog.tsx`) matchea también la ventana PADRE
+   de un gap partido por pausa (paridad con `buildDayTimeline`), así las filas del
+   modal y el header no divergen en ventanas justificadas partidas.
+4. `task-sheet-detail.tsx` calcula `justifiedBacheSeconds` con
+   `justifiedBacheSecondsOf` (solo gaps bache; hoy con la unidad PADRE) en vez
+   de sumar todo gap con minutos justificados.
+5. **Sin términos derivados por resta**: cada número sale de su fuente; la
+   identidad `justificados + pendientes = libres` cierra sola.
+
+**Invariante (obligatoria)**: para el mismo (persona, día, iniciativa):
+`header.pendientes == Σ(filas del modal) == bachesPendientes + excesoPendiente +
+fueraDePeríodo`, con `bachesBruto ≡ bacheJustificado (unidad PADRE: 51′ = 25′
+just + 26′ pend en el caso corregido) + bachePendiente`. Cubierta por `tests/bache-cross-surface-parity.test.ts`
+(header `buildDayTimeline`+`timelinePauseReconcile` vs filas
+`buildSingleModalGaps` sobre las MISMAS deliveries) y
+`tests/timeline-modal-reconcile-invariant.test.ts` (reconstrucción independiente
+del término bache + caso exacto del usuario corregido).
+
+### Matriz de superficies (minutos/conteos de bache/exceso)
+
+| Superficie | Archivo | Fuente del dato | Redondeo | ¿Descuenta justificados? | Filtro |
+|---|---|---|---|---|---|
+| `/seguimiento` fila usuario (header "Día en línea"), supervisor y PM | `components/feature/seguimiento/member-timeline.tsx` (`MemberTimeline` compact) | `timelinePauseReconcile` → `summarizePauseSplit` sobre `report.timelines[key]` (`buildDayTimeline`) | `formatBacheMinutes` (round) | Sí (neto, gaps bache + exceso período) | célula/schema/fecha de la vista |
+| `/seguimiento` tabla "Focos" (Bache/Total) y stacked | `components/feature/seguimiento/seguimiento-view.tsx` | `stats.baches` / `stats.dayTotalSeconds` → `summarizeBacheTotals` (`bache-summary.ts`) | round | Sí (minutes-aware, piso ≥10′ sobre el residuo) | ranking de la vista |
+| `/seguimiento` modal drill-down (header + filas + footer) | `components/feature/seguimiento/member-dialog.tsx` + `excess-by-period.tsx` | header/footer `timelinePauseReconcile` (timeline de `getMemberDayTimelineAction`); filas `buildSingleModalGaps`; buckets `getBacheWindowsAction` + audit `groupTimelineGapsByExcessBucket`; footer `reconcileFooterTotals` | `formatBacheMinutes`/`bacheMinutes` (round) | Sí (header y filas, minutos almacenados) | persona/día/schema |
+| `/seguimiento` planilla agregada + `/tasks/[id]` | `components/feature/task-sheet-detail.tsx` | `pauseTotals` del server (`countCountedPauses`) + `pendingTaskDayLibres` + `justifiedBacheSecondsOf` + `groupSheetGapsByExcessBucket` | round | Sí (ventana + exceso período) | miembro/día/tarea |
+| `/members/baches` y `/pm/seguimiento/baches` | `components/feature/baches/baches-view.tsx` + `lib/services/baches-overview.ts` | `summarizeBacheTotals` sobre `summarizeInitiativeDay` + `splitByCoverage` + `accumulateExcessBucketsByMemberDate` | round | Sí (neto, cap 1 h/período) | rango + célula |
+| Dialogs PM (`BachePersonDialog`, dashboard PM `/pm/[userId]`) | `components/feature/pm-dashboard/detail-dialogs.tsx` + `lib/actions/pm-dashboard-core.ts` | `getBacheWindowsAction` (`buildNetGaps` piso 10′, `bacheMinutes`, `clampedExcessJustificationSeconds`) + `ExcessJustifyList` con `reconcile` de `timelinePauseReconcile`/`pendingTaskDayLibres` | `bacheMinutes` (round) | Sí (minutos almacenados por ventana/bucket) | persona/día/tarea |
+| `/iniciativas` métricas (Bache / Prom. bache) | `components/feature/baches/initiative-metrics.tsx` + `lib/services/baches-metrics.ts` | `formatBacheMinutes(user.bacheSeconds/avgBacheSeconds)` sobre el overview agregado | round | Sí (agregado del overview) | rango + iniciativa |
+| `/analytics` | — | **no muestra minutos/conteos de bache/exceso** (verificado) | — | — | — |
+
+**Nota de política conocida (seguimiento)**: los KPIs agregados
+(`summarizeBacheTotals` vía `stats`) aplican el piso ≥10′ al RESIDUO de un bache
+parcialmente justificado (un resto < 10′ no cuenta como bache pendiente), mientras
+que el header/filas del día muestran el resto crudo. Es una diferencia de política
+deliberada del neto agregado, no una divergencia de fuente; queda como follow-up
+si el producto quiere que el header adopte el mismo piso.
+
+**Verificación (de esa iteración, superada)**: `npx tsc --noEmit` limpio;
+`npx eslint` 0 errores en tocados; `npm run build` verde;
+`tests/bache-cross-surface-parity.test.ts` + `tests/timeline-modal-reconcile-
+invariant.test.ts` (caso exacto de entonces: 85 = 45 baches [19 just + 26 pend] +
+40 exceso, header 66′ — hoy 91 = 51 [25 just + 26 pend] + 40) verdes. Fallos
+preexistentes ajenos: `sheet-rows-read-indexes` (plan SQLite del entorno) y
+flakiness de `ingest-jobs`/`slack-notifications` al correr la suite completa.
+
+
+---
+
+## 85 vs 66 (R5): la sección "fuera de período" del modal no se renderizaba (2026-09-25)
+
+**Síntoma autoritativo**: header del timeline `1 h 25 min libres · 18 pausas
+(15 excesos · 3 baches)` vs modal del mismo usuario/día con 15′ + 11′ + 14′ +
+26′ = 66: los 3 gaps "fuera de período" (~19 min) que el header suma no
+aparecían en el modal.
+
+**Diagnóstico (causa raíz, verificada)**: la sección "fuera de período" se
+derivaba de un prop OPCIONAL `auditByBucket`. Solo dos superficies lo
+construían (`SeguimientoReport` de planilla agregada y `MemberDayDialog`); los
+otros cuatro callers de `BachePersonDialog` (`task-sheet-detail`,
+`baches-view`, `initiative-metrics`, `alert-cards`) NO lo pasaban → el modal
+descartaba en silencio el tercer término del header. Además el modal no tenía
+un total de cierre, así que cualquier residuo quedaba invisible. La aritmética
+del grouper y del header es idéntica para la MISMA timeline (verificado por
+fuerza bruta: la única diferencia es el filtro de filas que redondean a 0 min).
+
+**Qué se implementó** (0 queries nuevas, tokens/dark mode intactos, paridad
+planilla/plataforma y supervisor/PM):
+1. **Fuente única de reconciliación**: `timelinePauseReconcile`
+   (`member-timeline.tsx`) extrae la matemática del header y devuelve los tres
+   términos PENDIENTES + el total. `MemberTimeline` la usa para el header; los
+   diálogos la usan para el footer, así `total == header.libres` por
+   construcción.
+2. **Footer de cierre** en `ExcessJustifyList`: "Total X min · N baches + M
+   exceso + K fuera de período" (suma de sus propios términos). Presente en
+   `MemberDayDialog`, `BachePersonDialog` (planilla agregada) y
+   `BachePersonDialog` (planilla por tarea).
+3. **Sección fuera asegurada**: `outsidePeriod` first-class (merge por `key`
+   con el mapa) + `groupSheetGapsByExcessBucket` para que `TaskSheetDetail`
+   arme el audit y el fuera de período desde sus `gapDetails` YA cargados
+   (stamps ART → ISO con `sheetStampToArtIso`; cubiertos excluidos).
+4. **Azul del justificado en planilla agregada**: `buildSheetRangeReport`
+   pasaba las ventanas a la timeline unificada SIN `justifiedKeys`, así que el
+   bache justificado no se pintaba azul ni se neteaba en el header de esa
+   superficie. Ahora propaga `date` + `justifiedKeys` (misma vista que
+   plataforma).
+
+**Invariante (obligatoria)**: `header.libres == Σ(secciones del modal) ==
+baches (justificados + sin justificar) + exceso por período + fuera de
+período`. Cubierta por `timeline-modal-reconcile-invariant` en varios casos
+(sin justificados, bache justificado, exceso justificado, cubiertos por otra
+iniciativa, tramo sub-10 de padre bache).
+
+**Verificación**: caso usuario 85 = 66 visibles + 19 fuera con el conteo
+15 = 12 + 3 (segundos exactos como el caso 89); SSR del modal con la sección
+fuera, su total de sección (19′) y el total de cierre (1 h 25); header de la
+barra 1 h 25; clase azul `bg-blue-500/60` en la barra del justificado.
+`npx tsc --noEmit` limpio; `npx eslint` 0 errores en tocados (5 warnings
+preexistentes); sweep 849 tests / 847 pass (2 fallos preexistentes verificados
+en árbol limpio: `sheet-rows-read-indexes` plan SQLite y un fallo a nivel
+archivo por concurrencia); `npm run build` verde.
+
+---
+
+
+**Qué resuelve** (reporte autoritativo): header del timeline 1:29 (89 min) vs
+modal del mismo usuario/día con 66 netos (justificado 12:49→14:24 de 25′; sin
+justificar 16:17→16:32 de 15′ y 14:51→15:02 de 11′; exceso mañana 14′ + tarde
+26′; cuenta del usuario 25+15+11+14+26 = 91 − 25 = 66).
+
+**Diagnóstico término por término** (fijado en `timeline-header-modal-89`):
+- El justificado de 25′ SÍ se descuenta en el header: el self ancla por bounds
+  de la tarea y la vista pasa `justifiedKeys` (sin keys el mismo día da
+  6840 s = 1 h 54 de pendiente, con keys 5340 s = 1 h 29). Descartada la
+  hipótesis del descuento faltante.
+- Redondeos (`bacheMinutes`, round por término vs round del total): acotados a
+  ±1 min por término, no explican 23 min.
+- Los 23 min = 1380 s de excesos fuera de período (09:15–13:00 / 14:00–17:00):
+  el header los suma (`offPeriodSeconds`) y el modal los listaba en su sección
+  dedicada SIN total — el usuario sumó 26 + 40 y no pudo cerrar 26 + 40 + 23
+  = 89. Sin divergencia aritmética en este día; la historia no se podía
+  rearmar a mano.
+- Ejes latentes reales (no activos ese día, corregidos igual): (a) tramos
+  sub-10-min de un padre bache (hueco que cruza almuerzo/breaks con neto ≥ 10
+  min) contaban como exceso en header/audits mientras los buckets del server
+  los gatean a 0 por hueco (R4.3); (b) justificado por ventana padre nunca
+  matcheaba sus tramos partidos en la timeline; (c) la vista de plataforma
+  usaba tolerancia fija 120 en la UI mientras buckets/stats usan la tolerancia
+  propia de la iniciativa (085).
+
+**Qué se implementó** (0 queries nuevas, tokens/dark mode intactos, paridad
+planilla/plataforma y supervisor/PM por construcción):
+1. **Gate R4 por hueco en header + audits**: `pushSplit` (`buildNetGaps`)
+   calcula el neto del padre y lo sella por tramo (`NetGap.parentNetSeconds` →
+   `DayTimelineGap.parentNetSeconds`, también en la unificada); lo aplican
+   `countCountedPauses`, `groupTimelineGapsByExcessBucket` y `excessAuditGroups`
+   (tramo sub-10 de padre bache ⇒ 0 exceso, sin tocar el término bache que ya
+   cuenta por tramo como el modal). Sin el campo todo queda como antes
+   (planilla intacta).
+2. **Justificado por ventana padre**: el match por tramo se conserva y se suma
+   el match por bounds del padre (el usuario justifica la ventana que ve).
+3. **Total neto en la sección fuera de período** (`ExcessJustifyList`,
+   compartido por ambos diálogos): "Total fuera de período: X min · Y s", el
+   tercer término del header ahora se rearma desde el detalle.
+4. **Tolerancia vista en plataforma**: `ReportSection` (/seguimiento) y el
+   reporte de plataforma (/pm/seguimiento) propagan `supabaseToleranceSeconds`
+   a `pauseToleranceSeconds` (header + diálogo heredan; default 120 intacto).
+
+**% activo (definición exacta, verificado sin cambio — pedía el usuario)**:
+`totals.activePct = round(workSeconds / (workSeconds + gapSeconds) × 100)`,
+donde `workSeconds` excluye idle/self-baches y `gapSeconds` es neto
+post-pausas/post-reuniones. Almuerzo (12:55–14:05), breaks fijos
+(11:00–11:15 / 16:00–16:15) y reuniones viajan en `lunchWindows` /
+`breakWindows` / `meetingWindows`: NO entran al denominador, así que nunca
+bajan el % (un hueco 100 % en pausa da 100 %). Matiz documentado (no es bug
+vigente): `workSeconds` suma duraciones wall, así que una tarea corta que pisa
+una pausa aporta esos segundos al numerador.
+
+**Reglas de negocio** (suman a la regla exacta vigente, no la cambian):
+- Identidad del pendiente: header == baches pendientes + exceso pendiente +
+  fuera de período (netos, tolerancia nunca suma).
+- Tramo sub-10 de padre bache ⇒ 0 exceso en TODAS las superficies vivas
+  (header, audits, buckets).
+- Residuales que NO rompen la identidad en segundos (ya documentados):
+  partición por período del server vs asignación por inicio del gap, tope
+  1 h por período solo en buckets, y padre bache con TODOS los tramos < 10
+  min (canónico 0 en ambos: ni filas ni exceso).
+
+**Verificación**: suite nueva `timeline-header-modal-89` (10 tests: repro
+89 = 26+40+23, gate R4 + justificado padre, total fuera, % activo, drilling de
+tolerancia); sweep verde sin cambios de número en fixtures existentes
+(seguimiento 179, baches 256, member/timeline/dialogs/gap 126);
+`npx tsc --noEmit` limpio; `npx eslint` 0 errores en tocados (1 warning
+preexistente); `npm run build` verde.
+
+---
+
+## Regla exacta de "tiempo libre" (2026-09-24, supera la identidad en 4 términos)
+
+**Qué resuelve** (regla autoritativa del usuario, textual): hasta hoy `libres
+= bacheSeconds + excessNet + offPeriod + tolerance` (commit `401afc9`) — la
+tolerancia SUMABA segundos al total aunque no contaba como pausas. El caso del
+usuario lo prueba: baches 26 + exceso 40 − justificados = libres, sin término
+de tolerancia.
+
+**Regla exacta** (fuente ÚNICA: `countCountedPauses` + `libresBreakdownParts`
+en `lib/domain/baches.ts`):
+1. **Todo lo ≤ tolerancia NO se cuenta** — ni en conteo de pausas ni en
+   segundos. La tolerancia NO suma a "libres".
+2. **Lo > tolerancia y < 10 min se suma en el exceso como NETO**
+   (`pieza − tolerancia`, nunca la duración completa).
+3. **Lo ≥ 10 min es bache tradicional** (duración completa).
+4. **"Libres" = baches + exceso (+ fuera de período neto)**:
+   `seconds === bacheSeconds + excessNetSeconds + offPeriodSeconds`.
+5. **Los justificados SIEMPRE se descuentan**: libres es NETO de justificados,
+   tanto de bache (ventanas ≥ 10 min) como de exceso (por período, anclaje
+   083). El header muestra "pendientes · justificados" y el desglose pendiente
+   en el tooltip; el neto canónico vive en `summarizeBacheTotals`.
+
+**Qué se implementó** (0 queries nuevas, tokens/dark mode intactos, paridad
+planilla/plataforma y supervisor/PM por construcción):
+1. **Dominio** (`lib/domain/baches.ts`): `SheetPauseTotals` pierde el campo
+   `toleranceSeconds` (el término deja de existir, no solo de sumarse);
+   `countCountedPauses` suma NETO en exceso en período Y fuera de período;
+   `libresBreakdownParts` emite 3 términos (baches + exceso + fuera de
+   período). Invariante nueva en 3 vías.
+2. **Headers netos**: `MemberTimeline` resta bache justificado (timeline) Y
+   exceso justificado (prop nueva `justifiedExcessSeconds`, sin queries:
+   viene de `stats.justifiedExcessSeconds` en `SeguimientoReport` y de los
+   buckets ya fetcheados en `MemberDayDialog`); `TaskSheetDetail` resta bache
+   justificado (minutos por ventana ya cargados) Y exceso justificado
+   (cierre del residual 2026-09-25, ver punto 4).
+3. **Fuera de período** (decisión vigente mantenida, compatible con la regla
+   nueva porque el neto excluye la tolerancia): los gaps > tolerancia y
+   < 10 min fuera de 09:15–13:00 / 14:00–17:00 cuentan como pausa y tiempo en
+   NETO (`full − tolerancia`), no alimentan buckets ni son justificables. La
+   sección "fuera de período" del modal muestra el NETO (antes el bruto), así
+   cada término del header se rearma desde el detalle.
+4. **Cierre del residual de `/tasks/[id]` (2026-09-25)**: el header descuenta
+   el exceso justificado igual que el agregado y el diálogo —
+   `pendingTaskDayLibres` (`lib/domain/baches.ts`, pura:
+   `libres = baches pendientes + exceso pendiente + fuera de período`, exceso
+   capeado al neto, fuera íntegro) + prop `justifiedExcessByMemberDate` en
+   `TaskSheetDetail` (chip y día) + UNA lectura acotada al rango en la page
+   (`getActiveExcessForRange` filtrada a la tarea, anclaje 083) + neto
+   on-demand al expandir en la rama unscoped (`getTaskMemberPauseNetAction`,
+   UNA llamada por miembro a sus días con cobertura: contados con la misma
+   matemática scoped + exceso apilado; refresh del día al cerrar el diálogo).
+   Sin justificaciones el número no cambia. Residual restante (como antes):
+   buckets del server con tope 1 h y partición por rango vs asignación por
+   inicio del gap (divergen solo en bordes y topes).
+
+**Reglas de negocio** (reemplazan la definición de "libres" en 4 términos de
+las entradas "Header corto…" y "Paridad planilla/plataforma…" del mismo día):
+- **La tolerancia nunca suma.** Prohibido un término de tolerancia en totales
+  y desgloses (el "X − Y tol. = Z" por fila del audit sigue: es el descuento,
+  nunca un sumando).
+- **Pausa = exceso (neto) + bache, nada más.** Micros y cubiertos afuera.
+- **Libres es neto de justificados** en todas las superficies agregadas
+  (seguimiento planilla/plataforma, supervisor/PM, diálogo de miembro).
+
+**Verificación**: `tsc` limpio; `eslint` 0 errores en tocados (5 warnings
+preexistentes); suites (`tiempo-libre-regla-exacta` nueva con la regla
+textual: 3 min/tol 3 → 0 y 0, 8 min → 5 min exceso, 12 min → bache, bache
+justificado 25 resta 25, exceso justificado resta, caso 26+40−justificados,
+header pendientes sin tolerancia; `sheet-pauses-count` y
+`timeline-libres-reconcile` actualizadas a la identidad en 3 vías — caso
+8160 s = 2 h 16 pasa a 6240 s = 1 h 44 con mismo conteo 19 · 16 + 3);
+relacionadas verdes (`baches-person-dialog-audit`, `seguimiento-exceso-en-timeline`,
+`seguimiento-bache-kpi`, `seguimiento-dia-en-linea`, `bache-summary`,
+`bache-summary-uniqueness`); sweep con fallos solo a nivel archivo
+preexistentes (verificados en árbol limpio).
+
+---
+
+## Header corto y legible + desglose en tooltip + audit sin aporte 0 (2026-09-24)
+
+**Qué resuelve** (dos reportes de usuario en `rework-baches`, autoritativos):
+(1) el header de la fila decía "2 h 16 min libres (45 min baches + 42 min
+exceso + 48 min tolerancia) · 19 pausas (…)" — ilegible a primera lectura;
+(2) el modal listaba de nuevo filas "3 min − 3 min tol. = 0 min" que no
+aportan nada (regresión del fix "desplegable limpio": el commit intermedio
+les había quitado el filtro al agrupador y al render en nombre de la
+"completitud").
+
+**Diagnóstico del Problema 2** (camino de la fuga): NO es otro helper sin
+filtro — es el MISMO `groupTimelineGapsByExcessBucket`
+(`excess-by-period.tsx`) al que se le removió el filtro
+`bacheMinutes(contribution) <= 0` más el cinturón del render en
+`ExcessBucketRow`. Ese agrupador alimenta a AMBOS diálogos con desplegable:
+`BachePersonDialog` de planilla (vista agregada de /seguimiento arma
+`sheetAuditByBucket` desde `report.timelines` — el caso reportado, fecha
+`2026-09-16` con `showDate`) y `MemberDayDialog` (`excessAuditByBucket`
+desde su propia timeline). `excessAuditGroups` (donut, seguimiento-view)
+conservaba el filtro — por eso solo el camino por bucket regresó.
+
+**Qué se implementó** (0 queries nuevas, tokens/dark mode intactos):
+1. **Header corto** (paridad `MemberTimeline` + `TaskSheetDetail`): primera
+   lectura "2 h 16 min libres · 19 pausas (16 excesos · 3 baches)"; el
+   desglose exacto (`libresBreakdownParts`: baches + exceso neto + fuera de
+   período + tolerancia) vive en el `title` del hover
+   ("Desglose: … (ver cortitos: bruto − tol. = aporte)"), no en el texto.
+   La rama pendientes/justificados parte sus baches igual que antes.
+2. **Filtro restaurado en el camino por bucket**: `bacheMinutes(contribution)
+   <= 0 → fuera` en el agrupador + cinturón
+   `auditGaps.filter((gap) => bacheMinutes(gap.excessSeconds) > 0)` en el
+   render — el conteo del header del período ("· N gaps" / "Ver cortitos
+   (N)") sale de la misma lista filtrada, así que cuenta SOLO las filas
+   listadas. La sección fuera de período sigue intacta (sus filas muestran
+   duración completa, nunca "= 0 min"). La reconciliación es a nivel
+   minutos de display (las filas ocultas sumaban 0 min: el total no se
+   mueve).
+
+**Reglas de negocio** (definición exacta de "libres", vigente):
+- **"Libres" = `bacheSeconds` + `excessNetSeconds` + `offPeriodSeconds` +
+  `toleranceSeconds`** (segundos exactos, invariante
+  `seconds === suma de los 4`). Micros (≤ tolerancia) y cubiertos siguen sin
+  contar como pausas. El header se lee corto; el tooltip lleva el desglose.
+- **El audit lista solo aportes visibles** (≥ 1 min en display) en TODOS los
+  diálogos; el total del bucket lo define el server, las filas solo lo
+  auditan. `offPeriodSeconds` va en su sección dedicada (cuenta en libres,
+  alimenta ningún bucket).
+- **Residuales documentados** (no rompen la identidad en segundos): buckets
+  del server con tope 1 h por período (el header no topea) y buckets que
+  parten rangos por período (el header/audit asignan por inicio del gap) —
+  divergen solo en bordes 13:00/14:00/17:00 y buckets al tope.
+
+**Verificación**: `tsc` sin errores nuevos; `eslint` 0 en tocados; suites
+(`timeline-libres-reconcile` reproduce el caso 8160 s = 2 h 16 con 19 · 16 +
+3, la identidad en 4 términos, el header corto + tooltip y la exclusión de
+aportes 0; `sheet-pauses-count` el split;
+`seguimiento-exceso-en-timeline` el filtro en agrupador + render + conteo +
+sección fuera de período; `baches-person-dialog-audit` la regresión del
+diálogo de planilla); sweep verde (ver reporte del change para deltas).
+
+---
+
+## Audit sin aporte 0 + timeline verde/amarillo/naranja + badges sin falso positivo (2026-09-24)
+
+**Qué resuelve** (tres reportes de usuario en `rework-baches`, autoritativos):
+(1) el desplegable de cortitos mostraba filas "3 min − 3 min tol. = 0 min" que
+no aportan nada; (2) el micro aparecía en gris en el timeline con entrada
+propia en la leyenda ("¿lo micro qué es?"); (3) el badge "Ritmo lento" salía
+con tooltip "2 min por tarea vs 2 min promedio" (ritmo idéntico en display).
+
+**Qué se implementó**:
+1. **Audit sin aporte 0** (`excessAuditGroups` en `seguimiento-view.tsx` +
+   `groupTimelineGapsByExcessBucket` en `excess-by-period.tsx` + cinturón en
+   `ExcessJustifyList`): los gaps cuyo aporte redondea a 0 min en display
+   (`bacheMinutes(excessSeconds) <= 0`) no se listan. El total en minutos no
+   cambia (sumaban 0), la lista queda limpia.
+2. **Repaint del timeline** (`member-timeline.tsx`, `timelineGapPaint`
+   tolerancia-aware vía `classifyPieceSeconds`): micro (≤ tolerancia, no
+   aporta) → VERDE como trabajo (sin entrada en la leyenda); exceso (> tol.,
+   < 10 min) → AMARILLO ("Exceso"); bache (≥ 10 min, todos) → NARANJA
+   ("Bache"). Justificado sigue azul, cambio de iniciativa sigue gris. Donut
+   alineado en colores (micro verde, largo naranja); el rojo por severidad no
+   se usa más en el timeline (el `destructive` de "Bache largo ≥30 min" en el
+   diálogo es otra semántica y queda).
+3. **Guard anti-falso-positivo en `classifyDeviation`**
+   (`lib/domain/initiative-day-deviation.ts`): los tiempos solo avisan cuando
+   el minuto MOSTRADO difiere del promedio — ritmo con floor de
+   `formatDuration`, bache con round de `bacheMinutes` (cada métrica con SU
+   formatter de display). Mismo minuto → sin badge aunque el ratio exacto
+   cruce el umbral. Las tareas (conteos exactos) no llevan guard. Causa
+   confirmada: la comparación usaba segundos exactos (ratio > 110%) mientras
+   el display redondea ambos lados al mismo minuto.
+
+**Reglas de negocio**:
+- **El audit lista solo aportes visibles** (≥ 1 min en display); el total del
+  bucket lo define el server, las filas solo lo auditan. Vigente y
+  autoritativo (ver sección de arriba): vale para `excessAuditGroups`,
+  `groupTimelineGapsByExcessBucket` y el render de `ExcessJustifyList` en
+  TODOS los diálogos.
+- **Micro = trabajo a nivel visual** (verde, sin leyenda); **exceso =
+  amarillo, bache = naranja**. Prohibido el rojo por severidad en el timeline.
+- **Los badges nunca contradicen lo mostrado**: si usuario y promedio se leen
+  igual en minutos, no hay badge (tiempos); los bordes 90/70/110/150 siguen
+  intactos para diferencias reales (minutos distintos).
+
+**Verificación**: `tsc` limpio; `eslint` 0 en tocados; suites
+(`seguimiento-exceso-en-timeline` filas 0-min ausentes,
+`timeline-external-coverage` verde/amarillo/naranja + leyenda,
+`initiative-day-deviation` mismo-minuto sin badge + bordes con minutos
+distintos); sweep verde (ver reporte del change para deltas).
+
+---
+
+## Badges de desvío en el timeline + "Focos de hoy" ampliado (2026-09-24)
+
+**Qué resuelve** (pedido de usuario sobre el change anterior): (1) los badges
+de desvío estaban en "Focos de hoy" y van en las filas del timeline ("Día en
+línea", junto a cada persona); (2) "Focos de hoy" quedó chico — filas sin
+aire, valores poco legibles.
+
+**Qué se implementó** (paridad planilla ↔ plataforma, supervisor ↔ PM por
+construcción — MISMO `SeguimientoReport` en todos los casos, 0 queries
+nuevas):
+1. **Badges al timeline** (`seguimiento-view.tsx` `timelineList`): el render
+   de `DeviationBadges` se movió de la tabla Focos a la fila del timeline
+   (bajo el nombre, dentro del botón — el click en la fila y el avatar siguen
+   funcionando). La clasificación NO se tocó (`classifyDeviation` y umbrales
+   intactos, mismo `header` del encabezado: global vía `dayHeader`, scoped
+   como fallback). Shipping sigue ocultando el badge de ritmo junto con su
+   columna. Solo visual, sin gates de `readOnly` (PM ve lo mismo).
+2. **Focos ampliado** (misma card y MISMO `ScrollArea` acotado — el scroll
+   visible no se toca): tabla `text-[15px]`, filas `py-3.5`, valores
+   `font-medium`, título `text-[15px]`, card `lg:h-[600px]`. Tokens + dark
+   mode intactos (sin paleta nueva).
+
+**Reglas de negocio** (sin cambios): 0 queries nuevas; el promedio de
+referencia es el del encabezado (prohibido un segundo motor); los badges son
+solo visuales (prohibido gatearlos por `readOnly` o rol).
+
+**Verificación**: `tsc` limpio; `eslint` 0 en tocados; suites
+(`initiative-day-deviation` bordes + badges + paridad, sin cambios) + sweep
+(ver reporte del change para deltas).
+
+---
+
+## Badges de desvío por usuario + header "Promedio del día" sin subtítulo (2026-09-24)
+
+**Qué resuelve** (pedido de usuario): (1) el encabezado "Promedio del día"
+explicaba su alcance en la UI ("— todos los usuarios que trabajaron ese día
+en esta iniciativa") — ruido, el alcance global ya está decidido y
+documentado; (2) el supervisor no veía de un vistazo quién viene mal
+respecto del promedio del día.
+
+**Qué se implementó** (paridad planilla ↔ plataforma, supervisor ↔ PM por
+construcción — MISMO componente/ruta en todos los casos, solo visual, sin
+cambio de permisos):
+1. **Header pulido** (`initiative-day-header.tsx`): título solo "Promedio del
+   día" + conteo "N usuarios" (sin subtítulo); "Bache por usuario" →
+   "Total baches promedio por usuario"; métricas con más aire
+   (`gap-x-6/gap-y-3`, 4 columnas desde 420px) para que el label largo no se
+   apriete. Tokens + dark mode intactos.
+2. **Clasificación pura** (`lib/domain/initiative-day-deviation.ts`,
+   `classifyDeviation`, client-safe): compara `tareas`/`promedio`/`baches`
+   del usuario contra el MISMO `InitiativeDayHeader` del encabezado.
+3. **Badges en "Focos de hoy"** (`deviation-badges.tsx`, usado en
+   `seguimiento-view.tsx` bajo el nombre del miembro, fuera del botón —
+   el click y los diálogos intactos): hasta 3 badges (tareas / ritmo /
+   bache), nada cuando va bien. Leve = outline ámbar, grave = `destructive`
+   (tokens existentes, sin paleta nueva). Shipping oculta el badge de ritmo
+   junto con su columna.
+   Nota 2026-09-24 (mismo día, ver entrada superior): los badges se movieron
+   de "Focos de hoy" a las filas de "Día en línea" (lógica y umbrales
+   intactos).
+
+**Umbrales** (propuesta inicial, pendiente de validación por el usuario):
+- Tareas por debajo del promedio: ratio < 0.90 leve ("Pocas tareas"),
+  ratio < 0.70 grave ("Muy pocas tareas").
+- Tiempo por tarea por encima del promedio: ratio > 1.10 leve
+  ("Ritmo lento"), ratio > 1.50 grave ("Ritmo muy lento").
+- Bache por encima del promedio: ratio > 1.10 leve ("Bache alto"),
+  ratio > 1.50 grave ("Bache muy alto").
+- Hacer bien nunca avisa; bordes exactos pertenecen al nivel inferior
+  (cruce estricto); promedio 0/null → sin badges (nunca NaN/throw).
+
+**Reglas de negocio**:
+- **0 queries nuevas**: los badges derivan del header y las stats YA
+  cargados (`classifyDeviation(row.stats, header)`).
+- **El promedio de referencia es el del encabezado** (global cuando el
+  server pasa `dayHeader`, scoped como fallback) — prohibido un segundo
+  motor de promedios.
+- **Los badges son solo visuales**: prohibido gatearlos por `readOnly` o
+  rol (PM ve lo mismo que el supervisor).
+
+**Verificación**: `tsc` limpio; `eslint` 0 en tocados; suites
+(`initiative-day-header` título sin subtítulo + label nuevo,
+`initiative-day-deviation` bordes 90%/70% y 110%/150% + badges solo cuando
+corresponde + paridad supervisor↔PM); sweep verde (ver reporte del change
+para deltas).
+
+---
+
+## Encabezado "Promedio del día" — alcance global todas-las-células (2026-09-24)
+
+**Qué resuelve** (bug de alcance reportado por el usuario): estando en una
+célula, el encabezado "Promedio del día" decía "3 usuarios" y promediaba sobre
+esos 3. Debe decir y calcular sobre **TODOS los usuarios de TODAS las células
+que trabajaron ese día en esa iniciativa**, sin filtro de célula. Solo el
+encabezado es global — el resto de la vista (Día en línea, Focos) SIGUE con el
+alcance de la célula vista.
+
+**Qué se implementó** (paridad supervisor ↔ PM por construcción):
+1. **Plataforma: ya estaba bien, no se toca.** `headersFromDeliveries`
+   (`lib/domain/initiative-day-header.ts`, puro) pliega las entregas scoped
+   por iniciativa SIN filtro de célula (el filtro de célula vive en el roster
+   del reporte, no en el header). Ambas pages (`app/seguimiento/page.tsx` +
+   `app/pm/seguimiento/page.tsx`) derivan `dayHeaders` de `scopedDeliveries`
+   ya cargados (0 queries nuevas).
+2. **Planilla: UNA query extra acotada solo para el header**
+   (`getSheetGlobalDayHeaders` en `lib/services/sheet-range-report.ts`,
+   server-only): trae la vista SIN filtro de célula en el mismo rango chico
+   (≤ 7 días, mismos índices que la vista) y la pliega con la MISMA capa
+   canónica (`getSheetRangeReport` + `computeInitiativeDayHeader`). El
+   supervisor levanta además su restricción de roster propio (`globalRoster`)
+   para el header; la PM ya ve todo sin célula. Best-effort con fallback a la
+   derivación scoped (la vista nunca rompe): shipping unificado y rango grande
+   unscoped ya son globales y no pagan el fetch extra.
+3. **Label con alcance explícito** (`initiative-day-header.tsx`, MISMO
+   componente para planilla/plataforma, supervisor/PM): "Promedio del día —
+   todos los usuarios que trabajaron ese día en esta iniciativa" + "N usuarios"
+   (total real global).
+    Nota 2026-09-24: el subtitulo de alcance se elimino y el label de bache paso a "Total baches promedio por usuario" (ver entrada "Badges de desvio por usuario" del mismo dia).
+
+**Reglas de negocio**:
+- **El encabezado "Promedio del día" es SIEMPRE global** (todos los usuarios
+  que trabajaron ese día en la iniciativa, todas las células); **Día en línea
+  y Focos son SIEMPRE scoped** a la célula vista. Prohibido derivar el header
+  del agregado ya filtrado por célula.
+- **Una query extra acotada como máximo** para el header de planilla (rango
+  chico + misma capa canónica, nunca un segundo motor de cálculo).
+
+**Verificación**: `tsc` limpio; `eslint` 0 en tocados; suites
+(`initiative-day-header` caso plataforma 3+2→5, `sheet-range-report` caso
+planilla 3+2→5 + wiring supervisor↔PM); sweep verde (ver reporte del change
+para deltas).
+
+---
+
+## Una vista = un dato + avatar en timeline (2026-09-24)
+
+**Qué resuelve** (decisión usuario, autoritativa, "Todo igual que Supabase"):
+en planilla (/seguimiento) el header agregado decía una cosa ("Eduardo Cardoso
+77% activo, 35 min libres · 7 pausas") y el detalle embebido otra ("95% activo,
+52 min libres · 8 pausas") para el mismo miembro/día. Dos caminos de cálculo
+distintos para la misma persona: el reporte agregado
+(`lib/services/sheet-range-report.ts`) vs el detalle embebido
+(`TaskSheetDetail` con sus propios stats/gapDetails). La solución es eliminar
+la dualidad: UNA sola vista = UN solo dato.
+
+**Qué se implementó**:
+1. **Bloque embebido eliminado de /seguimiento** (supervisor
+   `app/seguimiento/page.tsx` + PM `app/pm/seguimiento/page.tsx`, paridad por
+   construcción): la planilla pura monta SOLO su vista agregada
+   (`SheetAggregatedSection` / `sheetRange` en PM → MISMO
+   `SeguimientoRangeReport` que plataforma: KPIs + Día en línea + Focos +
+   diálogo de miembro `BachePersonDialog` con `disableDrilldown` +
+   `initiativeTitle`). `TaskSheetDetail` YA NO se monta en seguimiento (sigue
+   vivo solo en `/tasks/[id]`, único caller restante verificado — no se borra
+   el componente). `ActiveSheetChrome`/`SheetDetailSection` eliminados como
+   bloque (supervisor conserva `SheetBareSection` mínima solo para tareas SIN
+   planilla; la gestión de la planilla vive en `/tasks/[id]`). Las mergeadas
+   no montan agregada propia (su vista ya es el reporte Supabase scoped).
+   Rango > 7 días en planilla: sin vista (ni agregada ni detalle) — la
+   agregada solo existe en la rama scoped (pendiente conocido, antes era
+   "solo detalle").
+2. **Divergencia desaparece por construcción**: con un solo camino de cálculo
+   (`getTaskSheetView` → `getSheetRangeReport` → `buildSheetRangeReport` con
+   la capa canónica `summarizeBacheTotals`, misma que plataforma) no hay dos
+   números que comparar. Test nuevo fija que ambas pages montan
+   `SeguimientoRangeReport` para planilla y NO montan `TaskSheetDetail`, más
+   equivalencia día por día del fold puro.
+3. **Avatar en el timeline ("Día en línea")**, planilla Y plataforma (mismo
+   componente `SeguimientoRangeReport`, así que un solo cambio cubre ambas
+   fuentes): cada fila muestra `PersonAvatar` (sistema existente, foto Google
+   `people.picture` primaria + iniciales con color fallback — misma paleta que
+   `TaskSheetDetail`, sin sistema nuevo) en `size-7`. Fuente: `picture` ya
+   resuelta por el roster (`getPeopleBasicMap`/`GlobalMember` para plataforma,
+   `detail.members` para planilla) y expuesta en
+   `SupervisorMemberReportStats.picture` / `SheetReportMember.picture`.
+   Tokens/dark mode intactos (los del `Avatar` existente).
+
+**Reglas de negocio**:
+- **Una vista = un dato.** En /seguimiento cada iniciativa tiene UNA sola
+  superficie de números (la agregada). Prohibido montar dos cálculos distintos
+  para el mismo miembro/día en la misma ruta.
+- **Planilla y plataforma montan EXACTAMENTE los mismos componentes de
+  reporte** (`SeguimientoRangeReport` + diálogos + `BachesInitiativeMetrics`
+  compartido); solo cambian los props de scope (taskId vs schema_id,
+  tolerancia, `disableDrilldown` + título en planilla, `readOnly` en PM).
+- **El avatar es presentación**: nunca cambia números; sin foto, iniciales con
+  color (fallback determinista por orden, misma paleta que el detalle).
+
+**Verificación**: `tsc` limpio; `eslint` 0 en tocados; suites nuevas
+(`seguimiento-single-view`, `timeline-avatar`); sweep verde (ver reporte del
+change para deltas).
+
+---
+
+## Promedio por usuario + timeline de planilla cliqueable + gestión de plataforma (2026-09-24)
+
+**Qué resuelve** (pedido usuario, autoritativo, tres cosas en /seguimiento):
+(1) los promedios por iniciativa mostraban tareas por usuario pero no el
+agregado a nivel iniciativa; (2) el timeline de planilla en el reporte
+agregado era estático (sin justificación posible); (3) las iniciativas de
+plataforma no se podían editar (ni su máximo tolerable) ni archivar — solo
+las de planilla.
+
+**Qué se implementó**:
+1. **Promedio por usuario a nivel iniciativa** (`initiativeTaskTotals` +
+   `formatInitiativeTaskSummary` en `lib/domain/initiative-totals.ts`, puros y
+   client-safe, re-exportados por `lib/services/baches-metrics.ts`; header en
+   `components/feature/baches/initiative-metrics.tsx`):
+   cada grupo muestra "X tareas en total · Y promedio por usuario" (total /
+   cantidad de usuarios, 0 sin usuarios; entero sin decimales, fraccionario
+   con 1). Componente COMPARTIDO ⇒ paridad supervisor↔PM por construcción,
+   0 agregación al vuelo (lee las filas 084 ya resueltas).
+2. **Timeline de planilla cliqueable** (`sheetJustifyAnchor` pura +
+   `BachePersonDialog` en `components/feature/seguimiento/seguimiento-view.tsx`):
+   en la agregada de planilla (`disableDrilldown`) las filas y los nombres de
+   la tabla abren el flujo de justificación de planilla (taskId+memberId+fecha,
+   el MISMO `BachePersonDialog`/`getBacheWindowsAction` que usa
+   `TaskSheetDetail` — flujo reusado, no inventado). El diálogo Supabase
+   (`MemberDayDialog`) sigue sin montarse en ese modo; el copy "tocá una fila"
+   vale en ambos. La PM queda read-only por el gate server-side existente
+   (`canJustify`/`canVoid` por viewer, sin gate extra).
+3. **Gestión de iniciativas de plataforma** (migración `085_initiatives_config.sql`
+   + `lib/db/repos/initiatives.ts` + `app/seguimiento/actions.ts` +
+   `components/feature/seguimiento/supabase-initiative-row.tsx`):
+   la fila Supabase edita su máximo tolerable (misma validación obligatoria
+   que planillas, `assertMaxGapToleranceSeconds`, sin default silencioso) y
+   archiva/desarchiva con confirmación. Las archivadas salen de las pills pero
+   conservan TODO el historial y siguen visibles por ?schema= explícito +
+   sección "Archivadas plataforma" (reversible). El sync las saltea
+   (`syncInitiativeDeliveries` rechaza archivadas, `syncAllInitiatives` lista
+   solo activas — espejo de las planillas). Solo supervisor (PM read-only:
+   sin botones).
+4. **Tolerancia por iniciativa de plataforma en TODOS los caminos del exceso**
+   (ataca W-3 de frente): writer de buckets persistidos (`recomputeDeliveryDaily`),
+   diálogo (`getBacheWindowsCore`), guard de justificación de exceso
+   (`createExcessJustificationCore` vía `loadSupabaseExcessBucketsForPersonDate`),
+   reporte de rango (`buildDailyReport`/`buildRangeReport` con tolerancia
+   resuelta UNA vez por reporte en el preload, 0 queries por día) y overview
+   (`aggregateBachesOverview` con mapa bulk `listInitiativeToleranceSeconds`,
+   UNA query por render — sin N+1). Presupuesto Turso: +1 query por render de
+   reporte/overview/diálogo de plataforma, 0 en planilla.
+
+**Decisión de modelo (dónde vive cada cosa)**:
+- El máximo tolerable de una iniciativa Supabase vive en
+  `initiatives.max_gap_tolerance_seconds` (085, NOT NULL DEFAULT 120 como
+  backstop de DDL — mismo valor que la constante legacy, así que las filas
+  viejas no cambian números). `upsertInitiative` solo pisa name/updated_at en
+  conflicto: un sync NUNCA resetea la tolerancia configurada.
+- Su flag de archivado vive en `initiatives.archived_at` (085, NULL = activa):
+  FLAG reversible, nunca DELETE — las entregas (050/052), los agregados
+  (077/084) y los buckets (082) quedan intactos.
+- `SUPABASE_MAX_GAP_TOLERANCE_SECONDS` (120) queda como FALLBACK defensivo
+  (schemas desconocidos, DBs pre-085, callers puros sin catálogo) y como
+  default de DDL — ya no es la base de ninguna iniciativa configurada.
+- Cambio de tolerancia = hacia adelante (igual que planillas): el
+  overview/diálogo/justify leen el catálogo en vivo; los buckets persistidos
+  se reescriben en el próximo sync de esas fechas (sin backfill histórico).
+
+**Reglas de negocio**:
+- Promedio por usuario = total de tareas / cantidad de usuarios de la
+  iniciativa (sobre filas persistidas 084, nunca al vuelo).
+- La justificación de planilla usa SIEMPRE el flujo existente
+  (`BachePersonDialog` + anclaje por member); la PM es read-only por el gate
+  del server.
+- Archivar no borra: reversible, historial intacto, sync salteado.
+- Con tolerancias iguales, planilla↔plataforma siguen dando idéntico exceso
+  (paridad R9.1 intacta).
+
+**Verificación**: suites nuevas (`initiative-metrics-totals`,
+`sheet-drilldown`, `supabase-initiative-config`); sweep verde
+(`seguimiento-*`, `baches-*`, `initiative-*`, `tasks-*`, `pm-dashboard-*`,
+`dialogs-partial`, `gap-*`).
+
+---
+
+## Paridad planilla/plataforma + pausas del modelo nuevo + KPIs legibles (2026-09-24)
+
+**Qué resuelve** (pedido usuario, autoritativo, tres cosas): (1) el empty state
+"Día en línea no disponible para planilla" NO va — la planilla se trata igual
+que Supabase a nivel UI y cálculos; (2) las KPI cards estaban apretadas
+(labels cortados, valores ilegibles); (3) el conteo de "pausas" contaba cada
+micro-gap (cientos) en vez de reflejar el modelo nuevo.
+
+**Qué se implementó**:
+1. **Vista agregada de planilla** (`lib/domain/sheet-range-report.ts` puro +
+   `lib/services/sheet-range-report.ts` assembly + `SheetDetailSection` en
+   `app/seguimiento/page.tsx`): las planillas puras montan el MISMO
+   `SeguimientoRangeReport` que plataforma (KPIs + Día en línea + Focos +
+   gráficos), plegado desde el MISMO fetch del detalle (filas/cobertura/busy
+   que `getTaskSheetView` ya trae + justificaciones/holidays del rango — 0
+   fetch paralelo que rompa el streaming). Tareas/promedio de stats/elapsed,
+   bache bruto canónico (ventanas descubiertas ≥ 10 min sin capar),
+   exceso de los buckets canónicos (tope 1 h), neto minutes-aware con clamp
+   por período, timelines vía `buildUnifiedDayTimeline`, ranking peor-primero
+   y `zeroCount` con la misma regla (≥ 1 tarea para rankearse). Las mergeadas
+   lo omiten (su agregada ya es el reporte Supabase scoped). El drill-down se
+   deshabilita en la agregada de planilla (`disableDrilldown`: sin identidad
+   RPC no hay diálogo Supabase que abrir) y el botón Actualizar no aparece
+   (el schema `task-id` no matchea el regex uuid, como antes).
+2. **`getTaskSheetView` devuelve lo contado** (solo rama scoped ≤ 7 días, 0
+   queries nuevas): UNA extracción floor-0 sirve al detalle servido (mismo
+   conjunto ≥ 10 min que antes), a `pauseTotals` (exceso + bache por
+   miembro/fecha), a `excessBuckets` (misma extracción/partición/cobertura que
+   overview/writer) y a `bacheWindows` (descubiertas sin el cap de 5) más
+   `reportRows`/`reportCoverage` para el assembly. La rama unscoped (histórico
+   > 7 días) no los trae: headers legacy + solo detalle.
+3. **Pausas del modelo nuevo** (`countCountedPauses` en `lib/domain/baches.ts`,
+   sobre `classifyPieceSeconds`, fuente ÚNICA): cuentan exceso (> tolerancia,
+   < 10 min) + baches (≥ 10 min, inter e intra); micros bajo tolerancia y
+   cubiertos afuera. Lo usan el header de plataforma (`MemberTimeline` con
+   prop `toleranceSeconds`, default constante Supabase), los headers de
+   planilla (`TaskSheetDetail` vía `pauseTotals`), el donut (filtra lo
+   ignorado) y el número + "libres" de ambas superficies. La barra SIGUE
+   pintando los micros en gris (contexto visual) y la leyenda lo explica
+   ("Micro (no cuenta)"); el desglose "(M cortas)" pasa a
+   "(E excesos · B baches)". El empty state "no disponible para planilla" se
+   eliminó (`task-sheet-detail.tsx`).
+4. **KPIs legibles** (`mono-rounded-kpi.tsx` + grilla del reporte): labels con
+   wrap (sin truncate), hints a `text-xs` legible, valores a 28 px con wrap, y
+   grilla `1 → sm:2 → lg:3 → xl:5` (apila en mobile, respira en desktop).
+   Vale para ambas fuentes (mismo componente) + `Resumen de tiempo` de
+   planilla apila en mobile (`1 → sm:3`). Tokens/dark mode intactos.
+
+**Reglas de negocio**:
+- **Pausa = exceso + bache, nada más.** Un gap ≤ tolerancia no es pausa (ni se
+  cuenta ni se presenta como tal); uno cubierto por otra iniciativa es un
+  switch (tampoco cuenta).
+- **La tolerancia es la de la iniciativa vista**, no la de ninguno de los dos
+  lados del gap: planilla usa el `max_gap_tolerance_seconds` de la tarea
+  vista (sus gaps son intra-tarea de esa misma hoja); plataforma usa la
+  constante `SUPABASE_MAX_GAP_TOLERANCE_SECONDS` (sin config por iniciativa).
+  Con tolerancias iguales el conteo es idéntico (paridad R9.1).
+- **"Libres" = `bacheSeconds` + `excessNetSeconds` + `offPeriodSeconds` +
+  `toleranceSeconds`** (desglose exacto en el header vía `libresBreakdownParts`,
+  fix header-vs-modal 2026-09-24 — supera la definición anterior de "segundos
+  completos" sin desglose: el exceso neto capeado por período vive en el Total
+  del día Y en los buckets del modal, y cada término del header se rearma
+  desde el detalle).
+- **Planilla pura y plataforma montan los mismos componentes de reporte**
+  (`SeguimientoRangeReport`, `MemberTimeline`, KPI cards) sobre la misma capa
+  (`summarizeBacheTotals`, `formatBacheMinutes`).
+
+**Pendientes conocidos**:
+- Rango > 7 días en planilla: solo detalle (sin agregada ni `pauseTotals`).
+- La agregada de planilla no netea reuniones en la barra (los totales sí):
+  `buildUnifiedDayTimeline` no acepta `busy` (igual que antes en el detalle).
+- La PM (`/pm/seguimiento`) recibe los headers contados pero aún no la
+  sección agregada (mismo builder, pendiente de montar).
+
+---
+
+## Uniformidad de baches: /seguimiento y /members/baches sobre el MISMO motor (2026-09-24)
+
+**Qué resuelve**: `/seguimiento` (supervisor y PM) y `/members/baches` mostraban el mismo label ("Bache") calculado por motores DISTINTOS. La vista de seguimiento derivaba el bache de su propia timeline y NO excluía los huecos cubiertos por trabajo de la persona en otra iniciativa, mientras que el overview de baches ya los filtraba. Resultado: números divergentes para la misma persona/día, y ni el supervisor ni el PM podían apoyarse en la misma data. Este change extrae UNA capa de cálculo compartida y hace que `/seguimiento` la consuma.
+
+**Qué se implementó**:
+1. **Capa de cálculo compartida** (`lib/domain/bache-summary.ts`, pura, client-safe, sin BD): `summarizeInitiativeDay` (un solo `buildNetGaps` + un solo `platformDayExcessGapRanges` + acumulador de exceso), `splitByCoverage` (cobertura inyectada por callback → baches/switches), `summarizeBacheTotals` (net único: bache + exceso − justificado, clamps y conteos) y el re-export del formato canónico `bacheMinutes`/`formatBacheMinutes`. Grafo acíclico: `domain/baches.ts` + `domain/delivery-daily.ts` → `bache-summary.ts` → `services/{baches-overview,seguimiento}.ts`. Ninguna vista ni servicio reimplementa el net ni el formato (R6).
+2. **`/seguimiento` consume la capa** (`lib/services/seguimiento.ts`): `buildDailyReport` arma las stats canónicas con la MISMA ruta que el overview (cobertura `externalWork` en huecos y exceso, justificados minutes-aware); `stats.baches` = bache canónico y `stats.dayTotalSeconds` = neto. `MemberDayStats` gana los campos canónicos opcionales (`excessSeconds`, `justifiedSeconds`, `justifiedExcessSeconds`, `dayTotalSeconds`, `bacheCount`/`justifiedCount`/`partialCount`/`netCount`) y `combineDayStats` los suma (el reporte de rango los agrega de sus días). Los miembros "unlinked" siguen con `aggregateMemberDeliveries`.
+3. **Componente de exceso compartido** (`components/feature/baches/excess-by-period.tsx`): `ExcessByPeriod` + `taskDays` movidos de `baches-view.tsx` (render idéntico, sin re-export duplicado) y `ExcessJustifyList`, el bloque interactivo (slider + motivo + link, anular por id) extraído de `detail-dialogs.tsx` y consumido por AMBOS diálogos de miembro (PM y supervisor). Sin duplicar UI ni inventar un segundo mecanismo.
+4. **Diálogo de miembro** (`components/feature/seguimiento/member-dialog.tsx`): muestra el exceso por período y los "Cambios de iniciativa" desde el MISMO fetch `getBacheWindowsAction` (`result.data.excess` / `result.data.switches`), con **0 queries nuevas**; `buildSingleModalGaps` gana `preloadedSwitches` (default legacy: derivación por `externalWork`). El **supervisor justifica (slider + motivo + link) y anula** el exceso desde acá, reusando el flujo 083 (`anchorKind='excess'`, clamp O2 `min(pedido, bucket)`); el **PM queda READ-only** por el gate server-side (no se relaja autorización).
+5. **Vista** (`components/feature/seguimiento/seguimiento-view.tsx` + `member-timeline.tsx`): DOS KPIs separados (**Bache** y **Total del día**), tabla con ambas columnas y `formatBacheMinutes` en todo valor de bache/exceso (KPIs, tabla, tooltips, timeline y stacked). El donut de "Distribución de baches" sigue siendo distribución de SEVERIDAD (residual).
+6. **Promedios por iniciativa** (`app/seguimiento/page.tsx` + `app/pm/seguimiento/page.tsx`): montan el componente COMPARTIDO `BachesInitiativeMetrics` (paridad supervisor↔PM) con las métricas del ACTIVO (`supabase:<schema>` para plataforma y planilla mergeada; id de tarea para planilla pura), roster reusado (0 queries de más) y **0 agregación al vuelo**. `showEmpty` (opt-in, default false → `/members/baches` intacto): con la tabla vacía la sección queda visible y muestra "Sin datos todavía — los promedios aparecen con la primera sincronización" (requiere sync).
+
+**Qué números cambian en `/seguimiento` (esperado y aceptado — es el objetivo del change)**:
+- **El bache excluye los huecos cubiertos por trabajo de la persona en OTRA iniciativa** (antes la timeline los marcaba pero el KPI de bache no los filtraba) → baja cuando hay cobertura cross-iniciativa. Ahora coincide con `/members/baches`.
+- **Nuevo KPI "Total del día"** = bache + exceso − justificado (clamp ≥ 0). Antes `/seguimiento` no mostraba exceso ni descontaba justificados en el KPI.
+- **Formato canónico** `formatBacheMinutes` (round) reemplaza a `formatDuration` (floor) en todo valor de bache/exceso: 1490 s pasa de "24 min" a "25 min". **Alineación post-verify (cierre WARNING-1)**: `/members/baches` (`baches-view.tsx`) también pasó al formato canónico en TODO valor de bache/net — el total inactivo, el neto por célula/persona/tarea/día, el bache de fila, sus piezas y lo justificado del bache. Antes esa vista era la última que usaba `formatDuration` (floor) para el mismo bache, así que el mismo dato se leía "24 min" acá y "25 min" en `/seguimiento`; ahora ambos leen "25 min". Almuerzo, breaks y switches (no-bache) siguen con `formatDuration`.
+- El **donut** de "Distribución de baches" queda como distribución de severidad (único lugar con micro-huecos <5 min): residual documentado.
+
+**Reglas de negocio**:
+- `/seguimiento` (supervisor y PM) y `/members/baches` leen el MISMO bache, el MISMO exceso y el MISMO total del día de la MISMA capa (`lib/domain/bache-summary.ts`). El día total = bache + exceso − justificado (clamp ≥ 0); el bache queda bache-only (DOS números, nunca uno).
+- Todo valor de bache/exceso se pinta con `formatBacheMinutes` (round); el resto de las duraciones (trabajo, promedio) siguen con `formatDuration` (floor). Sin datos → "—".
+- El exceso se justifica por PERÍODO desde el detalle (día/tarea, diálogo de miembro): el supervisor justifica/anula reusando el anclaje 083 y el clamp O2; el PM es read-only por el gate server.
+- Los promedios por iniciativa se leen de filas persistidas (`initiative_user_metrics`), nunca se agregan al vuelo; con la tabla vacía la sección se ve con "sin datos".
+- La extracción sobre `/members/baches` y `/pm/seguimiento/baches` es NEUTRA en NÚMEROS: sus cifras NO cambian (R7). En FORMATO sí queda alineada: `/members/baches` pinta el bache/net con `formatBacheMinutes` (round) igual que `/seguimiento` (antes `formatDuration`, floor) — ver el cierre de WARNING-1 en la entrada; `/pm/seguimiento/baches` reusa el mismo componente.
+- **Decisión documentada — vista "Todas"**: con `schemaId === null` el día se calcula como UNA sola iniciativa, sin cobertura externa ni justificados de exceso (no hay ancla `supabase:<schema>`): es lo correcto para una vista que ya incluye todas las iniciativas. La paridad con `/members/baches` está garantizada en la vista scopéada por schema.
+- **Rollback**: revertir los commits del change borra `bache-summary.ts` y el componente de exceso compartido, y devuelve los servicios a su matemática inline y la vista al KPI único con `formatDuration`. Sin migraciones nuevas ni rollback de DB en este change.
+
+**Pendientes conocidos**:
+- El donut de "Distribución de baches" no usa el bache canónico (es distribución de severidad): residual aceptado.
+- Costo de queries: +1 por reporte diario (`getActiveExcessForRange`) y +1 por rango (preload de exceso); el diálogo de miembro agrega 0 queries.
+
+---
+
+## Modelo de medición: máximo tolerable + exceso por período (2026-09-24)
+
+**Qué resuelve**: pedido usuario (autoritativo) — el régimen de baches solo miraba piezas ≥10 min, así que TODA inactividad menor era invisible: diez huecos de 9 min (90 min reales de la jornada) no contaban NADA. El nuevo modelo hace visible ese tiempo como **exceso**: cada pieza por debajo de 10 min aporta lo que supera el **máximo tolerable de la tarea** a un bucket por período de jornada, topeado a 1 h. El bache ≥10 min queda intacto.
+
+**Qué se implementó** (supera al piso único de 10 min como ÚNICA regla de lectura; el bache no cambia):
+1. **Máximo tolerable por tarea** (migración `081_tasks_max_gap_tolerance.sql`): columna `max_gap_tolerance_seconds` (INTEGER NOT NULL, default 120 solo como backstop de DDL) + backfill desde `gap_threshold_seconds`. **Obligatorio en el alta** (`lib/domain/task.ts`: `isValidMaxGapToleranceSeconds`/`MAX_GAP_TOLERANCE_MIN_SECONDS`; `lib/services/tasks.ts` lo exige; `lib/actions/tasks.ts` valida y `components/feature/task-form.tsx` lo pide con input visible siempre, sin default silencioso). `gap_threshold_seconds` queda **DEPRECADO** (R1.3): se deja de leer como base, pero NO se dropea (lo usa el sello del payload derivado 072). Cambiar la tolerancia limpia `sheet_csv_hash` e invalida el derivado (recomputa).
+2. **Motor puro de exceso** (`lib/domain/baches.ts`, client-safe): `EXCESS_PERIODS_SEC` (mañana **09:15–13:00** / tarde **14:00–17:00** ART) + `EXCESS_CAP_SEC` (3600) + `classifyPieceSeconds` + `accumulateExcessByPeriod` + `accumulateGapExcessByPeriod`. Cada hueco se parte PRIMERO por las pausas (`netRangesAfterPausesSec`: almuerzo con gracia 12:55–14:05 + breaks fijos 11:00–11:15 / 16:00–16:15 — **el tramo de pausa no aporta**) y después por los límites de período; cada pieza neta <10 min que supere la tolerancia suma `max(0, pieza − tolerancia)` a su período, y cada bucket se capea a 1 h **sin arrastrar el sobrante** al otro período ni al día siguiente. Devuelve siempre ambos períodos (0 cuando no hay exceso). Ejemplo canónico: 10 piezas de 9 min → 60 min (tope).
+3. **Regla dura de cero doble conteo** (R4): una pieza ≥10 min ES bache y aporta 0 exceso; `accumulateGapExcessByPeriod` descarta los huecos cuyo neto es bache (gate por hueco) — sin él, un hueco 12:50→14:10 (net 10 min = bache) aportaría además sus dos tramos de 5 min. **El límite de período NO re-clasifica baches**: partir un bache en el borde 13:00/14:00 no lo vuelve exceso.
+4. **Exceso en los totales** (`lib/services/baches-overview.ts`): `excessSeconds`/`justifiedExcessSeconds`/`excessByPeriod` en las entradas de tarea/persona/célula; **total del día = bache + exceso**; `netSeconds` = bache pendiente + exceso pendiente (clamp ≥0); los conteos de bache quedan intactos. El piso de LECTURA pasa a `BACHE_MIN_SECONDS` (el legacy `gap_threshold_seconds` deja de elevar el piso). Buckets persistidos en `gap_excess_buckets` (082) vía `lib/db/repos/gap-excess-buckets.ts`: clave `(task_id, scope_key, bucket_date, period)` con `scope_key` = `member:<id>` (planilla) / `person:<id>` (plataforma) y `cap_seconds` persistido (un cambio futuro del tope no reinterpreta filas viejas).
+5. **Exceso de plataforma** (`lib/domain/delivery-daily.ts` + `lib/services/supabase-sync.ts`, `lib/db/repos/initiatives.ts`): mismo motor, misma partición, mismo gate por hueco. **Tolerancia de plataforma = constante `SUPABASE_MAX_GAP_TOLERANCE_SECONDS` (120 s)** porque las iniciativas Supabase no tienen fila en `tasks`: con la MISMA tolerancia la paridad planilla↔plataforma es exacta (R9.1). Los buckets de plataforma se persisten en el batch de `recomputeDeliveryDaily` (`scope_key = person:<id>`, `task_id = supabase:<schema>`).
+6. **Justificación del exceso por período** (migración `083_gap_justifications_excess_anchor.sql`): `anchor_kind` ('window' | 'excess') + `excess_date`/`excess_period` con índice propio. El exceso se justifica por PERÍODO (no por ventana sintética: inventar un from/to colisionaría con las claves de bache reales) con el mismo flujo del slider (motivo/link inmutables, void del autor); las lecturas de VENTANA filtran `anchor_kind='window'` y el exceso tiene clave de anclaje PROPIA (`task|anchor|excess|fecha|período`). **Clamp O2**: `min(pedido, bucket)` con tope apilado — el pendiente nunca queda negativo.
+7. **Promedios precomputados** (migración `084_initiative_metrics.sql` + `lib/services/initiative-metrics.ts`, `lib/services/baches-metrics.ts`): `initiative_user_metrics` (PK iniciativa+usuario) con tareas hechas, promedio de tiempo por tarea y promedio de bache; `initiative_daily_gap_stats` (agregado diario de bache Supabase) colgado de `recomputeDeliveryDaily`. El worker las recomputa **enteras en UN batch por sync** atado al sync, con **promedios sobre el histórico completo** derivados de los agregados diarios (077/084) — **0 agregación al vuelo** en las vistas, que leen la fila persistida. La migración es DDL only; la población es un backfill JS idempotente del boot (patrón 077).
+8. **UI** (`components/feature/baches/baches-view.tsx` + `components/feature/pm-dashboard/detail-dialogs.tsx` + `components/feature/baches/initiative-metrics.tsx`): sección "Exceso por período" por día (Mañana/Tarde con minutos + segundos crudos), badges de exceso en tarea/persona/total, slider de justificar/anular por período (reusa el patrón de ventanas) y promedios por iniciativa con drill-down por usuario. Tokens existentes (ámbar para el exceso, igual que otros avisos del repo).
+9. **Docs/verificación**: esta entrada + suites nuevas (`baches-excess-domain`, `baches-overview-excess`, `gap-excess-buckets`, `pm-dashboard-baches`, `baches-excess-justify`, `supabase-excess-domain`, `baches-overview-supabase-excess`, `gap-excess-buckets-supabase`, `baches-supabase-excess-justify`, `baches-excess-view`, `initiative-metrics`, `task-sheets-excess-writer`, `migrations-rework-baches`, `tasks-max-tolerance`).
+
+**Reglas de negocio**:
+- **Pieza <10 min → exceso; pieza ≥10 min → bache; cero doble conteo.** El exceso nunca re-cuenta segundos ya contados como bache (gate por hueco); partir por pausas o por límites de período NO re-clasifica nada.
+- **Períodos de exceso 09:15–13:00 / 14:00–17:00 ART, tope 1 h por (persona, tarea, período, día)**, sin arrastre al otro período ni al día siguiente. El tramo de pausa (almuerzo 12:55–14:05 + breaks fijos 11:00–11:15 / 16:00–16:15) no suma.
+- **El exceso se justifica por período** (anclaje propio 083, clamp al tope del bucket); anular es fila nueva y el pendiente nunca es negativo. Planilla y plataforma comparten el motor.
+- **Paridad planilla↔plataforma**: la tolerancia de plataforma es una CONSTANTE (120 s) hasta que exista config por iniciativa (una migración 085 + superficie de edición si el producto la quiere); con tolerancias iguales el exceso es idéntico.
+- **Forward-only**: sin backfill histórico. El overview calcula el exceso **EN VIVO** desde las filas fuente (`task_sheet_rows` / `initiative_deliveries`) y **NO lee los buckets persistidos (082)** — una fecha vieja lo muestra aunque su bucket no exista. Forward-only aplica a los artefactos PERSISTIDOS (082, payload derivado, stats diarias): el writer reescribe solo las fechas que re-sincroniza y no se backfillea nada.
+- **El exceso NO notifica**: las notificaciones (`detectSheetGaps`, umbral fijo 15 min sobre filas) siguen crudas a propósito.
+- **Rollback**: revertir el código deja las columnas/tablas 081–084 sin uso (descartables, sin migración inversa); el bache ≥10 min y el resto de las reglas quedan intactos.
+
+---
+
 ## Revert: breaks-fijos (2026-09-23, revierte la regla flexible 2026-09-16)
 
 **Qué resuelve**: decisión del usuario (autoritativa) — los breaks flexibles

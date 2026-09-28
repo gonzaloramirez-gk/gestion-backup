@@ -4,9 +4,13 @@
  * Campana de notificaciones (auto-notifications, Fase 1).
  *
  * Badge con el conteo de no leídas + panel popover con dos vistas:
- *   - "Nuevas": no leídas primero (polling GET /api/notifications cada 150s,
+ *   - "Nuevas": no leídas primero (polling GET /api/notifications cada 300s,
  *     solo la pestaña líder visible fetchea; las demás aplican su broadcast).
- *     Abrir una notif la marca leída (server action) y el badge decrementa.
+ *     Latencia aceptada: una notif nueva tarda hasta 5 min en reflejarse con
+ *     la pestaña en primer plano (el worker de la VPS igual las persiste; el
+ *     badge es informativo). Con backoff de error el intervalo se estira
+ *     hasta 600s si el endpoint falla. Abrir una notif la marca leída
+ *     (server action) y el badge decrementa.
  *   - "Históricas": TODAS las del supervisor (leídas + no leídas), ordenadas
  *     por fecha desc y agrupadas por día. Un supervisor solo ve las de los
  *     usuarios de SUS células (refuerzo server-side por metadata.celula).
@@ -33,14 +37,30 @@ import { cn } from "@/lib/utils"
 import type { Notification } from "@/lib/domain"
 import { useNativeNotifications } from "./use-native-notifications"
 
-const POLL_INTERVAL_MS = 150_000
+/**
+ * Cadencia del poll de notificaciones: 300s. Turso factura por rows read y
+ * este poll alimenta el badge (informativo): 300s mantiene la frescura
+ * razonable con la mitad de lecturas que los 150s previos.
+ */
+const POLL_INTERVAL_MS = 300_000
 const MAX_VISIBLE = 20
 /** Ventana del marker multi-pestaña: no duplicar la misma notif nativa. */
 const NATIVE_TTL_MS = 90_000
 /** Lock de leader-election: una sola pestaña fetchea por navegador. */
 const LEADER_KEY = "tracker:notifications-poll-leader"
-/** El lock expira si el líder muere sin renovar (renueva en cada poll). */
-const LEADER_TTL_MS = POLL_INTERVAL_MS
+/**
+ * TTL del lock = 3× el poll. El líder lo renueva en cada ciclo (≤300s, o
+ * ≤600s con backoff de error), siempre por debajo del TTL: ninguna seguidora
+ * roba el liderazgo mientras el líder vive. Un líder muerto libera el lock
+ * en ≤ 15 min.
+ */
+const LEADER_TTL_MS = POLL_INTERVAL_MS * 3
+/**
+ * Techo del backoff por error (600s): si /api/notifications falla, el
+ * intervalo se duplica por fallo consecutivo hasta acá sin volver a martillar
+ * el endpoint.
+ */
+const ERROR_POLL_CEILING_MS = POLL_INTERVAL_MS * 2
 /** Fan-out del payload del líder hacia las pestañas seguidoras. */
 const POLL_CHANNEL = "tracker:notifications-poll"
 
@@ -185,7 +205,6 @@ export function NotificationBell() {
   const [history, setHistory] = useState<Notification[] | null>(null)
   const [historyLoading, setHistoryLoading] = useState(false)
   const lastCount = useRef<number | null>(null)
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null)
   const seenIds = useRef<Set<string> | null>(null)
   const { supported, permission, enabled, setEnabled } = useNativeNotifications()
   const enabledRef = useRef(enabled)
@@ -209,6 +228,10 @@ export function NotificationBell() {
     }
     const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(POLL_CHANNEL) : null
     const dedupe = storageOK && channel !== null
+    /** Timer del próximo poll (recursivo: el delay depende del backoff). */
+    let pollTimer: ReturnType<typeof setTimeout> | null = null
+    /** Fallos de fetch consecutivos (para el backoff por error). */
+    let consecutiveErrors = 0
 
     function claimLeadership(): boolean {
       if (!storageOK) return true
@@ -269,29 +292,34 @@ export function NotificationBell() {
       }
     }
 
-    async function fetchAndApply() {
+    async function fetchAndApply(): Promise<boolean> {
       try {
         const res = await fetch("/api/notifications", { cache: "no-store" })
-        if (!res.ok) return
+        if (!res.ok) return false
         const data: NotificationsPayload = await res.json()
-        if (stopped) return
+        if (stopped) return true
         applyPayload(data, true)
         channel?.postMessage({
           tabId,
           notifications: data.notifications,
           unreadCount: data.unreadCount,
         } satisfies PollBroadcast)
+        return true
       } catch {
-        // Red caída o error transitorio: el próximo tick reintenta solo.
+        // Red caída o error transitorio: el backoff de error espacia el retry.
+        return false
       }
     }
 
-    async function refresh() {
+    /** @returns true si este tick fetcheó y puede reprogramar según el resultado. */
+    async function refresh(): Promise<boolean> {
       // Pausa en background: el fetch solo corre con la pestaña visible.
       // Al volver a visible, el listener de visibilitychange refresca ya.
-      if (document.visibilityState !== "visible") return
-      if (dedupe && !claimLeadership()) return
-      await fetchAndApply()
+      if (document.visibilityState !== "visible") return false
+      if (dedupe && !claimLeadership()) return false
+      const ok = await fetchAndApply()
+      consecutiveErrors = ok ? 0 : consecutiveErrors + 1
+      return true
     }
 
     function fireNativeNotification(data: NotificationsPayload, newIds: string[]) {
@@ -326,12 +354,32 @@ export function NotificationBell() {
 
     function onVisibilityChange() {
       if (document.visibilityState === "visible") {
-        void refresh()
+        // Refresco inmediato al volver + reencauzar el timer a la cadencia
+        // vigente (si veníamos con backoff de error, el éxito lo resetea).
+        void refresh().finally(schedulePoll)
       } else {
         // Soltar el lock al ocultar: otra pestaña visible lo toma sin
         // esperar al TTL, y si no hay ninguna visible nadie fetchea.
         releaseLeadership()
       }
+    }
+
+    /** Programa el próximo poll: 300s, o backoff exponencial con techo si hay error. */
+    function schedulePoll(): void {
+      if (stopped) return
+      // Una sola cadena de timers: reencauzar nunca deja un timer huérfano.
+      if (pollTimer) {
+        clearTimeout(pollTimer)
+        pollTimer = null
+      }
+      const delay =
+        consecutiveErrors > 0
+          ? Math.min(POLL_INTERVAL_MS * 2 ** Math.min(consecutiveErrors, 3), ERROR_POLL_CEILING_MS)
+          : POLL_INTERVAL_MS
+      pollTimer = setTimeout(() => {
+        pollTimer = null
+        void refresh().finally(schedulePoll)
+      }, delay)
     }
 
     channel?.addEventListener("message", onBroadcast)
@@ -340,10 +388,10 @@ export function NotificationBell() {
     // pestaña ya lidera, igual sembramos el badge una vez y después los
     // ticks siguen la elección — nunca un badge vacío por ser seguidor.
     if (document.visibilityState === "visible") void fetchAndApply()
-    timer.current = setInterval(() => void refresh(), POLL_INTERVAL_MS)
+    schedulePoll()
     return () => {
       stopped = true
-      if (timer.current) clearInterval(timer.current)
+      if (pollTimer) clearTimeout(pollTimer)
       document.removeEventListener("visibilitychange", onVisibilityChange)
       channel?.removeEventListener("message", onBroadcast)
       channel?.close()

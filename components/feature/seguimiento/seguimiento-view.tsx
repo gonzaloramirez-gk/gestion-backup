@@ -2,8 +2,9 @@
 
 /**
  * Vista de /seguimiento — client SOLO visual: recibe el reporte ya agregado
- * del service (server-first) y renderiza filtros, KPIs, "Día en línea"
- * (timelines por miembro), tabla con drill-down, gráficos estilo PM
+ * del service (server-first) y renderiza filtros, encabezado del día
+ * ("Promedio del día": 4 números del día en vista, sin histórico), "Día en
+ * línea" (timelines por miembro), tabla con drill-down, gráficos estilo PM
  * (mono-rounded-*) y bucket sin vincular.
  *
  * Filtros server-first (patrón pm-dashboard/view): el form GET y los tabs
@@ -15,16 +16,14 @@
  * "Necesitan atención").
  */
 import { useRouter } from "next/navigation"
-import { useState, useTransition } from "react"
+import { useMemo, useState, useTransition } from "react"
 import { AlertTriangleIcon, CalendarClockIcon, ChevronDownIcon, ChevronRightIcon, RefreshCwIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { PM_SEMANTIC } from "@/components/feature/pm-dashboard/mono-charts"
-import { Card, CardContent } from "@/components/ui/card"
 import { MonoRoundedBarChart } from "@/components/ui/mono-rounded-bar"
 import { MonoRoundedDonutChart } from "@/components/ui/mono-rounded-donut"
-import { MonoRoundedKpiCardChart } from "@/components/ui/mono-rounded-kpi"
 import { MonoRoundedStackedBarChart } from "@/components/ui/mono-rounded-stacked-bar"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Badge } from "@/components/ui/badge"
@@ -32,11 +31,36 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { cn } from "@/lib/utils"
-import type { DayTimelineSeverity } from "@/lib/domain/seguimiento"
+import type { DayTimeline, DayTimelineSeverity } from "@/lib/domain/seguimiento"
+import { msToArtDaySeconds } from "@/lib/domain/seguimiento"
+import {
+  BACHE_MIN_SECONDS,
+  SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+  bacheMinutes,
+  classifyPieceSeconds,
+  excessContributionSeconds,
+  excessPeriodOfSecondsOfDay,
+  formatBacheMinutes,
+  type ExcessPeriod,
+} from "@/lib/domain/baches"
 import type { SupervisorDailyReport, SupervisorRangeReport } from "@/lib/services/seguimiento"
+import type { InitiativeHourlyTasks } from "@/lib/domain/initiative-hourly-tasks"
 import { formatArgTime, formatDuration, formatLongDate, memberFlags, truncateLabel } from "./format"
+import { InitiativeDayHeader, type HeaderPeriodView } from "./initiative-day-header"
+import { DeviationBadges } from "./deviation-badges"
+import { classifyDeviation } from "@/lib/domain/initiative-day-deviation"
+import {
+  computeInitiativeDayHeader,
+  formatAvgTasksPerUser,
+  initiativePeriodUserStatsFromTimeline,
+  type InitiativeDayHeader as InitiativeDayHeaderData,
+} from "@/lib/domain/initiative-day-header"
 import { MemberDayDialog } from "./member-dialog"
-import { MemberTimeline } from "./member-timeline"
+import { MemberTimeline, timelinePauseReconcile } from "./member-timeline"
+import { InitiativeHourlyChart } from "./initiative-hourly-chart"
+import { groupTimelineGapsByExcessBucket } from "@/components/feature/baches/excess-by-period"
+import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
+import { PersonAvatar } from "@/components/feature/person-avatar"
 
 export type SeguimientoFiltersProps = {
   desde: string
@@ -73,6 +97,20 @@ export type SeguimientoReportProps = {
   /** PM read-only: oculta los formularios de vínculo manual (sin actions). */
   readOnly?: boolean
   /**
+   * Gráfico de franja horaria YA calculado por el server (mismo objeto que
+   * `SeguimientoRangeReport` recibe como `hourlyTasks`). Con rango de UN día
+   * se muestra acá, entre "Día en línea" y "Focos de hoy"; con varios días el
+   * rango lo muestra arriba (el dato es del rango, no de un día).
+   */
+  hourlyTasks?: InitiativeHourlyTasks | undefined
+  /**
+   * Máximo tolerable (segundos) para el conteo de pausas del modelo nuevo
+   * (rework-baches 2026-09-24): solo cuentan los gaps que aportan exceso
+   * (> tolerancia, < 10 min) + baches (>= 10 min). Default = constante de
+   * plataforma; la planilla pasa su `max_gap_tolerance_seconds`.
+   */
+  pauseToleranceSeconds?: number
+  /**
    * Shipping (iniciativa "Shipping", la setea el server por `task.title`):
    * por persona solo tareas (conteo), baches y timeline — oculta la columna
    * de promedio y neutraliza el copy de célula. Este archivo no tiene
@@ -81,10 +119,65 @@ export type SeguimientoReportProps = {
    * tiempo, no dependen de resultados). Default false = render idéntico.
    */
   shippingMode?: boolean
+  /**
+   * Planilla agregada (rework-baches 2026-09-24): el reporte se construye
+   * desde filas de planilla (sin identidad RPC), así que el drill-down
+   * Supabase (MemberDayDialog) no aplica. Las filas SÍ son clickeables: abren
+   * el flujo de justificación de planilla (`BachePersonDialog` con
+   * taskId+memberId, el mismo que usa `TaskSheetDetail`), con el gate
+   * server-side intacto (PM = read-only). Default false = drill-down
+   * Supabase intacto.
+   */
+  disableDrilldown?: boolean
+  /**
+   * Título display de la iniciativa para el diálogo de justificación de
+   * planilla. Ausente = se muestra el schema recortado.
+   */
+  initiativeTitle?: string
+  /**
+   * Encabezado del día YA calculado por el server (TODOS los usuarios del
+   * día en la iniciativa, sin filtro de célula — 0 agregación histórica).
+   * Ausente = se deriva de `report.ranked` (alcance visto, misma fuente que
+   * la tabla, 0 queries nuevas).
+   */
+  dayHeader?: InitiativeDayHeaderData
 }
 
 function shortName(name: string): string {
   return truncateLabel(name)
+}
+
+/**
+ * Fallback palette for timeline avatars (same set as `TaskSheetDetail`'s
+ * `MemberAvatar`): initials always have color when there is no Google photo.
+ * `PersonAvatar` is the single avatar system (photo primary, initials
+ * fallback) — no new avatar mechanism.
+ */
+const TIMELINE_AVATAR_PALETTE = [
+  "#6366f1",
+  "#0ea5e9",
+  "#14b8a6",
+  "#22c55e",
+  "#eab308",
+  "#f97316",
+  "#ec4899",
+  "#8b5cf6",
+  "#f43f5e",
+  "#3b82f6",
+]
+
+/**
+ * Ancla del flujo de justificación de planilla en la vista agregada (pura,
+ * testeable): la fila del reporte (key = memberId, sin identidad RPC) abre
+ * `BachePersonDialog` con taskId+memberId+fecha — el MISMO flujo que usa
+ * `TaskSheetDetail` para justificar (getBacheWindowsAction con member).
+ */
+export function sheetJustifyAnchor(
+  schema: string,
+  memberKey: string,
+  fecha: string,
+): { taskId: string; memberId: string; desde: string; hasta: string } {
+  return { taskId: schema.trim(), memberId: memberKey, desde: fecha, hasta: fecha }
 }
 
 /**
@@ -97,7 +190,6 @@ const REFRESHABLE_SCHEMA_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function RefreshButton({ schema }: { schema: string }) {
-  const router = useRouter()
   const [pending, startTransition] = useTransition()
   const normalized = schema.trim()
   if (!REFRESHABLE_SCHEMA_RE.test(normalized)) return null
@@ -120,7 +212,10 @@ function RefreshButton({ schema }: { schema: string }) {
               toast.success(`Sincronizadas ${result.synced} entregas (${result.upserted} nuevas)`)
             }
           }
-          router.refresh()
+          // Sin router.refresh(): la action llama revalidatePath("/seguimiento")
+          // y Next 16 re-renderiza la ruta en la MISMA respuesta (RSC payload
+          // incluido), así que un refresh extra solo duplicaría el SSR pesado
+          // (rows read de Turso) sin cambiar nada de lo ya renderizado.
         })
       }
       className="gap-1.5"
@@ -306,6 +401,100 @@ export function SeguimientoFilters({
   )
 }
 
+/**
+ * Un gap individual que aporta exceso (> tolerancia, < 10 min), para auditar.
+ * Fuente: las timelines YA cargadas del reporte (misma fuente que el donut de
+ * baches) — 0 queries nuevas. `seconds` es la duración cruda del gap;
+ * `excessSeconds` su APORTE al total del período (`seconds − tolerancia`, vía
+ * `excessContributionSeconds`): la fila muestra el aporte, no la cruda, así la
+ * suma de las filas cierra con el total del período.
+ */
+export type ExcessAuditGap = {
+  key: string
+  memberName: string
+  fromIso: string
+  toIso: string
+  seconds: number
+  /** Aporte del gap al total del período (seconds − tolerancia, en segundos). */
+  excessSeconds: number
+  justified: boolean
+}
+
+/** Gaps de exceso de UN período (mañana/tarde), orden cronológico. */
+export type ExcessAuditGroup = {
+  period: ExcessPeriod
+  /** Suma pre-tope del aporte de sus gaps (Σ max(0, gap − tolerancia)). */
+  excessSeconds: number
+  gaps: ExcessAuditGap[]
+}
+
+/**
+ * Agrupa los gaps de exceso del día por período (pura, testeable): recorre las
+ * timelines YA cargadas del reporte y conserva los gaps que aportan exceso con
+ * la MISMA clasificación del donut (`excessContributionSeconds(seconds,
+ * tolerance) > 0`, cubiertos por otra iniciativa excluidos). Cada gap lleva su
+ * aporte (`excessSeconds`) y el total del período es la suma exacta de los
+ * aportes — lo que la fila muestra es lo que el total suma. El período sale de
+ * la definición canónica (`excessPeriodOfSecondsOfDay` sobre el inicio en
+ * segundos ART); fuera de ambos períodos no aporta y se saltea. Orden fijo
+ * mañana → tarde; gaps en orden cronológico.
+ *
+ * FILTRO DE FILAS CON APORTE 0 (2026-09-24, desplegable limpio): un aporte en
+ * segundos > 0 puede redondear a "0 min" en display (`bacheMinutes`, round —
+ * ej. 20 s de aporte se lee "3 min − 3 min tol. = 0 min"). Esas filas no
+ * aportan nada visible y ensucian el audit, así que se excluyen
+ * (`bacheMinutes(excessSeconds) <= 0` → fuera). El total en minutos no cambia
+ * (sumaban 0 min), solo la lista queda limpia.
+ */
+export function excessAuditGroups(
+  timelines: Record<string, DayTimeline | null>,
+  ranked: ReadonlyArray<{ key: string; stats: { displayName: string } }>,
+  toleranceSeconds: number,
+): ExcessAuditGroup[] {
+  const byPeriod = new Map<ExcessPeriod, ExcessAuditGap[]>()
+  for (const member of ranked) {
+    const timeline = timelines[member.key]
+    if (!timeline) continue
+    for (const gap of timeline.gaps) {
+      if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0 || gap.coveredBySwitch === true) continue
+      // Gate R4.3 (igual que el header y los buckets del server): el tramo
+      // sub-10-min de un padre bache no audita exceso.
+      if ((gap.parentNetSeconds ?? gap.seconds) >= BACHE_MIN_SECONDS) continue
+      const contribution = excessContributionSeconds(gap.seconds, toleranceSeconds)
+      if (contribution <= 0) continue
+      if (bacheMinutes(contribution) <= 0) continue
+      const startMs = new Date(gap.fromIso).getTime()
+      if (!Number.isFinite(startMs)) continue
+      const period = excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs))
+      if (!period) continue
+      const list = byPeriod.get(period) ?? []
+      list.push({
+        key: `${member.key}|${gap.fromIso}|${gap.toIso}`,
+        memberName: member.stats.displayName,
+        fromIso: gap.fromIso,
+        toIso: gap.toIso,
+        seconds: gap.seconds,
+        excessSeconds: contribution,
+        justified: gap.justified === true,
+      })
+      byPeriod.set(period, list)
+    }
+  }
+  const order: ExcessPeriod[] = ["morning", "afternoon"]
+  const groups: ExcessAuditGroup[] = []
+  for (const period of order) {
+    const gaps = byPeriod.get(period)
+    if (!gaps || gaps.length === 0) continue
+    gaps.sort((a, b) => (a.fromIso < b.fromIso ? -1 : a.fromIso > b.fromIso ? 1 : 0))
+    groups.push({
+      period,
+      excessSeconds: gaps.reduce((sum, gap) => sum + gap.excessSeconds, 0),
+      gaps,
+    })
+  }
+  return groups
+}
+
 export function SeguimientoReport({
   report,
   hasMovement,
@@ -315,23 +504,79 @@ export function SeguimientoReport({
   ownCelula,
   linkTargets,
   readOnly = false,
+  pauseToleranceSeconds = SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
   shippingMode = false,
+  disableDrilldown = false,
+  initiativeTitle,
+  dayHeader,
+  hourlyTasks,
 }: SeguimientoReportProps) {
   const [drilldownKey, setDrilldownKey] = useState<string | null>(null)
   const drilldownMember = drilldownKey ? report.ranked.find((r) => r.key === drilldownKey) : undefined
+  // Justificación de planilla en la vista agregada (disableDrilldown): qué
+  // fila abrió el flujo `BachePersonDialog` (mismo que `TaskSheetDetail`:
+  // taskId+memberId+fecha). El gate server-side decide canJustify/canVoid
+  // (PM = read-only sin cambios de autorización).
+  const [sheetDrillKey, setSheetDrillKey] = useState<string | null>(null)
+  // Tramo del encabezado (2026-09-25): estado ARRIBA para que los badges de
+  // desvío de "Día en línea" reaccionen al MISMO tramo que el toggle del
+  // encabezado (el header controlado recibe `period`/`onPeriodChange`).
+  const [periodView, setPeriodView] = useState<HeaderPeriodView>("dia")
+  const sheetDrillMember = sheetDrillKey ? report.ranked.find((r) => r.key === sheetDrillKey) : undefined
+  const sheetAnchor =
+    disableDrilldown && sheetDrillMember ? sheetJustifyAnchor(schema, sheetDrillMember.key, fecha) : null
+  // Cortitos del exceso para el diálogo de planilla (misma clasificación que
+  // el donut y que el `MemberDayDialog`: `groupTimelineGapsByExcessBucket`
+  // sobre la timeline YA cargada del reporte, 0 queries nuevas). Sin timeline
+  // = mapa vacío = bucket sin desplegable (comportamiento intacto).
+  const sheetAuditByBucket = useMemo(() => {
+    const timeline = sheetDrillKey ? report.timelines[sheetDrillKey] : null
+    if (!timeline) return new Map()
+    return groupTimelineGapsByExcessBucket(timeline.gaps, fecha, pauseToleranceSeconds)
+  }, [sheetDrillKey, report.timelines, fecha, pauseToleranceSeconds])
+
+  // Footer de cierre del diálogo de planilla (fix R5): los tres términos
+  // PENDIENTES del header, con la MISMA matemática que `MemberTimeline`
+  // (`timelinePauseReconcile`) y la MISMA timeline — el total del modal no
+  // puede divergir del header. Fuente: `report.timelines` + stats ya cargados.
+  const sheetDialogReconcile = useMemo(() => {
+    const timeline = sheetDrillKey ? report.timelines[sheetDrillKey] : null
+    if (!timeline || !sheetDrillMember) return undefined
+    const r = timelinePauseReconcile(
+      timeline,
+      pauseToleranceSeconds,
+      Math.max(0, sheetDrillMember.stats.justifiedExcessSeconds ?? 0),
+    )
+    return {
+      pendingBacheSeconds: r.pendingBacheSeconds,
+      pendingExcessSeconds: r.pendingExcessSeconds,
+      justifiedBacheSeconds: r.justifiedBacheSeconds,
+      justifiedExcessSeconds: r.justifiedExcessSeconds,
+      offPeriodSeconds: r.offPeriodSeconds,
+    }
+  }, [sheetDrillKey, report.timelines, sheetDrillMember, pauseToleranceSeconds])
 
   const isOwn = celula !== null && celula === ownCelula
-  const celulaLabel = shippingMode ? "Equipo" : celula === null ? "Mi equipo" : isOwn ? "Mi célula" : celula
 
-  const totalTareas = report.ranked.reduce((acc, r) => acc + r.stats.tareas, 0)
+  // Encabezado de la iniciativa: promedio DEL DÍA EN VISTA (decisión
+  // 2026-09, reemplaza las KPI cards por célula y la sección histórica).
+  // Con `dayHeader` del server = TODOS los usuarios del día (sin filtro de
+  // célula); sin él = alcance visto (misma fuente que la tabla, 0 queries).
+  const header = dayHeader ?? computeInitiativeDayHeader(report.ranked.map((r) => r.stats))
+
+  // Encabezado ACTIVO según el tramo elegido: el tramo si tiene datos, si no
+  // fallback al Día (el toggle del componente aplica la MISMA regla — el
+  // badge nunca compara contra un tramo ausente).
+  const activeHeader: InitiativeDayHeaderData =
+    periodView === "manana" && header.manana
+      ? header.manana
+      : periodView === "tarde" && header.tarde
+        ? header.tarde
+        : header
+
   const withDeliveries = report.ranked.filter((r) => !r.sinEntregas)
-  const weightedAvg =
-    totalTareas === 0
-      ? null
-      : report.ranked.reduce((acc, r) => acc + (r.stats.promedio ?? 0) * r.stats.tareas, 0) / totalTareas
-  const totalBaches = report.ranked.reduce((acc, r) => acc + r.stats.baches, 0)
-  // KPI "En cero": el reporte NO lista a quienes no trabajaron (regla: 1 tarea
-  // para mostrarse) pero los CUENTA — señal útil, no lista.
+  // El reporte NO lista a quienes no trabajaron (regla: 1 tarea para
+  // mostrarse) pero los CUENTA — señal útil en "Focos de hoy", no lista.
   const zerosCount = report.zeroCount
 
   const tasksChart = report.ranked.map((r) => ({ label: shortName(r.stats.displayName), value: r.stats.tareas }))
@@ -351,81 +596,160 @@ export function SeguimientoReport({
 
   // Stacked "Trabajo vs baches": top 8 con entregas en el orden del ranking
   // (peor-primero), valores en MINUTOS — el tooltip los humaniza. El bache es
-  // NETO de pausas fijas (el splitter ya excluye almuerzo/breaks).
+  // el CANÓNICO de la capa compartida (`stats.baches`: piso 10 min, huecos
+  // cubiertos por otra iniciativa excluidos) — misma fuente que /members/baches
+  // (C4/R2), no la suma local de la timeline.
   const stackedMembers = withDeliveries.slice(0, 8)
   const stackedData = stackedMembers.map((m) => {
     const tl = report.timelines[m.key]
-    const gaps = tl?.gaps ?? []
-    let netBachesSec = 0
-    for (const gap of gaps) {
-      if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0) continue
-      netBachesSec += Math.max(0, gap.seconds)
-    }
     return {
       miembro: truncateLabel(m.stats.displayName, 14),
       trabajo: Math.round((tl?.totals.workSeconds ?? 0) / 60),
-      baches: Math.round(netBachesSec / 60),
+      baches: bacheMinutes(m.stats.baches),
     }
   })
 
   // Donut "Distribución de baches": minutos NETOS por severidad (2026-09-16,
-  // Cubiertos fuera (no son descanso).
+  // Cubiertos fuera (no son descanso). Modelo nuevo de pausas (rework-baches
+  // 2026-09-24): los micros bajo la tolerancia NO son pausas — se excluyen
+  // (siguen pintados en gris en la barra como contexto visual).
   const gapBuckets: Record<DayTimelineSeverity, number> = { micro: 0, descanso: 0, "descanso-largo": 0 }
   for (const member of report.ranked) {
     const tl = report.timelines[member.key]
     if (!tl) continue
     const gaps = tl.gaps
     for (const gap of gaps) {
-      if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0) continue
+      if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0 || gap.coveredBySwitch === true) continue
+      if (classifyPieceSeconds(gap.seconds, pauseToleranceSeconds) === "ignored") continue
       const net = Math.max(0, gap.seconds)
       if (net <= 0) continue
       gapBuckets[gap.severity] += net
     }
   }
   const donutSegments = [
-    { name: "Pausa corta", value: gapBuckets.micro, color: "color-mix(in srgb, var(--muted-foreground) 50%, transparent)" },
+    { name: "Pausa corta", value: gapBuckets.micro, color: "color-mix(in srgb, var(--color-green-500) 60%, transparent)" },
     { name: "Descanso", value: gapBuckets.descanso, color: "#f59e0b" },
-    { name: "Descanso largo", value: gapBuckets["descanso-largo"], color: "#ef4444" },
+    { name: "Descanso largo", value: gapBuckets["descanso-largo"], color: "#f97316" },
   ]
     .map((s) => ({ ...s, value: Math.round(s.value / 60) }))
     .filter((s) => s.value > 0)
   const donutData = donutSegments.map(({ name, value }) => ({ name, value }))
   const donutColors = donutSegments.map((s) => s.color)
 
-  const kpis = [
-    { label: "Tareas hoy", value: String(totalTareas), hint: celulaLabel.toLowerCase(), tone: "default" as const },
-    { label: "Tiempo promedio", value: formatDuration(weightedAvg), hint: "por tarea", tone: "default" as const },
-    { label: "Bache total", value: formatDuration(totalBaches), hint: "sin entregas", tone: "default" as const },
-    {
-      label: "En cero",
-      value: String(zerosCount),
-      hint: "necesitan atención",
-      tone: zerosCount > 0 ? ("danger" as const) : ("default" as const),
-    },
-  ]
-
-  // Umbral de scroll de los timelines: una célula típica entra sin scroll;
-  // por arriba de 8 miembros la sección se acota para no empujar el resto.
+  // Día en línea: TODAS las filas visibles, sin scroll (decisión 2026-09: la
+  // card completa se controla mejor sin acotar). Las filas SIEMPRE son
+  // clickeables: con drill-down Supabase abren el MemberDayDialog; en planilla
+  // agregada (disableDrilldown) abren el flujo de justificación de planilla
+  // (BachePersonDialog con member). El exceso vive SOLO en el modal (decisión
+  // 2026-09-24: estaba duplicado en la card y en el diálogo; la card era
+  // read-only sin justificar/anular, así que se eliminó de acá — el control
+  // con cortitos auditables + justificar/anular vive junto a su timeline en el
+  // diálogo, misma fuente y clasificación que el donut, timelines ya cargadas,
+  // 0 queries). Los badges de desvío (día o tramo seleccionado, 2026-09-25)
+  // viven en la fila del timeline (junto al nombre, dentro del botón — el
+  // click y el avatar intactos): derivan del MISMO encabezado del toggle con
+  // `classifyDeviation` contra el `activeHeader` del tramo activo, solo
+  // visual, sin gates (supervisor y PM ven lo mismo). Shipping oculta el
+  // badge de ritmo junto con su columna.
+  // La sección agregada por día/iniciativa se eliminó (duplicaba): el control
+  // es por usuario, y el justificar/anular vive en su diálogo.
   const timelineList = (
     <div className="space-y-3">
-      {report.ranked.map((member) => {
+      {report.ranked.map((member, index) => {
         const timeline = report.timelines[member.key] ?? null
-        return (
-          <button
-            key={member.key}
-            type="button"
-            onClick={() => setDrilldownKey(member.key)}
-            className="block w-full cursor-pointer rounded-xl p-3 text-left ring-1 ring-foreground/5 transition-colors hover:bg-foreground/[0.03] hover:ring-foreground/10"
-          >
-            <p className="mb-2 flex items-center justify-between gap-2 text-sm font-medium text-foreground">
-              <span>{member.stats.displayName}</span>
-              <ChevronRightIcon className="size-4 text-muted-foreground/60" aria-hidden />
+        // `row` = la fila del ranking (mismo nombre que en la tabla Focos):
+        // la clasificación usa la firma canónica
+        // `classifyDeviation(row.stats, header)`.
+        const row = member
+        // Desvío vs promedio del DÍA o del TRAMO elegido (2026-09-25): el
+        // badge reacciona al toggle del encabezado — mismo `activeHeader`
+        // que el encabezado muestra, y el dato del usuario es el del MISMO
+        // tramo (stats por miembro por tramo de la timeline YA cargada,
+        // 0 queries nuevas). Si el miembro no tiene entrada en el tramo
+        // (0 tareas y 0 baches ahí), `userPeriod` es undefined y se cae al
+        // fallback: comparar el DÍA del usuario contra el promedio del
+        // TRAMO activo (alternativa evaluada y descartada: ocultar los
+        // badges — perderían la señal de quién está por debajo del ritmo
+        // del tramo solo por no haber arrancado ahí). En "Día" esta llamada
+        // es exactamente `classifyDeviation(row.stats, header)` — idéntico
+        // a siempre.
+        const userPeriod =
+          periodView !== "dia"
+            ? initiativePeriodUserStatsFromTimeline(report.timelines[member.key] ?? null)[periodView]
+            : undefined
+        const userStat = userPeriod ?? row.stats
+        const deviation = classifyDeviation(userStat, activeHeader)
+        // Conteos de macheo de entregas (planilla): hard_match / soft_match /
+        // not_found del día, ya agregados en el reporte (0 queries). Plataforma
+        // no los trae (ausentes) y la línea se oculta.
+        const hasMatchCounts =
+          member.stats.hardMatch !== undefined ||
+          member.stats.softMatch !== undefined ||
+          member.stats.notFound !== undefined
+        // Exceso del USUARIO por período: vive SOLO en el modal (decisión
+        // 2026-09-24, no duplicar: la card era read-only sin justificar/anular).
+        // El diálogo lo monta con `ExcessJustifyList` + `auditByBucket` desde
+        // su timeline cargada (misma clasificación que el donut, 0 queries).
+        const rowBody = (
+          <>
+            <p className="mb-2 flex items-center gap-2 text-sm font-medium text-foreground">
+              <PersonAvatar
+                name={member.stats.displayName}
+                picture={member.stats.picture ?? null}
+                displayColor={TIMELINE_AVATAR_PALETTE[index % TIMELINE_AVATAR_PALETTE.length]}
+                className="size-7 shrink-0 text-[10px]"
+              />
+              <span className="min-w-0 flex-1 truncate">{member.stats.displayName}</span>
+              <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground/60" aria-hidden />
             </p>
+            {hasMatchCounts ? (
+              <p className="mb-2 text-xs tabular-nums text-muted-foreground">
+                Hard match {member.stats.hardMatch ?? 0} · Soft match {member.stats.softMatch ?? 0} · Not found{" "}
+                {member.stats.notFound ?? 0}
+              </p>
+            ) : null}
+            {/* Badges de desvío vs el promedio ACTIVO (día o tramo — dentro de
+                la fila clickeable: el click y el avatar siguen funcionando;
+                null → nada, sin hueco extra por `mt-1` propio). Los tooltips
+                muestran el dato clasificado (`userStat`) contra el promedio
+                del tramo activo (`activeHeader`), el MISMO que el
+                encabezado. */}
+            <DeviationBadges
+              flags={shippingMode ? { ...deviation, taskTime: null } : deviation}
+              details={{
+                tasks: `${userStat.tareas} tareas vs ${formatAvgTasksPerUser(activeHeader.avgTareasPorUsuario)} promedio`,
+                taskTime: `${formatDuration(userStat.promedio)} por tarea vs ${formatDuration(activeHeader.avgTareaSeconds)} promedio`,
+                bache: `${formatBacheMinutes(userStat.baches)} de bache vs ${formatBacheMinutes(activeHeader.avgBacheSeconds)} promedio`,
+              }}
+            />
             {/* ranked solo trae miembros con >= 1 tarea → timeline garantizada
                 (buildDailyReport filtra los ceros; el timeline es null solo sin
                 entregas). */}
-            {timeline ? <MemberTimeline timeline={timeline} artDate={fecha} compact /> : null}
-          </button>
+            {timeline ? (
+              <MemberTimeline
+                timeline={timeline}
+                artDate={fecha}
+                compact
+                toleranceSeconds={pauseToleranceSeconds}
+                justifiedExcessSeconds={member.stats.justifiedExcessSeconds ?? 0}
+              />
+            ) : null}
+          </>
+        )
+        return (
+          <div
+            key={member.key}
+            className="rounded-xl p-3 ring-1 ring-foreground/5 transition-colors hover:bg-foreground/[0.03] hover:ring-foreground/10"
+          >
+            <button
+              type="button"
+              onClick={() => (disableDrilldown ? setSheetDrillKey(member.key) : setDrilldownKey(member.key))}
+              className="block w-full cursor-pointer text-left"
+              aria-label={`Ver detalle de ${member.stats.displayName}`}
+            >
+              {rowBody}
+            </button>
+          </div>
         )
       })}
     </div>
@@ -450,69 +774,77 @@ export function SeguimientoReport({
       ) : null}
 
       {!hasMovement ? (
-        <AppleCard>
-          <p className="py-6 text-center text-sm text-muted-foreground">
-            Sin movimiento para esta iniciativa este día — todavía no hay entregas registradas.
-          </p>
-        </AppleCard>
+        <>
+          <InitiativeDayHeader header={header} period={periodView} onPeriodChange={setPeriodView} />
+          <AppleCard>
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              Sin movimiento para esta iniciativa este día — todavía no hay entregas registradas.
+            </p>
+          </AppleCard>
+        </>
       ) : report.ranked.length === 0 ? (
-        <AppleCard>
-          <p className="py-6 text-center text-sm text-muted-foreground">
-            {report.zeroCount > 0
-              ? "Nadie del equipo entregó todavía este día — el ranking aparece con la primera tarea."
-              : isOwn || celula === null
-                ? "Todavía no tenés miembros en tu equipo — agregalos para empezar el seguimiento."
-                : `${celula} todavía no tiene miembros con seguimiento.`}
-          </p>
-        </AppleCard>
+        <>
+          <InitiativeDayHeader header={header} period={periodView} onPeriodChange={setPeriodView} />
+          <AppleCard>
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              {report.zeroCount > 0
+                ? "Nadie del equipo entregó todavía este día — el ranking aparece con la primera tarea."
+                : isOwn || celula === null
+                  ? "Todavía no tenés miembros en tu equipo — agregalos para empezar el seguimiento."
+                  : `${celula} todavía no tiene miembros con seguimiento.`}
+            </p>
+          </AppleCard>
+        </>
       ) : (
         <>
-          {/* KPIs estilo PM (mono-rounded-kpi): sin sparkline — el reporte es
-              un día agregado, no hay serie temporal que inventar. Fila de 4
-              (2×2 en pantallas chicas). */}
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {kpis.map((kpi) => (
-              <Card key={kpi.label} size="sm">
-                <CardContent>
-                  <MonoRoundedKpiCardChart
-                    label={kpi.label}
-                    value={kpi.value}
-                    hint={kpi.hint}
-                    data={[]}
-                    tone={kpi.tone}
-                  />
-                </CardContent>
-              </Card>
-            ))}
-          </div>
+          {/* Encabezado de la iniciativa: promedio DEL DÍA EN VISTA (todos
+              los usuarios del día cuando el server lo pasa vía `dayHeader`,
+              si no el alcance visto) — reemplaza las KPI cards por célula. */}
+          <InitiativeDayHeader header={header} period={periodView} onPeriodChange={setPeriodView} />
 
           {/* Bento (lg): grilla de 3 columnas. La capa visual principal
               ("Día en línea") ocupa TODO el ancho de la primera fila; la zona
-              roja ("Focos de hoy", 1 col) acompaña a "Trabajo vs baches"
-              (2 col) en la segunda fila. */}
+              roja ("Focos de hoy") va en su PROPIA fila a todo ancho (con
+              muchos miembros la columna de 1/3 se comprimía y se rompía) y
+              "Trabajo vs baches" baja a la fila siguiente, también a todo
+              ancho; después siguen donut + minutos y tareas. */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            {/* Día en línea: timeline por miembro (verde trabajo, ámbar/rojo
-                baches), peor-primero, TODOS los miembros con ≥1 tarea del día.
-                Fila clickeable → drill-down completo. */}
-            <AppleCard className="flex flex-col overflow-hidden lg:col-span-3 lg:h-[528px]">
+            {/* Día en línea: timeline por miembro (verde trabajo + micros bajo
+                tolerancia, amarillo exceso, naranja baches ≥10 min), peor-primero,
+                TODOS los miembros con ≥1 tarea del día,
+                sin scroll (la card completa queda visible). Fila clickeable →
+                drill-down completo. */}
+            <AppleCard className="flex flex-col overflow-hidden lg:col-span-3">
               <AppleCardHeader>
-                <div>
-                  <AppleCardTitle>Día en línea</AppleCardTitle>
-                  <AppleCardDescription>
-                    Verde trabajo · amarillo pausas · rojo baches largos · azul justificados · gris cambio de iniciativa — tocá una fila.
-                  </AppleCardDescription>
-                </div>
+                <AppleCardTitle>Día en línea</AppleCardTitle>
               </AppleCardHeader>
-              <ScrollArea className="min-h-0 max-h-full flex-1 pr-3">{timelineList}</ScrollArea>
+              {timelineList}
             </AppleCard>
 
+            {/* Tareas por franja horaria (decisión 2026-09): con rango de un
+                día vive acá, entre "Día en línea" y "Focos de hoy"; con varios
+                días lo muestra el rango arriba (el dato promedia el rango).
+                Mismo objeto YA calculado por el server (0 queries nuevas). */}
+            {hourlyTasks ? (
+              <AppleCard className="flex flex-col overflow-hidden lg:col-span-3">
+                <InitiativeHourlyChart hourly={hourlyTasks} celula={celula} />
+              </AppleCard>
+            ) : null}
+
             {/* Tabla general (peor → mejor, el orden del reporte) — zona roja
-                al lado de la capa visual, patrón pm-dashboard */}
-            <AppleCard className="flex flex-col overflow-hidden lg:h-[528px]">
-              <div className="flex items-center gap-2.5">
+                a TODO ancho en su propia fila, patrón pm-dashboard.
+                Presentación amplia (decisión 2026-09-24: la tabla quedó chica —
+                filas con más aire y valores más legibles; con muchos miembros
+                la columna de 1/3 se comprimía y se rompía, por eso "Trabajo vs
+                baches" bajó a la fila siguiente — tokens + dark mode intactos).
+                El scroll visible sigue en el MISMO `ScrollArea` acotado por la
+                altura fija de la card (no se toca). Los badges de desvío ya
+                no viven acá: están en las filas de "Día en línea". */}
+            <AppleCard className="flex flex-col overflow-hidden lg:col-span-3 lg:h-[600px]">
+              <div className="flex items-center gap-3">
                 <span
                   className={cn(
-                    "flex size-8 shrink-0 items-center justify-center rounded-lg",
+                    "flex size-9 shrink-0 items-center justify-center rounded-lg",
                     zerosCount > 0
                       ? "bg-destructive/10 text-destructive"
                       : "bg-amber-500/10 text-amber-600 dark:text-amber-400",
@@ -521,7 +853,7 @@ export function SeguimientoReport({
                   <AlertTriangleIcon className="size-4" aria-hidden />
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-foreground">Focos de hoy</p>
+                  <p className="text-[15px] font-semibold text-foreground">Focos de hoy</p>
                   <p className="text-xs leading-snug text-muted-foreground">
                     Ordenada por atención necesaria — tocá un nombre para ver sus tareas.
                   </p>
@@ -533,9 +865,9 @@ export function SeguimientoReport({
                   {report.ranked.length}
                 </Badge>
               </div>
-              <ScrollArea className="min-h-0 max-h-full flex-1 [&>[data-slot=scroll-area-viewport]]:overflow-x-hidden [&>[data-slot=scroll-area-viewport]]:pb-1">
-                <div className="overflow-x-auto pr-4 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                  <table className="w-full text-sm">
+              <ScrollArea className="min-h-0 max-h-full flex-1 [&>[data-slot=scroll-area-viewport]]:pb-1">
+                <div className="overflow-x-auto pr-4">
+                  <table className="w-full text-[15px] leading-relaxed">
                 <thead>
                   <tr className="text-left text-xs text-muted-foreground">
                     <th className="py-2 pr-3 font-medium">Miembro</th>
@@ -544,7 +876,8 @@ export function SeguimientoReport({
                     {shippingMode ? null : (
                       <th className="py-2 pr-3 text-right font-medium">Prom.</th>
                     )}
-                    <th className="hidden py-2 pr-3 text-right font-medium md:table-cell">Bache total</th>
+                    <th className="hidden py-2 pr-3 text-right font-medium md:table-cell">Bache</th>
+                    <th className="hidden py-2 pr-3 text-right font-medium md:table-cell">Total del día</th>
                     <th className="hidden py-2 pr-3 text-right font-medium sm:table-cell">Última entrega</th>
                   </tr>
                 </thead>
@@ -554,21 +887,21 @@ export function SeguimientoReport({
                     const needsAttention = flags.length > 0
                     return (
                       <tr key={row.key}>
-                        <td className="py-2.5 pr-3">
+                        <td className="py-3.5 pr-3">
                           <button
                             type="button"
-                            onClick={() => setDrilldownKey(row.key)}
+                            onClick={() => (disableDrilldown ? setSheetDrillKey(row.key) : setDrilldownKey(row.key))}
                             className="cursor-pointer text-left font-medium text-foreground underline-offset-4 hover:underline"
                           >
                             {row.stats.displayName}
                           </button>
                         </td>
-                        <td className="py-2.5 pr-3 text-right tabular-nums">{row.stats.tareas}</td>
+                        <td className="py-3.5 pr-3 text-right font-medium tabular-nums text-foreground">{row.stats.tareas}</td>
                         {shippingMode ? null : (
                           <td
                             className={cn(
-                              "py-2.5 pr-3 text-right tabular-nums",
-                              needsAttention ? "font-semibold text-destructive" : "text-foreground",
+                              "py-3.5 pr-3 text-right tabular-nums",
+                              needsAttention ? "font-semibold text-destructive" : "font-medium text-foreground",
                             )}
                           >
                             {formatDuration(row.stats.promedio)}
@@ -576,13 +909,16 @@ export function SeguimientoReport({
                         )}
                         <td
                           className={cn(
-                            "hidden py-2.5 pr-3 text-right tabular-nums md:table-cell",
-                            needsAttention ? "font-semibold text-destructive" : "text-foreground",
+                            "hidden py-3.5 pr-3 text-right tabular-nums md:table-cell",
+                            needsAttention ? "font-semibold text-destructive" : "font-medium text-foreground",
                           )}
                         >
-                          {formatDuration(row.stats.baches)}
+                          {formatBacheMinutes(row.stats.baches)}
                         </td>
-                        <td className="hidden py-2.5 pr-3 text-right tabular-nums sm:table-cell">
+                        <td className="hidden py-3.5 pr-3 text-right font-medium tabular-nums md:table-cell text-foreground">
+                          {formatBacheMinutes(row.stats.dayTotalSeconds ?? row.stats.baches)}
+                        </td>
+                        <td className="hidden py-3.5 pr-3 text-right font-medium tabular-nums text-muted-foreground sm:table-cell">
                           {formatArgTime(row.stats.ultima)}
                         </td>
                       </tr>
@@ -594,10 +930,11 @@ export function SeguimientoReport({
               </ScrollArea>
             </AppleCard>
 
-            {/* Gráficos estilo PM (mono-rounded-*): stacked trabajo-vs-baches
-                2 col + donut de baches 1 col; barras horizontales 2 col +
-                1 col (Minutos en tarea con el ancho, Tareas al costado). */}
-            <AppleCard className="lg:col-span-2">
+            {/* Gráficos estilo PM (mono-rounded-*): "Trabajo vs baches" en su
+                propia fila a todo ancho (antes compartía fila con Focos y la
+                comprimía), después donut de baches 1 col + barras
+                horizontales 2 col (Minutos en tarea) y Tareas a todo ancho. */}
+            <AppleCard className="lg:col-span-3">
               <AppleCardHeader>
                 <div>
                   <AppleCardTitle>Trabajo vs baches</AppleCardTitle>
@@ -620,7 +957,7 @@ export function SeguimientoReport({
                   ]}
                   colors={[PM_SEMANTIC.onTime, PM_SEMANTIC.late]}
                   height={Math.max(220, stackedData.length * 42)}
-                  formatTooltipValue={(value) => formatDuration(Number(value) * 60)}
+                  formatTooltipValue={(value) => formatBacheMinutes(Number(value) * 60)}
                 />
               )}
             </AppleCard>
@@ -641,7 +978,7 @@ export function SeguimientoReport({
                     data={donutData}
                     colors={donutColors}
                     height={240}
-                    formatTooltipValue={(value) => formatDuration(Number(value) * 60)}
+                    formatTooltipValue={(value) => formatBacheMinutes(Number(value) * 60)}
                   />
                 )}
               </div>
@@ -736,7 +1073,7 @@ export function SeguimientoReport({
 
       <MemberDayDialog
         key={`${fecha}|${schema}|${celula ?? "propio"}|${drilldownKey ?? "none"}`}
-        open={drilldownKey !== null}
+        open={drilldownKey !== null && !disableDrilldown}
         onOpenChange={(open) => {
           if (!open) setDrilldownKey(null)
         }}
@@ -746,7 +1083,30 @@ export function SeguimientoReport({
         memberId={drilldownMember?.stats.memberId ?? ""}
         personId={drilldownMember?.stats.personId ?? null}
         readOnly={readOnly}
+        toleranceSeconds={pauseToleranceSeconds}
       />
+      {/* Justificación de planilla en la vista agregada: el MISMO
+          BachePersonDialog que TaskSheetDetail (taskId+memberId+fecha, vía
+          getBacheWindowsAction). El server resuelve canJustify/canVoid por
+          viewer — la PM queda read-only sin gate extra. Los cortitos del
+          exceso salen de la timeline ya cargada del reporte (0 queries). */}
+      {disableDrilldown ? (
+        <BachePersonDialog
+          key={`sheet|${fecha}|${schema}|${sheetDrillKey ?? "none"}`}
+          open={sheetAnchor !== null}
+          onOpenChange={(open) => {
+            if (!open) setSheetDrillKey(null)
+          }}
+          personName={sheetDrillMember?.stats.displayName ?? ""}
+          initiativeTitle={initiativeTitle ?? schema.slice(0, 8)}
+          taskId={sheetAnchor?.taskId ?? ""}
+          memberId={sheetAnchor?.memberId ?? ""}
+          desde={sheetAnchor?.desde ?? ""}
+          hasta={sheetAnchor?.hasta ?? ""}
+          auditByBucket={sheetAuditByBucket}
+          reconcile={sheetDialogReconcile}
+        />
+      ) : null}
     </div>
   )
 }
@@ -765,14 +1125,34 @@ export type SeguimientoRangeReportProps = {
   linkTargets: Array<{ personId: string; displayName: string; celula: string | null }>
   /** PM read-only: oculta los formularios de vínculo manual (sin actions). */
   readOnly?: boolean
+  /** Máximo tolerable (segundos) para el conteo de pausas del modelo nuevo. */
+  pauseToleranceSeconds?: number
   /** Shipping: lo setea el server por `task.title` (ver SeguimientoReportProps). */
   shippingMode?: boolean
+  /** Planilla agregada: sin diálogo Supabase; las filas abren la justificación de planilla. */
+  disableDrilldown?: boolean
+  /** Título display de la iniciativa para el diálogo de justificación de planilla. */
+  initiativeTitle?: string
+  /**
+   * Encabezados del día YA calculados por el server (YYYY-MM-DD →
+   * TODOS los usuarios del día, sin filtro de célula). Por día ausente se
+   * deriva del reporte visto (0 queries nuevas).
+   */
+  dayHeaders?: Record<string, InitiativeDayHeaderData>
+  /**
+   * Gráfico por franja GLOBAL ya calculado por el server (todas las células),
+   * para la vista de planilla acotada a una célula: el detalle scoped solo trae
+   * la célula vista, así que el caller pasa el `hourlyTasks` del pliegue global
+   * (mismo fetch del header). Ausente = se usa `range.hourlyTasks`.
+   */
+  hourlyTasks?: InitiativeHourlyTasks | undefined
 }
 
 /**
  * Reporte de RANGO: UNA sección diaria por día con movimiento, reutilizando
- * SeguimientoReport (mismos KPIs, timelines, gráficos y bucket sin vincular
- * por día, con su drill-down). Sin tabla agregada ni timeline mergeada.
+ * SeguimientoReport (encabezado del día, timelines, gráficos y bucket sin
+ * vincular por día, con su drill-down). Sin tabla agregada ni timeline
+ * mergeada.
  */
 export function SeguimientoRangeReport({
   range,
@@ -782,23 +1162,46 @@ export function SeguimientoRangeReport({
   ownCelula,
   linkTargets,
   readOnly = false,
+  pauseToleranceSeconds,
   shippingMode = false,
+  disableDrilldown = false,
+  initiativeTitle,
+  dayHeaders,
+  hourlyTasks,
 }: SeguimientoRangeReportProps) {
   if (!hasMovement || range.days.length === 0) {
     return (
-      <AppleCard>
-        <p className="py-6 text-center text-sm text-muted-foreground">
-          Sin movimiento para esta selección en este rango — todavía no hay entregas registradas.
-        </p>
-      </AppleCard>
+      <div className="space-y-4">
+        <InitiativeDayHeader
+          header={computeInitiativeDayHeader([])}
+        />
+        <AppleCard>
+          <p className="py-6 text-center text-sm text-muted-foreground">
+            Sin movimiento para esta selección en este rango — todavía no hay entregas registradas.
+          </p>
+        </AppleCard>
+      </div>
     )
   }
 
+  const hourlyChart = hourlyTasks ?? range.hourlyTasks
+
   return (
     <div className="space-y-6">
-      {/* Un día por sección, reutilizando la vista diaria completa (KPIs,
-          Día en línea, Focos, gráficos, bucket sin vincular con su vínculo
-          y drill-down del día). */}
+      {/* Gráfico por franja horaria (decisión 2026-09): con rango de UN día lo
+          muestra el día, entre "Día en línea" y "Focos de hoy"; con varios
+          días va acá arriba (el dato promedia el rango, no un día). Eje Y
+          FIJO (yMax de todos los scopes) para comparar sin re-escalar; el
+          dato viene YA calculado por el server (0 queries nuevas). Aparece
+          igual en /seguimiento y /pm/seguimiento (paridad PM/supervisor). */}
+      {hourlyChart && range.days.length > 1 ? (
+        <AppleCard>
+          <InitiativeHourlyChart hourly={hourlyChart} celula={celula} />
+        </AppleCard>
+      ) : null}
+      {/* Un día por sección, reutilizando la vista diaria completa
+          (encabezado del día, Día en línea, Focos, gráficos, bucket sin
+          vincular con su vínculo y drill-down del día). */}
       {range.days.map((day) => (
         <section key={day.artDate} aria-label={formatLongDate(day.artDate)} className="space-y-4">
           <p className="text-sm font-semibold text-foreground first-letter:uppercase">
@@ -813,7 +1216,12 @@ export function SeguimientoRangeReport({
             ownCelula={ownCelula}
             linkTargets={linkTargets}
             readOnly={readOnly}
+            {...(pauseToleranceSeconds !== undefined ? { pauseToleranceSeconds } : null)}
             shippingMode={shippingMode}
+            disableDrilldown={disableDrilldown}
+            {...(initiativeTitle !== undefined ? { initiativeTitle } : null)}
+            {...(dayHeaders?.[day.artDate] !== undefined ? { dayHeader: dayHeaders[day.artDate] } : null)}
+            {...(range.days.length === 1 && hourlyChart ? { hourlyTasks: hourlyChart } : null)}
           />
         </section>
       ))}

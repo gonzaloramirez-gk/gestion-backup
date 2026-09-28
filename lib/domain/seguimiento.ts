@@ -22,6 +22,7 @@ import {
   BACHE_MIN_SECONDS,
   BREAK_WINDOWS_SEC,
   breakReasonOfStartSec,
+  netRangesAfterPausesSec,
   overlapMeetingMs,
   overlapWithBreaksSec,
   type MeetingWindowMs,
@@ -165,14 +166,47 @@ export type MemberDayStats = {
   /** AVG de las duraciones deduplicadas; null sin entregas. */
   promedio: number | null
   /**
-   * Suma de baches intradía canónica (tarea-y-espera 2026-09-14): self nets
-   * >=600 + gaps netos >=600 (buildNetGaps counted). Sub-threshold no suma.
+   * Bache canónico del día (seguimiento-baches-consistency C1/R1): la MISMA
+   * capa compartida que `/members/baches` (`buildNetGaps` piso 10 min, huecos
+   * cubiertos por otra iniciativa excluidos). Sin exceso: esa es la C1 nº 1.
    */
   baches: number
   /** Filas crudas − tareas distintas (intentos extra). */
   reintentos: number
   /** MAX submitted_at; null sin entregas. */
   ultima: string | null
+  /**
+   * Campos canónicos OPCIONALES (seguimiento-baches-consistency WU5, R1/R6):
+   * los computa `buildDailyReport` con la capa compartida; el bucket "sin
+   * vincular" y los callers legacy que solo agregan entregas crudas los dejan
+   * ausentes (mismo objeto que antes). `dayTotalSeconds` = net canónico.
+   */
+  /** Exceso acumulado por período (post-tope 1 h, con cobertura). */
+  excessSeconds?: number
+  /** Aporte justificado de las ventanas de bache (minutes-aware). */
+  justifiedSeconds?: number
+  /** Exceso justificado (clamp O2 por bucket). */
+  justifiedExcessSeconds?: number
+  /** Total del día = bache + exceso − justificado (clamp ≥ 0) — C1 nº 2. */
+  dayTotalSeconds?: number
+  /** Ventanas de bache (el exceso nunca cambia el conteo, R6.3). */
+  bacheCount?: number
+  /** Ventanas totalmente justificadas. */
+  justifiedCount?: number
+  /** Ventanas justificadas parcialmente. */
+  partialCount?: number
+  /** Ventanas de bache pendientes (residuo ≥ piso). */
+  netCount?: number
+  /**
+   * Conteos de macheo de entregas por resultado (planilla, rework-baches
+   * 2026-09-24): `hard_match` / `soft_match` / `not_found` del día. Solo la
+   * rama de planilla los setea (vienen de `task_daily_stats`, ya cargados en
+   * `getTaskSheetView` — 0 queries nuevas); plataforma los deja ausentes (sus
+   * entregas no se clasifican por resultado) y la UI los oculta.
+   */
+  hardMatch?: number
+  softMatch?: number
+  notFound?: number
 }
 
 /**
@@ -255,7 +289,11 @@ export function rankMembers<TStats extends MemberDayStats>(entries: Array<{ key:
 
 /**
  * Umbrales de severidad de bache (mismos que task-sheet-detail): micro ≤ 5 min
- * (ruido), descanso ≤ 30 min (ámbar), descanso largo > 30 min (rojo).
+ * (ruido), descanso ≤ 30 min, descanso largo > 30 min. La severidad es dato
+ * (buckets del donut, cards); el PINTADO de la barra del timeline es
+ * tolerancia-aware (`timelineGapPaint` en member-timeline.tsx: micro ≤
+ * tolerancia → verde como trabajo, exceso → amarillo, bache ≥10 min →
+ * naranja para todos — el rojo por severidad ya no se usa ahí).
  */
 export const TIMELINE_MICRO_MAX_SECONDS = 5 * 60
 export const TIMELINE_REST_MAX_SECONDS = 30 * 60
@@ -377,6 +415,24 @@ export type DayTimelineGap = {
    * `totals.gapSeconds` (van a `totals.coveredGapSeconds`).
    */
   coveredByInitiative?: string[]
+  /**
+   * Neto post-pausas/post-reuniones del hueco PADRE (Σ de sus tramos, espejo
+   * de `NetGap.parentNetSeconds`). El header y los audits lo usan para el
+   * gate por hueco del exceso (R4.3): un tramo sub-10-min de un padre con
+   * neto ≥10 min no aporta exceso. Ausente = tramo sin padre (self o tramo
+   * único: el gate usa los propios `seconds`, idéntico a siempre).
+   */
+  parentNetSeconds?: number
+  /**
+   * Bordes del hueco PADRE (`NetGap.gapGroupFromMs/ToMs`): los tramos que
+   * salieron del MISMO hueco partido por pausas comparten estos bordes. Es la
+   * identidad estable que usa el motor de pausas (`parentKey`) para contar el
+   * hueco UNA vez y sumar el neto completo del padre al término bache.
+   * Ausente en los tramos que no nacen de un hueco (self colapsado).
+   */
+  gapGroupFromMs?: number
+  /** Borde final del hueco padre (ver `gapGroupFromMs`). */
+  gapGroupToMs?: number
 }
 
 /** Cambio de iniciativa dentro del día de UNA persona (misma art_date). */
@@ -606,26 +662,11 @@ export function splitGapByWindows(
   cuts.sort((a, b) => a.fromIso.localeCompare(b.fromIso))
   const cutReasons: PauseCutReason[] = cuts.map((c) => c.reason)
 
-  // Exclusión total (almuerzo + breaks) recortada al gap: se recorren en orden
-  // y se arma el complemento (los tramos efectivos). Reemplaza los dos `if`
-  // hardcodeados del almuerzo por un walk genérico — misma matemática.
-  const exclusions: Array<{ startSec: number; endSec: number }> = [
-    { startSec: Math.max(fromSec, LUNCH_GRACE_START_SEC), endSec: Math.min(toSec, LUNCH_GRACE_END_SEC) },
-    ...BREAK_WINDOWS_SEC.map((window) => ({
-      startSec: Math.max(fromSec, window.startSec),
-      endSec: Math.min(toSec, window.endSec),
-    })),
-  ]
-    .filter((window) => window.endSec > window.startSec)
-    .sort((a, b) => a.startSec - b.startSec)
-
-  const ranges: Array<{ startSec: number; endSec: number }> = []
-  let cursorSec = fromSec
-  for (const window of exclusions) {
-    if (window.startSec > cursorSec) ranges.push({ startSec: cursorSec, endSec: Math.min(window.startSec, toSec) })
-    cursorSec = Math.max(cursorSec, window.endSec)
-  }
-  if (cursorSec < toSec) ranges.push({ startSec: cursorSec, endSec: toSec })
+  // Exclusión total (almuerzo + breaks) recortada al gap: el complemento se
+  // arma con el walk ÚNICO del dominio de baches (`netRangesAfterPausesSec`,
+  // rework-baches T4.2) — el mismo que usa el modelo de exceso. Un solo lugar
+  // para la matemática de pausas: el exceso y el splitter no pueden divergir.
+  const ranges = netRangesAfterPausesSec(fromSec, toSec)
 
   if (ranges.length === 0 && lunch === null && breaks.length === 0) {
     // Gap que cruza medianoche ART (edge raro, turnos trasnoche): los
@@ -741,6 +782,26 @@ export type NetGap = {
    * Informativa: no descuenta (salvo la regla vigente de covered en unificada).
    */
   transition?: GapTransition
+  /**
+   * Hueco PADRE del tramo (rework-baches F6.5): los tramos que salieron del
+   * MISMO `pushSplit` comparten estos dos bordes (ms UTC). Lo consume el modelo
+   * de EXCESO de plataforma para aplicar el gate por hueco (R4.3): un hueco
+   * cuyo neto post-pausas es bache (≥10 min) aporta 0 exceso aunque cada tramo
+   * suyo sea sub-10-min. Ausente en los tramos que no nacen de un hueco (el
+   * self colapsado), que siempre son bache.
+   */
+  gapGroupFromMs?: number
+  /** Borde final del hueco padre (ver `gapGroupFromMs`). */
+  gapGroupToMs?: number
+  /**
+   * Neto post-pausas/post-reuniones del hueco PADRE (Σ de sus tramos, misma
+   * unidad que `seconds`). Lo consumen el header y los audits para aplicar el
+   * gate por hueco del exceso (R4.3, misma regla que el canónico de
+   * plataforma): un tramo sub-10-min de un padre con neto ≥10 min NO aporta
+   * exceso (el padre ya cuenta como bache). Sin el campo el caller usa los
+   * propios `seconds` (comportamiento histórico intacto).
+   */
+  parentNetSeconds?: number
 }
 
 export type BuildNetGapsOptions = {
@@ -1121,18 +1182,31 @@ export function buildNetGaps(
     if (!(toMs > fromMs)) return
     const { pieces, lunch, breaks } = splitGapByWindows(fromMs, toMs)
     pushWindows(lunch, breaks)
-    for (const piece of pieces) {
-      // Reunión DESPUÉS de las pausas (el splitter ya las excluyó): overlap
-      // sobre la pieza post-split, nunca sobre el wall (anti doble-resta
-      // pausas∩meeting). Pieza 100 % cubierta → fuera (0, no es bache).
+    // Neto del PADRE (gate R4.3 del exceso): Σ post-pausas/post-reuniones de
+    // sus tramos, misma unidad que el `netSeconds` del canónico de plataforma
+    // (`platformExcessGapRanges`). Un padre con neto >= 10 min es bache y sus
+    // tramos sub-10-min aportan 0 exceso aunque cada tramo clasifique solo.
+    const parentNets: number[] = pieces.map((piece) => {
       const busySec = busy && busy.length > 0 ? overlapMeetingMs(piece.startMs, piece.endMs, busy) : 0
       if (busySec > 0) trackMeeting(piece.startMs, piece.endMs, Math.min(piece.seconds, busySec))
-      const netSec = Math.max(0, piece.seconds - busySec)
+      return Math.max(0, piece.seconds - busySec)
+    })
+    const parentNetSeconds = parentNets.reduce((s, n) => s + n, 0)
+    // Justificado por ventana PADRE (la que ve el usuario y la que guarda la
+    // justificación): un hueco partido por el almuerzo nunca matchearía por
+    // tramo ("12:49|12:55" vs ventana "12:49|14:24"). El match por tramo se
+    // conserva (ventanas exactas de tramo), el de padre lo agrega.
+    const parentKey =
+      justifiedKeys && date ? justifiedGapViewKey(date, artMsToHHMM(fromMs), artMsToHHMM(toMs)) : null
+    const parentJustified = parentKey !== null && justifiedKeys !== null && justifiedKeys.has(parentKey)
+    for (let pi = 0; pi < pieces.length; pi++) {
+      const piece = pieces[pi]!
+      const netSec = parentNets[pi]!
       if (netSec <= 0) continue
       let justifiedSeconds = 0
       if (justifiedKeys && date) {
         const key = justifiedGapViewKey(date, artMsToHHMM(piece.startMs), artMsToHHMM(piece.endMs))
-        if (justifiedKeys.has(key)) justifiedSeconds = netSec
+        if (justifiedKeys.has(key) || parentJustified) justifiedSeconds = netSec
       }
       raw.push({
         fromMs: piece.startMs,
@@ -1141,6 +1215,11 @@ export function buildNetGaps(
         justifiedSeconds,
         coveredBySwitch: covered,
         kind: "gap",
+        // Hueco padre (rework-baches F6.5): el gate por hueco del exceso de
+        // plataforma agrupa por estos bordes (los tramos de un mismo gap).
+        gapGroupFromMs: fromMs,
+        gapGroupToMs: toMs,
+        parentNetSeconds,
         // Transición A→B (rotación 2026-09-14, SOLO informativa): viaja por
         // pieza (el gap inter ya viaja partido) sin tocar counted/totales.
         ...(transition ? { transition } : null),
@@ -1317,6 +1396,14 @@ export type DayTimeline = {
      * van a coveredGapSeconds y no suman).
      */
     gapSeconds: number
+    /**
+     * Ratio LEGACY `trabajo / (trabajo + gapSeconds)`: suma TODOS los huecos
+     * (micro bajo tolerancia incluidos) y no conoce el modelo de pausas, así que
+     * no coincide con las "libres" del header. El header YA NO lo usa: muestra
+     * `activePctOfPending(workSeconds, pendingCountedSeconds)` (baches.ts), que
+     * excluye justificados y micro-huecos. Se conserva el campo por
+     * compatibilidad de los builders/tests.
+     */
     activePct: number
     /**
      * Suma de gaps cubiertos por otra iniciativa (cambio de iniciativa): la
@@ -1519,6 +1606,13 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
     severity: getDayTimelineSeverity(g.seconds),
     coveredBySwitch: g.coveredBySwitch,
     kind: g.kind,
+    // Gate R4.3 del exceso (header + audits): el neto del hueco padre viaja
+    // por tramo para que el tramo sub-10-min de un padre bache no aporte.
+    ...(g.parentNetSeconds !== undefined ? { parentNetSeconds: g.parentNetSeconds } : null),
+    // Identidad del hueco padre (motor de pausas): los tramos del mismo hueco
+    // la comparten, así el conteo cuenta el padre UNA vez.
+    ...(g.gapGroupFromMs !== undefined ? { gapGroupFromMs: g.gapGroupFromMs } : null),
+    ...(g.gapGroupToMs !== undefined ? { gapGroupToMs: g.gapGroupToMs } : null),
     // Transición A→B (rotación 2026-09-14, informativa): nombres para el
     // tooltip/cards "Rotación: X → Y" (+ "vuelve a X"). En la timeline simple
     // todo es Supabase (crossSource solo si alguna key viene namespaced
@@ -1903,6 +1997,11 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJ
       coverFromName,
       coverToName,
       kind: g.kind,
+      // Gate R4.3 del exceso (igual que buildDayTimeline).
+      ...(g.parentNetSeconds !== undefined ? { parentNetSeconds: g.parentNetSeconds } : null),
+      // Identidad del hueco padre (ver buildDayTimeline).
+      ...(g.gapGroupFromMs !== undefined ? { gapGroupFromMs: g.gapGroupFromMs } : null),
+      ...(g.gapGroupToMs !== undefined ? { gapGroupToMs: g.gapGroupToMs } : null),
       // Transición A→B (rotación/crossover, informativa): atajos para la UI.
       ...(g.transition
         ? {

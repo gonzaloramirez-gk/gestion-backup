@@ -26,8 +26,15 @@
 import { normalizePersonName } from "@/lib/domain/person"
 import { eachDateInRange, todayISO } from "@/lib/domain/date"
 import {
+  buildInitiativeHourlyTasks,
+  type HourlyMemberInput,
+  type InitiativeHourlyTasks,
+} from "@/lib/domain/initiative-hourly-tasks"
+import {
   aggregateMemberDeliveries,
   buildDayTimeline,
+  dedupeDeliveries,
+  EXTERNAL_WORK_FALLBACK_LABEL,
   intervalsOverlapMs,
   isIdleSpan,
   msToArtDaySeconds,
@@ -44,18 +51,27 @@ import {
 import { query, queryOne } from "@/lib/db/query"
 import type { UserRow } from "@/lib/db/schema"
 import { getPersonByCanonical, getPersonByEmail, getPersonById, listCelulas } from "@/lib/db/repos/people"
-import { listActiveForSupabaseTask, listActiveForTaskPerson } from "@/lib/db/repos/gap-justifications"
-import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
+import { listActiveForSupabaseTask, listActiveForTaskPerson, getActiveExcessForRange, type GapJustification } from "@/lib/db/repos/gap-justifications"
+import { justifiedGapViewKey, normalizeGapHM } from "@/lib/domain/gap-justification-keys"
 import { listSupervisorsByCelula } from "@/lib/db/repos/users"
-import { SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage } from "@/lib/domain/baches"
+import {
+  SLACK_BACHE_MIN_SECONDS,
+  buildClosedBacheMessage,
+  SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+  accumulateExcessBucketsByMemberDate,
+  clampedExcessJustificationSeconds,
+  clampedJustificationSeconds,
+} from "@/lib/domain/baches"
+import { summarizeBacheTotals, summarizeInitiativeDay, splitByCoverage } from "@/lib/domain/bache-summary"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets"
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
 import type { MeetingWindowMs } from "@/lib/domain/baches"
-import { getRpcPersonLink, getRpcPersonLinksMap } from "@/lib/db/repos/rpc-links"
+import { getRpcPersonLink } from "@/lib/db/repos/rpc-links"
 import { listMembers, listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import {
   compareDeliveriesBySubmittedAt,
+  listActiveInitiatives,
   listActiveInitiativeSchemas,
   listDeliveriesByDate,
   listDeliveriesByDateAndSchema,
@@ -72,18 +88,18 @@ import {
   type NotificationTarget,
 } from "@/lib/services/notifications"
 import { NOTIFICATION_GAP_THRESHOLD_SECONDS } from "@/lib/domain/baches"
+import {
+  preloadRpcMatches,
+  rpcEmailOf,
+  SEGUIMIENTO_EMAIL_DOMAIN,
+  type RpcMatch,
+} from "@/lib/db/repos/rpc-links"
 
-export const SEGUIMIENTO_EMAIL_DOMAIN = "@grupokelsoft.com"
-
-/** Email corporativo derivado de un RPC username (`juan.munoz` → email). */
-export function rpcEmailOf(rpcUsername: string): string {
-  const clean = rpcUsername.trim().toLowerCase()
-  return clean.includes("@") ? clean : `${clean}${SEGUIMIENTO_EMAIL_DOMAIN}`
-}
-
-export type RpcMatch =
-  | { status: "matched"; personId: string; via: "email" | "canonical" | "manual"; email: string }
-  | { status: "unlinked"; personId: null; via: null; email: string }
+// El matching bulk RPC → persona vive en el repo (rework-baches F6.5: la
+// mantención del agregado de plataforma lo necesita sin invertir la capa).
+// Acá se re-exporta para no cambiar la API pública del service.
+export { preloadRpcMatches, rpcEmailOf, SEGUIMIENTO_EMAIL_DOMAIN }
+export type { RpcMatch }
 
 /**
  * Resuelve un usuario RPC a persona local. Nunca lanza por filas
@@ -137,89 +153,14 @@ export async function matchRpcUser(rpcUsername: string, rpcFullName: string | nu
  * Clave del Map: rpc_username normalizado (`trim().toLowerCase()`, igual que
  * el groupBy de abajo y consistente con `rpcEmailOf` que también trimmea).
  */
-export async function preloadRpcMatches(
-  inputs: Array<{ rpcUsername: string; rpcFullName: string | null }>,
-): Promise<Map<string, RpcMatch>> {
-  const firstByKey = new Map<string, { rpcUsername: string; rpcFullName: string | null }>()
-  for (const input of inputs) {
-    const key = input.rpcUsername.trim().toLowerCase()
-    if (!firstByKey.has(key)) firstByKey.set(key, input)
-  }
-  const entries = [...firstByKey.entries()]
-  const result = new Map<string, RpcMatch>()
-  if (entries.length === 0) return result
-
-  // (0) Vínculos manuales primero: un IN por todas las claves normalizadas.
-  const manualByKey = await getRpcPersonLinksMap(entries.map(([key]) => key))
-
-  const emails = entries.map(([, input]) => rpcEmailOf(input.rpcUsername).toLowerCase())
-  const emailPlaceholders = emails.map(() => "?").join(", ")
-  // LOWER() en SQL = el COLLATE NOCASE de getPersonByEmail (emails ASCII).
-  const peopleByEmailRows = await query<{ id: string; google_email: string }>(
-    `SELECT id, google_email FROM people WHERE LOWER(google_email) IN (${emailPlaceholders})`,
-    emails,
-  )
-  const personByEmail = new Map<string, string>()
-  for (const row of peopleByEmailRows) {
-    const lowered = row.google_email.toLowerCase()
-    if (!personByEmail.has(lowered)) personByEmail.set(lowered, row.id)
-  }
-
-  const canonicals = new Set<string>()
-  for (const [, input] of entries) {
-    for (const candidate of [input.rpcFullName ?? "", input.rpcUsername]) {
-      const canonical = normalizePersonName(candidate)
-      if (canonical) canonicals.add(canonical)
-    }
-  }
-  const personByCanonical = new Map<string, string>()
-  if (canonicals.size > 0) {
-    const list = [...canonicals]
-    const rows = await query<{ id: string; canonical_name: string }>(
-      `SELECT id, canonical_name FROM people WHERE canonical_name IN (${list.map(() => "?").join(", ")})`,
-      list,
-    )
-    for (const row of rows) {
-      if (!personByCanonical.has(row.canonical_name)) personByCanonical.set(row.canonical_name, row.id)
-    }
-  }
-
-  for (const [key, input] of entries) {
-    const email = rpcEmailOf(input.rpcUsername)
-    // (0) Manual prevalece (people nunca se borra: el vínculo se asume
-    // vigente; el path fila por fila valida existencia para stales).
-    const manualPersonId = manualByKey.get(key)
-    if (manualPersonId) {
-      result.set(key, { status: "matched", personId: manualPersonId, via: "manual", email })
-      continue
-    }
-    const personId = personByEmail.get(email.toLowerCase())
-    if (personId) {
-      result.set(key, { status: "matched", personId, via: "email", email })
-      continue
-    }
-    // Fallback canónico: full name primero, username con puntos después
-    // (mismo orden que matchRpcUser — tradeoff heurístico validado, no tocar).
-    let matched: RpcMatch = { status: "unlinked", personId: null, via: null, email }
-    for (const candidate of [input.rpcFullName ?? "", input.rpcUsername]) {
-      const canonical = normalizePersonName(candidate)
-      if (!canonical) continue
-      const canonicalId = personByCanonical.get(canonical)
-      if (canonicalId) {
-        matched = { status: "matched", personId: canonicalId, via: "canonical", email }
-        break
-      }
-    }
-    result.set(key, matched)
-  }
-  return result
-}
 
 export type SupervisorMemberInfo = {
   memberId: string
   personId: string | null
   displayName: string
   email: string | null
+  /** people.picture (Google photo) — null when never linked via OAuth. */
+  picture?: string | null
 }
 
 export type SupervisorMemberReportStats = MemberDayStats & SupervisorMemberInfo
@@ -284,6 +225,13 @@ export type ReportMemberInput = {
   id: string
   name: string
   personId: string | null
+  /**
+   * Célula del miembro (users.celula) cuando el roster la trae (vista global
+   * por célula / PM). Ausente en el roster propio del supervisor.
+   */
+  celula?: string | null
+  /** people.display_name cuando el roster ya lo resolvió (vista global). */
+  displayName?: string | null
 }
 
 /**
@@ -492,6 +440,19 @@ export async function buildDailyReport(
    * viene `undefined` se carga con 1 query (`loadExternalWorkByPerson`).
    */
   preloadedExternalWork?: ReadonlyMap<string, ExternalWorkInterval[]>,
+  /**
+   * Justificaciones de EXCESO YA cargadas (el reporte de rango las preloada
+   * UNA vez para todo el rango). Ausente = se cargan con 1 query para
+   * `artDate`; solo las de `excessDate === artDate` descuentan (R7.4).
+   */
+  preloadedExcessJustifications?: readonly GapJustification[],
+  /**
+   * Máximo tolerable de la iniciativa de plataforma vista (085). Solo aplica
+   * con `schemaId` plataforma; ausente = constante legacy. El reporte de
+   * rango lo resuelve UNA vez (el parent lo pasa por preload) para no pagar
+   * 1 query por día.
+   */
+  supabaseToleranceSeconds?: number,
 ): Promise<SupervisorDailyReport> {
   const rosterByPerson = new Map<string, ReportMemberInput>()
   for (const member of members) {
@@ -553,7 +514,12 @@ export async function buildDailyReport(
   // Justificados del día para el pintado azul (2026-09-15): UNA query por
   // reporte (task `supabase:<schema>`, fecha exacta), agrupados por persona.
   // Display-only: si falla, las timelines igual se ven con severidad.
+  //
+  // `windowJustifiedByPerson` (WU5): la MISMA query alimenta el aporte
+  // minutes-aware de cada ventana (suma apilada por persona+ventana), que el
+  // bache canónico descuenta — idéntico al overview (R-STACK "Se suman").
   const justifiedByPerson = new Map<string, { keys: Set<string>; meta: Map<string, { authorName: string | null }> }>()
+  const windowJustifiedByPerson = new Map<string, number>()
   if (schemaId) {
     try {
       const actives = await listActiveForSupabaseTask(`supabase:${schemaId}`, artDate, artDate)
@@ -567,9 +533,36 @@ export async function buildDailyReport(
         const key = justifiedGapViewKey(j.gapDate, j.windowFrom, j.windowTo)
         entry.keys.add(key)
         if (!entry.meta.has(key)) entry.meta.set(key, { authorName: j.authorName })
+        const stackedKey = `${j.personId}|${normalizeGapHM(j.windowFrom)}|${normalizeGapHM(j.windowTo)}`
+        windowJustifiedByPerson.set(
+          stackedKey,
+          (windowJustifiedByPerson.get(stackedKey) ?? 0) + Math.max(0, Math.round(Number(j.minutes))),
+        )
       }
     } catch {
       justifiedByPerson.clear()
+      windowJustifiedByPerson.clear()
+    }
+  }
+
+  // Justificaciones de EXCESO del día (083): indexadas por
+  // (persona, tarea, fecha, período) con la MISMA clave que el overview, para
+  // que el total del día descuente lo justificado en ambas vistas (R7.4/R6.2).
+  // El reporte de rango las preloada UNA vez; acá son 1 query.
+  const excessJustifiedByAnchor = new Map<string, number>()
+  if (schemaId) {
+    try {
+      const excessRows = preloadedExcessJustifications ?? (await getActiveExcessForRange(artDate, artDate))
+      for (const row of excessRows) {
+        if (row.status !== "active" || row.anchorKind !== "excess") continue
+        if (!row.excessDate || !row.excessPeriod || row.excessDate !== artDate) continue
+        const personKey = row.personId ?? row.memberId
+        if (!personKey) continue
+        const key = `${personKey}|${row.taskId}|${row.excessDate}|${row.excessPeriod}`
+        excessJustifiedByAnchor.set(key, (excessJustifiedByAnchor.get(key) ?? 0) + Math.max(0, Math.round(Number(row.minutes))))
+      }
+    } catch {
+      excessJustifiedByAnchor.clear()
     }
   }
 
@@ -624,19 +617,100 @@ export async function buildDailyReport(
             ...(externalWork && externalWork.length > 0 ? { externalWork } : null),
             ...(busy.length > 0 ? { busy } : null),
           })
-    // Timeline + stats del día (breaks fijos vía splitter canónico; sin neteo
-    // extra: `buildDayTimeline` ya excluye almuerzo/breaks y reuniones).
-    const netBaches = rawStats.baches
+    // --- Bache/exceso/total canónicos (WU5, R1/R6/C1) -----------------------
+    // El bache y el exceso del día salen de la CAPA COMPARTIDA, con los MISMOS
+    // intervalos (deduplicados), `busy` y tolerancia de plataforma que
+    // /members/baches, y la cobertura cross-iniciativa (`externalWork`)
+    // inyectada. Cero matemática local: `summarizeInitiativeDay` +
+    // `splitByCoverage` + `accumulateExcessBucketsByMemberDate` +
+    // `summarizeBacheTotals`.
+    const personKey = member.personId ?? `member:${member.id}`
+    // Cobertura en la unidad de la capa compartida (segundos del día ART):
+    // mismo solape ESTRICTO de interiores que `externalCoverNames` (ms), que
+    // no puede consumirse acá porque `splitByCoverage` /
+    // `accumulateExcessBucketsByMemberDate` hablan segundos.
+    const coverNamesOf = (fromSec: number, toSec: number): string[] => {
+      const names: string[] = []
+      for (const work of externalWork ?? []) {
+        const startSec = msToArtDaySeconds(work.startMs)
+        const endSec = msToArtDaySeconds(work.endMs)
+        if (!(startSec < toSec && endSec > fromSec)) continue
+        const label = work.initiativeName?.trim() ? work.initiativeName : EXTERNAL_WORK_FALLBACK_LABEL
+        if (!names.includes(label)) names.push(label)
+      }
+      return names
+    }
+    const day = summarizeInitiativeDay({
+      date: artDate,
+      intervals: dedupeDeliveries(rows)
+        .map((row) => {
+          const interval = toInterval(row.submitted_at, row.duration_seconds)
+          if (!interval) return null
+          return {
+            ...interval,
+            key: row.schema_id ?? null,
+            source: "supabase",
+            initiativeName: row.initiative_name ?? null,
+          }
+        })
+        .filter((interval): interval is NonNullable<typeof interval> => interval !== null)
+        .sort((a, b) => a.startMs - b.startMs),
+      ...(busy.length > 0 ? { busy } : null),
+      maxToleranceSeconds: supabaseToleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+    })
+    // Cobertura cross-iniciativa: el hueco que pisa trabajo de la persona en
+    // OTRA iniciativa es un cambio, no bache (R1.2) — ni exceso.
+    const { baches: uncoveredBaches } = splitByCoverage(day.baches, coverNamesOf)
+    const excessBuckets = schemaId
+      ? accumulateExcessBucketsByMemberDate(
+          new Map([[personKey, new Map([[artDate, day.excessGaps]])]]),
+          supabaseToleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+          (_key, _date, fromSec, toSec) => coverNamesOf(fromSec, toSec).length > 0,
+        )
+          .get(personKey)
+          ?.get(artDate) ?? []
+      : day.excessByPeriod
+    const supabaseTaskId = schemaId ? `supabase:${schemaId}` : null
+    // Aporte minutes-aware por ventana (misma regla que el overview): la suma
+    // apilada por (persona, ventana), capeada al neto de la ventana.
+    const bacheWindows = uncoveredBaches.map((window) => {
+      const stacked =
+        windowJustifiedByPerson.get(
+          `${personKey}|${normalizeGapHM(window.from)}|${normalizeGapHM(window.to)}`,
+        ) ?? 0
+      const justifiedSeconds =
+        stacked > 0 ? Math.min(window.seconds, clampedJustificationSeconds(stacked, window.from, window.to)) : 0
+      return { seconds: window.seconds, justified: justifiedSeconds > 0, justifiedSeconds }
+    })
+    const justifiedExcessSeconds = excessBuckets.reduce((sum, bucket) => {
+      if (!supabaseTaskId) return sum
+      const stacked = excessJustifiedByAnchor.get(`${personKey}|${supabaseTaskId}|${artDate}|${bucket.period}`) ?? 0
+      return sum + clampedExcessJustificationSeconds(stacked, bucket.excessSeconds)
+    }, 0)
+    const totals = summarizeBacheTotals({
+      baches: bacheWindows,
+      excessByPeriod: excessBuckets.map((bucket) => ({ seconds: bucket.excessSeconds })),
+      justifiedExcessSeconds,
+    })
     timelines[member.id] = timeline
     entries.push({
       key: member.id,
       stats: {
         ...rawStats,
-        baches: netBaches,
+        baches: totals.bacheSeconds,
         memberId: member.id,
         personId: member.personId,
         displayName: person?.displayName ?? member.name,
         email: person?.googleEmail ?? null,
+        picture: person?.picture ?? null,
+        excessSeconds: totals.excessSeconds,
+        justifiedSeconds: totals.justifiedSeconds,
+        justifiedExcessSeconds: totals.justifiedExcessSeconds,
+        dayTotalSeconds: totals.netSeconds,
+        bacheCount: totals.bacheCount,
+        justifiedCount: totals.justifiedCount,
+        partialCount: totals.partialCount,
+        netCount: totals.netCount,
       },
     })
   }
@@ -720,6 +794,12 @@ export type CelulaReportPreload = {
    * `listDeliveriesByRange` (el parent ya la trajo para derivar `deliveries`).
    */
   rangeDeliveries?: InitiativeDeliveryRow[]
+  /**
+   * Máximo tolerable de la iniciativa de plataforma vista (085): el parent
+   * lo resuelve UNA vez por reporte y los días lo reutilizan (0 queries por
+   * día). Ausente = constante legacy.
+   */
+  supabaseToleranceSeconds?: number
 }
 
 /**
@@ -770,6 +850,13 @@ export type SupervisorRangeReport = {
   days: SupervisorDailyReport[]
   /** Feriados dentro del rango (los de cada día ya viajan en days[].holiday). */
   holidays: Array<{ date: string; name: string }>
+  /**
+   * Gráfico de área por franja horaria del turno (tareas por usuario activo):
+   * series para el agregado de la iniciativa, cada célula y cada usuario, con
+   * `yMax` fijo. Construido con las entregas/ventanas YA cargadas (0 queries
+   * nuevas). Ausente en reportes sin roster/entregas (o en el diario).
+   */
+  hourlyTasks?: InitiativeHourlyTasks
 }
 
 /**
@@ -778,11 +865,16 @@ export type SupervisorRangeReport = {
  * baches se calculan POR DÍA antes de sumar (aggregateMemberDeliveries sobre
  * filas de un solo día): agregar filas multi-día de corrido contaría la noche
  * como bache.
+ *
+ * Campos canónicos (WU5): se suman SOLO si algún día los trae (el sentinel es
+ * `dayTotalSeconds`); si no, la clave queda ausente y el consumidor legacy ve
+ * exactamente el mismo objeto que antes (sin-vincular / callers de agregación
+ * cruda).
  */
 function combineDayStats(days: MemberDayStats[]): MemberDayStats {
   const tareas = days.reduce((acc, d) => acc + d.tareas, 0)
   const workSeconds = days.reduce((acc, d) => acc + (d.promedio ?? 0) * d.tareas, 0)
-  return {
+  const combined: MemberDayStats = {
     tareas,
     promedio: tareas === 0 ? null : workSeconds / tareas,
     baches: days.reduce((acc, d) => acc + d.baches, 0),
@@ -793,6 +885,76 @@ function combineDayStats(days: MemberDayStats[]): MemberDayStats {
       return new Date(d.ultima).getTime() > new Date(acc).getTime() ? d.ultima : acc
     }, null),
   }
+  if (days.some((d) => d.dayTotalSeconds !== undefined)) {
+    combined.excessSeconds = days.reduce((acc, d) => acc + (d.excessSeconds ?? 0), 0)
+    combined.justifiedSeconds = days.reduce((acc, d) => acc + (d.justifiedSeconds ?? 0), 0)
+    combined.justifiedExcessSeconds = days.reduce((acc, d) => acc + (d.justifiedExcessSeconds ?? 0), 0)
+    combined.dayTotalSeconds = days.reduce((acc, d) => acc + (d.dayTotalSeconds ?? 0), 0)
+    combined.bacheCount = days.reduce((acc, d) => acc + (d.bacheCount ?? 0), 0)
+    combined.justifiedCount = days.reduce((acc, d) => acc + (d.justifiedCount ?? 0), 0)
+    combined.partialCount = days.reduce((acc, d) => acc + (d.partialCount ?? 0), 0)
+    combined.netCount = days.reduce((acc, d) => acc + (d.netCount ?? 0), 0)
+  }
+  // Conteos de macheo (planilla): se suman solo si algún día los trae; si no,
+  // la clave queda ausente y el consumidor legacy ve el mismo objeto que antes.
+  if (days.some((d) => d.hardMatch !== undefined || d.softMatch !== undefined || d.notFound !== undefined)) {
+    combined.hardMatch = days.reduce((acc, d) => acc + (d.hardMatch ?? 0), 0)
+    combined.softMatch = days.reduce((acc, d) => acc + (d.softMatch ?? 0), 0)
+    combined.notFound = days.reduce((acc, d) => acc + (d.notFound ?? 0), 0)
+  }
+  return combined
+}
+
+/**
+ * Tareas por miembro del scope para el gráfico por franja (puro, sin queries):
+ * parte de las entregas YA cargadas (inicio = submitted_at − duration_seconds)
+ * y del roster YA cargado. Los miembros del roster visto entran siempre (aunque
+ * no tengan tareas, con 0) para que el selector los ofrezca; el resto de los
+ * usuarios aparece solo si tuvo al menos 1 tarea en el rango. Las entregas sin
+ * match (bucket "sin vincular") no son atribuibles a un miembro y se omiten.
+ */
+function hourlyMembersFromDeliveries(
+  roster: ReadonlyArray<ReportMemberInput>,
+  scopedMemberIds: ReadonlySet<string>,
+  deliveries: ReadonlyArray<InitiativeDeliveryRow>,
+  matches: ReadonlyMap<string, RpcMatch>,
+  displayNameOf: (member: ReportMemberInput) => string,
+): HourlyMemberInput[] {
+  const byPerson = new Map<string, ReportMemberInput>()
+  for (const member of roster) {
+    if (!member.personId || byPerson.has(member.personId)) continue
+    byPerson.set(member.personId, member)
+  }
+  const byMemberId = new Map<string, { member: ReportMemberInput; tasks: HourlyMemberInput["tasks"][number][] }>()
+  const ensure = (member: ReportMemberInput): { member: ReportMemberInput; tasks: HourlyMemberInput["tasks"][number][] } => {
+    let entry = byMemberId.get(member.id)
+    if (!entry) {
+      entry = { member, tasks: [] }
+      byMemberId.set(member.id, entry)
+    }
+    return entry
+  }
+  for (const member of roster) {
+    if (scopedMemberIds.has(member.id)) ensure(member)
+  }
+  for (const delivery of deliveries) {
+    const match = matches.get(delivery.rpc_username.trim().toLowerCase())
+    if (!match || match.status !== "matched" || !match.personId) continue
+    const member = byPerson.get(match.personId)
+    if (!member) continue
+    const endMs = new Date(delivery.submitted_at).getTime()
+    if (!Number.isFinite(endMs)) continue
+    const duration = Number(delivery.duration_seconds)
+    const startMs = endMs - Math.max(0, Number.isFinite(duration) ? duration : 0) * 1000
+    ensure(member).tasks.push({ date: delivery.art_date, atSec: msToArtDaySeconds(startMs) })
+  }
+  return [...byMemberId.values()].map(({ member, tasks }) => ({
+    memberId: member.id,
+    personId: member.personId,
+    displayName: displayNameOf(member),
+    celula: member.celula ?? null,
+    tasks,
+  }))
 }
 
 async function buildRangeReport(
@@ -804,6 +966,18 @@ async function buildRangeReport(
   schemaId: string | null,
   preloadedMatches?: Map<string, RpcMatch>,
   preloadedRange?: InitiativeDeliveryRow[],
+  /**
+   * Máximo tolerable de la iniciativa de plataforma vista (085): se pasa a
+   * cada día (1 resolución en el caller, 0 queries por día).
+   */
+  supabaseToleranceSeconds?: number,
+  /**
+   * Roster para el gráfico por franja: el GLOBAL ya cargado (todas las
+   * células) cuando el caller lo tiene, para que "promedio iniciativa" y las
+   * series por célula cubran la iniciativa entera (0 queries nuevas). Ausente
+   * = se usa el roster del reporte (scope visto).
+   */
+  hourlyMembers?: ReadonlyArray<ReportMemberInput>,
 ): Promise<SupervisorRangeReport> {
   const byUsername = groupBy(deliveries, (d) => d.rpc_username.trim().toLowerCase())
   // Un solo preload para TODO el rango (los reportes por día lo reutilizan:
@@ -817,15 +991,10 @@ async function buildRangeReport(
       })),
     ))
 
-  const rosterByPerson = new Map<string, ReportMemberInput>()
-  for (const member of members) {
-    if (member.personId) rosterByPerson.set(member.personId, member)
-  }
-
-  // Stats por (persona, día): el match se resuelve una vez por username y se
-  // aplica a las filas de cada día por separado (mismo bucket estricto que
-  // buildDailyReport: lo matcheado fuera del roster se excluye).
-  const dayStatsByPerson = new Map<string, MemberDayStats[]>()
+  // Bucket "sin vincular" por (username, día): el match se resuelve una vez por
+  // username; lo matcheado FUERA del roster se excluye (mismo bucket estricto
+  // que buildDailyReport). El agregado canónico por persona sale de los
+  // reportes diarios (abajo), no de acá.
   const unlinkedDayStats = new Map<string, MemberDayStats[]>()
   const unlinkedMeta = new Map<string, { rpcUsername: string; rpcFullName: string | null }>()
   const byDate = groupBy(deliveries, (d) => d.art_date)
@@ -833,11 +1002,7 @@ async function buildRangeReport(
     const dayByUsername = groupBy(rows, (d) => d.rpc_username.trim().toLowerCase())
     for (const [username, dayRows] of dayByUsername) {
       const match = matches.get(username)
-      if (match && match.status === "matched" && rosterByPerson.has(match.personId)) {
-        const list = dayStatsByPerson.get(match.personId) ?? []
-        list.push(aggregateMemberDeliveries(dayRows))
-        dayStatsByPerson.set(match.personId, list)
-      } else if (!match || match.status === "unlinked") {
+      if (!match || match.status === "unlinked") {
         const list = unlinkedDayStats.get(username) ?? []
         list.push(aggregateMemberDeliveries(dayRows))
         unlinkedDayStats.set(username, list)
@@ -862,17 +1027,69 @@ async function buildRangeReport(
   for (const entry of manualEntries) personIds.add(entry.match.personId)
   const personById = await getPeopleBasicMap([...personIds])
 
+  // Cobertura externa del rango: UNA query para todo el rango (antes: 1 por día
+  // con movimiento) — o CERO si el parent ya la trajo (`preloadedRange`).
+  // El slice del día se pasa al núcleo, que así no consulta.
+  const rangePersonIds = new Set(members.map((member) => member.personId).filter((id): id is string => !!id))
+  const externalByDate = await loadExternalWorkByPersonByDate(
+    desde,
+    hasta,
+    schemaId,
+    rangePersonIds,
+    matches,
+    preloadedRange,
+  )
+
+  // Justificaciones de EXCESO del rango (083): UNA query para todos los días
+  // (cada reporte diario reutiliza el array y descuenta solo el suyo).
+  const excessRange = await getActiveExcessForRange(desde, hasta)
+
+  // Un reporte diario por día CON movimiento (reutiliza el núcleo: KPIs,
+  // ranking, timelines y buckets por día, sin modelo mergeado nuevo).
+  const days: SupervisorDailyReport[] = []
+  for (const date of eachDateInRange(desde, hasta)) {
+    const dayRows = byDate.get(date) ?? []
+    if (dayRows.length === 0) continue
+    days.push(
+      await buildDailyReport(
+        members,
+        dayRows,
+        holidays.filter((h) => h.date === date),
+        date,
+        schemaId,
+        matches,
+        externalByDate.get(date) ?? new Map(),
+        excessRange,
+        supabaseToleranceSeconds,
+      ),
+    )
+  }
+
+  // Agregado canónico por persona (WU5): se combinan las stats DIARIAS ya
+  // canónicas (misma capa compartida) — el bache/exceso/total del rango es la
+  // SUMA de los del día, no una segunda matemática sobre las filas del rango.
+  const canonicalByPerson = new Map<string, MemberDayStats[]>()
+  for (const day of days) {
+    for (const row of day.ranked) {
+      if (!row.stats.personId) continue
+      const list = canonicalByPerson.get(row.stats.personId) ?? []
+      list.push(row.stats)
+      canonicalByPerson.set(row.stats.personId, list)
+    }
+  }
+
   const entries: Array<{ key: string; stats: SupervisorMemberReportStats }> = []
   for (const member of members) {
     const person = member.personId ? personById.get(member.personId) : undefined
     entries.push({
       key: member.id,
       stats: {
-        ...combineDayStats(member.personId ? (dayStatsByPerson.get(member.personId) ?? []) : []),
+        ...combineDayStats(member.personId ? (canonicalByPerson.get(member.personId) ?? []) : []),
         memberId: member.id,
         personId: member.personId,
         displayName: person?.displayName ?? member.name,
         email: person?.googleEmail ?? null,
+        picture: person?.picture ?? null,
       },
     })
   }
@@ -899,37 +1116,23 @@ async function buildRangeReport(
   })
   manualLinks.sort((a, b) => a.rpcUsername.localeCompare(b.rpcUsername))
 
-  // Cobertura externa del rango: UNA query para todo el rango (antes: 1 por día
-  // con movimiento) — o CERO si el parent ya la trajo (`preloadedRange`).
-  // El slice del día se pasa al núcleo, que así no consulta.
-  const rangePersonIds = new Set(members.map((member) => member.personId).filter((id): id is string => !!id))
-  const externalByDate = await loadExternalWorkByPersonByDate(
-    desde,
-    hasta,
-    schemaId,
-    rangePersonIds,
-    matches,
-    preloadedRange,
+  // Gráfico por franja horaria (0 queries nuevas): entregas + roster YA
+  // cargados. Con el roster global provisto por el caller, "Promedio
+  // iniciativa" y las series por célula cubren la iniciativa entera; sin él,
+  // el scope visto.
+  const scopedMemberIds = new Set(members.map((member) => member.id))
+  const displayNameOf = (member: ReportMemberInput): string =>
+    (member.personId ? personById.get(member.personId)?.displayName : undefined) ?? member.displayName ?? member.name
+  const hourlyTasks = buildInitiativeHourlyTasks(
+    hourlyMembersFromDeliveries(
+      hourlyMembers && hourlyMembers.length > 0 ? hourlyMembers : members,
+      scopedMemberIds,
+      deliveries,
+      matches,
+      displayNameOf,
+    ),
+    eachDateInRange(desde, hasta),
   )
-
-  // Un reporte diario por día CON movimiento (reutiliza el núcleo: KPIs,
-  // ranking, timelines y buckets por día, sin modelo mergeado nuevo).
-  const days: SupervisorDailyReport[] = []
-  for (const date of eachDateInRange(desde, hasta)) {
-    const dayRows = byDate.get(date) ?? []
-    if (dayRows.length === 0) continue
-    days.push(
-      await buildDailyReport(
-        members,
-        dayRows,
-        holidays.filter((h) => h.date === date),
-        date,
-        schemaId,
-        matches,
-        externalByDate.get(date) ?? new Map(),
-      ),
-    )
-  }
 
   return {
     desde,
@@ -941,6 +1144,7 @@ async function buildRangeReport(
     manualLinks,
     days,
     holidays: holidays.filter((h) => h.date >= desde && h.date <= hasta),
+    hourlyTasks,
   }
 }
 
@@ -961,7 +1165,7 @@ export async function getSupervisorRangeReport(
       (schemaId ? listDeliveriesByRangeAndSchema(desde, hasta, schemaId) : listDeliveriesByRange(desde, hasta)),
     getHolidaysByRange(desde, hasta),
   ])
-  return buildRangeReport(roster, deliveries, holidays, desde, hasta, schemaId, preloaded?.matches, preloaded?.rangeDeliveries)
+  return buildRangeReport(roster, deliveries, holidays, desde, hasta, schemaId, preloaded?.matches, preloaded?.rangeDeliveries, preloaded?.supabaseToleranceSeconds, preloaded?.roster)
 }
 
 /**
@@ -993,6 +1197,11 @@ export async function getCelulaRangeReport(
     schemaId,
     preloaded?.matches,
     preloaded?.rangeDeliveries,
+    preloaded?.supabaseToleranceSeconds,
+    // Roster GLOBAL (todas las células) para el gráfico por franja: el scope
+    // visto sigue acotado a `roster`, pero las series de iniciativa/célula
+    // cubren la iniciativa entera (0 queries nuevas).
+    rosterGlobal,
   )
 }
 
@@ -1161,14 +1370,20 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
     // getLiveCellStatus los reutiliza vía preload en vez de re-queryear
     // roster, entregas y preload por célula).
     const deliveries = await listDeliveriesByDate(artDate)
-    const byUsername = groupBy(deliveries, (d) => d.rpc_username.trim().toLowerCase())
+    // Cinto y tirantes (auditoría de reads 2026-09-25): el repo ya excluye las
+    // archivadas por defecto, pero este detector alimenta el preload de TODAS
+    // las células — se filtra explícitamente por `listActiveInitiatives()` para
+    // que una iniciativa archivada jamás genere un candidato a notificación.
+    const activeSchemaIds = new Set((await listActiveInitiatives()).map((row) => row.schema_id))
+    const activeDeliveries = deliveries.filter((delivery) => activeSchemaIds.has(delivery.schema_id))
+    const byUsername = groupBy(activeDeliveries, (d) => d.rpc_username.trim().toLowerCase())
     const matches = await preloadRpcMatches(
       [...byUsername.values()].map((rows) => ({
         rpcUsername: rows[0].rpc_username,
         rpcFullName: rows[0].rpc_full_name,
       })),
     )
-    const preload = { roster: global, deliveries, matches }
+    const preload = { roster: global, deliveries: activeDeliveries, matches }
 
     let notified = 0
     for (const celula of celulas) {

@@ -125,10 +125,9 @@ let lastRolloverDay = ""
 let warnedSupabaseEnv = false
 
 /**
- * High-water de event_id por iniciativa, VIVO entre ticks: el worker es el
- * único escritor de `initiative_deliveries`, así que el set se carga una vez
- * por proceso y se mantiene al día. Sin esto, cada tick releía TODO el
- * histórico de entregas de cada iniciativa (rows-read de Turso).
+ * IDs vistos por iniciativa, VIVOS entre ticks. El set se llena con IDs del
+ * payload Supabase (y checks por PK); no descarga todo el histórico al iniciar
+ * el proceso. El sync conserva la BD como fuente de verdad ante reinicios.
  */
 const supabaseKnownEvents = new Map<string, Set<number>>()
 

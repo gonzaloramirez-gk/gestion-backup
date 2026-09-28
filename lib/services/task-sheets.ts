@@ -37,8 +37,9 @@ import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import type { ExternalWorkInterval } from "@/lib/domain/seguimiento"
 import { externalCoverNames, msToArtDaySeconds, parseSheetRangeMs, parseSheetTimestampMs, splitGapByWindows } from "@/lib/domain/seguimiento"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
-import { BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, buildClosedBacheMessage, overlapBusySeconds, overlapWithBreaksSec, type MeetingBusyInterval } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, accumulateExcessBucketsByMemberDate, buildClosedBacheMessage, countCountedPauses, excessPeriodOfSecondsOfDay, netRangesOfGapSec, overlapBusySeconds, overlapWithBreaksSec, parseBacheDaySeconds, type ExcessBucket, type ExcessGapRange, type MeetingBusyInterval, type SheetPauseTotals } from "@/lib/domain/baches"
 import { loadSupabaseWorkByPersonByDates } from "@/lib/services/seguimiento"
+import { refreshSheetInitiativeMetrics } from "@/lib/services/initiative-metrics"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, listTasks, setTaskLastSyncedAt, setTaskSheetCsvHash, setTaskSyncError } from "@/lib/db/repos/tasks"
@@ -75,7 +76,14 @@ import {
   upsertTaskDayFirstRow,
   upsertTaskSheetDerived,
   upsertTaskSheetMember,
+  touchTaskSheetDerivedComputedAt,
 } from "@/lib/db/repos/task-sheets"
+import {
+  gapExcessScopeKey,
+  replaceGapExcessBucketsForTaskDates,
+  type UpsertGapExcessBucketInput,
+} from "@/lib/db/repos/gap-excess-buckets"
+import { listActiveExcessForTaskMember } from "@/lib/db/repos/gap-justifications"
 
 // ---------------------------------------------------------------------------
 // URL de Google Sheets → CSV export
@@ -1558,8 +1566,11 @@ export async function loadSheetCoverageForMembers(
  * sin prorrateo: cualquier solape descarta el tramo entero). El orden original
  * se preserva en `gaps`; `survivors` es lo único que suma a los totales y lo
  * único que puede consumir el permitido flexible.
+ *
+ * Exported for the sheet aggregated report (`sheet-range-report` service):
+ * same marking, no second math.
  */
-function markCoveredGaps<T extends { from: string; to: string; seconds: number }>(
+export function markCoveredGaps<T extends { from: string; to: string; seconds: number }>(
   gaps: ReadonlyArray<T>,
   coverage: ReadonlyArray<ExternalWorkInterval> | undefined,
 ): { gaps: Array<T & { coveredBy?: string[] }>; survivors: T[] } {
@@ -1622,6 +1633,91 @@ function externalCoverageToSec(
 }
 
 /**
+ * Tramos netos (post-pausas y post-reuniones) por (miembro, fecha) a partir de
+ * huecos ya extraídos (`buildGapDetails(rows, 0, busy, Infinity, 0)`) — fuente
+ * ÚNICA del walk del exceso (rework-baches T6.4), compartida con
+ * `computeSheetExcessBuckets` (overview/diálogo). El neto del hueco viaja tal
+ * cual (`gap.seconds`), así el gate por hueco (R4.3) es el mismo en todas las
+ * superficies.
+ */
+export function buildExcessRangesByMemberDate(
+  gapsByMemberDate: ReadonlyMap<string, ReadonlyMap<string, readonly TaskGapDetail[]>>,
+  busyByMemberDate: ReadonlyMap<string, BusyInterval[]>,
+): Map<string, Map<string, ExcessGapRange[]>> {
+  const out = new Map<string, Map<string, ExcessGapRange[]>>()
+  for (const [memberId, byDate] of gapsByMemberDate) {
+    for (const [date, gaps] of byDate) {
+      const busy = busyByMemberDate.get(`${memberId}|${date}`) ?? []
+      const ranges: ExcessGapRange[] = []
+      for (const gap of gaps) {
+        const fromSec = secondsOfDay(gap.from)
+        const toSec = secondsOfDay(gap.to)
+        if (!Number.isFinite(fromSec) || !Number.isFinite(toSec) || !(toSec > fromSec)) continue
+        ranges.push({
+          fromSec,
+          toSec,
+          netSeconds: gap.seconds,
+          ranges: netRangesOfGapSec(fromSec, toSec, busy),
+        })
+      }
+      if (ranges.length === 0) continue
+      let byDateOut = out.get(memberId)
+      if (!byDateOut) {
+        byDateOut = new Map()
+        out.set(memberId, byDateOut)
+      }
+      byDateOut.set(date, ranges)
+    }
+  }
+  return out
+}
+
+/**
+ * Persiste los buckets de exceso de planilla (082) de las fechas
+ * re-sincronizadas — MISMOS huecos, partición y cobertura cross-task que el
+ * overview (fuente única vía `buildExcessRangesByMemberDate` +
+ * `accumulateExcessBucketsByMemberDate`). Reemplaza por (task, fecha): una
+ * fecha que quedó sin exceso borra su bucket viejo. Best-effort: lo envuelve
+ * el caller.
+ */
+async function persistSheetExcessBuckets(
+  task: Task,
+  rows: TaskSheetRow[],
+  busyByMemberDate: ReadonlyMap<string, BusyInterval[]>,
+  coverageByMemberDate: ReadonlyMap<string, ReadonlyArray<ExternalWorkInterval>>,
+  bucketDates: string[],
+): Promise<void> {
+  if (bucketDates.length === 0) return
+  const gapsByMemberDate = buildGapDetails(rows, 0, busyByMemberDate, Infinity, 0)
+  const rangesByMemberDate = buildExcessRangesByMemberDate(gapsByMemberDate, busyByMemberDate)
+  const coverageSec = externalCoverageToSec(coverageByMemberDate)
+  const excessByMemberDate = accumulateExcessBucketsByMemberDate(
+    rangesByMemberDate,
+    task.maxGapToleranceSeconds,
+    (memberId, date, fromSec, toSec) => {
+      const windows = coverageSec.get(`${memberId}|${date}`)
+      return !!windows && windows.length > 0 && isCoveredByWindows(fromSec, toSec, windows)
+    },
+  )
+  const inputs: UpsertGapExcessBucketInput[] = []
+  for (const [memberId, byDate] of excessByMemberDate) {
+    for (const [date, buckets] of byDate) {
+      for (const bucket of buckets) {
+        if (bucket.excessSeconds <= 0) continue
+        inputs.push({
+          scopeKey: gapExcessScopeKey({ memberId }),
+          taskId: task.id,
+          bucketDate: date,
+          period: bucket.period,
+          excessSeconds: bucket.excessSeconds,
+        })
+      }
+    }
+  }
+  await replaceGapExcessBucketsForTaskDates(task.id, bucketDates, inputs)
+}
+
+/**
  * Recalcula stats SOLO de las fechas dadas, leyendo desde la BD ACUMULADA
  * (no del CSV) — la misma matemática que el sync: conteos por
  * (miembro, fecha, resultado) + agregado "done", elapsed, gaps con los
@@ -1647,8 +1743,13 @@ export async function recomputeTaskSheetDates(
    * Sello ISO que el caller va a estampar en `tasks.last_synced_at` (mismo
    * string): el payload derivado queda con ESE sello para que el render no lo
    * considere viejo por milisegundos de diferencia. Ausente = `ahora`.
+   *
+   * `skipAggregates`: el saneado en LECTURA (`healStaleGapDetailDates`) llama
+   * a este writer para reescribir stats viejos, pero NO debe refrescar los
+   * agregados derivados (buckets de exceso + métricas de planilla): son
+   * writes de writer/worker, nunca de render (T6.4).
    */
-  opts?: { syncStamp?: string },
+  opts?: { syncStamp?: string; skipAggregates?: boolean },
 ): Promise<void> {
   const taskId = task.id
   const keyOf = (memberId: string, date: string, result: SheetResult) => `${memberId}|${date}|${result}`
@@ -1782,9 +1883,10 @@ export async function recomputeTaskSheetDates(
       const curr = timed[i]
       const gapSec = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!, busy)
       // Piso GLOBAL de 10 min (regla de negocio, lib/domain/baches): los
-      // gaps de 2-3 min son ritmo normal de trabajo. El umbral por tarea
-      // solo aplica cuando es MAYOR al piso.
-      if (Number.isNaN(gapSec) || gapSec < Math.max(task.gapThresholdSeconds, BACHE_MIN_SECONDS)) continue
+      // gaps de 2-3 min son ritmo normal de trabajo. R1.3 (rework-baches
+      // T6.4): `gap_threshold_seconds` quedó DEPRECADO y ya no eleva el piso
+      // — el writer debe dar el MISMO conjunto de baches que el overview.
+      if (Number.isNaN(gapSec) || gapSec < BACHE_MIN_SECONDS) continue
       totalGap += gapSec
       if (gapSec > maxGap) maxGap = gapSec
       gapCount += 1
@@ -1874,6 +1976,24 @@ export async function recomputeTaskSheetDates(
 
   // (No hay zero-out: los stats son acumulados e inmutables — nunca se
   // borran buckets porque reflejan lo visto, no lo que la hoja muestra.)
+
+  // Agregados derivados del writer (rework-baches T6.4): el writer es el ÚNICO
+  // punto de stats (CSV, push/ingest, recompute por reuniones), así que acá se
+  // persisten los buckets de exceso de planilla (082) y se refrescan las
+  // métricas de planilla (084 / O4). Best-effort: un fallo jamás rompe el sync
+  // (el overview recalcula el exceso en vivo y las métricas se recomputan).
+  if (!opts?.skipAggregates) {
+    try {
+      await persistSheetExcessBuckets(task, allRows, busyByMemberDate, coverageByMemberDate, affectedDates)
+    } catch {
+      // Best-effort by design.
+    }
+    try {
+      await refreshSheetInitiativeMetrics(task)
+    } catch {
+      // Best-effort by design.
+    }
+  }
 
   // Payload derivado persistido (Etapa 2): se mergean SOLO las fechas
   // afectadas (las filas ya están en memoria + los stats recién leídos por
@@ -2406,8 +2526,16 @@ export async function syncTaskSheet(
     // ya leída + CSV (Sheets, no facturado) + 1 write (el sello, como hoy).
     // Cuando algo cambia, corre el path EXACTO de siempre.
     if (csvUnchanged) {
-      await setTaskLastSyncedAt(taskId, new Date().toISOString())
-      invalidateTaskSheetDerivedCache(taskId)
+      const syncStamp = new Date().toISOString()
+      // A no-op pull advances the operational timestamp but not derived input
+      // freshness. Restamp the persisted payload without invalidating/rebuilding
+      // it; this keeps its existing lastSyncedAt freshness gate satisfied.
+      try {
+        await touchTaskSheetDerivedComputedAt(taskId, task.sheetContentVersion ?? 0, syncStamp)
+      } catch {
+        // Derived data is best-effort; the next request can heal a stale/missing payload.
+      }
+      await setTaskLastSyncedAt(taskId, syncStamp)
       return summary
     }
     const { inserted, updated } = await insertSheetRows(taskId, sheetRowsToInsert)
@@ -2436,7 +2564,13 @@ export async function syncTaskSheet(
       await recomputeTaskSheetDates(task, affectedDates, { syncStamp })
       await setTaskLastSyncedAt(taskId, syncStamp)
     } else {
-      await setTaskLastSyncedAt(taskId, new Date().toISOString())
+      const syncStamp = new Date().toISOString()
+      try {
+        await touchTaskSheetDerivedComputedAt(taskId, task.sheetContentVersion ?? 0, syncStamp)
+      } catch {
+        // Duplicate-only sync does not change the derived output.
+      }
+      await setTaskLastSyncedAt(taskId, syncStamp)
     }
     // CAPA 1: corrida completa exitosa — estampar el hash para que el
     // próximo tick con el mismo CSV + mapeo sea un no-op barato. En error
@@ -2586,6 +2720,34 @@ export type TaskSheetView = {
    * El supervisor la usa para elegir qué célula mirar — default: la suya.
    */
   celulas: string[]
+  /**
+   * Pausas contadas por (miembro, fecha) con el modelo NUEVO (rework-baches
+   * 2026-09-24): solo gaps que aportan exceso (> tolerancia de la tarea,
+   * < 10 min) + baches (>= 10 min, inter e intra); micros bajo tolerancia y
+   * cubiertos afuera. Solo rama scoped (el fast path unscoped no tiene las
+   * filas en memoria): ausente = headers legacy (bache-only).
+   */
+  pauseTotals?: Map<string, Map<string, SheetPauseTotals>>
+  /**
+   * Buckets canónicos de exceso por (miembro, fecha) (misma extracción,
+   * partición y cobertura que el overview/writer: floor-0 + gate por hueco +
+   * tope 1 h). Solo rama scoped; ausente = sin exceso.
+   */
+  excessBuckets?: Map<string, Map<string, ExcessBucket[]>>
+  /**
+   * Ventanas de bache SIN capar por (miembro, fecha): descubiertas, >= 10 min
+   * (misma extracción que `gapDetails` pero sin el cap de 5 para que los
+   * totales canónicos no subcuenten días con > 5 baches). Solo rama scoped.
+   */
+  bacheWindows?: Map<string, Map<string, TaskGapDetail[]>>
+  /**
+   * Filas scoped ya cargadas (miembros visibles × rango) + cobertura usada
+   * para marcarlas: las consume el reporte agregado de planilla
+   * (`sheet-range-report`) SIN re-query (server-to-server, nunca al cliente).
+   * Solo rama scoped.
+   */
+  reportRows?: TaskSheetRow[]
+  reportCoverage?: Map<string, ReadonlyArray<ExternalWorkInterval>>
 }
 
 function statsToMatrix(stats: TaskDayStat[]): TaskSheetView["stats"] {
@@ -2607,6 +2769,26 @@ function statsToMatrix(stats: TaskDayStat[]): TaskSheetView["stats"] {
 }
 
 /**
+ * Dedupe de filas con el MISMO span dentro de un grupo (miembro, fecha):
+ * `timestamp_start|timestamp_end` idénticos cuentan UNA sola vez. El insumo de
+ * planilla puede repetir la misma fila física (id/site distinto) y sin esto el
+ * span duplicado sumaría dos veces (decisión D2, 2026-09-25). No toca el
+ * listado crudo de filas ni el conteo de tareas: solo el modelo de pausas y las
+ * ventanas de trabajo.
+ */
+function dedupeIdenticalRowSpans(rows: TaskSheetRow[]): TaskSheetRow[] {
+  const seen = new Set<string>()
+  const out: TaskSheetRow[] = []
+  for (const row of rows) {
+    const spanKey = `${row.timestampStart}|${row.timestampEnd}`
+    if (seen.has(spanKey)) continue
+    seen.add(spanKey)
+    out.push(row)
+  }
+  return out
+}
+
+/**
  * Mismo algoritmo de gaps que el sync: filas con timestamp_start && timestamp_end,
  * ordenadas por timestamp_start, gap = curr.start − prev.end (ms > 0). Cada gap
  * queda como ventana [fin de la anterior, inicio de la siguiente]. Se recorta a 5
@@ -2623,6 +2805,13 @@ export function buildGapDetails(
    * el writer de stats.
    */
   maxPerDay = 5,
+  /**
+   * Piso de segundos servidos (default `BACHE_MIN_SECONDS`, el piso canónico).
+   * El modelo de exceso (rework-baches T4.2) pasa 0 para recibir TAMBIÉN los
+   * huecos sub-10-min y clasificarlos por pieza; el resto de los callers
+   * conserva el piso canónico sin cambios.
+   */
+  minSecondsFloor = BACHE_MIN_SECONDS,
 ): Map<string, Map<string, TaskGapDetail[]>> {
   const byMemberDate = new Map<string, TaskSheetRow[]>()
   for (const row of rows) {
@@ -2638,18 +2827,22 @@ export function buildGapDetails(
 
   const details = new Map<string, Map<string, TaskGapDetail[]>>()
   for (const [key, group] of byMemberDate) {
-    if (group.length < 2) continue
-    group.sort((a, b) => (a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0))
+    // D2 (2026-09-25): colapsar spans idénticos ANTES de los gaps inter-lote
+    // (afecta huecos y, por lo tanto, el bache/exceso).
+    const uniqueRows = dedupeIdenticalRowSpans(group)
+    if (uniqueRows.length < 2) continue
+    uniqueRows.sort((a, b) => (a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0))
     const gaps: TaskGapDetail[] = []
     const busy = busyByMemberDate.get(key)
-    for (let i = 1; i < group.length; i++) {
-      const prev = group[i - 1]
-      const curr = group[i]
+    for (let i = 1; i < uniqueRows.length; i++) {
+      const prev = uniqueRows[i - 1]
+      const curr = uniqueRows[i]
       // Same lunch-aware + task-threshold gap as the sync: lunch
       // (13:00–14:00 + 5min grace) y gaps bajo el piso GLOBAL de 10 min
-      // (o el umbral de la tarea, si es mayor) nunca llegan a la UI.
+      // (o el umbral de la tarea, si es mayor) nunca llegan a la UI. El piso
+      // es configurable (`minSecondsFloor`) para el modelo de exceso.
       const seconds = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!, busy)
-      if (Number.isNaN(seconds) || seconds < Math.max(thresholdSeconds, BACHE_MIN_SECONDS)) continue
+      if (Number.isNaN(seconds) || seconds < Math.max(thresholdSeconds, minSecondsFloor)) continue
       gaps.push({
         from: prev.timestampEnd!,
         // El fin de la ventana: en el caso lote (mismo start) el gap real va
@@ -2661,23 +2854,14 @@ export function buildGapDetails(
         seconds,
       })
     }
-    // Baches intra-tarea (ventana de UNA fila ≥ 15 min efectivos): mismos
-    // cards + timeline que los gaps entre tareas — es la contraparte
-    // view-time de los intra del sync (ver syncTaskSheet). Las ventanas
-    // SOLAPADAS del mismo lote (mismo Timestamp_Init) se mergean en una.
-    const intraWindows = group
-      .filter((row) => row.timestampStart && row.timestampEnd)
-      .map((row) => ({
-        fromSec: secondsOfDay(row.timestampStart!),
-        toSec: secondsOfDay(row.timestampEnd!),
-      }))
-    for (const window of mergeOverlappingWindows(intraWindows)) {
-      const from = dayTimestampOf(group[0].date, window.fromSec)
-      const to = dayTimestampOf(group[0].date, window.toSec)
-      const seconds = effectiveGapSeconds(from, to, busy)
-      if (Number.isNaN(seconds) || seconds < INTRA_TASK_BACHE_MIN_SECONDS) continue
-      gaps.push({ from, to, seconds })
-    }
+    // Decisión de producto (2026-09-25): el span de UNA fila de planilla es
+    // TRABAJO, nunca un bache. Esta rama creaba una ventana "intra-tarea"
+    // igual al span de toda fila ≥15 min y el timeline unificado ya la
+    // descarta (la barra de trabajo la cubre), así que listarla como bache
+    // duplicaba el mismo minuto: el modal mostraba "justificados 31'" mientras
+    // el header y los KPIs contaban 0'. Se elimina la rama y el bache queda
+    // SOLO entre tareas (abajo). La señal de notificación de
+    // `computeIntraTaskGaps` conserva su umbral propio (follow-up).
     // Dedupe por ventana: una copia duplicada del origen con la MISMA
     // (from, to) jamás pinta dos cards/timelines iguales.
     const uniqueGaps = new Map<string, { from: string; to: string; seconds: number }>()
@@ -2825,6 +3009,9 @@ async function healStaleGapDetailDates(taskId: string, staleDates: string[]): Pr
     if (!task) return false
     await recomputeTaskSheetDates(task, staleDates, {
       syncStamp: task.lastSyncedAt ?? new Date().toISOString(),
+      // Saneado en LECTURA: reescribe stats pero NO los agregados derivados
+      // (buckets/métricas son writes de writer/worker, nunca de render).
+      skipAggregates: true,
     })
     return true
   } catch {
@@ -2836,7 +3023,11 @@ async function healStaleGapDetailDates(taskId: string, staleDates: string[]): Pr
  * Agrupa las ventanas de trabajo (task blocks con timestamp) por (memberId, date),
  * ordenadas por timestampStart. Se usa en la UI para construir la timeline completa.
  */
-function buildTaskWindows(rows: TaskSheetRow[]): Map<string, Map<string, TaskWindow[]>> {
+/**
+ * Ventanas de trabajo por (miembro, fecha) desde filas con timestamps.
+ * Exported for the sheet aggregated report (same grouping, no second math).
+ */
+export function buildTaskWindows(rows: TaskSheetRow[]): Map<string, Map<string, TaskWindow[]>> {
   const byMemberDate = new Map<string, TaskSheetRow[]>()
   for (const row of rows) {
     if (!row.timestampStart || !row.timestampEnd) continue
@@ -2850,8 +3041,11 @@ function buildTaskWindows(rows: TaskSheetRow[]): Map<string, Map<string, TaskWin
   }
   const result = new Map<string, Map<string, TaskWindow[]>>()
   for (const [key, group] of byMemberDate) {
-    group.sort((a, b) => (a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0))
-    const windows: TaskWindow[] = group.map((r) => ({ start: r.timestampStart!, end: r.timestampEnd! }))
+    // D2 (2026-09-25): un span idéntico cuenta UNA vez — el trabajo no se
+    // duplica cuando el insumo repite la fila (mismo start/fin).
+    const uniqueRows = dedupeIdenticalRowSpans(group)
+    uniqueRows.sort((a, b) => (a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0))
+    const windows: TaskWindow[] = uniqueRows.map((r) => ({ start: r.timestampStart!, end: r.timestampEnd! }))
     const [memberId, date] = key.split("|")
     let byDate = result.get(memberId)
     if (!byDate) {
@@ -2916,10 +3110,16 @@ export type SheetDerivedFragments = {
  * Payload persistido: el derivado en JSON plano (mismo contenido que
  * `SheetDerivedCacheEntry`, serializable). `gapThresholdSeconds` viaja porque
  * `gapDetails` depende del umbral de la tarea: si cambió, el payload no sirve.
+ * `maxGapToleranceSeconds` viaja como sello del modelo de exceso (R1.4): si la
+ * tolerancia de la tarea cambió, el derivado se invalida y se recalcula. Es
+ * opcional para no romper payloads previos: ausente ⇒ se asume igual a
+ * `gapThresholdSeconds` (las tareas existentes conservaron ese valor en el
+ * backfill de la migración 081).
  */
 export type SheetDerivedPayload = {
   version: 1
   gapThresholdSeconds: number
+  maxGapToleranceSeconds?: number
   /**
    * Miembros linkeados a la planilla cuando se calculó: `stats` viene de
    * `listStatsAllTime(taskId, links)`, así que si el roster de la tarea cambió
@@ -2959,14 +3159,14 @@ function compareStats(a: TaskDayStat, b: TaskDayStat): number {
 export function buildSheetDerivedFragments(
   rows: TaskSheetRow[],
   stats: TaskDayStat[],
-  gapThresholdSeconds: number,
   busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
   coverageByMemberDate?: ReadonlyMap<string, ReadonlyArray<ExternalWorkInterval>>,
 ): SheetDerivedFragments {
   // Mismo pipeline que el render (cobertura → flex sobre el set completo →
   // capa de servido): las marcas viajan en el payload para que las cards
-  // lean los mismos huecos que los stats netos del writer.
-  const details = buildGapDetails(rows, gapThresholdSeconds, busyByMemberDate, Infinity)
+  // lean los mismos huecos que los stats netos del writer. Piso ÚNICO de
+  // 10 min (R1.3, T6.4): el umbral legacy por tarea ya no eleva el piso.
+  const details = buildGapDetails(rows, BACHE_MIN_SECONDS, busyByMemberDate, Infinity)
   if (coverageByMemberDate) markGapDetailsCoverage(details, coverageByMemberDate)
   capGapDetails(details, 5)
   const gapDetailsFlat: SheetDerivedFragments["gapDetails"] = []
@@ -2991,6 +3191,7 @@ export function mergeSheetDerivedPayload(
   affectedDates: ReadonlySet<string>,
   gapThresholdSeconds: number,
   memberIds: string[],
+  maxGapToleranceSeconds?: number,
 ): SheetDerivedPayload {
   const keepDate = (date: string): boolean => !affectedDates.has(date)
   const stats = [...payload.stats.filter((stat) => keepDate(stat.date)), ...fragments.stats].sort(compareStats)
@@ -3002,7 +3203,18 @@ export function mergeSheetDerivedPayload(
     ...payload.intensity.filter((entry) => keepDate(entry.date)),
     ...fragments.intensity,
   ]
-  return { version: 1, gapThresholdSeconds, memberIds, stats, gapDetails, intensity }
+  // El sello de tolerancia se preserva/actualiza explícitamente: si el writer
+  // no lo pasa, se conserva el del payload base (nunca se inventa uno nuevo).
+  const tolerance = maxGapToleranceSeconds ?? payload.maxGapToleranceSeconds
+  return {
+    version: 1,
+    gapThresholdSeconds,
+    ...(tolerance !== undefined ? { maxGapToleranceSeconds: tolerance } : {}),
+    memberIds,
+    stats,
+    gapDetails,
+    intensity,
+  }
 }
 
 /** Payload → entry de cache (mismo shape que el camino viejo). */
@@ -3033,6 +3245,7 @@ function payloadFromEntry(
   entry: SheetDerivedCacheEntry,
   gapThresholdSeconds: number,
   memberIds: string[],
+  maxGapToleranceSeconds: number,
 ): SheetDerivedPayload {
   const gapDetails: SheetDerivedPayload["gapDetails"] = []
   for (const [memberId, byDate] of entry.gapDetails) {
@@ -3042,7 +3255,7 @@ function payloadFromEntry(
   for (const [memberId, byDate] of entry.intensity) {
     for (const [date, value] of byDate) intensity.push({ memberId, date, value })
   }
-  return { version: 1, gapThresholdSeconds, memberIds, stats: entry.stats, gapDetails, intensity }
+  return { version: 1, gapThresholdSeconds, maxGapToleranceSeconds, memberIds, stats: entry.stats, gapDetails, intensity }
 }
 
 /**
@@ -3084,8 +3297,10 @@ export async function refreshTaskSheetDerivedPayload(
     const stored = await getTaskSheetDerived(task.id)
     if (!stored) return
     const current = parseSheetDerivedPayload(stored.payload)
-    // Payload de otra versión/umbral: el render lo va a recalcular completo.
+    // Payload de otra versión/umbral/tolerancia: el render lo va a recalcular
+    // completo (R1.4: cambiar la tolerancia invalida el derivado).
     if (!current || current.gapThresholdSeconds !== task.gapThresholdSeconds) return
+    if (payloadToleranceSeconds(current) !== task.maxGapToleranceSeconds) return
     // Roster de la planilla: los stats del payload están scoped a los miembros
     // linkeados (`listStatsAllTime`). Si el set cambió, mergear dejaría un
     // payload inconsistente (miembros viejos/nuevos) → que el render lo
@@ -3098,7 +3313,6 @@ export async function refreshTaskSheetDerivedPayload(
     const fragments = buildSheetDerivedFragments(
       rows,
       stats,
-      task.gapThresholdSeconds,
       busyByMemberDate,
       coverageByMemberDate,
     )
@@ -3108,6 +3322,7 @@ export async function refreshTaskSheetDerivedPayload(
       new Set(affectedDates),
       task.gapThresholdSeconds,
       memberIds,
+      task.maxGapToleranceSeconds,
     )
     await persistTaskSheetDerived(task.id, merged, syncStamp)
   } catch {
@@ -3122,6 +3337,16 @@ function sameStringSet(a: readonly string[], b: readonly string[]): boolean {
   return a.every((value) => setB.has(value))
 }
 
+/**
+ * Tolerancia sellada en el payload (R1.4). Payloads previos a la migración 081
+ * no traen el campo: se asume igual al umbral de bache, que es el valor que la
+ * migración backfilleó en `tasks.max_gap_tolerance_seconds` para las tareas
+ * existentes (evita invalidar todo el histórico en el deploy).
+ */
+function payloadToleranceSeconds(payload: SheetDerivedPayload): number {
+  return payload.maxGapToleranceSeconds ?? payload.gapThresholdSeconds
+}
+
 /** Parseo defensivo del payload (versión desconocida o JSON roto → null). */
 export function parseSheetDerivedPayload(raw: string): SheetDerivedPayload | null {
   try {
@@ -3133,6 +3358,9 @@ export function parseSheetDerivedPayload(raw: string): SheetDerivedPayload | nul
     return {
       version: 1,
       gapThresholdSeconds: parsed.gapThresholdSeconds,
+      ...(typeof parsed.maxGapToleranceSeconds === "number"
+        ? { maxGapToleranceSeconds: parsed.maxGapToleranceSeconds }
+        : {}),
       memberIds: parsed.memberIds as string[],
       stats: parsed.stats as TaskDayStat[],
       gapDetails: parsed.gapDetails as SheetDerivedPayload["gapDetails"],
@@ -3211,9 +3439,10 @@ export function invalidateTaskSheetDerivedCache(taskId: string): void {
  * (que además puebla el payload para los próximos renders).
  *
  * Frescura: `computed_at` (sello del sync que escribió el payload) debe ser
- * >= `task.lastSyncedAt`, el umbral no pudo cambiar y el roster linkeado debe
- * ser el mismo set (los stats del payload están scoped a los links). Cualquier
- * duda ⇒ recálculo completo (peor caso = comportamiento previo).
+ * >= `task.lastSyncedAt`, ni el umbral ni la tolerancia pudieron cambiar y el
+ * roster linkeado debe ser el mismo set (los stats del payload están scoped a
+ * los links). Cualquier duda ⇒ recálculo completo (peor caso = comportamiento
+ * previo).
  *
  * `linkedMemberIds` viene del caller (ya leyó los links de la tarea): evita una
  * query extra para validar el set.
@@ -3221,6 +3450,7 @@ export function invalidateTaskSheetDerivedCache(taskId: string): void {
 async function getSheetDerivedCached(
   taskId: string,
   gapThresholdSeconds: number,
+  maxGapToleranceSeconds: number,
   lastSyncedAt: string | null | undefined,
   linkedMemberIds: readonly string[],
 ): Promise<SheetDerivedCacheEntry> {
@@ -3250,6 +3480,7 @@ async function getSheetDerivedCached(
       payload !== null &&
       payload.gapThresholdSeconds === gapThresholdSeconds &&
       stored.gap_threshold_seconds === gapThresholdSeconds &&
+      payloadToleranceSeconds(payload) === maxGapToleranceSeconds &&
       sameStringSet(memberIds, payload.memberIds) &&
       isSheetDerivedFreshByWallClock(stored.computed_at)
     ) {
@@ -3261,6 +3492,7 @@ async function getSheetDerivedCached(
       payload !== null &&
       payload.gapThresholdSeconds === gapThresholdSeconds &&
       stored.gap_threshold_seconds === gapThresholdSeconds &&
+      payloadToleranceSeconds(payload) === maxGapToleranceSeconds &&
       sameStringSet(memberIds, payload.memberIds) &&
       (!lastSyncedAt || stored.computed_at >= lastSyncedAt)
     if (fresh && payload) {
@@ -3297,7 +3529,7 @@ async function getSheetDerivedCached(
     // entraron sin recompute). Pipeline compartido con el writer + saneado
     // best-effort para que el header sume lo mismo que las cards pintan.
     // (`memberIds` ya trae los linkeados ordenados, validado contra el payload.)
-    const rawDetails = buildGapDetails(allRows, gapThresholdSeconds, busyByMemberDate, Infinity)
+    const rawDetails = buildGapDetails(allRows, BACHE_MIN_SECONDS, busyByMemberDate, Infinity)
     const gapDates = [...new Set([...rawDetails.values()].flatMap((byDate) => [...byDate.keys()]))].sort()
     if (gapDates.length > 0) {
       try {
@@ -3336,7 +3568,7 @@ async function getSheetDerivedCached(
     // `persistTaskSheetDerived` ya es best-effort interno (nunca throwea).
     await persistTaskSheetDerived(
       taskId,
-      payloadFromEntry(entry, gapThresholdSeconds, memberIds),
+      payloadFromEntry(entry, gapThresholdSeconds, memberIds, maxGapToleranceSeconds),
       new Date().toISOString(),
     )
     return entry
@@ -3458,6 +3690,7 @@ export async function getTaskSheetView(
     const derived = await getSheetDerivedCached(
       taskId,
       task.gapThresholdSeconds,
+      task.maxGapToleranceSeconds,
       task.lastSyncedAt,
       links.map((link) => link.memberId),
     )
@@ -3538,14 +3771,81 @@ export async function getTaskSheetView(
   // S1 (rama scoped): mismo pipeline que el writer y que el fast path —
   // cobertura marcada + flex + saneado best-effort de stats viejos.
   const scopedMemberIds = viewMembers.map((member) => member.memberId)
-  const rawDetails = buildGapDetails(rowsForDetail, task.gapThresholdSeconds, busyByMemberDate, Infinity)
-  const scopedGapDates = [...new Set([...rawDetails.values()].flatMap((byDate) => [...byDate.keys()]))].sort()
-  if (scopedGapDates.length > 0) {
-    markGapDetailsCoverage(
-      rawDetails,
-      await loadSheetCoverageForMembers(taskId, scopedMemberIds, scopedGapDates),
-    )
+  // Extracción floor-0 (rework-baches 2026-09-24): UNA extracción sirve al
+  // detalle servido (>= 10 min, el mismo conjunto que el viejo
+  // `buildGapDetails(rows, 600, ...)`), a las pausas contadas (exceso +
+  // bache) y a los buckets canónicos de exceso — mismas filas, mismo busy,
+  // 0 queries nuevas. Los micros (<= tolerancia) y los cubiertos nunca
+  // cuentan (ver `countCountedPauses`).
+  const allDetails = buildGapDetails(rowsForDetail, 0, busyByMemberDate, Infinity, 0)
+  const allGapDates = [...new Set([...allDetails.values()].flatMap((byDate) => [...byDate.keys()]))].sort()
+  let coverageByMemberDate = new Map<string, ReadonlyArray<ExternalWorkInterval>>()
+  if (allGapDates.length > 0) {
+    coverageByMemberDate = await loadSheetCoverageForMembers(taskId, scopedMemberIds, allGapDates)
+    markGapDetailsCoverage(allDetails, coverageByMemberDate)
   }
+  // Detalle servido (>= 10 min, con covered marcado para el gris de la UI) +
+  // agregados contados + ventanas de bache sin capar (para que los totales
+  // canónicos no subcuenten días con > 5 baches).
+  const rawDetails = new Map<string, Map<string, TaskGapDetail[]>>()
+  const pauseTotals = new Map<string, Map<string, SheetPauseTotals>>()
+  const bacheWindows = new Map<string, Map<string, TaskGapDetail[]>>()
+  for (const [memberId, byDate] of allDetails) {
+    for (const [date, gaps] of byDate) {
+      const counted = countCountedPauses(
+        gaps.map((gap) => {
+          // Período por inicio ART (el `from` de planilla es wall-clock local):
+          // el desglose de "libres" del header necesita la misma asignación
+          // que el audit del modal (null = fuera de ambos períodos).
+          const fromSec = parseBacheDaySeconds(gap.from)
+          return {
+            seconds: gap.seconds,
+            covered: (gap.coveredBy?.length ?? 0) > 0,
+            period: fromSec === null ? undefined : excessPeriodOfSecondsOfDay(fromSec),
+          }
+        }),
+        task.maxGapToleranceSeconds,
+      )
+      if (counted.count > 0) {
+        let byDateTotals = pauseTotals.get(memberId)
+        if (!byDateTotals) {
+          byDateTotals = new Map()
+          pauseTotals.set(memberId, byDateTotals)
+        }
+        byDateTotals.set(date, counted)
+      }
+      const served = gaps.filter((gap) => gap.seconds >= BACHE_MIN_SECONDS)
+      if (served.length > 0) {
+        let byDateServed = rawDetails.get(memberId)
+        if (!byDateServed) {
+          byDateServed = new Map()
+          rawDetails.set(memberId, byDateServed)
+        }
+        byDateServed.set(date, served)
+        const uncovered = served.filter((gap) => (gap.coveredBy?.length ?? 0) === 0)
+        if (uncovered.length > 0) {
+          let byDateBaches = bacheWindows.get(memberId)
+          if (!byDateBaches) {
+            byDateBaches = new Map()
+            bacheWindows.set(memberId, byDateBaches)
+          }
+          byDateBaches.set(date, uncovered)
+        }
+      }
+    }
+  }
+  // Buckets canónicos de exceso (misma extracción, partición y cobertura que
+  // el overview/writer: `buildExcessRangesByMemberDate` + acumulador con gate
+  // por hueco + tope 1 h — ver `persistSheetExcessBuckets`).
+  const coverageSec = externalCoverageToSec(coverageByMemberDate)
+  const excessBuckets = accumulateExcessBucketsByMemberDate(
+    buildExcessRangesByMemberDate(allDetails, busyByMemberDate),
+    task.maxGapToleranceSeconds,
+    (memberId, date, fromSec, toSec) => {
+      const windows = coverageSec.get(`${memberId}|${date}`)
+      return !!windows && windows.length > 0 && isCoveredByWindows(fromSec, toSec, windows)
+    },
+  )
   let scopedStats = stats
   const scopedStale = findStaleGapDetailDates(rawDetails, stats, new Set(scopedMemberIds))
   // Gate push-storm (misma ventana que el fast path): con el derivado recién
@@ -3557,9 +3857,12 @@ export async function getTaskSheetView(
   if (scopedStale.length > 0) {
     try {
       const scopedStored = await getTaskSheetDerived(taskId)
+      const scopedPayload = scopedStored ? parseSheetDerivedPayload(scopedStored.payload) : null
       scopedDerivedFresh =
         !!scopedStored &&
         scopedStored.gap_threshold_seconds === task.gapThresholdSeconds &&
+        scopedPayload !== null &&
+        payloadToleranceSeconds(scopedPayload) === task.maxGapToleranceSeconds &&
         isSheetDerivedFreshByWallClock(scopedStored.computed_at)
     } catch {
       scopedDerivedFresh = false
@@ -3614,6 +3917,11 @@ export async function getTaskSheetView(
     gapDetails,
     intensity: buildIntensityFromWindows(buildTaskWindows(rowsForDetail), scopedStats),
     celulas,
+    pauseTotals,
+    excessBuckets,
+    bacheWindows,
+    reportRows: rowsForDetail,
+    reportCoverage: coverageByMemberDate,
   }
 }
 
@@ -3635,6 +3943,176 @@ export async function getTaskWindowsForDates(
   const rows = await listSheetRowsByMemberAndDates(taskId, memberId, dates)
   const windowsByMemberDate = buildTaskWindows(rows)
   return windowsByMemberDate.get(memberId) ?? new Map()
+}
+
+/**
+ * Neto de pausas + exceso justificado de UN (task, member) en fechas
+ * concretas (cierre del residual de `/tasks/[id]` 2026-09-25): la vista
+ * unscoped (histórico) no trae `pauseTotals` y el header quedaba en
+ * bache-only legacy — este fetch chico (UNA llamada por miembro expandido,
+ * acotada a sus días con cobertura, nunca N por gap/día) calcula lo contado
+ * con la MISMA matemática que la rama scoped (`buildGapDetails` floor-0 +
+ * cobertura + `countCountedPauses` con período por inicio) y suma el exceso
+ * justificado apilado por día (`listActiveExcessForTaskMember`, anclaje
+ * propio 083). El header capea al exceso neto (ver `pendingTaskDayLibres`).
+ *
+ * Server-only (lee filas + justificaciones). El caller serializa a arrays.
+ */
+export async function getTaskMemberPauseNetForDates(
+  taskId: string,
+  memberId: string,
+  dates: string[],
+): Promise<{ pauseTotals: Map<string, SheetPauseTotals>; justifiedExcess: Map<string, number> }> {
+  const pauseTotals = new Map<string, SheetPauseTotals>()
+  const justifiedExcess = new Map<string, number>()
+  if (dates.length === 0 || !taskId || !memberId) return { pauseTotals, justifiedExcess }
+  const task = await getTaskById(taskId)
+  if (!task) return { pauseTotals, justifiedExcess }
+  const rows = await listSheetRowsByMemberAndDates(taskId, memberId, dates)
+  if (rows.length === 0) return { pauseTotals, justifiedExcess }
+  const busyByMemberDate = await buildBusyIndex(rows)
+  const allDetails = buildGapDetails(rows, 0, busyByMemberDate, Infinity, 0)
+  const byDate = allDetails.get(memberId)
+  if (byDate) {
+    let coverageByMemberDate = new Map<string, ReadonlyArray<ExternalWorkInterval>>()
+    try {
+      coverageByMemberDate = await loadSheetCoverageForMembers(taskId, [memberId], dates)
+    } catch {
+      coverageByMemberDate = new Map()
+    }
+    for (const [date, gaps] of byDate) {
+      const coverage = coverageByMemberDate.get(`${memberId}|${date}`)
+      const uncovered = coverage && coverage.length > 0
+        ? gaps.filter((gap) => {
+            const fromMs = parseSheetTimestampMs(gap.from)
+            const toMs = parseSheetTimestampMs(gap.to)
+            if (fromMs === null || toMs === null) return true
+            return externalCoverNames(fromMs, toMs, coverage).length === 0
+          })
+        : gaps
+      // Misma asignación de período que la rama scoped (inicio ART; null =
+      // fuera de ambos períodos, neto sin bucket ni justificable).
+      const counted = countCountedPauses(
+        uncovered.map((gap) => {
+          const fromSec = parseBacheDaySeconds(gap.from)
+          return {
+            seconds: gap.seconds,
+            covered: false,
+            period: fromSec === null ? undefined : excessPeriodOfSecondsOfDay(fromSec),
+          }
+        }),
+        task.maxGapToleranceSeconds,
+      )
+      if (counted.count > 0) pauseTotals.set(date, counted)
+    }
+  }
+  const sorted = [...dates].sort()
+  try {
+    const active = await listActiveExcessForTaskMember(taskId, memberId, sorted[0], sorted[sorted.length - 1])
+    for (const row of active) {
+      if (!row.excessDate || !row.excessPeriod) continue
+      const seconds = Math.max(0, Math.round(Number(row.minutes) * 60))
+      if (seconds <= 0) continue
+      justifiedExcess.set(row.excessDate, (justifiedExcess.get(row.excessDate) ?? 0) + seconds)
+    }
+  } catch {
+    // Best-effort: sin justificaciones el header muestra el bruto.
+  }
+  return { pauseTotals, justifiedExcess }
+}
+
+/**
+ * Pausas contadas de TODOS los miembros en [desde, hasta] en UN solo escaneo
+ * acotado (cierre del residual `/tasks/[id]` sin alcance 2026-09-25): la vista
+ * unscoped no trae `pauseTotals` y el chip quedaba en bache-only legacy — este
+ * bulk calcula lo contado con la MISMA matemática que la rama scoped y que
+ * `getTaskMemberPauseNetForDates` (`buildGapDetails` floor-0 + cobertura +
+ * `countCountedPauses` con período por inicio ART), pero en UNA pasada para
+ * todos los miembros (nunca N queries por miembro).
+ *
+ * Acotación: MISMO rango que ya carga la vista (min/max de los stats servidos,
+ * igual que `getActiveExcessForRange` en la page). Rango chico (<= 92 días) →
+ * seek indexado `listSheetRowsByDates` (task_id, date); rango grande → UN scan
+ * por miembros `listSheetRowsByMembers` filtrado en memoria (mismo costo que la
+ * vista ya paga vía derivado). Cobertura y busy en batch (no N+1).
+ *
+ * Server-only. Best-effort en cobertura/busy como la rama scoped: si la
+ * lectura base falla el caller hace fail-open a legacy (pauseTotals undefined).
+ */
+export async function getTaskPauseTotalsForRange(
+  taskId: string,
+  memberIds: string[],
+  desde: string,
+  hasta: string,
+): Promise<Map<string, Map<string, SheetPauseTotals>>> {
+  const empty = new Map<string, Map<string, SheetPauseTotals>>()
+  const uniqMembers = [...new Set(memberIds.filter(Boolean))]
+  if (!taskId || uniqMembers.length === 0 || !desde || !hasta || desde > hasta) return empty
+  const task = await getTaskById(taskId)
+  if (!task) return empty
+  const visible = new Set(uniqMembers)
+  // Días del rango para decidir el path (sin enumerar de más: guard 400).
+  const rangeDates: string[] = []
+  {
+    let cursor = desde
+    let guard = 0
+    while (cursor <= hasta && guard < 400) {
+      rangeDates.push(cursor)
+      const parts = cursor.split("-").map(Number)
+      const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + 1))
+      cursor = d.toISOString().slice(0, 10)
+      guard += 1
+    }
+    // Rango absurdo (> 400 días): acota a lo visible reciente (últimos 92 días
+    // del rango pedido, que cubre daily/weekly/monthly sin N queries).
+    if (cursor <= hasta) {
+      const tail = rangeDates.slice(-92)
+      rangeDates.length = 0
+      rangeDates.push(...tail)
+    }
+  }
+  const useIndexed = rangeDates.length > 0 && rangeDates.length <= 92
+  const rows = useIndexed
+    ? (await listSheetRowsByDates(taskId, rangeDates)).filter((row) => visible.has(row.memberId))
+    : (await listSheetRowsByMembers(taskId, uniqMembers)).filter((row) => row.date >= desde && row.date <= hasta)
+  if (rows.length === 0) return empty
+  const busyByMemberDate = await buildBusyIndex(rows)
+  const allDetails = buildGapDetails(rows, 0, busyByMemberDate, Infinity, 0)
+  const gapDates = [...new Set([...allDetails.values()].flatMap((byDate) => [...byDate.keys()]))]
+    .filter((date) => date >= desde && date <= hasta)
+    .sort()
+  let coverageByMemberDate = new Map<string, ReadonlyArray<ExternalWorkInterval>>()
+  if (gapDates.length > 0) {
+    coverageByMemberDate = await loadSheetCoverageForMembers(taskId, uniqMembers, gapDates)
+    markGapDetailsCoverage(allDetails, coverageByMemberDate)
+  }
+  const pauseTotals = new Map<string, Map<string, SheetPauseTotals>>()
+  for (const [memberId, byDate] of allDetails) {
+    if (!visible.has(memberId)) continue
+    for (const [date, gaps] of byDate) {
+      if (date < desde || date > hasta) continue
+      const counted = countCountedPauses(
+        gaps.map((gap) => {
+          const fromSec = parseBacheDaySeconds(gap.from)
+          return {
+            seconds: gap.seconds,
+            covered: (gap.coveredBy?.length ?? 0) > 0,
+            period: fromSec === null ? undefined : excessPeriodOfSecondsOfDay(fromSec),
+          }
+        }),
+        task.maxGapToleranceSeconds,
+      )
+      if (counted.count > 0) {
+        let byDateTotals = pauseTotals.get(memberId)
+        if (!byDateTotals) {
+          byDateTotals = new Map()
+          pauseTotals.set(memberId, byDateTotals)
+        }
+        byDateTotals.set(date, counted)
+      }
+    }
+  }
+  return pauseTotals
 }
 
 /**

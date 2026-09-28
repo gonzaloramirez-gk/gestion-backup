@@ -233,6 +233,23 @@ describe("getSupervisorBachesOverview — scope forzado a la célula propia", ()
     assert.equal(taskAEntry.baches.length, 0)
     assert.deepEqual(taskAEntry.switches.map((item) => item.coveredBy), [["Planilla B"]])
   })
+
+  it("el umbral legacy ya no eleva el piso de lectura (R1.3)", async () => {
+    await seedUser("u-alfa", "alfa", "Alfa")
+    const ana = await seedMember("u-alfa", "Ana Perez")
+    // `gap_threshold_seconds` deprecado con un valor que ANTES elevaba el piso
+    // (max(3600, 600) = 1 h): el hueco de 25 min quedaba fuera del conteo.
+    const task = await insertTask("u-alfa", { title: "Planilla Legacy", gapThresholdSeconds: 3600 })
+    await seedRows(task.id, [
+      { memberId: ana, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
+      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+    ])
+
+    const result = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
+
+    assert.equal(result.groups[0].persons[0].totalSeconds, 25 * 60)
+    assert.equal(result.groups[0].persons[0].bacheCount, 1)
+  })
 })
 
 describe("getPmBachesOverview — todas las células agrupadas", () => {
@@ -431,6 +448,8 @@ describe("selectPmBachesGroups — ranking plano en Todas las células", () => {
       justifiedSeconds: 0,
       justifiedCount: 0,
       partialCount: 0,
+      excessSeconds: 0,
+      justifiedExcessSeconds: 0,
       netSeconds: totalSeconds,
       netCount: bacheCount,
       switchCount: 0,
@@ -452,6 +471,8 @@ describe("selectPmBachesGroups — ranking plano en Todas las células", () => {
       justifiedSeconds: 0,
       justifiedCount: 0,
       partialCount: 0,
+      excessSeconds: 0,
+      justifiedExcessSeconds: 0,
       netSeconds: totalSeconds,
       netCount: bacheCount,
       switchCount: 0,

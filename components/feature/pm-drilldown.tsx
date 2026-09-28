@@ -23,6 +23,7 @@ import { StarRating } from "@/components/feature/star-rating"
 import { StatusBadge } from "@/components/feature/status-badge"
 import { TaskGoalList } from "@/components/feature/task-goal-list"
 import { PersonAvatar } from "@/components/feature/person-avatar"
+import { useLiveTaskSyncStatuses } from "@/components/feature/live-sync-status"
 import { TiptapView } from "@/components/feature/tiptap-view"
 import { VacationApprovals } from "@/components/feature/vacation-approvals"
 import { VacationConfigForm } from "@/components/feature/vacation-config-form"
@@ -145,6 +146,7 @@ export function PmDrilldown({
   vacationConfigs,
 }: PmDrilldownProps) {
   const [tab, setTab] = useState<TabId>("members")
+  const liveTaskSyncs = useLiveTaskSyncStatuses()
   // Tab Seguimientos: filtro por miembro ("all" = todos, agrupados).
   const [trackingFilter, setTrackingFilter] = useState<string>("all")
   // Tab Asistencias: fecha seleccionada + registros (hoy llega del server).
@@ -688,8 +690,8 @@ export function PmDrilldown({
                     <AppleCardDescription>
                       <span className="mt-1 inline-flex flex-wrap items-center gap-1.5">
                         <RefreshCwIcon className="size-3.5" aria-hidden />
-                        {task.lastSyncedAt
-                          ? `Última sincronización ${formatSyncDate(task.lastSyncedAt)}`
+                        {(liveTaskSyncs.get(task.id) ?? task.lastSyncedAt)
+                          ? `Última sincronización ${formatSyncDate(liveTaskSyncs.get(task.id) ?? task.lastSyncedAt!)}`
                           : "Sin sincronizar"}
                         {task.sheetUrl ? (
                           <>

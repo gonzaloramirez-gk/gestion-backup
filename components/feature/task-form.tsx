@@ -218,6 +218,11 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
   const [gapThreshold, setGapThreshold] = useState(() =>
     task ? String(Math.round((task.gapThresholdSeconds ?? 120) / 60)) : "2",
   )
+  // Máximo tolerable por tarea (segundos) — OBLIGATORIO (O1). En edición se
+  // precarga el valor guardado; en alta arranca vacío (sin default silencioso).
+  const [maxTolerance, setMaxTolerance] = useState(() =>
+    task ? String(task.maxGapToleranceSeconds) : "",
+  )
   const [rows, setRows] = useState<MemberRow[]>(() => {
     if (taskSheetMembers && taskSheetMembers.length > 0) {
       return taskSheetMembers.map((link) => ({ memberId: link.memberId, sheetUser: link.sheetUser }))
@@ -235,6 +240,7 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
   const formKey = task?.id ?? "create"
   const titleId = `task-title-${formKey}`
   const descriptionId = `task-description-${formKey}`
+  const toleranceId = `task-tolerance-${formKey}`
 
   function updateRow(index: number, patch: Partial<MemberRow>) {
     setRows((current) => current.map((row, i) => (i === index ? { ...row, ...patch } : row)))
@@ -288,6 +294,7 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
     const url = sheetUrl.trim() || null
     const gapMinutes = Number(gapThreshold)
     const gapThresholdSeconds = Number.isFinite(gapMinutes) && gapMinutes > 0 ? gapMinutes * 60 : 120
+    const maxGapToleranceSeconds = Number(maxTolerance)
     const sheetMembers = rows.filter((row) => row.memberId && row.sheetUser.trim())
     // Mapa de columnas: se envía solo cuando hay hoja y hay algún rol mapeado
     // (sin mapeo → null: legacy / limpiar el mapa guardado).
@@ -302,9 +309,10 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
             sheetUrl: url,
             sheetMembers,
             gapThresholdSeconds,
+            maxGapToleranceSeconds,
             sheetColumnMap,
           })
-        : await createTaskAction({ title, description, sheetUrl: url, sheetMembers, gapThresholdSeconds, sheetColumnMap })
+        : await createTaskAction({ title, description, sheetUrl: url, sheetMembers, gapThresholdSeconds, maxGapToleranceSeconds, sheetColumnMap })
       if (!result.ok) {
         toast.error(result.error)
         return
@@ -333,13 +341,19 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
         formRef.current?.reset()
         setSheetUrl("")
         setRows([{ memberId: members[0]?.id ?? "", sheetUser: "" }])
+        setMaxTolerance("")
       }
       onClose?.()
     })
   }
 
   const hasSheet = Boolean(sheetUrl.trim())
-  const valid = Boolean(title.trim()) && (!hasSheet || rows.some((row) => row.memberId && row.sheetUser.trim()))
+  const toleranceSeconds = Number(maxTolerance)
+  const validTolerance = Number.isInteger(toleranceSeconds) && toleranceSeconds >= 1
+  const valid =
+    Boolean(title.trim()) &&
+    validTolerance &&
+    (!hasSheet || rows.some((row) => row.memberId && row.sheetUser.trim()))
 
   return (
     <form
@@ -368,6 +382,27 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
           placeholder="Contexto opcional…"
           rows={2}
         />
+      </div>
+
+      <div className="space-y-1.5">
+        <Label htmlFor={toleranceId}>
+          Máximo tolerable de inactividad (segundos)<span className="text-destructive"> *</span>
+        </Label>
+        <Input
+          id={toleranceId}
+          type="number"
+          min={1}
+          step={1}
+          required
+          value={maxTolerance}
+          onChange={(event) => setMaxTolerance(event.target.value)}
+          placeholder="ej: 120"
+          className="w-32"
+        />
+        <p className="text-xs text-muted-foreground">
+          Inactividad que se considera normal en esta tarea. Lo que la supere —y no llegue a 10 min— se
+          acumula como exceso por período. Obligatorio.
+        </p>
       </div>
 
       <div className="space-y-2 border-t border-foreground/5 pt-3">

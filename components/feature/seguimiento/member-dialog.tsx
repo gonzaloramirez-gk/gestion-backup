@@ -8,7 +8,7 @@
  * por fila (mismo payload/reglas que el día completo del PM). Carga on-demand
  * al abrir (server actions con scope de roster propio).
  */
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
 import { ClockIcon } from "lucide-react"
 
@@ -37,12 +37,17 @@ import {
   type ExternalWorkInterval,
   type GapTransition,
 } from "@/lib/domain/seguimiento"
-import { BACHE_MIN_SECONDS, BACHE_ORIGIN_TIP, bacheMinutes, bacheOriginOfKind, formatBacheMinutes, LONG_BACHE_MINUTES, pauseCutExclusionNoun, pauseCutGapLabel, pauseCutHeaderLabel, pauseCutPieceLabel, type PauseCutReason } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, BACHE_ORIGIN_TIP, bacheMinutes, bacheOriginOfKind, formatBacheMinutes, LONG_BACHE_MINUTES, pauseCutExclusionNoun, pauseCutGapLabel, pauseCutHeaderLabel, pauseCutPieceLabel, SUPABASE_MAX_GAP_TOLERANCE_SECONDS, type PauseCutReason } from "@/lib/domain/baches"
 import { toArgTime } from "@/lib/domain/date"
 import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
 import { getMemberDayDeliveriesAction, getMemberDayTimelineAction } from "@/app/seguimiento/actions"
-import { getBacheWindowsAction, type JustifiedBacheWindow } from "@/lib/actions/pm-dashboard"
+import {
+  getBacheWindowsAction,
+  type BacheExcessWindow,
+  type BacheSwitchWindow,
+  type JustifiedBacheWindow,
+} from "@/lib/actions/pm-dashboard"
 import { createGapJustificationAction, voidGapJustificationAction } from "@/lib/actions/gap-justifications"
 import { bacheWindowFormKey } from "@/components/feature/pm-dashboard/detail-dialogs"
 import { Button } from "@/components/ui/button"
@@ -51,7 +56,8 @@ import { Label } from "@/components/ui/label"
 import { Slider, minutesSliderProps } from "@/components/ui/slider"
 import { Textarea } from "@/components/ui/textarea"
 import { formatArgTime } from "./format"
-import { MemberTimeline } from "./member-timeline"
+import { MemberTimeline, timelinePauseReconcile } from "./member-timeline"
+import { ExcessJustifyList, groupTimelineGapsByExcessBucket } from "@/components/feature/baches/excess-by-period"
 
 export type MemberDrilldownProps = {
   open: boolean
@@ -66,6 +72,13 @@ export type MemberDrilldownProps = {
   readOnly?: boolean
   /** Nombre display de la iniciativa para el diálogo de justificar. */
   initiativeTitle?: string
+  /**
+   * Máximo tolerable (segundos) para agrupar los cortitos del exceso por
+   * bucket (rework-baches: exceso dentro del timeline del usuario). Default =
+   * constante de plataforma; la vista pasa su `pauseToleranceSeconds` (0
+   * queries nuevas, prop drilling del valor ya cargado).
+   */
+  toleranceSeconds?: number
 }
 
 /**
@@ -178,6 +191,14 @@ export function buildSingleModalGaps(
   artDate: string,
   externalWork: ReadonlyArray<ExternalWorkInterval> = [],
   justifyWindows: ReadonlyArray<JustifiedBacheWindow> = [],
+  /**
+   * Switches YA calculados por `getBacheWindowsAction` (R4/D4): el diálogo los
+   * consume tal cual en vez de re-derivarlos con `externalWork`. `undefined` =
+   * todavía sin cargar → se mantiene la derivación legacy (tests verdes). Un
+   * array — incluido `[]` — es autoritativo: la fuente es el server (0 queries
+   * nuevas, el mismo fetch que ya trae los justificados).
+   */
+  preloadedSwitches?: ReadonlyArray<BacheSwitchWindow>,
 ): { gaps: SingleModalGap[]; switches: SingleModalSwitch[]; totals: SingleModalTotals } {
   const emptyTotals = (switchCount: number): SingleModalTotals => ({
     count: 0,
@@ -208,15 +229,45 @@ export function buildSingleModalGaps(
   }
   intervals.sort((a, b) => a.startMs - b.startMs)
   const net = buildNetGaps(intervals, { thresholdSeconds: BACHE_MIN_SECONDS })
-  const switches: SingleModalSwitch[] = []
+  // Switches: con `preloadedSwitches` definido la fuente es el server (R4/D4,
+  // 0 recomputación); sin él se deriva del `externalWork` local como siempre.
+  const legacySwitches = preloadedSwitches === undefined
+  const preloadedByKey: Map<string, BacheSwitchWindow> | null = legacySwitches
+    ? null
+    : new Map(
+        preloadedSwitches.map((item): [string, BacheSwitchWindow] => [
+          `${item.date}|${item.from}|${item.to}`,
+          item,
+        ]),
+      )
+  const switches: SingleModalSwitch[] = legacySwitches
+    ? []
+    : preloadedSwitches
+        .map((item) => ({
+          key: `${item.date}|${item.from}|${item.to}`,
+          date: item.date,
+          from: item.from,
+          to: item.to,
+          seconds: item.seconds,
+          coveredBy: [...item.coveredBy],
+        }))
+        // Orden cronológico ASC, igual que el resto del día (la lista del
+        // server llega DESC): misma lectura que la derivación legacy.
+        .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
   const seenSwitches = new Set<string>()
   const survivors: Array<{ gap: (typeof net.counted)[number]; from: string; to: string }> = []
   for (const gap of net.counted) {
     const from = toArgTime(new Date(gap.fromMs))
     const to = toArgTime(new Date(gap.toMs))
+    const key = `${artDate}|${from}|${to}`
+    if (preloadedByKey) {
+      // Cobertura del server: el hueco está en su lista de switches.
+      if (preloadedByKey.has(key)) continue
+      survivors.push({ gap, from, to })
+      continue
+    }
     const coveredBy = externalCoverNames(gap.fromMs, gap.toMs, externalWork)
     if (coveredBy.length > 0) {
-      const key = `${artDate}|${from}|${to}`
       if (!seenSwitches.has(key)) {
         seenSwitches.add(key)
         switches.push({ key, date: artDate, from, to, seconds: gap.seconds, coveredBy })
@@ -239,7 +290,19 @@ export function buildSingleModalGaps(
     const { gap, from, to } = survivor
     const auto = 0
     const netSeconds = Math.max(0, gap.seconds - auto)
-    const exact = byViewKey.get(justifiedGapViewKey(artDate, from, to)) ?? null
+    // Justificación de la ventana PADRE (paridad con `buildDayTimeline`, que
+    // matchea `parentKey` para gaps partidos por pausa): un tramo de un gap
+    // partido hereda la justificación de su ventana padre, no solo el match
+    // exacto por tramo. Sin esto, la fila mostraba pendiente un tramo que el
+    // header ya contaba justificado (divergencia modal ↔ header).
+    const parentFrom =
+      gap.gapGroupFromMs !== undefined ? toArgTime(new Date(gap.gapGroupFromMs)) : null
+    const parentTo = gap.gapGroupToMs !== undefined ? toArgTime(new Date(gap.gapGroupToMs)) : null
+    const exact =
+      byViewKey.get(justifiedGapViewKey(artDate, from, to)) ??
+      (parentFrom && parentTo
+        ? byViewKey.get(justifiedGapViewKey(artDate, parentFrom, parentTo)) ?? null
+        : null)
     // Suma con minutos ALMACENADOS (spec baches-partial-justify), no con el
     // neto de la ventana: un parcial 20/50 aporta 20, no 50.
     let justifiedSeconds = 0
@@ -451,6 +514,7 @@ export function MemberDayDialog({
   personId = null,
   readOnly = false,
   initiativeTitle,
+  toleranceSeconds = SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
 }: MemberDrilldownProps) {
   const router = useRouter()
   const [deliveries, setDeliveries] = useState<InitiativeDeliveryRow[] | null>(null)
@@ -467,6 +531,13 @@ export function MemberDayDialog({
   // (supabase:<schema>|personId|fecha|HH:MM). Sheets usa su propio diálogo
   // por member (task-sheet-detail, intacto).
   const [justifyWindows, setJustifyWindows] = useState<JustifiedBacheWindow[] | null>(null)
+  // Switches y exceso del día: los devuelve la MISMA llamada de
+  // `getBacheWindowsAction` que ya trae los justificados — el diálogo los
+  // consume tal cual (R4/D4), sin recomputar ni consultar de nuevo (R8). `null`
+  // en switches = todavía sin cargar → buildSingleModalGaps cae a la
+  // derivación legacy por externalWork.
+  const [switchWindows, setSwitchWindows] = useState<BacheSwitchWindow[] | null>(null)
+  const [excessBuckets, setExcessBuckets] = useState<BacheExcessWindow[]>([])
   const [derivedTitle, setDerivedTitle] = useState<string>(initiativeTitle ?? schemaId.slice(0, 8))
   // Form inline por fila (modal único, sin encadenado): una sola fila abierta
   // por vez, mismo payload/reglas que el día completo del PM.
@@ -488,9 +559,21 @@ export function MemberDayDialog({
   const refreshJustified = useCallback(() => {
     if (!open || !cleanPersonId) return Promise.resolve()
     return getBacheWindowsAction(justifyTaskId, "", artDate, artDate, cleanPersonId).then((result) => {
-      if (result.ok) setJustifyWindows(result.data.windows)
+      if (result.ok) {
+        setJustifyWindows(result.data.windows)
+        setSwitchWindows(result.data.switches)
+        setExcessBuckets(result.data.excess)
+      }
     })
   }, [open, cleanPersonId, justifyTaskId, artDate])
+
+  // Igual que el justificar de baches inline: refresca los datos del diálogo
+  // (MISMO fetch, 0 queries nuevas) y luego la página para que los KPIs/tabla
+  // reflejen el exceso justificado/anulado.
+  const refreshAfterExcess = useCallback(async () => {
+    await refreshJustified()
+    router.refresh()
+  }, [refreshJustified, router])
 
   useEffect(() => {
     if (!open || loadedKey === requestKey) return
@@ -542,7 +625,11 @@ export function MemberDayDialog({
     getBacheWindowsAction(justifyTaskId, "", artDate, artDate, cleanPersonId).then(
       (result) => {
         if (cancelled) return
-        if (result.ok) setJustifyWindows(result.data.windows)
+        if (result.ok) {
+          setJustifyWindows(result.data.windows)
+          setSwitchWindows(result.data.switches)
+          setExcessBuckets(result.data.excess)
+        }
       },
       () => {},
     )
@@ -561,6 +648,8 @@ export function MemberDayDialog({
       setError(null)
       setLoadedKey(null)
       setJustifyWindows(null)
+      setSwitchWindows(null)
+      setExcessBuckets([])
       setFormKey(null)
       setFormError(null)
       setSelMinutes(null)
@@ -573,11 +662,50 @@ export function MemberDayDialog({
 
   const loading = loadedKey !== requestKey
 
-  // Modal único día completo (sin segundo fetch): filas + justificados de la
-  // carga inicial → buildSingleModalGaps (buildNetGaps counted + flex +
-  // justificados). El click aporta miembro+fecha+iniciativa para el título;
-  // la lista es TODA la de esa iniciativa+día.
-  const singleModal = buildSingleModalGaps(deliveries ?? [], artDate, externalWorkList, justifyWindows ?? [])
+  // Modal único día completo (sin segundo fetch): filas + justificados +
+  // switches + exceso de la carga inicial → buildSingleModalGaps (buildNetGaps
+  // counted + flex + justificados) y ExcessJustifyList DENTRO del timeline del
+  // usuario (con cortitos de la timeline cargada). El click aporta
+  // miembro+fecha+iniciativa para el título; la lista es TODA la de esa
+  // iniciativa+día. `switchWindows ?? undefined`: si todavía no llegó el fetch,
+  // se mantiene la derivación legacy (mismo render que antes).
+  const singleModal = buildSingleModalGaps(
+    deliveries ?? [],
+    artDate,
+    externalWorkList,
+    justifyWindows ?? [],
+    switchWindows ?? undefined,
+  )
+
+  // Cortitos por bucket para auditar DENTRO del timeline del usuario (0
+  // queries: la timeline YA cargada del diálogo, misma clasificación que el
+  // donut y que `excessAuditGroups` — no recalcular con otra lógica — más la
+  // sección fuera de período para que el header cierre gap por gap).
+  const excessAuditByBucket = useMemo(
+    () =>
+      timeline
+        ? groupTimelineGapsByExcessBucket(timeline.gaps, artDate, toleranceSeconds)
+        : new Map(),
+    [timeline, artDate, toleranceSeconds],
+  )
+
+  // Exceso justificado por período (anclaje 083) del día: mismo valor que el
+  // header resta vía `justifiedExcessSeconds`. Fuente: `excessBuckets` ya
+  // fetcheados (0 queries nuevas).
+  const justifiedExcessSeconds = excessBuckets.reduce(
+    (sum, bucket) => sum + Math.max(0, bucket.justifiedMinutes) * 60,
+    0,
+  )
+  // Footer de cierre del modal (fix R5): los TRES términos PENDIENTES que el
+  // header muestra, computados con la MISMA fuente y matemática que el header
+  // (`timelinePauseReconcile`), así `total == header.libres` por construcción.
+  const modalReconcile = timeline
+    ? timelinePauseReconcile(
+        timeline,
+        toleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+        justifiedExcessSeconds,
+      )
+    : null
 
   async function handleVoid(justificationId: string) {
     setVoidPending(justificationId)
@@ -643,31 +771,74 @@ export function MemberDayDialog({
           <p className="py-6 text-center text-sm text-muted-foreground">Cargando tareas…</p>
         ) : (
           <div className="space-y-4">
-            {timeline ? <MemberTimeline timeline={timeline} artDate={artDate} /> : null}
+            {timeline ? (
+              <MemberTimeline
+                timeline={timeline}
+                artDate={artDate}
+                toleranceSeconds={toleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS}
+                justifiedExcessSeconds={justifiedExcessSeconds}
+              />
+            ) : null}
             {deliveries === null || deliveries.length === 0 ? (
               <p className="py-3 text-center text-sm text-muted-foreground">
                 Sin tareas este día.
               </p>
-            ) : singleModal.gaps.length === 0 && singleModal.switches.length === 0 ? (
+            ) : singleModal.gaps.length === 0 &&
+              singleModal.switches.length === 0 &&
+              excessBuckets.length === 0 ? (
               <p className="py-3 text-center text-sm text-muted-foreground">
                 Sin baches ≥10′ este día.
               </p>
             ) : (
               <div>
-                <p
-                  title="Tarea neta ≥10 min o espera neta ≥10 min · almuerzo 12:55–14:05 excluido"
-                  className="mb-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase"
-                >
-                  Baches del día
-                  {" · "}
-                  {singleModal.totals.count} gap{singleModal.totals.count === 1 ? "" : "s"} ·{" "}
-                  {formatBacheMinutes(singleModal.totals.totalNetSeconds)} total neto ·{" "}
-                  {formatBacheMinutes(singleModal.totals.pendingNetSeconds)} pendientes ·{" "}
-                  {formatBacheMinutes(singleModal.totals.justifiedNetSeconds)} justificados
-                  {singleModal.totals.breakSeconds > 0
-                    ? ` · ${formatBacheMinutes(singleModal.totals.breakSeconds)} break`
-                    : null}
-                </p>
+                {/* Exceso DENTRO del timeline del usuario (por período, con
+                    cortitos auditables): bloque interactivo COMPARTIDO con el
+                    diálogo del PM — una sola implementación de render Y del
+                    flujo. El supervisor justifica (motivo+link+ slider) y anula
+                    acá mismo reusando `anchorKind='excess'` (083 + clamp O2);
+                    el PM queda read-only (gate server-side). Los datos son los
+                    YA fetcheados por getBacheWindowsAction
+                    (`result.data.excess`), sin query nueva (R8); onChanged
+                    refresca ese MISMO fetch. Los cortitos salen de la timeline
+                    YA cargada (`groupTimelineGapsByExcessBucket`, misma
+                    clasificación que el donut — 0 matemática nueva). Va ANTES
+                    de la lista ≥10′: el control del exceso vive junto a su
+                    timeline, no al pie. */}
+                <ExcessJustifyList
+                  excess={excessBuckets}
+                  anchor={{ taskId: justifyTaskId, memberId: "", personId: cleanPersonId }}
+                  onChanged={refreshAfterExcess}
+                  readOnly={readOnly}
+                  showDate={false}
+                  auditByBucket={excessAuditByBucket}
+                  reconcile={
+                    modalReconcile
+                      ? {
+                          pendingBacheSeconds: modalReconcile.pendingBacheSeconds,
+                          pendingExcessSeconds: modalReconcile.pendingExcessSeconds,
+                          justifiedBacheSeconds: modalReconcile.justifiedBacheSeconds,
+                          justifiedExcessSeconds: modalReconcile.justifiedExcessSeconds,
+                          offPeriodSeconds: modalReconcile.offPeriodSeconds,
+                        }
+                      : undefined
+                  }
+                />
+                {singleModal.gaps.length > 0 ? (
+                  <p
+                    title="Tarea neta ≥10 min o espera neta ≥10 min · almuerzo 12:55–14:05 excluido"
+                    className="mb-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase"
+                  >
+                    Baches del día
+                    {" · "}
+                    {singleModal.totals.count} gap{singleModal.totals.count === 1 ? "" : "s"} ·{" "}
+                    {formatBacheMinutes(singleModal.totals.totalNetSeconds)} total neto ·{" "}
+                    {formatBacheMinutes(singleModal.totals.pendingNetSeconds)} pendientes ·{" "}
+                    {formatBacheMinutes(singleModal.totals.justifiedNetSeconds)} justificados
+                    {singleModal.totals.breakSeconds > 0
+                      ? ` · ${formatBacheMinutes(singleModal.totals.breakSeconds)} break`
+                      : null}
+                  </p>
+                ) : null}
                 <ul className="divide-y divide-foreground/5">
                   {singleModal.gaps.map((gap) => {
                     const origin = bacheOriginOfKind(gap.kind)

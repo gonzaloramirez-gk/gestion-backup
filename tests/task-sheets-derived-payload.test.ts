@@ -25,6 +25,9 @@ import {
   insertSheetRows,
   listStatsByDates,
   replaceTaskSheetMembers,
+  getTaskSheetDerived,
+  touchTaskSheetDerivedComputedAt,
+  upsertTaskSheetDerived,
   upsertDayStatsBatch,
 } from "@/lib/db/repos/task-sheets"
 import {
@@ -136,6 +139,20 @@ async function storedPayload(taskId: string): Promise<{ payload: SheetDerivedPay
 }
 
 describe("payload derivado — ciclo de vida (render, writer, fallback, frescura)", () => {
+  it("restampa un no-op solo si la versión de contenido sigue igual", async () => {
+    await seedUser("user-sup", "sup", "supervisor", "M6")
+    const task = await insertTask("user-sup", { title: "T1" })
+    await upsertTaskSheetDerived(task.id, "{}", 120, "2026-09-01T00:00:00.000Z")
+    const sourceVersion = (await getTaskById(task.id))!.sheetContentVersion!
+
+    await touchTaskSheetDerivedComputedAt(task.id, sourceVersion, "2026-09-01T00:05:00.000Z")
+    assert.equal((await getTaskSheetDerived(task.id))?.computed_at, "2026-09-01T00:05:00.000Z")
+
+    await updateTaskById(task.id, { title: "T2" })
+    await touchTaskSheetDerivedComputedAt(task.id, sourceVersion, "2026-09-01T00:10:00.000Z")
+    assert.equal((await getTaskSheetDerived(task.id))?.computed_at, "2026-09-01T00:05:00.000Z")
+  })
+
   it("el render puebla el payload; con las filas BORRADAS el derivado sale igual (no lee task_sheet_rows)", async () => {
     const { taskId } = await seedSheetTask()
 
@@ -156,6 +173,22 @@ describe("payload derivado — ciclo de vida (render, writer, fallback, frescura
     const withoutRows = await getTaskSheetView(viewer, taskId, undefined, { unscoped: true })
     assert.notDeepEqual(snapshot(withoutRows), snapshot(first))
     assert.equal(withoutRows.gapDetails.size, 0)
+  })
+
+  it("tolerancia cambiada invalida el payload derivado y lo re-estampa (R1.4)", async () => {
+    const { taskId } = await seedSheetTask()
+    invalidateTaskSheetDerivedCache(taskId)
+    await getTaskSheetView(viewer, taskId, undefined, { unscoped: true })
+    assert.equal((await storedPayload(taskId)).payload?.maxGapToleranceSeconds, 120)
+
+    // Cambiar SOLO la tolerancia (el umbral de bache no se toca) debe invalidar:
+    // si el payload se sirviera viejo, seguiría sellado con 120.
+    await updateTaskById(taskId, { maxGapToleranceSeconds: 300 })
+    invalidateTaskSheetDerivedCache(taskId)
+    await getTaskSheetView(viewer, taskId, undefined, { unscoped: true })
+    assert.equal((await storedPayload(taskId)).payload?.maxGapToleranceSeconds, 300)
+    // El umbral de bache del sello sigue siendo el mismo (no se tocó).
+    assert.equal((await storedPayload(taskId)).payload?.gapThresholdSeconds, 120)
   })
 
   it("el writer mergea SOLO las fechas afectadas y mantiene la paridad con el recálculo completo", async () => {
@@ -235,13 +268,16 @@ describe("payload derivado — ciclo de vida (render, writer, fallback, frescura
     invalidateTaskSheetDerivedCache(taskId)
     const expected = snapshot(await getTaskSheetView(viewer, taskId, undefined, { unscoped: true }))
 
-    // 1) Umbral distinto ⇒ recalcula (gapDetails depende del umbral).
+    // 1) Umbral distinto ⇒ el derivado se recalcula y re-estampa. Desde
+    //    rework-baches R1.3 el piso del derivado es `BACHE_MIN_SECONDS` (el
+    //    legacy ya no eleva el piso), así que los detalles SERVIDOS quedan
+    //    iguales; lo que cambia es el sello persistido del payload.
     await updateTaskById(taskId, { gapThresholdSeconds: 3600 })
     invalidateTaskSheetDerivedCache(taskId)
     const withOtherThreshold = await getTaskSheetView(viewer, taskId, undefined, { unscoped: true })
-    assert.notDeepEqual(snapshot(withOtherThreshold), expected)
+    assert.deepEqual(snapshot(withOtherThreshold), expected, "el piso único no depende del umbral legacy (R1.3)")
     const storedAfterThreshold = await storedPayload(taskId)
-    assert.equal(storedAfterThreshold.payload?.gapThresholdSeconds, 3600)
+    assert.equal(storedAfterThreshold.payload?.gapThresholdSeconds, 3600, "el payload se re-estampó con el umbral nuevo")
     await updateTaskById(taskId, { gapThresholdSeconds: 120 })
 
     // 2) Roster de la planilla cambiado (miembro deslinkeado) ⇒ recalcula en vez
@@ -270,7 +306,7 @@ describe("mergeSheetDerivedPayload — unidades puras", () => {
     const fragments = buildSheetDerivedFragments([], [
       { taskId: "t", memberId: "m1", date: "2026-08-10", result: "done", count: 9 },
       { taskId: "t", memberId: "m1", date: "2026-08-10", result: "not_found", count: 3 },
-    ], 120)
+    ])
     const merged = mergeSheetDerivedPayload(base, fragments, new Set(["2026-08-10"]), 120, ["m1"])
     assert.deepEqual(
       merged.stats.map((stat) => `${stat.date}|${stat.result}|${stat.count}`),

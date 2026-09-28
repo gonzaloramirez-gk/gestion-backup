@@ -19,6 +19,7 @@ import { toast } from "sonner"
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { TaskGoalForm } from "@/components/feature/task-goal-form"
 import { PersonAvatar } from "@/components/feature/person-avatar"
+import { useLiveTaskSyncStatus } from "@/components/feature/live-sync-status"
 import { TaskGoalList } from "@/components/feature/task-goal-list"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -409,6 +410,7 @@ function buildTimeline(
 }
 
 export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, intensity, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false, fecha, desde, hasta, celula, hideOwnFilters = false, subtitle, viewerCelula = null, pauseTotals, justifiedExcessByMemberDate }: TaskSheetDetailProps) {
+  const liveLastSyncedAt = useLiveTaskSyncStatus(task.id, task.lastSyncedAt)
   const embedded = hideOwnFilters === true
   // Shipping: modo unificado — sin UI de célula ni secciones basadas en
   // resultados (tasas, desgloses, gráficos por resultado). Tiempos, baches y
@@ -988,8 +990,8 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                 {task.description ? <span className="block">{task.description}</span> : null}
                 <span className="mt-1 inline-flex items-center gap-1.5">
                   <RefreshCwIcon className="size-3.5" aria-hidden />
-                  {task.lastSyncedAt
-                    ? `Última sincronización ${new Date(task.lastSyncedAt).toLocaleString("es-AR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" })}`
+                  {liveLastSyncedAt
+                    ? `Última sincronización ${new Date(liveLastSyncedAt).toLocaleString("es-AR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" })}`
                     : "Sin sincronizar"}
                   {" · "}
                   <a

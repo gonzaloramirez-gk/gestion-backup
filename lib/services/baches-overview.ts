@@ -1196,16 +1196,40 @@ export function selectPmBachesGroups(
 // Entradas con BD (recompute en vivo desde task_sheet_rows)
 // ---------------------------------------------------------------------------
 
-async function loadBachesOverview(
+/**
+ * Carga + agrega el overview canónico de baches para un scope de células.
+ * Exportado para que las superficies que necesitan el resultado crudo (el
+ * dashboard PM) reusen EXACTAMENTE el mismo motor que `/pm/seguimiento/baches`
+ * y `/members/baches`: una sola carga, cero segundo motor.
+ */
+export async function loadBachesOverview(
   desde: string,
   hasta: string,
   scopeCelulas: string[] | null,
+  opts?: {
+    /**
+     * Entregas del rango [desde, hasta] YA cargadas por el caller (el dashboard
+     * PM las trae para sus propios KPIs). Evita el `listDeliveriesByRange`
+     * duplicado; mismo repo/args → MISMO resultado que resolverlas acá.
+     * La caché ignora este preload: el resultado no depende de él.
+     */
+    preloadedDeliveries?: InitiativeDeliveryRow[]
+  },
+): Promise<BacheCelulaGroup[]> {
+  return loadBachesOverviewUncached(desde, hasta, scopeCelulas, opts?.preloadedDeliveries)
+}
+
+async function loadBachesOverviewUncached(
+  desde: string,
+  hasta: string,
+  scopeCelulas: string[] | null,
+  preloadedDeliveries?: InitiativeDeliveryRow[],
 ): Promise<BacheCelulaGroup[]> {
   // listTasks (repo, sin cache de React): cada request ve el roster real.
   const [tasks, members, deliveries, justifications, excessJustifications, supabaseTolerances] = await Promise.all([
     listTasks(),
     listMembersGlobalWithPerson(),
-    listDeliveriesByRange(desde, hasta),
+    preloadedDeliveries ?? listDeliveriesByRange(desde, hasta),
     // Activas de VENTANA del rango (sheets + Supabase) — UNA query; la
     // agregación matchea en memoria por clave de anclaje.
     getActiveForRange(desde, hasta),

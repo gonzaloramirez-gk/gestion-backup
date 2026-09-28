@@ -262,7 +262,13 @@ describe("gap-justifications join coverage", () => {
     await seedMember("member-juan", "user-sup", "juan.perez", "Juan Perez")
     await seedTask("task-a", "Tarea A", "user-sup")
     await seedDailyStat("task-a", "member-juan", "2026-09-08", 2400)
-    const created = await createJustification({ ...JUST, authorUserId: AUTHOR })
+    // Filas reales del hueco 09:50→10:30 (40 min): la capa canónica recalcula
+    // en vivo desde `task_sheet_rows`, y la justificación ancla por ventana.
+    await insertSheetRows("task-a", [
+      { memberId: "member-juan", date: "2026-09-08", result: "done", timestampStart: "2026-09-08 09:45:00", timestampEnd: "2026-09-08 09:50:00", elapsedSeconds: 300, sortOrder: 1 },
+      { memberId: "member-juan", date: "2026-09-08", result: "done", timestampStart: "2026-09-08 10:30:00", timestampEnd: "2026-09-08 10:35:00", elapsedSeconds: 300, sortOrder: 2 },
+    ])
+    const created = await createJustification({ ...JUST, windowFrom: "09:50", windowTo: "10:30", authorUserId: AUTHOR })
 
     const justified = await getPmDashboard({ desde: "2026-09-08", hasta: "2026-09-08", celula: null })
     const row = justified.topBaches.find((b) => b.taskId === "task-a")

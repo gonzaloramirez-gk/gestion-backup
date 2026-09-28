@@ -96,10 +96,11 @@ function modalRows() {
 describe("cross-surface invariant: header ≡ modal rows for the same day", () => {
   it("the paused justified window does NOT over-discount the bache term", () => {
     const { r } = header()
-    // Justified contribution is ONLY the bache piece (15' = 900), never the
-    // gated 5' excess piece (300) nor the parent's 20' net.
-    assert.equal(r.justifiedBacheSeconds, 900, "only the bache-classified piece counts")
-    assert.equal(r.counted.bacheSeconds, 900 + 900 + 660, "15' piece + 15' + 11' pending")
+    // Unidad PADRE (2026-09-25): el padre es bache, así que sus dos tramos
+    // (5' + 15' = 20') aportan sus segundos al término bache y sus minutos
+    // justificados; nunca se descuenta más que el neto del padre.
+    assert.equal(r.justifiedBacheSeconds, 1200, "los dos tramos del padre (5' + 15')")
+    assert.equal(r.counted.bacheSeconds, 1200 + 900 + 660, "ventana padre 20' + 15' + 11' pendientes")
     assert.equal(r.pendingBacheSeconds, 1560, "pending bache = 26' (what the rows list)")
   })
 
@@ -166,27 +167,28 @@ describe("cross-surface invariant: header ≡ modal rows for the same day", () =
   })
 })
 
-describe("canonical engine: justified split never reaches non-bache gaps", () => {
-  it("a justified excess/micro/parent-gated gap does not discount the bache term", () => {
+describe("canonical engine: justified split only reaches gaps inside a bache parent", () => {
+  it("a justified sub-10 tramo of a bache parent counts; a standalone micro does not", () => {
     const split = summarizePauseSplit(
       [
         { seconds: 1140, justified: true }, // 19' bache justified
         { seconds: 900 }, // 15' pending bache
         { seconds: 660 }, // 11' pending bache
-        { seconds: 360, justified: true, parentNetSeconds: 1500 }, // 6' excess piece (gated)
-        { seconds: 300, justified: true }, // 5' excess justified
+        { seconds: 360, justified: true, parentNetSeconds: 1500 }, // 6' tramo sub-10 del padre bache
+        { seconds: 300, justified: true }, // 5' micro sin padre (excluido)
       ],
       TOL,
     )
-    assert.equal(split.justifiedBacheSeconds, 1140, "only the bache gap's justified seconds")
+    assert.equal(split.justifiedBacheSeconds, 1500, "19' del bache + 6' del padre bache")
     assert.equal(split.pendingBacheSeconds, 1560, "26' pending, not 20'")
-    // Snapshot the legacy bug for documentation: summing every justified gap
-    // would have yielded 1800 and pending 900.
+    // El bug legacy era contar justificados de gaps cuyo PADRE no es bache:
+    // sumar los tres daba 1800 y pending 900. El micro de 5' sin padre queda
+    // excluido (1800 − 300 = 1500).
     assert.equal(1140 + 360 + 300, 1800)
     assert.notEqual(split.pendingBacheSeconds, 900)
   })
 
-  it("countCountedPauses still classifies the parent-gated piece as excess-free", () => {
+  it("countCountedPauses suma el tramo gated al bache del padre (no lo descarta)", () => {
     const counted = countCountedPauses(
       [
         { seconds: 1140 },
@@ -196,9 +198,9 @@ describe("canonical engine: justified split never reaches non-bache gaps", () =>
       TOL,
     )
     assert.equal(counted.bacheCount, 1)
-    assert.equal(counted.bacheSeconds, 1140)
-    assert.equal(counted.excessCount, 1, "the parent-gated 6' does not add excess")
-    assert.equal(counted.excessNetSeconds, 180, "only the 5' piece (−120 tol.)")
+    assert.equal(counted.bacheSeconds, 1500)
+    assert.equal(counted.excessCount, 1, "el tramo gated de 6' no aporta exceso")
+    assert.equal(counted.excessNetSeconds, 180, "solo el tramo de 5' (−120 tol.)")
   })
 })
 

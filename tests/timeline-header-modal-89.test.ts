@@ -32,7 +32,7 @@ import { countCountedPauses } from "@/lib/domain/baches"
 import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import { buildDayTimeline, msToArtDaySeconds } from "@/lib/domain/seguimiento"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
-import { MemberTimeline } from "@/components/feature/seguimiento/member-timeline"
+import { MemberTimeline, timelinePauseReconcile } from "@/components/feature/seguimiento/member-timeline"
 import { buildSingleModalGaps } from "@/components/feature/seguimiento/member-dialog"
 import {
   excessBucketFormKey,
@@ -256,7 +256,7 @@ describe("puerta R4 del exceso: piezas sub-10 de un padre bache no son exceso", 
     return [task(12, 50, 0, 60), task(14, 11, 0, 60)]
   }
 
-  it("el header no cuenta exceso de un padre con neto >= 10 min", () => {
+  it("el header no cuenta exceso de un padre con neto >= 10 min: sus tramos suman al bache", () => {
     const timeline = buildDayTimeline(splitBacheRows(), { date: DAY })
     assert.equal(timeline.gaps.length, 2)
     for (const gap of timeline.gaps) {
@@ -271,10 +271,24 @@ describe("puerta R4 del exceso: piezas sub-10 de un padre bache no son exceso", 
       })),
       TOL,
     )
-    assert.equal(counted.bacheSeconds, 0)
+    // Sin `parentKey` cada tramo es su propio run: el gate R4.3 por
+    // `parentNetSeconds` los atribuye al bache del padre (no al exceso) y no
+    // incrementa `bacheCount` (ningún tramo llega solo a 10 min).
+    assert.equal(counted.bacheSeconds, 600, "los dos tramos de 5' son parte del bache padre")
     assert.equal(counted.excessNetSeconds, 0, "padre bache ⇒ 0 exceso (gate canónico R4.3)")
     assert.equal(counted.offPeriodSeconds, 0)
     assert.equal(counted.count, 0)
+    // Con `parentKey` (timeline real, tramos consecutivos del mismo hueco) el
+    // padre se agrupa y cuenta UN bache aunque ningún tramo llegue a 10 min.
+    const grouped = countCountedPauses(
+      [
+        { seconds: 300, parentNetSeconds: 600, parentKey: "a|b" },
+        { seconds: 300, parentNetSeconds: 600, parentKey: "a|b" },
+      ],
+      TOL,
+    )
+    assert.equal(grouped.bacheCount, 1)
+    assert.equal(grouped.bacheSeconds, 600)
   })
 
   it("el justificado por ventana padre alcanza a todos sus tramos", () => {
@@ -287,6 +301,32 @@ describe("puerta R4 del exceso: piezas sub-10 de un padre bache no son exceso", 
     assert.ok(timeline.gaps.every((g) => g.justified === true), "ambos tramos azules")
     const justified = timeline.gaps.reduce((s, g) => s + (g.justified === true ? g.seconds : 0), 0)
     assert.equal(justified, 600, "el split pendiente/justificado suma el neto del padre")
+  })
+
+  it("un hueco padre 11' con TODOS los tramos sub-10 cuenta un bache (plumbing parentKey)", () => {
+    // Hueco 15:52→16:18 (26' wall) partido por el break 16:00–16:15 en
+    // 15:52→16:00 (8' = 480 s) + 16:15→16:18 (3' = 180 s): neto del padre
+    // 660 s (11'). Ningún tramo llega solo a 10 min, así que sin los bordes del
+    // padre (`gapGroup*` → `parentKey`) el hueco no contaría como bache.
+    taskSeq = 2000
+    const timeline = buildDayTimeline([task(15, 52, 0, 60), task(16, 19, 0, 60)], { date: DAY })
+    assert.equal(timeline.gaps.length, 2)
+    const [a, b] = timeline.gaps
+    assert.ok(a && b, "los dos tramos del hueco")
+    assert.equal(a.seconds, 480, "8' antes del break")
+    assert.equal(b.seconds, 180, "3' después del break")
+    assert.equal(a.parentNetSeconds, 660)
+    assert.equal(b.parentNetSeconds, 660)
+    assert.ok(
+      a.gapGroupFromMs !== undefined && a.gapGroupToMs !== undefined,
+      "el tramo lleva los bordes del hueco padre",
+    )
+    assert.equal(a.gapGroupFromMs, b.gapGroupFromMs, "mismo hueco padre (borde inicial)")
+    assert.equal(a.gapGroupToMs, b.gapGroupToMs, "mismo hueco padre (borde final)")
+    const r = timelinePauseReconcile(timeline, TOL)
+    assert.equal(r.counted.bacheCount, 1, "el hueco padre cuenta UN bache")
+    assert.equal(r.counted.bacheSeconds, 660, "el neto completo del padre")
+    assert.equal(r.counted.excessNetSeconds, 0, "el bache padre no aporta exceso")
   })
 
   it("el audit por bucket tampoco lista piezas de un padre bache", () => {

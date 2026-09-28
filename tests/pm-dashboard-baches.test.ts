@@ -27,7 +27,7 @@ const MEMBER = "member-1"
 const THRESHOLD = 10 * 60
 
 describe("getBacheWindowsCore — recompute con merge del lote (spec 2026-09)", () => {
-  it("lote 1688 (mismo Timestamp_Init, fins 10:20/10:23) → UNA ventana 10:01→10:23", async () => {
+  it("lote 1688 (mismo Timestamp_Init, fins 10:20/10:23) → SIN ventana: el span de la fila es trabajo", async () => {
     await db.execute({
       sql: "INSERT INTO users (id, username, password_hash, role, celula, created_at) VALUES (?, ?, ?, 'supervisor', NULL, ?)",
       args: ["user-m6", "m6", "hash", new Date().toISOString()],
@@ -44,13 +44,15 @@ describe("getBacheWindowsCore — recompute con merge del lote (spec 2026-09)", 
 
     assert.equal(result.ok, true)
     if (!result.ok) return
-    // El dialog ya NO lee gap_windows_json viejo: recalcula desde las filas
-    // con el merge de solapados → una sola ventana, no dos.
-    assert.equal(result.data.windows.length, 1)
-    assert.deepEqual(
-      { from: result.data.windows[0].from, to: result.data.windows[0].to, minutes: result.data.windows[0].minutes },
-      { from: "10:01", to: "10:23", minutes: 22 },
-    )
+    // Decisión 2026-09-25: el span de UNA fila de planilla es TRABAJO. Este
+    // lote creaba una ventana "intra-tarea" 10:01→10:23 (22', el merge de los
+    // spans solapados) que el timeline/KPIs descartaban. Ahora el único hueco
+    // evaluado es el lote finish→finish 10:20→10:23 = 3' — sub-umbral → 0
+    // ventanas. El lote CON finishes ≥15 min sigue contando (ver
+    // tests/sheet-row-span-is-work.test.ts).
+    assert.equal(result.data.windows.length, 0)
+    assert.equal(result.data.totalMinutes, 0)
+    assert.deepEqual(result.data.orphanJustifications, [])
   })
 
   it("memberId vacío (supabase) → Parámetros inválidos (el dialog no lo abre)", async () => {

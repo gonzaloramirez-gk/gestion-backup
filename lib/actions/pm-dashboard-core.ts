@@ -134,6 +134,30 @@ export type BacheSwitchWindow = {
   coveredBy: string[]
 }
 
+/**
+ * Justificación activa HUÉRFANA: la fila de planilla es trabajo, así que su
+ * ventana ya no es un bache. La justificación guardada (creada cuando el
+ * modal listaba la ventana intra-tarea) no aplica a ninguna ventana vigente:
+ * viaja aparte, NO suma a ningún total y solo puede anularse. Mismo gate de
+ * autoría que las ventanas (`canVoid` = supervisor autor).
+ */
+export type OrphanBacheJustification = {
+  id: string
+  /** Jornada de la justificación (YYYY-MM-DD). */
+  date: string
+  /** Extremo desde de la ventana huérfana (HH:MM). */
+  from: string
+  /** Extremo hasta de la ventana huérfana (HH:MM). */
+  to: string
+  /** Minutos registrados de la fila. */
+  minutes: number
+  motive: string
+  link: string | null
+  authorName: string | null
+  createdAt: string
+  canVoid: boolean
+}
+
 export type BacheWindowsResult =
   | {
       ok: true
@@ -141,6 +165,13 @@ export type BacheWindowsResult =
         windows: JustifiedBacheWindow[]
         /** Huecos cubiertos por otra iniciativa (no son baches, no totalizan). */
         switches: BacheSwitchWindow[]
+        /**
+         * Justificaciones activas cuyo anclaje no matchea ninguna ventana
+         * vigente (hoy: las creadas sobre el bache intra-tarea de una fila,
+         * que dejó de ser bache). Se listan aparte, NO suman a `totalMinutes`
+         * y son anulables por su autor.
+         */
+        orphanJustifications: OrphanBacheJustification[]
         /**
          * Exceso acumulado por período (rework-baches T4.3/T5.2, R2/R6.1/R7):
          * piezas sub-10-min por encima del máximo tolerable de la tarea,
@@ -299,6 +330,8 @@ async function getSupabaseBacheWindows(
         switches: [],
         // Fase 5/6 completa el exceso de plataforma (R9.1: paridad de fuentes).
         excess: [],
+        // Sin ventanas ni justificaciones huérfanas en plataforma por diseño.
+        orphanJustifications: [],
         totalMinutes: 0,
         thresholdMinutes: bacheMinutes(BACHE_MIN_SECONDS),
       },
@@ -639,6 +672,9 @@ async function getSupabaseBacheWindows(
       windows,
       switches,
       excess,
+      // El path Supabase no produce huérfanas: su anclaje es por persona y las
+      // ventanas self/gap siguen vigentes. Shape estable para el diálogo.
+      orphanJustifications: [],
       totalMinutes: bacheMinutes(totalSeconds),
       thresholdMinutes: bacheMinutes(BACHE_MIN_SECONDS),
     },
@@ -841,83 +877,131 @@ export async function getBacheWindowsCore(
   // Justificaciones activas del (task, member) en el rango — UNA query, match
   // en memoria por la tupla (fecha, desde, hasta). Las ancladas se pintan
   // azul; las anuladas viajan en `voidedJustifications` (UNA query extra,
-  // mismo alcance, sin N+1) para el trazo informativo del diálogo.
-  if (windows.length > 0) {
-    const [active, voided] = await Promise.all([
-      listActiveForTaskMember(taskId, memberId, desde, hasta),
-      listVoidedForTaskMember(taskId, memberId, desde, hasta),
-    ])
-    // Apilado de parciales (spec baches-partial-justify 2026-09-21): la
-    // MISMA clave puede traer varias filas activas — se agrupan, no se
-    // pisa con la última.
-    const byKey = new Map<string, typeof active>()
+  // mismo alcance, sin N+1) para el trazo informativo del diálogo. Se leen
+  // SIEMPRE que el anclaje sea válido (aunque no haya ventanas): un día puede
+  // tener justificaciones huérfanas (la ventana dejó de ser bache) y el
+  // diálogo tiene que poder mostrarlas y anularlas. Igual son 2 queries
+  // acotadas por rango.
+  const [active, voided] = await Promise.all([
+    listActiveForTaskMember(taskId, memberId, desde, hasta),
+    listVoidedForTaskMember(taskId, memberId, desde, hasta),
+  ])
+  // Apilado de parciales (spec baches-partial-justify 2026-09-21): la
+  // MISMA clave puede traer varias filas activas — se agrupan, no se
+  // pisa con la última.
+  const byKey = new Map<string, typeof active>()
+  for (const j of active) {
+    const key = gapJustificationKey(j.taskId, j.memberId, j.gapDate, j.windowFrom, j.windowTo, j.personId)
+    const list = byKey.get(key)
+    if (list) list.push(j)
+    else byKey.set(key, [j])
+  }
+  const voidedByKey = new Map<string, VoidedBacheJustification[]>()
+  for (const j of voided) {
+    const key = gapJustificationKey(
+      j.taskId,
+      j.memberId,
+      j.gapDate,
+      normalizeGapHM(j.windowFrom),
+      normalizeGapHM(j.windowTo),
+      j.personId,
+    )
+    const list = voidedByKey.get(key)
+    const entry: VoidedBacheJustification = {
+      id: j.id,
+      motive: j.motive,
+      link: j.link,
+      authorName: j.authorName,
+      createdAt: j.createdAt,
+      voidedAt: j.voidedAt,
+    }
+    if (list) list.push(entry)
+    else voidedByKey.set(key, [entry])
+  }
+  // Claves de las ventanas vigentes: lo que NO matchea acá es huérfano.
+  const windowKeys = new Set<string>()
+  for (const window of windows) {
+    const key = gapJustificationKey(
+      taskId,
+      memberId,
+      window.date,
+      normalizeGapHM(window.from),
+      normalizeGapHM(window.to),
+    )
+    windowKeys.add(key)
+    const matches = byKey.get(gapJustificationKey(taskId, memberId, window.date, window.from, window.to)) ?? []
+    const ordered = [...matches].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    const stacked = ordered.reduce((sum, j) => sum + Number(j.minutes), 0)
+    // Primaria = la más nueva (el display/void existente que lee
+    // `justification` sigue funcionando sin cambios).
+    const primary = ordered.length > 0 ? ordered[ordered.length - 1] : null
+    const justified = Math.min(window.minutes, stacked)
+    window.justification = primary
+      ? {
+          id: primary.id,
+          motive: primary.motive,
+          link: primary.link,
+          authorUserId: primary.authorUserId,
+          authorName: primary.authorName,
+          createdAt: primary.createdAt,
+          minutes: Number(primary.minutes),
+        }
+      : null
+    window.justifications = ordered.map((j) => ({
+      id: j.id,
+      motive: j.motive,
+      link: j.link,
+      authorUserId: j.authorUserId,
+      authorName: j.authorName,
+      createdAt: j.createdAt,
+      minutes: Number(j.minutes),
+    }))
+    window.justifiedMinutes = justified
+    window.pendingMinutes = Math.max(0, window.minutes - justified)
+    window.voidedJustifications =
+      voidedByKey.get(
+        gapJustificationKey(taskId, memberId, window.date, normalizeGapHM(window.from), normalizeGapHM(window.to)),
+      ) ?? []
+    // Parcial sigue accionable mientras quede neto pendiente.
+    window.canJustify = ownsCell && window.pendingMinutes > 0
+    window.canVoid =
+      viewer?.role === "supervisor" && ordered.some((j) => j.authorUserId === viewer.userId)
+  }
+  // Justificaciones HUÉRFANAS (decisión 2026-09-25): estas ventanas ya no
+  // tienen bache (la fila de planilla es trabajo) — se listan aparte, NO
+  // suman a `totalMinutes` y son anulables por su autor. Solo el supervisor
+  // autor puede anular (`canVoid`), igual que en las ventanas vigentes.
+  const orphanJustifications: OrphanBacheJustification[] = []
+  if (active.length > 0) {
+    const orphanByKey = new Map<string, typeof active>()
     for (const j of active) {
       const key = gapJustificationKey(j.taskId, j.memberId, j.gapDate, j.windowFrom, j.windowTo, j.personId)
-      const list = byKey.get(key)
+      if (windowKeys.has(key)) continue
+      const list = orphanByKey.get(key)
       if (list) list.push(j)
-      else byKey.set(key, [j])
+      else orphanByKey.set(key, [j])
     }
-    const voidedByKey = new Map<string, VoidedBacheJustification[]>()
-    for (const j of voided) {
-      const key = gapJustificationKey(
-        j.taskId,
-        j.memberId,
-        j.gapDate,
-        normalizeGapHM(j.windowFrom),
-        normalizeGapHM(j.windowTo),
-        j.personId,
-      )
-      const list = voidedByKey.get(key)
-      const entry: VoidedBacheJustification = {
-        id: j.id,
-        motive: j.motive,
-        link: j.link,
-        authorName: j.authorName,
-        createdAt: j.createdAt,
-        voidedAt: j.voidedAt,
-      }
-      if (list) list.push(entry)
-      else voidedByKey.set(key, [entry])
-    }
-    for (const window of windows) {
-      const matches = byKey.get(gapJustificationKey(taskId, memberId, window.date, window.from, window.to)) ?? []
-      const ordered = [...matches].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    for (const [, rows] of orphanByKey) {
+      const ordered = [...rows].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      // Apilado: cada fila se anula individualmente; el modal muestra la
+      // más nueva con el total registrado del apilado (mismo criterio que la
+      // primaria de una ventana).
+      const primary = ordered[ordered.length - 1]!
       const stacked = ordered.reduce((sum, j) => sum + Number(j.minutes), 0)
-      // Primaria = la más nueva (el display/void existente que lee
-      // `justification` sigue funcionando sin cambios).
-      const primary = ordered.length > 0 ? ordered[ordered.length - 1] : null
-      const justified = Math.min(window.minutes, stacked)
-      window.justification = primary
-        ? {
-            id: primary.id,
-            motive: primary.motive,
-            link: primary.link,
-            authorUserId: primary.authorUserId,
-            authorName: primary.authorName,
-            createdAt: primary.createdAt,
-            minutes: Number(primary.minutes),
-          }
-        : null
-      window.justifications = ordered.map((j) => ({
-        id: j.id,
-        motive: j.motive,
-        link: j.link,
-        authorUserId: j.authorUserId,
-        authorName: j.authorName,
-        createdAt: j.createdAt,
-        minutes: Number(j.minutes),
-      }))
-      window.justifiedMinutes = justified
-      window.pendingMinutes = Math.max(0, window.minutes - justified)
-      window.voidedJustifications =
-        voidedByKey.get(
-          gapJustificationKey(taskId, memberId, window.date, normalizeGapHM(window.from), normalizeGapHM(window.to)),
-        ) ?? []
-      // Parcial sigue accionable mientras quede neto pendiente.
-      window.canJustify = ownsCell && window.pendingMinutes > 0
-      window.canVoid =
-        viewer?.role === "supervisor" && ordered.some((j) => j.authorUserId === viewer.userId)
+      orphanJustifications.push({
+        id: primary.id,
+        date: primary.gapDate,
+        from: normalizeGapHM(primary.windowFrom),
+        to: normalizeGapHM(primary.windowTo),
+        minutes: stacked,
+        motive: primary.motive,
+        link: primary.link,
+        authorName: primary.authorName,
+        createdAt: primary.createdAt,
+        canVoid: viewer?.role === "supervisor" && primary.authorUserId === viewer.userId,
+      })
     }
+    orphanJustifications.sort((a, b) => b.date.localeCompare(a.date) || b.from.localeCompare(a.from))
   }
 
   // Exceso por período → shape del diálogo. Orden: fecha DESC (como las
@@ -943,6 +1027,7 @@ export async function getBacheWindowsCore(
       windows,
       switches,
       excess,
+      orphanJustifications,
       totalMinutes: bacheMinutes(totalSeconds),
       thresholdMinutes: bacheMinutes(BACHE_MIN_SECONDS),
     },

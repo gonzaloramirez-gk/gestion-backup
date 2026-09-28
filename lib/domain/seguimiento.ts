@@ -423,6 +423,16 @@ export type DayTimelineGap = {
    * único: el gate usa los propios `seconds`, idéntico a siempre).
    */
   parentNetSeconds?: number
+  /**
+   * Bordes del hueco PADRE (`NetGap.gapGroupFromMs/ToMs`): los tramos que
+   * salieron del MISMO hueco partido por pausas comparten estos bordes. Es la
+   * identidad estable que usa el motor de pausas (`parentKey`) para contar el
+   * hueco UNA vez y sumar el neto completo del padre al término bache.
+   * Ausente en los tramos que no nacen de un hueco (self colapsado).
+   */
+  gapGroupFromMs?: number
+  /** Borde final del hueco padre (ver `gapGroupFromMs`). */
+  gapGroupToMs?: number
 }
 
 /** Cambio de iniciativa dentro del día de UNA persona (misma art_date). */
@@ -1386,6 +1396,14 @@ export type DayTimeline = {
      * van a coveredGapSeconds y no suman).
      */
     gapSeconds: number
+    /**
+     * Ratio LEGACY `trabajo / (trabajo + gapSeconds)`: suma TODOS los huecos
+     * (micro bajo tolerancia incluidos) y no conoce el modelo de pausas, así que
+     * no coincide con las "libres" del header. El header YA NO lo usa: muestra
+     * `activePctOfPending(workSeconds, pendingCountedSeconds)` (baches.ts), que
+     * excluye justificados y micro-huecos. Se conserva el campo por
+     * compatibilidad de los builders/tests.
+     */
     activePct: number
     /**
      * Suma de gaps cubiertos por otra iniciativa (cambio de iniciativa): la
@@ -1591,6 +1609,10 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
     // Gate R4.3 del exceso (header + audits): el neto del hueco padre viaja
     // por tramo para que el tramo sub-10-min de un padre bache no aporte.
     ...(g.parentNetSeconds !== undefined ? { parentNetSeconds: g.parentNetSeconds } : null),
+    // Identidad del hueco padre (motor de pausas): los tramos del mismo hueco
+    // la comparten, así el conteo cuenta el padre UNA vez.
+    ...(g.gapGroupFromMs !== undefined ? { gapGroupFromMs: g.gapGroupFromMs } : null),
+    ...(g.gapGroupToMs !== undefined ? { gapGroupToMs: g.gapGroupToMs } : null),
     // Transición A→B (rotación 2026-09-14, informativa): nombres para el
     // tooltip/cards "Rotación: X → Y" (+ "vuelve a X"). En la timeline simple
     // todo es Supabase (crossSource solo si alguna key viene namespaced
@@ -1977,6 +1999,9 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJ
       kind: g.kind,
       // Gate R4.3 del exceso (igual que buildDayTimeline).
       ...(g.parentNetSeconds !== undefined ? { parentNetSeconds: g.parentNetSeconds } : null),
+      // Identidad del hueco padre (ver buildDayTimeline).
+      ...(g.gapGroupFromMs !== undefined ? { gapGroupFromMs: g.gapGroupFromMs } : null),
+      ...(g.gapGroupToMs !== undefined ? { gapGroupToMs: g.gapGroupToMs } : null),
       // Transición A→B (rotación/crossover, informativa): atajos para la UI.
       ...(g.transition
         ? {

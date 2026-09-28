@@ -687,9 +687,23 @@ export const EMPTY_PAUSE_TOTALS: SheetPauseTotals = {
  * (el padre ya cuenta como bache). El caller pasa `parentNetSeconds` cuando
  * el tramo viene partido por pausas; ausente = tramo único (el gate usa los
  * propios `seconds`, idéntico a siempre).
+ *
+ * Unidad PADRE (2026-09-25): cuando el caller pasa `parentKey`, los tramos
+ * CONSECUTIVOS que comparten la clave se agrupan en un run y se clasifican UNA
+ * sola vez por el neto del padre (`parentNetSeconds`, o la suma de sus
+ * segundos si falta). Si el padre es bache, cada tramo visible aporta su
+ * duración completa al término bache y el run cuenta como un bache (o uno por
+ * tramo que clasifique bache, si los hay). Clave null = cada gap es su propio
+ * run y rige el gate por `parentNetSeconds` de arriba.
  */
 export function countCountedPauses(
-  gaps: ReadonlyArray<{ seconds: number; covered?: boolean; period?: ExcessPeriod | null; parentNetSeconds?: number }>,
+  gaps: ReadonlyArray<{
+    seconds: number
+    covered?: boolean
+    period?: ExcessPeriod | null
+    parentNetSeconds?: number
+    parentKey?: string | null
+  }>,
   maxToleranceSeconds: number,
 ): SheetPauseTotals {
   const tolerance = Number.isFinite(maxToleranceSeconds) ? Math.max(0, maxToleranceSeconds) : 0
@@ -699,36 +713,72 @@ export function countCountedPauses(
   let bacheSeconds = 0
   let excessNetSeconds = 0
   let offPeriodSeconds = 0
-  for (const gap of gaps) {
-    if (gap.covered === true) continue
-    const kind = classifyPieceSeconds(gap.seconds, tolerance)
-    if (kind === "ignored") continue
-    const full = Math.max(0, gap.seconds)
-    if (kind === "excess") {
-      // Gate por hueco (R4.3): el tramo es sub-10-min pero su padre es bache
-      // (>= 10 min netos post-pausas) — esos segundos ya cuentan como bache
-      // en los tramos hermanos, acá aportan 0 exceso (igual que los buckets
-      // del server, que agrupan por hueco padre).
-      const parentNet = gap.parentNetSeconds ?? full
-      if (parentNet >= BACHE_MIN_SECONDS) continue
-      excessCount += 1
-      // Period undefined = caller did not compute periods (legacy shape):
-      // the gap keeps the historical behavior (counts as in-period net).
-      // Explicit null = starts outside both excess periods: NET seconds
-      // (full − tolerance) count as free time but feed no bucket (listed in
-      // the modal's fuera-de-período section instead). NOT justifiable.
-      const net = excessContributionSeconds(gap.seconds, tolerance)
-      if (gap.period === null) {
-        offPeriodSeconds += net
-        seconds += net
-      } else {
-        excessNetSeconds += net
-        seconds += net
+  for (let i = 0; i < gaps.length; ) {
+    const first = gaps[i]!
+    const key = first.parentKey ?? null
+    // Run de tramos CONSECUTIVOS del mismo hueco padre (clave no nula); con
+    // clave null el run es el gap solo.
+    let j = i + 1
+    if (key !== null) {
+      while (j < gaps.length && (gaps[j]!.parentKey ?? null) === key) j += 1
+    }
+    const run = gaps.slice(i, j)
+    i = j
+    const visible = run.filter((gap) => gap.covered !== true)
+    if (visible.length === 0) continue
+    const runParentNet =
+      key !== null
+        ? (run[0]!.parentNetSeconds ?? run.reduce((sum, gap) => sum + Math.max(0, gap.seconds), 0))
+        : Math.max(0, run[0]!.seconds)
+    if (classifyPieceSeconds(runParentNet, tolerance) === "bache") {
+      // El padre ES bache: sus tramos aportan la duración completa (nunca
+      // exceso) y el run cuenta como un bache aunque ningún tramo llegue solo
+      // a 10 min.
+      let runBacheTramos = 0
+      for (const gap of visible) {
+        const full = Math.max(0, gap.seconds)
+        bacheSeconds += full
+        seconds += full
+        if (classifyPieceSeconds(full, tolerance) === "bache") runBacheTramos += 1
       }
-    } else {
-      bacheCount += 1
-      bacheSeconds += full
-      seconds += full
+      bacheCount += runBacheTramos > 0 ? runBacheTramos : 1
+      continue
+    }
+    for (const gap of visible) {
+      const kind = classifyPieceSeconds(gap.seconds, tolerance)
+      if (kind === "ignored") continue
+      const full = Math.max(0, gap.seconds)
+      if (kind === "excess") {
+        // Gate por hueco (R4.3): el tramo es sub-10-min pero su padre es bache
+        // (>= 10 min netos post-pausas). Tramo sub-10 de un padre bache (sin
+        // parentKey agrupado): sus segundos SON parte del bache padre, no
+        // exceso (igual que los buckets del server, que agrupan por hueco
+        // padre).
+        const parentNet = gap.parentNetSeconds ?? full
+        if (parentNet >= BACHE_MIN_SECONDS) {
+          bacheSeconds += full
+          seconds += full
+          continue
+        }
+        excessCount += 1
+        // Period undefined = caller did not compute periods (legacy shape):
+        // the gap keeps the historical behavior (counts as in-period net).
+        // Explicit null = starts outside both excess periods: NET seconds
+        // (full − tolerance) count as free time but feed no bucket (listed in
+        // the modal's fuera-de-período section instead). NOT justifiable.
+        const net = excessContributionSeconds(gap.seconds, tolerance)
+        if (gap.period === null) {
+          offPeriodSeconds += net
+          seconds += net
+        } else {
+          excessNetSeconds += net
+          seconds += net
+        }
+      } else {
+        bacheCount += 1
+        bacheSeconds += full
+        seconds += full
+      }
     }
   }
   return { count: excessCount + bacheCount, excessCount, bacheCount, seconds, bacheSeconds, excessNetSeconds, offPeriodSeconds }
@@ -755,6 +805,28 @@ export function libresBreakdownParts(
   if (split.excessNetSeconds > 0) parts.push(`${formatBacheMinutes(split.excessNetSeconds)} exceso`)
   if (split.offPeriodSeconds > 0) parts.push(`${formatBacheMinutes(split.offPeriodSeconds)} fuera de período`)
   return parts
+}
+
+/**
+ * % activo del header (2026-09-25): `trabajo / (trabajo + libres PENDIENTES)`.
+ *
+ * El denominador es EXACTAMENTE el "pendientes" que cierra el header/footer
+ * (`pendingCountedSeconds` del modelo de pausas), NO `totals.gapSeconds`:
+ * - los justificados no penalizan (no entran al numerador ni al denominador);
+ * - los micro-huecos bajo la tolerancia de la vista tampoco cuentan (el modelo
+ *   los ignora, igual que en las "libres").
+ *
+ * Antes el header usaba `totals.activePct = trabajo / (trabajo + Σ gapSeconds)`,
+ * que sumaba TODOS los huecos (micro incluidos): el mismo día mostraba
+ * "1 h 31 min libres" y un % calculado con 2 h 27 min de inactividad. Fuente
+ * única: lo consume `MemberTimeline`; los builders de timeline exponen el ratio
+ * legacy en `totals.activePct` solo por compatibilidad.
+ */
+export function activePctOfPending(workSeconds: number, pendingCountedSeconds: number): number {
+  const work = Math.max(0, Number.isFinite(workSeconds) ? workSeconds : 0)
+  const pending = Math.max(0, Number.isFinite(pendingCountedSeconds) ? pendingCountedSeconds : 0)
+  const total = work + pending
+  return total === 0 ? 100 : Math.round((work / total) * 100)
 }
 
 /**
@@ -1025,24 +1097,21 @@ export function clampedExcessJustificationSeconds(wallMinutes: number, bucketSec
 // Canonical pause split (single source for header, footer and dialogs)
 // ---------------------------------------------------------------------------
 //
-// WHY THIS EXISTS (fix 2026-09-25, root cause of "header 60 vs rows 66"):
-// the header used to split the "libres" of a day into pending/justified with
-// TWO incompatible summations:
-//   - `countCountedPauses` counts a gap as bache only when it classifies as
-//     bache AND its parent is not a bache (R4.3 gate). A sub-10-min piece of a
-//     justified parent window is therefore NOT part of `bacheSeconds`.
-//   - the justified split (`timelineGapSplit`) summed `seconds` of EVERY gap
-//     flagged `justified`, including those sub-10-min pieces.
-// Result: the bache term was over-discounted by the justified pieces the
-// classifier had already excluded (a 25' window split by a pause into 19'+6'
-// discounted 25' from a 45' brute, leaving 20' instead of 26'). The header
-// then showed a total that could NOT be rebuilt from the modal rows.
+// POR QUÉ EXISTE (fix 2026-09-25, causa raíz del "header 60 vs filas 66"):
+// el header partía los "libres" de un día en pendiente/justificado con DOS
+// sumatorias incompatibles: el motor de pausas descartaba el tramo sub-10-min
+// de una ventana justificada y el split de justificados le restaba igual sus
+// minutos. Resultado: el término bache quedaba sobre-descontado (una ventana de
+// 25' netos partida por una pausa en 19' + 6' restaba 25' de un bruto de 45',
+// dejando 20' en vez de 26') y el header no se podía reconstruir desde el modal.
 //
-// This engine is the ONLY place that splits a day's pause model: it walks the
-// gaps ONCE, classifies each exactly like `countCountedPauses`, and only
-// attributes justified seconds to gaps that are actually counted as baches.
-// `MemberTimeline` (header + modal footer) and the planilla header both
-// consume it, so the same (person, day) can no longer diverge by surface.
+// Este motor es el ÚNICO lugar que parte el modelo de pausas de un día: recorre
+// los gaps UNA vez, clasifica cada uno exactamente como `countCountedPauses` y
+// atribuye los segundos justificados por la unidad PADRE (2026-09-25): un tramo
+// cuenta si su hueco padre es bache, así el tramo sub-10 aporta sus segundos y
+// sus minutos justificados al término bache. `MemberTimeline` (header + footer
+// del modal) y el header de planilla lo consumen, así el mismo (persona, día)
+// no puede divergir por superficie.
 
 /** One gap in the canonical pause-model shape. */
 export type PauseSplitGap = {
@@ -1050,6 +1119,8 @@ export type PauseSplitGap = {
   covered?: boolean
   period?: ExcessPeriod | null
   parentNetSeconds?: number
+  /** Bordes del hueco PADRE (identidad estable): tramos del mismo hueco lo comparten. */
+  parentKey?: string | null
   /**
    * Stored/derived justified minutes of THIS gap's own window. Bache windows
    * carry the minutes-aware value; absent => fall back to the `justified`
@@ -1064,7 +1135,7 @@ export type PauseSplitGap = {
 export type PauseSplitTotals = {
   /** Same aggregate `countCountedPauses` produces (bache/exceso/fuera counts). */
   counted: SheetPauseTotals
-  /** Justified seconds of gaps COUNTED AS BACHES (never excess/micro/gated). */
+  /** Justified seconds of gaps inside a BACHE hueco padre (never excess/micro). */
   justifiedBacheSeconds: number
   /** Exceso justificado, clamped to the excess term (never negative pending). */
   justifiedExcessSeconds: number
@@ -1094,9 +1165,12 @@ function justifiedSecondsOfGap(gap: PauseSplitGap): number {
 
 /**
  * Justified seconds attributable to gaps the classifier counts as BACHES.
- * Excludes covered, micro/ignored and parent-gated (R4.3) pieces — the exact
- * correction for the over-subtraction bug. Shared by `summarizePauseSplit` and
- * the planilla header (which computes it per member/day from served details).
+ * La unidad es el hueco PADRE (2026-09-25): un tramo cuenta si su padre es
+ * bache (`parentNetSeconds >= 10 min`, o sus propios `seconds` cuando no hay
+ * padre), así los tramos sub-10 de una ventana justificada partida por una
+ * pausa suman sus minutos al término bache en vez de perderse. Excluye
+ * cubiertos. Compartido por `summarizePauseSplit` y el header de planilla (que
+ * lo computa por miembro/día desde los detalles servidos).
  */
 export function justifiedBacheSecondsOf(
   gaps: readonly PauseSplitGap[],
@@ -1106,17 +1180,19 @@ export function justifiedBacheSecondsOf(
   let justified = 0
   for (const gap of gaps) {
     if (gap.covered === true) continue
-    if (classifyPieceSeconds(gap.seconds, tolerance) !== "bache") continue
+    const parentNet = Math.max(0, gap.parentNetSeconds ?? gap.seconds)
+    if (classifyPieceSeconds(parentNet, tolerance) !== "bache") continue
     justified += justifiedSecondsOfGap(gap)
   }
   return justified
 }
 
 /**
- * Canonical pause split of a day. `counted` is computed with the SAME
- * classifier as `countCountedPauses`; the justified split only ever touches
- * bache-classified gaps, so `pendingCountedSeconds` is always rebuildable from
- * the listed windows + buckets (invariant pinned by tests).
+ * Split canónico del modelo de pausas de un día. `counted` se computa con el
+ * MISMO clasificador que `countCountedPauses`; el split de justificados toca los
+ * gaps cuyo hueco PADRE es bache (unidad PADRE, 2026-09-25), así
+ * `pendingCountedSeconds` es siempre reconstruible desde las ventanas + buckets
+ * listados (invariante fijada por tests).
  */
 export function summarizePauseSplit(
   gaps: readonly PauseSplitGap[],
@@ -1130,6 +1206,7 @@ export function summarizePauseSplit(
       covered: gap.covered,
       period: gap.period,
       ...(gap.parentNetSeconds !== undefined ? { parentNetSeconds: gap.parentNetSeconds } : null),
+      ...(gap.parentKey !== undefined ? { parentKey: gap.parentKey } : null),
     })),
     tolerance,
   )
@@ -1137,7 +1214,10 @@ export function summarizePauseSplit(
   let bacheJustifiedCount = 0
   for (const gap of gaps) {
     if (gap.covered === true) continue
-    if (classifyPieceSeconds(gap.seconds, tolerance) !== "bache") continue
+    // Unidad PADRE: un tramo cuenta si su padre es bache (o si no tiene padre,
+    // sus propios segundos). Misma regla que `justifiedBacheSecondsOf`.
+    const parentNet = Math.max(0, gap.parentNetSeconds ?? gap.seconds)
+    if (parentNet < BACHE_MIN_SECONDS) continue
     const full = Math.max(0, gap.seconds)
     const justified = justifiedSecondsOfGap(gap)
     if (justified <= 0) continue

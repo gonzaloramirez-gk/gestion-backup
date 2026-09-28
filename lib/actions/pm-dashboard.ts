@@ -20,6 +20,7 @@ export type {
   BacheSwitchWindow,
   BacheExcessWindow,
   BacheExcessJustification,
+  OrphanBacheJustification,
 } from "./pm-dashboard-core"
 
 export async function getBacheWindowsAction(

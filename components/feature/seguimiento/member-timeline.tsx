@@ -37,7 +37,7 @@ import { ClockIcon, TrendingUpIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import type { DayTimeline, DayTimelineGap, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
 import { gapCrossSourceLabel, gapRotationLabel, getDayTimelineSeverity, msToArtDaySeconds } from "@/lib/domain/seguimiento"
-import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, classifyPieceSeconds, excessPeriodOfSecondsOfDay, libresBreakdownParts, pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes, summarizePauseSplit, type SheetPauseTotals } from "@/lib/domain/baches"
+import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, activePctOfPending, classifyPieceSeconds, excessPeriodOfSecondsOfDay, libresBreakdownParts, pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes, summarizePauseSplit, type SheetPauseTotals } from "@/lib/domain/baches"
 import { formatArgTime, formatDuration, truncateLabel } from "./format"
 
 /** Mismo umbral que task-sheet-detail: trabajos a < 2 min se dibujan juntos. */
@@ -241,6 +241,12 @@ export function timelinePauseReconcile(
         // undefined (inicio ilegible) conserva el comportamiento histórico.
         period: Number.isFinite(startMs) ? excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs)) : undefined,
         ...(gap.parentNetSeconds !== undefined ? { parentNetSeconds: gap.parentNetSeconds } : null),
+        // Identidad del hueco padre: los tramos del mismo gap partido la
+        // comparten, así el motor los cuenta como UN bache.
+        parentKey:
+          gap.gapGroupFromMs !== undefined && gap.gapGroupToMs !== undefined
+            ? `${gap.gapGroupFromMs}|${gap.gapGroupToMs}`
+            : null,
         justified: gap.justified === true,
       }
     }),
@@ -559,7 +565,6 @@ export function MemberTimeline({
     return <p className="py-2 text-sm text-muted-foreground">Sin entregas este día.</p>
   }
 
-  const { activePct } = timeline.totals
   // Pausas contadas con el modelo NUEVO (regla exacta 2026-09-24) — fuente
   // ÚNICA compartida con el footer de cierre del modal (`timelinePauseReconcile`,
   // ver arriba): solo los gaps que aportan exceso (> tolerancia de la vista,
@@ -573,6 +578,12 @@ export function MemberTimeline({
   const pauseCount = counted.count
   const split = timelineGapSplit(timeline)
   const pendingCountedSeconds = reconcile.pendingCountedSeconds
+  // % activo: trabajo / (trabajo + libres PENDIENTES del modelo de pausas).
+  // Mismo denominador que cierra el header/footer (`pendingCountedSeconds`), así
+  // el % y las "libres" hablan del mismo tiempo: justificados afuera (no
+  // penalizan) y micro-huecos bajo tolerancia afuera (el modelo los ignora).
+  // Ver `activePctOfPending` (el `totals.activePct` de los builders quedó legacy).
+  const activePct = activePctOfPending(timeline.totals.workSeconds, pendingCountedSeconds)
   const justifiedTotalSeconds = reconcile.justifiedTotalSeconds
   const hasJustified = reconcile.hasJustified
   // Desglose de "libres" en SEGUNDO NIVEL (2026-09-24, header legible): la

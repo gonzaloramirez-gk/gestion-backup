@@ -76,6 +76,7 @@ import {
   upsertTaskDayFirstRow,
   upsertTaskSheetDerived,
   upsertTaskSheetMember,
+  touchTaskSheetDerivedComputedAt,
 } from "@/lib/db/repos/task-sheets"
 import {
   gapExcessScopeKey,
@@ -2525,8 +2526,16 @@ export async function syncTaskSheet(
     // ya leída + CSV (Sheets, no facturado) + 1 write (el sello, como hoy).
     // Cuando algo cambia, corre el path EXACTO de siempre.
     if (csvUnchanged) {
-      await setTaskLastSyncedAt(taskId, new Date().toISOString())
-      invalidateTaskSheetDerivedCache(taskId)
+      const syncStamp = new Date().toISOString()
+      // A no-op pull advances the operational timestamp but not derived input
+      // freshness. Restamp the persisted payload without invalidating/rebuilding
+      // it; this keeps its existing lastSyncedAt freshness gate satisfied.
+      try {
+        await touchTaskSheetDerivedComputedAt(taskId, task.sheetContentVersion ?? 0, syncStamp)
+      } catch {
+        // Derived data is best-effort; the next request can heal a stale/missing payload.
+      }
+      await setTaskLastSyncedAt(taskId, syncStamp)
       return summary
     }
     const { inserted, updated } = await insertSheetRows(taskId, sheetRowsToInsert)
@@ -2555,7 +2564,13 @@ export async function syncTaskSheet(
       await recomputeTaskSheetDates(task, affectedDates, { syncStamp })
       await setTaskLastSyncedAt(taskId, syncStamp)
     } else {
-      await setTaskLastSyncedAt(taskId, new Date().toISOString())
+      const syncStamp = new Date().toISOString()
+      try {
+        await touchTaskSheetDerivedComputedAt(taskId, task.sheetContentVersion ?? 0, syncStamp)
+      } catch {
+        // Duplicate-only sync does not change the derived output.
+      }
+      await setTaskLastSyncedAt(taskId, syncStamp)
     }
     // CAPA 1: corrida completa exitosa — estampar el hash para que el
     // próximo tick con el mismo CSV + mapeo sea un no-op barato. En error
@@ -2754,6 +2769,26 @@ function statsToMatrix(stats: TaskDayStat[]): TaskSheetView["stats"] {
 }
 
 /**
+ * Dedupe de filas con el MISMO span dentro de un grupo (miembro, fecha):
+ * `timestamp_start|timestamp_end` idénticos cuentan UNA sola vez. El insumo de
+ * planilla puede repetir la misma fila física (id/site distinto) y sin esto el
+ * span duplicado sumaría dos veces (decisión D2, 2026-09-25). No toca el
+ * listado crudo de filas ni el conteo de tareas: solo el modelo de pausas y las
+ * ventanas de trabajo.
+ */
+function dedupeIdenticalRowSpans(rows: TaskSheetRow[]): TaskSheetRow[] {
+  const seen = new Set<string>()
+  const out: TaskSheetRow[] = []
+  for (const row of rows) {
+    const spanKey = `${row.timestampStart}|${row.timestampEnd}`
+    if (seen.has(spanKey)) continue
+    seen.add(spanKey)
+    out.push(row)
+  }
+  return out
+}
+
+/**
  * Mismo algoritmo de gaps que el sync: filas con timestamp_start && timestamp_end,
  * ordenadas por timestamp_start, gap = curr.start − prev.end (ms > 0). Cada gap
  * queda como ventana [fin de la anterior, inicio de la siguiente]. Se recorta a 5
@@ -2792,13 +2827,16 @@ export function buildGapDetails(
 
   const details = new Map<string, Map<string, TaskGapDetail[]>>()
   for (const [key, group] of byMemberDate) {
-    if (group.length < 2) continue
-    group.sort((a, b) => (a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0))
+    // D2 (2026-09-25): colapsar spans idénticos ANTES de los gaps inter-lote
+    // (afecta huecos y, por lo tanto, el bache/exceso).
+    const uniqueRows = dedupeIdenticalRowSpans(group)
+    if (uniqueRows.length < 2) continue
+    uniqueRows.sort((a, b) => (a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0))
     const gaps: TaskGapDetail[] = []
     const busy = busyByMemberDate.get(key)
-    for (let i = 1; i < group.length; i++) {
-      const prev = group[i - 1]
-      const curr = group[i]
+    for (let i = 1; i < uniqueRows.length; i++) {
+      const prev = uniqueRows[i - 1]
+      const curr = uniqueRows[i]
       // Same lunch-aware + task-threshold gap as the sync: lunch
       // (13:00–14:00 + 5min grace) y gaps bajo el piso GLOBAL de 10 min
       // (o el umbral de la tarea, si es mayor) nunca llegan a la UI. El piso
@@ -2816,23 +2854,14 @@ export function buildGapDetails(
         seconds,
       })
     }
-    // Baches intra-tarea (ventana de UNA fila ≥ 15 min efectivos): mismos
-    // cards + timeline que los gaps entre tareas — es la contraparte
-    // view-time de los intra del sync (ver syncTaskSheet). Las ventanas
-    // SOLAPADAS del mismo lote (mismo Timestamp_Init) se mergean en una.
-    const intraWindows = group
-      .filter((row) => row.timestampStart && row.timestampEnd)
-      .map((row) => ({
-        fromSec: secondsOfDay(row.timestampStart!),
-        toSec: secondsOfDay(row.timestampEnd!),
-      }))
-    for (const window of mergeOverlappingWindows(intraWindows)) {
-      const from = dayTimestampOf(group[0].date, window.fromSec)
-      const to = dayTimestampOf(group[0].date, window.toSec)
-      const seconds = effectiveGapSeconds(from, to, busy)
-      if (Number.isNaN(seconds) || seconds < INTRA_TASK_BACHE_MIN_SECONDS) continue
-      gaps.push({ from, to, seconds })
-    }
+    // Decisión de producto (2026-09-25): el span de UNA fila de planilla es
+    // TRABAJO, nunca un bache. Esta rama creaba una ventana "intra-tarea"
+    // igual al span de toda fila ≥15 min y el timeline unificado ya la
+    // descarta (la barra de trabajo la cubre), así que listarla como bache
+    // duplicaba el mismo minuto: el modal mostraba "justificados 31'" mientras
+    // el header y los KPIs contaban 0'. Se elimina la rama y el bache queda
+    // SOLO entre tareas (abajo). La señal de notificación de
+    // `computeIntraTaskGaps` conserva su umbral propio (follow-up).
     // Dedupe por ventana: una copia duplicada del origen con la MISMA
     // (from, to) jamás pinta dos cards/timelines iguales.
     const uniqueGaps = new Map<string, { from: string; to: string; seconds: number }>()
@@ -3012,8 +3041,11 @@ export function buildTaskWindows(rows: TaskSheetRow[]): Map<string, Map<string, 
   }
   const result = new Map<string, Map<string, TaskWindow[]>>()
   for (const [key, group] of byMemberDate) {
-    group.sort((a, b) => (a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0))
-    const windows: TaskWindow[] = group.map((r) => ({ start: r.timestampStart!, end: r.timestampEnd! }))
+    // D2 (2026-09-25): un span idéntico cuenta UNA vez — el trabajo no se
+    // duplica cuando el insumo repite la fila (mismo start/fin).
+    const uniqueRows = dedupeIdenticalRowSpans(group)
+    uniqueRows.sort((a, b) => (a.timestampStart! < b.timestampStart! ? -1 : a.timestampStart! > b.timestampStart! ? 1 : 0))
+    const windows: TaskWindow[] = uniqueRows.map((r) => ({ start: r.timestampStart!, end: r.timestampEnd! }))
     const [memberId, date] = key.split("|")
     let byDate = result.get(memberId)
     if (!byDate) {

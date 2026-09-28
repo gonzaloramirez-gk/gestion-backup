@@ -165,7 +165,11 @@ describe("caso usuario 85 vs 66: el modal rinde el fuera de período y cierra el
       /Total[\s\S]*?1 h 25 min<\/span> libres[\s\S]*?justificados[\s\S]*?1 h 25 min<\/span> pendientes/,
       "total de cierre = header (sin justificados)",
     )
-    assert.match(html, /Baches 26 min · Exceso 40 min · Fuera de período 19 min/, "una línea de detalle por categoría")
+    assert.doesNotMatch(
+      html,
+      /Baches 26 min · Exceso 40 min · Fuera de período 19 min/,
+      "el detalle por categoría se eliminó (solo cierra el Total)",
+    )
   })
 
   it("el header de la barra muestra el mismo 1 h 25", () => {
@@ -200,7 +204,16 @@ describe("invariante: header.libres == Σ(secciones del modal) en varios casos",
     let modalBache = 0
     for (const gap of gaps) {
       if (gap.coveredBySwitch === true || (gap.coveredByInitiative?.length ?? 0) > 0) continue
-      if (classifyPieceSeconds(gap.seconds, TOL) !== "bache") continue
+      // Unidad PADRE (2026-09-25): el término bache incluye el tramo si él o su
+      // hueco padre clasifican bache (un tramo sub-10 de un padre bache es parte
+      // del bache, no exceso).
+      const parentNet = gap.parentNetSeconds ?? gap.seconds
+      if (
+        classifyPieceSeconds(gap.seconds, TOL) !== "bache" &&
+        classifyPieceSeconds(parentNet, TOL) !== "bache"
+      ) {
+        continue
+      }
       const justified = gap.justified === true ? gap.seconds : 0
       modalBache += Math.max(0, gap.seconds - justified)
     }
@@ -241,7 +254,7 @@ describe("invariante: header.libres == Σ(secciones del modal) en varios casos",
     check([...userGaps(), covered])
   })
 
-  it("un tramo sub-10 de un padre bache no aporta (gate R4)", () => {
+  it("un tramo sub-10 de un padre bache suma al término bache, no al exceso", () => {
     const piece = gap(10, 30, 300, { parentNetSeconds: 600 })
     check([...userGaps(), piece])
   })
@@ -324,28 +337,25 @@ describe("paridad planilla: la timeline unificada pinta azul el bache justificad
   })
 })
 
-describe("caso usuario exacto (corregido 2026-09-25): 85 = 45 baches (19 just + 26 pend) + 40 exceso + 0 fuera", () => {
+describe("caso usuario exacto (corregido 2026-09-25): 91 = 51 baches (25 just + 26 pend) + 40 exceso + 0 fuera", () => {
   /**
-   * Fixture autoritativo CORREGIDO del reporte. Antes este test fijaba
-   * "45 = 25 just + 20 pend / header 60" — un fixture derivado del header
-   * (que sobre-descontaba el bache justificado) y NO de las filas del modal,
-   * que suman 26' pendientes (15' + 11'). La causa raíz:
-   * `timelineGapSplit` sumaba los segundos de TODO gap `justified`, incluido
-   * el tramo sub-10-min de una ventana justificada partida por una pausa, que
-   * `countCountedPauses` ya había excluido del término bache (gate R4.3). Acá
-   * la ventana padre 40' WALL / 25' NET se parte por el break 16:00–16:15 en
-   * 19' + 6'; el tramo de 6' NO es bache, así que no puede descontar del
-   * bache pendiente.
+   * Fixture autoritativo CORREGIDO del reporte. La unidad canónica es el hueco
+   * PADRE: la ventana justificada 15:41→16:21 (40' wall / 25' netos) partida
+   * por el break 16:00–16:15 en 19' + 6' aporta los 25' al término bache (el
+   * tramo de 6' incluido) y ambos tramos llevan sus minutos justificados. Antes
+   * el motor descartaba el tramo sub-10 del bruto bache y `justifiedBacheSeconds`
+   * no le atribuía sus minutos: el bruto quedaba en 45' y el justificado en 19'.
    *
-   * Números correctos: bache bruto 45' (19' justificado + 26' pendiente),
-   * exceso 40', fuera 0 → libres 85'; header pendiente 66' (1 h 6 min),
-   * justificado 19'.
+   * Números correctos: bache bruto 51' (25' justificado + 26' pendiente),
+   * exceso 40', fuera 0 → libres 91' (1 h 31); header pendiente 66' (1 h 6 min),
+   * justificado 25'.
    */
   function exactUserGaps(): DayTimelineGap[] {
     return [
       // Ventana padre justificada 15:41→16:21 (40' wall / 25' net), partida
-      // por el break 16:00–16:15 en 19' + 6'. El padre justificado marca ambos
-      // tramos; el de 6' lo excluye el gate R4.3 (parentNetSeconds = 1500).
+      // por el break 16:00–16:15 en 19' + 6'. El padre es bache: ambos tramos
+      // suman su duración al término bache y sus minutos justificados
+      // (parentNetSeconds = 1500).
       gap(15, 41, 1140, { justified: true, parentNetSeconds: 1500 }),
       gap(16, 15, 360, { justified: true, parentNetSeconds: 1500 }),
       // Baches PENDIENTES 15' + 11' = 26'.
@@ -382,17 +392,17 @@ describe("caso usuario exacto (corregido 2026-09-25): 85 = 45 baches (19 just + 
     }
   }
 
-  it("los términos cierran: 45 baches (19 just + 26 pend) + 40 exceso + 0 fuera = 85", () => {
+  it("los términos cierran: 51 baches (25 just + 26 pend) + 40 exceso + 0 fuera = 91", () => {
     const { r } = exactReconcile()
-    assert.equal(r.counted.bacheSeconds, 2700, "baches bruto 45' (el tramo de 6' no es bache)")
-    assert.equal(r.justifiedBacheSeconds, 1140, "justificado 19' (solo el tramo bache)")
+    assert.equal(r.counted.bacheSeconds, 3060, "baches bruto 51' (25' just + 26' pend)")
+    assert.equal(r.justifiedBacheSeconds, 1500, "justificado 25' (el padre entero)")
     assert.equal(r.pendingBacheSeconds, 1560, "pendiente 26' (15' + 11', lo que listan las filas)")
     assert.equal(r.counted.excessNetSeconds, 2400, "exceso neto 40'")
     assert.equal(r.pendingExcessSeconds, 2400, "sin exceso justificado")
     assert.equal(r.offPeriodSeconds, 0, "fuera de período 0")
-    assert.equal(r.justifiedTotalSeconds, 1140, "total justificado 19'")
+    assert.equal(r.justifiedTotalSeconds, 1500, "total justificado 25'")
     assert.equal(r.pendingCountedSeconds, 3960, "header pendiente 1 h 6 min (66')")
-    assert.equal(r.counted.seconds, 5100, "total libres 1 h 25 (85')")
+    assert.equal(r.counted.seconds, 5460, "total libres 1 h 31 (91')")
     assert.equal(
       r.justifiedTotalSeconds + r.pendingCountedSeconds,
       r.counted.seconds,
@@ -403,18 +413,18 @@ describe("caso usuario exacto (corregido 2026-09-25): 85 = 45 baches (19 just + 
   it("reconcileFooterTotals reconstruye el bruto, el justificado y el pendiente", () => {
     const { reconcile } = exactReconcile()
     const footer = reconcileFooterTotals(reconcile)
-    assert.equal(footer.libresSeconds, 5100)
-    assert.equal(footer.justifiedSeconds, 1140)
+    assert.equal(footer.libresSeconds, 5460)
+    assert.equal(footer.justifiedSeconds, 1500)
     assert.equal(footer.pendingSeconds, 3960)
-    assert.equal(footer.bacheTotalSeconds, 2700, "el término baches es el bruto (45')")
-    assert.equal(footer.bacheJustifiedSeconds, 1140)
+    assert.equal(footer.bacheTotalSeconds, 3060, "el término baches es el bruto (51')")
+    assert.equal(footer.bacheJustifiedSeconds, 1500)
     assert.equal(footer.bachePendingSeconds, 1560)
     assert.equal(footer.excessTotalSeconds, 2400)
     assert.equal(footer.offPeriodSeconds, 0)
     assert.equal(footer.libresSeconds, footer.justifiedSeconds + footer.pendingSeconds)
   })
 
-  it("el footer único cierra con el header y desglosa por categoría (bruto + just + pend)", () => {
+  it("el footer único cierra con el header (Total libres · justificados · pendientes)", () => {
     const { r, reconcile } = exactReconcile()
     const audit = groupTimelineGapsByExcessBucket(exactUserGaps(), DAY, TOL)
     const html = renderToStaticMarkup(
@@ -431,21 +441,19 @@ describe("caso usuario exacto (corregido 2026-09-25): 85 = 45 baches (19 just + 
         reconcile,
       }),
     )
-    assert.match(html, /Total[\s\S]*?1 h 25 min<\/span> libres/, "total libres = 85' = header")
-    assert.match(html, /19 min<\/span> justificados/, "justificados 19'")
-    assert.match(html, /1 h 6 min<\/span> pendientes/, "pendientes 1 h 6 min = header")
     assert.match(
       html,
-      /Baches 45 min \(19 min justificados \+ 26 min pendientes\)/,
-      "el término baches incluye el justificado (bruto 45')",
+      /Total[\s\S]*?1 h 31 min<\/span> libres[\s\S]*?25 min<\/span> justificados[\s\S]*?1 h 6 min<\/span> pendientes/,
+      "total de cierre = header",
     )
-    assert.match(html, /Exceso 40 min/)
-    assert.match(html, /Fuera de período 0 min/)
+    assert.doesNotMatch(html, /Baches 51 min/, "el detalle por categoría se eliminó del footer")
+    assert.doesNotMatch(html, /Exceso 40 min/)
+    assert.doesNotMatch(html, /Fuera de período 0 min/)
     // El header muestra exactamente la misma cuenta (1 h 6 min + 19 min).
     const header = renderToStaticMarkup(
       createElement(MemberTimeline, { timeline: timelineOf(exactUserGaps()), artDate: DAY, toleranceSeconds: TOL }),
     )
-    assert.match(header, /1 h 6 min pendientes · 19 min justificados/)
+    assert.match(header, /1 h 6 min pendientes · 25 min justificados/)
     assert.equal(r.pendingCountedSeconds, 3960, "el header pendiente es 1 h 6 min")
   })
 

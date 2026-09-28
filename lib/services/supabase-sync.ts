@@ -55,6 +55,7 @@ import { query } from "@/lib/db/query"
 import {
   getInitiative,
   listActiveInitiatives,
+  repairDirtyDeliveryProjection,
   upsertDeliveriesBatch,
   upsertInitiative,
 } from "@/lib/db/repos/initiatives"
@@ -236,10 +237,8 @@ export type SyncDeps = {
   /** Inyectable para tests (default: fetch global con timeout acotado). */
   fetchFn?: typeof fetch
   /**
-   * Cache VIVO de event_id ya vistos por schema, que el caller puede mantener
-   * entre corridas (el worker lo hace). Evita releer TODO el histórico de
-   * `initiative_deliveries` en cada tick (costo de rows-read de Turso).
-   * Sin cache: mismo comportamiento de siempre (una lectura por corrida).
+   * Cache VIVO de event_id ya vistos por schema. Los IDs del payload que no
+   * están en él se comprueban por PK en la BD, nunca con un scan histórico.
    */
   knownEvents?: Map<string, Set<number>>
   /**
@@ -481,11 +480,10 @@ async function tryFetchWindowRows(
  * Aguas abajo NADA cambia: mismo upsert (schema_id, event_id), mismo skip
  * de submitted_at inválido, mismo orden por ventana, mismos contadores.
  *
- * DECISIÓN high-water durable: NO hay tabla nueva — el watermark durable
- * SON las filas de `initiative_deliveries` (SELECT event_id por schema, el
- * mismo de siempre); `knownEvents` solo evita releerlo. Un restart lo
- * re-deriva de la BD y el marcador diario se resetea a full (dirección
- * segura). Sin migración, sin segundo escritor, sin drift.
+ * DECISIÓN high-water durable: la fuente de verdad siguen siendo las filas de
+ * `initiative_deliveries`; el caché en memoria solo evita probes repetidos.
+ * Cada event_id recibido y no cacheado se verifica por PK, incluso tras un
+ * restart, sin descargar todos los IDs históricos de Turso.
  */
 export async function syncInitiativeDeliveries(
   schemaId: string,
@@ -501,29 +499,28 @@ export async function syncInitiativeDeliveries(
   if (catalog?.archived_at) {
     throw new Error(`La iniciativa "${catalog.name}" está archivada — desarchivala para sincronizar.`)
   }
+  // A prior sync may have committed raw events but failed while rebuilding
+  // its aggregate/projection. Repair before dedupe can skip those event IDs.
+  await repairDirtyDeliveryProjection(normalized)
   const { url, key } = supabaseConfig()
   const fetchFn = deps.fetchFn ?? fetch
   const now = deps.now ?? new Date()
   const todayArt = toArgDate(now.toISOString())
 
-  // High-water durable PRIMERO (ver decisión arriba): la BD es el watermark;
-  // la memoria solo ahorra la re-lectura. Se carga antes del fetch porque la
-  // decisión ventana-vs-full depende de él (vacío = primer sync = full).
+  // A one-row existence probe decides window-vs-full. Do NOT materialize all
+  // historical event_id values on every cold start/UI sync: that alone read
+  // hundreds of thousands of Turso rows before knowing whether the RPC works.
+  // The actual IDs in the RPC payload are checked by PK below.
   const cached = deps.knownEvents?.get(normalized)
-  let seen: Set<number>
-  if (cached) {
-    seen = cached
-  } else {
-    const existing = await query<{ event_id: number }>(
-      "SELECT event_id FROM initiative_deliveries WHERE schema_id = ?",
-      [normalized],
-    )
-    seen = new Set(existing.map((row) => row.event_id))
-    deps.knownEvents?.set(normalized, seen)
-  }
+  const seen = cached ?? new Set<number>()
+  const hasHistory = seen.size > 0 || (await query<{ present: number }>(
+    "SELECT 1 AS present FROM initiative_deliveries WHERE schema_id = ? LIMIT 1",
+    [normalized],
+  )).length > 0
+  if (!cached) deps.knownEvents?.set(normalized, seen)
 
   let rows: InitiativeTaskTimeRow[] | null = null
-  if (!deps.forceFull && seen.size > 0 && lastFullSyncDayBySchema.get(normalized) === todayArt) {
+  if (!deps.forceFull && hasHistory && lastFullSyncDayBySchema.get(normalized) === todayArt) {
     rows = await tryFetchWindowRows(url, key, fetchFn, normalized, buildSupabaseSyncWindows(now))
     if (rows === null) {
       // Sin secretos: solo schema + causa genérica (el detalle con status
@@ -568,6 +565,24 @@ export async function syncInitiativeDeliveries(
   // (`upserted` = conteo real de nuevos). El ON CONFLICT(schema_id, event_id)
   // DO UPDATE del batch queda como red de seguridad. `seen` se cargó arriba
   // (BD = watermark durable, cache = optimización de lectura).
+  const unknownIds = [...new Set(validRows.map((row) => row.event_id).filter((id) => !seen.has(id)))]
+  // Full-history RPCs can contain tens of thousands of events. In that case
+  // one covering-index scan is cheaper than hundreds of IN-roundtrips; small
+  // windowed payloads use selective PK probes instead of a full scan.
+  if (unknownIds.length > 5_000) {
+    const existing = await query<{ event_id: number }>(
+      "SELECT event_id FROM initiative_deliveries WHERE schema_id = ?",
+      [normalized],
+    )
+    for (const row of existing) seen.add(Number(row.event_id))
+  } else for (let i = 0; i < unknownIds.length; i += 500) {
+    const chunk = unknownIds.slice(i, i + 500)
+    const existing = await query<{ event_id: number }>(
+      `SELECT event_id FROM initiative_deliveries WHERE schema_id = ? AND event_id IN (${chunk.map(() => "?").join(",")})`,
+      [normalized, ...chunk],
+    )
+    for (const row of existing) seen.add(Number(row.event_id))
+  }
   const fresh = validRows.filter((row) => !seen.has(row.event_id))
 
   await upsertDeliveriesBatch(

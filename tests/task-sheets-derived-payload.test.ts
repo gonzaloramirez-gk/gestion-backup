@@ -25,6 +25,9 @@ import {
   insertSheetRows,
   listStatsByDates,
   replaceTaskSheetMembers,
+  getTaskSheetDerived,
+  touchTaskSheetDerivedComputedAt,
+  upsertTaskSheetDerived,
   upsertDayStatsBatch,
 } from "@/lib/db/repos/task-sheets"
 import {
@@ -136,6 +139,20 @@ async function storedPayload(taskId: string): Promise<{ payload: SheetDerivedPay
 }
 
 describe("payload derivado — ciclo de vida (render, writer, fallback, frescura)", () => {
+  it("restampa un no-op solo si la versión de contenido sigue igual", async () => {
+    await seedUser("user-sup", "sup", "supervisor", "M6")
+    const task = await insertTask("user-sup", { title: "T1" })
+    await upsertTaskSheetDerived(task.id, "{}", 120, "2026-09-01T00:00:00.000Z")
+    const sourceVersion = (await getTaskById(task.id))!.sheetContentVersion!
+
+    await touchTaskSheetDerivedComputedAt(task.id, sourceVersion, "2026-09-01T00:05:00.000Z")
+    assert.equal((await getTaskSheetDerived(task.id))?.computed_at, "2026-09-01T00:05:00.000Z")
+
+    await updateTaskById(task.id, { title: "T2" })
+    await touchTaskSheetDerivedComputedAt(task.id, sourceVersion, "2026-09-01T00:10:00.000Z")
+    assert.equal((await getTaskSheetDerived(task.id))?.computed_at, "2026-09-01T00:05:00.000Z")
+  })
+
   it("el render puebla el payload; con las filas BORRADAS el derivado sale igual (no lee task_sheet_rows)", async () => {
     const { taskId } = await seedSheetTask()
 

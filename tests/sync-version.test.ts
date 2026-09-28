@@ -10,7 +10,7 @@ import { beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import type { Client } from "@libsql/client"
 
-import { getDataVersion, insertTask, setTaskLastSyncedAt } from "@/lib/db/repos/tasks"
+import { getDataVersion, getSyncStatus, insertTask, setTaskLastSyncedAt, updateTaskById } from "@/lib/db/repos/tasks"
 import { upsertDelivery, upsertInitiative } from "@/lib/db/repos/initiatives"
 import { resetDb, testDb } from "./helpers/db"
 
@@ -52,12 +52,26 @@ describe("getDataVersion (versión combinada sheets + supabase)", () => {
     assert.equal(await getDataVersion(), await getDataVersion())
   })
 
-  it("cambia cuando el sync de planillas estampa last_synced_at", async () => {
+  it("mantiene la versión semántica estable al avanzar solo last_synced_at", async () => {
     await seedUser()
     const task = await insertTask("user-a", { title: "T1" })
 
     const before = await getDataVersion()
-    await setTaskLastSyncedAt(task.id, "2026-08-10T12:00:00.000Z")
+    const stamp = "2026-08-10T12:00:00.000Z"
+    await setTaskLastSyncedAt(task.id, stamp)
+
+    assert.equal(await getDataVersion(), before)
+    const status = await getSyncStatus()
+    assert.equal(status.lastSyncedAt, stamp)
+    assert.deepEqual(status.taskSyncs, [{ taskId: task.id, lastSyncedAt: stamp }])
+  })
+
+  it("cambia cuando cambian inputs visibles/configurables de una tarea", async () => {
+    await seedUser()
+    const task = await insertTask("user-a", { title: "T1" })
+    const before = await getDataVersion()
+
+    await updateTaskById(task.id, { title: "T2" })
 
     assert.notEqual(await getDataVersion(), before)
   })

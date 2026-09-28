@@ -144,7 +144,13 @@ describe("supabase-initiative-config — archivado reversible sin borrar datos",
     );
     // Sin DELETE: entregas + catálogo siguen ahí.
     assert.equal((await listInitiatives()).length, 1);
-    assert.equal((await listDeliveriesByRange("2026-09-24", "2026-09-24")).length, 1);
+    // La vista viva ya NO agrega la archivada; el historial EXPLÍCITO sí la
+    // conserva (misma fila, sin borrado).
+    assert.equal((await listDeliveriesByRange("2026-09-24", "2026-09-24")).length, 0);
+    assert.equal(
+      (await listDeliveriesByRange("2026-09-24", "2026-09-24", { includeArchived: true })).length,
+      1,
+    );
   });
 
   it("desarchivar revierte el flag y vuelve a las activas", async () => {

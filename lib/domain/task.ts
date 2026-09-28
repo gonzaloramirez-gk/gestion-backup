@@ -78,6 +78,8 @@ export type Task = {
    * NULL = desconocido → corrida completa.
    */
   sheetCsvHash?: string | null
+  /** Semantic sheet/task inputs revision, excluding the operational sync stamp. */
+  sheetContentVersion?: number
 }
 
 /**

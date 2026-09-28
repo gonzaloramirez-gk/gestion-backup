@@ -29,7 +29,7 @@ import {
   type ExcessBucketAuditGap,
   type ExcessJustifyReconcile,
 } from "@/components/feature/baches/excess-by-period"
-import { getBacheWindowsAction, type BacheExcessWindow, type BacheSwitchWindow, type JustifiedBacheWindow } from "@/lib/actions/pm-dashboard"
+import { getBacheWindowsAction, type BacheExcessWindow, type BacheSwitchWindow, type JustifiedBacheWindow, type OrphanBacheJustification } from "@/lib/actions/pm-dashboard"
 import {
   createGapJustificationAction,
   voidGapJustificationAction,
@@ -261,6 +261,10 @@ export function BachePersonDialog({
   // Huecos cubiertos por otra iniciativa (cambios de iniciativa): no son
   // baches y no totalizan — se listan aparte para explicar por qué no cuentan.
   const [switches, setSwitches] = useState<BacheSwitchWindow[]>([])
+  // Justificaciones huérfanas (decisión 2026-09-25): su ventana ya no es
+  // bache (la fila de planilla es trabajo). No cuentan ni totalizan — se
+  // listan para poder anularlas.
+  const [orphanJustifications, setOrphanJustifications] = useState<OrphanBacheJustification[]>([])
   const [thresholdMinutes, setThresholdMinutes] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [voidPending, setVoidPending] = useState<string | null>(null)
@@ -287,6 +291,7 @@ export function BachePersonDialog({
       if (result.ok) {
         setWindows(result.data.windows)
         setSwitches(result.data.switches)
+        setOrphanJustifications(result.data.orphanJustifications)
         setExcess(result.data.excess)
         setThresholdMinutes(result.data.thresholdMinutes)
       } else {
@@ -309,6 +314,7 @@ export function BachePersonDialog({
         if (result.ok) {
           setWindows(result.data.windows)
           setSwitches(result.data.switches)
+          setOrphanJustifications(result.data.orphanJustifications)
           setExcess(result.data.excess)
           setThresholdMinutes(result.data.thresholdMinutes)
           if (initialFormKey && autoOpenedRef.current !== initialFormKey) {
@@ -339,6 +345,7 @@ export function BachePersonDialog({
     if (!next) {
       setWindows(null)
       setSwitches([])
+      setOrphanJustifications([])
       setExcess([])
       setError(null)
       setFormKey(null)
@@ -420,7 +427,7 @@ export function BachePersonDialog({
           <p className="py-6 text-center text-sm text-destructive">{error}</p>
         ) : windows === null ? (
           <p className="py-6 text-center text-sm text-muted-foreground">Cargando gaps…</p>
-            ) : windows.length === 0 && switches.length === 0 && excess.length === 0 ? (
+            ) : windows.length === 0 && switches.length === 0 && excess.length === 0 && orphanJustifications.length === 0 ? (
               <p className="py-6 text-center text-sm text-muted-foreground">
                 Sin gaps de bache para esta persona en el período.
               </p>
@@ -754,6 +761,67 @@ export function BachePersonDialog({
                     )
                   })}
                 </ul>
+              </div>
+            ) : null}
+
+            {/* Justificaciones huérfanas (decisión 2026-09-25): su ventana ya
+                no es bache porque el span de una fila de planilla es TRABAJO.
+                Se listan aparte, NO suman a windows/justificados/pendientes, y
+                el autor puede anularlas con el mismo flujo de las ventanas. */}
+            {orphanJustifications.length > 0 ? (
+              <div className="space-y-2">
+                <p className="text-[11px] font-medium tracking-wide text-amber-600 uppercase dark:text-amber-400">
+                  Ya no aplican ({orphanJustifications.length})
+                </p>
+                <ul className="space-y-2">
+                  {orphanJustifications.map((item) => (
+                    <li
+                      key={item.id}
+                      className="rounded-xl border border-amber-500/20 bg-amber-500/5 px-3 py-2.5"
+                    >
+                      <div className="flex items-center gap-3">
+                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{item.date}</span>
+                        <p className="min-w-0 flex-1 text-sm font-medium tabular-nums text-muted-foreground">
+                          {item.from} → {item.to}
+                        </p>
+                        <span className="shrink-0 text-sm font-semibold tabular-nums text-muted-foreground">
+                          {item.minutes}′
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-sm text-muted-foreground">{item.motive}</p>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                        {item.link ? (
+                          <a
+                            href={item.link}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/70"
+                          >
+                            Ver link
+                          </a>
+                        ) : null}
+                        <span className="text-[11px] text-muted-foreground">
+                          Justificado por {item.authorName ?? "supervisor"} · {item.createdAt.slice(0, 10)}
+                        </span>
+                        {item.canVoid ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={voidPending === item.id}
+                            onClick={() => handleVoid(item.id)}
+                            className="ml-auto h-7 text-xs text-muted-foreground hover:text-destructive"
+                          >
+                            {voidPending === item.id ? "Anulando…" : "Anular"}
+                          </Button>
+                        ) : null}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+                <p className="text-[11px] text-muted-foreground/80">
+                  No hay bache en esa ventana (la fila es trabajo). Podés anularla.
+                </p>
               </div>
             ) : null}
 

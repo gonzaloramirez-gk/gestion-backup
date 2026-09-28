@@ -9,18 +9,14 @@
  * (session-gated like any other supervisor route).
  */
 import { requireAuth } from "@/lib/auth-guard"
-import { getDataVersion } from "@/lib/db/repos/tasks"
+import { getSyncStatus } from "@/lib/db/repos/tasks"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 export async function GET(): Promise<Response> {
   await requireAuth()
-  // CAPA 1: UNA sola query — getDataVersion ya trae el MAX(last_synced_at)
-  // de tasks como primer segmento (formato sheets|deliveries|lastDelivery),
-  // así que el legacy lastSyncedAt se deriva sin el segundo SELECT.
-  const dataVersion = await getDataVersion()
-  const sheets = dataVersion.split("|")[0] ?? "-"
-  const lastSyncedAt = sheets === "-" ? null : sheets
-  return Response.json({ lastSyncedAt, dataVersion })
+  // One query returns both operational freshness (still shown/sorted by the
+  // UI) and semantic data freshness (only triggers expensive route refreshes).
+  return Response.json(await getSyncStatus())
 }

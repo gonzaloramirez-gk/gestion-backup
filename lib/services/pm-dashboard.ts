@@ -17,7 +17,6 @@
 import { query, queryOne } from "@/lib/db/query"
 import { listMembersGlobalWithPerson, type GlobalMember } from "@/lib/db/repos/members"
 import { listDeliveriesByRange } from "@/lib/db/repos/initiatives"
-import { getActiveForRange } from "@/lib/db/repos/gap-justifications"
 import type { AccessLogEntry, AccessLogGroup } from "@/lib/db/repos/login-logs"
 import { LATE_LOGIN_THRESHOLD } from "@/lib/services/notifications"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
@@ -26,11 +25,10 @@ import { listOfficialOnDate } from "@/lib/db/repos/peopleforce"
 import { listSanctionsCovering } from "@/lib/db/repos/timeoff"
 import { addDays, eachDateInRange, toArgHour, toArgTime, utcMinutesOfDay } from "@/lib/domain/date"
 import { LOCATION_HISTORY_WINDOW, isLocationChange, previousLocations } from "@/lib/domain/location"
-import { buildNetGaps, isIdleSpan, msToArtDaySeconds, normalizeInitiativeName, toInterval } from "@/lib/domain/seguimiento"
-import { BACHE_MIN_SECONDS, clampedJustificationSeconds, parseBacheDaySeconds, type MeetingWindowMs } from "@/lib/domain/baches"
-import { isCoveredByWindows, secondsOfDay } from "@/lib/services/task-sheets"
-import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
-import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets"
+import { normalizeInitiativeName } from "@/lib/domain/seguimiento"
+import { LONG_BACHE_MINUTES, bacheMinutes } from "@/lib/domain/baches"
+import { summarizeBacheTotals } from "@/lib/domain/bache-summary"
+import { loadBachesOverview, type BacheCelulaGroup, type BacheTaskEntry } from "@/lib/services/baches-overview"
 
 // ---------------------------------------------------------------------------
 // Contratos
@@ -79,7 +77,6 @@ export type GapRow = {
  * la UI lo importe sin arrastrar el service al cliente. Re-exportado por
  * compatibilidad con quien ya lo consumía desde acá.
  */
-import { LONG_BACHE_MINUTES } from "@/lib/domain/baches"
 export { LONG_BACHE_MINUTES }
 
 /** Persona afectada por baches dentro de una iniciativa. */
@@ -151,7 +148,11 @@ export type PmDashboardData = {
     presentesHoy: number
     /** % de primeros ingresos a horario (≤ 09:30 ART); null sin logins. */
     puntualidadPct: number | null
-    /** SUM neto pendiente del período (crudo menos justificado activo), en minutos (redondeado). */
+    /**
+     * Neto pendiente del período (bache + exceso, redondeado) desde la capa
+     * canónica compartida: `round(Σ netSeconds / 60)`. Es EXACTAMENTE el
+     * número que muestra el supervisor para el mismo scope.
+     */
     bachesMinutos: number
   }
   redZone: {
@@ -348,22 +349,26 @@ type GapStatRow = {
   taskId: string
   date: string
   memberId: string
-  gapSeconds: number
   doneCount: number
   title: string
   sheetUrl: string | null
-  /** Célula del MEMBER (fila de stats) — granularidad del bloque baches. */
+  /** Célula del MEMBER (fila de stats) — filtro del bloque iniciativas. */
   celula: string | null
   /** Célula del CREADOR de la tarea (task.created_by → users.celula) — la
    * célula real de la iniciativa para la zona roja y el bloque iniciativas. */
   taskCelula: string | null
 }
 
-/** Stats 'done' del período con la célula del member y la del creador. */
+/**
+ * Stats 'done' del período (task_daily_stats). Ya NO alimenta los baches: la
+ * capa canónica los recalcula en vivo desde `task_sheet_rows`. Acá solo se
+ * leen los DONE counts de iniciativas y las filas del snapshot "quién trabaja
+ * en qué".
+ */
 async function queryGapStats(desde: string, hasta: string): Promise<GapStatRow[]> {
   return query<GapStatRow>(
     `SELECT tds.task_id AS taskId, tds.date AS date, tds.member_id AS memberId,
-            tds.total_gap_seconds AS gapSeconds, tds.count AS doneCount,
+            tds.count AS doneCount,
             t.title, t.sheet_url AS sheetUrl, u.celula AS celula, cu.celula AS taskCelula
      FROM task_daily_stats tds
      JOIN tasks t ON t.id = tds.task_id
@@ -413,7 +418,8 @@ export async function getPmDashboard(
     return (celulaIndex[personId] ?? []).includes(celula)
   }
 
-  const [firstRows, windowRows, accessRows, activos, presentesHoy, gapStats, roster, rangeDeliveries, activeJustifications] =
+  const rangeDeliveries = await listDeliveriesByRange(desde, hasta)
+  const [firstRows, windowRows, accessRows, activos, presentesHoy, gapStats, roster, bacheGroups] =
     await Promise.all([
       queryFirstLogins(bounds),
       queryLocationWindow(),
@@ -422,11 +428,11 @@ export async function getPmDashboard(
       queryPresentesHoy(hasta, celula),
       queryGapStats(desde, hasta),
       opts?.roster ? Promise.resolve(opts.roster) : listMembersGlobalWithPerson(),
-      listDeliveriesByRange(desde, hasta),
-      // Justificaciones activas del rango — UNA query; el split justificado/
-      // sin-justificar matchea en memoria (sin N+1, sin recomputar ventanas
-      // por fila: ver nota en el split de gapInsights).
-      getActiveForRange(desde, hasta),
+      // UNA sola carga del overview canónico de baches para el rango + célula
+      // (mismo motor que /pm/seguimiento/baches y /members/baches): KPI,
+      // ranking/top-10, insights y donut del dashboard se derivan de acá.
+      // Recibe las entregas del rango YA leídas arriba: cero query duplicada.
+      loadBachesOverview(desde, hasta, celula ? [celula] : null, { preloadedDeliveries: rangeDeliveries }),
     ])
   // Las entregas del día `hasta` son un subconjunto del rango ya leído —
   // filtrar en memoria evita la segunda query (mismo orden: el sort por
@@ -660,65 +666,24 @@ export async function getPmDashboard(
     }))
     .sort((a, b) => a.personName.localeCompare(b.personName, "es"))
 
-  // ---- Split justificado/sin-justificar (spec V1 + Supabase por persona) ----
-  // NOTA DE COSTO (decisión documentada): matcheamos por agregado
-  // (task, member[, fecha]) en sheets y (task, person[, fecha]) en Supabase,
-  // en vez de recomputar las ventanas de cada fila con el core del diálogo.
-  // Recomputar costaría una lectura de planilla + busy-index por fila (top 10
-  // + todos los leaders de todas las iniciativas: ~100 queries extra por
-  // render del dashboard). El match por agregado es O(1) queries y suficiente:
-  // la justificación ancla a (task, member|person, fecha, desde, hasta) y sus
-  // minutos se restan con tope en el total crudo.
-  //
-  // FIX wall-vs-net (2026-09-14): cada justificación aporta min(wall*60, net de
-  // SU ventana) — el net sale de la MISMA matemática del splitter
-  // (almuerzo+breaks, sin meetings) sin leer filas. Sin esto, una fila wall
-  // restaba de más del total neto y la card divergía del detalle. El agregado
-  // es suma de aportes por ventana; el total crudo queda intacto. Los meetings
-  // no entran en el aporte puro: el total del día (que sí los incluye) cape
-  // la suma.
-  //
-  // El split alimenta los NETOS que ordenan y totalizan: leaders e insights
-  // ordenan por unjustifiedMinutes, los totalMinutes de cada insight y el KPI
-  // bachesMinutos son netos. El crudo (`minutes`) queda intacto para el
-  // display del split (rojo + azul inline).
-  const justifiedSecondsByTaskMemberDay = new Map<string, number>()
-  const justifiedSecondsByTaskMember = new Map<string, number>()
-  const justifiedSecondsByTaskPersonDay = new Map<string, number>()
-  const justifiedSecondsByTaskPerson = new Map<string, number>()
-  for (const justification of activeJustifications) {
-    const clampedSec = clampedJustificationSeconds(
-      justification.minutes,
-      justification.windowFrom,
-      justification.windowTo,
-    )
-    if (justification.personId) {
-      const dayKey = `${justification.taskId}|${justification.personId}|${justification.gapDate}`
-      const personKey = `${justification.taskId}|${justification.personId}`
-      justifiedSecondsByTaskPersonDay.set(dayKey, (justifiedSecondsByTaskPersonDay.get(dayKey) ?? 0) + clampedSec)
-      justifiedSecondsByTaskPerson.set(personKey, (justifiedSecondsByTaskPerson.get(personKey) ?? 0) + clampedSec)
-    } else {
-      const dayKey = `${justification.taskId}|${justification.memberId}|${justification.gapDate}`
-      const memberKey = `${justification.taskId}|${justification.memberId}`
-      justifiedSecondsByTaskMemberDay.set(dayKey, (justifiedSecondsByTaskMemberDay.get(dayKey) ?? 0) + clampedSec)
-      justifiedSecondsByTaskMember.set(memberKey, (justifiedSecondsByTaskMember.get(memberKey) ?? 0) + clampedSec)
-    }
-  }
-  /** Tope: lo justificado nunca supera el total crudo (los minutos quedan intactos). */
-  const splitJustified = (totalMinutes: number, justifiedSum: number): { justifiedMinutes: number; unjustifiedMinutes: number } => {
-    const justifiedMinutes = Math.max(0, Math.min(totalMinutes, Math.round(justifiedSum)))
-    return { justifiedMinutes, unjustifiedMinutes: totalMinutes - justifiedMinutes }
-  }
+  // ---- Baches / exceso / justificados: capa canónica -----------------------
+  // El dashboard consume el MISMO agregado que /pm/seguimiento/baches y
+  // /members/baches (`loadBachesOverview`, UNA carga por render): KPI, zona
+  // roja, ranking/top-10, insights y donut se derivan de ESE resultado con
+  // `buildPmBacheSummary` (función pura, sin segundo motor). El "número del
+  // supervisor" para el mismo scope es la suma de `netSeconds` del grupo, así
+  // que ambos lados no pueden divergir (piso ≥10′ al residuo y justificado por
+  // ventana incluidos).
 
-  // ---- M6 + baches + iniciativas (una pasada sobre gapStats) ----
-  const gapByTask = new Map<string, { title: string; celula: string | null; sum: number }>()
-  const memberAggByTask = new Map<string, Map<string, { minutes: number; bacheDays: number; longDays: number }>>()
-  const baches: PmDashboardData["baches"] = []
+  // ---- Iniciativas de planilla del día `hasta` (done counts persistidos) ----
+  // `task_daily_stats` SIGUE usándose acá solo para DONE counts (cuántas filas
+  // cerradas por tarea/día) y para el snapshot "quién trabaja en qué"; los
+  // baches ya NO se leen de los stats.
   const iniciativasMap = new Map<string, { taskId: string; title: string; celula: string | null; doneByDay: Map<string, number> }>()
-  let bachesUnjustifiedSeconds = 0
-
+  const taskMeta = new Map<string, { title: string; celula: string | null }>()
   for (const row of gapStats) {
     if (celula && row.celula !== celula) continue
+    taskMeta.set(row.taskId, { title: row.title, celula: row.taskCelula })
     if (row.sheetUrl) {
       let ini = iniciativasMap.get(row.taskId)
       if (!ini) {
@@ -730,46 +695,24 @@ export async function getPmDashboard(
       }
       ini.doneByDay.set(row.date, (ini.doneByDay.get(row.date) ?? 0) + Number(row.doneCount))
     }
-    if (Number(row.gapSeconds) > 0) {
-      const gapSeconds = Number(row.gapSeconds)
-      // KPI neto: la misma resta con tope del split, pero en segundos para
-      // no cambiar el redondeo del caso sin justificaciones. El aporte ya
-      // viene clampeado por ventana (wall-vs-net), solo se topea al total.
-      const justifiedSeconds = Math.min(
-        gapSeconds,
-        justifiedSecondsByTaskMemberDay.get(`${row.taskId}|${row.memberId}|${row.date}`) ?? 0,
-      )
-      bachesUnjustifiedSeconds += Math.max(0, gapSeconds - justifiedSeconds)
-      baches.push({ date: row.date, taskId: row.taskId, title: row.title, celula: row.celula, gapSeconds: Number(row.gapSeconds) })
-      const agg = gapByTask.get(row.taskId) ?? { title: row.title, celula: row.taskCelula, sum: 0 }
-      agg.sum += Number(row.gapSeconds)
-      gapByTask.set(row.taskId, agg)
+  }
 
-      // Desglose por persona para gapInsights (jornada = miembro-día).
-      let membersAgg = memberAggByTask.get(row.taskId)
-      if (!membersAgg) {
-        membersAgg = new Map()
-        memberAggByTask.set(row.taskId, membersAgg)
-      }
-      const member = membersAgg.get(row.memberId) ?? { minutes: 0, bacheDays: 0, longDays: 0 }
-      member.minutes += Number(row.gapSeconds) / 60
-      member.bacheDays += 1
-      if (Number(row.gapSeconds) >= LONG_BACHE_MINUTES * 60) member.longDays += 1
-      membersAgg.set(row.memberId, member)
+  // Persona canónica (`personId` o `member:<id>`) → memberId para abrir el
+  // diálogo de planilla. El agregado canónico fusiona members por persona;
+  // para personas con un único member el mapeo es exacto (roster = misma
+  // fuente que usa la capa canónica).
+  const memberIdByPersonKey = new Map<string, string>()
+  for (const member of roster) {
+    if (member.personId) {
+      if (!memberIdByPersonKey.has(member.personId)) memberIdByPersonKey.set(member.personId, member.id)
+    } else {
+      memberIdByPersonKey.set(`member:${member.id}`, member.id)
     }
   }
-  const gaps: GapRow[] = [...gapByTask.entries()].map(([taskId, agg]) => ({
-    taskId,
-    title: agg.title,
-    celula: agg.celula,
-    gapSeconds: agg.sum,
-    gapMinutes: Math.round(agg.sum / 60),
-  }))
-  gaps.sort((a, b) => b.gapSeconds - a.gapSeconds)
-  baches.sort((a, b) => a.date.localeCompare(b.date) || b.gapSeconds - a.gapSeconds)
+
+  const bacheSummary = buildPmBacheSummary(bacheGroups, taskMeta, memberIdByPersonKey)
 
   // ---- Iniciativas del día `hasta` (Sheets + Supabase mergeadas por nombre) ----
-  const nameByMemberId = new Map(roster.map((member) => [member.id, { name: member.displayName ?? member.name, celula: member.celula ?? null }]))
   const todayBySheet = [...iniciativasMap.entries()].map(([taskId, ini]) => ({
     key: `sheets:${taskId}`,
     title: ini.title,
@@ -797,52 +740,9 @@ export async function getPmDashboard(
   const iniciativas = [...mergedInitiatives.values()]
     .sort((a, b) => b.doneToday - a.doneToday || a.title.localeCompare(b.title, "es"))
 
-  // ---- Baches "para adentro": por iniciativa → quiénes concentran minutos ----
-  // Totales y orden NETOS (lo justificado descuenta); el crudo por leader
-  // (`minutes`) queda intacto para el display del split. bacheDays /
-  // longBacheDays siguen contando jornadas (granularidad de día, sin
-  // atribución por ventana en este path por agregado).
-  const gapInsights: GapInitiativeInsight[] = [...memberAggByTask.entries()]
-    .map(([taskId, members]) => {
-      const meta = gapByTask.get(taskId)
-      // Se descartan miembros que ya no existen en el roster (miembros
-      // borrados): sus stats quedaron en task_daily_stats y serían ruido
-      // "Miembro eliminado" en el donut y el ranking.
-      const leaders = [...members.entries()]
-        .filter(([memberId]) => nameByMemberId.has(memberId))
-        .map(([memberId, agg]) => {
-          const total = Math.round(agg.minutes)
-          const split = splitJustified(total, (justifiedSecondsByTaskMember.get(`${taskId}|${memberId}`) ?? 0) / 60)
-          return {
-            memberId,
-            personName: nameByMemberId.get(memberId)!.name,
-            celula: nameByMemberId.get(memberId)!.celula,
-            minutes: total,
-            ...split,
-            bacheDays: agg.bacheDays,
-            longBacheDays: agg.longDays,
-          }
-        })
-        .sort((a, b) => b.unjustifiedMinutes - a.unjustifiedMinutes || b.minutes - a.minutes)
-      return {
-        taskId,
-        title: meta?.title ?? "",
-        celula: meta?.celula ?? null,
-        totalMinutes: leaders.reduce((sum, leader) => sum + leader.unjustifiedMinutes, 0),
-        bacheDays: leaders.reduce((sum, leader) => sum + leader.bacheDays, 0),
-        longBacheDays: leaders.reduce((sum, leader) => sum + leader.longBacheDays, 0),
-        leaders,
-      }
-    })
-    .sort((a, b) => b.totalMinutes - a.totalMinutes)
-
-  // ---- Baches de SUPABASE (plataforma): mismos agregados que sheets, con el
-  // algoritmo canónico (buildNetGaps + piso 10 min, almuerzo/breaks
-  // descontados) + cobertura cross-schema y cross-source (S3, mismas reglas
-  // exactas que el overview y que el diálogo: overlap estricto, sin prorrateo,
-  // idle-spans que no cubren). Sin esto el top-10 sumaba tiempo cubierto que
-  // el detalle excluye (ej: 208' + 11' + 15' = 234' en vez de 26'). La vista
-  // del PM incluye ambas fuentes. ----
+  // ---- Matcher bulk de usernames Supabase (una sola query) -----------------
+  // Lo usa el snapshot "quién trabaja en qué"; los baches Supabase ya vienen
+  // resueltos por la capa canónica (`loadBachesOverview`).
   const uniqueSupUsernames = new Map<string, { rpcUsername: string; rpcFullName: string | null }>()
   for (const delivery of rangeDeliveries) {
     const key = delivery.rpc_username.trim().toLowerCase()
@@ -851,282 +751,7 @@ export async function getPmDashboard(
     }
   }
   const supaMatches = await preloadRpcMatches([...uniqueSupUsernames.values()])
-  const supaByPerson = new Map<string, typeof rangeDeliveries>()
-  for (const delivery of rangeDeliveries) {
-    const match = supaMatches.get(delivery.rpc_username.trim().toLowerCase())
-    if (!match || match.status !== "matched") continue
-    const list = supaByPerson.get(match.personId)
-    if (list) list.push(delivery)
-    else supaByPerson.set(match.personId, [delivery])
-  }
 
-  // Cobertura cross-schema por (persona, día): trabajo NO-idle por schema
-  // (espejo de buildSupabaseBaches — los idle-spans son inactividad probada y
-  // no cubren). La propia iniciativa se excluye al filtrar por schemaId.
-  type SupaCoverEntry = { startSec: number; endSec: number; schemaId: string }
-  const supaCoverByPersonDay = new Map<string, SupaCoverEntry[]>()
-  for (const [personId, deliveries] of supaByPerson) {
-    if (!inFilter(personId)) continue
-    const byDay = new Map<string, typeof deliveries>()
-    for (const delivery of deliveries) {
-      const list = byDay.get(delivery.art_date)
-      if (list) list.push(delivery)
-      else byDay.set(delivery.art_date, [delivery])
-    }
-    for (const [artDay, rows] of byDay) {
-      const items = rows
-        .map((d) => {
-          const iv = toInterval(d.submitted_at, d.duration_seconds)
-          return iv ? { ...iv, schemaId: d.schema_id } : null
-        })
-        .filter((iv): iv is { startMs: number; endMs: number; schemaId: string } => iv !== null)
-      const entries: SupaCoverEntry[] = []
-      for (const item of items) {
-        if (isIdleSpan(item, items)) continue
-        const startSec = msToArtDaySeconds(item.startMs)
-        const endSec = msToArtDaySeconds(item.endMs)
-        if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue
-        entries.push({ startSec, endSec, schemaId: item.schemaId })
-      }
-      if (entries.length > 0) supaCoverByPersonDay.set(`${personId}|${artDay}`, entries)
-    }
-  }
-
-  // Huecos contados por (persona, día, schema), ya netos de cobertura
-  // cross-schema (la cobertura de planilla, que necesita queries, se aplica
-  // en el paso siguiente sobre los días candidatos).
-  type SupaCountedGap = {
-    personId: string
-    artDay: string
-    schemaId: string
-    title: string
-    /** HH:MM ART (misma precisión que el overview: minuto truncado). */
-    from: string
-    to: string
-    seconds: number
-  }
-  const countedGaps: SupaCountedGap[] = []
-  // Reuniones por (persona, día) en UNA query (exclusión total 2026-09-16):
-  // el top Supabase no cuenta baches con reunión (espejo del overview).
-  const busyByPersonDay = new Map<string, MeetingWindowMs[]>()
-  try {
-    const personIds = [...supaByPerson.keys()].filter((p) => inFilter(p))
-    const dateArts = [...new Set([...supaByPerson.values()].flatMap((rows) => rows.map((r) => r.art_date)))]
-    if (personIds.length > 0 && dateArts.length > 0) {
-      const meetings = await listMeetingsByPersonsAndDates(personIds, dateArts)
-      for (const m of meetings) {
-        const fromMs = new Date(m.start).getTime()
-        const toMs = new Date(m.end).getTime()
-        if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || !(toMs > fromMs)) continue
-        const key = `${m.personId}|${m.dateArt}`
-        const list = busyByPersonDay.get(key)
-        if (list) list.push({ fromMs, toMs })
-        else busyByPersonDay.set(key, [{ fromMs, toMs }])
-      }
-    }
-  } catch {
-    // Best-effort: sin reuniones, el top queda como antes.
-  }
-  for (const [personId, deliveries] of supaByPerson) {
-    if (!inFilter(personId)) continue
-    // Por (día ART, schema): la timeline del día en ESA iniciativa.
-    const byDaySchema = new Map<string, typeof deliveries>()
-    for (const delivery of deliveries) {
-      const key = `${delivery.art_date}|${delivery.schema_id}`
-      const list = byDaySchema.get(key)
-      if (list) list.push(delivery)
-      else byDaySchema.set(key, [delivery])
-    }
-    for (const [key, rows] of byDaySchema) {
-      const [artDay, schemaId] = key.split("|")
-      const intervals = rows
-        .map((r) => {
-          const iv = toInterval(r.submitted_at, r.duration_seconds)
-          if (!iv) return null
-          return { ...iv, key: r.schema_id, source: "supabase", initiativeName: r.initiative_name ?? null }
-        })
-        .filter((iv): iv is { startMs: number; endMs: number; key: string; source: string; initiativeName: string | null } => iv !== null)
-        .sort((a, b) => a.startMs - b.startMs)
-      const busy = busyByPersonDay.get(`${personId}|${artDay}`) ?? []
-      const net = buildNetGaps(intervals, {
-        thresholdSeconds: BACHE_MIN_SECONDS,
-        ...(busy.length > 0 ? { busy } : null),
-      })
-      const cover = supaCoverByPersonDay.get(`${personId}|${artDay}`) ?? []
-      const title = rows[0]?.initiative_name ?? schemaId
-      for (const gap of net.counted) {
-        const from = toArgTime(new Date(gap.fromMs))
-        const to = toArgTime(new Date(gap.toMs))
-        const fromSec = parseBacheDaySeconds(from) ?? NaN
-        const toSec = parseBacheDaySeconds(to) ?? NaN
-        if (Number.isFinite(fromSec) && Number.isFinite(toSec) && cover.length > 0) {
-          if (isCoveredByWindows(fromSec, toSec, cover.filter((c) => c.schemaId !== schemaId))) continue
-        }
-        countedGaps.push({ personId, artDay, schemaId, title, from, to, seconds: gap.seconds })
-      }
-    }
-  }
-
-  // Cobertura de planilla (misma dirección que el overview): filas de la
-  // persona en el día, cualquier tarea. Carga acotada a los (persona, día)
-  // con huecos (1 query indexada por fecha con movimiento).
-  const personIdByMember = new Map<string, string>()
-  const memberIdsByPerson = new Map<string, string[]>()
-  for (const member of roster) {
-    if (!member.personId) continue
-    personIdByMember.set(member.id, member.personId)
-    const list = memberIdsByPerson.get(member.personId)
-    if (list) list.push(member.id)
-    else memberIdsByPerson.set(member.personId, [member.id])
-  }
-  const candidateDays = new Map<string, Set<string>>()
-  for (const gap of countedGaps) {
-    let set = candidateDays.get(gap.artDay)
-    if (!set) {
-      set = new Set()
-      candidateDays.set(gap.artDay, set)
-    }
-    set.add(gap.personId)
-  }
-  const planillaCoverByPersonDay = new Map<string, Array<{ startSec: number; endSec: number }>>()
-  for (const [artDay, personIds] of candidateDays) {
-    const memberIds = [...new Set([...personIds].flatMap((p) => memberIdsByPerson.get(p) ?? []))]
-    if (memberIds.length === 0) continue
-    const rows = await listSheetRowsByMembersAndDate(memberIds, artDay)
-    for (const row of rows) {
-      if (!row.timestampStart || !row.timestampEnd) continue
-      const personId = personIdByMember.get(row.memberId)
-      if (!personId || !personIds.has(personId)) continue
-      const startSec = secondsOfDay(row.timestampStart)
-      const endSec = secondsOfDay(row.timestampEnd)
-      if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue
-      const key = `${personId}|${artDay}`
-      const list = planillaCoverByPersonDay.get(key)
-      if (list) list.push({ startSec, endSec })
-      else planillaCoverByPersonDay.set(key, [{ startSec, endSec }])
-    }
-  }
-
-  // Supervivientes (también netos de planilla).
-  const survivors: SupaCountedGap[] = []
-  for (const gap of countedGaps) {
-    const planilla = planillaCoverByPersonDay.get(`${gap.personId}|${gap.artDay}`) ?? []
-    if (planilla.length > 0) {
-      const fromSec = parseBacheDaySeconds(gap.from) ?? NaN
-      const toSec = parseBacheDaySeconds(gap.to) ?? NaN
-      if (Number.isFinite(fromSec) && Number.isFinite(toSec) && isCoveredByWindows(fromSec, toSec, planilla)) {
-        continue
-      }
-    }
-    survivors.push(gap)
-  }
-  const netSecondsOf = (gap: SupaCountedGap): number => Math.max(0, gap.seconds)
-
-  type SupaAgg = { seconds: number; days: number }
-  const supaBySchema = new Map<string, { title: string; byPerson: Map<string, SupaAgg>; byPersonDay: Map<string, SupaAgg> }>()
-  const supaTopRows: TopBacheRow[] = []
-  const netByPersonDaySchema = new Map<string, { personId: string; artDay: string; schemaId: string; title: string; seconds: number }>()
-  for (const gap of survivors) {
-    const key = `${gap.personId}|${gap.artDay}|${gap.schemaId}`
-    const net = netSecondsOf(gap)
-    const entry = netByPersonDaySchema.get(key)
-    if (entry) entry.seconds += net
-    else netByPersonDaySchema.set(key, { personId: gap.personId, artDay: gap.artDay, schemaId: gap.schemaId, title: gap.title, seconds: net })
-  }
-  for (const entry of netByPersonDaySchema.values()) {
-    if (entry.seconds <= 0) continue
-    const personName = personByMember.get(entry.personId)?.personName ?? "Miembro"
-    let schema = supaBySchema.get(entry.schemaId)
-    if (!schema) {
-      schema = { title: entry.title, byPerson: new Map(), byPersonDay: new Map() }
-      supaBySchema.set(entry.schemaId, schema)
-    }
-    const personAgg = schema.byPerson.get(entry.personId) ?? { seconds: 0, days: 0 }
-    personAgg.seconds += entry.seconds
-    personAgg.days += 1
-    schema.byPerson.set(entry.personId, personAgg)
-    // Snapshot por día (copia): byPersonDay guarda el neto de ESA jornada,
-    // nunca la referencia al acumulado (aliasing inflaba longBacheDays cuando
-    // el acumulado superaba el umbral aunque ningún día lo hiciera).
-    schema.byPersonDay.set(`${entry.personId}|${entry.artDay}`, { seconds: entry.seconds, days: 1 })
-    const supaTaskId = `supabase:${entry.schemaId}`
-    const supaTotal = Math.round(entry.seconds / 60)
-    const supaSplit = splitJustified(supaTotal, (justifiedSecondsByTaskPersonDay.get(`${supaTaskId}|${entry.personId}|${entry.artDay}`) ?? 0) / 60)
-    supaTopRows.push({
-      memberId: "",
-      personId: entry.personId,
-      personName,
-      celula: celulaOf(entry.personId),
-      taskId: supaTaskId,
-      title: entry.title,
-      minutes: supaTotal,
-      ...supaSplit,
-      date: entry.artDay,
-    })
-  }
-  const supaInsights: GapInitiativeInsight[] = [...supaBySchema.entries()].map(([schemaId, schema]) => {
-    const taskId = `supabase:${schemaId}`
-    const leaders = [...schema.byPerson.entries()]
-      .map(([personId, agg]) => {
-        const total = Math.round(agg.seconds / 60)
-        const split = splitJustified(total, (justifiedSecondsByTaskPerson.get(`${taskId}|${personId}`) ?? 0) / 60)
-        return {
-          memberId: "",
-          personId,
-          personName: personByMember.get(personId)?.personName ?? "Miembro",
-          celula: celulaOf(personId),
-          minutes: total,
-          ...split,
-          bacheDays: agg.days,
-          // Por persona (clave personId|día): el conteo global por schema
-          // inflaba a todos los leaders con los días largos ajenos.
-          longBacheDays: [...schema.byPersonDay.entries()].filter(
-            ([key, a]) => key.startsWith(`${personId}|`) && a.seconds >= LONG_BACHE_MINUTES * 60,
-          ).length,
-        }
-      })
-      .sort((a, b) => b.unjustifiedMinutes - a.unjustifiedMinutes || b.minutes - a.minutes)
-    return {
-      taskId,
-      title: schema.title,
-      celula: null,
-      totalMinutes: leaders.reduce((sum, leader) => sum + leader.unjustifiedMinutes, 0),
-      bacheDays: leaders.reduce((sum, leader) => sum + leader.bacheDays, 0),
-      longBacheDays: leaders.reduce((sum, leader) => sum + leader.longBacheDays, 0),
-      leaders,
-    }
-  })
-
-  const gapInsightsAll = [...gapInsights, ...supaInsights].sort((a, b) => b.totalMinutes - a.totalMinutes)
-
-  // ---- Top de baches MÁS GRANDES (ranking general, sin filtro de iniciativa):
-  // cada jornada miembro-día con gap > 0 es un bache — persona + iniciativa,
-  // fusionando sheets (stats) y supabase (timelines). Orden NETO (lo
-  // justificado descuenta); el crudo por fila (`minutes`) queda intacto. ----
-  const topBaches: TopBacheRow[] = [
-    ...gapStats
-      .filter((row) => Number(row.gapSeconds) > 0 && nameByMemberId.has(row.memberId) && (celula ? row.celula === celula : true))
-      .map((row) => {
-        const total = Math.round(Number(row.gapSeconds) / 60)
-        const split = splitJustified(
-          total,
-          (justifiedSecondsByTaskMemberDay.get(`${row.taskId}|${row.memberId}|${row.date}`) ?? 0) / 60,
-        )
-        return {
-          memberId: row.memberId,
-          personName: nameByMemberId.get(row.memberId)!.name,
-          celula: row.celula,
-          taskId: row.taskId,
-          title: row.title,
-          minutes: total,
-          ...split,
-          date: row.date,
-        }
-      }),
-    ...supaTopRows,
-  ]
-    .sort((a, b) => b.unjustifiedMinutes - a.unjustifiedMinutes || b.minutes - a.minutes)
-    .slice(0, 10)
 
   // ---- Quién trabaja en qué iniciativa (snapshot `hasta`, NO realtime) ----
   // Reusa filas YA cargadas (cero queries nuevas, cero N+1):
@@ -1232,9 +857,9 @@ export async function getPmDashboard(
       activos,
       presentesHoy,
       puntualidadPct,
-      bachesMinutos: Math.round(bachesUnjustifiedSeconds / 60),
+      bachesMinutos: bacheSummary.bachesMinutos,
     },
-    redZone: { lateLogins, locationChanges, gaps },
+    redZone: { lateLogins, locationChanges, gaps: bacheSummary.gaps },
     ausentes,
     ingresos: { daily: ingresosDaily, byCelula: ingresosByCelula },
     accessLogs,
@@ -1242,9 +867,213 @@ export async function getPmDashboard(
     accessByGeo,
     accessByGeoPeople,
     iniciativas,
-    baches,
-    gapInsights: gapInsightsAll,
-    topBaches,
+    baches: bacheSummary.baches,
+    gapInsights: bacheSummary.gapInsights,
+    topBaches: bacheSummary.topBaches,
     trabajoPorIniciativa,
   }
+}
+
+// ---------------------------------------------------------------------------
+// Derivación pura de los bloques de baches (sin BD)
+// ---------------------------------------------------------------------------
+
+/** Meta de una iniciativa para los bloques de baches (célula REAL del creador). */
+export type PmBacheTaskMeta = { title: string; celula: string | null }
+
+/**
+ * Proyecta el agregado canónico de baches (`BacheCelulaGroup[]` de
+ * `loadBachesOverview`) sobre el shape público del dashboard: KPI, zona roja,
+ * ranking general (top 10), insights por iniciativa y agrupado por
+ * día/tarea/célula.
+ *
+ * Es PURA y sin BD: la consume `getPmDashboard` con UNA sola carga del overview
+ * y la puede testear el suite sin tocar la base. TODOS los números salen del
+ * MISMO resultado que `/pm/seguimiento/baches` y `/members/baches`, así el
+ * dashboard no puede divergir del supervisor para el mismo scope.
+ *
+ * Términos (alineados con la capa canónica):
+ * - `minutes` = crudo (bache + exceso), para el display del split (rojo + azul).
+ * - `justifiedMinutes` = aporte justificado minutes-aware (bache + exceso).
+ * - `unjustifiedMinutes` = neto pendiente canónico (`netSeconds`), con el piso
+ *   de 10′ aplicado al residuo de cada ventana y el exceso pendiente.
+ *
+ * Limitación documentada: la justificación de EXCESO no viaja por día en el
+ * agregado canónico (`BacheTaskEntry` la expone por tarea, no por fecha), así
+ * que las filas por día del top no descuentan ese aporte; los totales por
+ * tarea/persona y el KPI sí lo hacen (salen del `netSeconds` exacto).
+ */
+export function buildPmBacheSummary(
+  groups: BacheCelulaGroup[],
+  taskMeta: ReadonlyMap<string, PmBacheTaskMeta>,
+  memberIdByPersonKey: ReadonlyMap<string, string>,
+): {
+  bachesMinutos: number
+  gaps: GapRow[]
+  baches: PmDashboardData["baches"]
+  gapInsights: GapInitiativeInsight[]
+  topBaches: TopBacheRow[]
+} {
+  const personIdOf = (personKey: string): string | undefined =>
+    personKey.startsWith("member:") ? undefined : personKey
+  const isSupabaseTask = (taskId: string): boolean => taskId.startsWith("supabase:")
+
+  /**
+   * Net canónico de UNA jornada (bache + exceso) vía la MISMA capa compartida
+   * (`summarizeBacheTotals`), con el piso de 10′ sobre el residuo. La
+   * justificación de exceso se pasa en 0: no es atribuible por día en el
+   * agregado (ver nota del contrato).
+   */
+  const dayTotals = (task: BacheTaskEntry, date: string) =>
+    summarizeBacheTotals({
+      baches: task.baches.filter((bache) => bache.date === date),
+      excessByPeriod: task.excessByPeriod.filter((bucket) => bucket.date === date).map((bucket) => ({ seconds: bucket.seconds })),
+      justifiedExcessSeconds: 0,
+    })
+
+  let totalNetSeconds = 0
+  const gapsByTask = new Map<string, { title: string; celula: string | null; seconds: number }>()
+  const bachesByKey = new Map<string, PmDashboardData["baches"][number]>()
+  const topRows: TopBacheRow[] = []
+  type LeaderAgg = {
+    personKey: string
+    personName: string
+    celula: string | null
+    minutes: number
+    justifiedMinutes: number
+    unjustifiedMinutes: number
+    bacheDays: number
+    longBacheDays: number
+  }
+  const insightsByTask = new Map<string, { title: string; celula: string | null; netSeconds: number; leaders: Map<string, LeaderAgg> }>()
+
+  for (const group of groups) {
+    totalNetSeconds += group.netSeconds
+    for (const person of group.persons) {
+      const personId = personIdOf(person.key)
+      for (const task of person.tasks) {
+        const celula = group.celula
+        const meta = taskMeta.get(task.taskId)
+        const taskCelula = meta?.celula ?? (isSupabaseTask(task.taskId) ? null : celula)
+
+        // Ranking por iniciativa (totales canónicos por persona-tarea, exactos).
+        let insight = insightsByTask.get(task.taskId)
+        if (!insight) {
+          insight = { title: task.taskTitle, celula: taskCelula, netSeconds: 0, leaders: new Map() }
+          insightsByTask.set(task.taskId, insight)
+        }
+        // El total de la iniciativa se redondea UNA vez sobre los segundos
+        // canónicos (no sobre leaders ya redondeados): así coincide con el
+        // número del supervisor y evita el ±1 de doble redondeo.
+        insight.netSeconds += task.netSeconds
+        const days = new Set(task.baches.map((bache) => bache.date))
+        let longBacheDays = 0
+        for (const date of days) {
+          if (bacheMinutes(dayTotals(task, date).netSeconds) >= LONG_BACHE_MINUTES) longBacheDays += 1
+        }
+        insight.leaders.set(person.key, {
+          personKey: person.key,
+          personName: person.displayName,
+          celula,
+          minutes: bacheMinutes(task.totalSeconds),
+          justifiedMinutes: bacheMinutes(task.justifiedSeconds + task.justifiedExcessSeconds),
+          unjustifiedMinutes: bacheMinutes(task.netSeconds),
+          bacheDays: days.size,
+          longBacheDays,
+        })
+
+        // Ranking general: una fila por (persona, tarea, día).
+        const byDate = new Map<string, number>()
+        for (const bache of task.baches) byDate.set(bache.date, (byDate.get(bache.date) ?? 0) + 1)
+        for (const date of byDate.keys()) {
+          const day = dayTotals(task, date)
+          const supabase = isSupabaseTask(task.taskId)
+          topRows.push({
+            memberId: supabase ? "" : (memberIdByPersonKey.get(person.key) ?? ""),
+            ...(supabase && personId ? { personId } : null),
+            personName: person.displayName,
+            celula,
+            taskId: task.taskId,
+            title: task.taskTitle,
+            minutes: bacheMinutes(day.bacheSeconds + day.excessSeconds),
+            justifiedMinutes: bacheMinutes(day.justifiedSeconds),
+            unjustifiedMinutes: bacheMinutes(day.netSeconds),
+            date,
+          })
+        }
+
+        // Bloques agregados: zona roja (por tarea, crudo canónico) y
+        // agrupado por (día, tarea, célula) para `baches[]`.
+        const agg = gapsByTask.get(task.taskId) ?? { title: task.taskTitle, celula: taskCelula, seconds: 0 }
+        agg.seconds += task.totalSeconds
+        gapsByTask.set(task.taskId, agg)
+        for (const bache of task.baches) {
+          const key = `${bache.date}|${task.taskId}|${celula ?? ""}`
+          const existing = bachesByKey.get(key)
+          if (existing) {
+            existing.gapSeconds += bache.seconds
+          } else {
+            bachesByKey.set(key, {
+              date: bache.date,
+              taskId: task.taskId,
+              title: task.taskTitle,
+              celula,
+              gapSeconds: bache.seconds,
+            })
+          }
+        }
+      }
+    }
+  }
+
+  const gaps: GapRow[] = [...gapsByTask.entries()]
+    .map(([taskId, agg]) => ({
+      taskId,
+      title: agg.title,
+      celula: agg.celula,
+      gapSeconds: agg.seconds,
+      gapMinutes: Math.round(agg.seconds / 60),
+    }))
+    .sort((a, b) => b.gapSeconds - a.gapSeconds)
+
+  const baches: PmDashboardData["baches"] = [...bachesByKey.values()].sort(
+    (a, b) => a.date.localeCompare(b.date) || b.gapSeconds - a.gapSeconds,
+  )
+
+  const gapInsights: GapInitiativeInsight[] = [...insightsByTask.entries()]
+    .map(([taskId, insight]) => {
+      const supabase = isSupabaseTask(taskId)
+      const leaders: GapMemberLeader[] = [...insight.leaders.values()]
+        .map((agg) => {
+          const personId = personIdOf(agg.personKey)
+          return {
+            memberId: supabase ? "" : (memberIdByPersonKey.get(agg.personKey) ?? ""),
+            ...(supabase && personId ? { personId } : null),
+            personName: agg.personName,
+            celula: agg.celula,
+            minutes: agg.minutes,
+            justifiedMinutes: agg.justifiedMinutes,
+            unjustifiedMinutes: agg.unjustifiedMinutes,
+            bacheDays: agg.bacheDays,
+            longBacheDays: agg.longBacheDays,
+          }
+        })
+        .sort((a, b) => b.unjustifiedMinutes - a.unjustifiedMinutes || b.minutes - a.minutes)
+      return {
+        taskId,
+        title: insight.title,
+        celula: insight.celula,
+        totalMinutes: bacheMinutes(insight.netSeconds),
+        bacheDays: leaders.reduce((sum, leader) => sum + leader.bacheDays, 0),
+        longBacheDays: leaders.reduce((sum, leader) => sum + leader.longBacheDays, 0),
+        leaders,
+      }
+    })
+    .sort((a, b) => b.totalMinutes - a.totalMinutes)
+
+  const topBaches = [...topRows]
+    .sort((a, b) => b.unjustifiedMinutes - a.unjustifiedMinutes || b.minutes - a.minutes)
+    .slice(0, 10)
+
+  return { bachesMinutos: bacheMinutes(totalNetSeconds), gaps, baches, gapInsights, topBaches }
 }

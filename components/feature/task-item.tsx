@@ -21,6 +21,7 @@ import {
 import { archiveTaskAction, deleteTaskAction, unarchiveTaskAction } from "@/lib/actions/tasks"
 import type { Task, TaskSheetMember } from "@/lib/domain"
 import { formatArgDateTime, isISODate } from "@/lib/domain/date"
+import { useLiveTaskSyncStatus } from "@/components/feature/live-sync-status"
 
 type TaskItemProps = {
   task: Task
@@ -81,6 +82,8 @@ export function TaskSourceChips({ sources }: { sources: TaskSource[] }) {
 export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, readOnly = false, archived = false, sources, bare = false }: TaskItemProps) {
   const [editing, setEditing] = useState(false)
   const [isPending, startTransition] = useTransition()
+  const lastSyncedAt = useLiveTaskSyncStatus(task.id, task.lastSyncedAt)
+  const liveTask = lastSyncedAt === task.lastSyncedAt ? task : { ...task, lastSyncedAt }
   // La pill de /seguimiento ya es el <li>: adentro se usa <div>.
   const Root = bare ? "div" : "li"
 
@@ -108,8 +111,8 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, r
             {task.title}
           </Link>
           <span className="shrink-0 text-xs text-muted-foreground">
-            {task.lastSyncedAt
-              ? `sincronizada ${new Date(task.lastSyncedAt).toLocaleDateString("es-AR", { day: "numeric", month: "short" })}`
+            {lastSyncedAt
+              ? `sincronizada ${new Date(lastSyncedAt).toLocaleDateString("es-AR", { day: "numeric", month: "short" })}`
               : "sin sincronizar"}
           </span>
         </div>
@@ -140,11 +143,11 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, r
           aria-label={`Ver detalle de ${task.title}`}
           className="group flex min-w-0 flex-1 flex-col gap-1 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50"
         >
-          <CardContent task={task} avgElapsedSeconds={avgElapsedSeconds} sources={sources} />
+          <CardContent task={liveTask} lastSyncedAt={lastSyncedAt} avgElapsedSeconds={avgElapsedSeconds} sources={sources} />
         </Link>
       ) : (
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <CardContent task={task} avgElapsedSeconds={avgElapsedSeconds} sources={sources} />
+          <CardContent task={task} lastSyncedAt={lastSyncedAt} avgElapsedSeconds={avgElapsedSeconds} sources={sources} />
         </div>
       )}
 
@@ -341,11 +344,12 @@ export function TaskItemActions({ task, members, taskSheetMembers, variant = "ic
 
 type CardContentProps = {
   task: Task
+  lastSyncedAt?: string | null
   avgElapsedSeconds?: number | null
   sources?: TaskSource[]
 }
 
-function CardContent({ task, avgElapsedSeconds, sources }: CardContentProps) {
+function CardContent({ task, lastSyncedAt = task.lastSyncedAt, avgElapsedSeconds, sources }: CardContentProps) {
   return (
     <>
       <p className="flex min-w-0 items-center gap-1.5">
@@ -367,8 +371,8 @@ function CardContent({ task, avgElapsedSeconds, sources }: CardContentProps) {
           <span className="inline-flex items-center gap-1.5 rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-medium text-foreground">
             <FileSpreadsheetIcon className="size-3.5" aria-hidden />
             Planilla vinculada
-            {task.lastSyncedAt
-              ? ` · sincronizada ${new Date(task.lastSyncedAt).toLocaleDateString("es-AR", { day: "numeric", month: "short" })}`
+            {lastSyncedAt
+              ? ` · sincronizada ${new Date(lastSyncedAt).toLocaleDateString("es-AR", { day: "numeric", month: "short" })}`
               : " · sin sincronizar"}
           </span>
           {task.lastSyncError ? (

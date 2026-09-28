@@ -5,7 +5,8 @@
  */
 import { randomUUID } from "node:crypto"
 
-import { mutate, query, queryOne } from "../query"
+import { mutate, query, queryOne, bumpWriteVersion } from "../query"
+import { withReadCache } from "../read-cache"
 import { getDb } from "../connection"
 import type { InStatement } from "@libsql/client"
 import type { TaskDayStatRow, TaskGoalRow, TaskSheetMemberRow, TaskSheetRowRow } from "../schema"
@@ -111,7 +112,10 @@ export async function replaceTaskSheetMembers(
   }
   // CAPA 1: el mapeo manual es input del parseo — un remap con el mismo CSV
   // debe correr completo (el hash guardado ya no vale).
-  await mutate("UPDATE tasks SET sheet_csv_hash = NULL WHERE id = ?", [taskId])
+  await mutate(
+    "UPDATE tasks SET sheet_csv_hash = NULL, sheet_content_version = sheet_content_version + 1 WHERE id = ?",
+    [taskId],
+  )
 }
 
 /**
@@ -120,11 +124,15 @@ export async function replaceTaskSheetMembers(
  * and the next form save replaces the whole mapping anyway.
  */
 export async function upsertTaskSheetMember(taskId: string, memberId: string, sheetUser: string): Promise<void> {
-  await mutate(
+  const changed = await mutate(
     `INSERT INTO task_sheet_members (task_id, member_id, sheet_user) VALUES (?, ?, ?)
-     ON CONFLICT (task_id, member_id) DO UPDATE SET sheet_user = excluded.sheet_user`,
+     ON CONFLICT (task_id, member_id) DO UPDATE SET sheet_user = excluded.sheet_user
+     WHERE task_sheet_members.sheet_user IS NOT excluded.sheet_user`,
     [taskId, memberId, sheetUser.trim()],
   )
+  if (changed > 0) {
+    await mutate("UPDATE tasks SET sheet_content_version = sheet_content_version + 1 WHERE id = ?", [taskId])
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -312,18 +320,10 @@ export async function insertSheetRows(
       for (const result of results) updated += Number(result.rowsAffected)
     }
   }
-  // Keep the hourly aggregate in sync for every date this batch touched. Must
-  // run AFTER the INSERT and the conditional timestamp-backfill UPDATE: the
-  // backfill can move a row from hour 0 (unnormalized) to its real hour, so
-  // recomputing before it would write a stale bucket. DELETE+INSERT..SELECT
-  // re-derives from the SAME expression as the raw query (R1 parity), one
-  // atomic batch per call.
-  //
-  // S-4 write-budget gate: only when this batch actually changed rows. A no-op
-  // sync (inserted === 0 && updated === 0) left `task_sheet_rows` untouched, so
-  // the aggregate is already correct — skip the redundant DELETE+INSERT batch.
+  // Migration 089 maintains this aggregate transactionally on every raw row
+  // mutation, including timestamp backfills. No full-day reread is needed.
   if (inserted > 0 || updated > 0) {
-    await recomputeHourlyStartsForDates(taskId, batchDates)
+    await mutate("UPDATE tasks SET sheet_content_version = sheet_content_version + 1 WHERE id = ?", [taskId])
   }
   return { inserted, updated }
 }
@@ -337,16 +337,20 @@ export async function insertSheetRows(
  * `timestamp_start IS NOT NULL`) — so the aggregate can never drift from the
  * baseline, even for unnormalized/legacy timestamps. One `client.batch(..., "write")`
  * keeps the delete and the rebuild atomic.
+ *
+ * Normally maintained incrementally by migration 089 triggers. This remains
+ * the explicit repair path for scripts correcting historical data.
  */
 export async function recomputeHourlyStartsForDates(taskId: string, dates: string[]): Promise<void> {
   if (dates.length === 0) return
-  const datePlaceholders = dates.map(() => "?").join(", ")
+  const uniqueDates = [...new Set(dates)]
+  const datePlaceholders = uniqueDates.map(() => "?").join(", ")
   const client = await getDb()
   await client.batch(
     [
       {
         sql: `DELETE FROM task_hourly_starts WHERE task_id = ? AND date IN (${datePlaceholders})`,
-        args: [taskId, ...dates],
+        args: [taskId, ...uniqueDates],
       },
       {
         sql: `INSERT INTO task_hourly_starts (task_id, member_id, date, hour, starts)
@@ -356,11 +360,12 @@ export async function recomputeHourlyStartsForDates(taskId: string, dates: strin
               FROM task_sheet_rows
               WHERE task_id = ? AND date IN (${datePlaceholders}) AND timestamp_start IS NOT NULL
               GROUP BY task_id, member_id, date, CAST(substr(timestamp_start, 12, 2) AS INTEGER)`,
-        args: [taskId, ...dates],
+        args: [taskId, ...uniqueDates],
       },
     ],
     "write",
   )
+  bumpWriteVersion()
 }
 
 /** Lists individual sheet rows for a member on a specific date (sorted by sort_order). */
@@ -374,11 +379,13 @@ export async function listSheetRows(taskId: string, memberId: string, date: stri
 
 /** Lists all sheet rows for a task (used to build the view Map). */
 export async function listAllSheetRows(taskId: string): Promise<TaskSheetRow[]> {
-  const rows = await query<TaskSheetRowRow>(
-    "SELECT * FROM task_sheet_rows WHERE task_id = ? ORDER BY member_id ASC, date ASC, sort_order ASC",
-    [taskId],
-  )
-  return rows.map(toSheetRow)
+  return withReadCache("listAllSheetRows", [taskId], async () => {
+    const rows = await query<TaskSheetRowRow>(
+      "SELECT * FROM task_sheet_rows WHERE task_id = ? ORDER BY member_id ASC, date ASC, sort_order ASC",
+      [taskId],
+    )
+    return rows.map(toSheetRow)
+  })
 }
 
 /**
@@ -408,13 +415,17 @@ export async function listSheetRowsFromDate(taskId: string, fromDate: string): P
  */
 export async function listSheetRowsByDates(taskId: string, dates: string[]): Promise<TaskSheetRow[]> {
   if (dates.length === 0) return []
-  const placeholders = dates.map(() => "?").join(",")
-  const rows = await query<TaskSheetRowRow>(
-    `SELECT * FROM task_sheet_rows INDEXED BY idx_sheet_rows_task_date
-     WHERE task_id = ? AND date IN (${placeholders}) ORDER BY member_id ASC, date ASC, sort_order ASC`,
-    [taskId, ...dates],
-  )
-  return rows.map(toSheetRow)
+  // Clave normalizada (set ordenado): distinto orden de fechas = mismas filas.
+  const cacheDates = [...new Set(dates)].sort()
+  return withReadCache("listSheetRowsByDates", [taskId, cacheDates], async () => {
+    const placeholders = dates.map(() => "?").join(",")
+    const rows = await query<TaskSheetRowRow>(
+      `SELECT * FROM task_sheet_rows INDEXED BY idx_sheet_rows_task_date
+       WHERE task_id = ? AND date IN (${placeholders}) ORDER BY member_id ASC, date ASC, sort_order ASC`,
+      [taskId, ...dates],
+    )
+    return rows.map(toSheetRow)
+  })
 }
 
 /**
@@ -491,14 +502,16 @@ export async function listSheetRowsByMembersAndDates(
   dates: string[],
 ): Promise<TaskSheetRow[]> {
   if (memberIds.length === 0 || dates.length === 0) return []
-  const memberPlaceholders = memberIds.map(() => "?").join(",")
-  const datePlaceholders = [...new Set(dates)].map(() => "?").join(",")
   const uniqDates = [...new Set(dates)]
-  const rows = await query<TaskSheetRowRow>(
-    `SELECT * FROM task_sheet_rows WHERE date IN (${datePlaceholders}) AND member_id IN (${memberPlaceholders}) ORDER BY member_id ASC, date ASC, sort_order ASC`,
-    [...uniqDates, ...memberIds],
-  )
-  return rows.map(toSheetRow)
+  return withReadCache("listSheetRowsByMembersAndDates", [memberIds, uniqDates], async () => {
+    const memberPlaceholders = memberIds.map(() => "?").join(",")
+    const datePlaceholders = uniqDates.map(() => "?").join(",")
+    const rows = await query<TaskSheetRowRow>(
+      `SELECT * FROM task_sheet_rows WHERE date IN (${datePlaceholders}) AND member_id IN (${memberPlaceholders}) ORDER BY member_id ASC, date ASC, sort_order ASC`,
+      [...uniqDates, ...memberIds],
+    )
+    return rows.map(toSheetRow)
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -633,6 +646,7 @@ export async function upsertDayStatsBatch(inputs: DayStatInput[]): Promise<void>
       }))
     await client.batch(chunk, "write")
   }
+  bumpWriteVersion()
 }
 
 export async function listStatsInRange(taskId: string, memberIds: string[], startDate: string, endDate: string): Promise<TaskDayStat[]> {
@@ -751,6 +765,30 @@ export async function upsertTaskSheetDerived(
        gap_threshold_seconds = excluded.gap_threshold_seconds,
        computed_at = excluded.computed_at`,
     [taskId, payload, gapThresholdSeconds, computedAt],
+  )
+}
+
+/** Refresh only the freshness stamp after a successful byte-identical pull. */
+export async function touchTaskSheetDerivedComputedAt(
+  taskId: string,
+  expectedContentVersion: number,
+  computedAt: string,
+): Promise<void> {
+  const client = await getDb()
+  await client.batch(
+    [
+      {
+        sql: `UPDATE task_sheet_derived
+              SET computed_at = ?
+              WHERE task_id = ?
+                AND EXISTS (
+                  SELECT 1 FROM tasks
+                  WHERE tasks.id = ? AND tasks.sheet_content_version = ?
+                )`,
+        args: [computedAt, taskId, taskId, expectedContentVersion],
+      },
+    ],
+    "write",
   )
 }
 

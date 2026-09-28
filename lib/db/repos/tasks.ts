@@ -5,7 +5,7 @@
  */
 import { randomUUID } from "node:crypto"
 
-import { mutate, query, queryOne } from "../query"
+import { mutate, mutateOperational, query, queryOne } from "../query"
 import type { TaskRow } from "../schema"
 import type { Task } from "@/lib/domain"
 
@@ -28,6 +28,7 @@ function toTask(row: TaskRow): Task {
     archivedAt: row.archived_at,
     sheetColumnMap: row.sheet_column_map,
     sheetCsvHash: row.sheet_csv_hash ?? null,
+    sheetContentVersion: row.sheet_content_version ?? 0,
     createdAt: row.created_at,
   }
 }
@@ -139,8 +140,11 @@ export async function updateTaskById(id: string, patch: UpdateTask): Promise<Tas
     entries.push({ column: "sheet_csv_hash", value: null })
   }
   if (entries.length === 0) return getTaskById(id)
-  const setClause = entries.map(({ column }) => `${column} = ?`).join(", ")
-  await mutate(`UPDATE tasks SET ${setClause} WHERE id = ?`, [...entries.map((e) => e.value), id])
+  entries.push({ column: "sheet_content_version", value: 0 })
+  const setClause = entries.map(({ column }) =>
+    column === "sheet_content_version" ? "sheet_content_version = sheet_content_version + 1" : `${column} = ?`,
+  ).join(", ")
+  await mutate(`UPDATE tasks SET ${setClause} WHERE id = ?`, [...entries.filter((e) => e.column !== "sheet_content_version").map((e) => e.value), id])
   return getTaskById(id)
 }
 
@@ -161,13 +165,13 @@ export async function deleteTaskById(id: string): Promise<boolean> {
 
 /** Mark a task as done, stamping the completion date (YYYY-MM-DD). */
 export async function markTaskCompleted(id: string, completedAt: string): Promise<Task | undefined> {
-  await mutate("UPDATE tasks SET status = 'done', completed_at = ? WHERE id = ?", [completedAt, id])
+  await mutate("UPDATE tasks SET status = 'done', completed_at = ?, sheet_content_version = sheet_content_version + 1 WHERE id = ?", [completedAt, id])
   return getTaskById(id)
 }
 
 /** Reopen a completed task, clearing the completion date. */
 export async function markTaskUncompleted(id: string): Promise<Task | undefined> {
-  await mutate("UPDATE tasks SET status = 'queued', completed_at = NULL WHERE id = ?", [id])
+  await mutate("UPDATE tasks SET status = 'queued', completed_at = NULL, sheet_content_version = sheet_content_version + 1 WHERE id = ?", [id])
   return getTaskById(id)
 }
 
@@ -178,12 +182,12 @@ export async function getLastSyncedAt(): Promise<string | null> {
 }
 
 /**
- * Versión combinada barata para el SyncWatcher vivo (UNA query, tres
- * agregados escalares — sin sync, sin revalidate):
- * sheets MAX(last_synced_at) + deliveries MAX(rowid) y MAX(submitted_at).
+ * Estado del SyncWatcher: la versión semántica excluye last_synced_at
+ * (operacional), mientras los sellos por tarea viajan por separado para
+ * actualizar etiquetas sin re-renderizar páginas pesadas.
  *
  * Cubre AMBOS writes del worker de la VPS: el pipeline de planillas
- * (estampa tasks.last_synced_at) y el sync Supabase→Turso (inserta
+ * (incrementa sheet_content_version al cambiar filas/config/mapeos) y el sync Supabase→Turso (inserta
  * initiative_deliveries). El MAX(rowid) delata CUALQUIER fila nueva —
  * incluido un backfill con submitted_at viejo — en O(1) (seek al final del
  * b-tree, sin escanear la tabla como el COUNT(*) anterior); el MAX
@@ -197,20 +201,53 @@ export async function getLastSyncedAt(): Promise<string | null> {
  * `now` en cada tick aunque no haya entregas nuevas (conflict-update), así
  * que marcaría cambio en cada poll y refrescaría sin motivo.
  */
-export async function getDataVersion(): Promise<string> {
-  const rows = await query<{ sheets: string | null; deliveries: number | null; lastDelivery: string | null }>(
+export type SyncStatus = {
+  lastSyncedAt: string | null
+  dataVersion: string
+  taskSyncs: Array<{ taskId: string; lastSyncedAt: string | null }>
+}
+
+export async function getSyncStatus(): Promise<SyncStatus> {
+  const rows = await query<{
+    latestSync: string | null
+    sheetContent: number | null
+    taskCount: number | null
+    taskCreated: string | null
+    deliveries: number | null
+    lastDelivery: string | null
+  }>(
     `SELECT
-       (SELECT MAX(last_synced_at) FROM tasks) AS sheets,
+       (SELECT MAX(last_synced_at) FROM tasks) AS latestSync,
+       (SELECT COALESCE(SUM(sheet_content_version), 0) FROM tasks) AS sheetContent,
+       (SELECT COUNT(*) FROM tasks) AS taskCount,
+       (SELECT MAX(created_at) FROM tasks) AS taskCreated,
        (SELECT MAX(rowid) FROM initiative_deliveries) AS deliveries,
        (SELECT MAX(submitted_at) FROM initiative_deliveries) AS lastDelivery`,
   )
   const row = rows[0]
-  return `${row?.sheets ?? "-"}|${row?.deliveries ?? 0}|${row?.lastDelivery ?? "-"}`
+  const taskRows = await query<{ id: string; last_synced_at: string | null }>(
+    "SELECT id, last_synced_at FROM tasks ORDER BY id ASC",
+  )
+  return {
+    lastSyncedAt: row?.latestSync ?? null,
+    dataVersion: `${row?.sheetContent ?? 0}:${row?.taskCount ?? 0}:${row?.taskCreated ?? "-"}|${row?.deliveries ?? 0}|${row?.lastDelivery ?? "-"}`,
+    taskSyncs: taskRows.map((task) => ({ taskId: task.id, lastSyncedAt: task.last_synced_at })),
+  }
+}
+
+export async function getDataVersion(): Promise<string> {
+  return (await getSyncStatus()).dataVersion
 }
 
 /** Stamp the last sheet sync timestamp and clear any stored sync error. */
 export async function setTaskLastSyncedAt(id: string, at: string): Promise<void> {
-  await mutate("UPDATE tasks SET last_synced_at = ?, last_sync_error = NULL WHERE id = ?", [at, id])
+  await mutateOperational(
+    `UPDATE tasks
+     SET last_synced_at = ?, last_sync_error = NULL,
+         sheet_content_version = sheet_content_version + CASE WHEN last_sync_error IS NULL THEN 0 ELSE 1 END
+     WHERE id = ?`,
+    [at, id],
+  )
 }
 
 /**
@@ -232,11 +269,14 @@ export async function setTaskSyncError(id: string, error: string | null): Promis
  * (query + guard) sin tocar el historial; null la restaura.
  */
 export async function setTaskArchived(id: string, archivedAt: string | null): Promise<Task | undefined> {
-  await mutate("UPDATE tasks SET archived_at = ? WHERE id = ?", [archivedAt, id])
+  await mutate("UPDATE tasks SET archived_at = ?, sheet_content_version = sheet_content_version + 1 WHERE id = ?", [archivedAt, id])
   return getTaskById(id)
 }
 
 /** Persiste el mapa de columnas de la hoja (JSON crudo; null = legacy). */
 export async function updateTaskSheetColumnMap(id: string, mapJson: string | null): Promise<void> {
-  await mutate("UPDATE tasks SET sheet_column_map = ? WHERE id = ?", [mapJson, id])
+  await mutate(
+    "UPDATE tasks SET sheet_column_map = ?, sheet_csv_hash = NULL, sheet_content_version = sheet_content_version + 1 WHERE id = ?",
+    [mapJson, id],
+  )
 }

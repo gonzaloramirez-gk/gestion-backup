@@ -34,6 +34,13 @@ import type { Client } from "@libsql/client"
 
 import { getDb } from "@/lib/db/connection"
 
+// Los tests unitarios corren con la caché de lecturas DESHABILITADA por
+// default: ejercitan el camino sin caché (comportamiento de siempre) y evitan
+// que una lectura cacheada se sirva tras un reset de BD o una escritura cruda
+// de setup. Un test dedicado a la caché la habilita explícitamente seteando
+// READ_CACHE_TTL_MS antes de la llamada.
+process.env.READ_CACHE_TTL_MS ??= "0"
+
 const globalForTracker = globalThis as typeof globalThis & {
   __trackerDatabase?: Promise<Client>
 }

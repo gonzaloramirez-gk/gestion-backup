@@ -317,6 +317,8 @@ export type TaskRow = {
    * cambió. NULL = desconocido → corrida completa.
    */
   sheet_csv_hash: string | null
+  /** Monotonic semantic revision; excludes operational last_synced_at ticks. */
+  sheet_content_version: number
   created_at: string
 }
 

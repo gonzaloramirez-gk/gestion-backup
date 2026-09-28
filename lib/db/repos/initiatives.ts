@@ -9,7 +9,7 @@
  *   duration_seconds (STRING numérico) y deriva art_date de submitted_at con
  *   toArgDate en el borde — el submitted_date de la RPC se ignora siempre.
  */
-import { mutate, query, queryOne } from "../query"
+import { bumpWriteVersion, mutate, query, queryOne } from "../query"
 import { getDb } from "../connection"
 import type { InStatement } from "@libsql/client"
 import type { InitiativeDailyGapStatsRow, InitiativeDeliveryDailyRow, InitiativeDeliveryRow, InitiativeRow } from "../schema"
@@ -76,8 +76,14 @@ export async function upsertDelivery(input: DeliveryInput): Promise<void> {
     "SELECT art_date FROM initiative_deliveries WHERE schema_id = ? AND event_id = ?",
     [input.schemaId, input.eventId],
   )
-  await mutate(UPSERT_DELIVERY_SQL, deliveryArgs(input))
-  await recomputeDeliveryDaily(input.schemaId, [previous?.art_date, toArgDate(input.submittedAt)])
+  const dates = [...new Set([previous?.art_date, toArgDate(input.submittedAt)].filter((date): date is string => Boolean(date)))]
+  const client = await getDb()
+  await client.batch([
+    { sql: UPSERT_DELIVERY_SQL, args: deliveryArgs(input) },
+    ...dates.map((date) => dirtyProjectionStatement(input.schemaId, date)),
+  ], "write")
+  bumpWriteVersion()
+  await recomputeDeliveryDaily(input.schemaId, dates)
 }
 
 /**
@@ -98,12 +104,28 @@ export async function upsertDeliveriesBatch(inputs: DeliveryInput[]): Promise<vo
   const touched = new Map<string, Set<string>>()
   for (let i = 0; i < inputs.length; i += 500) {
     const slice = inputs.slice(i, i + 500)
-    await capturePreviousPartitions(slice, touched)
-    const chunk: InStatement[] = slice.map((input) => ({ sql: UPSERT_DELIVERY_SQL, args: deliveryArgs(input) }))
+    const chunkTouched = new Map<string, Set<string>>()
+    await capturePreviousPartitions(slice, chunkTouched)
+    for (const input of slice) addTouchedPartition(chunkTouched, input.schemaId, toArgDate(input.submittedAt))
+    const chunk: InStatement[] = [
+      ...slice.map((input) => ({ sql: UPSERT_DELIVERY_SQL, args: deliveryArgs(input) })),
+      ...[...chunkTouched].flatMap(([schemaId, dates]) => [...dates].map((date) => dirtyProjectionStatement(schemaId, date))),
+    ]
     await client.batch(chunk, "write")
-    for (const input of slice) addTouchedPartition(touched, input.schemaId, toArgDate(input.submittedAt))
+    for (const [schemaId, dates] of chunkTouched) for (const date of dates) addTouchedPartition(touched, schemaId, date)
   }
+  bumpWriteVersion()
   for (const [schemaId, artDates] of touched) await recomputeDeliveryDaily(schemaId, [...artDates])
+}
+
+function dirtyProjectionStatement(schemaId: string, artDate: string): InStatement {
+  return {
+    sql: `INSERT INTO initiative_delivery_projection_dirty (schema_id, art_date, generation, dirty)
+          VALUES (?, ?, 1, 1)
+          ON CONFLICT (schema_id, art_date) DO UPDATE SET
+            generation = generation + 1, dirty = 1`,
+    args: [schemaId, artDate],
+  }
 }
 
 function addTouchedPartition(touched: Map<string, Set<string>>, schemaId: string, artDate: string | null | undefined): void {
@@ -230,12 +252,132 @@ function toDelivery(row: InitiativeDeliveryRow): InitiativeDeliveryRow {
 const DELIVERIES_WITH_INITIATIVE = `SELECT d.*, i.name AS initiative_name
   FROM initiative_deliveries d LEFT JOIN initiatives i ON i.schema_id = d.schema_id`
 
-/** Entregas de un día ART (cualquier iniciativa y usuario — la UI filtra después). */
-export async function listDeliveriesByDate(artDate: string): Promise<InitiativeDeliveryRow[]> {
-  const rows = await query<InitiativeDeliveryRow>(`${DELIVERIES_WITH_INITIATIVE} WHERE d.art_date = ?`, [
-    artDate,
-  ])
+type DeliveryProjectionRow = {
+  events_json: string
+  initiative_name: string | null
+  is_raw: number
+  art_date: string
+  schema_id: string
+  event_id: number | null
+}
+type DeliveryTuple = [number, string, string, string | null, string, string | null,
+  string | null, string, string, number, number, string | null, string | null,
+  string | null, string | null]
+
+function deliveryTuple(row: InitiativeDeliveryRow): DeliveryTuple {
+  return [row.event_id, row.schema_id, row.task_id, row.rpc_user_id,
+    row.rpc_username, row.rpc_full_name, row.task_type, row.submitted_at,
+    row.art_date, row.duration_seconds, row.attempt_number, row.team_owner,
+    row.bu, row.track, row.activity]
+}
+
+function fromDeliveryTuple(tuple: DeliveryTuple, initiativeName: string | null): InitiativeDeliveryRow {
+  return toDelivery({
+    event_id: tuple[0], schema_id: tuple[1], task_id: tuple[2], rpc_user_id: tuple[3],
+    rpc_username: tuple[4], rpc_full_name: tuple[5], task_type: tuple[6],
+    submitted_at: tuple[7], art_date: tuple[8], duration_seconds: tuple[9],
+    attempt_number: tuple[10], team_owner: tuple[11], bu: tuple[12],
+    track: tuple[13], activity: tuple[14], initiative_name: initiativeName,
+  })
+}
+
+/**
+ * Lossless materialized detail read. The JSON chunks contain every field the
+ * old SELECT d.* returned; no business fold changes. A raw fallback covers
+ * dirty projection partitions. Raw rows are joined only to their dirty
+ * (schema_id, art_date) markers, so an unrelated stale partition cannot force
+ * a range-wide raw scan. Ad-hoc SQL writers MUST mark partitions dirty and
+ * call recomputeDeliveryDaily; only repo writes do that automatically.
+ */
+async function readDeliveryProjection(
+  desde: string,
+  hasta: string,
+  schemaId?: string,
+  includeArchived = false,
+): Promise<InitiativeDeliveryRow[]> {
+  const projectionScope = schemaId ? " AND p.schema_id = ?" : ""
+  const projectionArchive = includeArchived || schemaId ? "" : " AND i.archived_at IS NULL"
+  const dirtyScope = schemaId ? " AND x.schema_id = ?" : ""
+  const dirtyArchive = includeArchived || schemaId ? "" : " AND i.archived_at IS NULL"
+  const args = schemaId ? [desde, hasta, schemaId] : [desde, hasta]
+  const projected = await query<DeliveryProjectionRow>(
+    `SELECT p.events_json, i.name AS initiative_name, 0 AS is_raw,
+            p.art_date, p.schema_id, NULL AS event_id
+     FROM initiative_delivery_projection p
+     LEFT JOIN initiatives i ON i.schema_id = p.schema_id
+     WHERE p.art_date >= ? AND p.art_date <= ?${projectionScope}${projectionArchive}
+       AND NOT EXISTS (
+         SELECT 1 FROM initiative_delivery_projection_dirty x
+         WHERE x.schema_id = p.schema_id AND x.art_date = p.art_date AND x.dirty = 1
+       )
+     UNION ALL
+     SELECT json_array(d.event_id, d.schema_id, d.task_id, d.rpc_user_id,
+                       d.rpc_username, d.rpc_full_name, d.task_type, d.submitted_at,
+                       d.art_date, d.duration_seconds, d.attempt_number,
+                       d.team_owner, d.bu, d.track, d.activity) AS events_json,
+            i.name AS initiative_name, 1 AS is_raw, d.art_date, d.schema_id, d.event_id
+     FROM initiative_delivery_projection_dirty x
+     LEFT JOIN initiative_deliveries d INDEXED BY idx_initiative_deliveries_art_date
+       ON d.art_date = x.art_date AND d.schema_id = x.schema_id
+     LEFT JOIN initiatives i ON i.schema_id = d.schema_id
+     WHERE x.art_date >= ? AND x.art_date <= ? AND x.dirty = 1${dirtyScope}${dirtyArchive}
+     ORDER BY 4, 5, 6`,
+    [...args, ...args],
+  )
+  // Projection plus exact dirty-partition raw rows are selected by ONE SQL
+  // statement, hence one SQLite read snapshot even during concurrent sync.
+  if (projected.length === 0) {
+    return readRawDeliveries(desde, hasta, schemaId, includeArchived)
+  }
+  const deliveries = projected.flatMap((row) => {
+    // A dirty partition with no remaining raw events still suppresses stale
+    // projected chunks. Keep its LEFT JOIN sentinel so we don't mistake that
+    // valid empty partition for a missing projection and rescan the full range.
+    if (Number(row.is_raw) === 1 && row.event_id === null) return []
+    const tuples = JSON.parse(row.events_json) as DeliveryTuple | DeliveryTuple[]
+    const events = Number(row.is_raw) === 1 ? [tuples as DeliveryTuple] : tuples as DeliveryTuple[]
+    return events.map((event) => fromDeliveryTuple(event, row.initiative_name))
+  })
+  // Reestablish the raw index order before the existing stable time sort,
+  // including ties in submitted_at across usernames and mixed raw/projection.
+  deliveries.sort((a, b) => a.art_date.localeCompare(b.art_date) ||
+    a.schema_id.localeCompare(b.schema_id) || a.event_id - b.event_id)
+  return deliveries.sort(compareDeliveriesBySubmittedAt)
+}
+
+async function readRawDeliveries(
+  desde: string, hasta: string, schemaId?: string, includeArchived = false,
+): Promise<InitiativeDeliveryRow[]> {
+  const rawScope = schemaId ? " AND d.schema_id = ?" : ""
+  const archive = includeArchived || schemaId ? "" : " AND i.archived_at IS NULL"
+  const args = schemaId ? [desde, hasta, schemaId] : [desde, hasta]
+  const rows = await query<InitiativeDeliveryRow>(
+    `${DELIVERIES_WITH_INITIATIVE} WHERE d.art_date >= ? AND d.art_date <= ?${rawScope}${archive}`,
+    args,
+  )
   return rows.map(toDelivery).sort(compareDeliveriesBySubmittedAt)
+}
+
+/**
+ * Opciones de lectura de entregas por rango/día. `includeArchived` (default
+ * false) decide si las entregas de iniciativas archivadas (`initiatives.
+ * archived_at IS NOT NULL`) entran al resultado:
+ * - false (vistas VIVAS): las archivadas no se agregan.
+ * - true (historial/deep-link EXPLÍCITO de una archivada): se incluyen.
+ * El scope por schema (`listDeliveriesByRangeAndSchema`) NO aplica este flag:
+ * una iniciativa pedida explícitamente siempre muestra SUS datos.
+ */
+export type DeliveryReadOptions = {
+  includeArchived?: boolean
+}
+
+/** Entregas de un día ART (cualquier iniciativa y usuario — la UI filtra después). */
+export async function listDeliveriesByDate(
+  artDate: string,
+  options: DeliveryReadOptions = {},
+): Promise<InitiativeDeliveryRow[]> {
+  const includeArchived = options.includeArchived === true
+  return readDeliveryProjection(artDate, artDate, undefined, includeArchived)
 }
 
 /** Entregas de un día ART para una iniciativa. */
@@ -244,12 +386,13 @@ export async function listDeliveriesByDateAndSchema(artDate: string, schemaId: s
 }
 
 /** Entregas en un rango ART cerrado [desde, hasta] (cualquier iniciativa y usuario). */
-export async function listDeliveriesByRange(desde: string, hasta: string): Promise<InitiativeDeliveryRow[]> {
-  const rows = await query<InitiativeDeliveryRow>(
-    `${DELIVERIES_WITH_INITIATIVE} WHERE d.art_date >= ? AND d.art_date <= ?`,
-    [desde, hasta],
-  )
-  return rows.map(toDelivery).sort(compareDeliveriesBySubmittedAt)
+export async function listDeliveriesByRange(
+  desde: string,
+  hasta: string,
+  options: DeliveryReadOptions = {},
+): Promise<InitiativeDeliveryRow[]> {
+  const includeArchived = options.includeArchived === true
+  return readDeliveryProjection(desde, hasta, undefined, includeArchived)
 }
 
 /** Entregas en un rango ART cerrado [desde, hasta] para una iniciativa. */
@@ -258,11 +401,7 @@ export async function listDeliveriesByRangeAndSchema(
   hasta: string,
   schemaId: string,
 ): Promise<InitiativeDeliveryRow[]> {
-  const rows = await query<InitiativeDeliveryRow>(
-    `${DELIVERIES_WITH_INITIATIVE} WHERE d.art_date >= ? AND d.art_date <= ? AND d.schema_id = ?`,
-    [desde, hasta, schemaId],
-  )
-  return rows.map(toDelivery).sort(compareDeliveriesBySubmittedAt)
+  return readDeliveryProjection(desde, hasta, schemaId)
 }
 
 /**
@@ -479,7 +618,12 @@ export async function deleteInitiative(schemaId: string): Promise<void> {
     "SELECT DISTINCT art_date FROM initiative_deliveries WHERE schema_id = ?",
     [schemaId],
   )
-  await mutate("DELETE FROM initiative_deliveries WHERE schema_id = ?", [schemaId])
+  const client = await getDb()
+  await client.batch([
+    { sql: "DELETE FROM initiative_deliveries WHERE schema_id = ?", args: [schemaId] },
+    ...partitions.map((row) => dirtyProjectionStatement(schemaId, row.art_date)),
+  ], "write")
+  bumpWriteVersion()
   await mutate("DELETE FROM initiatives WHERE schema_id = ?", [schemaId])
   await recomputeDeliveryDaily(schemaId, partitions.map((row) => row.art_date))
 }
@@ -505,9 +649,20 @@ export async function recomputeDeliveryDaily(
   if (dates.length === 0) return
 
   const placeholders = dates.map(() => "?").join(", ")
-  const raw = await query<DeliveryDailyRawRow>(
-    `SELECT art_date, schema_id, rpc_username, task_id, rpc_full_name,
-            submitted_at, duration_seconds, attempt_number
+  // Capture generations BEFORE loading raw. A concurrent raw write bumps its
+  // generation atomically; the guarded batch below then aborts instead of
+  // publishing a stale projection and falsely clearing dirty. The generation
+  // row persists after a successful refresh, so there is no ABA after clear.
+  const versions = await query<{ art_date: string; generation: number }>(
+    `SELECT art_date, generation FROM initiative_delivery_projection_dirty
+     WHERE schema_id = ? AND art_date IN (${placeholders})`,
+    [schemaId, ...dates],
+  )
+  const versionByDate = new Map(versions.map((row) => [row.art_date, Number(row.generation)]))
+  const raw = await query<InitiativeDeliveryRow>(
+    `SELECT event_id, schema_id, task_id, rpc_user_id, rpc_username, rpc_full_name,
+            task_type, submitted_at, art_date, duration_seconds, attempt_number,
+            team_owner, bu, track, activity
      FROM initiative_deliveries
      WHERE schema_id = ? AND art_date IN (${placeholders})
      ORDER BY submitted_at`,
@@ -524,7 +679,44 @@ export async function recomputeDeliveryDaily(
   // (el overview calcula el exceso en vivo igual).
   const excessStatements = await buildSupabaseExcessStatements(schemaId, raw, dates)
 
+  const projectionGroups = new Map<string, InitiativeDeliveryRow[]>()
+  for (const row of raw) {
+    const key = JSON.stringify([row.art_date, row.rpc_username])
+    const group = projectionGroups.get(key)
+    if (group) group.push(row)
+    else projectionGroups.set(key, [row])
+  }
+  const projectionStatements: InStatement[] = []
+  for (const [key, group] of projectionGroups) {
+    const [artDate, rpcUsername] = JSON.parse(key) as [string, string]
+    group.sort((a, b) => Number(a.event_id) - Number(b.event_id))
+    for (let offset = 0; offset < group.length; offset += 256) {
+      const chunk = group.slice(offset, offset + 256)
+      projectionStatements.push({
+        sql: `INSERT INTO initiative_delivery_projection
+              (art_date, schema_id, rpc_username, chunk_index, event_count, events_json)
+              VALUES (?, ?, ?, ?, ?, ?)`,
+        args: [artDate, schemaId, rpcUsername, offset / 256, chunk.length,
+          JSON.stringify(chunk.map(deliveryTuple))],
+      })
+    }
+  }
+
   const statements: InStatement[] = [
+    ...dates.map((date) => ({
+      // json_extract malformed JSON raises SQLITE_ERROR. In client.batch the
+      // entire write transaction rolls back, including every prior refresh
+      // statement, when the generation has changed since the raw SELECT.
+      sql: `SELECT CASE WHEN COALESCE((SELECT generation FROM initiative_delivery_projection_dirty
+            WHERE schema_id = ? AND art_date = ?), 0) = ?
+            THEN 1 ELSE json_extract('invalid-json', '$') END`,
+      args: [schemaId, date, versionByDate.get(date) ?? 0],
+    })),
+    {
+      sql: `DELETE FROM initiative_delivery_projection WHERE schema_id = ? AND art_date IN (${placeholders})`,
+      args: [schemaId, ...dates],
+    },
+    ...projectionStatements,
     {
       sql: `DELETE FROM initiative_delivery_daily WHERE schema_id = ? AND art_date IN (${placeholders})`,
       args: [schemaId, ...dates],
@@ -563,9 +755,24 @@ export async function recomputeDeliveryDaily(
       ],
     })),
     ...excessStatements,
+    ...dates.map((date) => ({
+      sql: `UPDATE initiative_delivery_projection_dirty SET dirty = 0
+            WHERE schema_id = ? AND art_date = ? AND generation = ?`,
+      args: [schemaId, date, versionByDate.get(date) ?? 0],
+    })),
   ]
   const client = await getDb()
   await client.batch(statements, "write")
+  bumpWriteVersion()
+}
+
+/** Retry an interrupted raw-write → aggregate/projection refresh on the next sync. */
+export async function repairDirtyDeliveryProjection(schemaId: string): Promise<void> {
+  const dirty = await query<{ art_date: string }>(
+    "SELECT art_date FROM initiative_delivery_projection_dirty WHERE schema_id = ? AND dirty = 1 ORDER BY art_date",
+    [schemaId],
+  )
+  if (dirty.length > 0) await recomputeDeliveryDaily(schemaId, dirty.map((row) => row.art_date))
 }
 
 /**

@@ -5,7 +5,263 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
-## Baches/exceso: causa raíz del 60 vs 66 y fuente canónica única (2026-09-25)
+## Badges de desvío reactivos al tramo (2026-09-25)
+
+**Qué**: los badges de cada usuario (`tasks`/`taskTime`/`bache`) reaccionan al
+toggle `Día | Mañana | Tarde` del encabezado: comparan el dato DEL TRAMO del
+usuario contra el promedio DEL TRAMO (mismo `activeHeader` que pinta el
+encabezado). Sin tramo elegido, comparan día contra día (como siempre).
+
+- **Fuente**: `initiativePeriodUserStatsFromTimeline` (dominio puro) deriva los
+  stats del tramo de la timeline YA cargada (0 queries): intervals no
+  idle/bache por inicio + baches con regla de padre por inicio. Vale para
+  planilla y plataforma, supervisor y PM (mismo componente).
+- **Fallback**: el miembro sin tareas ni baches en el tramo usa su dato del
+  día contra el promedio del tramo (documentado en el código).
+- **UI**: `InitiativeDayHeader` acepta `period`/`onPeriodChange` (controlado);
+  sin props mantiene su estado local. Tests:
+  `tests/initiative-day-header-period-stats.test.ts`.
+
+---
+
+## Encabezado por tramos: Mañana/Tarde (2026-09-25)
+
+**Qué**: el "Promedio del día" de cada iniciativa suma un toggle sutil
+`Día | Mañana | Tarde` (default Día). Mañana **09:15–13:00** y Tarde
+**14:00–17:00** ART — ventanas EXACTAS de exceso (`excessPeriodOfSecondsOfDay`,
+reuso, sin ventanas nuevas). Una tarea (y un bache) pertenece al tramo donde
+cae su **INICIO**; lo que arranca en el almuerzo/fuera de horario no entra a
+ningún tramo (solo al Día). **El Día NO cambia** (verificado con datos reales:
+M6 33 usuarios / 4054 tareas / 122.8 /usuario / 2 min / 34 min baches).
+
+- **Plataforma**: `headersFromDeliveries` parte las entregas por el tramo del
+  inicio (`submitted_at − duration_seconds`) y agrega cada subset con la MISMA
+  capa canónica (`aggregateMemberDeliveries` + `computeInitiativeDayHeader`).
+- **Planilla**: `initiativePeriodHeadersFromTimelines` (dominio puro) deriva
+  los tramos de las timelines YA cargadas (0 queries nuevas): tareas =
+  `intervals` no idle/bache cuyo inicio cae en el tramo; baches = gaps con la
+  regla de padre (≥10 min neto) cuyo inicio cae en el tramo.
+  `getSheetGlobalDayHeaders` lo pliega en el header global.
+- **UI**: `components/feature/seguimiento/initiative-day-header.tsx` (mismo
+  componente supervisor/PM — paridad por construcción) con botones de texto
+  sutiles (`aria-pressed`, sin bordes/fondos). Tests:
+  `tests/initiative-day-header-periods.test.ts`.
+
+---
+
+## Agregado horario incremental con triggers (rows-read, 2026-09-25)
+
+El `Top Queries` de Turso del 25/9 mostró ~5.2K recomputes/día de
+`task_hourly_starts` (DELETE+INSERT) leyendo ~63M filas: el ingestor pushea
+cada 5 min por planilla y cada batch con cambios re-derivaba el agregado de
+SUS fechas enteras. La solución vigente (migración 089) mantiene el agregado
+**incrementalmente con 4 triggers** sobre `task_sheet_rows` (INSERT suma,
+DELETE resta y limpia el bucket en 0, UPDATE mueve de a pares con guards de
+NULL en ambos lados). `recomputeHourlyStartsForDates` queda como **repair
+manual explícito** para scripts que corrigen históricos. El agregado solo lo
+lee `/analytics` (ritmo por hora). Tests:
+`tests/hourly-starts-cooldown.test.ts` (triggers: pushes consecutivos,
+NULL/legacy, claves de agrupación, DELETE exacto y reconcile de la
+migración) + contrato en `tests/analytics-hourly-aggregate.test.ts`.
+
+---
+
+## Gráfico de área por iniciativa: tareas por franja horaria (2026-09-25)
+
+**Qué**: `SeguimientoRangeReport` (mismo componente en `/seguimiento` y
+`/pm/seguimiento`, paridad supervisor/PM) muestra un gráfico de área con **una
+curva por franja del turno** y un selector **con buscador interno en el dropdown** para comparar **una
+célula entera o un usuario** contra el **promedio de la iniciativa** (verde =
+línea de referencia; la selección = azul). Con rango de **un día** el gráfico
+vive **entre "Día en línea" y "Focos de hoy"** del día; con varios días va
+arriba del rango (el dato promedia el rango, no un día).
+
+**Cómo**:
+1. **Franjas** (`INITIATIVE_HOURLY_BUCKETS`, `lib/domain/initiative-hourly-tasks.ts`):
+   `09:15–10` (45′), `10–11` … `16–17` (60′) y `17–17:05` (5′), en segundos ART
+   del día. El tooltip aclara los minutos disponibles de las franjas parciales.
+2. **Métrica**: por franja, **promedio de tareas por usuario activo**. Se cuenta
+   **1 tarea por unidad de trabajo** (delivery de plataforma = 1; ventana/fila de
+   planilla = 1) en la franja donde cae su **INICIO**; el denominador son los
+   usuarios activos del scope ese día (con ≥ 1 tarea) — misma convención que
+   `computeInitiativeDayHeader`. Con varios días, promedio por los días **con
+   movimiento** del scope (un solo día ⇒ /1).
+3. **Series (2)**: `Promedio iniciativa` (siempre) + la selección. El selector
+   arranca en la célula en vista (`celula`) si está en los datos; si no, la
+   primera opción.
+4. **Eje Y FIJO**: `yMax` = máximo sobre todos los scopes (iniciativa + cada
+   célula + cada usuario) redondeado hacia arriba a múltiplo de 5 (mínimo 5).
+   `MonoRoundedAreaChart` ganó props opcionales y retrocompatibles `yDomain`,
+   `yTickCount` y `tooltipLabel`; el default no cambia el comportamiento previo.
+5. **0 queries nuevas**: `SupervisorRangeReport` gana `hourlyTasks` y se
+   construye en `buildRangeReport` (plataforma, con las entregas YA cargadas:
+   inicio = `submitted_at` − `duration_seconds`, y el roster global YA cargado
+   para cubrir todas las células) y en `buildSheetRangeReport` (planilla, con
+   las `workWindows` YA cargadas y la célula del `detail`). En la vista de
+   planilla acotada a una célula el detalle ya cargado trae solo esa célula,
+   así que el gráfico reusa el MISMO fetch global que ya hace el encabezado
+   (`getSheetGlobalDayHeaders`, que ahora también devuelve `hourlyTasks`) para
+   que "promedio iniciativa" cubra todas las células sin una query extra.
+
+**Tests**: `tests/initiative-hourly-tasks.test.ts` (franjas incl. parciales,
+conteo por inicio, promedio por usuario activo, multi-día, `yMax` fijo, usuario
+sin tareas, series del chart y render del título/selector).
+
+---
+
+## El dashboard PM consume la capa canónica de baches (2026-09-25)
+
+**Decisión**: `/pm` deja de leer `task_daily_stats.total_gap_seconds` con el
+split propio `splitJustified` y pasa a proyectar el MISMO agregado canónico que
+`/pm/seguimiento/baches` y `/members/baches` (`loadBachesOverview` →
+`BacheCelulaGroup[]` + `summarizeBacheTotals`). Una sola carga por render
+(rango + célula) alimenta KPI, zona roja, ranking/top-10, insights y donut vía
+`buildPmBacheSummary` (`lib/services/pm-dashboard.ts`, función pura). El "número
+del supervisor" para el mismo scope es `Σ netSeconds`, así que ambos lados no
+pueden divergir.
+
+**Antes / después**:
+- Antes: baches de planilla desde stats persistidos; split por agregado
+  (`(task, member[, día])`), SIN piso ≥10′ al residuo justificado y SIN exceso.
+- Después: recálculo en vivo desde `task_sheet_rows` con `buildGapDetails`; piso
+  ≥10′ al residuo de cada ventana, justificado POR VENTANA (minutes-aware), y
+  exceso por período sumado al neto. El KPI es `round(Σ netSeconds / 60)`.
+
+**Datos**: `task_daily_stats` SIGUE usándose solo para DONE counts de
+iniciativas y para el snapshot "quién trabaja en qué"; los baches ya no se leen
+de ahí. El filtro de célula de los baches es el del roster (`member.celula`, la
+misma fuente que `celulaByPersonIndex`), aplicado por la capa canónica para
+garantizar paridad con el supervisor.
+
+**Diálogos**: ya eran paridad por construcción (`BachePersonDialog` +
+`getBacheWindowsAction` + `ExcessJustifyList`) y no se tocaron.
+
+**Verificación**: `tests/pm-baches-summary.test.ts` (puro, sin BD) fija piso,
+justificado por ventana, exceso y corte del top-10; y
+`scripts/_diag-pm-parity.ts` (temporal, READ-ONLY) comparó PM ↔ supervisor con
+delta 0.
+
+---
+
+## Filas repetidas de planilla no suman dos veces (2026-09-25)
+
+**Decisión**: si el insumo repite la MISMA fila (`Timestamp_Start|Timestamp_End`
+exactos, aunque cambie id/site), el span cuenta UNA sola vez en el modelo de
+pausas y en las ventanas de trabajo. Se colapsa dentro de cada (miembro, fecha)
+en `buildGapDetails` (antes de los gaps inter-lote) y en `buildTaskWindows`. NO
+se tocan el listado crudo de filas ni el conteo de tareas (M6 cuenta por site).
+
+**Aclaración de pausas (misma decisión)**: las pausas oficiales se descuentan
+SOLO de los huecos (separación entre tareas, vía `splitGapByWindows`, ya
+implementado); si hay trabajo cargado dentro del break/almuerzo, ese tiempo
+CUENTA como trabajo — la fila es evidencia. `workSeconds` sigue siendo el span
+crudo de cada ventana de trabajo.
+
+**Caso real** (M6 · Célula 5 · 2026-09-16): Martina Lapenta tenía
+`10:51:00→11:20:13` duplicada; el total de la célula pasa de 1253' a 958' de
+trabajo (−295' de spans repetidos). Verificación: `scripts/_diag-pausas.ts`
+(temporal, READ-ONLY) y `tests/sheet-duplicate-rows-dedupe.test.ts`.
+
+---
+
+## % activo = trabajo / (trabajo + libres PENDIENTES) (2026-09-25)
+
+**Decisión**: el "% activo" del header mide `trabajo / (trabajo + libres
+pendientes)` con el MISMO `pendingCountedSeconds` que cierra el header/footer
+(modelo de pausas). Los **justificados NO penalizan** (quedan fuera de ambos
+términos) y los **micro-huecos bajo la tolerancia** de la vista tampoco cuentan.
+Helper único: `activePctOfPending` (`lib/domain/baches.ts`), consumido por
+`MemberTimeline`; los builders exponen el ratio viejo como `totals.activePct`
+(comentado como LEGACY en el tipo).
+
+- **Antes**: `trabajo / (trabajo + Σ gapSeconds)` — sumaba TODOS los huecos
+  (micro incluidos) → el mismo día mostraba `1 h 31 min libres` y un % calculado
+  con 2 h 27 min de inactividad (98 micro-huecos de ~1' en Santiago Salinas).
+- **Caso real** (Santiago Salinas · M6 · 2026-09-16): 44% → **73%** (177' de
+  trabajo, 1 h 6 min pendientes = 2 baches 15'+11' + exceso 14'+26'; 25'
+  justificados afuera). Célula 5: Mailén 80→95 · Benjamín 83→100 · Franco 81→98
+  · Martina 85→98 · Eduardo 70→94.
+- **Verificación**: `tests/active-pct-pendientes.test.ts` (helper + render: un
+  micro-hueco no baja el %, un bache justificado no penaliza).
+- **Follow-up (decisión del dueño)**: (a) si el numerador debe descontar además
+  breaks/almuerzo que caen DENTRO de una fila (hoy el trabajo es el span crudo);
+  (b) si el almuerzo restado debe ser 13:00–14:00 (60') en vez de 12:55–14:05
+  (70' con gracia); (c) filas repetidas de planilla que hoy se suman dos veces.
+
+---
+
+## El span de una fila de planilla es TRABAJO, nunca un bache (2026-09-25)
+
+**Decisión**: el span de UNA fila de planilla (una tarea del operador) es
+TRABAJO. `buildGapDetails` ya no crea la ventana de bache "intra-tarea" que
+antes generaba con el span de toda fila ≥15 min; el bache queda SOLO entre
+tareas (gap fin→inicio, o fin→fin del mismo lote con `Timestamp_Init` igual).
+
+**Por qué**: esa rama duplicaba el mismo minuto. El timeline unificado ya
+descartaba el hueco solapado —la barra de trabajo de la propia fila lo cubre—
+y los KPIs tampoco lo contaban, pero `getBacheWindowsCore` (el modal de
+planilla) SÍ lo listaba como bache. Resultado: el modal mostraba "justificados
+31'" mientras el header y los KPIs contaban 0'.
+
+**Consecuencia**:
+
+- Modal == timeline == KPIs: una sola lectura del mismo día.
+- Las justificaciones ya guardadas sobre esas ventanas quedan HUÉRFANAS: no
+  aplican a ninguna ventana vigente. `getBacheWindowsCore` las lee igual (las
+  2 queries acotadas por rango ahora corren aunque no haya ventanas) y las
+  expone en `orphanJustifications`: se listan aparte en el modal bajo
+  "Ya no aplican (N)", NO suman a ningún total (`totalMinutes` intacto) y su
+  autor puede anularlas con el mismo flujo `voidGapJustificationAction`.
+- `computeIntraTaskGaps` (señales de notificación) conserva su umbral propio de
+  15 min: queda como **follow-up** con su señal independiente.
+
+**Caso real verificado** (planilla M6, 2026-09-16): Martina Lapenta 31' → 0'
+(su ventana 14:06→14:37 pasa a la sección "Ya no aplican"), Franco Gegon 21' →
+0' (14:08→14:29 huérfana), Santiago Salinas 25' = 25' (ventana real entre
+tareas 12:49→14:24) y Eduardo Cardoso 33' = 33' (12:45→14:28). El script
+`scripts/_diag-sheet-20260916.ts` ya no reporta líneas DIVERGENCE.
+
+**Dónde**: `lib/services/task-sheets.ts` (`buildGapDetails`),
+`lib/actions/pm-dashboard-core.ts` (`getBacheWindowsCore` +
+`OrphanBacheJustification`), `components/feature/pm-dashboard/detail-dialogs.tsx`
+(sección "Ya no aplican"), `tests/sheet-row-span-is-work.test.ts`.
+
+---
+
+## Hueco PADRE como unidad canónica del bache (2026-09-25)
+
+**Decisión**: el hueco PADRE es la unidad del modelo de pausas. Una ventana
+justificada ≥10 min netos partida por almuerzo/break en tramos (p. ej. 19' + 6')
+es UN bache: cada tramo visible aporta su duración completa al término bache y
+sus minutos justificados, y el hueco cuenta como un bache aunque ningún tramo
+llegue solo a 10 min.
+
+- `countCountedPauses` (`lib/domain/baches.ts`) agrupa tramos CONSECUTIVOS que
+  comparten `parentKey` y clasifica el run por el neto del padre
+  (`parentNetSeconds` o la suma de sus segundos): si el padre es bache, los
+  tramos suman a `bacheSeconds` (cero exceso) y el run aporta 1 a `bacheCount`
+  (o uno por tramo que clasifique bache, si los hay). Sin `parentKey`, el gate
+  R4.3 por `parentNetSeconds` atribuye igual el tramo sub-10 al bache del padre.
+- `justifiedBacheSecondsOf` y `summarizePauseSplit` cuentan un tramo si su PADRE
+  es bache (o sus propios `seconds` cuando no hay padre), así los minutos
+  justificados del tramo sub-10 ya no se pierden.
+- Números del caso reportado: bache bruto **51'** (25' justificado + 26'
+  pendiente), exceso 40', fuera 0, libres **91' (1 h 31)**, pendientes **66'
+  (1 h 6 min)**, justificados **25'**. Cierra `justificados + pendientes =
+  libres`.
+- Superficies que YA usaban el padre como unidad (coherentes con la regla): la
+  fila "Justificados (1)" del modal (`detail-dialogs.tsx`, `window.minutes`),
+  `buildSingleModalGaps` (`member-dialog.tsx`, cabecera "Baches del día") y la
+  ventana guardada en DB.
+
+**Por qué la entrada de abajo quedó en 85/19**: clasificaba por TRAMO —el gate
+R4.3 descartaba el tramo sub-10 del término bache y el split de justificados no
+le atribuía minutos—, así que el bruto daba 45' y el justificado 19'. Queda
+SUPERADA por esta entrada.
+
+---
+
+## Baches/exceso: causa raíz del 60 vs 66 y fuente canónica única (2026-09-25) — SUPERADA por la entrada de arriba
 
 **Síntoma autoritativo** (mismo usuario/día): header `1 h pendientes · 25 min
 justificados · 18 pausas (15 excesos · 3 baches)`; filas del modal `16:17→16:32
@@ -26,16 +282,19 @@ de 26′. El header restaba 6′ de más: `pendingBacheSeconds = bacheSeconds �
 justifiedBacheSeconds` con `justifiedBacheSeconds` inflado por el tramo de 6′.
 El round anterior (commit `632bb1b`) "cerró" el total de 60 derivando el bruto
 del propio pendiente (`bruto = justificado + pendiente`), lo que enmascaró la
-divergencia en vez de arreglarla. **Número correcto: 66′ pendientes** (26′
-bache + 40′ exceso) y **19′ justificados** (solo el tramo bache de la ventana),
-libres 85′.
+divergencia en vez de arreglarla. **Números de esa iteración (SUPERADOS por la
+entrada de arriba): 66′ pendientes** (26′ bache + 40′ exceso) y **19′
+justificados** (solo el tramo bache de la ventana), libres 85′. Con el hueco
+PADRE como unidad son 25′ justificados, 51′ de bache bruto y 91′ libres.
 
 **Fuente canónica única (fix)**:
 1. `summarizePauseSplit` (`lib/domain/baches.ts`): recorre los gaps UNA vez con
    el MISMO clasificador (`countCountedPauses`) y atribuye segundos justificados
-   SOLO a los gaps contados como bache. Devuelve bache/exceso/fuera brutos +
-   justificados + pendientes + `pendingCountedSeconds`. `justifiedBacheSecondsOf`
-   es el helper compartido para superficies que ya tienen los gaps.
+   SOLO a los gaps contados como bache (unidad TRAMO en esta iteración; hoy la
+   unidad es el hueco PADRE — ver entrada de arriba). Devuelve bache/exceso/fuera
+   brutos + justificados + pendientes + `pendingCountedSeconds`.
+   `justifiedBacheSecondsOf` es el helper compartido para superficies que ya
+   tienen los gaps.
 2. `timelinePauseReconcile` (`member-timeline.tsx`) es ahora un wrapper delgado
    del motor: header, footer del modal (`ExcessJustifyList.reconcile`) y planilla
    consumen la misma cuenta.
@@ -43,15 +302,15 @@ libres 85′.
    de un gap partido por pausa (paridad con `buildDayTimeline`), así las filas del
    modal y el header no divergen en ventanas justificadas partidas.
 4. `task-sheet-detail.tsx` calcula `justifiedBacheSeconds` con
-   `justifiedBacheSecondsOf` (solo gaps bache) en vez de sumar todo gap con
-   minutos justificados.
+   `justifiedBacheSecondsOf` (solo gaps bache; hoy con la unidad PADRE) en vez
+   de sumar todo gap con minutos justificados.
 5. **Sin términos derivados por resta**: cada número sale de su fuente; la
    identidad `justificados + pendientes = libres` cierra sola.
 
 **Invariante (obligatoria)**: para el mismo (persona, día, iniciativa):
 `header.pendientes == Σ(filas del modal) == bachesPendientes + excesoPendiente +
-fueraDePeríodo`, con `bachesBruto ≡ bacheJustificado (solo gaps bache) +
-bachePendiente`. Cubierta por `tests/bache-cross-surface-parity.test.ts`
+fueraDePeríodo`, con `bachesBruto ≡ bacheJustificado (unidad PADRE: 51′ = 25′
+just + 26′ pend en el caso corregido) + bachePendiente`. Cubierta por `tests/bache-cross-surface-parity.test.ts`
 (header `buildDayTimeline`+`timelinePauseReconcile` vs filas
 `buildSingleModalGaps` sobre las MISMAS deliveries) y
 `tests/timeline-modal-reconcile-invariant.test.ts` (reconstrucción independiente
@@ -77,10 +336,11 @@ que el header/filas del día muestran el resto crudo. Es una diferencia de polí
 deliberada del neto agregado, no una divergencia de fuente; queda como follow-up
 si el producto quiere que el header adopte el mismo piso.
 
-**Verificación**: `npx tsc --noEmit` limpio; `npx eslint` 0 errores en tocados;
-`npm run build` verde; `tests/bache-cross-surface-parity.test.ts` +
-`tests/timeline-modal-reconcile-invariant.test.ts` (caso exacto corregido: 85 =
-45 baches [19 just + 26 pend] + 40 exceso, header 66′) verdes. Fallos
+**Verificación (de esa iteración, superada)**: `npx tsc --noEmit` limpio;
+`npx eslint` 0 errores en tocados; `npm run build` verde;
+`tests/bache-cross-surface-parity.test.ts` + `tests/timeline-modal-reconcile-
+invariant.test.ts` (caso exacto de entonces: 85 = 45 baches [19 just + 26 pend] +
+40 exceso, header 66′ — hoy 91 = 51 [25 just + 26 pend] + 40) verdes. Fallos
 preexistentes ajenos: `sheet-rows-read-indexes` (plan SQLite del entorno) y
 flakiness de `ingest-jobs`/`slack-notifications` al correr la suite completa.
 

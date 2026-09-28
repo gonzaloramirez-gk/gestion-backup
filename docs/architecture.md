@@ -100,7 +100,7 @@ arriba del rango (el dato promedia el rango, no un día).
 
 **Cómo**:
 1. **Franjas** (`INITIATIVE_HOURLY_BUCKETS`, `lib/domain/initiative-hourly-tasks.ts`):
-   `09:15–10` (45′), `10–11` … `16–17` (60′) y `17–17:05` (5′), en segundos ART
+   `09:15–10` (45′), `10–10:30` … `16:30–17` (30′) y `17–17:05` (5′), en segundos ART
    del día. El tooltip aclara los minutos disponibles de las franjas parciales.
 2. **Métrica**: por franja, **promedio de tareas por usuario activo**. Se cuenta
    **1 tarea por unidad de trabajo** (delivery de plataforma = 1; ventana/fila de

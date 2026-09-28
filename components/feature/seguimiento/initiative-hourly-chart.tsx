@@ -180,7 +180,7 @@ export function InitiativeHourlyChart({ hourly, celula, height = 240 }: Initiati
   )
   const tooltipLabel = (label: string): string => {
     const bucket = bucketByLabel.get(label)
-    if (!bucket || bucket.minutes >= 60) return label
+    if (!bucket || (bucket.minutes !== 45 && bucket.minutes !== 5)) return label
     return `${label} · ${bucket.minutes}′ disponibles`
   }
 

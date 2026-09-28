@@ -21,7 +21,7 @@ const HOUR = 3600
 const MINUTE = 60
 
 export type InitiativeHourlyBucket = {
-  /** Etiqueta exacta de la franja (p. ej. "09:15–10"). */
+  /** Etiqueta exacta de la franja (p. ej. "10–10:30"). */
   label: string
   /** Segundos ART del día donde arranca la franja (inclusive). */
   startSec: number
@@ -32,19 +32,27 @@ export type InitiativeHourlyBucket = {
 }
 
 /**
- * Franjas del turno (segundos ART del día). Las puntas son parciales: la
- * primera arranca 09:15 (45′) y la última termina 17:05 (5′). Una tarea que
- * inicia fuera de las franjas (antes de 09:15 o después de 17:05) no cuenta.
+ * Franjas del turno (segundos ART del día), de 30 minutos con el inicio del
+ * turno anclado en 09:15. Las puntas son parciales: la primera arranca 09:15
+ * (45′) y la última termina 17:05 (5′). Una tarea que inicia fuera de las
+ * franjas (antes de 09:15 o después de 17:05) no cuenta.
  */
 export const INITIATIVE_HOURLY_BUCKETS: readonly InitiativeHourlyBucket[] = [
   { label: "09:15–10", startSec: 9 * HOUR + 15 * MINUTE, endSec: 10 * HOUR, minutes: 45 },
-  { label: "10–11", startSec: 10 * HOUR, endSec: 11 * HOUR, minutes: 60 },
-  { label: "11–12", startSec: 11 * HOUR, endSec: 12 * HOUR, minutes: 60 },
-  { label: "12–13", startSec: 12 * HOUR, endSec: 13 * HOUR, minutes: 60 },
-  { label: "13–14", startSec: 13 * HOUR, endSec: 14 * HOUR, minutes: 60 },
-  { label: "14–15", startSec: 14 * HOUR, endSec: 15 * HOUR, minutes: 60 },
-  { label: "15–16", startSec: 15 * HOUR, endSec: 16 * HOUR, minutes: 60 },
-  { label: "16–17", startSec: 16 * HOUR, endSec: 17 * HOUR, minutes: 60 },
+  { label: "10–10:30", startSec: 10 * HOUR, endSec: 10 * HOUR + 30 * MINUTE, minutes: 30 },
+  { label: "10:30–11", startSec: 10 * HOUR + 30 * MINUTE, endSec: 11 * HOUR, minutes: 30 },
+  { label: "11–11:30", startSec: 11 * HOUR, endSec: 11 * HOUR + 30 * MINUTE, minutes: 30 },
+  { label: "11:30–12", startSec: 11 * HOUR + 30 * MINUTE, endSec: 12 * HOUR, minutes: 30 },
+  { label: "12–12:30", startSec: 12 * HOUR, endSec: 12 * HOUR + 30 * MINUTE, minutes: 30 },
+  { label: "12:30–13", startSec: 12 * HOUR + 30 * MINUTE, endSec: 13 * HOUR, minutes: 30 },
+  { label: "13–13:30", startSec: 13 * HOUR, endSec: 13 * HOUR + 30 * MINUTE, minutes: 30 },
+  { label: "13:30–14", startSec: 13 * HOUR + 30 * MINUTE, endSec: 14 * HOUR, minutes: 30 },
+  { label: "14–14:30", startSec: 14 * HOUR, endSec: 14 * HOUR + 30 * MINUTE, minutes: 30 },
+  { label: "14:30–15", startSec: 14 * HOUR + 30 * MINUTE, endSec: 15 * HOUR, minutes: 30 },
+  { label: "15–15:30", startSec: 15 * HOUR, endSec: 15 * HOUR + 30 * MINUTE, minutes: 30 },
+  { label: "15:30–16", startSec: 15 * HOUR + 30 * MINUTE, endSec: 16 * HOUR, minutes: 30 },
+  { label: "16–16:30", startSec: 16 * HOUR, endSec: 16 * HOUR + 30 * MINUTE, minutes: 30 },
+  { label: "16:30–17", startSec: 16 * HOUR + 30 * MINUTE, endSec: 17 * HOUR, minutes: 30 },
   { label: "17–17:05", startSec: 17 * HOUR, endSec: 17 * HOUR + 5 * MINUTE, minutes: 5 },
 ]
 

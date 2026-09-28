@@ -23,15 +23,15 @@
  * - Old script used hardcoded spreadsheet IDs; here they come from Script
  *   Properties (CATALOG_COPY_*), same as the M6 worker.
  *
- * PUSH SHAPE — PENDING CONFIRMATION (no Catalog mirror found in repo):
- * - Grep for Catalog in lib/, tests/, docs/ found no mirror headers or
- *   spreadsheet ID, so this push assumes the M6 shape: TASK_STATUS, USER,
- *   FECHA, TIMESTAMP_START/END, FINAL_RESULT (+ optional product/site
- *   columns). Same gates as M6: done/completed + FECHA == start day + same-day
- *   pair, stable key + SHA-256 vs hidden state.
- * - If the real Catalog sheet has other headers (e.g. no FINAL_RESULT like
- *   Shipping, or extra detail columns like 1688), update `catBuildPushRows_`
- *   column aliases and extras — paging/state/POST logic stays the same.
+ * PUSH SHAPE — CONFIRMED 2026-09-28 against the real mirror: STATUS (values
+ * "DONE"), USER_ID (mail), TIM_DAY (**serial day number**, e.g. 46293 =
+ * 2026-09-28 — decoded in `catFmtDay_`), TIMESTAMP_START/END (Date cells),
+ * no FINAL_RESULT column (everything sent counts as `done`), optional
+ * PRODUCT_IDENTIFIER (numeric ok) / SIT_SITE_ID. Per-side results
+ * (RESULT_MELI/RESULT_COMP, "match"/"Not_found") are intentionally NOT sent:
+ * same contract as M6 (only FINAL_RESULT drives classification server-side).
+ * If headers rotate, update `catBuildPushRows_` column aliases and extras —
+ * paging/state/POST logic stays the same.
  *
  * RULES OF THIS FILE:
  * - `catalogSyncAndPush` is the ONLY function with a trigger. Delete old
@@ -540,7 +540,26 @@ function catFmtDay_(value) {
     if (isNaN(value.getTime())) return "";
     return catPad_(value.getFullYear()) + "-" + catPad_(value.getMonth() + 1) + "-" + catPad_(value.getDate());
   }
+  // Sheets serial day number (e.g. TIM_DAY comes as 46293 = 2026-09-28):
+  // days since 1899-12-30. Real timestamps have a time part; a bare day
+  // serial is an integer, but floor() also tolerates datetime serials.
+  if (typeof value === "number" && isFinite(value)) {
+    var serialMs = Date.UTC(1899, 11, 30) + Math.floor(value) * 86400000;
+    var serialDate = new Date(serialMs);
+    return catPad_(serialDate.getUTCFullYear()) + "-" + catPad_(serialDate.getUTCMonth() + 1) + "-" + catPad_(serialDate.getUTCDate());
+  }
   var s = String(value).trim();
+  // Numeric strings in serial range (a 4-digit year like "2026" never falls
+  // in here): same serial decoding as above.
+  if (/^\d+(\.\d+)?$/.test(s)) {
+    var num = Number(s);
+    if (num >= 30000 && num <= 80000) {
+      var strMs = Date.UTC(1899, 11, 30) + Math.floor(num) * 86400000;
+      var strDate = new Date(strMs);
+      return catPad_(strDate.getUTCFullYear()) + "-" + catPad_(strDate.getUTCMonth() + 1) + "-" + catPad_(strDate.getUTCDate());
+    }
+    return "";
+  }
   var iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
   if (iso) return iso[1] + "-" + catPad_(iso[2]) + "-" + catPad_(iso[3]);
   var eu = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);

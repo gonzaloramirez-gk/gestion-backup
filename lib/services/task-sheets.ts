@@ -32,7 +32,7 @@ import { parse } from "csv-parse/sync"
 import { cache } from "react"
 import { createHash } from "node:crypto"
 
-import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task, TaskWindow, UserRole } from "@/lib/domain"
+import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, TaskSheetRowSpan, Task, TaskWindow, UserRole } from "@/lib/domain"
 import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import type { ExternalWorkInterval } from "@/lib/domain/seguimiento"
 import { externalCoverNames, msToArtDaySeconds, parseSheetRangeMs, parseSheetTimestampMs, splitGapByWindows, unionCoverNames } from "@/lib/domain/seguimiento"
@@ -2827,9 +2827,9 @@ function statsToMatrix(stats: TaskDayStat[]): TaskSheetView["stats"] {
  * listado crudo de filas ni el conteo de tareas: solo el modelo de pausas y las
  * ventanas de trabajo.
  */
-function dedupeIdenticalRowSpans(rows: TaskSheetRow[]): TaskSheetRow[] {
+function dedupeIdenticalRowSpans(rows: readonly TaskSheetRowSpan[]): TaskSheetRowSpan[] {
   const seen = new Set<string>()
-  const out: TaskSheetRow[] = []
+  const out: TaskSheetRowSpan[] = []
   for (const row of rows) {
     const spanKey = `${row.timestampStart}|${row.timestampEnd}`
     if (seen.has(spanKey)) continue
@@ -2846,7 +2846,11 @@ function dedupeIdenticalRowSpans(rows: TaskSheetRow[]): TaskSheetRow[] {
  * por (miembro, día): la UI decide cuántos mostrar y el payload se mantiene liviano.
  */
 export function buildGapDetails(
-  rows: TaskSheetRow[],
+  /**
+   * Acepta la proyección angosta `TaskSheetRowSpan` (o una fila completa): solo
+   * lee `memberId`, `date`, `timestampStart` y `timestampEnd`.
+   */
+  rows: readonly TaskSheetRowSpan[],
   thresholdSeconds: number,
   busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
   /**
@@ -2864,7 +2868,7 @@ export function buildGapDetails(
    */
   minSecondsFloor = BACHE_MIN_SECONDS,
 ): Map<string, Map<string, TaskGapDetail[]>> {
-  const byMemberDate = new Map<string, TaskSheetRow[]>()
+  const byMemberDate = new Map<string, TaskSheetRowSpan[]>()
   for (const row of rows) {
     if (!row.timestampStart || !row.timestampEnd) continue
     const key = `${row.memberId}|${row.date}`

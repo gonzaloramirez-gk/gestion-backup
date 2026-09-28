@@ -137,6 +137,18 @@ export type TaskSheetRow = {
   productId?: string | null
 }
 
+/**
+ * Narrow read projection of `task_sheet_rows` for the gap/coverage render
+ * path: the four fields `buildGapDetails` and the cross-task coverage map
+ * actually consume. It is a structural subset of `TaskSheetRow`, so every
+ * consumer keeps working unchanged while the SQL stops materializing the wide
+ * payload nobody reads (read-audit 2026-09-28).
+ */
+export type TaskSheetRowSpan = Pick<TaskSheetRow, "memberId" | "date" | "timestampStart" | "timestampEnd">
+
+/** Same projection plus `taskId`, for batched cross-task reads. */
+export type TaskSheetRowSpanWithTask = TaskSheetRowSpan & { taskId: string }
+
 export type TaskGoal = {
   id: string
   userId: string

@@ -45,13 +45,13 @@ import { addDays, eachDateInRange, isISODate, toArgTime, todayISO } from "@/lib/
 import { platformDayExcessGapRanges } from "@/lib/domain/delivery-daily";
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys";
 import { artDateMidnightMs, buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval, unionCoverNames, type ExternalWorkInterval } from "@/lib/domain/seguimiento";
-import type { TaskSheetRow } from "@/lib/domain";
+import type { TaskSheetRowSpan } from "@/lib/domain";
 import type { InitiativeDeliveryRow } from "@/lib/db/schema";
 import { listDeliveriesByRange } from "@/lib/db/repos/initiatives";
 import { listInitiativeToleranceSeconds } from "@/lib/db/repos/initiatives";
 import { listMembersGlobalWithPerson, type GlobalMember } from "@/lib/db/repos/members";
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings";
-import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets";
+import { listSheetRowSpansByTaskIds } from "@/lib/db/repos/task-sheets";
 import { listTasks } from "@/lib/db/repos/tasks";
 import { getUserById } from "@/lib/db/repos/users";
 import { computeSheetExcessBuckets } from "@/lib/services/gap-excess";
@@ -452,7 +452,7 @@ export type BachesOverviewInput = {
    */
   tasks: Array<{ id: string; title: string; maxGapToleranceSeconds: number }>;
   members: Array<Pick<GlobalMember, "id" | "name" | "displayName" | "personId" | "celula">>;
-  rowsByTask: ReadonlyMap<string, TaskSheetRow[]>;
+  rowsByTask: ReadonlyMap<string, readonly TaskSheetRowSpan[]>;
   busy: ReadonlyMap<string, BusyInterval[]>;
   /**
    * Células en scope. Null = todas (PM). Array = solo esas (el supervisor
@@ -1262,12 +1262,23 @@ async function loadBachesOverviewUncached(
   ]);
   const active = tasks.filter((task) => !task.archivedAt);
   const dates = eachDateInRange(desde, hasta);
-  const rowsByTask = new Map<string, TaskSheetRow[]>();
+  const rowsByTask = new Map<string, TaskSheetRowSpan[]>();
   if (dates.length > 0 && active.length > 0) {
-    const loaded = await Promise.all(
-      active.map(async (task) => ({ id: task.id, rows: await listSheetRowsByDates(task.id, dates) })),
+    // UNA query por todo el conjunto activo (`task_id IN (…) AND date IN (…)`)
+    // en vez de N round trips (optimización de reads 2026-09-28). El batch
+    // devuelve task_id + las 4 columnas del render, ordenado por
+    // (task_id, member_id, date, sort_order): el array de cada tarea queda
+    // idéntico al de la query por tarea. Las tareas sin filas no entran al mapa
+    // (mismo default [] que el loop anterior).
+    const spans = await listSheetRowSpansByTaskIds(
+      active.map((task) => task.id),
+      dates,
     );
-    for (const { id, rows } of loaded) rowsByTask.set(id, rows);
+    for (const span of spans) {
+      const list = rowsByTask.get(span.taskId);
+      if (list) list.push(span);
+      else rowsByTask.set(span.taskId, [span]);
+    }
   }
   const allRows = [...rowsByTask.values()].flat();
   const busy = allRows.length > 0 ? await buildBusyIndex(allRows) : new Map();

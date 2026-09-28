@@ -5,6 +5,28 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Mobile: login + dashboards de supervisor/PM (2026-09-28)
+
+**Qué**: el gate de dispositivos de `proxy.ts` ahora bloquea **solo
+`/mis-tareas/*`** (Mis tareas sigue desktop-only). El `/login` de
+supervisores y TODOS los dashboards (supervisor y PM) abren desde el celu.
+La página `/dispositivo-no-soportado` queda solo para el área de persona
+(copy actualizado). El detector `isMobileOrTabletDevice` no cambió (sus
+tests siguen verdes).
+
+## Preview al compartir el link — `og:image` (2026-09-28)
+
+**Qué**: el layout raíz declara `openGraph` + `twitter: summary_large_image`
+con imagen `/og-image.png` (1200×630) y `metadataBase` desde `APP_URL` (en
+prod ya está seteada; sin ella no hay base y el unfurl no resuelve).
+**Falta el asset**: hay que guardar la imagen realizada en
+`public/og-image.png` — sin ese archivo el link sale sin imagen. El matcher
+del proxy ya excluye `.png`, así que el archivo se sirve directo. Nota:
+Slack cachea unfurls de URLs ya compartidas; los links nuevos la traen al
+toque.
+
+---
+
 ## Badges de desvío reactivos al tramo (2026-09-25)
 
 **Qué**: los badges de cada usuario (`tasks`/`taskTime`/`bache`) reaccionan al

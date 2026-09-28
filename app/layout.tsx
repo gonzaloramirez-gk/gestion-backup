@@ -10,10 +10,29 @@ import { Toaster } from "@/components/ui/sonner";
 import { CommandPaletteProvider } from "@/components/feature/command-palette-provider";
 import { getCurrentUserId } from "@/lib/auth";
 import { getUserById, listSupervisorsForPm } from "@/lib/db/repos/users";
+import { getAppUrl } from "@/lib/app-url";
+
+const appUrl = getAppUrl();
 
 export const metadata: Metadata = {
   title: { default: "Tracker", template: "%s · Tracker" },
   description: "Gestión Matcheador - Grupo Kelsoft.",
+  // Base para URLs absolutas (og:image y cía la necesitan para Slack/WhatsApp).
+  // Sin APP_URL no se fija base: en local no hay unfurl de todos modos.
+  ...(appUrl ? { metadataBase: new URL(appUrl) } : null),
+  // Preview al compartir el link (Slack/WhatsApp): la imagen vive en
+  // public/og-image.png (1200x630). Sin ese archivo, el link sale sin imagen.
+  openGraph: {
+    title: "Tracker · Grupo Kelsoft",
+    description: "Gestión Matcheador - Grupo Kelsoft.",
+    images: [{ url: "/og-image.png", width: 1200, height: 630, alt: "Tracker · Grupo Kelsoft" }],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Tracker · Grupo Kelsoft",
+    description: "Gestión Matcheador - Grupo Kelsoft.",
+    images: ["/og-image.png"],
+  },
   // Brand icon set (public/) replaces the Next/Vercel default. With no
   // app/favicon.ico, Next serves /favicon.ico from public; the rest of the
   // set (PNG sizes, apple-touch, manifest) is wired explicitly here.

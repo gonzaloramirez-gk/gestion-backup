@@ -5,12 +5,14 @@ import { getAppUrl } from "@/lib/app-url"
 /**
  * Proxy gates:
  *
- * - Dispositivos: teléfonos y tablets están BLOQUEADOS en toda la web
- *   (spec 2026-09). Un request con User-Agent móvil/tablet (o el Client Hint
- *   sec-ch-ua-mobile) se redirige a /dispositivo-no-soportado ANTES que
- *   cualquier otro gate — incluidos login y OAuth, para que no se pueda
- *   entrar desde el celu. Límite honesto: iPadOS en modo escritorio se
- *   presenta como Mac y no es detectable desde el server.
+ * - Dispositivos: teléfonos y tablets están BLOQUEADOS solo en el área de
+ *   persona (/mis-tareas, spec 2026-09: Mis tareas es desktop-only). Un
+ *   request con User-Agent móvil/tablet (o el Client Hint
+ *   sec-ch-ua-mobile) a /mis-tareas/* se redirige a
+ *   /dispositivo-no-soportado. El login de supervisores y TODOS los
+ *   dashboards (supervisor y PM) SÍ abren desde el celu (decisión 2026-09).
+ *   Límite honesto: iPadOS en modo escritorio se presenta como Mac y no es
+ *   detectable desde el server.
  *
  * - Person area (/mis-tareas): the login page is public; every other
  *   /mis-tareas/* path requires the person_session cookie (Google OAuth).
@@ -59,7 +61,10 @@ export function proxy(request: NextRequest) {
   if (pathname === "/dispositivo-no-soportado") {
     return NextResponse.next()
   }
-  if (isMobileOrTablet(request)) {
+  // Solo /mis-tareas sigue bloqueado en teléfono/tablet (Mis tareas es
+  // desktop-only). El resto (login, OAuth, dashboards de supervisor y PM)
+  // pasa el gate de dispositivos y sigue con el gate de sesión normal.
+  if (pathname.startsWith("/mis-tareas") && isMobileOrTablet(request)) {
     return NextResponse.redirect(new URL("/dispositivo-no-soportado", getAppUrl() ?? request.url))
   }
 

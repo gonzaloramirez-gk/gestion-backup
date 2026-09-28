@@ -6,7 +6,8 @@
  *   17–17:05 de 5′).
  * - Conteo por INICIO: una tarea pertenece a la franja donde arranca.
  * - Métrica: promedio de tareas por usuario activo del scope (denominador =
- *   usuarios con >= 1 tarea ese día), promediado por los días con movimiento.
+ *   usuarios con >= 1 tarea ese día), promediado por los días con movimiento,
+ *   redondeado hacia arriba al entero siguiente (Math.ceil).
  * - Multi-día: cada día aporta su propio cociente.
  * - yMax FIJO: máximo sobre TODOS los scopes redondeado a múltiplo de 5 (min 5).
  * - Usuario sin tareas: 0 en todas las franjas, pero presente en la serie.
@@ -130,10 +131,10 @@ describe("initiative-hourly-tasks — métrica por usuario activo", () => {
     // Ana: 10:05 → 10–10:30, 10:40 → 10:30–11; Bruno: 11:30 → 11:30–12
     // (borde inclusivo). Denominador = 2 activos.
     assert.equal(hourly.iniciativa[0], 0)
-    assert.equal(hourly.iniciativa[1], 0.5)
-    assert.equal(hourly.iniciativa[2], 0.5)
+    assert.equal(hourly.iniciativa[1], 1)
+    assert.equal(hourly.iniciativa[2], 1)
     assert.equal(hourly.iniciativa[3], 0)
-    assert.equal(hourly.iniciativa[4], 0.5)
+    assert.equal(hourly.iniciativa[4], 1)
     // Un solo día con movimiento => /1.
     assert.equal(hourly.iniciativa.length, 16)
     assert.equal(hourly.iniciativa[15], 0)
@@ -154,7 +155,8 @@ describe("initiative-hourly-tasks — métrica por usuario activo", () => {
     assert.ok(carla, "la usuaria sin tareas sigue en la lista")
     assert.deepEqual(carla?.values, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
     // No cuenta como usuario activo del día: el denominador son Ana y Bruno.
-    assert.equal(hourly.iniciativa[1], 0.5)
+    // El promedio crudo 0.5 se redondea hacia arriba (ceil) a 1.
+    assert.equal(hourly.iniciativa[1], 1)
   })
 
   it("series por célula: agrega solo a los miembros de esa célula", () => {
@@ -162,10 +164,10 @@ describe("initiative-hourly-tasks — métrica por usuario activo", () => {
     const c1 = hourly.celulas.find((entry) => entry.celula === "C1")
     assert.ok(c1)
     // Ana (10:05 → 10–10:30, 10:40 → 10:30–11) sobre los 2 activos de C1;
-    // en 11:30–12 suma Bruno (1) → 0.5 en cada una.
-    assert.equal(c1?.values[1], 0.5)
-    assert.equal(c1?.values[2], 0.5)
-    assert.equal(c1?.values[4], 0.5)
+    // en 11:30–12 suma Bruno (1) → crudo 0.5 en cada una, ceil a 1.
+    assert.equal(c1?.values[1], 1)
+    assert.equal(c1?.values[2], 1)
+    assert.equal(c1?.values[4], 1)
     assert.deepEqual(
       hourly.celulas.map((entry) => entry.celula),
       ["C1", "C2"],
@@ -206,6 +208,39 @@ describe("initiative-hourly-tasks — métrica por usuario activo", () => {
       ["2026-09-16", "2026-09-17", "2026-09-18"],
     )
     assert.equal(hourly.iniciativa[1], 1)
+  })
+
+  it("los promedios fraccionarios se redondean hacia arriba (ceil, nunca decimales)", () => {
+    // 3 activos, 1 sola tarea en 10–10:30 → crudo 1/3 ≈ 0.33 → ceil 1.
+    // Con Math.round daría 0: este caso distingue ceil de round.
+    const hourly = buildInitiativeHourlyTasks(
+      [
+        { memberId: "a", displayName: "Ana", celula: "C1", tasks: tasks([[DAY, at(10, 5)]]) },
+        { memberId: "b", displayName: "Bruno", celula: "C1", tasks: tasks([[DAY, at(11, 0)]]) },
+        { memberId: "c", displayName: "Carla", celula: "C1", tasks: tasks([[DAY, at(14, 0)]]) },
+      ],
+      [DAY],
+    )
+    assert.equal(hourly.iniciativa[1], 1)
+    // Todas las series son enteras (incluido el 0, que queda en 0).
+    for (const values of [
+      hourly.iniciativa,
+      ...hourly.celulas.map((entry) => entry.values),
+      ...hourly.usuarios.map((entry) => entry.values),
+    ]) {
+      for (const value of values) {
+        assert.ok(Number.isInteger(value), `valor entero, recibido ${value}`)
+      }
+    }
+    assert.equal(hourly.iniciativa[0], 0)
+  })
+
+  it("el entero exacto no se redondea de más (2.0 queda 2)", () => {
+    const hourly = buildInitiativeHourlyTasks(
+      [{ memberId: "a", displayName: "Ana", tasks: tasks([[DAY, at(10, 5)], [DAY, at(10, 6)]]) }],
+      [DAY],
+    )
+    assert.equal(hourly.iniciativa[1], 2)
   })
 })
 
@@ -254,6 +289,32 @@ describe("initiative-hourly-tasks — eje Y fijo", () => {
     assert.equal(hourly.yMax, 5)
     assert.deepEqual(hourly.iniciativa, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
   })
+
+  it("yMax se calcula sobre los valores ya redondeados (cubre el máximo ceil)", () => {
+    // 3 activos, 1 tarea en 10–10:30 → iniciativa ceil 1; el yMax sigue el
+    // piso 5 pero cubre el máximo entero y es múltiplo de 5.
+    const hourly = buildInitiativeHourlyTasks(
+      [
+        { memberId: "a", displayName: "Ana", celula: "C1", tasks: tasks([[DAY, at(10, 5)]]) },
+        { memberId: "b", displayName: "Bruno", celula: "C1", tasks: tasks([[DAY, at(11, 0)]]) },
+        { memberId: "c", displayName: "Carla", celula: "C1", tasks: tasks([[DAY, at(14, 0)]]) },
+      ],
+      [DAY],
+    )
+    const allValues = [
+      ...hourly.iniciativa,
+      ...hourly.celulas.flatMap((entry) => entry.values),
+      ...hourly.usuarios.flatMap((entry) => entry.values),
+    ]
+    for (const value of allValues) {
+      assert.ok(Number.isInteger(value), `valor entero, recibido ${value}`)
+    }
+    const max = Math.max(...allValues)
+    assert.equal(max, 1)
+    assert.equal(hourly.yMax, Math.max(5, Math.ceil(max / 5) * 5))
+    assert.equal(hourly.yMax, 5)
+    assert.ok(hourly.yMax >= max, "yMax cubre todos los scopes")
+  })
 })
 
 describe("initiative-hourly-chart — selector y series", () => {
@@ -299,10 +360,11 @@ describe("initiative-hourly-chart — selector y series", () => {
     const rows = hourlyChartRows(hourly, { kind: "celula", celula: "C1" })
     assert.equal(rows.length, 16)
     // C1 = Ana sola (10:05 → 10–10:30, 10:40 → 10:30–11): 1 en cada franja.
-    assert.deepEqual(rows[1], { franja: "10–10:30", iniciativa: 0.5, seleccion: 1 })
-    assert.deepEqual(rows[2], { franja: "10:30–11", iniciativa: 0.5, seleccion: 1 })
+    // La iniciativa promedia 1/2 = 0.5 crudo → ceil a 1.
+    assert.deepEqual(rows[1], { franja: "10–10:30", iniciativa: 1, seleccion: 1 })
+    assert.deepEqual(rows[2], { franja: "10:30–11", iniciativa: 1, seleccion: 1 })
     // Bruno (C2) cae en 11:30–12: la iniciativa promedia, C1 queda en 0.
-    assert.deepEqual(rows[4], { franja: "11:30–12", iniciativa: 0.5, seleccion: 0 })
+    assert.deepEqual(rows[4], { franja: "11:30–12", iniciativa: 1, seleccion: 0 })
   })
 
   it("las 2 series: promedio iniciativa + la selección", () => {

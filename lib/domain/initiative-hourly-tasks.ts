@@ -9,7 +9,9 @@
  *     misma convención que `computeInitiativeDayHeader` ("Tareas promedio por
  *     usuario = total / usuarios activos del día").
  *   - Con varios días, promedio por los días CON movimiento del scope (un solo
- *     día => /1). Un scope sin tareas da 0 en todas las franjas.
+ *     día => /1). Un scope sin tareas da 0 en todas las franjas. Cada
+ *     promedio por franja se redondea hacia arriba al entero siguiente
+ *     (Math.ceil: 1.2 -> 2, 2.0 queda 2) para no mostrar decimales.
  *
  * Puro y client-safe (sin BD ni node:fs): recibe las tareas por miembro YA
  * cargadas por el service y devuelve las series listas para el chart. El eje Y
@@ -174,7 +176,7 @@ export function buildInitiativeHourlyTasks(
         values[bucket] += count / activeUsers
       }
     }
-    return values.map((value) => value / movementDays.length)
+    return values.map((value) => Math.ceil(value / movementDays.length))
   }
 
   const iniciativa = seriesFor(members)

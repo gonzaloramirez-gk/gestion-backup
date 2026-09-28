@@ -35,7 +35,7 @@ import { createHash } from "node:crypto"
 import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, Task, TaskWindow, UserRole } from "@/lib/domain"
 import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import type { ExternalWorkInterval } from "@/lib/domain/seguimiento"
-import { externalCoverNames, msToArtDaySeconds, parseSheetRangeMs, parseSheetTimestampMs, splitGapByWindows } from "@/lib/domain/seguimiento"
+import { externalCoverNames, msToArtDaySeconds, parseSheetRangeMs, parseSheetTimestampMs, splitGapByWindows, unionCoverNames } from "@/lib/domain/seguimiento"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
 import { BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, accumulateExcessBucketsByMemberDate, buildClosedBacheMessage, countCountedPauses, excessPeriodOfSecondsOfDay, netRangesOfGapSec, overlapBusySeconds, overlapWithBreaksSec, parseBacheDaySeconds, type ExcessBucket, type ExcessGapRange, type MeetingBusyInterval, type SheetPauseTotals } from "@/lib/domain/baches"
 import { loadSupabaseWorkByPersonByDates } from "@/lib/services/seguimiento"
@@ -1222,29 +1222,78 @@ export function computeIntraTaskGaps(
 }
 
 /**
- * Detecta gaps > 15 min post-sync (entre tareas e INTRA-tarea) y notifica al
- * supervisor dueño
+ * Detecta gaps > 15 min post-sync (entre tareas, unidad canónica de la
+ * timeline) y notifica al supervisor dueño
  * del miembro (fallback: el owner del member) + la PM (scoping D5 — un gap de
  * otra célula sería ruido). Watermark `gap:{taskId}:{memberId}:{date}:{fromTs}`
  * con fromTs = `from` de la ventana: estable entre syncs porque las rows son
  * inmutables → dedupe (un segundo sync no re-notifica). Best-effort: un fallo
  * aquí jamás rompe el sync.
+ *
+ * CONTRATO COMPARTIDO (paridad alerta ↔ timeline): la ventana y los segundos
+ * salen del MISMO extractor canónico (`buildGapDetails`, inter ≥ umbral) y la
+ * cobertura usa el MISMO predicado (`unionCoverNames`). La alerta NO filtra por
+ * justificación (dispara en el sync, antes de que un humano justifique): es el
+ * único grado de libertad deliberado y no cambia los NÚMEROS (segundos/ventana).
  */
 export async function detectSheetGaps(
   task: Task,
   allRows: TaskSheetRow[],
-  extraCoverageByMemberDate: ReadonlyMap<string, ReadonlyArray<CoverageWindowSec>> = new Map(),
+  extraCoverageByMemberDate: ReadonlyMap<string, ReadonlyArray<ExternalWorkInterval>> = new Map(),
 ): Promise<void> {
   try {
     if (!notificationsEnabled()) return
     const busyByMemberDate = await buildBusyIndex(allRows)
-    // Entre tareas (fin→inicio / lote) + intra-tarea (ventana de UNA fila
-    // ≥ 15 min efectivos) — mismos targets, mismo watermark, misma regla de
-    // cobertura cross-fuente.
-    const signals = [
-      ...computeSheetGaps(allRows, busyByMemberDate, extraCoverageByMemberDate),
-      ...computeIntraTaskGaps(allRows, busyByMemberDate, extraCoverageByMemberDate),
-    ]
+    // Misma UNIDAD que la timeline/overview (`buildGapDetails`, el extractor
+    // canónico): huecos INTER ≥ umbral. Los spans intra-tarea (el Init→Finish
+    // de UNA fila o de un lote de mismo start) son TRABAJO desde la decisión
+    // 2026-09-25 (`buildGapDetails` los descarta), así que NO generan señal:
+    // antes `computeIntraTaskGaps` avisaba de una ventana que la timeline pinta
+    // como trabajo → alerta de "22 min" sin contraparte visible (el caso
+    // reportado). El umbral de la alerta (15 min) sigue siendo propio, pero la
+    // VENTANA y los segundos son los del bache canónico.
+    const gapsByMemberDate = buildGapDetails(
+      allRows,
+      NOTIFICATION_GAP_THRESHOLD_SECONDS,
+      busyByMemberDate,
+      Infinity,
+      0,
+    )
+    // Contexto propio del día (ms) para el predicado compartido de cobertura.
+    const ownMsByKey = new Map<string, Array<{ startMs: number; endMs: number }>>()
+    for (const row of allRows) {
+      if (!row.timestampStart || !row.timestampEnd) continue
+      const range = parseSheetRangeMs(row.timestampStart, row.timestampEnd)
+      if (!range) continue
+      const key = `${row.memberId}|${row.date}`
+      const list = ownMsByKey.get(key)
+      if (list) list.push({ startMs: range.startMs, endMs: range.endMs })
+      else ownMsByKey.set(key, [{ startMs: range.startMs, endMs: range.endMs }])
+    }
+    const signals: SheetGapSignal[] = []
+    for (const [memberId, byDate] of gapsByMemberDate) {
+      for (const [date, gaps] of byDate) {
+        const cover = extraCoverageByMemberDate.get(`${memberId}|${date}`)
+        for (const gap of gaps) {
+          if (!(gap.seconds >= NOTIFICATION_GAP_THRESHOLD_SECONDS)) continue
+          // Predicado ÚNICO (`unionCoverNames`, el mismo de timeline/overview/
+          // diálogo/reporte): un hueco que la reconciliación ya explica como
+          // cambio de iniciativa NO alerta (exacto O ventana display truncada).
+          if (cover && cover.length > 0) {
+            const fromMs = parseSheetTimestampMs(gap.from)
+            const toMs = parseSheetTimestampMs(gap.to)
+            if (
+              fromMs !== null &&
+              toMs !== null &&
+              unionCoverNames(fromMs, toMs, cover, ownMsByKey.get(`${memberId}|${date}`) ?? []).length > 0
+            ) {
+              continue
+            }
+          }
+          signals.push({ memberId, date, from: gap.from, to: gap.to, seconds: gap.seconds, kind: "inter" })
+        }
+      }
+    }
     if (signals.length === 0) return
     const members = await listMembersGlobalWithPerson()
     const byId = new Map(members.map((m) => [m.id, m]))
@@ -2013,9 +2062,11 @@ export async function recomputeTaskSheetDates(
   // la detección vive dentro de este bloque. Fire-and-forget: un fallo
   // jamás rompe el sync. La detección reuse la MISMA cobertura externa del
   // writer (otra tarea de planilla u otra iniciativa de plataforma): el hueco
-  // cubierto es cambio de iniciativa, no bache (misma regla que el overview).
+  // cubierto es cambio de iniciativa, no bache (mismo predicado `unionCoverNames`
+  // que la timeline/overview). Se pasa la cobertura en ms (no `...ToSec`) para
+  // que el predicado compartido evalúe los mismos rangos que el resto.
   try {
-    await detectSheetGaps(task, allRows, externalCoverageToSec(coverageByMemberDate))
+    await detectSheetGaps(task, allRows, coverageByMemberDate)
   } catch {
     // Best-effort by design.
   }

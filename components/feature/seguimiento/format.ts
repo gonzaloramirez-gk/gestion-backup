@@ -83,6 +83,20 @@ export function truncateLabel(value: string, max = 20): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value
 }
 
+/**
+ * Minutos desde la última actividad → "ahora mismo" / "hace X min" /
+ * "hace X h Y min". Null = sin actividad registrada. Lo usan la tira
+ * "Ahora en mi célula" y las vistas de seguimiento (una sola fuente).
+ */
+export function haceLabel(minutes: number | null): string {
+  if (minutes === null) return "Sin entregas"
+  if (minutes <= 0) return "ahora mismo"
+  if (minutes < 60) return `hace ${minutes} min`
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  return rest === 0 ? `hace ${hours} h` : `hace ${hours} h ${rest} min`
+}
+
 export type BacheDayGroup<T> = {
   /** YYYY-MM-DD (wall-clock local, misma convención que los baches). */
   date: string

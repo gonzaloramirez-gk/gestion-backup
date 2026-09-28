@@ -44,7 +44,7 @@ import { summarizeBacheTotals } from "@/lib/domain/bache-summary";
 import { addDays, eachDateInRange, isISODate, toArgTime, todayISO } from "@/lib/domain/date";
 import { platformDayExcessGapRanges } from "@/lib/domain/delivery-daily";
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys";
-import { buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento";
+import { artDateMidnightMs, buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval, unionCoverNames, type ExternalWorkInterval } from "@/lib/domain/seguimiento";
 import type { TaskSheetRow } from "@/lib/domain";
 import type { InitiativeDeliveryRow } from "@/lib/db/schema";
 import { listDeliveriesByRange } from "@/lib/db/repos/initiatives";
@@ -67,7 +67,6 @@ import { preloadRpcMatches } from "@/lib/services/seguimiento";
 import {
   buildBusyIndex,
   buildGapDetails,
-  isCoveredByWindows,
   secondsOfDay,
   type BusyInterval,
 } from "@/lib/services/task-sheets";
@@ -722,23 +721,48 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     }));
 
   /**
-   * Nombres de las ventanas que cubren [fromSec, toSec]: reutiliza
-   * `isCoveredByWindows` POR VENTANA (misma semántica exacta de overlap
-   * estricto de interiores, sin duplicar la regla) y deduplica por nombre
-   * preservando el orden de aparición. Lista vacía = nadie cubre.
+   * Nombres de las ventanas que cubren [fromSec, toSec] (segundos-del-día ART).
+   * FUENTE ÚNICA del predicado: proyecta TODAS las ventanas del día (la propia
+   * + las externas) a ms sobre la medianoche ART y delega en `unionCoverNames`
+   * — el MISMO veredicto que la timeline (`buildDayTimeline`), la lista del
+   * diálogo (`buildSingleModalGaps`) y los stats del reporte (`coverNamesOf`):
+   * overlap exacto O ventana display truncada + idle-filter. Sin reimplementar
+   * la regla. Deduplica por nombre preservando el orden de aparición.
+   * `ownWindows` (default = mismas `windows`) es el contexto del día para el
+   * filtro de idle-spans. Lista vacía = nadie cubre.
    */
   const coveredByNames = (
     windows: ReadonlyArray<{ taskId: string; startSec: number; endSec: number }>,
     fromSec: number,
     toSec: number,
+    date: string,
+    ownWindows: ReadonlyArray<{ taskId: string; startSec: number; endSec: number }> = windows,
   ): string[] => {
-    const names: string[] = [];
-    for (const window of windows) {
-      if (!isCoveredByWindows(fromSec, toSec, [{ startSec: window.startSec, endSec: window.endSec }])) continue;
-      const label = taskTitleById.get(window.taskId) ?? window.taskId;
-      if (!names.includes(label)) names.push(label);
+    const midnight = artDateMidnightMs(date);
+    if (midnight === null) {
+      // Fecha inválida (no pasa en los reportes): overlap estricto en segundos.
+      const names: string[] = [];
+      for (const window of windows) {
+        if (!(window.startSec < toSec && window.endSec > fromSec)) continue;
+        const label = taskTitleById.get(window.taskId) ?? window.taskId;
+        if (!names.includes(label)) names.push(label);
+      }
+      return names;
     }
-    return names;
+    const toMs = (window: { taskId: string; startSec: number; endSec: number }): ExternalWorkInterval => ({
+      startMs: midnight + window.startSec * 1000,
+      endMs: midnight + window.endSec * 1000,
+      initiativeName: taskTitleById.get(window.taskId) ?? window.taskId,
+    });
+    return unionCoverNames(
+      midnight + fromSec * 1000,
+      midnight + toSec * 1000,
+      windows.map(toMs),
+      ownWindows.map((window) => ({
+        startMs: midnight + window.startSec * 1000,
+        endMs: midnight + window.endSec * 1000,
+      })),
+    );
   };
 
   // Exceso de PLATAFORMA (rework-baches F6.5, R9.1): los MISMOS huecos que el
@@ -787,7 +811,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         const coverEntries = (coverage.get(`${group.personKey}|${date}`) ?? []).filter(
           (window) => window.taskId !== group.taskId,
         );
-        return coverEntries.length > 0 && coveredByNames(coverEntries, fromSec, toSec).length > 0;
+        return coverEntries.length > 0 && coveredByNames(coverEntries, fromSec, toSec, date).length > 0;
       },
     ).get(group.personKey);
     if (!bucketsByDate || bucketsByDate.size === 0) continue;
@@ -825,10 +849,9 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       isCovered: (memberId, date, fromSec, toSec) => {
         const personKey = personKeyOf(memberId);
         if (!personKey) return false;
-        const coverEntries = (coverage.get(`${personKey}|${date}`) ?? []).filter(
-          (window) => window.taskId !== task.id,
-        );
-        return coverEntries.length > 0 && coveredByNames(coverEntries, fromSec, toSec).length > 0;
+        const dayWindows = coverage.get(`${personKey}|${date}`) ?? [];
+        const coverEntries = dayWindows.filter((window) => window.taskId !== task.id);
+        return coverEntries.length > 0 && coveredByNames(coverEntries, fromSec, toSec, date, dayWindows).length > 0;
       },
     });
     for (const [memberId, byDate] of details) {
@@ -856,9 +879,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         }
       }
       for (const [date, gaps] of byDate) {
-        const coverEntries = (coverage.get(`${personKey}|${date}`) ?? []).filter(
-          (window) => window.taskId !== task.id,
-        );
+        const dayWindows = coverage.get(`${personKey}|${date}`) ?? [];
+        const coverEntries = dayWindows.filter((window) => window.taskId !== task.id);
         for (const gap of gaps) {
           // Hueco sub-10-min: no es bache (su aporte, si lo hay, es exceso).
           // El conteo de baches NO cambia por el exceso (R6.3).
@@ -866,7 +888,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
           const fromSec = secondsOfDay(gap.from);
           const toSec = secondsOfDay(gap.to);
           if (Number.isFinite(fromSec) && Number.isFinite(toSec) && coverEntries.length > 0) {
-            const coveredBy = coveredByNames(coverEntries, fromSec, toSec);
+            const coveredBy = coveredByNames(coverEntries, fromSec, toSec, date, dayWindows);
             if (coveredBy.length > 0) {
               // Cambio de iniciativa, no bache: va a la colección separada
               // (fuera de `baches[]`: ningún total lo toca).
@@ -967,16 +989,15 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     // cubre) y viaja a `switches` (visible en el front, fuera de los totales).
     const marked: BacheItem[] = [];
     for (const bache of supa.baches) {
-      const coverEntries = (coverage.get(`${supa.personKey}|${bache.date}`) ?? []).filter(
-        (window) => window.taskId !== supa.taskId,
-      );
+      const dayWindows = coverage.get(`${supa.personKey}|${bache.date}`) ?? [];
+      const coverEntries = dayWindows.filter((window) => window.taskId !== supa.taskId);
       // from/to Supabase viajan "HH:MM" (minuto exacto, segundos truncados en
       // origen): misma unidad que el resto, con esa precisión heredada.
       // `?? NaN` para reusar el mismo patrón de guarda que planilla.
       const fromSec = parseBacheDaySeconds(bache.from) ?? NaN;
       const toSec = parseBacheDaySeconds(bache.to) ?? NaN;
       if (Number.isFinite(fromSec) && Number.isFinite(toSec) && coverEntries.length > 0) {
-        const coveredBy = coveredByNames(coverEntries, fromSec, toSec);
+        const coveredBy = coveredByNames(coverEntries, fromSec, toSec, bache.date, dayWindows);
         if (coveredBy.length > 0) {
           taskEntryOf(acc, supa.taskId, supa.taskTitle).switches.push({
             date: bache.date,

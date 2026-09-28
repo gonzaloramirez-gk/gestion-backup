@@ -250,7 +250,33 @@ tareas 12:49→14:24) y Eduardo Cardoso 33' = 33' (12:45→14:28). El script
 
 ---
 
-## Hueco PADRE como unidad canónica del bache (2026-09-25)
+## Unidad TRAMO para el header (2026-09-28) — SUPERADA la entrada del hueco PADRE de abajo
+
+**Decisión del usuario (bug 21 vs 17)**: el header muestra lo mismo que el
+modal. Traza verificada: hueco 10:55→11:26 partido por el break en tramo
+pre-break 10:55→11:00 (~4-5') + tramo superviviente ~12'; el header sumaba el
+padre entero (16') + cortitos + 1 micro-exceso = "21 min libres · 5 pausas
+(4 excesos · 1 bache)", mientras el modal lista solo el tramo superviviente +
+3 cortitos (2+2+1=5) = 17 min · 4 pausas.
+
+**Regla**: `countCountedPauses` / `summarizePauseSplit` /
+`justifiedBacheSecondsOf` (`lib/domain/baches.ts`) clasifican por TRAMO —un
+tramo es bache solo si ÉL llega a 10 min (mismo filtro que `buildNetGaps`
+counted)—. El tramo sub-10 de un padre bache no aporta bache ni exceso (gate
+R4.3 intacto): queda oculto en ambas superficies por igual. Además el exceso
+cuyo aporte neto redondea a "0 min" no cuenta como pausa (mismo filtro que el
+audit del modal), aunque sus segundos siguen en el término. Lógica de
+justificación/switches/cobertura y agrupación de buckets intactas; solo cambia
+la unidad del total del header/footer (`reconcileFooterTotals` cierra por
+construcción).
+
+- Números del caso 15:41→16:21: bache bruto **45'** (19' justificado + 26'
+  pendiente), exceso 40', fuera 0, libres **85' (1 h 25)**, pendientes **66'
+  (1 h 6 min)**, justificados **19'**.
+- `parentKey` se conserva en la firma por compatibilidad pero ya no agrupa
+  tramos para los totales.
+
+## Hueco PADRE como unidad canónica del bache (2026-09-25) — SUPERADA por la entrada de arriba
 
 **Decisión**: el hueco PADRE es la unidad del modelo de pausas. Una ventana
 justificada ≥10 min netos partida por almuerzo/break en tramos (p. ej. 19' + 6')

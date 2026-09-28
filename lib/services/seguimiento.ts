@@ -32,15 +32,18 @@ import {
 } from "@/lib/domain/initiative-hourly-tasks"
 import {
   aggregateMemberDeliveries,
+  artDateMidnightMs,
   buildDayTimeline,
+  buildUnifiedDayTimeline,
   dedupeDeliveries,
   EXTERNAL_WORK_FALLBACK_LABEL,
-  intervalsOverlapMs,
   isIdleSpan,
   msToArtDaySeconds,
   parseSheetTimestampMs,
   rankMembers,
+  SHEETS_INITIATIVE_PREFIX,
   toInterval,
+  unionCoverNames,
   type DayTimeline,
   type DayTimelineGap,
   type ExternalWorkInterval,
@@ -64,9 +67,10 @@ import {
 } from "@/lib/domain/baches"
 import { summarizeBacheTotals, summarizeInitiativeDay, splitByCoverage } from "@/lib/domain/bache-summary"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
-import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets"
+import { listSheetRowsByMembersAndDate, listSheetRowsByMembersAndDates } from "@/lib/db/repos/task-sheets"
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
 import type { MeetingWindowMs } from "@/lib/domain/baches"
+import type { TaskWindow } from "@/lib/domain/sheet"
 import { getRpcPersonLink } from "@/lib/db/repos/rpc-links"
 import { listMembers, listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import {
@@ -310,35 +314,122 @@ async function matchesForUsernames(
 }
 
 /**
- * Cobertura externa de UN día por persona (2026-09-16): las entregas de la
- * MISMA persona+fecha en OTROS schemas — para que la timeline per-iniciativa
- * no pinte rojo un hueco en el que la persona estaba trabajando en otro lado.
+ * Ventanas de PLANILLA (task_sheet_rows) por persona+fecha en ms UTC: la otra
+ * mitad de la cobertura cross-iniciativa (capa 1). El trabajo de la MISMA
+ * persona en OTRAS iniciativas incluye las tareas de planilla, no solo los
+ * otros schemas Supabase — sin esto un hueco de plataforma con trabajo en una
+ * planilla seguía rojo (Mailén 2026-09-28: gap 09:21→10:33 en Search 1P Legacy
+ * con M6 trabajado en la planilla).
  *
- * Costo: UNA query (`listDeliveriesByDate`, todas las iniciativas del día, que
- * ya trae `initiative_name` por el JOIN del repo) + los matches de los
- * usernames que no vinieran ya resueltos (`preloadRpcMatches` bulk; 0 queries
- * si `knownMatches` cubre a todos). Sin `schemaId` no hay "otra iniciativa"
- * (la vista ya trae todas) → no se consulta nada.
+ * Mismo join que el overview `/members/baches` y `detectSupabaseLongGaps`:
+ * `task_sheet_rows.member_id = members.id` + `members.person_id` (`personKeyOf`).
+ * `initiativeName` = título de la tarea (la etiqueta que pintan la timeline, el
+ * diálogo y el overview). UNA query cross-task por rango
+ * (`listSheetRowsByMembersAndDates`) + UNA de títulos; sin personas/miembros → {}.
+ */
+async function loadSheetWorkByPersonByDate(
+  desde: string,
+  hasta: string,
+  personIds: ReadonlySet<string>,
+  membersRoster: ReadonlyArray<{ id: string; personId: string | null }>,
+): Promise<Map<string, Map<string, ExternalWorkInterval[]>>> {
+  const out = new Map<string, Map<string, ExternalWorkInterval[]>>()
+  if (personIds.size === 0) return out
+  const memberToPerson = new Map<string, string>()
+  for (const member of membersRoster) {
+    if (member.personId && personIds.has(member.personId)) memberToPerson.set(member.id, member.personId)
+  }
+  if (memberToPerson.size === 0) return out
+  const dates = eachDateInRange(desde, hasta)
+  if (dates.length === 0) return out
+  const rows = await listSheetRowsByMembersAndDates([...memberToPerson.keys()], dates)
+  if (rows.length === 0) return out
+  const taskIds = [...new Set(rows.map((row) => row.taskId))]
+  const titleByTask = new Map<string, string>()
+  if (taskIds.length > 0) {
+    const taskRows = await query<{ id: string; title: string }>(
+      `SELECT id, title FROM tasks WHERE id IN (${taskIds.map(() => "?").join(", ")})`,
+      taskIds,
+    )
+    for (const taskRow of taskRows) titleByTask.set(taskRow.id, taskRow.title)
+  }
+  for (const row of rows) {
+    const personId = memberToPerson.get(row.memberId)
+    if (!personId) continue
+    if (!row.timestampStart || !row.timestampEnd) continue
+    const startMs = parseSheetTimestampMs(row.timestampStart)
+    const endMs = parseSheetTimestampMs(row.timestampEnd)
+    if (startMs === null || endMs === null || !(endMs > startMs)) continue
+    let byPerson = out.get(row.date)
+    if (!byPerson) {
+      byPerson = new Map<string, ExternalWorkInterval[]>()
+      out.set(row.date, byPerson)
+    }
+    const list = byPerson.get(personId) ?? []
+    list.push({ startMs, endMs, initiativeName: titleByTask.get(row.taskId) ?? null })
+    byPerson.set(personId, list)
+  }
+  return out
+}
+
+/**
+ * Member↔person pairs para el join de planilla: el roster que ya tiene el
+ * caller (0 queries) o el global (1 query, misma fuente que el overview).
+ */
+async function memberPersonPairs(
+  roster?: ReadonlyArray<{ id: string; personId: string | null }>,
+): Promise<ReadonlyArray<{ id: string; personId: string | null }>> {
+  return roster ?? (await listMembersGlobalWithPerson())
+}
+
+/**
+ * Cobertura externa de UN día por persona (2026-09-16): el trabajo de la MISMA
+ * persona+fecha en OTRAS iniciativas — los otros schemas Supabase más las
+ * tareas de PLANILLA (`loadSheetWorkByPersonByDate`, capa 1 cross-source como
+ * el overview) — para que la timeline per-iniciativa no pinte rojo un hueco en
+ * el que la persona estaba trabajando en otro lado.
+ *
+ * Costo: UNA query de entregas del día (`listDeliveriesByDate`, todas las
+ * iniciativas, con `initiative_name` por el JOIN) + UNA query cross-task de
+ * planilla + los matches de los usernames no resueltos (0 si `knownMatches`
+ * cubre a todos). Sin `schemaId` no hay "otra iniciativa" (la vista ya trae
+ * todas) → no se consulta nada.
  */
 async function loadExternalWorkByPerson(
   artDate: string,
   schemaId: string | null,
   personIds: ReadonlySet<string>,
   knownMatches?: Map<string, RpcMatch>,
+  membersRoster?: ReadonlyArray<{ id: string; personId: string | null }>,
 ): Promise<Map<string, ExternalWorkInterval[]>> {
   if (!schemaId || personIds.size === 0) return new Map()
   const dayDeliveries = await listDeliveriesByDate(artDate)
   const external = dayDeliveries.filter((d) => d.schema_id !== schemaId)
-  if (external.length === 0) return new Map()
   const matches = await matchesForUsernames(external, knownMatches)
-  return externalWorkFromDeliveries(external, personIds, matches)
+  const byPerson = externalWorkFromDeliveries(external, personIds, matches)
+  const sheetByPerson = (await loadSheetWorkByPersonByDate(
+    artDate,
+    artDate,
+    personIds,
+    await memberPersonPairs(membersRoster),
+  )).get(artDate)
+  if (sheetByPerson) {
+    for (const [personId, intervals] of sheetByPerson) {
+      const list = byPerson.get(personId)
+      if (list) list.push(...intervals)
+      else byPerson.set(personId, [...intervals])
+    }
+  }
+  return byPerson
 }
 
 /**
- * Cobertura externa de TODO un rango, por (fecha → persona): UNA sola query
- * (`listDeliveriesByRange`) + UNA pasada de matches para el rango entero — en
- * lugar de una query por día con movimiento. Mismo resultado que la versión
- * por día (mismo núcleo `externalWorkFromDeliveries`).
+ * Cobertura externa de TODO un rango, por (fecha → persona): UNA sola query de
+ * entregas (`listDeliveriesByRange`) + UNA sola query cross-task de planilla
+ * (`listSheetRowsByMembersAndDates`) + UNA pasada de matches para el rango
+ * entero — en lugar de una query por día con movimiento. Mismo resultado que la
+ * versión por día (mismo núcleo `externalWorkFromDeliveries` + la misma
+ * cobertura de planilla, capa 1).
  */
 async function loadExternalWorkByPersonByDate(
   desde: string,
@@ -347,17 +438,39 @@ async function loadExternalWorkByPersonByDate(
   personIds: ReadonlySet<string>,
   knownMatches?: Map<string, RpcMatch>,
   preloadedRange?: InitiativeDeliveryRow[],
+  membersRoster?: ReadonlyArray<{ id: string; personId: string | null }>,
 ): Promise<Map<string, Map<string, ExternalWorkInterval[]>>> {
   const out = new Map<string, Map<string, ExternalWorkInterval[]>>()
   if (!schemaId || personIds.size === 0) return out
   const rangeDeliveries =
     preloadedRange ?? (await listDeliveriesByRange(desde, hasta))
   const external = rangeDeliveries.filter((d) => d.schema_id !== schemaId)
-  if (external.length === 0) return out
-  const matches = await matchesForUsernames(external, knownMatches)
-  for (const [date, rows] of groupBy(external, (d) => d.art_date)) {
-    const byPerson = externalWorkFromDeliveries(rows, personIds, matches)
-    if (byPerson.size > 0) out.set(date, byPerson)
+  if (external.length > 0) {
+    const matches = await matchesForUsernames(external, knownMatches)
+    for (const [date, rows] of groupBy(external, (d) => d.art_date)) {
+      const byPerson = externalWorkFromDeliveries(rows, personIds, matches)
+      if (byPerson.size > 0) out.set(date, byPerson)
+    }
+  }
+  // Cobertura de PLANILLA (capa 1 cross-source): el trabajo de la persona en
+  // tareas de planilla del rango cubre igual que otro schema Supabase.
+  const sheetByDate = await loadSheetWorkByPersonByDate(
+    desde,
+    hasta,
+    personIds,
+    await memberPersonPairs(membersRoster),
+  )
+  for (const [date, byPerson] of sheetByDate) {
+    const existing = out.get(date)
+    if (!existing) {
+      out.set(date, new Map(byPerson))
+      continue
+    }
+    for (const [personId, intervals] of byPerson) {
+      const list = existing.get(personId)
+      if (list) list.push(...intervals)
+      else existing.set(personId, [...intervals])
+    }
   }
   return out
 }
@@ -572,7 +685,7 @@ export async function buildDailyReport(
   // ya incluye todas las iniciativas).
   const rosterPersonIds = new Set(members.map((member) => member.personId).filter((id): id is string => !!id))
   const externalByPerson =
-    preloadedExternalWork ?? (await loadExternalWorkByPerson(artDate, schemaId, rosterPersonIds, matches))
+    preloadedExternalWork ?? (await loadExternalWorkByPerson(artDate, schemaId, rosterPersonIds, matches, members))
 
   // Reuniones del día por persona en UNA query (exclusión total 2026-09-16,
   // tick 20min): el bache con reunión no cuenta en timeline ni cards.
@@ -625,20 +738,36 @@ export async function buildDailyReport(
     // `splitByCoverage` + `accumulateExcessBucketsByMemberDate` +
     // `summarizeBacheTotals`.
     const personKey = member.personId ?? `member:${member.id}`
-    // Cobertura en la unidad de la capa compartida (segundos del día ART):
-    // mismo solape ESTRICTO de interiores que `externalCoverNames` (ms), que
-    // no puede consumirse acá porque `splitByCoverage` /
-    // `accumulateExcessBucketsByMemberDate` hablan segundos.
+    // Cobertura UNION en la unidad de la capa compartida (Mailén 2026-09-28):
+    // `splitByCoverage` / `accumulateExcessBucketsByMemberDate` hablan
+    // segundos-del-día ART, así que se proyecta a ms sobre la medianoche ART
+    // (valores enteros: round-trip exacto, el solape ESTRICTO de interiores no
+    // cambia) y se evalúa con `unionCoverNames` — rango ms exacto O veredicto
+    // del server (ventana display truncada + idle-filter), la MISMA que la
+    // timeline (`buildDayTimeline`) y la lista del diálogo. Sin medianoche
+    // (fecha inválida, no pasa en reportes) rige el check exacto en segundos.
+    const rawOwnMs: Array<{ startMs: number; endMs: number }> = []
+    for (const row of rows) {
+      const interval = toInterval(row.submitted_at, row.duration_seconds)
+      if (!interval) continue
+      rawOwnMs.push({ startMs: interval.startMs, endMs: interval.endMs })
+    }
     const coverNamesOf = (fromSec: number, toSec: number): string[] => {
-      const names: string[] = []
-      for (const work of externalWork ?? []) {
-        const startSec = msToArtDaySeconds(work.startMs)
-        const endSec = msToArtDaySeconds(work.endMs)
-        if (!(startSec < toSec && endSec > fromSec)) continue
-        const label = work.initiativeName?.trim() ? work.initiativeName : EXTERNAL_WORK_FALLBACK_LABEL
-        if (!names.includes(label)) names.push(label)
+      const ext = externalWork ?? []
+      if (ext.length === 0) return []
+      const midnight = artDateMidnightMs(artDate)
+      if (midnight === null) {
+        const names: string[] = []
+        for (const work of ext) {
+          const startSec = msToArtDaySeconds(work.startMs)
+          const endSec = msToArtDaySeconds(work.endMs)
+          if (!(startSec < toSec && endSec > fromSec)) continue
+          const label = work.initiativeName?.trim() ? work.initiativeName : EXTERNAL_WORK_FALLBACK_LABEL
+          if (!names.includes(label)) names.push(label)
+        }
+        return names
       }
-      return names
+      return unionCoverNames(midnight + fromSec * 1000, midnight + toSec * 1000, ext, rawOwnMs)
     }
     const day = summarizeInitiativeDay({
       date: artDate,
@@ -783,7 +912,7 @@ export type CelulaReportPreload = {
    * displayName es el que trae listMembersGlobalWithPerson (opcional en el
    * tipo porque el núcleo solo exige ReportMemberInput).
    */
-  roster?: Array<ReportMemberInput & { celula: string | null; displayName?: string | null }>
+  roster?: Array<ReportMemberInput & { celula: string | null; displayName?: string | null; picture?: string | null }>
   /** Entregas del (artDate, schemaId) — o del rango [desde, hasta] para el reporte de rango — ya cargadas. */
   deliveries?: InitiativeDeliveryRow[]
   /** Matches de `deliveries` ya calculados (evita el doble preload). */
@@ -1038,6 +1167,7 @@ async function buildRangeReport(
     rangePersonIds,
     matches,
     preloadedRange,
+    hourlyMembers,
   )
 
   // Justificaciones de EXCESO del rango (083): UNA query para todos los días
@@ -1213,15 +1343,26 @@ export async function getActiveInitiatives(artDate: string): Promise<InitiativeR
 export type LiveCellMember = {
   memberId: string
   displayName: string
-  /** Última iniciativa trabajada (último intervalo del día); null sin entregas. */
-  currentInitiative: { schemaId: string; name: string | null } | null
-  /** Minutos desde la última entrega hasta `nowMs`; null sin entregas. */
+  /**
+   * Google photo URL (people.picture via the global roster). Null/undefined =
+   * initials fallback in the UI. No new image deps: rendered with the
+   * existing PersonAvatar (raw <img>, lazy, no next/image remotePatterns).
+   */
+  picture?: string | null
+  /**
+   * Última iniciativa trabajada (último intervalo del día, de CUALQUIER
+   * fuente); null sin actividad. `source` distingue planilla (clave
+   * `sheets:{taskId}`, nombre = título de la tarea) de plataforma.
+   */
+  currentInitiative: { schemaId: string; name: string | null; source: "sheets" | "supabase" } | null
+  /** Minutos desde la última actividad hasta `nowMs`; null sin actividad. */
   minutesSinceLast: number | null
   switchCount: number
   switches: InitiativeSwitch[]
   /**
    * true = hay bache REAL (severidad descanso o mayor, NO explicado por un
-   * switch). Los micro-baches (≤ 5 min, ruido) nunca prenden el semáforo.
+   * switch — incluido el cross-source planilla↔plataforma — ni por trabajo en
+   * otra iniciativa). Los micro-baches (≤ 5 min, ruido) nunca prenden el semáforo.
    */
   hasRealGap: boolean
   intervalsToday: number
@@ -1232,10 +1373,71 @@ export type LiveCellStatus = {
   artDate: string
   celula: string
   members: LiveCellMember[]
-  /** Miembros por iniciativa actual (solo con entregas), ordenados por count. */
-  countsByInitiative: Array<{ schemaId: string; name: string | null; count: number }>
-  /** Miembros que cambiaron de iniciativa hoy. */
+  /** Miembros por iniciativa actual (solo con actividad), ordenados por count. */
+  countsByInitiative: Array<{ schemaId: string; name: string | null; source: "sheets" | "supabase"; count: number }>
+  /** Miembros que cambiaron de iniciativa hoy (cualquier dirección/fuente). */
   switchedCount: number
+}
+
+/** Fuente de una clave de iniciativa unificada (mismo criterio que gapSourceOfKey). */
+function liveSourceOf(schemaId: string): "sheets" | "supabase" {
+  return schemaId.startsWith(SHEETS_INITIATIVE_PREFIX) ? "sheets" : "supabase"
+}
+
+/**
+ * Proyección de una timeline (plataforma o unificada) a la fila "Ahora en mi
+ * célula": última iniciativa + minutos desde el fin de cobertura + switches +
+ * semáforo de bache real. Núcleo compartido por getLiveCellStatus y
+ * getLiveCellStatusUnified (misma regla, sin duplicar la matemática).
+ */
+function projectLiveMember(
+  memberId: string,
+  displayName: string,
+  timeline: DayTimeline | null,
+  nowMs: number,
+  picture?: string | null,
+): LiveCellMember {
+  if (!timeline || timeline.intervals.length === 0 || !timeline.coverage) {
+    return {
+      memberId,
+      displayName,
+      picture: picture ?? null,
+      currentInitiative: null,
+      minutesSinceLast: null,
+      switchCount: 0,
+      switches: [],
+      hasRealGap: false,
+      intervalsToday: 0,
+      timeline,
+    }
+  }
+  const last = timeline.intervals[timeline.intervals.length - 1]
+  const lastEndMs = new Date(timeline.coverage.endIso).getTime()
+  const switches = timeline.switches ?? []
+  return {
+    memberId,
+    displayName,
+    picture: picture ?? null,
+    currentInitiative: last.schemaId
+      ? { schemaId: last.schemaId, name: last.initiativeName, source: last.source ?? liveSourceOf(last.schemaId) }
+      : null,
+    minutesSinceLast: Number.isFinite(lastEndMs)
+      ? Math.max(0, Math.round((nowMs - lastEndMs) / 60000))
+      : null,
+    switchCount: switches.length,
+    switches,
+    hasRealGap: timeline.gaps.some(
+      (gap) =>
+        !gap.coveredBySwitch &&
+        // Trabajo en otra iniciativa (2026-09-16): el tramo no es bache. En la
+        // vista de célula el builder ya resolvió el cross-source como switch,
+        // pero el guard queda por defensa.
+        (gap.coveredByInitiative?.length ?? 0) === 0 &&
+        (gap.severity === "descanso" || gap.severity === "descanso-largo"),
+    ),
+    intervalsToday: timeline.intervals.length,
+    timeline,
+  }
 }
 
 /**
@@ -1265,55 +1467,21 @@ export async function getLiveCellStatus(
     matches: preloaded?.matches,
   })
   const nameByMember = new Map<string, string>()
+  const pictureByMember = new Map<string, string | null>()
   for (const member of global) {
-    if (member.celula === celula) nameByMember.set(member.id, member.displayName ?? member.name)
+    if (member.celula === celula) {
+      nameByMember.set(member.id, member.displayName ?? member.name)
+      pictureByMember.set(member.id, member.picture ?? null)
+    }
   }
 
   const members: LiveCellMember[] = Object.entries(report.timelines).map(([memberId, timeline]) => {
     const displayName = nameByMember.get(memberId) ?? "Miembro"
-    if (!timeline || timeline.intervals.length === 0 || !timeline.coverage) {
-      return {
-        memberId,
-        displayName,
-        currentInitiative: null,
-        minutesSinceLast: null,
-        switchCount: 0,
-        switches: [],
-        hasRealGap: false,
-        intervalsToday: 0,
-        timeline,
-      }
-    }
-    const last = timeline.intervals[timeline.intervals.length - 1]
-    const lastEndMs = new Date(timeline.coverage.endIso).getTime()
-    const switches = timeline.switches ?? []
-    return {
-      memberId,
-      displayName,
-      currentInitiative: last.schemaId
-        ? { schemaId: last.schemaId, name: last.initiativeName }
-        : null,
-      minutesSinceLast: Number.isFinite(lastEndMs)
-        ? Math.max(0, Math.round((nowMs - lastEndMs) / 60000))
-        : null,
-      switchCount: switches.length,
-      switches,
-      hasRealGap: timeline.gaps.some(
-        (gap) =>
-          !gap.coveredBySwitch &&
-          // Trabajo en otra iniciativa (2026-09-16): el tramo no es bache. Hoy
-          // esta vista llama con schemaId null (no hay "otra iniciativa"), pero
-          // el guard queda por defensa.
-          (gap.coveredByInitiative?.length ?? 0) === 0 &&
-          (gap.severity === "descanso" || gap.severity === "descanso-largo"),
-      ),
-      intervalsToday: timeline.intervals.length,
-      timeline,
-    }
+    return projectLiveMember(memberId, displayName, timeline, nowMs, pictureByMember.get(memberId) ?? null)
   })
   members.sort((a, b) => a.displayName.localeCompare(b.displayName, "es"))
 
-  const byInitiative = new Map<string, { schemaId: string; name: string | null; count: number }>()
+  const byInitiative = new Map<string, { schemaId: string; name: string | null; source: "sheets" | "supabase"; count: number }>()
   for (const member of members) {
     if (!member.currentInitiative) continue
     const entry = byInitiative.get(member.currentInitiative.schemaId)
@@ -1322,6 +1490,127 @@ export async function getLiveCellStatus(
       byInitiative.set(member.currentInitiative.schemaId, {
         schemaId: member.currentInitiative.schemaId,
         name: member.currentInitiative.name,
+        source: member.currentInitiative.source,
+        count: 1,
+      })
+  }
+
+  return {
+    artDate,
+    celula,
+    members,
+    countsByInitiative: [...byInitiative.values()].sort((a, b) => b.count - a.count),
+    switchedCount: members.filter((m) => m.switchCount > 0).length,
+  }
+}
+
+/**
+ * Estado en vivo UNIFICADO de UNA célula hoy (root del supervisor): plataforma
+ * + planilla en una sola timeline por miembro vía `buildUnifiedDayTimeline`.
+ *
+ * - Plataforma: entregas del día matcheadas al roster (mismo matching que el
+ *   reporte — vía `matches`, reutilizable por preload).
+ * - Planilla: `task_sheet_rows` de hoy de los miembros de la célula (UNA query
+ *   cross-task `listSheetRowsByMembersAndDate`, join directo por members.id) →
+ *   ventanas `{start, end}` por tarea, con el título de la tarea como nombre
+ *   (`sheets:{taskId}` + task-title, ver `sheetWindowsToUnified`).
+ * - Filas sin timestamps no aportan ventanas (cuentan en la planilla pero no
+ *   en la línea del día — igual que una entrega sin intervalo válido).
+ * - Switch/gap idénticos a la vista de plataforma: el hueco planilla↔plataforma
+ *   es `coveredBySwitch` con `coveringSource: "cross"` (cambio, no bache).
+ *
+ * La proyección por miembro es la misma que getLiveCellStatus
+ * (`projectLiveMember`): solo cambia la timeline que la alimenta.
+ */
+export async function getLiveCellStatusUnified(
+  celula: string,
+  artDate: string,
+  nowMs: number = Date.now(),
+  preloaded?: CelulaReportPreload,
+): Promise<LiveCellStatus> {
+  const global = preloaded?.roster ?? (await listMembersGlobalWithPerson())
+  const roster = global.filter((m) => m.celula === celula)
+  const empty: LiveCellStatus = { artDate, celula, members: [], countsByInitiative: [], switchedCount: 0 }
+  if (roster.length === 0) return empty
+
+  // Plataforma: entregas del día agrupadas por persona del roster (misma
+  // semántica de bucket que buildDailyReport: lo no matcheado o de otro roster
+  // se excluye — cada célula ve su gente).
+  const deliveries = preloaded?.deliveries ?? (await listDeliveriesByDate(artDate))
+  const matches = preloaded?.matches ?? (await matchesForUsernames(deliveries, undefined))
+  const rosterPersonIds = new Set(roster.map((m) => m.personId).filter((id): id is string => !!id))
+  const matchedByPerson = new Map<string, InitiativeDeliveryRow[]>()
+  for (const [username, rows] of groupBy(deliveries, (d) => d.rpc_username.trim().toLowerCase())) {
+    const match = matches.get(username)
+    if (!match || match.status !== "matched" || !rosterPersonIds.has(match.personId)) continue
+    const group = matchedByPerson.get(match.personId)
+    if (group) group.push(...rows)
+    else matchedByPerson.set(match.personId, [...rows])
+  }
+
+  // Planilla: filas de hoy de los miembros de la célula (UNA query cross-task)
+  // → ventanas por (miembro, tarea). Solo filas con ambos timestamps.
+  const memberIds = roster.map((m) => m.id)
+  const sheetRows = await listSheetRowsByMembersAndDate(memberIds, artDate)
+  const taskIds = [...new Set(sheetRows.map((row) => row.taskId))]
+  const titleByTask = new Map<string, string>()
+  if (taskIds.length > 0) {
+    const taskRows = await query<{ id: string; title: string }>(
+      `SELECT id, title FROM tasks WHERE id IN (${taskIds.map(() => "?").join(", ")})`,
+      taskIds,
+    )
+    for (const taskRow of taskRows) titleByTask.set(taskRow.id, taskRow.title)
+  }
+  const windowsByMemberTask = new Map<string, Map<string, TaskWindow[]>>()
+  for (const row of sheetRows) {
+    if (!row.timestampStart || !row.timestampEnd) continue
+    let byTask = windowsByMemberTask.get(row.memberId)
+    if (!byTask) {
+      byTask = new Map<string, TaskWindow[]>()
+      windowsByMemberTask.set(row.memberId, byTask)
+    }
+    const windows = byTask.get(row.taskId)
+    const window: TaskWindow = { start: row.timestampStart, end: row.timestampEnd }
+    if (windows) windows.push(window)
+    else byTask.set(row.taskId, [window])
+  }
+
+  const members: LiveCellMember[] = roster.map((member) => {
+    const displayName = member.displayName ?? member.name
+    const supabaseRows = member.personId ? (matchedByPerson.get(member.personId) ?? []) : []
+    const byTask = windowsByMemberTask.get(member.id)
+    const sheetTasks = byTask
+      ? [...byTask.entries()]
+          .filter(([, windows]) => windows.length > 0)
+          .map(([taskId, windows]) => ({
+            taskId,
+            taskTitle: titleByTask.get(taskId) ?? null,
+            windows,
+          }))
+      : []
+    if (supabaseRows.length === 0 && sheetTasks.length === 0) {
+      return projectLiveMember(member.id, displayName, null, nowMs, member.picture ?? null)
+    }
+    return projectLiveMember(
+      member.id,
+      displayName,
+      buildUnifiedDayTimeline({ supabaseRows, sheetTasks }),
+      nowMs,
+      member.picture ?? null,
+    )
+  })
+  members.sort((a, b) => a.displayName.localeCompare(b.displayName, "es"))
+
+  const byInitiative = new Map<string, { schemaId: string; name: string | null; source: "sheets" | "supabase"; count: number }>()
+  for (const member of members) {
+    if (!member.currentInitiative) continue
+    const entry = byInitiative.get(member.currentInitiative.schemaId)
+    if (entry) entry.count += 1
+    else
+      byInitiative.set(member.currentInitiative.schemaId, {
+        schemaId: member.currentInitiative.schemaId,
+        name: member.currentInitiative.name,
+        source: member.currentInitiative.source,
         count: 1,
       })
   }
@@ -1407,21 +1696,22 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
       // Cobertura unificada persona|fecha (misma que el overview de baches):
       // trabajo en planilla (cualquier tarea, vía roster memberId → personId)
       // + trabajo Supabase en otras iniciativas (idle-spans filtrados: la
-      // inactividad probada no cubre). Todo en segundos ART (`msToArtDaySeconds`
-      // para ms UTC, `parseSheetTimestampMs` + `msToArtDaySeconds` para el wall
-      // de planilla — equivale a `secondsOfDay`, nunca segundos UTC) con la
-      // regla estricta de interiores (`intervalsOverlapMs`: el borde no cubre).
-      // Un gap que pisa esa cobertura es cambio de iniciativa, no bache.
+      // inactividad probada no cubre). Todo en ms UTC y evaluado con el
+      // predicado ÚNICO compartido (`unionCoverNames`: overlap exacto O ventana
+      // display truncada + idle-filter) — el MISMO que la timeline/overview/
+      // diálogo. Un gap que la reconciliación ya explica como cambio de
+      // iniciativa NO alerta.
       const personKeyOf = (memberId: string): string => {
         const row = memberById.get(memberId)
         return row?.personId ?? `member:${memberId}`
       }
-      const coverage = new Map<string, Array<{ startSec: number; endSec: number }>>()
-      const pushWindow = (key: string, startSec: number, endSec: number): void => {
-        if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) return
+      const coverage = new Map<string, ExternalWorkInterval[]>()
+      const pushWindow = (key: string, startMs: number, endMs: number): void => {
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return
         const list = coverage.get(key)
-        if (list) list.push({ startSec, endSec })
-        else coverage.set(key, [{ startSec, endSec }])
+        const entry: ExternalWorkInterval = { startMs, endMs, initiativeName: null }
+        if (list) list.push(entry)
+        else coverage.set(key, [entry])
       }
       const sheetRows = await listSheetRowsByMembersAndDate(
         candidates.map((c) => c.member.memberId),
@@ -1432,11 +1722,7 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
         const startMs = parseSheetTimestampMs(row.timestampStart)
         const endMs = parseSheetTimestampMs(row.timestampEnd)
         if (startMs === null || endMs === null || endMs < startMs) continue
-        pushWindow(
-          `${personKeyOf(row.memberId)}|${row.date}`,
-          msToArtDaySeconds(startMs),
-          msToArtDaySeconds(endMs),
-        )
+        pushWindow(`${personKeyOf(row.memberId)}|${row.date}`, startMs, endMs)
       }
       const candidatePersonIds = new Set<string>()
       for (const { member } of candidates) {
@@ -1448,11 +1734,7 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
         for (const [date, byPerson] of supaByDate) {
           for (const [personId, intervals] of byPerson) {
             for (const interval of intervals) {
-              pushWindow(
-                `${personId}|${date}`,
-                msToArtDaySeconds(interval.startMs),
-                msToArtDaySeconds(interval.endMs),
-              )
+              pushWindow(`${personId}|${date}`, interval.startMs, interval.endMs)
             }
           }
         }
@@ -1464,10 +1746,7 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
           const fromMs = new Date(gap.fromIso).getTime()
           const toMs = new Date(gap.toIso).getTime()
           if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || !(toMs > fromMs)) return true
-          const fromSec = msToArtDaySeconds(fromMs)
-          const toSec = msToArtDaySeconds(toMs)
-          if (!Number.isFinite(fromSec) || !Number.isFinite(toSec) || !(toSec > fromSec)) return true
-          return !windows.some((w) => intervalsOverlapMs(fromSec, toSec, w.startSec, w.endSec))
+          return unionCoverNames(fromMs, toMs, windows, windows).length === 0
         })
         if (signals.length === 0) continue
 
@@ -1597,7 +1876,7 @@ export async function getMemberDayExternalWork(
   const member = roster.find((m) => m.id === memberId)
   const personId = member?.personId?.trim() ? member.personId : null
   if (!personId) return []
-  const byPerson = await loadExternalWorkByPerson(artDate, schemaId, new Set([personId]))
+  const byPerson = await loadExternalWorkByPerson(artDate, schemaId, new Set([personId]), undefined, roster)
   return byPerson.get(personId) ?? []
 }
 
@@ -1622,9 +1901,13 @@ export async function getMemberDayTimeline(
     const member = roster.find((m) => m.id === memberId)
     const personId = member?.personId?.trim() ? member.personId : null
     if (!personId) return buildDayTimeline(deliveries)
-    // Cobertura externa (UNA query extra): entregas de la misma persona/fecha
-    // en otros schemas. Sin ella el hueco se pintaba rojo.
-    const externalByPerson = await loadExternalWorkByPerson(artDate, schemaId, new Set([personId]))
+    // Cobertura externa (UNA query extra, best-effort por fuente): entregas de
+    // la misma persona/fecha en otros schemas. Sin ella el hueco se pintaba
+    // rojo; si esta query falla, la timeline igual se arma con busy/justificado
+    // en vez de perderlos todos en el catch de abajo.
+    const externalByPerson = await loadExternalWorkByPerson(artDate, schemaId, new Set([personId]), undefined, roster).catch(
+      (): Map<string, ExternalWorkInterval[]> => new Map(),
+    )
     const externalWork = externalByPerson.get(personId) ?? []
     const withExternal = externalWork.length > 0 ? { externalWork } : null
     // Reuniones de la persona/fecha (exclusión total 2026-09-16, best-effort).
@@ -1641,7 +1924,14 @@ export async function getMemberDayTimeline(
       busy = []
     }
     const withBusy = busy.length > 0 ? { busy } : null
-    const actives = await listActiveForTaskPerson(`supabase:${schemaId}`, personId, artDate, artDate)
+    // Justificados (best-effort): si esta query falla, la timeline igual viaja
+    // con cobertura+busy en vez de caerse al catch pelado de abajo.
+    let actives: Array<GapJustification & { authorName: string | null }> = []
+    try {
+      actives = await listActiveForTaskPerson(`supabase:${schemaId}`, personId, artDate, artDate)
+    } catch {
+      actives = []
+    }
     if (actives.length === 0)
       return buildDayTimeline(deliveries, { ...(withExternal ?? {}), ...(withBusy ?? {}) })
     const keys = new Set<string>()

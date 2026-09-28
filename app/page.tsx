@@ -6,6 +6,7 @@ import {
 } from "lucide-react"
 
 import { AppleCard, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
+import { CelulaLive, CelulaLiveSkeleton } from "@/components/feature/celula-live"
 import { MemberTrendRow } from "@/components/feature/member-trend-row"
 import { MetricCard } from "@/components/feature/metric-card"
 import { QuickAttendance } from "@/components/feature/quick-attendance"
@@ -23,10 +24,10 @@ import { getMembers } from "@/lib/services/members"
 import { getMemberTrackingSummaries, getTrackingMetrics } from "@/lib/services/tracking"
 import { getPresentToday } from "@/lib/services/attendance"
 import { listTaskGoals } from "@/lib/db/repos/task-sheets"
-import { CelulaLive } from "@/components/feature/celula-live"
 import { listCelulas } from "@/lib/db/repos/people"
-import { getLiveCellStatus } from "@/lib/services/seguimiento"
+import { getLiveCellStatusUnified } from "@/lib/services/seguimiento"
 import { todayISO } from "@/lib/domain/date"
+import { Suspense } from "react"
 
 export const metadata = {
   title: "Panel",
@@ -34,6 +35,15 @@ export const metadata = {
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
+
+/**
+ * Strip en vivo unificado de la célula (server-first, bajo Suspense): el
+ * skeleton pinta mientras se resuelve la timeline del día.
+ */
+async function LiveCelula({ celula }: { celula: string }) {
+  const status = await getLiveCellStatusUnified(celula, todayISO())
+  return <CelulaLive status={status} />
+}
 
 import { requireAuth } from "@/lib/auth-guard"
 import { getUserById } from "@/lib/db/repos/users"
@@ -61,17 +71,16 @@ export default async function DashboardPage({
   const presentToday = await getPresentToday(userId, members)
   const activeSheetGoals = allSheetGoals.filter((goal) => goal.status === "active").length
 
-  // "Ahora en mi célula": live strip sobre la célula propia (?celula=
-  // override validado contra células conocidas, mismo patrón que
-  // /seguimiento). Solo supervisores con célula; sin célula → sin sección.
+  // "Ahora en mi célula": strip en vivo unificado (plataforma + planilla)
+  // sobre la célula propia (?celula= override validado contra células
+  // conocidas, mismo patrón que /seguimiento). Solo supervisores con célula;
+  // sin célula → sin sección. La carga vive en <LiveCelula> bajo Suspense
+  // para que el skeleton pinte mientras se resuelve.
   const knownCelulas = user?.role === "supervisor" ? await listCelulas() : []
   const ownCelula = user?.celula ?? null
   const liveCelula =
     params.celula && knownCelulas.includes(params.celula) ? params.celula : ownCelula
-  const liveStatus =
-    user?.role === "supervisor" && liveCelula
-      ? await getLiveCellStatus(liveCelula, todayISO())
-      : null
+  const showLive = user?.role === "supervisor" && liveCelula !== null
 
   const averageLabel =
     metrics.averageRating === null ? "Sin registros" : metrics.averageRating.toFixed(1)
@@ -120,7 +129,11 @@ export default async function DashboardPage({
         />
       </div>
 
-      {liveStatus ? <CelulaLive status={liveStatus} /> : null}
+      {showLive && liveCelula ? (
+        <Suspense fallback={<CelulaLiveSkeleton />}>
+          <LiveCelula celula={liveCelula} />
+        </Suspense>
+      ) : null}
 
       <AppleCard>
         <AppleCardHeader>

@@ -15,7 +15,7 @@ import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/
 import { getInitiativeToleranceSeconds } from "@/lib/db/repos/initiatives"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento"
-import { externalCoverNames, parseSheetTimestampMs } from "@/lib/domain/seguimiento"
+import { artDateMidnightMs, parseSheetRangeMs, parseSheetTimestampMs, unionCoverNames } from "@/lib/domain/seguimiento"
 import {
   gapExcessJustificationKey,
   gapJustificationKey,
@@ -71,6 +71,15 @@ export type BacheWindow = {
   toInitiative?: string | null
   isRotation?: boolean
   crossSource?: boolean
+  /**
+   * Ventana PADRE del hueco partido por una pausa (almuerzo/break, HH:MM):
+   * `buildNetGaps` emite los tramos como ventanas hijas y la justificación se
+   * guarda sobre el PADRE que ve el usuario. El match de justificaciones cae a
+   * esta clave cuando la exacta no matchea (paridad con `buildNetGaps` y
+   * `buildSingleModalGaps`). Ausente en self y en planilla.
+   */
+  gapGroupFrom?: string
+  gapGroupTo?: string
 }
 
 /**
@@ -322,21 +331,10 @@ async function getSupabaseBacheWindows(
   }
   const cleanPersonId = personId.trim()
   const deliveries = await listDeliveriesByRangeAndSchema(desde, hasta, schemaId)
-  if (deliveries.length === 0) {
-    return {
-      ok: true,
-      data: {
-        windows: [],
-        switches: [],
-        // Fase 5/6 completa el exceso de plataforma (R9.1: paridad de fuentes).
-        excess: [],
-        // Sin ventanas ni justificaciones huérfanas en plataforma por diseño.
-        orphanJustifications: [],
-        totalMinutes: 0,
-        thresholdMinutes: bacheMinutes(BACHE_MIN_SECONDS),
-      },
-    }
-  }
+  // Sin entregas NO hay early-return: aunque no haya ventanas, el rango puede
+  // tener justificaciones activas cuya ventana dejó de ser bache (el flujo se
+  // movió a otra fuente/día) — se leen y se exponen como huérfanas anulables,
+  // nunca silenciadas. El resto del builder con `byDay` vacío es no-op.
   const matches = await preloadRpcMatches(
     deliveries.map((d) => ({ rpcUsername: d.rpc_username, rpcFullName: d.rpc_full_name })),
   )
@@ -355,6 +353,9 @@ async function getSupabaseBacheWindows(
   // Huecos del modelo de EXCESO por día (rework-baches F6.5, R9.1): los mismos
   // intervalos/busy que el bache, extraídos con el canónico compartido.
   const excessGapsByDay = new Map<string, ReturnType<typeof platformDayExcessGapRanges>>()
+  // Intervalos PROPIOS por día (ms, sin dedupe): contexto del día para el
+  // predicado compartido `unionCoverNames` (idle-filter de la cobertura).
+  const ownMsByDay = new Map<string, Array<{ startMs: number; endMs: number }>>()
   // Reuniones de la persona en el rango en UNA query (exclusión total
   // 2026-09-16): el bache con reunión no cuenta en el diálogo Supabase
   // (espejo del overview; lunch primero en el splitter, meeting después).
@@ -387,6 +388,9 @@ async function getSupabaseBacheWindows(
       })
       .filter((iv): iv is { startMs: number; endMs: number; key: string; source: string; initiativeName: string | null } => iv !== null)
       .sort((a, b) => a.startMs - b.startMs)
+    // Contexto del día para `unionCoverNames` (idle-filter): los intervalos
+    // PROPIOS de la persona, en ms, tal cual (sin dedupe).
+    ownMsByDay.set(artDay, intervals.map((iv) => ({ startMs: iv.startMs, endMs: iv.endMs })))
     const busy = busyByDay.get(artDay) ?? []
     const net = buildNetGaps(intervals, {
       thresholdSeconds: BACHE_MIN_SECONDS,
@@ -431,6 +435,14 @@ async function getSupabaseBacheWindows(
                   cuts: [...p.cuts],
                 })),
                 ...(gap.cuts && gap.cuts.length > 0 ? { cuts: [...gap.cuts] } : { cuts: [...(gap.pieces[0]?.cuts ?? [])] }),
+              }
+            : null),
+          // Ventana PADRE del hueco (identity para el match justificación
+          // padre↔tramo): viaja en HH:MM como el resto de la ventana.
+          ...(gap.gapGroupFromMs !== undefined && gap.gapGroupToMs !== undefined
+            ? {
+                gapGroupFrom: toArgTime(new Date(gap.gapGroupFromMs)),
+                gapGroupTo: toArgTime(new Date(gap.gapGroupToMs)),
               }
             : null),
         },
@@ -510,13 +522,29 @@ async function getSupabaseBacheWindows(
       const fromSec = parseBacheDaySeconds(item.window.from) ?? NaN
       const toSec = parseBacheDaySeconds(item.window.to) ?? NaN
       if (Number.isFinite(fromSec) && Number.isFinite(toSec)) {
-        // Misma semántica exacta que el agregado: `isCoveredByWindows` POR
-        // ventana (overlap estricto de interiores; el borde no cubre) y el
-        // hueco se descarta ENTERO (sin prorrateo). Nombres deduplicados.
-        const coveredBy: string[] = []
-        for (const cover of dayCover) {
-          if (!isCoveredByWindows(fromSec, toSec, [{ startSec: cover.startSec, endSec: cover.endSec }])) continue
-          if (!coveredBy.includes(cover.name)) coveredBy.push(cover.name)
+        // Predicado ÚNICO compartido con la timeline/overview/reporte
+        // (`unionCoverNames`): overlap exacto O ventana display truncada +
+        // idle-filter. El hueco se descarta ENTERO (sin prorrateo); nombres
+        // deduplicados.
+        const midnight = artDateMidnightMs(item.window.date)
+        let coveredBy: string[]
+        if (midnight === null) {
+          coveredBy = []
+          for (const cover of dayCover) {
+            if (!isCoveredByWindows(fromSec, toSec, [{ startSec: cover.startSec, endSec: cover.endSec }])) continue
+            if (!coveredBy.includes(cover.name)) coveredBy.push(cover.name)
+          }
+        } else {
+          coveredBy = unionCoverNames(
+            midnight + fromSec * 1000,
+            midnight + toSec * 1000,
+            dayCover.map((cover) => ({
+              startMs: midnight + cover.startSec * 1000,
+              endMs: midnight + cover.endSec * 1000,
+              initiativeName: cover.name,
+            })),
+            ownMsByDay.get(item.window.date) ?? [],
+          )
         }
         if (coveredBy.length > 0) {
           const key = `${item.window.date}|${item.window.from}|${item.window.to}`
@@ -550,7 +578,21 @@ async function getSupabaseBacheWindows(
       toleranceSeconds,
       (_personKey, date, fromSec, toSec) => {
         const dayCover = coverByDay.get(date) ?? []
-        return dayCover.length > 0 && isCoveredByWindows(fromSec, toSec, dayCover)
+        if (dayCover.length === 0) return false
+        const midnight = artDateMidnightMs(date)
+        if (midnight === null) return isCoveredByWindows(fromSec, toSec, dayCover)
+        return (
+          unionCoverNames(
+            midnight + fromSec * 1000,
+            midnight + toSec * 1000,
+            dayCover.map((cover) => ({
+              startMs: midnight + cover.startSec * 1000,
+              endMs: midnight + cover.endSec * 1000,
+              initiativeName: cover.name,
+            })),
+            ownMsByDay.get(date) ?? [],
+          ).length > 0
+        )
       },
     ).get(cleanPersonId) ?? new Map<string, ExcessBucket[]>()
   const hasExcess = excessByDate.size > 0
@@ -561,94 +603,156 @@ async function getSupabaseBacheWindows(
       ? await isSupervisorOwnerOfPerson(viewer.userId, cleanPersonId)
       : false
 
-  if (windows.length > 0) {
-    const [active, voided] = await Promise.all([
-      listActiveForTaskPerson(taskId, cleanPersonId, desde, hasta),
-      listVoidedForTaskPerson(taskId, cleanPersonId, desde, hasta),
-    ])
-    // Apilado de parciales (spec baches-partial-justify 2026-09-21): la
-    // MISMA clave puede traer varias filas activas — se agrupan, no se
-    // pisa con la última.
-    const byKey = new Map<string, typeof active>()
-    for (const j of active) {
-      const key = gapJustificationKey(j.taskId, j.memberId, j.gapDate, j.windowFrom, j.windowTo, j.personId)
-      const list = byKey.get(key)
-      if (list) list.push(j)
-      else byKey.set(key, [j])
+  // Activas + anuladas del (task, person) en el rango: se leen SIEMPRE, haya o
+  // no ventanas vigentes — una justificación puede quedar huérfana (su ventana
+  // dejó de ser bache) y el diálogo tiene que poder mostrarla y anularla.
+  const [active, voided] = await Promise.all([
+    listActiveForTaskPerson(taskId, cleanPersonId, desde, hasta),
+    listVoidedForTaskPerson(taskId, cleanPersonId, desde, hasta),
+  ])
+  // Apilado de parciales (spec baches-partial-justify 2026-09-21): la
+  // MISMA clave puede traer varias filas activas — se agrupan, no se
+  // pisa con la última.
+  const byKey = new Map<string, typeof active>()
+  for (const j of active) {
+    const key = gapJustificationKey(j.taskId, j.memberId, j.gapDate, j.windowFrom, j.windowTo, j.personId)
+    const list = byKey.get(key)
+    if (list) list.push(j)
+    else byKey.set(key, [j])
+  }
+  // Anuladas por ventana — misma clave de anclaje que las activas; los
+  // extremos pasan por normalizeGapHM (idempotente en HH:MM) para reusar
+  // LA MISMA normalización que el pintado barra ↔ justificación.
+  const voidedByKey = new Map<string, VoidedBacheJustification[]>()
+  for (const j of voided) {
+    const key = gapJustificationKey(
+      j.taskId,
+      j.memberId,
+      j.gapDate,
+      normalizeGapHM(j.windowFrom),
+      normalizeGapHM(j.windowTo),
+      j.personId,
+    )
+    const list = voidedByKey.get(key)
+    const entry: VoidedBacheJustification = {
+      id: j.id,
+      motive: j.motive,
+      link: j.link,
+      authorName: j.authorName,
+      createdAt: j.createdAt,
+      voidedAt: j.voidedAt,
     }
-    // Anuladas por ventana — misma clave de anclaje que las activas; los
-    // extremos pasan por normalizeGapHM (idempotente en HH:MM) para reusar
-    // LA MISMA normalización que el pintado barra ↔ justificación.
-    const voidedByKey = new Map<string, VoidedBacheJustification[]>()
-    for (const j of voided) {
-      const key = gapJustificationKey(
-        j.taskId,
-        j.memberId,
-        j.gapDate,
-        normalizeGapHM(j.windowFrom),
-        normalizeGapHM(j.windowTo),
-        j.personId,
+    if (list) list.push(entry)
+    else voidedByKey.set(key, [entry])
+  }
+  // Claves de anclaje VIGENTES por ventana: la exacta del tramo + la PADRE
+  // (`gapGroupFrom/To`, la que el usuario justificó cuando el hueco quedó
+  // partido por una pausa). Lo que no matchea ninguna es huérfano.
+  const windowKeys = new Set<string>()
+  for (const window of windows) {
+    windowKeys.add(
+      gapJustificationKey(taskId, "", window.date, normalizeGapHM(window.from), normalizeGapHM(window.to), cleanPersonId),
+    )
+    if (window.gapGroupFrom && window.gapGroupTo) {
+      windowKeys.add(
+        gapJustificationKey(
+          taskId,
+          "",
+          window.date,
+          normalizeGapHM(window.gapGroupFrom),
+          normalizeGapHM(window.gapGroupTo),
+          cleanPersonId,
+        ),
       )
-      const list = voidedByKey.get(key)
-      const entry: VoidedBacheJustification = {
-        id: j.id,
-        motive: j.motive,
-        link: j.link,
-        authorName: j.authorName,
-        createdAt: j.createdAt,
-        voidedAt: j.voidedAt,
-      }
-      if (list) list.push(entry)
-      else voidedByKey.set(key, [entry])
     }
-    for (const window of windows) {
-      const matches =
-        byKey.get(gapJustificationKey(taskId, "", window.date, window.from, window.to, cleanPersonId)) ?? []
-      const ordered = [...matches].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      const stacked = ordered.reduce((sum, j) => sum + Number(j.minutes), 0)
-      // Primaria = la más nueva (el display/void existente que lee
-      // `justification` sigue funcionando sin cambios).
-      const primary = ordered.length > 0 ? ordered[ordered.length - 1] : null
-      const justified = Math.min(window.minutes, stacked)
-      window.justification = primary
-        ? {
-            id: primary.id,
-            motive: primary.motive,
-            link: primary.link,
-            authorUserId: primary.authorUserId,
-            authorName: primary.authorName,
-            createdAt: primary.createdAt,
-            minutes: Number(primary.minutes),
-          }
-        : null
-      window.justifications = ordered.map((j) => ({
-        id: j.id,
-        motive: j.motive,
-        link: j.link,
-        authorUserId: j.authorUserId,
-        authorName: j.authorName,
-        createdAt: j.createdAt,
-        minutes: Number(j.minutes),
-      }))
-      window.justifiedMinutes = justified
-      window.pendingMinutes = Math.max(0, window.minutes - justified)
-      window.voidedJustifications =
-        voidedByKey.get(
-          gapJustificationKey(
+  }
+  for (const window of windows) {
+    const exactKey = gapJustificationKey(taskId, "", window.date, window.from, window.to, cleanPersonId)
+    // Fallback a la ventana PADRE (paridad con buildNetGaps/buildSingleModalGaps):
+    // la justificación se guarda sobre el hueco padre, así que un tramo hijo
+    // hereda su justificado en vez de quedar pendiente.
+    const parentKey =
+      window.gapGroupFrom && window.gapGroupTo
+        ? gapJustificationKey(
             taskId,
             "",
             window.date,
-            normalizeGapHM(window.from),
-            normalizeGapHM(window.to),
+            normalizeGapHM(window.gapGroupFrom),
+            normalizeGapHM(window.gapGroupTo),
             cleanPersonId,
-          ),
-        ) ?? []
-      // Parcial sigue accionable mientras quede neto pendiente.
-      window.canJustify = ownsCell && window.pendingMinutes > 0
-      window.canVoid =
-        viewer?.role === "supervisor" && ordered.some((j) => j.authorUserId === viewer.userId)
-    }
+          )
+        : null
+    const matches = byKey.get(exactKey) ?? (parentKey ? byKey.get(parentKey) : undefined) ?? []
+    const ordered = [...matches].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    const stacked = ordered.reduce((sum, j) => sum + Number(j.minutes), 0)
+    // Primaria = la más nueva (el display/void existente que lee
+    // `justification` sigue funcionando sin cambios).
+    const primary = ordered.length > 0 ? ordered[ordered.length - 1] : null
+    const justified = Math.min(window.minutes, stacked)
+    window.justification = primary
+      ? {
+          id: primary.id,
+          motive: primary.motive,
+          link: primary.link,
+          authorUserId: primary.authorUserId,
+          authorName: primary.authorName,
+          createdAt: primary.createdAt,
+          minutes: Number(primary.minutes),
+        }
+      : null
+    window.justifications = ordered.map((j) => ({
+      id: j.id,
+      motive: j.motive,
+      link: j.link,
+      authorUserId: j.authorUserId,
+      authorName: j.authorName,
+      createdAt: j.createdAt,
+      minutes: Number(j.minutes),
+    }))
+    window.justifiedMinutes = justified
+    window.pendingMinutes = Math.max(0, window.minutes - justified)
+    window.voidedJustifications =
+      voidedByKey.get(
+        gapJustificationKey(taskId, "", window.date, normalizeGapHM(window.from), normalizeGapHM(window.to), cleanPersonId),
+      ) ??
+      (parentKey ? voidedByKey.get(parentKey) : undefined) ??
+      []
+    // Parcial sigue accionable mientras quede neto pendiente.
+    window.canJustify = ownsCell && window.pendingMinutes > 0
+    window.canVoid =
+      viewer?.role === "supervisor" && ordered.some((j) => j.authorUserId === viewer.userId)
   }
+
+  // Justificaciones HUÉRFANAS (paridad con el path de planilla): su anclaje
+  // (exacto o padre) ya no matchea ninguna ventana vigente → se listan aparte,
+  // NO suman a `totalMinutes` y son anulables por su autor. Nunca se silencian.
+  const orphanJustifications: OrphanBacheJustification[] = []
+  const orphanByKey = new Map<string, typeof active>()
+  for (const j of active) {
+    const key = gapJustificationKey(j.taskId, j.memberId, j.gapDate, j.windowFrom, j.windowTo, j.personId)
+    if (windowKeys.has(key)) continue
+    const list = orphanByKey.get(key)
+    if (list) list.push(j)
+    else orphanByKey.set(key, [j])
+  }
+  for (const [, rows] of orphanByKey) {
+    const ordered = [...rows].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    const primary = ordered[ordered.length - 1]!
+    const stacked = ordered.reduce((sum, j) => sum + Number(j.minutes), 0)
+    orphanJustifications.push({
+      id: primary.id,
+      date: primary.gapDate,
+      from: normalizeGapHM(primary.windowFrom),
+      to: normalizeGapHM(primary.windowTo),
+      minutes: stacked,
+      motive: primary.motive,
+      link: primary.link,
+      authorName: primary.authorName,
+      createdAt: primary.createdAt,
+      canVoid: viewer?.role === "supervisor" && primary.authorUserId === viewer.userId,
+    })
+  }
+  orphanJustifications.sort((a, b) => b.date.localeCompare(a.date) || b.from.localeCompare(a.from))
 
   // Exceso por período → shape del diálogo (mismo shape que planilla): fecha
   // DESC y, dentro del día, mañana → tarde. El justificado es la suma apilada
@@ -672,9 +776,9 @@ async function getSupabaseBacheWindows(
       windows,
       switches,
       excess,
-      // El path Supabase no produce huérfanas: su anclaje es por persona y las
-      // ventanas self/gap siguen vigentes. Shape estable para el diálogo.
-      orphanJustifications: [],
+      // Huérfanas del anclaje por persona: cualquier justificación activa
+      // cuyo anclaje (exacto o padre) dejó de matchear una ventana vigente.
+      orphanJustifications,
       totalMinutes: bacheMinutes(totalSeconds),
       thresholdMinutes: bacheMinutes(BACHE_MIN_SECONDS),
     },
@@ -786,6 +890,16 @@ export async function getBacheWindowsCore(
   // writer de stats): el hueco que pisa trabajo en otra iniciativa es un
   // cambio, no un bache — viaja en `switches` fuera de todo total.
   const coverageByMemberDate = await loadSheetCoverageForMembers(taskId, [memberId], dates)
+  // Intervalos PROPIOS por día (ms, sin dedupe): contexto del día para el
+  // predicado compartido `unionCoverNames` (idle-filter de la cobertura).
+  const ownMsByDate = new Map<string, Array<{ startMs: number; endMs: number }>>()
+  for (const row of rows) {
+    const range = parseSheetRangeMs(row.timestampStart, row.timestampEnd)
+    if (!range) continue
+    const list = ownMsByDate.get(row.date) ?? []
+    list.push({ startMs: range.startMs, endMs: range.endMs })
+    ownMsByDate.set(row.date, list)
+  }
   // Exceso por (fecha, período) del (task, member): piezas sub-10-min por
   // encima del máximo tolerable, capeadas a 1 h por período (R2–R5). Un hueco
   // cubierto por otra iniciativa no aporta exceso (es un cambio, no inactividad).
@@ -797,10 +911,21 @@ export async function getBacheWindowsCore(
       isCovered: (coveredMemberId, date, fromSec, toSec) => {
         const coverage = coverageByMemberDate.get(`${coveredMemberId}|${date}`)
         if (!coverage || coverage.length === 0) return false
-        return coverage.some((work) =>
-          isCoveredByWindows(fromSec, toSec, [
-            { startSec: msToArtDaySeconds(work.startMs), endSec: msToArtDaySeconds(work.endMs) },
-          ]),
+        const midnight = artDateMidnightMs(date)
+        if (midnight === null) {
+          return coverage.some((work) =>
+            isCoveredByWindows(fromSec, toSec, [
+              { startSec: msToArtDaySeconds(work.startMs), endSec: msToArtDaySeconds(work.endMs) },
+            ]),
+          )
+        }
+        return (
+          unionCoverNames(
+            midnight + fromSec * 1000,
+            midnight + toSec * 1000,
+            coverage,
+            ownMsByDate.get(date) ?? [],
+          ).length > 0
         )
       },
     }).get(memberId) ?? new Map<string, ExcessBucket[]>()
@@ -822,7 +947,7 @@ export async function getBacheWindowsCore(
           const fromMs = parseSheetTimestampMs(gap.from)
           const toMs = parseSheetTimestampMs(gap.to)
           if (fromMs !== null && toMs !== null) {
-            const coveredBy = externalCoverNames(fromMs, toMs, coverage)
+            const coveredBy = unionCoverNames(fromMs, toMs, coverage, ownMsByDate.get(date) ?? [])
             if (coveredBy.length > 0) {
               const key = `${date}|${gap.from}|${gap.to}`
               if (!seenSwitches.has(key)) {

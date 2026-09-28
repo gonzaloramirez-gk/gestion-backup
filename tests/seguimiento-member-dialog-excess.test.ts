@@ -3,8 +3,10 @@
  * WU3 (T7) de `seguimiento-baches-consistency`, 2026-09-24.
  *
  * Reglas cubiertas:
- * - R4/D4: el diálogo CONSUME `result.data.switches` (ya fetcheados por
- *   `getBacheWindowsAction`) en vez de re-derivar la cobertura localmente.
+ * - R4/D4 + UNION 2026-09-28: el diálogo consume `result.data.switches` (ya
+ *   fetcheados por `getBacheWindowsAction`) y ADEMÁS conserva la derivación
+ *   local: el hueco cae cuando LO VE el server O el `externalWork` (ms, helper
+ *   compartido — estable en todas las superficies).
  *   `buildSingleModalGaps` gana `preloadedSwitches` con **default legacy**: sin
  *   el quinto argumento el comportamiento es exactamente el de siempre.
  * - R4/C2: el exceso por período se pinta con el componente COMPARTIDO
@@ -105,11 +107,17 @@ describe("buildSingleModalGaps — switches del fetch (R4/D4)", () => {
     assert.equal(consumed.totals.switchCount, 1)
   })
 
-  it("preloaded [] es autoritativo: el server gana sobre el externalWork local", () => {
+  it("preloaded [] NO es autoritativo exclusivo: UNION con el externalWork local (switch-vs-bache 2026-09-28)", () => {
     const consumed = buildSingleModalGaps(GAP_ROWS, DAY, COVERING_WORK, [], [])
-    // El server dice "sin switches" → el hueco se cuenta como bache.
-    assert.equal(consumed.switches.length, 0)
-    assert.equal(consumed.gaps.length, 1)
+    // El server no trae switches pero el trabajo local sí cubre el hueco: es
+    // cambio de iniciativa, no bache (misma lectura que el overview).
+    assert.equal(consumed.gaps.length, 0)
+    assert.equal(consumed.switches.length, 1)
+    assert.deepEqual(consumed.switches[0]!.coveredBy, ["Iniciativa B"])
+    // Control: sin cobertura local el mismo hueco sigue siendo bache.
+    const plain = buildSingleModalGaps(GAP_ROWS, DAY, [], [], [])
+    assert.equal(plain.switches.length, 0)
+    assert.equal(plain.gaps.length, 1)
   })
 
   it("paridad exacta: la lista del server == lo que antes se re-derivaba", () => {

@@ -1497,6 +1497,73 @@ export function externalCoverNames(
 }
 
 /**
+ * Medianoche ART (ms UTC) de un `YYYY-MM-DD`; null si no parsea. ART = UTC−3
+ * fijo (Argentina no tiene DST): 00:00 ART == 03:00Z del mismo día.
+ */
+export function artDateMidnightMs(artDate: string): number | null {
+  const parts = artDate.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (!parts) return null
+  return Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]), 3, 0, 0)
+}
+
+/**
+ * Ventana display HH:MM de un rango ms (floor ART a minuto en ambos bordes, la
+ * misma que `toArgTime` + `parseBacheDaySeconds` producen); null si el rango es
+ * inválido, cruza la medianoche ART o no llega al minuto (tramo sub-minuto sin
+ * ventana display).
+ */
+export function truncatedDisplayMsRange(fromMs: number, toMs: number): { fromMs: number; toMs: number } | null {
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || !(toMs > fromMs)) return null
+  if (artDayUtcMidnightMs(fromMs) !== artDayUtcMidnightMs(toMs)) return null
+  const midnight = artDayUtcMidnightMs(fromMs)
+  const fromMin = Math.floor(msToArtDaySeconds(fromMs) / 60) * 60
+  const toMin = Math.floor(msToArtDaySeconds(toMs) / 60) * 60
+  const startMs = midnight + fromMin * 1000
+  const endMs = midnight + toMin * 1000
+  if (!(endMs > startMs)) return null
+  return { fromMs: startMs, toMs: endMs }
+}
+
+/**
+ * Cobertura UNION de un hueco (fix Mailén 2026-09-28, paridad timeline ↔ lista
+ * del diálogo ↔ overview): el hueco cae cuando el trabajo externo lo pisa en su
+ * rango ms EXACTO (regla histórica, check #1, sin filtro idle) O cuando el
+ * veredicto del server lo cubriría (check #2): la MISMA cobertura filtrada por
+ * idle-spans (inactividad probada no cubre — `isIdleSpan` sobre el contexto del
+ * día con los intervalos propios CRUDOS sin dedupe + el trabajo externo, igual
+ * que el diálogo y el overview) evaluada sobre la ventana display HH:MM
+ * truncada del hueco (la que el server chequea vía `parseBacheDaySeconds`: una
+ * cola de trabajo dentro del minuto cubre el hueco entero, sin prorrateo).
+ * Ambas ramas usan el MISMO predicado (`externalCoverNames`, estrictos
+ * interiores en ms). Sin ventana display solo rige el check #1 (histórico).
+ *
+ * FUENTE ÚNICA del UNION (no duplicar): la timeline (`buildDayTimeline`), el
+ * check local de la lista del diálogo (`buildSingleModalGaps`) y los stats
+ * canónicos del reporte (`coverNamesOf`) la consumen.
+ */
+export function unionCoverNames(
+  fromMs: number,
+  toMs: number,
+  externalWork: ReadonlyArray<ExternalWorkInterval>,
+  ownIntervals: ReadonlyArray<Pick<NetGapInput, "startMs" | "endMs">>,
+): string[] {
+  const exact = externalCoverNames(fromMs, toMs, externalWork)
+  const trunc = truncatedDisplayMsRange(fromMs, toMs)
+  if (!trunc || externalWork.length === 0) return exact
+  const dayContext: Array<{ startMs: number; endMs: number }> = [
+    ...ownIntervals.map(({ startMs, endMs }) => ({ startMs, endMs })),
+    ...externalWork.map((work) => ({ startMs: work.startMs, endMs: work.endMs })),
+  ]
+  const active = externalWork.filter((work) => !isIdleSpan(work, dayContext))
+  if (active.length === 0) return exact
+  const serverVerdict = externalCoverNames(trunc.fromMs, trunc.toMs, active)
+  if (serverVerdict.length === 0) return exact
+  const names = [...exact]
+  for (const name of serverVerdict) if (!names.includes(name)) names.push(name)
+  return names
+}
+
+/**
  * Construye la timeline del día de UN miembro desde sus entregas crudas: por
  * task gana el intento mayor (dedupeDeliveries), inicio = submitted_at −
  * duration (aritmética en ms, nunca strings) y baches canónicos tarea-y-espera
@@ -1528,6 +1595,15 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
   if (rows.length === 0) return empty
 
   const unique = dedupeDeliveries(rows)
+  // Contexto idle CRUDO (sin dedupe, igual que el diálogo y el overview): los
+  // duplicados con heartbeat interior cambian el veredicto `isIdleSpan`, así
+  // que el contexto del UNION usa todas las filas válidas.
+  const rawOwnMs: Array<{ startMs: number; endMs: number }> = []
+  for (const row of rows) {
+    const interval = toInterval(row.submitted_at, row.duration_seconds)
+    if (!interval) continue
+    rawOwnMs.push({ startMs: interval.startMs, endMs: interval.endMs })
+  }
   const withMs: Array<{ row: T; startMs: number; endMs: number }> = []
   for (const row of unique) {
     const interval = toInterval(row.submitted_at, row.duration_seconds)
@@ -1592,11 +1668,12 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
         ? justifiedGapViewKey(opts.date, artMsToHHMM(g.fromMs), artMsToHHMM(g.toMs))
         : null
     const meta = viewKey ? opts?.justifiedMeta?.get(viewKey) ?? null : null
-    // Cobertura externa (OPT-IN): nombres de las otras iniciativas que pisan el
-    // hueco. Sin `externalWork` (o sin solape) queda undefined y todo igual.
+    // Cobertura externa UNION (Mailén 2026-09-28): rango ms exacto O veredicto
+    // del server (ventana display truncada + idle-filter) vía `unionCoverNames`.
+    // Sin `externalWork` (o sin solape) queda undefined y todo igual.
     const coveredByInitiative =
       opts?.externalWork && opts.externalWork.length > 0
-        ? externalCoverNames(g.fromMs, g.toMs, opts.externalWork)
+        ? unionCoverNames(g.fromMs, g.toMs, opts.externalWork, rawOwnMs)
         : []
     return {
     fromIso: new Date(g.fromMs).toISOString(),

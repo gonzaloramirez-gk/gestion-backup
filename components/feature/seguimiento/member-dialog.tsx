@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/dialog"
 import { Badge } from "@/components/ui/badge"
 import {
+  artDateMidnightMs,
   buildNetGaps,
   dedupeDeliveries,
   externalCoverNames,
@@ -33,11 +34,12 @@ import {
   netTaskSeconds,
   splitGapByWindows,
   toInterval,
+  unionCoverNames,
   type DayTimeline,
   type ExternalWorkInterval,
   type GapTransition,
 } from "@/lib/domain/seguimiento"
-import { BACHE_MIN_SECONDS, BACHE_ORIGIN_TIP, bacheMinutes, bacheOriginOfKind, formatBacheMinutes, LONG_BACHE_MINUTES, pauseCutExclusionNoun, pauseCutGapLabel, pauseCutHeaderLabel, pauseCutPieceLabel, SUPABASE_MAX_GAP_TOLERANCE_SECONDS, type PauseCutReason } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, BACHE_ORIGIN_TIP, bacheMinutes, bacheOriginOfKind, formatBacheMinutes, LONG_BACHE_MINUTES, parseBacheDaySeconds, pauseCutExclusionNoun, pauseCutGapLabel, pauseCutHeaderLabel, pauseCutPieceLabel, SUPABASE_MAX_GAP_TOLERANCE_SECONDS, type PauseCutReason } from "@/lib/domain/baches"
 import { toArgTime } from "@/lib/domain/date"
 import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
@@ -229,8 +231,38 @@ export function buildSingleModalGaps(
   }
   intervals.sort((a, b) => a.startMs - b.startMs)
   const net = buildNetGaps(intervals, { thresholdSeconds: BACHE_MIN_SECONDS })
-  // Switches: con `preloadedSwitches` definido la fuente es el server (R4/D4,
-  // 0 recomputación); sin él se deriva del `externalWork` local como siempre.
+  // Unified UNION coverage on ms ranges (switch-vs-bache fix 2026-09-28): a
+  // gap drops when the preloaded server switch list OR the local externalWork
+  // sees it, through the shared predicates. Both inputs are
+  // already scoped to the same rpc-match personKey (the overview groups by
+  // person the same way), so no per-gap re-resolution. Matching runs on
+  // stable ms ranges instead of minute-truncated HH:MM view keys, which lose
+  // seconds and miss once busy/idle shifts a boundary. Display keys
+  // (toArgTime / justifiedGapViewKey below) stay untouched.
+  // Local check = `unionCoverNames` (exact ms range OR server-verdict display
+  // window with idle-spans excluded — same exclusion as the server and the
+  // overview, evaluated over the full day context of raw own rows plus
+  // external work).
+  const ownMs = intervals.map(({ startMs, endMs }) => ({ startMs, endMs }))
+  // Server switches projected to ms on artDate (00:00 ART == 03:00Z, no DST).
+  // They already carry the server-side meeting/idle exclusions; the dialog
+  // only re-projects the HH:MM window for overlap comparison.
+  const artMidnightMs = artDateMidnightMs(artDate)
+  const serverRanges: Array<{ fromMs: number; toMs: number }> =
+    preloadedSwitches === undefined || artMidnightMs === null
+      ? []
+      : preloadedSwitches.flatMap((item) => {
+          const fromSec = parseBacheDaySeconds(item.from)
+          const toSec = parseBacheDaySeconds(item.to)
+          if (fromSec === null || toSec === null) return []
+          const fromMs = artMidnightMs + fromSec * 1000
+          const toMs = artMidnightMs + toSec * 1000
+          return toMs > fromMs ? [{ fromMs, toMs }] : []
+        })
+  // Switches: con `preloadedSwitches` definido la lista del server viaja tal
+  // cual al display (R4/D4, 0 recomputación); la cobertura local solo AGREGA
+  // entradas que el server no trae (UNION, nunca quita). Sin él se deriva del
+  // `externalWork` local como siempre.
   const legacySwitches = preloadedSwitches === undefined
   const preloadedByKey: Map<string, BacheSwitchWindow> | null = legacySwitches
     ? null
@@ -254,19 +286,21 @@ export function buildSingleModalGaps(
         // Orden cronológico ASC, igual que el resto del día (la lista del
         // server llega DESC): misma lectura que la derivación legacy.
         .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
-  const seenSwitches = new Set<string>()
+  const seenSwitches = new Set<string>(legacySwitches ? [] : switches.map((item) => item.key))
   const survivors: Array<{ gap: (typeof net.counted)[number]; from: string; to: string }> = []
   for (const gap of net.counted) {
     const from = toArgTime(new Date(gap.fromMs))
     const to = toArgTime(new Date(gap.toMs))
     const key = `${artDate}|${from}|${to}`
-    if (preloadedByKey) {
-      // Cobertura del server: el hueco está en su lista de switches.
-      if (preloadedByKey.has(key)) continue
-      survivors.push({ gap, from, to })
-      continue
-    }
-    const coveredBy = externalCoverNames(gap.fromMs, gap.toMs, externalWork)
+    // Server hit: exact view key (minute-exact windows) OR ms interior
+    // overlap (boundaries shifted by busy/idle or carrying seconds offsets).
+    // The server entry already travels in `switches`, so the gap just drops.
+    if (preloadedByKey?.has(key) === true) continue
+    if (serverRanges.some((range) => range.fromMs < gap.toMs && range.toMs > gap.fromMs)) continue
+    // Local hit on ms ranges via the shared UNION helper (whole gap, no
+    // prorate — same predicate as the overview merge, plus the server-verdict
+    // display window).
+    const coveredBy = unionCoverNames(gap.fromMs, gap.toMs, externalWork, ownMs)
     if (coveredBy.length > 0) {
       if (!seenSwitches.has(key)) {
         seenSwitches.add(key)

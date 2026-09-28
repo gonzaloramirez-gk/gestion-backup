@@ -683,18 +683,26 @@ export const EMPTY_PAUSE_TOTALS: SheetPauseTotals = {
  * same view totals. Covered gaps are excluded before classifying.
  *
  * Parent gate (2026-09-25, R4.3 — misma regla que el canónico de plataforma):
- * un tramo sub-10-min de un hueco padre con neto >= 10 min NO aporta exceso
- * (el padre ya cuenta como bache). El caller pasa `parentNetSeconds` cuando
- * el tramo viene partido por pausas; ausente = tramo único (el gate usa los
- * propios `seconds`, idéntico a siempre).
+ * un tramo sub-10-min de un hueco padre con neto >= 10 min NO aporta exceso.
+ * El caller pasa `parentNetSeconds` cuando el tramo viene partido por pausas;
+ * ausente = tramo único (el gate usa los propios `seconds`, idéntico a
+ * siempre).
  *
- * Unidad PADRE (2026-09-25): cuando el caller pasa `parentKey`, los tramos
- * CONSECUTIVOS que comparten la clave se agrupan en un run y se clasifican UNA
- * sola vez por el neto del padre (`parentNetSeconds`, o la suma de sus
- * segundos si falta). Si el padre es bache, cada tramo visible aporta su
- * duración completa al término bache y el run cuenta como un bache (o uno por
- * tramo que clasifique bache, si los hay). Clave null = cada gap es su propio
- * run y rige el gate por `parentNetSeconds` de arriba.
+ * Unidad TRAMO (2026-09-28, header == modal): cada tramo visible se clasifica
+ * SOLO por sus propios segundos. Un tramo cuenta como bache únicamente si ÉL
+ * llega a 10 min — el mismo filtro que `buildNetGaps` counted usa para listar
+ * las ventanas del modal. Un tramo sub-10-min de un padre bache no aporta
+ * bache (sus segundos quedan fuera del término) ni exceso (gate R4.3 de
+ * arriba): no se lista en ninguna sección del modal, así que el header
+ * tampoco lo suma (bug 21 vs 17: el tramo pre-break 10:55→11:00 sumaba 4-5'
+ * al header que el modal nunca listaba). `parentKey` se conserva en la firma
+ * por compatibilidad pero ya no agrupa tramos para los totales.
+ *
+ * Filtro de filas con aporte 0 (paridad con el audit del modal
+ * `groupTimelineGapsByExcessBucket`, 2026-09-28): un exceso cuyo aporte neto
+ * redondea a "0 min" en display (`bacheMinutes(neto) <= 0`) no cuenta como
+ * pausa (el modal no lo lista) aunque sus segundos netos siguen sumando al
+ * término — 0 min visibles, misma cuenta de pausas en ambas superficies.
  */
 export function countCountedPauses(
   gaps: ReadonlyArray<{
@@ -713,72 +721,41 @@ export function countCountedPauses(
   let bacheSeconds = 0
   let excessNetSeconds = 0
   let offPeriodSeconds = 0
-  for (let i = 0; i < gaps.length; ) {
-    const first = gaps[i]!
-    const key = first.parentKey ?? null
-    // Run de tramos CONSECUTIVOS del mismo hueco padre (clave no nula); con
-    // clave null el run es el gap solo.
-    let j = i + 1
-    if (key !== null) {
-      while (j < gaps.length && (gaps[j]!.parentKey ?? null) === key) j += 1
-    }
-    const run = gaps.slice(i, j)
-    i = j
-    const visible = run.filter((gap) => gap.covered !== true)
-    if (visible.length === 0) continue
-    const runParentNet =
-      key !== null
-        ? (run[0]!.parentNetSeconds ?? run.reduce((sum, gap) => sum + Math.max(0, gap.seconds), 0))
-        : Math.max(0, run[0]!.seconds)
-    if (classifyPieceSeconds(runParentNet, tolerance) === "bache") {
-      // El padre ES bache: sus tramos aportan la duración completa (nunca
-      // exceso) y el run cuenta como un bache aunque ningún tramo llegue solo
-      // a 10 min.
-      let runBacheTramos = 0
-      for (const gap of visible) {
-        const full = Math.max(0, gap.seconds)
-        bacheSeconds += full
-        seconds += full
-        if (classifyPieceSeconds(full, tolerance) === "bache") runBacheTramos += 1
-      }
-      bacheCount += runBacheTramos > 0 ? runBacheTramos : 1
+  for (const gap of gaps) {
+    if (gap.covered === true) continue
+    const full = Math.max(0, gap.seconds)
+    // Unidad TRAMO (2026-09-28): el tramo es bache solo si ÉL llega a 10 min
+    // (mismo filtro que `buildNetGaps` counted, que lista el modal).
+    if (classifyPieceSeconds(full, tolerance) === "bache") {
+      bacheCount += 1
+      bacheSeconds += full
+      seconds += full
       continue
     }
-    for (const gap of visible) {
-      const kind = classifyPieceSeconds(gap.seconds, tolerance)
-      if (kind === "ignored") continue
-      const full = Math.max(0, gap.seconds)
-      if (kind === "excess") {
-        // Gate por hueco (R4.3): el tramo es sub-10-min pero su padre es bache
-        // (>= 10 min netos post-pausas). Tramo sub-10 de un padre bache (sin
-        // parentKey agrupado): sus segundos SON parte del bache padre, no
-        // exceso (igual que los buckets del server, que agrupan por hueco
-        // padre).
-        const parentNet = gap.parentNetSeconds ?? full
-        if (parentNet >= BACHE_MIN_SECONDS) {
-          bacheSeconds += full
-          seconds += full
-          continue
-        }
-        excessCount += 1
-        // Period undefined = caller did not compute periods (legacy shape):
-        // the gap keeps the historical behavior (counts as in-period net).
-        // Explicit null = starts outside both excess periods: NET seconds
-        // (full − tolerance) count as free time but feed no bucket (listed in
-        // the modal's fuera-de-período section instead). NOT justifiable.
-        const net = excessContributionSeconds(gap.seconds, tolerance)
-        if (gap.period === null) {
-          offPeriodSeconds += net
-          seconds += net
-        } else {
-          excessNetSeconds += net
-          seconds += net
-        }
-      } else {
-        bacheCount += 1
-        bacheSeconds += full
-        seconds += full
-      }
+    if (classifyPieceSeconds(full, tolerance) === "ignored") continue
+    // Gate por hueco (R4.3): tramo sub-10-min de un padre bache (>= 10 min
+    // netos post-pausas) no aporta exceso — igual que los buckets del server
+    // y que el audit del modal, que lo excluyen por `parentNetSeconds`. Con
+    // la unidad tramo tampoco aporta bache: queda fuera de ambos términos
+    // (no se lista en ningún lado, así que el header no lo suma).
+    const parentNet = gap.parentNetSeconds ?? full
+    if (parentNet >= BACHE_MIN_SECONDS) continue
+    // Period undefined = caller did not compute periods (legacy shape):
+    // the gap keeps the historical behavior (counts as in-period net).
+    // Explicit null = starts outside both excess periods: NET seconds
+    // (full − tolerance) count as free time but feed no bucket (listed in
+    // the modal's fuera-de-período section instead). NOT justifiable.
+    const net = excessContributionSeconds(full, tolerance)
+    // Paridad de conteo con el audit del modal: el aporte que redondea a
+    // "0 min" no se lista como fila, así que no cuenta como pausa (sus
+    // segundos netos igual suman al término: 0 min visibles).
+    if (bacheMinutes(net) > 0) excessCount += 1
+    if (gap.period === null) {
+      offPeriodSeconds += net
+      seconds += net
+    } else {
+      excessNetSeconds += net
+      seconds += net
     }
   }
   return { count: excessCount + bacheCount, excessCount, bacheCount, seconds, bacheSeconds, excessNetSeconds, offPeriodSeconds }
@@ -1106,12 +1083,11 @@ export function clampedExcessJustificationSeconds(wallMinutes: number, bucketSec
 // dejando 20' en vez de 26') y el header no se podía reconstruir desde el modal.
 //
 // Este motor es el ÚNICO lugar que parte el modelo de pausas de un día: recorre
-// los gaps UNA vez, clasifica cada uno exactamente como `countCountedPauses` y
-// atribuye los segundos justificados por la unidad PADRE (2026-09-25): un tramo
-// cuenta si su hueco padre es bache, así el tramo sub-10 aporta sus segundos y
-// sus minutos justificados al término bache. `MemberTimeline` (header + footer
-// del modal) y el header de planilla lo consumen, así el mismo (persona, día)
-// no puede divergir por superficie.
+// los gaps UNA vez, clasifica cada tramo exactamente como `countCountedPauses`
+// (unidad TRAMO 2026-09-28: bache solo si el tramo llega a 10 min, mismo
+// filtro que lista el modal) y atribuye segundos justificados solo a tramos
+// bache. `MemberTimeline` (header + footer del modal) y el header de planilla
+// lo consumen, así el mismo (persona, día) no puede divergir por superficie.
 
 /** One gap in the canonical pause-model shape. */
 export type PauseSplitGap = {
@@ -1135,7 +1111,7 @@ export type PauseSplitGap = {
 export type PauseSplitTotals = {
   /** Same aggregate `countCountedPauses` produces (bache/exceso/fuera counts). */
   counted: SheetPauseTotals
-  /** Justified seconds of gaps inside a BACHE hueco padre (never excess/micro). */
+  /** Justified seconds of gaps classified as baches by their own seconds (never excess/micro). */
   justifiedBacheSeconds: number
   /** Exceso justificado, clamped to the excess term (never negative pending). */
   justifiedExcessSeconds: number
@@ -1165,12 +1141,13 @@ function justifiedSecondsOfGap(gap: PauseSplitGap): number {
 
 /**
  * Justified seconds attributable to gaps the classifier counts as BACHES.
- * La unidad es el hueco PADRE (2026-09-25): un tramo cuenta si su padre es
- * bache (`parentNetSeconds >= 10 min`, o sus propios `seconds` cuando no hay
- * padre), así los tramos sub-10 de una ventana justificada partida por una
- * pausa suman sus minutos al término bache en vez de perderse. Excluye
- * cubiertos. Compartido por `summarizePauseSplit` y el header de planilla (que
- * lo computa por miembro/día desde los detalles servidos).
+ * Unidad TRAMO (2026-09-28, header == modal): un tramo aporta sus segundos
+ * justificados solo si ÉL clasifica bache (>= 10 min, el mismo filtro que
+ * lista las ventanas del modal). El tramo sub-10 de un padre bache no entra
+ * al término bache (ni al justificado suyo): justificarlo igual
+ * sobre-descontaría el pendiente frente a las filas listadas. Excluye
+ * cubiertos. Compartido por `summarizePauseSplit` y el header de planilla
+ * (que lo computa por miembro/día desde los detalles servidos).
  */
 export function justifiedBacheSecondsOf(
   gaps: readonly PauseSplitGap[],
@@ -1180,8 +1157,8 @@ export function justifiedBacheSecondsOf(
   let justified = 0
   for (const gap of gaps) {
     if (gap.covered === true) continue
-    const parentNet = Math.max(0, gap.parentNetSeconds ?? gap.seconds)
-    if (classifyPieceSeconds(parentNet, tolerance) !== "bache") continue
+    const full = Math.max(0, gap.seconds)
+    if (classifyPieceSeconds(full, tolerance) !== "bache") continue
     justified += justifiedSecondsOfGap(gap)
   }
   return justified
@@ -1189,10 +1166,10 @@ export function justifiedBacheSecondsOf(
 
 /**
  * Split canónico del modelo de pausas de un día. `counted` se computa con el
- * MISMO clasificador que `countCountedPauses`; el split de justificados toca los
- * gaps cuyo hueco PADRE es bache (unidad PADRE, 2026-09-25), así
- * `pendingCountedSeconds` es siempre reconstruible desde las ventanas + buckets
- * listados (invariante fijada por tests).
+ * MISMO clasificador que `countCountedPauses` (unidad tramo 2026-09-28); el
+ * split de justificados toca solo los tramos que clasifican bache por sus
+ * propios segundos, así `pendingCountedSeconds` es siempre reconstruible
+ * desde las ventanas + buckets listados (invariante fijada por tests).
  */
 export function summarizePauseSplit(
   gaps: readonly PauseSplitGap[],
@@ -1214,11 +1191,10 @@ export function summarizePauseSplit(
   let bacheJustifiedCount = 0
   for (const gap of gaps) {
     if (gap.covered === true) continue
-    // Unidad PADRE: un tramo cuenta si su padre es bache (o si no tiene padre,
-    // sus propios segundos). Misma regla que `justifiedBacheSecondsOf`.
-    const parentNet = Math.max(0, gap.parentNetSeconds ?? gap.seconds)
-    if (parentNet < BACHE_MIN_SECONDS) continue
+    // Unidad TRAMO: un tramo aporta justificado solo si ÉL clasifica bache
+    // (misma regla que `justifiedBacheSecondsOf` y que el contado).
     const full = Math.max(0, gap.seconds)
+    if (classifyPieceSeconds(full, tolerance) !== "bache") continue
     const justified = justifiedSecondsOfGap(gap)
     if (justified <= 0) continue
     justifiedBacheSeconds += justified

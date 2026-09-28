@@ -256,7 +256,7 @@ describe("puerta R4 del exceso: piezas sub-10 de un padre bache no son exceso", 
     return [task(12, 50, 0, 60), task(14, 11, 0, 60)]
   }
 
-  it("el header no cuenta exceso de un padre con neto >= 10 min: sus tramos suman al bache", () => {
+  it("el header no cuenta exceso de un padre con neto >= 10 min: sus tramos sub-10 quedan ocultos como en el modal", () => {
     const timeline = buildDayTimeline(splitBacheRows(), { date: DAY })
     assert.equal(timeline.gaps.length, 2)
     for (const gap of timeline.gaps) {
@@ -271,15 +271,16 @@ describe("puerta R4 del exceso: piezas sub-10 de un padre bache no son exceso", 
       })),
       TOL,
     )
-    // Sin `parentKey` cada tramo es su propio run: el gate R4.3 por
-    // `parentNetSeconds` los atribuye al bache del padre (no al exceso) y no
-    // incrementa `bacheCount` (ningún tramo llega solo a 10 min).
-    assert.equal(counted.bacheSeconds, 600, "los dos tramos de 5' son parte del bache padre")
+    // Unidad TRAMO (2026-09-28, header == modal): ningún tramo llega solo a
+    // 10 min, así que `buildNetGaps` counted no lista ventana y el header no
+    // suma bache; el gate R4.3 por `parentNetSeconds` los excluye del exceso.
+    // Ambas superficies ocultan los mismos 10'.
+    assert.equal(counted.bacheSeconds, 0, "sin tramos >= 10 min no hay término bache")
     assert.equal(counted.excessNetSeconds, 0, "padre bache ⇒ 0 exceso (gate canónico R4.3)")
     assert.equal(counted.offPeriodSeconds, 0)
     assert.equal(counted.count, 0)
     // Con `parentKey` (timeline real, tramos consecutivos del mismo hueco) el
-    // padre se agrupa y cuenta UN bache aunque ningún tramo llegue a 10 min.
+    // resultado es el mismo: la clave ya no agrupa para los totales.
     const grouped = countCountedPauses(
       [
         { seconds: 300, parentNetSeconds: 600, parentKey: "a|b" },
@@ -287,8 +288,8 @@ describe("puerta R4 del exceso: piezas sub-10 de un padre bache no son exceso", 
       ],
       TOL,
     )
-    assert.equal(grouped.bacheCount, 1)
-    assert.equal(grouped.bacheSeconds, 600)
+    assert.equal(grouped.bacheCount, 0)
+    assert.equal(grouped.bacheSeconds, 0)
   })
 
   it("el justificado por ventana padre alcanza a todos sus tramos", () => {
@@ -303,13 +304,15 @@ describe("puerta R4 del exceso: piezas sub-10 de un padre bache no son exceso", 
     assert.equal(justified, 600, "el split pendiente/justificado suma el neto del padre")
   })
 
-  it("un hueco padre 11' con TODOS los tramos sub-10 cuenta un bache (plumbing parentKey)", () => {
+  it("un hueco padre 11' sin tramos >= 10 min no cuenta (unidad tramo, igual que el modal)", () => {
     // Hueco 15:52→16:18 (26' wall) partido por el break 16:00–16:15 en
     // 15:52→16:00 (8' = 480 s) + 16:15→16:18 (3' = 180 s): neto del padre
-    // 660 s (11'). Ningún tramo llega solo a 10 min, así que sin los bordes del
-    // padre (`gapGroup*` → `parentKey`) el hueco no contaría como bache.
+    // 660 s (11'). Ningún tramo llega solo a 10 min, así que el modal
+    // (`buildNetGaps` counted) no lista ventana y el header no suma bache:
+    // ambas superficies ocultan los mismos 11'.
     taskSeq = 2000
-    const timeline = buildDayTimeline([task(15, 52, 0, 60), task(16, 19, 0, 60)], { date: DAY })
+    const rows = [task(15, 52, 0, 60), task(16, 19, 0, 60)]
+    const timeline = buildDayTimeline(rows, { date: DAY })
     assert.equal(timeline.gaps.length, 2)
     const [a, b] = timeline.gaps
     assert.ok(a && b, "los dos tramos del hueco")
@@ -324,9 +327,13 @@ describe("puerta R4 del exceso: piezas sub-10 de un padre bache no son exceso", 
     assert.equal(a.gapGroupFromMs, b.gapGroupFromMs, "mismo hueco padre (borde inicial)")
     assert.equal(a.gapGroupToMs, b.gapGroupToMs, "mismo hueco padre (borde final)")
     const r = timelinePauseReconcile(timeline, TOL)
-    assert.equal(r.counted.bacheCount, 1, "el hueco padre cuenta UN bache")
-    assert.equal(r.counted.bacheSeconds, 660, "el neto completo del padre")
+    assert.equal(r.counted.bacheCount, 0, "sin tramos >= 10 min no hay bache contado")
+    assert.equal(r.counted.bacheSeconds, 0, "el neto del padre no entra al término")
     assert.equal(r.counted.excessNetSeconds, 0, "el bache padre no aporta exceso")
+    assert.equal(r.counted.count, 0)
+    // Paridad con el modal: las mismas entregas no rinden filas ≥10′.
+    const modal = buildSingleModalGaps(rows, DAY, [], [], [])
+    assert.equal(modal.gaps.length, 0, "el modal tampoco lista el hueco partido sin tramos ≥10′")
   })
 
   it("el audit por bucket tampoco lista piezas de un padre bache", () => {

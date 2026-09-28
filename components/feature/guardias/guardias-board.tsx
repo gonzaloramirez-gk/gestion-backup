@@ -80,8 +80,9 @@
  *    `applyGuardiasBoardOpAction` (CAS), el servidor publica `board-state`
  *    (revisión + payload resultantes) y TODOS los clientes lo adoptan al
  *    instante con el guard monótono de `adoptAuthoritative`. El polling
- *    (20s live / 60s degradado) queda como fallback: sin envs de Soketi la
- *    sincronización degrada a polling sin romper nada.
+ *    queda SOLO como fallback: con realtime live no hay interval (cero rows
+ *    read por minuto) y en modo degradado sondea cada 60s. Sin envs de Soketi
+ *    la sincronización degrada a polling sin romper nada.
  *    Las asignaciones reales solo llegan a Turso con Guardar; el borrador es
  *    un snapshot global en weekend_drafts (debounce 12s + flush al
  *    ocultar/cerrar) para sobrevivir a la recarga, con updated_by/at solo
@@ -292,6 +293,22 @@ function isLinkedKey(key: string): boolean {
  *  order/touch targets stay intact (never display:none). */
 const REVEAL_CHROME =
   "transition-opacity duration-150 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100 lg:focus-visible:opacity-100";
+
+/**
+ * Polling del tablero de guardias: es SOLO fallback del realtime. Con Soketi
+ * live el servidor empuja `board-state` en cada mutación y no se pollea nada
+ * (cero rows read por minuto). Sin realtime (modo básico) se sondea la
+ * revisión cada 60s — antes eran 2s fijos (~14.4k/día/viewer) y luego 20s con
+ * live; Turso factura por rows read, así que 60s mantiene la convergencia sin
+ * amplificar lecturas.
+ */
+const GUARDIAS_POLL_FALLBACK_MS = 60_000;
+/**
+ * Mínimo entre reconciliaciones por foco/visibilidad: `focus` y
+ * `visibilitychange` llegan juntos al volver a la pestaña y no deben disparar
+ * dos lecturas de revisión.
+ */
+const GUARDIAS_WAKE_MIN_GAP_MS = 30_000;
 
 /** Punto del finde anterior: el domingo gana (naranja) pero el label
  *  menciona ambos días; solo sábado → amarillo; nada → gris. */
@@ -2220,7 +2237,13 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   }
 
   const pathname = usePathname();
-  /** Estado realtime para el polling adaptativo (live = 20s, resto = 60s). */
+  /** Ruta ya bootstrapeada: los cambios de estado realtime NO re-leen el estado completo. */
+  const bootstrappedPathRef = useRef<string | null>(null);
+  /** Promise del bootstrap en curso (evita un doble fetch si el efecto se re-ejecuta). */
+  const bootstrapPromiseRef = useRef<Promise<void> | null>(null);
+  /** ms epoch de la última reconciliación por foco/visibilidad (throttle anti doble evento). */
+  const lastWakeSyncAtRef = useRef(0);
+  /** Estado realtime: define si el poll de fallback se activa. */
   const realtimeStatus = realtime.status;
   useEffect(() => {
     if (pathname !== "/guardias" && pathname?.startsWith("/guardias/") !== true) {
@@ -2228,16 +2251,25 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     }
     let cancelled = false;
     let interval: ReturnType<typeof setInterval> | null = null;
-    // Polling adaptativo (perf Vercel): 20s con realtime live, 60s en
-    // basic/connecting/disconnected. Es solo un FALLBACK: con Soketi el
-    // servidor empuja `board-state` al instante tras cada mutación y el tab
-    // oculto no pollea. Antes: 2s fijos (~14.4k/día/viewer).
-    const pollMs = realtimeStatus === "live" ? 20_000 : 60_000;
-    // El intervalo arranca recién tras el primer fetch: así el bootstrap (que
-    // crea la fila con el seed del armado visible) corre antes que cualquier
-    // chequeo de revisión y no se pierde el estado inicial.
-    void bootstrapBoard().finally(() => {
-      if (cancelled) return;
+    // Solo fallback: con realtime live la convergencia la empuja el server
+    // (`board-state`), así que no hay interval y no se leen rows extra.
+    const pollMs = realtimeStatus === "live" ? null : GUARDIAS_POLL_FALLBACK_MS;
+    // El bootstrap (crea la fila con el seed del armado visible) corre UNA vez
+    // por ruta: los cambios de estado del realtime (connecting ↔ live ↔
+    // disconnected) reconstruyen el interval pero no re-leen el estado completo
+    // del tablero (antes cada transición re-disparaba getGuardiasBoardState).
+    let bootstrap: Promise<void>;
+    if (bootstrappedPathRef.current === pathname && bootstrapPromiseRef.current) {
+      bootstrap = bootstrapPromiseRef.current;
+    } else {
+      bootstrappedPathRef.current = pathname;
+      bootstrap = bootstrapBoard();
+      bootstrapPromiseRef.current = bootstrap;
+    }
+    // El interval arranca recién tras el primer fetch: así el bootstrap corre
+    // antes que cualquier chequeo de revisión y no se pierde el estado inicial.
+    void bootstrap.finally(() => {
+      if (cancelled || pollMs === null) return;
       interval = setInterval(() => {
         if (document.hidden) return;
         void syncBoardFromServer();
@@ -2245,6 +2277,11 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     });
     const onWake = () => {
       if (document.hidden) return;
+      const now = Date.now();
+      // `focus` + `visibilitychange` llegan juntos al volver a la pestaña:
+      // una sola lectura de revisión por ventana.
+      if (now - lastWakeSyncAtRef.current < GUARDIAS_WAKE_MIN_GAP_MS) return;
+      lastWakeSyncAtRef.current = now;
       void syncBoardFromServer();
     };
     document.addEventListener("visibilitychange", onWake);

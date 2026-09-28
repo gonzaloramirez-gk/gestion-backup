@@ -438,13 +438,13 @@ async function DependentCelulasSection({
 }
 
 /**
- * Tarea Sheets SIN planilla vinculada en streaming (2026-09-24, "una vista =
- * un dato"): las tareas sin `sheetUrl` no tienen agregada de planilla ni
- * reporte Supabase con movimiento — solo su fila básica con acciones. Vive en
- * su propio <Suspense> para no bloquear pills/filtros. Con planilla NO se
- * monta nada acá (la vista es SOLO la agregada `SheetAggregatedSection` +
- * diálogo, idéntica a plataforma; la gestión de la planilla vive en
- * /tasks/[id]).
+ * Fila básica de una tarea Sheets en streaming (2026-09-24, "una vista =
+ * un dato"): `TaskItem` bare con acciones (editar/archivar/eliminar). Vive en
+ * su propio <Suspense> para no bloquear pills/filtros. Las tareas sin
+ * `sheetUrl` muestran SOLO esta fila (sin agregada ni reporte Supabase con
+ * movimiento); las CON planilla la muestran ARRIBA de su agregada
+ * (`SheetAggregatedSection`), igual que las Supabase muestran su
+ * `SupabaseInitiativeRow` con acciones.
  */
 async function SheetBareSection({
   task,
@@ -927,10 +927,11 @@ export default async function SeguimientoPage({ searchParams }: Props) {
       {/* Zona dinámica: la seleccionada despliega su vista INLINE (sin
           badge de fuente, sin second click). Las células dependientes viven
           ACÁ — un nivel de jerarquía debajo del filtro (spec 2026-09).
-          Planilla pura = SOLO su agregada (`SheetAggregatedSection`, mismo
-          `SeguimientoRangeReport` que plataforma); sin planilla = fila básica;
-          mergeada = nada acá (su agregada ya es el reporte Supabase scoped).
-          La gestión de la planilla vive en /tasks/[id]. */}
+          Planilla pura = fila de gestión (`TaskItem` bare: editar/archivar/
+          eliminar, igual que las Supabase) + su agregada
+          (`SheetAggregatedSection`, mismo `SeguimientoRangeReport` que
+          plataforma); sin planilla = solo la fila básica; mergeada = fila
+          de gestión (su agregada ya es el reporte Supabase scoped). */}
       {!showEmpty && active ? (
         <div className="space-y-4">
           {/* Shipping: sin células dependientes (vista unificada) */}
@@ -954,29 +955,30 @@ export default async function SeguimientoPage({ searchParams }: Props) {
           )}
           {active.kind === "sheets" ? (
             <div key={active.key} className="space-y-4">
-              {active.task.sheetUrl ? (
-                sheetsPure ? (
-                  <Suspense fallback={<SheetDetailSkeleton />}>
-                    <SheetAggregatedSection
-                      userId={userId}
-                      taskId={active.task.id}
-                      celula={effectiveCelula}
-                      desde={desde}
-                      hasta={hasta}
-                      viewerCelula={ownCelula}
-                      isShipping={isShippingTask(active.task)}
-                    />
-                  </Suspense>
-                ) : null
-              ) : (
+              {/* Fila de gestión (editar/archivar/eliminar): también para las
+                  planillas sincronizadas, que antes solo mostraban la vista
+                  agregada sin acciones — misma fila que usan las Supabase
+                  (`SupabaseInitiativeRow`) y las tareas sin planilla. */}
+              <Suspense fallback={<SheetDetailSkeleton />}>
+                <SheetBareSection
+                  task={active.task}
+                  sheetLinks={sheetLinksPromise}
+                  allMemberOptions={allMemberOptions}
+                />
+              </Suspense>
+              {active.task.sheetUrl && sheetsPure ? (
                 <Suspense fallback={<SheetDetailSkeleton />}>
-                  <SheetBareSection
-                    task={active.task}
-                    sheetLinks={sheetLinksPromise}
-                    allMemberOptions={allMemberOptions}
+                  <SheetAggregatedSection
+                    userId={userId}
+                    taskId={active.task.id}
+                    celula={effectiveCelula}
+                    desde={desde}
+                    hasta={hasta}
+                    viewerCelula={ownCelula}
+                    isShipping={isShippingTask(active.task)}
                   />
                 </Suspense>
-              )}
+              ) : null}
             </div>
           ) : (
             <Suspense key={active.key} fallback={<SupabaseRowSkeleton />}>

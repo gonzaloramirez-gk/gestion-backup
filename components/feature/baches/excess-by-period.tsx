@@ -251,17 +251,6 @@ export function reconcileFooterTotals(reconcile: ExcessJustifyReconcile): Reconc
 }
 
 /**
- * Detalle de una categoría del footer: `"45 min"` o, con justificado,
- * `"45 min (25 justificados + 20 pendientes)"`. Una sola línea por categoría,
- * legible en dark mode y mobile.
- */
-function reconcileCategoryDetail(totalSeconds: number, justifiedSeconds: number, pendingSeconds: number): string {
-  const total = formatBacheMinutes(totalSeconds);
-  if (justifiedSeconds <= 0) return total;
-  return `${total} (${formatBacheMinutes(justifiedSeconds)} justificados + ${formatBacheMinutes(pendingSeconds)} pendientes)`;
-}
-
-/**
  * Valor inicial del slider de exceso: el resto pendiente del bucket (≥ 1),
  * espejo de `defaultJustifyMinutes` para las ventanas.
  */
@@ -603,21 +592,6 @@ export function ExcessJustifyList({
               {formatBacheMinutes(reconcileTotals.pendingSeconds)}
             </span>{" "}
             pendientes
-          </p>
-          <p className="text-[11px]">
-            Baches{" "}
-            {reconcileCategoryDetail(
-              reconcileTotals.bacheTotalSeconds,
-              reconcileTotals.bacheJustifiedSeconds,
-              reconcileTotals.bachePendingSeconds,
-            )}
-            {" · "}Exceso{" "}
-            {reconcileCategoryDetail(
-              reconcileTotals.excessTotalSeconds,
-              reconcileTotals.excessJustifiedSeconds,
-              reconcileTotals.excessPendingSeconds,
-            )}
-            {" · "}Fuera de período {formatBacheMinutes(reconcileTotals.offPeriodSeconds)}
           </p>
         </div>
       ) : null}

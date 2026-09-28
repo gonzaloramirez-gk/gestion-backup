@@ -31,7 +31,7 @@ import { listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks } from "@/lib/services/tasks"
 import { getTaskSheetView, isShippingTask, scopedSheetRangeDates } from "@/lib/services/task-sheets"
 import { getSheetRangeReport, getSheetGlobalDayHeaders } from "@/lib/services/sheet-range-report"
-import { computeInitiativeDayHeader, headersFromDeliveries } from "@/lib/domain/initiative-day-header"
+import { computeInitiativeDayHeader, computeSheetInitiativeDayHeader, headersFromDeliveries } from "@/lib/domain/initiative-day-header"
 import { resolveDateRange } from "@/lib/domain/date"
 import { dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
 import type { Task } from "@/lib/domain"
@@ -230,9 +230,32 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
     }
   }
 
+  // Deep-link/histórico de una iniciativa ARCHIVADA (paridad con
+  // /seguimiento): no entra a la lista de pills (las archivadas no se listan),
+  // pero ?schema= la resuelve y el reporte la lee con includeArchived=true.
+  const archivedBySchemaId = new Map<string, UnifiedEntry>()
+  for (const initiative of registered) {
+    if (!initiative.archived_at) continue
+    const context = [initiative.team_owner, initiative.bu, initiative.track]
+      .filter((part) => part && part.trim().length > 0)
+      .join(" · ")
+    archivedBySchemaId.set(initiative.schema_id, {
+      kind: "supabase",
+      key: `supabase:${initiative.schema_id}`,
+      name: initiative.name,
+      sortMs: Math.max(sortMsOf(initiative.updated_at), sortMsOf(initiative.created_at)),
+      schemaId: initiative.schema_id,
+      href: pillHref(initiative.schema_id),
+      tareasHoy: 0,
+      ultimaIso: null,
+      context: context.length > 0 ? context : null,
+    })
+  }
+
   function resolveFilterValue(value: string): UnifiedEntry | undefined {
     return (
       bySchemaId.get(value) ??
+      archivedBySchemaId.get(value) ??
       byTaskId.get(value) ??
       [...byName.values()].find(
         (entry) => normalizeInitiativeName(entry.name) === normalizeInitiativeName(value),
@@ -328,10 +351,16 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
   // mismo scope — scoped + reporte interno). Matches una vez para
   // dependientes + preload del reporte.
   const hasSupabaseScope = Boolean(active?.schemaId)
+  // Deep-link/histórico explícito de una iniciativa archivada: la lectura la
+  // incluye; las vistas vivas la excluyen por default (misma regla que
+  // /seguimiento, para mantener la paridad PM ↔ supervisor).
+  const activeArchived = Boolean(
+    active?.schemaId && registered.find((row) => row.schema_id === active.schemaId)?.archived_at,
+  )
   const rangeDeliveries =
     showEmpty || !active || !hasSupabaseScope
       ? []
-      : await listDeliveriesByRange(desde, hasta)
+      : await listDeliveriesByRange(desde, hasta, { includeArchived: activeArchived })
   const scopedDeliveries = active?.schemaId
     ? rangeDeliveries.filter((d) => d.schema_id === active.schemaId)
     : []
@@ -454,7 +483,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
   // para el header (`getSheetGlobalDayHeaders`). La vista (Día en línea,
   // Focos) SIGUE con la célula vista. Sin fetch global necesario o ante
   // fallo, fallback a la derivación scoped (la vista nunca rompe).
-  const sheetGlobalHeaders =
+  const sheetGlobalReport =
     activeSheetTask && sheetRange
       ? await getSheetGlobalDayHeaders({
           viewer,
@@ -466,8 +495,8 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
         })
       : null
   const sheetDayHeaders: Record<string, ReturnType<typeof computeInitiativeDayHeader>> =
-    sheetGlobalHeaders ??
-    Object.fromEntries((sheetRange?.days ?? []).map((day) => [day.artDate, computeInitiativeDayHeader(day.ranked.map((r) => r.stats))]))
+    sheetGlobalReport?.headers ??
+    Object.fromEntries((sheetRange?.days ?? []).map((day) => [day.artDate, computeSheetInitiativeDayHeader(day)]))
 
   return (
     <div className="mx-auto w-full max-w-7xl space-y-6">
@@ -563,6 +592,7 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
                   disableDrilldown
                   initiativeTitle={active.task.title}
                   dayHeaders={sheetDayHeaders}
+                  {...(sheetGlobalReport?.hourlyTasks ? { hourlyTasks: sheetGlobalReport.hourlyTasks } : null)}
                 />
               ) : null}
             </div>

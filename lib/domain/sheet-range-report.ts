@@ -24,7 +24,13 @@ import { clampedExcessJustificationSeconds, clampedJustificationSeconds, type Ex
 import { eachDateInRange } from "@/lib/domain/date"
 import { normalizeGapHM, justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import {
+  buildInitiativeHourlyTasks,
+  type HourlyMemberInput,
+} from "@/lib/domain/initiative-hourly-tasks"
+import {
   buildUnifiedDayTimeline,
+  msToArtDaySeconds,
+  parseSheetTimestampMs,
   rankMembers,
   type DayTimeline,
   type MemberDayStats,
@@ -39,6 +45,8 @@ import type {
 export type SheetReportMember = {
   memberId: string
   memberName: string
+  /** users.celula del dueño del miembro (para el gráfico por franja). */
+  celula?: string | null
   /** people.picture (Google photo) — null when never linked via OAuth. */
   picture?: string | null
 }
@@ -266,6 +274,30 @@ export function buildSheetRangeReport(src: SheetReportSource): SupervisorRangeRe
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([date, name]) => ({ date, name }))
 
+  // Gráfico por franja horaria (0 queries nuevas): las ventanas de trabajo YA
+  // cargadas (cada ventana = 1 unidad de trabajo, contada en la franja de su
+  // INICIO) y los miembros del detalle (con su célula).
+  const hourlyMembers: HourlyMemberInput[] = src.members.map((member) => {
+    const tasks: Array<{ date: string; atSec: number }> = []
+    const byDate = src.windowsByMemberDate.get(member.memberId)
+    if (byDate) {
+      for (const [date, windows] of byDate) {
+        for (const window of windows) {
+          const startMs = parseSheetTimestampMs(window.start)
+          if (startMs === null) continue
+          tasks.push({ date, atSec: msToArtDaySeconds(startMs) })
+        }
+      }
+    }
+    return {
+      memberId: member.memberId,
+      displayName: member.memberName,
+      celula: member.celula ?? null,
+      tasks,
+    }
+  })
+  const hourlyTasks = buildInitiativeHourlyTasks(hourlyMembers, eachDateInRange(src.desde, src.hasta))
+
   return {
     desde: src.desde,
     hasta: src.hasta,
@@ -276,5 +308,6 @@ export function buildSheetRangeReport(src: SheetReportSource): SupervisorRangeRe
     manualLinks: [],
     days,
     holidays: holidaysInRange,
+    hourlyTasks,
   }
 }

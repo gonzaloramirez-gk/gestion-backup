@@ -15,7 +15,8 @@
 
 import { getActiveExcessForRange, getActiveForRange } from "@/lib/db/repos/gap-justifications"
 import { buildJustifiedMinutesMap, type JustifiedGapRef } from "@/lib/domain/gap-justification-keys"
-import { computeInitiativeDayHeader, type InitiativeDayHeader } from "@/lib/domain/initiative-day-header"
+import { computeSheetInitiativeDayHeader, type InitiativeDayHeader } from "@/lib/domain/initiative-day-header"
+import type { InitiativeHourlyTasks } from "@/lib/domain/initiative-hourly-tasks"
 import { buildSheetRangeReport, type SheetReportSource } from "@/lib/domain/sheet-range-report"
 import { getHolidaysByRange } from "@/lib/db/repos/holidays"
 import type { SupervisorRangeReport } from "@/lib/services/seguimiento"
@@ -122,7 +123,7 @@ export async function getSheetRangeReport(args: {
   const source: SheetReportSource = {
     taskId: detail.task.id,
     taskTitle: detail.task.title,
-    members: detail.members.map((member) => ({ memberId: member.memberId, memberName: member.memberName, picture: member.picture ?? null })),
+    members: detail.members.map((member) => ({ memberId: member.memberId, memberName: member.memberName, celula: member.celula ?? null, picture: member.picture ?? null })),
     doneByMemberDate,
     elapsedByMemberDate,
     ultimaByMemberDate,
@@ -155,8 +156,18 @@ export async function getSheetRangeReport(args: {
  * global: shipping unificado, rango grande unscoped, o PM sin célula) o
  * cuando falla (best-effort: el caller usa la derivación scoped como
  * fallback y la vista nunca rompe). Con movimiento global vacío retorna un
- * mapa vacío (el caller pinta ceros/"sin datos").
+ * header vacío (el caller pinta ceros/"sin datos").
+ *
+ * Devuelve TAMBIÉN el `hourlyTasks` del MISMO pliegue global (2026-09-25): el
+ * gráfico por franja reusa este fetch ya existente para que "promedio
+ * iniciativa" y las series por célula cubran la iniciativa entera aunque la
+ * vista esté acotada a una célula (0 queries nuevas).
  */
+export type SheetGlobalHeaderResult = {
+  headers: Record<string, InitiativeDayHeader>
+  hourlyTasks: InitiativeHourlyTasks | undefined
+}
+
 export async function getSheetGlobalDayHeaders(args: {
   viewer: SheetViewer
   taskId: string
@@ -165,7 +176,7 @@ export async function getSheetGlobalDayHeaders(args: {
   /** Célula usada en la vista scoped (null = sin filtro). */
   scopedCelula: string | null
   isShipping?: boolean
-}): Promise<Record<string, InitiativeDayHeader> | null> {
+}): Promise<SheetGlobalHeaderResult | null> {
   const { viewer, taskId, desde, hasta, scopedCelula, isShipping = false } = args
   // La vista scoped ya es global: sin fetch extra.
   if (isShipping) return null
@@ -178,12 +189,14 @@ export async function getSheetGlobalDayHeaders(args: {
       ...(viewer.role === "supervisor" ? { globalRoster: true } : null),
     })
     const globalRange = await getSheetRangeReport({ detail: globalDetail, desde, hasta })
-    if (!globalRange) return {}
+    if (!globalRange) return { headers: {}, hourlyTasks: undefined }
     const headers: Record<string, InitiativeDayHeader> = {}
     for (const day of globalRange.days) {
-      headers[day.artDate] = computeInitiativeDayHeader(day.ranked.map((r) => r.stats))
+      // Día = misma capa canónica de siempre; los tramos (mañana/tarde) se
+      // derivan de las timelines YA cargadas del MISMO pliegue (0 queries).
+      headers[day.artDate] = computeSheetInitiativeDayHeader(day)
     }
-    return headers
+    return { headers, hourlyTasks: globalRange.hourlyTasks }
   } catch (err) {
     console.warn(`[sheet-range-report] global day headers fallback task=${taskId}:`, err)
     return null

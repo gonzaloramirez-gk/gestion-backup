@@ -39,7 +39,7 @@ import { listTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getAllTasks, getArchivedTasks } from "@/lib/services/tasks"
 import { getTaskSheetView, isShippingTask, scopedSheetRangeDates } from "@/lib/services/task-sheets"
 import { getSheetRangeReport, getSheetGlobalDayHeaders } from "@/lib/services/sheet-range-report"
-import { computeInitiativeDayHeader, headersFromDeliveries } from "@/lib/domain/initiative-day-header"
+import { computeInitiativeDayHeader, computeSheetInitiativeDayHeader, headersFromDeliveries } from "@/lib/domain/initiative-day-header"
 import { getDataVersion } from "@/lib/db/repos/tasks"
 import { resolveDateRange } from "@/lib/domain/date"
 import { buildSeguimientoCelulaHref, dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
@@ -173,13 +173,16 @@ function createScopedDataPromise(
   showEmpty: boolean,
   desde: string,
   hasta: string,
+  includeArchived = false,
 ): Promise<SeguimientoScopedData> {
   if (!active || showEmpty) return Promise.resolve(EMPTY_SCOPED_DATA)
   return (async (): Promise<SeguimientoScopedData> => {
     // UNA query de rango + filtro en memoria a la iniciativa seleccionada
     // (mismo costo que siempre: el reporte y las células dependientes
-    // reutilizan estas promesas, sin re-fetch).
-    const rangeDeliveries = await listDeliveriesByRange(desde, hasta)
+    // reutilizan estas promesas, sin re-fetch). Las VISTAS VIVAS no agregan
+    // archivadas; el deep-link/histórico explícito de una archivada pasa
+    // includeArchived=true para seguir mostrando SUS datos.
+    const rangeDeliveries = await listDeliveriesByRange(desde, hasta, { includeArchived })
     const scopedDeliveries = active.schemaId ? rangeDeliveries.filter((d) => d.schema_id === active.schemaId) : []
     const uniq = dedupeDeliveries(scopedDeliveries)
     let detailUltimaIso: string | null = null
@@ -323,7 +326,7 @@ async function SheetAggregatedSection({
   // vista sin célula + misma capa canónica). La vista (Día en línea, Focos)
   // SIGUE con la célula vista. Sin fetch global necesario (ya global) o ante
   // fallo, fallback a la derivación scoped (la vista nunca rompe).
-  const globalHeaders = await getSheetGlobalDayHeaders({
+  const globalReport = await getSheetGlobalDayHeaders({
     viewer,
     taskId,
     desde,
@@ -332,7 +335,7 @@ async function SheetAggregatedSection({
     ...(isShipping ? { isShipping: true as const } : null),
   })
   const sheetDayHeaders: Record<string, ReturnType<typeof computeInitiativeDayHeader>> =
-    globalHeaders ?? Object.fromEntries(sheetRangeWithMovement.days.map((day) => [day.artDate, computeInitiativeDayHeader(day.ranked.map((r) => r.stats))]))
+    globalReport?.headers ?? Object.fromEntries(sheetRangeWithMovement.days.map((day) => [day.artDate, computeSheetInitiativeDayHeader(day)]))
   return (
     <SeguimientoRangeReport
       range={sheetRangeWithMovement}
@@ -346,6 +349,7 @@ async function SheetAggregatedSection({
       disableDrilldown
       initiativeTitle={sheetDetail.task.title}
       dayHeaders={sheetDayHeaders}
+      {...(globalReport?.hourlyTasks ? { hourlyTasks: globalReport.hourlyTasks } : null)}
     />
   )
 }
@@ -838,7 +842,13 @@ export default async function SeguimientoPage({ searchParams }: Props) {
   const sheetLinksPromise: Promise<SheetLinks> = activeTaskId
     ? listTaskSheetMembers(activeTaskId)
     : Promise.resolve([])
-  const scopedDataPromise = createScopedDataPromise(active, showEmpty, desde, hasta)
+  // Si el scope ES una iniciativa archivada (deep-link/histórico por
+  // ?schema=), la lectura explícita la incluye; en las vistas vivas las
+  // archivadas quedan excluidas por default.
+  const activeArchived = Boolean(
+    active?.schemaId && registered.find((row) => row.schema_id === active.schemaId)?.archived_at,
+  )
+  const scopedDataPromise = createScopedDataPromise(active, showEmpty, desde, hasta, activeArchived)
 
   // Hrefs de célula puros y testeables (preservan el ?schema= crudo +
   // rango): los comparten el server (DependentCelulasSection) y los tests.

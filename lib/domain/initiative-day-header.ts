@@ -18,14 +18,26 @@
  * - Tiempo promedio de 1 tarea por usuario (media ponderada por tareas).
  * - Bache promedio por usuario (media de baches por usuario).
  *
+ * Tramos (2026-09-25, pedido del dueño): además del promedio del DÍA (que NO
+ * cambia), el encabezado calcula dos tramos — Mañana 09:15–13:00 y Tarde
+ * 14:00–17:00 ART — con los MISMOS 4 números + usuarios y las MISMAS
+ * convenciones del día. Los tramos son EXACTAMENTE los períodos de exceso
+ * existentes (`excessPeriodOfSecondsOfDay` de `@/lib/domain/baches`); una
+ * tarea (y un bache) pertenece al tramo donde cae su INICIO, y lo que
+ * arranca fuera de los dos períodos no entra a ningún tramo (solo al Día).
+ *
  * Formato (decisión vigente): tiempos de bache con `formatBacheMinutes`
  * (round canónico) en la vista; tiempos de tarea con `formatDuration`
  * (floor de trabajo) en la vista. Este módulo NO formatea — solo calcula.
  */
 
+import { BACHE_MIN_SECONDS, excessPeriodOfSecondsOfDay } from "@/lib/domain/baches"
 import {
   aggregateMemberDeliveries,
+  msToArtDaySeconds,
   normalizeDeliveryUsername,
+  toInterval,
+  type DayTimeline,
   type DeliveryLike,
 } from "@/lib/domain/seguimiento"
 
@@ -34,6 +46,29 @@ export type InitiativeDayUserStat = Pick<
   { tareas: number; promedio: number | null; baches: number },
   "tareas" | "promedio" | "baches"
 >
+
+/** Tramo del día (mañana/tarde) para el toggle del encabezado. */
+export type InitiativePeriodKey = "manana" | "tarde"
+
+/** Ambos tramos en su orden canónico (mañana → tarde). */
+export const INITIATIVE_PERIOD_KEYS = ["manana", "tarde"] as const
+
+/** Los 4 números + usuarios de UN tramo (mismas convenciones que el día). */
+export type InitiativePeriodHeader = {
+  /** Suma de tareas del tramo (todos los usuarios). */
+  totalTareas: number
+  /** Usuarios con ≥ 1 tarea en el tramo. */
+  usuarios: number
+  /** totalTareas / usuarios (0 sin usuarios, sin dividir por cero). */
+  avgTareasPorUsuario: number
+  /** Media ponderada por tareas (null sin tareas). */
+  avgTareaSeconds: number | null
+  /** Media de baches por usuario (0 sin usuarios). */
+  avgBacheSeconds: number
+}
+
+/** Tramos calculados de un día — solo los que tienen datos (≥ 1 usuario). */
+export type InitiativeDayPeriods = Partial<Record<InitiativePeriodKey, InitiativePeriodHeader>>
 
 /** Los 4 números del día para el encabezado de una iniciativa. */
 export type InitiativeDayHeader = {
@@ -47,6 +82,31 @@ export type InitiativeDayHeader = {
   avgTareaSeconds: number | null
   /** Media de baches por usuario (0 sin usuarios). */
   avgBacheSeconds: number
+  /** Tramo mañana (ausente sin datos del tramo). */
+  manana?: InitiativePeriodHeader
+  /** Tramo tarde (ausente sin datos del tramo). */
+  tarde?: InitiativePeriodHeader
+}
+
+/**
+ * Tramo al que pertenece un INICIO (ms UTC) — ventanas EXACTAS de exceso
+ * (`excessPeriodOfSecondsOfDay` + `msToArtDaySeconds`, borde = no cuenta):
+ * mañana 09:15–13:00, tarde 14:00–17:00 ART. Lo que arranca fuera de los dos
+ * períodos (o sin fecha válida) → null (solo cuenta para el Día).
+ */
+export function initiativePeriodOfStartMs(startMs: number): InitiativePeriodKey | null {
+  if (!Number.isFinite(startMs)) return null
+  const period = excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs))
+  if (period === "morning") return "manana"
+  if (period === "afternoon") return "tarde"
+  return null
+}
+
+/** Título del encabezado por vista (fuente ÚNICA de labels para la UI). */
+export function initiativeHeaderTitle(period: InitiativePeriodKey | "dia"): string {
+  if (period === "manana") return "Promedio de mañana"
+  if (period === "tarde") return "Promedio de tarde"
+  return "Promedio del día"
 }
 
 /**
@@ -119,6 +179,13 @@ export type InitiativeDayMatches = ReadonlyMap<
  * si no el username) y agrega con `aggregateMemberDeliveries` (puro, sin
  * reuniones/cobertura/justificados — ver riesgo documentado en el llamado).
  *
+ * Además del header del DÍA (sin cambios), calcula los tramos mañana/tarde
+ * desde las MISMAS entregas: parte las filas de cada usuario por el tramo de
+ * su INICIO derivado (`submitted_at − duration_seconds`, vía `toInterval`) y
+ * agrega cada subset con la misma capa canónica (`aggregateMemberDeliveries`
+ * + `computeInitiativeDayHeader`, filtro tareas ≥ 1). Attach solo si el
+ * tramo tiene datos.
+ *
  * Vacío → mapa vacío (el caller pinta ceros/"sin datos", nunca rompe).
  */
 export function headersFromDeliveries(
@@ -146,12 +213,150 @@ export function headersFromDeliveries(
       else byUser.set(key, [row])
     }
     const stats = [...byUser.values()].map((userRows) => aggregateMemberDeliveries(userRows))
-    out.set(
-      date,
-      computeInitiativeDayHeader(
-        stats.filter((stat) => stat.tareas >= 1),
-      ),
+    const header = computeInitiativeDayHeader(
+      stats.filter((stat) => stat.tareas >= 1),
     )
+    // Tramos (mañana/tarde): las MISMAS entregas, partidas por el tramo de su
+    // INICIO derivado y agregadas con la misma capa canónica que el día.
+    const periodUsers: Record<InitiativePeriodKey, InitiativeDayUserStat[]> = {
+      manana: [],
+      tarde: [],
+    }
+    for (const userRows of byUser.values()) {
+      for (const period of INITIATIVE_PERIOD_KEYS) {
+        const subset = userRows.filter((row) => {
+          const interval = toInterval(row.submitted_at, row.duration_seconds)
+          return interval !== null && initiativePeriodOfStartMs(interval.startMs) === period
+        })
+        if (subset.length === 0) continue
+        const stat = aggregateMemberDeliveries(subset)
+        if (stat.tareas >= 1) periodUsers[period].push(stat)
+      }
+    }
+    for (const period of INITIATIVE_PERIOD_KEYS) {
+      if (periodUsers[period].length > 0) {
+        header[period] = computeInitiativeDayHeader(periodUsers[period])
+      }
+    }
+    out.set(date, header)
   }
   return out
+}
+
+/**
+ * Tramos (mañana/tarde) de UN día de planilla desde las timelines YA
+ * cargadas (`day.timelines`, 0 queries nuevas):
+ * - **tareas del tramo** por miembro = `intervals` con `isIdle !== true &&
+ *   isBache !== true` cuyo inicio cae en el tramo (1 intervalo = 1 tarea — el
+ *   builder unificado ya deduplica ventana/fila);
+ * - **promedio del tramo** = Σ durationSeconds de esos intervalos / tareas;
+ * - **baches del tramo** por miembro = Σ `gap.seconds` de gaps cuyo inicio
+ *   cae en el tramo y que el modelo de pausas cuenta como bache (regla padre
+ *   R4.3: `Math.max(0, gap.parentNetSeconds ?? gap.seconds) >=
+ *   BACHE_MIN_SECONDS`); solo se suman para miembros con ≥ 1 tarea en el
+ *   tramo (misma convención del día: los usuarios sin tareas no aportan);
+ * - `usuarios` = miembros con ≥ 1 tarea en el tramo.
+ *
+ * Attach solo tramos con datos (≥ 1 usuario); el Día no participa.
+ */
+export function initiativePeriodHeadersFromTimelines(
+  timelines: Readonly<Record<string, DayTimeline | null>>,
+): InitiativeDayPeriods {
+  const users: Record<InitiativePeriodKey, InitiativeDayUserStat[]> = { manana: [], tarde: [] }
+  for (const timeline of Object.values(timelines)) {
+    if (!timeline) continue
+    const taskIntervals = timeline.intervals.filter(
+      (interval) => interval.isIdle !== true && interval.isBache !== true,
+    )
+    for (const period of INITIATIVE_PERIOD_KEYS) {
+      const inPeriod = taskIntervals.filter(
+        (interval) => initiativePeriodOfStartMs(new Date(interval.startIso).getTime()) === period,
+      )
+      if (inPeriod.length === 0) continue
+      const tareas = inPeriod.length
+      const seconds = inPeriod.reduce(
+        (sum, interval) => sum + Math.max(0, interval.durationSeconds),
+        0,
+      )
+      let baches = 0
+      for (const gap of timeline.gaps) {
+        const parentNet = gap.parentNetSeconds ?? gap.seconds
+        if (Math.max(0, parentNet) < BACHE_MIN_SECONDS) continue
+        if (initiativePeriodOfStartMs(new Date(gap.fromIso).getTime()) !== period) continue
+        baches += Math.max(0, gap.seconds)
+      }
+      users[period].push({ tareas, promedio: seconds / tareas, baches })
+    }
+  }
+  const out: InitiativeDayPeriods = {}
+  for (const period of INITIATIVE_PERIOD_KEYS) {
+    if (users[period].length === 0) continue
+    out[period] = computeInitiativeDayHeader(users[period])
+  }
+  return out
+}
+
+/**
+ * Stats de UN miembro por tramo desde su timeline YA cargada (0 queries) —
+ * para los badges de desvío del tramo seleccionado, planilla Y plataforma
+ * (los builders `buildDayTimeline` y `buildUnifiedDayTimeline` setean los
+ * MISMOS flags `isIdle`/`isBache` en intervals y `parentNetSeconds` en
+ * gaps):
+ * - **tareas del tramo** = `intervals` con `isIdle !== true && isBache !==
+ *   true` cuyo inicio cae en el tramo (1 intervalo = 1 tarea);
+ * - **promedio del tramo** = Σ durationSeconds de esos intervalos / tareas
+ *   (null sin tareas);
+ * - **baches del tramo** = Σ `gap.seconds` de gaps cuyo inicio cae en el
+ *   tramo y que el modelo de pausas cuenta como bache (regla padre R4.3:
+ *   `Math.max(0, gap.parentNetSeconds ?? gap.seconds) >=
+ *   BACHE_MIN_SECONDS`) — se suman para TODOS los miembros con timeline, un
+ *   bache es un bache aunque el miembro no tenga tareas en el tramo.
+ *
+ * El tramo entra SOLO con ≥ 1 tarea O ≥ 1 bache en él: un miembro con 0
+ * tareas y 0 baches en Mañana queda FUERA (sin entrada → la vista cae al
+ * fallback del Día). null/ausente → objeto vacío (nunca throw).
+ */
+export function initiativePeriodUserStatsFromTimeline(
+  timeline: DayTimeline | null,
+): Partial<Record<InitiativePeriodKey, InitiativeDayUserStat>> {
+  const out: Partial<Record<InitiativePeriodKey, InitiativeDayUserStat>> = {}
+  if (!timeline) return out
+  for (const period of INITIATIVE_PERIOD_KEYS) {
+    const inPeriod = timeline.intervals.filter(
+      (interval) =>
+        interval.isIdle !== true &&
+        interval.isBache !== true &&
+        initiativePeriodOfStartMs(new Date(interval.startIso).getTime()) === period,
+    )
+    let baches = 0
+    for (const gap of timeline.gaps) {
+      const parentNet = gap.parentNetSeconds ?? gap.seconds
+      if (Math.max(0, parentNet) < BACHE_MIN_SECONDS) continue
+      if (initiativePeriodOfStartMs(new Date(gap.fromIso).getTime()) !== period) continue
+      baches += Math.max(0, gap.seconds)
+    }
+    if (inPeriod.length === 0 && baches === 0) continue
+    const tareas = inPeriod.length
+    const seconds = inPeriod.reduce((sum, interval) => sum + Math.max(0, interval.durationSeconds), 0)
+    out[period] = { tareas, promedio: tareas === 0 ? null : seconds / tareas, baches }
+  }
+  return out
+}
+
+/**
+ * Encabezado de un día de PLANILLA: el MISMO `computeInitiativeDayHeader` de
+ * siempre sobre `day.ranked` (el cálculo del Día no cambia) + los tramos
+ * derivados de `day.timelines` YA cargadas (0 queries nuevas). Fuente ÚNICA
+ * compartida por `getSheetGlobalDayHeaders` y los fallbacks de las páginas
+ * /seguimiento y /pm/seguimiento (paridad por construcción).
+ */
+export function computeSheetInitiativeDayHeader(day: {
+  ranked: ReadonlyArray<{ stats: InitiativeDayUserStat }>
+  timelines: Readonly<Record<string, DayTimeline | null>>
+}): InitiativeDayHeader {
+  const header = computeInitiativeDayHeader(day.ranked.map((r) => r.stats))
+  const periods = initiativePeriodHeadersFromTimelines(day.timelines)
+  if (periods.manana) header.manana = periods.manana
+  if (periods.tarde) header.tarde = periods.tarde
+  return header
 }

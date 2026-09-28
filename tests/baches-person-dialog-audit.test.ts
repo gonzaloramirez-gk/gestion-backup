@@ -173,8 +173,8 @@ describe("Problema 2 — Focos de hoy a todo ancho, Trabajo vs baches debajo", (
     assert.match(trabajoCard, /lg:col-span-3/, "Trabajo vs baches en su propia fila a todo ancho")
     assert.equal(
       (view.match(/lg:col-span-3/g) ?? []).length,
-      4,
-      "Día en línea + Focos + Trabajo vs baches + Tareas, sin huecos en la grilla",
+      5,
+      "Día en línea + Tareas por franja + Focos + Trabajo vs baches + Tareas, sin huecos en la grilla",
     )
   })
 })

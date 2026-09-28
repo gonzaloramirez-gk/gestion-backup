@@ -26,6 +26,11 @@
 import { normalizePersonName } from "@/lib/domain/person"
 import { eachDateInRange, todayISO } from "@/lib/domain/date"
 import {
+  buildInitiativeHourlyTasks,
+  type HourlyMemberInput,
+  type InitiativeHourlyTasks,
+} from "@/lib/domain/initiative-hourly-tasks"
+import {
   aggregateMemberDeliveries,
   buildDayTimeline,
   dedupeDeliveries,
@@ -66,6 +71,7 @@ import { getRpcPersonLink } from "@/lib/db/repos/rpc-links"
 import { listMembers, listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import {
   compareDeliveriesBySubmittedAt,
+  listActiveInitiatives,
   listActiveInitiativeSchemas,
   listDeliveriesByDate,
   listDeliveriesByDateAndSchema,
@@ -219,6 +225,13 @@ export type ReportMemberInput = {
   id: string
   name: string
   personId: string | null
+  /**
+   * Célula del miembro (users.celula) cuando el roster la trae (vista global
+   * por célula / PM). Ausente en el roster propio del supervisor.
+   */
+  celula?: string | null
+  /** people.display_name cuando el roster ya lo resolvió (vista global). */
+  displayName?: string | null
 }
 
 /**
@@ -837,6 +850,13 @@ export type SupervisorRangeReport = {
   days: SupervisorDailyReport[]
   /** Feriados dentro del rango (los de cada día ya viajan en days[].holiday). */
   holidays: Array<{ date: string; name: string }>
+  /**
+   * Gráfico de área por franja horaria del turno (tareas por usuario activo):
+   * series para el agregado de la iniciativa, cada célula y cada usuario, con
+   * `yMax` fijo. Construido con las entregas/ventanas YA cargadas (0 queries
+   * nuevas). Ausente en reportes sin roster/entregas (o en el diario).
+   */
+  hourlyTasks?: InitiativeHourlyTasks
 }
 
 /**
@@ -885,6 +905,58 @@ function combineDayStats(days: MemberDayStats[]): MemberDayStats {
   return combined
 }
 
+/**
+ * Tareas por miembro del scope para el gráfico por franja (puro, sin queries):
+ * parte de las entregas YA cargadas (inicio = submitted_at − duration_seconds)
+ * y del roster YA cargado. Los miembros del roster visto entran siempre (aunque
+ * no tengan tareas, con 0) para que el selector los ofrezca; el resto de los
+ * usuarios aparece solo si tuvo al menos 1 tarea en el rango. Las entregas sin
+ * match (bucket "sin vincular") no son atribuibles a un miembro y se omiten.
+ */
+function hourlyMembersFromDeliveries(
+  roster: ReadonlyArray<ReportMemberInput>,
+  scopedMemberIds: ReadonlySet<string>,
+  deliveries: ReadonlyArray<InitiativeDeliveryRow>,
+  matches: ReadonlyMap<string, RpcMatch>,
+  displayNameOf: (member: ReportMemberInput) => string,
+): HourlyMemberInput[] {
+  const byPerson = new Map<string, ReportMemberInput>()
+  for (const member of roster) {
+    if (!member.personId || byPerson.has(member.personId)) continue
+    byPerson.set(member.personId, member)
+  }
+  const byMemberId = new Map<string, { member: ReportMemberInput; tasks: HourlyMemberInput["tasks"][number][] }>()
+  const ensure = (member: ReportMemberInput): { member: ReportMemberInput; tasks: HourlyMemberInput["tasks"][number][] } => {
+    let entry = byMemberId.get(member.id)
+    if (!entry) {
+      entry = { member, tasks: [] }
+      byMemberId.set(member.id, entry)
+    }
+    return entry
+  }
+  for (const member of roster) {
+    if (scopedMemberIds.has(member.id)) ensure(member)
+  }
+  for (const delivery of deliveries) {
+    const match = matches.get(delivery.rpc_username.trim().toLowerCase())
+    if (!match || match.status !== "matched" || !match.personId) continue
+    const member = byPerson.get(match.personId)
+    if (!member) continue
+    const endMs = new Date(delivery.submitted_at).getTime()
+    if (!Number.isFinite(endMs)) continue
+    const duration = Number(delivery.duration_seconds)
+    const startMs = endMs - Math.max(0, Number.isFinite(duration) ? duration : 0) * 1000
+    ensure(member).tasks.push({ date: delivery.art_date, atSec: msToArtDaySeconds(startMs) })
+  }
+  return [...byMemberId.values()].map(({ member, tasks }) => ({
+    memberId: member.id,
+    personId: member.personId,
+    displayName: displayNameOf(member),
+    celula: member.celula ?? null,
+    tasks,
+  }))
+}
+
 async function buildRangeReport(
   members: ReportMemberInput[],
   deliveries: InitiativeDeliveryRow[],
@@ -899,6 +971,13 @@ async function buildRangeReport(
    * cada día (1 resolución en el caller, 0 queries por día).
    */
   supabaseToleranceSeconds?: number,
+  /**
+   * Roster para el gráfico por franja: el GLOBAL ya cargado (todas las
+   * células) cuando el caller lo tiene, para que "promedio iniciativa" y las
+   * series por célula cubran la iniciativa entera (0 queries nuevas). Ausente
+   * = se usa el roster del reporte (scope visto).
+   */
+  hourlyMembers?: ReadonlyArray<ReportMemberInput>,
 ): Promise<SupervisorRangeReport> {
   const byUsername = groupBy(deliveries, (d) => d.rpc_username.trim().toLowerCase())
   // Un solo preload para TODO el rango (los reportes por día lo reutilizan:
@@ -1037,6 +1116,24 @@ async function buildRangeReport(
   })
   manualLinks.sort((a, b) => a.rpcUsername.localeCompare(b.rpcUsername))
 
+  // Gráfico por franja horaria (0 queries nuevas): entregas + roster YA
+  // cargados. Con el roster global provisto por el caller, "Promedio
+  // iniciativa" y las series por célula cubren la iniciativa entera; sin él,
+  // el scope visto.
+  const scopedMemberIds = new Set(members.map((member) => member.id))
+  const displayNameOf = (member: ReportMemberInput): string =>
+    (member.personId ? personById.get(member.personId)?.displayName : undefined) ?? member.displayName ?? member.name
+  const hourlyTasks = buildInitiativeHourlyTasks(
+    hourlyMembersFromDeliveries(
+      hourlyMembers && hourlyMembers.length > 0 ? hourlyMembers : members,
+      scopedMemberIds,
+      deliveries,
+      matches,
+      displayNameOf,
+    ),
+    eachDateInRange(desde, hasta),
+  )
+
   return {
     desde,
     hasta,
@@ -1047,6 +1144,7 @@ async function buildRangeReport(
     manualLinks,
     days,
     holidays: holidays.filter((h) => h.date >= desde && h.date <= hasta),
+    hourlyTasks,
   }
 }
 
@@ -1067,7 +1165,7 @@ export async function getSupervisorRangeReport(
       (schemaId ? listDeliveriesByRangeAndSchema(desde, hasta, schemaId) : listDeliveriesByRange(desde, hasta)),
     getHolidaysByRange(desde, hasta),
   ])
-  return buildRangeReport(roster, deliveries, holidays, desde, hasta, schemaId, preloaded?.matches, preloaded?.rangeDeliveries, preloaded?.supabaseToleranceSeconds)
+  return buildRangeReport(roster, deliveries, holidays, desde, hasta, schemaId, preloaded?.matches, preloaded?.rangeDeliveries, preloaded?.supabaseToleranceSeconds, preloaded?.roster)
 }
 
 /**
@@ -1100,6 +1198,10 @@ export async function getCelulaRangeReport(
     preloaded?.matches,
     preloaded?.rangeDeliveries,
     preloaded?.supabaseToleranceSeconds,
+    // Roster GLOBAL (todas las células) para el gráfico por franja: el scope
+    // visto sigue acotado a `roster`, pero las series de iniciativa/célula
+    // cubren la iniciativa entera (0 queries nuevas).
+    rosterGlobal,
   )
 }
 
@@ -1268,14 +1370,20 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
     // getLiveCellStatus los reutiliza vía preload en vez de re-queryear
     // roster, entregas y preload por célula).
     const deliveries = await listDeliveriesByDate(artDate)
-    const byUsername = groupBy(deliveries, (d) => d.rpc_username.trim().toLowerCase())
+    // Cinto y tirantes (auditoría de reads 2026-09-25): el repo ya excluye las
+    // archivadas por defecto, pero este detector alimenta el preload de TODAS
+    // las células — se filtra explícitamente por `listActiveInitiatives()` para
+    // que una iniciativa archivada jamás genere un candidato a notificación.
+    const activeSchemaIds = new Set((await listActiveInitiatives()).map((row) => row.schema_id))
+    const activeDeliveries = deliveries.filter((delivery) => activeSchemaIds.has(delivery.schema_id))
+    const byUsername = groupBy(activeDeliveries, (d) => d.rpc_username.trim().toLowerCase())
     const matches = await preloadRpcMatches(
       [...byUsername.values()].map((rows) => ({
         rpcUsername: rows[0].rpc_username,
         rpcFullName: rows[0].rpc_full_name,
       })),
     )
-    const preload = { roster: global, deliveries, matches }
+    const preload = { roster: global, deliveries: activeDeliveries, matches }
 
     let notified = 0
     for (const celula of celulas) {

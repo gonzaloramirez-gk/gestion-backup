@@ -21,11 +21,12 @@ export const metadata: Metadata = {
   // Sin APP_URL no se fija base: en local no hay unfurl de todos modos.
   ...(appUrl ? { metadataBase: new URL(appUrl) } : null),
   // Preview al compartir el link (Slack/WhatsApp): la imagen vive en
-  // public/og-image.png (1200x630). Sin ese archivo, el link sale sin imagen.
+  // public/og-image.png. Las dimensiones declaradas deben coincidir con el
+  // archivo real. Sin ese archivo, el link sale sin imagen.
   openGraph: {
     title: "Tracker · Grupo Kelsoft",
     description: "Gestión Matcheador - Grupo Kelsoft.",
-    images: [{ url: "/og-image.png", width: 1200, height: 630, alt: "Tracker · Grupo Kelsoft" }],
+    images: [{ url: "/og-image.png", width: 1734, height: 907, alt: "Tracker · Grupo Kelsoft" }],
   },
   twitter: {
     card: "summary_large_image",

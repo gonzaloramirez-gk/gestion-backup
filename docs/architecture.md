@@ -5,6 +5,27 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## PM Matcheadores: roster global + perfil read-only (2026-09-29)
+
+**Qué**: `/pm/matcheadores` lista TODAS las personas agrupadas por célula
+(orden célula+nombre, link estable por `personId`) y
+`/pm/matcheadores/[personId]` compone seis bloques read-only: feedback,
+calendario (ausencias 30d + reuniones 45d), vacaciones, tardíos (primer
+ingreso vs 09:30 ART), suspensiones (`type=sanction`) y extras
+(baches-overview filtrado por persona + últimos accesos). Entrada
+"Matcheadores" en el raíl PM detrás de `requirePm()`.
+
+**Cómo**: roster reusa `listMembersGlobalWithPerson` (una query) con sort
+en página (`lib/domain/pm-matcheadores.ts`, patrón `listUnifiedCalendar`);
+el perfil resuelve persona→N members con `listMembersByPersonIds` y compone
+los loaders existentes en un `Promise.all` (cero migraciones, cero actions
+importados). Estados loading/empty/error por bloque y ruta.
+
+**Reglas**: roster-only en la lista (sin stats por fila = sin N+1); ventanas
+30d por defecto y 45d para reuniones; `personId` es la clave estable.
+
+---
+
 ## Mobile: login + dashboards de supervisor/PM (2026-09-28)
 
 **Qué**: el gate de dispositivos de `proxy.ts` ahora bloquea **solo

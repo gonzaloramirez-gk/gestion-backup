@@ -164,6 +164,25 @@ export function utcMinutesOfDay(iso: string): number {
   return d.getUTCHours() * 60 + d.getUTCMinutes()
 }
 
+const argShortDayFormatter = new Intl.DateTimeFormat("es-AR", {
+  weekday: "short",
+  day: "2-digit",
+  month: "short",
+  timeZone: "UTC",
+})
+
+/**
+ * Fecha ART YYYY-MM-DD → "mar, 15 sept" (formato corto legible; el mismo que
+ * usa el selector de día del dashboard PM). Se ancla a mediodía UTC para que
+ * el día de la semana NO corra por la zona horaria del server — la fecha es un
+ * valor de calendario, no un instante.
+ */
+export function formatArgShortDay(dateISO: string): string {
+  const [year, month, day] = dateISO.split("-").map(Number)
+  if (!year || !month || !day) return dateISO
+  return argShortDayFormatter.format(new Date(Date.UTC(year, month - 1, day, 12)))
+}
+
 /** Format an ISO timestamp as a short "DD/MM, HH:MM" in Argentina time. */
 export function formatArgDateTime(iso: string): string {
   const date = new Date(iso)

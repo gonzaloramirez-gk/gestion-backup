@@ -10,6 +10,25 @@ export const TIME_OFF_STATUSES = ["pending", "approved", "rejected"] as const
 
 export type TimeOffStatus = (typeof TIME_OFF_STATUSES)[number]
 
+/**
+ * Etiqueta en español de cada tipo/estado de ausencia. Fuente única para las
+ * vistas de solo lectura (ficha de matcheador) que antes imprimían la clave
+ * cruda ("vacation", "approved") al usuario.
+ */
+export const TIME_OFF_TYPE_LABEL: Record<TimeOffType, string> = {
+  vacation: "Vacaciones",
+  license: "Licencia",
+  sickness: "Enfermedad",
+  holiday: "Feriado",
+  sanction: "Sanción",
+}
+
+export const TIME_OFF_STATUS_LABEL: Record<TimeOffStatus, string> = {
+  pending: "Pendiente",
+  approved: "Aprobada",
+  rejected: "Rechazada",
+}
+
 export type TimeOffEntry = {
   id: string
   memberId: string

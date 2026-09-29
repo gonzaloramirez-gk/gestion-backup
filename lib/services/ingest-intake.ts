@@ -48,9 +48,9 @@ export function resolveIngestPort(): number {
 /** Cap on the raw request body (a 2000-row batch fits comfortably below this). */
 const MAX_BODY_BYTES = 10 * 1024 * 1024
 
-/** Basic per-IP sliding window: 60 requests per 60s (push-friendly, abuse-hostile). */
+/** Basic per-IP sliding window: 200 requests per 60s (push-friendly, abuse-hostile). */
 const RATE_WINDOW_MS = 60_000
-const RATE_MAX_HITS = 60
+const RATE_MAX_HITS = 200
 
 function statusOf(code: SheetsIngestError["code"]): number {
   switch (code) {

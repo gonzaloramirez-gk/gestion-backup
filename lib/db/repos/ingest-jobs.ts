@@ -4,8 +4,9 @@
  * (fast 202) and the drain loop consumes them via ingestSheetPush.
  *
  * Conventions (same as the other repos): snake_case rows, camelCase domain,
- * randomUUID ids. Single worker: SELECT + conditional UPDATE is enough, no
- * transactions needed.
+ * randomUUID ids. Parallel per-planilla lanes: SELECT + conditional UPDATE is
+ * the atomic claim primitive (the UPDATE's affected-row count decides
+ * ownership), no transactions needed.
  */
 import { randomUUID } from "node:crypto"
 
@@ -100,21 +101,81 @@ export async function reclaimStaleIngestJobs(nowMs: number = Date.now()): Promis
  * Claims the oldest pending job whose planilla has no running job (per-planilla
  * lock: the same planilla never processes twice in parallel, since pushes are
  * idempotent by content but recompute overlaps would race). Global FIFO across
- * planillas. Single worker: SELECT + conditional UPDATE suffices.
+ * planillas. Atomic under parallel lanes (see claimIngestJobRow): the
+ * conditional UPDATE is the ownership decision — libsql/Turso is
+ * SQLite-family, so there is no FOR UPDATE SKIP LOCKED (pg-only).
  */
 export async function claimNextIngestJob(): Promise<IngestJob | undefined> {
+  return claimNextIngestJobExcluding([])
+}
+
+/**
+ * Same as claimNextIngestJob but skips planillas with a lane already draining
+ * in this process (the worker's per-planilla in-flight set). The DB-level
+ * NOT IN running guard still applies on top, so this stays correct across
+ * processes/restarts.
+ */
+export async function claimNextIngestJobExcluding(
+  excludedPlanillas: readonly string[],
+): Promise<IngestJob | undefined> {
+  const excluded = [...new Set(excludedPlanillas)].filter((p) => p.trim().length > 0)
+  const exclusion =
+    excluded.length > 0 ? `AND planilla NOT IN (${excluded.map(() => "?").join(", ")})` : ""
   const next = await queryOne<IngestJobRow>(
     `SELECT * FROM ingest_jobs
       WHERE status = 'pending'
         AND planilla NOT IN (SELECT planilla FROM ingest_jobs WHERE status = 'running')
+        ${exclusion}
       ORDER BY created_at ASC LIMIT 1`,
+    excluded,
   ).catch(() => undefined)
   if (!next) return undefined
+  return claimIngestJobRow(next)
+}
+
+/**
+ * Claims the oldest pending job of ONE planilla (per-planilla lane drain).
+ * Returns undefined when nothing is pending or the planilla already has a
+ * running job elsewhere.
+ */
+export async function claimNextIngestJobForPlanilla(
+  planilla: string,
+): Promise<IngestJob | undefined> {
+  const next = await queryOne<IngestJobRow>(
+    `SELECT * FROM ingest_jobs
+      WHERE status = 'pending'
+        AND planilla = ?
+        AND planilla NOT IN (SELECT planilla FROM ingest_jobs WHERE status = 'running')
+      ORDER BY created_at ASC LIMIT 1`,
+    [planilla],
+  ).catch(() => undefined)
+  if (!next) return undefined
+  return claimIngestJobRow(next)
+}
+
+/**
+ * Atomically marks a pending row running. The UPDATE is the ownership
+ * decision: it only succeeds while the row is still pending AND no other job
+ * of the same planilla is running. The NOT EXISTS clause closes the race
+ * where two lanes SELECT different rows of the same planilla before either
+ * UPDATE lands. affected === 0 means a concurrent lane won — never return a
+ * job this lane does not own (the re-read alone could hand back a row
+ * another lane just claimed).
+ */
+async function claimIngestJobRow(next: IngestJobRow): Promise<IngestJob | undefined> {
   const now = new Date().toISOString()
-  await mutate(
-    "UPDATE ingest_jobs SET status = 'running', started_at = ?, attempts = attempts + 1 WHERE id = ? AND status = 'pending'",
-    [now, next.id],
-  )
+  const affected = await mutate(
+    `UPDATE ingest_jobs SET status = 'running', started_at = ?, attempts = attempts + 1
+      WHERE id = ? AND status = 'pending'
+        AND NOT EXISTS (
+          SELECT 1 FROM ingest_jobs AS other
+          WHERE other.status = 'running'
+            AND other.planilla = ?
+            AND other.id <> ?
+        )`,
+    [now, next.id, next.planilla, next.id],
+  ).catch(() => 0)
+  if (affected === 0) return undefined
   const claimed = await queryOne<IngestJobRow>("SELECT * FROM ingest_jobs WHERE id = ?", [next.id])
   if (!claimed || claimed.status !== "running") return undefined
   return toJob(claimed)

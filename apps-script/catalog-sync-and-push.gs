@@ -26,6 +26,9 @@
  * PUSH SHAPE — CONFIRMED 2026-09-28 against the real mirror: STATUS (values
  * "DONE"), USER_ID (mail), TIM_DAY (**serial day number**, e.g. 46293 =
  * 2026-09-28 — decoded in `catFmtDay_`), TIMESTAMP_START/END (Date cells),
+ * FECHA/TIM_DAY is optional (falls back to the TIMESTAMP_START day when
+ * missing); TIMESTAMP_START/END text in dd/MM/yyyy HH:mm:ss is normalized
+ * to YYYY-MM-DD HH:MM:SS before POST (the only shape the server accepts).
  * no FINAL_RESULT column (everything sent counts as `done`), optional
  * PRODUCT_IDENTIFIER (numeric ok) / SIT_SITE_ID. Per-side results
  * (RESULT_MELI/RESULT_COMP, "match"/"Not_found") are intentionally NOT sent:
@@ -473,8 +476,8 @@ function catBuildPushRows_(values) {
   var cSite = col("sit_site_id", "site_id", "site");
   var cStart = col("timestamp_start", "timestamp_init");
   var cEnd = col("timestamp_end", "timestamp_finish");
-  if (cStatus === -1 || cUser === -1 || cFecha === -1 || cStart === -1 || cEnd === -1) {
-    throw new Error("[catalog-push] mirror is missing a required column (need TASK_STATUS, USER, FECHA, TIMESTAMP_START, TIMESTAMP_END).");
+  if (cStatus === -1 || cUser === -1 || cStart === -1 || cEnd === -1) {
+    throw new Error("[catalog-push] mirror is missing a required column (need TASK_STATUS/STATUS, USER/USER_ID, TIMESTAMP_START, TIMESTAMP_END; FECHA/TIM_DAY is optional).");
   }
 
   var rows = [];
@@ -493,7 +496,9 @@ function catBuildPushRows_(values) {
     if (status !== "done" && status !== "completed") { stats.skippedStatus += 1; continue; }
     var day = inicio.slice(0, 10);
     if (fin.slice(0, 10) !== day) { stats.skippedSameDay += 1; continue; }
-    if (catFmtDay_(line[cFecha]) !== day) { stats.skippedFecha += 1; continue; }
+    // FECHA/TIM_DAY is optional: when missing, fall back to the day derived
+    // from TIMESTAMP_START. When present, keep the cross-check as before.
+    if (cFecha !== -1 && catFmtDay_(line[cFecha]) !== day) { stats.skippedFecha += 1; continue; }
     if (day < CATALOG_DEFAULTS.SYNC_FROM_DATE) { stats.skippedCutoff += 1; continue; }
     var rawResult = cResult === -1 ? "" : String(line[cResult] == null ? "" : line[cResult]).trim();
     var classified = catClassify_(rawResult);
@@ -578,6 +583,12 @@ function catFmtTs_(value) {
   var m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2}):(\d{2})/);
   if (m) {
     return m[1] + "-" + catPad_(m[2]) + "-" + catPad_(m[3]) + " " + catPad_(m[4]) + ":" + m[5] + ":" + m[6];
+  }
+  // dd/MM/yyyy HH:mm:ss input (mirror format) -> normalize to YYYY-MM-DD HH:MM:SS.
+  var eu = s.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (eu) {
+    var sec = eu[6] == null ? "00" : eu[6];
+    return eu[3] + "-" + catPad_(eu[2]) + "-" + catPad_(eu[1]) + " " + catPad_(eu[4]) + ":" + eu[5] + ":" + sec;
   }
   return "";
 }

@@ -4,8 +4,8 @@
  *
  * Cubre: M1 (primer ingreso tardío > 09:25 ART, SIN LATE_LOGIN_CUTOFF,
  * re-ingresos no cuentan), M2 (ubicación nueva vs 4 previas non-null;
- * sin historial → no figura), M6 (SUM total_gap_seconds > 0 figura con
- * minutos /60; SUM 0 no), puntualidad %, logs de acceso solo matched=1,
+ * sin historial → no figura), M6 (baches recalculados en vivo desde
+ * task_sheet_rows por la capa canónica), puntualidad %, logs de acceso solo matched=1,
  * bucket "Sin célula" solo para matcheados sin célula, filtro por célula,
  * KPIs y la analítica de accesos pm-ui-revamp (accessByHour 24 buckets
  * ART, accessByGeo por ubicación, LIMIT 2000 sin truncar).
@@ -19,6 +19,7 @@ import type { Client } from "@libsql/client"
 
 import { getPmDashboard, type PmFilters } from "@/lib/services/pm-dashboard"
 import { insertLog, updateLocation } from "@/lib/db/repos/login-logs"
+import { insertSheetRows } from "@/lib/db/repos/task-sheets"
 import { addDays, toArgWeekday, todayISO } from "@/lib/domain/date"
 import { GET, getLicensesWeek, parseLicensesWeekOffset, resolveLicensesWeekStart } from "@/app/api/pm/licenses-week/route"
 import { resetDb, testDb } from "./helpers/db"
@@ -191,6 +192,14 @@ async function seedMainFixture(): Promise<void> {
   await seedDailyStat(db, "task-a", "member-juan", "2026-08-11", 3000, 10)
   await seedDailyStat(db, "task-a", "member-juan", "2026-08-12", 2400, 8)
   await seedDailyStat(db, "task-zero", "member-ana", "2026-08-12", 0, 2)
+
+  // Filas de planilla REALES del 08-12: el dashboard recalcula el bache en vivo
+  // desde `task_sheet_rows` (capa canónica), no desde `task_daily_stats`. Hueco
+  // 09:05→09:45 = 40 min, el mismo neto que declara el stat.
+  await insertSheetRows("task-a", [
+    { memberId: "member-juan", date: "2026-08-12", result: "done", timestampStart: "2026-08-12 09:00:00", timestampEnd: "2026-08-12 09:05:00", elapsedSeconds: 300, sortOrder: 1 },
+    { memberId: "member-juan", date: "2026-08-12", result: "done", timestampStart: "2026-08-12 09:45:00", timestampEnd: "2026-08-12 09:50:00", elapsedSeconds: 300, sortOrder: 2 },
+  ])
 
   await seedBankTask(db, "task-a", "Tarea A")
   await seedBankTask(db, "task-b", "Tarea B")
@@ -365,6 +374,15 @@ describe("M6 — baches por iniciativa", () => {
     await seedDailyStat(db, "task-m6", "member-juan", "2026-08-12", 2400, 8)
     await seedDailyStat(db, "task-zero", "member-ana", "2026-08-12", 0, 2)
 
+    // Filas reales que respaldan los stats: hueco 09:05→09:55 (50 min) el 08-11
+    // y 09:05→09:45 (40 min) el 08-12. El dashboard los recalcula en vivo.
+    await insertSheetRows("task-m6", [
+      { memberId: "member-juan", date: "2026-08-11", result: "done", timestampStart: "2026-08-11 09:00:00", timestampEnd: "2026-08-11 09:05:00", elapsedSeconds: 300, sortOrder: 1 },
+      { memberId: "member-juan", date: "2026-08-11", result: "done", timestampStart: "2026-08-11 09:55:00", timestampEnd: "2026-08-11 10:00:00", elapsedSeconds: 300, sortOrder: 2 },
+      { memberId: "member-juan", date: "2026-08-12", result: "done", timestampStart: "2026-08-12 09:00:00", timestampEnd: "2026-08-12 09:05:00", elapsedSeconds: 300, sortOrder: 3 },
+      { memberId: "member-juan", date: "2026-08-12", result: "done", timestampStart: "2026-08-12 09:45:00", timestampEnd: "2026-08-12 09:50:00", elapsedSeconds: 300, sortOrder: 4 },
+    ])
+
     const data = await getPmDashboard(filters({ desde: "2026-08-11", hasta: "2026-08-12" }))
 
     // Zona roja: solo la iniciativa con SUM > 0; minutos = 5400/60 = 90;
@@ -426,7 +444,7 @@ describe("KPIs, logs de acceso y buckets", () => {
     // asistencia (aunque no tenga login OAuth) → NO figura. luis.rey no tiene
     // member → no entra al roster. Las cuentas de test hardcodeadas se excluyen.
     // onLeave=false: nadie del fixture tiene licencia oficial (REQ-7).
-    assert.deepEqual(data.ausentes, [{ personId: "dario.gomez", personName: "Dario Gomez", celula: "M6", onLeave: false, picture: null }])
+    assert.deepEqual(data.ausentes, [{ personId: "dario.gomez", personName: "Dario Gomez", celula: "M6", onLeave: false, onSanction: false, picture: null }])
 
     // Ingresos por célula: M6 50% (1 de 2 tarde), M9 100%, Sin célula 100%.
     const byCelula = new Map(data.ingresos.byCelula.map((c) => [c.celula, c.latePct]))

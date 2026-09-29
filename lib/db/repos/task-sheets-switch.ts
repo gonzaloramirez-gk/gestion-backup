@@ -281,3 +281,17 @@ export async function listTaskDayFirstRows(...args: Parameters<typeof live.listT
   }
   return live.listTaskDayFirstRows(...args);
 }
+
+// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
+// repo libsql (re-adapt al switch pendiente). Funciona con el driver
+// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+export async function listSheetRowSpansByTaskIds(...args: Parameters<typeof live.listSheetRowSpansByTaskIds>): ReturnType<typeof live.listSheetRowSpansByTaskIds> {
+  return live.listSheetRowSpansByTaskIds(...args);
+}
+
+// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
+// repo libsql (re-adapt al switch pendiente). Funciona con el driver
+// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+export async function touchTaskSheetDerivedComputedAt(...args: Parameters<typeof live.touchTaskSheetDerivedComputedAt>): ReturnType<typeof live.touchTaskSheetDerivedComputedAt> {
+  return live.touchTaskSheetDerivedComputedAt(...args);
+}

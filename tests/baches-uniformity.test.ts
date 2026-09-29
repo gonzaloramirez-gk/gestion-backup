@@ -134,14 +134,14 @@ function delivery(
   }
 }
 
-describe("S1 — el writer consume el flex en orden cronológico (igual que el overview)", () => {
-  it("inter tardío + intra temprano en la misma franja: el temprano absorbe primero", async () => {
+describe("S1 — el writer usa breaks fijos (sin permitido flexible)", () => {
+  it("inter + intra suman netos fijos (sin consumo por orden)", async () => {
     await seedUser("u-sup", "sup", "C1")
     const memberId = await seedMember("u-sup", "Eduardo Cardoso")
-    const taskId = await seedSheetTask("u-sup", "Planilla Flex", memberId, [
+    const taskId = await seedSheetTask("u-sup", "Planilla Fija", memberId, [
       // Cortas de contexto (sin huecos ≥10 min entre ellas).
       { from: "12:20:00", to: "12:22:00" },
-      // Intra 12:29:53→12:45:22 (929 s): absorbe el permitido de la mañana.
+      // Intra 12:29:53→12:45:22 (929 s netos fijos).
       { from: "12:29:53", to: "12:45:22" },
       // Inter 12:45:22→14:28:08 (1966 s netos, con almuerzo).
       { from: "14:28:08", to: "14:28:36" },
@@ -156,9 +156,8 @@ describe("S1 — el writer consume el flex en orden cronológico (igual que el o
       (stat) => stat.memberId === memberId && stat.result === "done",
     )
     assert.equal(stats.length, 1)
-    // 1966 + 929 − 900 (el intra temprano consume la mañana; el inter no toca
-    // lo ya consumido). Sin el orden cronológico daría 2317 (578 el inter).
-    assert.equal(stats[0].totalGapSeconds, 1995)
+    // Fijo: 1966 + 929 = 2895 (sin permitido flexible).
+    assert.equal(stats[0].totalGapSeconds, 2895)
     assert.equal(stats[0].gapCount, 2)
     assert.equal(stats[0].maxGapSeconds, 1966)
   })
@@ -291,16 +290,19 @@ describe("S3 — top-10 PM Supabase netea cobertura y flex como el detalle", () 
     assert.equal(entry.baches.length, 2)
     assert.equal(entry.netSeconds, 33 * 60)
     assert.equal(entry.netCount, 2)
-    assert.equal(entry.switches.length, 1)
-    assert.equal(entry.switchSeconds, 209 * 60)
+    // Fijo: el hueco cubierto 09:25→12:54 se parte por el break 11:00-11:15
+    // en 2 switches (95' + 99' = 194' netos; el break no cuenta).
+    assert.equal(entry.switches.length, 2)
+    assert.equal(entry.switchSeconds, 194 * 60)
     assert.deepEqual(entry.switches[0].coveredBy, ["Tag 1p Legacy"])
+    assert.deepEqual(entry.switches[1].coveredBy, ["Tag 1p Legacy"])
 
     const dialog = await getBacheWindowsCore("supabase:s-search", "", DAY, DAY, null, "valentin.fazio")
     assert.equal(dialog.ok, true)
     if (!dialog.ok) return
     assert.equal(dialog.data.windows.length, 2)
     assert.equal(dialog.data.totalMinutes, 33)
-    assert.equal(dialog.data.switches.length, 1)
+    assert.equal(dialog.data.switches.length, 2)
   })
 })
 

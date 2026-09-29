@@ -35,8 +35,22 @@ export type Task = {
   /**
    * Minimum gap (seconds) to count as a "bache" for this task's sheet.
    * Default 120 (2 min). Fast-paced sheets (tag_dataset) use 60.
+   *
+   * DEPRECATED (R1.3, migración 081): ya no es la base del modelo de exceso;
+   * `maxGapToleranceSeconds` lo reemplaza. Se conserva por el histórico y por
+   * el sello del payload derivado 072.
    */
   gapThresholdSeconds: number
+  /**
+   * Máximo tolerable de inactividad (segundos) por tarea — base del modelo de
+   * exceso (migración 081). Cada pieza < 10 min aporta `max(0, pieza − este
+   * valor)`; las piezas ≥ 10 min son bache y no aportan exceso.
+   *
+   * OBLIGATORIO al definir/editar la tarea (O1: se pide siempre, sin default
+   * silencioso). Las tareas existentes conservaron su `gapThresholdSeconds`
+   * en el backfill de la migración.
+   */
+  maxGapToleranceSeconds: number
   /**
    * Wall-clock date when the task was marked done, stored as YYYY-MM-DD
    * (Argentina time). Absent while the task is not completed.
@@ -64,4 +78,21 @@ export type Task = {
    * NULL = desconocido → corrida completa.
    */
   sheetCsvHash?: string | null
+  /** Semantic sheet/task inputs revision, excluding the operational sync stamp. */
+  sheetContentVersion?: number
+}
+
+/**
+ * Piso del máximo tolerable (segundos). "Positivo" = al menos 1 s: un 0 o un
+ * valor no entero se rechaza (R1.1). Sin tope superior: una tolerancia ≥ 10 min
+ * simplemente deja al modelo de exceso en cero para esa tarea.
+ */
+export const MAX_GAP_TOLERANCE_MIN_SECONDS = 1
+
+/**
+ * Valida el máximo tolerable por tarea: entero positivo en segundos (R1.1).
+ * `unknown` a propósito — valida input de form/action sin confiar en el tipo.
+ */
+export function isValidMaxGapToleranceSeconds(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= MAX_GAP_TOLERANCE_MIN_SECONDS
 }

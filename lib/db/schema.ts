@@ -19,7 +19,7 @@ export type TaskPriority = (typeof TASK_PRIORITIES)[number]
 export const FEEDBACK_CATEGORIES = ["praise", "coaching", "concern"] as const
 export type FeedbackCategory = (typeof FEEDBACK_CATEGORIES)[number]
 
-export const TIME_OFF_TYPES = ["vacation", "license", "sickness", "holiday"] as const
+export const TIME_OFF_TYPES = ["vacation", "license", "sickness", "holiday", "sanction"] as const
 export type TimeOffType = (typeof TIME_OFF_TYPES)[number]
 
 export const TIME_OFF_STATUSES = ["pending", "approved", "rejected"] as const
@@ -219,8 +219,34 @@ export type GapJustificationRow = {
   /** users.id del supervisor autor. */
   author_user_id: string
   status: GapJustificationStatus
+  /**
+   * Tipo de anclaje (migración 083): 'window' = bache (default, incluye las
+   * filas previas), 'excess' = justificación de exceso por período.
+   */
+  anchor_kind: string
+  /** Jornada del exceso (YYYY-MM-DD) — NULL en justificaciones de bache (083). */
+  excess_date: string | null
+  /** Período del exceso ('morning' | 'afternoon') — NULL en bache (083). */
+  excess_period: string | null
   created_at: string
   voided_at: string | null
+}
+
+/**
+ * Bucket de exceso acumulado por (persona, tarea, fecha, período) — migración
+ * 082. `scope_key` = `member:<id>` (planilla) o `person:<id>` (Supabase);
+ * `excess_seconds` nunca supera `cap_seconds` (default 3600 s por período).
+ */
+export type GapExcessBucketRow = {
+  id: string
+  scope_key: string
+  task_id: string
+  bucket_date: string
+  /** 'morning' (09:15–13:00) | 'afternoon' (14:00–17:00) ART. */
+  period: string
+  excess_seconds: number
+  cap_seconds: number
+  computed_at: string
 }
 
 export const NOTIFICATION_TYPES = [
@@ -269,8 +295,18 @@ export type TaskRow = {
   sheet_url: string | null
   last_synced_at: string | null
   last_sync_error: string | null
-  /** Umbral mínimo (segundos) para contar un bache — por tarea (migración 029). */
+  /**
+   * Umbral mínimo (segundos) para contar un bache — por tarea (migración 029).
+   * DEPRECADO (R1.3, migración 081): ya no es la base del modelo; se conserva
+   * por el histórico y el sello del payload derivado 072.
+   */
   gap_threshold_seconds: number
+  /**
+   * Máximo tolerable de inactividad por tarea (migración 081). Base del nuevo
+   * modelo de exceso: cada pieza < 10 min aporta `max(0, pieza − este valor)`.
+   * Las tareas existentes conservaron su `gap_threshold_seconds` en el backfill.
+   */
+  max_gap_tolerance_seconds: number
   /** Iniciativa archivada (ISO): no se sincroniza, el historial se conserva (migración 048). */
   archived_at: string | null
   /** Mapa de columnas de la hoja (JSON crudo; lo parsea el servicio — migración 048). */
@@ -281,6 +317,8 @@ export type TaskRow = {
    * cambió. NULL = desconocido → corrida completa.
    */
   sheet_csv_hash: string | null
+  /** Monotonic semantic revision; excludes operational last_synced_at ticks. */
+  sheet_content_version: number
   created_at: string
 }
 
@@ -556,6 +594,19 @@ export type InitiativeRow = {
   team_owner: string | null
   bu: string | null
   track: string | null
+  /**
+   * Máximo tolerable de inactividad (segundos) de la iniciativa de plataforma
+   * (migración 085): base del modelo de exceso (`max(0, pieza − este valor)`
+   * por pieza < 10 min). Espejo de `tasks.max_gap_tolerance_seconds` (081);
+   * default 120 = backstop de DDL (la edición lo exige, sin default
+   * silencioso). Pre-085: ausente → se lee como 120 (fallback defensivo).
+   */
+  max_gap_tolerance_seconds: number
+  /**
+   * Archivada (ISO, migración 085): el sync la saltea pero el historial se
+   * conserva (espejo de `tasks.archived_at`, 048). NULL = activa.
+   */
+  archived_at: string | null
   created_at: string
   updated_at: string
 }
@@ -582,6 +633,61 @@ export type InitiativeDeliveryRow = {
    * presente en filas de listDeliveries*; null si no está catalogada).
    */
   initiative_name?: string | null
+}
+
+/**
+ * Aggregate row (migration 077) — one row per (art_date, schema_id,
+ * normalized rpc_username). Column names follow the DB snake_case like the
+ * rest of this file. `rpc_username` holds the JS-normalized key
+ * (`normalizeDeliveryUsername`), never the raw RPC casing.
+ */
+export type InitiativeDeliveryDailyRow = {
+  art_date: string
+  schema_id: string
+  rpc_username: string
+  done_count: number
+  retry_count: number
+  sum_duration: number
+  rpc_full_name: string | null
+  last_submitted_at: string | null
+  /**
+   * Nombre de la iniciativa (JOIN con initiatives, no columna real — solo
+   * presente en filas de listDeliveryDailyByRange; null si no está catalogada).
+   */
+  initiative_name?: string | null
+}
+
+/**
+ * Métricas precomputadas por iniciativa y usuario (migración 084). Las escribe
+ * el worker en un batch por sync (M1.1) y las vistas las leen por PK; la tabla
+ * es descartable y se recomputa entera (M3.2). `user_key` es la clave
+ * normalizada del usuario; `source` = 'sheet' | 'supabase'.
+ */
+export type InitiativeUserMetricsRow = {
+  initiative_id: string
+  user_key: string
+  source: string
+  tasks_done: number
+  sum_task_seconds: number
+  avg_task_seconds: number
+  bache_seconds: number
+  bache_days: number
+  avg_bache_seconds: number
+  computed_at: string
+}
+
+/**
+ * Agregado diario de bache de Supabase (migración 084) — una fila por
+ * (art_date, schema_id, rpc_username NORMALIZADO), espejo de
+ * `initiative_delivery_daily` (077). Mantenido junto a `recomputeDeliveryDaily`.
+ */
+export type InitiativeDailyGapStatsRow = {
+  art_date: string
+  schema_id: string
+  rpc_username: string
+  bache_seconds: number
+  bache_count: number
+  computed_at: string
 }
 
 // ---------------------------------------------------------------------------
@@ -685,6 +791,19 @@ export type WeekendSyncRequestRow = {
   status: "pending" | "running" | "done" | "error"
   payload: string
   requested_by: string | null
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+  result: string | null
+}
+
+/** Async ingest job for Sheets pushes, consumed by the worker VPS (migration 079). */
+export type IngestJobRow = {
+  id: string
+  planilla: string
+  payload: string
+  status: "pending" | "running" | "done" | "error"
+  attempts: number
   created_at: string
   started_at: string | null
   finished_at: string | null

@@ -8,7 +8,7 @@
  * por fila (mismo payload/reglas que el día completo del PM). Carga on-demand
  * al abrir (server actions con scope de roster propio).
  */
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
 import { ClockIcon } from "lucide-react"
 
@@ -21,35 +21,45 @@ import {
 } from "@/components/ui/dialog"
 import { Badge } from "@/components/ui/badge"
 import {
+  artDateMidnightMs,
   buildNetGaps,
   dedupeDeliveries,
   externalCoverNames,
   gapCrossSourceLabel,
   gapRotationLabel,
   gapSourceOfKey,
+  getBreaksOverlapSeconds,
   getLunchOverlapSeconds,
   getPauseCutReasons,
   netTaskSeconds,
   splitGapByWindows,
   toInterval,
+  unionCoverNames,
   type DayTimeline,
   type ExternalWorkInterval,
   type GapTransition,
 } from "@/lib/domain/seguimiento"
-import { applyFlexBreaks, BACHE_MIN_SECONDS, BACHE_ORIGIN_TIP, bacheMinutes, bacheOriginOfKind, formatBacheMinutes, LONG_BACHE_MINUTES, netMinutesOfWindowHM, pauseCutExclusionNoun, pauseCutGapLabel, pauseCutHeaderLabel, pauseCutPieceLabel, type FlexBreakItem, type PauseCutReason } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, BACHE_ORIGIN_TIP, bacheMinutes, bacheOriginOfKind, formatBacheMinutes, LONG_BACHE_MINUTES, parseBacheDaySeconds, pauseCutExclusionNoun, pauseCutGapLabel, pauseCutHeaderLabel, pauseCutPieceLabel, SUPABASE_MAX_GAP_TOLERANCE_SECONDS, type PauseCutReason } from "@/lib/domain/baches"
 import { toArgTime } from "@/lib/domain/date"
 import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
 import { getMemberDayDeliveriesAction, getMemberDayTimelineAction } from "@/app/seguimiento/actions"
-import { getBacheWindowsAction, type JustifiedBacheWindow } from "@/lib/actions/pm-dashboard"
+import {
+  getBacheWindowsAction,
+  type BacheExcessWindow,
+  type BacheSwitchWindow,
+  type JustifiedBacheWindow,
+} from "@/lib/actions/pm-dashboard"
 import { createGapJustificationAction, voidGapJustificationAction } from "@/lib/actions/gap-justifications"
 import { bacheWindowFormKey } from "@/components/feature/pm-dashboard/detail-dialogs"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Slider, minutesSliderProps } from "@/components/ui/slider"
 import { Textarea } from "@/components/ui/textarea"
 import { formatArgTime } from "./format"
-import { MemberTimeline } from "./member-timeline"
+import { MemberTimeline, timelinePauseReconcile } from "./member-timeline"
+import { ExcessJustifyList, groupTimelineGapsByExcessBucket } from "@/components/feature/baches/excess-by-period"
 
 export type MemberDrilldownProps = {
   open: boolean
@@ -64,6 +74,13 @@ export type MemberDrilldownProps = {
   readOnly?: boolean
   /** Nombre display de la iniciativa para el diálogo de justificar. */
   initiativeTitle?: string
+  /**
+   * Máximo tolerable (segundos) para agrupar los cortitos del exceso por
+   * bucket (rework-baches: exceso dentro del timeline del usuario). Default =
+   * constante de plataforma; la vista pasa su `pauseToleranceSeconds` (0
+   * queries nuevas, prop drilling del valor ya cargado).
+   */
+  toleranceSeconds?: number
 }
 
 /**
@@ -72,16 +89,24 @@ export type MemberDrilldownProps = {
  * LEGACY modal encadenado (2026-09-16, modal único): ya no abre un segundo
  * diálogo — el justificar vive inline por fila. Se conserva exportada por
  * contrato de tests (member-day-justify-direct).
+ *
+ * Parcial con resto (spec baches-partial-justify): `alreadyJustified=true`
+ * con `pendingMinutes > 0` devuelve la clave del remanente; total
+ * (`pendingMinutes <= 0` o ausente) devuelve null (vista detalle).
  */
 export function memberBacheInitialFormKey(
   date: string,
   from: string | null,
   to: string | null,
   alreadyJustified: boolean,
+  pendingMinutes?: number | null,
 ): string | null {
-  if (alreadyJustified) return null
   if (!from || !to) return null
-  return bacheWindowFormKey(date, from, to)
+  if (!alreadyJustified) return bacheWindowFormKey(date, from, to)
+  if (typeof pendingMinutes === "number" && pendingMinutes > 0) {
+    return bacheWindowFormKey(date, from, to)
+  }
+  return null
 }
 
 /**
@@ -98,10 +123,10 @@ export function isBacheDuration(durationSeconds: number): boolean {
 /**
  * Modal único de /seguimiento (2026-09-16, sin encadenado): UN solo diálogo
  * con TODO lo ≥10′ del día (self tarea-y-espera + gap espera, netos
- * lunch+flex, threshold 600 canónico), incluidos justificados con badge.
+ * lunch+breaks fijos, threshold 600 canónico), incluidos justificados con badge.
  *
  * Fuente = misma que el día completo del PM (buildNetGaps counted +
- * applyFlexBreaks + justificados vía justifiedGapViewKey): el click aporta
+ * justificados vía justifiedGapViewKey): el click aporta
  * miembro+fecha+iniciativa para el título, pero la lista es TODA la de esa
  * iniciativa+día, no solo la fila clickeada. Nada de filtrar por tarea del
  * click. Pura, testeable sin BD (node:test): no hace fetch — recibe las filas
@@ -113,19 +138,27 @@ export type SingleModalGap = {
   from: string
   to: string
   kind: "self" | "gap"
-  /** Net lunch-aware exacto (sin flex): el flex viaja aparte en autoBreakSeconds. */
+  /** Net exacto (lunch+breaks fijos vía splitter). */
   seconds: number
   autoBreakSeconds: number
-  /** Net final max(0, seconds − auto). */
+  /** Net final (= seconds; campo compat siempre 0 en auto). */
   netSeconds: number
-  /** Segundos justificados (exacto o contenidas, capeado a seconds). */
+  /** Segundos justificados (suma almacenada, capeada al neto). */
   justifiedSeconds: number
+  /** Resto neto pendiente en segundos (≥ 0). Parcial sigue accionable. */
+  pendingNetSeconds: number
   isJustified: boolean
   justification: JustifiedBacheWindow["justification"]
   canJustify: boolean
   canVoid: boolean
   voidedJustifications: JustifiedBacheWindow["voidedJustifications"]
   minutes: number
+  /** Minutos ya justificados (almacenados, para el chip `20/50`). */
+  justifiedMinutes: number
+  /** Resto pendiente en minutos (para el slider max + `20/50`). */
+  pendingMinutes: number
+  /** Parciales apilados de la ventana exacta (para void exacto por fila). */
+  justifications: JustifiedBacheWindow["justifications"]
   pieces?: Array<{ from: string; to: string; minutes: number; cuts?: PauseCutReason[] }>
   cuts?: PauseCutReason[]
   fromInitiative?: string | null
@@ -160,6 +193,14 @@ export function buildSingleModalGaps(
   artDate: string,
   externalWork: ReadonlyArray<ExternalWorkInterval> = [],
   justifyWindows: ReadonlyArray<JustifiedBacheWindow> = [],
+  /**
+   * Switches YA calculados por `getBacheWindowsAction` (R4/D4): el diálogo los
+   * consume tal cual en vez de re-derivarlos con `externalWork`. `undefined` =
+   * todavía sin cargar → se mantiene la derivación legacy (tests verdes). Un
+   * array — incluido `[]` — es autoritativo: la fuente es el server (0 queries
+   * nuevas, el mismo fetch que ya trae los justificados).
+   */
+  preloadedSwitches?: ReadonlyArray<BacheSwitchWindow>,
 ): { gaps: SingleModalGap[]; switches: SingleModalSwitch[]; totals: SingleModalTotals } {
   const emptyTotals = (switchCount: number): SingleModalTotals => ({
     count: 0,
@@ -190,15 +231,77 @@ export function buildSingleModalGaps(
   }
   intervals.sort((a, b) => a.startMs - b.startMs)
   const net = buildNetGaps(intervals, { thresholdSeconds: BACHE_MIN_SECONDS })
-  const switches: SingleModalSwitch[] = []
-  const seenSwitches = new Set<string>()
+  // Unified UNION coverage on ms ranges (switch-vs-bache fix 2026-09-28): a
+  // gap drops when the preloaded server switch list OR the local externalWork
+  // sees it, through the shared predicates. Both inputs are
+  // already scoped to the same rpc-match personKey (the overview groups by
+  // person the same way), so no per-gap re-resolution. Matching runs on
+  // stable ms ranges instead of minute-truncated HH:MM view keys, which lose
+  // seconds and miss once busy/idle shifts a boundary. Display keys
+  // (toArgTime / justifiedGapViewKey below) stay untouched.
+  // Local check = `unionCoverNames` (exact ms range OR server-verdict display
+  // window with idle-spans excluded — same exclusion as the server and the
+  // overview, evaluated over the full day context of raw own rows plus
+  // external work).
+  const ownMs = intervals.map(({ startMs, endMs }) => ({ startMs, endMs }))
+  // Server switches projected to ms on artDate (00:00 ART == 03:00Z, no DST).
+  // They already carry the server-side meeting/idle exclusions; the dialog
+  // only re-projects the HH:MM window for overlap comparison.
+  const artMidnightMs = artDateMidnightMs(artDate)
+  const serverRanges: Array<{ fromMs: number; toMs: number }> =
+    preloadedSwitches === undefined || artMidnightMs === null
+      ? []
+      : preloadedSwitches.flatMap((item) => {
+          const fromSec = parseBacheDaySeconds(item.from)
+          const toSec = parseBacheDaySeconds(item.to)
+          if (fromSec === null || toSec === null) return []
+          const fromMs = artMidnightMs + fromSec * 1000
+          const toMs = artMidnightMs + toSec * 1000
+          return toMs > fromMs ? [{ fromMs, toMs }] : []
+        })
+  // Switches: con `preloadedSwitches` definido la lista del server viaja tal
+  // cual al display (R4/D4, 0 recomputación); la cobertura local solo AGREGA
+  // entradas que el server no trae (UNION, nunca quita). Sin él se deriva del
+  // `externalWork` local como siempre.
+  const legacySwitches = preloadedSwitches === undefined
+  const preloadedByKey: Map<string, BacheSwitchWindow> | null = legacySwitches
+    ? null
+    : new Map(
+        preloadedSwitches.map((item): [string, BacheSwitchWindow] => [
+          `${item.date}|${item.from}|${item.to}`,
+          item,
+        ]),
+      )
+  const switches: SingleModalSwitch[] = legacySwitches
+    ? []
+    : preloadedSwitches
+        .map((item) => ({
+          key: `${item.date}|${item.from}|${item.to}`,
+          date: item.date,
+          from: item.from,
+          to: item.to,
+          seconds: item.seconds,
+          coveredBy: [...item.coveredBy],
+        }))
+        // Orden cronológico ASC, igual que el resto del día (la lista del
+        // server llega DESC): misma lectura que la derivación legacy.
+        .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
+  const seenSwitches = new Set<string>(legacySwitches ? [] : switches.map((item) => item.key))
   const survivors: Array<{ gap: (typeof net.counted)[number]; from: string; to: string }> = []
   for (const gap of net.counted) {
     const from = toArgTime(new Date(gap.fromMs))
     const to = toArgTime(new Date(gap.toMs))
-    const coveredBy = externalCoverNames(gap.fromMs, gap.toMs, externalWork)
+    const key = `${artDate}|${from}|${to}`
+    // Server hit: exact view key (minute-exact windows) OR ms interior
+    // overlap (boundaries shifted by busy/idle or carrying seconds offsets).
+    // The server entry already travels in `switches`, so the gap just drops.
+    if (preloadedByKey?.has(key) === true) continue
+    if (serverRanges.some((range) => range.fromMs < gap.toMs && range.toMs > gap.fromMs)) continue
+    // Local hit on ms ranges via the shared UNION helper (whole gap, no
+    // prorate — same predicate as the overview merge, plus the server-verdict
+    // display window).
+    const coveredBy = unionCoverNames(gap.fromMs, gap.toMs, externalWork, ownMs)
     if (coveredBy.length > 0) {
-      const key = `${artDate}|${from}|${to}`
       if (!seenSwitches.has(key)) {
         seenSwitches.add(key)
         switches.push({ key, date: artDate, from, to, seconds: gap.seconds, coveredBy })
@@ -207,15 +310,7 @@ export function buildSingleModalGaps(
     }
     survivors.push({ gap, from, to })
   }
-  // Flex sobre sobrevivientes (los cubiertos nunca consumen, espejo overview).
-  const flexItems: FlexBreakItem[] = survivors.map((s) => ({
-    date: artDate,
-    from: s.from,
-    to: s.to,
-    seconds: s.gap.seconds,
-    autoBreak: false,
-  }))
-  applyFlexBreaks(flexItems)
+  // Breaks fijos: sin permitido extra (el splitter ya excluye lunch+breaks).
   const byViewKey = new Map<string, JustifiedBacheWindow>()
   for (const window of justifyWindows) {
     byViewKey.set(justifiedGapViewKey(window.date, window.from, window.to), window)
@@ -225,26 +320,45 @@ export function buildSingleModalGaps(
   let pendingNetSeconds = 0
   let justifiedNetSeconds = 0
   let breakSeconds = 0
-  survivors.forEach((survivor, index) => {
+  survivors.forEach((survivor) => {
     const { gap, from, to } = survivor
-    const flex = flexItems[index]
-    const auto = flex?.autoBreak ? Math.min(gap.seconds, flex.autoBreakSeconds ?? 0) : 0
+    const auto = 0
     const netSeconds = Math.max(0, gap.seconds - auto)
-    const exact = byViewKey.get(justifiedGapViewKey(artDate, from, to)) ?? null
+    // Justificación de la ventana PADRE (paridad con `buildDayTimeline`, que
+    // matchea `parentKey` para gaps partidos por pausa): un tramo de un gap
+    // partido hereda la justificación de su ventana padre, no solo el match
+    // exacto por tramo. Sin esto, la fila mostraba pendiente un tramo que el
+    // header ya contaba justificado (divergencia modal ↔ header).
+    const parentFrom =
+      gap.gapGroupFromMs !== undefined ? toArgTime(new Date(gap.gapGroupFromMs)) : null
+    const parentTo = gap.gapGroupToMs !== undefined ? toArgTime(new Date(gap.gapGroupToMs)) : null
+    const exact =
+      byViewKey.get(justifiedGapViewKey(artDate, from, to)) ??
+      (parentFrom && parentTo
+        ? byViewKey.get(justifiedGapViewKey(artDate, parentFrom, parentTo)) ?? null
+        : null)
+    // Suma con minutos ALMACENADOS (spec baches-partial-justify), no con el
+    // neto de la ventana: un parcial 20/50 aporta 20, no 50.
     let justifiedSeconds = 0
-    if (exact?.justification) {
-      justifiedSeconds = Math.min(gap.seconds, exact.minutes * 60)
+    if (exact) {
+      const stored = typeof exact.justifiedMinutes === "number" ? exact.justifiedMinutes * 60 : 0
+      justifiedSeconds = Math.min(gap.seconds, Math.max(0, stored))
     } else {
       let sum = 0
       for (const window of justifyWindows) {
-        if (!window.justification || window.date !== artDate) continue
-        if (window.from >= from && window.to <= to) sum += window.minutes * 60
+        if (window.date !== artDate) continue
+        if (window.from >= from && window.to <= to) {
+          sum += (typeof window.justifiedMinutes === "number" ? window.justifiedMinutes : 0) * 60
+        }
       }
-      justifiedSeconds = Math.min(gap.seconds, sum)
+      justifiedSeconds = Math.min(gap.seconds, Math.max(0, sum))
     }
-    const isJustified = justifiedSeconds >= gap.seconds
     const cappedJustifiedNet = Math.min(netSeconds, justifiedSeconds)
     const pendingNet = Math.max(0, netSeconds - cappedJustifiedNet)
+    // Total = sin resto pendiente (parcial 20/50 sigue abierto).
+    const isJustified = pendingNet <= 0 && netSeconds > 0
+    const justifiedMinutes = bacheMinutes(cappedJustifiedNet)
+    const pendingMinutes = bacheMinutes(pendingNet)
     totalNetSeconds += netSeconds
     pendingNetSeconds += pendingNet
     justifiedNetSeconds += cappedJustifiedNet
@@ -276,12 +390,16 @@ export function buildSingleModalGaps(
       autoBreakSeconds: auto,
       netSeconds,
       justifiedSeconds,
+      pendingNetSeconds: pendingNet,
       isJustified,
       justification: exact?.justification ?? null,
       canJustify: exact?.canJustify ?? false,
       canVoid: exact?.canVoid ?? false,
       voidedJustifications: exact?.voidedJustifications ?? [],
       minutes: bacheMinutes(gap.seconds),
+      justifiedMinutes,
+      pendingMinutes,
+      justifications: exact?.justifications ?? [],
       ...(gap.kind === "self" && gap.pieces && gap.pieces.length > 1
         ? {
             pieces: gap.pieces.map((p) => ({
@@ -395,12 +513,17 @@ type TaskView = {
    * Segundos de almuerzo 12:55–14:05 excluidos del net de la tarea
    * (vía `getLunchOverlapSeconds`, misma fórmula prioritaria que el
    * splitter). >0 → la fila muestra "Excluye … (X no contados)".
-   * Lunch-only desde la regla flexible 2026-09-16 (sin breaks fijos).
    */
   lunchExcludedSeconds: number
   /**
-   * Motivos de la pausa que corta la tarea (lunch-only): ["lunch"] / [] sin
-   * cruce. La fila etiqueta "Excluye {motivo}" en vez del genérico.
+   * Segundos de break 11:00–11:15/16:00–16:15 excluidos del net de la tarea
+   * (vía `getBreaksOverlapSeconds`). Se suman al lunch para el "no contados".
+   */
+  breakExcludedSeconds: number
+  /**
+   * Motivos de las pausas que cortan la tarea (fix etiquetas 2026-09-14):
+   * ["lunch"] / ["break-afternoon"] / ["break-morning","lunch"] / [] sin
+   * cruce. La fila etiqueta "Excluye {motivo}" en vez del genérico almuerzo.
    */
   pauseCuts: PauseCutReason[]
   /**
@@ -409,6 +532,8 @@ type TaskView = {
    * {motivo} excluido" (el gapAfterSeconds ya es neto, sin pausas).
    */
   gapAfterLunchExcludedSeconds: number
+  /** Segundos de break excluidos del gap posterior. */
+  gapAfterBreakExcludedSeconds: number
   /** Motivos de la pausa que corta el gap posterior. */
   gapAfterPauseCuts: PauseCutReason[]
 }
@@ -423,6 +548,7 @@ export function MemberDayDialog({
   personId = null,
   readOnly = false,
   initiativeTitle,
+  toleranceSeconds = SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
 }: MemberDrilldownProps) {
   const router = useRouter()
   const [deliveries, setDeliveries] = useState<InitiativeDeliveryRow[] | null>(null)
@@ -439,6 +565,13 @@ export function MemberDayDialog({
   // (supabase:<schema>|personId|fecha|HH:MM). Sheets usa su propio diálogo
   // por member (task-sheet-detail, intacto).
   const [justifyWindows, setJustifyWindows] = useState<JustifiedBacheWindow[] | null>(null)
+  // Switches y exceso del día: los devuelve la MISMA llamada de
+  // `getBacheWindowsAction` que ya trae los justificados — el diálogo los
+  // consume tal cual (R4/D4), sin recomputar ni consultar de nuevo (R8). `null`
+  // en switches = todavía sin cargar → buildSingleModalGaps cae a la
+  // derivación legacy por externalWork.
+  const [switchWindows, setSwitchWindows] = useState<BacheSwitchWindow[] | null>(null)
+  const [excessBuckets, setExcessBuckets] = useState<BacheExcessWindow[]>([])
   const [derivedTitle, setDerivedTitle] = useState<string>(initiativeTitle ?? schemaId.slice(0, 8))
   // Form inline por fila (modal único, sin encadenado): una sola fila abierta
   // por vez, mismo payload/reglas que el día completo del PM.
@@ -448,6 +581,9 @@ export function MemberDayDialog({
   const [formError, setFormError] = useState<string | null>(null)
   const [formPending, setFormPending] = useState(false)
   const [voidPending, setVoidPending] = useState<string | null>(null)
+  // Minutos elegidos en el slider (spec baches-partial-justify): default al
+  // resto pendiente (neto en fresca, remanente en parcial), min 1, max resto.
+  const [selMinutes, setSelMinutes] = useState<number | null>(null)
   const cleanPersonId = (personId ?? "").trim() || null
   // Solo supervisor con persona vinculada justifica (PM read-only sin botones,
   // badges visibles). El server revalida canJustify/canVoid igual.
@@ -457,9 +593,21 @@ export function MemberDayDialog({
   const refreshJustified = useCallback(() => {
     if (!open || !cleanPersonId) return Promise.resolve()
     return getBacheWindowsAction(justifyTaskId, "", artDate, artDate, cleanPersonId).then((result) => {
-      if (result.ok) setJustifyWindows(result.data.windows)
+      if (result.ok) {
+        setJustifyWindows(result.data.windows)
+        setSwitchWindows(result.data.switches)
+        setExcessBuckets(result.data.excess)
+      }
     })
   }, [open, cleanPersonId, justifyTaskId, artDate])
+
+  // Igual que el justificar de baches inline: refresca los datos del diálogo
+  // (MISMO fetch, 0 queries nuevas) y luego la página para que los KPIs/tabla
+  // reflejen el exceso justificado/anulado.
+  const refreshAfterExcess = useCallback(async () => {
+    await refreshJustified()
+    router.refresh()
+  }, [refreshJustified, router])
 
   useEffect(() => {
     if (!open || loadedKey === requestKey) return
@@ -511,7 +659,11 @@ export function MemberDayDialog({
     getBacheWindowsAction(justifyTaskId, "", artDate, artDate, cleanPersonId).then(
       (result) => {
         if (cancelled) return
-        if (result.ok) setJustifyWindows(result.data.windows)
+        if (result.ok) {
+          setJustifyWindows(result.data.windows)
+          setSwitchWindows(result.data.switches)
+          setExcessBuckets(result.data.excess)
+        }
       },
       () => {},
     )
@@ -530,8 +682,11 @@ export function MemberDayDialog({
       setError(null)
       setLoadedKey(null)
       setJustifyWindows(null)
+      setSwitchWindows(null)
+      setExcessBuckets([])
       setFormKey(null)
       setFormError(null)
+      setSelMinutes(null)
       setMotive("")
       setLink("")
       setVoidPending(null)
@@ -541,11 +696,50 @@ export function MemberDayDialog({
 
   const loading = loadedKey !== requestKey
 
-  // Modal único día completo (sin segundo fetch): filas + justificados de la
-  // carga inicial → buildSingleModalGaps (buildNetGaps counted + flex +
-  // justificados). El click aporta miembro+fecha+iniciativa para el título;
-  // la lista es TODA la de esa iniciativa+día.
-  const singleModal = buildSingleModalGaps(deliveries ?? [], artDate, externalWorkList, justifyWindows ?? [])
+  // Modal único día completo (sin segundo fetch): filas + justificados +
+  // switches + exceso de la carga inicial → buildSingleModalGaps (buildNetGaps
+  // counted + flex + justificados) y ExcessJustifyList DENTRO del timeline del
+  // usuario (con cortitos de la timeline cargada). El click aporta
+  // miembro+fecha+iniciativa para el título; la lista es TODA la de esa
+  // iniciativa+día. `switchWindows ?? undefined`: si todavía no llegó el fetch,
+  // se mantiene la derivación legacy (mismo render que antes).
+  const singleModal = buildSingleModalGaps(
+    deliveries ?? [],
+    artDate,
+    externalWorkList,
+    justifyWindows ?? [],
+    switchWindows ?? undefined,
+  )
+
+  // Cortitos por bucket para auditar DENTRO del timeline del usuario (0
+  // queries: la timeline YA cargada del diálogo, misma clasificación que el
+  // donut y que `excessAuditGroups` — no recalcular con otra lógica — más la
+  // sección fuera de período para que el header cierre gap por gap).
+  const excessAuditByBucket = useMemo(
+    () =>
+      timeline
+        ? groupTimelineGapsByExcessBucket(timeline.gaps, artDate, toleranceSeconds)
+        : new Map(),
+    [timeline, artDate, toleranceSeconds],
+  )
+
+  // Exceso justificado por período (anclaje 083) del día: mismo valor que el
+  // header resta vía `justifiedExcessSeconds`. Fuente: `excessBuckets` ya
+  // fetcheados (0 queries nuevas).
+  const justifiedExcessSeconds = excessBuckets.reduce(
+    (sum, bucket) => sum + Math.max(0, bucket.justifiedMinutes) * 60,
+    0,
+  )
+  // Footer de cierre del modal (fix R5): los TRES términos PENDIENTES que el
+  // header muestra, computados con la MISMA fuente y matemática que el header
+  // (`timelinePauseReconcile`), así `total == header.libres` por construcción.
+  const modalReconcile = timeline
+    ? timelinePauseReconcile(
+        timeline,
+        toleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+        justifiedExcessSeconds,
+      )
+    : null
 
   async function handleVoid(justificationId: string) {
     setVoidPending(justificationId)
@@ -557,6 +751,7 @@ export function MemberDayDialog({
       return
     }
     setFormKey(null)
+    setSelMinutes(null)
     await refreshJustified()
     router.refresh()
   }
@@ -566,6 +761,8 @@ export function MemberDayDialog({
       setFormError("El motivo no puede estar vacío.")
       return
     }
+    const pending = Math.max(0, gap.pendingMinutes)
+    const minutes = Math.min(Math.max(1, selMinutes ?? pending), Math.max(1, pending))
     setFormPending(true)
     setFormError(null)
     const result = await createGapJustificationAction({
@@ -575,7 +772,7 @@ export function MemberDayDialog({
       gapDate: gap.date,
       windowFrom: gap.from,
       windowTo: gap.to,
-      minutes: gap.minutes,
+      minutes,
       motive: motive.trim(),
       link: link.trim() ? link.trim() : null,
     })
@@ -587,6 +784,7 @@ export function MemberDayDialog({
     setMotive("")
     setLink("")
     setFormKey(null)
+    setSelMinutes(null)
     await refreshJustified()
     router.refresh()
   }
@@ -607,31 +805,74 @@ export function MemberDayDialog({
           <p className="py-6 text-center text-sm text-muted-foreground">Cargando tareas…</p>
         ) : (
           <div className="space-y-4">
-            {timeline ? <MemberTimeline timeline={timeline} artDate={artDate} /> : null}
+            {timeline ? (
+              <MemberTimeline
+                timeline={timeline}
+                artDate={artDate}
+                toleranceSeconds={toleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS}
+                justifiedExcessSeconds={justifiedExcessSeconds}
+              />
+            ) : null}
             {deliveries === null || deliveries.length === 0 ? (
               <p className="py-3 text-center text-sm text-muted-foreground">
                 Sin tareas este día.
               </p>
-            ) : singleModal.gaps.length === 0 && singleModal.switches.length === 0 ? (
+            ) : singleModal.gaps.length === 0 &&
+              singleModal.switches.length === 0 &&
+              excessBuckets.length === 0 ? (
               <p className="py-3 text-center text-sm text-muted-foreground">
                 Sin baches ≥10′ este día.
               </p>
             ) : (
               <div>
-                <p
-                  title="Tarea neta ≥10 min o espera neta ≥10 min · almuerzo 12:55–14:05 excluido"
-                  className="mb-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase"
-                >
-                  Baches del día
-                  {" · "}
-                  {singleModal.totals.count} gap{singleModal.totals.count === 1 ? "" : "s"} ·{" "}
-                  {formatBacheMinutes(singleModal.totals.totalNetSeconds)} total neto ·{" "}
-                  {formatBacheMinutes(singleModal.totals.pendingNetSeconds)} pendientes ·{" "}
-                  {formatBacheMinutes(singleModal.totals.justifiedNetSeconds)} justificados
-                  {singleModal.totals.breakSeconds > 0
-                    ? ` · ${formatBacheMinutes(singleModal.totals.breakSeconds)} break`
-                    : null}
-                </p>
+                {/* Exceso DENTRO del timeline del usuario (por período, con
+                    cortitos auditables): bloque interactivo COMPARTIDO con el
+                    diálogo del PM — una sola implementación de render Y del
+                    flujo. El supervisor justifica (motivo+link+ slider) y anula
+                    acá mismo reusando `anchorKind='excess'` (083 + clamp O2);
+                    el PM queda read-only (gate server-side). Los datos son los
+                    YA fetcheados por getBacheWindowsAction
+                    (`result.data.excess`), sin query nueva (R8); onChanged
+                    refresca ese MISMO fetch. Los cortitos salen de la timeline
+                    YA cargada (`groupTimelineGapsByExcessBucket`, misma
+                    clasificación que el donut — 0 matemática nueva). Va ANTES
+                    de la lista ≥10′: el control del exceso vive junto a su
+                    timeline, no al pie. */}
+                <ExcessJustifyList
+                  excess={excessBuckets}
+                  anchor={{ taskId: justifyTaskId, memberId: "", personId: cleanPersonId }}
+                  onChanged={refreshAfterExcess}
+                  readOnly={readOnly}
+                  showDate={false}
+                  auditByBucket={excessAuditByBucket}
+                  reconcile={
+                    modalReconcile
+                      ? {
+                          pendingBacheSeconds: modalReconcile.pendingBacheSeconds,
+                          pendingExcessSeconds: modalReconcile.pendingExcessSeconds,
+                          justifiedBacheSeconds: modalReconcile.justifiedBacheSeconds,
+                          justifiedExcessSeconds: modalReconcile.justifiedExcessSeconds,
+                          offPeriodSeconds: modalReconcile.offPeriodSeconds,
+                        }
+                      : undefined
+                  }
+                />
+                {singleModal.gaps.length > 0 ? (
+                  <p
+                    title="Tarea neta ≥10 min o espera neta ≥10 min · almuerzo 12:55–14:05 excluido"
+                    className="mb-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase"
+                  >
+                    Baches del día
+                    {" · "}
+                    {singleModal.totals.count} gap{singleModal.totals.count === 1 ? "" : "s"} ·{" "}
+                    {formatBacheMinutes(singleModal.totals.totalNetSeconds)} total neto ·{" "}
+                    {formatBacheMinutes(singleModal.totals.pendingNetSeconds)} pendientes ·{" "}
+                    {formatBacheMinutes(singleModal.totals.justifiedNetSeconds)} justificados
+                    {singleModal.totals.breakSeconds > 0
+                      ? ` · ${formatBacheMinutes(singleModal.totals.breakSeconds)} break`
+                      : null}
+                  </p>
+                ) : null}
                 <ul className="divide-y divide-foreground/5">
                   {singleModal.gaps.map((gap) => {
                     const origin = bacheOriginOfKind(gap.kind)
@@ -645,8 +886,16 @@ export function MemberDayDialog({
                     // Sin segundo modal: el justificar vive inline en la fila.
                     // Con ventana exacta se respeta su canJustify del server;
                     // sin exacta (divergencia rara) se ofrece igual y el server valida.
+                    // Parcial (20/50, con resto) sigue accionable: el remanente
+                    // se justifica con el mismo form (slider al resto).
+                    const netMinutes = bacheMinutes(gap.netSeconds)
+                    const isPartial = gap.justifiedMinutes > 0 && gap.pendingMinutes > 0
+                    const sel = Math.min(
+                      Math.max(1, selMinutes ?? gap.pendingMinutes),
+                      Math.max(1, gap.pendingMinutes),
+                    )
                     const showJustifyButton =
-                      canOpenJustify && !gap.isJustified && (!hasExact || gap.canJustify)
+                      canOpenJustify && gap.pendingMinutes > 0 && !gap.isJustified && (!hasExact || gap.canJustify)
                     return (
                       <li key={gap.key} className="py-2.5">
                         <div className="flex items-center gap-3">
@@ -667,17 +916,9 @@ export function MemberDayDialog({
                                   Justificado
                                 </span>
                               ) : null}
-                              {gap.autoBreakSeconds > 0 ? (
-                                <span
-                                  title={`Break automático: ${formatBacheMinutes(gap.autoBreakSeconds)} no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
-                                  className="ml-2 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
-                                >
-                                  Break automático · {formatBacheMinutes(gap.autoBreakSeconds)}
-                                </span>
-                              ) : null}
                               {gap.pieces && gap.pieces.length > 1 ? (
                                 <span
-                                  title="El bache cruza el almuerzo: se cuenta neto por tramos, nunca continuo"
+                                  title="El bache cruza una pausa: se cuenta neto por tramos, nunca continuo"
                                   className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                                 >
                                   {pauseCutHeaderLabel(gap.cuts ?? gap.pieces[0]?.cuts ?? [])}
@@ -712,7 +953,7 @@ export function MemberDayDialog({
                               gap.isJustified ? "text-blue-600 dark:text-blue-400" : "text-destructive"
                             }`}
                           >
-                            {formatBacheMinutes(gap.seconds)}
+                            {isPartial ? `${gap.justifiedMinutes}/${netMinutes}` : formatBacheMinutes(gap.seconds)}
                           </span>
                         </div>
                         {bacheMinutes(gap.seconds) >= LONG_BACHE_MINUTES ? (
@@ -741,7 +982,34 @@ export function MemberDayDialog({
                             </span>
                           </p>
                         ) : null}
-                        {gap.justification ? (
+                        {isPartial && gap.justifications.length > 0 ? (
+                          <ul className="mt-1.5 space-y-1.5">
+                            {gap.justifications.map((item) => (
+                              <li key={item.id} className="rounded-lg bg-blue-500/10 px-2.5 py-1.5">
+                                <p className="flex flex-wrap items-center gap-1.5">
+                                  <span className="min-w-0 flex-1 text-xs text-foreground">
+                                    {item.motive} · {item.minutes}′
+                                  </span>
+                                  {gap.canVoid ? (
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      disabled={voidPending === item.id}
+                                      onClick={() => handleVoid(item.id)}
+                                      className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+                                    >
+                                      {voidPending === item.id ? "Anulando…" : "Anular"}
+                                    </Button>
+                                  ) : null}
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                                  Justificado por {item.authorName ?? "supervisor"} · {item.createdAt.slice(0, 10)}
+                                </p>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : gap.justification ? (
                           <div className="mt-1.5 rounded-xl border border-blue-500/20 bg-blue-500/10 px-3 py-2.5">
                             <p className="text-sm text-foreground">{gap.justification.motive}</p>
                             <div className="mt-1.5 flex flex-wrap items-center gap-2">
@@ -793,22 +1061,43 @@ export function MemberDayDialog({
                               type="button"
                               onClick={() => {
                                 setFormKey(gap.key)
+                                setSelMinutes(Math.max(1, gap.pendingMinutes))
                                 setMotive("")
                                 setLink("")
                                 setFormError(null)
                               }}
                               className="shrink-0 rounded-full border border-foreground/15 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
                             >
-                              Justificar
+                              {isPartial ? `Justificar restante (${gap.pendingMinutes}′)` : "Justificar"}
                             </button>
                           </div>
                         ) : null}
                         {showJustifyButton && formOpen ? (
                           <div className="mt-2 space-y-2 rounded-xl border border-foreground/10 bg-muted/30 p-3">
                             <p className="text-[11px] tabular-nums text-muted-foreground">
-                              La ventana neta es {netMinutesOfWindowHM(gap.from, gap.to)}′ (sin almuerzo)
-                              — se registra {netMinutesOfWindowHM(gap.from, gap.to)}′.
+                              {gap.justifiedMinutes > 0
+                                ? `La ventana neta es ${netMinutes}′ (sin almuerzo) — ${gap.justifiedMinutes}/${netMinutes} ya justificados.`
+                                : `La ventana neta es ${netMinutes}′ (sin almuerzo) — se registra ${netMinutes}′.`}
                             </p>
+                            <div className="grid gap-1.5">
+                              <Label htmlFor={`minutes-${gap.key}`} className="text-xs">
+                                Minutos a justificar — {sel}′ de {gap.pendingMinutes}′ pendientes ({gap.justifiedMinutes}/{netMinutes})
+                              </Label>
+                              <div className="flex items-center gap-3">
+                                <Slider
+                                  {...minutesSliderProps(selMinutes ?? gap.pendingMinutes, gap.pendingMinutes, setSelMinutes)}
+                                  className="flex-1"
+                                  aria-label="Minutos a justificar"
+                                />
+                                <span
+                                  aria-live="polite"
+                                  title="Minutos a justificar (se actualiza al arrastrar)"
+                                  className="shrink-0 text-xs font-medium tabular-nums text-foreground"
+                                >
+                                  {sel}′
+                                </span>
+                              </div>
+                            </div>
                             <div className="grid gap-1.5">
                               <Label htmlFor={`motive-${gap.key}`} className="text-xs">
                                 Motivo
@@ -845,6 +1134,7 @@ export function MemberDayDialog({
                                 onClick={() => {
                                   setFormKey(null)
                                   setFormError(null)
+                                  setSelMinutes(null)
                                 }}
                               >
                                 Cancelar
@@ -922,7 +1212,7 @@ export function MemberDayDialog({
  * Break flexible (decisión 2026-09-16): re-finaliza por pieza contada ANTES
  * del merge en `gapAfter` (cada tramo ≥10 min consume por separado — el
  * merge fusionado diverge del agregado, caso 12:50→16:05: 300s de mañana
- * fusionado vs 0 partido). Reutiliza la fuente única `applyFlexBreaks` sobre
+ * fusionado vs 0 partido). Reutiliza la fuente única la lista plana
  * la lista plana cronológica (filas self + piezas del gap, pre-filtro, mismo
  * orden que el `counted` canónico) con alcance (tarea, fecha, ventana). Las
  * filas siguen crudas (`durationSeconds`/`gapAfterSeconds`); el automático
@@ -963,7 +1253,7 @@ export function toTaskViews(
   for (const item of adapted) {
     attemptsByTask.set(item.task_id, (attemptsByTask.get(item.task_id) ?? 0) + 1)
   }
-  const views: Array<Omit<TaskView, "gapAfterSeconds" | "gapAfterFromHM" | "gapAfterToHM" | "gapAfterLunchExcludedSeconds" | "gapAfterPauseCuts" | "gapAfterFrom" | "gapAfterTo" | "gapAfterIsRotation" | "gapAfterCrossSource" | "gapAfterRotationLabel" | "gapAfterCrossLabel" | "autoBreakSeconds" | "gapAfterAutoBreakSeconds" | "gapAfterCoveredByInitiative"> & { startMs: number; endMs: number; netSeconds: number; schemaId: string | null; initiativeName: string | null }> = []
+  const views: Array<Omit<TaskView, "gapAfterSeconds" | "gapAfterFromHM" | "gapAfterToHM" | "gapAfterLunchExcludedSeconds" | "gapAfterBreakExcludedSeconds" | "gapAfterPauseCuts" | "gapAfterFrom" | "gapAfterTo" | "gapAfterIsRotation" | "gapAfterCrossSource" | "gapAfterRotationLabel" | "gapAfterCrossLabel" | "autoBreakSeconds" | "gapAfterAutoBreakSeconds" | "gapAfterCoveredByInitiative"> & { startMs: number; endMs: number; netSeconds: number; schemaId: string | null; initiativeName: string | null }> = []
   for (const item of unique) {
     const interval = toInterval(item.submitted_at, item.duration_seconds)
     if (!interval) continue
@@ -986,8 +1276,9 @@ export function toTaskViews(
       schemaId: (item.row as { schema_id?: string | null }).schema_id ?? null,
       initiativeName: (item.row as { initiative_name?: string | null }).initiative_name ?? null,
       // Pausas excluidas del net (misma fórmula que el splitter; la fila
-      // muestra "Excluye {motivo}…" si >0, con motivo lunch-only).
+      // muestra "Excluye {motivo}…" si >0).
       lunchExcludedSeconds: getLunchOverlapSeconds(interval.startMs, interval.endMs),
+      breakExcludedSeconds: getBreaksOverlapSeconds(interval.startMs, interval.endMs),
       pauseCuts: getPauseCutReasons(interval.startMs, interval.endMs),
       // Cobertura externa de la FILA: si la persona trabajaba en otra
       // iniciativa en esa ventana, la fila es un cambio de iniciativa.
@@ -1004,11 +1295,11 @@ export function toTaskViews(
   const gapAfterFromHM: Array<string | null> = views.map(() => null)
   const gapAfterToHM: Array<string | null> = views.map(() => null)
   const gapAfterLunch = new Array<number>(views.length).fill(0)
+  const gapAfterBreak = new Array<number>(views.length).fill(0)
   const gapAfterCuts: PauseCutReason[][] = views.map(() => [])
   // Piezas contadas del gap posterior (cada tramo ≥10 min, con su ventana
-  // HH:MM): el consumo flexible se finaliza SOBRE ELLAS antes del merge en
-  // `gapAfterSeconds` (el merge fusionado diverge del agregado cuando un
-  // tramo bajo el piso toca una franja — caso 12:50→16:05).
+  // HH:MM) para el merge en
+  // `gapAfterSeconds`.
   const gapAfterPieces: Array<Array<{ fromHM: string; toHM: string; seconds: number }>> = views.map(() => [])
   // Iniciativas externas que cubren el gap posterior (tramo entero, sin
   // prorrateo): esos tramos NO son bache y no cuentan en `gapAfterSeconds`.
@@ -1049,10 +1340,8 @@ export function toTaskViews(
       if (nextStart > taskEnd) {
         const { pieces } = splitGapByWindows(taskEnd, nextStart)
         const counted = pieces.filter((p) => p.seconds >= BACHE_MIN_SECONDS)
-        // Cobertura externa POR PIEZA (misma unidad que el `counted` canónico:
-        // los tramos bajo el piso no existen para la regla): las cubiertas se
-        // descartan enteras y solo las sobrevivientes suman al bache posterior
-        // (mismo pipeline que el overview: cobertura ANTES del flex).
+        // Cobertura externa POR PIEZA (misma unidad que el `counted` canónico):
+        // las cubiertas se descartan enteras y solo las sobrevivientes suman.
         const coveredSlot = gapAfterCovered[i]
         const surviving: typeof counted = []
         for (const piece of counted) {
@@ -1086,6 +1375,7 @@ export function toTaskViews(
         // Pausa neta: el almuerzo ya está split fuera del gapAfter; se
         // expone aparte para el "pausa neta, {motivo} excluido".
         lunchExcluded = getLunchOverlapSeconds(taskEnd, nextStart)
+        gapAfterBreak[i] = getBreaksOverlapSeconds(taskEnd, nextStart)
         pauseCuts = getPauseCutReasons(taskEnd, nextStart)
         // Cambio de iniciativa A→B en el hueco (solo informativo).
         const fromKey = views[i].schemaId
@@ -1119,55 +1409,17 @@ export function toTaskViews(
     gapAfterLunch[i] = lunchExcluded
     gapAfterCuts[i] = pauseCuts
     coverage = taskEnd
-  }  // Break flexible (decisión 2026-09-16, fuente única `applyFlexBreaks`): lista
-  // plana cronológica con filas self + piezas contadas del gap (pre-filtro,
-  // para que los tramos de filas cortas ocultas también consuman como en el
-  // canónico) en el mismo entrelazado que el `counted` (self, piezas, self…).
-  // Cada átomo vuelve a su fila+parte para badges + neto pendiente.
-  const flexDay = artDate ?? ""
-  const flexAtoms: FlexBreakItem[] = []
-  const flexOwners: Array<{ row: number; part: "self" | "gap" }> = []
-  views.forEach((view, i) => {
-    if (view.netSeconds >= BACHE_MIN_SECONDS) {
-      flexAtoms.push({
-        date: flexDay,
-        from: view.start,
-        to: view.end,
-        seconds: view.netSeconds,
-        autoBreak: false,
-      })
-      flexOwners.push({ row: i, part: "self" })
-    }
-    for (const piece of gapAfterPieces[i] ?? []) {
-      flexAtoms.push({
-        date: flexDay,
-        from: piece.fromHM,
-        to: piece.toHM,
-        seconds: piece.seconds,
-        autoBreak: false,
-      })
-      flexOwners.push({ row: i, part: "gap" })
-    }
-  })
-  applyFlexBreaks(flexAtoms)
+  }
+  // Breaks fijos: sin permitido extra (el splitter ya excluye lunch+breaks).
   const selfAuto = new Array<number>(views.length).fill(0)
   const gapAuto = new Array<number>(views.length).fill(0)
-  flexAtoms.forEach((atom, index) => {
-    const owner = flexOwners[index]
-    if (!owner) return
-    const granted = atom.autoBreak ? (atom.autoBreakSeconds ?? 0) : 0
-    if (granted <= 0) return
-    if (owner.part === "self") selfAuto[owner.row] = (selfAuto[owner.row] ?? 0) + granted
-    else gapAuto[owner.row] = (gapAuto[owner.row] ?? 0) + granted
-  })
-  // El flex corre sobre los SOBREVIVIENTES (la cobertura externa ya sacó sus
-  // tramos): un átomo cubierto no consume el permitido, igual que el overview.
   const withGaps: Array<TaskView & { startMs: number; endMs: number; netSeconds: number; schemaId: string | null; initiativeName: string | null }> = views.map((view, i) => ({
     ...view,
     gapAfterSeconds: gapAfters[i] ?? 0,
     gapAfterFromHM: gapAfterFromHM[i] ?? null,
     gapAfterToHM: gapAfterToHM[i] ?? null,
     gapAfterLunchExcludedSeconds: gapAfterLunch[i] ?? 0,
+    gapAfterBreakExcludedSeconds: gapAfterBreak[i] ?? 0,
     gapAfterPauseCuts: gapAfterCuts[i] ?? [],
     autoBreakSeconds: selfAuto[i] ?? 0,
     gapAfterAutoBreakSeconds: gapAuto[i] ?? 0,

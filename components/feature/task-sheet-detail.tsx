@@ -19,6 +19,7 @@ import { toast } from "sonner"
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { TaskGoalForm } from "@/components/feature/task-goal-form"
 import { PersonAvatar } from "@/components/feature/person-avatar"
+import { useLiveTaskSyncStatus } from "@/components/feature/live-sync-status"
 import { TaskGoalList } from "@/components/feature/task-goal-list"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -33,12 +34,22 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { syncTaskSheetAction, getTaskWindowsAction } from "@/lib/actions/tasks"
+import { syncTaskSheetAction, getTaskWindowsAction, getTaskMemberPauseNetAction } from "@/lib/actions/tasks"
 import { listActiveGapJustificationsAction } from "@/lib/actions/gap-justifications"
-import { buildJustifiedGapKeys, isGapJustified } from "@/lib/domain/gap-justification-keys"
+import {
+  buildJustifiedMinutesMap,
+  gapPaintState,
+  gapSplitPct,
+  justifiedGapViewKey,
+} from "@/lib/domain/gap-justification-keys"
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
+import {
+  collectOutsidePeriodGaps,
+  groupSheetGapsByExcessBucket,
+} from "@/components/feature/baches/excess-by-period"
 import type { SheetResult, Task, TaskGapDetail, TaskSheetMember, TaskDayStat, TaskWindow } from "@/lib/domain"
 import { calcIntensity, countPendingGapDetails } from "@/lib/domain/sheet"
+import { formatBacheMinutes, justifiedBacheSecondsOf, libresBreakdownParts, pendingTaskDayLibres, type SheetPauseTotals } from "@/lib/domain/baches"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { todayISO } from "@/lib/domain/date"
 import type { DayElapsed, TaskGoalView } from "@/lib/services/task-sheets"
@@ -178,6 +189,27 @@ type TaskSheetDetailProps = {
    * null/omitido = sin filtro client-side (el server igualmente rechaza).
    */
   viewerCelula?: string | null
+  /**
+   * Pausas contadas por (miembro, fecha) con el modelo NUEVO (rework-baches
+   * 2026-09-24): exceso (> tolerancia de la tarea, < 10 min) + baches
+   * (>= 10 min) + fuera de período; micros bajo tolerancia y cubiertos afuera.
+   * Lo calcula el server en la rama scoped y en `/tasks/[id]` sin alcance
+   * (bulk de rango en la page, UN escaneo acotado); ausente = SOLO si la
+   * lectura falló (fail-open a headers legacy bache-only, nunca normal).
+   */
+  pauseTotals?: Map<string, Map<string, SheetPauseTotals>>
+  /**
+   * Exceso justificado por (miembro, fecha) en SEGUNDOS (cierre del residual
+   * de `/tasks/[id]` 2026-09-25): suma apilada de las filas activas
+   * `anchor_kind='excess'` (083) del rango, `SUM(minutes) * 60` por día. El
+   * header la capea al término exceso neto (`min(apilado, excessNetSeconds)`,
+   * ver `pendingTaskDayLibres`) — sin buckets a mano es exacto mientras el
+   * apilado respete el clamp O2 de escritura y nunca deja pendientes
+   * negativos. La provee el server con UNA lectura acotada al rango
+   * (`getActiveExcessForRange` filtrada a la tarea); ausente = sin descuento
+   * de exceso (el número no cambia).
+   */
+  justifiedExcessByMemberDate?: ReadonlyMap<string, ReadonlyMap<string, number>>
 }
 
 function formatDate(dateISO: string): string {
@@ -267,7 +299,7 @@ const JUSTIFIED_BAR_COLOR = "bg-blue-500/70 dark:bg-blue-400/70"
  * que no es tiempo muerto y no debe leerse como descanso (ámbar/rojo).
  */
 const COVERED_BAR_COLOR = "bg-muted-foreground/40 dark:bg-muted-foreground/40"
-const EMPTY_JUSTIFIED_KEYS: ReadonlySet<string> = new Set()
+const EMPTY_JUSTIFIED_MINUTES: ReadonlyMap<string, number> = new Map()
 
 type IntensityLevel = "alto" | "medio" | "bajo"
 
@@ -377,7 +409,8 @@ function buildTimeline(
   return segments
 }
 
-export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, intensity, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false, fecha, desde, hasta, celula, hideOwnFilters = false, subtitle, viewerCelula = null }: TaskSheetDetailProps) {
+export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, intensity, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false, fecha, desde, hasta, celula, hideOwnFilters = false, subtitle, viewerCelula = null, pauseTotals, justifiedExcessByMemberDate }: TaskSheetDetailProps) {
+  const liveLastSyncedAt = useLiveTaskSyncStatus(task.id, task.lastSyncedAt)
   const embedded = hideOwnFilters === true
   // Shipping: modo unificado — sin UI de célula ni secciones basadas en
   // resultados (tasas, desgloses, gráficos por resultado). Tiempos, baches y
@@ -586,12 +619,26 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   const [windowsByDay, setWindowsByDay] = useState<Map<string, TaskWindow[]>>(new Map())
   const [windowsLoading, setWindowsLoading] = useState(false)
   const windowsRequestedRef = useRef<Set<string>>(new Set())
-  // Pintado azul barra↔cards (spec V1): justificaciones ACTIVAS por miembro
-  // (Set de keys `fecha|desde|hasta` HH:MM normalizadas). Mismo ciclo
-  // on-demand que `windowsByDay` — UNA vez por (miembro, días) — y refresh
-  // liviano del día al cerrar el modal (sin refetch de ventanas).
-  const [justifiedByMember, setJustifiedByMember] = useState<Map<string, Set<string>>>(new Map())
+  // Pintado azul barra↔cards por ratio (spec baches-partial-justify
+  // 2026-09-21): minutos justificados por ventana (`fecha|desde|hasta`
+  // HH:MM normalizadas → SUM). Mismo ciclo on-demand que `windowsByDay` —
+  // UNA vez por (miembro, días) — y refresh liviano del día al cerrar el
+  // modal (sin refetch de ventanas).
+  const [justifiedMinutesByMember, setJustifiedMinutesByMember] = useState<Map<string, Map<string, number>>>(new Map())
   const justifiedRequestedRef = useRef<Set<string>>(new Set())
+  // Neto on-demand SOLO como retry fail-open (sin `pauseTotals` porque el bulk
+  // de rango de la page falló): contados + exceso justificado por día del
+  // miembro expandido, UNA llamada acotada a sus días con cobertura (nunca N
+  // por gap/día). Con `pauseTotals` (scoped + unscoped `/tasks/[id]` vía bulk)
+  // no se usa — el server ya mandó lo contado y el exceso viaja por prop
+  // (`justifiedExcessByMemberDate`, UNA lectura de rango en la page).
+  const [onDemandNetByMember, setOnDemandNetByMember] = useState<
+    Map<string, { totals: Map<string, SheetPauseTotals>; excess: Map<string, number> }>
+  >(new Map())
+  const onDemandNetRequestedRef = useRef<Set<string>>(new Set())
+  // Exceso refrescado al cerrar el diálogo (crear/anular): pisa la prop de la
+  // page (estática) y el on-demand inicial para ese (miembro, día).
+  const [excessOverrideByMember, setExcessOverrideByMember] = useState<Map<string, Map<string, number>>>(new Map())
 
   // Días con cobertura del miembro expandido en el rango activo (memberDays
   // ya está scoped al rango) — es el set de fechas que pide el fetch.
@@ -639,39 +686,116 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
       listActiveGapJustificationsAction(task.id, justifiedMemberId, desde, hasta).then((result) => {
         if (cancelled) return
         if (result.ok) {
-          const keys = buildJustifiedGapKeys(result.data)
-          setJustifiedByMember((prev) => new Map(prev).set(justifiedMemberId, keys))
+          const minutes = buildJustifiedMinutesMap(result.data)
+          setJustifiedMinutesByMember((prev) => new Map(prev).set(justifiedMemberId, minutes))
         } else {
           justifiedRequestedRef.current.delete(expandedWindowsKey)
+        }
+      })
+    }
+    // Neto on-demand SOLO fail-open (sin `pauseTotals` porque el bulk falló):
+    // contados + exceso justificado del miembro expandido en SUS días — UNA
+    // llamada acotada, mismo ciclo que ventanas/justificadas. Display-only: si
+    // falla, el header queda en legacy y se reintenta al re-expandir.
+    if (!pauseTotals && !onDemandNetRequestedRef.current.has(expandedWindowsKey)) {
+      onDemandNetRequestedRef.current.add(expandedWindowsKey)
+      const netMemberId = expandedMemberId
+      const netDays = [...expandedGapDays]
+      getTaskMemberPauseNetAction(task.id, netMemberId, netDays).then((result) => {
+        if (cancelled) return
+        if (result.ok) {
+          setOnDemandNetByMember((prev) => {
+            const next = new Map(prev)
+            next.set(netMemberId, {
+              totals: new Map(result.data.pauseTotals.map((entry) => [entry.date, entry.totals])),
+              excess: new Map(result.data.justifiedExcess.map((entry) => [entry.date, entry.seconds])),
+            })
+            return next
+          })
+        } else {
+          onDemandNetRequestedRef.current.delete(expandedWindowsKey)
         }
       })
     }
     return () => {
       cancelled = true
     }
-  }, [expandedMemberId, expandedWindowsKey, expandedGapDays, task.id])
+  }, [expandedMemberId, expandedWindowsKey, expandedGapDays, task.id, pauseTotals])
 
-  // Set de keys justificadas del miembro expandido (memoizado) + refresh
+  // Minutos justificados del miembro expandido (memoizado) + refresh
   // liviano de UN día al cerrar el modal (crear/anular), sin refetch de
   // ventanas.
-  const justifiedKeys = useMemo(
-    () => (expandedMemberId ? (justifiedByMember.get(expandedMemberId) ?? EMPTY_JUSTIFIED_KEYS) : EMPTY_JUSTIFIED_KEYS),
-    [justifiedByMember, expandedMemberId],
+  const justifiedMinutes = useMemo(
+    () =>
+      expandedMemberId
+        ? (justifiedMinutesByMember.get(expandedMemberId) ?? EMPTY_JUSTIFIED_MINUTES)
+        : EMPTY_JUSTIFIED_MINUTES,
+    [justifiedMinutesByMember, expandedMemberId],
   )
 
   async function refreshJustifiedDay(memberId: string, date: string) {
     const result = await listActiveGapJustificationsAction(task.id, memberId, date, date)
     if (!result.ok) return
-    setJustifiedByMember((prev) => {
+    const fresh = buildJustifiedMinutesMap(result.data)
+    setJustifiedMinutesByMember((prev) => {
       const next = new Map(prev)
-      const keys = new Set(next.get(memberId) ?? [])
-      for (const key of keys) {
-        if (key.startsWith(`${date}|`)) keys.delete(key)
+      const perMember = new Map(next.get(memberId) ?? [])
+      for (const key of perMember.keys()) {
+        if (key.startsWith(`${date}|`)) perMember.delete(key)
       }
-      for (const key of buildJustifiedGapKeys(result.data)) keys.add(key)
-      next.set(memberId, keys)
+      for (const [key, value] of fresh) perMember.set(key, (perMember.get(key) ?? 0) + value)
+      next.set(memberId, perMember)
       return next
     })
+    // Exceso del día (crear/anular desde el diálogo): UNA lectura acotada al
+    // día que pisa la prop/on-demand para ese (miembro, día) — el header queda
+    // neto sin recargar la page ni refetchear ventanas.
+    const net = await getTaskMemberPauseNetAction(task.id, memberId, [date])
+    if (!net.ok) return
+    const freshExcess = net.data.justifiedExcess.find((entry) => entry.date === date)?.seconds ?? 0
+    setExcessOverrideByMember((prev) => {
+      const next = new Map(prev)
+      const perMember = new Map(next.get(memberId) ?? [])
+      perMember.set(date, Math.max(0, freshExcess))
+      next.set(memberId, perMember)
+      return next
+    })
+    if (!pauseTotals) {
+      const freshTotals = net.data.pauseTotals.find((entry) => entry.date === date)?.totals
+      setOnDemandNetByMember((prev) => {
+        const next = new Map(prev)
+        const current = next.get(memberId) ?? { totals: new Map(), excess: new Map() }
+        const totals = new Map(current.totals)
+        const excess = new Map(current.excess)
+        if (freshTotals && freshTotals.count > 0) totals.set(date, freshTotals)
+        else totals.delete(date)
+        excess.set(date, Math.max(0, freshExcess))
+        next.set(memberId, { totals, excess })
+        return next
+      })
+    }
+  }
+
+  /**
+   * Contados del (miembro, día) para el header neto: prop `pauseTotals` (scoped
+   * + unscoped `/tasks/[id]` vía bulk) u on-demand SOLO fail-open (bulk falló).
+   * Ausente = legacy (solo ante fallo).
+   */
+  function countedFor(memberId: string, date: string): SheetPauseTotals | undefined {
+    return pauseTotals?.get(memberId)?.get(date) ?? onDemandNetByMember.get(memberId)?.totals.get(date)
+  }
+
+  /**
+   * Exceso justificado del (miembro, día) en segundos: override refrescado al
+   * cerrar el diálogo > on-demand (unscoped) > prop de la page (UNA lectura de
+   * rango). El header lo capea al exceso neto (ver `pendingTaskDayLibres`).
+   */
+  function justifiedExcessFor(memberId: string, date: string): number {
+    const override = excessOverrideByMember.get(memberId)?.get(date)
+    if (override !== undefined) return Math.max(0, override)
+    const onDemand = onDemandNetByMember.get(memberId)?.excess.get(date)
+    if (onDemand !== undefined) return Math.max(0, onDemand)
+    return Math.max(0, justifiedExcessByMemberDate?.get(memberId)?.get(date) ?? 0)
   }
 
   type MemberStatSummary = {
@@ -689,9 +813,17 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   }
 
   // Aggregated stats for the expanded member across the whole period.
+  // Gap count/seconds follow the NEW pause model when the server sent
+  // `pauseTotals` (scoped + unscoped `/tasks/[id]` vía bulk) or the on-demand
+  // net arrived (SOLO fail-open cuando el bulk falló, al expandir): excess +
+  // bache, micros below tolerance excluded. Without either (bulk falló y aún
+  // sin on-demand), the legacy bache-only stat/detail fallback applies.
   const expandedMemberStats = useMemo<MemberStatSummary | null>(() => {
     if (!expandedMemberId) return null
     const days = memberDays.get(expandedMemberId) ?? []
+    const propByDate = pauseTotals?.get(expandedMemberId)
+    const onDemandByDate = onDemandNetByMember.get(expandedMemberId)?.totals
+    const useCounted = propByDate !== undefined || onDemandByDate !== undefined
     const counts = emptyCounts()
     let avgSum = 0
     let timeCount = 0
@@ -712,13 +844,23 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
         if (dayElapsed.maxElapsedSeconds > slowest) slowest = dayElapsed.maxElapsedSeconds
       }
       const dayGap = gaps.get(expandedMemberId)?.get(day.date)
-      // Conteo neto como el overview (cubiertos y 100 %-flex afuera): cuando
-      // hay detalle servido manda el detalle (con marcas); sin detalle, el
-      // stat. El total en segundos sigue siendo el del stat (neto de flex).
-      const dayDetails = gapDetails.get(expandedMemberId)?.get(day.date) ?? []
-      if (dayGap && dayGap.gapCount && dayGap.gapCount > 0) {
-        totalGap += dayGap.totalGapSeconds ?? 0
-        gapCount += dayDetails.length > 0 ? countPendingGapDetails(dayDetails) : dayGap.gapCount
+      if (useCounted) {
+        const counted = propByDate?.get(day.date) ?? onDemandByDate?.get(day.date)
+        if (counted) {
+          totalGap += counted.seconds
+          gapCount += counted.count
+        }
+      } else {
+        // Conteo neto como el overview (cubiertos y 100 %-flex afuera): cuando
+        // hay detalle servido manda el detalle (con marcas); sin detalle, el
+        // stat. El total en segundos sigue siendo el del stat (neto de flex).
+        const dayDetails = gapDetails.get(expandedMemberId)?.get(day.date) ?? []
+        if (dayGap && dayGap.gapCount && dayGap.gapCount > 0) {
+          totalGap += dayGap.totalGapSeconds ?? 0
+          gapCount += dayDetails.length > 0 ? countPendingGapDetails(dayDetails) : dayGap.gapCount
+        }
+      }
+      if (dayGap) {
         if ((dayGap.maxGapSeconds ?? 0) > maxGap) maxGap = dayGap.maxGapSeconds ?? 0
         if (dayGap.coverageStart && (!covStart || dayGap.coverageStart < covStart)) covStart = dayGap.coverageStart
         if (dayGap.coverageEnd && (!covEnd || dayGap.coverageEnd > covEnd)) covEnd = dayGap.coverageEnd
@@ -737,7 +879,50 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
       coverageStart: covStart,
       coverageEnd: covEnd,
     }
-  }, [expandedMemberId, memberDays, elapsed, gaps, gapDetails])
+  }, [expandedMemberId, memberDays, elapsed, gaps, gapDetails, pauseTotals, onDemandNetByMember])
+
+  // -- Cierre del diálogo de planilla (fix R5) --------------------------------
+  // El modal de justificación de planilla recibía SOLO los buckets del server:
+  // el término "fuera de período" que el header cuenta (y sus cortitos) no
+  // llegaba a ningún lado. Con los gaps YA cargados del miembro/día
+  // (`gapDetails`, 0 queries) se arma el mismo audit que el diálogo de miembro
+  // y se calcula el cierre con la MISMA fórmula del header
+  // (`pendingTaskDayLibres`), así el total del modal == header por construcción.
+  const sheetDialog = (() => {
+    if (!justifyTarget) return null
+    const { memberId, date } = justifyTarget
+    const dayGaps = gapDetails.get(memberId)?.get(date) ?? []
+    const audit = groupSheetGapsByExcessBucket(dayGaps, date, task.maxGapToleranceSeconds)
+    const outside = collectOutsidePeriodGaps(audit)
+    const counted = countedFor(memberId, date)
+    const memberJustified = memberId === expandedMemberId ? justifiedMinutes : EMPTY_JUSTIFIED_MINUTES
+    const justifiedBacheSeconds = counted
+      ? justifiedBacheSecondsOf(
+          dayGaps.map((gap) => ({
+            seconds: gap.seconds,
+            covered: (gap.coveredBy?.length ?? 0) > 0,
+            justifiedMinutes: memberJustified.get(justifiedGapViewKey(date, gap.from, gap.to)) ?? 0,
+          })),
+          task.maxGapToleranceSeconds,
+        )
+      : 0
+    const pending = counted
+      ? pendingTaskDayLibres(counted, justifiedBacheSeconds, justifiedExcessFor(memberId, date))
+      : null
+    return {
+      audit,
+      outside,
+      reconcile: pending
+        ? {
+            pendingBacheSeconds: pending.pendingBacheSeconds,
+            pendingExcessSeconds: pending.pendingExcessSeconds,
+            justifiedBacheSeconds: pending.justifiedBacheSeconds,
+            justifiedExcessSeconds: pending.justifiedExcessSeconds,
+            offPeriodSeconds: Math.max(0, counted?.offPeriodSeconds ?? 0),
+          }
+        : undefined,
+    }
+  })()
 
   // -- Goal form (shared component; task is fixed to this task) ---------------
   return (
@@ -805,8 +990,8 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                 {task.description ? <span className="block">{task.description}</span> : null}
                 <span className="mt-1 inline-flex items-center gap-1.5">
                   <RefreshCwIcon className="size-3.5" aria-hidden />
-                  {task.lastSyncedAt
-                    ? `Última sincronización ${new Date(task.lastSyncedAt).toLocaleString("es-AR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" })}`
+                  {liveLastSyncedAt
+                    ? `Última sincronización ${new Date(liveLastSyncedAt).toLocaleString("es-AR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" })}`
                     : "Sin sincronizar"}
                   {" · "}
                   <a
@@ -914,7 +1099,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
               </AppleCardDescription>
             </div>
           </AppleCardHeader>
-          <div className="grid grid-cols-3 gap-4 text-center">
+          <div className="grid grid-cols-1 gap-4 text-center sm:grid-cols-3">
             <div className="rounded-xl bg-muted/40 p-3">
               <GaugeIcon className="mx-auto size-4 text-muted-foreground" aria-hidden />
               <p className="mt-1 text-xs text-muted-foreground">Promedio</p>
@@ -986,23 +1171,50 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                   })
                 : []
 
-              // Member total gap for the header indicator
+              // Member total gap for the header indicator: NETO de entrada desde
+              // la carga (`pendingTaskDayLibres` por día: baches pendientes +
+              // exceso pendiente + fuera de período). Con `pauseTotals` (scoped
+              // + unscoped `/tasks/[id]` vía bulk de rango en la page) el número
+              // es neto; sin `pauseTotals` (SOLO si la lectura falló, fail-open)
+              // el stat bache-only legacy.
+              const memberCounted = pauseTotals?.get(member.memberId)
               let memberTotalGap = 0
               let memberCovSpan = 0
+              let memberPendingGap = 0
+              // Exceso justificado del miembro en el rango (misma fórmula que el
+              // header del día): suma apilada por día capeada al exceso neto de
+              // ese día vía `pendingTaskDayLibres` (nunca resta de más; sin
+              // `pauseTotals` no hay término exceso y no resta nada).
+              let memberJustifiedExcess = 0
+              if (memberCounted) {
+                const justifiedByDate = justifiedExcessByMemberDate?.get(member.memberId)
+                for (const [date, counted] of memberCounted) {
+                  if (date < range.startDate || date > range.endDate) continue
+                  const stacked = justifiedByDate?.get(date) ?? 0
+                  const pending = pendingTaskDayLibres(counted, 0, stacked)
+                  memberTotalGap += counted.seconds
+                  memberPendingGap += pending.pendingLibresSeconds
+                  memberJustifiedExcess += pending.justifiedTotalSeconds
+                }
+              }
               const memberGapByDate = gaps.get(member.memberId)
               if (memberGapByDate) {
                 for (const [date, stat] of memberGapByDate) {
-                  if (date >= range.startDate && date <= range.endDate && stat.gapCount && stat.gapCount > 0) {
+                  if (date < range.startDate || date > range.endDate) continue
+                  if (!memberCounted && stat.gapCount && stat.gapCount > 0) {
                     memberTotalGap += stat.totalGapSeconds ?? 0
-                    if (stat.coverageStart && stat.coverageEnd) {
-                      const cs = secondsOfDay(stat.coverageStart)
-                      const ce = secondsOfDay(stat.coverageEnd)
-                      memberCovSpan += Math.max(0, ce - cs)
-                    }
+                  }
+                  if (stat.coverageStart && stat.coverageEnd) {
+                    const cs = secondsOfDay(stat.coverageStart)
+                    const ce = secondsOfDay(stat.coverageEnd)
+                    memberCovSpan += Math.max(0, ce - cs)
                   }
                 }
               }
-              const memberGapPct = memberCovSpan > 0 ? (memberTotalGap / memberCovSpan) * 100 : 0
+              // Fail-open legacy: sin contados (SOLO si la lectura falló) el
+              // pendiente es el bruto bache-only — nunca como estado normal.
+              if (!memberCounted) memberPendingGap = memberTotalGap
+              const memberGapPct = memberCovSpan > 0 ? (memberPendingGap / memberCovSpan) * 100 : 0
               const memberGapSeverity = memberGapPct > 25 ? "descanso-largo" : memberGapPct > 10 ? "descanso" : null
 
               return (
@@ -1032,8 +1244,13 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                           ))
                         : null}
                     </div>
-                    {memberTotalGap > 0 ? (
+                    {memberPendingGap > 0 ? (
                       <span
+                        title={
+                          memberJustifiedExcess > 0
+                            ? `Pendiente neto de exceso justificado (${formatBacheMinutes(memberJustifiedExcess)} justificados)`
+                            : undefined
+                        }
                         className={cn(
                           "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium tabular-nums",
                           memberGapSeverity === "descanso-largo"
@@ -1044,7 +1261,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                         )}
                       >
                         <PauseIcon className="size-3" aria-hidden />
-                        {formatHours(memberTotalGap)}
+                        {formatHours(memberPendingGap)}
                       </span>
                     ) : null}
                     <ChevronDownIcon
@@ -1143,11 +1360,75 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                             const covStart = secondsOfDay(stat?.coverageStart ?? "")
                             const covEnd = secondsOfDay(stat?.coverageEnd ?? "")
                             const span = covEnd - covStart
-                            // Conteo neto como el overview (cubiertos y 100 %-flex
-                            // afuera, sin netear justificados — ver helper): con
-                            // detalle servido manda el detalle; sin detalle, el stat.
-                            const pauseCount =
-                              details.length > 0 ? countPendingGapDetails(details) : (stat?.gapCount ?? 0)
+                            // Conteo con el modelo NUEVO de pausas: prop `pauseTotals`
+                            // (scoped + unscoped `/tasks/[id]` vía bulk) u
+                            // on-demand SOLO fail-open (bulk falló, fetch chico
+                            // al expandir); micros bajo tolerancia y cubiertos
+                            // afuera. Sin ambos (bulk falló y aún sin on-demand),
+                            // el fallback legacy bache-only (detalle o stat).
+                            const counted = countedFor(member.memberId, day.date)
+                            const pauseCount = counted
+                              ? counted.count
+                              : details.length > 0
+                                ? countPendingGapDetails(details)
+                                : (stat?.gapCount ?? 0)
+                            const libresSeconds = counted ? counted.seconds : (stat?.totalGapSeconds ?? 0)
+                            const excessCount = counted?.excessCount ?? 0
+                            const bacheCount = counted?.bacheCount ?? pauseCount
+                            // "Libres" NETO de justificados (regla exacta
+                            // 2026-09-24, punto 5 + cierre del residual de
+                            // `/tasks/[id]` 2026-09-25): el pintado azul ya carga
+                            // los minutos justificados por ventana del miembro
+                            // expandido (`justifiedMinutes`, 0 queries nuevas)
+                            // y el header resta esos segundos del término
+                            // baches; el exceso justificado por período llega
+                            // por prop (`justifiedExcessByMemberDate`, UNA
+                            // lectura acotada al rango en el server, anclaje
+                            // propio 083) y resta del término exceso neto —
+                            // igual que el neto canónico del reporte agregado
+                            // (`summarizeBacheTotals`) y que `MemberTimeline`
+                            // (vía `stats.justifiedExcessSeconds`). Fuera de
+                            // período: no justificable, queda íntegro.
+                            const justifiedBacheSeconds = counted
+                              ? justifiedBacheSecondsOf(
+                                  details.map((gap) => ({
+                                    seconds: gap.seconds,
+                                    covered: (gap.coveredBy?.length ?? 0) > 0,
+                                    justifiedMinutes:
+                                      justifiedMinutes.get(justifiedGapViewKey(day.date, gap.from, gap.to)) ?? 0,
+                                  })),
+                                  task.maxGapToleranceSeconds,
+                                )
+                              : 0
+                            const justifiedExcessForDay = counted ? justifiedExcessFor(member.memberId, day.date) : 0
+                            const pending = counted
+                              ? pendingTaskDayLibres(counted, justifiedBacheSeconds, justifiedExcessForDay)
+                              : null
+                            const pendingLibresSeconds = pending ? pending.pendingLibresSeconds : libresSeconds
+                            const justifiedTotalSeconds = pending?.justifiedTotalSeconds ?? 0
+                            // Desglose de "libres" en SEGUNDO NIVEL (2026-09-24,
+                            // header legible, paridad con `MemberTimeline`):
+                            // primera lectura corta ("X libres · N pausas"),
+                            // mismos términos desde el mismo `SheetPauseTotals`
+                            // (baches + exceso neto + fuera de período, NUNCA
+                            // tolerancia) en el tooltip del hover — sin él, el
+                            // copy legacy intacto.
+                            const libresParts = counted ? libresBreakdownParts(counted) : []
+                            const libresTitle =
+                              libresParts.length > 0
+                                ? `Desglose: ${libresParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
+                                : "Sin pausas contadas"
+                            const pendingParts = pending && counted
+                              ? libresBreakdownParts({
+                                  bacheSeconds: pending.pendingBacheSeconds,
+                                  excessNetSeconds: pending.pendingExcessSeconds,
+                                  offPeriodSeconds: counted.offPeriodSeconds,
+                                })
+                              : []
+                            const pendingTitle =
+                              pendingParts.length > 0
+                                ? `Desglose pendiente: ${pendingParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
+                                : "Sin pausas pendientes"
                             // Intensity: precalculada en el server (viene con el
                             // payload) — no depende del fetch de ventanas.
                             const intensityPct = intensity.get(member.memberId)?.get(day.date) ?? 0
@@ -1173,8 +1454,10 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                       <TrendingUpIcon className="size-3" aria-hidden />
                                       {intensityPct}% activo
                                     </span>
-                                    <span className="text-xs tabular-nums text-muted-foreground">
-                                      {formatHours(stat?.totalGapSeconds ?? 0)} libres · {pauseCount} pausas
+                                    <span className="text-xs tabular-nums text-muted-foreground" title={justifiedTotalSeconds > 0 ? pendingTitle : libresTitle}>
+                                      {justifiedTotalSeconds > 0
+                                        ? `${formatBacheMinutes(pendingLibresSeconds)} pendientes · ${formatBacheMinutes(justifiedTotalSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${excessCount} exceso${excessCount === 1 ? "" : "s"} · ${bacheCount} bache${bacheCount === 1 ? "" : "s"})`
+                                        : `${formatBacheMinutes(libresSeconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${excessCount} exceso${excessCount === 1 ? "" : "s"} · ${bacheCount} bache${bacheCount === 1 ? "" : "s"})`}
                                     </span>
                                   </div>
                                 </div>
@@ -1229,11 +1512,23 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                         .filter((s) => s.type === "gap")
                                         .map((s, i) => {
                                           const gapKey = s.gap ? `${s.gap.from}|${s.gap.to}` : null
-                                          // Pintado azul: el gap tiene justificación activa
-                                          // (match por fecha|desde|hasta normalizados a HH:MM).
-                                          const justified = s.gap
-                                            ? isGapJustified(justifiedKeys, day.date, s.gap.from, s.gap.to)
-                                            : false
+                                          // Pintado azul por ratio (spec baches-partial-justify
+                                          // 2026-09-21): el ancho azul es justificado/neto y el
+                                          // resto conserva el color de severidad (sin tercer
+                                          // color sólido — el azul sigue siendo "justificado").
+                                          const justifiedMin = s.gap
+                                            ? (justifiedMinutes.get(justifiedGapViewKey(day.date, s.gap.from, s.gap.to)) ?? 0)
+                                            : 0
+                                          const netMin = s.gap ? Math.round(s.gap.seconds / 60) : 0
+                                          const paintState = s.gap ? gapPaintState(justifiedMin, netMin) : "none"
+                                          const justified = paintState === "full"
+                                          const justifiedPct = s.gap ? gapSplitPct(justifiedMin, netMin) : 0
+                                          const justifiedLabel =
+                                            paintState === "partial"
+                                              ? ` · ${justifiedMin}/${netMin} justificados`
+                                              : justified
+                                                ? " · Justificado"
+                                                : ""
                                           // Cambio de iniciativa: el tramo está cubierto por trabajo
                                           // en otra tarea/iniciativa → gris neutro, nunca ámbar/rojo.
                                           const coveredNames = s.coveredBy ?? []
@@ -1249,7 +1544,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                                   text: s.gap
                                                     ? covered
                                                       ? `${formatTimeHM(s.gap.from)} → ${formatTimeHM(s.gap.to)} · Cambio de iniciativa · ${coveredNames.join(", ")}`
-                                                      : `${formatTimeHM(s.gap.from)} → ${formatTimeHM(s.gap.to)} · ${formatElapsed(s.gap.seconds)}${justified ? " · Justificado" : ""}`
+                                                      : `${formatTimeHM(s.gap.from)} → ${formatTimeHM(s.gap.to)} · ${formatElapsed(s.gap.seconds)}${justifiedLabel}`
                                                     : "",
                                                   leftPct: s.left + s.width / 2,
                                                 })
@@ -1270,11 +1565,20 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                                   "absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full",
                                                   covered
                                                     ? COVERED_BAR_COLOR
-                                                    : justified
-                                                      ? JUSTIFIED_BAR_COLOR
-                                                      : GAP_SEVERITY[s.severity ?? "micro"].barColor,
+                                                    : paintState === "none"
+                                                      ? GAP_SEVERITY[s.severity ?? "micro"].barColor
+                                                      : JUSTIFIED_BAR_COLOR,
                                                 )}
                                               />
+                                              {!covered && paintState === "partial" ? (
+                                                <span
+                                                  className={cn(
+                                                    "absolute top-1/2 h-3 -translate-y-1/2 rounded-r-full",
+                                                    GAP_SEVERITY[s.severity ?? "micro"].barColor,
+                                                  )}
+                                                  style={{ left: `${justifiedPct}%`, width: `${100 - justifiedPct}%` }}
+                                                />
+                                              ) : null}
                                             </span>
                                           )
                                         })}
@@ -1297,7 +1601,14 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                     const meta = GAP_SEVERITY[severity]
                                     const gapKey = `${gap.from}|${gap.to}`
                                     const highlighted = highlightedGap === gapKey
-                                    const justified = isGapJustified(justifiedKeys, day.date, gap.from, gap.to)
+                                    // Split por ratio (spec baches-partial-justify 2026-09-21):
+                                    // full → card azul + badge; parcial → severidad + chip
+                                    // "20/50" azul (sin tercer color sólido).
+                                    const cardJustifiedMin =
+                                      justifiedMinutes.get(justifiedGapViewKey(day.date, gap.from, gap.to)) ?? 0
+                                    const cardNetMin = Math.round(gap.seconds / 60)
+                                    const cardPaintState = gapPaintState(cardJustifiedMin, cardNetMin)
+                                    const justified = cardPaintState === "full"
                                     // Cambio de iniciativa (2026-09-16): el tramo tiene trabajo
                                     // en otra tarea/iniciativa → gris neutro y sin severidad.
                                     const coveredNames = gap.coveredBy ?? []
@@ -1342,17 +1653,13 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                                             <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", meta.bg, meta.text)}>
                                               {meta.label}
                                             </span>
-                                            {!covered && gap.autoBreak ? (
-                                              <span
-                                                title={`Break automático: ${formatElapsed(gap.autoBreakSeconds ?? 0)} no cuentan (primeros 15 min de inactividad de la franja, una vez por franja/persona/día/tarea)`}
-                                                className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
-                                              >
-                                                Break automático · {formatElapsed(gap.autoBreakSeconds ?? 0)}
-                                              </span>
-                                            ) : null}
                                             {justified ? (
                                               <span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
                                                 Justificado
+                                              </span>
+                                            ) : cardPaintState === "partial" ? (
+                                              <span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium tabular-nums text-blue-600 dark:text-blue-400">
+                                                {cardJustifiedMin}/{cardNetMin} justificados
                                               </span>
                                             ) : null}
                                           </>
@@ -1658,6 +1965,9 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
       memberId={justifyTarget?.memberId ?? ""}
       desde={justifyTarget?.date ?? ""}
       hasta={justifyTarget?.date ?? ""}
+      auditByBucket={sheetDialog?.audit}
+      outsidePeriod={sheetDialog?.outside}
+      reconcile={sheetDialog?.reconcile}
     />
     </>
   )

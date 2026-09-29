@@ -9,20 +9,30 @@
  *   trae sus entregas en un paso (solo supervisor).
  * - deleteInitiativeAction: borra catálogo + deliveries (limpieza de test,
  *   solo supervisor).
+ * - updateSupabaseInitiativeAction: edita el máximo tolerable de una
+ *   iniciativa de plataforma (085, solo supervisor).
+ * - archiveSupabaseInitiativeAction/unarchiveSupabaseInitiativeAction:
+ *   archiva/desarchiva una iniciativa de plataforma con flag reversible
+ *   (085, sin DELETE — espejo de las planillas; solo supervisor).
  * - linkRpcUserAction/unlinkRpcUserAction: vínculo manual rpc_username →
  *   persona desde la card "Sin vincular" (solo supervisor; no pisa
  *   people.google_email, solo rpc_person_links) + revalida la ruta.
  * - getMemberDayDeliveriesAction: drill-down on-demand de las tareas del día
  *   de un miembro (scope: iniciativa concreta + roster global auditable,
  *   sino "No autorizado").
+ *
+ * Los syncs manuales (refresh/register) usan `forceFull: true`: preservan el
+ * comportamiento pre-ventana (conteos sobre todo el historial). La
+ * optimización por ventana vive en el worker (ventana + full diario).
  */
 import { revalidatePath } from "next/cache"
 
 import { requireAuth } from "@/lib/auth-guard"
-import { deleteInitiative } from "@/lib/db/repos/initiatives-switch"
+import { deleteInitiative, getInitiative, updateInitiativeConfig } from "@/lib/db/repos/initiatives-switch"
 import { getPersonById } from "@/lib/db/repos/people-switch"
 import { deleteRpcPersonLink, normalizeRpcUsername, upsertRpcPersonLink } from "@/lib/db/repos/rpc-links-switch"
 import { getUserById } from "@/lib/db/repos/users-switch"
+import { assertMaxGapToleranceSeconds } from "@/lib/services/tasks"
 import { isISODate } from "@/lib/domain/date"
 import { getMemberDayDeliveries, getMemberDayExternalWork, getMemberDayTimeline } from "@/lib/services/seguimiento"
 import {
@@ -61,7 +71,7 @@ export async function refreshSeguimientoAction(schemaId: string): Promise<Refres
     return { ok: false, error: "El ID de iniciativa no es un uuid válido" }
   }
   try {
-    const result = await syncInitiativeDeliveries(normalized)
+    const result = await syncInitiativeDeliveries(normalized, { forceFull: true })
     revalidatePath("/seguimiento")
     return { ok: true, synced: result.fetched, upserted: result.upserted, errors: [] }
   } catch (error) {
@@ -103,7 +113,7 @@ export async function registerInitiativeAction(schemaId: string): Promise<Initia
     throw error
   }
   try {
-    const result = await syncInitiativeDeliveries(normalized)
+    const result = await syncInitiativeDeliveries(normalized, { forceFull: true })
     revalidatePath("/seguimiento")
     return { ok: true, data: { name: result.name, fetched: result.fetched, upserted: result.upserted } }
   } catch (error) {
@@ -119,7 +129,8 @@ export type DeleteInitiativeResult = { ok: true } | { ok: false; error: string }
 /**
  * Borra una iniciativa registrada y TODAS sus entregas (deliveries primero
  * por la FK, después el catálogo — ver deleteInitiative). Es para limpieza
- * de test: en uso real las iniciativas no se borran.
+ * de test: en uso real las iniciativas se ARCHIVAN (flag reversible, 085),
+ * no se borran.
  */
 export async function deleteInitiativeAction(schemaId: string): Promise<DeleteInitiativeResult> {
   const normalized = schemaId.trim()
@@ -142,6 +153,116 @@ export async function deleteInitiativeAction(schemaId: string): Promise<DeleteIn
     return {
       ok: false,
       error: error instanceof Error ? error.message : "No se pudo eliminar la iniciativa",
+    }
+  }
+}
+
+export type UpdateSupabaseInitiativeResult =
+  | { ok: true; data: { maxGapToleranceSeconds: number } }
+  | { ok: false; error: string }
+
+/**
+ * Edita el máximo tolerable de UNA iniciativa de plataforma (085, solo
+ * supervisor): la misma validación obligatoria que las planillas
+ * (`assertMaxGapToleranceSeconds`, sin default silencioso). El cambio aplica
+ * hacia adelante — el overview/diálogo/justify/clamp leen la tolerancia del
+ * catálogo y los buckets persistidos (082) se reescriben en el próximo sync.
+ */
+export async function updateSupabaseInitiativeAction(
+  schemaId: string,
+  maxGapToleranceSeconds: number,
+): Promise<UpdateSupabaseInitiativeResult> {
+  const normalized = schemaId.trim()
+  if (!isValidSchemaId(normalized)) {
+    return { ok: false, error: "El ID de iniciativa no es un uuid válido" }
+  }
+  try {
+    await requireSupervisor()
+  } catch (error) {
+    if (error instanceof Error && error.message === "No autorizado") {
+      return { ok: false, error: "No autorizado" }
+    }
+    throw error
+  }
+  try {
+    assertMaxGapToleranceSeconds(maxGapToleranceSeconds)
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "Máximo tolerable inválido." }
+  }
+  try {
+    const updated = await updateInitiativeConfig(normalized, { maxGapToleranceSeconds })
+    if (!updated) return { ok: false, error: "La iniciativa no existe." }
+    revalidatePath("/seguimiento")
+    return { ok: true, data: { maxGapToleranceSeconds: updated.max_gap_tolerance_seconds } }
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "No se pudo actualizar la iniciativa",
+    }
+  }
+}
+
+export type ArchiveSupabaseInitiativeResult = { ok: true } | { ok: false; error: string }
+
+/**
+ * Archiva UNA iniciativa de plataforma (085, solo supervisor): flag
+ * `archived_at` reversible — el sync la saltea pero el historial
+ * (`initiative_deliveries` + agregados 077/084 + buckets 082) se conserva
+ * intacto. Espejo de `archiveTaskAction` (planillas).
+ */
+export async function archiveSupabaseInitiativeAction(schemaId: string): Promise<ArchiveSupabaseInitiativeResult> {
+  const normalized = schemaId.trim()
+  if (!isValidSchemaId(normalized)) {
+    return { ok: false, error: "El ID de iniciativa no es un uuid válido" }
+  }
+  try {
+    await requireSupervisor()
+  } catch (error) {
+    if (error instanceof Error && error.message === "No autorizado") {
+      return { ok: false, error: "No autorizado" }
+    }
+    throw error
+  }
+  try {
+    const existing = await getInitiative(normalized)
+    if (!existing) return { ok: false, error: "La iniciativa no existe." }
+    if (existing.archived_at) return { ok: true }
+    await updateInitiativeConfig(normalized, { archivedAt: new Date().toISOString() })
+    revalidatePath("/seguimiento")
+    return { ok: true }
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "No se pudo archivar la iniciativa",
+    }
+  }
+}
+
+/** Desarchiva UNA iniciativa de plataforma (085, solo supervisor): vuelve al sync normal. */
+export async function unarchiveSupabaseInitiativeAction(schemaId: string): Promise<ArchiveSupabaseInitiativeResult> {
+  const normalized = schemaId.trim()
+  if (!isValidSchemaId(normalized)) {
+    return { ok: false, error: "El ID de iniciativa no es un uuid válido" }
+  }
+  try {
+    await requireSupervisor()
+  } catch (error) {
+    if (error instanceof Error && error.message === "No autorizado") {
+      return { ok: false, error: "No autorizado" }
+    }
+    throw error
+  }
+  try {
+    const existing = await getInitiative(normalized)
+    if (!existing) return { ok: false, error: "La iniciativa no existe." }
+    if (!existing.archived_at) return { ok: true }
+    await updateInitiativeConfig(normalized, { archivedAt: null })
+    revalidatePath("/seguimiento")
+    return { ok: true }
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "No se pudo desarchivar la iniciativa",
     }
   }
 }

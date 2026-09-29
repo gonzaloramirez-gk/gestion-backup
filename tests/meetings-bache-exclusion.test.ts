@@ -2,12 +2,12 @@
  * Exclusión total de baches con reunión (tick 20min 2026-09-16).
  *
  * - Sheets (`effectiveGapSeconds`): reunión total/parcial resta del neto;
- *   reunión 100 % dentro del almuerzo NO descuenta dos veces (lunch primero).
- * - Plataforma (`buildNetGaps` con `busy`): espejo de sheets — lunch primero
- *   en el splitter, meeting después por pieza post-lunch, clamp ≥0; pieza
+ *   reunión 100 % dentro de pausas NO descuenta dos veces (pausas primero).
+ * - Plataforma (`buildNetGaps` con `busy`): espejo de sheets — pausas primero
+ *   en el splitter, meeting después por pieza post-split, clamp ≥0; pieza
  *   100 % cubierta sale de raw/counted/gapSeconds.
- * - Orden lunch → meeting → flex: el flex corre sobre sobrevivientes (gap
- *   100 % reunión nunca consume permitido).
+ * - Orden pausas (lunch+breaks) → meeting: la reunión se resta sobre piezas
+ *   post-split (sin doble-resta).
  * - Guard del tick 20min (`isMeetingRefreshDue`, puro).
  *
  * Patrón node:test + tsx, 100 % puro (sin BD).
@@ -15,7 +15,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
-import { applyFlexBreaks } from "@/lib/domain/baches"
 import { buildNetGaps } from "@/lib/domain/seguimiento"
 import { isMeetingRefreshDue } from "@/lib/services/google-meetings"
 import { effectiveGapSeconds } from "@/lib/services/task-sheets"
@@ -88,27 +87,19 @@ describe("lunch∩meeting sin doble-resta (lunch primero)", () => {
   })
 })
 
-describe("flex+meeting (lunch → meeting → flex)", () => {
-  it("gap 11:00–12:00 con reunión 11:00–11:30 → neto 30 min y flex otorga 15 (no sobre lo cubierto)", () => {
+describe("breaks fijos + meeting (pausas → meeting)", () => {
+  it("gap 10:50-11:30 con break 11:00-11:15 da 25 min netos (canonico fijo)", () => {
+    assert.equal(effectiveGapSeconds(stamp(10, 50), stamp(11, 30), []), 25 * 60)
+  })
+
+  it("gap 11:00-12:00 con reunion 11:00-11:30 da 30 min netos (sin doble-resta)", () => {
     const intervals = [taskEndingAt(11, 0), { startMs: artMs(12, 0), endMs: artMs(12, 0) + 60 * 1000 }]
     const busy = [{ fromMs: artMs(11, 0), toMs: artMs(11, 30) }]
     const net = buildNetGaps(intervals, { thresholdSeconds: 600, busy })
     assert.equal(net.totalSeconds, 30 * 60)
-    // El flex corre sobre el sobreviviente (30 min en ventana 11–13): otorga 15.
-    const items = net.counted.map((g) => ({
-      date: DAY,
-      from: "11:00",
-      to: "12:00",
-      seconds: g.seconds,
-      autoBreak: false as boolean,
-      autoBreakSeconds: undefined as number | undefined,
-    }))
-    applyFlexBreaks(items)
-    assert.equal(items[0]?.autoBreak, true)
-    assert.equal(items[0]?.autoBreakSeconds, 15 * 60)
   })
 
-  it("gap 100 % en reunión no llega al flex (sale del conteo antes)", () => {
+  it("gap 100 % en reunion sale del conteo", () => {
     const intervals = [taskEndingAt(11, 0), { startMs: artMs(11, 30), endMs: artMs(11, 30) + 60 * 1000 }]
     const busy = [{ fromMs: artMs(11, 0), toMs: artMs(11, 30) }]
     const net = buildNetGaps(intervals, { thresholdSeconds: 600, busy })

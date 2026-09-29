@@ -138,7 +138,6 @@ describe("justified sheets bache — active discounts the net, record stays list
         justified: true,
         justificationMotive: "Unscheduled 1:1",
         justifiedSeconds: 25 * 60,
-        autoBreak: false,
       },
     ])
   })
@@ -280,7 +279,6 @@ describe("justified Supabase bache — person-anchored match discounts the net",
         justificationMotive: "Platform rework",
         kind: "gap",
         justifiedSeconds: 15 * 60,
-        autoBreak: false,
       },
       {
         date: TUESDAY,
@@ -290,7 +288,6 @@ describe("justified Supabase bache — person-anchored match discounts the net",
         justified: false,
         justificationMotive: null,
         kind: "self",
-        autoBreak: false,
       },
     ])
   })
@@ -314,6 +311,12 @@ describe("PM dashboard — totals, ranking and KPI read the net", () => {
       sql: "INSERT INTO tasks (id, created_by, title, description, priority, status, due_date, completed_at, sheet_url, last_synced_at, last_sync_error, gap_threshold_seconds, created_at) VALUES (?, ?, ?, NULL, 'medium', 'queued', NULL, NULL, NULL, NULL, NULL, 120, ?)",
       args: ["task-a", "user-sup", "Tarea A", new Date().toISOString()],
     })
+    // Filas reales del hueco 09:50→10:30 (40 min): la capa canónica recalcula
+    // desde `task_sheet_rows`; el stat queda solo para los done counts.
+    await seedRows("task-a", [
+      { memberId: "member-juan", date: "2026-09-08", start: "09:45:00", end: "09:50:00", sortOrder: 1 },
+      { memberId: "member-juan", date: "2026-09-08", start: "10:30:00", end: "10:35:00", sortOrder: 2 },
+    ])
     await seedDailyStat("task-a", "member-juan", "2026-09-08", 2400)
   }
 
@@ -323,7 +326,7 @@ describe("PM dashboard — totals, ranking and KPI read the net", () => {
       taskId: "task-a",
       memberId: "member-juan",
       gapDate: "2026-09-08",
-      windowFrom: "10:14",
+      windowFrom: "09:50",
       windowTo: "10:30",
       minutes: 16,
       motive: "Unscheduled 1:1",
@@ -354,11 +357,16 @@ describe("PM dashboard — totals, ranking and KPI read the net", () => {
       args: ["member-ana", "user-sup", null, "Ana Perez"],
     })
     await seedDailyStat("task-a", "member-ana", "2026-09-08", 1800)
+    // Filas reales del hueco 11:20→11:50 (30 min) de Ana.
+    await seedRows("task-a", [
+      { memberId: "member-ana", date: "2026-09-08", start: "11:15:00", end: "11:20:00", sortOrder: 1 },
+      { memberId: "member-ana", date: "2026-09-08", start: "11:50:00", end: "11:55:00", sortOrder: 2 },
+    ])
     await createJustification({
       taskId: "task-a",
       memberId: "member-juan",
       gapDate: "2026-09-08",
-      windowFrom: "10:14",
+      windowFrom: "09:50",
       windowTo: "10:30",
       minutes: 16,
       motive: "Unscheduled 1:1",
@@ -391,7 +399,7 @@ describe("PM dashboard — totals, ranking and KPI read the net", () => {
       taskId: "task-a",
       memberId: "member-juan",
       gapDate: "2026-09-08",
-      windowFrom: "10:14",
+      windowFrom: "09:50",
       windowTo: "10:30",
       minutes: 16,
       motive: "Stale reason",

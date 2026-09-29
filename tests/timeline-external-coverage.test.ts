@@ -16,7 +16,9 @@
  * Patrón: puro (dominio + helpers de render, sin React) + servicio con BD temp.
  */
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { beforeEach, describe, it } from "node:test"
+import { join } from "node:path"
 import type { Client } from "@libsql/client"
 
 import { buildDayTimeline, type ExternalWorkInterval } from "@/lib/domain/seguimiento"
@@ -111,7 +113,7 @@ describe("buildDayTimeline — cobertura externa (puro)", () => {
     )
   })
 
-  it("día en A sin trabajo en B: sigue rojo/descanso como siempre", () => {
+  it("día en A sin trabajo en B: sigue naranja/bache como siempre (nunca rojo por severidad)", () => {
     const timeline = buildDayTimeline(rowsA, { externalWork: [work(15, 0, 15, 30, "Iniciativa B")] })
     const gap = timeline.gaps[0]
     assert.equal(gap.coveredByInitiative, undefined)
@@ -119,8 +121,9 @@ describe("buildDayTimeline — cobertura externa (puro)", () => {
     assert.equal(timeline.totals.gapSeconds, 45 * 60)
     assert.equal(timeline.totals.coveredGapSeconds, undefined)
     const paint = timelineGapPaint(gap)
-    assert.ok(paint.bar.includes("red"), "sin cobertura externa sigue rojo")
-    assert.equal(paint.label, "Descanso largo")
+    assert.ok(paint.bar.includes("orange"), `esperaba naranja, vino ${paint.bar}`)
+    assert.ok(!paint.bar.includes("red"), "sin resto del rojo por severidad")
+    assert.equal(paint.label, "Bache")
   })
 
   it("cubierto por DOS iniciativas: los dos nombres, sin duplicados", () => {
@@ -327,5 +330,54 @@ describe("servicio con BD — cobertura externa real (otra iniciativa del día)"
     const timeline = await getMemberDayTimeline("user-sup", DAY, "sch-a", memberId)
     assert.equal(timeline.gaps[0].coveredByInitiative, undefined)
     assert.equal(timeline.totals.gapSeconds, 45 * 60)
+  })
+})
+
+describe("repaint 2026-09-24 — micro verde, exceso amarillo, bache naranja (pedido usuario)", () => {
+  const TIMELINE = "components/feature/seguimiento/member-timeline.tsx"
+
+  function readTimelineSource(): string {
+    return readFileSync(join(process.cwd(), TIMELINE), "utf8")
+  }
+
+  it("micro (≤ tolerancia, no aporta) pinta verde como trabajo", () => {
+    const paint = timelineGapPaint({ severity: "micro", seconds: 60, toleranceSeconds: 120 })
+    assert.ok(paint.bar.includes("green"), `esperaba verde, vino ${paint.bar}`)
+    assert.ok(!paint.bar.includes("gray") && !paint.bar.includes("muted"), "sin gris de micro")
+    // Vía legacy (solo severidad, sin segundos): también verde.
+    const legacy = timelineGapPaint({ severity: "micro" })
+    assert.ok(legacy.bar.includes("green"), `severidad micro también verde, vino ${legacy.bar}`)
+  })
+
+  it("exceso (> tolerancia, < 10 min) pinta amarillo", () => {
+    const paint = timelineGapPaint({ severity: "micro", seconds: 300, toleranceSeconds: 120 })
+    assert.ok(paint.bar.includes("amber"), `esperaba amarillo, vino ${paint.bar}`)
+    assert.equal(paint.label, "Exceso")
+  })
+
+  it("bache (≥ 10 min) pinta naranja, corto o largo — sin rojo por severidad", () => {
+    for (const seconds of [600, 900, 2700]) {
+      const paint = timelineGapPaint({ severity: "descanso-largo", seconds, toleranceSeconds: 120 })
+      assert.ok(paint.bar.includes("orange"), `${seconds}s: esperaba naranja, vino ${paint.bar}`)
+      assert.ok(!paint.bar.includes("red"), `${seconds}s: sin resto del rojo por severidad`)
+      assert.equal(paint.label, "Bache")
+    }
+  })
+
+  it("justificado sigue azul y cubierto sigue gris (precedencia intacta)", () => {
+    const justified = timelineGapPaint({ severity: "descanso-largo", seconds: 2700, toleranceSeconds: 120, justified: true })
+    assert.ok(justified.bar.includes("blue"))
+    const covered = timelineGapPaint({ severity: "descanso-largo", seconds: 2700, toleranceSeconds: 120, coveredBySwitch: true })
+    assert.ok(covered.bar.includes("gray"))
+  })
+
+  it("la leyenda dice la verdad nueva: sin micro, Exceso amarillo y Bache naranja", () => {
+    const source = readTimelineSource()
+    assert.match(source, /Exceso/, "leyenda con Exceso")
+    assert.match(source, /Bache/, "leyenda con Bache")
+    assert.ok(!source.includes("Micro (no cuenta)"), "el micro desaparece de la leyenda")
+    assert.ok(!source.includes("Descanso largo"), "sin 'Descanso largo' en el timeline")
+    assert.doesNotMatch(source, /bg-red-500\/70/, "sin rojo por severidad en el timeline")
+    assert.doesNotMatch(source, /bg-muted-foreground\/40/, "sin gris de micro en el timeline")
   })
 })

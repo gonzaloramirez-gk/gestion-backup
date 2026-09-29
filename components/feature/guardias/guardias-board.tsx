@@ -80,8 +80,9 @@
  *    `applyGuardiasBoardOpAction` (CAS), el servidor publica `board-state`
  *    (revisión + payload resultantes) y TODOS los clientes lo adoptan al
  *    instante con el guard monótono de `adoptAuthoritative`. El polling
- *    (20s live / 60s degradado) queda como fallback: sin envs de Soketi la
- *    sincronización degrada a polling sin romper nada.
+ *    queda SOLO como fallback: con realtime live no hay interval (cero rows
+ *    read por minuto) y en modo degradado sondea cada 60s. Sin envs de Soketi
+ *    la sincronización degrada a polling sin romper nada.
  *    Las asignaciones reales solo llegan a Turso con Guardar; el borrador es
  *    un snapshot global en weekend_drafts (debounce 12s + flush al
  *    ocultar/cerrar) para sobrevivir a la recarga, con updated_by/at solo
@@ -258,6 +259,9 @@ export type GuardiasBoardProps = {
   emailByPerson?: Record<string, string>;
   /** Borrador persistido más nuevo (si hay): se ofrece con insignia. */
   initialDraft?: WeekendDraftSnapshot | null;
+  /** Personas bajo efecto extendido de sanción ([start, addMonths(end,1)]):
+   *  badge-only, keep-listed — nunca excluye ni bloquea el armado. */
+  sanctionedPersonIds?: string[];
   /** true = el finde efectivo ya terminó (hoy > domingo): la vista muestra el
    *  estado "el finde terminó", sin armado ni candidatos. La configuración de
    *  canales sigue accesible. */
@@ -289,6 +293,22 @@ function isLinkedKey(key: string): boolean {
  *  order/touch targets stay intact (never display:none). */
 const REVEAL_CHROME =
   "transition-opacity duration-150 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100 lg:focus-visible:opacity-100";
+
+/**
+ * Polling del tablero de guardias: es SOLO fallback del realtime. Con Soketi
+ * live el servidor empuja `board-state` en cada mutación y no se pollea nada
+ * (cero rows read por minuto). Sin realtime (modo básico) se sondea la
+ * revisión cada 60s — antes eran 2s fijos (~14.4k/día/viewer) y luego 20s con
+ * live; Turso factura por rows read, así que 60s mantiene la convergencia sin
+ * amplificar lecturas.
+ */
+const GUARDIAS_POLL_FALLBACK_MS = 60_000;
+/**
+ * Mínimo entre reconciliaciones por foco/visibilidad: `focus` y
+ * `visibilitychange` llegan juntos al volver a la pestaña y no deben disparar
+ * dos lecturas de revisión.
+ */
+const GUARDIAS_WAKE_MIN_GAP_MS = 30_000;
 
 /** Punto del finde anterior: el domingo gana (naranja) pero el label
  *  menciona ambos días; solo sábado → amarillo; nada → gris. */
@@ -737,6 +757,18 @@ function CandidateHistoryMenu({
   );
 }
 
+/** Badge de sanción (badge-only, keep-listed): la persona sigue disponible. */
+function SanctionedBadge() {
+  return (
+    <span
+      title="Bajo sanción — sigue disponible para el armado"
+      className="shrink-0 rounded-full bg-timeoff-sanction/10 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-timeoff-sanction uppercase"
+    >
+      Sancionado
+    </span>
+  );
+}
+
 /** Draggable pool chip. Drag starts ONLY from the grip handle so the ⋮
  *  history menu never initiates a drag (see CandidateHistoryMenu isolation).
  *  Visual: full name only (no initials avatar, no Supervisor/Ambos/Sáb/Dom
@@ -750,6 +782,7 @@ function PoolChip({
   locked,
   conflict,
   alreadyAssigned,
+  sanctioned,
 }: {
   dragId: string;
   name: string;
@@ -761,6 +794,8 @@ function PoolChip({
   conflict?: boolean;
   /** Ya trabaja alguno de los días de guardia: tinte verde sutil (no bloquea). */
   alreadyAssigned?: boolean;
+  /** Bajo efecto extendido de sanción: badge-only, sigue arrastrable. */
+  sanctioned?: boolean;
 }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: dragId,
@@ -821,6 +856,7 @@ function PoolChip({
       <span className="min-w-0 flex-1 truncate" title={name}>
         {name}
       </span>
+      {sanctioned ? <SanctionedBadge /> : null}
       {conflict ? (
         <span
           title="Reaccionó con más de una opción — revisar antes de asignar"
@@ -970,6 +1006,7 @@ function AssignedRow({
   onToggleOnDuty,
   onRemove,
   conflict,
+  sanctioned,
 }: {
   id: string;
   personKey: string;
@@ -983,6 +1020,8 @@ function AssignedRow({
   onRemove: () => void;
   /** Reaccionó con más de un emoji de día: revisar antes de confirmar. */
   conflict?: boolean;
+  /** Bajo efecto extendido de sanción: badge-only, sigue en el armado. */
+  sanctioned?: boolean;
 }) {
   const locked = !isLinkedKey(personKey);
   const {
@@ -1064,6 +1103,7 @@ function AssignedRow({
       <span className="min-w-0 flex-1 truncate" title={name}>
         {name}
       </span>
+      {sanctioned ? <SanctionedBadge /> : null}
       {conflict ? (
         <span
           title="Reaccionó con más de una opción — revisar antes de confirmar"
@@ -1204,6 +1244,7 @@ function WeekendGrid({
   onRemoveCell,
   isOnDuty,
   onToggleOnDuty,
+  sanctionedPersonIds,
 }: {
   saturdayDate: string;
   sundayDate: string;
@@ -1221,6 +1262,8 @@ function WeekendGrid({
   onRemoveCell: (date: string, key: string) => void;
   isOnDuty: (date: string, key: string) => boolean;
   onToggleOnDuty: (date: string, key: string) => void;
+  /** Personas sancionadas (efecto extendido): badge-only en el armado. */
+  sanctionedPersonIds?: ReadonlySet<string>;
 }) {
   const sabCount = rows.filter((entry) => entry.row.sab !== null).length;
   const domCount = rows.filter((entry) => entry.row.dom !== null).length;
@@ -1266,6 +1309,7 @@ function WeekendGrid({
     if (key) {
       const candidate = candidatesById.get(key);
       const slotId = slotDragId(date, key);
+      const personId = key.startsWith("p:") ? key.slice(2) : null;
       return (
         <AssignedRow
           id={slotId}
@@ -1279,6 +1323,7 @@ function WeekendGrid({
           onToggleOnDuty={() => onToggleOnDuty(date, key)}
           onRemove={() => onRemoveCell(date, key)}
           conflict={candidate?.conflict ?? false}
+          sanctioned={personId !== null && (sanctionedPersonIds?.has(personId) ?? false)}
         />
       );
     }
@@ -1407,6 +1452,7 @@ function PoolPanel({
   assignedSab,
   assignedDom,
   highlightReturn,
+  sanctionedPersonIds,
 }: {
   query: string;
   onQueryChange: (value: string) => void;
@@ -1418,6 +1464,8 @@ function PoolPanel({
   assignedSab: string[];
   assignedDom: string[];
   highlightReturn: boolean;
+  /** Personas sancionadas (efecto extendido): badge-only en el pool. */
+  sanctionedPersonIds?: ReadonlySet<string>;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: DROP_POOL });
   const assignedSabSet = useMemo(() => new Set(assignedSab), [assignedSab]);
@@ -1451,6 +1499,10 @@ function PoolPanel({
         locked={candidate.personId === null}
         conflict={candidate.conflict}
         alreadyAssigned={alreadyAssigned}
+        sanctioned={
+          candidate.personId !== null &&
+          (sanctionedPersonIds?.has(candidate.personId) ?? false)
+        }
       />
     );
   }
@@ -1577,6 +1629,10 @@ function PoolPanel({
                     >
                       {candidate.displayName}
                     </span>
+                    {candidate.personId !== null &&
+                    (sanctionedPersonIds?.has(candidate.personId) ?? false) ? (
+                      <SanctionedBadge />
+                    ) : null}
                     {candidate.conflict ? (
                       <span
                         title="Reaccionó con más de una opción — revisar antes de asignar"
@@ -1888,6 +1944,12 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     return map;
   }, [candidates]);
 
+  /** Personas sancionadas (efecto extendido): badge-only, keep-listed. */
+  const sanctionedSet = useMemo(
+    () => new Set(props.sanctionedPersonIds ?? []),
+    [props.sanctionedPersonIds],
+  );
+
   function onDutyId(date: string, key: string): string {
     return `${date}|${key}`;
   }
@@ -2175,7 +2237,13 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   }
 
   const pathname = usePathname();
-  /** Estado realtime para el polling adaptativo (live = 20s, resto = 60s). */
+  /** Ruta ya bootstrapeada: los cambios de estado realtime NO re-leen el estado completo. */
+  const bootstrappedPathRef = useRef<string | null>(null);
+  /** Promise del bootstrap en curso (evita un doble fetch si el efecto se re-ejecuta). */
+  const bootstrapPromiseRef = useRef<Promise<void> | null>(null);
+  /** ms epoch de la última reconciliación por foco/visibilidad (throttle anti doble evento). */
+  const lastWakeSyncAtRef = useRef(0);
+  /** Estado realtime: define si el poll de fallback se activa. */
   const realtimeStatus = realtime.status;
   useEffect(() => {
     if (pathname !== "/guardias" && pathname?.startsWith("/guardias/") !== true) {
@@ -2183,16 +2251,25 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     }
     let cancelled = false;
     let interval: ReturnType<typeof setInterval> | null = null;
-    // Polling adaptativo (perf Vercel): 20s con realtime live, 60s en
-    // basic/connecting/disconnected. Es solo un FALLBACK: con Soketi el
-    // servidor empuja `board-state` al instante tras cada mutación y el tab
-    // oculto no pollea. Antes: 2s fijos (~14.4k/día/viewer).
-    const pollMs = realtimeStatus === "live" ? 20_000 : 60_000;
-    // El intervalo arranca recién tras el primer fetch: así el bootstrap (que
-    // crea la fila con el seed del armado visible) corre antes que cualquier
-    // chequeo de revisión y no se pierde el estado inicial.
-    void bootstrapBoard().finally(() => {
-      if (cancelled) return;
+    // Solo fallback: con realtime live la convergencia la empuja el server
+    // (`board-state`), así que no hay interval y no se leen rows extra.
+    const pollMs = realtimeStatus === "live" ? null : GUARDIAS_POLL_FALLBACK_MS;
+    // El bootstrap (crea la fila con el seed del armado visible) corre UNA vez
+    // por ruta: los cambios de estado del realtime (connecting ↔ live ↔
+    // disconnected) reconstruyen el interval pero no re-leen el estado completo
+    // del tablero (antes cada transición re-disparaba getGuardiasBoardState).
+    let bootstrap: Promise<void>;
+    if (bootstrappedPathRef.current === pathname && bootstrapPromiseRef.current) {
+      bootstrap = bootstrapPromiseRef.current;
+    } else {
+      bootstrappedPathRef.current = pathname;
+      bootstrap = bootstrapBoard();
+      bootstrapPromiseRef.current = bootstrap;
+    }
+    // El interval arranca recién tras el primer fetch: así el bootstrap corre
+    // antes que cualquier chequeo de revisión y no se pierde el estado inicial.
+    void bootstrap.finally(() => {
+      if (cancelled || pollMs === null) return;
       interval = setInterval(() => {
         if (document.hidden) return;
         void syncBoardFromServer();
@@ -2200,6 +2277,11 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     });
     const onWake = () => {
       if (document.hidden) return;
+      const now = Date.now();
+      // `focus` + `visibilitychange` llegan juntos al volver a la pestaña:
+      // una sola lectura de revisión por ventana.
+      if (now - lastWakeSyncAtRef.current < GUARDIAS_WAKE_MIN_GAP_MS) return;
+      lastWakeSyncAtRef.current = now;
       void syncBoardFromServer();
     };
     document.addEventListener("visibilitychange", onWake);
@@ -2433,8 +2515,6 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     );
   }
   const { poolRows, poolSabCount, poolDomCount, otherGroup } = useMemo(() => {
-    const sabAssignedSet = new Set(sabKeys);
-    const domAssignedSet = new Set(domKeys);
     const filtered = candidates.filter(matchesPoolQuery);
     const both: GuardiasCandidate[] = [];
     const sabOnly: GuardiasCandidate[] = [];
@@ -2446,21 +2526,16 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         others.push(candidate);
         continue;
       }
-      const key = keyForCandidate(candidate);
       // Ambos días: la ficha queda SIEMPRE en las dos columnas (asignada o
       // no). El verde marca que ya trabaja alguno de los días.
       if (presence.sab && presence.dom) {
         both.push(candidate);
         continue;
       }
-      // Un solo día: si ya está asignado ese día, sale del pool.
-      const available = presence.sab
-        ? !sabAssignedSet.has(key)
-        : !domAssignedSet.has(key);
-      if (available) {
-        if (presence.sab) sabOnly.push(candidate);
-        else domOnly.push(candidate);
-      }
+      // Un solo día: la ficha queda SIEMPRE en su columna (asignada o no),
+      // igual que ambos días. El verde marca que ya trabaja ese día.
+      if (presence.sab) sabOnly.push(candidate);
+      else domOnly.push(candidate);
     }
     // Agrupación VISUAL por célula (misma UI, sin badge): se conserva la
     // disposición de siempre — los "both" en ambas columnas y luego los
@@ -3368,6 +3443,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                     isOnDuty={isCellOnDuty}
                     onToggleOnDuty={handleToggleOnDuty}
                     onRemoveCell={emitRemove}
+                    sanctionedPersonIds={sanctionedSet}
                   />
                 )}
               </section>
@@ -3390,6 +3466,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                   assignedSab={sabKeys}
                   assignedDom={domKeys}
                   highlightReturn={draggingAssigned}
+                  sanctionedPersonIds={sanctionedSet}
                 />
               </aside>
             </div>

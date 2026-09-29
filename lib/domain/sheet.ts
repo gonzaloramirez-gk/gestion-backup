@@ -70,19 +70,6 @@ export type TaskGapDetail = {
    * fechas re-sincronizadas; ausente = como siempre (no se inventa).
    */
   coveredBy?: string[]
-  /**
-   * Break flexible (2026-09-16): true cuando el hueco consumió el permitido de
-   * su franja (misma fuente única `applyFlexBreaks` que el overview y los
-   * diálogos). El hueco sigue listado con sus segundos crudos; la UI lo marca
-   * con badge y resta `autoBreakSeconds` en los netos. Ausente/false = sin
-   * consumo (payloads viejos no lo traen: se tratan como sin consumo).
-   */
-  autoBreak?: boolean
-  /**
-   * Segundos automáticos de este hueco: min(900, segundos-en-ventana netos de
-   * almuerzo) capeado a `seconds`. Ausente = 0.
-   */
-  autoBreakSeconds?: number
 }
 
 /** Una ventana de trabajo individual (task block con timestamps). */
@@ -98,23 +85,15 @@ export function isCoveredGapDetail(gap: Pick<TaskGapDetail, "coveredBy">): boole
   return (gap.coveredBy?.length ?? 0) > 0
 }
 
-/** ¿Hueco 100 % cubierto por el break flexible (ya no resta bache)? */
-export function isFullyFlexedGapDetail(
-  gap: Pick<TaskGapDetail, "autoBreak" | "autoBreakSeconds" | "seconds">,
-): boolean {
-  return (gap.autoBreak ?? false) && (gap.autoBreakSeconds ?? 0) >= gap.seconds
-}
-
 /**
- * Ventanas que siguen siendo bache (cubiertas y 100 %-flex afuera): la misma
- * cuenta neta del overview (`netCount` sin justificados — el detalle de
- * planilla no netea justificados en el header por diseño). Los payloads
- * viejos sin marcas cuentan como sin consumo (igual que antes).
+ * Ventanas que siguen siendo bache (cubiertas afuera): la misma cuenta neta
+ * del overview (`netCount` sin justificados — el detalle de planilla no
+ * netea justificados en el header por diseño).
  */
 export function countPendingGapDetails(
-  gaps: ReadonlyArray<Pick<TaskGapDetail, "coveredBy" | "autoBreak" | "autoBreakSeconds" | "seconds">>,
+  gaps: ReadonlyArray<Pick<TaskGapDetail, "coveredBy" | "seconds">>,
 ): number {
-  return gaps.filter((gap) => !isCoveredGapDetail(gap) && !isFullyFlexedGapDetail(gap)).length
+  return gaps.filter((gap) => !isCoveredGapDetail(gap)).length
 }
 
 /**
@@ -157,6 +136,18 @@ export type TaskSheetRow = {
    */
   productId?: string | null
 }
+
+/**
+ * Narrow read projection of `task_sheet_rows` for the gap/coverage render
+ * path: the four fields `buildGapDetails` and the cross-task coverage map
+ * actually consume. It is a structural subset of `TaskSheetRow`, so every
+ * consumer keeps working unchanged while the SQL stops materializing the wide
+ * payload nobody reads (read-audit 2026-09-28).
+ */
+export type TaskSheetRowSpan = Pick<TaskSheetRow, "memberId" | "date" | "timestampStart" | "timestampEnd">
+
+/** Same projection plus `taskId`, for batched cross-task reads. */
+export type TaskSheetRowSpanWithTask = TaskSheetRowSpan & { taskId: string }
 
 export type TaskGoal = {
   id: string

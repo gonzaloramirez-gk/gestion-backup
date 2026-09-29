@@ -24,7 +24,7 @@ import {
   SelectLabel,
   SelectTrigger,
 } from "@/components/ui/select"
-import { assignTasksAction, getLeaveByPersonForDateAction } from "@/lib/actions/daily-tasks"
+import { assignTasksAction, getLeaveByPersonForDateAction, getSanctionByPersonForDateAction } from "@/lib/actions/daily-tasks"
 import type { BankTask } from "@/lib/db/repos/task-bank-switch"
 import type { CelulaPerson } from "@/lib/db/repos/people-switch"
 import type { GroupWithMembers } from "@/lib/db/repos/task-groups-switch"
@@ -82,7 +82,12 @@ export function DailyTaskAssign({
     date: "",
     map: {},
   })
+  const [sanctionState, setSanctionState] = useState<{ date: string; map: Record<string, true> }>({
+    date: "",
+    map: {},
+  })
   const leaveByPerson = leaveState.date === assignDate ? leaveState.map : {}
+  const sanctionByPerson = sanctionState.date === assignDate ? sanctionState.map : {}
   const leaveRequestId = useRef(0)
   const [groupDialog, setGroupDialog] = useState<{ open: boolean; mode: "create" | "edit"; group?: GroupWithMembers }>({
     open: false,
@@ -120,27 +125,34 @@ export function DailyTaskAssign({
     if (!isISODate(assignDate)) return
     leaveRequestId.current += 1
     const requestId = leaveRequestId.current
-    getLeaveByPersonForDateAction(assignDate, allPersonIds)
-      .then((result) => {
+    Promise.all([
+      getLeaveByPersonForDateAction(assignDate, allPersonIds),
+      getSanctionByPersonForDateAction(assignDate, allPersonIds),
+    ])
+      .then(([leaveResult, sanctionResult]) => {
         if (leaveRequestId.current !== requestId) return
-        const map = result.ok ? result.data : {}
-        setLeaveState({ date: assignDate, map })
+        const leaveMap = leaveResult.ok ? leaveResult.data : {}
+        const sanctionMap = sanctionResult.ok ? sanctionResult.data : {}
+        setLeaveState({ date: assignDate, map: leaveMap })
+        setSanctionState({ date: assignDate, map: sanctionMap })
         // Drop people who just became unselectable so a stale selection can
         // never reach the assign call (defense-in-depth; server still throws).
-        setSelected((prev) => prev.filter((id) => !map[id]))
+        setSelected((prev) => prev.filter((id) => !leaveMap[id] && !sanctionMap[id]))
       })
       .catch(() => {
         if (leaveRequestId.current !== requestId) return
         setLeaveState({ date: assignDate, map: {} })
+        setSanctionState({ date: assignDate, map: {} })
       })
   }, [assignDate, allPersonIds])
 
   const isOnLeave = (personId: string): boolean => Boolean(leaveByPerson[personId])
-  const selectablePeople = people.filter((person) => !isOnLeave(person.personId))
+  const isSanctioned = (personId: string): boolean => Boolean(sanctionByPerson[personId])
+  const selectablePeople = people.filter((person) => !isOnLeave(person.personId) && !isSanctioned(person.personId))
   const allSelected = selectablePeople.length > 0 && selectablePeople.every((person) => selected.includes(person.personId))
 
   function togglePerson(personId: string, checked: boolean) {
-    if (isOnLeave(personId)) return
+    if (isOnLeave(personId) || isSanctioned(personId)) return
     setSelected(checked ? [...selected, personId] : selected.filter((id) => id !== personId))
   }
 
@@ -160,9 +172,9 @@ export function DailyTaskAssign({
       // Group mode: the service resolves the group's active members at assign
       // time (design D10) and INTERSECTS them with the explicit selection
       // (empty selection = whole group, same as "Asignar a todos").
-      const personIds = (overridePersonIds ?? selected).filter((id) => !isOnLeave(id))
+      const personIds = (overridePersonIds ?? selected).filter((id) => !isOnLeave(id) && !isSanctioned(id))
       if (personIds.length === 0) {
-        toast.error(`Everyone selected is on official leave on ${assignDate} — nothing to assign`)
+        toast.error(`Everyone selected is unavailable on ${assignDate} (leave or sanction) — nothing to assign`)
         return
       }
       const result = await assignTasksAction({
@@ -298,7 +310,7 @@ export function DailyTaskAssign({
                     const group = groups.find((g) => g.id === value)
                     if (group) {
                       setSource({ kind: "group", value: group.id })
-                      setSelected(group.members.map((m) => m.personId).filter((id) => !isOnLeave(id)))
+                      setSelected(group.members.map((m) => m.personId).filter((id) => !isOnLeave(id) && !isSanctioned(id)))
                     } else {
                       setSource({ kind: "celula", value: value ?? "" })
                       setSelected([])
@@ -399,7 +411,7 @@ export function DailyTaskAssign({
               size="sm"
               onClick={() => run("Asignación a todos", selectablePeople.map((p) => p.personId))}
               disabled={isPending || selectedTaskIds.length === 0 || selectablePeople.length === 0}
-              title={selectablePeople.length < people.length ? "People on official leave are excluded" : undefined}
+              title={selectablePeople.length < people.length ? "People on leave or sanction are excluded" : undefined}
             >
               <UsersIcon className="size-3.5" aria-hidden />
               Asignar a todos ({selectablePeople.length})
@@ -417,25 +429,29 @@ export function DailyTaskAssign({
               {people.map((person) => {
                 const leaveType = leaveByPerson[person.personId]
                 const onLeave = Boolean(leaveType)
-                const leaveHint = onLeave
+                const sanctioned = isSanctioned(person.personId)
+                const unavailable = onLeave || sanctioned
+                const unavailableHint = onLeave
                   ? `On official leave on ${assignDate}: ${leaveType} — cannot be assigned`
-                  : undefined
+                  : sanctioned
+                    ? `Sanctioned on ${assignDate} — cannot be assigned`
+                    : undefined
                 return (
                 <li key={person.personId}>
                   <label
-                    aria-disabled={onLeave}
-                    title={leaveHint}
+                    aria-disabled={unavailable}
+                    title={unavailableHint}
                     className={cn(
                       "flex cursor-pointer items-center gap-2 rounded-lg border border-foreground/10 px-3 py-2 text-sm transition-colors hover:bg-foreground/5",
                       selected.includes(person.personId) && "border-primary/40 bg-primary/5",
-                      onLeave && "cursor-not-allowed opacity-60 hover:bg-transparent",
+                      unavailable && "cursor-not-allowed opacity-60 hover:bg-transparent",
                     )}
                   >
                     <Checkbox
                       checked={selected.includes(person.personId)}
                       onCheckedChange={(checked) => togglePerson(person.personId, checked === true)}
-                      disabled={onLeave}
-                      aria-label={onLeave ? `${person.displayName} (on leave, cannot be assigned)` : person.displayName}
+                      disabled={unavailable}
+                      aria-label={unavailable ? `${person.displayName} (unavailable, cannot be assigned)` : person.displayName}
                     />
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-1.5">
@@ -447,6 +463,15 @@ export function DailyTaskAssign({
                             title={`Licencia oficial: ${leaveType}`}
                           >
                             Licencia
+                          </Badge>
+                        ) : null}
+                        {sanctioned ? (
+                          <Badge
+                            variant="outline"
+                            className="shrink-0 border-transparent bg-timeoff-sanction/10 text-timeoff-sanction"
+                            title="Sanción vigente en la fecha"
+                          >
+                            Sanción
                           </Badge>
                         ) : null}
                       </span>

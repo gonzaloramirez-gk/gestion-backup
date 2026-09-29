@@ -24,6 +24,7 @@ export {
   isSupabaseTaskId,
   gapJustificationKey,
   gapJustificationKeyOf,
+  gapExcessJustificationKey,
   buildActiveJustificationIndex,
 } from "./gap-justifications";
 
@@ -105,4 +106,25 @@ export async function listHistoryGrouped(...args: Parameters<typeof live.listHis
     return mod.listHistoryGroupedDrizzle(...args);
   }
   return live.listHistoryGrouped(...args);
+}
+
+// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
+// repo libsql (re-adapt al switch pendiente). Funciona con el driver
+// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+export async function getActiveExcessForRange(...args: Parameters<typeof live.getActiveExcessForRange>): ReturnType<typeof live.getActiveExcessForRange> {
+  return live.getActiveExcessForRange(...args);
+}
+
+// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
+// repo libsql (re-adapt al switch pendiente). Funciona con el driver
+// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+export async function listActiveExcessForTaskMember(...args: Parameters<typeof live.listActiveExcessForTaskMember>): ReturnType<typeof live.listActiveExcessForTaskMember> {
+  return live.listActiveExcessForTaskMember(...args);
+}
+
+// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
+// repo libsql (re-adapt al switch pendiente). Funciona con el driver
+// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+export async function listActiveExcessForTaskPerson(...args: Parameters<typeof live.listActiveExcessForTaskPerson>): ReturnType<typeof live.listActiveExcessForTaskPerson> {
+  return live.listActiveExcessForTaskPerson(...args);
 }

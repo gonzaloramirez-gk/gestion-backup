@@ -3,6 +3,7 @@
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { Badge } from "@/components/ui/badge"
 import type { JustificationSupervisorGroup } from "@/lib/db/repos/gap-justifications-switch"
+import { EXCESS_PERIOD_LABEL } from "@/lib/domain/baches"
 import { cn } from "@/lib/utils"
 import { ChevronDownIcon } from "lucide-react"
 
@@ -152,6 +153,17 @@ export function JustificationsHistory({ groups }: { groups: JustificationSupervi
                             <ul className="mt-1.5 space-y-1.5">
                               {user.justifications.map((justification) => {
                                 const voided = justification.status === "voided"
+                                // El histórico agrupa ventanas Y exceso (anchor 083):
+                                // la fila de exceso NO tiene borde de ventana real
+                                // (sus columnas guardan los bordes del período), así
+                                // que se etiqueta con el período en vez de mostrarla
+                                // como un bache "09:15 → 13:00".
+                                const isExcess = justification.anchorKind === "excess"
+                                const period = justification.excessPeriod
+                                const rangeLabel =
+                                  isExcess && period
+                                    ? EXCESS_PERIOD_LABEL[period]
+                                    : `${justification.windowFrom} → ${justification.windowTo}`
                                 return (
                                   <li
                                     key={justification.id}
@@ -163,9 +175,16 @@ export function JustificationsHistory({ groups }: { groups: JustificationSupervi
                                     <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
                                       <span className="font-medium text-foreground">{justification.taskTitle}</span>
                                       <span className="text-xs tabular-nums text-muted-foreground">
-                                        {justification.gapDate} · {justification.windowFrom} →{" "}
-                                        {justification.windowTo} · {justification.minutes} min
+                                        {justification.gapDate} · {rangeLabel} · {justification.minutes} min
                                       </span>
+                                      {isExcess ? (
+                                        <Badge
+                                          variant="outline"
+                                          className="border-amber-500/40 font-normal text-amber-600 dark:text-amber-400"
+                                        >
+                                          Exceso
+                                        </Badge>
+                                      ) : null}
                                       {voided ? (
                                         <Badge variant="outline" className="font-normal text-muted-foreground">
                                           Anulada

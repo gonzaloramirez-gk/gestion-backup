@@ -144,17 +144,17 @@ describe("aggregateMemberDeliveries — por (art_date, schema_id, miembro)", () 
     assert.equal(stats.ultima, "2026-10-09T12:45:00.000Z")
   })
 
-  it("suma baches intradía entre tareas con gracia de almuerzo (fin → inicio siguiente, lunch-only)", () => {
+  it("suma baches intradía entre tareas con pausas fijas (fin → inicio siguiente)", () => {
     const rows = [
       { task_id: "t1", submitted_at: "2026-10-09T12:10:00.000Z", duration_seconds: 200, attempt_number: 1 },
       { task_id: "t2", submitted_at: "2026-10-09T18:40:00.000Z", duration_seconds: 150, attempt_number: 1 },
     ]
     const stats = aggregateMemberDeliveries(rows)
     // fin1 = 12:10:00Z (09:10 ART), inicio2 = 18:40:00Z − 150 s = 18:37:30Z
-    // (15:37:30 ART) → gap bruto 6 h 27 m 30 s (23250 s), del cual solo los
-    // 70 min de la gracia de almuerzo (12:55–14:05 ART) NO son bache
-    // (regla flexible 2026-09-16: sin resta de breaks fijos) → 19050 s.
-    assert.equal(stats.baches, 6 * 3600 + 27 * 60 + 30 - 70 * 60)
+    // (15:37:30 ART) → gap bruto 6 h 27 m 30 s (23250 s), del cual NO son bache
+    // los 70 min de almuerzo (12:55–14:05) + 15 min de break fijo (11:00–11:15)
+    // → 18150 s.
+    assert.equal(stats.baches, 6 * 3600 + 27 * 60 + 30 - 70 * 60 - 15 * 60)
   })
 
   it("sin entregas devuelve ceros y ultima null", () => {

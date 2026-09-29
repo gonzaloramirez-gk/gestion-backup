@@ -280,7 +280,7 @@ describe("PM ausentes onLeave (REQ-7) — nunca ocultos, counts intactos", () =>
     await seedPfLeave("pf-1", "ana.gomez", "Enfermedad", "2026-08-12", "2026-08-12")
 
     const data = await getPmDashboard({ desde: "2026-08-12", hasta: "2026-08-12", celula: null })
-    assert.deepEqual(data.ausentes, [{ personId: "ana.gomez", personName: "Ana Gomez", celula: "M6", onLeave: true, picture: null }])
+    assert.deepEqual(data.ausentes, [{ personId: "ana.gomez", personName: "Ana Gomez", celula: "M6", onLeave: true, onSanction: false, picture: null }])
   })
 
   it("ausente SIN licencia → onLeave: false (campo presente)", async () => {
@@ -289,7 +289,7 @@ describe("PM ausentes onLeave (REQ-7) — nunca ocultos, counts intactos", () =>
     await seedMember("member-a", "user-m6", "ana.gomez", "Ana Gomez")
 
     const data = await getPmDashboard({ desde: "2026-08-12", hasta: "2026-08-12", celula: null })
-    assert.deepEqual(data.ausentes, [{ personId: "ana.gomez", personName: "Ana Gomez", celula: "M6", onLeave: false, picture: null }])
+    assert.deepEqual(data.ausentes, [{ personId: "ana.gomez", personName: "Ana Gomez", celula: "M6", onLeave: false, onSanction: false, picture: null }])
   })
 })
 

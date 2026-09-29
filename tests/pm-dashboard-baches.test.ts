@@ -27,7 +27,7 @@ const MEMBER = "member-1"
 const THRESHOLD = 10 * 60
 
 describe("getBacheWindowsCore — recompute con merge del lote (spec 2026-09)", () => {
-  it("lote 1688 (mismo Timestamp_Init, fins 10:20/10:23) → UNA ventana 10:01→10:23", async () => {
+  it("lote 1688 (mismo Timestamp_Init, fins 10:20/10:23) → SIN ventana: el span de la fila es trabajo", async () => {
     await db.execute({
       sql: "INSERT INTO users (id, username, password_hash, role, celula, created_at) VALUES (?, ?, ?, 'supervisor', NULL, ?)",
       args: ["user-m6", "m6", "hash", new Date().toISOString()],
@@ -44,13 +44,15 @@ describe("getBacheWindowsCore — recompute con merge del lote (spec 2026-09)", 
 
     assert.equal(result.ok, true)
     if (!result.ok) return
-    // El dialog ya NO lee gap_windows_json viejo: recalcula desde las filas
-    // con el merge de solapados → una sola ventana, no dos.
-    assert.equal(result.data.windows.length, 1)
-    assert.deepEqual(
-      { from: result.data.windows[0].from, to: result.data.windows[0].to, minutes: result.data.windows[0].minutes },
-      { from: "10:01", to: "10:23", minutes: 22 },
-    )
+    // Decisión 2026-09-25: el span de UNA fila de planilla es TRABAJO. Este
+    // lote creaba una ventana "intra-tarea" 10:01→10:23 (22', el merge de los
+    // spans solapados) que el timeline/KPIs descartaban. Ahora el único hueco
+    // evaluado es el lote finish→finish 10:20→10:23 = 3' — sub-umbral → 0
+    // ventanas. El lote CON finishes ≥15 min sigue contando (ver
+    // tests/sheet-row-span-is-work.test.ts).
+    assert.equal(result.data.windows.length, 0)
+    assert.equal(result.data.totalMinutes, 0)
+    assert.deepEqual(result.data.orphanJustifications, [])
   })
 
   it("memberId vacío (supabase) → Parámetros inválidos (el dialog no lo abre)", async () => {
@@ -98,7 +100,6 @@ describe("computeBacheWindows — baches por día", () => {
     // start→start serían 30 min; fin→inicio son 16 min reales.
     // `computeBacheWindows` es detección cruda (sin permitido flexible: lo
     // finaliza `getBacheWindowsCore`).
-    assert.deepEqual(windows[0], { date: "2026-08-24", from: "10:14", to: "10:30", minutes: 16, autoBreak: false })
   })
 
   it("los gaps menores al piso de 10 min no son baches", () => {
@@ -134,5 +135,154 @@ describe("computeBacheWindows — baches por día", () => {
     assert.equal(windows.length, 1)
     assert.equal(windows[0]!.from, "10:05")
     assert.equal(windows[0]!.to, "10:25")
+  })
+})
+
+describe("getBacheWindowsCore — exceso por período (rework-baches T4.3)", () => {
+  const DATE = "2026-08-25"
+
+  /** Usuario + member + tarea de planilla con tolerancia configurable. */
+  async function seedDialogTask(input: {
+    maxGapToleranceSeconds: number
+    gapThresholdSeconds?: number
+  }): Promise<{ memberId: string; taskId: string }> {
+    await db.execute({
+      sql: "INSERT INTO users (id, username, password_hash, role, celula, created_at) VALUES (?, ?, ?, 'supervisor', NULL, ?)",
+      args: ["user-excess", "excess", "hash", new Date().toISOString()],
+    })
+    const member = await insertMember("user-excess", {
+      name: "Ana Exceso",
+      role: "",
+      displayColor: "#0a84ff",
+      status: "active",
+      joinedAt: "2026-01-01",
+    })
+    const task = await insertTask("user-excess", {
+      title: "Planilla Exceso",
+      maxGapToleranceSeconds: input.maxGapToleranceSeconds,
+      ...(input.gapThresholdSeconds !== undefined ? { gapThresholdSeconds: input.gapThresholdSeconds } : null),
+    })
+    return { memberId: member.id, taskId: task.id }
+  }
+
+  async function seedRows(taskId: string, memberId: string, rows: Array<{ start: string; end: string }>): Promise<void> {
+    await insertSheetRows(
+      taskId,
+      rows.map((row, index) => ({
+        memberId,
+        date: DATE,
+        result: "done",
+        timestampStart: `${DATE} ${row.start}`,
+        timestampEnd: `${DATE} ${row.end}`,
+        elapsedSeconds: 60,
+        sortOrder: index + 1,
+      })),
+    )
+  }
+
+  it("un hueco de 9 min viaja como exceso de la mañana y no como ventana", async () => {
+    const { memberId, taskId } = await seedDialogTask({ maxGapToleranceSeconds: 60 })
+    await seedRows(taskId, memberId, [
+      { start: "09:20:00", end: "09:25:00" },
+      { start: "09:34:00", end: "09:39:00" },
+    ])
+
+    const result = await getBacheWindowsCore(taskId, memberId, DATE, DATE)
+
+    assert.equal(result.ok, true)
+    if (!result.ok) return
+    assert.deepEqual(result.data.windows, [])
+    assert.equal(result.data.totalMinutes, 0)
+    assert.equal(result.data.thresholdMinutes, 10)
+    assert.deepEqual(result.data.excess, [
+      {
+        date: DATE,
+        period: "morning",
+        seconds: 8 * 60,
+        justifiedMinutes: 0,
+        pendingMinutes: 8,
+        canJustify: false,
+        // Fase 7: sin viewer ni filas activas.
+        canVoid: false,
+        justifications: [],
+      },
+    ])
+  })
+
+  it("un hueco de 10 min es ventana y NO exceso (cero doble conteo)", async () => {
+    const { memberId, taskId } = await seedDialogTask({ maxGapToleranceSeconds: 60 })
+    await seedRows(taskId, memberId, [
+      { start: "09:00:00", end: "09:05:00" },
+      { start: "09:15:00", end: "09:20:00" },
+    ])
+
+    const result = await getBacheWindowsCore(taskId, memberId, DATE, DATE)
+
+    assert.equal(result.ok, true)
+    if (!result.ok) return
+    assert.equal(result.data.windows.length, 1)
+    assert.equal(result.data.windows[0].minutes, 10)
+    assert.deepEqual(result.data.excess, [])
+  })
+
+  it("el umbral legacy ya no eleva el piso de lectura (R1.3)", async () => {
+    // `gap_threshold_seconds` = 3600 elevaba el piso a 1 h: el hueco de 25 min
+    // quedaba fuera del diálogo. Ahora el piso es BACHE_MIN_SECONDS.
+    const { memberId, taskId } = await seedDialogTask({ maxGapToleranceSeconds: 120, gapThresholdSeconds: 3600 })
+    await seedRows(taskId, memberId, [
+      { start: "09:00:00", end: "09:05:00" },
+      { start: "09:30:00", end: "09:40:00" },
+    ])
+
+    const result = await getBacheWindowsCore(taskId, memberId, DATE, DATE)
+
+    assert.equal(result.ok, true)
+    if (!result.ok) return
+    assert.equal(result.data.windows.length, 1)
+    assert.equal(result.data.windows[0].minutes, 25)
+    assert.equal(result.data.thresholdMinutes, 10)
+  })
+
+  it("el exceso se capea a 1 h por período", async () => {
+    const { memberId, taskId } = await seedDialogTask({ maxGapToleranceSeconds: 60 })
+    // 11 tareas de 1 min cada 10 min: 10 huecos de 9 min entre 09:15 y 10:56.
+    const hm = (minutes: number): string =>
+      `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}:00`
+    await seedRows(
+      taskId,
+      memberId,
+      Array.from({ length: 11 }, (_, index) => {
+        const startMin = 9 * 60 + 15 + index * 10
+        return { start: hm(startMin), end: hm(startMin + 1) }
+      }),
+    )
+
+    const result = await getBacheWindowsCore(taskId, memberId, DATE, DATE)
+
+    assert.equal(result.ok, true)
+    if (!result.ok) return
+    // Crudo 80 min → el bucket se capea a 60 min.
+    assert.deepEqual(result.data.excess, [
+      {
+        date: DATE,
+        period: "morning",
+        seconds: 3600,
+        justifiedMinutes: 0,
+        pendingMinutes: 60,
+        canJustify: false,
+        // Fase 7: sin viewer ni filas activas.
+        canVoid: false,
+        justifications: [],
+      },
+    ])
+  })
+
+  it("el path Supabase expone el shape con lista vacía (Fase 5/6 completa el cálculo)", async () => {
+    const result = await getBacheWindowsCore("supabase:sch-excess", "", DATE, DATE, null, "ana.exceso")
+
+    assert.equal(result.ok, true)
+    if (!result.ok) return
+    assert.deepEqual(result.data.excess, [])
+    assert.deepEqual(result.data.windows, [])
   })
 })

@@ -26,6 +26,7 @@
  *   npx tsx scripts/consolidate-m6.ts --keep <id>    # forzar canónica
  */
 import { getDb } from "../lib/db/connection"
+import { recomputeHourlyStartsForDates } from "../lib/db/repos/task-sheets"
 
 type TaskInfo = {
   id: string
@@ -213,8 +214,17 @@ async function main(): Promise<void> {
     await db.execute("DELETE FROM task_daily_stats WHERE task_id = ?", [dup.id])
 
     // task_sheet_rows: id global → UPDATE directo.
+    const dupDates = (
+      await db.execute("SELECT DISTINCT date FROM task_sheet_rows WHERE task_id = ?", [dup.id])
+    ).rows.map((r) => (r as unknown as { date: string }).date)
     const rows = await db.execute("UPDATE task_sheet_rows SET task_id = ? WHERE task_id = ?", [canonicalId, dup.id])
     totals.rows += Number(rows.rowsAffected)
+    // Keep the hourly aggregate in sync on both sides of the remap: the
+    // canonical task gains the moved rows and the duplicate loses them.
+    if (dupDates.length > 0) {
+      await recomputeHourlyStartsForDates(canonicalId, dupDates)
+      await recomputeHourlyStartsForDates(dup.id, dupDates)
+    }
 
     // task_day_first_rows: PK (task, member, date) → INSERT OR IGNORE.
     const first = await db.execute(

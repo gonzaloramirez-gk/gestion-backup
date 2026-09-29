@@ -30,13 +30,13 @@ export function MonoRoundedKpiCardChart({ label, value, hint, data, colors, tone
 
   return (
     <div className="flex h-full flex-col justify-between gap-2">
-      <div className="flex items-start justify-between gap-2">
-        <span className="truncate text-xs font-medium uppercase tracking-wider text-muted-foreground">{label}</span>
-        {hint ? <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{hint}</span> : null}
+      <div className="flex min-h-8 flex-col gap-0.5">
+        <span className="text-xs leading-snug font-medium break-words text-muted-foreground">{label}</span>
+        {hint ? <span className="text-xs leading-snug break-words text-muted-foreground/80">{hint}</span> : null}
       </div>
       <div
         className={cn(
-          "text-2xl font-bold tracking-tight tabular-nums",
+          "text-[28px] leading-tight font-bold tracking-tight break-words tabular-nums",
           tone === "danger" ? "text-destructive" : "text-foreground",
         )}
       >

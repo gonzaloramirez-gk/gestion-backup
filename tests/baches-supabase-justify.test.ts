@@ -134,7 +134,7 @@ describe("supabase justify end-to-end (card + dialogo + void)", () => {
     assert.equal(refs.ok, true);
     if (!refs.ok) return;
     assert.equal(refs.data.length, 1);
-    assert.deepEqual(refs.data[0], { date: DAY, from: "07:00", to: "07:18" });
+    assert.deepEqual(refs.data[0], { date: DAY, from: "07:00", to: "07:18", minutes: 18 });
 
     // Sin personId sigue rechazada en español.
     const noPerson = await listActiveGapJustificationsCore("user-sup", TASK, "", DAY, DAY, null);

@@ -9,7 +9,12 @@
 import { useId } from "react"
 import { Area, AreaChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 
-import { MONO_AXIS_TICK, MONO_GRID_STROKE, MonoChartTooltipContent } from "./mono-chart-tooltip"
+import {
+  MONO_AXIS_TICK,
+  MONO_GRID_STROKE,
+  MonoChartTooltipContent,
+  type MonoTooltipContentProps,
+} from "./mono-chart-tooltip"
 
 export type MonoAreaRow = Record<string, string | number>
 export type MonoAreaSeries = { key: string; label: string }
@@ -21,6 +26,16 @@ interface MonoRoundedAreaChartProps {
   /** Un color por serie (en orden); default rampa de opacidad mono. */
   colors?: string[]
   height?: number
+  /**
+   * Dominio FIJO del eje Y (`[0, yMax]`). Ausente = comportamiento actual
+   * (recharts lo escala solo). Pensado para que cambiar el selector de series
+   * no re-escale la escala.
+   */
+  yDomain?: [number, number]
+  /** Cantidad de ticks del eje Y. Ausente = automático de recharts. */
+  yTickCount?: number
+  /** Transforma el label del tooltip (p. ej. aclarar minutos de la franja). */
+  tooltipLabel?: (label: string) => string
 }
 
 /** Rampa mono cuando no hay colores semánticos (ADN del demo original). */
@@ -41,7 +56,16 @@ function MonoAreaLayer({ gradientId, stroke }: { gradientId: string; stroke: str
   )
 }
 
-export function MonoRoundedAreaChart({ data, xKey, series, colors, height = 220 }: MonoRoundedAreaChartProps) {
+export function MonoRoundedAreaChart({
+  data,
+  xKey,
+  series,
+  colors,
+  height = 220,
+  yDomain,
+  yTickCount,
+  tooltipLabel,
+}: MonoRoundedAreaChartProps) {
   const palette = colors ?? MONO_RAMP
   const uid = useId().replace(/:/g, "")
 
@@ -53,8 +77,32 @@ export function MonoRoundedAreaChart({ data, xKey, series, colors, height = 220 
         ))}
         <CartesianGrid strokeDasharray="2 2" vertical={false} stroke={MONO_GRID_STROKE} />
         <XAxis dataKey={xKey} tickLine={false} axisLine={false} tick={MONO_AXIS_TICK} />
-        <YAxis allowDecimals={false} tickLine={false} axisLine={false} tick={MONO_AXIS_TICK} />
-        <Tooltip content={<MonoChartTooltipContent />} cursor={{ stroke: MONO_GRID_STROKE }} />
+        <YAxis
+          allowDecimals={false}
+          tickLine={false}
+          axisLine={false}
+          tick={MONO_AXIS_TICK}
+          {...(yDomain ? { domain: yDomain } : null)}
+          {...(yTickCount !== undefined ? { tickCount: yTickCount } : null)}
+        />
+        <Tooltip
+          content={(props) => {
+            const injected = props as unknown as MonoTooltipContentProps
+            const label = injected.label
+            const shownLabel =
+              tooltipLabel && label !== undefined && label !== ""
+                ? tooltipLabel(String(label))
+                : label
+            return (
+              <MonoChartTooltipContent
+                active={injected.active}
+                payload={injected.payload}
+                label={shownLabel}
+              />
+            )
+          }}
+          cursor={{ stroke: MONO_GRID_STROKE }}
+        />
         <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 11, color: "var(--muted-foreground)" }} />
         {series.map((s, i) => (
           <Area

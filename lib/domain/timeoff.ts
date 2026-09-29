@@ -2,7 +2,7 @@
  * Pure domain types — time-off calendar entries.
  */
 
-export const TIME_OFF_TYPES = ["vacation", "license", "sickness", "holiday"] as const
+export const TIME_OFF_TYPES = ["vacation", "license", "sickness", "holiday", "sanction"] as const
 
 export type TimeOffType = (typeof TIME_OFF_TYPES)[number]
 
@@ -85,4 +85,22 @@ function normalizeLeaveType(value: string): string {
 /** True si el leave_type de PF es una ausencia corta (no licencia para daily-tasks). */
 export function isShortLeaveType(leaveType: string): boolean {
   return SHORT_LEAVE_TYPES.has(normalizeLeaveType(leaveType))
+}
+
+/**
+ * Suma N meses calendario a una fecha ISO (YYYY-MM-DD) en UTC, con clamp de
+ * fin de mes: el día se conserva cuando el mes destino lo tiene, o se recorta
+ * al último día del mes (31/01 + 1 → 28/02 en año no bisiesto, 29/02 en
+ * bisiesto). Soporta N negativo. Formato de salida siempre YYYY-MM-DD.
+ */
+export function addMonthsISO(iso: string, n: number): string {
+  const [year, month, day] = iso.split("-").map(Number)
+  const months = Math.trunc(n)
+  const targetMonthIndex = month - 1 + months
+  const targetYear = year + Math.floor(targetMonthIndex / 12)
+  const targetMonth = ((targetMonthIndex % 12) + 12) % 12
+  const daysInTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate()
+  const clampedDay = Math.min(day, daysInTargetMonth)
+  const pad = (value: number): string => String(value).padStart(2, "0")
+  return `${targetYear}-${pad(targetMonth + 1)}-${pad(clampedDay)}`
 }

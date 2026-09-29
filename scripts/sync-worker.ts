@@ -36,9 +36,14 @@
  * interviene en el sync; no hay nueva ruta de BD)
  *
  * Env requeridas solo para el sync Supabase (sin ellas ese paso se saltea
- * con warn — dev local sin Supabase):
+ *   con warn — dev local sin Supabase):
  *   SUPABASE_URL                (https://xxx.supabase.co, sin barra final)
  *   SUPABASE_SERVICE_ROLE_KEY   (server-only, nunca al client)
+ *
+ * Además expone un intake lateral node:http (sin deps) para la ingesta async
+ * de planillas: POST /ingest/sheets encola (202 rápido) y el drain consume
+ * vía ingestSheetPush — saca el pesado de Vercel. Puerto por INGEST_PORT o
+ * PORT (default 3001). Ver lib/services/ingest-intake.ts.
  *
  * Env opcionales:
  *   SYNC_INTERVAL_MS      (default 300000)
@@ -48,9 +53,14 @@
  *     desactivado — push-only, ej. M6; esas tareas se saltean en el tick con
  *     log "pull deshabilitado (push)" y cuentan como skipped, no failed)
  *   SHEET_PULL_DISABLED_TITLES (fallback por título exacto, coma-separado)
+ *   INGEST_PORT / PORT          (intake lateral de ingesta, default 3001)
+ *   INGEST_POLL_MS              (drain de la cola de ingesta, default 15000)
+ *   SHEETS_INGEST_SECRET        (mismo valor que en Vercel; sin él el intake
+ *     responde 500 CONFIG — el resto del worker sigue funcionando)
  *
- * No expone HTTP: el VPS solo necesita salida a internet (Turso + Google
- * Sheets + Supabase). No hace falta puerto, dominio ni Cloudflare Tunnel.
+ * El intake lateral SÍ expone HTTP (default 3001): solo /ingest/sheets,
+ * /ingest/status y /health. El resto del worker solo necesita salida a
+ * internet (Turso + Google Sheets + Supabase).
  */
 import { recomputeForMeetingChanges, rolloverDailyGoals, syncAllTaskSheets } from "../lib/services/task-sheets"
 import { syncAllInitiatives } from "../lib/services/supabase-sync"
@@ -70,9 +80,11 @@ import {
   completeWeekendSyncRequest,
 } from "../lib/db/repos/weekend"
 import { isDailyGuardiaDue, runDailyGuardiaForDate } from "../lib/services/daily-guardia"
+import { drainIngestQueue, resolveIngestPort, startIngestServer } from "../lib/services/ingest-intake"
 import { isWorkDay, isWorkTime, toArgDate, toArgHour, todayISO } from "../lib/domain/date"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
+const INGEST_POLL_MS = Number(process.env.INGEST_POLL_MS ?? 15_000)
 const ONCE = process.argv.includes("--once")
 
 /** El rollover corría a las 11:00 UTC en Vercel (08:00 ART). */
@@ -113,10 +125,9 @@ let lastRolloverDay = ""
 let warnedSupabaseEnv = false
 
 /**
- * High-water de event_id por iniciativa, VIVO entre ticks: el worker es el
- * único escritor de `initiative_deliveries`, así que el set se carga una vez
- * por proceso y se mantiene al día. Sin esto, cada tick releía TODO el
- * histórico de entregas de cada iniciativa (rows-read de Turso).
+ * IDs vistos por iniciativa, VIVOS entre ticks. El set se llena con IDs del
+ * payload Supabase (y checks por PK); no descarga todo el histórico al iniciar
+ * el proceso. El sync conserva la BD como fuente de verdad ante reinicios.
  */
 const supabaseKnownEvents = new Map<string, Set<number>>()
 
@@ -412,6 +423,30 @@ async function runPeopleForceRefreshIfDue(now: Date): Promise<void> {
 }
 
 /**
+ * Drain de la cola async de ingesta (ver lib/services/ingest-intake.ts).
+ * Pedido explícito del usuario vía push: corre SIEMPRE, sin ventana laboral
+ * (decisión documentada en el intake — el push ES el schedule). Best-effort:
+ * nunca rompe el tick. Guard anti-solape propio (el drain puede tardar más
+ * que INGEST_POLL_MS con lotes grandes).
+ */
+let ingestInFlight = false
+
+async function runIngestDrainIfDue(): Promise<void> {
+  if (ingestInFlight) return
+  ingestInFlight = true
+  try {
+    const summary = await drainIngestQueue()
+    if (summary.processed > 0) {
+      log(`ingest: ${summary.done}/${summary.processed} jobs ok`)
+    }
+  } catch (error) {
+    log("ingest ERROR:", error instanceof Error ? error.message : error)
+  } finally {
+    ingestInFlight = false
+  }
+}
+
+/**
  * Guard anti-solape: el sync de planillas (~9k filas) puede tardar más que
  * SYNC_INTERVAL_MS en una red lenta — sin esto dos ticks correrían el
  * pipeline en paralelo (doble carga a Sheets/Turso y notificaciones
@@ -504,15 +539,31 @@ async function main(): Promise<void> {
     console.error(`[sync-worker] SYNC_INTERVAL_MS inválido: "${process.env.SYNC_INTERVAL_MS}"`)
     process.exit(1)
   }
+  if (!Number.isFinite(INGEST_POLL_MS) || INGEST_POLL_MS <= 0) {
+    console.error(`[sync-worker] INGEST_POLL_MS inválido: "${process.env.INGEST_POLL_MS}"`)
+    process.exit(1)
+  }
 
-  log(`arrancando (intervalo ${SYNC_INTERVAL_MS}ms, once=${ONCE})`)
+  log(`arrancando (intervalo ${SYNC_INTERVAL_MS}ms, ingest ${INGEST_POLL_MS}ms, once=${ONCE})`)
+  // Intake lateral de ingesta: si no levanta (puerto ocupado, etc.), el sync
+  // programado SIGUE — el fallo se loguea fuerte para que Dokploy lo muestre.
+  try {
+    await startIngestServer(resolveIngestPort())
+  } catch (error) {
+    console.error(
+      "[sync-worker] intake lateral NO disponible (la cola no recibe pushes):",
+      error instanceof Error ? error.message : error,
+    )
+  }
   await tick()
+  await runIngestDrainIfDue()
   if (ONCE) {
     await runDailyGuardiaIfDue(new Date())
     log("--once: terminado")
     process.exit(0)
   }
   setInterval(() => void tick(), SYNC_INTERVAL_MS)
+  setInterval(() => void runIngestDrainIfDue(), INGEST_POLL_MS)
   // Parte diario: timer propio de 60s (no el tick de 5 min) para que algún
   // tick caiga sí o sí dentro del minuto 08:59 ART. El chequeo es puro
   // (fecha/hora + marcador) y no toca red ni BD salvo el día que corresponde.

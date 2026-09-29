@@ -5,11 +5,19 @@
  */
 import { randomUUID } from "node:crypto"
 
-import { mutate, query, queryOne } from "../query"
+import { mutate, query, queryOne, bumpWriteVersion } from "../query"
+import { withReadCache } from "../read-cache"
 import { getDb } from "../connection"
 import type { InStatement } from "@libsql/client"
 import type { TaskDayStatRow, TaskGoalRow, TaskSheetMemberRow, TaskSheetRowRow } from "../schema"
-import type { TaskDayStat, TaskGoal, TaskSheetMember, TaskSheetRow } from "@/lib/domain"
+import type {
+  TaskDayStat,
+  TaskGoal,
+  TaskSheetMember,
+  TaskSheetRow,
+  TaskSheetRowSpan,
+  TaskSheetRowSpanWithTask,
+} from "@/lib/domain"
 
 function toMember(row: TaskSheetMemberRow): TaskSheetMember {
   return { taskId: row.task_id, memberId: row.member_id, sheetUser: row.sheet_user }
@@ -84,6 +92,23 @@ function toSheetRow(row: TaskSheetRowRow): TaskSheetRow {
   }
 }
 
+/** Raw shape of the narrow render projection (structural subset of the row). */
+type TaskSheetRowSpanRow = Pick<TaskSheetRowRow, "member_id" | "date" | "timestamp_start" | "timestamp_end">
+type TaskSheetRowSpanWithTaskRow = TaskSheetRowSpanRow & Pick<TaskSheetRowRow, "task_id">
+
+function toSheetRowSpan(row: TaskSheetRowSpanRow): TaskSheetRowSpan {
+  return {
+    memberId: row.member_id,
+    date: row.date,
+    timestampStart: row.timestamp_start,
+    timestampEnd: row.timestamp_end,
+  }
+}
+
+function toSheetRowSpanWithTask(row: TaskSheetRowSpanWithTaskRow): TaskSheetRowSpanWithTask {
+  return { taskId: row.task_id, ...toSheetRowSpan(row) }
+}
+
 // ---------------------------------------------------------------------------
 // Task members (miembro ↔ usuario en la planilla)
 // ---------------------------------------------------------------------------
@@ -111,7 +136,10 @@ export async function replaceTaskSheetMembers(
   }
   // CAPA 1: el mapeo manual es input del parseo — un remap con el mismo CSV
   // debe correr completo (el hash guardado ya no vale).
-  await mutate("UPDATE tasks SET sheet_csv_hash = NULL WHERE id = ?", [taskId])
+  await mutate(
+    "UPDATE tasks SET sheet_csv_hash = NULL, sheet_content_version = sheet_content_version + 1 WHERE id = ?",
+    [taskId],
+  )
 }
 
 /**
@@ -120,11 +148,15 @@ export async function replaceTaskSheetMembers(
  * and the next form save replaces the whole mapping anyway.
  */
 export async function upsertTaskSheetMember(taskId: string, memberId: string, sheetUser: string): Promise<void> {
-  await mutate(
+  const changed = await mutate(
     `INSERT INTO task_sheet_members (task_id, member_id, sheet_user) VALUES (?, ?, ?)
-     ON CONFLICT (task_id, member_id) DO UPDATE SET sheet_user = excluded.sheet_user`,
+     ON CONFLICT (task_id, member_id) DO UPDATE SET sheet_user = excluded.sheet_user
+     WHERE task_sheet_members.sheet_user IS NOT excluded.sheet_user`,
     [taskId, memberId, sheetUser.trim()],
   )
+  if (changed > 0) {
+    await mutate("UPDATE tasks SET sheet_content_version = sheet_content_version + 1 WHERE id = ?", [taskId])
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -201,7 +233,6 @@ export async function insertSheetRows(
   const batchDates = [...new Set(rows.map((row) => row.date))]
   const datePlaceholders = batchDates.map(() => "?").join(", ")
   const existingRows = await query<{
-    task_id: string
     member_id: string
     date: string
     result: string
@@ -213,7 +244,7 @@ export async function insertSheetRows(
     rival_att_valor_decision: string | null
     sort_order: number
   }>(
-    `SELECT task_id, member_id, date, result, timestamp_start, timestamp_end,
+    `SELECT member_id, date, result, timestamp_start, timestamp_end,
             elapsed_seconds, detail_json, offering_att_valor_decision, rival_att_valor_decision, sort_order
      FROM task_sheet_rows WHERE task_id = ? AND date IN (${datePlaceholders})`,
     [taskId, ...batchDates],
@@ -221,7 +252,7 @@ export async function insertSheetRows(
   const knownKeys = new Set(
     existingRows.map(
       (r) =>
-        `${r.task_id}|${r.member_id}|${r.date}|${r.result}|${r.timestamp_start ?? ""}|${r.timestamp_end ?? ""}|${r.elapsed_seconds ?? -1}|${r.detail_json ?? ""}|${r.offering_att_valor_decision ?? ""}|${r.rival_att_valor_decision ?? ""}`,
+        `${taskId}|${r.member_id}|${r.date}|${r.result}|${r.timestamp_start ?? ""}|${r.timestamp_end ?? ""}|${r.elapsed_seconds ?? -1}|${r.detail_json ?? ""}|${r.offering_att_valor_decision ?? ""}|${r.rival_att_valor_decision ?? ""}`,
     ),
   )
   const newRows = rows.filter((row) => {
@@ -313,7 +344,52 @@ export async function insertSheetRows(
       for (const result of results) updated += Number(result.rowsAffected)
     }
   }
+  // Migration 089 maintains this aggregate transactionally on every raw row
+  // mutation, including timestamp backfills. No full-day reread is needed.
+  if (inserted > 0 || updated > 0) {
+    await mutate("UPDATE tasks SET sheet_content_version = sheet_content_version + 1 WHERE id = ?", [taskId])
+  }
   return { inserted, updated }
+}
+
+/**
+ * Rebuilds the `task_hourly_starts` aggregate for the given (task, dates).
+ *
+ * DELETE + INSERT..SELECT over `task_sheet_rows`, derived by the exact SQL
+ * expression the raw analytics query used before the aggregate existed
+ * (`hour = CAST(substr(timestamp_start, 12, 2) AS INTEGER)`, filter
+ * `timestamp_start IS NOT NULL`) — so the aggregate can never drift from the
+ * baseline, even for unnormalized/legacy timestamps. One `client.batch(..., "write")`
+ * keeps the delete and the rebuild atomic.
+ *
+ * Normally maintained incrementally by migration 089 triggers. This remains
+ * the explicit repair path for scripts correcting historical data.
+ */
+export async function recomputeHourlyStartsForDates(taskId: string, dates: string[]): Promise<void> {
+  if (dates.length === 0) return
+  const uniqueDates = [...new Set(dates)]
+  const datePlaceholders = uniqueDates.map(() => "?").join(", ")
+  const client = await getDb()
+  await client.batch(
+    [
+      {
+        sql: `DELETE FROM task_hourly_starts WHERE task_id = ? AND date IN (${datePlaceholders})`,
+        args: [taskId, ...uniqueDates],
+      },
+      {
+        sql: `INSERT INTO task_hourly_starts (task_id, member_id, date, hour, starts)
+              SELECT task_id, member_id, date,
+                     CAST(substr(timestamp_start, 12, 2) AS INTEGER) AS hour,
+                     COUNT(*) AS starts
+              FROM task_sheet_rows
+              WHERE task_id = ? AND date IN (${datePlaceholders}) AND timestamp_start IS NOT NULL
+              GROUP BY task_id, member_id, date, CAST(substr(timestamp_start, 12, 2) AS INTEGER)`,
+        args: [taskId, ...uniqueDates],
+      },
+    ],
+    "write",
+  )
+  bumpWriteVersion()
 }
 
 /** Lists individual sheet rows for a member on a specific date (sorted by sort_order). */
@@ -327,11 +403,13 @@ export async function listSheetRows(taskId: string, memberId: string, date: stri
 
 /** Lists all sheet rows for a task (used to build the view Map). */
 export async function listAllSheetRows(taskId: string): Promise<TaskSheetRow[]> {
-  const rows = await query<TaskSheetRowRow>(
-    "SELECT * FROM task_sheet_rows WHERE task_id = ? ORDER BY member_id ASC, date ASC, sort_order ASC",
-    [taskId],
-  )
-  return rows.map(toSheetRow)
+  return withReadCache("listAllSheetRows", [taskId], async () => {
+    const rows = await query<TaskSheetRowRow>(
+      "SELECT * FROM task_sheet_rows WHERE task_id = ? ORDER BY member_id ASC, date ASC, sort_order ASC",
+      [taskId],
+    )
+    return rows.map(toSheetRow)
+  })
 }
 
 /**
@@ -361,13 +439,92 @@ export async function listSheetRowsFromDate(taskId: string, fromDate: string): P
  */
 export async function listSheetRowsByDates(taskId: string, dates: string[]): Promise<TaskSheetRow[]> {
   if (dates.length === 0) return []
-  const placeholders = dates.map(() => "?").join(",")
-  const rows = await query<TaskSheetRowRow>(
-    `SELECT * FROM task_sheet_rows INDEXED BY idx_sheet_rows_task_date
-     WHERE task_id = ? AND date IN (${placeholders}) ORDER BY member_id ASC, date ASC, sort_order ASC`,
-    [taskId, ...dates],
-  )
-  return rows.map(toSheetRow)
+  // Clave normalizada (set ordenado): distinto orden de fechas = mismas filas.
+  const cacheDates = [...new Set(dates)].sort()
+  return withReadCache("listSheetRowsByDates", [taskId, cacheDates], async () => {
+    const placeholders = dates.map(() => "?").join(",")
+    const rows = await query<TaskSheetRowRow>(
+      `SELECT * FROM task_sheet_rows INDEXED BY idx_sheet_rows_task_date
+       WHERE task_id = ? AND date IN (${placeholders}) ORDER BY member_id ASC, date ASC, sort_order ASC`,
+      [taskId, ...dates],
+    )
+    return rows.map(toSheetRow)
+  })
+}
+
+/**
+ * Proyección ANGOSTA de `listSheetRowsByDates` para el render de
+ * baches/cobertura: solo las 4 columnas que consumen `buildGapDetails` y el
+ * mapa de cobertura cross-task (`member_id`, `date`, `timestamp_start`,
+ * `timestamp_end`). El `SELECT *` materializaba `detail_json`, `product_id`,
+ * `result`, `elapsed_seconds`… que nadie de esa ruta lee (auditoría de reads
+ * 2026-09-28). Mismo WHERE + `INDEXED BY` + ORDER BY
+ * (`member_id, date, sort_order`) → mismas filas, mismo orden; el tie-break
+ * por `sort_order` preserva el orden de lote de filas con el mismo
+ * `timestamp_start`.
+ *
+ * `listSheetRowsByDates` queda INTACTA: su otro consumidor
+ * (`recomputeTaskSheetDates`) sí necesita `result`/`elapsedSeconds`.
+ */
+export async function listSheetRowSpansByDates(taskId: string, dates: string[]): Promise<TaskSheetRowSpan[]> {
+  if (dates.length === 0) return []
+  // Clave normalizada (set ordenado): distinto orden de fechas = mismas filas.
+  const cacheDates = [...new Set(dates)].sort()
+  return withReadCache("listSheetRowSpansByDates", [taskId, cacheDates], async () => {
+    const placeholders = dates.map(() => "?").join(",")
+    const rows = await query<TaskSheetRowSpanRow>(
+      `SELECT member_id, date, timestamp_start, timestamp_end FROM task_sheet_rows INDEXED BY idx_sheet_rows_task_date
+       WHERE task_id = ? AND date IN (${placeholders}) ORDER BY member_id ASC, date ASC, sort_order ASC`,
+      [taskId, ...dates],
+    )
+    return rows.map(toSheetRowSpan)
+  })
+}
+
+/**
+ * Tope conservador de variables por sentencia (SQLite). `taskIds + dates` por
+ * chunk queda muy por debajo; con el rango de fechas acotado
+ * (`BACHES_CUSTOM_MAX_DAYS` = 31) el chunk es grande y normalmente hay UNA
+ * sola query.
+ */
+const MAX_SHEET_SPAN_PARAMS = 900
+
+/**
+ * Proyección angosta de filas de VARIAS tareas × VARIAS fechas en UNA query
+ * (`task_id IN (…) AND date IN (…)`): reemplaza el loop con un round trip por
+ * tarea que hacía el overview de baches (N → 1; 8 → 1 en el render reportado).
+ * Devuelve `task_id` + las 4 columnas y
+ * ordena por `task_id, member_id, date, sort_order`, así el array de CADA
+ * tarea queda IDÉNTICO al de `listSheetRowSpansByDates` (mismas filas, mismo
+ * orden) y ninguna matemática downstream cambia.
+ *
+ * Se parte en chunks por el tope de variables: una tarea cae en UN solo chunk,
+ * así el orden intra-tarea nunca se mezcla entre sentencias.
+ */
+export async function listSheetRowSpansByTaskIds(
+  taskIds: string[],
+  dates: string[],
+): Promise<TaskSheetRowSpanWithTask[]> {
+  const uniqTaskIds = [...new Set(taskIds)]
+  const uniqDates = [...new Set(dates)]
+  if (uniqTaskIds.length === 0 || uniqDates.length === 0) return []
+  return withReadCache("listSheetRowSpansByTaskIds", [uniqTaskIds, [...uniqDates].sort()], async () => {
+    const perChunk = Math.max(1, MAX_SHEET_SPAN_PARAMS - uniqDates.length)
+    const datePlaceholders = uniqDates.map(() => "?").join(",")
+    const out: TaskSheetRowSpanWithTask[] = []
+    for (let i = 0; i < uniqTaskIds.length; i += perChunk) {
+      const chunk = uniqTaskIds.slice(i, i + perChunk)
+      const taskPlaceholders = chunk.map(() => "?").join(",")
+      const rows = await query<TaskSheetRowSpanWithTaskRow>(
+        `SELECT task_id, member_id, date, timestamp_start, timestamp_end FROM task_sheet_rows INDEXED BY idx_sheet_rows_task_date
+         WHERE task_id IN (${taskPlaceholders}) AND date IN (${datePlaceholders})
+         ORDER BY task_id ASC, member_id ASC, date ASC, sort_order ASC`,
+        [...chunk, ...uniqDates],
+      )
+      for (const row of rows) out.push(toSheetRowSpanWithTask(row))
+    }
+    return out
+  })
 }
 
 /**
@@ -444,14 +601,16 @@ export async function listSheetRowsByMembersAndDates(
   dates: string[],
 ): Promise<TaskSheetRow[]> {
   if (memberIds.length === 0 || dates.length === 0) return []
-  const memberPlaceholders = memberIds.map(() => "?").join(",")
-  const datePlaceholders = [...new Set(dates)].map(() => "?").join(",")
   const uniqDates = [...new Set(dates)]
-  const rows = await query<TaskSheetRowRow>(
-    `SELECT * FROM task_sheet_rows WHERE date IN (${datePlaceholders}) AND member_id IN (${memberPlaceholders}) ORDER BY member_id ASC, date ASC, sort_order ASC`,
-    [...uniqDates, ...memberIds],
-  )
-  return rows.map(toSheetRow)
+  return withReadCache("listSheetRowsByMembersAndDates", [memberIds, uniqDates], async () => {
+    const memberPlaceholders = memberIds.map(() => "?").join(",")
+    const datePlaceholders = uniqDates.map(() => "?").join(",")
+    const rows = await query<TaskSheetRowRow>(
+      `SELECT * FROM task_sheet_rows WHERE date IN (${datePlaceholders}) AND member_id IN (${memberPlaceholders}) ORDER BY member_id ASC, date ASC, sort_order ASC`,
+      [...uniqDates, ...memberIds],
+    )
+    return rows.map(toSheetRow)
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -586,6 +745,7 @@ export async function upsertDayStatsBatch(inputs: DayStatInput[]): Promise<void>
       }))
     await client.batch(chunk, "write")
   }
+  bumpWriteVersion()
 }
 
 export async function listStatsInRange(taskId: string, memberIds: string[], startDate: string, endDate: string): Promise<TaskDayStat[]> {
@@ -631,6 +791,45 @@ export async function listStatsByDates(taskId: string, dates: string[]): Promise
   return rows.map(toStat)
 }
 
+/**
+ * Fila mínima para las métricas por iniciativa/usuario (T6.1): solo los
+ * agregados diarios `result = 'done'` (M2.2), sin escanear filas crudas.
+ */
+export type TaskDoneStatRow = {
+  member_id: string
+  date: string
+  count: number
+  avg_elapsed_seconds: number | null
+  rows_with_elapsed: number
+  total_gap_seconds: number
+}
+
+/**
+ * Agregados diarios 'done' de UNA tarea (todas las fechas, todos los
+ * miembros) — insumo de `refreshSheetInitiativeMetrics` (O4). UNA query
+ * indexada por (task_id, result, date).
+ */
+export async function listDoneStatsByTask(taskId: string): Promise<TaskDoneStatRow[]> {
+  const rows = await query<TaskDoneStatRow>(
+    `SELECT member_id, date, count, avg_elapsed_seconds, rows_with_elapsed, total_gap_seconds
+     FROM task_daily_stats
+     WHERE task_id = ? AND result = 'done'
+     ORDER BY member_id ASC, date ASC`,
+    [taskId],
+  )
+  return rows.map((row) => ({
+    member_id: row.member_id,
+    date: row.date,
+    count: Number(row.count),
+    avg_elapsed_seconds:
+      row.avg_elapsed_seconds === null || row.avg_elapsed_seconds === undefined
+        ? null
+        : Number(row.avg_elapsed_seconds),
+    rows_with_elapsed: Number(row.rows_with_elapsed ?? 0),
+    total_gap_seconds: Number(row.total_gap_seconds ?? 0),
+  }))
+}
+
 // ---------------------------------------------------------------------------
 // Payload derivado de planilla (Etapa 2: la vista no escanea task_sheet_rows)
 // ---------------------------------------------------------------------------
@@ -665,6 +864,30 @@ export async function upsertTaskSheetDerived(
        gap_threshold_seconds = excluded.gap_threshold_seconds,
        computed_at = excluded.computed_at`,
     [taskId, payload, gapThresholdSeconds, computedAt],
+  )
+}
+
+/** Refresh only the freshness stamp after a successful byte-identical pull. */
+export async function touchTaskSheetDerivedComputedAt(
+  taskId: string,
+  expectedContentVersion: number,
+  computedAt: string,
+): Promise<void> {
+  const client = await getDb()
+  await client.batch(
+    [
+      {
+        sql: `UPDATE task_sheet_derived
+              SET computed_at = ?
+              WHERE task_id = ?
+                AND EXISTS (
+                  SELECT 1 FROM tasks
+                  WHERE tasks.id = ? AND tasks.sheet_content_version = ?
+                )`,
+        args: [computedAt, taskId, taskId, expectedContentVersion],
+      },
+    ],
+    "write",
   )
 }
 

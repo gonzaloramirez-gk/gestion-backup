@@ -7,9 +7,9 @@ export const metadata = {
 export const dynamic = "force-static"
 
 /**
- * Página del bloqueo de dispositivos (spec 2026-09): la web solo funciona
- * en compu. Es pública y exenta del propio bloqueo (ver proxy.ts). Sin
- * sesión, sin datos, sin navegación — solo el error.
+ * Página del bloqueo de dispositivos (spec 2026-09, solo área de persona):
+ * Mis tareas solo funciona en compu. Es pública y exenta del propio bloqueo
+ * (ver proxy.ts). Sin sesión, sin datos, sin navegación — solo el error.
  */
 export default function DispositivoNoSoportadoPage() {
   return (
@@ -21,8 +21,8 @@ export default function DispositivoNoSoportadoPage() {
         Dispositivo no soportado
       </h1>
       <p className="text-sm leading-relaxed text-muted-foreground">
-        Esta herramienta solo funciona desde una computadora. Ingresá desde tu
-        PC con tu usuario y contraseña.
+        Mis tareas solo funciona desde una computadora. Ingresá desde tu PC
+        con tu cuenta de Google.
       </p>
     </div>
   )

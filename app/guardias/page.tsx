@@ -3,6 +3,7 @@ import { PageHeader } from "@/components/layout/page-header"
 import { requireAuth } from "@/lib/auth-guard"
 import { getUserById, listGuardiasPreloadedUsers } from "@/lib/db/repos/users-switch"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
+import { getPersonByEmail, getPersonsByIds } from "@/lib/db/repos/people-switch"
 import {
   listAllWeekendCelulas,
   listWeekendPollsWithReactions,
@@ -13,6 +14,8 @@ import {
   getWeekendDraft,
 } from "@/lib/db/repos/weekend-switch"
 import { listSlackPersonLinks } from "@/lib/db/repos/slack-person-links-switch"
+import { listSanctionsUpTo } from "@/lib/db/repos/timeoff-switch"
+import { isSanctionedForGuardias } from "@/lib/services/timeoff"
 import { weekendGeneralChannelId } from "@/lib/services/slack-weekend-poll"
 import { todayISO, addDays } from "@/lib/domain/date"
 import { normalizePersonName } from "@/lib/domain/person"
@@ -149,6 +152,33 @@ export default async function GuardiasPage({
       listManualCandidates(),
     ])
 
+  // Sanciones con efecto extendido ([start, addMonths(end,1)]): UNA sola
+  // query de rango (start <= domingo) + filtro JS por sábado/domingo. El
+  // badge es keep-listed: los candidatos sancionados siguen en el pool y el
+  // armado, solo se marcan. Los deletes de /guardias quitan el listado, nunca
+  // la sanción (vive en time_off, se borra en /calendar).
+  const latestWeekendDate = saturdayDate > sundayDate ? saturdayDate : sundayDate
+  const sanctionedPersonIds: string[] = await (async () => {
+    if (weekendOver) return [] as string[]
+    const sanctions = await listSanctionsUpTo(latestWeekendDate)
+    if (sanctions.length === 0) return [] as string[]
+    const memberToPerson = new Map<string, string>()
+    for (const member of allMembers) {
+      if (member.personId) memberToPerson.set(member.id, member.personId)
+    }
+    const sanctioned = new Set<string>()
+    for (const sanction of sanctions) {
+      if (
+        isSanctionedForGuardias(sanction.startDate, sanction.endDate, saturdayDate) ||
+        isSanctionedForGuardias(sanction.startDate, sanction.endDate, sundayDate)
+      ) {
+        const personId = memberToPerson.get(sanction.memberId)
+        if (personId) sanctioned.add(personId)
+      }
+    }
+    return [...sanctioned]
+  })()
+
   const candidates: GuardiasCandidate[] = []
   const seenSlackUserIds = new Set<string>()
   // Círculo rojo puro (none sin otro día) excluido: no trabaja y no interesa.
@@ -271,6 +301,47 @@ export default async function GuardiasPage({
       nameByPerson.set(member.personId, member.displayName ?? member.name)
     }
   }
+  // Supervisores/candidatos sin fila en members: preferir people.display_name
+  // (verbatím, sin pretty) cuando haya match por canonical (people.id) o por
+  // email (people.google_email vs username/slackEmail). Fallback: pretty actual.
+  // Best-effort: sin people el tablero sigue con members + pretty.
+  const missingPersonIds = [
+    ...new Set(candidates.flatMap((c) => (c.personId ? [c.personId] : []))),
+  ].filter((id) => !nameByPerson.has(id))
+  if (missingPersonIds.length > 0) {
+    try {
+      const peopleRows = await getPersonsByIds(missingPersonIds)
+      for (const person of peopleRows) {
+        if (!nameByPerson.has(person.id)) nameByPerson.set(person.id, person.displayName)
+      }
+    } catch {
+      // Best-effort: sin people se conserva el pretty/fallback de abajo.
+    }
+    const stillMissing = missingPersonIds.filter((id) => !nameByPerson.has(id))
+    if (stillMissing.length > 0) {
+      const emailByCanonical = new Map<string, string>()
+      for (const entry of preloadedRaw) {
+        const canonical = normalizePersonName(entry.username)
+        if (!canonical || !stillMissing.includes(canonical) || emailByCanonical.has(canonical)) {
+          continue
+        }
+        const email = entry.username.includes("@") ? entry.username : entry.slackEmail
+        if (email) emailByCanonical.set(canonical, email)
+      }
+      const lookups = await Promise.all(
+        [...emailByCanonical.entries()].map(async ([canonical, email]) => {
+          try {
+            return { canonical, person: await getPersonByEmail(email) } as const
+          } catch {
+            return { canonical, person: undefined } as const
+          }
+        }),
+      )
+      for (const { canonical, person } of lookups) {
+        if (person && !nameByPerson.has(canonical)) nameByPerson.set(canonical, person.displayName)
+      }
+    }
+  }
   for (const candidate of candidates) {
     if (candidate.personId) {
       const resolved = nameByPerson.get(candidate.personId)
@@ -279,8 +350,9 @@ export default async function GuardiasPage({
       } else if (!candidate.isSupervisor) {
         candidate.displayName = `Persona · ${candidate.personId.slice(0, 8)}`
       }
-      // Supervisores sin fila en members conservan el nombre bonito calculado
-      // arriba (prettySupervisorName); el save asegura su fila en people.
+      // Supervisores sin fila en members ni en people conservan el nombre
+      // bonito calculado arriba (prettySupervisorName); el save asegura su
+      // fila en people.
     }
   }
 
@@ -472,6 +544,7 @@ export default async function GuardiasPage({
         manualCelulaByPerson={manualCelulaByPerson}
         celulaByPerson={celulaByPerson}
         emailByPerson={emailByPerson}
+        sanctionedPersonIds={sanctionedPersonIds}
         initialDraft={weekendOver ? null : initialDraft}
         weekendOver={weekendOver}
       />

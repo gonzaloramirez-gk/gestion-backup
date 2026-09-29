@@ -146,3 +146,45 @@ export async function deleteInitiative(...args: Parameters<typeof live.deleteIni
   }
   return live.deleteInitiative(...args);
 }
+
+// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
+// repo libsql (re-adapt al switch pendiente). Funciona con el driver
+// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+export async function listActiveInitiatives(...args: Parameters<typeof live.listActiveInitiatives>): ReturnType<typeof live.listActiveInitiatives> {
+  return live.listActiveInitiatives(...args);
+}
+
+// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
+// repo libsql (re-adapt al switch pendiente). Funciona con el driver
+// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+export async function getInitiativeToleranceSeconds(...args: Parameters<typeof live.getInitiativeToleranceSeconds>): ReturnType<typeof live.getInitiativeToleranceSeconds> {
+  return live.getInitiativeToleranceSeconds(...args);
+}
+
+// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
+// repo libsql (re-adapt al switch pendiente). Funciona con el driver
+// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+export async function listInitiativeToleranceSeconds(...args: Parameters<typeof live.listInitiativeToleranceSeconds>): ReturnType<typeof live.listInitiativeToleranceSeconds> {
+  return live.listInitiativeToleranceSeconds(...args);
+}
+
+// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
+// repo libsql (re-adapt al switch pendiente). Funciona con el driver
+// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+export async function listDeliveryDailyByRange(...args: Parameters<typeof live.listDeliveryDailyByRange>): ReturnType<typeof live.listDeliveryDailyByRange> {
+  return live.listDeliveryDailyByRange(...args);
+}
+
+// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
+// repo libsql (re-adapt al switch pendiente). Funciona con el driver
+// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+export async function updateInitiativeConfig(...args: Parameters<typeof live.updateInitiativeConfig>): ReturnType<typeof live.updateInitiativeConfig> {
+  return live.updateInitiativeConfig(...args);
+}
+
+// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
+// repo libsql (re-adapt al switch pendiente). Funciona con el driver
+// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+export async function repairDirtyDeliveryProjection(...args: Parameters<typeof live.repairDirtyDeliveryProjection>): ReturnType<typeof live.repairDirtyDeliveryProjection> {
+  return live.repairDirtyDeliveryProjection(...args);
+}

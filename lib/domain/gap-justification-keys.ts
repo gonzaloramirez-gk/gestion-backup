@@ -15,6 +15,12 @@ export type JustifiedGapRef = {
   from: string
   /** Fin de la ventana (HH:MM ya normalizado por el server). */
   to: string
+  /**
+   * Minutos justificados de ESTA fila (spec baches-partial-justify
+   * 2026-09-21): una ventana puede apilar varios parciales; los lectores
+   * SUMAN por clave en vez de tratar cualquier fila como cobertura total.
+   */
+  minutes: number
 }
 
 /**
@@ -40,6 +46,45 @@ export function buildJustifiedGapKeys(rows: JustifiedGapRef[]): Set<string> {
   const keys = new Set<string>()
   for (const row of rows) keys.add(justifiedGapViewKey(row.date, row.from, row.to))
   return keys
+}
+
+/**
+ * Suma de minutos justificados por ventana (spec baches-partial-justify
+ * 2026-09-21): una clave puede apilar varios parciales — el total es la
+ * SUMA, no la presencia. Puro, sin BD.
+ */
+export function buildJustifiedMinutesMap(rows: JustifiedGapRef[]): Map<string, number> {
+  const sums = new Map<string, number>()
+  for (const row of rows) {
+    const key = justifiedGapViewKey(row.date, row.from, row.to)
+    sums.set(key, (sums.get(key) ?? 0) + Math.max(0, Math.round(row.minutes)))
+  }
+  return sums
+}
+
+/**
+ * Estado de pintado por ratio justificada/neta (spec baches-partial-justify
+ * 2026-09-21): `none` sin cobertura, `partial` con resto pendiente, `full`
+ * al llegar al neto. Puro, sin BD.
+ */
+export function gapPaintState(justifiedMinutes: number, netMinutes: number): "none" | "partial" | "full" {
+  if (!Number.isFinite(netMinutes) || netMinutes <= 0) return "none"
+  const capped = Math.min(Math.max(0, justifiedMinutes), netMinutes)
+  if (capped <= 0) return "none"
+  if (capped >= netMinutes) return "full"
+  return "partial"
+}
+
+/**
+ * Ancho azul del split (spec baches-partial-justify 2026-09-21): % de la
+ * barra que pinta justificado (0–100, redondeado). `none` → 0, `full` →
+ * 100, `partial` → ratio. Puro, sin BD — la timeline y los tests comparten
+ * esta única fórmula (el azul sigue siendo "justificado", sin tercer color).
+ */
+export function gapSplitPct(justifiedMinutes: number, netMinutes: number): number {
+  if (gapPaintState(justifiedMinutes, netMinutes) === "none") return 0
+  if (!Number.isFinite(netMinutes) || netMinutes <= 0) return 0
+  return Math.min(100, Math.round((Math.min(justifiedMinutes, netMinutes) / netMinutes) * 100))
 }
 
 /** ¿Este gap (card o segmento de barra) tiene justificación activa? */

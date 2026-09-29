@@ -268,6 +268,15 @@ export function AusentesCard({ ausentes }: { ausentes: PmDashboardData["ausentes
                             Licencia
                           </Badge>
                         ) : null}
+                        {row.onSanction ? (
+                          <Badge
+                            variant="outline"
+                            className="shrink-0 border-transparent bg-timeoff-sanction/10 text-timeoff-sanction"
+                            title="Sanción vigente en la fecha"
+                          >
+                            Sanción
+                          </Badge>
+                        ) : null}
                       </span>
                     </span>
                     <CelulaBadge celula={row.celula} />

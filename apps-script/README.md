@@ -277,3 +277,51 @@ are identical:
   `tests/shipping-push.test.ts` — the 2 real sample rows via `planilla
   "Shipping"` become 2 `done` rows with elapsed 40/58, stats done=2,
   byte-identical resend dedupes to 0. No `result` extras anywhere.
+
+## Catalog sync+push (`catalog-sync-and-push.gs`)
+
+Same unified design as the M6 file (single file, single trigger
+`catalogSyncAndPush` every 5 min: full clear+copy first, push only on
+success, script lock against overlap). Differences are all in the sheet
+shape — the pipeline, paging, checkpoints, cap, dry-run and work-hours gate
+are identical:
+
+- Entry points: `catalogSyncAndPush()` (sole trigger) + `sincronizarCatalog()`
+  (manual copy) + `catalogMirrorPushTick(opt)` (manual/standalone push).
+  All helpers are `cat*`/`catalog*`; log tags `[catalog]` /
+  `[catalog-copy]` / `[catalog-push]`. Delete old triggers on
+  `sincronizarCatalog` and `catalogMirrorPushTick` — no other Catalog
+  copy/push file may live in the same project (name collision =
+  double-send).
+- Script Properties use the **`CATALOG_` prefix** (one-to-one mirror of `M6_`):
+
+  | Property | Required | Default | What |
+  |---|---|---|---|
+  | `CATALOG_PUSH_URL` | yes | — | Endpoint URL (see Local vs prod) |
+  | `CATALOG_PUSH_SECRET` | yes | — | Same value as server `SHEETS_INGEST_SECRET` |
+  | `CATALOG_PUSH_PLANILLA` | no | `Catalog` | Task id or exact title |
+  | `CATALOG_MIRROR_SHEET` | no | `Hoja 1` | Mirror tab name |
+  | `CATALOG_STATE_SHEET` | no | `_push_state_catalog` | Hidden state tab (own name: never collides) |
+  | `CATALOG_BATCH_SIZE` | no | `1000` | Rows per page (capped at 2000) |
+  | `CATALOG_MAX_PAGES_PER_TICK` | no | `0` (= unlimited) | Pages per tick cap; remainder retries next tick |
+  | `CATALOG_DRY_RUN` | no | `false` | `true` = compute + log, no POST/state write (also bypasses the work-hours gate) |
+  | `CATALOG_SPREADSHEET_ID` | no | active | Only if the script is container-bound elsewhere |
+  | `CATALOG_COPY_ORIGEN_ID` | yes | — | Origin spreadsheet id |
+  | `CATALOG_COPY_DESTINO_ID` | yes | — | Mirror spreadsheet id |
+  | `CATALOG_COPY_ORIGEN_HOJA` | no | `FUENTE` | Origin tab (update here if it rotates, no code change) |
+  | `CATALOG_COPY_DESTINO_HOJA` | no | `Hoja 1` | Must match `CATALOG_MIRROR_SHEET` |
+
+- Copy: `FUENTE` → `Hoja 1`, full clear+copy in batches of 1000 with sleep
+  500 (old owner logic kept). Date cells keep their value (no TZ shift),
+  display mask forced to `dd/MM/yyyy HH:mm:ss`. IDs come from Script
+  Properties, never from code.
+- Push shape: **M6 aliases assumed** (server resolves `planilla "Catalog"`
+  by exact title — the task already exists). Required columns
+  `TASK_STATUS`/`USER`/`FECHA`/`TIMESTAMP_START`/`TIMESTAMP_END` (with the
+  usual alias lists); optional `FINAL_RESULT` (+ product/site). If the real
+  mirror has other headers, update the aliases/extras in
+  `catBuildPushRows_` — paging/state/POST stay the same.
+- First run: like M6, set `CATALOG_MAX_PAGES_PER_TICK=200`, watch
+  `changed` shrink over ticks, then remove the cap. In the Executions log
+  expect `[catalog-copy] OK: …` + the usual `[catalog-push]` lines +
+  `[catalog] tick done OK: …`.

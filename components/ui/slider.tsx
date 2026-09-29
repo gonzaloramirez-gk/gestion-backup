@@ -2,6 +2,55 @@ import { Slider as SliderPrimitive } from "@base-ui/react/slider"
 
 import { cn } from "@/lib/utils"
 
+/**
+ * Normaliza el valor de un Slider Base-UI de un solo thumb a número.
+ *
+ * Contrato real del primitivo (verificado en
+ * `@base-ui/react/slider` 1.6): con `value={[n]}` (una sola entrada) el
+ * Root ve `range=true` pero el Control ve `range=false`
+ * (`values.length > 1`), así que el pointer (drag/track-press) emite un
+ * ESCALAR mientras que el teclado (input oculto → Root.handleInputChange)
+ * emite un ARRAY de una entrada. Aceptar solo una de las dos formas deja el
+ * thumb congelado para la otra vía — aceptar ambas es el contrato.
+ *
+ * Devuelve undefined ante NaN/no-finito/vacío para no ensuciar el estado.
+ */
+export function sliderSingleValue(value: number | readonly number[]): number | undefined {
+  const next = Array.isArray(value) ? value[0] : value
+  return typeof next === "number" && Number.isFinite(next) ? next : undefined
+}
+
+/**
+ * Props cableadas del slider "minutos a justificar" (baches-partial-justify):
+ * un solo thumb, default al resto pendiente, min 1, max resto, paso 1′.
+ * El `onValueChange` tolera ambas formas de Base-UI (escalar del pointer,
+ * array del teclado), redondea a entero y clampa a [1, max].
+ */
+export function minutesSliderProps(
+  sel: number,
+  pending: number,
+  onMinutes: (minutes: number) => void,
+): {
+  value: [number]
+  min: number
+  max: number
+  step: number
+  onValueChange: (value: number | readonly number[]) => void
+} {
+  const max = Math.max(1, Math.round(pending))
+  const clamp = (n: number): number => Math.min(Math.max(1, Math.round(n)), max)
+  return {
+    value: [clamp(sel)],
+    min: 1,
+    max,
+    step: 1,
+    onValueChange: (value) => {
+      const next = sliderSingleValue(value)
+      if (next !== undefined) onMinutes(clamp(next))
+    },
+  }
+}
+
 function Slider({
   className,
   defaultValue,
@@ -41,7 +90,8 @@ function Slider({
           <SliderPrimitive.Thumb
             data-slot="slider-thumb"
             key={index}
-            className="relative block size-3 shrink-0 rounded-full border border-ring bg-white ring-ring/50 transition-[color,box-shadow] select-none after:absolute after:-inset-2 hover:ring-3 focus-visible:ring-3 focus-visible:outline-hidden active:ring-3 disabled:pointer-events-none disabled:opacity-50"
+            index={index}
+            className="relative block size-4 shrink-0 cursor-grab rounded-full border border-ring bg-white ring-ring/50 transition-[color,box-shadow] select-none after:absolute after:-inset-2 hover:ring-3 focus-visible:ring-3 focus-visible:outline-hidden active:cursor-grabbing active:ring-3 disabled:pointer-events-none disabled:opacity-50"
           />
         ))}
       </SliderPrimitive.Control>

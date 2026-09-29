@@ -43,7 +43,7 @@ const DATE = "2026-08-25"
 type MiniRow = { memberId: string; date: string; timestampStart: string; timestampEnd: string }
 
 function bache(date: string, from: string, to: string, seconds: number): BacheItem {
-  return { date, from, to, seconds, justified: false, justificationMotive: null, autoBreak: false }
+  return { date, from, to, seconds, justified: false, justificationMotive: null }
 }
 
 function cov(date: string, fromH: number, fromM: number, toH: number, toM: number): { date: string; startSec: number; endSec: number } {
@@ -80,7 +80,7 @@ function pureOverview(
   }))
   const taskIds = opts?.taskIds ?? ["t1"]
   return aggregateBachesOverview({
-    tasks: taskIds.map((id) => ({ id, title: opts?.taskTitles?.[id] ?? id, gapThresholdSeconds: 120 })),
+    tasks: taskIds.map((id) => ({ id, title: opts?.taskTitles?.[id] ?? id, maxGapToleranceSeconds: 120 })),
     members,
     rowsByTask: (opts?.rowsByTask ?? new Map()) as never,
     busy: new Map(),
@@ -115,7 +115,6 @@ describe("capa 1 pura — hopping A→B→A no genera phantoms", () => {
     assert.equal(person.bacheCount, 1)
     const taskA = taskOf(person, "supabase:a")
     assert.equal(taskA.baches.length, 0)
-    assert.equal(taskA.autoBreakSeconds, 0)
     assert.deepEqual(taskA.switches, [
       { date: DATE, from: "09:05", to: "09:40", seconds: 35 * 60, coveredBy: ["supabase:b"] },
     ])
@@ -280,7 +279,6 @@ describe("switches visibles (front) — nombres y multi-fuente", () => {
     const legacy = taskOf(person, "supabase:legacy")
     assert.equal(legacy.baches.length, 1)
     assert.equal(legacy.switches.length, 0)
-    assert.equal(legacy.autoBreakSeconds, 15 * 60)
   })
 
   it("gap cubierto por DOS fuentes → coveredBy con ambos nombres, sin duplicados", () => {
@@ -320,7 +318,6 @@ describe("switches visibles (front) — nombres y multi-fuente", () => {
     assert.equal(task.netCount, 1)
     assert.equal(task.netSeconds, 30 * 60)
     assert.equal(task.justifiedSeconds, 0)
-    assert.equal(task.autoBreakSeconds, 0)
     assert.equal(person.bacheCount, 1)
     assert.equal(person.totalSeconds, 30 * 60)
     assert.equal(person.netCount, 1)
@@ -402,13 +399,11 @@ describe("capa 1 pura — flex-break sobre sobrevivientes (orden: cobertura ante
     const person = personOf(groups)
     const task = person.tasks.find((t) => t.taskId === "supabase:a")
     assert.ok(task)
-    // El primero (13 min) cayó por cobertura ANTES del flex: no consumió la
-    // mañana, así que el segundo (30 min) toma sus 15 automáticos.
+    // El primero (13 min) cayó por cobertura; el segundo (30 min) queda neto
+    // (breaks fijos: 11:30-12:00 no pisa pausas).
     assert.equal(task.baches.length, 1)
     assert.equal(task.baches[0].from, "11:30")
-    assert.equal(task.baches[0].autoBreak, true)
-    assert.equal(task.baches[0].autoBreakSeconds, 15 * 60)
-    assert.equal(task.netSeconds, 15 * 60)
+    assert.equal(task.netSeconds, 30 * 60)
     assert.equal(task.netCount, 1)
   })
 })
@@ -502,19 +497,18 @@ async function seedHopping(): Promise<void> {
 }
 
 describe("e2e hopping — overview sin phantoms (capas 1)", () => {
-  it("A→B→A: el gap de A cubierto por B desaparece; el self de B queda con flex", async () => {
+  it("A→B→A: el gap de A cubierto por B desaparece; el self de B queda neto fijo", async () => {
     await seedHopping()
     const groups = await getPmBachesOverview(DATE, DATE)
     assert.equal(groups.length, 1)
     const [first] = groups[0].persons
     assert.equal(first?.displayName, "Juan Muñoz")
-    // Sin cobertura serían 50 (A) + 30 (B self) = 80 con 11:05–11:35 contado
-    // dos veces. Con cobertura: solo el self de B (30 crudos, 15 auto mañana) y
-    // el cambio de iniciativa visible en A (switches, fuera de los totales).
+    // Sin cobertura serían 40 (A neto fijo 11:15-11:55) + 20 (B self neto
+    // 11:15-11:35) con 11:15–11:35 contado dos veces. Con cobertura: solo el
+    // self de B (20 netos fijos) y el cambio visible en A (switch, fuera).
     const person = personOf(groups, "juan.munoz")
-    assert.equal(person.totalSeconds, 30 * 60)
-    assert.equal(person.autoBreakSeconds, 15 * 60)
-    assert.equal(person.netSeconds, 15 * 60)
+    assert.equal(person.totalSeconds, 20 * 60)
+    assert.equal(person.netSeconds, 20 * 60)
     assert.equal(person.netCount, 1)
     const taskB = taskOf(person, "supabase:s-b")
     assert.equal(taskB.baches.length, 1)
@@ -522,19 +516,21 @@ describe("e2e hopping — overview sin phantoms (capas 1)", () => {
     const taskA = taskOf(person, "supabase:s-a")
     assert.equal(taskA.baches.length, 0)
     assert.deepEqual(taskA.switches, [
-      { date: DATE, from: "11:05", to: "11:55", seconds: 50 * 60, coveredBy: ["TikTok Mexico"] },
+      { date: DATE, from: "11:15", to: "11:55", seconds: 40 * 60, coveredBy: ["TikTok Mexico"] },
     ])
     assert.equal(person.switchCount, 1)
-    assert.equal(person.switchSeconds, 50 * 60)
+    assert.equal(person.switchSeconds, 40 * 60)
   })
 })
 
 describe("render (lista) — días con baches y cambios de iniciativa", () => {
   // `taskDays` vive en un componente client (importa UI + actions): se carga por
   // require (mismo patrón que `toTaskViews` en tests/baches-canonical.test.ts)
-  // para ejercitar la unión de días del render sin montar React.
+  // para ejercitar la unión de días del render sin montar React. Desde WU2
+  // (seguimiento-baches-consistency) vive en `excess-by-period.tsx`, compartido
+  // con el detalle de /seguimiento.
   const req = createRequire(import.meta.url)
-  const { taskDays } = req("../components/feature/baches/baches-view.tsx") as {
+  const { taskDays } = req("../components/feature/baches/excess-by-period.tsx") as {
     taskDays: (task: {
       taskId: string
       taskTitle: string
@@ -645,26 +641,24 @@ describe("capa 2 — diálogo Supabase coverage-aware + switches visibles", () =
     const dialogA = await getBacheWindowsCore("supabase:s-a", "", DATE, DATE, null, "juan.munoz")
     assert.equal(dialogA.ok, true)
     if (!dialogA.ok) return
-    // El gap 11:05–11:55 pisa trabajo en s-b (11:05–11:35) → phantom fuera,
+    // El gap neto fijo 11:15–11:55 pisa trabajo en s-b → phantom fuera,
     // visible como cambio de iniciativa (nombre display del catálogo).
     assert.deepEqual(dialogA.data.windows, [])
     assert.deepEqual(dialogA.data.switches, [
-      { date: DATE, from: "11:05", to: "11:55", seconds: 50 * 60, coveredBy: ["TikTok Mexico"] },
+      { date: DATE, from: "11:15", to: "11:55", seconds: 40 * 60, coveredBy: ["TikTok Mexico"] },
     ])
     assert.equal(dialogA.data.totalMinutes, 0)
 
     const dialogB = await getBacheWindowsCore("supabase:s-b", "", DATE, DATE, null, "juan.munoz")
     assert.equal(dialogB.ok, true)
     if (!dialogB.ok) return
-    // El self solo toca bordes del trabajo en s-a → intacto + flex mañana.
+    // El self neto fijo (break 11:00-11:15) → 20 min.
     assert.equal(dialogB.data.windows.length, 1)
     assert.deepEqual(
       { from: dialogB.data.windows[0].from, to: dialogB.data.windows[0].to, minutes: dialogB.data.windows[0].minutes },
-      { from: "11:05", to: "11:35", minutes: 30 },
+      { from: "11:05", to: "11:35", minutes: 20 },
     )
-    assert.equal(dialogB.data.windows[0].autoBreak, true)
-    assert.equal(dialogB.data.windows[0].autoBreakSeconds, 15 * 60)
-    assert.equal(dialogB.data.totalMinutes, 15)
+    assert.equal(dialogB.data.totalMinutes, 20)
     // Nada cubierto en B: sin switches.
     assert.deepEqual(dialogB.data.switches, [])
   })

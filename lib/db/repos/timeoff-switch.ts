@@ -48,3 +48,17 @@ export async function deleteTimeOff(...args: Parameters<typeof live.deleteTimeOf
   }
   return live.deleteTimeOff(...args);
 }
+
+// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
+// repo libsql (re-adapt al switch pendiente). Funciona con el driver
+// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+export async function listSanctionsCovering(...args: Parameters<typeof live.listSanctionsCovering>): ReturnType<typeof live.listSanctionsCovering> {
+  return live.listSanctionsCovering(...args);
+}
+
+// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
+// repo libsql (re-adapt al switch pendiente). Funciona con el driver
+// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+export async function listSanctionsUpTo(...args: Parameters<typeof live.listSanctionsUpTo>): ReturnType<typeof live.listSanctionsUpTo> {
+  return live.listSanctionsUpTo(...args);
+}

@@ -1,0 +1,26 @@
+-- 076_drop_hourly_cover.sql — retire the now-unused hourly covering index.
+--
+-- `idx_sheet_rows_hourly_cover` (created by 074) existed ONLY to serve the
+-- `queryHourlyByDate` GROUP BY over `task_sheet_rows`. W1 replaced that read
+-- with a PK seek into the `task_hourly_starts` aggregate (075), so the index
+-- has no remaining consumer. Verified with EXPLAIN QUERY PLAN on a copy of
+-- data/tracker.db: the hourly read resolves to
+--   SEARCH task_hourly_starts USING PRIMARY KEY (task_id=?)
+-- both with and without the index.
+--
+-- The other three 074 indexes stay:
+--   * idx_initiative_deliveries_range_cover — listDeliveriesByRange is still a
+--     raw read (the deliveries aggregate is deferred / out of scope).
+--   * idx_task_daily_stats_coverage_cover / idx_task_daily_stats_series_cover —
+--     still used by the coverage reads.
+--
+-- A NEW migration file is required instead of editing 074: `migrate()` records
+-- every applied filename in `schema_migrations` and SKIPS it on later boots
+-- (lib/db/migrate.ts), so an edit to 074 would never run against an existing
+-- database. 074's CREATE was removed at the same time so a fresh install never
+-- creates the dropped index in the first place.
+--
+-- Idempotent and safe on both installs: `IF EXISTS` is a no-op when the index
+-- is absent (fresh installs) and drops it once on existing databases.
+
+DROP INDEX IF EXISTS idx_sheet_rows_hourly_cover;

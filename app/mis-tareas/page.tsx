@@ -16,6 +16,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { getPersonSession } from "@/lib/auth"
 import { todaysForPerson } from "@/lib/services/daily-tasks"
 import { getOfficialLeaveTypeForPerson } from "@/lib/services/peopleforce"
+import { isPersonSanctionedOn } from "@/lib/services/timeoff"
 import { markAttendanceForPerson } from "@/lib/services/attendance"
 import { toArgDate } from "@/lib/domain/date"
 import type { AssignmentWithDetails } from "@/lib/db/repos/task-assignments-switch"
@@ -113,6 +114,9 @@ export default async function MisTareasPage() {
   const longToday = formatLongDate(today)
   // Badge de licencia (REQ-7): licencia oficial de la sesión que cubre hoy.
   const onLeaveType = session.personId ? await getOfficialLeaveTypeForPerson(session.personId, today) : null
+  // Badge de sanción: sanción manual que cubre hoy ([start, end] inclusive),
+  // paralela a la licencia.
+  const isSanctioned = session.personId ? await isPersonSanctionedOn(session.personId, today) : false
 
   return (
     <div className="space-y-8">
@@ -128,6 +132,12 @@ export default async function MisTareasPage() {
             <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-timeoff-license/10 px-3 py-1 text-xs font-medium text-timeoff-license">
               <CalendarDaysIcon className="size-3.5" aria-hidden />
               Estás de licencia hoy · {onLeaveType}
+            </p>
+          ) : null}
+          {isSanctioned ? (
+            <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-timeoff-sanction/10 px-3 py-1 text-xs font-medium text-timeoff-sanction">
+              <CalendarDaysIcon className="size-3.5" aria-hidden />
+              Estás sancionado hoy
             </p>
           ) : null}
         </div>

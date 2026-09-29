@@ -1,13 +1,20 @@
 # Worker de sync (VPS/Dokploy) — daemon que corre scripts/sync-worker.ts.
-# No expone HTTP: no necesita puerto, dominio ni Cloudflare Tunnel.
+# Expone SOLO el intake lateral de ingesta (node:http sin framework):
+#   POST /ingest/sheets (Apps Script, con SHEETS_INGEST_SECRET),
+#   GET /ingest/status (polling) y GET /health (checks).
+# El resto del worker solo necesita salida a internet (Turso + Google
+# Sheets + Supabase).
 #
 # Env (se inyectan en Dokploy, NO se hardcodean acá):
 #   Requeridas (el worker no arranca sin ellas):
 #     TURSO_DATABASE_URL / TURSO_AUTH_TOKEN  (misma BD que lee la app)
 #   Requeridas solo para el sync Supabase (sin ellas ese paso se saltea):
 #     SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY
+#   Intake lateral (el server lee INGEST_PORT o PORT, default 3001):
+#     SHEETS_INGEST_SECRET (MISMO valor que en Vercel — Apps Script ya lo usa)
 #   Opcionales:
 #     SYNC_INTERVAL_MS (default 300000), NOTIFICATIONS_ENABLED (default true)
+#     INGEST_PORT (default 3001), INGEST_POLL_MS (default 15000)
 #   Parte diario de guardia (lun–vie 08:59 ART, canal fijo por código):
 #     SLACK_BOT_TOKEN (ya requerido por otros pasos), FUN_FACT_API_KEY
 #     (sin ella el parte sale igual pero sin dato curioso)
@@ -15,10 +22,14 @@ FROM node:24-alpine
 
 WORKDIR /app
 
+ENV PORT=3001
+
 COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY . .
+
+EXPOSE 3001
 
 # tsx resuelve los path aliases de tsconfig ("@/*" → "./*").
 CMD ["npx", "tsx", "scripts/sync-worker.ts"]

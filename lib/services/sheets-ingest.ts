@@ -20,6 +20,7 @@ import { getTaskById, listTasks, setTaskLastSyncedAt } from "@/lib/db/repos/task
 import {
   insertSheetRows,
   listTaskSheetMembers,
+  touchTaskSheetDerivedComputedAt,
   upsertTaskSheetMember,
 } from "@/lib/db/repos/task-sheets-switch"
 import {
@@ -363,7 +364,7 @@ function buildDetailJson(row: SheetsIngestRow): string | null {
 export async function mapIngestRows(
   task: Task,
   body: SheetsIngestBody,
-): Promise<{ inputs: SheetRowInput[]; omitidas: Array<{ mail: string; filas: number }> }> {
+): Promise<{ inputs: SheetRowInput[]; omitidas: Array<{ mail: string; filas: number }>; autoMatchedLinks: number }> {
   const members = await listTaskSheetMembers(task.id)
   const aliasToMember = new Map(members.map((m) => [m.sheetUser.trim().toLowerCase(), m.memberId]))
   const autoMatchCache = new Map<string, string | null>()
@@ -458,9 +459,8 @@ export async function mapIngestRows(
   if (unmatched.size > 0) {
     void 0
   }
-  void autoMatchedLinks
   const omitidas = [...unmatched.entries()].map(([mail, filas]) => ({ mail, filas }))
-  return { inputs, omitidas }
+  return { inputs, omitidas, autoMatchedLinks }
 }
 
 function rowExtrasOf(row: SheetsIngestRow): Record<string, string | number | boolean | null> | undefined {
@@ -480,10 +480,18 @@ export type SheetsIngestResult = {
  */
 export async function ingestSheetPush(body: SheetsIngestBody): Promise<SheetsIngestResult> {
   const task = await resolveIngestTask(body.planilla)
-  const { inputs, omitidas } = await mapIngestRows(task, body)
+  const { inputs, omitidas, autoMatchedLinks } = await mapIngestRows(task, body)
   if (inputs.length === 0) {
-    await setTaskLastSyncedAt(task.id, new Date().toISOString())
-    invalidateTaskSheetDerivedCache(task.id)
+    const syncStamp = new Date().toISOString()
+    try {
+      if (autoMatchedLinks === 0) {
+        await touchTaskSheetDerivedComputedAt(task.id, task.sheetContentVersion ?? 0, syncStamp)
+      }
+    } catch {
+      // No-op push must not force a historical rebuild; missing payload is healed on demand.
+    }
+    await setTaskLastSyncedAt(task.id, syncStamp)
+    if (autoMatchedLinks > 0) invalidateTaskSheetDerivedCache(task.id)
     return { insertadas: 0, fechasRecalculadas: [], omitidas }
   }
 
@@ -494,8 +502,16 @@ export async function ingestSheetPush(body: SheetsIngestBody): Promise<SheetsIng
   const syncStamp = new Date().toISOString()
   if (changed) {
     await recomputeTaskSheetDates(task, affectedDates, { syncStamp })
+  } else {
+    try {
+      if (autoMatchedLinks === 0) {
+        await touchTaskSheetDerivedComputedAt(task.id, task.sheetContentVersion ?? 0, syncStamp)
+      }
+    } catch {
+      // A duplicate-only push changes only last_synced_at, not derived inputs.
+    }
   }
   await setTaskLastSyncedAt(task.id, syncStamp)
-  invalidateTaskSheetDerivedCache(task.id)
+  if (changed || autoMatchedLinks > 0) invalidateTaskSheetDerivedCache(task.id)
   return { insertadas: inserted, fechasRecalculadas: changed ? affectedDates : [], omitidas }
 }

@@ -23,6 +23,8 @@ import type { PersonRow } from "@/lib/db/schema"
 import { addDays, isISODate } from "@/lib/domain/date"
 import { isShortLeaveType } from "@/lib/domain/timeoff"
 import { listOfficialOnDate } from "@/lib/db/repos/peopleforce-switch"
+import { listMembersByPersonIds } from "@/lib/db/repos/members-switch"
+import { listSanctionsCovering } from "@/lib/db/repos/timeoff-switch"
 import { ensurePeopleForceCached } from "@/lib/services/peopleforce"
 import { reorderBankTasksCore, type ReorderDirection } from "./reorder-core"
 import {
@@ -255,6 +257,43 @@ export async function getLeaveByPersonForDateAction(
     for (const row of rows) {
       if (isShortLeaveType(row.leaveType)) continue
       map[row.personId] = row.leaveType
+    }
+    return { ok: true, data: map }
+  } catch {
+    return { ok: true, data: {} }
+  }
+}
+
+/**
+ * Sanction coverage for ONE date (personId -> true), for the assignment
+ * picker. Mirrors the server guard (same listSanctionsCovering rule, same
+ * day window) so the UI disables exactly the people assignTasks would
+ * reject. ONE batched query, never per-person. Fail-open: any lookup
+ * failure resolves to an empty map (everyone selectable — the server throw
+ * in assignTasks still guards the write).
+ */
+export async function getSanctionByPersonForDateAction(
+  assignDate: string,
+  personIds: string[],
+): Promise<ActionResult<Record<string, true>>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  if (!isISODate(assignDate)) return { ok: false, error: "La fecha de asignación no es válida." }
+  try {
+    const uniqueIds = [...new Set(personIds.filter(Boolean))].slice(0, 500)
+    if (uniqueIds.length === 0) return { ok: true, data: {} }
+    const [sanctions, members] = await Promise.all([
+      listSanctionsCovering(uniqueIds, assignDate),
+      listMembersByPersonIds(uniqueIds),
+    ])
+    const memberToPerson = new Map<string, string>()
+    for (const member of members) {
+      if (member.personId) memberToPerson.set(member.id, member.personId)
+    }
+    const map: Record<string, true> = {}
+    for (const sanction of sanctions) {
+      const sanctionedPersonId = memberToPerson.get(sanction.memberId)
+      if (sanctionedPersonId) map[sanctionedPersonId] = true
     }
     return { ok: true, data: map }
   } catch {

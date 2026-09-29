@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { SearchIcon, SearchXIcon } from "lucide-react";
+import { ChevronDownIcon, SearchIcon, SearchXIcon } from "lucide-react";
 
 import { AppleCard } from "@/components/feature/card";
 import { MatcheadorLateStrip, type DayPreview } from "@/components/feature/matcheador-period-charts";
@@ -73,32 +73,68 @@ export function MatcheadoresTardios({
   hasta: string;
 }) {
   const [query, setQuery] = useState("");
+  const [celula, setCelula] = useState("all");
+
+  // Células del mes en el mismo orden en que se agrupan abajo: derivan de
+  // persons, sin datos nuevos del server.
+  const celulas = useMemo(
+    () => groupTardiosByCelula(persons).map((group) => group.celula),
+    [persons],
+  );
 
   const visibleGroups = useMemo(() => {
     const q = normalize(query.trim());
-    const filtered = !q ? persons : persons.filter((person) => normalize(person.label).includes(q));
+    const filtered = persons.filter(
+      (person) =>
+        (!q || normalize(person.label).includes(q)) &&
+        (celula === "all" || (person.celula ?? "Sin célula") === celula),
+    );
     return groupTardiosByCelula(filtered);
-  }, [query, persons]);
+  }, [query, celula, persons]);
 
   return (
     <div className="space-y-6">
-      <div className="relative">
-        <Label htmlFor="tardios-search" className="sr-only">
-          Buscar persona
-        </Label>
-        <SearchIcon
-          aria-hidden
-          className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
-        />
-        <Input
-          id="tardios-search"
-          type="search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Buscar persona…"
-          autoComplete="off"
-          className="h-11 ps-9"
-        />
+      <div className="flex flex-wrap gap-3">
+        <div className="relative min-w-0 flex-1 basis-48">
+          <Label htmlFor="tardios-search" className="sr-only">
+            Buscar persona
+          </Label>
+          <SearchIcon
+            aria-hidden
+            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            id="tardios-search"
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Buscar persona…"
+            autoComplete="off"
+            className="h-11 ps-9"
+          />
+        </div>
+        <div className="relative w-full sm:w-48">
+          <Label htmlFor="tardios-celula" className="sr-only">
+            Filtrar por célula
+          </Label>
+          <select
+            id="tardios-celula"
+            value={celula}
+            onChange={(event) => setCelula(event.target.value)}
+            className="h-11 w-full min-w-0 appearance-none rounded-lg border border-input bg-transparent py-1 pr-8 pl-3 text-base outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm dark:bg-input/30"
+          >
+            <option value="all">Todas las células</option>
+            {celulas.map((option) => (
+              <option key={option} value={option}>
+                {option}
+              </option>
+            ))}
+          </select>
+          <ChevronDownIcon
+            aria-hidden
+            className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+          />
+        </div>
       </div>
 
       {visibleGroups.length === 0 ? (
@@ -111,9 +147,17 @@ export function MatcheadoresTardios({
               <EmptyTitle>Sin resultados</EmptyTitle>
             </EmptyHeader>
             <EmptyContent>
-              <EmptyDescription>Ninguna persona coincide con esa búsqueda.</EmptyDescription>
-              <Button type="button" variant="outline" size="sm" onClick={() => setQuery("")}>
-                Limpiar búsqueda
+              <EmptyDescription>Ninguna persona coincide con estos filtros.</EmptyDescription>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setQuery("");
+                  setCelula("all");
+                }}
+              >
+                Limpiar filtros
               </Button>
             </EmptyContent>
           </Empty>

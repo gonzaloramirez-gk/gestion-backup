@@ -1,8 +1,9 @@
 import { Skeleton } from "@/components/ui/skeleton";
 
 /**
- * Loading state del roster de matcheadores: cabecera + tabs + buscador +
- * grilla de 2 columnas con tira y detalle (misma forma que Tardíos).
+ * Loading state del roster de matcheadores: cabecera + tabs + filtros
+ * (buscador y célula) + grilla de 2 columnas con tira y detalle (misma
+ * forma que Tardíos).
  */
 export default function PmMatcheadoresLoading() {
   return (
@@ -18,7 +19,10 @@ export default function PmMatcheadoresLoading() {
         <Skeleton className="h-9 w-20 rounded-full" />
       </div>
 
-      <Skeleton className="h-11 w-full rounded-lg" />
+      <div className="flex flex-wrap gap-3">
+        <Skeleton className="h-11 min-w-0 flex-1 basis-48 rounded-lg" />
+        <Skeleton className="h-11 w-full rounded-lg sm:w-48" />
+      </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         {[0, 1, 2, 3].map((card) => (

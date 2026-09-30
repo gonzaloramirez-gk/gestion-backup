@@ -2,20 +2,51 @@
  * Vacation requests repository — Drizzle (Supabase Postgres) parallel.
  *
  * One-to-one mirror of lib/db/repos/vacations.ts (multi-block model, cell
- * race semantics VR-5). The atomic `INSERT ... SELECT ... WHERE NOT EXISTS`
- * becomes a check-then-insert under the same in-memory write mutex: Postgres
- * serializes the writers, and the overlap predicate (always on excl_end,
- * COALESCE for rows without backfill) is evaluated identically in JS over
- * the cell's active blocks. Conflict classes are imported from the original
- * so `instanceof` keeps working after cutover. The libsql functions stay the
- * live path — nothing here is called by production code yet
- * (see lib/db/driver.ts).
+ * race semantics VR-5). The overlap predicate is the same rule as the SQL one
+ * (the blocking day is ALWAYS excl_end, COALESCE for rows without backfill) and
+ * the conflict classes are imported from the original so `instanceof` keeps
+ * working after cutover. The libsql functions stay the live path — nothing here
+ * is called by production code yet (see lib/db/driver.ts).
+ *
+ * VR-5 ("one cell block per member/cell/date") IS ENFORCED BY POSTGRES here.
+ * Neither of the two obvious ports holds:
+ *
+ *  - Copying `INSERT ... SELECT ... WHERE NOT EXISTS` verbatim. It is atomic in
+ *    SQLite ONLY because SQLite serializes writers; under READ COMMITTED two
+ *    concurrent transactions can BOTH evaluate NOT EXISTS as true (each takes
+ *    its snapshot before the other's commit) and both insert. That reproduces
+ *    the very race on a different engine.
+ *  - The in-process mutex this file used to carry. A mutex is per PROCESS: in a
+ *    multi-process or serverless deployment two concurrent requests for the
+ *    same cell both read "free" and both insert, so the rule silently stops
+ *    holding.
+ *
+ * MECHANISM: a transaction-scoped ADVISORY LOCK over the invariant's key, taken
+ * inside the same transaction as the check and the writes —
+ * `SELECT pg_advisory_xact_lock(hashtextextended($key, $seed))`. Postgres itself
+ * serializes the lock, so the loser of a race WAITS instead of reading stale
+ * state, and because READ COMMITTED takes a fresh snapshot per statement, the
+ * loser's overlap SELECT — issued AFTER it acquires the lock — observes the
+ * winner's committed blocks, sees the overlap, and rejects itself with the same
+ * VacationOwnConflictError / VacationConflictError the original raises on
+ * rowsAffected === 0. Exactly one writer wins; the lock is transaction-scoped,
+ * so COMMIT or ROLLBACK (including a crash) always releases it and no partial
+ * block can survive.
+ *
+ * Granularity is the CELL, not (cell, day): the invariant is "no two requests
+ * of this cell overlap", so a cell-wide key is what makes the check-then-write
+ * indivisible. Per-day keys would additionally need a global lock ORDER to stay
+ * deadlock-free. Vacation requests are a handful of user submissions per day,
+ * so serializing one cell costs nothing measurable.
+ *
+ * The overlap SELECT itself stays the original's rule, just executed under the
+ * lock rather than under a process mutex.
  */
 import { randomUUID } from "node:crypto";
 
-import { and, asc, desc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 
-import { getDrizzleDb } from "../drizzle";
+import { getDrizzleDb, type DrizzleDb } from "../drizzle";
 import { members, vacationBlocks, vacationRequests } from "../drizzle-schema";
 import type { VacationStatus } from "../schema";
 import { vacationStatus } from "@/lib/domain/vacations";
@@ -32,18 +63,31 @@ export {
 } from "./vacations";
 
 // ---------------------------------------------------------------------------
-// In-memory write mutex (mirrors the original; serializes process writes)
+// DB-arbitrated VR-5 guard (transaction-scoped advisory lock)
 // ---------------------------------------------------------------------------
 
-let writeQueue: Promise<void> = Promise.resolve();
+/** The Drizzle transaction handle, inferred from the shared client. */
+type DrizzleTx = Parameters<Parameters<ReturnType<typeof getDrizzleDb>["transaction"]>[0]>[0];
 
-function withWriteMutex<T>(fn: () => Promise<T>): Promise<T> {
-  const result = writeQueue.then(fn, fn);
-  writeQueue = result.then(
-    () => undefined,
-    () => undefined,
+/** Anything a read helper can run on: the pooled client or an open transaction. */
+type DrizzleExecutor = DrizzleDb | DrizzleTx;
+
+/**
+ * Lock-key namespace for member vacations. `hashtextextended` mixes the seed
+ * with the key, so the supervisor domain (its own module, its own seed) never
+ * contends with this one, and a hash collision between two cells would only
+ * make them serialize against each other — never let both in.
+ */
+const CELL_LOCK_SEED = 8101;
+
+/**
+ * Takes the cell's VR-5 lock. Valid only inside a transaction: the lock is
+ * released by COMMIT or ROLLBACK, never by an application-level statement.
+ */
+async function lockCellWrites(executor: DrizzleExecutor, celula: string): Promise<void> {
+  await executor.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${`vacations:${celula}`}, ${CELL_LOCK_SEED}))`,
   );
-  return result;
 }
 
 /** Effective blocking end of a block. */
@@ -133,13 +177,13 @@ function envelope(blocks: VacationBlock[]): { startDate: string; endDate: string
  * without backfill).
  */
 async function activeCellBlocks(
+  executor: DrizzleExecutor,
   celula: string,
   excludeRequestId?: string,
 ): Promise<Array<{ requestId: string; memberId: string; startDate: string; exclEnd: string }>> {
-  const db = getDrizzleDb();
   const conditions = [eq(vacationRequests.celula, celula), isNull(vacationRequests.cancelledAt)];
   if (excludeRequestId) conditions.push(ne(vacationRequests.id, excludeRequestId));
-  const rows = await db
+  const rows = await executor
     .select({
       requestId: vacationBlocks.requestId,
       memberId: vacationRequests.memberId,
@@ -160,11 +204,12 @@ async function activeCellBlocks(
 
 /** Finds the first active cell block overlapping ANY new block (own vs other diagnosis). */
 async function findOverlap(
+  executor: DrizzleExecutor,
   celula: string,
   blocks: VacationBlock[],
   excludeRequestId?: string,
 ): Promise<{ memberId: string } | undefined> {
-  const active = await activeCellBlocks(celula, excludeRequestId);
+  const active = await activeCellBlocks(executor, celula, excludeRequestId);
   for (const block of blocks) {
     const newStart = block.startDate;
     const newEnd = block.exclEnd ?? block.endDate;
@@ -185,12 +230,14 @@ export async function insertVacationRequestDrizzle(input: NewVacationRequest): P
   const id = randomUUID();
   const now = new Date().toISOString();
   const { startDate, endDate } = envelope(input.blocks);
+  const db = getDrizzleDb();
 
-  const inserted = await withWriteMutex(async () => {
-    const db = getDrizzleDb();
-    const overlap = await findOverlap(input.celula, input.blocks);
+  // Lock, then check, then write — one transaction, arbitrated by Postgres.
+  const inserted = await db.transaction(async (tx) => {
+    await lockCellWrites(tx, input.celula);
+    const overlap = await findOverlap(tx, input.celula, input.blocks);
     if (overlap) return false;
-    await db.insert(vacationRequests).values({
+    await tx.insert(vacationRequests).values({
       id,
       userId: input.userId,
       memberId: input.memberId,
@@ -206,21 +253,24 @@ export async function insertVacationRequestDrizzle(input: NewVacationRequest): P
       updatedAt: now,
     });
     for (const block of input.blocks) {
-      await db
-        .insert(vacationBlocks)
-        .values({
-          requestId: id,
-          startDate: block.startDate,
-          endDate: block.endDate,
-          exclEnd: blockExclEnd(block),
-        })
-        .onConflictDoNothing({ target: [vacationBlocks.requestId, vacationBlocks.startDate] });
+      // No onConflictDoNothing: both engines declare PRIMARY KEY
+      // (request_id, start_date), so two blocks starting the same day raise
+      // in SQLite and must raise here too. Silently dropping the second would
+      // persist a request whose `blocks` count no longer matches its rows.
+      await tx.insert(vacationBlocks).values({
+        requestId: id,
+        startDate: block.startDate,
+        endDate: block.endDate,
+        exclEnd: blockExclEnd(block),
+      });
     }
     return true;
   });
 
   if (!inserted) {
-    const overlap = await findOverlap(input.celula, input.blocks);
+    // Diagnosis own vs other: an autocommit read AFTER the transaction (a read
+    // is never inside the lock), exactly like the original.
+    const overlap = await findOverlap(db, input.celula, input.blocks);
     throw overlap && overlap.memberId === input.memberId
       ? new VacationOwnConflictError()
       : new VacationConflictError();
@@ -240,14 +290,18 @@ export async function updateVacationRequestBlocksDrizzle(
 ): Promise<VacationRequest> {
   const now = new Date().toISOString();
   const { startDate, endDate } = envelope(input.blocks);
+  const db = getDrizzleDb();
 
-  const updated = await withWriteMutex(async () => {
-    const db = getDrizzleDb();
-    const current = await db.select().from(vacationRequests).where(eq(vacationRequests.id, id));
+  const updated = await db.transaction(async (tx) => {
+    await lockCellWrites(tx, input.celula);
+    const current = await tx.select().from(vacationRequests).where(eq(vacationRequests.id, id));
     if (!current[0] || current[0].cancelledAt !== null) return false;
-    const overlap = await findOverlap(input.celula, input.blocks, id);
+    const overlap = await findOverlap(tx, input.celula, input.blocks, id);
     if (overlap) return false;
-    await db
+    // The rowcount is the arbiter, as in the original: a request cancelled
+    // while we held the lock matches 0 rows, and the block rewrite below is
+    // then never reached.
+    const written = await tx
       .update(vacationRequests)
       .set({
         startDate,
@@ -258,10 +312,12 @@ export async function updateVacationRequestBlocksDrizzle(
         rejectionReason: null,
         updatedAt: now,
       })
-      .where(and(eq(vacationRequests.id, id), isNull(vacationRequests.cancelledAt)));
-    await db.delete(vacationBlocks).where(eq(vacationBlocks.requestId, id));
+      .where(and(eq(vacationRequests.id, id), isNull(vacationRequests.cancelledAt)))
+      .returning({ id: vacationRequests.id });
+    if (written.length === 0) return false;
+    await tx.delete(vacationBlocks).where(eq(vacationBlocks.requestId, id));
     for (const block of input.blocks) {
-      await db.insert(vacationBlocks).values({
+      await tx.insert(vacationBlocks).values({
         requestId: id,
         startDate: block.startDate,
         endDate: block.endDate,
@@ -275,7 +331,7 @@ export async function updateVacationRequestBlocksDrizzle(
     const request = await readRequest(id);
     if (!request) throw new Error("Solicitud no encontrada.");
     if (request.cancelledAt) throw new Error("El pedido fue cancelado.");
-    const overlap = await findOverlap(input.celula, input.blocks, id);
+    const overlap = await findOverlap(db, input.celula, input.blocks, id);
     throw overlap && overlap.memberId === request.memberId
       ? new VacationOwnConflictError()
       : new VacationConflictError();

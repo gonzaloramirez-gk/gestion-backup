@@ -4,6 +4,16 @@
  * One-to-one mirror of lib/db/repos/tasks.ts: informational tasks,
  * tenant-independent (created_by is audit only). Dynamic UPDATE builders
  * stay in JS (same entries array), only the execution goes through Drizzle.
+ *
+ * `sheet_content_version` (091) is the optimistic-concurrency token every
+ * sheet-derived write moves; it is ported here exactly as the original moves
+ * it — including the places where the original does NOT move it
+ * (`setTaskSheetCsvHash`, `setTaskSyncError`, and `setTaskLastSyncedAt` while
+ * no error is stored). Dropping a bump means a stale writer's payload can be
+ * served as fresh; adding one where the original has none would make the
+ * watcher repaint on no-op syncs. Both directions are observable, so the
+ * increments are written out one by one instead of being wrapped in a helper.
+ *
  * Postgres has no rowid: getDataVersionDrizzle uses MAX(seq) — the monotonic
  * identity column on initiative_deliveries (O(1) with its index) — instead of
  * MAX(rowid); COUNT(*) would be O(n) and blind to a delete+insert that keeps
@@ -12,7 +22,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, isNotNull, isNull, max } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, max, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import {
@@ -20,6 +30,7 @@ import {
   taskDailyStats,
   taskDayFirstRows,
   taskGoals,
+  taskHourlyStarts,
   taskSheetMembers,
   taskSheetRows,
   tasks,
@@ -43,10 +54,12 @@ function toTask(row: TaskWithCreator): Task {
     lastSyncedAt: row.lastSyncedAt,
     lastSyncError: row.lastSyncError,
     gapThresholdSeconds: row.gapThresholdSeconds,
+    maxGapToleranceSeconds: row.maxGapToleranceSeconds,
     completedAt: row.completedAt ?? undefined,
     archivedAt: row.archivedAt,
     sheetColumnMap: row.sheetColumnMap,
     sheetCsvHash: row.sheetCsvHash ?? null,
+    sheetContentVersion: row.sheetContentVersion ?? 0,
     createdAt: row.createdAt,
   });
 }
@@ -124,6 +137,7 @@ export async function insertTaskDrizzle(createdBy: string, input: NewTask): Prom
     description: input.description ?? null,
     sheetUrl: input.sheetUrl ?? null,
     gapThresholdSeconds: input.gapThresholdSeconds ?? 120,
+    maxGapToleranceSeconds: input.maxGapToleranceSeconds ?? 120,
     sheetColumnMap: input.sheetColumnMap ?? null,
     createdAt,
   });
@@ -141,19 +155,28 @@ export async function updateTaskByIdDrizzle(id: string, patch: UpdateTask): Prom
     set.lastSyncError = null;
   }
   if (patch.gapThresholdSeconds !== undefined) set.gapThresholdSeconds = patch.gapThresholdSeconds;
+  if (patch.maxGapToleranceSeconds !== undefined) set.maxGapToleranceSeconds = patch.maxGapToleranceSeconds;
   if (patch.sheetColumnMap !== undefined) set.sheetColumnMap = patch.sheetColumnMap;
-  // Same hash short-circuit invalidation as the original: any parse/aggregate
-  // input change clears the stored CSV hash.
+  // CAPA 1: the stored-hash short-circuit only holds with the SAME parse/aggregate
+  // inputs, so any change of sheet, map or threshold (the tolerance included — it
+  // seals the derived payload) clears it and the next sync runs full and re-stamps.
   if (
     patch.sheetUrl !== undefined ||
     patch.sheetColumnMap !== undefined ||
-    patch.gapThresholdSeconds !== undefined
+    patch.gapThresholdSeconds !== undefined ||
+    patch.maxGapToleranceSeconds !== undefined
   ) {
     set.sheetCsvHash = null;
   }
   if (Object.keys(set).length > 0) {
     const db = getDrizzleDb();
-    await db.update(tasks).set(set).where(eq(tasks.id, id));
+    // Unconditional increment, in the SAME statement as the field writes (an
+    // empty patch returns above without touching the row, like the original's
+    // `if (entries.length === 0) return getTaskById(id)`).
+    await db
+      .update(tasks)
+      .set({ ...set, sheetContentVersion: sql`${tasks.sheetContentVersion} + 1` })
+      .where(eq(tasks.id, id));
   }
   return getTaskByIdDrizzle(id);
 }
@@ -162,26 +185,54 @@ export async function deleteTaskByIdDrizzle(id: string): Promise<boolean> {
   const db = getDrizzleDb();
   const existing = await db.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, id));
   if (existing.length === 0) return false;
-  await db.delete(taskSheetMembers).where(eq(taskSheetMembers.taskId, id));
-  await db.delete(taskSheetRows).where(eq(taskSheetRows.taskId, id));
-  await db.delete(taskDayFirstRows).where(eq(taskDayFirstRows.taskId, id));
-  await db.delete(taskDailyStats).where(eq(taskDailyStats.taskId, id));
-  await db.delete(taskGoals).where(eq(taskGoals.taskId, id));
-  await db.delete(tasks).where(eq(tasks.id, id));
+  // All-or-nothing, which the original CANNOT express: its six `mutate()`
+  // calls are autocommit because libsql's `transaction("write")` can leave an
+  // ORPHANED connection holding a lock on the database file (see the long note
+  // in vacations.ts). Postgres has no such bug and `db.transaction` IS the
+  // atomic-batch primitive (same divergence taken in
+  // initiative-delivery-projection-drizzle.ts), so the intended outcome — a
+  // reader never sees the task gone with its children still there — holds here.
+  // task_hourly_starts (075) joins the set: leaving it behind would keep the
+  // rhythm-by-hour series serving a deleted initiative.
+  await db.transaction(async (tx) => {
+    await tx.delete(taskSheetMembers).where(eq(taskSheetMembers.taskId, id));
+    await tx.delete(taskSheetRows).where(eq(taskSheetRows.taskId, id));
+    await tx.delete(taskHourlyStarts).where(eq(taskHourlyStarts.taskId, id));
+    await tx.delete(taskDayFirstRows).where(eq(taskDayFirstRows.taskId, id));
+    await tx.delete(taskDailyStats).where(eq(taskDailyStats.taskId, id));
+    // Goals are per-user but the task is global: deleting the task removes
+    // every supervisor's goals for it (task_goals.user_id stays tenant-scoped).
+    await tx.delete(taskGoals).where(eq(taskGoals.taskId, id));
+    await tx.delete(tasks).where(eq(tasks.id, id));
+  });
   return true;
 }
 
 /** Marks a task done, stamping the completion date (YYYY-MM-DD). */
 export async function markTaskCompletedDrizzle(id: string, completedAt: string): Promise<Task | undefined> {
   const db = getDrizzleDb();
-  await db.update(tasks).set({ status: "done", completedAt }).where(eq(tasks.id, id));
+  await db
+    .update(tasks)
+    .set({
+      status: "done",
+      completedAt,
+      sheetContentVersion: sql`${tasks.sheetContentVersion} + 1`,
+    })
+    .where(eq(tasks.id, id));
   return getTaskByIdDrizzle(id);
 }
 
 /** Reopens a completed task, clearing the completion date. */
 export async function markTaskUncompletedDrizzle(id: string): Promise<Task | undefined> {
   const db = getDrizzleDb();
-  await db.update(tasks).set({ status: "queued", completedAt: null }).where(eq(tasks.id, id));
+  await db
+    .update(tasks)
+    .set({
+      status: "queued",
+      completedAt: null,
+      sheetContentVersion: sql`${tasks.sheetContentVersion} + 1`,
+    })
+    .where(eq(tasks.id, id));
   return getTaskByIdDrizzle(id);
 }
 
@@ -215,10 +266,24 @@ export async function getDataVersionDrizzle(): Promise<string> {
   return `${sheetsAt}|${deliveries[0]?.at ?? 0}|${lastAt}`;
 }
 
-/** Stamps the last sheet sync timestamp and clears any stored sync error. */
+/**
+ * Stamps the last sheet sync timestamp and clears any stored sync error.
+ *
+ * The version only moves when there WAS an error to clear — a successful sync
+ * over an already-clean task is operational, not a change of sheet-derived
+ * state. Right-hand SET expressions read the PRE-update row in Postgres (as in
+ * SQLite), so the CASE tests the stored error, not the NULL being written.
+ */
 export async function setTaskLastSyncedAtDrizzle(id: string, at: string): Promise<void> {
   const db = getDrizzleDb();
-  await db.update(tasks).set({ lastSyncedAt: at, lastSyncError: null }).where(eq(tasks.id, id));
+  await db
+    .update(tasks)
+    .set({
+      lastSyncedAt: at,
+      lastSyncError: null,
+      sheetContentVersion: sql`${tasks.sheetContentVersion} + CASE WHEN ${tasks.lastSyncError} IS NULL THEN 0 ELSE 1 END`,
+    })
+    .where(eq(tasks.id, id));
 }
 
 /** Persists the last full-run CSV hash (CAPA 1 short-circuit). */
@@ -239,12 +304,25 @@ export async function setTaskArchivedDrizzle(
   archivedAt: string | null,
 ): Promise<Task | undefined> {
   const db = getDrizzleDb();
-  await db.update(tasks).set({ archivedAt }).where(eq(tasks.id, id));
+  await db
+    .update(tasks)
+    .set({ archivedAt, sheetContentVersion: sql`${tasks.sheetContentVersion} + 1` })
+    .where(eq(tasks.id, id));
   return getTaskByIdDrizzle(id);
 }
 
 /** Persists the sheet column map (raw JSON; null = legacy). */
 export async function updateTaskSheetColumnMapDrizzle(id: string, mapJson: string | null): Promise<void> {
   const db = getDrizzleDb();
-  await db.update(tasks).set({ sheetColumnMap: mapJson }).where(eq(tasks.id, id));
+  // CAPA 1: the column map is a parse input, so a new map clears the stored CSV
+  // hash — otherwise the next tick short-circuits and the new map is never
+  // applied until the sheet happens to change.
+  await db
+    .update(tasks)
+    .set({
+      sheetColumnMap: mapJson,
+      sheetCsvHash: null,
+      sheetContentVersion: sql`${tasks.sheetContentVersion} + 1`,
+    })
+    .where(eq(tasks.id, id));
 }

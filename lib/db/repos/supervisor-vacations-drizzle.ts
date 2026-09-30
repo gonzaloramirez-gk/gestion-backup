@@ -4,17 +4,29 @@
  *
  * One-to-one mirror of lib/db/repos/supervisor-vacations.ts: a SEPARATE
  * domain from member vacations (supervisor collision cell is GLOBAL, PM-only
- * approval, no rejection state). Same VR-5 check-then-insert under a
- * process mutex, same own-vs-other conflict diagnosis. Conflict classes are
- * imported from ./vacations (same instanceof as the original, which
- * re-exports them). The libsql functions stay the live path — nothing here
- * is called by production code yet (see lib/db/driver.ts).
+ * approval, no rejection state), same VR-5 own-vs-other conflict diagnosis.
+ * Conflict classes are imported from ./vacations (same instanceof as the
+ * original, which re-exports them). The libsql functions stay the live path —
+ * nothing here is called by production code yet (see lib/db/driver.ts).
+ *
+ * The race guard is the SAME mechanism as the member-vacations port and for the
+ * same reasons (see that file for the full argument): a transaction-scoped
+ * `pg_advisory_xact_lock` taken before the overlap read and held across the
+ * writes, so POSTGRES — not process-local state — arbitrates the invariant.
+ * Copying the original's `INSERT ... SELECT ... WHERE NOT EXISTS` would NOT be
+ * equivalent (SQLite's writer serialization is what made it atomic), and the
+ * in-process mutex it replaced could not enforce a cross-process invariant.
+ *
+ * The key is a CONSTANT here, not the cell: the supervisor supercell is global
+ * (supervisors block each other regardless of their own cell), so one key is
+ * the only granularity that matches the rule. Supervisor vacation writes are
+ * rare enough that a domain-wide lock costs nothing.
  */
 import { randomUUID } from "node:crypto";
 
-import { and, asc, desc, eq, inArray, ne, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
 
-import { getDrizzleDb } from "../drizzle";
+import { getDrizzleDb, type DrizzleDb } from "../drizzle";
 import {
   vacationSupervisorBlocks,
   vacationSupervisorConfig,
@@ -39,18 +51,32 @@ export type {
 } from "./supervisor-vacations";
 
 // ---------------------------------------------------------------------------
-// In-memory write mutex (own queue — separate tables from member vacations)
+// DB-arbitrated VR-5 guard (transaction-scoped advisory lock)
 // ---------------------------------------------------------------------------
 
-let writeQueue: Promise<void> = Promise.resolve();
+/** The Drizzle transaction handle, inferred from the shared client. */
+type DrizzleTx = Parameters<Parameters<ReturnType<typeof getDrizzleDb>["transaction"]>[0]>[0];
 
-function withWriteMutex<T>(fn: () => Promise<T>): Promise<T> {
-  const result = writeQueue.then(fn, fn);
-  writeQueue = result.then(
-    () => undefined,
-    () => undefined,
+/** Anything a read helper can run on: the pooled client or an open transaction. */
+type DrizzleExecutor = DrizzleDb | DrizzleTx;
+
+/**
+ * The one lock key of the global supervisor supercell. Its own seed keeps it
+ * disjoint from the member-vacations key (different module, different seed):
+ * a hash collision between the two would only make them serialize against each
+ * other, never let both in.
+ */
+const SUPERVISOR_CELL_LOCK_SEED = 8202;
+const SUPERVISOR_CELL_LOCK_KEY = "vacations:supervisors";
+
+/**
+ * Takes the supercell's VR-5 lock. Valid only inside a transaction: the lock
+ * is released by COMMIT or ROLLBACK, never by an application-level statement.
+ */
+async function lockCellWrites(executor: DrizzleExecutor): Promise<void> {
+  await executor.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${SUPERVISOR_CELL_LOCK_KEY}, ${SUPERVISOR_CELL_LOCK_SEED}))`,
   );
-  return result;
 }
 
 type HeaderRow = typeof vacationSupervisorRequests.$inferSelect;
@@ -110,12 +136,12 @@ async function readRequest(requestId: string): Promise<SupervisorVacationRequest
 
 /** Active (status != cancelled) blocks of the GLOBAL supervisor cell. */
 async function activeBlocks(
+  executor: DrizzleExecutor,
   excludeRequestId?: string,
 ): Promise<Array<{ requestId: string; userId: string; startDate: string; exclEnd: string }>> {
-  const db = getDrizzleDb();
   const conditions = [ne(vacationSupervisorRequests.status, "cancelled")];
   if (excludeRequestId) conditions.push(ne(vacationSupervisorRequests.id, excludeRequestId));
-  const rows = await db
+  const rows = await executor
     .select({
       requestId: vacationSupervisorBlocks.requestId,
       userId: vacationSupervisorRequests.userId,
@@ -138,9 +164,10 @@ async function activeBlocks(
 }
 
 async function findOverlap(
+  executor: DrizzleExecutor,
   blocks: SupervisorVacationBlock[],
 ): Promise<{ userId: string } | undefined> {
-  const active = await activeBlocks();
+  const active = await activeBlocks(executor);
   for (const block of blocks) {
     const newStart = block.startDate;
     const newEnd = block.exclEnd ?? block.endDate;
@@ -160,12 +187,14 @@ export async function insertSupervisorVacationRequestDrizzle(
 ): Promise<SupervisorVacationRequest> {
   const id = randomUUID();
   const now = new Date().toISOString();
+  const db = getDrizzleDb();
 
-  const inserted = await withWriteMutex(async () => {
-    const db = getDrizzleDb();
-    const overlap = await findOverlap(input.blocks);
+  // Lock, then check, then write — one transaction, arbitrated by Postgres.
+  const inserted = await db.transaction(async (tx) => {
+    await lockCellWrites(tx);
+    const overlap = await findOverlap(tx, input.blocks);
     if (overlap) return false;
-    await db.insert(vacationSupervisorRequests).values({
+    await tx.insert(vacationSupervisorRequests).values({
       id,
       userId: input.userId,
       celula: input.celula,
@@ -175,23 +204,22 @@ export async function insertSupervisorVacationRequestDrizzle(
       updatedAt: now,
     });
     for (const block of input.blocks) {
-      await db
-        .insert(vacationSupervisorBlocks)
-        .values({
-          requestId: id,
-          startDate: block.startDate,
-          endDate: block.endDate,
-          exclEnd: block.exclEnd ?? block.endDate,
-        })
-        .onConflictDoNothing({
-          target: [vacationSupervisorBlocks.requestId, vacationSupervisorBlocks.startDate],
-        });
+      // No onConflictDoNothing: both engines declare PRIMARY KEY
+      // (request_id, start_date) (047), so two blocks starting the same day
+      // raise in SQLite and must raise here too.
+      await tx.insert(vacationSupervisorBlocks).values({
+        requestId: id,
+        startDate: block.startDate,
+        endDate: block.endDate,
+        exclEnd: block.exclEnd ?? block.endDate,
+      });
     }
     return true;
   });
 
   if (!inserted) {
-    const overlap = await findOverlap(input.blocks);
+    // Diagnosis own vs other: an autocommit read AFTER the transaction.
+    const overlap = await findOverlap(db, input.blocks);
     throw overlap && overlap.userId === input.userId
       ? new VacationOwnConflictError()
       : new VacationConflictError();

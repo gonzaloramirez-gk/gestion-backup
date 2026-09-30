@@ -143,8 +143,12 @@ export async function replaceTaskSheetMembersDrizzle(
       sheetUser: member.sheetUser.trim(),
     });
   }
-  // Manual remap is a parse input — a remap with the same CSV must run full.
-  await db.update(tasks).set({ sheetCsvHash: null }).where(eq(tasks.id, taskId));
+  // CAPA 1: the manual remap is a parse input — a remap with the same CSV must
+  // run full (the stored hash no longer holds) and moves the content version.
+  await db
+    .update(tasks)
+    .set({ sheetCsvHash: null, sheetContentVersion: sql`${tasks.sheetContentVersion} + 1` })
+    .where(eq(tasks.id, taskId));
 }
 
 /** Inserts or updates one member <-> sheet-user link (auto-match persists here). */
@@ -154,13 +158,31 @@ export async function upsertTaskSheetMemberDrizzle(
   sheetUser: string,
 ): Promise<void> {
   const db = getDrizzleDb();
-  await db
+  const nextSheetUser = sheetUser.trim();
+  // Same CONDITIONAL upsert as the original
+  // (`ON CONFLICT ... DO UPDATE SET sheet_user = excluded.sheet_user WHERE
+  // task_sheet_members.sheet_user IS NOT excluded.sheet_user`,
+  // task-sheets.ts:151-159): the row is only rewritten when the sheet user
+  // really changes. `IS NOT` is the null-safe comparison, so `IS DISTINCT FROM`
+  // is its exact standard-SQL equivalent; an UNCONDITIONAL overwrite here lets
+  // a stale writer revert a mapping the user just set.
+  const changed = await db
     .insert(taskSheetMembers)
-    .values({ taskId, memberId, sheetUser: sheetUser.trim() })
+    .values({ taskId, memberId, sheetUser: nextSheetUser })
     .onConflictDoUpdate({
       target: [taskSheetMembers.taskId, taskSheetMembers.memberId],
-      set: { sheetUser: sheetUser.trim() },
-    });
+      set: { sheetUser: nextSheetUser },
+      setWhere: sql`${taskSheetMembers.sheetUser} IS DISTINCT FROM excluded.sheet_user`,
+    })
+    .returning({ memberId: taskSheetMembers.memberId });
+  // RETURNING yields a row for a fresh INSERT and for an UPDATE that passed the
+  // WHERE, and nothing when the conditional branch was skipped — the same
+  // `changes > 0` signal the original reads from rowsAffected.
+  if (changed.length === 0) return;
+  await db
+    .update(tasks)
+    .set({ sheetContentVersion: sql`${tasks.sheetContentVersion} + 1` })
+    .where(eq(tasks.id, taskId));
 }
 
 // ---------------------------------------------------------------------------
@@ -312,6 +334,17 @@ export async function insertSheetRowsDrizzle(
         updated += 1;
       }
     }
+  }
+  // Migration 089 maintains the hourly aggregate transactionally on every raw
+  // row mutation, including the timestamp backfill, so no full-day reread is
+  // needed. The derived payload IS invalidated by those mutations: without the
+  // bump below a task whose rows or hours changed keeps serving its previous
+  // payload as if it were current.
+  if (inserted > 0 || updated > 0) {
+    await db
+      .update(tasks)
+      .set({ sheetContentVersion: sql`${tasks.sheetContentVersion} + 1` })
+      .where(eq(tasks.id, taskId));
   }
   return { inserted, updated };
 }

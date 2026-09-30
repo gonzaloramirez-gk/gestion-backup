@@ -32,6 +32,14 @@
 --    anon key anywhere (`@supabase/supabase-js` is not a dependency; the only
 --    Supabase client is lib/db/supabase.ts, SERVER-ONLY, using service_role,
 --    and lib/db/drizzle.ts uses the direct connection string).
+-- 3. Schema completeness (slice 01) — the ten tables and seven columns that
+--    live code reads/writes were never ported from SQLite, so the Supabase
+--    driver raised `relation does not exist` / `column does not exist` on
+--    paths that work on SQLite. Also fixes the `time_off.type` CHECK, which
+--    shipped with 4 of the 5 values in lib/db/schema.ts TIME_OFF_TYPES and
+--    rejected every sanction INSERT. Sources are listed per block below.
+-- 4. RLS for the ten tables added in section 3 (same deny-by-default policy;
+--    kept after section 3 because these tables do not exist until it runs).
 --
 -- NOTE (idx_sheet_rows_task_date): migration 030 created it as (task_id, date)
 -- and 071's `CREATE INDEX IF NOT EXISTS ... (task_id, date, member_id,
@@ -140,3 +148,247 @@ ALTER TABLE weekend_poll_reactions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE weekend_polls ENABLE ROW LEVEL SECURITY;
 ALTER TABLE weekend_quotas ENABLE ROW LEVEL SECURITY;
 ALTER TABLE weekend_sync_requests ENABLE ROW LEVEL SECURITY;
+
+-- ---------------------------------------------------------------------------
+-- 3. Schema completeness (slice 01)
+-- ---------------------------------------------------------------------------
+-- WHY THIS BLOCK EXISTS: an audit proved the Postgres schema was INCOMPLETE
+-- relative to the SQLite schema the app actually runs on. Ten tables and seven
+-- columns that live code reads/writes every day were never ported, so the
+-- Supabase driver raised `relation does not exist` / `column does not exist`
+-- on code paths that work fine on SQLite. This block closes the SCHEMA gap
+-- only; query/rule divergences are fixed separately.
+--
+-- SOURCES (SQLite, the behavioral source of truth):
+--   075 + 086  task_hourly_starts
+--   077        initiative_delivery_daily
+--   078        initiative_delivery_daily_meta
+--   079        ingest_jobs
+--   080        seguimiento_prefs
+--   081        tasks.max_gap_tolerance_seconds
+--   082        gap_excess_buckets
+--   083        gap_justifications.{anchor_kind,excess_date,excess_period}
+--   084        initiative_user_metrics, initiative_daily_gap_stats
+--   085        initiatives.{max_gap_tolerance_seconds,archived_at}
+--   088        idx_initiative_gap_stats_schema_date
+--   090        initiative_delivery_projection(+_dirty)
+--   091        tasks.sheet_content_version
+--   073        time_off.type CHECK widened with 'sanction'
+--
+-- TRANSLATION NOTES (SQLite -> Postgres):
+-- 1. `TEXT` YYYY-MM-DD date columns become DATE; ISO datetime columns become
+--    TIMESTAMPTZ — same rule as slices 01/02 and the drizzle-schema.ts header.
+-- 2. `REAL` becomes DOUBLE PRECISION (sum_duration, avg_task_seconds,
+--    avg_bache_seconds).
+-- 3. SQLite `WITHOUT ROWID` has no Postgres equivalent and needs none: a
+--    WITHOUT ROWID table stores rows in the PK b-tree, which is exactly what
+--    Postgres' PRIMARY KEY index does for these read-only aggregates.
+-- 4. `idx_initiative_delivery_daily_schema_date` carries the payload columns
+--    on purpose: it is the COVERING index for the `?schema=` range scan.
+-- 5. These tables are DDL-only aggregates, populated by idempotent JS boot
+--    backfills (lib/db/backfill-delivery-daily.ts and friends), not by SQL
+--    backfills, because the fold MUST share the read path's JS key
+--    normalization (SQLite lower() is ASCII-only). No INSERT here on purpose.
+-- 6. IF NOT EXISTS everywhere, so this block is safe to re-run.
+
+-- 075 + 086: precomputed per-hour "starts" histogram. Read by
+-- /services/analytics.ts, rebuilt per (task, date) by the sync writer and
+-- cleared by task deletion.
+CREATE TABLE IF NOT EXISTS task_hourly_starts (
+  task_id   text   NOT NULL,
+  member_id text   NOT NULL,
+  date      date   NOT NULL,
+  hour      integer NOT NULL,
+  starts    integer NOT NULL,
+  PRIMARY KEY (task_id, member_id, date, hour)
+);
+CREATE INDEX IF NOT EXISTS idx_task_hourly_starts_task_date
+  ON task_hourly_starts (task_id, date);
+
+-- 077: daily deliveries aggregate for the /analytics platform panel.
+CREATE TABLE IF NOT EXISTS initiative_delivery_daily (
+  art_date          date   NOT NULL,
+  schema_id         text   NOT NULL,
+  rpc_username      text   NOT NULL,
+  done_count        integer NOT NULL,
+  retry_count       integer NOT NULL,
+  sum_duration      double precision NOT NULL,
+  rpc_full_name     text,
+  last_submitted_at timestamptz,
+  PRIMARY KEY (art_date, schema_id, rpc_username)
+);
+-- COVERING index for the `?schema=` range scan (payload columns included).
+CREATE INDEX IF NOT EXISTS idx_initiative_delivery_daily_schema_date
+  ON initiative_delivery_daily (
+    schema_id, art_date, rpc_username, done_count, retry_count,
+    sum_duration, rpc_full_name, last_submitted_at
+  );
+
+-- 078: COMPLETION marker for the 077 boot backfill. A "has rows" guard is not
+-- a completion signal (a partial first boot would be skipped forever), so the
+-- backfill records completion here instead.
+CREATE TABLE IF NOT EXISTS initiative_delivery_daily_meta (
+  key   text PRIMARY KEY,
+  value text NOT NULL
+);
+
+-- 079: async ingest queue for Sheets pushes (worker VPS intake). Mirror of
+-- weekend_sync_requests: global FIFO by created_at, per-planilla lock,
+-- attempts budget for transient failures.
+CREATE TABLE IF NOT EXISTS ingest_jobs (
+  id          text PRIMARY KEY,
+  planilla    text    NOT NULL,
+  payload     text    NOT NULL DEFAULT '{}',
+  status      text    NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending','running','done','error')),
+  attempts    integer NOT NULL DEFAULT 0,
+  created_at  timestamptz NOT NULL,
+  started_at  timestamptz,
+  finished_at timestamptz,
+  result      text
+);
+CREATE INDEX IF NOT EXISTS idx_ingest_jobs_status ON ingest_jobs(status, created_at);
+
+-- 080: fast initiative view per user. Single-row JSON (like notification_prefs)
+-- so a save is one write with no relational queries.
+CREATE TABLE IF NOT EXISTS seguimiento_prefs (
+  user_id      text PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+  schemas_json text NOT NULL DEFAULT '[]',
+  updated_at   timestamptz NOT NULL
+);
+
+-- 082: accumulated excess per (person scope, task, date, period). One bucket
+-- per task is deliberate: a bucket per person would make its tasks SHARE the
+-- 1 h cap. `scope_key` unifies the dual anchoring: member:<id> (sheet) and
+-- person:<id> (Supabase).
+CREATE TABLE IF NOT EXISTS gap_excess_buckets (
+  id             text PRIMARY KEY,
+  scope_key      text    NOT NULL,
+  task_id        text    NOT NULL,
+  bucket_date    date    NOT NULL,
+  period         text    NOT NULL,
+  excess_seconds integer NOT NULL,
+  cap_seconds    integer NOT NULL DEFAULT 3600,
+  computed_at    timestamptz NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_gap_excess_buckets_key
+  ON gap_excess_buckets (task_id, scope_key, bucket_date, period);
+CREATE INDEX IF NOT EXISTS idx_gap_excess_buckets_range
+  ON gap_excess_buckets (bucket_date, task_id);
+
+-- 083: justified EXCESS carries its own (date, period) anchor instead of a
+-- synthetic window, which would collide with the real gap keys. anchor_kind
+-- separates the flows: 'window' (default; every pre-083 row and every gap row)
+-- vs 'excess'. excess_date/excess_period stay NULL on 'window' rows.
+ALTER TABLE gap_justifications ADD COLUMN IF NOT EXISTS anchor_kind text NOT NULL DEFAULT 'window';
+ALTER TABLE gap_justifications ADD COLUMN IF NOT EXISTS excess_date date;
+ALTER TABLE gap_justifications ADD COLUMN IF NOT EXISTS excess_period text;
+CREATE INDEX IF NOT EXISTS idx_gap_justifications_excess_lookup
+  ON gap_justifications (task_id, excess_date, excess_period);
+
+-- 081: per-task max tolerable inactivity. gap_threshold_seconds (029) is
+-- DEPRECATED as the base of the gap model but NOT dropped: the 072 derived
+-- payload stores it as part of its seal. DEFAULT 120 is a DDL backstop only.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS max_gap_tolerance_seconds integer NOT NULL DEFAULT 120;
+
+-- 091: semantic data version — moves only when sheet inputs/results change,
+-- NOT on every operational sync like last_synced_at.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS sheet_content_version integer NOT NULL DEFAULT 0;
+
+-- 084: per-(initiative, user) supervision metrics, precomputed so the views
+-- never aggregate history at render time. `source` records which side
+-- produced the row ('sheet' | 'supabase').
+CREATE TABLE IF NOT EXISTS initiative_user_metrics (
+  initiative_id    text   NOT NULL,
+  user_key         text   NOT NULL,
+  source           text   NOT NULL,
+  tasks_done       integer NOT NULL,
+  sum_task_seconds integer NOT NULL,
+  avg_task_seconds double precision NOT NULL,
+  bache_seconds    integer NOT NULL,
+  bache_days       integer NOT NULL,
+  avg_bache_seconds double precision NOT NULL,
+  computed_at      timestamptz NOT NULL,
+  PRIMARY KEY (initiative_id, user_key)
+);
+
+-- 084: daily Supabase gap aggregate, mirroring initiative_delivery_daily.
+CREATE TABLE IF NOT EXISTS initiative_daily_gap_stats (
+  art_date      date   NOT NULL,
+  schema_id     text   NOT NULL,
+  rpc_username  text   NOT NULL,
+  bache_seconds integer NOT NULL,
+  bache_count   integer NOT NULL,
+  computed_at   timestamptz NOT NULL,
+  PRIMARY KEY (art_date, schema_id, rpc_username)
+);
+-- 088: listInitiativeDailyGapStats reads one initiative's full history
+-- (WHERE schema_id = ? ORDER BY art_date, ...). The PK leads with art_date, so
+-- this index turns a full SCAN + TEMP B-TREE into a bounded SEARCH.
+CREATE INDEX IF NOT EXISTS idx_initiative_gap_stats_schema_date
+  ON initiative_daily_gap_stats (schema_id, art_date);
+
+-- 090: lossless, bounded read projection for delivery detail. The raw table
+-- stays authoritative for sync, audit and recomputation; one JSON row holds at
+-- most 256 events, avoiding both the 205k-row range read and huge JSON cells.
+CREATE TABLE IF NOT EXISTS initiative_delivery_projection (
+  art_date    date    NOT NULL,
+  schema_id   text    NOT NULL,
+  rpc_username text   NOT NULL,
+  chunk_index integer NOT NULL,
+  event_count integer NOT NULL,
+  events_json text    NOT NULL,
+  PRIMARY KEY (art_date, schema_id, rpc_username, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS idx_initiative_delivery_projection_schema_date
+  ON initiative_delivery_projection (schema_id, art_date);
+
+-- 090: interrupted-refresh marker. A raw write and its projection refresh are
+-- separate batches, so this marker is set atomically WITH the raw write and
+-- cleared atomically WITH the refresh; readers fall back to raw on an
+-- interrupted refresh instead of showing stale numbers.
+CREATE TABLE IF NOT EXISTS initiative_delivery_projection_dirty (
+  schema_id  text    NOT NULL,
+  art_date   date    NOT NULL,
+  generation integer NOT NULL DEFAULT 0,
+  dirty      integer NOT NULL DEFAULT 1,
+  PRIMARY KEY (schema_id, art_date)
+);
+CREATE INDEX IF NOT EXISTS idx_initiative_delivery_projection_dirty_date
+  ON initiative_delivery_projection_dirty (art_date, dirty);
+
+-- 085: initiative management surface. max_gap_tolerance_seconds is the base of
+-- the excess model for that initiative (DEFAULT 120 is a DDL backstop, like
+-- 081). archived_at is a REVERSIBLE flag, never DELETE: history
+-- (initiative_deliveries, the 077/084 aggregates, the 082 buckets) is kept
+-- intact and the sync skips archived initiatives.
+ALTER TABLE initiatives ADD COLUMN IF NOT EXISTS max_gap_tolerance_seconds integer NOT NULL DEFAULT 120;
+ALTER TABLE initiatives ADD COLUMN IF NOT EXISTS archived_at timestamptz;
+
+-- 073: time_off.type must accept 5 values. The Postgres CHECK shipped with
+-- only 4, so every sanction INSERT raised a check violation while
+-- lib/db/repos/timeoff.ts happily writes type='sanction'. lib/db/schema.ts
+-- TIME_OFF_TYPES is the source of truth; tests/drizzle-schema-parity.test.ts
+-- fails if the two ever diverge again. Drop-then-add keeps this re-runnable.
+ALTER TABLE time_off DROP CONSTRAINT IF EXISTS time_off_type_check;
+ALTER TABLE time_off ADD CONSTRAINT time_off_type_check
+  CHECK (type IN ('vacation', 'license', 'sickness', 'holiday', 'sanction'));
+
+-- ---------------------------------------------------------------------------
+-- 4. RLS for the tables added in section 3
+-- ---------------------------------------------------------------------------
+-- Same deny-by-default policy as section 2: RLS ENABLED, zero policies, so
+-- anon/authenticated read and write nothing while the server keeps full access
+-- (table owner / service_role). Kept as a separate block because section 2's
+-- ALTERs run before section 3 creates these tables.
+
+ALTER TABLE gap_excess_buckets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ingest_jobs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE initiative_daily_gap_stats ENABLE ROW LEVEL SECURITY;
+ALTER TABLE initiative_delivery_daily ENABLE ROW LEVEL SECURITY;
+ALTER TABLE initiative_delivery_daily_meta ENABLE ROW LEVEL SECURITY;
+ALTER TABLE initiative_delivery_projection ENABLE ROW LEVEL SECURITY;
+ALTER TABLE initiative_delivery_projection_dirty ENABLE ROW LEVEL SECURITY;
+ALTER TABLE initiative_user_metrics ENABLE ROW LEVEL SECURITY;
+ALTER TABLE seguimiento_prefs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE task_hourly_starts ENABLE ROW LEVEL SECURITY;

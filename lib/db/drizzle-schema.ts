@@ -165,6 +165,15 @@ export const tasks = pgTable(
     sheetColumnMap: text("sheet_column_map"),
     sheetCsvHash: text("sheet_csv_hash"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    // Per-task max tolerable inactivity (081). gap_threshold_seconds is
+    // DEPRECATED as of 081/072 — it is no longer read as the base of the gap
+    // model, but it is NOT dropped: the 072 derived payload stores it as part
+    // of its seal. NOT NULL DEFAULT 120 is a DDL backstop only; the form/action
+    // always sets it explicitly.
+    maxGapToleranceSeconds: integer("max_gap_tolerance_seconds").notNull().default(120),
+    // Semantic data version (091): moves only when sheet inputs/results change,
+    // NOT on every operational sync like last_synced_at.
+    sheetContentVersion: integer("sheet_content_version").notNull().default(0),
   },
   (t) => [
     check("tasks_priority_check", sql`priority IN ('low', 'medium', 'high')`),
@@ -286,6 +295,32 @@ export const taskSheetDerived = pgTable("task_sheet_derived", {
   gapThresholdSeconds: integer("gap_threshold_seconds").notNull(),
   computedAt: timestamp("computed_at", { withTimezone: true, mode: "string" }).notNull(),
 });
+
+// task_hourly_starts: precomputed per-hour "starts" histogram (075).
+//
+// /analytics' rhythm-by-hour series used to GROUP BY task_sheet_rows, which on
+// M6 scans ~109k rows per view. This materializes COUNT(*) per (task, member,
+// date, hour) so the read is a small PK seek over ~10k aggregate rows. The
+// value comes from ONE expression shared by the backfill, the write-path
+// maintenance (recomputeHourlyStartsForDates) and the raw baseline it replaces.
+export const taskHourlyStarts = pgTable(
+  "task_hourly_starts",
+  {
+    taskId: text("task_id").notNull(),
+    memberId: text("member_id").notNull(),
+    date: date("date", { mode: "string" }).notNull(),
+    hour: integer("hour").notNull(),
+    starts: integer("starts").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.taskId, t.memberId, t.date, t.hour] }),
+    // 086: the worker's DELETE is `WHERE task_id = ? AND date IN (...)`. With
+    // only the PK the planner seeks task_id and then scans every
+    // (member_id, date, hour) of that task to match the date (~6.700 rows read
+    // to delete ~101). This composite index jumps straight to the target rows.
+    index("idx_task_hourly_starts_task_date").on(t.taskId, t.date),
+  ],
+);
 
 // task_goals: sheet goals with member filter (021) and snapshot period (023).
 export const taskGoals = pgTable(
@@ -518,6 +553,8 @@ export const attendance = pgTable(
 
 // time_off: direct supervisor load (001/011) — coexists with the
 // vacation_requests approval flow, never mixed.
+// `type` is 5 values since 073_sanction_type.sql widened the SQLite CHECK with
+// 'sanction' (lib/db/schema.ts TIME_OFF_TYPES is the source of truth).
 export const timeOff = pgTable(
   "time_off",
   {
@@ -534,7 +571,10 @@ export const timeOff = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
   },
   (t) => [
-    check("time_off_type_check", sql`type IN ('vacation', 'license', 'sickness', 'holiday')`),
+    check(
+      "time_off_type_check",
+      sql`type IN ('vacation', 'license', 'sickness', 'holiday', 'sanction')`,
+    ),
     check("time_off_status_check", sql`status IN ('pending', 'approved', 'rejected')`),
     check("time_off_range_check", sql`end_date >= start_date`),
     index("idx_timeoff_member").on(t.memberId),
@@ -805,7 +845,8 @@ export const vacationSupervisorConfig = pgTable(
 // Seguimiento (initiative deliveries + manual RPC links)
 // ---------------------------------------------------------------------------
 
-// initiatives: catalog, one row per RPC schema_id (049, first-wins).
+// initiatives: catalog, one row per RPC schema_id (049, first-wins) +
+// management surface (085): per-initiative gap tolerance and archiving.
 export const initiatives = pgTable("initiatives", {
   schemaId: text("schema_id").primaryKey(),
   name: text("name").notNull(),
@@ -814,6 +855,14 @@ export const initiatives = pgTable("initiatives", {
   track: text("track"),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+  // Base of the excess model for this initiative (085). DEFAULT 120 is a DDL
+  // backstop mirroring tasks.max_gap_tolerance_seconds (081); the edit form
+  // always sets it via assertMaxGapToleranceSeconds.
+  maxGapToleranceSeconds: integer("max_gap_tolerance_seconds").notNull().default(120),
+  // Reversible flag, never DELETE (085): NULL = active. History
+  // (initiative_deliveries, the 077/084 aggregates, the 082 buckets) is kept
+  // intact and the sync skips archived initiatives. Mirrors tasks.archived_at.
+  archivedAt: timestamp("archived_at", { withTimezone: true, mode: "string" }),
 }, (t) => [
   // COLLATE NOCASE parity (initiatives.ts ORDER BY name NOCASE).
   index("idx_initiatives_name_lower").on(sql`lower(${t.name})`),
@@ -861,6 +910,174 @@ export const initiativeDeliveries = pgTable(
     index("idx_initiative_deliveries_seq").on(t.seq),
   ],
 );
+
+// initiative_delivery_daily: daily deliveries aggregate, DDL only (077).
+//
+// /analytics' platform panel (getInitiativeAnalytics) reads whole ranges of
+// `initiative_deliveries` (145,568 rows over 17 art_date days on the prod
+// copy); this materializes the per-(art_date, schema_id, rpc_username) day
+// totals so that read scans ~953 rows instead.
+//
+// DDL ONLY — population is an idempotent JS boot backfill
+// (lib/db/backfill-delivery-daily.ts), not a SQL INSERT: the migration runner
+// only executes `.sql`, and SQLite `lower()` is ASCII-only while the live read
+// path keys with JS `trim().toLowerCase()`, so the fold MUST share the read
+// path's normalizeDeliveryUsername helper. `rpc_username` therefore stores the
+// NORMALIZED key.
+export const initiativeDeliveryDaily = pgTable(
+  "initiative_delivery_daily",
+  {
+    artDate: date("art_date", { mode: "string" }).notNull(),
+    schemaId: text("schema_id").notNull(),
+    rpcUsername: text("rpc_username").notNull(),
+    doneCount: integer("done_count").notNull(),
+    retryCount: integer("retry_count").notNull(),
+    sumDuration: doublePrecision("sum_duration").notNull(),
+    rpcFullName: text("rpc_full_name"),
+    lastSubmittedAt: timestamp("last_submitted_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.artDate, t.schemaId, t.rpcUsername] }),
+    // The `?schema=` variant: (schema_id, art_date) range scan that CARRIES the
+    // payload columns so the scan is index-only — the raw `?schema=` read over
+    // initiative_deliveries is not covering.
+    index("idx_initiative_delivery_daily_schema_date").on(
+      t.schemaId,
+      t.artDate,
+      t.rpcUsername,
+      t.doneCount,
+      t.retryCount,
+      t.sumDuration,
+      t.rpcFullName,
+      t.lastSubmittedAt,
+    ),
+  ],
+);
+
+// initiative_delivery_daily_meta: COMPLETION marker for the 077 boot backfill
+// (078), same shape as peopleforce_sync_meta.
+//
+// A "the aggregate already has rows" guard is NOT a completion signal: if the
+// process dies between insert chunks during the FIRST post-deploy boot, the
+// table is left PARTIAL and that guard then skips it forever — silent
+// under-counting in production. This KV records completion instead: the
+// backfill writes `backfill-complete` only after the final chunk, so a partial
+// table has no marker and is rebuilt.
+export const initiativeDeliveryDailyMeta = pgTable("initiative_delivery_daily_meta", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+});
+
+// initiative_user_metrics: per-(initiative, user) supervision metrics, DDL
+// only (084).
+//
+// Supervision views must NOT aggregate history at render time (M1.3: zero
+// aggregations per request). The worker precomputes tasks done, average time
+// per task and average gap per initiative+user in ONE upsert batch per sync
+// (M1.1); the views read the persisted row. Discardable and self-healing: it
+// is recomputed in full on every sync (M3.2), so there is no incremental
+// update and no historical backfill. `source` ('sheet' | 'supabase') records
+// which side produced the row.
+export const initiativeUserMetrics = pgTable(
+  "initiative_user_metrics",
+  {
+    initiativeId: text("initiative_id").notNull(),
+    userKey: text("user_key").notNull(),
+    source: text("source").notNull(),
+    tasksDone: integer("tasks_done").notNull(),
+    sumTaskSeconds: integer("sum_task_seconds").notNull(),
+    avgTaskSeconds: doublePrecision("avg_task_seconds").notNull(),
+    bacheSeconds: integer("bache_seconds").notNull(),
+    bacheDays: integer("bache_days").notNull(),
+    avgBacheSeconds: doublePrecision("avg_bache_seconds").notNull(),
+    computedAt: timestamp("computed_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.initiativeId, t.userKey] })],
+);
+
+// initiative_daily_gap_stats: daily Supabase gap aggregate, DDL only (084).
+// Hangs off recomputeDeliveryDaily (same raw-row load) and mirrors
+// initiative_delivery_daily (077), with `rpc_username` NORMALIZED by the same
+// JS key the read path uses.
+export const initiativeDailyGapStats = pgTable(
+  "initiative_daily_gap_stats",
+  {
+    artDate: date("art_date", { mode: "string" }).notNull(),
+    schemaId: text("schema_id").notNull(),
+    rpcUsername: text("rpc_username").notNull(),
+    bacheSeconds: integer("bache_seconds").notNull(),
+    bacheCount: integer("bache_count").notNull(),
+    computedAt: timestamp("computed_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.artDate, t.schemaId, t.rpcUsername] }),
+    // 088: listInitiativeDailyGapStats reads the FULL history of ONE
+    // initiative (`WHERE schema_id = ? ORDER BY art_date, rpc_username`). The
+    // PK leads with art_date, so without this index the planner cannot seek
+    // `schema_id = ?`: full table SCAN plus a TEMP B-TREE for the ORDER BY.
+    // This turns the filter into a bounded SEARCH; the leading (schema_id,
+    // art_date) order still serves the date ordering.
+    index("idx_initiative_gap_stats_schema_date").on(t.schemaId, t.artDate),
+  ],
+);
+
+// initiative_delivery_projection: lossless, bounded read projection for
+// delivery detail (090). The raw table stays authoritative for sync, audit and
+// recomputation. One JSON row holds at most 256 events, avoiding both the
+// 205k-row range read and huge JSON cells.
+export const initiativeDeliveryProjection = pgTable(
+  "initiative_delivery_projection",
+  {
+    artDate: date("art_date", { mode: "string" }).notNull(),
+    schemaId: text("schema_id").notNull(),
+    rpcUsername: text("rpc_username").notNull(),
+    chunkIndex: integer("chunk_index").notNull(),
+    eventCount: integer("event_count").notNull(),
+    eventsJson: text("events_json").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.artDate, t.schemaId, t.rpcUsername, t.chunkIndex] }),
+    index("idx_initiative_delivery_projection_schema_date").on(t.schemaId, t.artDate),
+  ],
+);
+
+// initiative_delivery_projection_dirty: interrupted-refresh marker (090).
+//
+// A raw write and its projection refresh are separate batches. This marker is
+// set atomically WITH the raw write and cleared atomically WITH the refresh, so
+// readers fall back to raw on any interrupted refresh instead of showing stale
+// numbers. A later sync repairs these partitions.
+export const initiativeDeliveryProjectionDirty = pgTable(
+  "initiative_delivery_projection_dirty",
+  {
+    schemaId: text("schema_id").notNull(),
+    artDate: date("art_date", { mode: "string" }).notNull(),
+    generation: integer("generation").notNull().default(0),
+    dirty: integer("dirty").notNull().default(1),
+  },
+  (t) => [
+    primaryKey({ columns: [t.schemaId, t.artDate] }),
+    index("idx_initiative_delivery_projection_dirty_date").on(t.artDate, t.dirty),
+  ],
+);
+
+// seguimiento_prefs: fast initiative view per user (/seguimiento and
+// /pm/seguimiento) (080). One row per user; schemas_json is the ordered list of
+// VISIBLE pills (favorites: values of the ?schema= filter — platform schema_id
+// or pure sheet-task id — in the user's order). Filtering stays single-select:
+// this only decides WHICH pills the row shows, it never concatenates
+// initiatives into the view. Single-row JSON (like notification_prefs): one
+// write per save, no relational queries.
+export const seguimientoPrefs = pgTable("seguimiento_prefs", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  schemasJson: text("schemas_json").notNull().default("[]"),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+});
 
 // rpc_person_links: manual RPC username -> person mapping (053), consulted
 // before the automatic matcher. Never touches people.google_email.
@@ -1114,6 +1331,39 @@ export const weekendBoardState = pgTable("weekend_board_state", {
 });
 
 // ---------------------------------------------------------------------------
+// Async ingest queue (worker VPS intake)
+// ---------------------------------------------------------------------------
+
+// ingest_jobs: async ingest queue for Sheets pushes (079).
+//
+// Apps Script POSTs to the worker sidecar (node:http, no framework); the
+// worker enqueues (fast 202) and drains via ingestSheetPush — the same
+// pipeline as POST /api/ingest/sheets, minus the Vercel compute. Mirror of
+// weekend_sync_requests (062): global FIFO by created_at, a per-planilla lock
+// so the same planilla never processes twice in parallel (single worker:
+// SELECT + conditional UPDATE is enough), and an attempts budget for transient
+// failures. `payload` stores the validated ingest body as JSON; `result` is a
+// short human-readable summary (truncated on write).
+export const ingestJobs = pgTable(
+  "ingest_jobs",
+  {
+    id: text("id").primaryKey(),
+    planilla: text("planilla").notNull(),
+    payload: text("payload").notNull().default("{}"),
+    status: text("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true, mode: "string" }),
+    finishedAt: timestamp("finished_at", { withTimezone: true, mode: "string" }),
+    result: text("result"),
+  },
+  (t) => [
+    check("ingest_jobs_status_check", sql`status IN ('pending', 'running', 'done', 'error')`),
+    index("idx_ingest_jobs_status").on(t.status, t.createdAt),
+  ],
+);
+
+// ---------------------------------------------------------------------------
 // Daily guardia, meetings, gap justifications
 // ---------------------------------------------------------------------------
 
@@ -1205,11 +1455,59 @@ export const gapJustifications = pgTable(
     status: text("status").notNull().default("active"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
     voidedAt: timestamp("voided_at", { withTimezone: true, mode: "string" }),
+    // Own anchor for justified EXCESS (083). A justified excess cannot hang off
+    // a synthetic window (that would collide with the real gap keys), so the
+    // row stores its own (date, period) and `anchor_kind` tells the two flows
+    // apart: 'window' (default, every pre-083 row and every gap row) vs
+    // 'excess'. `excess_date`/`excess_period` stay NULL on 'window' rows, which
+    // keep anchoring on gap_date + window_from/window_to.
+    anchorKind: text("anchor_kind").notNull().default("window"),
+    excessDate: date("excess_date", { mode: "string" }),
+    excessPeriod: text("excess_period"),
   },
   (t) => [
     check("gap_justifications_status_check", sql`status IN ('active', 'voided')`),
     index("idx_gap_justifications_lookup").on(t.taskId, t.memberId, t.gapDate),
     index("idx_gap_justifications_person_lookup").on(t.taskId, t.personId, t.gapDate),
+    // Serves the justified-excess read by period (083).
+    index("idx_gap_justifications_excess_lookup").on(
+      t.taskId,
+      t.excessDate,
+      t.excessPeriod,
+    ),
+  ],
+);
+
+// gap_excess_buckets: accumulated excess per (person scope, task, date,
+// period) (082).
+//
+// One bucket per (person, task, date, period) is deliberate: a bucket per
+// person would make its tasks SHARE the 1 h cap and break R2. `scope_key`
+// unifies the dual anchoring — `member:<id>` (sheet) and `person:<id>`
+// (Supabase), mirroring gap_justifications (065/066). `cap_seconds` is
+// persisted (default 3600) so a future cap change never reinterprets history.
+export const gapExcessBuckets = pgTable(
+  "gap_excess_buckets",
+  {
+    id: text("id").primaryKey(),
+    scopeKey: text("scope_key").notNull(),
+    taskId: text("task_id").notNull(),
+    bucketDate: date("bucket_date", { mode: "string" }).notNull(),
+    period: text("period").notNull(),
+    excessSeconds: integer("excess_seconds").notNull(),
+    capSeconds: integer("cap_seconds").notNull().default(3600),
+    computedAt: timestamp("computed_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    // Natural key of the upsert.
+    uniqueIndex("idx_gap_excess_buckets_key").on(
+      t.taskId,
+      t.scopeKey,
+      t.bucketDate,
+      t.period,
+    ),
+    // Serves the day/task reads of the overview.
+    index("idx_gap_excess_buckets_range").on(t.bucketDate, t.taskId),
   ],
 );
 
@@ -1330,6 +1628,7 @@ export const TABLE_NAMES = [
   "task_sheet_rows",
   "task_day_first_rows",
   "task_sheet_derived",
+  "task_hourly_starts",
   "task_goals",
   "task_progress",
   "feedback",
@@ -1356,6 +1655,13 @@ export const TABLE_NAMES = [
   "vacation_supervisor_config",
   "initiatives",
   "initiative_deliveries",
+  "initiative_delivery_daily",
+  "initiative_delivery_daily_meta",
+  "initiative_user_metrics",
+  "initiative_daily_gap_stats",
+  "initiative_delivery_projection",
+  "initiative_delivery_projection_dirty",
+  "seguimiento_prefs",
   "rpc_person_links",
   "slack_assign_greeted",
   "peopleforce_leaves",
@@ -1371,10 +1677,12 @@ export const TABLE_NAMES = [
   "weekend_drafts",
   "weekend_sync_requests",
   "weekend_board_state",
+  "ingest_jobs",
   "daily_guardia_fun_facts",
   "daily_guardia_posts",
   "person_meetings",
   "gap_justifications",
+  "gap_excess_buckets",
   "task_bank",
   "task_assignments",
   "task_open_events",

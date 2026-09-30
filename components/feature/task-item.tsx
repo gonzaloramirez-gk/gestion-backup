@@ -48,6 +48,12 @@ type TaskItemProps = {
    * <li> anidado sería HTML inválido).
    */
   bare?: boolean
+  /**
+   * When false, the row content is NOT wrapped in a link to `/tasks/[id]`.
+   * Used by the management rows in `/seguimiento`, which stay fully
+   * actionable (edit/archive/delete) without navigating away.
+   */
+  linkToDetail?: boolean
 }
 
 /** Fuente de una iniciativa en el listado unificado ("es lo mismo"). */
@@ -75,11 +81,12 @@ export function TaskSourceChips({ sources }: { sources: TaskSource[] }) {
  * One informational task with inline edit and delete (with confirmation).
  * Tasks are central (not tenant-owned): the creator is shown as audit, and
  * the PM view is read-only. Tasks with a linked sheet are fully clickable
- * and jump to their counts view. Tasks with a sheet can be ARCHIVED: they
- * stop syncing every 5 minutes but keep all history (archived variant shows
- * a compact row with an "Desarchivar" button).
+ * and jump to their counts view, unless `linkToDetail` is false (management
+ * rows in /seguimiento keep the content but do not navigate). Tasks with a
+ * sheet can be ARCHIVED: they stop syncing every 5 minutes but keep all
+ * history (archived variant shows a compact row with an "Desarchivar" button).
  */
-export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, readOnly = false, archived = false, sources, bare = false }: TaskItemProps) {
+export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, readOnly = false, archived = false, sources, bare = false, linkToDetail = true }: TaskItemProps) {
   const [editing, setEditing] = useState(false)
   const [isPending, startTransition] = useTransition()
   const lastSyncedAt = useLiveTaskSyncStatus(task.id, task.lastSyncedAt)
@@ -103,13 +110,17 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, r
       <Root className="flex items-center justify-between gap-3 rounded-2xl bg-muted/40 px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <Badge variant="secondary">Archivada</Badge>
-          <Link
-            href={`/tasks/${task.id}`}
-            aria-label={`Ver detalle de ${task.title}`}
-            className="min-w-0 truncate text-sm font-medium text-foreground transition-colors hover:text-primary"
-          >
-            {task.title}
-          </Link>
+          {linkToDetail ? (
+            <Link
+              href={`/tasks/${task.id}`}
+              aria-label={`Ver detalle de ${task.title}`}
+              className="min-w-0 truncate text-sm font-medium text-foreground transition-colors hover:text-primary"
+            >
+              {task.title}
+            </Link>
+          ) : (
+            <span className="min-w-0 truncate text-sm font-medium text-foreground">{task.title}</span>
+          )}
           <span className="shrink-0 text-xs text-muted-foreground">
             {lastSyncedAt
               ? `sincronizada ${new Date(lastSyncedAt).toLocaleDateString("es-AR", { day: "numeric", month: "short" })}`
@@ -137,7 +148,7 @@ export function TaskItem({ task, members, taskSheetMembers, avgElapsedSeconds, r
   return (
     <Root className="flex items-start justify-between gap-3 rounded-2xl bg-muted/40 px-4 py-3">
       {/* Contenido: clickeable completo cuando hay planilla (acción principal). */}
-      {task.sheetUrl ? (
+      {task.sheetUrl && linkToDetail ? (
         <Link
           href={`/tasks/${task.id}`}
           aria-label={`Ver detalle de ${task.title}`}

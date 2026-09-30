@@ -233,10 +233,16 @@ const LATE_MINUTES_UTC = LATE_LOGIN_THRESHOLD.hour * 60 + LATE_LOGIN_THRESHOLD.m
 // Consultas (agregados read-only, acotados por período)
 // ---------------------------------------------------------------------------
 
-type FirstLoginRow = { personId: string; personName: string | null; artDay: string; firstLogin: string; picture: string | null }
+export type FirstLoginRow = { personId: string; personName: string | null; artDay: string; firstLogin: string; picture: string | null }
 
-/** Primer ingreso por (persona, jornada ART) — base de M1 y puntualidad. */
-async function queryFirstLogins(bounds: [string, string]): Promise<FirstLoginRow[]> {
+/**
+ * Primer ingreso por (persona, jornada ART) — base de M1 y puntualidad.
+ *
+ * Exportada (aditivo, cero cambio de comportamiento) para la pestaña Tardíos
+ * de /pm/matcheadores: el mismo agregado read-only acotado por período, con
+ * bounds del mes en vez del rango del dashboard.
+ */
+export async function queryFirstLogins(bounds: [string, string]): Promise<FirstLoginRow[]> {
   return query<FirstLoginRow>(
     {
       // Postgres deltas: unquoted camelCase aliases fold to lowercase (quote

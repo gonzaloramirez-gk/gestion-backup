@@ -61,6 +61,7 @@ const PM_NAV_ITEMS = [
   // /pm/seguimiento es la vista ÚNICA de iniciativas del PM: ahí están TODAS
   // (Sheets + plataforma) — /tasks queda fuera del nav del PM.
   { href: "/pm/seguimiento", label: "Iniciativas", icon: CheckSquareIcon },
+  { href: "/pm/matcheadores", label: "Matcheadores", icon: UsersIcon },
   { href: "/daily-tasks", label: "Tareas diarias", icon: ListChecksIcon },
   { href: "/pm/vacations", label: "Vacaciones/Calendario", icon: LuggageIcon },
 ] as const

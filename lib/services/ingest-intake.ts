@@ -19,12 +19,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 import {
   claimNextIngestJob,
+  claimNextIngestJobForPlanilla,
   completeIngestJob,
   countPendingIngestJobs,
   enqueueIngestJob,
   failIngestJob,
   getIngestJob,
   reclaimStaleIngestJobs,
+  type IngestJob,
 } from "@/lib/db/repos/ingest-jobs"
 import {
   SheetsIngestError,
@@ -46,9 +48,9 @@ export function resolveIngestPort(): number {
 /** Cap on the raw request body (a 2000-row batch fits comfortably below this). */
 const MAX_BODY_BYTES = 10 * 1024 * 1024
 
-/** Basic per-IP sliding window: 60 requests per 60s (push-friendly, abuse-hostile). */
+/** Basic per-IP sliding window: 200 requests per 60s (push-friendly, abuse-hostile). */
 const RATE_WINDOW_MS = 60_000
-const RATE_MAX_HITS = 60
+const RATE_MAX_HITS = 200
 
 function statusOf(code: SheetsIngestError["code"]): number {
   switch (code) {
@@ -236,9 +238,45 @@ const TERMINAL_CODES: ReadonlySet<SheetsIngestError["code"]> = new Set([
 export type IngestDrainSummary = { processed: number; done: number; failed: number }
 
 /**
+ * Runs the existing ingestSheetPush pipeline for one already-claimed job and
+ * marks it done/error. Shared by the sequential drain and the parallel lanes:
+ * deterministic failures (bad shape, unknown/archived planilla) go straight
+ * to error, only transient/internal failures requeue against the attempts
+ * budget. Never throws (unexpected errors are recorded on the job).
+ */
+async function processClaimedIngestJob(
+  job: IngestJob,
+  summary: IngestDrainSummary,
+): Promise<void> {
+  try {
+    const body = validateIngestBody(JSON.parse(job.payload) as unknown)
+    const result = await ingestSheetPush(body)
+    const outcome = `${result.insertadas} insertadas, ${result.fechasRecalculadas.length} fechas`
+    await completeIngestJob(job.id, true, outcome)
+    summary.done += 1
+    log(`done ${shortId(job.id)} planilla=${body.planilla} ${outcome}`)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    try {
+      if (error instanceof SheetsIngestError && TERMINAL_CODES.has(error.code)) {
+        await completeIngestJob(job.id, false, message)
+      } else {
+        await failIngestJob(job.id, message)
+      }
+    } catch {
+      // Best-effort: the job stays running and is reclaimed when stale.
+    }
+    summary.failed += 1
+    log(`error ${shortId(job.id)} planilla=${job.planilla}:`, message)
+  }
+}
+
+/**
  * Claims jobs FIFO and runs the existing ingestSheetPush pipeline per job.
  * Best-effort: one job's failure never stops the drain nor the sync tick, and
  * this function never throws (unexpected errors are caught per job).
+ * Sequential fallback: the worker normally drains via parallel per-planilla
+ * lanes (drainIngestLaneFromJob) instead.
  */
 export async function drainIngestQueue(): Promise<IngestDrainSummary> {
   const summary: IngestDrainSummary = { processed: 0, done: 0, failed: 0 }
@@ -257,26 +295,46 @@ export async function drainIngestQueue(): Promise<IngestDrainSummary> {
     }
     if (!job) return summary
     summary.processed += 1
-    try {
-      const body = validateIngestBody(JSON.parse(job.payload) as unknown)
-      const result = await ingestSheetPush(body)
-      const outcome = `${result.insertadas} insertadas, ${result.fechasRecalculadas.length} fechas`
-      await completeIngestJob(job.id, true, outcome)
-      summary.done += 1
-      log(`done ${shortId(job.id)} planilla=${body.planilla} ${outcome}`)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      try {
-        if (error instanceof SheetsIngestError && TERMINAL_CODES.has(error.code)) {
-          await completeIngestJob(job.id, false, message)
-        } else {
-          await failIngestJob(job.id, message)
-        }
-      } catch {
-        // Best-effort: the job stays running and is reclaimed when stale.
-      }
-      summary.failed += 1
-      log(`error ${shortId(job.id)} planilla=${job.planilla}:`, message)
-    }
+    await processClaimedIngestJob(job, summary)
   }
+}
+
+/**
+ * Per-planilla lane drain: sequentially claims and processes pending jobs of
+ * ONE planilla until none remain (unbounded per tick). Lanes for different
+ * planillas run in parallel; the same planilla never runs twice — the worker
+ * holds it in its in-flight set and the claim itself refuses a planilla with
+ * a running job. Stale reclaim is the tick's job, not the lane's. Never
+ * throws (per-job best-effort, claim errors end the lane).
+ */
+export async function drainIngestQueueForPlanilla(planilla: string): Promise<IngestDrainSummary> {
+  const summary: IngestDrainSummary = { processed: 0, done: 0, failed: 0 }
+  for (;;) {
+    let job
+    try {
+      job = await claimNextIngestJobForPlanilla(planilla)
+    } catch (error) {
+      log("claim ERROR:", error instanceof Error ? error.message : String(error))
+      return summary
+    }
+    if (!job) return summary
+    summary.processed += 1
+    await processClaimedIngestJob(job, summary)
+  }
+}
+
+/**
+ * One parallel lane seeded with an already-claimed job: processes it, then
+ * keeps draining the rest of its planilla until empty. The worker runs one of
+ * these per lane (up to INGEST_MAX_LANES) under Promise.all. Never throws.
+ */
+export async function drainIngestLaneFromJob(firstJob: IngestJob): Promise<IngestDrainSummary> {
+  const summary: IngestDrainSummary = { processed: 0, done: 0, failed: 0 }
+  summary.processed += 1
+  await processClaimedIngestJob(firstJob, summary)
+  const rest = await drainIngestQueueForPlanilla(firstJob.planilla)
+  summary.processed += rest.processed
+  summary.done += rest.done
+  summary.failed += rest.failed
+  return summary
 }

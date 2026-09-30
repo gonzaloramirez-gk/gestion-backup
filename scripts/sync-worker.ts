@@ -80,7 +80,8 @@ import {
   completeWeekendSyncRequest,
 } from "../lib/db/repos/weekend"
 import { isDailyGuardiaDue, runDailyGuardiaForDate } from "../lib/services/daily-guardia"
-import { drainIngestQueue, resolveIngestPort, startIngestServer } from "../lib/services/ingest-intake"
+import { claimNextIngestJobExcluding, reclaimStaleIngestJobs } from "../lib/db/repos/ingest-jobs"
+import { drainIngestLaneFromJob, resolveIngestPort, startIngestServer } from "../lib/services/ingest-intake"
 import { isWorkDay, isWorkTime, toArgDate, toArgHour, todayISO } from "../lib/domain/date"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
@@ -426,23 +427,60 @@ async function runPeopleForceRefreshIfDue(now: Date): Promise<void> {
  * Drain de la cola async de ingesta (ver lib/services/ingest-intake.ts).
  * Pedido explícito del usuario vía push: corre SIEMPRE, sin ventana laboral
  * (decisión documentada en el intake — el push ES el schedule). Best-effort:
- * nunca rompe el tick. Guard anti-solape propio (el drain puede tardar más
- * que INGEST_POLL_MS con lotes grandes).
+ * nunca rompe el tick.
+ *
+ * Paralelo por planilla (hasta INGEST_MAX_LANES carriles): la misma planilla
+ * nunca corre en paralelo — el set in-flight la reserva en este proceso y el
+ * claim atómico la bloquea a nivel BD (vale entre procesos/reinicios)—,
+ * mientras planillas distintas drenan en paralelo bajo Promise.all. Cada
+ * carril es ilimitado por tick (drena SU planilla hasta vaciarla). Los ticks
+ * solapados solo suman carriles hasta el tope global; el resto de workers
+ * (sync, supabase, meetings…) conservan su single-flight propio.
  */
-let ingestInFlight = false
+const INGEST_MAX_LANES = 3
+const ingestInFlightByPlanilla = new Set<string>()
 
 async function runIngestDrainIfDue(): Promise<void> {
-  if (ingestInFlight) return
-  ingestInFlight = true
+  if (ingestInFlightByPlanilla.size >= INGEST_MAX_LANES) return
   try {
-    const summary = await drainIngestQueue()
-    if (summary.processed > 0) {
-      log(`ingest: ${summary.done}/${summary.processed} jobs ok`)
-    }
+    await reclaimStaleIngestJobs()
   } catch (error) {
-    log("ingest ERROR:", error instanceof Error ? error.message : error)
-  } finally {
-    ingestInFlight = false
+    log("ingest-reclaim ERROR:", error instanceof Error ? error.message : error)
+  }
+  // Seeds secuenciales (sin carrera entre sí): cada claim ya excluye las
+  // planillas con carril abierto + las que tienen un job running en BD.
+  const lanes: Array<Promise<void>> = []
+  let processed = 0
+  let done = 0
+  for (let i = ingestInFlightByPlanilla.size; i < INGEST_MAX_LANES; i += 1) {
+    let job
+    try {
+      job = await claimNextIngestJobExcluding([...ingestInFlightByPlanilla])
+    } catch (error) {
+      log("ingest-claim ERROR:", error instanceof Error ? error.message : error)
+      break
+    }
+    if (!job) break
+    const claimed = job
+    ingestInFlightByPlanilla.add(claimed.planilla)
+    lanes.push(
+      drainIngestLaneFromJob(claimed)
+        .then((summary) => {
+          processed += summary.processed
+          done += summary.done
+        })
+        .catch((error) => {
+          log("ingest ERROR:", error instanceof Error ? error.message : error)
+        })
+        .finally(() => {
+          ingestInFlightByPlanilla.delete(claimed.planilla)
+        }),
+    )
+  }
+  if (lanes.length === 0) return
+  await Promise.all(lanes)
+  if (processed > 0) {
+    log(`ingest: ${done}/${processed} jobs ok (${lanes.length} carriles)`)
   }
 }
 

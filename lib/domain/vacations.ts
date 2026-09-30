@@ -544,6 +544,18 @@ export function validateVacationRequest(input: {
  */
 export type VacationDerivedStatus = "cancelled" | "rejected" | "approved" | "pending"
 
+/**
+ * Etiqueta en español del estado derivado. `VACATION_STATUS_META` (componente)
+ * mantiene el color; acá vive solo el texto, para que las vistas de solo
+ * lectura no repitan el mapa ni impriman la clave cruda.
+ */
+export const VACATION_STATUS_LABEL: Record<VacationDerivedStatus, string> = {
+  pending: "En revisión",
+  approved: "Aprobadas",
+  rejected: "Rechazadas",
+  cancelled: "Canceladas",
+}
+
 export function vacationStatus(input: {
   statusSupervisor: "pending" | "approved" | "rejected"
   statusPm: "pending" | "approved" | "rejected"

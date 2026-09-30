@@ -459,6 +459,7 @@ async function SheetBareSection({
   return (
     <TaskItem
       bare
+      linkToDetail={false}
       task={task}
       members={allMemberOptions}
       taskSheetMembers={links}
@@ -1052,7 +1053,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
             </summary>
             <ul className="mt-2 space-y-3">
               {archivedTasks.map((task) => (
-                <TaskItem key={task.id} task={task} members={allMemberOptions} archived />
+                <TaskItem key={task.id} task={task} members={allMemberOptions} archived linkToDetail={false} />
               ))}
             </ul>
           </details>

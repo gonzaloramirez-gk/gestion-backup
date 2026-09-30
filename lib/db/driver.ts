@@ -12,16 +12,29 @@
  *   casing/spacing typos resolve to the intended driver.
  *
  * Cutover status: every repo call site in app/, lib/, components/ and hooks/
- * now imports its domain's *-switch facade. Each facade re-exports the exact
+ * imports its domain's *-switch facade. Each facade re-exports the exact
  * public API of the libsql repo and branches per call:
  *   - libsql (default): calls the original ./X repo (the behavioral source of
  *     truth). Byte-for-byte identical to the pre-cutover path.
  *   - supabase: calls ./X-drizzle, normalizing the documented shape deltas
  *     (initiatives/peopleforce/users camelCase rows, task_sheet_derived row)
  *     so callers see the same domain shape either way.
- * Raw-SQL services/actions that bypass the repos (lib/services/analytics.ts,
- * pm-dashboard.ts, seguimiento.ts, ...) are NOT switched by this selector;
- * they keep using the libsql client. See the cutover handoff for the list.
+ *
+ * Raw-SQL services and actions are switched by the SAME selector, through
+ * lib/db/query-switch.ts — they import "@/lib/db/query-switch", NOT
+ * "@/lib/db/query". That covers lib/services/analytics.ts, pm-dashboard.ts,
+ * seguimiento.ts, timeoff.ts, lib/actions/daily-tasks.ts, guardias.ts,
+ * gap-justifications-core.ts and the rest: under DB_DRIVER=supabase the same
+ * SQL runs on Postgres via Drizzle, with a per-call-site dialect variant only
+ * where SQLite syntax is not valid Postgres. There is no longer a class of
+ * "unswitched raw-SQL" callers.
+ *
+ * The boundary is machine-enforced, not a convention: tests/db-driver-boundaries.test.ts
+ * fails the build if any module outside the switch layer reaches the libsql
+ * engine (lib/db/query.ts, lib/db/connection.ts, or a raw lib/db/repos/X.ts),
+ * and it carries the explicit inventory of the crossings that remain. Read that
+ * list before adding an import: if the entry you need is not on it, the import
+ * has to be a *-switch or @/lib/db/query-switch import.
  *
  * SERVER-SAFE: reads env only, never secrets, no side effects at import.
  */

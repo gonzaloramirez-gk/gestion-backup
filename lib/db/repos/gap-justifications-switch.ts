@@ -108,23 +108,26 @@ export async function listHistoryGrouped(...args: Parameters<typeof live.listHis
   return live.listHistoryGrouped(...args);
 }
 
-// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
-// repo libsql (re-adapt al switch pendiente). Funciona con el driver
-// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
 export async function getActiveExcessForRange(...args: Parameters<typeof live.getActiveExcessForRange>): ReturnType<typeof live.getActiveExcessForRange> {
+  if (useSupabase()) {
+    const mod = await import("./gap-justifications-drizzle");
+    return mod.getActiveExcessForRangeDrizzle(...args);
+  }
   return live.getActiveExcessForRange(...args);
 }
 
-// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
-// repo libsql (re-adapt al switch pendiente). Funciona con el driver
-// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
 export async function listActiveExcessForTaskMember(...args: Parameters<typeof live.listActiveExcessForTaskMember>): ReturnType<typeof live.listActiveExcessForTaskMember> {
+  if (useSupabase()) {
+    const mod = await import("./gap-justifications-drizzle");
+    return mod.listActiveExcessForTaskMemberDrizzle(...args);
+  }
   return live.listActiveExcessForTaskMember(...args);
 }
 
-// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
-// repo libsql (re-adapt al switch pendiente). Funciona con el driver
-// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
 export async function listActiveExcessForTaskPerson(...args: Parameters<typeof live.listActiveExcessForTaskPerson>): ReturnType<typeof live.listActiveExcessForTaskPerson> {
+  if (useSupabase()) {
+    const mod = await import("./gap-justifications-drizzle");
+    return mod.listActiveExcessForTaskPersonDrizzle(...args);
+  }
   return live.listActiveExcessForTaskPerson(...args);
 }

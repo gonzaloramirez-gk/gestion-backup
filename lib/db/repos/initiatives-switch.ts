@@ -186,11 +186,13 @@ export async function updateInitiativeConfig(...args: Parameters<typeof live.upd
   return live.updateInitiativeConfig(...args);
 }
 
-// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
-// repo libsql (re-adapt al switch pendiente). Funciona con el driver
-// default; NO usar con DB_DRIVER=supabase hasta adaptarla. La mantención
-// Postgres ya existe (initiative-delivery-projection-drizzle), falta solo
-// cablear este entry point del facade.
+// The dirty-partition repair maintenance path (090) is the one of these that
+// already has a Postgres implementation. It lives in its own module because it
+// shares the projection math with upsertDeliveriesBatchDrizzle.
 export async function repairDirtyDeliveryProjection(...args: Parameters<typeof live.repairDirtyDeliveryProjection>): ReturnType<typeof live.repairDirtyDeliveryProjection> {
+  if (useSupabase()) {
+    const mod = await import("./initiative-delivery-projection-drizzle");
+    return mod.repairDirtyDeliveryProjectionDrizzle(...args);
+  }
   return live.repairDirtyDeliveryProjection(...args);
 }

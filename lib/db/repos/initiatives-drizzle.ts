@@ -4,23 +4,38 @@
  * One-to-one mirror of lib/db/repos/initiatives.ts: catalog (first-wins for
  * team_owner/bu/track) + deliveries idempotent by (schema_id, event_id).
  * art_date still derives from submitted_at with toArgDate at the edge, and
- * duration_seconds still parses with parseDurationSeconds. Batch upserts run
- * in chunks of 500 (sequential statements — no libsql client.batch). The
- * libsql functions stay the live path — nothing here is called by production
+ * duration_seconds still parses with parseDurationSeconds.
+ *
+ * Delivery writes carry the PRE-IMAGE, the dirty marker and the aggregate
+ * refresh exactly like the original (see
+ * ./initiative-delivery-projection-drizzle): an upsert can MOVE a delivery's
+ * art_date, so the CURRENT partition is read BEFORE the mutation and the union
+ * of old and new partitions is recomputed afterwards — the aggregate must never
+ * keep a delivery under its previous day.
+ *
+ * The libsql functions stay the live path — nothing here is called by production
  * code yet (see lib/db/driver.ts).
  */
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import { initiativeDeliveries, initiatives } from "../drizzle-schema";
 import { normalizeRowTimestamps } from "./normalize-row";
+import {
+  addTouchedPartition,
+  capturePreviousPartitionsDrizzle,
+  dirtyProjectionDrizzle,
+  recomputeDeliveryDailyDrizzle,
+} from "./initiative-delivery-projection-drizzle";
+import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS } from "@/lib/domain/baches";
 import { toArgDate } from "@/lib/domain/date";
 import { parseDurationSeconds } from "@/lib/domain/seguimiento";
-import type { DeliveryInput, InitiativeInput } from "./initiatives";
+import type { DeliveryInput, DeliveryReadOptions, InitiativeInput } from "./initiatives";
 
 export {
   compareDeliveriesBySubmittedAt,
   type DeliveryInput,
+  type DeliveryReadOptions,
   type InitiativeInput,
 } from "./initiatives";
 
@@ -68,31 +83,96 @@ function deliveryValues(input: DeliveryInput) {
   };
 }
 
-/** Idempotent upsert by (schema_id, event_id); art_date derives from submitted_at. */
+/**
+ * Idempotent upsert by (schema_id, event_id); art_date derives from submitted_at.
+ *
+ * PRE-IMAGE: an upsert can MOVE a delivery's art_date. `schema_id` is the
+ * conflict target and never changes, so only the `(schema_id, art_date)`
+ * partition can change. The CURRENT partition is read BEFORE the mutation and
+ * both the old and the new partition are recomputed afterwards — the aggregate
+ * must never keep the delivery under its previous day. Mirrors
+ * initiatives.ts `upsertDelivery`: upsert + dirty markers in one transaction,
+ * then `recomputeDeliveryDaily`.
+ */
 export async function upsertDeliveryDrizzle(input: DeliveryInput): Promise<void> {
   const db = getDrizzleDb();
   const values = deliveryValues(input);
-  await db
-    .insert(initiativeDeliveries)
-    .values(values)
-    .onConflictDoUpdate({
-      target: [initiativeDeliveries.schemaId, initiativeDeliveries.eventId],
-      set: { ...values },
-    });
+  const previous = await db
+    .select({ artDate: initiativeDeliveries.artDate })
+    .from(initiativeDeliveries)
+    .where(
+      and(
+        eq(initiativeDeliveries.schemaId, input.schemaId),
+        eq(initiativeDeliveries.eventId, input.eventId),
+      ),
+    );
+  const dates = [...new Set([previous[0]?.artDate, toArgDate(input.submittedAt)].filter(Boolean))];
+
+  await db.transaction(async (tx) => {
+    await tx
+      .insert(initiativeDeliveries)
+      .values(values)
+      .onConflictDoUpdate({
+        target: [initiativeDeliveries.schemaId, initiativeDeliveries.eventId],
+        set: { ...values },
+      });
+    for (const date of dates) await dirtyProjectionDrizzle(tx, input.schemaId, date);
+  });
+  await recomputeDeliveryDailyDrizzle(input.schemaId, dates);
 }
 
-/** Batch upsert in chunks of 500, same ON CONFLICT safety net per row. */
+/**
+ * Batch upsert in chunks of 500, same ON CONFLICT safety net per row.
+ *
+ * PRE-IMAGE: BEFORE each chunk, the current `art_date` of every event in it is
+ * read, so a chunk that moves deliveries between days recomputes the UNION of
+ * old and new partitions after the write. Mirrors initiatives.ts
+ * `upsertDeliveriesBatch`.
+ */
 export async function upsertDeliveriesBatchDrizzle(inputs: DeliveryInput[]): Promise<void> {
   if (inputs.length === 0) return;
+  const db = getDrizzleDb();
+  const touched = new Map<string, Set<string>>();
   for (let i = 0; i < inputs.length; i += 500) {
-    for (const input of inputs.slice(i, i + 500)) {
-      await upsertDeliveryDrizzle(input);
+    const slice = inputs.slice(i, i + 500);
+    const chunkTouched = new Map<string, Set<string>>();
+    await capturePreviousPartitionsDrizzle(slice, chunkTouched);
+    for (const input of slice) addTouchedPartition(chunkTouched, input.schemaId, toArgDate(input.submittedAt));
+    await db.transaction(async (tx) => {
+      for (const input of slice) {
+        const values = deliveryValues(input);
+        await tx
+          .insert(initiativeDeliveries)
+          .values(values)
+          .onConflictDoUpdate({
+            target: [initiativeDeliveries.schemaId, initiativeDeliveries.eventId],
+            set: { ...values },
+          });
+      }
+      for (const [schemaId, dates] of chunkTouched) {
+        for (const date of dates) await dirtyProjectionDrizzle(tx, schemaId, date);
+      }
+    });
+    for (const [schemaId, dates] of chunkTouched) {
+      for (const date of dates) addTouchedPartition(touched, schemaId, date);
     }
+  }
+  for (const [schemaId, artDates] of touched) {
+    await recomputeDeliveryDailyDrizzle(schemaId, [...artDates]);
   }
 }
 
 function toInitiative(row: InitiativeRow): InitiativeRow {
-  return normalizeRowTimestamps({ ...row });
+  return normalizeRowTimestamps({
+    ...row,
+    // Pre-085 (or a SELECT without the column): defensive default = platform
+    // constant; a NULL/invalid tolerance never travels to the domain. Mirrors
+    // initiatives.ts `toInitiative`.
+    maxGapToleranceSeconds: Number.isFinite(Number(row.maxGapToleranceSeconds))
+      ? Number(row.maxGapToleranceSeconds)
+      : SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+    archivedAt: row.archivedAt ?? null,
+  });
 }
 
 // The domain shape predates the seq marker, so it is omitted from returns
@@ -138,14 +218,35 @@ function bySubmittedAt(
   return aMs - bMs;
 }
 
-/** One day of ART deliveries (any initiative/user — the UI filters after). */
-export async function listDeliveriesByDateDrizzle(artDate: string): Promise<ReturnType<typeof toDelivery>[]> {
+/**
+ * `includeArchived` decides whether deliveries of archived initiatives
+ * (`initiatives.archived_at IS NOT NULL`) enter a LIVE-view read: false (the
+ * default) keeps them out, true is the explicit history/deep-link of an
+ * archived initiative. The per-schema scope (`listDeliveriesByRangeAndSchema`)
+ * never applies the flag: an explicitly requested initiative always shows ITS
+ * data. Mirrors initiatives.ts `readDeliveryProjection`.
+ */
+function liveViewFilter(options: DeliveryReadOptions) {
+  return options.includeArchived === true ? undefined : isNull(initiatives.archivedAt);
+}
+
+/**
+ * One day of ART deliveries (any initiative/user — the UI filters after).
+ *
+ * The read is served from the RAW `initiative_deliveries` rows, which stay
+ * authoritative for this driver: identical rows to the materialized projection
+ * the libsql read path prefers, without its dirty-partition bookkeeping.
+ */
+export async function listDeliveriesByDateDrizzle(
+  artDate: string,
+  options: DeliveryReadOptions = {},
+): Promise<ReturnType<typeof toDelivery>[]> {
   const db = getDrizzleDb();
   const rows = await db
     .select({ delivery: initiativeDeliveries, initiativeName: initiatives.name })
     .from(initiativeDeliveries)
     .leftJoin(initiatives, eq(initiatives.schemaId, initiativeDeliveries.schemaId))
-    .where(eq(initiativeDeliveries.artDate, artDate));
+    .where(and(eq(initiativeDeliveries.artDate, artDate), liveViewFilter(options)));
   return rows.map((row) => toDelivery({ ...row.delivery, initiativeName: row.initiativeName })).sort(bySubmittedAt);
 }
 
@@ -161,13 +262,20 @@ export async function listDeliveriesByDateAndSchemaDrizzle(
 export async function listDeliveriesByRangeDrizzle(
   desde: string,
   hasta: string,
+  options: DeliveryReadOptions = {},
 ): Promise<ReturnType<typeof toDelivery>[]> {
   const db = getDrizzleDb();
   const rows = await db
     .select({ delivery: initiativeDeliveries, initiativeName: initiatives.name })
     .from(initiativeDeliveries)
     .leftJoin(initiatives, eq(initiatives.schemaId, initiativeDeliveries.schemaId))
-    .where(and(sql`${initiativeDeliveries.artDate} >= ${desde}`, sql`${initiativeDeliveries.artDate} <= ${hasta}`));
+    .where(
+      and(
+        sql`${initiativeDeliveries.artDate} >= ${desde}`,
+        sql`${initiativeDeliveries.artDate} <= ${hasta}`,
+        liveViewFilter(options),
+      ),
+    );
   return rows.map((row) => toDelivery({ ...row.delivery, initiativeName: row.initiativeName })).sort(bySubmittedAt);
 }
 
@@ -227,9 +335,25 @@ export async function listInitiativesDrizzle(): Promise<InitiativeRow[]> {
   return rows.map(toInitiative);
 }
 
-/** Deletes an initiative and its deliveries (test cleanup). Deliveries first (FK). */
+/**
+ * Deletes an initiative and its deliveries (test cleanup). Deliveries first (FK).
+ *
+ * PRE-IMAGE: the schema's existing partitions are read BEFORE the raw DELETE so
+ * the aggregate rows for them are recomputed afterwards — being empty now, the
+ * recompute removes them (no stale aggregate row survives a delete). Mirrors
+ * initiatives.ts `deleteInitiative`.
+ */
 export async function deleteInitiativeDrizzle(schemaId: string): Promise<void> {
   const db = getDrizzleDb();
-  await db.delete(initiativeDeliveries).where(eq(initiativeDeliveries.schemaId, schemaId));
+  const partitions = await db
+    .selectDistinct({ artDate: initiativeDeliveries.artDate })
+    .from(initiativeDeliveries)
+    .where(eq(initiativeDeliveries.schemaId, schemaId));
+  const dates = partitions.map((row) => row.artDate);
+  await db.transaction(async (tx) => {
+    await tx.delete(initiativeDeliveries).where(eq(initiativeDeliveries.schemaId, schemaId));
+    for (const date of dates) await dirtyProjectionDrizzle(tx, schemaId, date);
+  });
   await db.delete(initiatives).where(eq(initiatives.schemaId, schemaId));
+  await recomputeDeliveryDailyDrizzle(schemaId, dates);
 }

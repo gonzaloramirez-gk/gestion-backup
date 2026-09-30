@@ -6,6 +6,12 @@
  * Supabase by person). Validation, key helpers and the grouped history
  * aggregation are kept identical. The libsql functions stay the live path —
  * nothing here is called by production code yet (see lib/db/driver.ts).
+ *
+ * Anchor kinds (083) are part of the contract: every WINDOW read filters
+ * `anchor_kind = 'window'` and every EXCESS read filters
+ * `anchor_kind = 'excess'`, exactly like the original. Without those filters an
+ * `excess`-anchored justification would answer a window/dialog/timeline read
+ * and mark an unjustified gap as justified.
  */
 import { randomUUID } from "node:crypto";
 
@@ -21,10 +27,16 @@ import {
   tasks,
   users,
 } from "../drizzle-schema";
-import { clampJustificationMinutesToNet, netMinutesOfWindowHM } from "@/lib/domain/baches";
+import {
+  EXCESS_PERIODS_SEC,
+  clampJustificationMinutesToNet,
+  netMinutesOfWindowHM,
+  type ExcessPeriod,
+} from "@/lib/domain/baches";
 import type {
   CreateJustificationInput,
   GapJustification,
+  GapJustificationAnchorKind,
   JustificationHistoryEntry,
   JustificationSupervisorGroup,
   JustificationUserGroup,
@@ -37,6 +49,7 @@ export {
   isSupabaseTaskId,
   type CreateJustificationInput,
   type GapJustification,
+  type GapJustificationAnchorKind,
   type JustificationHistoryEntry,
   type JustificationSupervisorGroup,
   type JustificationUserGroup,
@@ -49,6 +62,24 @@ type JustificationRow = typeof gapJustifications.$inferSelect;
 // raw row's status is typed as string in the schema, so list functions would
 // otherwise widen it and break the parity with gap-justifications.ts).
 type WithAuthor = GapJustification & { authorName: string | null };
+
+/** Normalizes the stored anchor kind to the domain (083). */
+function toAnchorKind(value: string | null | undefined): GapJustificationAnchorKind {
+  return value === "excess" ? "excess" : "window";
+}
+
+/** Normalizes the period read from the anchor columns (083). */
+function toExcessPeriod(value: string | null | undefined): ExcessPeriod | null {
+  return value === "morning" || value === "afternoon" ? value : null;
+}
+
+/** Seconds of the day → "HH:MM" (the window columns of an excess row). */
+function hmOfSecondsOfDay(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const hours = String(Math.floor(safe / 3600)).padStart(2, "0");
+  const minutes = String(Math.floor((safe % 3600) / 60)).padStart(2, "0");
+  return `${hours}:${minutes}`;
+}
 
 function toGapJustification(row: JustificationRow): GapJustification {
   return normalizeRowTimestamps({
@@ -64,6 +95,9 @@ function toGapJustification(row: JustificationRow): GapJustification {
     link: row.link,
     authorUserId: row.authorUserId,
     status: row.status as GapJustification["status"],
+    anchorKind: toAnchorKind(row.anchorKind),
+    excessDate: row.excessDate ?? null,
+    excessPeriod: toExcessPeriod(row.excessPeriod),
     createdAt: row.createdAt,
     voidedAt: row.voidedAt,
   });
@@ -88,17 +122,9 @@ export async function createJustificationDrizzle(input: CreateJustificationInput
     throw new Error("Faltan datos de la justificación.");
   }
   if (!ISO_DATE.test(input.gapDate)) throw new Error("Fecha inválida.");
-  if (!HH_MM.test(input.windowFrom) || !HH_MM.test(input.windowTo)) {
-    throw new Error("Ventana inválida.");
-  }
   if (!Number.isInteger(input.minutes) || input.minutes <= 0) {
     throw new Error("Minutos inválidos.");
   }
-  const netMinutes = netMinutesOfWindowHM(input.windowFrom, input.windowTo);
-  if (netMinutes <= 0) {
-    throw new Error("La ventana neta es 0' (almuerzo excluido) — no se puede justificar.");
-  }
-  const minutes = clampJustificationMinutesToNet(input.minutes, input.windowFrom, input.windowTo);
   const link = assertLink(input.link);
 
   const supabase = isSupabaseTaskId(input.taskId);
@@ -113,6 +139,46 @@ export async function createJustificationDrizzle(input: CreateJustificationInput
   const storedMemberId = supabase ? "" : memberId;
   const storedPersonId = supabase ? personId : null;
 
+  const anchorKind: GapJustificationAnchorKind = input.anchorKind === "excess" ? "excess" : "window";
+  let windowFrom: string;
+  let windowTo: string;
+  let minutes: number;
+  let excessDate: string | null = null;
+  let excessPeriod: ExcessPeriod | null = null;
+  if (anchorKind === "excess") {
+    const period = toExcessPeriod(input.excessPeriod);
+    if (!period) throw new Error("Período inválido.");
+    const bounds = EXCESS_PERIODS_SEC.find((item) => item.period === period);
+    if (!bounds) throw new Error("Período inválido.");
+    // The excess anchor is its own columns (083, D2): the date travels in
+    // `gap_date`/`excess_date` and the period in `excess_period`. The window
+    // columns keep the period bounds only to satisfy the historic NOT NULL; the
+    // anchor is NEVER a synthetic window.
+    excessDate = input.gapDate;
+    excessPeriod = period;
+    windowFrom = hmOfSecondsOfDay(bounds.startSec);
+    windowTo = hmOfSecondsOfDay(bounds.endSec);
+    // The O2 clamp (min(requested, bucket)) lives in the core, which knows the
+    // bucket.
+    minutes = Math.round(input.minutes);
+    if (minutes <= 0) throw new Error("Minutos inválidos.");
+  } else {
+    if (!input.windowFrom || !input.windowTo) throw new Error("Ventana inválida.");
+    if (!HH_MM.test(input.windowFrom) || !HH_MM.test(input.windowTo)) {
+      throw new Error("Ventana inválida.");
+    }
+    // FIX wall-vs-net: the NET of the window is stored (round(net/60), without
+    // lunch), never the wall. Old rows with wall are clamped on read.
+    const netMinutes = netMinutesOfWindowHM(input.windowFrom, input.windowTo);
+    if (netMinutes <= 0) {
+      throw new Error("La ventana neta es 0' (almuerzo excluido) — no se puede justificar.");
+    }
+    // Silent clamp with a hint in the UI.
+    minutes = clampJustificationMinutesToNet(input.minutes, input.windowFrom, input.windowTo);
+    windowFrom = input.windowFrom;
+    windowTo = input.windowTo;
+  }
+
   const db = getDrizzleDb();
   const id = randomUUID();
   const createdAt = new Date().toISOString();
@@ -122,13 +188,16 @@ export async function createJustificationDrizzle(input: CreateJustificationInput
     memberId: storedMemberId,
     personId: storedPersonId,
     gapDate: input.gapDate,
-    windowFrom: input.windowFrom,
-    windowTo: input.windowTo,
+    windowFrom,
+    windowTo,
     minutes,
     motive,
     link,
     authorUserId: input.authorUserId,
     status: "active",
+    anchorKind,
+    excessDate,
+    excessPeriod,
     createdAt,
     voidedAt: null,
   });
@@ -164,7 +233,11 @@ export async function getJustificationByIdDrizzle(id: string): Promise<GapJustif
   return rows[0] ? toGapJustification(rows[0]) : undefined;
 }
 
-/** Active justifications in range — both sheets (by member) and Supabase (by person). */
+/**
+ * Active WINDOW justifications in range — both sheets (by member) and Supabase
+ * (by person). Mirrors gap-justifications.ts `getActiveForRange`: the excess
+ * anchor kind is excluded, it is read by `getActiveExcessForRangeDrizzle`.
+ */
 export async function getActiveForRangeDrizzle(desde: string, hasta: string): Promise<GapJustification[]> {
   const db = getDrizzleDb();
   const rows = await db
@@ -175,24 +248,61 @@ export async function getActiveForRangeDrizzle(desde: string, hasta: string): Pr
         gte(gapJustifications.gapDate, desde),
         lte(gapJustifications.gapDate, hasta),
         eq(gapJustifications.status, "active"),
+        eq(gapJustifications.anchorKind, "window"),
       ),
     )
     .orderBy(desc(gapJustifications.gapDate), asc(gapJustifications.windowFrom));
   return rows.map(toGapJustification);
 }
 
+/**
+ * Active EXCESS justifications in range (083) — every task and person in ONE
+ * query, anchored by `excess_date` + `excess_period`. Mirrors
+ * gap-justifications.ts `getActiveExcessForRange`.
+ */
+export async function getActiveExcessForRangeDrizzle(
+  desde: string,
+  hasta: string,
+): Promise<GapJustification[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(gapJustifications)
+    .where(
+      and(
+        eq(gapJustifications.anchorKind, "excess"),
+        gte(gapJustifications.excessDate, desde),
+        lte(gapJustifications.excessDate, hasta),
+        eq(gapJustifications.status, "active"),
+      ),
+    )
+    .orderBy(desc(gapJustifications.excessDate), asc(gapJustifications.excessPeriod));
+  return rows.map(toGapJustification);
+}
+
+/**
+ * Shared (task, anchor) range read for the four dialog lists. `anchorKind`
+ * decides BOTH the filtered kind and the anchor column the range applies to:
+ * window rows anchor on `gap_date`, excess rows on `excess_date` (083) — the
+ * same two predicates the original writes per function.
+ */
 async function listForTaskAnchorDrizzle(
   anchor: { memberId?: string; personId?: string },
   taskId: string,
   desde: string,
   hasta: string,
   status: "active" | "voided",
+  anchorKind: GapJustificationAnchorKind,
 ): Promise<WithAuthor[]> {
   const db = getDrizzleDb();
   const anchorCondition =
     anchor.memberId !== undefined
       ? eq(gapJustifications.memberId, anchor.memberId)
       : eq(gapJustifications.personId, anchor.personId ?? "");
+  const range =
+    anchorKind === "excess"
+      ? and(gte(gapJustifications.excessDate, desde), lte(gapJustifications.excessDate, hasta))
+      : and(gte(gapJustifications.gapDate, desde), lte(gapJustifications.gapDate, hasta));
   const rows = await db
     .select({ justification: gapJustifications, authorName: users.username })
     .from(gapJustifications)
@@ -201,40 +311,63 @@ async function listForTaskAnchorDrizzle(
       and(
         eq(gapJustifications.taskId, taskId),
         anchorCondition,
-        gte(gapJustifications.gapDate, desde),
-        lte(gapJustifications.gapDate, hasta),
+        eq(gapJustifications.anchorKind, anchorKind),
+        range,
         eq(gapJustifications.status, status),
       ),
     )
     .orderBy(
-      desc(gapJustifications.gapDate),
-      asc(gapJustifications.windowFrom),
-      ...(status === "voided" ? [asc(gapJustifications.createdAt)] : []),
+      anchorKind === "excess" ? desc(gapJustifications.excessDate) : desc(gapJustifications.gapDate),
+      anchorKind === "excess" ? asc(gapJustifications.excessPeriod) : asc(gapJustifications.windowFrom),
+      // `created_at` only breaks ties in the two orderings that have it: the
+      // voided lists and the excess lists. The active window list keeps the
+      // original's two-column order.
+      ...(anchorKind === "excess" || status === "voided" ? [asc(gapJustifications.createdAt)] : []),
     );
   return rows.map((row) => ({ ...toGapJustification(row.justification), authorName: row.authorName }));
 }
 
-/** Active justifications of one (task, member) in range — sheets dialog. */
+/** Active WINDOW justifications of one (task, member) in range — sheets dialog. */
 export async function listActiveForTaskMemberDrizzle(
   taskId: string,
   memberId: string,
   desde: string,
   hasta: string,
 ): Promise<WithAuthor[]> {
-  return listForTaskAnchorDrizzle({ memberId }, taskId, desde, hasta, "active");
+  return listForTaskAnchorDrizzle({ memberId }, taskId, desde, hasta, "active", "window");
 }
 
-/** Active justifications of one (task, person) in range — Supabase dialog. */
+/** Active WINDOW justifications of one (task, person) in range — Supabase dialog. */
 export async function listActiveForTaskPersonDrizzle(
   taskId: string,
   personId: string,
   desde: string,
   hasta: string,
 ): Promise<WithAuthor[]> {
-  return listForTaskAnchorDrizzle({ personId }, taskId, desde, hasta, "active");
+  return listForTaskAnchorDrizzle({ personId }, taskId, desde, hasta, "active", "window");
 }
 
-/** Active justifications of ONE Supabase task in range, every person (timeline paint). */
+/** Active EXCESS justifications of one (task, member) in range (083) — sheets dialog. */
+export async function listActiveExcessForTaskMemberDrizzle(
+  taskId: string,
+  memberId: string,
+  desde: string,
+  hasta: string,
+): Promise<WithAuthor[]> {
+  return listForTaskAnchorDrizzle({ memberId }, taskId, desde, hasta, "active", "excess");
+}
+
+/** Active EXCESS justifications of one (task, person) in range (083) — Supabase dialog. */
+export async function listActiveExcessForTaskPersonDrizzle(
+  taskId: string,
+  personId: string,
+  desde: string,
+  hasta: string,
+): Promise<WithAuthor[]> {
+  return listForTaskAnchorDrizzle({ personId }, taskId, desde, hasta, "active", "excess");
+}
+
+/** Active WINDOW justifications of ONE Supabase task in range, every person (timeline paint). */
 export async function listActiveForSupabaseTaskDrizzle(
   taskId: string,
   desde: string,
@@ -248,6 +381,7 @@ export async function listActiveForSupabaseTaskDrizzle(
     .where(
       and(
         eq(gapJustifications.taskId, taskId),
+        eq(gapJustifications.anchorKind, "window"),
         gte(gapJustifications.gapDate, desde),
         lte(gapJustifications.gapDate, hasta),
         eq(gapJustifications.status, "active"),
@@ -257,24 +391,24 @@ export async function listActiveForSupabaseTaskDrizzle(
   return rows.map((row) => ({ ...toGapJustification(row.justification), authorName: row.authorName }));
 }
 
-/** Voided justifications of one (task, member) in range — sheets dialog. */
+/** Voided WINDOW justifications of one (task, member) in range — sheets dialog. */
 export async function listVoidedForTaskMemberDrizzle(
   taskId: string,
   memberId: string,
   desde: string,
   hasta: string,
 ): Promise<WithAuthor[]> {
-  return listForTaskAnchorDrizzle({ memberId }, taskId, desde, hasta, "voided");
+  return listForTaskAnchorDrizzle({ memberId }, taskId, desde, hasta, "voided", "window");
 }
 
-/** Voided justifications of one (task, person) in range — Supabase dialog. */
+/** Voided WINDOW justifications of one (task, person) in range — Supabase dialog. */
 export async function listVoidedForTaskPersonDrizzle(
   taskId: string,
   personId: string,
   desde: string,
   hasta: string,
 ): Promise<WithAuthor[]> {
-  return listForTaskAnchorDrizzle({ personId }, taskId, desde, hasta, "voided");
+  return listForTaskAnchorDrizzle({ personId }, taskId, desde, hasta, "voided", "window");
 }
 
 /**

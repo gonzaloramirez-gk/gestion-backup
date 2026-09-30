@@ -53,6 +53,10 @@ function fromInitiative(r: DrizzleInitiative) {
     team_owner: r.teamOwner,
     bu: r.bu,
     track: r.track,
+    // Management surface (085): per-initiative gap tolerance and the reversible
+    // archive flag. Same names/shape the libsql row has.
+    max_gap_tolerance_seconds: r.maxGapToleranceSeconds,
+    archived_at: r.archivedAt,
     created_at: r.createdAt,
     updated_at: r.updatedAt,
   };
@@ -184,7 +188,9 @@ export async function updateInitiativeConfig(...args: Parameters<typeof live.upd
 
 // Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
 // repo libsql (re-adapt al switch pendiente). Funciona con el driver
-// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+// default; NO usar con DB_DRIVER=supabase hasta adaptarla. La mantención
+// Postgres ya existe (initiative-delivery-projection-drizzle), falta solo
+// cablear este entry point del facade.
 export async function repairDirtyDeliveryProjection(...args: Parameters<typeof live.repairDirtyDeliveryProjection>): ReturnType<typeof live.repairDirtyDeliveryProjection> {
   return live.repairDirtyDeliveryProjection(...args);
 }

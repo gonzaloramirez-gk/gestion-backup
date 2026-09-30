@@ -124,7 +124,7 @@ async function seedGap25(taskTitle = "Planilla A"): Promise<{ taskId: string; me
     task.id,
     [
       { memberId: ana.id, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
-      { memberId: ana.id, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+      { memberId: ana.id, date: TUESDAY, start: "09:30:00", end: "09:32:00", sortOrder: 2 },
     ].map((row) => ({
       memberId: row.memberId,
       date: row.date,

@@ -216,18 +216,18 @@ describe("canonical engine: tramo unit (header == modal listing)", () => {
     assert.equal(counted.bacheCount, 1)
     assert.equal(counted.bacheSeconds, 1140, "solo el tramo que llega a 10 min")
     assert.equal(counted.excessCount, 1, "el tramo gated de 6' no aporta exceso")
-    assert.equal(counted.excessNetSeconds, 180, "solo el tramo de 5' (−120 tol.)")
+    assert.equal(counted.excessNetSeconds, 300, "solo el tramo de 5' (G completo, sin restar M)")
   })
 })
 
 describe("bug 21 vs 17: pause-split parent counts the surviving tramo only", () => {
   /**
    * Caso reportado: hueco padre 10:56→11:27 (31' wall) partido por el break
-   * 11:00–11:15 en un tramo pre-break de 4' (oculto: el modal no lo lista) +
-   * un tramo superviviente de 12', más 3 cortitos visibles (2' + 2' + 1' =
-   * 5') y 1 micro-exceso de aporte 0 min. La unidad padre sumaba el padre
-   * entero (16') + cortitos + micro = 21 min · 5 pausas; la unidad tramo da
-   * 12' + 5' = 17 min · 4 pausas, lo mismo que lista el modal.
+   * 11:00–11:15 en un tramo pre-break de 4' (oculto: el padre es bache) + un
+   * tramo superviviente de 12', más 4 cortitos (2' + 2' + 1' + micro 140 s). La
+   * unidad PADRE sumaba el padre entero + cortitos; la unidad TRAMO cuenta solo
+   * el tramo superviviente bache (12'), y cada cortito aporta su G COMPLETO
+   * (modelo 2026-09-30): total 25 min · 5 pausas, lo mismo que lista el modal.
    */
   function splitGap(fromH: number, fromM: number, seconds: number, over: Record<string, unknown> = {}) {
     const fromMs = Date.UTC(2026, 8, 25, fromH + 3, fromM)
@@ -239,15 +239,15 @@ describe("bug 21 vs 17: pause-split parent counts the surviving tramo only", () 
     }
   }
 
-  it("parent split by break totals 17 (12' bache + cortitos), not 21", () => {
+  it("parent split by break counts the surviving tramo + full cortitos (tramo unit)", () => {
     const parentKey = "10:56|11:27"
     const gaps = [
-      splitGap(10, 56, 240, { parentNetSeconds: 960, parentKey }), // pre-break 4': oculto
+      splitGap(10, 56, 240, { parentNetSeconds: 960, parentKey }), // pre-break 4': oculto (padre bache)
       splitGap(11, 15, 720, { parentNetSeconds: 960, parentKey }), // superviviente 12'
-      splitGap(9, 30, 240), // cortito: neto 120 (2 min)
-      splitGap(10, 0, 240), // cortito: neto 120 (2 min)
-      splitGap(14, 5, 180), // cortito: neto 60 (1 min)
-      splitGap(15, 0, 140), // micro: neto 20 (0 min, sin fila)
+      splitGap(9, 30, 240), // cortito: aporta 240 (4 min, G completo)
+      splitGap(10, 0, 240), // cortito: aporta 240 (4 min)
+      splitGap(14, 5, 180), // cortito: aporta 180 (3 min)
+      splitGap(15, 0, 140), // cortito: aporta 140 (2 min)
     ] as unknown as DayTimelineGap[]
     const timeline = {
       intervals: [],
@@ -261,25 +261,25 @@ describe("bug 21 vs 17: pause-split parent counts the surviving tramo only", () 
     const r = timelinePauseReconcile(timeline, TOL)
     assert.equal(r.counted.bacheSeconds, 720, "solo el tramo superviviente de 12'")
     assert.equal(r.counted.bacheCount, 1)
-    assert.equal(r.counted.excessCount, 3, "los 3 cortitos visibles (el micro de 0 min no cuenta)")
-    assert.equal(r.counted.count, 4, "1 bache + 3 excesos, como las filas del modal")
-    assert.equal(r.counted.excessNetSeconds, 320, "120 + 120 + 60 + 20 (neto pieza − tol.)")
-    assert.equal(r.counted.seconds, 1040)
+    assert.equal(r.counted.excessCount, 4, "los 4 cortitos aportan minutos visibles (G completo)")
+    assert.equal(r.counted.count, 5, "1 bache + 4 excesos, como las filas del modal")
+    assert.equal(r.counted.excessNetSeconds, 800, "240 + 240 + 180 + 140 (G completo)")
+    assert.equal(r.counted.seconds, 1520)
     assert.equal(
       r.counted.seconds,
       r.counted.bacheSeconds + r.counted.excessNetSeconds + r.counted.offPeriodSeconds,
     )
-    assert.equal(formatBacheMinutes(r.counted.seconds), "17 min", "el header lee lo mismo que el modal")
+    assert.equal(formatBacheMinutes(r.counted.seconds), "25 min", "el header lee lo mismo que el modal")
     // El audit del modal lista exactamente las filas que el header cuenta.
     const audit = groupTimelineGapsByExcessBucket(gaps, DAY, TOL)
     const rows = [...audit.values()].flat()
-    assert.equal(rows.length, 3, "2 cortitos de mañana + 1 de tarde (tramos del padre y micro fuera)")
+    assert.equal(rows.length, 4, "4 cortitos (tramos del padre bache quedan fuera)")
     assert.equal(
       rows.reduce((s, gap) => s + gap.excessSeconds, 0),
-      300,
-      "120 + 120 + 60 visibles",
+      800,
+      "240 + 240 + 180 + 140 visibles",
     )
-    assert.equal(r.counted.excessNetSeconds - 300, 20, "el micro oculto suma 0 min visibles")
+    assert.equal(r.counted.excessNetSeconds, 800, "header y audit cierran en el mismo número")
   })
 })
 
@@ -711,17 +711,22 @@ describe("RANGE-report surface parity with a SHEETS cover (real Mailén 2026-09-
 })
 
 /**
- * SHARED NOTIFICATION CONTRACT (2026-09-28).
+ * SHARED NOTIFICATION CONTRACT (2026-09-28, re-anchored 2026-09-30).
  *
- * The real prod symptom: an alert quoted "22 min" but the timeline showed
- * nothing. Root cause traced on the live DB: the sheet alert path still
- * emitted `computeIntraTaskGaps` signals for intra-task spans (a single row /
- * same-start batch), which the timeline has counted as WORK since the
- * 2026-09-25 product decision — so the alert had no timeline counterpart.
+ * The 2026-09-28 symptom: an alert quoted "22 min" but the timeline showed
+ * nothing — the sheet alert path emitted `computeIntraTaskGaps` signals for
+ * intra-task spans that the timeline of the time counted as WORK. The fix then
+ * was to alert ONLY on the canonical inter window.
  *
- * These tests pin the contract: the alert window IS the canonical bache
- * window (`buildGapDetails`, the same extractor overview/dialog/report use) and
- * the alert runs through the SAME coverage predicate (`unionCoverNames`).
+ * 2026-09-30 (baches-overtime-in-tarea) reverses that product decision: the
+ * intra row IS a pause again, with the MODEL value `net − M` (M = per-task
+ * tolerance, 120 default). So the contract is now:
+ * - INTER: the alert window/seconds are the canonical bache window
+ *   (`buildGapDetails`), with the shared coverage predicate (`unionCoverNames`).
+ * - INTRA: the alert window is the row span and the seconds are the remainder
+ *   `net − M` (`computeIntraTaskGaps`), i.e. what the unified timeline emits as
+ *   a `kind: "self"` gap and the pause header counts.
+ * Both use the same 10-min in-app threshold and the same 20-min Slack gate.
  * `detectSheetGaps` only fires for `todayISO()`.
  */
 describe("notification contract: alert window == canonical bache window (today)", () => {
@@ -771,7 +776,10 @@ describe("notification contract: alert window == canonical bache window (today)"
     }
   }
 
-  const taskRef = () => ({ id: "task-n", title: "N6" }) as unknown as Parameters<typeof detectSheetGaps>[0]
+  // M explícito = el default de DDL de `tasks` (migración 081, 120 s) para que
+  // el remanente intra del caso "one row, 22 min" sea 1320 − 120 = 1200 s.
+  const taskRef = () =>
+    ({ id: "task-n", title: "N6", maxGapToleranceSeconds: 120 }) as unknown as Parameters<typeof detectSheetGaps>[0]
 
   async function notifications(): Promise<Array<{ metadata: string }>> {
     return (await db.execute("SELECT * FROM notifications ORDER BY created_at ASC")).rows as unknown as Array<{
@@ -796,14 +804,33 @@ describe("notification contract: alert window == canonical bache window (today)"
     assert.equal(meta.memberName, "Nico")
   })
 
-  it("an intra-task span (one row, 22 min) NEVER alerts: the timeline counts it as work", async () => {
+  it("an intra-task span (one row, 22 min) alerts on the MODEL remainder (net − M)", async () => {
     await seedScenario("intra")
     const rows = await listAllSheetRows("task-n")
-    // The canonical extractor (same as timeline/overview) sees no inter gap:
-    // a single row span is work, never a bache.
+    // The INTER extractor (same as timeline/overview) sees no inter gap: a
+    // single row span is not an inter bache.
     assert.equal(buildGapDetails(rows, 0, await buildBusyIndex(rows), Infinity, 0).get("member-n"), undefined)
+    // Re-anchored 2026-09-30 (baches-overtime-in-tarea): the product now wants
+    // the intra bache to alert with the SAME thresholds as the inter one.
+    // Arithmetic: net = 09:00→09:22 = 1320 s; M = 120 (tasks DDL default, raw
+    // INSERT above) → remainder 1320 − 120 = 1200 s ≥ 600 → in-app alert; and
+    // 1200 ≥ SLACK_BACHE_MIN_SECONDS (20 min = 1200) → boundary of the DM gate.
     await detectSheetGaps(taskRef(), rows)
-    assert.equal((await notifications()).length, 0, "no alert without a canonical bache window")
+    const rowsOut = await notifications()
+    assert.equal(rowsOut.length, 2, "supervisor + PM (in-app)")
+    const meta = JSON.parse(rowsOut[0]!.metadata) as {
+      seconds: number
+      from: string
+      to: string
+      memberName: string
+      kind: string
+    }
+    assert.equal(meta.seconds, 1320 - 120, "the alert value is the model remainder (net − M)")
+    assert.equal(meta.seconds, 20 * 60, "1200 s = the Slack DM threshold boundary")
+    assert.equal(meta.from, `${TODAY} 09:00:00`, "the window is the row span")
+    assert.equal(meta.to, `${TODAY} 09:22:00`)
+    assert.equal(meta.kind, "intra", "copy/origin tag: intra (en una misma tarea)")
+    assert.equal(meta.memberName, "Nico")
   })
 
   it("a sheet cover (Mailén shape) suppresses the alert through unionCoverNames", async () => {

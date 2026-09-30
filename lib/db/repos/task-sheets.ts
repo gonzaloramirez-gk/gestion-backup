@@ -93,16 +93,21 @@ function toSheetRow(row: TaskSheetRowRow): TaskSheetRow {
 }
 
 /** Raw shape of the narrow render projection (structural subset of the row). */
-type TaskSheetRowSpanRow = Pick<TaskSheetRowRow, "member_id" | "date" | "timestamp_start" | "timestamp_end">
+type TaskSheetRowSpanRow = Pick<TaskSheetRowRow, "member_id" | "date" | "timestamp_start" | "timestamp_end" | "product_id">
 type TaskSheetRowSpanWithTaskRow = TaskSheetRowSpanRow & Pick<TaskSheetRowRow, "task_id">
 
 function toSheetRowSpan(row: TaskSheetRowSpanRow): TaskSheetRowSpan {
-  return {
+  const base = {
     memberId: row.member_id,
     date: row.date,
     timestampStart: row.timestamp_start,
     timestampEnd: row.timestamp_end,
   }
+  // Product-aware dedupe 2026-09-30: the trimmed non-empty product travels in
+  // the narrow projection; empty/null omits the key (no payload widening for
+  // legacy rows, span-only fallback downstream).
+  const product = row.product_id?.trim() ? row.product_id.trim() : null
+  return product ? { ...base, productId: product } : base
 }
 
 function toSheetRowSpanWithTask(row: TaskSheetRowSpanWithTaskRow): TaskSheetRowSpanWithTask {
@@ -454,11 +459,12 @@ export async function listSheetRowsByDates(taskId: string, dates: string[]): Pro
 
 /**
  * Proyección ANGOSTA de `listSheetRowsByDates` para el render de
- * baches/cobertura: solo las 4 columnas que consumen `buildGapDetails` y el
+ * baches/cobertura: las columnas que consumen `buildGapDetails` y el
  * mapa de cobertura cross-task (`member_id`, `date`, `timestamp_start`,
- * `timestamp_end`). El `SELECT *` materializaba `detail_json`, `product_id`,
- * `result`, `elapsed_seconds`… que nadie de esa ruta lee (auditoría de reads
- * 2026-09-28). Mismo WHERE + `INDEXED BY` + ORDER BY
+ * `timestamp_end`) más `product_id` para el dedupe product-aware 2026-09-30
+ * (mismo producto + span idéntico cuenta una vez). El `SELECT *` materializaba
+ * `detail_json`, `result`, `elapsed_seconds`… que nadie de esa ruta lee
+ * (auditoría de reads 2026-09-28). Mismo WHERE + `INDEXED BY` + ORDER BY
  * (`member_id, date, sort_order`) → mismas filas, mismo orden; el tie-break
  * por `sort_order` preserva el orden de lote de filas con el mismo
  * `timestamp_start`.
@@ -473,7 +479,7 @@ export async function listSheetRowSpansByDates(taskId: string, dates: string[]):
   return withReadCache("listSheetRowSpansByDates", [taskId, cacheDates], async () => {
     const placeholders = dates.map(() => "?").join(",")
     const rows = await query<TaskSheetRowSpanRow>(
-      `SELECT member_id, date, timestamp_start, timestamp_end FROM task_sheet_rows INDEXED BY idx_sheet_rows_task_date
+      `SELECT member_id, date, timestamp_start, timestamp_end, product_id FROM task_sheet_rows INDEXED BY idx_sheet_rows_task_date
        WHERE task_id = ? AND date IN (${placeholders}) ORDER BY member_id ASC, date ASC, sort_order ASC`,
       [taskId, ...dates],
     )
@@ -493,7 +499,7 @@ const MAX_SHEET_SPAN_PARAMS = 900
  * Proyección angosta de filas de VARIAS tareas × VARIAS fechas en UNA query
  * (`task_id IN (…) AND date IN (…)`): reemplaza el loop con un round trip por
  * tarea que hacía el overview de baches (N → 1; 8 → 1 en el render reportado).
- * Devuelve `task_id` + las 4 columnas y
+ * Devuelve `task_id` + las columnas del render y
  * ordena por `task_id, member_id, date, sort_order`, así el array de CADA
  * tarea queda IDÉNTICO al de `listSheetRowSpansByDates` (mismas filas, mismo
  * orden) y ninguna matemática downstream cambia.
@@ -516,7 +522,7 @@ export async function listSheetRowSpansByTaskIds(
       const chunk = uniqTaskIds.slice(i, i + perChunk)
       const taskPlaceholders = chunk.map(() => "?").join(",")
       const rows = await query<TaskSheetRowSpanWithTaskRow>(
-        `SELECT task_id, member_id, date, timestamp_start, timestamp_end FROM task_sheet_rows INDEXED BY idx_sheet_rows_task_date
+        `SELECT task_id, member_id, date, timestamp_start, timestamp_end, product_id FROM task_sheet_rows INDEXED BY idx_sheet_rows_task_date
          WHERE task_id IN (${taskPlaceholders}) AND date IN (${datePlaceholders})
          ORDER BY task_id ASC, member_id ASC, date ASC, sort_order ASC`,
         [...chunk, ...uniqDates],

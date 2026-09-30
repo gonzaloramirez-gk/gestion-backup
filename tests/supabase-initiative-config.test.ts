@@ -36,7 +36,7 @@ import { listDeliveriesByRange } from "@/lib/db/repos/initiatives";
 import { assertMaxGapToleranceSeconds } from "@/lib/services/tasks";
 import {
   SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
-  accumulateExcessBucketsForGaps,
+  accumulateCortitoBucketsForGaps,
 } from "@/lib/domain/baches";
 import { resetDb, testDb } from "./helpers/db";
 
@@ -169,12 +169,13 @@ describe("supabase-initiative-config — archivado reversible sin borrar datos",
 
 describe("supabase-initiative-config — la tolerancia configurable mueve el exceso", () => {
   it("el mismo hueco aporta distinto exceso según el máximo de la iniciativa", () => {
-    // Hueco neto de 5 min en un solo tramo: con tolerancia 120 aporta 180 s;
-    // con tolerancia 300 aporta 0 (pieza ≤ tolerancia = ignorada).
+    // Modelo cortito (2026-09-30): piso M. Hueco neto de 5 min en un solo tramo
+    // → con M=120 es cortito y aporta el G COMPLETO (300 s, la tolerancia NO se
+    // resta); con M=300 el hueco cae en el piso (`G <= M` = transición) → 0.
     const gaps = [{ fromSec: 10 * 3600, toSec: 10 * 3600 + 300, netSeconds: 300, ranges: [{ fromSec: 10 * 3600, toSec: 10 * 3600 + 300 }] }];
-    const strict = accumulateExcessBucketsForGaps(gaps, 120);
-    const lax = accumulateExcessBucketsForGaps(gaps, 300);
-    assert.ok(strict.some((bucket) => bucket.excessSeconds > 0), "con 120 hay exceso");
-    assert.deepEqual(lax, [], "con 300 el hueco queda bajo la tolerancia");
+    const strict = accumulateCortitoBucketsForGaps(gaps, 120);
+    const lax = accumulateCortitoBucketsForGaps(gaps, 300);
+    assert.equal(strict.find((bucket) => bucket.period === "morning")?.excessSeconds, 300, "M=120 → G completo");
+    assert.deepEqual(lax, [], "con M=300 el hueco queda bajo el piso");
   });
 });

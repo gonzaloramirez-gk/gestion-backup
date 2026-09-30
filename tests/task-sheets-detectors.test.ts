@@ -1,9 +1,11 @@
 /**
  * Sheet signal detectors — spec auto-notifications (Fase 1).
  *
- * Cubre: computeSheetGaps (umbral FIJO 900s, gracia de almuerzo), watermark
- * estable entre syncs (dedupe), routing por célula (owner supervisor + PM,
- * fallback member.userId) y detectSyncError (solo transición ok→error).
+ * Cubre: computeSheetGaps (umbral FIJO 600s = 10 min, gracia de almuerzo),
+ * computeIntraTaskGaps (remanente `net − M` ≥ 10 min), watermark estable entre
+ * syncs (dedupe), routing por célula (owner supervisor + PM, fallback
+ * member.userId), los DOS canales (in-app 10 min / Slack 20 min, inter e
+ * intra) y detectSyncError (solo transición ok→error).
  */
 import { beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
@@ -50,35 +52,40 @@ async function countNotifications(): Promise<number> {
   return Number((rows.rows[0] as unknown as { n: number }).n)
 }
 
-describe("computeIntraTaskGaps — ventana de UNA fila ≥ 15 min", () => {
+describe("computeIntraTaskGaps — remanente (net − M) de UNA fila ≥ 10 min", () => {
   const date = "2026-08-10"
 
-  it("tarea de 40 min → señal intra-tarea (Init→Finish de la misma fila)", () => {
+  it("tarea de 40 min → señal con el REMANENTE (net − M = 2400 − 180)", () => {
     const signals = computeIntraTaskGaps([
       row("m1", date, "2026-08-10 10:00:00", "2026-08-10 10:40:00", 1),
     ])
     assert.equal(signals.length, 1)
-    assert.equal(signals[0].seconds, 40 * 60)
+    assert.equal(signals[0].seconds, 40 * 60 - 180, "bache = net − M (el remanente)")
     assert.equal(signals[0].from, "2026-08-10 10:00:00")
     assert.equal(signals[0].to, "2026-08-10 10:40:00")
     assert.equal(signals[0].kind, "intra")
   })
 
-  it("tarea de 14 min (normal para el ritmo del equipo) → sin señal", () => {
+  it("tarea de 12 min (remanente 540 < 600 = CORTITO) → sin señal", () => {
+    // Re-anclado 2026-09-30: el umbral de alerta intra es ahora el MISMO que el
+    // del inter (NOTIFICATION_GAP_THRESHOLD_SECONDS = 600) y coincide con el
+    // piso de bache del modelo, así que la única rama sin señal es el CORTITO.
+    // Aritmética (M = 180 default): net 12 min = 720 s → remanente 720 − 180 =
+    // 540 < 600 → cortito (va a los buckets de exceso, nunca alerta).
     const signals = computeIntraTaskGaps([
-      row("m1", date, "2026-08-10 10:00:00", "2026-08-10 10:14:00", 1),
+      row("m1", date, "2026-08-10 10:00:00", "2026-08-10 10:12:00", 1),
     ])
-    assert.equal(signals.length, 0)
+    assert.equal(signals.length, 0, "cortito: NO es bache del modelo (540 < 600) → no alerta")
   })
 
-  it("tarea larga que pisa el almuerzo → cuenta solo el tramo efectivo", () => {
+  it("tarea larga que pisa el almuerzo → remanente del tramo efectivo", () => {
     // 12:30 → 13:30 = 60 min brutos; la gracia de almuerzo (12:55–14:05) se
-    // lleva 35 → quedan 25 min efectivos.
+    // lleva 35 → 25 min efectivos; remanente = 1500 − 180 = 1320 s.
     const signals = computeIntraTaskGaps([
       row("m1", date, "2026-08-10 12:30:00", "2026-08-10 13:30:00", 1),
     ])
     assert.equal(signals.length, 1)
-    assert.equal(signals[0].seconds, 25 * 60)
+    assert.equal(signals[0].seconds, 25 * 60 - 180)
   })
 
   it("cobertura cross-fuente dentro de la ventana → cambio de iniciativa, no bache", () => {
@@ -97,16 +104,19 @@ describe("computeIntraTaskGaps — ventana de UNA fila ≥ 15 min", () => {
     assert.equal(signals.length, 0)
   })
 
-  it("mismo lote (Timestamp_Init igual, ends 10:20/10:21/10:23) → UNA pausa mergeada (1688)", () => {
+  it("mismo lote con distintos FINES = filas distintas → una señal por fila (modelo 2026-09-30)", () => {
+    // El modelo dedupea por span EXACTO (product-aware): mismo inicio y
+    // distinto fin son filas distintas del lote, cada una con su remanente.
     const signals = computeIntraTaskGaps([
       row("m1", date, "2026-08-10 10:01:00", "2026-08-10 10:20:00", 1),
       row("m1", date, "2026-08-10 10:01:00", "2026-08-10 10:21:00", 2),
       row("m1", date, "2026-08-10 10:01:00", "2026-08-10 10:23:00", 3),
     ])
-    assert.equal(signals.length, 1)
-    assert.equal(signals[0].from, "2026-08-10 10:01:00")
-    assert.equal(signals[0].to, "2026-08-10 10:23:00")
-    assert.equal(signals[0].seconds, 22 * 60)
+    assert.equal(signals.length, 3)
+    assert.deepEqual(
+      signals.map((s) => s.seconds),
+      [19 * 60 - 180, 20 * 60 - 180, 22 * 60 - 180],
+    )
   })
 
   it("dos pausas separadas (sin solape) → dos señales", () => {
@@ -121,7 +131,7 @@ describe("computeIntraTaskGaps — ventana de UNA fila ≥ 15 min", () => {
 describe("computeSheetGaps — umbral FIJO y gracia de almuerzo", () => {
   const date = "2026-08-10"
 
-  it("gap de 40 min (>900s) → señal", () => {
+  it("gap de 40 min (>600s) → señal", () => {
     const signals = computeSheetGaps([
       row("m1", date, "2026-08-10 09:00:00", "2026-08-10 09:05:00", 1),
       row("m1", date, "2026-08-10 09:45:00", "2026-08-10 09:50:00", 2),
@@ -133,12 +143,23 @@ describe("computeSheetGaps — umbral FIJO y gracia de almuerzo", () => {
     assert.equal(signals[0].kind, "inter")
   })
 
-  it("gap de 10 min (<900s) → sin señal", () => {
+  it("gap de 9 min (<600s) → sin señal", () => {
+    // Re-anclado 2026-09-30: el umbral in-app bajó de 15 min a 10 min, así que
+    // el borde silencioso es 600 s. Aritmética: 09:05 → 09:14 = 540 s < 600.
+    const signals = computeSheetGaps([
+      row("m1", date, "2026-08-10 09:00:00", "2026-08-10 09:05:00", 1),
+      row("m1", date, "2026-08-10 09:14:00", "2026-08-10 09:19:00", 2),
+    ])
+    assert.equal(signals.length, 0)
+  })
+
+  it("gap de 10 min (== 600s) → señal (borde exacto del nuevo umbral)", () => {
     const signals = computeSheetGaps([
       row("m1", date, "2026-08-10 09:00:00", "2026-08-10 09:05:00", 1),
       row("m1", date, "2026-08-10 09:15:00", "2026-08-10 09:20:00", 2),
     ])
-    assert.equal(signals.length, 0)
+    assert.equal(signals.length, 1)
+    assert.equal(signals[0].seconds, 10 * 60)
   })
 
   it("gap dentro de la gracia de almuerzo (12:55–14:05) → sin señal", () => {
@@ -158,9 +179,12 @@ describe("computeSheetGaps — umbral FIJO y gracia de almuerzo", () => {
   })
 
   it("reunión dentro del gap reduce el tiempo muerto (ya no es señal)", () => {
-    // Gap bruto 09:05→09:45 (40 min). Reunión 09:10–09:40 (30 min) →
-    // efectivo 10 min (<900s) → sin señal.
-    const busy = new Map([[`m1|${date}`, [{ startSec: 9 * 3600 + 10 * 60, endSec: 9 * 3600 + 40 * 60 }]]])
+    // Gap bruto 09:05→09:45 (40 min = 2400 s). Reunión 09:10–09:42 (32 min =
+    // 1920 s) → efectivo 2400 − 1920 = 480 s = 8 min < 600 (10 min, el nuevo
+    // umbral in-app) → sin señal. Re-anclado 2026-09-30: con el umbral viejo de
+    // 900 s la reunión de 30 min ya alcanzaba; con el de 600 s hace falta que
+    // el efectivo quede por debajo del piso de bache del modelo.
+    const busy = new Map([[`m1|${date}`, [{ startSec: 9 * 3600 + 10 * 60, endSec: 9 * 3600 + 42 * 60 }]]])
     const signals = computeSheetGaps(
       [
         row("m1", date, "2026-08-10 09:00:00", "2026-08-10 09:05:00", 1),
@@ -267,6 +291,138 @@ describe("detectSheetGaps — routing por célula + watermark estable", () => {
     const rows = (await db.execute({ sql: "SELECT recipient_user_id, recipient_role FROM notifications ORDER BY created_at ASC" })).rows as unknown as Array<{ recipient_user_id: string | null; recipient_role: string | null }>
     assert.equal(rows[0].recipient_user_id, "user-owner")
     assert.equal(rows[1].recipient_role, "pm")
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Canales y umbrales (spec 2026-09-30): in-app a los 10 min, Slack a los 20.
+// Inter e intra usan los MISMOS umbrales; una ventana nunca notifica dos veces
+// por el mismo canal (watermark in-app; Slack solo cuando el in-app creó fila).
+// ---------------------------------------------------------------------------
+
+type SlackCall = { url: string; body: string }
+
+/** Stub global de fetch para Slack (lookup + post). Sin red real. */
+function stubSlack(): SlackCall[] {
+  const calls: SlackCall[] = []
+  globalThis.fetch = (async (url: unknown, init?: unknown) => {
+    const u = String(url)
+    const body = String(((init ?? {}) as RequestInit).body ?? "")
+    calls.push({ url: u, body })
+    const payload = u.endsWith("/users.lookupByEmail") ? { ok: true, user: { id: "U-sup" } } : { ok: true }
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } })
+  }) as typeof fetch
+  return calls
+}
+
+function slackPosts(calls: readonly SlackCall[]): Array<{ channel: string; text: string }> {
+  return calls
+    .filter((c) => c.url.endsWith("/chat.postMessage"))
+    .map((c) => JSON.parse(c.body) as { channel: string; text: string })
+}
+
+async function seedSupervisorWithSlack(id: string, username: string, celula: string, slackEmail: string): Promise<void> {
+  await db.execute({
+    sql: "INSERT INTO users (id, username, password_hash, role, celula, slack_email, created_at) VALUES (?, ?, 'hash', 'supervisor', ?, ?, ?)",
+    args: [id, username, celula, slackEmail, new Date().toISOString()],
+  })
+}
+
+describe("canales inter/intra: in-app 10 min, Slack 20 min", () => {
+  const today = todayISO()
+
+  async function seedRowTask(
+    spans: Array<[string, string]>,
+    toleranceSeconds?: number,
+  ): Promise<{ taskId: string; task: Awaited<ReturnType<typeof insertTask>> }> {
+    const task = await insertTask("user-m6", {
+      title: "M6",
+      sheetUrl: "https://docs.google.com/spreadsheets/d/x/edit",
+      ...(toleranceSeconds !== undefined ? { maxGapToleranceSeconds: toleranceSeconds } : null),
+    })
+    const member = await insertMember("user-m6", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    await insertSheetRows(
+      task.id,
+      spans.map(([start, end], index) => ({
+        memberId: member.id,
+        date: today,
+        result: "done",
+        timestampStart: `${today} ${start}`,
+        timestampEnd: `${today} ${end}`,
+        elapsedSeconds: 300,
+        sortOrder: index + 1,
+      })),
+    )
+    return { taskId: task.id, task }
+  }
+
+  it("INTRA de 10 min exactos (remanente 600 con M=120): in-app, SIN Slack", async () => {
+    await seedSupervisorWithSlack("user-m6", "m6", "M6", "sup@grupokelsoft.com")
+    process.env.SLACK_BOT_TOKEN = "xoxb-test-token"
+    // Una sola fila 10:00→10:12 = 720 s netos; M = 120 (insertTask default)
+    // → remanente 720 − 120 = 600 = 10 min = borde EXACTO del umbral in-app y
+    // por debajo del Slack (20 min = 1200).
+    const { taskId, task } = await seedRowTask([["10:00:00", "10:12:00"]], 120)
+    const slack = stubSlack()
+
+    await detectSheetGaps(task, await listAllSheetRows(taskId))
+
+    assert.equal(await countNotifications(), 2, "in-app: supervisor + PM")
+    const meta = JSON.parse(
+      String((await db.execute("SELECT metadata FROM notifications WHERE recipient_user_id = 'user-m6'")).rows[0]!.metadata),
+    ) as { seconds: number; kind: string }
+    assert.equal(meta.seconds, 600, "el valor es el remanente net − M")
+    assert.equal(meta.kind, "intra")
+    assert.equal(slackPosts(slack).length, 0, "10 min no manda DM (el piso de Slack es 20)")
+  })
+
+  it("INTRA de 20 min (remanente 1200): in-app + UN DM, una sola vez por canal", async () => {
+    await seedSupervisorWithSlack("user-m6", "m6", "M6", "sup@grupokelsoft.com")
+    process.env.SLACK_BOT_TOKEN = "xoxb-test-token"
+    // 10:00→10:22 = 1320 s netos; remanente 1320 − 120 = 1200 = 20 min → Slack.
+    const { taskId, task } = await seedRowTask([["10:00:00", "10:22:00"]], 120)
+    const slack = stubSlack()
+
+    await detectSheetGaps(task, await listAllSheetRows(taskId))
+
+    assert.equal(await countNotifications(), 2, "in-app una vez por audiencia")
+    const posts = slackPosts(slack)
+    assert.equal(posts.length, 1, "un DM (dedupe por slack user id)")
+    assert.match(posts[0]!.text, /bache de 20 minutos en una misma tarea/, "copy intra con la duración del remanente")
+
+    // Re-sync: el watermark in-app ya existe → NADA se re-materializa ni
+    // re-manda (misma ventana, una vez por canal).
+    await detectSheetGaps(task, await listAllSheetRows(taskId))
+    assert.equal(await countNotifications(), 2, "sin doble fire in-app")
+    assert.equal(slackPosts(slack).length, 1, "sin doble DM")
+  })
+
+  it("INTER de 25 min: in-app + UN DM con el copy 'entre tareas'", async () => {
+    await seedSupervisorWithSlack("user-m6", "m6", "M6", "sup@grupokelsoft.com")
+    process.env.SLACK_BOT_TOKEN = "xoxb-test-token"
+    // 09:00→09:05 y 09:30→09:35 → hueco 09:05→09:30 = 1500 s = 25 min.
+    const { taskId, task } = await seedRowTask([["09:00:00", "09:05:00"], ["09:30:00", "09:35:00"]])
+    const slack = stubSlack()
+
+    await detectSheetGaps(task, await listAllSheetRows(taskId))
+
+    assert.equal(await countNotifications(), 2, "in-app supervisor + PM")
+    const posts = slackPosts(slack)
+    assert.equal(posts.length, 1)
+    assert.match(posts[0]!.text, /bache de 25 minutos entre tareas/, "copy inter")
+  })
+
+  it("INTER de 12 min: solo in-app (banda 10 < x < 20)", async () => {
+    await seedSupervisorWithSlack("user-m6", "m6", "M6", "sup@grupokelsoft.com")
+    process.env.SLACK_BOT_TOKEN = "xoxb-test-token"
+    // 09:00→09:05 y 09:17→09:22 → hueco 720 s = 12 min.
+    const { taskId, task } = await seedRowTask([["09:00:00", "09:05:00"], ["09:17:00", "09:22:00"]])
+    const slack = stubSlack()
+
+    await detectSheetGaps(task, await listAllSheetRows(taskId))
+
+    assert.equal(await countNotifications(), 2, "alerta in-app")
+    assert.equal(slackPosts(slack).length, 0, "sin DM por debajo de los 20 min")
   })
 })
 

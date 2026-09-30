@@ -34,7 +34,7 @@ import { replaceTaskSheetMembers } from "@/lib/db/repos/task-sheets"
 import { getTaskWindowsForDates, getTaskMemberPauseNetForDates } from "@/lib/services/task-sheets"
 import { runActionResult, type ActionResult } from "@/lib/actions/result"
 import { getCurrentUserId } from "@/lib/auth"
-import type { Task, TaskGoal, TaskSheetMember, TaskWindow } from "@/lib/domain"
+import type { Task, TaskGapDetail, TaskGoal, TaskSheetMember, TaskWindow } from "@/lib/domain"
 import type { SheetPauseTotals } from "@/lib/domain/baches"
 
 function revalidate(taskId?: string): void {
@@ -162,7 +162,16 @@ export async function getTaskMemberPauseNetAction(
   memberId: string,
   dates: string[],
 ): Promise<
-  ActionResult<{ pauseTotals: Array<{ date: string; totals: SheetPauseTotals }>; justifiedExcess: Array<{ date: string; seconds: number }> }>
+  ActionResult<{
+    pauseTotals: Array<{ date: string; totals: SheetPauseTotals }>
+    justifiedExcess: Array<{ date: string; seconds: number }>
+    /**
+     * Ventanas intra de bache del (miembro, día) — el header las necesita para
+     * descontar la justificación de un intra (auditoría 2026-09-30): su `seconds`
+     * es el remanente `net − M` y su `from/to` el span de la fila.
+     */
+    intraBacheWindows: Array<{ date: string; windows: TaskGapDetail[] }>
+  }>
 > {
   const userId = await getCurrentUserId()
   if (!userId) return { ok: false, error: "No autenticado." }
@@ -171,6 +180,9 @@ export async function getTaskMemberPauseNetAction(
     return {
       pauseTotals: [...net.pauseTotals.entries()].map(([date, totals]) => ({ date, totals })),
       justifiedExcess: [...net.justifiedExcess.entries()].map(([date, seconds]) => ({ date, seconds })),
+      intraBacheWindows: [...(net.intraBacheWindows.get(memberId) ?? new Map()).entries()].map(
+        ([date, windows]) => ({ date, windows: [...windows] }),
+      ),
     }
   })
 }

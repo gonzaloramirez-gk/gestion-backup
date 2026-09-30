@@ -1,12 +1,14 @@
 /**
- * Exceso de plataforma (Supabase) — dominio puro (rework-baches Fase 6.5, R9.1).
+ * Exceso de plataforma (Supabase) — dominio puro (bache-overtime-in-tarea
+ * 2026-09-30, R9.1).
  *
  * Cubre:
  * - la extracción canónica del exceso de una iniciativa (`platformDayExcessGapRanges`),
- *   con el MISMO motor que planilla (períodos, tope, descuento por pieza);
- * - el gate por hueco (R4.3): un hueco cuyo neto post-pausas es bache aporta 0
- *   exceso aunque cada tramo suyo sea sub-10-min;
- * - la paridad planilla ↔ plataforma con el MISMO patrón y la MISMA tolerancia;
+ *   con el MISMO motor que planilla (períodos, tope, piso M, aporte = G completo);
+ * - el piso M y el gate por hueco (R4.3): un hueco `G <= M` no aporta y uno con
+ *   neto post-pausas ≥ 10 min es bache (0 exceso) aunque sus tramos sean cortos;
+ * - la paridad planilla ↔ plataforma con el MISMO patrón y la MISMA tolerancia
+ *   (misma regla para las DOS fuentes);
  * - el fold del agregado (`foldDeliveryExcessBuckets`) con ancla `person:<id>`.
  */
 import assert from "node:assert/strict"
@@ -15,7 +17,7 @@ import { describe, it } from "node:test"
 import {
   EXCESS_CAP_SEC,
   SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
-  accumulateExcessBucketsForGaps,
+  accumulateCortitoBucketsForGaps,
   type ExcessBucket,
 } from "@/lib/domain/baches"
 import {
@@ -78,30 +80,30 @@ function canonicalIntervals() {
 describe("platformDayExcessGapRanges — caso canónico y tope (R2)", () => {
   it("10 huecos de 9 min → 60 min (tope de 1 h por período)", () => {
     const gaps = platformDayExcessGapRanges(canonicalIntervals())
-    const buckets = accumulateExcessBucketsForGaps(gaps, SUPABASE_MAX_GAP_TOLERANCE_SECONDS)
-    // Crudo 10 × (540 − 120) = 4200 s → capeado a 1 h.
+    const buckets = accumulateCortitoBucketsForGaps(gaps, SUPABASE_MAX_GAP_TOLERANCE_SECONDS)
+    // Crudo 10 × 540 = 5400 s (G completo, sin restar M) → capeado a 1 h.
     assert.equal(bucketOf(buckets, "morning"), EXCESS_CAP_SEC)
     assert.equal(bucketOf(buckets, "afternoon"), 0)
   })
 
   it("sin huecos no hay exceso (día de una sola entrega larga = self bache)", () => {
     const gaps = platformDayExcessGapRanges(intervalsOf([{ h: 10, m: 0, duration: 1200 }]))
-    const buckets = accumulateExcessBucketsForGaps(gaps, SUPABASE_MAX_GAP_TOLERANCE_SECONDS)
+    const buckets = accumulateCortitoBucketsForGaps(gaps, SUPABASE_MAX_GAP_TOLERANCE_SECONDS)
     assert.equal(bucketOf(buckets, "morning"), 0)
   })
 })
 
-describe("platformDayExcessGapRanges — gate por hueco (R4.3, cero doble conteo)", () => {
-  it("un hueco de 10 min es bache y aporta 0 exceso", () => {
+describe("platformDayExcessGapRanges — piso M y gate por hueco (R3/R4.3)", () => {
+  it("un hueco de 5 min aporta sus 5 min (G completo); uno de 10 min es bache y aporta 0", () => {
     const gaps = platformDayExcessGapRanges(
       intervalsOf([
         { h: 9, m: 20, duration: 300 }, // 09:15–09:20
         { h: 9, m: 30, duration: 300 }, // 09:25–09:30 → hueco 09:20–09:25 (5 min)
       ]),
     )
-    const buckets = accumulateExcessBucketsForGaps(gaps, 60)
-    // El hueco 09:20→09:25 tiene 5 min (< 10): sí aporta exceso (5 min − 1).
-    assert.equal(bucketOf(buckets, "morning"), 4 * 60)
+    const buckets = accumulateCortitoBucketsForGaps(gaps, 60)
+    // El hueco 09:20→09:25 tiene 5 min (> M = 1 min y < 10): aporta G COMPLETO.
+    assert.equal(bucketOf(buckets, "morning"), 5 * 60)
 
     // Hueco de 10 min exactos (09:20→09:30): es bache → 0 exceso.
     const tenMin = platformDayExcessGapRanges(
@@ -112,7 +114,17 @@ describe("platformDayExcessGapRanges — gate por hueco (R4.3, cero doble conteo
     )
     assert.equal(tenMin.length, 1)
     assert.equal(tenMin[0].netSeconds, 10 * 60)
-    assert.equal(bucketOf(accumulateExcessBucketsForGaps(tenMin, 60), "morning"), 0)
+    assert.equal(bucketOf(accumulateCortitoBucketsForGaps(tenMin, 60), "morning"), 0)
+  })
+
+  it("un hueco en el piso (`G <= M`) es transición normal y aporta 0", () => {
+    const gaps = platformDayExcessGapRanges(
+      intervalsOf([
+        { h: 9, m: 20, duration: 300 }, // 09:15–09:20
+        { h: 9, m: 30, duration: 300 }, // 09:25–09:30 → hueco 09:20–09:25 (5 min)
+      ]),
+    )
+    assert.equal(bucketOf(accumulateCortitoBucketsForGaps(gaps, 300), "morning"), 0, "G == M")
   })
 
   it("un hueco que cruza el almuerzo con net 10 min es bache y NO exceso", () => {
@@ -126,7 +138,7 @@ describe("platformDayExcessGapRanges — gate por hueco (R4.3, cero doble conteo
     assert.equal(gaps.length, 1, "un solo hueco padre")
     assert.equal(gaps[0].netSeconds, 10 * 60, "el neto del padre es la suma de sus tramos")
     assert.equal(gaps[0].ranges.length, 2, "los tramos post-pausa viajan separados")
-    const buckets = accumulateExcessBucketsForGaps(gaps, 60)
+    const buckets = accumulateCortitoBucketsForGaps(gaps, 60)
     assert.equal(bucketOf(buckets, "morning"), 0)
     assert.equal(bucketOf(buckets, "afternoon"), 0)
   })
@@ -139,7 +151,7 @@ describe("platformDayExcessGapRanges — gate por hueco (R4.3, cero doble conteo
         { h: 9, m: 20, duration: 300 }, // 09:15–09:20 → hueco 09:12–09:15
       ]),
     )
-    const buckets = accumulateExcessBucketsForGaps(gaps, 60)
+    const buckets = accumulateCortitoBucketsForGaps(gaps, 60)
     assert.equal(bucketOf(buckets, "morning"), 0, "el hueco es de 3 min y cae antes del período")
   })
 })
@@ -155,7 +167,7 @@ describe("paridad planilla ↔ plataforma (R9.1)", () => {
     })
       .get("m-1")
       ?.get(DATE) ?? []
-    const platform = accumulateExcessBucketsForGaps(
+    const platform = accumulateCortitoBucketsForGaps(
       platformDayExcessGapRanges(canonicalIntervals()),
       tolerance,
     )
@@ -165,11 +177,14 @@ describe("paridad planilla ↔ plataforma (R9.1)", () => {
 
   it("paridad también con huecos sub-10-min parciales (sin tope)", () => {
     const tolerance = 60
+    // Filas de 1 min (≤ M → sin remanente intra): el único aporte es el hueco
+    // inter de 9 min (M < G < 600 → cortito = G completo), regla ÚNICA para
+    // planilla y plataforma.
     const spans = [
-      { from: "10:25:00", to: "10:30:00" },
-      { from: "10:39:00", to: "10:44:00" }, // hueco 9 min
-      { from: "15:25:00", to: "15:30:00" },
-      { from: "15:39:00", to: "15:44:00" }, // hueco 9 min (tarde)
+      { from: "10:25:00", to: "10:26:00" },
+      { from: "10:35:00", to: "10:36:00" }, // hueco 9 min
+      { from: "15:25:00", to: "15:26:00" },
+      { from: "15:35:00", to: "15:36:00" }, // hueco 9 min (tarde)
     ]
     const sheet = computeSheetExcessBuckets({
       rows: sheetRows("m-1", spans),
@@ -178,20 +193,20 @@ describe("paridad planilla ↔ plataforma (R9.1)", () => {
     })
       .get("m-1")
       ?.get(DATE) ?? []
-    const platform = accumulateExcessBucketsForGaps(
+    const platform = accumulateCortitoBucketsForGaps(
       platformDayExcessGapRanges(
         intervalsOf([
-          { h: 10, m: 30, duration: 300 },
-          { h: 10, m: 44, duration: 300 },
-          { h: 15, m: 30, duration: 300 },
-          { h: 15, m: 44, duration: 300 },
+          { h: 10, m: 26, duration: 60 },
+          { h: 10, m: 36, duration: 60 },
+          { h: 15, m: 26, duration: 60 },
+          { h: 15, m: 36, duration: 60 },
         ]),
       ),
       tolerance,
     )
-    assert.deepEqual(sheet, platform)
-    assert.equal(bucketOf(platform, "morning"), 8 * 60)
-    assert.equal(bucketOf(platform, "afternoon"), 8 * 60)
+    assert.deepEqual(sheet, platform, "planilla == plataforma (misma regla)")
+    assert.equal(bucketOf(platform, "morning"), 9 * 60)
+    assert.equal(bucketOf(platform, "afternoon"), 9 * 60)
   })
 })
 

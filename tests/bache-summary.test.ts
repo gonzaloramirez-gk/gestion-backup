@@ -51,7 +51,7 @@ function dayWithGaps(firstStartMin: number, gapMinutes: number, count: number): 
 
 describe("summarizeInitiativeDay — tope y cero doble conteo", () => {
   it("10 huecos de 9 min en la mañana → bucket capeado a 1 h", () => {
-    // 10 huecos de 9 min (540 s) con tolerancia 120 → 420 s c/u = 4200 s crudos.
+    // 10 huecos de 9 min (540 s) > M=120 → aportan el G COMPLETO = 5400 s crudos.
     const intervals = dayWithGaps(9 * 60 + 16, 9, 10)
     const { baches, excessByPeriod } = summarizeInitiativeDay({
       date: DATE,
@@ -91,7 +91,7 @@ describe("summarizeInitiativeDay — tope y cero doble conteo", () => {
     })
     assert.equal(baches.length, 1)
     assert.equal(baches[0]?.seconds, 12 * 60)
-    assert.equal(excessByPeriod.find((b) => b.period === "morning")?.excessSeconds, 9 * 60 - 120)
+    assert.equal(excessByPeriod.find((b) => b.period === "morning")?.excessSeconds, 9 * 60, "G completo")
   })
 })
 

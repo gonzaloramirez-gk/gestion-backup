@@ -127,7 +127,9 @@ describe("timeline justificada azul — Sheets/unificada (puro)", () => {
       ],
     }
     const pending = buildUnifiedDayTimeline(input)
-    assert.equal(pending.gaps.length, 1)
+    // Switch entre planillas + el intra de cada fila (5 min netos → 3 min work
+    // + 2 min intra, modelo 2026-09-30).
+    assert.equal(pending.gaps.length, 3)
     assert.equal(pending.gaps[0].coveredBySwitch, true)
     assert.equal(pending.gaps[0].justified, undefined)
     assert.ok(timelineGapPaint(pending.gaps[0]).bar.includes("gray"))

@@ -248,6 +248,9 @@ export function timelinePauseReconcile(
             ? `${gap.gapGroupFromMs}|${gap.gapGroupToMs}`
             : null,
         justified: gap.justified === true,
+        // Remanente intra (`net − M`, sheets): el piso de tolerancia no se
+        // vuelve a aplicar (mismo flag que el header de planilla).
+        ...(gap.alreadyNetted === true ? { alreadyNetted: true } : null),
       }
     }),
     toleranceSeconds,
@@ -594,7 +597,7 @@ export function MemberTimeline({
   const libresParts = libresBreakdownParts(counted)
   const libresTitle =
     libresParts.length > 0
-      ? `Desglose: ${libresParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
+      ? `Desglose: ${libresParts.join(" + ")} (ver cortitos: el aporte es el tramo completo)`
       : "Sin pausas contadas"
   const pendingParts = libresBreakdownParts({
     bacheSeconds: reconcile.pendingBacheSeconds,
@@ -603,7 +606,7 @@ export function MemberTimeline({
   })
   const pendingTitle =
     pendingParts.length > 0
-      ? `Desglose pendiente: ${pendingParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
+      ? `Desglose pendiente: ${pendingParts.join(" + ")} (ver cortitos: el aporte es el tramo completo)`
       : "Sin pausas pendientes"
 
   return (

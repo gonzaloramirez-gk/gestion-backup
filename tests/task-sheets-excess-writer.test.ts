@@ -69,10 +69,12 @@ async function seedRows(taskId: string, memberId: string, rows: Row[]): Promise<
   )
 }
 
-/** Hueco 09:20 → 09:29 (9 min, tolerancia 1 min → 8 min de exceso mañana). */
+/** Hueco 09:21 → 09:30 (9 min, tolerancia 1 min): con el modelo 2026-09-30 el
+ *  cortito inter aporta el G COMPLETO (la tolerancia no se resta) → 9 min. Las
+ *  filas son ≤ M (60 s) para no sumar intra. */
 const EXCESS_ROWS: Row[] = [
-  { start: "09:00:00", end: "09:20:00" },
-  { start: "09:29:00", end: "09:32:00" },
+  { start: "09:20:00", end: "09:21:00" },
+  { start: "09:30:00", end: "09:31:00" },
 ]
 
 describe("writer de planilla — piso único (R1.3/R8.2)", () => {
@@ -111,16 +113,17 @@ describe("writer de planilla — buckets de exceso persistidos (T6.4)", () => {
     assert.equal(buckets[0].scopeKey, `member:${memberId}`)
     assert.equal(buckets[0].taskId, task.id)
     assert.equal(buckets[0].period, "morning")
-    assert.equal(buckets[0].excessSeconds, 8 * 60)
+    assert.equal(buckets[0].excessSeconds, 9 * 60)
     assert.equal(buckets[0].capSeconds, 3600)
   })
 
   it("no persiste exceso cuando el hueco es bache (R4.3)", async () => {
     const { task, memberId } = await seedTask({ maxGapToleranceSeconds: 60 })
-    // Hueco 09:05 → 09:17 (12 min) = bache, 0 exceso.
+    // Hueco 09:01 → 09:13 (12 min) = bache, 0 exceso. Filas ≤ M (60 s) para
+    // no sumar intra cortito.
     await seedRows(task.id, memberId, [
-      { start: "09:00:00", end: "09:05:00" },
-      { start: "09:17:00", end: "09:20:00" },
+      { start: "09:00:00", end: "09:01:00" },
+      { start: "09:13:00", end: "09:14:00" },
     ])
 
     const fresh = await getTaskById(task.id)
@@ -163,8 +166,8 @@ describe("writer de planilla — buckets de exceso persistidos (T6.4)", () => {
     assert.deepEqual(
       buckets.map((bucket) => [bucket.taskId, bucket.excessSeconds]).sort(),
       [
-        [taskA.id, 8 * 60],
-        [taskB.id, 8 * 60],
+        [taskA.id, 9 * 60],
+        [taskB.id, 9 * 60],
       ].sort(),
     )
   })

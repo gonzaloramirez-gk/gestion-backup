@@ -21,6 +21,7 @@ import type { TaskWindow } from "./sheet"
 import {
   BACHE_MIN_SECONDS,
   BREAK_WINDOWS_SEC,
+  INTRA_OVERTIME_DEFAULT_TOLERANCE_SECONDS,
   breakReasonOfStartSec,
   netRangesAfterPausesSec,
   overlapMeetingMs,
@@ -433,6 +434,16 @@ export type DayTimelineGap = {
   gapGroupFromMs?: number
   /** Borde final del hueco padre (ver `gapGroupFromMs`). */
   gapGroupToMs?: number
+  /**
+   * La tolerancia M ya fue restada de `seconds` (remanente intra `net − M` de
+   * UNA fila de planilla, baches-overtime-in-tarea 2026-09-30): el motor de
+   * pausas NO vuelve a aplicar el piso de tolerancia (`countCountedPauses`
+   * clasifica con piso 0) — un remanente de 138 s con M=180 es un cortito
+   * contado, no un micro ignorado. Mismo flag que el header de planilla
+   * (`intraCountedPauseInputs.alreadyNetted`). El `seconds` del remanente ES el
+   * bache/cortito; la cobertura y la justificación no cambian.
+   */
+  alreadyNetted?: boolean
 }
 
 /** Cambio de iniciativa dentro del día de UNA persona (misma art_date). */
@@ -1891,6 +1902,19 @@ export type UnifiedInterval = {
   initiativeName: string | null
   durationSeconds: number
   attemptNumber: number
+  /**
+   * Trabajo efectivo del intervalo (segundos). Supabase = `durationSeconds`
+   * crudo (el modelo de plataforma no tiene intra). Sheets = `min(net, M)`
+   * (baches-overtime-in-tarea 2026-09-30): el trabajo dentro de una pausa no se
+   * atribuye y el remanente `net − M` es el bache/cortito de la fila.
+   */
+  workSeconds: number
+  /**
+   * Remanente intra de planilla (`net − M`) a emitir como gap en el stream
+   * canónico: `workSeconds + intraRemainderSeconds = net` (sin doble conteo ni
+   * minutos faltantes). Ausente/0 = sin remanente (Supabase o fila `net <= M`).
+   */
+  intraRemainderSeconds?: number
 }
 
 /** Entregas Supabase → intervalos unificados (dedupe + inicio derivado). */
@@ -1908,23 +1932,40 @@ export function supabaseRowsToUnified<T extends DeliveryLike>(rows: T[]): Unifie
       initiativeName: row.initiative_name ?? null,
       durationSeconds: row.duration_seconds,
       attemptNumber: row.attempt_number,
+      // Plataforma no tiene intra: el intervalo ES el trabajo.
+      workSeconds: row.duration_seconds,
     })
   }
   return out
 }
 
-/** Ventanas de UNA tarea de planilla → intervalos unificados (las inválidas se saltan). */
+/**
+ * Ventanas de UNA tarea de planilla → intervalos unificados (las inválidas se
+ * saltan). Modelo baches-overtime-in-tarea 2026-09-30: la fila aporta
+ * `workSeconds = min(net, M)` y el remanente `net − M` viaja como
+ * `intraRemainderSeconds` para emitirse como gap (trabajo + bache = net; el
+ * span crudo no se pinta entero como trabajo). `maxToleranceSeconds` ausente →
+ * M = 180 (M6).
+ */
 export function sheetWindowsToUnified(
   taskId: string,
   taskTitle: string | null | undefined,
   windows: TaskWindow[],
+  maxToleranceSeconds?: number | null,
 ): UnifiedInterval[] {
   const out: UnifiedInterval[] = []
   const key = sheetInitiativeKey(taskId)
   const name = taskTitle ?? null
+  const tolerance =
+    Number.isFinite(maxToleranceSeconds as number) && (maxToleranceSeconds as number) > 0
+      ? (maxToleranceSeconds as number)
+      : INTRA_OVERTIME_DEFAULT_TOLERANCE_SECONDS
   for (const window of windows) {
     const range = parseSheetRangeMs(window.start, window.end)
     if (!range) continue
+    const net = netTaskSeconds(range.startMs, range.endMs)
+    const work = Math.min(net, tolerance)
+    const remainder = Math.max(0, net - work)
     out.push({
       startMs: range.startMs,
       endMs: range.endMs,
@@ -1934,6 +1975,8 @@ export function sheetWindowsToUnified(
       initiativeName: name,
       durationSeconds: Math.max(0, Math.round((range.endMs - range.startMs) / 1000)),
       attemptNumber: 1,
+      workSeconds: Math.round(work),
+      ...(remainder > 0 ? { intraRemainderSeconds: Math.round(remainder) } : null),
     })
   }
   return out
@@ -1942,8 +1985,18 @@ export function sheetWindowsToUnified(
 export type UnifiedDayInput = {
   /** Entregas Supabase crudas del miembro+día (cualquier iniciativa). */
   supabaseRows?: DeliveryLike[]
-  /** Ventanas de planilla del miembro+día, UNA entrada por tarea. */
-  sheetTasks?: Array<{ taskId: string; taskTitle?: string | null; windows: TaskWindow[] }>
+  /**
+   * Ventanas de planilla del miembro+día, UNA entrada por tarea.
+   * `maxToleranceSeconds` = M de la tarea (baches-overtime-in-tarea 2026-09-30):
+   * la fila aporta `min(net, M)` de trabajo y su remanente viaja como gap.
+   * Ausente → M = 180 (M6).
+   */
+  sheetTasks?: Array<{
+    taskId: string
+    taskTitle?: string | null
+    windows: TaskWindow[]
+    maxToleranceSeconds?: number | null
+  }>
 }
 
 /**
@@ -1969,7 +2022,9 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJ
   }
   const items: UnifiedInterval[] = [
     ...supabaseRowsToUnified(input.supabaseRows ?? []),
-    ...(input.sheetTasks ?? []).flatMap((task) => sheetWindowsToUnified(task.taskId, task.taskTitle, task.windows)),
+    ...(input.sheetTasks ?? []).flatMap((task) =>
+      sheetWindowsToUnified(task.taskId, task.taskTitle, task.windows, task.maxToleranceSeconds),
+    ),
   ]
   if (items.length === 0) return empty
   items.sort((a, b) => a.startMs - b.startMs)
@@ -2110,6 +2165,48 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJ
         : null),
     }
   })
+  // Intra de planilla (baches-overtime-in-tarea 2026-09-30): el remanente
+  // `net − M` de cada fila de planilla entra al stream canónico como gap
+  // (`kind: "self"`, from/to = bounds de la fila, seconds = remanente). Así
+  // trabajo + bache = net de la fila (sin doble conteo ni minutos faltantes) y
+  // el "% activo" cierra con la timeline. En plataforma el intra ya viaja por
+  // `buildNetGaps` (self/idle); acá solo se agrega el de las filas de planilla.
+  for (const item of items) {
+    const remainder = item.intraRemainderSeconds ?? 0
+    if (item.source !== "sheets" || remainder <= 0) continue
+    // Misma clave de anclaje que el resto de las ventanas
+    // (`fecha|desde|hasta` HH:MM, `justifiedGapViewKey`): la justificación de
+    // un intra se guarda sobre el SPAN de la fila, así que la vista tiene que
+    // consultarla con esos bordes. Sin esto el gap intra NUNCA salía
+    // justificado y el header/footer del modal (y el pintado azul) seguían
+    // cobrando los minutos que el supervisor ya había justificado (auditoría
+    // 2026-09-30).
+    const viewKey =
+      opts?.justifiedKeys && opts?.date
+        ? justifiedGapViewKey(opts.date, artMsToHHMM(item.startMs), artMsToHHMM(item.endMs))
+        : null
+    const justified = viewKey !== null && opts?.justifiedKeys?.has(viewKey) === true
+    const meta = viewKey !== null ? opts?.justifiedMeta?.get(viewKey) ?? null : null
+    gaps.push({
+      fromIso: new Date(item.startMs).toISOString(),
+      toIso: new Date(item.endMs).toISOString(),
+      seconds: remainder,
+      minutes: Math.round(remainder / 60),
+      severity: getDayTimelineSeverity(remainder),
+      coveredBySwitch: false,
+      kind: "self",
+      // M ya restado: el motor de pausas clasifica el remanente con piso 0
+      // (`countCountedPauses`), igual que el header de planilla.
+      alreadyNetted: true,
+      ...(justified
+        ? {
+            justified: true as const,
+            justifiedBy: meta?.authorName ?? null,
+            justifiedDate: opts?.date ?? null,
+          }
+        : null),
+    })
+  }
   const lunchWindows: DayTimelineLunchWindow[] = net.lunchWindows.map((w) => ({
     fromIso: new Date(w.fromMs).toISOString(),
     toIso: new Date(w.toMs).toISOString(),
@@ -2133,7 +2230,9 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJ
   for (let i = 0; i < items.length; i++) {
     const item = items[i]
     if (intervals[i]?.isIdle === true || intervals[i]?.isBache === true) continue
-    workSeconds += item.durationSeconds
+    // Modelo baches-overtime-in-tarea 2026-09-30: la fila de planilla aporta
+    // `min(net, M)` (no el span crudo); su remanente ya viaja como gap arriba.
+    workSeconds += item.workSeconds
   }
   const coveredGapSeconds = gaps
     .filter((gap) => gap.coveredBySwitch)

@@ -246,9 +246,9 @@ describe("narrow projection — overview semantic equivalence (gap windows, seco
     const d1 = loteTask.baches.filter((bache) => bache.date === D1)
     assert.deepEqual(
       d1.map((bache) => `${bache.from.slice(11)}→${bache.to.slice(11)} ${bache.seconds}`),
-      [`09:10:00→09:40:00 1800`],
+      [`09:00:00→09:40:00 2280`, `09:10:00→09:40:00 1800`],
     )
-    assert.equal(loteTask.bacheCount, 2, "D1 lote gap + D3 lote gap (D2 is covered)")
+    assert.equal(loteTask.bacheCount, 4, "D1 y D3 aportan inter + intra bache (D2 cubierto)")
     // Mailén shape: the D2 09:05→09:35 gap is covered by Planilla Cover → switch.
     assert.deepEqual(loteTask.switches.map((sw) => `${sw.from.slice(11)}→${sw.to.slice(11)}`), [
       "09:05:00→09:35:00",

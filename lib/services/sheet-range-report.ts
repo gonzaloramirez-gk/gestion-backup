@@ -123,6 +123,7 @@ export async function getSheetRangeReport(args: {
   const source: SheetReportSource = {
     taskId: detail.task.id,
     taskTitle: detail.task.title,
+    maxToleranceSeconds: detail.task.maxGapToleranceSeconds,
     members: detail.members.map((member) => ({ memberId: member.memberId, memberName: member.memberName, celula: member.celula ?? null, picture: member.picture ?? null })),
     doneByMemberDate,
     elapsedByMemberDate,

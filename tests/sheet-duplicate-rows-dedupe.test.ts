@@ -87,8 +87,8 @@ describe("D2 — filas idénticas cuentan una sola vez", () => {
   })
 })
 
-describe("trabajo cargado dentro de una pausa CUENTA como trabajo", () => {
-  it("una ventana 10:51→11:20 (cruza el break 11:00–11:15) aporta sus 29' completos", () => {
+describe("trabajo de una fila = min(net, M): el NET define el aporte (modelo 2026-09-30)", () => {
+  it("una ventana 10:51→11:20 (cruza el break 11:00–11:15) aporta min(net, M) = 3 min", () => {
     const timeline = buildUnifiedDayTimeline({
       sheetTasks: [
         {
@@ -99,11 +99,13 @@ describe("trabajo cargado dentro de una pausa CUENTA como trabajo", () => {
       ],
     })
 
-    // El break NO se descuenta del trabajo: la fila es evidencia de que trabajó.
-    assert.equal(timeline.totals.workSeconds, 29 * 60)
-    assert.ok(
-      timeline.totals.workSeconds === spanSeconds(`${DAY} 10:51:00`, `${DAY} 11:20:00`),
-      "workSeconds sigue siendo el span crudo de la ventana",
-    )
+    // net = 29' − 15' de break = 14' (840 s); work = min(840, M=180) = 180 s.
+    assert.equal(timeline.totals.workSeconds, 180, "trabajo = min(net, M), no el span crudo")
+    // El remanente (net − M = 660 s) viaja al stream canónico como gap: el
+    // tramo de pausa no se atribuye y el intra no se pierde (no hay minutos
+    // faltantes: work + gap = net).
+    assert.equal(timeline.totals.gapSeconds, 11 * 60)
+    assert.equal(spanSeconds(`${DAY} 10:51:00`, `${DAY} 11:20:00`), 29 * 60, "el span crudo sigue siendo 29'")
+    assert.equal(timeline.totals.workSeconds + timeline.totals.gapSeconds, 14 * 60, "work + intra = net")
   })
 })

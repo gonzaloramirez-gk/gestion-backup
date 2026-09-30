@@ -48,7 +48,8 @@ import {
   groupSheetGapsByExcessBucket,
 } from "@/components/feature/baches/excess-by-period"
 import type { SheetResult, Task, TaskGapDetail, TaskSheetMember, TaskDayStat, TaskWindow } from "@/lib/domain"
-import { calcIntensity, countPendingGapDetails } from "@/lib/domain/sheet"
+import { countPendingGapDetails } from "@/lib/domain/sheet"
+import { netTaskSeconds, parseSheetTimestampMs } from "@/lib/domain/seguimiento"
 import { formatBacheMinutes, justifiedBacheSecondsOf, libresBreakdownParts, pendingTaskDayLibres, type SheetPauseTotals } from "@/lib/domain/baches"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { todayISO } from "@/lib/domain/date"
@@ -210,6 +211,18 @@ type TaskSheetDetailProps = {
    * de exceso (el número no cambia).
    */
   justifiedExcessByMemberDate?: ReadonlyMap<string, ReadonlyMap<string, number>>
+  /**
+   * Ventanas INTRA de bache por (miembro, fecha): `from/to` = el span de la
+   * fila de planilla, `seconds` = el remanente `net − M` (auditoría 2026-09-30).
+   *
+   * `gapDetails` es la extracción INTER, pero `pauseTotals.bacheSeconds` SÍ
+   * cuenta los intra: sin esta lista, la justificación de un intra (que el
+   * diálogo acepta y marca como total) no se descontaba del chip "libres" ni
+   * del cierre del diálogo de la hoja. `coveredBy` viaja con el veredicto del
+   * server para que un intra cubierto (switch) no descuente de otro bache.
+   * Ausente = sin baches intra conocidos (el header no resta nada de intra).
+   */
+  intraBacheWindows?: ReadonlyMap<string, ReadonlyMap<string, readonly TaskGapDetail[]>>
 }
 
 function formatDate(dateISO: string): string {
@@ -339,27 +352,54 @@ type TimelineSegment = {
 /**
  * Rebuilds the full timeline for a single day: interleaves work windows
  * and gap details into a single ordered segments array.
+ *
+ * Modelo baches-overtime-in-tarea 2026-09-30: cada fila aporta `min(net, M)` de
+ * trabajo y su remanente `net − M` se pinta como tramo no-trabajo (intra), así
+ * `trabajo + intra = net` de la fila (sin minutos faltantes ni doble conteo) y
+ * la barra cierra con el `% activo` de `calcIntensity`. Sin `M` (callers
+ * legacy) se conserva el span crudo.
  */
 function buildTimeline(
   windows: TaskWindow[],
   details: TaskGapDetail[],
   covStartSec: number,
   covEndSec: number,
+  maxToleranceSeconds?: number | null,
 ): TimelineSegment[] {
   const span = covEndSec - covStartSec
   if (span <= 0) return []
 
+  const tolerance =
+    Number.isFinite(maxToleranceSeconds as number) && (maxToleranceSeconds as number) > 0
+      ? (maxToleranceSeconds as number)
+      : null
+
   const segments: TimelineSegment[] = []
 
-  // Gather all "events": work start/end + gap from/to
-  // Work blocks — merge windows that are close together (< 2 min apart)
-  // into one segment so the tooltip can say "HH:MM · N tareas".
-  const workBlocks = windows
-    .map((w) => ({
-      startSec: secondsOfDay(w.start),
-      endSec: secondsOfDay(w.end),
-    }))
-    .sort((a, b) => a.startSec - b.startSec)
+  // Work blocks (con M: `min(net, M)`) + el intra de cada fila. Después se
+  // mergean los bloques a < 2 min para que el tooltip diga "HH:MM · N tareas".
+  const workBlocks: Array<{ startSec: number; endSec: number }> = []
+  const intraGaps: TaskGapDetail[] = []
+  for (const w of windows) {
+    const startSec = secondsOfDay(w.start)
+    const endSec = secondsOfDay(w.end)
+    if (endSec <= startSec) continue
+    if (tolerance === null) {
+      workBlocks.push({ startSec, endSec })
+      continue
+    }
+    const fromMs = parseSheetTimestampMs(w.start)
+    const toMs = parseSheetTimestampMs(w.end)
+    const net = fromMs !== null && toMs !== null ? netTaskSeconds(fromMs, toMs) : endSec - startSec
+    const workSec = Math.min(net, tolerance)
+    workBlocks.push({ startSec, endSec: startSec + workSec })
+    const remainder = net - workSec
+    if (remainder > 0) {
+      const from = `${w.start.slice(0, 11)}${secondsToHM(startSec + workSec)}:00`
+      intraGaps.push({ from, to: w.end, seconds: Math.round(remainder) })
+    }
+  }
+  workBlocks.sort((a, b) => a.startSec - b.startSec)
 
   const merged: Array<{ startSec: number; endSec: number; count: number }> = []
   for (const block of workBlocks) {
@@ -385,8 +425,9 @@ function buildTimeline(
     }
   }
 
-  // Add gap segments (for the colored gap overlay on the bar)
-  for (const gap of details) {
+  // Add gap segments (for the colored gap overlay on the bar): los huecos
+  // entre-tareas servidos + el intra de cada fila (misma unidad visual).
+  for (const gap of [...details, ...intraGaps]) {
     const gapStart = secondsOfDay(gap.from)
     const gapEnd = secondsOfDay(gap.to)
     const left = Math.max(0, Math.min(100, ((gapStart - covStartSec) / span) * 100))
@@ -409,7 +450,7 @@ function buildTimeline(
   return segments
 }
 
-export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, intensity, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false, fecha, desde, hasta, celula, hideOwnFilters = false, subtitle, viewerCelula = null, pauseTotals, justifiedExcessByMemberDate }: TaskSheetDetailProps) {
+export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetails, intensity, goalViews, archivedGoalViews = [], readOnly = false, defaultCelula = null, showCelulaFilter = false, fecha, desde, hasta, celula, hideOwnFilters = false, subtitle, viewerCelula = null, pauseTotals, justifiedExcessByMemberDate, intraBacheWindows }: TaskSheetDetailProps) {
   const liveLastSyncedAt = useLiveTaskSyncStatus(task.id, task.lastSyncedAt)
   const embedded = hideOwnFilters === true
   // Shipping: modo unificado — sin UI de célula ni secciones basadas en
@@ -633,7 +674,15 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
   // no se usa — el server ya mandó lo contado y el exceso viaja por prop
   // (`justifiedExcessByMemberDate`, UNA lectura de rango en la page).
   const [onDemandNetByMember, setOnDemandNetByMember] = useState<
-    Map<string, { totals: Map<string, SheetPauseTotals>; excess: Map<string, number> }>
+    Map<
+      string,
+      {
+        totals: Map<string, SheetPauseTotals>
+        excess: Map<string, number>
+        /** Ventanas intra de bache del (miembro, día) para el descuento. */
+        intra: Map<string, readonly TaskGapDetail[]>
+      }
+    >
   >(new Map())
   const onDemandNetRequestedRef = useRef<Set<string>>(new Set())
   // Exceso refrescado al cerrar el diálogo (crear/anular): pisa la prop de la
@@ -709,6 +758,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
             next.set(netMemberId, {
               totals: new Map(result.data.pauseTotals.map((entry) => [entry.date, entry.totals])),
               excess: new Map(result.data.justifiedExcess.map((entry) => [entry.date, entry.seconds])),
+              intra: new Map(result.data.intraBacheWindows.map((entry) => [entry.date, entry.windows])),
             })
             return next
           })
@@ -762,15 +812,19 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
     })
     if (!pauseTotals) {
       const freshTotals = net.data.pauseTotals.find((entry) => entry.date === date)?.totals
+      const freshIntra = net.data.intraBacheWindows.find((entry) => entry.date === date)?.windows
       setOnDemandNetByMember((prev) => {
         const next = new Map(prev)
-        const current = next.get(memberId) ?? { totals: new Map(), excess: new Map() }
+        const current = next.get(memberId) ?? { totals: new Map(), excess: new Map(), intra: new Map() }
         const totals = new Map(current.totals)
         const excess = new Map(current.excess)
+        const intra = new Map(current.intra)
         if (freshTotals && freshTotals.count > 0) totals.set(date, freshTotals)
         else totals.delete(date)
         excess.set(date, Math.max(0, freshExcess))
-        next.set(memberId, { totals, excess })
+        if (freshIntra && freshIntra.length > 0) intra.set(date, freshIntra)
+        else intra.delete(date)
+        next.set(memberId, { totals, excess, intra })
         return next
       })
     }
@@ -796,6 +850,18 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
     const onDemand = onDemandNetByMember.get(memberId)?.excess.get(date)
     if (onDemand !== undefined) return Math.max(0, onDemand)
     return Math.max(0, justifiedExcessByMemberDate?.get(memberId)?.get(date) ?? 0)
+  }
+
+  /**
+   * Ventanas INTRA de bache del (miembro, día): prop de la vista (rama scoped)
+   * > on-demand (fail-open del bulk). Ver `intraBacheWindows` en las props:
+   * existen para que el descuento del header recorra también los intra, cuyos
+   * `seconds` son el remanente `net − M` y NO el span de la fila.
+   */
+  function intraBacheWindowsForDay(memberId: string, date: string): readonly TaskGapDetail[] | undefined {
+    const onDemand = onDemandNetByMember.get(memberId)?.intra.get(date)
+    if (onDemand) return onDemand
+    return intraBacheWindows?.get(memberId)?.get(date)
   }
 
   type MemberStatSummary = {
@@ -898,11 +964,22 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
     const memberJustified = memberId === expandedMemberId ? justifiedMinutes : EMPTY_JUSTIFIED_MINUTES
     const justifiedBacheSeconds = counted
       ? justifiedBacheSecondsOf(
-          dayGaps.map((gap) => ({
-            seconds: gap.seconds,
-            covered: (gap.coveredBy?.length ?? 0) > 0,
-            justifiedMinutes: memberJustified.get(justifiedGapViewKey(date, gap.from, gap.to)) ?? 0,
-          })),
+          // INTER + INTRA: `counted.bacheSeconds` cuenta las dos, así que el
+          // descuento tiene que recorrer las dos o el cierre del diálogo no
+          // cuadra con el chip (auditoría 2026-09-30).
+          [
+            ...dayGaps.map((gap) => ({
+              seconds: gap.seconds,
+              covered: (gap.coveredBy?.length ?? 0) > 0,
+              justifiedMinutes: memberJustified.get(justifiedGapViewKey(date, gap.from, gap.to)) ?? 0,
+            })),
+            ...(intraBacheWindowsForDay(memberId, date) ?? []).map((gap) => ({
+              seconds: gap.seconds,
+              covered: (gap.coveredBy?.length ?? 0) > 0,
+              justifiedMinutes: memberJustified.get(justifiedGapViewKey(date, gap.from, gap.to)) ?? 0,
+              alreadyNetted: true,
+            })),
+          ],
           task.maxGapToleranceSeconds,
         )
       : 0
@@ -1391,12 +1468,25 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                             // período: no justificable, queda íntegro.
                             const justifiedBacheSeconds = counted
                               ? justifiedBacheSecondsOf(
-                                  details.map((gap) => ({
-                                    seconds: gap.seconds,
-                                    covered: (gap.coveredBy?.length ?? 0) > 0,
-                                    justifiedMinutes:
-                                      justifiedMinutes.get(justifiedGapViewKey(day.date, gap.from, gap.to)) ?? 0,
-                                  })),
+                                  // INTER + INTRA (auditoría 2026-09-30): el
+                                  // término `counted.bacheSeconds` cuenta las
+                                  // dos, así que el descuento recorre las dos.
+                                  // `details` es solo la extracción inter.
+                                  [
+                                    ...details.map((gap) => ({
+                                      seconds: gap.seconds,
+                                      covered: (gap.coveredBy?.length ?? 0) > 0,
+                                      justifiedMinutes:
+                                        justifiedMinutes.get(justifiedGapViewKey(day.date, gap.from, gap.to)) ?? 0,
+                                    })),
+                                    ...(intraBacheWindowsForDay(member.memberId, day.date) ?? []).map((gap) => ({
+                                      seconds: gap.seconds,
+                                      covered: (gap.coveredBy?.length ?? 0) > 0,
+                                      justifiedMinutes:
+                                        justifiedMinutes.get(justifiedGapViewKey(day.date, gap.from, gap.to)) ?? 0,
+                                      alreadyNetted: true,
+                                    })),
+                                  ],
                                   task.maxGapToleranceSeconds,
                                 )
                               : 0
@@ -1416,7 +1506,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                             const libresParts = counted ? libresBreakdownParts(counted) : []
                             const libresTitle =
                               libresParts.length > 0
-                                ? `Desglose: ${libresParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
+                                ? `Desglose: ${libresParts.join(" + ")} (ver cortitos: el aporte es el tramo completo)`
                                 : "Sin pausas contadas"
                             const pendingParts = pending && counted
                               ? libresBreakdownParts({
@@ -1427,7 +1517,7 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                               : []
                             const pendingTitle =
                               pendingParts.length > 0
-                                ? `Desglose pendiente: ${pendingParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
+                                ? `Desglose pendiente: ${pendingParts.join(" + ")} (ver cortitos: el aporte es el tramo completo)`
                                 : "Sin pausas pendientes"
                             // Intensity: precalculada en el server (viene con el
                             // payload) — no depende del fetch de ventanas.
@@ -1435,7 +1525,10 @@ export function TaskSheetDetail({ task, members, stats, elapsed, gaps, gapDetail
                             const intensityLevel = getIntensityLevel(intensityPct)
                             // Build full timeline (requiere las ventanas traídas
                             // bajo demanda; mientras llegan se muestra "Cargando").
-                            const segments = windowsLoaded && span > 0 ? buildTimeline(windows, details, covStart, covEnd) : []
+                            const segments =
+                              windowsLoaded && span > 0
+                                ? buildTimeline(windows, details, covStart, covEnd, task.maxGapToleranceSeconds)
+                                : []
                             // Sort details chronologically for the card list
                             const sortedDetails = [...details].sort((a, b) => a.from.localeCompare(b.from))
                             return (

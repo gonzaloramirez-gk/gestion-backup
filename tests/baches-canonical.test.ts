@@ -276,10 +276,11 @@ describe("paridad timeline unificada (cross-fuente) con canonical", () => {
       sheetTasks: [{ taskId: "planilla-a", taskTitle: "Planilla A", windows: [{ start: `${DAY} 09:20:00`, end: `${DAY} 09:30:00` }] }],
     })
     // Gap 09:05→09:20 = 15 min reales (sin lunch/break), no cubierto (distinta
-    // iniciativa → covered, excluido de gapSeconds en unificada).
-    assert.equal(timeline.gaps.length, 1)
+    // iniciativa → covered, excluido de gapSeconds en unificada) + el intra de
+    // la fila de planilla (10 min netos → work 3 min + intra 7 min).
+    assert.equal(timeline.gaps.length, 2)
     assert.equal(timeline.gaps[0].coveredBySwitch, true)
-    assert.equal(timeline.totals.gapSeconds, 0)
+    assert.equal(timeline.totals.gapSeconds, 7 * 60)
     assert.equal(timeline.totals.coveredGapSeconds, 15 * 60)
   })
 })

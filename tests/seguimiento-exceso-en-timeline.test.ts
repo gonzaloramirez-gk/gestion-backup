@@ -113,7 +113,7 @@ describe("groupTimelineGapsByExcessBucket — recorte por bucket (misma clasific
     assert.equal(outside.length, 1)
     assert.equal(outside[0]!.fromIso, "2026-09-24T11:00:00.000Z")
     assert.equal(outside[0]!.outsidePeriod, true, "flag para la sección dedicada")
-    assert.equal(outside[0]!.excessSeconds, 180, "el aporte informativo viaja igual")
+    assert.equal(outside[0]!.excessSeconds, 300, "el aporte informativo viaja igual (G completo)")
   })
 
   it("ordena cronológico y propaga el justificado", () => {
@@ -242,10 +242,9 @@ function fakeTimeline(
 
 describe("audit del usuario: los aportes suman el total del período (caso reportado)", () => {
   // Caso del usuario (ART = UTC−3): mañana 4 gaps de 8/7/5/7 min con
-  // tolerancia 3 min; tarde 1 gap de 6 min. El desplegable mostraba la
-  // duración cruda por fila (27 min) contra un total de exceso de ~14 min:
-  // ahora cada fila muestra su APORTE (cruda − tolerancia) y la suma de los
-  // aportes cierra exactamente con el total del período.
+  // tolerancia 3 min; tarde 1 gap de 6 min. Modelo bache-overtime-in-tarea
+  // 2026-09-30: cada fila muestra su APORTE = el G COMPLETO (la tolerancia NO
+  // se resta) y la suma de los aportes cierra exactamente con el total.
   const TOL = 180
   const USER_MORNING = [
     { fromIso: "2026-09-24T13:21:00.000Z", toIso: "2026-09-24T13:28:00.000Z", seconds: 480 },
@@ -264,29 +263,29 @@ describe("audit del usuario: los aportes suman el total del período (caso repor
     const morning = byBucket.get(excessBucketFormKey(DAY, "morning"))!
     assert.deepEqual(
       morning.map((gap) => gap.excessSeconds),
-      [300, 240, 120, 240],
-      "aportes 5/4/2/4 min, no las crudas 8/7/5/7",
+      [480, 420, 300, 420],
+      "aportes = G completo (8/7/5/7 min), sin restar la tolerancia",
     )
     assert.equal(
       morning.reduce((sum, gap) => sum + gap.excessSeconds, 0),
-      900,
-      "Σ aportes = total del período (15 min)",
+      1620,
+      "Σ aportes = total del período (27 min)",
     )
     const afternoon = byBucket.get(excessBucketFormKey(DAY, "afternoon"))!
     assert.deepEqual(
       afternoon.map((gap) => gap.excessSeconds),
-      [180],
-      "gap de 6 min aporta 3 min",
+      [360],
+      "gap de 6 min aporta 6 min (G completo)",
     )
   })
 
-  it("el render muestra la cuenta por fila (cruda − tolerancia = aporte)", () => {
+  it("el render muestra el aporte por fila (G completo, sin descuento de tolerancia)", () => {
     const audit = groupTimelineGapsByExcessBucket([...USER_MORNING, USER_AFTERNOON], DAY, TOL)
     const html = renderToStaticMarkup(
       createElement(ExcessJustifyList, {
         excess: [
-          bucket({ seconds: 900, pendingMinutes: 15 }),
-          bucket({ period: "afternoon", seconds: 180, pendingMinutes: 3 }),
+          bucket({ seconds: 1620, pendingMinutes: 27 }),
+          bucket({ period: "afternoon", seconds: 360, pendingMinutes: 6 }),
         ],
         anchor: { taskId: "supabase:sch-a", memberId: "", personId: "ana" },
         onChanged: () => {},
@@ -294,11 +293,11 @@ describe("audit del usuario: los aportes suman el total del período (caso repor
         auditByBucket: audit,
       }),
     )
-    assert.match(html, /8 min − 3 min tol\. = 5 min/, "gap 1: cuenta visible")
-    assert.match(html, /7 min − 3 min tol\. = 4 min/, "gap 2: cuenta visible")
-    assert.match(html, /5 min − 3 min tol\. = 2 min/, "gap 3: cuenta visible")
-    assert.match(html, /6 min − 3 min tol\. = 3 min/, "gap único de la tarde")
-    assert.doesNotMatch(html, />8 min</, "la cruda ya no se muestra sola como total de la fila")
+    assert.match(html, /8 min/, "gap 1: aporte visible (G completo)")
+    assert.match(html, /7 min/, "gap 2: aporte visible")
+    assert.match(html, /5 min/, "gap 3: aporte visible")
+    assert.match(html, /6 min/, "gap único de la tarde")
+    assert.doesNotMatch(html, /tol\./, "sin línea 'cruda − tol. = aporte' (la tolerancia no se resta)")
   })
 
   it("excessAuditGroups: el total del período es la suma exacta de los aportes", () => {
@@ -318,23 +317,21 @@ describe("audit del usuario: los aportes suman el total del período (caso repor
         `total de ${group.period} = Σ aportes de sus filas`,
       )
     }
-    assert.equal(groups[0]!.excessSeconds, 900)
-    assert.equal(groups[1]!.excessSeconds, 180)
+    assert.equal(groups[0]!.excessSeconds, 1620)
+    assert.equal(groups[1]!.excessSeconds, 360)
   })
 })
 
-describe("audit sin filas de aporte 0 (2026-09-24, desplegable limpio, autoritativo)", () => {
-  // Caso reportado: "11:45 → 11:48 · 3 min − 3 min tol. = 0 min". Un aporte
-  // en segundos > 0 redondea a "0 min" en display y ensucia la lista sin
-  // aportar nada visible: esas filas no se listan en NINGÚN diálogo (el
-  // total en minutos no cambia porque sumaban 0).
+describe("audit sin filas de aporte 0 (desplegable limpio, autoritativo)", () => {
+  // Un hueco en el piso M (`G <= M`) no aporta exceso: no se lista en NINGÚN
+  // diálogo (el total en minutos no cambia porque sumaba 0).
   const ZERO_MIN_GAP = {
     fromIso: "2026-09-24T13:00:00.000Z",
-    toIso: "2026-09-24T13:02:20.000Z",
-    seconds: 140,
-  } // aporte 20 s con tol 120 → "2 min − 2 min tol. = 0 min"
+    toIso: "2026-09-24T13:02:00.000Z",
+    seconds: 120,
+  } // G == tol 120 → aporte 0
 
-  it("groupTimelineGapsByExcessBucket: excluye aportes que redondean a 0 min", () => {
+  it("groupTimelineGapsByExcessBucket: excluye aportes 0", () => {
     const byBucket = groupTimelineGapsByExcessBucket([ZERO_MIN_GAP, MORNING_GAP], DAY, 120)
     assert.deepEqual(
       byBucket.get(excessBucketFormKey(DAY, "morning"))!.map((gap) => gap.fromIso),
@@ -343,7 +340,7 @@ describe("audit sin filas de aporte 0 (2026-09-24, desplegable limpio, autoritat
     )
   })
 
-  it("excessAuditGroups: excluye aportes que redondean a 0 min", () => {
+  it("excessAuditGroups: excluye aportes 0", () => {
     const groups = excessAuditGroups(
       { m1: fakeTimeline([ZERO_MIN_GAP, MORNING_GAP]) },
       [{ key: "m1", stats: { displayName: "Ana" } }],
@@ -354,7 +351,7 @@ describe("audit sin filas de aporte 0 (2026-09-24, desplegable limpio, autoritat
       groups[0]!.gaps.map((gap) => gap.fromIso),
       [MORNING_GAP.fromIso],
     )
-    assert.equal(groups[0]!.excessSeconds, 180, "el total es el aporte visible (3 min)")
+    assert.equal(groups[0]!.excessSeconds, 300, "el total es el aporte visible (5 min, G completo)")
   })
 
   it("ExcessJustifyList: filtra filas de aporte 0 aunque el mapa las traiga (mapa viejo) y el conteo coincide con las filas", () => {

@@ -88,8 +88,9 @@ describe("unicidad — fixture dorado por ambas rutas", () => {
     assert.equal(overview.netSeconds, 25 * 60)
     assert.equal(overview.bacheCount, 2)
     assert.equal(overview.netCount, 2)
-    // El exceso del día (9 min − tolerancia) lo extrae la MISMA capa compartida.
-    assert.equal(day.excessByPeriod.find((bucket) => bucket.period === "morning")?.excessSeconds, 9 * 60 - SUPABASE_TOLERANCE)
+    // El exceso del día (9 min = G completo, modelo 2026-09-30) lo extrae la
+    // MISMA capa compartida.
+    assert.equal(day.excessByPeriod.find((bucket) => bucket.period === "morning")?.excessSeconds, 9 * 60)
   })
 
   it("el net de seguimiento no cambia: aggregateMemberDeliveries == capa compartida", () => {

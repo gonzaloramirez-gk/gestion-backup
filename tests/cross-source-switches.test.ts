@@ -91,7 +91,7 @@ describe("intervalsOverlapMs — borde tocado no cubre", () => {
 })
 
 describe("buildUnifiedDayTimeline — Sheets→Supabase es switch y no suma", () => {
-  it("gap 09:30→10:29 cubierto: 1 switch cross, gapSeconds 0", () => {
+  it("gap 09:30→10:29 cubierto: 1 switch cross + el intra-bache de la fila", () => {
     const timeline = buildUnifiedDayTimeline({
       supabaseRows: [supa("t1", 10, 30, "schema-b", "Beta")],
       sheetTasks: [sheetTask("planilla-a", "Planilla A", [[9, 0, 9, 30]])],
@@ -101,16 +101,18 @@ describe("buildUnifiedDayTimeline — Sheets→Supabase es switch y no suma", ()
     assert.equal(timeline.switches[0].toSchema, "schema-b")
     assert.equal(timeline.switches[0].fromName, "Planilla A")
     assert.equal(timeline.switches[0].toName, "Beta")
-    assert.equal(timeline.gaps.length, 1)
+    // 2 gaps: el switch cubierto + el intra-bache de la fila de planilla
+    // (30 min netos → work 3 min + bache 27 min, modelo 2026-09-30).
+    assert.equal(timeline.gaps.length, 2)
     assert.equal(timeline.gaps[0].coveredBySwitch, true)
     assert.equal(timeline.gaps[0].coveringSource, "cross")
     assert.equal(timeline.gaps[0].coverFromName, "Planilla A")
     assert.equal(timeline.gaps[0].coverToName, "Beta")
-    // 59 min cubiertos: fuera de los totales, expuestos aparte.
-    assert.equal(timeline.totals.gapSeconds, 0)
+    // 59 min cubiertos: fuera de los totales, expuestos aparte + el intra.
+    assert.equal(timeline.totals.gapSeconds, 27 * 60)
     assert.equal(timeline.totals.coveredGapSeconds, 59 * 60)
-    assert.equal(timeline.totals.workSeconds, 30 * 60 + 60)
-    assert.equal(timeline.totals.activePct, 100)
+    assert.equal(timeline.totals.workSeconds, 180 + 60)
+    assert.equal(timeline.totals.activePct, Math.round(((180 + 60) / (180 + 60 + 27 * 60)) * 100))
     // Intervalos con fuente para el render.
     assert.deepEqual(
       timeline.intervals.map((i) => i.source),
@@ -129,10 +131,10 @@ describe("buildUnifiedDayTimeline — Supabase→Sheets es switch y no suma", ()
     assert.equal(timeline.switches.length, 1)
     assert.equal(timeline.switches[0].fromSchema, "schema-a")
     assert.equal(timeline.switches[0].toSchema, sheetInitiativeKey("planilla-b"))
-    assert.equal(timeline.gaps.length, 1)
+    assert.equal(timeline.gaps.length, 2)
     assert.equal(timeline.gaps[0].coveredBySwitch, true)
     assert.equal(timeline.gaps[0].coveringSource, "cross")
-    assert.equal(timeline.totals.gapSeconds, 0)
+    assert.equal(timeline.totals.gapSeconds, 27 * 60, "el intra-bache de la fila de planilla")
     assert.equal(timeline.totals.coveredGapSeconds, 30 * 60)
   })
 })
@@ -148,10 +150,10 @@ describe("buildUnifiedDayTimeline — Sheets→Sheets (otra tarea) es switch", (
     assert.equal(timeline.switches.length, 1)
     assert.equal(timeline.switches[0].fromSchema, sheetInitiativeKey("task-a"))
     assert.equal(timeline.switches[0].toSchema, sheetInitiativeKey("task-b"))
-    assert.equal(timeline.gaps.length, 1)
+    assert.equal(timeline.gaps.length, 3, "switch + el intra-bache de cada fila")
     assert.equal(timeline.gaps[0].coveredBySwitch, true)
     assert.equal(timeline.gaps[0].coveringSource, "sheets")
-    assert.equal(timeline.totals.gapSeconds, 0)
+    assert.equal(timeline.totals.gapSeconds, 2 * 27 * 60)
     assert.equal(timeline.totals.coveredGapSeconds, 30 * 60)
   })
 
@@ -160,9 +162,9 @@ describe("buildUnifiedDayTimeline — Sheets→Sheets (otra tarea) es switch", (
       sheetTasks: [sheetTask("task-a", "Tarea A", [[9, 0, 9, 30]]), sheetTask("task-a", "Tarea A", [[10, 0, 10, 30]])],
     })
     assert.deepEqual(timeline.switches, [])
-    assert.equal(timeline.gaps.length, 1)
+    assert.equal(timeline.gaps.length, 3)
     assert.equal(timeline.gaps[0].coveredBySwitch, false)
-    assert.equal(timeline.totals.gapSeconds, 30 * 60)
+    assert.equal(timeline.totals.gapSeconds, 30 * 60 + 2 * 27 * 60)
     assert.equal(timeline.totals.coveredGapSeconds, 0)
   })
 })
@@ -201,9 +203,11 @@ describe("buildUnifiedDayTimeline — retorno A→B→A cross-fuente", () => {
     assert.equal(timeline.switches.length, 2)
     assert.equal(timeline.switches[0].returnedAtIso, artToUtcIso(11, 0))
     assert.equal(timeline.switches[1].returnedAtIso, null)
-    assert.equal(timeline.gaps.length, 2)
-    assert.ok(timeline.gaps.every((gap) => gap.coveredBySwitch))
-    assert.equal(timeline.totals.gapSeconds, 0)
+    assert.equal(timeline.gaps.length, 4, "2 switches cubiertos + 2 intra-baches de planilla")
+    assert.equal(timeline.gaps.filter((gap) => gap.coveredBySwitch).length, 2)
+    // Intra: 27 min (09:00–09:30) + 12 min (11:00–11:30: el break 11:00–11:15
+    // se resta del net → 900 s netos − 180 = 720 s de intra).
+    assert.equal(timeline.totals.gapSeconds, 27 * 60 + 12 * 60)
     // 09:30→10:29 (59 min) + 10:30→11:00 (30 min).
     assert.equal(timeline.totals.coveredGapSeconds, 89 * 60)
   })
@@ -234,10 +238,9 @@ describe("buildUnifiedDayTimeline — interplay con el almuerzo", () => {
     // Gap2 13:11→14:10: bruto 59 min − almuerzo 54 min = pieza 5 min cubierta.
     assert.equal(timeline.switches.length, 2)
     assert.equal(timeline.switches[0].returnedAtIso, artToUtcIso(14, 10))
-    assert.equal(timeline.gaps.length, 2)
-    assert.ok(timeline.gaps.every((gap) => gap.coveredBySwitch))
+    assert.equal(timeline.gaps.length, 4, "2 switches cubiertos + 2 intra-baches de planilla")
     assert.deepEqual(
-      timeline.gaps.map((g) => g.seconds),
+      timeline.gaps.filter((gap) => gap.coveredBySwitch).map((g) => g.seconds),
       [5 * 60, 5 * 60],
     )
     assert.equal(timeline.lunchWindows.length, 2)
@@ -245,7 +248,8 @@ describe("buildUnifiedDayTimeline — interplay con el almuerzo", () => {
       timeline.lunchWindows.map((w) => w.seconds),
       [15 * 60, 54 * 60],
     )
-    assert.equal(timeline.totals.gapSeconds, 0)
+    // Cada fila de planilla (10 min netos) aporta 3 min de trabajo + 7 min intra.
+    assert.equal(timeline.totals.gapSeconds, 2 * 7 * 60)
     assert.equal(timeline.totals.coveredGapSeconds, 10 * 60)
   })
 })

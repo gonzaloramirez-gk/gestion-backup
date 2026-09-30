@@ -27,7 +27,7 @@ const MEMBER = "member-1"
 const THRESHOLD = 10 * 60
 
 describe("getBacheWindowsCore — recompute con merge del lote (spec 2026-09)", () => {
-  it("lote 1688 (mismo Timestamp_Init, fins 10:20/10:23) → SIN ventana: el span de la fila es trabajo", async () => {
+  it("lote 1688 (mismo Timestamp_Init, fins 10:20/10:23) → DOS intra-baches (un remanente por fila)", async () => {
     await db.execute({
       sql: "INSERT INTO users (id, username, password_hash, role, celula, created_at) VALUES (?, ?, ?, 'supervisor', NULL, ?)",
       args: ["user-m6", "m6", "hash", new Date().toISOString()],
@@ -44,14 +44,26 @@ describe("getBacheWindowsCore — recompute con merge del lote (spec 2026-09)", 
 
     assert.equal(result.ok, true)
     if (!result.ok) return
-    // Decisión 2026-09-25: el span de UNA fila de planilla es TRABAJO. Este
-    // lote creaba una ventana "intra-tarea" 10:01→10:23 (22', el merge de los
-    // spans solapados) que el timeline/KPIs descartaban. Ahora el único hueco
-    // evaluado es el lote finish→finish 10:20→10:23 = 3' — sub-umbral → 0
-    // ventanas. El lote CON finishes ≥15 min sigue contando (ver
-    // tests/sheet-row-span-is-work.test.ts).
-    assert.equal(result.data.windows.length, 0)
-    assert.equal(result.data.totalMinutes, 0)
+    // Re-anclado 2026-09-30 (baches-overtime-in-tarea): el modelo supersede la
+    // decisión 2026-09-25 ("el span de UNA fila es trabajo"). Cada fila aporta
+    // `min(net, M)` de trabajo y su remanente `net − M` ES el intra:
+    // - 10:01→10:20 = 1140 s netos, M = 120 (default de insertTask) → 1020 s (17′)
+    // - 10:01→10:23 = 1320 s netos → 1200 s (20′)
+    // Ojo: el hueco del lote (finish→finish 10:20→10:23 = 180 s) cae DENTRO de
+    // la ventana intra de la fila larga → gate R4: no aporta exceso (el header
+    // tampoco lo cuenta). Σ ventanas = 2220 s = el término bache del header.
+    assert.equal(result.data.windows.length, 2, "una ventana intra por fila (remanente)")
+    assert.deepEqual(
+      result.data.windows
+        .map((w) => ({ from: w.from, to: w.to, minutes: w.minutes, kind: w.kind }))
+        .sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to)),
+      [
+        { from: "10:01", to: "10:20", minutes: 17, kind: "self" },
+        { from: "10:01", to: "10:23", minutes: 20, kind: "self" },
+      ],
+    )
+    assert.equal(result.data.totalMinutes, 37)
+    assert.deepEqual(result.data.excess, [], "el hueco del lote está R4-gateado por la ventana intra")
     assert.deepEqual(result.data.orphanJustifications, [])
   })
 
@@ -182,9 +194,12 @@ describe("getBacheWindowsCore — exceso por período (rework-baches T4.3)", () 
 
   it("un hueco de 9 min viaja como exceso de la mañana y no como ventana", async () => {
     const { memberId, taskId } = await seedDialogTask({ maxGapToleranceSeconds: 60 })
+    // Filas ≤ M (60 s): sin intra, el hueco inter 09:21→09:30 = 540 s es el
+    // único aporte. Modelo 2026-09-30: el cortito inter aporta G COMPLETO
+    // (la tolerancia no se resta) → 9 min.
     await seedRows(taskId, memberId, [
-      { start: "09:20:00", end: "09:25:00" },
-      { start: "09:34:00", end: "09:39:00" },
+      { start: "09:20:00", end: "09:21:00" },
+      { start: "09:30:00", end: "09:31:00" },
     ])
 
     const result = await getBacheWindowsCore(taskId, memberId, DATE, DATE)
@@ -198,9 +213,9 @@ describe("getBacheWindowsCore — exceso por período (rework-baches T4.3)", () 
       {
         date: DATE,
         period: "morning",
-        seconds: 8 * 60,
+        seconds: 9 * 60,
         justifiedMinutes: 0,
-        pendingMinutes: 8,
+        pendingMinutes: 9,
         canJustify: false,
         // Fase 7: sin viewer ni filas activas.
         canVoid: false,
@@ -211,9 +226,10 @@ describe("getBacheWindowsCore — exceso por período (rework-baches T4.3)", () 
 
   it("un hueco de 10 min es ventana y NO exceso (cero doble conteo)", async () => {
     const { memberId, taskId } = await seedDialogTask({ maxGapToleranceSeconds: 60 })
+    // Filas ≤ M (60 s): sin intra, el hueco 09:01→09:11 = 600 s es bache.
     await seedRows(taskId, memberId, [
-      { start: "09:00:00", end: "09:05:00" },
-      { start: "09:15:00", end: "09:20:00" },
+      { start: "09:00:00", end: "09:01:00" },
+      { start: "09:11:00", end: "09:12:00" },
     ])
 
     const result = await getBacheWindowsCore(taskId, memberId, DATE, DATE)

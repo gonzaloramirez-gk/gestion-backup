@@ -5,6 +5,168 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Baches overtime in-tarea: intra `net − M` + inter `G` + dedupe product-aware (2026-09-30)
+
+**Qué**: las filas de planilla escondían inactividad dentro de tareas largas
+(rama intra eliminada 2026-09-25). El modelo vuelve con M =
+`task.max_gap_tolerance_seconds` (M6 = 180, sin migración) y reglas
+CORREGIDAS:
+
+- **INTRA** (una fila, `D = FIN − INICIO`, neto de pausas/reuniones):
+  `waste = net(D) − M`. `waste ≤ 0` → ignorado; `0 < waste < 600` → CORTITO
+  (`= waste`, va a los buckets de exceso del período); `waste ≥ 600` → BACHE
+  (`= waste`). La clasificación es sobre el REMANENTE, no sobre D: con M=180 el
+  bache intra arranca en D=780, **no** en 600 (D=600 → 420 cortito).
+- **INTER** (`G = next.start − prev.finish`, neto de pausas): `G ≤ M` →
+  ignorado (transición normal); `M < G < 600` → CORTITO = **G completo** (la
+  tolerancia NO se resta); `G ≥ 600` → BACHE = G.
+- **DEDUPE product-aware**: `MEMBER|DATE|PRODUCT|START|END` con producto
+  trimmed non-empty; vacío/null/espacios → fallback span-only. MLB+MLM con el
+  mismo producto cuentan una vez; lot-batch con productos distintos se conserva.
+- **SUM**: intra + inter suman; un minuto no se cuenta dos veces (R4: un inter
+  que pisa un intra-bache padre no aporta).
+- **WORK**: una fila aporta `work = min(net, M)`, NO el span crudo (el neto ya
+  descuenta almuerzo/breaks). Una fila de 110 min netos = 3 min de trabajo +
+  107 min de bache; el exceso/bache intra NO cuenta como trabajo (`% activo` e
+  intensidad) y una fila que cruza el break NO atribuye el tramo de pausa.
+
+**Cómo**: `TaskSheetRowSpan.productId` + SELECT angosto `product_id`
+(`lib/db/repos/task-sheets.ts`, sin ensanchar payload);
+`dedupeIdenticalRowSpans` product-aware + `resolveIntraToleranceSeconds`
+(fallback 180) + `classifyIntraRowNet` (sobre el remanente) +
+`buildIntraBacheDetails`/`buildIntraExcessRanges` (`lib/services/task-sheets.ts`);
+el fold de exceso usa `accumulateCortitoBucketsByMemberDate`/
+`accumulateCortitoBucketsForGaps`/`accumulateFullExcessByPeriod`
+(`lib/domain/baches.ts`: aporte = tramo COMPLETO, sin restar tolerancia —
+la regla `max(0, pieza − M)` "R3" y sus acumuladores
+(`accumulateExcessByPeriod`/`accumulateGapExcessByPeriod`/
+`accumulateExcessBucketsByMemberDate`/`accumulateExcessBucketsForGaps`) se
+ELIMINARON: había una sola regla, no dos) + `buildExcessRangesByMemberDate` con
+merge intra + gate R4 (`lib/services/gap-excess.ts`); el fold mergea rangos
+intra y el writer persiste, el overview recomputa en vivo
+(`aggregateBachesOverview` lista el intra-bache con misma cobertura/
+justificación). Work accounting: `calcRowWorkSeconds` (net-aware) +
+`calcIntensity(windows, gap, M)` (`lib/domain/sheet.ts`, threaded por
+`buildIntensityFromWindows`) y el writer `recomputeTaskSheetDates`
+(`lib/services/task-sheets.ts`). Timeline: `sheetWindowsToUnified` +
+`buildUnifiedDayTimeline` aportan `work = min(net, M)` y emiten el intra
+`net − M` como gap del stream canónico (`work + intra = net`); el `buildTimeline`
+del detalle de planilla hace lo mismo (clamp de la barra de trabajo + segmento
+intra). Notificación `computeIntraTaskGaps` usa el MISMO `classifyIntraRowNet` y
+el MISMO umbral que el inter (`NOTIFICATION_GAP_THRESHOLD_SECONDS` = 10 min
+sobre el remanente; el DM de Slack arranca a los 20 min,
+`SLACK_BACHE_MIN_SECONDS`).
+Gate `productKey` trim alineado en `syncTaskSheet` +
+`sheets-ingest.ts`. Lunch/break/meeting intactos; filas insert-only (revert =
+revert de código).
+
+**Reglas**: M sin columna nueva (si M diverge de tolerancia → migración
+follow-up); intra `net−M` e inter `G` comparten `netRangesAfterPausesSec` +
+`excessPeriodOfSecondsOfDay` + tope 1 h; un hueco ≥600 es bache y aporta 0
+exceso; distinto producto non-empty nunca colapsa; **planilla y plataforma usan
+la MISMA regla** (paridad R9.1): `G ≤ M` ignorado, `M < G < 600` cortito = `G`
+completo, `G ≥ 600` bache. El aporte del cortito en el header/audit
+(`excessContributionSeconds`) también es el tramo COMPLETO, para que el header
+cierre con los buckets.
+
+Tests: `tests/baches-intra-overtime.test.ts` (D 600/780, G 360/601, dedupe,
+Mayra, R4, work `min(net,M)`) + `tests/sheet-row-dedup-product.test.ts` (SELECT,
+claves, overview). Tests preexistentes que encodaban "el span es trabajo" (o el
+aporte `pieza − tol.`) se re-anclaron al modelo vigente
+(`sheet-row-span-is-work`, `sheet-duplicate-rows-dedupe`, `sheet-pauses-count`,
+`tiempo-libre-regla-exacta`, `timeline-libres-reconcile`,
+`timeline-header-modal-89`, `timeline-modal-reconcile-invariant`,
+`cross-source-switches`, `bache-cross-surface-parity`, `seguimiento-*`,
+`supabase-excess-domain`, `baches-overview-supabase-excess`).
+
+## Header de planilla con INTRA + M por tarea en las timelines unificadas (2026-09-30)
+
+**Qué**: el header de planilla (`"X libres · N pausas (N exceso · N bache)"`)
+no sumaba el pieza INTRA (`net − M`) que sí pintan la timeline unificada y el
+`% activo` — el mismo (persona, día) mostraba "0 pausas" arriba y un bache
+abajo.
+
+**Cómo**: `countCountedPauses` acepta un marcador por-pieza `alreadyNetted`
+(default `false`, firma compatible): con `true` la pieza NO vuelve a pasar por
+el piso de tolerancia (el remanente ya trae M restado; re-aplicarlo borraría
+los remanentes `< M`). Los tres builders del header (`getTaskSheetView` rama
+scoped, `getTaskMemberPauseNetForDates`, `getTaskPauseTotalsForRange`) ahora
+suman, además de los huecos INTER, las piezas de `buildIntraExcessRanges`
+(cortitos) y `buildIntraBacheDetails` (baches intra) — con la MISMA
+cobertura/período que el fold de exceso (`intraCoveragePredicates`:
+cobertura externa = switch; el cortito además respeta el gate R4 de la ventana
+de un intra-bache padre). El recorrido usa la UNIÓN de días con hueco INTER o
+pieza INTRA (un día con SOLO intra antes no se visitaba) y la carga de
+cobertura incluye esos días. La identidad
+`seconds === bacheSeconds + excessNetSeconds + offPeriodSeconds` no cambia.
+Además, `getLiveCellStatusUnified` y `sheet-range-report` reciben el M real
+(`tasks.max_gap_tolerance_seconds` / `SheetReportSource.maxToleranceSeconds`):
+antes caían al default 180 para toda tarea.
+
+**Reglas**: un tramo cubierto por otra iniciativa es switch, no pausa; el INTRA
+no re-aplica el piso M; el conteo de PIEZAS puede diferir entre header de
+planilla y timeline cuando el hueco INTER cruza break/lunch (planilla lo cuenta
+como una pieza, la plataforma lo parte) — los SEGUNDOS y los tres términos
+cierran. El listado del modal de planilla ya incluía el intra-bache (ver la
+sección siguiente); el header de la TIMELINE también aplica `alreadyNetted`
+(`DayTimelineGap.alreadyNetted` viaja en el gap `kind: "self"` del remanente y
+`summarizePauseSplit`/`groupTimelineGapsByExcessBucket` lo clasifican con piso
+0), así el timeline/`/seguimiento` cuenta el SAME remanente que el header de
+planilla (antes un remanente `< M` — p. ej. 138 s con M=180 — lo contaba el
+header de planilla y la timeline lo descartaba como micro).
+
+Tests: `tests/baches-intra-header.test.ts` (día solo-intra, cortito, remanente
+`< M`, intra+inter, cobertura externa, paridad de los tres builders, M por
+tarea en las dos timelines).
+
+---
+
+## Modal con INTRA + umbrales de notificación 10/20 (2026-09-30)
+
+**Qué** (dos fixes del mismo modelo):
+1. **Modal completo (bug confirmado en datos reales)**: el modal `Baches ·
+   <persona> · <tarea>` NO listaba la ventana intra-bache. Caso del snapshot
+   (`data/tracker.db`, M6, 2026-09-30, Mayra Contreras, M = 180): header
+   `1 h 44 min libres · 1 pausa (… · 1 bache)` y modal con SOLO el bucket de
+   exceso de 2′ — los 1 h 44 del remanente `net − M` (6256 s) no aparecían.
+   Causa raíz: `getBacheWindowsCore` (path planilla) construía `windows` SOLO
+   con `buildGapDetails` (huecos INTER); el intra viajaba al header
+   (`pauseTotals`), a la timeline y a los buckets, pero nunca a la lista.
+2. **Notificaciones por canal**: in-app a los **10 min** y Slack a los
+   **20 min**, para los DOS tipos (inter e intra). El intra usa el valor del
+   MODELO (remanente `net − M`), no el span de la fila.
+
+**Cómo**: el modal suma las ventanas de `buildIntraBacheDetails(rows, M, busy)`
+(misma extracción que el header) con su veredicto de cobertura compartido
+(`externalCoverageToSec` + `isCoveredByWindows`, la semántica de
+`intraCoveragePredicates`): la ventana lleva `kind: "self"`, from/to = span de
+la fila y `seconds` = remanente; un intra cubierto por otra iniciativa viaja a
+`switches` (no totaliza). `NOTIFICATION_GAP_THRESHOLD_SECONDS` pasa de 15 a
+10 min y `SLACK_BACHE_MIN_SECONDS` de 25 a 20; `INTRA_TASK_BACHE_MIN_SECONDS`
+(15 min) se elimina: `computeIntraTaskGaps` usa el umbral in-app compartido, y
+`detectSheetGaps` vuelve a emitir las señales intra junto a las inter
+(watermark `gap:{taskId}:{memberId}:{date}:intra:{fromTs}`) con el mismo gate
+de Slack y el mismo routing por célula. El path plataforma
+(`detectSupabaseLongGaps`) ya cubría ambos tipos y hereda los umbrales nuevos.
+
+**Reglas**: `Σ ventanas del modal + Σ buckets == header.seconds` (segundos
+exactos, misma fuente); la banda `10 < x < 20` alerta SOLO in-app; una misma
+ventana notifica una vez por canal (el DM sale únicamente cuando el in-app
+creó fila); el display del modal redondea por ventana (`bacheMinutes`), así que
+la suma de minutos mostrados puede diferir ±1′ del total formateado (los
+SEGUNDOS cierran). El audit del modal de `/tasks/[id]` sigue saliendo de los
+huecos servidos (los cortitos intra se ven en el modal de `/seguimiento`, que
+los arma desde la timeline): mostrar el cortito intra en `/tasks/[id]` es
+follow-up.
+
+Tests: `tests/baches-modal-intra-reconcile.test.ts` (miembro CON intra-bache y
+miembro SOLO con cortitos, header == modal == timeline, en la BD),
+`tests/task-sheets-detectors.test.ts` (canales inter/intra 10/20, una vez por
+canal) y `tests/bache-cross-surface-parity.test.ts` (contrato intra re-anclado
+al modelo).
+
+---
+
 ## PM Matcheadores: roster global + perfil read-only (2026-09-29)
 
 **Qué**: `/pm/matcheadores` lista TODAS las personas agrupadas por célula
@@ -235,6 +397,13 @@ Helper único: `activePctOfPending` (`lib/domain/baches.ts`), consumido por
 
 ## El span de una fila de planilla es TRABAJO, nunca un bache (2026-09-25)
 
+> **Superseded por el modelo bache-overtime-in-tarea (2026-09-30, ver arriba)**:
+> el span de una fila NO es todo trabajo — aporta `min(net, M)` y su remanente
+> `net − M` es el bache/cortito intra (lo emiten `buildIntraBacheDetails` /
+> `computeIntraTaskGaps`, no `buildGapDetails`). Lo que sigue vigente de esta
+> sección: `buildGapDetails` NO emite el span de la fila como hueco
+> entre-tareas.
+
 **Decisión**: el span de UNA fila de planilla (una tarea del operador) es
 TRABAJO. `buildGapDetails` ya no crea la ventana de bache "intra-tarea" que
 antes generaba con el span de toda fila ≥15 min; el bache queda SOLO entre
@@ -255,8 +424,11 @@ planilla) SÍ lo listaba como bache. Resultado: el modal mostraba "justificados
   expone en `orphanJustifications`: se listan aparte en el modal bajo
   "Ya no aplican (N)", NO suman a ningún total (`totalMinutes` intacto) y su
   autor puede anularlas con el mismo flujo `voidGapJustificationAction`.
-- `computeIntraTaskGaps` (señales de notificación) conserva su umbral propio de
-  15 min: queda como **follow-up** con su señal independiente.
+- `computeIntraTaskGaps` (señales de notificación) ya no tiene umbral propio:
+  desde 2026-09-30 usa el mismo umbral in-app (10 min) sobre el remanente
+  `net − M`, y `detectSheetGaps` vuelve a emitir sus señales junto a las inter
+  (el aviso sin contraparte visual se resolvió porque la timeline TAMBIÉN
+  emite/pinta ese remanente como gap `kind: "self"`).
 
 **Caso real verificado** (planilla M6, 2026-09-16): Martina Lapenta 31' → 0'
 (su ventana 14:06→14:37 pasa a la sección "Ya no aplican"), Franco Gegon 21' →
@@ -1140,7 +1312,7 @@ micro-gap (cientos) en vez de reflejar el modelo nuevo.
 - **El exceso se justifica por período** (anclaje propio 083, clamp al tope del bucket); anular es fila nueva y el pendiente nunca es negativo. Planilla y plataforma comparten el motor.
 - **Paridad planilla↔plataforma**: la tolerancia de plataforma es una CONSTANTE (120 s) hasta que exista config por iniciativa (una migración 085 + superficie de edición si el producto la quiere); con tolerancias iguales el exceso es idéntico.
 - **Forward-only**: sin backfill histórico. El overview calcula el exceso **EN VIVO** desde las filas fuente (`task_sheet_rows` / `initiative_deliveries`) y **NO lee los buckets persistidos (082)** — una fecha vieja lo muestra aunque su bucket no exista. Forward-only aplica a los artefactos PERSISTIDOS (082, payload derivado, stats diarias): el writer reescribe solo las fechas que re-sincroniza y no se backfillea nada.
-- **El exceso NO notifica**: las notificaciones (`detectSheetGaps`, umbral fijo 15 min sobre filas) siguen crudas a propósito.
+- **El exceso NO notifica**: las notificaciones (`detectSheetGaps`, umbral fijo 10 min sobre filas — 15 antes del 2026-09-30; el intra alerta con el MISMO umbral sobre el remanente) siguen crudas a propósito.
 - **Rollback**: revertir el código deja las columnas/tablas 081–084 sin uso (descartables, sin migración inversa); el bache ≥10 min y el resto de las reglas quedan intactos.
 
 ---
@@ -1442,7 +1614,7 @@ Detalle Sheets scoped ≤7 días (`listSheetRowsByMembers` + `listStatsByDates`)
 4. **UI**: badge "Break automático · X" (esmeralda, espejo del badge azul de justificado) en `baches-view.tsx` + contadores en totales/día/tarea; copy actualizado ("sin almuerzo"; el break flexible no corta piezas).
 5. **Consistencia PM ↔ overview (resuelta 2026-09-16, decisión del usuario)**: `getBacheWindowsCore` (`lib/actions/pm-dashboard-core.ts`, diálogo PM) aplica el MISMO permitido vía `applyFlexBreaks` (fuente única, sin duplicar lógica: adapta cada ventana a ítem temporal con segundos exactos y vuelca `autoBreak`/`autoBreakSeconds`; `totalMinutes` queda neto). El diálogo muestra badge "Break automático · X" por ventana (cruda + badge, igual que el overview). Superficies que siguen con finalización propia (reportadas, no forzadas): `getPmDashboard` (cards/KPI desde `task_daily_stats` agregados por día — ahora netos de flex hacia adelante, pero sin atribución por ventana) y timelines visuales (actividad, no ranking).
 6. **Drill-down `toTaskViews` (resuelto 2026-09-16, decisión "hacia adelante")**: re-finaliza por pieza contada ANTES del merge en `gapAfter` (el merge fusionado diverge: caso 12:50→16:05 consume 300s de mañana fusionado vs 0 partido) con la fuente única (`applyFlexBreaks` vive en `lib/domain/baches.ts`, client-safe, re-exportada desde el overview para compat). Las filas siguen crudas (`durationSeconds`/`gapAfterSeconds`); el automático viaja en `autoBreakSeconds`/`gapAfterAutoBreakSeconds` (badges + neto pendiente del header). Paridad de minutos con el overview salvo knife-edges de truncado HH:MM (<60 s).
-7. **Writer de stats HACIA ADELANTE (régimen 2026-09-16, sin backfill)**: `recomputeTaskSheetDates` (punto único que usan sync CSV y push) persiste `totalGapSeconds` neto del permitido (fuente única, alcance miembro/tarea/fecha/ventana). `gapCount`/`maxGapSeconds`/`gapWindowsJson` siguen crudos de detección. Corte de régimen: fechas nunca re-sincronizadas conservan matemática vieja (breaks fijos); cada fecha que el sync/push vuelve a tocar se reescribe con regla flexible. Notificaciones (`detectSheetGaps`, umbral 15 min sobre rows) siguen crudas a propósito.
+7. **Writer de stats HACIA ADELANTE (régimen 2026-09-16, sin backfill)**: `recomputeTaskSheetDates` (punto único que usan sync CSV y push) persiste `totalGapSeconds` neto del permitido (fuente única, alcance miembro/tarea/fecha/ventana). `gapCount`/`maxGapSeconds`/`gapWindowsJson` siguen crudos de detección. Corte de régimen: fechas nunca re-sincronizadas conservan matemática vieja (breaks fijos); cada fecha que el sync/push vuelve a tocar se reescribe con regla flexible. Notificaciones (`detectSheetGaps`, umbral 10 min sobre rows desde 2026-09-30) siguen crudas a propósito.
 8. **Seguimiento /seguimiento cards netas (2026-09-16)**: `timelineFlexAutoBreak` (`lib/domain/seguimiento.ts`, fuente única `applyFlexBreaks`) netea focos (`stats.baches`), stacked (`gapSeconds` neto, `work` intacto), donut (por gap, 100 % a break fuera) y minutos-en-tarea (`workSeconds`, una sola definición de trabajo); la timeline visual sigue cruda (`seconds`, auto en `autoBreakSeconds`).
 9. **Timeline visual parte neto+auto (caso Mai 2026-09-16, solo presentación)**: la barra del gap pinta neto (severidad por neto) + tramo auto en gris lunch/break con tooltip "Break automático · 15 min" (100 % a break = toda gris, neto 0 ya fuera de donut/stacked); `timelineGapSplit` expone el neto (`gapSeconds` neto + `autoBreakSeconds`/`autoBreakCount`, paridad timeline↔dialog↔cards vía `timelineGapNetSeconds`/`timelineGapAutoSeconds`) y las cards llevan badge "Break automático · X" espejo del diálogo. El ancla del diálogo aclara "Esta tarea no es el bache — el bache es su espera de X hasta la siguiente". Paridad timeline↔dialog con tolerancia <60 s por truncado HH:MM (`toArgTime` pisa segundos).
 10. **Drill-down seguimiento: modal único día completo ≥10′ incl. justificados, sin encadenado (2026-09-16, supera al doble-modal)**: el click en la timeline abre UN solo `MemberDayDialog` con TODO lo ≥10′ de esa iniciativa+día (self tarea-y-espera + gap espera, `buildNetGaps` counted + `applyFlexBreaks` + justificados, misma fuente que el día completo del PM — `buildSingleModalGaps` pura en `member-dialog.tsx`, sin segundo fetch). Cada fila: ventana HH:MM + origen `bacheOriginOfKind` (En tarea/Entre tareas) + minutos canónicos `bacheMinutes` + badges Justificado / Break automático / Bache largo (≥30) + Justificar/Anular inline por fila (mismo payload que el PM, sin abrir otro dialog). Header único `N gaps · X total neto · Y pendientes · Z justificados · W break` (canónicos, total = pendientes + justificados netos). El botón Ver encadenado (`BachePersonDialog` dentro del drill-down) se eliminó — el resto de superficies que usan `BachePersonDialog` (baches-view, alert-cards, task-sheet-detail) intactas. Ancla corta con explainer, severidad por neto, `coveredByInitiative` fuera (sección muda) y tolerancia <60 s HH:MM intactos.
@@ -1475,7 +1647,7 @@ Detalle Sheets scoped ≤7 días (`listSheetRowsByMembers` + `listStatsByDates`)
 
 ## Push planillas Apps Script: POST /api/ingest/sheets (2026-09-15)
 
-Endpoint push para Apps Script (`app/api/ingest/sheets/route.ts` + `lib/services/sheets-ingest.ts`): auth `x-ingest-secret` vs `SHEETS_INGEST_SECRET` en tiempo constante (401 sin header / 403 inválido / 500 sin configurar, secreto jamás en logs); body `{planilla (id o título), desdeFila, hastaFila, filas: [{mail, inicio, fin, iniciativa?, intento?, extras?}]}` validado estricto (400) con cap 2000 filas (413 → paginar). Mapeo fila→`task_sheet_rows` con las mismas funciones del CSV (`classifyResult`/`normalizeTimestamp`/`parseElapsed`, alias manual + auto-match global, gate de duplicados por producto +site en M6, corte `SYNC_FROM_DATE`); inserta idempotente (`insertSheetRows`) y recalcula SOLO miembro-día afectados vía `recomputeTaskSheetDates` — el bloque del sync extraído sin cambios (mismos umbrales/ventanas: piso 10 min, intra 15 min, almuerzo/breaks/reuniones) + `detectSheetGaps` best-effort. Responde `{ok, insertadas, fechasRecalculadas}`. Contrato + tabla de mapeo + rotación del secreto en `docs/sheets-ingest.md`. Tests: `tests/sheets-ingest.test.ts` (11: auth, paridad CSV↔push, vacío, shape, 404, 413, idempotencia).
+Endpoint push para Apps Script (`app/api/ingest/sheets/route.ts` + `lib/services/sheets-ingest.ts`): auth `x-ingest-secret` vs `SHEETS_INGEST_SECRET` en tiempo constante (401 sin header / 403 inválido / 500 sin configurar, secreto jamás en logs); body `{planilla (id o título), desdeFila, hastaFila, filas: [{mail, inicio, fin, iniciativa?, intento?, extras?}]}` validado estricto (400) con cap 2000 filas (413 → paginar). Mapeo fila→`task_sheet_rows` con las mismas funciones del CSV (`classifyResult`/`normalizeTimestamp`/`parseElapsed`, alias manual + auto-match global, gate de duplicados por producto +site en M6, corte `SYNC_FROM_DATE`); inserta idempotente (`insertSheetRows`) y recalcula SOLO miembro-día afectados vía `recomputeTaskSheetDates` — el bloque del sync extraído sin cambios (mismos umbrales/ventanas: piso 10 min, remanente intra `net − M`, almuerzo/breaks/reuniones) + `detectSheetGaps` best-effort. Responde `{ok, insertadas, fechasRecalculadas}`. Contrato + tabla de mapeo + rotación del secreto en `docs/sheets-ingest.md`. Tests: `tests/sheets-ingest.test.ts` (11: auth, paridad CSV↔push, vacío, shape, 404, 413, idempotencia).
 
 ---
 
@@ -1890,7 +2062,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 4. **`gapInsights` en el service**: desglose por iniciativa → persona (minutos, jornadas con bache, jornadas con bache largo) derivado de la misma pasada sobre `gapStats`; nombres resueltos con el roster global.
 
 ### Reglas de negocio
-- **Bache mínimo = 10 min** (PISO GLOBAL, `lib/domain/baches.ts`): un bache es una desconexión de AL MENOS 10 min entre tareas consecutivas — los gaps de 2-3 min son el ritmo normal de trabajo. Aplica en el sync (cálculo de `total_gap_seconds`) y en la reconstrucción de ventanas; el umbral por tarea (`gapThresholdSeconds`) solo aplica si es MAYOR a 10 min. El umbral FIJO de notificaciones (15 min) es otra regla y no cambia.
+- **Bache mínimo = 10 min** (PISO GLOBAL, `lib/domain/baches.ts`): un bache es una desconexión de AL MENOS 10 min entre tareas consecutivas — los gaps de 2-3 min son el ritmo normal de trabajo. Aplica en el sync (cálculo de `total_gap_seconds`) y en la reconstrucción de ventanas; el umbral por tarea (`gapThresholdSeconds`) solo aplica si es MAYOR a 10 min. El umbral FIJO de notificaciones (10 min in-app / 20 min Slack desde 2026-09-30; 15 antes) es otra regla y no cambia el piso de lectura.
 - **Bache largo = jornada con ≥ 30 min acumulados** (`LONG_BACHE_MINUTES`, mismo archivo de dominio).
 - **Arquitectura cliente**: los componentes client SOLO importan tipos del service — cualquier import de valor arrastra `@/lib/db/query` → `node:fs` → panic de Turbopack en build. Las constantes compartidas viven en `lib/domain/`.
 
@@ -2003,7 +2175,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 1. **Tabla `notifications`** (migración `033_notifications.sql`) — una fila por destinatario (`recipient_user_id` o `recipient_role`, CHECK exactamente-uno), `type`, `severity`, `metadata` (JSON), `unique_key` UNIQUE (idempotencia), `read_at`, `created_at` + 2 índices. Aditiva, auto-aplicada al boot.
 2. **Repo + servicio** — `lib/db/repos/notifications.ts` (`insertIdempotent` con `ON CONFLICT DO NOTHING`, `listUnread`, `markRead`, `markAllRead`; "solo propias" = `user_id = ? OR role = ?`) y `lib/services/notifications.ts`: `notify(input)` es la ÚNICA API de entrega con contrato `NotificationChannel` (Fase 2 agrega web push sin tocar detectores). Materializa una fila por target con `unique_key` sufijado por audiencia (`:user:{id}`/`:role:{role}`). Gated por `NOTIFICATIONS_ENABLED` (default true): en false, cero detección y cero escrituras.
 3. **Detectores de login** (en el `after()` del callback OAuth) — `detectLoginSignals` (late-login si hora UTC de `logged_in_at` > 12:25 = 09:25 ART; `unmatched` si `matched=0`; `ip-change` si la IP actual no está entre las 4 previas del mismo person, excluyendo el log actual, con ≥1 previo) + `detectLocationChange` en la segunda pasada del geolocate existente (location non-null vs 4 previas non-null). `listRecentByPerson` nuevo en `lib/db/repos/login-logs.ts`.
-4. **Detectores de planilla** (en `lib/services/task-sheets.ts`) — `detectSheetGaps(task, allRows)` post-sync (gaps efectivos > umbral FIJO 900s (15 min) reutilizando `allRows` ya cargado — 0 lecturas extra, sin N+1; watermark `gap:{taskId}:{memberId}:{date}:{fromTs}` estable porque las rows son inmutables) y `detectSyncError` (solo transición vacío→seteado de `last_sync_error`; `getTaskById` hoisteado fuera del try; no tapa el error original).
+4. **Detectores de planilla** (en `lib/services/task-sheets.ts`) — `detectSheetGaps(task, allRows)` post-sync (huecos INTER efectivos > umbral FIJO 600s (10 min) + baches INTRA (`net − M` ≥ 600s) reutilizando `allRows` ya cargado — 0 lecturas extra, sin N+1; watermark `gap:{taskId}:{memberId}:{date}:{fromTs}` (intra: `…:intra:{fromTs}`) estable porque las rows son inmutables) y `detectSyncError` (solo transición vacío→seteado de `last_sync_error`; `getTaskById` hoisteado fuera del try; no tapa el error original).
 5. **Routing por célula** — login/IP/location → supervisores de la célula de la persona + PM (cada supervisor solo recibe las acciones de SUS usuarios, no las de todos; fallback a org-wide si no hay célula resoluble); `unmatched` (sin célula, persona no emparejada) → todos los supers + PM; gap → supervisor(es) dueño(s) de la célula del miembro (`listSupervisorsByCelula` en `lib/db/repos/users.ts`, fallback `member.userId`) + PM; sync-error → creador de la tarea + PM.
 6. **API + UI** — `app/api/notifications/route.ts` GET authed (supervisor/PM) que devuelve `{ notifications, unreadCount }`; server actions `markNotificationReadAction`/`markAllNotificationsReadAction` en `lib/actions/notifications.ts`; campana `components/feature/notifications-bell.tsx` en `AppNav` (solo sesiones user): badge + panel popover (no leídas primero, últimas N), polling cada 60s (patrón sync-watcher), toast sonner cuando el conteo sube, abrir una notif la marca leída y decrementa el badge.
 
@@ -2013,7 +2185,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 - **Idempotencia por `unique_key` + audiencia**: re-intentos de la misma señal no re-notifican (INSERT idempotente, sin error).
 - **Contrato de canal**: los detectores llaman UNA API (`notify`); cada canal (in-app hoy) la implementa. Fase 2 (web push) agrega un canal sin tocar detectores.
 - **Fire-and-forget**: toda detección corre en `after()`/catch con try/catch total — un fallo de detección JAMÁS rompe el login ni el sync.
-- **Umbral FIJO de bache para notificar = 900s (15 min)**, independiente de `task.gapThresholdSeconds` (que es el umbral visual por tarea). Gracia de almuerzo 12:55–14:05 (misma fuente que el sync).
+- **Umbral FIJO de bache para notificar = 600s (10 min in-app / 20 min Slack, desde 2026-09-30; 900s antes)**, independiente de `task.gapThresholdSeconds` (que es el umbral visual por tarea); aplica igual al inter y al intra (`net − M`). Gracia de almuerzo 12:55–14:05 (misma fuente que el sync).
 - **sync-error solo en transición ok→error**; fallos repetidos en estado error no re-notifican.
 - **Privacidad**: login/IP/location jamás se notifican a la persona, solo a supers/PM. Una persona sin cuenta user no ve ni recibe notificaciones.
 - **Kill-switch**: `NOTIFICATIONS_ENABLED=false` → cero detección y cero escrituras (rollback sin tocar código).

@@ -338,8 +338,9 @@ describe("clamp O2 — el tope del bucket limita lo justificable (R7.3)", () => 
 describe("exceso y bache son independientes (R7.4)", () => {
   it("anular el exceso no cambia el bache y viceversa", async () => {
     await seedSupervisor()
-    const { memberId, taskId } = await seedTaskWithMember()
-    // Bache de 12 min (09:05→09:17) + hueco de 9 min (09:20→09:29 → 8 min de exceso).
+    const { memberId, taskId } = await seedTaskWithMember(180)
+    // Bache de 12 min (09:05→09:17) + hueco de 9 min (09:20→09:29 = 540 s,
+    // cortito completo: la tolerancia no se resta). M=180 evita el intra.
     await seedRows(taskId, memberId, [
       { start: "09:00:00", end: "09:05:00" },
       { start: "09:17:00", end: "09:20:00" },
@@ -379,9 +380,9 @@ describe("exceso y bache son independientes (R7.4)", () => {
     const excessBucket = result.data.excess[0]!
     assert.equal(excessBucket.date, DATE)
     assert.equal(excessBucket.period, "morning")
-    assert.equal(excessBucket.seconds, 480)
+    assert.equal(excessBucket.seconds, 540)
     assert.equal(excessBucket.justifiedMinutes, 5)
-    assert.equal(excessBucket.pendingMinutes, 3)
+    assert.equal(excessBucket.pendingMinutes, 4)
     assert.equal(excessBucket.canJustify, true)
     assert.equal(excessBucket.canVoid, true)
     assert.equal(excessBucket.justifications.length, 1)
@@ -398,7 +399,7 @@ describe("exceso y bache son independientes (R7.4)", () => {
     if (!result.ok) return
     assert.equal(result.data.windows[0].justifiedMinutes, 12, "el bache no cambia al anular el exceso")
     assert.equal(result.data.excess[0].justifiedMinutes, 0)
-    assert.equal(result.data.excess[0].pendingMinutes, 8)
+    assert.equal(result.data.excess[0].pendingMinutes, 9)
 
     // Anular el BACHE: el exceso queda en 0 (ya anulado antes), sin cruces.
     const voidedBache = await voidGapJustificationCore(SUP, bache.data.id)
@@ -488,7 +489,8 @@ describe("exceso y bache son independientes (R7.4)", () => {
 describe("no regresión — la justificación de ventana sigue funcionando", () => {
   it("una ventana justificada no se mezcla con el espacio de claves de exceso", async () => {
     await seedSupervisor()
-    const { memberId, taskId } = await seedTaskWithMember()
+    const { memberId, taskId } = await seedTaskWithMember(180)
+    // M=180: las filas (≤ 5 min) no aportan intra; solo queda la ventana bache.
     await seedRows(taskId, memberId, [
       { start: "09:00:00", end: "09:05:00" },
       { start: "09:17:00", end: "09:20:00" },

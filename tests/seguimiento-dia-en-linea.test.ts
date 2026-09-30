@@ -237,7 +237,7 @@ describe("Día en línea — exceso por período SOLO en el modal (no duplica)",
     assert.equal(morning.gaps[0].memberName, "Ana")
     assert.equal(morning.gaps[0].fromIso, MORNING_GAP.fromIso)
     assert.equal(morning.gaps[0].seconds, 300)
-    assert.equal(morning.excessSeconds, 180, "aporte pre-tope: Σ(gap − tolerancia)")
+    assert.equal(morning.excessSeconds, 300, "aporte pre-tope: Σ G completo (la tolerancia no se resta)")
     assert.equal(groups[1].gaps[0].memberName, "Beto")
   })
 
@@ -286,7 +286,14 @@ describe("Día en línea — exceso por período SOLO en el modal (no duplica)",
   it("la card NO pinta el exceso (vive solo en el modal, sin duplicar)", () => {
     const view = readSource(VIEW)
     assert.match(view, /excessAuditGroups/, "el helper puro sigue exportado (misma fuente que el donut)")
-    assert.match(view, /excessContributionSeconds\(gap\.seconds, toleranceSeconds\)/, "el helper conserva la fuente única del aporte")
+    // Re-anclado 2026-09-30 (baches-overtime-in-tarea): el aporte sigue siendo
+    // la fuente única, ahora con piso 0 para el REMANENTE intra (`alreadyNetted`
+    // = M ya restado; un remanente de 138 s con M=180 es cortito, no micro).
+    assert.match(
+      view,
+      /excessContributionSeconds\(gap\.seconds, netted \? 0 : toleranceSeconds\)/,
+      "el helper conserva la fuente única del aporte (piso 0 para el remanente ya neto)",
+    )
     assert.ok(!view.includes("memberAudit"), "sin recorte de exceso por fila en la card (no duplica)")
     assert.ok(!view.includes("Exceso por período"), "la sección vive solo en el modal")
     assert.ok(!view.includes("EXCESS_PERIOD_LABEL"), "la card no etiqueta períodos")

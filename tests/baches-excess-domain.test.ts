@@ -12,8 +12,8 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
 import {
-  accumulateExcessByPeriod,
-  accumulateGapExcessByPeriod,
+  accumulateCortitoBucketsForGaps,
+  accumulateFullExcessByPeriod,
   classifyPieceSeconds,
   clampedExcessJustificationSeconds,
   EXCESS_CAP_SEC,
@@ -22,6 +22,8 @@ import {
   excessPeriodOfSecondsOfDay,
   netRangesAfterPausesSec,
   BACHE_MIN_SECONDS,
+  type ExcessBucket,
+  type ExcessGapRange,
   type ExcessPiece,
 } from "@/lib/domain/baches"
 import { msToArtDaySeconds, splitGapByWindows } from "@/lib/domain/seguimiento"
@@ -38,8 +40,16 @@ function piecesFrom(startSec: number, pieceSeconds: number, count: number): Exce
   }))
 }
 
-const bucketOf = (buckets: ReturnType<typeof accumulateExcessByPeriod>, period: "morning" | "afternoon"): number =>
+const bucketOf = (buckets: readonly ExcessBucket[], period: "morning" | "afternoon"): number =>
   buckets.find((bucket) => bucket.period === period)?.excessSeconds ?? 0
+
+/** Un hueco cortito completo (un tramo) del acumulador por grupos. */
+const gapOf = (fromSec: number, toSec: number, netSeconds = toSec - fromSec): ExcessGapRange => ({
+  fromSec,
+  toSec,
+  netSeconds,
+  ranges: [{ fromSec, toSec }],
+})
 
 describe("classifyPieceSeconds — regla dura (R3/R4)", () => {
   it(">= 600 s es bache (0 exceso), < 600 y > tolerancia es exceso, el resto ignorado", () => {
@@ -58,106 +68,95 @@ describe("classifyPieceSeconds — regla dura (R3/R4)", () => {
   })
 })
 
-describe("accumulateExcessByPeriod — tope, períodos y cero doble conteo (R2/R4)", () => {
-  it("caso canónico: 10 piezas de 9 min en la mañana, tolerancia 1 min → 60 min (tope)", () => {
-    const buckets = accumulateExcessByPeriod(piecesFrom(at(9, 15), 540, 10), 60)
-    // Crudo = 10 × (540 − 60) = 4800 s (80 min); el bucket se capea a 1 h.
+describe("accumulateFullExcessByPeriod — tope, períodos y aporte completo (R2)", () => {
+  it("caso canónico: 10 piezas de 9 min en la mañana → 60 min (tope)", () => {
+    const buckets = accumulateFullExcessByPeriod(piecesFrom(at(9, 15), 540, 10))
+    // Crudo = 10 × 540 = 5400 s (90 min); el bucket se capea a 1 h.
     assert.equal(bucketOf(buckets, "morning"), EXCESS_CAP_SEC)
     assert.equal(bucketOf(buckets, "morning"), 3600)
     assert.equal(bucketOf(buckets, "afternoon"), 0)
   })
 
-  it("las mismas piezas repartidas entre períodos: 40 min + 40 min (tope no alcanzado)", () => {
+  it("las mismas piezas repartidas entre períodos: 45 min + 45 min (tope no alcanzado)", () => {
     const morning = piecesFrom(at(9, 15), 540, 5)
     // 14:05 (no 14:00): la gracia del almuerzo llega hasta 14:05 y ese tramo es pausa.
     const afternoon = piecesFrom(at(14, 5), 540, 5)
-    const buckets = accumulateExcessByPeriod([...morning, ...afternoon], 60)
-    assert.equal(bucketOf(buckets, "morning"), 2400)
-    assert.equal(bucketOf(buckets, "afternoon"), 2400)
+    const buckets = accumulateFullExcessByPeriod([...morning, ...afternoon])
+    assert.equal(bucketOf(buckets, "morning"), 2700)
+    assert.equal(bucketOf(buckets, "afternoon"), 2700)
   })
 
   it("tope alcanzado sin carry-over: una pieza más no mueve el bucket ni pasa a la tarde", () => {
-    const saturated = accumulateExcessByPeriod(piecesFrom(at(9, 15), 540, 10), 60)
-    const withExtra = accumulateExcessByPeriod(piecesFrom(at(9, 15), 540, 11), 60)
+    const saturated = accumulateFullExcessByPeriod(piecesFrom(at(9, 15), 540, 10))
+    const withExtra = accumulateFullExcessByPeriod(piecesFrom(at(9, 15), 540, 11))
     assert.equal(bucketOf(withExtra, "morning"), 3600)
     assert.equal(bucketOf(withExtra, "afternoon"), 0)
     assert.deepEqual(withExtra, saturated)
   })
 
   it("un bucket por llamada (una por tarea): dos tareas acumulan por separado", () => {
-    const taskA = accumulateExcessByPeriod(piecesFrom(at(9, 15), 540, 10), 60)
-    const taskB = accumulateExcessByPeriod(piecesFrom(at(9, 15), 540, 10), 60)
+    const taskA = accumulateFullExcessByPeriod(piecesFrom(at(9, 15), 540, 10))
+    const taskB = accumulateFullExcessByPeriod(piecesFrom(at(9, 15), 540, 10))
     assert.equal(bucketOf(taskA, "morning"), 3600)
     assert.equal(bucketOf(taskB, "morning"), 3600)
   })
 
-  it("aporte parcial y cero (R3)", () => {
-    const partial = accumulateExcessByPeriod([{ fromSec: at(9, 15), toSec: at(9, 16) + 30 }], 60)
-    assert.equal(bucketOf(partial, "morning"), 30)
-    const zero = accumulateExcessByPeriod([{ fromSec: at(9, 15), toSec: at(9, 15) + 30 }], 60)
-    assert.equal(bucketOf(zero, "morning"), 0)
+  it("aporte = tramo COMPLETO (modelo 2026-09-30: la tolerancia NO se resta)", () => {
+    const partial = accumulateFullExcessByPeriod([{ fromSec: at(9, 15), toSec: at(9, 16) + 30 }])
+    assert.equal(bucketOf(partial, "morning"), 90)
+    const short = accumulateFullExcessByPeriod([{ fromSec: at(9, 15), toSec: at(9, 15) + 30 }])
+    assert.equal(bucketOf(short, "morning"), 30)
   })
 
-  it("9 min aporta SOLO exceso; 10 min aporta SOLO bache (cero doble conteo)", () => {
-    const nine = accumulateExcessByPeriod([{ fromSec: at(9, 15), toSec: at(9, 24) }], 60)
-    assert.equal(bucketOf(nine, "morning"), 480)
-    const ten = accumulateExcessByPeriod([{ fromSec: at(9, 15), toSec: at(9, 25) }], 60)
-    assert.equal(bucketOf(ten, "morning"), 0)
-    const twelve = accumulateExcessByPeriod([{ fromSec: at(9, 15), toSec: at(9, 27) }], 60)
-    assert.equal(bucketOf(twelve, "morning"), 0)
-  })
-
-  it("día mixto sin doble conteo: 9 min (exceso 8) + 12 min (bache)", () => {
-    const buckets = accumulateExcessByPeriod(
-      [
-        { fromSec: at(9, 15), toSec: at(9, 24) },
-        { fromSec: at(9, 30), toSec: at(9, 42) },
-      ],
-      60,
-    )
-    assert.equal(bucketOf(buckets, "morning"), 480)
+  it("a nivel PIEZA todo el tramo aporta (el gate de bache y el piso M viven en el acumulador de huecos)", () => {
+    const buckets = accumulateFullExcessByPeriod([
+      { fromSec: at(9, 15), toSec: at(9, 24) },
+      { fromSec: at(9, 30), toSec: at(9, 42) },
+    ])
+    assert.equal(bucketOf(buckets, "morning"), 540 + 720)
     assert.equal(classifyPieceSeconds(540, 60), "excess")
     assert.equal(classifyPieceSeconds(720, 60), "bache")
   })
 })
 
-describe("accumulateExcessByPeriod — partición por límites y pausas (R5)", () => {
-  it("cruce del inicio del período: 09:10→09:20 → 4 min (solo 09:15–09:20)", () => {
-    const buckets = accumulateExcessByPeriod([{ fromSec: at(9, 10), toSec: at(9, 20) }], 60)
-    assert.equal(bucketOf(buckets, "morning"), 240)
+describe("accumulateFullExcessByPeriod — partición por límites y pausas (R5)", () => {
+  it("cruce del inicio del período: 09:10→09:20 → 5 min (solo 09:15–09:20)", () => {
+    const buckets = accumulateFullExcessByPeriod([{ fromSec: at(9, 10), toSec: at(9, 20) }])
+    assert.equal(bucketOf(buckets, "morning"), 300)
     assert.equal(bucketOf(buckets, "afternoon"), 0)
   })
 
   it("cruce de break fijo: 10:50→11:30 parte en 10:50–11:00 y 11:15–11:30 (pausa descartada)", () => {
-    const buckets = accumulateExcessByPeriod([{ fromSec: at(10, 50), toSec: at(11, 30) }], 60)
-    // Ambas piezas netas son de exactamente 10 min → bache → 0 exceso.
-    assert.equal(bucketOf(buckets, "morning"), 0)
+    const buckets = accumulateFullExcessByPeriod([{ fromSec: at(10, 50), toSec: at(11, 30) }])
+    // Las piezas netas (600 + 900) aportan completas: el gate de bache por
+    // HUECO es de `accumulateCortitoBucketsForGaps`, no del acumulador de piezas.
+    assert.equal(bucketOf(buckets, "morning"), 600 + 900)
   })
 
-  it("break fijo con piezas cortas: 10:55→11:20 → 2×4 min (11:00–11:15 no aporta)", () => {
-    const buckets = accumulateExcessByPeriod([{ fromSec: at(10, 55), toSec: at(11, 20) }], 60)
-    assert.equal(bucketOf(buckets, "morning"), 240 + 240)
+  it("break fijo con piezas cortas: 10:55→11:20 → 5 min + 5 min (11:00–11:15 no aporta)", () => {
+    const buckets = accumulateFullExcessByPeriod([{ fromSec: at(10, 55), toSec: at(11, 20) }])
+    assert.equal(bucketOf(buckets, "morning"), 300 + 300)
   })
 
-  it("cruce de almuerzo: 12:50→14:10 → mañana 4 min + tarde 4 min", () => {
-    const buckets = accumulateExcessByPeriod([{ fromSec: at(12, 50), toSec: at(14, 10) }], 60)
-    assert.equal(bucketOf(buckets, "morning"), 240)
-    assert.equal(bucketOf(buckets, "afternoon"), 240)
+  it("cruce de almuerzo: 12:50→14:10 → mañana 5 min + tarde 5 min", () => {
+    const buckets = accumulateFullExcessByPeriod([{ fromSec: at(12, 50), toSec: at(14, 10) }])
+    assert.equal(bucketOf(buckets, "morning"), 300)
+    assert.equal(bucketOf(buckets, "afternoon"), 300)
   })
 
-  it("cruce de almuerzo con pieza tarde ≥10 min: 12:50→14:20 → mañana 4 min, tarde 0 (bache)", () => {
-    const buckets = accumulateExcessByPeriod([{ fromSec: at(12, 50), toSec: at(14, 20) }], 60)
-    assert.equal(bucketOf(buckets, "morning"), 240)
-    assert.equal(bucketOf(buckets, "afternoon"), 0)
+  it("cruce de almuerzo con pieza tarde ≥10 min: 12:50→14:20 → mañana 5 min + tarde 15 min", () => {
+    const buckets = accumulateFullExcessByPeriod([{ fromSec: at(12, 50), toSec: at(14, 20) }])
+    assert.equal(bucketOf(buckets, "morning"), 300)
+    assert.equal(bucketOf(buckets, "afternoon"), 900)
   })
 
   it("tiempo fuera de ambos períodos no aporta exceso", () => {
-    const before = accumulateExcessByPeriod([{ fromSec: at(8, 0), toSec: at(8, 30) }], 60)
+    const before = accumulateFullExcessByPeriod([{ fromSec: at(8, 0), toSec: at(8, 30) }])
     assert.deepEqual(before, [
       { period: "morning", excessSeconds: 0 },
       { period: "afternoon", excessSeconds: 0 },
     ])
-    const after = accumulateExcessByPeriod([{ fromSec: at(17, 30), toSec: at(18, 0) }], 60)
+    const after = accumulateFullExcessByPeriod([{ fromSec: at(17, 30), toSec: at(18, 0) }])
     assert.deepEqual(after, [
       { period: "morning", excessSeconds: 0 },
       { period: "afternoon", excessSeconds: 0 },
@@ -197,11 +196,11 @@ describe("clampedExcessJustificationSeconds (O2) y helpers de período", () => {
   })
 })
 
-describe("accumulateGapExcessByPeriod — gate por hueco, cero doble conteo (R4.2/R4.3)", () => {
+describe("accumulateCortitoBucketsForGaps — piso M, gate por hueco, cero doble conteo (R3/R4)", () => {
   it("un hueco que ES bache (net ≥ 10 min) aporta 0 exceso aunque sus tramos sean cortos", () => {
     // 12:50→14:10 netos = 5 + 5 min = 10 min = 600 s: el overview lo cuenta
     // como bache. Sus tramos NO se re-cuentan como exceso (regla dura R4.3).
-    const buckets = accumulateGapExcessByPeriod(
+    const buckets = accumulateCortitoBucketsForGaps(
       [
         {
           netSeconds: 600,
@@ -213,36 +212,39 @@ describe("accumulateGapExcessByPeriod — gate por hueco, cero doble conteo (R4.
       ],
       60,
     )
-    assert.deepEqual(buckets, [
-      { period: "morning", excessSeconds: 0 },
-      { period: "afternoon", excessSeconds: 0 },
-    ])
+    assert.deepEqual(buckets, [])
   })
 
-  it("caso canónico: 10 huecos de 9 min, tolerancia 1 min → 60 min (tope; 80 min crudo)", () => {
+  it("un hueco en el piso (`G <= M`) es transición normal y aporta 0", () => {
+    assert.deepEqual(accumulateCortitoBucketsForGaps([gapOf(at(9, 15), at(9, 20))], 300), [], "G == M")
+    assert.deepEqual(accumulateCortitoBucketsForGaps([gapOf(at(9, 15), at(9, 18))], 300), [], "G < M")
+  })
+
+  it("caso canónico: 10 huecos de 9 min, M=1 min → 60 min (tope; 90 min crudo)", () => {
     const gaps = piecesFrom(at(9, 15), 540, 10).map((piece) => ({ netSeconds: 540, ranges: [piece] }))
-    assert.equal(bucketOf(accumulateGapExcessByPeriod(gaps, 60), "morning"), EXCESS_CAP_SEC)
-    // El tope tapa el crudo: 10 × (540 − 60) = 4800 s = 80 min. Con 5 huecos el
-    // bucket queda a mitad de camino (2400 s), lo que confirma la escala lineal
-    // del crudo y que el tope es lo único que recorta.
-    assert.equal(bucketOf(accumulateGapExcessByPeriod(gaps.slice(0, 5), 60), "morning"), 2400)
-    assert.equal(bucketOf(accumulateGapExcessByPeriod(gaps, 60), "afternoon"), 0)
+    assert.equal(bucketOf(accumulateCortitoBucketsForGaps(gaps, 60), "morning"), EXCESS_CAP_SEC)
+    // El aporte es el G COMPLETO (la tolerancia NO se resta): 10 × 540 = 5400 s
+    // = 90 min crudo. Con 5 huecos el bucket queda a mitad de camino (2700 s),
+    // lo que confirma la escala lineal del crudo y que el tope es lo único que
+    // recorta.
+    assert.equal(bucketOf(accumulateCortitoBucketsForGaps(gaps.slice(0, 5), 60), "morning"), 2700)
+    assert.equal(bucketOf(accumulateCortitoBucketsForGaps(gaps, 60), "afternoon"), 0)
   })
 
-  it("día mixto: el hueco de 9 min aporta 8 min de exceso; el de 12 min aporta 0 (bache)", () => {
-    const buckets = accumulateGapExcessByPeriod(
+  it("día mixto: el hueco de 9 min aporta 9 min; el de 12 min aporta 0 (bache)", () => {
+    const buckets = accumulateCortitoBucketsForGaps(
       [
         { netSeconds: 540, ranges: [{ fromSec: at(9, 15), toSec: at(9, 24) }] },
         { netSeconds: 720, ranges: [{ fromSec: at(9, 30), toSec: at(9, 42) }] },
       ],
       60,
     )
-    assert.equal(bucketOf(buckets, "morning"), 480)
+    assert.equal(bucketOf(buckets, "morning"), 540)
   })
 
   it("hueco sin tramos (todo pausa o reunión) o neto inválido aporta 0", () => {
-    assert.equal(bucketOf(accumulateGapExcessByPeriod([{ netSeconds: 300, ranges: [] }], 60), "morning"), 0)
-    const invalidNet = accumulateGapExcessByPeriod(
+    assert.equal(bucketOf(accumulateCortitoBucketsForGaps([{ netSeconds: 300, ranges: [] }], 60), "morning"), 0)
+    const invalidNet = accumulateCortitoBucketsForGaps(
       [{ netSeconds: Number.NaN, ranges: [{ fromSec: at(9, 15), toSec: at(9, 24) }] }],
       60,
     )
@@ -305,8 +307,8 @@ describe("paridad de partición — exceso (baches.ts) vs splitter canónico (se
 
   it("los buckets de exceso son idénticos con ambas particiones", () => {
     for (const testCase of CASES) {
-      const viaDomain = accumulateExcessByPeriod([{ fromSec: testCase.fromSec, toSec: testCase.toSec }], 60)
-      const viaSplitter = accumulateExcessByPeriod(splitterRanges(testCase.fromSec, testCase.toSec), 60)
+      const viaDomain = accumulateFullExcessByPeriod([{ fromSec: testCase.fromSec, toSec: testCase.toSec }])
+      const viaSplitter = accumulateFullExcessByPeriod(splitterRanges(testCase.fromSec, testCase.toSec))
       assert.deepEqual(viaSplitter, viaDomain, testCase.label)
     }
   })

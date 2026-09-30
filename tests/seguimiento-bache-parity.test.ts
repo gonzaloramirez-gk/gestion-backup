@@ -81,10 +81,10 @@ async function addDelivery(schemaId: string, taskId: string, hour: number, minut
 /**
  * Día MIXTO en la iniciativa A:
  * - 5 tareas de 1 min (09:15,09:25,09:35,09:45,09:55) → 5 huecos de 9 min
- *   (exceso: 5 × (540 − 120) = 2100 s; sin bache).
+ *   (exceso cortito: `M < G < 600` aporta G COMPLETO = 540 s; sin bache).
  * - 1 tarea de 12 min (10:05→10:17) → self bache de 720 s.
  * - La iniciativa B cubre el hueco 09:36→09:45 (tarea 09:38→09:43): ese hueco
- *   es un cambio de iniciativa, no exceso → 4 × 420 = 1680 s de exceso.
+ *   es un cambio de iniciativa, no exceso → 4 × 540 = 2160 s de exceso.
  */
 async function seedMixedDay(): Promise<void> {
   await seedBase()
@@ -146,13 +146,13 @@ describe("WU5 — paridad /seguimiento ↔ /members/baches (R1/R1.1/C1)", () => 
     assert.equal(seguimiento.justifiedSeconds, overview.justifiedSeconds)
     assert.equal(seguimiento.justifiedExcessSeconds, overview.justifiedExcessSeconds)
 
-    // Números dorados del fixture: bache 12 min, exceso 28 min, total 40 min.
+    // Números dorados del fixture: bache 12 min, exceso 36 min, total 48 min.
     assert.equal(overview.bacheSeconds, 12 * 60)
-    assert.equal(overview.excessSeconds, 1680)
-    assert.equal(overview.netSeconds, 12 * 60 + 1680)
+    assert.equal(overview.excessSeconds, 2160)
+    assert.equal(overview.netSeconds, 12 * 60 + 2160)
     // El bache del día NO cambia por el exceso (R6.3) y es solo bache (C1 nº 1).
     assert.equal(seguimiento.bacheSeconds, 12 * 60)
-    assert.equal(seguimiento.netSeconds, 40 * 60)
+    assert.equal(seguimiento.netSeconds, 48 * 60)
   })
 
   it("cobertura cross-iniciativa (R1.2/C4): un hueco cubierto no es bache ni exceso en ninguna vista", async () => {
@@ -222,8 +222,8 @@ describe("WU5 — paridad /seguimiento ↔ /members/baches (R1/R1.1/C1)", () => 
 
     assert.equal(overview.justifiedExcessSeconds, 10 * 60)
     assert.equal(seguimiento.justifiedExcessSeconds, overview.justifiedExcessSeconds)
-    // Total = bache 720 + (exceso 1680 − 600 justificado) = 1800 s.
-    assert.equal(overview.netSeconds, 720 + (1680 - 600))
+    // Total = bache 720 + (exceso 2160 − 600 justificado) = 2280 s.
+    assert.equal(overview.netSeconds, 720 + (2160 - 600))
     assert.equal(seguimiento.netSeconds, overview.netSeconds)
     // El exceso justificado NO cambia el bache (R6.3).
     assert.equal(seguimiento.bacheSeconds, 12 * 60)
@@ -242,7 +242,7 @@ const VIEW_SOURCE = readFileSync(
 
 describe("WU5 — una sola fuente de cálculo (R6/C4)", () => {
   it("el service arma las stats canónicas con la capa compartida (no reimplementa el neto)", () => {
-    for (const symbol of ["summarizeInitiativeDay", "splitByCoverage", "summarizeBacheTotals", "accumulateExcessBucketsByMemberDate"]) {
+    for (const symbol of ["summarizeInitiativeDay", "splitByCoverage", "summarizeBacheTotals", "accumulateCortitoBucketsByMemberDate"]) {
       assert.match(SERVICE_SOURCE, new RegExp(symbol), `seguimiento.ts debe usar ${symbol}`)
     }
     assert.match(SERVICE_SOURCE, /@\/lib\/domain\/bache-summary/)

@@ -11,6 +11,7 @@ import { getActiveExcessForRange } from "@/lib/db/repos/gap-justifications"
 import { getTask } from "@/lib/services/tasks"
 import { getTaskPauseTotalsForRange, getTaskSheetView, getTaskGoals, getTaskGoalView } from "@/lib/services/task-sheets"
 import type { SheetPauseTotals } from "@/lib/domain/baches"
+import type { TaskGapDetail } from "@/lib/domain"
 import { todayISO } from "@/lib/domain/date"
 
 export const metadata = {
@@ -83,6 +84,11 @@ export default async function TaskDetailPage({ params, searchParams }: Props) {
   // el legacy bache-only SOLO en ese caso (nunca como estado normal).
   let justifiedExcessByMemberDate: Map<string, Map<string, number>> | undefined
   let pauseTotals: Map<string, Map<string, SheetPauseTotals>> | undefined
+  // Ventanas intra de bache del rango: el header las necesita para descontar la
+  // justificación de un intra (auditoría 2026-09-30 — su `seconds` es el
+  // remanente `net − M` y su ventana es el span de la fila, así que sin esta
+  // lista el chip nunca lo descontaría).
+  let intraBacheWindows: Map<string, Map<string, TaskGapDetail[]>> | undefined
   {
     let minDate: string | null = null
     let maxDate: string | null = null
@@ -119,11 +125,13 @@ export default async function TaskDetailPage({ params, searchParams }: Props) {
     }
     try {
       const counted = await getTaskPauseTotalsForRange(id, [...visibleIds], desde, hasta)
-      if (counted.size > 0) pauseTotals = counted
+      if (counted.pauseTotals.size > 0) pauseTotals = counted.pauseTotals
+      if (counted.intraBacheWindows.size > 0) intraBacheWindows = counted.intraBacheWindows
     } catch {
       // Fail-open: sin contados el chip usa el legacy bache-only SOLO en este
       // caso — la vista nunca rompe por esta lectura.
       pauseTotals = undefined
+      intraBacheWindows = undefined
     }
   }
 
@@ -161,6 +169,7 @@ export default async function TaskDetailPage({ params, searchParams }: Props) {
         gapDetails={fullView.gapDetails}
         intensity={fullView.intensity}
         pauseTotals={pauseTotals}
+        intraBacheWindows={intraBacheWindows ?? fullView.intraBacheWindows}
         justifiedExcessByMemberDate={justifiedExcessByMemberDate}
         defaultCelula={defaultCelula}
         showCelulaFilter

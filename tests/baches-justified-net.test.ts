@@ -97,7 +97,7 @@ describe("justified sheets bache — active discounts the net, record stays list
     const task = await insertTask("u-alfa", { title: "Planilla A" })
     await seedRows(task.id, [
       { memberId: ana, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
-      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:32:00", sortOrder: 2 },
     ])
 
     const before = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
@@ -148,7 +148,7 @@ describe("justified sheets bache — active discounts the net, record stays list
     const task = await insertTask("u-alfa", { title: "Planilla A" })
     await seedRows(task.id, [
       { memberId: ana, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
-      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:32:00", sortOrder: 2 },
     ])
     const created = await createJustification({
       taskId: task.id,
@@ -183,10 +183,10 @@ describe("supervisor/PM coherence — same net for the same range", () => {
     await seedRows(task.id, [
       // Ana: 25 min gap, fully justified → net 0.
       { memberId: ana, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
-      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:32:00", sortOrder: 2 },
       // Carla: 60 min gap, untouched → net 60.
       { memberId: carla, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 3 },
-      { memberId: carla, date: TUESDAY, start: "10:05:00", end: "10:10:00", sortOrder: 4 },
+      { memberId: carla, date: TUESDAY, start: "10:05:00", end: "10:07:00", sortOrder: 4 },
     ])
     await createJustification({
       taskId: task.id,
@@ -314,8 +314,8 @@ describe("PM dashboard — totals, ranking and KPI read the net", () => {
     // Filas reales del hueco 09:50→10:30 (40 min): la capa canónica recalcula
     // desde `task_sheet_rows`; el stat queda solo para los done counts.
     await seedRows("task-a", [
-      { memberId: "member-juan", date: "2026-09-08", start: "09:45:00", end: "09:50:00", sortOrder: 1 },
-      { memberId: "member-juan", date: "2026-09-08", start: "10:30:00", end: "10:35:00", sortOrder: 2 },
+      { memberId: "member-juan", date: "2026-09-08", start: "09:48:00", end: "09:50:00", sortOrder: 1 },
+      { memberId: "member-juan", date: "2026-09-08", start: "10:30:00", end: "10:32:00", sortOrder: 2 },
     ])
     await seedDailyStat("task-a", "member-juan", "2026-09-08", 2400)
   }
@@ -359,8 +359,8 @@ describe("PM dashboard — totals, ranking and KPI read the net", () => {
     await seedDailyStat("task-a", "member-ana", "2026-09-08", 1800)
     // Filas reales del hueco 11:20→11:50 (30 min) de Ana.
     await seedRows("task-a", [
-      { memberId: "member-ana", date: "2026-09-08", start: "11:15:00", end: "11:20:00", sortOrder: 1 },
-      { memberId: "member-ana", date: "2026-09-08", start: "11:50:00", end: "11:55:00", sortOrder: 2 },
+      { memberId: "member-ana", date: "2026-09-08", start: "11:18:00", end: "11:20:00", sortOrder: 1 },
+      { memberId: "member-ana", date: "2026-09-08", start: "11:50:00", end: "11:52:00", sortOrder: 2 },
     ])
     await createJustification({
       taskId: "task-a",

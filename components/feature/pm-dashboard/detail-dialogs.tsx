@@ -34,7 +34,7 @@ import {
   createGapJustificationAction,
   voidGapJustificationAction,
 } from "@/lib/actions/gap-justifications"
-import { bacheMinutes, INTRA_TASK_BACHE_MIN_SECONDS, LONG_BACHE_MINUTES, pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches"
+import { bacheMinutes, formatBacheMinutes, LONG_BACHE_MINUTES, pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches"
 
 // Re-export de compatibilidad: la clave y el default del slider de exceso viven
 // ahora en el componente COMPARTIDO (`excess-by-period.tsx`, D7); este módulo
@@ -417,7 +417,7 @@ export function BachePersonDialog({
             Baches · {personName} · {initiativeTitle}
           </DialogTitle>
           <DialogDescription
-            title={`Entre un inicio y el siguiente ≥${thresholdMinutes ?? "…"} min o dentro de una misma tarea ≥${INTRA_TASK_BACHE_MIN_SECONDS / 60} min · almuerzo 12:55–14:05 excluido`}
+            title={`Entre un inicio y el siguiente ≥${thresholdMinutes ?? "…"} min o dentro de una misma tarea (remanente ≥${thresholdMinutes ?? "…"} min) · almuerzo 12:55–14:05 excluido`}
           >
             Tarea ≥10′ o espera ≥10′ · sin almuerzo
           </DialogDescription>
@@ -433,35 +433,85 @@ export function BachePersonDialog({
               </p>
             ) : (
           <>
-            {fullyJustified.length > 0 ? (
-              <div className="space-y-2">
-                <p className="text-[11px] font-medium tracking-wide text-blue-600 uppercase dark:text-blue-400">
-                  Justificados ({fullyJustified.length})
-                </p>
-                <ul className="space-y-2">
-                  {fullyJustified.map((window) => {
-                    const justification = window.justification!
-                    const key = `${window.date}-${window.from}-${window.to}`
-                    return (
-                      <li
-                        key={key}
-                        className="rounded-xl border border-blue-500/20 bg-blue-500/10 px-3 py-2.5"
-                      >
-                        <div className="flex items-center gap-3">
-                          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{window.date}</span>
-                          <p className="min-w-0 flex-1 text-sm font-medium tabular-nums text-foreground">
-                            {window.from} → {window.to}
+            {/* Jerarquía del modal (spec baches-modal-hierarchy): el lector
+                tiene que resolver en segundos QUÉ falta justificar, CUÁNTO
+                tiempo son, CUÁNDO y con QUÉ acción. Por eso el orden es
+                (1) baches sin justificar —la prioridad visual—, (2) exceso por
+                período y (3) el resumen del día (que vive dentro del bloque
+                compartido). Todo lo que no exige una decisión —los ya
+                justificados, las justificaciones que ya no aplican y los
+                cambios de iniciativa— queda al final, en una cola apagada y
+                separada por un filete: se conserva, no compite. */}
+            <div className="space-y-5">
+              {openWindows.length > 0 ? (
+                <section aria-label="Baches sin justificar" className="space-y-2">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                    <h3 className="text-[11px] font-medium tracking-wide text-foreground uppercase">
+                      Baches sin justificar ({openWindows.length})
+                    </h3>
+                    <span
+                      title="Bache: pausa neta (dentro de una tarea o espera hasta la siguiente) de 10 min o más."
+                      className="text-[10px] tracking-wide text-muted-foreground/70 uppercase"
+                    >
+                      {"baches ≥10′"}
+                    </span>
+                  </div>
+                  <ul className="space-y-2.5">
+                    {openWindows.map((window, index) => {
+                      const key = `${window.date}-${window.from}-${window.to}`
+                      const formOpen = formKey === key
+                      const net = window.minutes
+                      const justified = windowJustifiedMinutes(window)
+                      const pending = windowPendingMinutes(window)
+                      const sel = Math.min(Math.max(1, selMinutes ?? pending), Math.max(1, pending))
+                      const isPartial = justified > 0 && pending > 0
+                      return (
+                        <li
+                          key={`${window.date}-${window.from}-${index}`}
+                          className="rounded-xl border border-destructive/25 bg-destructive/5 px-3.5 py-3"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0 flex-1">
+                              {/* Cuánto primero: el tiempo es el dato que contesta
+                                  la pregunta del modal, y va solo en su renglón. */}
+                              <p className="flex items-baseline gap-1.5">
+                                <span className="text-2xl leading-none font-semibold tabular-nums text-destructive">
+                                  {formatBacheMinutes((isPartial ? pending : net) * 60)}
+                                </span>
+                                <span className="text-[11px] tracking-wide text-muted-foreground/80 uppercase">
+                                  {isPartial ? "pendientes" : "sin justificar"}
+                                </span>
+                              </p>
+                              {/* Cuándo: el rango, apenas por debajo de la cifra. */}
+                              <p className="mt-1.5 text-sm font-medium tabular-nums text-foreground">
+                                {window.from} → {window.to}
+                              </p>
+                              {/* Cuándo día y en qué estado de la cuenta, a la
+                                  altura de una nota. */}
+                              <p className="mt-0.5 text-[11px] tabular-nums text-muted-foreground/80">
+                                {window.date}
+                                {isPartial ? ` · ${justified}′ de ${net}′ justificados` : null}
+                              </p>
+                            </div>
+                            {window.minutes >= LONG_BACHE_MINUTES ? (
+                              <Badge variant="destructive">Bache largo</Badge>
+                            ) : null}
+                          </div>
+                          {/* Contexto demotado (tipo de bache, rotación, fuente,
+                              corte por pausa): está, pero en una sola línea
+                              apagada que no compite con la cifra ni el botón. */}
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
                             {window.kind === "self" ? (
                               <span
                                 title="En tarea: pausa dentro de una tarea abierta ≥10min (neto, sin almuerzo)"
-                                className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                               >
                                 En tarea
                               </span>
                             ) : window.kind === "gap" ? (
                               <span
                                 title="Entre tareas: espera hasta la próxima ≥10min"
-                                className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                               >
                                 Entre tareas
                               </span>
@@ -469,7 +519,7 @@ export function BachePersonDialog({
                             {window.fromInitiative || window.toInitiative ? (
                               <span
                                 title={`Rotación de iniciativa a ${window.toInitiative ?? "?"}${window.isRotation ? " (vuelve a la anterior del día)" : ""}`}
-                                className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                               >
                                 Rotación: {window.fromInitiative ?? "?"} → {window.toInitiative ?? "?"}
                                 {window.isRotation ? ` · vuelve a ${window.toInitiative ?? "?"}` : ""}
@@ -478,7 +528,7 @@ export function BachePersonDialog({
                             {window.crossSource ? (
                               <span
                                 title="Cambio de fuente: la persona pasó de planilla a Supabase o viceversa"
-                                className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                               >
                                 Planilla ↔ Supabase
                               </span>
@@ -486,87 +536,211 @@ export function BachePersonDialog({
                             {window.pieces && window.pieces.length > 1 ? (
                               <span
                                 title="El bache cruza el almuerzo: se cuenta neto por tramos, nunca continuo"
-                                className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                               >
                                 {pauseCutHeaderLabel(window.cuts ?? window.pieces?.[0]?.cuts ?? [])}
                               </span>
                             ) : null}
-                          </p>
-                          <span className="shrink-0 text-sm font-semibold tabular-nums text-blue-600 dark:text-blue-400">
-                            {window.minutes}′
-                          </span>
-                        </div>
-                        {window.pieces && window.pieces.length > 1 ? (
-                          <ul className="mt-1 space-y-0.5 pl-14">
-                            {window.pieces.map((piece) => (
-                              <li
-                                key={`${piece.from}|${piece.to}`}
-                                className="text-[11px] tabular-nums text-muted-foreground"
+                          </div>
+                          {window.pieces && window.pieces.length > 1 ? (
+                            <ul className="mt-1.5 space-y-0.5 border-l border-foreground/10 pl-3">
+                              {window.pieces.map((piece) => (
+                                <li
+                                  key={`${piece.from}|${piece.to}`}
+                                  className="text-[11px] tabular-nums text-muted-foreground"
+                                >
+                                  {piece.from} → {piece.to} · {piece.minutes}′ · {pauseCutPieceLabel(piece.cuts ?? window.cuts ?? [])}
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                          {isPartial ? (
+                            <ul className="mt-2 space-y-1.5">
+                              {(window.justifications ?? []).map((item) => (
+                                <li key={item.id} className="rounded-lg bg-blue-500/10 px-2.5 py-1.5">
+                                  <p className="flex flex-wrap items-center gap-1.5">
+                                    <span className="min-w-0 flex-1 text-xs text-foreground">
+                                      {item.motive} · {item.minutes}′
+                                    </span>
+                                    {window.canVoid ? (
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        disabled={voidPending === item.id}
+                                        onClick={() => handleVoid(item.id)}
+                                        className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+                                      >
+                                        {voidPending === item.id ? "Anulando…" : "Anular"}
+                                      </Button>
+                                    ) : null}
+                                  </p>
+                                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                                    Justificado por {item.authorName ?? "supervisor"} · {item.createdAt.slice(0, 10)}
+                                  </p>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                          <VoidedJustificationTraces items={window.voidedJustifications} />
+                          {window.canJustify && !formOpen ? (
+                            <div className="mt-2.5 flex justify-end">
+                              {/* Alcance UNA VENTANA: la decisión más fina de las
+                                  tres, así que es la acción de más peso del
+                                  modal (rellena). El de período queda en
+                                  `outline` y el "Ver cortitos" es navegación. */}
+                              <Button
+                                type="button"
+                                size="sm"
+                                className="h-8 text-xs"
+                                onClick={() => {
+                                  setFormKey(key)
+                                  setSelMinutes(pending)
+                                  setMotive("")
+                                  setLink("")
+                                  setFormError(null)
+                                }}
                               >
-                                {piece.from} → {piece.to} · {piece.minutes}′ · {pauseCutPieceLabel(piece.cuts ?? window.cuts ?? [])}
-                              </li>
-                            ))}
-                          </ul>
-                        ) : null}
-                        <p className="mt-1.5 text-sm text-foreground">{justification.motive}</p>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                          {justification.link ? (
-                            <a
-                              href={justification.link}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 rounded-full bg-blue-500/10 px-2.5 py-1 text-xs font-medium text-blue-600 transition-colors hover:bg-blue-500/20 dark:text-blue-400"
-                            >
-                              Ver link justificado
-                            </a>
+                                {isPartial ? (
+                                  `Justificar restante (${pending}′)`
+                                ) : (
+                                  <>
+                                    Justificar<span className="font-normal opacity-80"> bache</span>
+                                  </>
+                                )}
+                              </Button>
+                            </div>
                           ) : null}
-                          <span className="text-[11px] text-muted-foreground">
-                            Justificado por {justification.authorName ?? "supervisor"} ·{" "}
-                            {justification.createdAt.slice(0, 10)}
-                          </span>
-                          {window.canVoid ? (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              disabled={voidPending === justification.id}
-                              onClick={() => handleVoid(justification.id)}
-                              className="ml-auto h-7 text-xs text-muted-foreground hover:text-destructive"
-                            >
-                              {voidPending === justification.id ? "Anulando…" : "Anular"}
-                            </Button>
+                          {window.canJustify && formOpen ? (
+                            <div className="mt-2 space-y-2 rounded-xl border border-foreground/10 bg-muted/30 p-3">
+                              <p className="text-[11px] tabular-nums text-muted-foreground">
+                                {justified > 0
+                                  ? `La ventana neta es ${net}′ (sin almuerzo) — ${justified}/${net} ya justificados.`
+                                  : `La ventana neta es ${net}′ (sin almuerzo) — se registra ${net}′.`}
+                              </p>
+                              <div className="grid gap-1.5">
+                                <Label htmlFor={`minutes-${key}`} className="text-xs">
+                                  Minutos a justificar — {sel}′ de {pending}′ pendientes ({justified}/{net})
+                                </Label>
+                                <div className="flex items-center gap-3">
+                                  <Slider
+                                    {...minutesSliderProps(selMinutes ?? pending, pending, setSelMinutes)}
+                                    className="flex-1"
+                                    aria-label="Minutos a justificar"
+                                  />
+                                  <span
+                                    aria-live="polite"
+                                    title="Minutos a justificar (se actualiza al arrastrar)"
+                                    className="shrink-0 text-xs font-medium tabular-nums text-foreground"
+                                  >
+                                    {sel}′
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="grid gap-1.5">
+                                <Label htmlFor={`motive-${key}`} className="text-xs">
+                                  Motivo
+                                </Label>
+                                <Textarea
+                                  id={`motive-${key}`}
+                                  value={motive}
+                                  onChange={(event) => setMotive(event.target.value)}
+                                  placeholder="Ej: 1:1 con gerencia no agendado"
+                                  rows={2}
+                                  className="text-sm"
+                                />
+                              </div>
+                              <div className="grid gap-1.5">
+                                <Label htmlFor={`link-${key}`} className="text-xs">
+                                  Link (opcional)
+                                </Label>
+                                <Input
+                                  id={`link-${key}`}
+                                  value={link}
+                                  onChange={(event) => setLink(event.target.value)}
+                                  placeholder="https://…"
+                                  inputMode="url"
+                                  className="h-8 text-sm"
+                                />
+                              </div>
+                              {formError ? <p className="text-xs text-destructive">{formError}</p> : null}
+                              <div className="flex justify-end gap-2">
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={formPending}
+                                  onClick={() => {
+                                    setFormKey(null)
+                                    setFormError(null)
+                                    setSelMinutes(null)
+                                  }}
+                                >
+                                  Cancelar
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={formPending}
+                                  onClick={() => handleSubmit(window)}
+                                >
+                                  {formPending ? "Enviando…" : "Enviar"}
+                                </Button>
+                              </div>
+                            </div>
                           ) : null}
-                        </div>
-                        <VoidedJustificationTraces items={window.voidedJustifications} />
-                      </li>
-                    )
-                  })}
-                </ul>
-              </div>
-            ) : null}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </section>
+              ) : null}
 
-            {openWindows.length > 0 ? (
-              <div className="space-y-1">
+              {/* (2) Exceso por período y (3) Resumen del día: un solo bloque
+                  COMPARTIDO con el diálogo de miembro (/seguimiento) — una sola
+                  implementación de render Y del flujo. Reusa anchorKind=excess
+                  (083 + clamp O2); el PM queda en lectura por el gate server-side.
+                  Los cortitos (`auditByBucket`, HORARIO + aporte por gap que suma
+                  el total) los pasa quien abre el diálogo desde su timeline ya
+                  cargada; sin ellos el bucket sigue con justificar/anular. */}
+              <ExcessJustifyList
+                excess={excess}
+                anchor={{ taskId, memberId, personId: personId ?? null }}
+                onChanged={refresh}
+                auditByBucket={auditByBucket}
+                outsidePeriod={outsidePeriod}
+                reconcile={reconcile}
+                showDate={false}
+              />
+
+              {/* Cola demotada: nada de esto pide una decisión ahora, así que va
+                  después del resumen, con filete y sin competir por atención. */}
+              <div className="space-y-5 border-t border-foreground/5 pt-4">
                 {fullyJustified.length > 0 ? (
-                  <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-                    Sin justificar ({openWindows.length})
-                  </p>
-                ) : null}
-                <ul className="divide-y divide-foreground/5">
-                  {openWindows.map((window, index) => {
-                    const key = `${window.date}-${window.from}-${window.to}`
-                    const formOpen = formKey === key
-                    const net = window.minutes
-                    const justified = windowJustifiedMinutes(window)
-                    const pending = windowPendingMinutes(window)
-                    const sel = Math.min(Math.max(1, selMinutes ?? pending), Math.max(1, pending))
-                    const isPartial = justified > 0 && pending > 0
-                    return (
-                      <li key={`${window.date}-${window.from}-${index}`} className="gap-3 py-2.5">
-                        <div className="flex items-center gap-3">
-                          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{window.date}</span>
-                          <div className="min-w-0 flex-1">
-                            <p className="text-sm font-medium tabular-nums text-foreground">
+                <section aria-label="Baches justificados" className="space-y-2">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                    <h3 className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                      Justificados ({fullyJustified.length})
+                    </h3>
+                    <span
+                      title="Bache: pausa neta (dentro de una tarea o espera hasta la siguiente) de 10 min o más."
+                      className="text-[10px] tracking-wide text-muted-foreground/70 uppercase"
+                    >
+                      {"baches ≥10′"}
+                    </span>
+                  </div>
+                  <ul className="space-y-2">
+                    {fullyJustified.map((window) => {
+                      const justification = window.justification!
+                      const key = `${window.date}-${window.from}-${window.to}`
+                      return (
+                        <li
+                          key={key}
+                          className="rounded-lg border border-blue-500/20 bg-blue-500/5 px-3 py-2"
+                        >
+                          <div className="flex items-center gap-3">
+                            <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground/70">{window.date}</span>
+                            <p className="min-w-0 flex-1 text-xs font-medium tabular-nums text-foreground">
                               {window.from} → {window.to}
                               {window.kind === "self" ? (
                                 <span
@@ -609,267 +783,151 @@ export function BachePersonDialog({
                                 </span>
                               ) : null}
                             </p>
-                            {window.pieces && window.pieces.length > 1 ? (
-                              <ul className="mt-0.5 space-y-0.5">
-                                {window.pieces.map((piece) => (
-                                  <li
-                                    key={`${piece.from}|${piece.to}`}
-                                    className="text-[11px] tabular-nums text-muted-foreground"
-                                  >
-                                    {piece.from} → {piece.to} · {piece.minutes}′ · {pauseCutPieceLabel(piece.cuts ?? window.cuts ?? [])}
-                                  </li>
-                                ))}
-                              </ul>
-                            ) : null}
-                            {window.minutes >= LONG_BACHE_MINUTES ? (
-                              <Badge variant="destructive" className="mt-0.5">
-                                Bache largo
-                              </Badge>
-                            ) : null}
+                            <span className="shrink-0 text-xs font-medium tabular-nums text-blue-600 dark:text-blue-400">
+                              {window.minutes}′
+                            </span>
                           </div>
-                          <span className="shrink-0 text-sm font-semibold tabular-nums text-destructive">
-                            {isPartial ? `${justified}/${net}` : `${net}′`}
-                          </span>
-                        </div>
-                        {isPartial ? (
-                          <ul className="mt-1.5 space-y-1.5">
-                            {(window.justifications ?? []).map((item) => (
-                              <li key={item.id} className="rounded-lg bg-blue-500/10 px-2.5 py-1.5">
-                                <p className="flex flex-wrap items-center gap-1.5">
-                                  <span className="min-w-0 flex-1 text-xs text-foreground">
-                                    {item.motive} · {item.minutes}′
-                                  </span>
-                                  {window.canVoid ? (
-                                    <Button
-                                      type="button"
-                                      variant="ghost"
-                                      size="sm"
-                                      disabled={voidPending === item.id}
-                                      onClick={() => handleVoid(item.id)}
-                                      className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
-                                    >
-                                      {voidPending === item.id ? "Anulando…" : "Anular"}
-                                    </Button>
-                                  ) : null}
-                                </p>
-                                <p className="mt-0.5 text-[11px] text-muted-foreground">
-                                  Justificado por {item.authorName ?? "supervisor"} · {item.createdAt.slice(0, 10)}
-                                </p>
-                              </li>
-                            ))}
-                          </ul>
-                        ) : null}
-                        <VoidedJustificationTraces items={window.voidedJustifications} />
-                        {window.canJustify && !formOpen ? (
-                          <div className="mt-1.5 flex justify-end">
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="h-7 text-xs"
-                              onClick={() => {
-                                setFormKey(key)
-                                setSelMinutes(pending)
-                                setMotive("")
-                                setLink("")
-                                setFormError(null)
-                              }}
-                            >
-                              {isPartial ? `Justificar restante (${pending}′)` : "Justificar"}
-                            </Button>
-                          </div>
-                        ) : null}
-                        {window.canJustify && formOpen ? (
-                          <div className="mt-2 space-y-2 rounded-xl border border-foreground/10 bg-muted/30 p-3">
-                            <p className="text-[11px] tabular-nums text-muted-foreground">
-                              {justified > 0
-                                ? `La ventana neta es ${net}′ (sin almuerzo) — ${justified}/${net} ya justificados.`
-                                : `La ventana neta es ${net}′ (sin almuerzo) — se registra ${net}′.`}
-                            </p>
-                            <div className="grid gap-1.5">
-                              <Label htmlFor={`minutes-${key}`} className="text-xs">
-                                Minutos a justificar — {sel}′ de {pending}′ pendientes ({justified}/{net})
-                              </Label>
-                              <div className="flex items-center gap-3">
-                                <Slider
-                                  {...minutesSliderProps(selMinutes ?? pending, pending, setSelMinutes)}
-                                  className="flex-1"
-                                  aria-label="Minutos a justificar"
-                                />
-                                <span
-                                  aria-live="polite"
-                                  title="Minutos a justificar (se actualiza al arrastrar)"
-                                  className="shrink-0 text-xs font-medium tabular-nums text-foreground"
+                          {window.pieces && window.pieces.length > 1 ? (
+                            <ul className="mt-1 space-y-0.5 pl-14">
+                              {window.pieces.map((piece) => (
+                                <li
+                                  key={`${piece.from}|${piece.to}`}
+                                  className="text-[11px] tabular-nums text-muted-foreground"
                                 >
-                                  {sel}′
-                                </span>
-                              </div>
-                            </div>
-                            <div className="grid gap-1.5">
-                              <Label htmlFor={`motive-${key}`} className="text-xs">
-                                Motivo
-                              </Label>
-                              <Textarea
-                                id={`motive-${key}`}
-                                value={motive}
-                                onChange={(event) => setMotive(event.target.value)}
-                                placeholder="Ej: 1:1 con gerencia no agendado"
-                                rows={2}
-                                className="text-sm"
-                              />
-                            </div>
-                            <div className="grid gap-1.5">
-                              <Label htmlFor={`link-${key}`} className="text-xs">
-                                Link (opcional)
-                              </Label>
-                              <Input
-                                id={`link-${key}`}
-                                value={link}
-                                onChange={(event) => setLink(event.target.value)}
-                                placeholder="https://…"
-                                inputMode="url"
-                                className="h-8 text-sm"
-                              />
-                            </div>
-                            {formError ? <p className="text-xs text-destructive">{formError}</p> : null}
-                            <div className="flex justify-end gap-2">
+                                  {piece.from} → {piece.to} · {piece.minutes}′ · {pauseCutPieceLabel(piece.cuts ?? window.cuts ?? [])}
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                          <p className="mt-1.5 text-xs text-foreground">{justification.motive}</p>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                            {justification.link ? (
+                              <a
+                                href={justification.link}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 rounded-full bg-blue-500/10 px-2.5 py-1 text-xs font-medium text-blue-600 transition-colors hover:bg-blue-500/20 dark:text-blue-400"
+                              >
+                                Ver link justificado
+                              </a>
+                            ) : null}
+                            <span className="text-[11px] text-muted-foreground">
+                              Justificado por {justification.authorName ?? "supervisor"} ·{" "}
+                              {justification.createdAt.slice(0, 10)}
+                            </span>
+                            {window.canVoid ? (
                               <Button
                                 type="button"
                                 variant="ghost"
                                 size="sm"
-                                disabled={formPending}
-                                onClick={() => {
-                                  setFormKey(null)
-                                  setFormError(null)
-                                  setSelMinutes(null)
-                                }}
+                                disabled={voidPending === justification.id}
+                                onClick={() => handleVoid(justification.id)}
+                                className="ml-auto h-7 text-xs text-muted-foreground hover:text-destructive"
                               >
-                                Cancelar
+                                {voidPending === justification.id ? "Anulando…" : "Anular"}
                               </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                disabled={formPending}
-                                onClick={() => handleSubmit(window)}
-                              >
-                                {formPending ? "Enviando…" : "Enviar"}
-                              </Button>
-                            </div>
+                            ) : null}
                           </div>
-                        ) : null}
+                          <VoidedJustificationTraces items={window.voidedJustifications} />
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </section>
+              ) : null}
+
+              {/* Justificaciones huérfanas (decisión 2026-09-25): su ventana ya
+                  no es bache porque el span de una fila de planilla es TRABAJO.
+                  Se listan aparte, NO suman a windows/justificados/pendientes, y
+                  el autor puede anularlas con el mismo flujo de las ventanas. */}
+              {orphanJustifications.length > 0 ? (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-medium tracking-wide text-amber-600 uppercase dark:text-amber-400">
+                    Ya no aplican ({orphanJustifications.length})
+                  </p>
+                  <ul className="space-y-2">
+                    {orphanJustifications.map((item) => (
+                      <li
+                        key={item.id}
+                        className="rounded-xl border border-amber-500/20 bg-amber-500/5 px-3 py-2.5"
+                      >
+                        <div className="flex items-center gap-3">
+                          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{item.date}</span>
+                          <p className="min-w-0 flex-1 text-sm font-medium tabular-nums text-muted-foreground">
+                            {item.from} → {item.to}
+                          </p>
+                          <span className="shrink-0 text-sm font-semibold tabular-nums text-muted-foreground">
+                            {item.minutes}′
+                          </span>
+                        </div>
+                        <p className="mt-1.5 text-sm text-muted-foreground">{item.motive}</p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                          {item.link ? (
+                            <a
+                              href={item.link}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/70"
+                            >
+                              Ver link
+                            </a>
+                          ) : null}
+                          <span className="text-[11px] text-muted-foreground">
+                            Justificado por {item.authorName ?? "supervisor"} · {item.createdAt.slice(0, 10)}
+                          </span>
+                          {item.canVoid ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              disabled={voidPending === item.id}
+                              onClick={() => handleVoid(item.id)}
+                              className="ml-auto h-7 text-xs text-muted-foreground hover:text-destructive"
+                            >
+                              {voidPending === item.id ? "Anulando…" : "Anular"}
+                            </Button>
+                          ) : null}
+                        </div>
                       </li>
-                    )
-                  })}
-                </ul>
-              </div>
-            ) : null}
+                    ))}
+                  </ul>
+                  <p className="text-[11px] text-muted-foreground/80">
+                    No hay bache en esa ventana (la fila es trabajo). Podés anularla.
+                  </p>
+                </div>
+              ) : null}
 
-            {/* Justificaciones huérfanas (decisión 2026-09-25): su ventana ya
-                no es bache porque el span de una fila de planilla es TRABAJO.
-                Se listan aparte, NO suman a windows/justificados/pendientes, y
-                el autor puede anularlas con el mismo flujo de las ventanas. */}
-            {orphanJustifications.length > 0 ? (
-              <div className="space-y-2">
-                <p className="text-[11px] font-medium tracking-wide text-amber-600 uppercase dark:text-amber-400">
-                  Ya no aplican ({orphanJustifications.length})
-                </p>
-                <ul className="space-y-2">
-                  {orphanJustifications.map((item) => (
-                    <li
-                      key={item.id}
-                      className="rounded-xl border border-amber-500/20 bg-amber-500/5 px-3 py-2.5"
-                    >
-                      <div className="flex items-center gap-3">
-                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{item.date}</span>
-                        <p className="min-w-0 flex-1 text-sm font-medium tabular-nums text-muted-foreground">
-                          {item.from} → {item.to}
-                        </p>
-                        <span className="shrink-0 text-sm font-semibold tabular-nums text-muted-foreground">
-                          {item.minutes}′
+              {/* Sección MUDA de cambios de iniciativa: huecos cubiertos por
+                  trabajo en OTRA iniciativa. No son baches y no totalizan — se
+                  listan para explicar el porqué. Estilo apagado a propósito. */}
+              {switches.length > 0 ? (
+                <div
+                  title="No cuenta como bache: la persona trabajó en otra iniciativa en ese rango"
+                  className="rounded-lg border border-foreground/10 bg-muted/30 px-3 py-2"
+                >
+                  <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                    Cambios de iniciativa · {switches.length}
+                  </p>
+                  <ul className="mt-1 space-y-0.5">
+                    {switches.map((item) => (
+                      <li
+                        key={`${item.date}|${item.from}|${item.to}`}
+                        className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
+                      >
+                        <span className="min-w-0 truncate">
+                          {item.date} · {item.from} → {item.to} · {bacheMinutes(item.seconds)}′ ·{" "}
+                          {item.coveredBy.join(", ")}
                         </span>
-                      </div>
-                      <p className="mt-1.5 text-sm text-muted-foreground">{item.motive}</p>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                        {item.link ? (
-                          <a
-                            href={item.link}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/70"
-                          >
-                            Ver link
-                          </a>
-                        ) : null}
-                        <span className="text-[11px] text-muted-foreground">
-                          Justificado por {item.authorName ?? "supervisor"} · {item.createdAt.slice(0, 10)}
-                        </span>
-                        {item.canVoid ? (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            disabled={voidPending === item.id}
-                            onClick={() => handleVoid(item.id)}
-                            className="ml-auto h-7 text-xs text-muted-foreground hover:text-destructive"
-                          >
-                            {voidPending === item.id ? "Anulando…" : "Anular"}
-                          </Button>
-                        ) : null}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-                <p className="text-[11px] text-muted-foreground/80">
-                  No hay bache en esa ventana (la fila es trabajo). Podés anularla.
-                </p>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mt-1 text-[11px] text-muted-foreground/80">
+                    No cuenta como bache: la persona trabajó en otra iniciativa en ese rango.
+                  </p>
+                </div>
+              ) : null}
               </div>
-            ) : null}
-
-            {/* Exceso por período (rework-baches Fase 7, D7): bloque interactivo
-                COMPARTIDO con el diálogo de miembro (/seguimiento) — una sola
-                implementación de render Y del flujo. Reusa anchorKind=excess
-                (083 + clamp O2); el PM queda en lectura por el gate server-side.
-                Los cortitos (`auditByBucket`, HORARIO + aporte por gap que suma
-                el total) los pasa quien abre el diálogo desde su timeline ya
-                cargada; sin ellos el bucket sigue con justificar/anular. */}
-            <ExcessJustifyList
-              excess={excess}
-              anchor={{ taskId, memberId, personId: personId ?? null }}
-              onChanged={refresh}
-              auditByBucket={auditByBucket}
-              outsidePeriod={outsidePeriod}
-              reconcile={reconcile}
-            />
-
-            {/* Sección MUDA de cambios de iniciativa: huecos cubiertos por
-                trabajo en OTRA iniciativa. No son baches y no totalizan — se
-                listan para explicar el porqué. Estilo apagado a propósito. */}
-            {switches.length > 0 ? (
-              <div
-                title="No cuenta como bache: la persona trabajó en otra iniciativa en ese rango"
-                className="rounded-xl border border-foreground/10 bg-muted/30 px-3 py-2.5"
-              >
-                <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-                  Cambios de iniciativa · {switches.length}
-                </p>
-                <ul className="mt-1 space-y-0.5">
-                  {switches.map((item) => (
-                    <li
-                      key={`${item.date}|${item.from}|${item.to}`}
-                      className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
-                    >
-                      <span className="min-w-0 truncate">
-                        {item.date} · {item.from} → {item.to} · {bacheMinutes(item.seconds)}′ ·{" "}
-                        {item.coveredBy.join(", ")}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-                <p className="mt-1 text-[11px] text-muted-foreground/80">
-                  No cuenta como bache: la persona trabajó en otra iniciativa en ese rango.
-                </p>
-              </div>
-            ) : null}
+            </div>
           </>
         )}
       </DialogContent>

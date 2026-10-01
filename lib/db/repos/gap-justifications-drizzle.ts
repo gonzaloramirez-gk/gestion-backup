@@ -29,7 +29,6 @@ import {
 } from "../drizzle-schema";
 import {
   EXCESS_PERIODS_SEC,
-  clampJustificationMinutesToNet,
   netMinutesOfWindowHM,
   type ExcessPeriod,
 } from "@/lib/domain/baches";
@@ -169,12 +168,18 @@ export async function createJustificationDrizzle(input: CreateJustificationInput
     }
     // FIX wall-vs-net: the NET of the window is stored (round(net/60), without
     // lunch), never the wall. Old rows with wall are clamped on read.
-    const netMinutes = netMinutesOfWindowHM(input.windowFrom, input.windowTo);
+    const spanNetMinutes = netMinutesOfWindowHM(input.windowFrom, input.windowTo);
+    const resolvedNetMinutes = input.windowNetMinutes;
+    const netMinutes =
+      typeof resolvedNetMinutes === "number" && Number.isFinite(resolvedNetMinutes)
+        ? Math.max(0, Math.floor(resolvedNetMinutes))
+        : spanNetMinutes;
     if (netMinutes <= 0) {
       throw new Error("La ventana neta es 0' (almuerzo excluido) — no se puede justificar.");
     }
     // Silent clamp with a hint in the UI.
-    minutes = clampJustificationMinutesToNet(input.minutes, input.windowFrom, input.windowTo);
+    minutes = Math.max(0, Math.min(Math.round(input.minutes), netMinutes));
+    if (minutes <= 0) throw new Error("Minutos inválidos.");
     windowFrom = input.windowFrom;
     windowTo = input.windowTo;
   }

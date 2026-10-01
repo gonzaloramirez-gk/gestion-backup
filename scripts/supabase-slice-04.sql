@@ -1,5 +1,48 @@
 -- supabase-slice-04.sql — Postgres parity DDL applied to the TEST instance.
 --
+-- ===========================================================================
+-- WHAT IS AUTHORITATIVE FOR WHAT (read before applying anything)
+-- ===========================================================================
+-- TABLE SHAPE (columns, types, indexes, constraints) is authored in
+-- lib/db/drizzle-schema.ts and NOTHING ELSE. The generated migration history in
+-- ./drizzle (produced by `npx drizzle-kit generate`) is the SQL rendering of
+-- that file and matches the schema BY CONSTRUCTION — it also creates the
+-- `tracker` schema. This file predates the generated history.
+--
+-- THIS FILE IS AUTHORITATIVE FOR EXACTLY TWO THINGS, because Drizzle's schema
+-- language does not model either of them:
+--
+--   1. ROW LEVEL SECURITY (section 2 and section 4). RLS is a table property,
+--      not a column, so `drizzle-kit generate` never emits it and
+--      drizzle-schema.ts cannot express it. It is preserved here deliberately.
+--      Deleting section 2 would silently leave all 70 tracker tables readable
+--      AND writable by the anon and authenticated roles. The generated
+--      migrations are not a substitute for it, and neither are they a
+--      replacement for it.
+--
+--   2. PostgREST schema exposure (the commented step in section 5), which is a
+--      role setting, not a schema property.
+--
+-- Sections 1 and 3 (functional NOCASE indexes, and the ten tables/seven columns
+-- that were never ported) are already carried by drizzle-schema.ts and are in
+-- the generated history. They are kept here because they are idempotent and
+-- document WHY each index exists; treat the generated SQL as the shape of
+-- record if the two ever disagree.
+--
+-- ===========================================================================
+-- NAMESPACE: `tracker`, NOT `public`
+-- ===========================================================================
+-- Every table touched below is `tracker.<name>`. Two independent reasons:
+--   1. The host platform already owns `public.initiatives`; tracker tables in
+--      `public` would collide with objects this project does not own.
+--   2. ~63 raw SQL sites in lib/services, lib/actions, lib/domain and
+--      lib/db/repos reference tables UNQUALIFIED and resolve them through
+--      `search_path`, which lib/db/drizzle.ts pins to `tracker` in the
+--      CONNECTION STARTUP PACKET (not a session `SET`, which the transaction
+--      pooler loses between transactions). Drizzle emits "tracker"."tasks";
+--      the raw SQL emits `tasks`; they agree only because of that startup
+--      parameter. tests/sql-namespace-boundaries.test.ts is the tripwire.
+-- Full reasoning in the NAMESPACE block of scripts/supabase-slice-01.sql.
 -- HOW TO APPLY: run through a direct postgres-js connection with
 -- `prepare: false` (the pooler in transaction mode hangs drizzle-kit push;
 -- plain idempotent DDL is safe). Or paste into the Supabase SQL Editor.
@@ -48,39 +91,44 @@
 -- drizzle-schema.ts). A superset with the same leading columns serves every
 -- `task_id = ? AND date = ?` seek, so no query regresses; no action needed.
 
+-- The tracker namespace. Already created by the generated migrations in
+-- ./drizzle; repeated here (IF NOT EXISTS) so this file also runs standalone.
+-- `public` is never used — see the NAMESPACE block at the top of this file.
+CREATE SCHEMA IF NOT EXISTS tracker;
+
 -- ---------------------------------------------------------------------------
 -- 1. NOCASE functional indexes
 -- ---------------------------------------------------------------------------
 
 -- members.name / members.role: replace the plain indexes of 004_member_crud.sql
 -- (SQLite `COLLATE NOCASE`) with functional LOWER() indexes of the same name.
-DROP INDEX IF EXISTS idx_members_name;
-DROP INDEX IF EXISTS idx_members_role;
-CREATE INDEX IF NOT EXISTS idx_members_name ON members (lower(name));
-CREATE INDEX IF NOT EXISTS idx_members_role ON members (lower(role));
+DROP INDEX IF EXISTS tracker.idx_members_name;
+DROP INDEX IF EXISTS tracker.idx_members_role;
+CREATE INDEX IF NOT EXISTS idx_members_name ON tracker.members (lower(name));
+CREATE INDEX IF NOT EXISTS idx_members_role ON tracker.members (lower(role));
 
 -- libsql/seguimiento.ts:105 `WHERE username = ? COLLATE NOCASE`
 -- + users.ts:97/109 `ORDER BY username COLLATE NOCASE`.
-CREATE INDEX IF NOT EXISTS idx_users_username_lower ON users (lower(username));
+CREATE INDEX IF NOT EXISTS idx_users_username_lower ON tracker.users (lower(username));
 
 -- people.ts:178 `ORDER BY u.celula COLLATE NOCASE`.
-CREATE INDEX IF NOT EXISTS idx_users_celula_lower ON users (lower(celula));
+CREATE INDEX IF NOT EXISTS idx_users_celula_lower ON tracker.users (lower(celula));
 
 -- people.ts:72/165 `ORDER BY display_name COLLATE NOCASE`.
-CREATE INDEX IF NOT EXISTS idx_people_display_name_lower ON people (lower(display_name));
+CREATE INDEX IF NOT EXISTS idx_people_display_name_lower ON tracker.people (lower(display_name));
 
 -- people.ts:44 `WHERE google_email = ? COLLATE NOCASE` (the existing
 -- idx_people_google_email is a case-sensitive UNIQUE, so it cannot serve this).
-CREATE INDEX IF NOT EXISTS idx_people_google_email_lower ON people (lower(google_email));
+CREATE INDEX IF NOT EXISTS idx_people_google_email_lower ON tracker.people (lower(google_email));
 
 -- initiatives.ts:213/226 `ORDER BY name COLLATE NOCASE`.
-CREATE INDEX IF NOT EXISTS idx_initiatives_name_lower ON initiatives (lower(name));
+CREATE INDEX IF NOT EXISTS idx_initiatives_name_lower ON tracker.initiatives (lower(name));
 
 -- task-groups.ts:87 `ORDER BY g.name COLLATE NOCASE`.
-CREATE INDEX IF NOT EXISTS idx_task_groups_name_lower ON task_groups (lower(name));
+CREATE INDEX IF NOT EXISTS idx_task_groups_name_lower ON tracker.task_groups (lower(name));
 
 -- task-assignments.ts:116/144/184 `ORDER BY b.title COLLATE NOCASE`.
-CREATE INDEX IF NOT EXISTS idx_task_bank_title_lower ON task_bank (lower(title));
+CREATE INDEX IF NOT EXISTS idx_task_bank_title_lower ON tracker.task_bank (lower(title));
 
 -- ---------------------------------------------------------------------------
 -- 2. RLS deny-by-default on all 60 tables
@@ -88,66 +136,66 @@ CREATE INDEX IF NOT EXISTS idx_task_bank_title_lower ON task_bank (lower(title))
 -- No policies are created: with RLS enabled and zero policies, every role
 -- except the owner / BYPASSRLS roles is denied by default.
 
-ALTER TABLE attendance ENABLE ROW LEVEL SECURITY;
-ALTER TABLE boards ENABLE ROW LEVEL SECURITY;
-ALTER TABLE check_ins ENABLE ROW LEVEL SECURITY;
-ALTER TABLE daily_guardia_fun_facts ENABLE ROW LEVEL SECURITY;
-ALTER TABLE daily_guardia_posts ENABLE ROW LEVEL SECURITY;
-ALTER TABLE feedback ENABLE ROW LEVEL SECURITY;
-ALTER TABLE gap_justifications ENABLE ROW LEVEL SECURITY;
-ALTER TABLE holiday_removals ENABLE ROW LEVEL SECURITY;
-ALTER TABLE holidays ENABLE ROW LEVEL SECURITY;
-ALTER TABLE holidays_cache_meta ENABLE ROW LEVEL SECURITY;
-ALTER TABLE initiative_deliveries ENABLE ROW LEVEL SECURITY;
-ALTER TABLE initiatives ENABLE ROW LEVEL SECURITY;
-ALTER TABLE login_logs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE members ENABLE ROW LEVEL SECURITY;
-ALTER TABLE notification_prefs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
-ALTER TABLE people ENABLE ROW LEVEL SECURITY;
-ALTER TABLE peopleforce_leaves ENABLE ROW LEVEL SECURITY;
-ALTER TABLE peopleforce_sync_meta ENABLE ROW LEVEL SECURITY;
-ALTER TABLE peopleforce_unmatched ENABLE ROW LEVEL SECURITY;
-ALTER TABLE person_meetings ENABLE ROW LEVEL SECURITY;
-ALTER TABLE rpc_person_links ENABLE ROW LEVEL SECURITY;
-ALTER TABLE schema_migrations ENABLE ROW LEVEL SECURITY;
-ALTER TABLE seed_runs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE slack_assign_greeted ENABLE ROW LEVEL SECURITY;
-ALTER TABLE slack_person_links ENABLE ROW LEVEL SECURITY;
-ALTER TABLE snippets ENABLE ROW LEVEL SECURITY;
-ALTER TABLE task_assignments ENABLE ROW LEVEL SECURITY;
-ALTER TABLE task_bank ENABLE ROW LEVEL SECURITY;
-ALTER TABLE task_daily_stats ENABLE ROW LEVEL SECURITY;
-ALTER TABLE task_day_first_rows ENABLE ROW LEVEL SECURITY;
-ALTER TABLE task_goals ENABLE ROW LEVEL SECURITY;
-ALTER TABLE task_group_members ENABLE ROW LEVEL SECURITY;
-ALTER TABLE task_groups ENABLE ROW LEVEL SECURITY;
-ALTER TABLE task_open_events ENABLE ROW LEVEL SECURITY;
-ALTER TABLE task_progress ENABLE ROW LEVEL SECURITY;
-ALTER TABLE task_sheet_derived ENABLE ROW LEVEL SECURITY;
-ALTER TABLE task_sheet_members ENABLE ROW LEVEL SECURITY;
-ALTER TABLE task_sheet_rows ENABLE ROW LEVEL SECURITY;
-ALTER TABLE tasks ENABLE ROW LEVEL SECURITY;
-ALTER TABLE time_off ENABLE ROW LEVEL SECURITY;
-ALTER TABLE tracking_evaluations ENABLE ROW LEVEL SECURITY;
-ALTER TABLE tracking_records ENABLE ROW LEVEL SECURITY;
-ALTER TABLE tracking_tasks ENABLE ROW LEVEL SECURITY;
-ALTER TABLE users ENABLE ROW LEVEL SECURITY;
-ALTER TABLE vacation_blocks ENABLE ROW LEVEL SECURITY;
-ALTER TABLE vacation_requests ENABLE ROW LEVEL SECURITY;
-ALTER TABLE vacation_supervisor_blocks ENABLE ROW LEVEL SECURITY;
-ALTER TABLE vacation_supervisor_config ENABLE ROW LEVEL SECURITY;
-ALTER TABLE vacation_supervisor_requests ENABLE ROW LEVEL SECURITY;
-ALTER TABLE vacation_user_config ENABLE ROW LEVEL SECURITY;
-ALTER TABLE weekend_assignments ENABLE ROW LEVEL SECURITY;
-ALTER TABLE weekend_board_state ENABLE ROW LEVEL SECURITY;
-ALTER TABLE weekend_channels ENABLE ROW LEVEL SECURITY;
-ALTER TABLE weekend_drafts ENABLE ROW LEVEL SECURITY;
-ALTER TABLE weekend_manual_candidates ENABLE ROW LEVEL SECURITY;
-ALTER TABLE weekend_poll_reactions ENABLE ROW LEVEL SECURITY;
-ALTER TABLE weekend_polls ENABLE ROW LEVEL SECURITY;
-ALTER TABLE weekend_quotas ENABLE ROW LEVEL SECURITY;
-ALTER TABLE weekend_sync_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.attendance ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.boards ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.check_ins ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.daily_guardia_fun_facts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.daily_guardia_posts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.feedback ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.gap_justifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.holiday_removals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.holidays ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.holidays_cache_meta ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.initiative_deliveries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.initiatives ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.login_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.notification_prefs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.notifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.people ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.peopleforce_leaves ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.peopleforce_sync_meta ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.peopleforce_unmatched ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.person_meetings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.rpc_person_links ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.schema_migrations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.seed_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.slack_assign_greeted ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.slack_person_links ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.snippets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.task_assignments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.task_bank ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.task_daily_stats ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.task_day_first_rows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.task_goals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.task_group_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.task_groups ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.task_open_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.task_progress ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.task_sheet_derived ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.task_sheet_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.task_sheet_rows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.tasks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.time_off ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.tracking_evaluations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.tracking_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.tracking_tasks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.vacation_blocks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.vacation_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.vacation_supervisor_blocks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.vacation_supervisor_config ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.vacation_supervisor_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.vacation_user_config ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.weekend_assignments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.weekend_board_state ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.weekend_channels ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.weekend_drafts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.weekend_manual_candidates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.weekend_poll_reactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.weekend_polls ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.weekend_quotas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.weekend_sync_requests ENABLE ROW LEVEL SECURITY;
 
 -- ---------------------------------------------------------------------------
 -- 3. Schema completeness (slice 01)
@@ -194,7 +242,7 @@ ALTER TABLE weekend_sync_requests ENABLE ROW LEVEL SECURITY;
 -- 075 + 086: precomputed per-hour "starts" histogram. Read by
 -- /services/analytics.ts, rebuilt per (task, date) by the sync writer and
 -- cleared by task deletion.
-CREATE TABLE IF NOT EXISTS task_hourly_starts (
+CREATE TABLE IF NOT EXISTS tracker.task_hourly_starts (
   task_id   text   NOT NULL,
   member_id text   NOT NULL,
   date      date   NOT NULL,
@@ -203,10 +251,10 @@ CREATE TABLE IF NOT EXISTS task_hourly_starts (
   PRIMARY KEY (task_id, member_id, date, hour)
 );
 CREATE INDEX IF NOT EXISTS idx_task_hourly_starts_task_date
-  ON task_hourly_starts (task_id, date);
+ON tracker.task_hourly_starts (task_id, date);
 
 -- 077: daily deliveries aggregate for the /analytics platform panel.
-CREATE TABLE IF NOT EXISTS initiative_delivery_daily (
+CREATE TABLE IF NOT EXISTS tracker.initiative_delivery_daily (
   art_date          date   NOT NULL,
   schema_id         text   NOT NULL,
   rpc_username      text   NOT NULL,
@@ -219,7 +267,7 @@ CREATE TABLE IF NOT EXISTS initiative_delivery_daily (
 );
 -- COVERING index for the `?schema=` range scan (payload columns included).
 CREATE INDEX IF NOT EXISTS idx_initiative_delivery_daily_schema_date
-  ON initiative_delivery_daily (
+ON tracker.initiative_delivery_daily (
     schema_id, art_date, rpc_username, done_count, retry_count,
     sum_duration, rpc_full_name, last_submitted_at
   );
@@ -227,7 +275,7 @@ CREATE INDEX IF NOT EXISTS idx_initiative_delivery_daily_schema_date
 -- 078: COMPLETION marker for the 077 boot backfill. A "has rows" guard is not
 -- a completion signal (a partial first boot would be skipped forever), so the
 -- backfill records completion here instead.
-CREATE TABLE IF NOT EXISTS initiative_delivery_daily_meta (
+CREATE TABLE IF NOT EXISTS tracker.initiative_delivery_daily_meta (
   key   text PRIMARY KEY,
   value text NOT NULL
 );
@@ -235,7 +283,7 @@ CREATE TABLE IF NOT EXISTS initiative_delivery_daily_meta (
 -- 079: async ingest queue for Sheets pushes (worker VPS intake). Mirror of
 -- weekend_sync_requests: global FIFO by created_at, per-planilla lock,
 -- attempts budget for transient failures.
-CREATE TABLE IF NOT EXISTS ingest_jobs (
+CREATE TABLE IF NOT EXISTS tracker.ingest_jobs (
   id          text PRIMARY KEY,
   planilla    text    NOT NULL,
   payload     text    NOT NULL DEFAULT '{}',
@@ -247,11 +295,11 @@ CREATE TABLE IF NOT EXISTS ingest_jobs (
   finished_at timestamptz,
   result      text
 );
-CREATE INDEX IF NOT EXISTS idx_ingest_jobs_status ON ingest_jobs(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_ingest_jobs_status ON tracker.ingest_jobs(status, created_at);
 
 -- 080: fast initiative view per user. Single-row JSON (like notification_prefs)
 -- so a save is one write with no relational queries.
-CREATE TABLE IF NOT EXISTS seguimiento_prefs (
+CREATE TABLE IF NOT EXISTS tracker.seguimiento_prefs (
   user_id      text PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
   schemas_json text NOT NULL DEFAULT '[]',
   updated_at   timestamptz NOT NULL
@@ -261,7 +309,7 @@ CREATE TABLE IF NOT EXISTS seguimiento_prefs (
 -- per task is deliberate: a bucket per person would make its tasks SHARE the
 -- 1 h cap. `scope_key` unifies the dual anchoring: member:<id> (sheet) and
 -- person:<id> (Supabase).
-CREATE TABLE IF NOT EXISTS gap_excess_buckets (
+CREATE TABLE IF NOT EXISTS tracker.gap_excess_buckets (
   id             text PRIMARY KEY,
   scope_key      text    NOT NULL,
   task_id        text    NOT NULL,
@@ -272,33 +320,33 @@ CREATE TABLE IF NOT EXISTS gap_excess_buckets (
   computed_at    timestamptz NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_gap_excess_buckets_key
-  ON gap_excess_buckets (task_id, scope_key, bucket_date, period);
+ON tracker.gap_excess_buckets (task_id, scope_key, bucket_date, period);
 CREATE INDEX IF NOT EXISTS idx_gap_excess_buckets_range
-  ON gap_excess_buckets (bucket_date, task_id);
+ON tracker.gap_excess_buckets (bucket_date, task_id);
 
 -- 083: justified EXCESS carries its own (date, period) anchor instead of a
 -- synthetic window, which would collide with the real gap keys. anchor_kind
 -- separates the flows: 'window' (default; every pre-083 row and every gap row)
 -- vs 'excess'. excess_date/excess_period stay NULL on 'window' rows.
-ALTER TABLE gap_justifications ADD COLUMN IF NOT EXISTS anchor_kind text NOT NULL DEFAULT 'window';
-ALTER TABLE gap_justifications ADD COLUMN IF NOT EXISTS excess_date date;
-ALTER TABLE gap_justifications ADD COLUMN IF NOT EXISTS excess_period text;
+ALTER TABLE tracker.gap_justifications ADD COLUMN IF NOT EXISTS anchor_kind text NOT NULL DEFAULT 'window';
+ALTER TABLE tracker.gap_justifications ADD COLUMN IF NOT EXISTS excess_date date;
+ALTER TABLE tracker.gap_justifications ADD COLUMN IF NOT EXISTS excess_period text;
 CREATE INDEX IF NOT EXISTS idx_gap_justifications_excess_lookup
-  ON gap_justifications (task_id, excess_date, excess_period);
+ON tracker.gap_justifications (task_id, excess_date, excess_period);
 
 -- 081: per-task max tolerable inactivity. gap_threshold_seconds (029) is
 -- DEPRECATED as the base of the gap model but NOT dropped: the 072 derived
 -- payload stores it as part of its seal. DEFAULT 120 is a DDL backstop only.
-ALTER TABLE tasks ADD COLUMN IF NOT EXISTS max_gap_tolerance_seconds integer NOT NULL DEFAULT 120;
+ALTER TABLE tracker.tasks ADD COLUMN IF NOT EXISTS max_gap_tolerance_seconds integer NOT NULL DEFAULT 120;
 
 -- 091: semantic data version — moves only when sheet inputs/results change,
 -- NOT on every operational sync like last_synced_at.
-ALTER TABLE tasks ADD COLUMN IF NOT EXISTS sheet_content_version integer NOT NULL DEFAULT 0;
+ALTER TABLE tracker.tasks ADD COLUMN IF NOT EXISTS sheet_content_version integer NOT NULL DEFAULT 0;
 
 -- 084: per-(initiative, user) supervision metrics, precomputed so the views
 -- never aggregate history at render time. `source` records which side
 -- produced the row ('sheet' | 'supabase').
-CREATE TABLE IF NOT EXISTS initiative_user_metrics (
+CREATE TABLE IF NOT EXISTS tracker.initiative_user_metrics (
   initiative_id    text   NOT NULL,
   user_key         text   NOT NULL,
   source           text   NOT NULL,
@@ -313,7 +361,7 @@ CREATE TABLE IF NOT EXISTS initiative_user_metrics (
 );
 
 -- 084: daily Supabase gap aggregate, mirroring initiative_delivery_daily.
-CREATE TABLE IF NOT EXISTS initiative_daily_gap_stats (
+CREATE TABLE IF NOT EXISTS tracker.initiative_daily_gap_stats (
   art_date      date   NOT NULL,
   schema_id     text   NOT NULL,
   rpc_username  text   NOT NULL,
@@ -326,12 +374,12 @@ CREATE TABLE IF NOT EXISTS initiative_daily_gap_stats (
 -- (WHERE schema_id = ? ORDER BY art_date, ...). The PK leads with art_date, so
 -- this index turns a full SCAN + TEMP B-TREE into a bounded SEARCH.
 CREATE INDEX IF NOT EXISTS idx_initiative_gap_stats_schema_date
-  ON initiative_daily_gap_stats (schema_id, art_date);
+ON tracker.initiative_daily_gap_stats (schema_id, art_date);
 
 -- 090: lossless, bounded read projection for delivery detail. The raw table
 -- stays authoritative for sync, audit and recomputation; one JSON row holds at
 -- most 256 events, avoiding both the 205k-row range read and huge JSON cells.
-CREATE TABLE IF NOT EXISTS initiative_delivery_projection (
+CREATE TABLE IF NOT EXISTS tracker.initiative_delivery_projection (
   art_date    date    NOT NULL,
   schema_id   text    NOT NULL,
   rpc_username text   NOT NULL,
@@ -341,13 +389,13 @@ CREATE TABLE IF NOT EXISTS initiative_delivery_projection (
   PRIMARY KEY (art_date, schema_id, rpc_username, chunk_index)
 );
 CREATE INDEX IF NOT EXISTS idx_initiative_delivery_projection_schema_date
-  ON initiative_delivery_projection (schema_id, art_date);
+ON tracker.initiative_delivery_projection (schema_id, art_date);
 
 -- 090: interrupted-refresh marker. A raw write and its projection refresh are
 -- separate batches, so this marker is set atomically WITH the raw write and
 -- cleared atomically WITH the refresh; readers fall back to raw on an
 -- interrupted refresh instead of showing stale numbers.
-CREATE TABLE IF NOT EXISTS initiative_delivery_projection_dirty (
+CREATE TABLE IF NOT EXISTS tracker.initiative_delivery_projection_dirty (
   schema_id  text    NOT NULL,
   art_date   date    NOT NULL,
   generation integer NOT NULL DEFAULT 0,
@@ -355,23 +403,23 @@ CREATE TABLE IF NOT EXISTS initiative_delivery_projection_dirty (
   PRIMARY KEY (schema_id, art_date)
 );
 CREATE INDEX IF NOT EXISTS idx_initiative_delivery_projection_dirty_date
-  ON initiative_delivery_projection_dirty (art_date, dirty);
+ON tracker.initiative_delivery_projection_dirty (art_date, dirty);
 
 -- 085: initiative management surface. max_gap_tolerance_seconds is the base of
 -- the excess model for that initiative (DEFAULT 120 is a DDL backstop, like
 -- 081). archived_at is a REVERSIBLE flag, never DELETE: history
 -- (initiative_deliveries, the 077/084 aggregates, the 082 buckets) is kept
 -- intact and the sync skips archived initiatives.
-ALTER TABLE initiatives ADD COLUMN IF NOT EXISTS max_gap_tolerance_seconds integer NOT NULL DEFAULT 120;
-ALTER TABLE initiatives ADD COLUMN IF NOT EXISTS archived_at timestamptz;
+ALTER TABLE tracker.initiatives ADD COLUMN IF NOT EXISTS max_gap_tolerance_seconds integer NOT NULL DEFAULT 120;
+ALTER TABLE tracker.initiatives ADD COLUMN IF NOT EXISTS archived_at timestamptz;
 
 -- 073: time_off.type must accept 5 values. The Postgres CHECK shipped with
 -- only 4, so every sanction INSERT raised a check violation while
 -- lib/db/repos/timeoff.ts happily writes type='sanction'. lib/db/schema.ts
 -- TIME_OFF_TYPES is the source of truth; tests/drizzle-schema-parity.test.ts
 -- fails if the two ever diverge again. Drop-then-add keeps this re-runnable.
-ALTER TABLE time_off DROP CONSTRAINT IF EXISTS time_off_type_check;
-ALTER TABLE time_off ADD CONSTRAINT time_off_type_check
+ALTER TABLE tracker.time_off DROP CONSTRAINT IF EXISTS time_off_type_check;
+ALTER TABLE tracker.time_off ADD CONSTRAINT time_off_type_check
   CHECK (type IN ('vacation', 'license', 'sickness', 'holiday', 'sanction'));
 
 -- ---------------------------------------------------------------------------
@@ -382,13 +430,44 @@ ALTER TABLE time_off ADD CONSTRAINT time_off_type_check
 -- (table owner / service_role). Kept as a separate block because section 2's
 -- ALTERs run before section 3 creates these tables.
 
-ALTER TABLE gap_excess_buckets ENABLE ROW LEVEL SECURITY;
-ALTER TABLE ingest_jobs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE initiative_daily_gap_stats ENABLE ROW LEVEL SECURITY;
-ALTER TABLE initiative_delivery_daily ENABLE ROW LEVEL SECURITY;
-ALTER TABLE initiative_delivery_daily_meta ENABLE ROW LEVEL SECURITY;
-ALTER TABLE initiative_delivery_projection ENABLE ROW LEVEL SECURITY;
-ALTER TABLE initiative_delivery_projection_dirty ENABLE ROW LEVEL SECURITY;
-ALTER TABLE initiative_user_metrics ENABLE ROW LEVEL SECURITY;
-ALTER TABLE seguimiento_prefs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE task_hourly_starts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.gap_excess_buckets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.ingest_jobs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.initiative_daily_gap_stats ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.initiative_delivery_daily ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.initiative_delivery_daily_meta ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.initiative_delivery_projection ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.initiative_delivery_projection_dirty ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.initiative_user_metrics ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.seguimiento_prefs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.task_hourly_starts ENABLE ROW LEVEL SECURITY;
+
+-- ---------------------------------------------------------------------------
+-- 5. PostgREST exposure of the `tracker` schema  (NOT auto-executed)
+-- ---------------------------------------------------------------------------
+-- COMMENTED ON PURPOSE. This changes a database-wide role setting, so it is an
+-- explicit operator decision, not something a DDL script should do behind your
+-- back. Uncomment and run it once, in the Supabase SQL Editor, when the REST API
+-- (`lib/db/supabase.ts`, slices 01-02) is being pointed at `tracker` instead of
+-- `public`.
+--
+-- WHY IT IS NEEDED: PostgREST exposes the `public` schema ONLY. A table moved
+-- to `tracker` is invisible to the REST API until `pgrst.db_schemas` names it,
+-- so requests would 404 with "relation does not exist" even though the table
+-- exists and the direct Postgres connection can read it.
+--
+-- WHY THE NOTIFY: PostgREST reads its configuration at start-up and caches it.
+-- Without the reload, the ALTER ROLE succeeds and the REST API keeps serving
+-- the old schema list until the container restarts — the kind of change that
+-- looks like it did nothing.
+--
+-- The two statements:
+--   ALTER ROLE authenticator SET pgrst.db_schemas = 'public, tracker';
+--   NOTIFY pgrst, 'reload config';
+--
+-- `public` stays in the list on purpose: the host platform owns objects there,
+-- and removing it would break access this project does not own.
+--
+-- NOTE: this affects PostgREST (the REST API) ONLY. It has no effect on the
+-- direct Postgres connection used by Drizzle, which addresses `tracker`
+-- explicitly via `"tracker"."<table>"` and via the `search_path` startup
+-- parameter in lib/db/drizzle.ts. That is why the app does not depend on it.

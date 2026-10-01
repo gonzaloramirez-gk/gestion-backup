@@ -37,6 +37,10 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+# ...except the committed template. It holds placeholder values only (no
+# credential), and without it the Postgres connection contract in
+# lib/db/env.ts has nothing to document itself against.
+!.env.example
 
 # vercel
 .vercel

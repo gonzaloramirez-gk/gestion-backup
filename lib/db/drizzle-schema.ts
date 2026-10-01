@@ -22,6 +22,20 @@
  * - INSERT OR IGNORE maps to onConflictDoNothing, ON CONFLICT DO UPDATE
  *   maps to onConflictDoUpdate (repo layer, not schema).
  *
+ * NAMESPACE: every table lives in the `tracker` Postgres schema, never in
+ * `public`. Two independent reasons, both load-bearing:
+ * 1. The host platform already owns `public.initiatives` (see the project
+ *    decision record). Emitting tracker tables into `public` would collide.
+ * 2. Postgres resolves an UNQUALIFIED table name through `search_path`, and
+ *    ~63 call sites in lib/services, lib/actions, lib/domain and
+ *    lib/db/repos issue raw SQL with bare table names (the `sql` templates and
+ *    the 66 `supabase:` dialect variants in lib/db/query-switch.ts). Drizzle
+ *    emits `"tracker"."x"`; raw SQL emits `x`. They only agree if the session
+ *    `search_path` starts with `tracker`, which lib/db/drizzle.ts pins in the
+ *    startup packet (not a session SET, which the transaction-mode pooler
+ *    discards between transactions). tests/sql-namespace-boundaries.test.ts is
+ *    the tripwire that keeps the two halves in lockstep.
+ *
  * libsql (lib/db/query.ts + lib/db/repos/*) stays the live path.
  * Nothing here is read by production code yet.
  */
@@ -33,13 +47,29 @@ import {
   doublePrecision,
   index,
   integer,
-  pgTable,
+  pgSchema,
   primaryKey,
   text,
   timestamp,
   unique,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+
+/**
+ * The `tracker` Postgres schema. Declared once here and used as
+ * `tracker.table("name", {...})` for every table below, so the namespace
+ * cannot drift table by table.
+ *
+ * Exported because drizzle-kit resolves schema names from the schema file, and
+ * because the connection layer needs the same name for the `search_path`
+ * startup parameter (lib/db/drizzle.ts) — one string, two consumers, no
+ * possibility of the two disagreeing.
+ *
+ * Postgres forbids declaring `public` through `pgSchema()` (it is the default
+ * schema and is always in `search_path` implicitly), which is exactly the
+ * guarantee wanted here: tracker tables cannot silently land in `public`.
+ */
+export const tracker = pgSchema("tracker");
 
 // ---------------------------------------------------------------------------
 // Identity & tenancy
@@ -48,7 +78,7 @@ import {
 // users: login accounts (migrations 011 + 013_pm_roles + 055 slack_email).
 // slack_email is intentionally NOT unique: test instances may share one
 // Slack account; the env layer dedupes by resolved Slack user id.
-export const users = pgTable("users", {
+export const users = tracker.table("users", {
   id: text("id").primaryKey(),
   username: text("username").notNull().unique(),
   passwordHash: text("password_hash").notNull(),
@@ -69,7 +99,7 @@ export const users = pgTable("users", {
 
 // people: global person identity, nullable Google identity (028) and
 // encrypted Calendar link columns (036).
-export const people = pgTable(
+export const people = tracker.table(
   "people",
   {
     id: text("id").primaryKey(),
@@ -105,7 +135,7 @@ export const people = pgTable(
 // members: person-in-cell unit (001 + 011 user_id + 027 person_id).
 // At most one member per (person, celula-owner): partial UNIQUE mirrors the
 // SQLite partial index (NULL person_id = same-cell homonym, manual fix).
-export const members = pgTable(
+export const members = tracker.table(
   "members",
   {
     id: text("id").primaryKey(),
@@ -146,7 +176,7 @@ export const members = pgTable(
 // tasks: informational tasks, sheet-linked (015), sync freshness (016/017),
 // per-task gap threshold (029), column map + archive flag (048),
 // CSV hash short-circuit (070). created_by is audit-only since 027.
-export const tasks = pgTable(
+export const tasks = tracker.table(
   "tasks",
   {
     id: text("id").primaryKey(),
@@ -185,7 +215,7 @@ export const tasks = pgTable(
 );
 
 // task_sheet_members: member -> sheet username mapping per task (015).
-export const taskSheetMembers = pgTable(
+export const taskSheetMembers = tracker.table(
   "task_sheet_members",
   {
     taskId: text("task_id").notNull(),
@@ -198,7 +228,7 @@ export const taskSheetMembers = pgTable(
 // task_daily_stats: accumulated per-day counts per (task, member, date,
 // result) (014/015) + elapsed metrics (018) + gap metrics (020) + gap
 // windows JSON for the PM dialog (040).
-export const taskDailyStats = pgTable(
+export const taskDailyStats = tracker.table(
   "task_daily_stats",
   {
     taskId: text("task_id").notNull(),
@@ -236,7 +266,7 @@ export const taskDailyStats = pgTable(
 // scripts/remediate-dup-rows.ts, which uses MIN(id) purely as an intra-DB
 // tiebreaker). The identity that matters for correctness lives in
 // idx_sheet_rows_dedup / idx_sheet_rows_unique, not in the surrogate key.
-export const taskSheetRows = pgTable(
+export const taskSheetRows = tracker.table(
   "task_sheet_rows",
   {
     id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
@@ -269,7 +299,7 @@ export const taskSheetRows = pgTable(
 
 // task_day_first_rows: first timestamped row per (task, member, date),
 // upsert-only so day-start survives sheet deletions (026).
-export const taskDayFirstRows = pgTable(
+export const taskDayFirstRows = tracker.table(
   "task_day_first_rows",
   {
     taskId: text("task_id").notNull(),
@@ -289,7 +319,7 @@ export const taskDayFirstRows = pgTable(
 
 // task_sheet_derived: recalculable per-task render payload (072) — one row
 // per task, written by the sync writer, read by the detail view.
-export const taskSheetDerived = pgTable("task_sheet_derived", {
+export const taskSheetDerived = tracker.table("task_sheet_derived", {
   taskId: text("task_id").primaryKey(),
   payload: text("payload").notNull(),
   gapThresholdSeconds: integer("gap_threshold_seconds").notNull(),
@@ -303,7 +333,7 @@ export const taskSheetDerived = pgTable("task_sheet_derived", {
 // date, hour) so the read is a small PK seek over ~10k aggregate rows. The
 // value comes from ONE expression shared by the backfill, the write-path
 // maintenance (recomputeHourlyStartsForDates) and the raw baseline it replaces.
-export const taskHourlyStarts = pgTable(
+export const taskHourlyStarts = tracker.table(
   "task_hourly_starts",
   {
     taskId: text("task_id").notNull(),
@@ -323,7 +353,7 @@ export const taskHourlyStarts = pgTable(
 );
 
 // task_goals: sheet goals with member filter (021) and snapshot period (023).
-export const taskGoals = pgTable(
+export const taskGoals = tracker.table(
   "task_goals",
   {
     id: text("id").primaryKey(),
@@ -352,7 +382,7 @@ export const taskGoals = pgTable(
 // ---------------------------------------------------------------------------
 
 // task_progress: pre-tracking progress entries (001/002/011, unused by app).
-export const taskProgress = pgTable(
+export const taskProgress = tracker.table(
   "task_progress",
   {
     id: text("id").primaryKey(),
@@ -379,7 +409,7 @@ export const taskProgress = pgTable(
 );
 
 // feedback: migrated into tracking_records by 005 (kept for history).
-export const feedback = pgTable(
+export const feedback = tracker.table(
   "feedback",
   {
     id: text("id").primaryKey(),
@@ -402,7 +432,7 @@ export const feedback = pgTable(
 );
 
 // snippets: reusable supervisor replies (001/002/003/011).
-export const snippets = pgTable(
+export const snippets = tracker.table(
   "snippets",
   {
     id: text("id").primaryKey(),
@@ -424,7 +454,7 @@ export const snippets = pgTable(
 );
 
 // check_ins: legacy member check-ins (001/011, kept).
-export const checkIns = pgTable(
+export const checkIns = tracker.table(
   "check_ins",
   {
     id: text("id").primaryKey(),
@@ -449,7 +479,7 @@ export const checkIns = pgTable(
 
 // tracking_records: core follow-up entries (005, rating nullable since 009,
 // status dropped in 010, tenant column since 011).
-export const trackingRecords = pgTable(
+export const trackingRecords = tracker.table(
   "tracking_records",
   {
     id: text("id").primaryKey(),
@@ -476,7 +506,7 @@ export const trackingRecords = pgTable(
 );
 
 // tracking_tasks: tasks linked to a record (005/011).
-export const trackingTasks = pgTable(
+export const trackingTasks = tracker.table(
   "tracking_tasks",
   {
     id: text("id").primaryKey(),
@@ -498,7 +528,7 @@ export const trackingTasks = pgTable(
 
 // tracking_evaluations: per-area snapshots, at most one row per
 // (record, area) (008/011).
-export const trackingEvaluations = pgTable(
+export const trackingEvaluations = tracker.table(
   "tracking_evaluations",
   {
     id: text("id").primaryKey(),
@@ -532,7 +562,7 @@ export const trackingEvaluations = pgTable(
 
 // attendance: one row per (member, day); marked_at is wall-clock "HH:MM"
 // text (007), never a real timestamp.
-export const attendance = pgTable(
+export const attendance = tracker.table(
   "attendance",
   {
     id: text("id").primaryKey(),
@@ -555,7 +585,7 @@ export const attendance = pgTable(
 // vacation_requests approval flow, never mixed.
 // `type` is 5 values since 073_sanction_type.sql widened the SQLite CHECK with
 // 'sanction' (lib/db/schema.ts TIME_OFF_TYPES is the source of truth).
-export const timeOff = pgTable(
+export const timeOff = tracker.table(
   "time_off",
   {
     id: text("id").primaryKey(),
@@ -588,7 +618,7 @@ export const timeOff = pgTable(
 // ---------------------------------------------------------------------------
 
 // boards: Excalidraw scenes per tenant (012).
-export const boards = pgTable(
+export const boards = tracker.table(
   "boards",
   {
     id: text("id").primaryKey(),
@@ -603,7 +633,7 @@ export const boards = pgTable(
 
 // notifications: one row per recipient; exactly one of recipient_user_id /
 // recipient_role (033). Delivery is idempotent via unique_key.
-export const notifications = pgTable(
+export const notifications = tracker.table(
   "notifications",
   {
     id: text("id").primaryKey(),
@@ -629,7 +659,7 @@ export const notifications = pgTable(
 );
 
 // notification_prefs: one row per user (038).
-export const notificationPrefs = pgTable("notification_prefs", {
+export const notificationPrefs = tracker.table("notification_prefs", {
   userId: text("user_id")
     .primaryKey()
     .references(() => users.id, { onDelete: "cascade" }),
@@ -638,7 +668,7 @@ export const notificationPrefs = pgTable("notification_prefs", {
 });
 
 // task_groups + task_group_members: owner-scoped custom person groups (039).
-export const taskGroups = pgTable(
+export const taskGroups = tracker.table(
   "task_groups",
   {
     id: text("id").primaryKey(),
@@ -656,7 +686,7 @@ export const taskGroups = pgTable(
   ],
 );
 
-export const taskGroupMembers = pgTable(
+export const taskGroupMembers = tracker.table(
   "task_group_members",
   {
     id: text("id").primaryKey(),
@@ -687,7 +717,7 @@ export const taskGroupMembers = pgTable(
 // 'override', PM upsert in lib/actions/holidays.ts -> 'manual'; and
 // Holiday["source"] is a literal union, so an out-of-domain value can only be
 // a bug. Keep the CHECK.
-export const holidays = pgTable(
+export const holidays = tracker.table(
   "holidays",
   {
     date: date("date", { mode: "string" }).primaryKey(),
@@ -701,13 +731,13 @@ export const holidays = pgTable(
 );
 
 // holidays_cache_meta: opaque string KV (e.g. last_fetch ART date).
-export const holidaysCacheMeta = pgTable("holidays_cache_meta", {
+export const holidaysCacheMeta = tracker.table("holidays_cache_meta", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
 });
 
 // holiday_removals: PM-cancelled dates the daily sync must skip (046).
-export const holidayRemovals = pgTable("holiday_removals", {
+export const holidayRemovals = tracker.table("holiday_removals", {
   date: date("date", { mode: "string" }).primaryKey(),
   removedAt: date("removed_at", { mode: "string" }).notNull(),
 });
@@ -718,7 +748,7 @@ export const holidayRemovals = pgTable("holiday_removals", {
 
 // vacation_requests: dual-approval flow (supervisor + PM), multi-block via
 // vacation_blocks (039/042). start/end_date stay as the envelope (min/max).
-export const vacationRequests = pgTable(
+export const vacationRequests = tracker.table(
   "vacation_requests",
   {
     id: text("id").primaryKey(),
@@ -755,7 +785,7 @@ export const vacationRequests = pgTable(
 
 // vacation_blocks: normalized 7-day blocks (042); excl_end (043/044) is the
 // last day that actually blocks the cell (excludes holiday-shifted days).
-export const vacationBlocks = pgTable(
+export const vacationBlocks = tracker.table(
   "vacation_blocks",
   {
     requestId: text("request_id")
@@ -774,7 +804,7 @@ export const vacationBlocks = pgTable(
 );
 
 // vacation_user_config: seniority + max blocks per member (040).
-export const vacationUserConfig = pgTable(
+export const vacationUserConfig = tracker.table(
   "vacation_user_config",
   {
     memberId: text("member_id")
@@ -790,7 +820,7 @@ export const vacationUserConfig = pgTable(
 
 // vacation_supervisor_requests: supervisor self-service, PM-only approval,
 // no rejection state — pending | approved | cancelled (047).
-export const vacationSupervisorRequests = pgTable(
+export const vacationSupervisorRequests = tracker.table(
   "vacation_supervisor_requests",
   {
     id: text("id").primaryKey(),
@@ -812,7 +842,7 @@ export const vacationSupervisorRequests = pgTable(
   ],
 );
 
-export const vacationSupervisorBlocks = pgTable(
+export const vacationSupervisorBlocks = tracker.table(
   "vacation_supervisor_blocks",
   {
     requestId: text("request_id")
@@ -828,7 +858,7 @@ export const vacationSupervisorBlocks = pgTable(
   ],
 );
 
-export const vacationSupervisorConfig = pgTable(
+export const vacationSupervisorConfig = tracker.table(
   "vacation_supervisor_config",
   {
     userId: text("user_id")
@@ -847,7 +877,7 @@ export const vacationSupervisorConfig = pgTable(
 
 // initiatives: catalog, one row per RPC schema_id (049, first-wins) +
 // management surface (085): per-initiative gap tolerance and archiving.
-export const initiatives = pgTable("initiatives", {
+export const initiatives = tracker.table("initiatives", {
   schemaId: text("schema_id").primaryKey(),
   name: text("name").notNull(),
   teamOwner: text("team_owner"),
@@ -871,7 +901,7 @@ export const initiatives = pgTable("initiatives", {
 // initiative_deliveries: local mirror of the RPC feed. event_id is unique
 // PER initiative, so the PK is composite (schema_id, event_id) (052).
 // duration_seconds arrives as a numeric string and is stored parsed (REAL).
-export const initiativeDeliveries = pgTable(
+export const initiativeDeliveries = tracker.table(
   "initiative_deliveries",
   {
     // Monotonic surrogate key: Postgres has no rowid, so this identity column
@@ -924,7 +954,7 @@ export const initiativeDeliveries = pgTable(
 // path keys with JS `trim().toLowerCase()`, so the fold MUST share the read
 // path's normalizeDeliveryUsername helper. `rpc_username` therefore stores the
 // NORMALIZED key.
-export const initiativeDeliveryDaily = pgTable(
+export const initiativeDeliveryDaily = tracker.table(
   "initiative_delivery_daily",
   {
     artDate: date("art_date", { mode: "string" }).notNull(),
@@ -966,7 +996,7 @@ export const initiativeDeliveryDaily = pgTable(
 // under-counting in production. This KV records completion instead: the
 // backfill writes `backfill-complete` only after the final chunk, so a partial
 // table has no marker and is rebuilt.
-export const initiativeDeliveryDailyMeta = pgTable("initiative_delivery_daily_meta", {
+export const initiativeDeliveryDailyMeta = tracker.table("initiative_delivery_daily_meta", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
 });
@@ -981,7 +1011,7 @@ export const initiativeDeliveryDailyMeta = pgTable("initiative_delivery_daily_me
 // is recomputed in full on every sync (M3.2), so there is no incremental
 // update and no historical backfill. `source` ('sheet' | 'supabase') records
 // which side produced the row.
-export const initiativeUserMetrics = pgTable(
+export const initiativeUserMetrics = tracker.table(
   "initiative_user_metrics",
   {
     initiativeId: text("initiative_id").notNull(),
@@ -1002,7 +1032,7 @@ export const initiativeUserMetrics = pgTable(
 // Hangs off recomputeDeliveryDaily (same raw-row load) and mirrors
 // initiative_delivery_daily (077), with `rpc_username` NORMALIZED by the same
 // JS key the read path uses.
-export const initiativeDailyGapStats = pgTable(
+export const initiativeDailyGapStats = tracker.table(
   "initiative_daily_gap_stats",
   {
     artDate: date("art_date", { mode: "string" }).notNull(),
@@ -1028,7 +1058,7 @@ export const initiativeDailyGapStats = pgTable(
 // delivery detail (090). The raw table stays authoritative for sync, audit and
 // recomputation. One JSON row holds at most 256 events, avoiding both the
 // 205k-row range read and huge JSON cells.
-export const initiativeDeliveryProjection = pgTable(
+export const initiativeDeliveryProjection = tracker.table(
   "initiative_delivery_projection",
   {
     artDate: date("art_date", { mode: "string" }).notNull(),
@@ -1050,7 +1080,7 @@ export const initiativeDeliveryProjection = pgTable(
 // set atomically WITH the raw write and cleared atomically WITH the refresh, so
 // readers fall back to raw on any interrupted refresh instead of showing stale
 // numbers. A later sync repairs these partitions.
-export const initiativeDeliveryProjectionDirty = pgTable(
+export const initiativeDeliveryProjectionDirty = tracker.table(
   "initiative_delivery_projection_dirty",
   {
     schemaId: text("schema_id").notNull(),
@@ -1071,7 +1101,7 @@ export const initiativeDeliveryProjectionDirty = pgTable(
 // this only decides WHICH pills the row shows, it never concatenates
 // initiatives into the view. Single-row JSON (like notification_prefs): one
 // write per save, no relational queries.
-export const seguimientoPrefs = pgTable("seguimiento_prefs", {
+export const seguimientoPrefs = tracker.table("seguimiento_prefs", {
   userId: text("user_id")
     .primaryKey()
     .references(() => users.id, { onDelete: "cascade" }),
@@ -1081,7 +1111,7 @@ export const seguimientoPrefs = pgTable("seguimiento_prefs", {
 
 // rpc_person_links: manual RPC username -> person mapping (053), consulted
 // before the automatic matcher. Never touches people.google_email.
-export const rpcPersonLinks = pgTable(
+export const rpcPersonLinks = tracker.table(
   "rpc_person_links",
   {
     rpcUsername: text("rpc_username").primaryKey(),
@@ -1095,7 +1125,7 @@ export const rpcPersonLinks = pgTable(
 );
 
 // slack_assign_greeted: daily greeting state per (person, ART date) (054).
-export const slackAssignGreeted = pgTable(
+export const slackAssignGreeted = tracker.table(
   "slack_assign_greeted",
   {
     personId: text("person_id")
@@ -1113,7 +1143,7 @@ export const slackAssignGreeted = pgTable(
 // ---------------------------------------------------------------------------
 
 // peopleforce_leaves: official leaves only (058) + detail columns (059).
-export const peopleforceLeaves = pgTable(
+export const peopleforceLeaves = tracker.table(
   "peopleforce_leaves",
   {
     id: text("id").primaryKey(),
@@ -1146,13 +1176,13 @@ export const peopleforceLeaves = pgTable(
 );
 
 // peopleforce_sync_meta: day-marker KV for the PF sync.
-export const peopleforceSyncMeta = pgTable("peopleforce_sync_meta", {
+export const peopleforceSyncMeta = tracker.table("peopleforce_sync_meta", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
 });
 
 // peopleforce_unmatched: PF employees with no person/member match (058).
-export const peopleforceUnmatched = pgTable("peopleforce_unmatched", {
+export const peopleforceUnmatched = tracker.table("peopleforce_unmatched", {
   id: text("id").primaryKey(),
   employeeName: text("employee_name").notNull(),
   email: text("email").notNull(),
@@ -1167,7 +1197,7 @@ export const peopleforceUnmatched = pgTable("peopleforce_unmatched", {
 // ---------------------------------------------------------------------------
 
 // weekend_polls: availability polls detected per channel (058).
-export const weekendPolls = pgTable(
+export const weekendPolls = tracker.table(
   "weekend_polls",
   {
     id: text("id").primaryKey(),
@@ -1185,7 +1215,7 @@ export const weekendPolls = pgTable(
 );
 
 // weekend_poll_reactions: categorized reactions per (poll, slack user) (058).
-export const weekendPollReactions = pgTable(
+export const weekendPollReactions = tracker.table(
   "weekend_poll_reactions",
   {
     id: text("id").primaryKey(),
@@ -1210,7 +1240,7 @@ export const weekendPollReactions = pgTable(
 
 // weekend_assignments: REAL weekend work, source of "worked last weekend"
 // (058) + on-duty supervisor flag (060).
-export const weekendAssignments = pgTable(
+export const weekendAssignments = tracker.table(
   "weekend_assignments",
   {
     id: text("id").primaryKey(),
@@ -1230,20 +1260,20 @@ export const weekendAssignments = pgTable(
 );
 
 // weekend_quotas: dynamic slots per date (058).
-export const weekendQuotas = pgTable("weekend_quotas", {
+export const weekendQuotas = tracker.table("weekend_quotas", {
   date: date("date", { mode: "string" }).primaryKey(),
   slots: integer("slots").notNull(),
 });
 
 // weekend_channels: cell -> Slack poll channel map (058).
-export const weekendChannels = pgTable("weekend_channels", {
+export const weekendChannels = tracker.table("weekend_channels", {
   celula: text("celula").primaryKey(),
   channelId: text("channel_id").notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
 });
 
 // slack_person_links: manual slack_user_id -> person fallback (058).
-export const slackPersonLinks = pgTable(
+export const slackPersonLinks = tracker.table(
   "slack_person_links",
   {
     slackUserId: text("slack_user_id").primaryKey(),
@@ -1257,7 +1287,7 @@ export const slackPersonLinks = pgTable(
 );
 
 // weekend_manual_candidates: manual board candidates per (cell, person) (059).
-export const weekendManualCandidates = pgTable(
+export const weekendManualCandidates = tracker.table(
   "weekend_manual_candidates",
   {
     id: text("id").primaryKey(),
@@ -1280,7 +1310,7 @@ export const weekendManualCandidates = pgTable(
 );
 
 // weekend_drafts: persisted per-weekend draft board (061).
-export const weekendDrafts = pgTable(
+export const weekendDrafts = tracker.table(
   "weekend_drafts",
   {
     weekendKey: text("weekend_key").primaryKey(),
@@ -1296,7 +1326,7 @@ export const weekendDrafts = pgTable(
 );
 
 // weekend_sync_requests: sync queue for the VPS worker (062).
-export const weekendSyncRequests = pgTable(
+export const weekendSyncRequests = tracker.table(
   "weekend_sync_requests",
   {
     id: text("id").primaryKey(),
@@ -1321,7 +1351,7 @@ export const weekendSyncRequests = pgTable(
 
 // weekend_board_state: server-authoritative board (067) + weekly lifecycle
 // markers (068).
-export const weekendBoardState = pgTable("weekend_board_state", {
+export const weekendBoardState = tracker.table("weekend_board_state", {
   id: text("id").primaryKey(),
   payload: text("payload").notNull(),
   revision: integer("revision").notNull().default(0),
@@ -1344,7 +1374,7 @@ export const weekendBoardState = pgTable("weekend_board_state", {
 // SELECT + conditional UPDATE is enough), and an attempts budget for transient
 // failures. `payload` stores the validated ingest body as JSON; `result` is a
 // short human-readable summary (truncated on write).
-export const ingestJobs = pgTable(
+export const ingestJobs = tracker.table(
   "ingest_jobs",
   {
     id: text("id").primaryKey(),
@@ -1369,7 +1399,7 @@ export const ingestJobs = pgTable(
 
 // daily_guardia_fun_facts + daily_guardia_posts: supervisor daily brief,
 // deterministic rotation anchored 2026-09-10 (063/064).
-export const dailyGuardiaFunFacts = pgTable(
+export const dailyGuardiaFunFacts = tracker.table(
   "daily_guardia_fun_facts",
   {
     id: text("id").primaryKey(),
@@ -1384,7 +1414,7 @@ export const dailyGuardiaFunFacts = pgTable(
   (t) => [index("idx_daily_guardia_fun_facts_last_used").on(t.lastUsedAt)],
 );
 
-export const dailyGuardiaPosts = pgTable(
+export const dailyGuardiaPosts = tracker.table(
   "daily_guardia_posts",
   {
     calendarDate: date("calendar_date", { mode: "string" }).primaryKey(),
@@ -1414,7 +1444,7 @@ export const dailyGuardiaPosts = pgTable(
 );
 
 // person_meetings: Google Calendar events, read-only mirror (037).
-export const personMeetings = pgTable(
+export const personMeetings = tracker.table(
   "person_meetings",
   {
     id: text("id").primaryKey(),
@@ -1438,7 +1468,7 @@ export const personMeetings = pgTable(
 
 // gap_justifications: immutable motive + optional link over a gap window
 // (065); Supabase rows anchor to person_id with member_id "" (066).
-export const gapJustifications = pgTable(
+export const gapJustifications = tracker.table(
   "gap_justifications",
   {
     id: text("id").primaryKey(),
@@ -1486,7 +1516,7 @@ export const gapJustifications = pgTable(
 // unifies the dual anchoring — `member:<id>` (sheet) and `person:<id>`
 // (Supabase), mirroring gap_justifications (065/066). `cap_seconds` is
 // persisted (default 3600) so a future cap change never reinterprets history.
-export const gapExcessBuckets = pgTable(
+export const gapExcessBuckets = tracker.table(
   "gap_excess_buckets",
   {
     id: text("id").primaryKey(),
@@ -1516,7 +1546,7 @@ export const gapExcessBuckets = pgTable(
 // ---------------------------------------------------------------------------
 
 // task_bank: reusable task catalog, shared or private scope (028/034).
-export const taskBank = pgTable(
+export const taskBank = tracker.table(
   "task_bank",
   {
     id: text("id").primaryKey(),
@@ -1541,7 +1571,7 @@ export const taskBank = pgTable(
 
 // task_assignments: per-person per-day assignments with frozen link (028)
 // and explicit order (035).
-export const taskAssignments = pgTable(
+export const taskAssignments = tracker.table(
   "task_assignments",
   {
     id: text("id").primaryKey(),
@@ -1568,7 +1598,7 @@ export const taskAssignments = pgTable(
 );
 
 // task_open_events: passive open tracking (028).
-export const taskOpenEvents = pgTable(
+export const taskOpenEvents = tracker.table(
   "task_open_events",
   {
     id: text("id").primaryKey(),
@@ -1583,7 +1613,7 @@ export const taskOpenEvents = pgTable(
 );
 
 // login_logs: person login attempts; matched=0 is an unmatched alert (028).
-export const loginLogs = pgTable(
+export const loginLogs = tracker.table(
   "login_logs",
   {
     id: text("id").primaryKey(),
@@ -1606,18 +1636,21 @@ export const loginLogs = pgTable(
 // ---------------------------------------------------------------------------
 
 // schema_migrations: applied .sql files (lib/db/migrate.ts).
-export const schemaMigrations = pgTable("schema_migrations", {
+export const schemaMigrations = tracker.table("schema_migrations", {
   version: text("version").primaryKey(),
   appliedAt: timestamp("applied_at", { withTimezone: true, mode: "string" }).notNull(),
 });
 
 // seed_runs: idempotency log for app seeds (025).
-export const seedRuns = pgTable("seed_runs", {
+export const seedRuns = tracker.table("seed_runs", {
   name: text("name").primaryKey(),
   appliedAt: timestamp("applied_at", { withTimezone: true, mode: "string" }).notNull(),
 });
 
-// Re-exported for exhaustive checks: drizzle-kit push must create all of these.
+// Re-exported for exhaustive checks: every migration must create all of these
+// as `tracker.<name>`. Bare (unqualified) names on purpose — this list is the
+// vocabulary the raw SQL in lib/ is checked against, and raw SQL must stay
+// unqualified because it relies on the session `search_path`.
 export const TABLE_NAMES = [
   "users",
   "people",

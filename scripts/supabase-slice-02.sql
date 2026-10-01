@@ -1,5 +1,33 @@
 -- supabase-slice-02.sql — Postgres DDL for slice 02: `holidays_cache_meta` + `holiday_removals`.
 --
+-- ===========================================================================
+-- WHAT IS AUTHORITATIVE FOR WHAT (read before applying anything)
+-- ===========================================================================
+-- TABLE SHAPE (columns, types, indexes, constraints) is authored in
+-- lib/db/drizzle-schema.ts and NOTHING ELSE. The generated migration history in
+-- ./drizzle (produced by `npx drizzle-kit generate`) is the SQL rendering of
+-- that file and matches the schema BY CONSTRUCTION. This file predates the
+-- generated history and is retained for what a schema declaration cannot
+-- express — RLS, PostgREST exposure, GRANTs. It is NOT a second source of table
+-- shape: a column added to drizzle-schema.ts is expected in the generated SQL,
+-- not here.
+--
+-- WHAT ONLY THE SLICE SQL FILES CAN CARRY, because Drizzle's schema language
+-- does not model any of it:
+--   * ROW LEVEL SECURITY — see the RLS section of supabase-slice-04.sql. RLS is
+--     DDL on the table, not a column, so it is invisible to drizzle-kit
+--     generate and is preserved here deliberately.
+--   * PostgREST schema exposure and GRANTs (commented step below).
+--
+-- ===========================================================================
+-- NAMESPACE: `tracker`, NOT `public`
+-- ===========================================================================
+-- Every tracker table lives in the `tracker` Postgres schema: the host
+-- platform already owns `public.initiatives`, and ~63 raw SQL sites in lib/
+-- reference tables unqualified through a `search_path` that lib/db/drizzle.ts
+-- pins to `tracker` in the connection startup packet. See the NAMESPACE block
+-- in scripts/supabase-slice-01.sql for the full reasoning; this file follows
+-- the same convention.
 -- HOW TO APPLY: paste this file into the Supabase SQL Editor and run it.
 -- REST cannot apply DDL, so this step is manual (one time per environment).
 --
@@ -28,12 +56,14 @@
 --    same as slice 01.
 -- 5. IF NOT EXISTS makes this script safe to re-run from the SQL Editor.
 
-CREATE TABLE IF NOT EXISTS holidays_cache_meta (
+CREATE SCHEMA IF NOT EXISTS tracker;
+
+CREATE TABLE IF NOT EXISTS tracker.holidays_cache_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS holiday_removals (
+CREATE TABLE IF NOT EXISTS tracker.holiday_removals (
   date DATE PRIMARY KEY,
   removed_at DATE NOT NULL
 );

@@ -38,9 +38,9 @@ import {
 } from "@/lib/domain/baches"
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys"
 import { msToArtDaySeconds } from "@/lib/domain/seguimiento"
-import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
-import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
-import { getTaskById } from "@/lib/db/repos/tasks"
+import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings-switch"
+import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets-switch"
+import { getTaskById } from "@/lib/db/repos/tasks-switch"
 import { isSupabaseTaskId } from "@/lib/db/repos/gap-justifications"
 import {
   buildBusyIndex,

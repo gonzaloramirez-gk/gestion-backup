@@ -253,6 +253,8 @@ const KNOWN_EXCEPTIONS: Record<string, string> = {
   // --- lib/services/ calling raw libsql repos whose facade already routes ---
   "lib/services/baches-metrics.ts -> lib/db/repos/gap-justifications":
     "shared-symbol: imports only isSupabaseTaskId (a pure id helper); move it to a DB-free module.",
+  "lib/services/gap-window-net.ts -> lib/db/repos/gap-justifications":
+    "shared-symbol: imports only isSupabaseTaskId (a pure id helper), same as baches-metrics; move it to a DB-free module.",
   "lib/services/baches-metrics.ts -> lib/db/repos/initiative-metrics":
     "no-facade: initiative-metrics.ts has no *-switch.ts; Slice 3b must port the reader.",
   "lib/services/baches-metrics.ts -> lib/db/repos/members":

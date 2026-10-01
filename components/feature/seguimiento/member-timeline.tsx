@@ -248,6 +248,9 @@ export function timelinePauseReconcile(
             ? `${gap.gapGroupFromMs}|${gap.gapGroupToMs}`
             : null,
         justified: gap.justified === true,
+        // Remanente intra (`net − M`, sheets): el piso de tolerancia no se
+        // vuelve a aplicar (mismo flag que el header de planilla).
+        ...(gap.alreadyNetted === true ? { alreadyNetted: true } : null),
       }
     }),
     toleranceSeconds,
@@ -594,7 +597,7 @@ export function MemberTimeline({
   const libresParts = libresBreakdownParts(counted)
   const libresTitle =
     libresParts.length > 0
-      ? `Desglose: ${libresParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
+      ? `Desglose: ${libresParts.join(" + ")} (ver cortitos: el aporte es el tramo completo)`
       : "Sin pausas contadas"
   const pendingParts = libresBreakdownParts({
     bacheSeconds: reconcile.pendingBacheSeconds,
@@ -603,7 +606,7 @@ export function MemberTimeline({
   })
   const pendingTitle =
     pendingParts.length > 0
-      ? `Desglose pendiente: ${pendingParts.join(" + ")} (ver cortitos: bruto − tol. = aporte)`
+      ? `Desglose pendiente: ${pendingParts.join(" + ")} (ver cortitos: el aporte es el tramo completo)`
       : "Sin pausas pendientes"
 
   return (
@@ -751,7 +754,7 @@ export function MemberTimeline({
             <span className="inline-flex items-center gap-1" title="Trabajo real + micros bajo tolerancia (no aportan, no se distinguen)">
               <span className="size-2 rounded-full bg-green-500/60" /> Trabajo
             </span>
-            <span className="inline-flex items-center gap-1" title="Huecos entre tolerancia y 10 min: aportan al exceso del período">
+            <span className="inline-flex items-center gap-1" title="Tramos por encima del máximo tolerable (M) y menores a 10 min — huecos entre filas o remanente dentro de una misma fila (net − M). Aportan al exceso del período el tramo completo (la tolerancia no se resta)">
               <span className="size-2 rounded-full bg-amber-500/70" /> Exceso
             </span>
             <span className="inline-flex items-center gap-1" title="Huecos de 10 min o más (inter, intra y en tarea)">

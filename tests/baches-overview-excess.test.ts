@@ -92,7 +92,7 @@ async function supervisorGroups(userId: string): Promise<BacheCelulaGroup[]> {
 }
 
 describe("overview — total del día = bache + exceso (R6.1/R6.2/R6.3)", () => {
-  it("un bache de 12 min y un hueco de 9 min: total 20 min, exceso 8 min", async () => {
+  it("un bache de 12 min y un hueco de 9 min: total 25 min, exceso 13 min (overtime 2026-09-30)", async () => {
     await seedUser("u-alfa", "alfa", "Alfa")
     const ana = await seedMember("u-alfa", "Ana Perez")
     const task = await insertTask("u-alfa", { title: "Planilla A", maxGapToleranceSeconds: 60 })
@@ -100,7 +100,7 @@ describe("overview — total del día = bache + exceso (R6.1/R6.2/R6.3)", () => 
       // Bache: 09:05 → 09:17 (12 min).
       { memberId: ana, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
       { memberId: ana, start: "09:17:00", end: "09:20:00", sortOrder: 2 },
-      // Exceso: 09:20 → 09:29 (9 min, tolerancia 1 min → 8 min de exceso).
+      // Exceso: 09:20 → 09:29 (9 min) con el cortejo inter completo (G).
       { memberId: ana, start: "09:29:00", end: "09:32:00", sortOrder: 3 },
     ])
 
@@ -109,19 +109,22 @@ describe("overview — total del día = bache + exceso (R6.1/R6.2/R6.3)", () => 
     const entry = person.tasks.find((item) => item.taskId === task.id)
     assert.ok(entry)
 
+    // Bache: 12 min del hueco inter 09:05→09:17 (720 s) — el exceso no cambia
+    // el conteo (R6.3). Exceso: inter 09:20→09:29 = 540 (G completo) + intra
+    // remanente de las 3 filas M=60 (240 fuera de período + 120 + 120) = 780.
     assert.equal(entry.bacheCount, 1, "el exceso no cambia el conteo de baches (R6.3)")
-    assert.equal(entry.excessSeconds, 8 * 60)
-    assert.equal(entry.totalSeconds, 12 * 60 + 8 * 60, "total = bache + exceso (R6.1)")
-    assert.equal(entry.netSeconds, 20 * 60, "sin justificaciones el neto es el total")
+    assert.equal(entry.excessSeconds, 13 * 60)
+    assert.equal(entry.totalSeconds, 12 * 60 + 13 * 60, "total = bache + exceso (R6.1)")
+    assert.equal(entry.netSeconds, 25 * 60, "sin justificaciones el neto es el total")
     assert.equal(entry.netCount, 1)
     assert.equal(entry.justifiedExcessSeconds, 0)
-    assert.deepEqual(entry.excessByPeriod, [{ date: DATE, period: "morning", seconds: 8 * 60 }])
+    assert.deepEqual(entry.excessByPeriod, [{ date: DATE, period: "morning", seconds: 13 * 60 }])
     // La cadena persona → célula → global suma lo mismo.
-    assert.equal(person.excessSeconds, 8 * 60)
-    assert.equal(person.totalSeconds, 20 * 60)
-    assert.equal(person.netSeconds, 20 * 60)
-    assert.equal(groups[0].excessSeconds, 8 * 60)
-    assert.equal(groups[0].totalSeconds, 20 * 60)
+    assert.equal(person.excessSeconds, 13 * 60)
+    assert.equal(person.totalSeconds, 25 * 60)
+    assert.equal(person.netSeconds, 25 * 60)
+    assert.equal(groups[0].excessSeconds, 13 * 60)
+    assert.equal(groups[0].totalSeconds, 25 * 60)
   })
 
   it("justificar el bache completo deja el neto en el exceso pendiente (R6.2)", async () => {
@@ -149,9 +152,9 @@ describe("overview — total del día = bache + exceso (R6.1/R6.2/R6.3)", () => 
     assert.ok(entry)
 
     assert.equal(entry.justifiedSeconds, 12 * 60)
-    assert.equal(entry.excessSeconds, 8 * 60)
-    assert.equal(entry.totalSeconds, 20 * 60, "el total sigue incluyendo lo justificado")
-    assert.equal(entry.netSeconds, 8 * 60, "neto = bache pendiente (0) + exceso pendiente (8)")
+    assert.equal(entry.excessSeconds, 13 * 60)
+    assert.equal(entry.totalSeconds, 12 * 60 + 13 * 60, "el total sigue incluyendo lo justificado")
+    assert.equal(entry.netSeconds, 13 * 60, "neto = bache pendiente (0) + exceso pendiente (13)")
     assert.equal(entry.netCount, 0)
   })
 })
@@ -161,9 +164,10 @@ describe("overview — cero doble conteo (R4.2/R4.3, bloqueante)", () => {
     await seedUser("u-alfa", "alfa", "Alfa")
     const ana = await seedMember("u-alfa", "Ana Perez")
     const task = await insertTask("u-alfa", { title: "Planilla A", maxGapToleranceSeconds: 60 })
+    // Filas ≤ M (60 s): sin intra; el hueco 09:01→09:11 = 600 s es bache.
     await seedRows(task.id, [
-      { memberId: ana, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
-      { memberId: ana, start: "09:15:00", end: "09:20:00", sortOrder: 2 },
+      { memberId: ana, start: "09:00:00", end: "09:01:00", sortOrder: 1 },
+      { memberId: ana, start: "09:11:00", end: "09:12:00", sortOrder: 2 },
     ])
 
     const groups = await supervisorGroups("u-alfa")
@@ -182,10 +186,9 @@ describe("overview — cero doble conteo (R4.2/R4.3, bloqueante)", () => {
     const task = await insertTask("u-alfa", { title: "Planilla A", maxGapToleranceSeconds: 60 })
     await seedRows(task.id, [
       // Hueco 12:50 → 14:10: neto 5 + 5 = 10 min (la pausa de almuerzo no
-      // aporta) → bache. Sus dos tramos son < 10 min: sin el gate por hueco se
-      // re-contarían como 8 min de exceso (doble conteo).
-      { memberId: ana, start: "12:45:00", end: "12:50:00", sortOrder: 1 },
-      { memberId: ana, start: "14:10:00", end: "14:15:00", sortOrder: 2 },
+      // aporta) → bache. Filas ≤ M (60 s) para no sumar intra.
+      { memberId: ana, start: "12:49:00", end: "12:50:00", sortOrder: 1 },
+      { memberId: ana, start: "14:10:00", end: "14:11:00", sortOrder: 2 },
     ])
 
     const groups = await supervisorGroups("u-alfa")
@@ -286,10 +289,12 @@ describe("overview — períodos y tope de 1 h (R2)", () => {
     const entry = personOf(groups, "Ana Perez").tasks.find((item) => item.taskId === task.id)
     assert.ok(entry)
 
-    assert.equal(entry.excessSeconds, 8 * 60 + 8 * 60)
+    // Overtime 2026-09-30: por período = inter 540 (G completo) + intra
+    // remanente de cada fila 5 min con M=1 min (240 + 240) = 1020.
+    assert.equal(entry.excessSeconds, 1020 + 1020)
     assert.deepEqual(entry.excessByPeriod, [
-      { date: DATE, period: "morning", seconds: 8 * 60 },
-      { date: DATE, period: "afternoon", seconds: 8 * 60 },
+      { date: DATE, period: "morning", seconds: 1020 },
+      { date: DATE, period: "afternoon", seconds: 1020 },
     ])
   })
 })
@@ -299,13 +304,15 @@ describe("overview — el hueco cubierto por otra iniciativa no aporta exceso", 
     await seedUser("u-alfa", "alfa", "Alfa")
     const ana = await seedMember("u-alfa", "Ana Perez")
     const taskA = await insertTask("u-alfa", { title: "Planilla A", maxGapToleranceSeconds: 60 })
-    const taskB = await insertTask("u-alfa", { title: "Planilla B", maxGapToleranceSeconds: 60 })
-    // Hueco de 9 min en A (09:05 → 09:14) cubierto por trabajo en B.
+    // B con tolerancia ≥ su ventana (480 s) para no aportar intra remanente.
+    const taskB = await insertTask("u-alfa", { title: "Planilla B", maxGapToleranceSeconds: 600 })
+    // Hueco de 8 min en A (09:01 → 09:09) cubierto por trabajo en B. Filas de A
+    // ≤ M (60 s) para no sumar intra.
     await seedRows(taskA.id, [
-      { memberId: ana, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
-      { memberId: ana, start: "09:14:00", end: "09:19:00", sortOrder: 2 },
+      { memberId: ana, start: "09:00:00", end: "09:01:00", sortOrder: 1 },
+      { memberId: ana, start: "09:09:00", end: "09:10:00", sortOrder: 2 },
     ])
-    await seedRows(taskB.id, [{ memberId: ana, start: "09:05:00", end: "09:14:00", sortOrder: 1 }])
+    await seedRows(taskB.id, [{ memberId: ana, start: "09:01:00", end: "09:09:00", sortOrder: 1 }])
 
     const groups = await supervisorGroups("u-alfa")
 

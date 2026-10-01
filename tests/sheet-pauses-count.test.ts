@@ -1,8 +1,9 @@
 /**
  * Conteo de pausas del modelo NUEVO (regla exacta 2026-09-24).
  *
- * Solo cuentan los gaps que aportan exceso (> máximo tolerable de la tarea y
- * < 10 min, en NETO `pieza − tolerancia`) más los baches (>= 10 min, inter e
+ * Solo cuentan los gaps que aportan exceso (por encima del máximo tolerable de
+ * la tarea y < 10 min → aportan su tramo COMPLETO, modelo bache-overtime-in-tarea
+ * 2026-09-30: la tolerancia NO se resta) más los baches (>= 10 min, inter e
  * intra). Los micro-gaps por debajo del máximo tolerable NO se cuentan ni se
  * muestran como pausas, y los cubiertos por otra iniciativa tampoco (son
  * switches, no pausas). La tolerancia NUNCA suma a "libres":
@@ -56,15 +57,15 @@ describe("countCountedPauses — micro no cuenta, exceso sí, bache sí", () => 
       offPeriodSeconds: 0,
     })
   })
-  it("exceso sí cuenta (conteo + NETO pieza − tolerancia, nunca la duración completa)", () => {
+  it("exceso sí cuenta (conteo + el tramo COMPLETO, sin restar tolerancia)", () => {
     const totals = countCountedPauses([{ seconds: 300 }], TOLERANCE)
     assert.deepEqual(totals, {
       count: 1,
       excessCount: 1,
       bacheCount: 0,
-      seconds: 180,
+      seconds: 300,
       bacheSeconds: 0,
-      excessNetSeconds: 180,
+      excessNetSeconds: 300,
       offPeriodSeconds: 0,
     })
   })
@@ -98,12 +99,12 @@ describe("countCountedPauses — micro no cuenta, exceso sí, bache sí", () => 
       offPeriodSeconds: 0,
     })
   })
-  it("mixto: agrega excesos (neto) + baches y excluye micros y cubiertos", () => {
+  it("mixto: agrega excesos (tramo completo) + baches y excluye micros y cubiertos", () => {
     const totals = countCountedPauses(
       [
         { seconds: 60 }, // micro → fuera
-        { seconds: 300 }, // exceso → neto 180
-        { seconds: 599 }, // exceso → neto 479
+        { seconds: 300 }, // exceso → aporta 300
+        { seconds: 599 }, // exceso → aporta 599
         { seconds: 600 }, // bache → cuenta
         { seconds: 400, covered: true }, // cubierto → fuera
       ],
@@ -113,9 +114,9 @@ describe("countCountedPauses — micro no cuenta, exceso sí, bache sí", () => 
       count: 3,
       excessCount: 2,
       bacheCount: 1,
-      seconds: 180 + 479 + 600,
+      seconds: 300 + 599 + 600,
       bacheSeconds: 600,
-      excessNetSeconds: 180 + 479,
+      excessNetSeconds: 300 + 599,
       offPeriodSeconds: 0,
     })
   })
@@ -136,14 +137,14 @@ describe("countCountedPauses — micro no cuenta, exceso sí, bache sí", () => 
     assert.equal(totals.seconds, totals.bacheSeconds + totals.excessNetSeconds + totals.offPeriodSeconds)
     assert.deepEqual(
       [totals.bacheSeconds, totals.excessNetSeconds, totals.offPeriodSeconds],
-      [900, 180, 300],
+      [900, 300, 420],
     )
   })
 
   it("sin período (forma legacy) el exceso cuenta como neto en período", () => {
     const totals = countCountedPauses([{ seconds: 300, period: undefined }], TOLERANCE)
-    assert.equal(totals.seconds, 180)
-    assert.equal(totals.excessNetSeconds, 180)
+    assert.equal(totals.seconds, 300)
+    assert.equal(totals.excessNetSeconds, 300)
     assert.equal(totals.offPeriodSeconds, 0)
   })
 })

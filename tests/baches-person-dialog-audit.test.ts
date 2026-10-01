@@ -19,8 +19,8 @@
  *
  * Reglas cubiertas:
  * - El detalle por gap trae horario HH:MM→HH:MM, duración cruda, aporte
- *   (crudo − tolerancia = exceso) y flag de justificada; los aportes suman el
- *   total del período (regla e79ab6a).
+ *   (el G completo, modelo 2026-09-30: la tolerancia no se resta) y flag de
+ *   justificada; los aportes suman el total del período.
  * - Justificar/anular intacto; PM read-only (sin botones, con audit visible).
  * - 0 queries nuevas: el audit sale de timelines ya cargadas; el fetch del
  *   diálogo sigue siendo el MISMO `getBacheWindowsAction`.
@@ -62,28 +62,34 @@ const GAPS = [
     justified: true,
   },
 ]
-// Aportes: 360 + 300 + 180 = 840 s = 14 min (cierra con el bucket).
+// Aportes (modelo 2026-09-30, G completo): 480 + 420 + 300 = 1200 s = 20 min.
 const BUCKET: BacheExcessWindow = {
   date: DAY,
   period: "morning",
-  seconds: 840,
+  seconds: 1200,
   justifiedMinutes: 0,
-  pendingMinutes: 14,
+  pendingMinutes: 20,
   canJustify: true,
   canVoid: false,
   justifications: [],
 }
 
-/** Render del bloque COMPARTIDO con los defaults del `BachePersonDialog` (showDate: true). */
+/**
+ * Render del bloque COMPARTIDO con los props que le pasa hoy el
+ * `BachePersonDialog` (`showDate: false` desde 2026-09-30: el modal ya viene
+ * acotado a un rango con su fecha en el encabezado, la fecha del período repetida
+ * en cada card no aportaba nada).
+ */
 function renderBucket(
   audit: ReturnType<typeof groupTimelineGapsByExcessBucket> | undefined,
-  props: Partial<{ readOnly: boolean }> = {},
+  props: Partial<{ readOnly: boolean; showDate: boolean }> = {},
 ): string {
   return renderToStaticMarkup(
     createElement(ExcessJustifyList, {
       excess: [BUCKET],
       anchor: { taskId: "planilla-task", memberId: "m1", personId: null },
       onChanged: () => {},
+      showDate: false,
       ...(audit ? { auditByBucket: audit } : null),
       ...props,
     }),
@@ -97,8 +103,8 @@ describe("Problema 1 — el modal de planilla muestra los cortitos con horario y
     assert.equal(morning.length, 3)
     assert.deepEqual(
       morning.map((gap) => gap.excessSeconds),
-      [360, 300, 180],
-      "aportes (cruda − tolerancia), no las crudas",
+      [480, 420, 300],
+      "aportes = G completo (modelo 2026-09-30, sin restar tolerancia)",
     )
     assert.equal(
       morning.reduce((sum, gap) => sum + gap.excessSeconds, 0),
@@ -108,16 +114,20 @@ describe("Problema 1 — el modal de planilla muestra los cortitos con horario y
     assert.equal(morning[2]!.justified, true, "el flag de justificada viaja por gap")
   })
 
-  it("el bloque pinta fecha + período + cortitos (forma del modal reportado)", () => {
+  it("el bloque pinta período + cortitos sin repetir la fecha (forma del modal reportado)", () => {
     const html = renderBucket(groupTimelineGapsByExcessBucket(GAPS, DAY, TOL))
-    assert.match(html, /2026-09-24/, "la fecha del período (showDate del diálogo de planilla)")
+    assert.doesNotMatch(
+      html,
+      /2026-09-24/,
+      "el modal no repite la fecha por período (showDate: false desde 2026-09-30)",
+    )
     assert.match(html, /Mañana \(09:15–13:00\)/, "label canónico con rango")
-    assert.match(html, /14′ · 0 justificados · 14 pendientes/, "total del período")
+    assert.match(html, /20′ · 0 justificados · 20 pendientes/, "total del período")
     assert.match(html, /Ver cortitos \(3\)/, "desplegable con los 3 gaps")
     assert.match(html, /10:00 → 10:08/, "horario HH:MM→HH:MM del gap")
     assert.match(html, /10:20 → 10:25/, "horario del tercer gap")
-    assert.match(html, /8 min − 2 min tol\. = 6 min/, "cruda − tolerancia = aporte")
-    assert.match(html, /5 min − 2 min tol\. = 3 min/, "cuenta del gap justificado")
+    assert.match(html, /Aporte 8 min/, "el aporte es el G completo (8 min)")
+    assert.match(html, /Aporte 5 min/, "cuenta del gap justificado (5 min)")
     assert.match(html, /justificado/, "flag de justificada visible")
   })
 
@@ -186,9 +196,8 @@ describe("Regresión 2026-09-24 — el diálogo de planilla NUNCA lista aportes 
   // `groupTimelineGapsByExcessBucket` desde `report.timelines` y se lo pasa
   // al `BachePersonDialog` (showDate: true) — el MISMO agrupador que usa el
   // `MemberDayDialog`, así que el filtro vale para ambos diálogos.
-  // Aporte en segundos > 0 que redondea a "0 min" en display (caso real:
-  // "10:06 → 10:10 · 3 min − 3 min tol. = 0 min").
-  const ZERO_MIN_GAP = { fromIso: "2026-09-24T13:06:00.000Z", toIso: "2026-09-24T13:08:20.000Z", seconds: 140 } // aporte 20 s → "= 0 min"
+  // Hueco en el piso M: aporte 0 (modelo 2026-09-30).
+  const ZERO_MIN_GAP = { fromIso: "2026-09-24T13:06:00.000Z", toIso: "2026-09-24T13:08:00.000Z", seconds: TOL } // G == tol → aporte 0
 
   it("el agrupador excluye el aporte 0 min del bucket de planilla", () => {
     const audit = groupTimelineGapsByExcessBucket([...GAPS, ZERO_MIN_GAP], DAY, TOL)

@@ -58,7 +58,7 @@ describe("overview minutes-aware — parcial descuenta solo su aporte", () => {
       task.id,
       [
         { memberId: ana.id, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
-        { memberId: ana.id, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+        { memberId: ana.id, date: TUESDAY, start: "09:30:00", end: "09:32:00", sortOrder: 2 },
       ].map((row) => ({
         memberId: row.memberId,
         date: row.date,
@@ -129,7 +129,7 @@ describe("overview minutes-aware — parcial descuenta solo su aporte", () => {
       task.id,
       [
         { memberId: ana.id, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
-        { memberId: ana.id, date: TUESDAY, start: "09:55:00", end: "10:00:00", sortOrder: 2 },
+        { memberId: ana.id, date: TUESDAY, start: "09:55:00", end: "09:57:00", sortOrder: 2 },
       ].map((row) => ({
         memberId: row.memberId,
         date: row.date,

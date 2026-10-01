@@ -8,6 +8,9 @@
  */
 
 import { SHEET_GOAL_TYPES, SHEET_RESULTS, type SheetGoalType, type SheetResult } from "@/lib/db/schema"
+// `seguimiento.ts` solo nos importa como TIPO (`TaskWindow`), así que no hay
+// ciclo de runtime: acá importamos los helpers puros del walk de pausas.
+import { netTaskSeconds, parseSheetRangeMs } from "@/lib/domain/seguimiento"
 
 export type { SheetGoalType, SheetResult }
 export { SHEET_GOAL_TYPES, SHEET_RESULTS }
@@ -97,18 +100,42 @@ export function countPendingGapDetails(
 }
 
 /**
+ * Trabajo aportado por UNA fila de planilla (baches-overtime-in-tarea
+ * 2026-09-30): `min(net, M)`, NUNCA la duración cruda. `net` es la duración
+ * NETA de pausas (almuerzo + breaks) vía `netTaskSeconds`: una fila que cruza
+ * el break NO atribuye el tramo de pausa como trabajo. El remanente `net − M`
+ * es el cortito/bache de la fila y tampoco cuenta como trabajo (una fila de
+ * 110 min netos = 3 min de trabajo (M=180) + 107 min de bache). Sin `M`
+ * explícito (callers sin tolerancia de tarea) el aporte es el net completo.
+ */
+export function calcRowWorkSeconds(window: Pick<TaskWindow, "start" | "end">, maxToleranceSeconds?: number | null): number {
+  const range = parseSheetRangeMs(window.start, window.end)
+  if (!range) return 0
+  const net = netTaskSeconds(range.startMs, range.endMs)
+  const tolerance =
+    Number.isFinite(maxToleranceSeconds as number) && (maxToleranceSeconds as number) > 0
+      ? (maxToleranceSeconds as number)
+      : null
+  return tolerance === null ? net : Math.min(net, tolerance)
+}
+
+/**
  * Intensidad de trabajo de un día: porcentaje de segundos de trabajo
  * (suma de ventanas) sobre el total con pausas (trabajo + gap). Es PURA y
  * compartida: el server la precalcula por (miembro, día) para no embarcar
  * todas las ventanas de la planilla en el payload, y la timeline del
  * cliente usa las ventanas reales traídas bajo demanda.
+ *
+ * `maxToleranceSeconds` (baches-overtime-in-tarea 2026-09-30, opcional): con M
+ * cada ventana aporta `min(net, M)` (`calcRowWorkSeconds`) — el intra
+ * exceso/bache deja de contar como trabajo. Ausente = net completo.
  */
-export function calcIntensity(windows: TaskWindow[], totalGapSeconds: number): number {
-  const workSeconds = windows.reduce((sum, w) => {
-    const start = new Date(w.start).getTime()
-    const end = new Date(w.end).getTime()
-    return sum + Math.max(0, Math.round((end - start) / 1000))
-  }, 0)
+export function calcIntensity(
+  windows: TaskWindow[],
+  totalGapSeconds: number,
+  maxToleranceSeconds?: number | null,
+): number {
+  const workSeconds = windows.reduce((sum, w) => sum + calcRowWorkSeconds(w, maxToleranceSeconds), 0)
   const total = workSeconds + totalGapSeconds
   if (total === 0) return 100
   return Math.round((workSeconds / total) * 100)
@@ -139,12 +166,16 @@ export type TaskSheetRow = {
 
 /**
  * Narrow read projection of `task_sheet_rows` for the gap/coverage render
- * path: the four fields `buildGapDetails` and the cross-task coverage map
- * actually consume. It is a structural subset of `TaskSheetRow`, so every
- * consumer keeps working unchanged while the SQL stops materializing the wide
- * payload nobody reads (read-audit 2026-09-28).
+ * path: the fields `buildGapDetails` and the cross-task coverage map actually
+ * consume, plus `productId` for product-aware dedupe (baches-overtime-in-tarea
+ * 2026-09-30: same product + identical start/end counts once; empty/null
+ * product falls back to span-only). It is a structural subset of
+ * `TaskSheetRow`, so every consumer keeps working unchanged while the SQL stops
+ * materializing the wide payload nobody reads (read-audit 2026-09-28).
  */
-export type TaskSheetRowSpan = Pick<TaskSheetRow, "memberId" | "date" | "timestampStart" | "timestampEnd">
+export type TaskSheetRowSpan = Pick<TaskSheetRow, "memberId" | "date" | "timestampStart" | "timestampEnd"> & {
+  productId?: string | null
+}
 
 /** Same projection plus `taskId`, for batched cross-task reads. */
 export type TaskSheetRowSpanWithTask = TaskSheetRowSpan & { taskId: string }

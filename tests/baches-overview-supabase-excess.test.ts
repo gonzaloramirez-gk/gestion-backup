@@ -219,8 +219,9 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     const groups = (await getSupervisorBachesOverview("u-alfa", WEEK_FROM, WEEK_TO)).groups
     const person = personOf(groups, "Pedro Sosa")
     assert.equal(person.bacheCount, 0)
-    // 9 min − 2 min de tolerancia = 7 min por hueco (uno por período).
-    assert.equal(person.excessSeconds, 7 * 60 + 7 * 60)
+    // Modelo cortito (2026-09-30): el hueco de 9 min (> M = 2 min y < 10 min)
+    // aporta G COMPLETO = 9 min por hueco, uno por período.
+    assert.equal(person.excessSeconds, 9 * 60 + 9 * 60)
     assert.equal(person.totalSeconds, person.excessSeconds)
   })
 
@@ -338,8 +339,9 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     const person = personOf(groups, "Ana Gómez")
     const s1 = person.tasks.find((entry) => entry.taskId === "supabase:s1")
     assert.ok(s1)
-    // 4 min − 2 min = 2 min, SOLO del hueco B (el A está cubierto).
-    assert.equal(s1.excessSeconds, 2 * 60)
+    // Modelo cortito (2026-09-30): SOLO el hueco B aporta, con su 4 min
+    // COMPLETOS (> M = 2 min, < 10 min; el A está cubierto).
+    assert.equal(s1.excessSeconds, 4 * 60)
   })
 
   it("regresión multi-día con bucket PARCIAL: plataforma == planilla == persistido (R2/R6.1/R9.1)", async () => {
@@ -348,10 +350,11 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     const member = await seedMember("u-alfa", "Juan Muñoz")
 
     // Día 25 PARCIAL: 6 entregas de 1 min cada 10 min desde 09:15 → 5 huecos de
-    // 9 min → 5×(540−120) = 2100 s (< tope de 1 h). Día 26 DENSO: una entrega
-    // back-to-back de 45 min → sin huecos → 0 exceso. El tope de 3600 NO
-    // enmascara el día parcial: es el caso que el bug multiplicaba por los días
-    // de actividad (2) → 3600 (cap), y que el test saturado no detectaba.
+    // 9 min → 5 × 540 = 2700 s (< tope de 1 h; G completo, sin restar M). Día 26
+    // DENSO: una entrega back-to-back de 45 min → sin huecos → 0 exceso. El tope
+    // de 3600 NO enmascara el día parcial: es el caso que el bug multiplicaba
+    // por los días de actividad (2) → 3600 (cap), y que el test saturado no
+    // detectaba.
     await upsertInitiative({ schemaId: "s1", name: "Init s1" })
     let eventId = 900
     for (let index = 0; index < 6; index++) {
@@ -413,18 +416,20 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     assert.ok(sheets && platform)
 
     // El bug multiplicaba el bucket parcial por los 2 días de actividad → 3600.
-    assert.equal(platform.excessSeconds, 2100, "el día parcial NO se multiplica por los días de actividad")
-    assert.equal(platform.totalSeconds, 2100, "total = bache + exceso (R6.1)")
-    assert.deepEqual(platform.excessByPeriod, [{ date: "2026-08-25", period: "morning", seconds: 2100 }])
-    // Paridad planilla ↔ plataforma (R9.1).
-    assert.equal(sheets.excessSeconds, 2100, "planilla suma el día parcial una sola vez")
-    assert.equal(sheets.excessSeconds, platform.excessSeconds, "plataforma == planilla")
-    assert.deepEqual(sheets.excessByPeriod, platform.excessByPeriod)
+    assert.equal(platform.excessSeconds, 2700, "el día parcial NO se multiplica por los días de actividad")
+    assert.equal(platform.totalSeconds, 2700, "total = bache + exceso (R6.1)")
+    assert.deepEqual(platform.excessByPeriod, [{ date: "2026-08-25", period: "morning", seconds: 2700 }])
+    // Paridad (2026-09-30): MISMA regla en ambas fuentes → la planilla da el
+    // mismo cortito inter (5 × 540 = 2700); la fila larga del 08-26 (45 min,
+    // remanente ≥ 600) es un BACHE intra, no exceso.
+    assert.equal(sheets.excessSeconds, 2700, "planilla: INTER cortito = G completo (5 × 540)")
+    assert.equal(sheets.excessSeconds, platform.excessSeconds, "planilla == plataforma (R9.1)")
+    assert.deepEqual(sheets.excessByPeriod, [{ date: "2026-08-25", period: "morning", seconds: 2700 }])
 
     // Persistido (082): el fold del agregado da el MISMO número.
     await recomputeDeliveryDaily("s1", ["2026-08-25", "2026-08-26"])
     const persisted = await listGapExcessBucketsByRange("2026-08-25", "2026-08-26", ["supabase:s1"])
     const persistedTotal = persisted.reduce((sum, bucket) => sum + bucket.excessSeconds, 0)
-    assert.equal(persistedTotal, 2100, "persistido == plataforma == planilla")
+    assert.equal(persistedTotal, 2700, "persistido == plataforma == planilla")
   })
 })

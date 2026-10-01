@@ -11,7 +11,7 @@
  */
 import { BACHE_MIN_SECONDS } from "./baches"
 import {
-  accumulateExcessBucketsForGaps,
+  accumulateCortitoBucketsForGaps,
   subtractBusyRanges,
   type ExcessBucket,
   type ExcessGapRange,
@@ -345,7 +345,10 @@ export function foldDeliveryExcessBuckets(
       const interval = toInterval(winner.submitted_at, winner.duration_seconds)
       if (interval) intervals.push(interval)
     }
-    const buckets: ExcessBucket[] = accumulateExcessBucketsForGaps(
+    // Modelo cortito (bache-overtime-in-tarea 2026-09-30): piso M (`G <= M`
+    // transición, `M < G < 600` cortito = `G` completo). Mismo acumulador que
+    // planilla/overview (fuente única).
+    const buckets: ExcessBucket[] = accumulateCortitoBucketsForGaps(
       platformDayExcessGapRanges(intervals),
       maxToleranceSeconds,
     )

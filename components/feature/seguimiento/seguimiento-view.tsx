@@ -405,9 +405,9 @@ export function SeguimientoFilters({
  * Un gap individual que aporta exceso (> tolerancia, < 10 min), para auditar.
  * Fuente: las timelines YA cargadas del reporte (misma fuente que el donut de
  * baches) — 0 queries nuevas. `seconds` es la duración cruda del gap;
- * `excessSeconds` su APORTE al total del período (`seconds − tolerancia`, vía
- * `excessContributionSeconds`): la fila muestra el aporte, no la cruda, así la
- * suma de las filas cierra con el total del período.
+ * `excessSeconds` su APORTE al total del período (el G COMPLETO, vía
+ * `excessContributionSeconds`; la tolerancia NO se resta): la fila muestra el
+ * aporte, así la suma de las filas cierra con el total del período.
  */
 export type ExcessAuditGap = {
   key: string
@@ -415,7 +415,7 @@ export type ExcessAuditGap = {
   fromIso: string
   toIso: string
   seconds: number
-  /** Aporte del gap al total del período (seconds − tolerancia, en segundos). */
+  /** Aporte del gap al total del período (el G completo, en segundos). */
   excessSeconds: number
   justified: boolean
 }
@@ -423,7 +423,7 @@ export type ExcessAuditGap = {
 /** Gaps de exceso de UN período (mañana/tarde), orden cronológico. */
 export type ExcessAuditGroup = {
   period: ExcessPeriod
-  /** Suma pre-tope del aporte de sus gaps (Σ max(0, gap − tolerancia)). */
+  /** Suma pre-tope del aporte de sus gaps (Σ G completo de cada cortito). */
   excessSeconds: number
   gaps: ExcessAuditGap[]
 }
@@ -440,9 +440,8 @@ export type ExcessAuditGroup = {
  * mañana → tarde; gaps en orden cronológico.
  *
  * FILTRO DE FILAS CON APORTE 0 (2026-09-24, desplegable limpio): un aporte en
- * segundos > 0 puede redondear a "0 min" en display (`bacheMinutes`, round —
- * ej. 20 s de aporte se lee "3 min − 3 min tol. = 0 min"). Esas filas no
- * aportan nada visible y ensucian el audit, así que se excluyen
+ * segundos > 0 puede redondear a "0 min" en display (`bacheMinutes`, round).
+ * Esas filas no aportan nada visible y ensucian el audit, así que se excluyen
  * (`bacheMinutes(excessSeconds) <= 0` → fuera). El total en minutos no cambia
  * (sumaban 0 min), solo la lista queda limpia.
  */
@@ -457,10 +456,12 @@ export function excessAuditGroups(
     if (!timeline) continue
     for (const gap of timeline.gaps) {
       if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0 || gap.coveredBySwitch === true) continue
+      const netted = gap.alreadyNetted === true
       // Gate R4.3 (igual que el header y los buckets del server): el tramo
-      // sub-10-min de un padre bache no audita exceso.
-      if ((gap.parentNetSeconds ?? gap.seconds) >= BACHE_MIN_SECONDS) continue
-      const contribution = excessContributionSeconds(gap.seconds, toleranceSeconds)
+      // sub-10-min de un padre bache no audita exceso. No aplica al remanente
+      // intra (`net − M` ya restado, su neto ES el remanente).
+      if (!netted && (gap.parentNetSeconds ?? gap.seconds) >= BACHE_MIN_SECONDS) continue
+      const contribution = excessContributionSeconds(gap.seconds, netted ? 0 : toleranceSeconds)
       if (contribution <= 0) continue
       if (bacheMinutes(contribution) <= 0) continue
       const startMs = new Date(gap.fromIso).getTime()
@@ -620,7 +621,7 @@ export function SeguimientoReport({
     const gaps = tl.gaps
     for (const gap of gaps) {
       if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0 || gap.coveredBySwitch === true) continue
-      if (classifyPieceSeconds(gap.seconds, pauseToleranceSeconds) === "ignored") continue
+      if (classifyPieceSeconds(gap.seconds, gap.alreadyNetted === true ? 0 : pauseToleranceSeconds) === "ignored") continue
       const net = Math.max(0, gap.seconds)
       if (net <= 0) continue
       gapBuckets[gap.severity] += net

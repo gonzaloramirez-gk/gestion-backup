@@ -122,7 +122,7 @@ describe("getSupervisorBachesOverview — scope forzado a la célula propia", ()
     const task = await insertTask("u-alfa", { title: "Planilla A" })
     await seedRows(task.id, [
       { memberId: ana, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
-      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:32:00", sortOrder: 2 },
     ])
 
     const result = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
@@ -154,9 +154,9 @@ describe("getSupervisorBachesOverview — scope forzado a la célula propia", ()
     const task = await insertTask("u-alfa", { title: "Planilla A" })
     await seedRows(task.id, [
       { memberId: ana, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
-      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:32:00", sortOrder: 2 },
       { memberId: bruno, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 3 },
-      { memberId: bruno, date: TUESDAY, start: "10:05:00", end: "10:10:00", sortOrder: 4 },
+      { memberId: bruno, date: TUESDAY, start: "10:05:00", end: "10:07:00", sortOrder: 4 },
     ])
 
     const result = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
@@ -174,7 +174,7 @@ describe("getSupervisorBachesOverview — scope forzado a la célula propia", ()
     const task = await insertTask("u-alfa", { title: "Planilla A" })
     await seedRows(task.id, [
       { memberId: ana, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
-      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:32:00", sortOrder: 2 },
       { memberId: carla, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 3 },
       { memberId: carla, date: TUESDAY, start: "10:05:00", end: "10:10:00", sortOrder: 4 },
     ])
@@ -201,17 +201,19 @@ describe("getSupervisorBachesOverview — scope forzado a la célula propia", ()
     await seedUser("u-alfa", "alfa", "Alfa")
     const ana = await seedMember("u-alfa", "Ana Perez")
     const taskA = await insertTask("u-alfa", { title: "Planilla A" })
-    const taskB = await insertTask("u-alfa", { title: "Planilla B" })
+    // B con tolerancia ≥ su ventana (600 s): su fila de cobertura no aporta
+    // remanente intra (el test mira solo la cobertura cross-task).
+    const taskB = await insertTask("u-alfa", { title: "Planilla B", maxGapToleranceSeconds: 600 })
     await seedRows(taskA.id, [
       { memberId: ana, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
-      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:32:00", sortOrder: 2 },
     ])
 
     // Sin cobertura: el hueco 09:05 → 09:30 sí es bache.
     const before = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
     assert.equal(before.groups[0].persons[0].totalSeconds, 25 * 60)
 
-    // Una fila corta en B (10 min: sin intra, sin inter) pisa el hueco.
+    // Una fila de B pisa el hueco (cobertura, no intra).
     await seedRows(taskB.id, [
       { memberId: ana, date: TUESDAY, start: "09:10:00", end: "09:20:00", sortOrder: 1 },
     ])
@@ -242,7 +244,7 @@ describe("getSupervisorBachesOverview — scope forzado a la célula propia", ()
     const task = await insertTask("u-alfa", { title: "Planilla Legacy", gapThresholdSeconds: 3600 })
     await seedRows(task.id, [
       { memberId: ana, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
-      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:32:00", sortOrder: 2 },
     ])
 
     const result = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
@@ -265,12 +267,12 @@ describe("getPmBachesOverview — todas las células agrupadas", () => {
     await seedRows(task.id, [
       // Alfa: Bruno 60 min > Ana 25 min.
       { memberId: bruno, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
-      { memberId: bruno, date: TUESDAY, start: "10:05:00", end: "10:10:00", sortOrder: 2 },
+      { memberId: bruno, date: TUESDAY, start: "10:05:00", end: "10:07:00", sortOrder: 2 },
       { memberId: ana, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 3 },
-      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 4 },
+      { memberId: ana, date: TUESDAY, start: "09:30:00", end: "09:32:00", sortOrder: 4 },
       // Beta: 60 min (igual que Bruno, otra célula).
       { memberId: carla, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 5 },
-      { memberId: carla, date: TUESDAY, start: "10:05:00", end: "10:10:00", sortOrder: 6 },
+      { memberId: carla, date: TUESDAY, start: "10:05:00", end: "10:07:00", sortOrder: 6 },
       // Sin célula: 15 min (fuera del break de la mañana y del almuerzo).
       { memberId: solo, date: TUESDAY, start: "12:00:00", end: "12:05:00", sortOrder: 7 },
       { memberId: solo, date: TUESDAY, start: "12:20:00", end: "12:25:00", sortOrder: 8 },
@@ -304,7 +306,7 @@ describe("getSupervisorBachesOverview — merge de baches Supabase (plataforma)"
     await seedRows(task.id, [
       // Bache de planilla: 09:05 → 09:30 (25 min).
       { memberId: juan, date: TUESDAY, start: "09:00:00", end: "09:05:00", sortOrder: 1 },
-      { memberId: juan, date: TUESDAY, start: "09:30:00", end: "09:40:00", sortOrder: 2 },
+      { memberId: juan, date: TUESDAY, start: "09:30:00", end: "09:32:00", sortOrder: 2 },
     ])
     // Plataforma: misma persona (match por email) con un hueco de 15 min.
     await upsertInitiative({ schemaId: "s1", name: "Init 1" })

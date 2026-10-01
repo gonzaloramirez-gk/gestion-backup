@@ -6,7 +6,7 @@
  * en `lib/actions/pm-dashboard.ts` solo delega acá.
  */
 import { queryOne } from "@/lib/db/query-switch"
-import { BACHE_MIN_SECONDS, accumulateExcessBucketsByMemberDate, bacheMinutes, clampedExcessJustificationSeconds, parseBacheDaySeconds, type ExcessBucket, type ExcessPeriod, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, accumulateCortitoBucketsByMemberDate, bacheMinutes, clampedExcessJustificationSeconds, parseBacheDaySeconds, type ExcessBucket, type ExcessPeriod, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches"
 import { eachDateInRange, isISODate, toArgTime } from "@/lib/domain/date"
 import { platformDayExcessGapRanges } from "@/lib/domain/delivery-daily"
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets-switch"
@@ -15,7 +15,7 @@ import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/
 import { getInitiativeToleranceSeconds } from "@/lib/db/repos/initiatives-switch"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento"
-import { artDateMidnightMs, parseSheetRangeMs, parseSheetTimestampMs, unionCoverNames } from "@/lib/domain/seguimiento"
+import { artDateMidnightMs, parseSheetRangeMs, parseSheetTimestampMs, unionCoverNames, externalCoverNames, EXTERNAL_WORK_FALLBACK_LABEL } from "@/lib/domain/seguimiento"
 import {
   gapExcessJustificationKey,
   gapJustificationKey,
@@ -29,7 +29,7 @@ import {
 } from "@/lib/db/repos/gap-justifications-switch"
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys"
 import { isSupervisorOwnerOfMember, isSupervisorOwnerOfPerson } from "./gap-justifications-core"
-import { buildBusyIndex, buildGapDetails, gapBetweenRows, isCoveredByWindows, loadSheetCoverageForMembers, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
+import { buildBusyIndex, buildGapDetails, buildIntraBacheDetails, externalCoverageToSec, gapBetweenRows, isCoveredByWindows, loadSheetCoverageForMembers, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
 import { computeSheetExcessBuckets } from "@/lib/services/gap-excess"
 
 export type BacheWindow = {
@@ -293,10 +293,12 @@ export function computeBacheWindows(
       const curr = group[i]
       const seconds = gapBetweenRows(prev.timestampEnd, curr.timestampStart, curr.timestampEnd, busyOfDay)
       if (Number.isNaN(seconds) || seconds < effectiveThreshold) continue
-      // Fin de la ventana: caso lote (mismo start) el gap real va del finish
-      // anterior al finish actual — misma regla que buildGapDetails.
+      // Fin de la ventana: en el caso lote (OVERLAP real, `curr.start <
+      // prev.finish`) el gap real va del finish anterior al finish actual; con
+      // `curr.start === prev.finish` (filas que se tocan) el `to` es el propio
+      // inicio → ventana de ancho cero. MISMA regla que `buildGapDetails`.
       const to =
-        secondsOfDay(curr.timestampStart) > secondsOfDay(prev.timestampEnd)
+        secondsOfDay(curr.timestampStart) >= secondsOfDay(prev.timestampEnd)
           ? curr.timestampStart
           : curr.timestampEnd
       windows.push({
@@ -566,33 +568,36 @@ async function getSupabaseBacheWindows(
     totalSeconds += item.seconds
   }
 
-  // Exceso de plataforma (rework-baches F6.5, R9.1): buckets por (fecha,
-  // período) con el gate por hueco (R4.3) y la cobertura cross-schema
-  // (`coverByDay` = trabajo de la persona en OTROS schemas ese día: un hueco
-  // cubierto es un cambio, no tiempo muerto). Mismo acumulador que planilla,
-  // con la tolerancia PROPIA de la iniciativa (085, no la constante).
+  // Exceso de plataforma (modelo bache-overtime-in-tarea 2026-09-30, R9.1):
+  // buckets por (fecha, período) con el piso M (`G <= M` transición, `M < G <
+  // 600` cortito = `G` completo), el gate por hueco (R4.3) y la cobertura
+  // cross-schema (`coverByDay` = trabajo de la persona en OTROS schemas ese día:
+  // un hueco cubierto es un cambio, no tiempo muerto). MISMO acumulador que
+  // planilla, con la tolerancia PROPIA de la iniciativa (085, no la constante).
   const toleranceSeconds = await getInitiativeToleranceSeconds(schemaId)
   const excessByDate =
-    accumulateExcessBucketsByMemberDate(
+    accumulateCortitoBucketsByMemberDate(
       new Map([[cleanPersonId, excessGapsByDay]]),
-      toleranceSeconds,
-      (_personKey, date, fromSec, toSec) => {
-        const dayCover = coverByDay.get(date) ?? []
-        if (dayCover.length === 0) return false
-        const midnight = artDateMidnightMs(date)
-        if (midnight === null) return isCoveredByWindows(fromSec, toSec, dayCover)
-        return (
-          unionCoverNames(
-            midnight + fromSec * 1000,
-            midnight + toSec * 1000,
-            dayCover.map((cover) => ({
-              startMs: midnight + cover.startSec * 1000,
-              endMs: midnight + cover.endSec * 1000,
-              initiativeName: cover.name,
-            })),
-            ownMsByDay.get(date) ?? [],
-          ).length > 0
-        )
+      {
+        maxToleranceSeconds: toleranceSeconds,
+        isCovered: (_personKey, date, fromSec, toSec) => {
+          const dayCover = coverByDay.get(date) ?? []
+          if (dayCover.length === 0) return false
+          const midnight = artDateMidnightMs(date)
+          if (midnight === null) return isCoveredByWindows(fromSec, toSec, dayCover)
+          return (
+            unionCoverNames(
+              midnight + fromSec * 1000,
+              midnight + toSec * 1000,
+              dayCover.map((cover) => ({
+                startMs: midnight + cover.startSec * 1000,
+                endMs: midnight + cover.endSec * 1000,
+                initiativeName: cover.name,
+              })),
+              ownMsByDay.get(date) ?? [],
+            ).length > 0
+          )
+        },
       },
     ).get(cleanPersonId) ?? new Map<string, ExcessBucket[]>()
   const hasExcess = excessByDate.size > 0
@@ -890,6 +895,15 @@ export async function getBacheWindowsCore(
   // writer de stats): el hueco que pisa trabajo en otra iniciativa es un
   // cambio, no un bache — viaja en `switches` fuera de todo total.
   const coverageByMemberDate = await loadSheetCoverageForMembers(taskId, [memberId], dates)
+  // Baches INTRA (modelo baches-overtime-in-tarea 2026-09-30): el remanente
+  // `net − M` de cada fila. MISMA extracción que el header de planilla
+  // (`buildIntraBacheDetails`) y MISMO veredicto de cobertura que sus pausas
+  // contadas (`externalCoverageToSec` + `isCoveredByWindows`, la semántica de
+  // `intraCoveragePredicates`): el modal lista la ventana que el header cuenta
+  // — sin una segunda contabilidad. Un intra cubierto por otra iniciativa es
+  // un switch (cambio), no un bache: no totaliza.
+  const intraBaches = buildIntraBacheDetails(rows, toleranceSeconds, busyByMemberDate)
+  const coverageSec = externalCoverageToSec(coverageByMemberDate)
   // Intervalos PROPIOS por día (ms, sin dedupe): contexto del día para el
   // predicado compartido `unionCoverNames` (idle-filter de la cobertura).
   const ownMsByDate = new Map<string, Array<{ startMs: number; endMs: number }>>()
@@ -906,6 +920,7 @@ export async function getBacheWindowsCore(
   const excessByDate =
     computeSheetExcessBuckets({
       gapsByMemberDate: gapDetails,
+      intraRows: rows,
       busyByMemberDate,
       maxToleranceSeconds: toleranceSeconds,
       isCovered: (coveredMemberId, date, fromSec, toSec) => {
@@ -970,6 +985,67 @@ export async function getBacheWindowsCore(
             from: gap.from.slice(11, 16),
             to: gap.to.slice(11, 16),
             minutes: bacheMinutes(gap.seconds),
+            justification: null,
+            justifications: [],
+            justifiedMinutes: 0,
+            pendingMinutes: bacheMinutes(gap.seconds),
+            voidedJustifications: [],
+            canJustify: false,
+            canVoid: false,
+          },
+          seconds: gap.seconds,
+        })
+      }
+    }
+  }
+  // Ventanas INTRA-tarea: la ventana es el SPAN de la fila (el bache vive
+  // dentro) y sus segundos el REMANENTE `net − M` — la misma forma que emite
+  // la timeline unificada (`kind: "self"`, from/to = bounds del item). El
+  // header de planilla las cuenta en su término bache cuando el remanente
+  // ≥ 10 min: el modal tiene que listarlas para que `Σ ventanas + Σ exceso`
+  // cierre con el header.
+  const intraByDate = intraBaches.get(memberId)
+  if (intraByDate) {
+    for (const [date, details] of intraByDate) {
+      for (const gap of details) {
+        const fromSec = parseBacheDaySeconds(gap.from)
+        const toSec = parseBacheDaySeconds(gap.to)
+        if (fromSec === null || toSec === null) continue
+        const cover = coverageSec.get(`${memberId}|${date}`) ?? []
+        // Veredicto del header (overlap estricto en segundos del día) y nombres
+        // display de las ventanas que lo producen (misma regla estricta, en ms:
+        // `externalCoverNames`); sin nombre resoluble, el label de fallback para
+        // que el switch nunca quede vacío.
+        if (cover.length > 0 && isCoveredByWindows(fromSec, toSec, cover)) {
+          const fromMs = parseSheetTimestampMs(gap.from)
+          const toMs = parseSheetTimestampMs(gap.to)
+          const names =
+            fromMs !== null && toMs !== null
+              ? externalCoverNames(fromMs, toMs, coverageByMemberDate.get(`${memberId}|${date}`) ?? [])
+              : []
+          const coveredBy = names.length > 0 ? names : [EXTERNAL_WORK_FALLBACK_LABEL]
+          const key = `${date}|${gap.from}|${gap.to}`
+          if (!seenSwitches.has(key)) {
+            seenSwitches.add(key)
+            switches.push({
+              date,
+              from: gap.from.slice(11, 16),
+              to: gap.to.slice(11, 16),
+              seconds: gap.seconds,
+              coveredBy,
+            })
+          }
+          continue
+        }
+        built.push({
+          window: {
+            date,
+            from: gap.from.slice(11, 16),
+            to: gap.to.slice(11, 16),
+            minutes: bacheMinutes(gap.seconds),
+            // Origen visible: en tarea (remanente del span de una fila). Mismo
+            // tag que el path Supabase para el badge "En tarea" del modal.
+            kind: "self",
             justification: null,
             justifications: [],
             justifiedMinutes: 0,

@@ -6,24 +6,22 @@
  * - la EXTRACCIÓN de huecos es `buildGapDetails` (el mismo shim canónico del
  *   bache, con piso 0 para recibir también los sub-10-min);
  * - la PARTICIÓN por pausas y el tope por período viven en `lib/domain/baches`
- *   (`netRangesAfterPausesSec` / `accumulateGapExcessByPeriod`), compartidos
+ *   (`netRangesAfterPausesSec` / `accumulateFullExcessByPeriod`), compartidos
  *   con el splitter canónico;
  * - las reuniones (busy) se restan por PIEZA post-split, igual que
  *   `effectiveGapSeconds` (anti doble-resta pausa ∩ reunión).
  *
- * Reglas duras: R2 (períodos 09:15–13:00 / 14:00–17:00 ART + tope de 1 h por
- * (persona, tarea, fecha, período)), R3 (descuento `max(0, pieza −
- * tolerancia)` por pieza), R4 (cero doble conteo: un hueco que ES bache aporta
- * 0 exceso) y R5 (partición en pausas y límites de período).
+ * Reglas duras (modelo bache-overtime-in-tarea 2026-09-30): R2 (períodos
+ * 09:15–13:00 / 14:00–17:00 ART + tope de 1 h por (persona, tarea, fecha,
+ * período)), R3 → cortito (piso M: `G <= M` transición, `M < G < 600` aporta
+ * `G` COMPLETO — la tolerancia NO se resta), R4 (cero doble conteo: un hueco
+ * que ES bache aporta 0 exceso) y R5 (partición en pausas y límites de
+ * período). El INTRA de planilla (`net − M`) viaja ya clasificado como cortito.
  *
  * Puro y sin BD: el caller inyecta rows/busy/cobertura. Reusable por el writer
  * de stats (misma matemática, un solo lugar).
  */
-import {
-  EXCESS_PERIODS_SEC,
-  accumulateExcessBucketsByMemberDate,
-  type ExcessBucket,
-} from "@/lib/domain/baches"
+import { EXCESS_PERIODS_SEC, accumulateCortitoBucketsByMemberDate, type ExcessBucket } from "@/lib/domain/baches"
 import { msToArtDaySeconds } from "@/lib/domain/seguimiento"
 import { platformDayExcessGapRanges } from "@/lib/domain/delivery-daily"
 import { dedupeDeliveries, isIdleSpan, toInterval, type TaskInterval } from "@/lib/domain/seguimiento"
@@ -32,14 +30,19 @@ import {
   buildBusyIndex,
   buildExcessRangesByMemberDate,
   buildGapDetails,
+  buildIntraBacheDetails,
+  buildIntraExcessRanges,
+  intraBacheWindowsByMemberDate,
   isCoveredByWindows,
   loadSheetCoverageForMembers,
+  resolveIntraToleranceSeconds,
   type BusyInterval,
+  type CoverageWindowSec,
 } from "@/lib/services/task-sheets"
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
 import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives"
 import { preloadRpcMatches } from "@/lib/db/repos/rpc-links"
-import type { TaskGapDetail, TaskSheetRow } from "@/lib/domain"
+import type { TaskGapDetail, TaskSheetRow, TaskSheetRowSpan } from "@/lib/domain"
 
 export type SheetExcessInput = {
   /**
@@ -50,8 +53,14 @@ export type SheetExcessInput = {
   gapsByMemberDate?: ReadonlyMap<string, ReadonlyMap<string, readonly TaskGapDetail[]>>
   /** Filas de la tarea — solo si no se pasan `gapsByMemberDate`. */
   rows?: TaskSheetRow[]
+  /**
+   * Filas DEDUPEDAS product-aware de la MISMA tarea para el modelo INTRA
+   * (baches-overtime-in-tarea 2026-09-30): remanente `net − M` por fila
+   * (cortito → buckets, bache → R4 gate). Ausente = solo inter (legacy).
+   */
+  intraRows?: readonly TaskSheetRowSpan[]
   busyByMemberDate: ReadonlyMap<string, BusyInterval[]>
-  /** Máximo tolerable de la tarea en segundos (base del descuento por pieza). */
+  /** Máximo tolerable de la tarea en segundos (M: gate inter + remanente intra). */
   maxToleranceSeconds: number
   /**
    * ¿La ventana [fromSec, toSec] pisa trabajo de OTRA iniciativa? Un hueco
@@ -62,25 +71,54 @@ export type SheetExcessInput = {
 }
 
 /**
- * Buckets de exceso por (miembro, fecha) de UNA tarea de planilla. Solo se
- * devuelven los pares con exceso > 0; cada bucket llega con AMBOS períodos
- * (orden mañana → tarde) y ya capeado a `EXCESS_CAP_SEC`.
+ * Buckets de exceso por (miembro, fecha) de UNA tarea de planilla (modelo
+ * baches-overtime-in-tarea 2026-09-30). Solo se devuelven los pares con
+ * exceso > 0; cada bucket llega con AMBOS períodos (orden mañana → tarde) y ya
+ * capeado a `EXCESS_CAP_SEC`.
  *
- * Delegates to the shared folds (`buildExcessRangesByMemberDate` +
- * `accumulateExcessBucketsByMemberDate`) so the writer (T6.4) and this path
- * cannot diverge: one extraction, one partition, one accumulator.
+ * Fuente única (`buildExcessRangesByMemberDate` + `accumulateCortitoBucketsByMemberDate`)
+ * para que el writer (T6.4), el overview y este path no diverjan. INTER
+ * `M < G < 600` aporta `G` completo e INTRA `net − M < 600` aporta el
+ * remanente; un inter que pisa un intra-bache padre no aporta (R4).
  */
 export function computeSheetExcessBuckets(
   input: SheetExcessInput,
 ): Map<string, Map<string, ExcessBucket[]>> {
+  const tolerance = resolveIntraToleranceSeconds(input.maxToleranceSeconds)
   const gapsByMemberDate =
     input.gapsByMemberDate ?? buildGapDetails(input.rows ?? [], 0, input.busyByMemberDate, Infinity, 0)
-  const rangesByMemberDate = buildExcessRangesByMemberDate(gapsByMemberDate, input.busyByMemberDate)
-  return accumulateExcessBucketsByMemberDate(
-    rangesByMemberDate,
-    input.maxToleranceSeconds,
-    input.isCovered,
+  // Intra disponible salvo que el caller pase solo `gapsByMemberDate` (sin
+  // filas): con `rows` presente el modelo overtime lo computa solo.
+  const intraRows = input.intraRows ?? input.rows
+  const intraRanges = intraRows ? buildIntraExcessRanges(intraRows, tolerance, input.busyByMemberDate) : undefined
+  const intraBaches = intraRows ? buildIntraBacheDetails(intraRows, tolerance, input.busyByMemberDate) : undefined
+  const intraWindows = intraBaches ? intraBacheWindowsByMemberDate(intraBaches) : undefined
+  const rangesByMemberDate = buildExcessRangesByMemberDate(
+    gapsByMemberDate,
+    input.busyByMemberDate,
+    tolerance,
+    intraRanges,
+    intraWindows,
   )
+  const isCoveredWithIntra = input.isCovered
+    ? (memberId: string, date: string, fromSec: number, toSec: number): boolean => {
+        if (intraWindows) {
+          const windows = intraWindows.get(`${memberId}|${date}`) ?? []
+          if (windows.length > 0 && isCoveredByWindows(fromSec, toSec, windows as ReadonlyArray<CoverageWindowSec>)) {
+            return true
+          }
+        }
+        return input.isCovered!(memberId, date, fromSec, toSec)
+      }
+    : intraWindows
+      ? (memberId: string, date: string, fromSec: number, toSec: number): boolean => {
+          const windows = intraWindows.get(`${memberId}|${date}`) ?? []
+          return windows.length > 0 && isCoveredByWindows(fromSec, toSec, windows as ReadonlyArray<CoverageWindowSec>)
+        }
+      : undefined
+  // Sin piso M: el path de planilla pre-clasifica sus rangos (inter y remanente
+  // intra) — ver `CortitoAccumulateOptions.maxToleranceSeconds`.
+  return accumulateCortitoBucketsByMemberDate(rangesByMemberDate, { isCovered: isCoveredWithIntra })
 }
 
 /** Ambos períodos en 0 (orden mañana → tarde) — forma estable para el caller. */
@@ -112,6 +150,7 @@ export async function loadSheetExcessBucketsForMemberDate(
   const buckets =
     computeSheetExcessBuckets({
       gapsByMemberDate,
+      intraRows: rows,
       busyByMemberDate,
       maxToleranceSeconds,
       isCovered: (coveredMemberId, coveredDate, fromSec, toSec) => {
@@ -196,11 +235,13 @@ export async function loadSupabaseExcessBucketsForPersonDate(
   }
   const coverWindows = await loadSupabaseCoverageForPersonDate(cleanPersonId, schemaId, date)
   const buckets =
-    accumulateExcessBucketsByMemberDate(
+    accumulateCortitoBucketsByMemberDate(
       new Map([[cleanPersonId, new Map([[date, platformDayExcessGapRanges(intervals)]])]]),
-      maxToleranceSeconds,
-      (_personKey, _date, fromSec, toSec) =>
-        coverWindows.length > 0 && isCoveredByWindows(fromSec, toSec, coverWindows),
+      {
+        maxToleranceSeconds,
+        isCovered: (_personKey, _date, fromSec, toSec) =>
+          coverWindows.length > 0 && isCoveredByWindows(fromSec, toSec, coverWindows),
+      },
     )
       .get(cleanPersonId)
       ?.get(date) ?? []

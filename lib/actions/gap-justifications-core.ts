@@ -24,7 +24,6 @@ import {
 import { normalizeGapHM, type JustifiedGapRef } from "@/lib/domain/gap-justification-keys"
 import {
   bacheMinutes,
-  clampJustificationMinutesToNet,
   clampedExcessJustificationSeconds,
   netMinutesOfWindowHM,
   type ExcessBucket,
@@ -34,9 +33,16 @@ import { getInitiativeToleranceSeconds } from "@/lib/db/repos/initiatives-switch
 import { getUserById, listSupervisorsByCelula } from "@/lib/db/repos/users-switch"
 import { isISODate } from "@/lib/domain/date"
 import { loadSheetExcessBucketsForMemberDate, loadSupabaseExcessBucketsForPersonDate } from "@/lib/services/gap-excess"
+import { resolveBacheWindowNetMinutes } from "@/lib/services/gap-window-net"
 import { runActionResult, type ActionResult } from "./result"
 
-export type CreateGapJustificationInput = Omit<RepoCreateInput, "authorUserId">
+/**
+ * Input PÚBLICO de creación. `windowNetMinutes` queda fuera a propósito: es
+ * dato del server (el neto real de la ventana, resuelto por
+ * `resolveBacheWindowNetMinutes`), nunca del cliente — aceptar un neto del
+ * cliente dejaría el guard sin efecto.
+ */
+export type CreateGapJustificationInput = Omit<RepoCreateInput, "authorUserId" | "windowNetMinutes">
 
 type MemberOwner = { userId: string; celula: string | null }
 
@@ -140,7 +146,15 @@ export async function createGapJustificationCore(
       input.minutes,
     )
     if (!cap.ok) return cap
-    return runActionResult(() => createJustification({ ...input, memberId: "", personId, authorUserId: currentUserId }))
+    return runActionResult(() =>
+      createJustification({
+        ...input,
+        memberId: "",
+        personId,
+        authorUserId: currentUserId,
+        windowNetMinutes: cap.windowNetMinutes,
+      }),
+    )
   }
   const owns = await isSupervisorOwnerOfMember(currentUserId, input.memberId)
   if (!owns) {
@@ -156,7 +170,14 @@ export async function createGapJustificationCore(
     input.minutes,
   )
   if (!cap.ok) return cap
-  return runActionResult(() => createJustification({ ...input, personId: null, authorUserId: currentUserId }))
+  return runActionResult(() =>
+    createJustification({
+      ...input,
+      personId: null,
+      authorUserId: currentUserId,
+      windowNetMinutes: cap.windowNetMinutes,
+    }),
+  )
 }
 
 /**
@@ -300,6 +321,16 @@ async function sumActiveExcessMinutes(
  * (no se clampeea en silencio) para preservar la exactitud auditora
  * motivo→minutos: el slider de la UI ya se pre-clampea al resto, este gate
  * cubre llamadas directas/API.
+ *
+ * Auditoría 2026-09-30 — el tope NO es el neto del SPAN. Para una ventana INTRA
+ * el `from/to` es el span completo de la fila pero los segundos que justifica
+ * son el remanente `net − M`, así que topear con `netMinutesOfWindowHM` dejaba
+ * M minutos de margen y una fila podía quedar registrada con más minutos de los
+ * que el bache tiene. `resolveBacheWindowNetMinutes` devuelve el neto que los
+ * lectores usan para esa ventana (remanente intra, `G` inter); `null` = la
+ * ventana no es un bache vigente (una justificación huérfana): ahí se conserva
+ * el neto del span para no cambiar ese flujo, y el clamp de escritura de la
+ * fila queda en manos del repo.
  */
 async function checkStackCap(
   taskId: string,
@@ -309,21 +340,24 @@ async function checkStackCap(
   windowFrom: string,
   windowTo: string,
   requestedMinutes: number,
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const net = netMinutesOfWindowHM(windowFrom, windowTo)
+): Promise<{ ok: true; windowNetMinutes: number | null } | { ok: false; error: string }> {
+  const resolved = await resolveBacheWindowNetMinutes({ taskId, memberId, personId, gapDate, windowFrom, windowTo })
+  const net = resolved ?? netMinutesOfWindowHM(windowFrom, windowTo)
   // Ventana o minutos inválidos: los valida el repo con su mensaje canónico.
-  if (!(net > 0)) return { ok: true }
-  if (!Number.isInteger(requestedMinutes) || requestedMinutes <= 0) return { ok: true }
+  if (!(net > 0)) return { ok: true, windowNetMinutes: resolved }
+  if (!Number.isInteger(requestedMinutes) || requestedMinutes <= 0) {
+    return { ok: true, windowNetMinutes: resolved }
+  }
   const stacked = await sumActiveMinutes(taskId, memberId, personId, gapDate, windowFrom, windowTo)
   if (stacked >= net) {
     return { ok: false, error: "Esta ventana ya está totalmente justificada." }
   }
-  const requested = clampJustificationMinutesToNet(requestedMinutes, windowFrom, windowTo)
+  const requested = Math.max(0, Math.min(requestedMinutes, net))
   const remaining = net - stacked
   if (requested > remaining) {
     return { ok: false, error: `Solo quedan ${remaining}′ pendientes.` }
   }
-  return { ok: true }
+  return { ok: true, windowNetMinutes: resolved }
 }
 
 async function sumActiveMinutes(

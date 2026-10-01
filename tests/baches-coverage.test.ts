@@ -195,8 +195,10 @@ describe("capa 1 pura — cross-source planilla↔Supabase", () => {
     // cross-task planilla) y visible como switch con el nombre de la iniciativa
     // que lo cubrió.
     const person = personOf(groups)
-    assert.equal(person.totalSeconds, 0)
-    assert.equal(person.netSeconds, 0)
+    // El inter 09:05→09:30 (25 min) cae entero como switch (cobertura 09:20–09:30).
+    // Queda el remanente INTRA de la fila 09:30→09:40 (600 − 120 = 480 s).
+    assert.equal(person.totalSeconds, 8 * 60)
+    assert.equal(person.netSeconds, 8 * 60)
     const task = taskOf(person, "t1")
     assert.equal(task.baches.length, 0)
     assert.deepEqual(task.switches, [
@@ -214,7 +216,9 @@ describe("capa 1 pura — cross-source planilla↔Supabase", () => {
     // planilla 09:05→09:30 cae por el trabajo Supabase 09:20–09:25 (la
     // cobertura realista viaja en la entrada, como la arma buildSupabaseBaches).
     const person = personOf(groups)
-    assert.equal(person.totalSeconds, 15 * 60)
+    // 15 min del bache Supabase + 8 min del remanente intra de la fila
+    // 09:30→09:40 de planilla (600 − 120).
+    assert.equal(person.totalSeconds, 15 * 60 + 8 * 60)
     const supaTask = taskOf(person, "supabase:s1")
     assert.equal(supaTask.baches.length, 1)
     assert.equal(supaTask.switches.length, 0)
@@ -380,8 +384,12 @@ describe("switches visibles (front) — nombres y multi-fuente", () => {
       { date: DATE, from: "10:00", to: "10:40", seconds: 40 * 60, coveredBy: ["Planilla Legacy"] },
     ])
     // La tarea de planilla no tiene baches ni switches propios (ese día solo
-    // aporta cobertura): no se lista.
-    assert.equal(person.tasks.some((entry) => entry.taskId === "t1"), false)
+    // aporta cobertura), pero su fila 10:10→10:20 (600 s) deja un remanente
+    // intra de 8 min (600 − 120) — el modelo overtime lo vuelve visible.
+    const legacy = taskOf(person, "t1")
+    assert.equal(legacy.baches.length, 0)
+    assert.equal(legacy.switches.length, 0)
+    assert.equal(legacy.excessSeconds, 8 * 60)
   })
 })
 
@@ -427,9 +435,10 @@ describe("capa 1 pura — identidad solo por personId", () => {
       },
     )
     // member:m2 nunca matchea el personId p1: su gap 09:05→09:30 queda intacto
-    // (sub-cobertura segura documentada, sin matchs forzados).
+    // (sub-cobertura segura documentada, sin matchs forzados) MÁS el remanente
+    // intra de la fila 09:30→09:40 (600 − 120 = 480).
     const person = personOf(groups, "member:m2")
-    assert.equal(person.totalSeconds, 25 * 60)
+    assert.equal(person.totalSeconds, 25 * 60 + 8 * 60)
     assert.equal(person.tasks.length, 1)
   })
 })

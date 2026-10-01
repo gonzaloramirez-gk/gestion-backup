@@ -423,14 +423,17 @@ export async function mapIngestRows(
     const timestampEnd = normalizeTimestamp(fila.fin, date)
     if (!timestampStart || !timestampEnd) continue
 
-    // Duplicados del origen por producto (misma regla del sync): el CSV
-    // exporta la MISMA fila física dos veces y la segunda copia se ignora.
-    // En el push cada fila ya es un resultado (Apps Script aplana los
-    // multi-site), así que la clave suma el resultado: mismo producto con
-    // distinto resultado SÍ cuenta (paridad Price Validation); en M6 suma el
-    // site, igual que el sync.
-    const productId =
+    // Duplicados del origen por producto (misma regla del sync + dedupe
+    // product-aware 2026-09-30): producto trimmed non-empty integra la clave,
+    // si no fallback span-only (sin gate acá — el span-only colapsa después en
+    // `dedupeIdenticalRowSpans`). En el push cada fila ya es un resultado
+    // (Apps Script aplana los multi-site), así que la clave suma el resultado:
+    // mismo producto con distinto resultado SÍ cuenta (paridad Price
+    // Validation); en M6 suma el site, igual que el sync. Filas lot-batch con
+    // productos distintos se conservan (claves distintas).
+    const rawProductId =
       extrasPick(rowExtrasOf(fila), "global_user_product_id", "product_id", "user_product_id") ?? null
+    const productId = rawProductId?.trim() ? rawProductId.trim() : null
     if (productId) {
       const site = extrasPick(rowExtrasOf(fila), "sit_site_id", "site_id", "site") ?? ""
       const productKey = perSiteCounting

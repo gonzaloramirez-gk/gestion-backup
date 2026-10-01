@@ -242,18 +242,29 @@ describe("gap-justifications join coverage", () => {
     })
     assert.equal(asAuthor.ok, true)
     if (!asAuthor.ok) return
-    assert.equal(asAuthor.data.windows.length, 1)
-    assert.equal(asAuthor.data.windows[0].justification?.motive, "Planilla fuera del tracker")
-    assert.equal(asAuthor.data.windows[0].canVoid, true)
-    assert.equal(asAuthor.data.windows[0].canJustify, false)
+    // Re-anclado 2026-09-30 (baches-overtime-in-tarea): la fila 10:00→10:14
+    // (840 s netos, M = 120 default) tiene remanente 720 ≥ 600 → es un bache
+    // INTRA y el modal ahora lo lista junto al hueco INTER justificado.
+    assert.equal(asAuthor.data.windows.length, 2, "intra (remanente de la fila) + inter (hueco)")
+    const window = asAuthor.data.windows.find((w) => w.from === "10:14" && w.to === "10:30")
+    assert.ok(window, "la ventana del hueco inter justificado")
+    assert.equal(window.justification?.motive, "Planilla fuera del tracker")
+    assert.equal(window.canVoid, true)
+    assert.equal(window.canJustify, false)
+    assert.ok(
+      asAuthor.data.windows.some((w) => w.from === "10:00" && w.to === "10:14" && w.kind === "self"),
+      "la ventana intra del remanente viaja con kind self",
+    )
 
     // Sin sesión (PM sin justificar): ve el motivo, sin acciones.
     const asReader = await getBacheWindowsCore(task.id, member.id, date, date, null)
     assert.equal(asReader.ok, true)
     if (!asReader.ok) return
-    assert.equal(asReader.data.windows[0].justification?.motive, "Planilla fuera del tracker")
-    assert.equal(asReader.data.windows[0].canVoid, false)
-    assert.equal(asReader.data.windows[0].canJustify, false)
+    const readerWindow = asReader.data.windows.find((w) => w.from === "10:14" && w.to === "10:30")
+    assert.ok(readerWindow)
+    assert.equal(readerWindow.justification?.motive, "Planilla fuera del tracker")
+    assert.equal(readerWindow.canVoid, false)
+    assert.equal(readerWindow.canJustify, false)
   })
 
   it("el dashboard resta lo justificado del split; la anulada no resta", async () => {
@@ -264,9 +275,10 @@ describe("gap-justifications join coverage", () => {
     await seedDailyStat("task-a", "member-juan", "2026-09-08", 2400)
     // Filas reales del hueco 09:50→10:30 (40 min): la capa canónica recalcula
     // en vivo desde `task_sheet_rows`, y la justificación ancla por ventana.
+    // Filas ≤ M (120 s) para que el modelo overtime no sume intra.
     await insertSheetRows("task-a", [
-      { memberId: "member-juan", date: "2026-09-08", result: "done", timestampStart: "2026-09-08 09:45:00", timestampEnd: "2026-09-08 09:50:00", elapsedSeconds: 300, sortOrder: 1 },
-      { memberId: "member-juan", date: "2026-09-08", result: "done", timestampStart: "2026-09-08 10:30:00", timestampEnd: "2026-09-08 10:35:00", elapsedSeconds: 300, sortOrder: 2 },
+      { memberId: "member-juan", date: "2026-09-08", result: "done", timestampStart: "2026-09-08 09:48:00", timestampEnd: "2026-09-08 09:50:00", elapsedSeconds: 120, sortOrder: 1 },
+      { memberId: "member-juan", date: "2026-09-08", result: "done", timestampStart: "2026-09-08 10:30:00", timestampEnd: "2026-09-08 10:32:00", elapsedSeconds: 120, sortOrder: 2 },
     ])
     const created = await createJustification({ ...JUST, windowFrom: "09:50", windowTo: "10:30", authorUserId: AUTHOR })
 
@@ -349,8 +361,13 @@ describe("gap-justifications voided en el diálogo (sheets)", () => {
     })
     assert.equal(result.ok, true)
     if (!result.ok) return
-    assert.equal(result.data.windows.length, 1)
-    const window = result.data.windows[0]
+    // Re-anclado 2026-09-30 (baches-overtime-in-tarea): mismo fixture que el
+    // test anterior — el modal ahora lista TAMBIÉN la ventana intra de la fila
+    // 10:00→10:14 (remanente 720 ≥ 600). Las anuladas de la ventana inter no se
+    // mezclan con ella.
+    assert.equal(result.data.windows.length, 2)
+    const window = result.data.windows.find((w) => w.from === "10:14" && w.to === "10:30")
+    assert.ok(window, "la ventana del hueco inter")
     assert.equal(window.justification, null)
     assert.equal(window.voidedJustifications.length, 1)
     assert.equal(window.voidedJustifications[0].id, target.id)
@@ -361,8 +378,11 @@ describe("gap-justifications voided en el diálogo (sheets)", () => {
     // Sin activa, el dueño puede re-justificar; no hay nada que anular.
     assert.equal(window.canJustify, true)
     assert.equal(window.canVoid, false)
-    // Totales intactos.
-    assert.equal(result.data.totalMinutes, 16)
+    const intraWindow = result.data.windows.find((w) => w.from === "10:00" && w.to === "10:14")
+    assert.ok(intraWindow, "la ventana intra del remanente")
+    assert.equal(intraWindow.voidedJustifications.length, 0, "las anuladas de otra ventana no se anclan acá")
+    // Totales: 16′ (inter) + 12′ (intra, 720 s) = 28′.
+    assert.equal(result.data.totalMinutes, 28)
   })
 
   it("una ventana con activa + anuladas viejas muestra ambas sin mezclarse", async () => {

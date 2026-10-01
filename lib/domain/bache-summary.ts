@@ -26,7 +26,7 @@
 
 import {
   BACHE_MIN_SECONDS,
-  accumulateExcessBucketsForGaps,
+  accumulateCortitoBucketsForGaps,
   type ExcessBucket,
   type ExcessGapRange,
   type MeetingWindowMs,
@@ -147,10 +147,11 @@ function justifiedContribution(bache: CountableWindow): number {
  *   preservado para el exceso.
  * - `excessGaps`: los mismos intervalos/busy vía `platformDayExcessGapRanges`
  *   (canónico compartido del exceso de plataforma).
- * - `excessByPeriod`: los huecos anteriores acumulados por período con el gate
- *   por hueco (R4.3) y el tope de 1 h. **Sin cobertura cross-iniciativa**: solo
- *   el caller que conoce la cobertura puede aplicar ese filtro (usa
- *   `accumulateExcessBucketsByMemberDate` con `isCovered`).
+ * - `excessByPeriod`: los huecos anteriores acumulados por período con el piso
+ *   M (`G <= M` transición; `M < G < 600` cortito = `G` completo), el gate por
+ *   hueco (R4.3) y el tope de 1 h. **Sin cobertura cross-iniciativa**: solo el
+ *   caller que conoce la cobertura puede aplicar ese filtro (usa
+ *   `accumulateCortitoBucketsByMemberDate` con `isCovered`).
  *
  * `maxToleranceSeconds` es el máximo tolerable por tarea (migración 081); en
  * plataforma se pasa `SUPABASE_MAX_GAP_TOLERANCE_SECONDS` (R9.1).
@@ -191,7 +192,9 @@ export function summarizeInitiativeDay(input: {
   return {
     baches,
     excessGaps,
-    excessByPeriod: accumulateExcessBucketsForGaps(excessGaps, maxToleranceSeconds),
+    // Modelo cortito (2026-09-30): `G <= M` transición, `M < G < 600` cortito =
+    // `G` completo. Mismo acumulador que planilla/plataforma (fuente única).
+    excessByPeriod: accumulateCortitoBucketsForGaps(excessGaps, maxToleranceSeconds),
   }
 }
 

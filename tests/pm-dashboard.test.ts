@@ -385,14 +385,14 @@ describe("M6 — baches por iniciativa", () => {
 
     const data = await getPmDashboard(filters({ desde: "2026-08-11", hasta: "2026-08-12" }))
 
-    // Zona roja: solo la iniciativa con SUM > 0; minutos = 5400/60 = 90;
-    // la célula es la REAL del creador (user-m6 → M6), no "Sin célula".
+    // Zona roja: solo la iniciativa con SUM > 0; minutos = (5400 + 360 intra) /
+    // 60 = 96; la célula es la REAL del creador (user-m6 → M6), no "Sin célula".
     assert.equal(data.redZone.gaps.length, 1)
     assert.deepEqual(
       { taskId: data.redZone.gaps[0].taskId, title: data.redZone.gaps[0].title, celula: data.redZone.gaps[0].celula, gapSeconds: data.redZone.gaps[0].gapSeconds, gapMinutes: data.redZone.gaps[0].gapMinutes },
-      { taskId: "task-m6", title: "Task M6", celula: "M6", gapSeconds: 5400, gapMinutes: 90 },
+      { taskId: "task-m6", title: "Task M6", celula: "M6", gapSeconds: 5760, gapMinutes: 96 },
     )
-    assert.equal(data.kpis.bachesMinutos, 90)
+    assert.equal(data.kpis.bachesMinutos, 96)
 
     // Baches agrupados (día/tarea/célula): una fila por día con gap.
     assert.deepEqual(
@@ -415,8 +415,8 @@ describe("M6 — baches por iniciativa", () => {
     assert.deepEqual(
       data.topBaches.map((b) => ({ personName: b.personName, taskId: b.taskId, minutes: b.minutes, date: b.date })),
       [
-        { personName: "Juan Perez", taskId: "task-m6", minutes: 50, date: "2026-08-11" },
-        { personName: "Juan Perez", taskId: "task-m6", minutes: 40, date: "2026-08-12" },
+        { personName: "Juan Perez", taskId: "task-m6", minutes: 53, date: "2026-08-11" },
+        { personName: "Juan Perez", taskId: "task-m6", minutes: 43, date: "2026-08-12" },
       ],
     )
   })
@@ -432,12 +432,13 @@ describe("KPIs, logs de acceso y buckets", () => {
     const data = await getPmDashboard(filters())
 
     // KPIs: 5 activos (recess no), 4 presentes (carlos marcó asistencia),
-    // baches del período = 2400s/60 = 40 min, puntualidad 1/4 = 25%.
+    // baches del período = 2400 e inter + 180 intra (09:47→09:50) = 2580s/60 =
+    // 43 min, puntualidad 1/4 = 25%.
     assert.deepEqual(data.kpis, {
       activos: 5,
       presentesHoy: 4,
       puntualidadPct: 25,
-      bachesMinutos: 40,
+      bachesMinutos: 43,
     })
 
     // Ausentes: dario no tiene login NI marcación el 12/08 → ausente. Carlos marcó
@@ -477,10 +478,10 @@ describe("KPIs, logs de acceso y buckets", () => {
     assert.ok(!iniciativas.has("sheets:task-b")) // sin planilla → no es iniciativa
 
     // Top de baches más grandes (ranking general): el período es 08-12 → solo
-// la jornada 08-12 (40 min), con persona + iniciativa.
+    // la jornada 08-12 (40 min inter + 3 min intra) = 43 min.
     assert.deepEqual(
       data.topBaches.map((b) => ({ personName: b.personName, taskId: b.taskId, minutes: b.minutes, date: b.date })),
-      [{ personName: "Juan Perez", taskId: "task-a", minutes: 40, date: "2026-08-12" }],
+      [{ personName: "Juan Perez", taskId: "task-a", minutes: 43, date: "2026-08-12" }],
     )
   })
 

@@ -35,9 +35,9 @@ import { createHash } from "node:crypto"
 import type { SheetResult, TaskDayStat, TaskGapDetail, TaskGoal, TaskSheetMember, TaskSheetRow, TaskSheetRowSpan, Task, TaskWindow, UserRole } from "@/lib/domain"
 import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import type { ExternalWorkInterval } from "@/lib/domain/seguimiento"
-import { externalCoverNames, msToArtDaySeconds, parseSheetRangeMs, parseSheetTimestampMs, splitGapByWindows, unionCoverNames } from "@/lib/domain/seguimiento"
+import { EXTERNAL_WORK_FALLBACK_LABEL, externalCoverNames, msToArtDaySeconds, parseSheetRangeMs, parseSheetTimestampMs, splitGapByWindows, unionCoverNames } from "@/lib/domain/seguimiento"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
-import { BACHE_MIN_SECONDS, INTRA_TASK_BACHE_MIN_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, accumulateExcessBucketsByMemberDate, buildClosedBacheMessage, countCountedPauses, excessPeriodOfSecondsOfDay, netRangesOfGapSec, overlapBusySeconds, overlapWithBreaksSec, parseBacheDaySeconds, type ExcessBucket, type ExcessGapRange, type MeetingBusyInterval, type SheetPauseTotals } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, INTRA_OVERTIME_DEFAULT_TOLERANCE_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, accumulateCortitoBucketsByMemberDate, buildClosedBacheMessage, countCountedPauses, excessPeriodOfSecondsOfDay, netRangesOfGapSec, overlapBusySeconds, overlapWithBreaksSec, parseBacheDaySeconds, type ExcessBucket, type ExcessGapRange, type ExcessPiece, type MeetingBusyInterval, type SheetPauseTotals } from "@/lib/domain/baches"
 import { loadSupabaseWorkByPersonByDates } from "@/lib/services/seguimiento"
 import { refreshSheetInitiativeMetrics } from "@/lib/services/initiative-metrics"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
@@ -960,14 +960,26 @@ export function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyIn
  * Gap real entre dos filas consecutivas del MISMO día.
  *
  * Shim canónico (baches-unificados): delega a `effectiveGapSeconds` (que a su
- * vez usa `splitGapByWindows`); solo conserva la regla de lote (mismo start →
+ * vez usa `splitGapByWindows`); solo conserva la regla de lote (OVERLAP real →
  * finish→finish). Devuelve NaN cuando no se puede calcular; 0 sin tiempo libre.
  *
- * Caso secuencial (M6): curr.start > prev.finish → gap = curr.start − prev.finish.
- * Caso lote (tag_dataset): la web app asigna bloques de 10 tareas con el
- * MISMO Timestamp_Init, así que curr.start <= prev.finish y el tiempo libre
- * real es la diferencia entre los Timestamp_Finish consecutivos (el
- * operador completó prev en prev.finish y completó curr en curr.finish).
+ * La REGLA del modelo es una sola: `G = curr.start − prev.finish`, y `G <= M` es
+ * transición normal (nunca bache, nunca exceso). Las dos ramas son:
+ * - Caso secuencial (M6): `curr.start >= prev.finish` → `G = curr.start − prev.finish`.
+ *   La IGUALDAD (`curr.start === prev.finish`, filas que SE TOCAN) cae acá y da
+ *   `G = 0`: no hay hueco entre dos filas pegadas, así que se ignora como
+ *   cualquier otro gap de ancho cero. Antes la igualdad caía en la rama de
+ *   lote y medía `prev.finish → curr.finish`, es decir el SPAN ENTERO de la
+ *   fila actual — y con los baches intra encima el header contaba ese
+ *   remanente DOS veces (una como inter + otra como intra `net − M`), dejando
+ *   `pauseTotals.seconds` POR ENCIMA del span real del día (ej: 9240 s para un
+ *   día de 8400 s; el correcto es 7020 s). Decisión de producto 2026-09-30.
+ * - Caso lote (tag_dataset): la web app asigna bloques de 10 tareas con el
+ *   MISMO Timestamp_Init, así que hay OVERLAP REAL (`curr.start < prev.finish`)
+ *   y el tiempo libre es la diferencia entre los Timestamp_Finish consecutivos
+ *   (el operador completó prev en prev.finish y completó curr en curr.finish).
+ *
+ * La comparación del lote es ESTRICTA (`<`): tocar no es solapar.
  */
 export function gapBetweenRows(prevEnd: string, currStart: string, currEnd: string, busy: BusyInterval[] = []): number {
   const fromSec = secondsOfDay(prevEnd)
@@ -975,11 +987,14 @@ export function gapBetweenRows(prevEnd: string, currStart: string, currEnd: stri
   const endSec = secondsOfDay(currEnd)
   if (Number.isNaN(fromSec) || Number.isNaN(startSec) || Number.isNaN(endSec)) return NaN
 
-  if (startSec > fromSec) {
-    // Secuencial: el tiempo libre es del fin de la anterior al inicio de la actual.
+  if (startSec >= fromSec) {
+    // Secuencial (incluye el contacto): el tiempo libre es del fin de la
+    // anterior al inicio de la actual. Con `curr.start === prev.finish` el gap
+    // bruto es 0 y `effectiveGapSeconds` devuelve 0 (ignorado).
     return effectiveGapSeconds(prevEnd, currStart, busy)
   }
-  // Mismo lote: el tiempo libre es entre los finishes (si la actual terminó después).
+  // Lote (OVERLAP real, `curr.start < prev.finish`): el tiempo libre es entre los
+  // finishes (si la actual terminó después).
   if (endSec <= fromSec) return 0
   return effectiveGapSeconds(prevEnd, currEnd, busy)
 }
@@ -1100,10 +1115,12 @@ export function computeSheetGaps(
       const seconds = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!, busy)
       if (Number.isNaN(seconds) || seconds < NOTIFICATION_GAP_THRESHOLD_SECONDS) continue
       const from = prev.timestampEnd!
-      // Fin de la ventana: en el caso lote (mismo start) el gap real va del
-      // finish anterior al finish actual — misma regla que buildGapDetails.
+      // Fin de la ventana: en el caso lote (OVERLAP real, `curr.start <
+      // prev.finish`) el gap real va del finish anterior al finish actual; con
+      // `curr.start === prev.finish` (filas que se tocan) el `to` es el propio
+      // inicio → ventana de ancho cero. MISMA regla que `buildGapDetails`.
       const to =
-        secondsOfDay(curr.timestampStart!) > secondsOfDay(prev.timestampEnd!)
+        secondsOfDay(curr.timestampStart!) >= secondsOfDay(prev.timestampEnd!)
           ? curr.timestampStart!
           : curr.timestampEnd!
       // Cobertura cross-fuente: la persona trabajaba en otra iniciativa
@@ -1126,89 +1143,62 @@ export function computeSheetGaps(
   return dedupeGapSignals(signals)
 }
 
-/** "YYYY-MM-DD" + segundos del día → "YYYY-MM-DD HH:MM:SS". */
-function dayTimestampOf(date: string, seconds: number): string {
-  const clamped = Math.max(0, Math.floor(seconds))
-  const h = Math.floor(clamped / 3600) % 24
-  const m = Math.floor((clamped % 3600) / 60)
-  const s = clamped % 60
-  return `${date} ${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
-}
-
 /**
- * Merge de ventanas SOLAPADAS (misma persona/día): union de intervalos.
- * Las filas de un MISMO lote comparten Timestamp_Init (1688/tag_dataset):
- * sus ventanas intra-tarea se solapan casi por completo y son UNA pausa
- * (11:01→11:20, 11:01→11:21, …), no N baches separados.
- */
-function mergeOverlappingWindows(windows: Array<{ fromSec: number; toSec: number }>): Array<{ fromSec: number; toSec: number }> {
-  const sorted = [...windows].sort((a, b) => a.fromSec - b.fromSec)
-  const merged: Array<{ fromSec: number; toSec: number }> = []
-  for (const window of sorted) {
-    const last = merged[merged.length - 1]
-    if (last && window.fromSec <= last.toSec) {
-      last.toSec = Math.max(last.toSec, window.toSec)
-    } else {
-      merged.push({ fromSec: window.fromSec, toSec: window.toSec })
-    }
-  }
-  return merged
-}
-
-/**
- * Baches INTRA-tarea: la ventana Init→Finish de UNA fila cuya duración
- * efectiva supera 15 min (INTRA_TASK_BACHE_MIN_SECONDS, fijo para cualquier
- * iniciativa). El modelo de dos timestamps no permite distinguir "tarea
- * pesada" de "el operador dejó la compu" — el piso alto hace la anomalía
- * evidente y evita falsos positivos con tareas de minutos. Almuerzo y
- * reuniones se restan (effectiveGapSeconds). `extraCoverageByMemberDate`
- * excluye las ventanas cubiertas por trabajo en OTRA fuente (la persona
- * siguió trabajando en otra iniciativa: cambio, no bache) — misma regla y
- * misma unidad que computeSheetGaps.
+ * Baches INTRA-tarea (señales de notificación) del modelo
+ * bache-overtime-in-tarea 2026-09-30. Por fila DEDUPEDA product-aware: `net =
+ * effectiveGapSeconds(fila)` (almuerzo/reuniones restados) y `remanente =
+ * net − M` (`classifyIntraRowNet`): `<= 0` ignorado; `0 < rem < 600` cortito
+ * (va a los buckets de exceso, NUNCA alerta); `rem ≥ 600` BACHE. SOLO el bache
+ * emite señal, y su `seconds` es el REMANENTE (`net − M`).
+ *
+ * UMBRAL DE NOTIFICACIÓN: el MISMO que el inter
+ * (`NOTIFICATION_GAP_THRESHOLD_SECONDS`, 10 min) aplicado al remanente — inter
+ * e intra alertan idéntico (spec 2026-09-30; antes el intra tenía un piso
+ * propio de 15 min). El DM de Slack (20 min) lo decide el caller con el mismo
+ * `SLACK_BACHE_MIN_SECONDS` para ambos tipos.
+ *
+ * `extraCoverageByMemberDate` excluye las filas cubiertas por trabajo en OTRA
+ * fuente (la persona siguió trabajando en otra iniciativa: cambio, no bache),
+ * misma regla y misma unidad que `computeSheetGaps`. `maxToleranceSeconds`
+ * ausente → M = 180 (M6), sin migración.
  */
 export function computeIntraTaskGaps(
   allRows: TaskSheetRow[],
   busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
   extraCoverageByMemberDate: ReadonlyMap<string, ReadonlyArray<CoverageWindowSec>> = new Map(),
+  maxToleranceSeconds: number = INTRA_OVERTIME_DEFAULT_TOLERANCE_SECONDS,
 ): SheetGapSignal[] {
-  // Ventanas crudas por (member, date): se mergean los solapamientos ANTES
-  // del umbral — el mismo lote (mismo Timestamp_Init) es UNA pausa.
-  const byKey = new Map<string, Array<{ fromSec: number; toSec: number; from: string; to: string }>>()
+  const tolerance = resolveIntraToleranceSeconds(maxToleranceSeconds)
+  const byKey = new Map<string, TaskSheetRow[]>()
   for (const row of allRows) {
     if (!row.timestampStart || !row.timestampEnd) continue
     const key = `${row.memberId}|${row.date}`
-    let list = byKey.get(key)
-    if (!list) {
-      list = []
-      byKey.set(key, list)
-    }
-    list.push({
-      fromSec: secondsOfDay(row.timestampStart),
-      toSec: secondsOfDay(row.timestampEnd),
-      from: row.timestampStart,
-      to: row.timestampEnd,
-    })
+    const list = byKey.get(key)
+    if (list) list.push(row)
+    else byKey.set(key, [row])
   }
 
   const signals: SheetGapSignal[] = []
-  for (const [key, windows] of byKey) {
+  for (const [key, rows] of byKey) {
     const [memberId, date] = key.split("|")
-    const busy = busyByMemberDate.get(key)
-    const merged = mergeOverlappingWindows(windows)
-    for (const window of merged) {
-      const from = dayTimestampOf(date, window.fromSec)
-      const to = dayTimestampOf(date, window.toSec)
-      const seconds = effectiveGapSeconds(from, to, busy)
-      if (Number.isNaN(seconds) || seconds < INTRA_TASK_BACHE_MIN_SECONDS) continue
-      if (extraCoverageByMemberDate.size > 0) {
-        const fromSec = window.fromSec
-        const toSec = window.toSec
-        const extraCoverage = extraCoverageByMemberDate.get(key)
+    const busy = busyByMemberDate.get(key) ?? []
+    const extraCoverage = extraCoverageByMemberDate.get(key)
+    for (const row of dedupeIdenticalRowSpans(rows)) {
+      const from = row.timestampStart!
+      const to = row.timestampEnd!
+      const net = effectiveGapSeconds(from, to, busy)
+      if (!Number.isFinite(net)) continue
+      if (classifyIntraRowNet(net, tolerance) !== "bache") continue
+      // El remanente (bache) es el aporte; su umbral de notificación es el
+      // MISMO que el del inter (10 min in-app).
+      const seconds = Math.max(0, Math.round(net - tolerance))
+      if (seconds < NOTIFICATION_GAP_THRESHOLD_SECONDS) continue
+      if (extraCoverage && extraCoverage.length > 0) {
+        const fromSec = secondsOfDay(from)
+        const toSec = secondsOfDay(to)
         if (
           Number.isFinite(fromSec) &&
           Number.isFinite(toSec) &&
-          extraCoverage &&
-          extraCoverage.length > 0 &&
           isCoveredByWindows(fromSec, toSec, extraCoverage)
         ) {
           continue
@@ -1221,19 +1211,25 @@ export function computeIntraTaskGaps(
 }
 
 /**
- * Detecta gaps > 15 min post-sync (entre tareas, unidad canónica de la
- * timeline) y notifica al supervisor dueño
+ * Detecta baches ≥ 10 min post-sync (entre tareas Y dentro de una misma tarea,
+ * modelo bache-overtime-in-tarea 2026-09-30) y notifica al supervisor dueño
  * del miembro (fallback: el owner del member) + la PM (scoping D5 — un gap de
  * otra célula sería ruido). Watermark `gap:{taskId}:{memberId}:{date}:{fromTs}`
- * con fromTs = `from` de la ventana: estable entre syncs porque las rows son
- * inmutables → dedupe (un segundo sync no re-notifica). Best-effort: un fallo
- * aquí jamás rompe el sync.
+ * (intra: `…:intra:{fromTs}`) con fromTs = el inicio de la ventana: estable
+ * entre syncs porque las rows son inmutables → dedupe (un segundo sync no
+ * re-notifica). Best-effort: un fallo aquí jamás rompe el sync.
  *
- * CONTRATO COMPARTIDO (paridad alerta ↔ timeline): la ventana y los segundos
- * salen del MISMO extractor canónico (`buildGapDetails`, inter ≥ umbral) y la
- * cobertura usa el MISMO predicado (`unionCoverNames`). La alerta NO filtra por
- * justificación (dispara en el sync, antes de que un humano justifique): es el
- * único grado de libertad deliberado y no cambia los NÚMEROS (segundos/ventana).
+ * CONTRATO COMPARTIDO (paridad alerta ↔ timeline):
+ * - INTER: la ventana y los segundos salen del MISMO extractor canónico
+ *   (`buildGapDetails`, inter ≥ umbral).
+ * - INTRA: el valor es el del MODELO (`computeIntraTaskGaps` → remanente
+ *   `net − M` de una fila), el mismo que la timeline unificada emite como gap
+ *   `kind: "self"` y que la cejilla de pausas cuenta.
+ * La cobertura usa el MISMO predicado en cada tipo (`unionCoverNames` para el
+ * inter, `isCoveredByWindows` sobre `externalCoverageToSec` para el intra —
+ * el veredicto del header). La alerta NO filtra por justificación (dispara en
+ * el sync, antes de que un humano justifique): es el único grado de libertad
+ * deliberado y no cambia los NÚMEROS (segundos/ventana).
  */
 export async function detectSheetGaps(
   task: Task,
@@ -1244,13 +1240,9 @@ export async function detectSheetGaps(
     if (!notificationsEnabled()) return
     const busyByMemberDate = await buildBusyIndex(allRows)
     // Misma UNIDAD que la timeline/overview (`buildGapDetails`, el extractor
-    // canónico): huecos INTER ≥ umbral. Los spans intra-tarea (el Init→Finish
-    // de UNA fila o de un lote de mismo start) son TRABAJO desde la decisión
-    // 2026-09-25 (`buildGapDetails` los descarta), así que NO generan señal:
-    // antes `computeIntraTaskGaps` avisaba de una ventana que la timeline pinta
-    // como trabajo → alerta de "22 min" sin contraparte visible (el caso
-    // reportado). El umbral de la alerta (15 min) sigue siendo propio, pero la
-    // VENTANA y los segundos son los del bache canónico.
+    // canónico): huecos INTER ≥ umbral. Los spans intra-tarea del span de UNA
+    // fila no salen de acá (el extractor los descarta): viajan por
+    // `computeIntraTaskGaps` con el remanente del modelo.
     const gapsByMemberDate = buildGapDetails(
       allRows,
       NOTIFICATION_GAP_THRESHOLD_SECONDS,
@@ -1293,6 +1285,17 @@ export async function detectSheetGaps(
         }
       }
     }
+    // INTRA (modelo 2026-09-30): remanente `net − M` de cada fila ≥ 10 min,
+    // con el MISMO umbral que el inter. La cobertura usa el veredicto del
+    // header (`isCoveredByWindows` sobre las ventanas en segundos del día).
+    signals.push(
+      ...computeIntraTaskGaps(
+        allRows,
+        busyByMemberDate,
+        externalCoverageToSec(extraCoverageByMemberDate),
+        task.maxGapToleranceSeconds,
+      ),
+    )
     if (signals.length === 0) return
     const members = await listMembersGlobalWithPerson()
     const byId = new Map(members.map((m) => [m.id, m]))
@@ -1317,7 +1320,13 @@ export async function detectSheetGaps(
       const created = await notify({
         type: "gap",
         severity: "warning",
-        uniqueKey: `gap:${task.id}:${signal.memberId}:${signal.date}:${signal.from}`,
+        // Watermark por VENTANA + tipo: una ventana intra y una inter con el
+        // mismo `from` (fila que arranca donde terminó la anterior) jamás se
+        // pisan en el dedupe.
+        uniqueKey:
+          signal.kind === "intra"
+            ? `gap:${task.id}:${signal.memberId}:${signal.date}:intra:${signal.from}`
+            : `gap:${task.id}:${signal.memberId}:${signal.date}:${signal.from}`,
         metadata: {
           taskTitle: task.title,
           memberName: member?.displayName ?? member?.name ?? "Miembro",
@@ -1326,12 +1335,14 @@ export async function detectSheetGaps(
           from: signal.from,
           to: signal.to,
           date: signal.date,
+          kind: signal.kind,
         },
         targets,
       })
-      // Slack: bache CERRADO > 25 min (cualquier tipo) al supervisor de la
-      // célula, SOLO cuando la señal es nueva (created > 0 = el dedupe
-      // in-app lo acaba de materializar; un re-sync no re-manda). Llegó al
+      // Slack: bache CERRADO ≥ 20 min (cualquier tipo: inter o intra) al
+      // supervisor de la célula, SOLO cuando la señal es nueva (created > 0 =
+      // el dedupe in-app lo acaba de materializar; un re-sync no re-manda).
+      // Un bache entre 10 y 20 min queda solo en la campanita in-app. Llegó al
       // server la fila → ahi recién sale el reporte exacto. Copy por tipo:
       // "en una misma tarea" (intra) vs "entre tareas" (inter), con hora de
       // inicio y fin. Solo supervisores con email cargado en /profile; el
@@ -1655,7 +1666,9 @@ function sheetCoverNames(
 
 /**
  * Cobertura externa (ms UTC) → ventanas en segundos ART para los detectores
- * (`computeSheetGaps`/`computeIntraTaskGaps` vía `isCoveredByWindows`).
+ * (`computeSheetGaps`/`computeIntraTaskGaps` vía `isCoveredByWindows`) y para
+ * el veredicto INTRA del header y del diálogo PM (`getBacheWindowsCore`), que
+ * lo reusa para no calcular un segundo veredicto de cobertura.
  * Misma conversión que el overview (`msToArtDaySeconds`, ver
  * `buildSupabaseBaches`): ms UTC → wall ART, nunca segundos UTC. La regla de
  * overlap sigue siendo la estricta de interiores (`isCoveredByWindows`,
@@ -1663,7 +1676,7 @@ function sheetCoverNames(
  * Los idle-spans ya vienen filtrados por `loadSupabaseWorkByPersonByDates`
  * ("inactividad probada no cubre").
  */
-function externalCoverageToSec(
+export function externalCoverageToSec(
   coverage: ReadonlyMap<string, ReadonlyArray<ExternalWorkInterval>>,
 ): Map<string, CoverageWindowSec[]> {
   const out = new Map<string, CoverageWindowSec[]>()
@@ -1681,26 +1694,41 @@ function externalCoverageToSec(
 }
 
 /**
- * Tramos netos (post-pausas y post-reuniones) por (miembro, fecha) a partir de
- * huecos ya extraídos (`buildGapDetails(rows, 0, busy, Infinity, 0)`) — fuente
- * ÚNICA del walk del exceso (rework-baches T6.4), compartida con
- * `computeSheetExcessBuckets` (overview/diálogo). El neto del hueco viaja tal
- * cual (`gap.seconds`), así el gate por hueco (R4.3) es el mismo en todas las
- * superficies.
+ * Tramos netos (post-pausas y post-reuniones) por (miembro, fecha) del modelo
+ * baches-overtime-in-tarea 2026-09-30 — modelo "cortito" del exceso de planilla:
+ * - INTER cortito: huecos entre filas con `M < G < 600` (net post-pausas). El
+ *   aporte es el `G` COMPLETO (la tolerancia NO se resta; ver
+ *   `accumulateCortitoBucketsByMemberDate`). `G <= M` es transición normal y
+ *   `G >= 600` es bache: ninguno entra a esta lista.
+ * - INTRA cortito: remanente `net − M` de cada fila dedupeda product-aware con
+ *   `0 < net − M < 600` (`buildIntraExcessRanges`, tramos vía
+ *   `intraRemainderRanges`). `net − M >= 600` es bache (no entra).
+ * R4: un inter que pisa la ventana de un intra-bache padre se excluye (esos
+ * minutos ya se cuentan como bache). El gate por hueco ≥ 10 min del acumulador
+ * cortito queda como segunda red.
  */
 export function buildExcessRangesByMemberDate(
   gapsByMemberDate: ReadonlyMap<string, ReadonlyMap<string, readonly TaskGapDetail[]>>,
   busyByMemberDate: ReadonlyMap<string, BusyInterval[]>,
+  maxToleranceSeconds: number,
+  intraRangesByMemberDate?: ReadonlyMap<string, ReadonlyMap<string, readonly ExcessGapRange[]>>,
+  intraBacheWindowsByMemberDate?: ReadonlyMap<string, ReadonlyArray<CoverageWindowSec>>,
 ): Map<string, Map<string, ExcessGapRange[]>> {
+  const tolerance = resolveIntraToleranceSeconds(maxToleranceSeconds)
   const out = new Map<string, Map<string, ExcessGapRange[]>>()
   for (const [memberId, byDate] of gapsByMemberDate) {
     for (const [date, gaps] of byDate) {
       const busy = busyByMemberDate.get(`${memberId}|${date}`) ?? []
+      const intraWindows = intraBacheWindowsByMemberDate?.get(`${memberId}|${date}`) ?? []
       const ranges: ExcessGapRange[] = []
       for (const gap of gaps) {
         const fromSec = secondsOfDay(gap.from)
         const toSec = secondsOfDay(gap.to)
         if (!Number.isFinite(fromSec) || !Number.isFinite(toSec) || !(toSec > fromSec)) continue
+        // Cortito INTER: M < G < 600 (el resto es transición normal o bache).
+        if (gap.seconds <= tolerance || gap.seconds >= BACHE_MIN_SECONDS) continue
+        // R4 parent gate: el inter que pisa un intra-bache padre ya es bache.
+        if (intraWindows.length > 0 && isCoveredByWindows(fromSec, toSec, intraWindows)) continue
         ranges.push({
           fromSec,
           toSec,
@@ -1717,6 +1745,21 @@ export function buildExcessRangesByMemberDate(
       byDateOut.set(date, ranges)
     }
   }
+  // Merge intra cortito (mismas unidades, mismo acumulador cortito downstream).
+  if (intraRangesByMemberDate) {
+    for (const [memberId, byDate] of intraRangesByMemberDate) {
+      for (const [date, ranges] of byDate) {
+        if (ranges.length === 0) continue
+        let byDateOut = out.get(memberId)
+        if (!byDateOut) {
+          byDateOut = new Map()
+          out.set(memberId, byDateOut)
+        }
+        const prev = byDateOut.get(date) ?? []
+        byDateOut.set(date, [...prev, ...ranges])
+      }
+    }
+  }
   return out
 }
 
@@ -1724,9 +1767,10 @@ export function buildExcessRangesByMemberDate(
  * Persiste los buckets de exceso de planilla (082) de las fechas
  * re-sincronizadas — MISMOS huecos, partición y cobertura cross-task que el
  * overview (fuente única vía `buildExcessRangesByMemberDate` +
- * `accumulateExcessBucketsByMemberDate`). Reemplaza por (task, fecha): una
- * fecha que quedó sin exceso borra su bucket viejo. Best-effort: lo envuelve
- * el caller.
+ * `accumulateCortitoBucketsByMemberDate`, modelo baches-overtime-in-tarea
+ * 2026-09-30: INTRA `net−M` + INTER `G` completos). Reemplaza por (task,
+ * fecha): una fecha que quedó sin exceso borra su bucket viejo. Best-effort: lo
+ * envuelve el caller.
  */
 async function persistSheetExcessBuckets(
   task: Task,
@@ -1736,17 +1780,28 @@ async function persistSheetExcessBuckets(
   bucketDates: string[],
 ): Promise<void> {
   if (bucketDates.length === 0) return
+  const tolerance = resolveIntraToleranceSeconds(task.maxGapToleranceSeconds)
   const gapsByMemberDate = buildGapDetails(rows, 0, busyByMemberDate, Infinity, 0)
-  const rangesByMemberDate = buildExcessRangesByMemberDate(gapsByMemberDate, busyByMemberDate)
+  const intraRanges = buildIntraExcessRanges(rows, tolerance, busyByMemberDate)
+  const intraBaches = buildIntraBacheDetails(rows, tolerance, busyByMemberDate)
+  const intraWindows = intraBacheWindowsByMemberDate(intraBaches)
+  const rangesByMemberDate = buildExcessRangesByMemberDate(
+    gapsByMemberDate,
+    busyByMemberDate,
+    tolerance,
+    intraRanges,
+    intraWindows,
+  )
   const coverageSec = externalCoverageToSec(coverageByMemberDate)
-  const excessByMemberDate = accumulateExcessBucketsByMemberDate(
-    rangesByMemberDate,
-    task.maxGapToleranceSeconds,
-    (memberId, date, fromSec, toSec) => {
+  const excessByMemberDate = accumulateCortitoBucketsByMemberDate(rangesByMemberDate, {
+    // Sin piso M: los rangos llegan pre-clasificados (inter + remanente intra).
+    isCovered: (memberId, date, fromSec, toSec) => {
+      const intra = intraWindows.get(`${memberId}|${date}`) ?? []
+      if (intra.length > 0 && isCoveredByWindows(fromSec, toSec, intra)) return true
       const windows = coverageSec.get(`${memberId}|${date}`)
       return !!windows && windows.length > 0 && isCoveredByWindows(fromSec, toSec, windows)
     },
-  )
+  })
   const inputs: UpsertGapExcessBucketInput[] = []
   for (const [memberId, byDate] of excessByMemberDate) {
     for (const [date, buckets] of byDate) {
@@ -1769,8 +1824,8 @@ async function persistSheetExcessBuckets(
  * Recalcula stats SOLO de las fechas dadas, leyendo desde la BD ACUMULADA
  * (no del CSV) — la misma matemática que el sync: conteos por
  * (miembro, fecha, resultado) + agregado "done", elapsed, gaps con los
- * mismos umbrales/ventanas (piso global BACHE_MIN_SECONDS, umbral por tarea,
- * intra-tarea INTRA_TASK_BACHE_MIN_SECONDS, almuerzo/reuniones) y
+ * mismos umbrales/ventanas (piso global BACHE_MIN_SECONDS, M de la tarea para
+ * el remanente intra `net − M`, almuerzo/reuniones) y
  * detección post-sync (detectSheetGaps, best-effort). La usan el sync CSV y
  * el push de Apps Script (POST /api/ingest/sheets): mismos umbrales,
  * mismas ventanas, mismo resultado.
@@ -1864,33 +1919,33 @@ export async function recomputeTaskSheetDates(
     const first = timed[0]
     const coverageStart = first.timestampStart!
     const busy = busyByMemberDate.get(k)
-    // Baches INTRA-tarea (ventana de UNA fila ≥ 15 min efectivos, fijo
-    // para cualquier iniciativa): con dos timestamps no se distingue
-    // "tarea pesada" de "dejó la compu" — el piso alto hace la anomalía
-    // evidente. Almuerzo y reuniones se restan. Las ventanas SOLAPADAS
-    // del mismo lote (mismo Timestamp_Init) se mergean en una pausa.
-    // En el sync NO se filtra por cobertura cross-fuente (paridad con
-    // los gaps entre tareas de este bloque: el filtro por fuente vive en
-    // los detectores).
+    // Baches INTRA-tarea del modelo baches-overtime-in-tarea 2026-09-30:
+    // D=fin−inicio NETO de pausas/reuniones (effectiveGapSeconds);
+    // remanente = net − M (M = task.maxGapToleranceSeconds, M6=180, sin
+    // migración). remanente ≤ 0 → ignorado; 0 < remanente < 600 → cortito (va
+    // a los buckets de exceso, no a stats de bache); remanente ≥ 600 → BACHE
+    // (seconds = remanente). Almuerzo/breaks/reuniones intactos. Filas
+    // dedupedas product-aware (mismo producto + span idéntico = una).
+    const intraTolerance = resolveIntraToleranceSeconds(task.maxGapToleranceSeconds)
+    const dedupedTimed = dedupeIdenticalRowSpans(timed)
     const intraGaps: Array<{ from: string; to: string; seconds: number }> = []
-    for (const window of mergeOverlappingWindows(
-      timed
-        .filter((row) => row.timestampStart && row.timestampEnd)
-        .map((row) => ({ fromSec: secondsOfDay(row.timestampStart!), toSec: secondsOfDay(row.timestampEnd!) })),
-    )) {
-      const from = dayTimestampOf(k.split("|")[1], window.fromSec)
-      const to = dayTimestampOf(k.split("|")[1], window.toSec)
-      const intraSec = effectiveGapSeconds(from, to, busy)
-      if (Number.isNaN(intraSec) || intraSec < INTRA_TASK_BACHE_MIN_SECONDS) continue
-      intraGaps.push({ from, to, seconds: intraSec })
+    for (const row of dedupedTimed) {
+      if (!row.timestampStart || !row.timestampEnd) continue
+      const net = effectiveGapSeconds(row.timestampStart, row.timestampEnd, busy)
+      if (!Number.isFinite(net)) continue
+      if (classifyIntraRowNet(net, intraTolerance) !== "bache") continue
+      const seconds = Math.max(0, Math.round(net - intraTolerance))
+      if (seconds <= 0) continue
+      intraGaps.push({ from: row.timestampStart, to: row.timestampEnd, seconds })
     }
     const intraTotal = intraGaps.reduce((sum, gap) => sum + gap.seconds, 0)
     const intraMax = intraGaps.reduce((max, gap) => Math.max(max, gap.seconds), 0)
 
-    if (timed.length < 2) {
-      // Una sola fila: la cobertura igual (start=end de esa fila), y los
-      // únicos baches posibles son los intra-tarea de esa fila. Dedupe
-      // por ventana: una copia duplicada del origen no suma doble.
+    if (dedupedTimed.length < 2) {
+      // Una sola fila dedupeda: la cobertura igual (start=end de esa fila), y
+      // los únicos baches posibles son los intra-tarea de esa fila. Dedupe
+      // por ventana: una copia mismo-producto no suma doble (productos
+      // distintos con el mismo span se conservaron como filas separadas).
       const uniqueSingle = new Map<string, { from: string; to: string; seconds: number }>()
       for (const gap of intraGaps) uniqueSingle.set(`${gap.from}|${gap.to}`, gap)
       // Cobertura: tramo cubierto = no es bache, no suma.
@@ -1907,7 +1962,7 @@ export async function recomputeTaskSheetDates(
         maxGapSeconds: singleMax,
         gapCount: marked.survivors.length,
         coverageStart,
-        coverageEnd: timed[0].timestampEnd!,
+        coverageEnd: dedupedTimed[0].timestampEnd!,
         gaps: marked.gaps,
       })
       continue
@@ -1922,13 +1977,14 @@ export async function recomputeTaskSheetDates(
     // el día entero, el span de la timeline debe cubrir toda la jornada —
     // si no, la barra mide contra un span roto y los segmentos quedan
     // aplastados (ej: intra-tarea de 72 min → "todo rojo").
-    let coverageEnd = timed[0].timestampEnd!
-    for (const row of timed) {
+    let coverageEnd = dedupedTimed[0].timestampEnd!
+    for (const row of dedupedTimed) {
       if (row.timestampEnd! > coverageEnd) coverageEnd = row.timestampEnd!
     }
-    for (let i = 1; i < timed.length; i++) {
-      const prev = timed[i - 1]
-      const curr = timed[i]
+    // Inter G=next.start−prev.finish sobre filas dedupedas product-aware.
+    for (let i = 1; i < dedupedTimed.length; i++) {
+      const prev = dedupedTimed[i - 1]
+      const curr = dedupedTimed[i]
       const gapSec = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!, busy)
       // Piso GLOBAL de 10 min (regla de negocio, lib/domain/baches): los
       // gaps de 2-3 min son ritmo normal de trabajo. R1.3 (rework-baches
@@ -1938,10 +1994,12 @@ export async function recomputeTaskSheetDates(
       totalGap += gapSec
       if (gapSec > maxGap) maxGap = gapSec
       gapCount += 1
-      // Fin de la ventana: caso lote (mismo start) el gap real va del
-      // finish anterior al finish actual — misma regla que buildGapDetails.
+      // Fin de la ventana: en el caso lote (OVERLAP real, `curr.start <
+      // prev.finish`) el gap real va del finish anterior al finish actual; con
+      // `curr.start === prev.finish` (filas que se tocan) el `to` es el propio
+      // inicio → ventana de ancho cero. MISMA regla que `buildGapDetails`.
       const to =
-        secondsOfDay(curr.timestampStart!) > secondsOfDay(prev.timestampEnd!)
+        secondsOfDay(curr.timestampStart!) >= secondsOfDay(prev.timestampEnd!)
           ? curr.timestampStart!
           : curr.timestampEnd!
       gaps.push({ from: prev.timestampEnd!, to, seconds: gapSec })
@@ -2423,8 +2481,12 @@ export async function syncTaskSheet(
       // dedupe por contenido de insertSheetRows es una red aparte; este gate
       // es el que cumple "solo se trabaja con un solo id". En M6
       // (isPerSiteCounting) la clave suma el site: mismo producto en otro
-      // site SÍ cuenta.
-      const productId = cellFromMap(lower, ...PRODUCT_ID_ALIASES) || null
+      // site SÍ cuenta. Regla product-aware 2026-09-30: producto trimmed
+      // non-empty integra la clave, si no fallback span-only downstream
+      // (`dedupeIdenticalRowSpans`); lot-batch con productos distintos se
+      // conserva.
+      const rawProductId = cellFromMap(lower, ...PRODUCT_ID_ALIASES) || null
+      const productId = rawProductId?.trim() ? rawProductId.trim() : null
       if (productId) {
         const productKey = perSiteCounting
           ? `${memberId}|${date}|${productId}|${cellFromMap(lower, ...SITE_ALIASES)}`
@@ -2785,11 +2847,28 @@ export type TaskSheetView = {
    */
   excessBuckets?: Map<string, Map<string, ExcessBucket[]>>
   /**
-   * Ventanas de bache SIN capar por (miembro, fecha): descubiertas, >= 10 min
-   * (misma extracción que `gapDetails` pero sin el cap de 5 para que los
-   * totales canónicos no subcuenten días con > 5 baches). Solo rama scoped.
+   * Ventanas de bache SIN capar por (miembro, fecha), las CANÓNICAS del
+   * modelo: huecos INTER descubiertos (>= 10 min) MÁS el bache INTRA
+   * (`net − M >= 600`), ambos sin cobertura externa (un Covered va a switch).
+   * Misma extracción que `gapDetails` pero sin el cap de 5 para que los
+   * totales canónicos no subcuenten días con > 5 baches, y con el intra
+   * adentro para que el reporte de /seguimiento (columna "Bache", stacked
+   * "Trabajo vs baches", total del día y el PROMEDIO del badge de desvío)
+   * no diverge del header de la hoja, la timeline ni el overview
+   * (auditoría de promedios/badges 2026-09-30). Solo rama scoped.
    */
   bacheWindows?: Map<string, Map<string, TaskGapDetail[]>>
+  /**
+   * Ventanas INTRA de bache (span de la fila, segundos = remanente `net − M`)
+   * por (miembro, fecha), con `coveredBy` cuando el switch las cubre. NO es lo
+   * mismo que `bacheWindows` (esa lista MIXTA alimenta los totales canónicos
+   * del reporte; esta es solo la porción intra): esto viaja para que el
+   * header de planilla pueda descontar la justificación de una ventana intra —
+   * que sí está en `pauseTotals.bacheSeconds` — con el mismo veredicto de
+   * cobertura. Solo rama scoped; ausente = sin baches intra (el header no
+   * resta nada de intra).
+   */
+  intraBacheWindows?: Map<string, Map<string, TaskGapDetail[]>>
   /**
    * Filas scoped ya cargadas (miembros visibles × rango) + cobertura usada
    * para marcarlas: las consume el reporte agregado de planilla
@@ -2819,23 +2898,337 @@ function statsToMatrix(stats: TaskDayStat[]): TaskSheetView["stats"] {
 }
 
 /**
- * Dedupe de filas con el MISMO span dentro de un grupo (miembro, fecha):
- * `timestamp_start|timestamp_end` idénticos cuentan UNA sola vez. El insumo de
- * planilla puede repetir la misma fila física (id/site distinto) y sin esto el
- * span duplicado sumaría dos veces (decisión D2, 2026-09-25). No toca el
- * listado crudo de filas ni el conteo de tareas: solo el modelo de pausas y las
- * ventanas de trabajo.
+ * Dedupe product-aware de filas con el MISMO span dentro de un grupo
+ * (miembro, fecha) — baches-overtime-in-tarea 2026-09-30:
+ * `MEMBER|DATE|PRODUCT|START|END` cuando el producto viene non-empty
+ * (trimmeado), si no fallback span-only `START|END` (legacy D2, 2026-09-25).
+ * El insumo de planilla puede repetir la misma fila física (id/site distinto)
+ * y sin esto el span duplicado sumaría dos veces (decisión D2). Filas
+ * lot-batch con productos DISTINTOS non-empty se conservan (no colapsan). No
+ * toca el listado crudo de filas ni el conteo de tareas: solo el modelo de
+ * pausas y las ventanas de trabajo.
  */
-function dedupeIdenticalRowSpans(rows: readonly TaskSheetRowSpan[]): TaskSheetRowSpan[] {
+export function dedupeIdenticalRowSpans(rows: readonly TaskSheetRowSpan[]): TaskSheetRowSpan[] {
   const seen = new Set<string>()
   const out: TaskSheetRowSpan[] = []
   for (const row of rows) {
+    const product = (row.productId ?? "").trim()
     const spanKey = `${row.timestampStart}|${row.timestampEnd}`
-    if (seen.has(spanKey)) continue
-    seen.add(spanKey)
+    const key = product ? `${row.memberId}|${row.date}|${product}|${spanKey}` : spanKey
+    if (seen.has(key)) continue
+    seen.add(key)
     out.push(row)
   }
   return out
+}
+
+/** M por defecto del modelo (M6 = 180) — definición ÚNICA en el dominio. */
+export { INTRA_OVERTIME_DEFAULT_TOLERANCE_SECONDS }
+
+/**
+ * M del modelo (intra/inter) reusando `task.maxGapToleranceSeconds`, sin
+ * migración ni columna nueva. Fallback 180 (M6) cuando la tarea no trae un M
+ * válido. Lunch/break/meeting intactos (los restan `effectiveGapSeconds` /
+ * `netRangesOfGapSec`).
+ */
+export function resolveIntraToleranceSeconds(maxGapToleranceSeconds?: number | null): number {
+  return Number.isFinite(maxGapToleranceSeconds as number) && (maxGapToleranceSeconds as number) > 0
+    ? (maxGapToleranceSeconds as number)
+    : INTRA_OVERTIME_DEFAULT_TOLERANCE_SECONDS
+}
+
+/**
+ * Clasifica el REMANENTE de una fila intra (baches-overtime-in-tarea 2026-09-30):
+ * `net − M`, con `net` = duración neta de pausas/reuniones. `≤ 0` → ignored;
+ * `> 0` y `< 600` → cortito (exceso por período); `≥ 600` → bache.
+ *
+ * NO se reusa `classifyPieceSeconds` (corta sobre la PIEZA, no sobre el
+ * remanente): con M=180 el bache intra arranca en D=780, no en 600.
+ */
+export function classifyIntraRowNet(
+  netSeconds: number,
+  maxToleranceSeconds: number,
+): "ignored" | "cortito" | "bache" {
+  const tolerance = resolveIntraToleranceSeconds(maxToleranceSeconds)
+  if (!Number.isFinite(netSeconds) || netSeconds <= tolerance) return "ignored"
+  return netSeconds - tolerance >= BACHE_MIN_SECONDS ? "bache" : "cortito"
+}
+
+/**
+ * Tramos netos del REMANENTE de una fila intra: los primeros M segundos netos
+ * son trabajo; el resto (post-pausas/post-reuniones) es el remanente. El
+ * trabajo se ubica al INICIO del net (criterio estable y documentado: el
+ * remanente queda como cola) y su total es exactamente `net − M`. Devuelve los
+ * tramos del remanente en segundos del día. Vacío si `net ≤ M`.
+ */
+function intraRemainderRanges(
+  fromSec: number,
+  toSec: number,
+  busy: ReadonlyArray<BusyInterval>,
+  tolerance: number,
+): ExcessPiece[] {
+  const netRanges = netRangesOfGapSec(fromSec, toSec, busy)
+  const totalNet = netRanges.reduce((sum, range) => sum + (range.toSec - range.fromSec), 0)
+  if (totalNet <= tolerance) return []
+  let workLeft = tolerance
+  const out: ExcessPiece[] = []
+  for (const range of netRanges) {
+    const length = range.toSec - range.fromSec
+    if (workLeft >= length) {
+      workLeft -= length
+      continue
+    }
+    const start = range.fromSec + workLeft
+    workLeft = 0
+    if (range.toSec > start) out.push({ fromSec: start, toSec: range.toSec })
+  }
+  return out
+}
+
+/** Agrupa filas de span por (miembro|fecha), preservando el orden del insumo. */
+function groupRowsByMemberDate(rows: readonly TaskSheetRowSpan[]): Map<string, TaskSheetRowSpan[]> {
+  const byKey = new Map<string, TaskSheetRowSpan[]>()
+  for (const row of rows) {
+    if (!row.timestampStart || !row.timestampEnd) continue
+    const key = `${row.memberId}|${row.date}`
+    const group = byKey.get(key)
+    if (group) group.push(row)
+    else byKey.set(key, [row])
+  }
+  return byKey
+}
+
+/**
+ * Baches intra (remanente `net − M >= 600` — con M=180 arranca en D=780) por
+ * (miembro, fecha): segundos = remanente (`net − M`, redondeado). Corre sobre
+ * filas dedupedas product-aware; la ventana from/to es el span de la fila (el
+ * bache vive DENTRO de la fila).
+ */
+export function buildIntraBacheDetails(
+  rows: readonly TaskSheetRowSpan[],
+  maxToleranceSeconds: number,
+  busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
+): Map<string, Map<string, TaskGapDetail[]>> {
+  const tolerance = resolveIntraToleranceSeconds(maxToleranceSeconds)
+  const details = new Map<string, Map<string, TaskGapDetail[]>>()
+  for (const [key, group] of groupRowsByMemberDate(rows)) {
+    const [memberId, date] = key.split("|")
+    const busy = busyByMemberDate.get(key) ?? []
+    for (const row of dedupeIdenticalRowSpans(group)) {
+      const net = effectiveGapSeconds(row.timestampStart!, row.timestampEnd!, busy)
+      if (classifyIntraRowNet(net, tolerance) !== "bache") continue
+      const seconds = Math.max(0, Math.round(net - tolerance))
+      if (seconds <= 0) continue
+      let byDate = details.get(memberId)
+      if (!byDate) {
+        byDate = new Map()
+        details.set(memberId, byDate)
+      }
+      const list = byDate.get(date) ?? []
+      list.push({ from: row.timestampStart!, to: row.timestampEnd!, seconds })
+      byDate.set(date, list)
+    }
+  }
+  return details
+}
+
+/**
+ * Rangos intra CORTITO (`0 < net − M < 600`) por (miembro, fecha): tramos del
+ * remanente (`intraRemainderRanges`). El aporte es el remanente completo
+ * (`accumulateCortitoBucketsByMemberDate`); `net − M >= 600` es bache y no
+ * entra. Mismo M, mismo walk de pausas/reuniones que el inter.
+ */
+export function buildIntraExcessRanges(
+  rows: readonly TaskSheetRowSpan[],
+  maxToleranceSeconds: number,
+  busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
+): Map<string, Map<string, ExcessGapRange[]>> {
+  const tolerance = resolveIntraToleranceSeconds(maxToleranceSeconds)
+  const out = new Map<string, Map<string, ExcessGapRange[]>>()
+  for (const [key, group] of groupRowsByMemberDate(rows)) {
+    const [memberId, date] = key.split("|")
+    const busy = busyByMemberDate.get(key) ?? []
+    for (const row of dedupeIdenticalRowSpans(group)) {
+      const fromSec = secondsOfDay(row.timestampStart!)
+      const toSec = secondsOfDay(row.timestampEnd!)
+      if (!Number.isFinite(fromSec) || !Number.isFinite(toSec) || !(toSec > fromSec)) continue
+      const net = effectiveGapSeconds(row.timestampStart!, row.timestampEnd!, busy)
+      if (!Number.isFinite(net)) continue
+      if (classifyIntraRowNet(net, tolerance) !== "cortito") continue
+      const remainder = Math.max(0, Math.round(net - tolerance))
+      if (remainder <= 0) continue
+      const ranges = intraRemainderRanges(fromSec, toSec, busy, tolerance)
+      if (ranges.length === 0) continue
+      let byDate = out.get(memberId)
+      if (!byDate) {
+        byDate = new Map()
+        out.set(memberId, byDate)
+      }
+      const list = byDate.get(date) ?? []
+      list.push({ fromSec, toSec, netSeconds: remainder, ranges })
+      byDate.set(date, list)
+    }
+  }
+  return out
+}
+
+/**
+ * Ventanas intra-bache por `memberId|date` para el R4 parent gate (helper puro
+ * del fold): de `buildIntraBacheDetails` a `CoverageWindowSec[]`.
+ */
+export function intraBacheWindowsByMemberDate(
+  intraBaches: ReadonlyMap<string, ReadonlyMap<string, readonly TaskGapDetail[]>>,
+): Map<string, CoverageWindowSec[]> {
+  const out = new Map<string, CoverageWindowSec[]>()
+  for (const [memberId, byDate] of intraBaches) {
+    for (const [date, gaps] of byDate) {
+      const windows: CoverageWindowSec[] = []
+      for (const gap of gaps) {
+        const fromSec = secondsOfDay(gap.from)
+        const toSec = secondsOfDay(gap.to)
+        if (!Number.isFinite(fromSec) || !Number.isFinite(toSec) || !(toSec > fromSec)) continue
+        windows.push({ startSec: fromSec, endSec: toSec })
+      }
+      if (windows.length > 0) out.set(`${memberId}|${date}`, windows)
+    }
+  }
+  return out
+}
+
+/**
+ * Piezas INTRA (modelo baches-overtime-in-tarea 2026-09-30) de UN (miembro,
+ * fecha) como entradas de `countCountedPauses`: los cortitos
+ * (`buildIntraExcessRanges`) y los baches intra (`buildIntraBacheDetails`).
+ *
+ * `alreadyNetted: true` — el remanente ya trae M restado, así que la pieza NO
+ * puede volver a pasar por el piso de tolerancia (un remanente de 420 s con
+ * M=180 es cortito, no un micro). Misma unidad/cobertura/período que los
+ * buckets y que la timeline unificada:
+ * - período por el INICIO de la ventana (la asignación del audit);
+ * - un tramo que pisa cobertura externa (otra iniciativa/tarea) es un switch y
+ *   no cuenta (`isCoveredExternal`); el cortito además respeta el gate R4 del
+ *   acumulador (`isCoveredRange` = cobertura externa o ventana de un
+ *   intra-bache padre). El bache intra NO se auto-bloquea con la ventana R4
+ *   (su propia ventana siempre se solapa): solo mira la cobertura externa.
+ *
+ * Reutiliza las MISMAS ventanas y los MISMOS predicados que el fold de exceso
+ * (cero extracción nueva) para que el header cierre con los buckets.
+ */
+type IntraCountedPauseInput = {
+  seconds: number
+  covered: boolean
+  period: ReturnType<typeof excessPeriodOfSecondsOfDay>
+  alreadyNetted: true
+}
+
+function intraCountedPauseInputs(
+  memberId: string,
+  date: string,
+  intraRanges: ReadonlyMap<string, ReadonlyMap<string, readonly ExcessGapRange[]>> | undefined,
+  intraBaches: ReadonlyMap<string, ReadonlyMap<string, readonly TaskGapDetail[]>> | undefined,
+  isCoveredExternal: (memberId: string, date: string, fromSec: number, toSec: number) => boolean,
+  isCoveredRange: (memberId: string, date: string, fromSec: number, toSec: number) => boolean,
+): IntraCountedPauseInput[] {
+  const out: IntraCountedPauseInput[] = []
+  for (const range of intraRanges?.get(memberId)?.get(date) ?? []) {
+    out.push({
+      seconds: range.netSeconds,
+      covered: isCoveredRange(memberId, date, range.fromSec, range.toSec),
+      period: excessPeriodOfSecondsOfDay(range.fromSec),
+      alreadyNetted: true,
+    })
+  }
+  for (const gap of intraBaches?.get(memberId)?.get(date) ?? []) {
+    const fromSec = parseBacheDaySeconds(gap.from)
+    const toSec = parseBacheDaySeconds(gap.to)
+    if (fromSec === null || toSec === null) continue
+    out.push({
+      seconds: gap.seconds,
+      covered: isCoveredExternal(memberId, date, fromSec, toSec),
+      period: excessPeriodOfSecondsOfDay(fromSec),
+      alreadyNetted: true,
+    })
+  }
+  return out
+}
+
+/**
+ * Predicados de cobertura del modelo intra (compartidos por el fold de exceso
+ * y el header, así el conteo no puede divergir):
+ * - `isCoveredExternal`: la ventana [fromScan, toSec] pisa trabajo de OTRA
+ *   iniciativa/tarea (`coverageSec`) — un switch, no una pausa;
+ * - `isCoveredRange`: lo anterior O la ventana de un intra-bache padre (gate
+ *   R4: el inter que pisa un bache intra ya se contó como bache).
+ */
+function intraCoveragePredicates(
+  coverageSec: ReadonlyMap<string, readonly CoverageWindowSec[]>,
+  intraWindows: ReadonlyMap<string, readonly CoverageWindowSec[]>,
+): {
+  isCoveredExternal: (memberId: string, date: string, fromSec: number, toSec: number) => boolean
+  isCoveredRange: (memberId: string, date: string, fromSec: number, toSec: number) => boolean
+} {
+  const isCoveredExternal = (memberId: string, date: string, fromSec: number, toSec: number): boolean => {
+    const windows = coverageSec.get(`${memberId}|${date}`)
+    return !!windows && windows.length > 0 && isCoveredByWindows(fromSec, toSec, windows)
+  }
+  const isCoveredRange = (memberId: string, date: string, fromSec: number, toSec: number): boolean => {
+    const intra = intraWindows.get(`${memberId}|${date}`) ?? []
+    if (intra.length > 0 && isCoveredByWindows(fromSec, toSec, intra)) return true
+    return isCoveredExternal(memberId, date, fromSec, toSec)
+  }
+  return { isCoveredExternal, isCoveredRange }
+}
+
+/**
+ * Ventanas INTRA de bache por (miembro, fecha) para el DESCUENTO del header de
+ * planilla (auditoría 2026-09-30).
+ *
+ * Por qué: el header calcula su término "justificado" con
+ * `justifiedBacheSecondsOf` sobre `gapDetails`, que es la extracción INTER. Las
+ * ventanas intra viven aparte (`buildIntraBacheDetails`) y sí entran en
+ * `pauseTotals.bacheSeconds`, así que sin esta lista la justificación de un
+ * intra —que el modal acepta y el `BachePersonDialog` muestra como 100 %— NUNCA
+ * se descontaba del chip "libres" ni del cierre del diálogo de la hoja.
+ *
+ * `coveredBy` viaja con el MISMO veredicto que usa `countCountedPauses`
+ * (`isCoveredExternal`): un intra cubierto por otra iniciativa no está en
+ * `bacheSeconds`, así que su justificación tampoco puede entrar al descuento (si
+ * entrara, el cap de `pendingTaskDayLibres` lo descontaría de OTRO bache).
+ */
+function intraBacheWindowsForJustification(
+  intraBaches: ReadonlyMap<string, ReadonlyMap<string, readonly TaskGapDetail[]>>,
+  isCoveredExternal: (memberId: string, date: string, fromSec: number, toSec: number) => boolean,
+): Map<string, Map<string, TaskGapDetail[]>> {
+  const out = new Map<string, Map<string, TaskGapDetail[]>>()
+  for (const [memberId, byDate] of intraBaches) {
+    for (const [date, gaps] of byDate) {
+      if (gaps.length === 0) continue
+      const list = gaps.map((gap) => {
+        const fromSec = parseBacheDaySeconds(gap.from)
+        const toSec = parseBacheDaySeconds(gap.to)
+        if (fromSec === null || toSec === null) return gap
+        return isCoveredExternal(memberId, date, fromSec, toSec)
+          ? { ...gap, coveredBy: [EXTERNAL_WORK_FALLBACK_LABEL] }
+          : gap
+      })
+      let byDateOut = out.get(memberId)
+      if (!byDateOut) {
+        byDateOut = new Map()
+        out.set(memberId, byDateOut)
+      }
+      byDateOut.set(date, list)
+    }
+  }
+  return out
+}
+
+/** Claves `memberId|date` presentes en un map anidado (una pasada, sin queries). */
+function memberDateKeys(map: ReadonlyMap<string, ReadonlyMap<string, unknown>>): string[] {
+  const keys: string[] = []
+  for (const [memberId, byDate] of map) {
+    for (const date of byDate.keys()) keys.push(`${memberId}|${date}`)
+  }
+  return keys
 }
 
 /**
@@ -2899,23 +3292,25 @@ export function buildGapDetails(
       if (Number.isNaN(seconds) || seconds < Math.max(thresholdSeconds, minSecondsFloor)) continue
       gaps.push({
         from: prev.timestampEnd!,
-        // El fin de la ventana: en el caso lote (mismo start) el gap real va
-        // del finish anterior al finish actual — con curr.start la ventana
-        // sería negativa y la barra no lo pintaría.
-        to: secondsOfDay(curr.timestampStart!) > secondsOfDay(prev.timestampEnd!)
+        // El fin de la ventana: en el caso lote (OVERLAP real, `curr.start <
+        // prev.finish`) el gap real va del finish anterior al finish actual; con
+        // `curr.start === prev.finish` (filas que se tocan) el `to` es el
+        // propio inicio → ventana de ancho cero (con curr.start la ventana
+        // sería negativa y la barra no lo pintaría).
+        to: secondsOfDay(curr.timestampStart!) >= secondsOfDay(prev.timestampEnd!)
           ? curr.timestampStart!
           : curr.timestampEnd!,
         seconds,
       })
     }
-    // Decisión de producto (2026-09-25): el span de UNA fila de planilla es
-    // TRABAJO, nunca un bache. Esta rama creaba una ventana "intra-tarea"
-    // igual al span de toda fila ≥15 min y el timeline unificado ya la
-    // descarta (la barra de trabajo la cubre), así que listarla como bache
-    // duplicaba el mismo minuto: el modal mostraba "justificados 31'" mientras
-    // el header y los KPIs contaban 0'. Se elimina la rama y el bache queda
-    // SOLO entre tareas (abajo). La señal de notificación de
-    // `computeIntraTaskGaps` conserva su umbral propio (follow-up).
+    // Decisión de producto (2026-09-25, ratificada por el modelo
+    // baches-overtime-in-tarea 2026-09-30): el span de UNA fila de planilla no
+    // es un bache POR SÍ MISMO; su bache es el REMANENTE `net − M` y lo emiten
+    // `buildIntraBacheDetails` (modelo) / `computeIntraTaskGaps` (alerta), no
+    // este extractor inter. Esta rama creaba una ventana "intra-tarea" igual al
+    // span de toda fila ≥15 min y duplicaba el mismo minuto: el modal mostraba
+    // "justificados 31'" mientras el header contaba 0'. Se elimina la rama y el
+    // bache queda SOLO entre tareas (abajo).
     // Dedupe por ventana: una copia duplicada del origen con la MISMA
     // (from, to) jamás pinta dos cards/timelines iguales.
     const uniqueGaps = new Map<string, { from: string; to: string; seconds: number }>()
@@ -3074,11 +3469,15 @@ async function healStaleGapDetailDates(taskId: string, staleDates: string[]): Pr
 }
 
 /**
- * Agrupa las ventanas de trabajo (task blocks con timestamp) por (memberId, date),
- * ordenadas por timestampStart. Se usa en la UI para construir la timeline completa.
- */
-/**
- * Ventanas de trabajo por (miembro, fecha) desde filas con timestamps.
+ * Ventanas de trabajo por (miembro, fecha) desde filas con timestamps, ordenadas
+ * por `timestampStart` (span CRUDO de cada fila dedupeda product-aware).
+ *
+ * Devuelve el SPAN, no el trabajo efectivo: el modelo
+ * baches-overtime-in-tarea (2026-09-30) resuelve `work = min(net, M)` y el
+ * intra `net − M` en CADA consumidor con la tolerancia de la tarea
+ * (`calcIntensity`/`buildIntensityFromWindows`, `sheetWindowsToUnified` +
+ * `buildUnifiedDayTimeline`, `buildTimeline` del detalle) — truncar acá
+ * rompería el cálculo del net de los que necesitan el span completo.
  * Exported for the sheet aggregated report (same grouping, no second math).
  */
 export function buildTaskWindows(rows: TaskSheetRow[]): Map<string, Map<string, TaskWindow[]>> {
@@ -3119,6 +3518,7 @@ export function buildTaskWindows(rows: TaskSheetRow[]): Map<string, Map<string, 
 function buildIntensityFromWindows(
   windowsByMemberDate: Map<string, Map<string, TaskWindow[]>>,
   stats: TaskDayStat[],
+  maxToleranceSeconds?: number | null,
 ): Map<string, Map<string, number>> {
   const intensity = new Map<string, Map<string, number>>()
   for (const stat of stats) {
@@ -3130,7 +3530,9 @@ function buildIntensityFromWindows(
       byDate = new Map()
       intensity.set(stat.memberId, byDate)
     }
-    byDate.set(stat.date, calcIntensity(windows, stat.totalGapSeconds ?? 0))
+    // Baches-overtime-in-tarea 2026-09-30: con M cada fila aporta min(D, M) al
+    // trabajo — el intra exceso/bache no cuenta como trabajo.
+    byDate.set(stat.date, calcIntensity(windows, stat.totalGapSeconds ?? 0, maxToleranceSeconds))
   }
   return intensity
 }
@@ -3215,6 +3617,7 @@ export function buildSheetDerivedFragments(
   stats: TaskDayStat[],
   busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
   coverageByMemberDate?: ReadonlyMap<string, ReadonlyArray<ExternalWorkInterval>>,
+  maxToleranceSeconds?: number | null,
 ): SheetDerivedFragments {
   // Mismo pipeline que el render (cobertura → flex sobre el set completo →
   // capa de servido): las marcas viajan en el payload para que las cards
@@ -3228,7 +3631,7 @@ export function buildSheetDerivedFragments(
     for (const [date, gaps] of byDate) gapDetailsFlat.push({ memberId, date, gaps })
   }
   const intensityFlat: SheetDerivedFragments["intensity"] = []
-  for (const [memberId, byDate] of buildIntensityFromWindows(buildTaskWindows(rows), stats)) {
+  for (const [memberId, byDate] of buildIntensityFromWindows(buildTaskWindows(rows), stats, maxToleranceSeconds)) {
     for (const [date, value] of byDate) intensityFlat.push({ memberId, date, value })
   }
   return { stats: [...stats], gapDetails: gapDetailsFlat, intensity: intensityFlat }
@@ -3369,6 +3772,7 @@ export async function refreshTaskSheetDerivedPayload(
       stats,
       busyByMemberDate,
       coverageByMemberDate,
+      task.maxGapToleranceSeconds,
     )
     const merged = mergeSheetDerivedPayload(
       current,
@@ -3614,7 +4018,7 @@ async function getSheetDerivedCached(
       at: Date.now(),
       stats: entryStats,
       gapDetails: capGapDetails(rawDetails, 5),
-      intensity: buildIntensityFromWindows(buildTaskWindows(allRows), entryStats),
+      intensity: buildIntensityFromWindows(buildTaskWindows(allRows), entryStats, maxGapToleranceSeconds),
     }
     sheetDerivedCache.set(taskId, entry)
     // Poblar/refrescar el payload con el sello actual (el render no conoce el
@@ -3832,25 +4236,58 @@ export async function getTaskSheetView(
   // 0 queries nuevas. Los micros (<= tolerancia) y los cubiertos nunca
   // cuentan (ver `countCountedPauses`).
   const allDetails = buildGapDetails(rowsForDetail, 0, busyByMemberDate, Infinity, 0)
-  const allGapDates = [...new Set([...allDetails.values()].flatMap((byDate) => [...byDate.keys()]))].sort()
+  // Modelo baches-overtime-in-tarea 2026-09-30 (INTRA `net−M` + INTER `G`
+  // completos): la extracción intra (cortitos + baches) se computa UNA vez y
+  // la comparten el header (`pauseTotals`), la carga de cobertura y el fold de
+  // exceso — mismas ventanas, mismo M, mismo covered, así el header cierra con
+  // los buckets y con la timeline unificada (que emite el mismo remanente
+  // intra como gap del stream canónico).
+  const intraTolerance = resolveIntraToleranceSeconds(task.maxGapToleranceSeconds)
+  const intraRanges = buildIntraExcessRanges(rowsForDetail, intraTolerance, busyByMemberDate)
+  const intraBaches = buildIntraBacheDetails(rowsForDetail, intraTolerance, busyByMemberDate)
+  const intraWindows = intraBacheWindowsByMemberDate(intraBaches)
+  // Cobertura de los días con señal: huecos INTER y piezas INTRA (un día con
+  // SOLO intra también necesita su cobertura — antes quedaba sin cargar).
+  const allGapDates = [
+    ...new Set([
+      ...[...allDetails.values()].flatMap((byDate) => [...byDate.keys()]),
+      ...memberDateKeys(intraRanges).map((key) => key.split("|")[1]!),
+      ...memberDateKeys(intraBaches).map((key) => key.split("|")[1]!),
+    ]),
+  ].sort()
   let coverageByMemberDate = new Map<string, ReadonlyArray<ExternalWorkInterval>>()
   if (allGapDates.length > 0) {
     coverageByMemberDate = await loadSheetCoverageForMembers(taskId, scopedMemberIds, allGapDates)
     markGapDetailsCoverage(allDetails, coverageByMemberDate)
   }
+  const coverageSec = externalCoverageToSec(coverageByMemberDate)
+  const { isCoveredExternal, isCoveredRange } = intraCoveragePredicates(coverageSec, intraWindows)
+  // Ventanas INTRA con su veredicto de cobertura (fuente ÚNICA: el header, el
+  // descuento de justificación y — desde la auditoría de promedios/badges
+  // 2026-09-30 — las ventanas canónicas de `bacheWindows`).
+  const intraBacheWindows = intraBacheWindowsForJustification(intraBaches, isCoveredExternal)
   // Detalle servido (>= 10 min, con covered marcado para el gris de la UI) +
   // agregados contados + ventanas de bache sin capar (para que los totales
   // canónicos no subcuenten días con > 5 baches).
   const rawDetails = new Map<string, Map<string, TaskGapDetail[]>>()
   const pauseTotals = new Map<string, Map<string, SheetPauseTotals>>()
   const bacheWindows = new Map<string, Map<string, TaskGapDetail[]>>()
-  for (const [memberId, byDate] of allDetails) {
-    for (const [date, gaps] of byDate) {
-      const counted = countCountedPauses(
-        gaps.map((gap) => {
+  // Unión de días con hueco INTER y/o pieza INTRA: un día con SOLO intra (una
+  // fila larga sin huecos entre filas) no aparece en `allDetails`, así que el
+  // recorrido viejo nunca lo visitaba y su pausa quedaba fuera del header.
+  const countedKeys = [
+    ...new Set([...memberDateKeys(allDetails), ...memberDateKeys(intraRanges), ...memberDateKeys(intraBaches)]),
+  ]
+  for (const key of countedKeys) {
+    const [memberId, date] = key.split("|")
+    const gaps = allDetails.get(memberId)?.get(date) ?? []
+    const counted = countCountedPauses(
+      [
+        ...gaps.map((gap) => {
           // Período por inicio ART (el `from` de planilla es wall-clock local):
           // el desglose de "libres" del header necesita la misma asignación
-          // que el audit del modal (null = fuera de ambos períodos).
+          // que el audit del modal (null = fuera de ambos períodos, undefined =
+          // el stamp no parsea).
           const fromSec = parseBacheDaySeconds(gap.from)
           return {
             seconds: gap.seconds,
@@ -3858,46 +4295,62 @@ export async function getTaskSheetView(
             period: fromSec === null ? undefined : excessPeriodOfSecondsOfDay(fromSec),
           }
         }),
-        task.maxGapToleranceSeconds,
-      )
-      if (counted.count > 0) {
-        let byDateTotals = pauseTotals.get(memberId)
-        if (!byDateTotals) {
-          byDateTotals = new Map()
-          pauseTotals.set(memberId, byDateTotals)
-        }
-        byDateTotals.set(date, counted)
+        ...intraCountedPauseInputs(memberId, date, intraRanges, intraBaches, isCoveredExternal, isCoveredRange),
+      ],
+      task.maxGapToleranceSeconds,
+    )
+    if (counted.count > 0) {
+      let byDateTotals = pauseTotals.get(memberId)
+      if (!byDateTotals) {
+        byDateTotals = new Map()
+        pauseTotals.set(memberId, byDateTotals)
       }
-      const served = gaps.filter((gap) => gap.seconds >= BACHE_MIN_SECONDS)
-      if (served.length > 0) {
-        let byDateServed = rawDetails.get(memberId)
-        if (!byDateServed) {
-          byDateServed = new Map()
-          rawDetails.set(memberId, byDateServed)
-        }
-        byDateServed.set(date, served)
-        const uncovered = served.filter((gap) => (gap.coveredBy?.length ?? 0) === 0)
-        if (uncovered.length > 0) {
-          let byDateBaches = bacheWindows.get(memberId)
-          if (!byDateBaches) {
-            byDateBaches = new Map()
-            bacheWindows.set(memberId, byDateBaches)
-          }
-          byDateBaches.set(date, uncovered)
-        }
+      byDateTotals.set(date, counted)
+    }
+    const served = gaps.filter((gap) => gap.seconds >= BACHE_MIN_SECONDS)
+    if (served.length > 0) {
+      let byDateServed = rawDetails.get(memberId)
+      if (!byDateServed) {
+        byDateServed = new Map()
+        rawDetails.set(memberId, byDateServed)
       }
+      byDateServed.set(date, served)
+    }
+    // Ventanas canónicas de bache del día: huecos INTER descubiertos (>= 10 min)
+    // MÁS el bache INTRA (`net − M >= 600`) NO cubierto. Sin el intra, la
+    // columna "Bache", el stacked "Trabajo vs baches", el total del día y el
+    // PROMEDIO que clasifica el badge "Bache alto/ muy alto" de /seguimiento
+    // quedaban en 0 mientras el header de la hoja, la timeline unificada, el
+    // donut y el overview canónico pintaban el remanente (auditoría de
+    // promedios/badges 2026-09-30). Dedupe por ventana: una copia duplicada del
+    // origen con la MISMA (from, to) jamás suma dos veces (mismo criterio que el
+    // writer).
+    const canonicalBaches = new Map<string, TaskGapDetail>()
+    for (const gap of [
+      ...served.filter((gap) => (gap.coveredBy?.length ?? 0) === 0),
+      ...(intraBacheWindows.get(memberId)?.get(date) ?? []).filter(
+        (gap) => (gap.coveredBy?.length ?? 0) === 0,
+      ),
+    ]) {
+      canonicalBaches.set(`${gap.from}|${gap.to}`, gap)
+    }
+    if (canonicalBaches.size > 0) {
+      let byDateBaches = bacheWindows.get(memberId)
+      if (!byDateBaches) {
+        byDateBaches = new Map()
+        bacheWindows.set(memberId, byDateBaches)
+      }
+      byDateBaches.set(date, [...canonicalBaches.values()])
     }
   }
   // Buckets canónicos de exceso (misma extracción, partición y cobertura que
-  // el overview/writer: `buildExcessRangesByMemberDate` + acumulador con gate
-  // por hueco + tope 1 h — ver `persistSheetExcessBuckets`).
-  const coverageSec = externalCoverageToSec(coverageByMemberDate)
-  const excessBuckets = accumulateExcessBucketsByMemberDate(
-    buildExcessRangesByMemberDate(allDetails, busyByMemberDate),
-    task.maxGapToleranceSeconds,
-    (memberId, date, fromSec, toSec) => {
-      const windows = coverageSec.get(`${memberId}|${date}`)
-      return !!windows && windows.length > 0 && isCoveredByWindows(fromSec, toSec, windows)
+  // el overview/writer: `buildExcessRangesByMemberDate` + acumulador cortito
+  // con gate por hueco + tope 1 h — ver `persistSheetExcessBuckets`).
+  const excessBuckets = accumulateCortitoBucketsByMemberDate(
+    buildExcessRangesByMemberDate(allDetails, busyByMemberDate, intraTolerance, intraRanges, intraWindows),
+    {
+      // Sin piso M: los rangos llegan pre-clasificados (inter + remanente intra).
+      isCovered: isCoveredRange,
     },
   )
   let scopedStats = stats
@@ -3969,11 +4422,12 @@ export async function getTaskSheetView(
     elapsed,
     gaps,
     gapDetails,
-    intensity: buildIntensityFromWindows(buildTaskWindows(rowsForDetail), scopedStats),
+    intensity: buildIntensityFromWindows(buildTaskWindows(rowsForDetail), scopedStats, task.maxGapToleranceSeconds),
     celulas,
     pauseTotals,
     excessBuckets,
     bacheWindows,
+    intraBacheWindows,
     reportRows: rowsForDetail,
     reportCoverage: coverageByMemberDate,
   }
@@ -4016,38 +4470,62 @@ export async function getTaskMemberPauseNetForDates(
   taskId: string,
   memberId: string,
   dates: string[],
-): Promise<{ pauseTotals: Map<string, SheetPauseTotals>; justifiedExcess: Map<string, number> }> {
+): Promise<{
+  pauseTotals: Map<string, SheetPauseTotals>
+  justifiedExcess: Map<string, number>
+  /** Ventanas intra de bache del (miembro, fechas) para el descuento del header. */
+  intraBacheWindows: Map<string, Map<string, TaskGapDetail[]>>
+}> {
   const pauseTotals = new Map<string, SheetPauseTotals>()
   const justifiedExcess = new Map<string, number>()
-  if (dates.length === 0 || !taskId || !memberId) return { pauseTotals, justifiedExcess }
+  const emptyIntra = new Map<string, Map<string, TaskGapDetail[]>>()
+  if (dates.length === 0 || !taskId || !memberId) {
+    return { pauseTotals, justifiedExcess, intraBacheWindows: emptyIntra }
+  }
   const task = await getTaskById(taskId)
-  if (!task) return { pauseTotals, justifiedExcess }
+  if (!task) return { pauseTotals, justifiedExcess, intraBacheWindows: emptyIntra }
   const rows = await listSheetRowsByMemberAndDates(taskId, memberId, dates)
-  if (rows.length === 0) return { pauseTotals, justifiedExcess }
+  if (rows.length === 0) return { pauseTotals, justifiedExcess, intraBacheWindows: emptyIntra }
   const busyByMemberDate = await buildBusyIndex(rows)
   const allDetails = buildGapDetails(rows, 0, busyByMemberDate, Infinity, 0)
-  const byDate = allDetails.get(memberId)
-  if (byDate) {
-    let coverageByMemberDate = new Map<string, ReadonlyArray<ExternalWorkInterval>>()
-    try {
-      coverageByMemberDate = await loadSheetCoverageForMembers(taskId, [memberId], dates)
-    } catch {
-      coverageByMemberDate = new Map()
-    }
-    for (const [date, gaps] of byDate) {
-      const coverage = coverageByMemberDate.get(`${memberId}|${date}`)
-      const uncovered = coverage && coverage.length > 0
-        ? gaps.filter((gap) => {
-            const fromMs = parseSheetTimestampMs(gap.from)
-            const toMs = parseSheetTimestampMs(gap.to)
-            if (fromMs === null || toMs === null) return true
-            return externalCoverNames(fromMs, toMs, coverage).length === 0
-          })
-        : gaps
-      // Misma asignación de período que la rama scoped (inicio ART; null =
-      // fuera de ambos períodos, neto sin bucket ni justificable).
-      const counted = countCountedPauses(
-        uncovered.map((gap) => {
+  // Modelo baches-overtime-in-tarea 2026-09-30: el header suma también el
+  // remanente INTRA (`net − M`), con las mismas ventanas/predicados que el
+  // fold de exceso de la rama scoped.
+  const intraTolerance = resolveIntraToleranceSeconds(task.maxGapToleranceSeconds)
+  const intraRanges = buildIntraExcessRanges(rows, intraTolerance, busyByMemberDate)
+  const intraBaches = buildIntraBacheDetails(rows, intraTolerance, busyByMemberDate)
+  const intraWindows = intraBacheWindowsByMemberDate(intraBaches)
+  let coverageByMemberDate = new Map<string, ReadonlyArray<ExternalWorkInterval>>()
+  try {
+    coverageByMemberDate = await loadSheetCoverageForMembers(taskId, [memberId], dates)
+  } catch {
+    coverageByMemberDate = new Map()
+  }
+  const { isCoveredExternal, isCoveredRange } = intraCoveragePredicates(
+    externalCoverageToSec(coverageByMemberDate),
+    intraWindows,
+  )
+  const countedKeys = [
+    ...new Set([...memberDateKeys(allDetails), ...memberDateKeys(intraRanges), ...memberDateKeys(intraBaches)]),
+  ]
+  for (const key of countedKeys) {
+    const [keyMember, date] = key.split("|")
+    if (keyMember !== memberId) continue
+    const gaps = allDetails.get(memberId)?.get(date) ?? []
+    const coverage = coverageByMemberDate.get(key)
+    const uncovered = coverage && coverage.length > 0
+      ? gaps.filter((gap) => {
+          const fromMs = parseSheetTimestampMs(gap.from)
+          const toMs = parseSheetTimestampMs(gap.to)
+          if (fromMs === null || toMs === null) return true
+          return externalCoverNames(fromMs, toMs, coverage).length === 0
+        })
+      : gaps
+    // Misma asignación de período que la rama scoped (inicio ART; null =
+    // fuera de ambos períodos, neto sin bucket ni justificable).
+    const counted = countCountedPauses(
+      [
+        ...uncovered.map((gap) => {
           const fromSec = parseBacheDaySeconds(gap.from)
           return {
             seconds: gap.seconds,
@@ -4055,11 +4533,15 @@ export async function getTaskMemberPauseNetForDates(
             period: fromSec === null ? undefined : excessPeriodOfSecondsOfDay(fromSec),
           }
         }),
-        task.maxGapToleranceSeconds,
-      )
-      if (counted.count > 0) pauseTotals.set(date, counted)
-    }
+        ...intraCountedPauseInputs(memberId, date, intraRanges, intraBaches, isCoveredExternal, isCoveredRange),
+      ],
+      task.maxGapToleranceSeconds,
+    )
+    if (counted.count > 0) pauseTotals.set(date, counted)
   }
+  // Ventanas intra del on-demand (misma razón que en la vista: el header tiene
+  // que poder descontar la justificación de un intra).
+  const intraBacheWindows = intraBacheWindowsForJustification(intraBaches, isCoveredExternal)
   const sorted = [...dates].sort()
   try {
     const active = await listActiveExcessForTaskMember(taskId, memberId, sorted[0], sorted[sorted.length - 1])
@@ -4072,7 +4554,7 @@ export async function getTaskMemberPauseNetForDates(
   } catch {
     // Best-effort: sin justificaciones el header muestra el bruto.
   }
-  return { pauseTotals, justifiedExcess }
+  return { pauseTotals, justifiedExcess, intraBacheWindows }
 }
 
 /**
@@ -4098,8 +4580,18 @@ export async function getTaskPauseTotalsForRange(
   memberIds: string[],
   desde: string,
   hasta: string,
-): Promise<Map<string, Map<string, SheetPauseTotals>>> {
-  const empty = new Map<string, Map<string, SheetPauseTotals>>()
+): Promise<{
+  pauseTotals: Map<string, Map<string, SheetPauseTotals>>
+  /**
+   * Ventanas intra de bache del rango (para el descuento del header, misma
+   * razón que `TaskSheetView.intraBacheWindows` — auditoría 2026-09-30).
+   */
+  intraBacheWindows: Map<string, Map<string, TaskGapDetail[]>>
+}> {
+  const empty: {
+    pauseTotals: Map<string, Map<string, SheetPauseTotals>>
+    intraBacheWindows: Map<string, Map<string, TaskGapDetail[]>>
+  } = { pauseTotals: new Map(), intraBacheWindows: new Map() }
   const uniqMembers = [...new Set(memberIds.filter(Boolean))]
   if (!taskId || uniqMembers.length === 0 || !desde || !hasta || desde > hasta) return empty
   const task = await getTaskById(taskId)
@@ -4132,7 +4624,19 @@ export async function getTaskPauseTotalsForRange(
   if (rows.length === 0) return empty
   const busyByMemberDate = await buildBusyIndex(rows)
   const allDetails = buildGapDetails(rows, 0, busyByMemberDate, Infinity, 0)
-  const gapDates = [...new Set([...allDetails.values()].flatMap((byDate) => [...byDate.keys()]))]
+  // Modelo baches-overtime-in-tarea 2026-09-30: el header suma también el
+  // remanente INTRA (`net − M`), mismas ventanas/predicados que la rama scoped.
+  const intraTolerance = resolveIntraToleranceSeconds(task.maxGapToleranceSeconds)
+  const intraRanges = buildIntraExcessRanges(rows, intraTolerance, busyByMemberDate)
+  const intraBaches = buildIntraBacheDetails(rows, intraTolerance, busyByMemberDate)
+  const intraWindows = intraBacheWindowsByMemberDate(intraBaches)
+  const gapDates = [
+    ...new Set([
+      ...[...allDetails.values()].flatMap((byDate) => [...byDate.keys()]),
+      ...memberDateKeys(intraRanges).map((key) => key.split("|")[1]!),
+      ...memberDateKeys(intraBaches).map((key) => key.split("|")[1]!),
+    ]),
+  ]
     .filter((date) => date >= desde && date <= hasta)
     .sort()
   let coverageByMemberDate = new Map<string, ReadonlyArray<ExternalWorkInterval>>()
@@ -4140,13 +4644,29 @@ export async function getTaskPauseTotalsForRange(
     coverageByMemberDate = await loadSheetCoverageForMembers(taskId, uniqMembers, gapDates)
     markGapDetailsCoverage(allDetails, coverageByMemberDate)
   }
+  const { isCoveredExternal, isCoveredRange } = intraCoveragePredicates(
+    externalCoverageToSec(coverageByMemberDate),
+    intraWindows,
+  )
   const pauseTotals = new Map<string, Map<string, SheetPauseTotals>>()
-  for (const [memberId, byDate] of allDetails) {
+  const countedKeys = [...new Set([...memberDateKeys(allDetails), ...memberDateKeys(intraRanges), ...memberDateKeys(intraBaches)])]
+  // Ventanas intra del rango para el descuento del header (una sola pasada,
+  // después el recorte por fecha/miembro visible).
+  const intraBacheWindows = new Map<string, Map<string, TaskGapDetail[]>>()
+  for (const [memberId, byDate] of intraBacheWindowsForJustification(intraBaches, isCoveredExternal)) {
     if (!visible.has(memberId)) continue
-    for (const [date, gaps] of byDate) {
-      if (date < desde || date > hasta) continue
-      const counted = countCountedPauses(
-        gaps.map((gap) => {
+    const dates = [...byDate.entries()].filter(([date]) => date >= desde && date <= hasta)
+    if (dates.length === 0) continue
+    intraBacheWindows.set(memberId, new Map(dates))
+  }
+  for (const key of countedKeys) {
+    const [memberId, date] = key.split("|")
+    if (!visible.has(memberId)) continue
+    if (date < desde || date > hasta) continue
+    const gaps = allDetails.get(memberId)?.get(date) ?? []
+    const counted = countCountedPauses(
+      [
+        ...gaps.map((gap) => {
           const fromSec = parseBacheDaySeconds(gap.from)
           return {
             seconds: gap.seconds,
@@ -4154,19 +4674,20 @@ export async function getTaskPauseTotalsForRange(
             period: fromSec === null ? undefined : excessPeriodOfSecondsOfDay(fromSec),
           }
         }),
-        task.maxGapToleranceSeconds,
-      )
-      if (counted.count > 0) {
-        let byDateTotals = pauseTotals.get(memberId)
-        if (!byDateTotals) {
-          byDateTotals = new Map()
-          pauseTotals.set(memberId, byDateTotals)
-        }
-        byDateTotals.set(date, counted)
+        ...intraCountedPauseInputs(memberId, date, intraRanges, intraBaches, isCoveredExternal, isCoveredRange),
+      ],
+      task.maxGapToleranceSeconds,
+    )
+    if (counted.count > 0) {
+      let byDateTotals = pauseTotals.get(memberId)
+      if (!byDateTotals) {
+        byDateTotals = new Map()
+        pauseTotals.set(memberId, byDateTotals)
       }
+      byDateTotals.set(date, counted)
     }
   }
-  return pauseTotals
+  return { pauseTotals, intraBacheWindows }
 }
 
 /**

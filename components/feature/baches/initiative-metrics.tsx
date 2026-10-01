@@ -30,11 +30,14 @@ type Drill = {
   personName: string
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
+function Metric({ label, value, hint }: { label: string; value: string; hint?: string }) {
+  const title = hint ? `${label} — ${hint}: ${value}` : `${label}: ${value}`
   return (
-    <span className="min-w-0 text-right" title={`${label}: ${value}`}>
+    <span className="min-w-0 text-right" title={title}>
       <span className="block text-[10px] uppercase tracking-wide text-muted-foreground">{label}</span>
-      <span className="block truncate text-sm font-semibold tabular-nums text-foreground" title={value}>{value}</span>
+      <span className="block truncate text-sm font-semibold tabular-nums text-foreground" title={value}>
+        {value}
+      </span>
     </span>
   )
 }
@@ -103,9 +106,21 @@ export function BachesInitiativeMetrics({
                   </span>
                   <div className="grid w-full min-w-0 grid-cols-2 gap-x-4 gap-y-1 sm:w-auto sm:grid-cols-4">
                     <Metric label="Tareas" value={String(user.tasksDone)} />
-                    <Metric label="Prom. tarea" value={formatDuration(user.avgTaskSeconds)} />
-                    <Metric label="Bache" value={formatBacheMinutes(user.bacheSeconds)} />
-                    <Metric label="Prom. bache" value={formatBacheMinutes(user.avgBacheSeconds)} />
+                    <Metric
+                      label="Prom. tarea"
+                      value={formatDuration(user.avgTaskSeconds)}
+                      hint="promedio por tarea"
+                    />
+                    <Metric
+                      label="Bache"
+                      value={formatBacheMinutes(user.bacheSeconds)}
+                      hint="baches de 10 min o más del histórico, antes de justificar"
+                    />
+                    <Metric
+                      label="Prom. bache"
+                      value={formatBacheMinutes(user.avgBacheSeconds)}
+                      hint="promedio por día CON bache (no por día trabajado)"
+                    />
                   </div>
                   {canOpen ? (
                     <span className="basis-full sm:basis-auto sm:shrink-0">

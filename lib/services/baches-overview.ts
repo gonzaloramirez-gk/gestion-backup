@@ -30,7 +30,7 @@ import {
   EXCESS_CAP_SEC,
   EXCESS_PERIODS_SEC,
   SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
-  accumulateExcessBucketsByMemberDate,
+  accumulateCortitoBucketsByMemberDate,
   clampedExcessJustificationSeconds,
   clampedJustificationSeconds,
   parseBacheDaySeconds,
@@ -45,7 +45,7 @@ import { addDays, eachDateInRange, isISODate, toArgTime, todayISO } from "@/lib/
 import { platformDayExcessGapRanges } from "@/lib/domain/delivery-daily";
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys";
 import { artDateMidnightMs, buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval, unionCoverNames, type ExternalWorkInterval } from "@/lib/domain/seguimiento";
-import type { TaskSheetRowSpan } from "@/lib/domain";
+import type { TaskGapDetail, TaskSheetRowSpan } from "@/lib/domain";
 import type { InitiativeDeliveryRow } from "@/lib/db/schema";
 import { listDeliveriesByRange } from "@/lib/db/repos/initiatives-switch";
 import { listInitiativeToleranceSeconds } from "@/lib/db/repos/initiatives-switch";
@@ -67,6 +67,8 @@ import { preloadRpcMatches } from "@/lib/services/seguimiento";
 import {
   buildBusyIndex,
   buildGapDetails,
+  buildIntraBacheDetails,
+  resolveIntraToleranceSeconds,
   secondsOfDay,
   type BusyInterval,
 } from "@/lib/services/task-sheets";
@@ -765,11 +767,12 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     );
   };
 
-  // Exceso de PLATAFORMA (rework-baches F6.5, R9.1): los MISMOS huecos que el
-  // bache de la iniciativa (extraídos con el canónico), pasados por el MISMO
-  // acumulador de planilla. Gate por hueco (R4.3) y cobertura cross-iniciativa
-  // (un hueco cubierto es un switch, no tiempo muerto) idénticos. El tope de
-  // 1 h es por (persona, tarea, fecha, período) (D1).
+  // Exceso de PLATAFORMA (modelo bache-overtime-in-tarea 2026-09-30, R9.1): los
+  // MISMOS huecos que el bache de la iniciativa (extraídos con el canónico),
+  // pasados por el MISMO acumulador cortito que planilla — piso M (`G <= M`
+  // transición, `M < G < 600` cortito = `G` completo), gate por hueco (R4.3) y
+  // cobertura cross-iniciativa (un hueco cubierto es un switch, no tiempo
+  // muerto) idénticos. El tope de 1 h es por (persona, tarea, fecha, período) (D1).
   //
   // `buildSupabaseBaches` emite UNA entrada por (persona, día, schema), así que
   // se agrupa por (persona, tarea) ANTES de acumular: el acumulador recibe
@@ -804,14 +807,16 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       ? group.taskId.slice("supabase:".length)
       : group.taskId;
     const toleranceSeconds = supabaseTolerances?.get(schemaId) ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS;
-    const bucketsByDate = accumulateExcessBucketsByMemberDate(
+    const bucketsByDate = accumulateCortitoBucketsByMemberDate(
       new Map([[group.personKey, group.gapsByDate]]),
-      toleranceSeconds,
-      (_personKey, date, fromSec, toSec) => {
-        const coverEntries = (coverage.get(`${group.personKey}|${date}`) ?? []).filter(
-          (window) => window.taskId !== group.taskId,
-        );
-        return coverEntries.length > 0 && coveredByNames(coverEntries, fromSec, toSec, date).length > 0;
+      {
+        maxToleranceSeconds: toleranceSeconds,
+        isCovered: (_personKey, date, fromSec, toSec) => {
+          const coverEntries = (coverage.get(`${group.personKey}|${date}`) ?? []).filter(
+            (window) => window.taskId !== group.taskId,
+          );
+          return coverEntries.length > 0 && coveredByNames(coverEntries, fromSec, toSec, date).length > 0;
+        },
       },
     ).get(group.personKey);
     if (!bucketsByDate || bucketsByDate.size === 0) continue;
@@ -839,11 +844,20 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     // partidos por pieza) — una sola pasada, una sola matemática de pausas,
     // reuniones y lote.
     const details = buildGapDetails(rows, 0, busy, Infinity, 0);
-    // Exceso por (miembro, fecha) de ESTA tarea: piezas < 10 min por encima
-    // del máximo tolerable, acumuladas por período y capeadas a 1 h (R2–R5).
-    // El hueco cubierto por otra iniciativa es un switch, no tiempo muerto.
+    // Intra (baches-overtime-in-tarea 2026-09-30): D=fin−inicio por fila
+    // dedupeda product-aware; remanente = net − M; 0 < rem < 600 cortito (vía
+    // el fold de exceso), rem >= 600 bache (rem = net − M, con M=180 arranca en
+    // D=780). El fold mergea los rangos intra sin tocar el acumulador y el R4
+    // bloquea el inter que pisa un intra-bache padre. Lunch/break/meeting
+    // intactos; el overview LISTA el intra-bache con su cobertura/justificación.
+    const intraTolerance = resolveIntraToleranceSeconds(task.maxGapToleranceSeconds);
+    const intraBaches = buildIntraBacheDetails(rows, intraTolerance, busy);
+    // Exceso por (miembro, fecha) de ESTA tarea: INTER cortito `M<G<600` (G
+    // completo) + INTRA cortito `net−M`, acumulados por período y capeados a
+    // 1 h (R2–R5). El hueco cubierto por otra iniciativa es un switch.
     const excessByMemberDate = computeSheetExcessBuckets({
       gapsByMemberDate: details,
+      intraRows: rows,
       busyByMemberDate: busy,
       maxToleranceSeconds: task.maxGapToleranceSeconds,
       isCovered: (memberId, date, fromSec, toSec) => {
@@ -854,9 +868,12 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         return coverEntries.length > 0 && coveredByNames(coverEntries, fromSec, toSec, date, dayWindows).length > 0;
       },
     });
-    for (const [memberId, byDate] of details) {
+    // Crea/recupera la persona en scope y vuelca su exceso del (miembro, día) →
+    // entrada de la tarea. Una persona con SOLO exceso (sin baches) también
+    // queda listada: el sub-10-min es lo que este modelo vuelve visible (R9.2).
+    const ensurePerson = (memberId: string): string | null => {
       const member = memberById.get(memberId);
-      if (!member || !inScope(member.celula)) continue;
+      if (!member || !inScope(member.celula)) return null;
       const personKey = member.personId ?? `member:${member.id}`;
       let acc = persons.get(personKey);
       if (!acc) {
@@ -868,9 +885,6 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         };
         persons.set(personKey, acc);
       }
-      // Exceso del (miembro, día) → entrada de la tarea (por persona). Una
-      // persona con SOLO exceso (sin baches) también queda listada: el
-      // sub-10-min es exactamente lo que este modelo vuelve visible (R9.2).
       const excessOfMember = excessByMemberDate.get(memberId);
       if (excessOfMember) {
         const entry = taskEntryOf(acc, task.id, task.title);
@@ -878,54 +892,81 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
           entry.excessByDate.set(date, mergeExcessBuckets(entry.excessByDate.get(date), buckets));
         }
       }
-      for (const [date, gaps] of byDate) {
-        const dayWindows = coverage.get(`${personKey}|${date}`) ?? [];
-        const coverEntries = dayWindows.filter((window) => window.taskId !== task.id);
-        for (const gap of gaps) {
-          // Hueco sub-10-min: no es bache (su aporte, si lo hay, es exceso).
-          // El conteo de baches NO cambia por el exceso (R6.3).
-          if (gap.seconds < BACHE_MIN_SECONDS) continue;
-          const fromSec = secondsOfDay(gap.from);
-          const toSec = secondsOfDay(gap.to);
-          if (Number.isFinite(fromSec) && Number.isFinite(toSec) && coverEntries.length > 0) {
-            const coveredBy = coveredByNames(coverEntries, fromSec, toSec, date, dayWindows);
-            if (coveredBy.length > 0) {
-              // Cambio de iniciativa, no bache: va a la colección separada
-              // (fuera de `baches[]`: ningún total lo toca).
-              taskEntryOf(acc, task.id, task.title).switches.push({
-                date,
-                from: gap.from,
-                to: gap.to,
-                seconds: gap.seconds,
-                coveredBy,
-              });
-              continue;
-            }
-          }
-          const justification = matchSheetsJustification(task.id, memberId, date, gap.from, gap.to);
-          // Apilado de parciales (regla R-STACK "Se suman"): el aporte es la
-          // SUMA de todas las filas activas de la clave, no la última fila
-          // (igual que los diálogos vía `buildJustifiedMinutesMap`). Minutes-aware
-          // (igual que el PM clampado): cada ventana aporta min(sum*60, net de
-          // SU ventana) capeado a sus seconds (el neto puro sin meetings puede
-          // sobrestimar 1' en ese borde; el total del día lo contiene). El
-          // diálogo ya era exacto por ventana (neto vivo).
-          const stackedMinutes = stackedMinutesSheets(task.id, memberId, date, gap.from, gap.to);
-          const justifiedSeconds = justification
-            ? Math.min(
-                gap.seconds,
-                clampedJustificationSeconds(stackedMinutes, justification.windowFrom, justification.windowTo),
-              )
-            : 0;
-          taskEntryOf(acc, task.id, task.title).baches.push({
+      return personKey;
+    };
+    // Vuelca un bache (inter o intra) a la tarea de la persona: cobertura →
+    // switch, si no → bache con justificación R-STACK (suma de parciales,
+    // minutes-aware, capeada a los seconds de la ventana).
+    const pushBacheWindow = (
+      memberId: string,
+      personKey: string,
+      date: string,
+      gap: TaskGapDetail,
+      dayWindows: Array<{ taskId: string; startSec: number; endSec: number }>,
+      coverEntries: Array<{ taskId: string; startSec: number; endSec: number }>,
+    ): void => {
+      const acc = persons.get(personKey);
+      if (!acc) return;
+      const fromSec = secondsOfDay(gap.from);
+      const toSec = secondsOfDay(gap.to);
+      if (Number.isFinite(fromSec) && Number.isFinite(toSec) && coverEntries.length > 0) {
+        const coveredBy = coveredByNames(coverEntries, fromSec, toSec, date, dayWindows);
+        if (coveredBy.length > 0) {
+          taskEntryOf(acc, task.id, task.title).switches.push({
             date,
             from: gap.from,
             to: gap.to,
             seconds: gap.seconds,
-            justified: justification !== undefined,
-            justificationMotive: justification?.motive ?? null,
-            ...(justification ? { justifiedSeconds } : null),
+            coveredBy,
           });
+          return;
+        }
+      }
+      const justification = matchSheetsJustification(task.id, memberId, date, gap.from, gap.to);
+      const stackedMinutes = stackedMinutesSheets(task.id, memberId, date, gap.from, gap.to);
+      const justifiedSeconds = justification
+        ? Math.min(
+            gap.seconds,
+            clampedJustificationSeconds(stackedMinutes, justification.windowFrom, justification.windowTo),
+          )
+        : 0;
+      taskEntryOf(acc, task.id, task.title).baches.push({
+        date,
+        from: gap.from,
+        to: gap.to,
+        seconds: gap.seconds,
+        justified: justification !== undefined,
+        justificationMotive: justification?.motive ?? null,
+        ...(justification ? { justifiedSeconds } : null),
+      });
+    };
+    const memberIdsToEmit = new Set<string>(excessByMemberDate.keys());
+    for (const memberId of details.keys()) memberIdsToEmit.add(memberId);
+    for (const memberId of intraBaches.keys()) memberIdsToEmit.add(memberId);
+    for (const memberId of memberIdsToEmit) {
+      const personKey = ensurePerson(memberId);
+      if (!personKey) continue;
+      const interByDate = details.get(memberId);
+      if (interByDate) {
+        for (const [date, gaps] of interByDate) {
+          const dayWindows = coverage.get(`${personKey}|${date}`) ?? [];
+          const coverEntries = dayWindows.filter((window) => window.taskId !== task.id);
+          for (const gap of gaps) {
+            // Hueco sub-10-min: no es bache (su aporte, si lo hay, es exceso).
+            // El conteo de baches NO cambia por el exceso (R6.3).
+            if (gap.seconds < BACHE_MIN_SECONDS) continue;
+            pushBacheWindow(memberId, personKey, date, gap, dayWindows, coverEntries);
+          }
+        }
+      }
+      // Intra-bache (rem >= 600): SIEMPRE se lista (aunque su neto D−M quede
+      // por debajo de 10 min, ej. 437 s): es bache clasificado, no residual.
+      const intraByDate = intraBaches.get(memberId);
+      if (intraByDate) {
+        for (const [date, gaps] of intraByDate) {
+          const dayWindows = coverage.get(`${personKey}|${date}`) ?? [];
+          const coverEntries = dayWindows.filter((window) => window.taskId !== task.id);
+          for (const gap of gaps) pushBacheWindow(memberId, personKey, date, gap, dayWindows, coverEntries);
         }
       }
     }

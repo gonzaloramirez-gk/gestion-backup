@@ -58,6 +58,13 @@ export type SheetReportMember = {
 export type SheetReportSource = {
   taskId: string
   taskTitle: string
+  /**
+   * M de la tarea (`tasks.max_gap_tolerance_seconds`, modelo
+   * baches-overtime-in-tarea 2026-09-30): la timeline unificada aporta
+   * `work = min(net, M)` y emite el remanente `net − M` como gap. Ausente →
+   * default 180 (M6); el service siempre lo setea desde la tarea.
+   */
+  maxToleranceSeconds?: number | null
   members: SheetReportMember[]
   /** Done counts from the sheet stats matrix. */
   doneByMemberDate: ReadonlyMap<string, ReadonlyMap<string, number>>
@@ -161,7 +168,7 @@ export function buildSheetRangeReport(src: SheetReportSource): SupervisorRangeRe
         windows.length > 0
           ? buildUnifiedDayTimeline(
               {
-                sheetTasks: [{ taskId: src.taskId, taskTitle: src.taskTitle, windows }],
+                sheetTasks: [{ taskId: src.taskId, taskTitle: src.taskTitle, windows, maxToleranceSeconds: src.maxToleranceSeconds }],
               },
               // Paridad plataforma (fix R5): las ventanas justificadas del día
               // viajan a la timeline unificada para que el bache se pinte AZUL

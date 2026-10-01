@@ -61,7 +61,7 @@ import {
   SLACK_BACHE_MIN_SECONDS,
   buildClosedBacheMessage,
   SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
-  accumulateExcessBucketsByMemberDate,
+  accumulateCortitoBucketsByMemberDate,
   clampedExcessJustificationSeconds,
   clampedJustificationSeconds,
 } from "@/lib/domain/baches"
@@ -744,11 +744,11 @@ export async function buildDailyReport(
     // intervalos (deduplicados), `busy` y tolerancia de plataforma que
     // /members/baches, y la cobertura cross-iniciativa (`externalWork`)
     // inyectada. Cero matemática local: `summarizeInitiativeDay` +
-    // `splitByCoverage` + `accumulateExcessBucketsByMemberDate` +
+    // `splitByCoverage` + `accumulateCortitoBucketsByMemberDate` +
     // `summarizeBacheTotals`.
     const personKey = member.personId ?? `member:${member.id}`
     // Cobertura UNION en la unidad de la capa compartida (Mailén 2026-09-28):
-    // `splitByCoverage` / `accumulateExcessBucketsByMemberDate` hablan
+    // `splitByCoverage` / `accumulateCortitoBucketsByMemberDate` hablan
     // segundos-del-día ART, así que se proyecta a ms sobre la medianoche ART
     // (valores enteros: round-trip exacto, el solape ESTRICTO de interiores no
     // cambia) y se evalúa con `unionCoverNames` — rango ms exacto O veredicto
@@ -800,10 +800,12 @@ export async function buildDailyReport(
     // OTRA iniciativa es un cambio, no bache (R1.2) — ni exceso.
     const { baches: uncoveredBaches } = splitByCoverage(day.baches, coverNamesOf)
     const excessBuckets = schemaId
-      ? accumulateExcessBucketsByMemberDate(
+      ? accumulateCortitoBucketsByMemberDate(
           new Map([[personKey, new Map([[artDate, day.excessGaps]])]]),
-          supabaseToleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
-          (_key, _date, fromSec, toSec) => coverNamesOf(fromSec, toSec).length > 0,
+          {
+            maxToleranceSeconds: supabaseToleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+            isCovered: (_key, _date, fromSec, toSec) => coverNamesOf(fromSec, toSec).length > 0,
+          },
         )
           .get(personKey)
           ?.get(artDate) ?? []
@@ -1563,12 +1565,21 @@ export async function getLiveCellStatusUnified(
   const sheetRows = await listSheetRowsByMembersAndDate(memberIds, artDate)
   const taskIds = [...new Set(sheetRows.map((row) => row.taskId))]
   const titleByTask = new Map<string, string>()
+  // M por tarea (modelo baches-overtime-in-tarea 2026-09-30): sin esto la
+  // timeline unificada caía al default 180 para TODA tarea, aunque su
+  // `max_gap_tolerance_seconds` fuera otro (el intra `net − M` no cerraba con
+  // el header de planilla).
+  const toleranceByTask = new Map<string, number>()
   if (taskIds.length > 0) {
-    const taskRows = await query<{ id: string; title: string }>(
-      `SELECT id, title FROM tasks WHERE id IN (${taskIds.map(() => "?").join(", ")})`,
+    const taskRows = await query<{ id: string; title: string; max_gap_tolerance_seconds: number | null }>(
+      `SELECT id, title, max_gap_tolerance_seconds FROM tasks WHERE id IN (${taskIds.map(() => "?").join(", ")})`,
       taskIds,
     )
-    for (const taskRow of taskRows) titleByTask.set(taskRow.id, taskRow.title)
+    for (const taskRow of taskRows) {
+      titleByTask.set(taskRow.id, taskRow.title)
+      const tolerance = Number(taskRow.max_gap_tolerance_seconds)
+      if (Number.isFinite(tolerance) && tolerance > 0) toleranceByTask.set(taskRow.id, tolerance)
+    }
   }
   const windowsByMemberTask = new Map<string, Map<string, TaskWindow[]>>()
   for (const row of sheetRows) {
@@ -1595,6 +1606,7 @@ export async function getLiveCellStatusUnified(
             taskId,
             taskTitle: titleByTask.get(taskId) ?? null,
             windows,
+            maxToleranceSeconds: toleranceByTask.get(taskId),
           }))
       : []
     if (supabaseRows.length === 0 && sheetTasks.length === 0) {
@@ -1637,7 +1649,9 @@ export async function getLiveCellStatusUnified(
  * Detecta baches largos de Supabase post-sync y notifica al supervisor dueño
  * de la célula del miembro + la PM — espejo worker-side de detectSheetGaps
  * (mismo type "gap", severity warning y copy "Bache largo detectado" de la
- * bell; mismo umbral NOTIFICATION_GAP_THRESHOLD_SECONDS = 15 min).
+ * bell; mismos umbrales: in-app `NOTIFICATION_GAP_THRESHOLD_SECONDS` = 10 min y
+ * DM de Slack `SLACK_BACHE_MIN_SECONDS` = 20 min, para los DOS tipos — los
+ * gaps `kind: "self"` de la plataforma son el intra).
  * Watermark `supa-gap:{celula}:{memberId}:{date}:{fromIso}` con fromIso del
  * gap: estable entre corridas porque las entregas son inmutables → dedupe
  * (una segunda corrida no re-notifica). Solo gaps de HOY (ART): con otra

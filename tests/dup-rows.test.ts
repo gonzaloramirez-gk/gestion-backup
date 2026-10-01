@@ -65,7 +65,7 @@ describe("dedupe por ventana — una copia duplicada jamás cuenta dos veces", (
       row("m1", date, `${date} 10:00:00`, `${date} 10:45:00`, 2),
     ])
     assert.equal(signals.length, 1)
-    assert.equal(signals[0].seconds, 45 * 60)
+    assert.equal(signals[0].seconds, 45 * 60 - 180, "remanente net − M")
   })
 
   it("dedupeGapSignals: señales con misma (member, date, from, to) → una (aunque el kind difiera)", () => {

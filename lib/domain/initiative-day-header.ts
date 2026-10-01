@@ -244,6 +244,26 @@ export function headersFromDeliveries(
 }
 
 /**
+ * Baches de UN tramo desde los gaps de la timeline: solo los que el modelo de
+ * pausas cuenta como bache (regla padre R4.3, `parentNetSeconds >= 600`) y NO
+ * cubiertos (un covered es switch: la persona siguió trabajando en otra
+ * iniciativa, no es inactividad). Mismo criterio para el PROMEDIO del encabezado
+ * y para el dato de la fila del badge, así el "X de bache vs Y promedio" se
+ * lee contra el mismo número que la columna "Bache" y el donut de la card.
+ */
+function periodBacheSecondsOf(timeline: DayTimeline, period: InitiativePeriodKey): number {
+  let baches = 0
+  for (const gap of timeline.gaps) {
+    if ((gap.coveredByInitiative?.length ?? 0) > 0 || gap.coveredBySwitch === true) continue
+    const parentNet = gap.parentNetSeconds ?? gap.seconds
+    if (Math.max(0, parentNet) < BACHE_MIN_SECONDS) continue
+    if (initiativePeriodOfStartMs(new Date(gap.fromIso).getTime()) !== period) continue
+    baches += Math.max(0, gap.seconds)
+  }
+  return baches
+}
+
+/**
  * Tramos (mañana/tarde) de UN día de planilla desde las timelines YA
  * cargadas (`day.timelines`, 0 queries nuevas):
  * - **tareas del tramo** por miembro = `intervals` con `isIdle !== true &&
@@ -253,9 +273,18 @@ export function headersFromDeliveries(
  * - **baches del tramo** por miembro = Σ `gap.seconds` de gaps cuyo inicio
  *   cae en el tramo y que el modelo de pausas cuenta como bache (regla padre
  *   R4.3: `Math.max(0, gap.parentNetSeconds ?? gap.seconds) >=
- *   BACHE_MIN_SECONDS`); solo se suman para miembros con ≥ 1 tarea en el
- *   tramo (misma convención del día: los usuarios sin tareas no aportan);
+ *   BACHE_MIN_SECONDS`) y que NO están cubiertos (un Covered es switch: la
+ *   persona siguió trabajando, no es inactividad — misma exclusión que el
+ *   donut de la card y que el bache canónico del día, `stats.baches`);
+ *   solo se suman para miembros con ≥ 1 tarea en el tramo (misma convención
+ *   del día: los usuarios sin tareas no aportan);
  * - `usuarios` = miembros con ≥ 1 tarea en el tramo.
+ *
+ * El filtro de covered es lo que hace que el PROMEDIO del tramo sea
+ * comparable con el número de la fila: sin él, un tramo con switches
+ * inflaba el promedio del encabezado mientras la columna "Bache" y el badge
+ * de la misma fila describían otro número (auditoría de promedios/badges
+ * 2026-09-30).
  *
  * Attach solo tramos con datos (≥ 1 usuario); el Día no participa.
  */
@@ -278,13 +307,7 @@ export function initiativePeriodHeadersFromTimelines(
         (sum, interval) => sum + Math.max(0, interval.durationSeconds),
         0,
       )
-      let baches = 0
-      for (const gap of timeline.gaps) {
-        const parentNet = gap.parentNetSeconds ?? gap.seconds
-        if (Math.max(0, parentNet) < BACHE_MIN_SECONDS) continue
-        if (initiativePeriodOfStartMs(new Date(gap.fromIso).getTime()) !== period) continue
-        baches += Math.max(0, gap.seconds)
-      }
+      const baches = periodBacheSecondsOf(timeline, period)
       users[period].push({ tareas, promedio: seconds / tareas, baches })
     }
   }
@@ -309,8 +332,10 @@ export function initiativePeriodHeadersFromTimelines(
  * - **baches del tramo** = Σ `gap.seconds` de gaps cuyo inicio cae en el
  *   tramo y que el modelo de pausas cuenta como bache (regla padre R4.3:
  *   `Math.max(0, gap.parentNetSeconds ?? gap.seconds) >=
- *   BACHE_MIN_SECONDS`) — se suman para TODOS los miembros con timeline, un
- *   bache es un bache aunque el miembro no tenga tareas en el tramo.
+ *   BACHE_MIN_SECONDS`), sin covered (switch ≠ bache, mismo criterio que
+ *   `periodBacheSecondsOf` y que el promedio del encabezado) — se suman para
+ *   TODOS los miembros con timeline, un bache es un bache aunque el miembro
+ *   no tenga tareas en el tramo.
  *
  * El tramo entra SOLO con ≥ 1 tarea O ≥ 1 bache en él: un miembro con 0
  * tareas y 0 baches en Mañana queda FUERA (sin entrada → la vista cae al
@@ -328,13 +353,7 @@ export function initiativePeriodUserStatsFromTimeline(
         interval.isBache !== true &&
         initiativePeriodOfStartMs(new Date(interval.startIso).getTime()) === period,
     )
-    let baches = 0
-    for (const gap of timeline.gaps) {
-      const parentNet = gap.parentNetSeconds ?? gap.seconds
-      if (Math.max(0, parentNet) < BACHE_MIN_SECONDS) continue
-      if (initiativePeriodOfStartMs(new Date(gap.fromIso).getTime()) !== period) continue
-      baches += Math.max(0, gap.seconds)
-    }
+    const baches = periodBacheSecondsOf(timeline, period)
     if (inPeriod.length === 0 && baches === 0) continue
     const tareas = inPeriod.length
     const seconds = inPeriod.reduce((sum, interval) => sum + Math.max(0, interval.durationSeconds), 0)

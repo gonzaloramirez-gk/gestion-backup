@@ -824,7 +824,7 @@ export function MemberDayDialog({
                 Sin baches ≥10′ este día.
               </p>
             ) : (
-              <div>
+              <div className="space-y-4">
                 {/* Exceso DENTRO del timeline del usuario (por período, con
                     cortitos auditables): bloque interactivo COMPARTIDO con el
                     diálogo del PM — una sola implementación de render Y del
@@ -858,22 +858,34 @@ export function MemberDayDialog({
                   }
                 />
                 {singleModal.gaps.length > 0 ? (
-                  <p
+                  <div
                     title="Tarea neta ≥10 min o espera neta ≥10 min · almuerzo 12:55–14:05 excluido"
-                    className="mb-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase"
+                    className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"
                   >
-                    Baches del día
-                    {" · "}
-                    {singleModal.totals.count} gap{singleModal.totals.count === 1 ? "" : "s"} ·{" "}
-                    {formatBacheMinutes(singleModal.totals.totalNetSeconds)} total neto ·{" "}
-                    {formatBacheMinutes(singleModal.totals.pendingNetSeconds)} pendientes ·{" "}
-                    {formatBacheMinutes(singleModal.totals.justifiedNetSeconds)} justificados
-                    {singleModal.totals.breakSeconds > 0
-                      ? ` · ${formatBacheMinutes(singleModal.totals.breakSeconds)} break`
-                      : null}
-                  </p>
+                    <h3 className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                      Baches del día
+                    </h3>
+                    {/* Totales y conteos bajados a nota al pie del encabezado: la
+                        cuenta del día ya está en el "Resumen del día" del bloque
+                        de exceso, arriba — acá solo hace falta el desglose. */}
+                    <p className="text-[11px] tabular-nums text-muted-foreground/80">
+                      {singleModal.totals.count} gap{singleModal.totals.count === 1 ? "" : "s"} ·{" "}
+                      {formatBacheMinutes(singleModal.totals.totalNetSeconds)} total neto ·{" "}
+                      {formatBacheMinutes(singleModal.totals.pendingNetSeconds)} pendientes ·{" "}
+                      {formatBacheMinutes(singleModal.totals.justifiedNetSeconds)} justificados
+                      {singleModal.totals.breakSeconds > 0
+                        ? ` · ${formatBacheMinutes(singleModal.totals.breakSeconds)} break`
+                        : null}
+                    </p>
+                    <span
+                      title="Bache: pausa neta (dentro de una tarea o espera hasta la siguiente) de 10 min o más."
+                      className="text-[10px] tracking-wide text-muted-foreground/70 uppercase"
+                    >
+                      {"baches ≥10′"}
+                    </span>
+                  </div>
                 ) : null}
-                <ul className="divide-y divide-foreground/5">
+                <ul className="space-y-2.5">
                   {singleModal.gaps.map((gap) => {
                     const origin = bacheOriginOfKind(gap.kind)
                     const originLabel = origin === "en-tarea" ? "En tarea" : "Entre tareas"
@@ -897,72 +909,72 @@ export function MemberDayDialog({
                     const showJustifyButton =
                       canOpenJustify && gap.pendingMinutes > 0 && !gap.isJustified && (!hasExact || gap.canJustify)
                     return (
-                      <li key={gap.key} className="py-2.5">
-                        <div className="flex items-center gap-3">
+                      <li
+                        key={gap.key}
+                        className={`rounded-xl border px-3.5 py-3 ${
+                          gap.isJustified
+                            ? "border-blue-500/20 bg-blue-500/5"
+                            : "border-destructive/25 bg-destructive/5"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0 flex-1">
-                            <p className="text-sm font-medium tabular-nums text-foreground">
-                              {gap.from} → {gap.to}
+                            {/* Cuánto primero, con su unidad al lado y solo en su
+                                renglón: es lo que el lector busca al abrir. */}
+                            <p className="flex items-baseline gap-1.5">
                               <span
-                                title={BACHE_ORIGIN_TIP[origin]}
-                                className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                className={`text-2xl leading-none font-semibold tabular-nums ${
+                                  gap.isJustified ? "text-blue-600 dark:text-blue-400" : "text-destructive"
+                                }`}
                               >
-                                {originLabel}
+                                {isPartial
+                                  ? formatBacheMinutes(gap.pendingMinutes * 60)
+                                  : formatBacheMinutes(gap.seconds)}
                               </span>
-                              {gap.isJustified ? (
-                                <span
-                                  title={gap.justification?.motive ?? undefined}
-                                  className="ml-2 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
-                                >
-                                  Justificado
-                                </span>
-                              ) : null}
-                              {gap.pieces && gap.pieces.length > 1 ? (
-                                <span
-                                  title="El bache cruza una pausa: se cuenta neto por tramos, nunca continuo"
-                                  className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
-                                >
-                                  {pauseCutHeaderLabel(gap.cuts ?? gap.pieces[0]?.cuts ?? [])}
-                                </span>
-                              ) : null}
+                              <span className="text-[11px] tracking-wide text-muted-foreground/80 uppercase">
+                                {gap.isJustified ? "justificado" : isPartial ? "pendientes" : "sin justificar"}
+                              </span>
                             </p>
-                            {gap.pieces && gap.pieces.length > 1 ? (
-                              <ul className="mt-0.5 space-y-0.5">
-                                {gap.pieces.map((piece) => (
-                                  <li
-                                    key={`${piece.from}|${piece.to}`}
-                                    className="text-[11px] tabular-nums text-muted-foreground"
-                                  >
-                                    {piece.from} → {piece.to} · {piece.minutes}′ ·{" "}
-                                    {pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])}
-                                  </li>
-                                ))}
-                              </ul>
-                            ) : null}
-                            {gap.anchorTaskId !== null && gap.anchorSeconds !== null ? (
-                              <p className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground">
-                                <ClockIcon className="size-3" aria-hidden />
-                                <span>
-                                  Esta tarea no es el bache — el bache es su espera de{" "}
-                                  {formatBacheMinutes(gap.seconds)} hasta la siguiente
-                                </span>
+                            <p className="mt-1.5 text-sm font-medium tabular-nums text-foreground">
+                              {gap.from} → {gap.to}
+                            </p>
+                            {isPartial ? (
+                              <p className="mt-0.5 text-[11px] tabular-nums text-muted-foreground/80">
+                                {gap.justifiedMinutes}′ de {netMinutes}′ justificados
                               </p>
                             ) : null}
                           </div>
-                          <span
-                            className={`shrink-0 text-sm font-semibold tabular-nums ${
-                              gap.isJustified ? "text-blue-600 dark:text-blue-400" : "text-destructive"
-                            }`}
-                          >
-                            {isPartial ? `${gap.justifiedMinutes}/${netMinutes}` : formatBacheMinutes(gap.seconds)}
-                          </span>
+                          {bacheMinutes(gap.seconds) >= LONG_BACHE_MINUTES ? (
+                            <Badge variant="destructive">Bache largo</Badge>
+                          ) : null}
                         </div>
-                        {bacheMinutes(gap.seconds) >= LONG_BACHE_MINUTES ? (
-                          <Badge variant="destructive" className="mt-0.5">
-                            Bache largo
-                          </Badge>
-                        ) : null}
-                        {gap.fromInitiative || gap.toInitiative ? (
-                          <p className="mt-1">
+                        {/* Contexto demotado (origen, estado, corte, rotación,
+                            fuente): presente, pero en una línea apagada que no
+                            compite con la cifra ni con la acción. */}
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          <span
+                            title={BACHE_ORIGIN_TIP[origin]}
+                            className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                          >
+                            {originLabel}
+                          </span>
+                          {gap.isJustified ? (
+                            <span
+                              title={gap.justification?.motive ?? undefined}
+                              className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
+                            >
+                              Justificado
+                            </span>
+                          ) : null}
+                          {gap.pieces && gap.pieces.length > 1 ? (
+                            <span
+                              title="El bache cruza una pausa: se cuenta neto por tramos, nunca continuo"
+                              className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                            >
+                              {pauseCutHeaderLabel(gap.cuts ?? gap.pieces[0]?.cuts ?? [])}
+                            </span>
+                          ) : null}
+                          {gap.fromInitiative || gap.toInitiative ? (
                             <span
                               title={`Rotación de iniciativa a ${gap.toInitiative ?? "?"}${gap.isRotation ? " (vuelve a la anterior del día)" : ""}`}
                               className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
@@ -970,15 +982,35 @@ export function MemberDayDialog({
                               Rotación: {gap.fromInitiative ?? "?"} → {gap.toInitiative ?? "?"}
                               {gap.isRotation ? ` · vuelve a ${gap.toInitiative ?? "?"}` : ""}
                             </span>
-                          </p>
-                        ) : null}
-                        {gap.crossSource ? (
-                          <p className="mt-1">
+                          ) : null}
+                          {gap.crossSource ? (
                             <span
                               title="Cambio de fuente: la persona pasó de planilla a Supabase o viceversa"
                               className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                             >
                               Planilla ↔ Supabase
+                            </span>
+                          ) : null}
+                        </div>
+                        {gap.pieces && gap.pieces.length > 1 ? (
+                          <ul className="mt-1.5 space-y-0.5 border-l border-foreground/10 pl-3">
+                            {gap.pieces.map((piece) => (
+                              <li
+                                key={`${piece.from}|${piece.to}`}
+                                className="text-[11px] tabular-nums text-muted-foreground"
+                              >
+                                {piece.from} → {piece.to} · {piece.minutes}′ ·{" "}
+                                {pauseCutPieceLabel(piece.cuts ?? gap.cuts ?? [])}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+                        {gap.anchorTaskId !== null && gap.anchorSeconds !== null ? (
+                          <p className="mt-1.5 flex items-center gap-1 text-[11px] text-muted-foreground/80">
+                            <ClockIcon className="size-3" aria-hidden />
+                            <span>
+                              Esta tarea no es el bache — el bache es su espera de{" "}
+                              {formatBacheMinutes(gap.seconds)} hasta la siguiente
                             </span>
                           </p>
                         ) : null}
@@ -1056,9 +1088,14 @@ export function MemberDayDialog({
                           </div>
                         ) : null}
                         {showJustifyButton && !formOpen ? (
-                          <div className="mt-1 flex justify-end">
-                            <button
+                          <div className="mt-2.5 flex justify-end">
+                            {/* Alcance UNA VENTANA: la acción de más peso del
+                                diálogo (rellena). El "Justificar pendientes"
+                                del período de exceso queda en `outline`. */}
+                            <Button
                               type="button"
+                              size="sm"
+                              className="h-8 text-xs"
                               onClick={() => {
                                 setFormKey(gap.key)
                                 setSelMinutes(Math.max(1, gap.pendingMinutes))
@@ -1066,10 +1103,15 @@ export function MemberDayDialog({
                                 setLink("")
                                 setFormError(null)
                               }}
-                              className="shrink-0 rounded-full border border-foreground/15 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
                             >
-                              {isPartial ? `Justificar restante (${gap.pendingMinutes}′)` : "Justificar"}
-                            </button>
+                              {isPartial ? (
+                                `Justificar restante (${gap.pendingMinutes}′)`
+                              ) : (
+                                <>
+                                  Justificar<span className="font-normal opacity-80"> bache</span>
+                                </>
+                              )}
+                            </Button>
                           </div>
                         ) : null}
                         {showJustifyButton && formOpen ? (

@@ -141,7 +141,7 @@ describe("S1 — el writer usa breaks fijos (sin permitido flexible)", () => {
     const taskId = await seedSheetTask("u-sup", "Planilla Fija", memberId, [
       // Cortas de contexto (sin huecos ≥10 min entre ellas).
       { from: "12:20:00", to: "12:22:00" },
-      // Intra 12:29:53→12:45:22 (929 s netos fijos).
+      // Intra 12:29:53→12:45:22: remanente 929 − 120 (M) = 809.
       { from: "12:29:53", to: "12:45:22" },
       // Inter 12:45:22→14:28:08 (1966 s netos, con almuerzo).
       { from: "14:28:08", to: "14:28:36" },
@@ -156,8 +156,9 @@ describe("S1 — el writer usa breaks fijos (sin permitido flexible)", () => {
       (stat) => stat.memberId === memberId && stat.result === "done",
     )
     assert.equal(stats.length, 1)
-    // Fijo: 1966 + 929 = 2895 (sin permitido flexible).
-    assert.equal(stats[0].totalGapSeconds, 2895)
+    // Fijo: 1966 + (929 − 120) = 2775 (sin permitido flexible; el intra aporta
+    // el REMANENTE net − M del modelo 2026-09-30).
+    assert.equal(stats[0].totalGapSeconds, 2775)
     assert.equal(stats[0].gapCount, 2)
     assert.equal(stats[0].maxGapSeconds, 1966)
   })

@@ -113,21 +113,21 @@ function timelineGaps() {
 }
 
 describe("caso reportado: header neto == detalle reconstruible", () => {
-  it("counted.seconds = 6240 (1 h 44) con el conteo del reporte (19 · 16 + 3)", () => {
+  it("counted.seconds = 8160 (2 h 16) con el conteo del reporte (19 · 16 + 3)", () => {
     const counted = countCountedPauses(countedInputs(), TOL)
-    assert.equal(counted.seconds, 6240)
-    assert.equal(formatBacheMinutes(counted.seconds), "1 h 44 min")
+    assert.equal(counted.seconds, 8160)
+    assert.equal(formatBacheMinutes(counted.seconds), "2 h 16 min")
     assert.equal(counted.count, 19)
     assert.equal(counted.excessCount, 16)
     assert.equal(counted.bacheCount, 3)
   })
 
-  it("identidad a nivel segundos: libres = baches + neto + fuera (neto, sin tolerancia)", () => {
+  it("identidad a nivel segundos: libres = baches + exceso + fuera (aporte completo)", () => {
     const counted = countCountedPauses(countedInputs(), TOL)
     assert.deepEqual(
       [counted.bacheSeconds, counted.excessNetSeconds, counted.offPeriodSeconds],
-      [3060, 2400, 780],
-      "51 min baches + 40 min exceso neto + 13 min fuera (neto)",
+      [3060, 3960, 1140],
+      "51 min baches + 1 h 6 min exceso + 19 min fuera (G completo)",
     )
     assert.equal(
       counted.seconds,
@@ -145,18 +145,18 @@ describe("caso reportado: header neto == detalle reconstruible", () => {
     assert.equal(outside.length, 3)
     assert.equal(
       morning.reduce((s, g) => s + g.excessSeconds, 0),
-      840,
-      "Σ aportes mañana = bucket 14′",
+      1560,
+      "Σ aportes mañana = bucket 26′ (G completo)",
     )
     assert.equal(
       afternoon.reduce((s, g) => s + g.excessSeconds, 0),
-      1560,
-      "Σ aportes tarde = bucket 26′",
+      2400,
+      "Σ aportes tarde = bucket 40′ (G completo)",
     )
     assert.equal(
       outside.reduce((s, g) => s + g.excessSeconds, 0),
-      780,
-      "Σ netos fuera de período = término del header (13 min)",
+      1140,
+      "Σ fuera de período = término del header (19 min, G completo)",
     )
     assert.ok(outside.every((g) => g.outsidePeriod === true))
     const counted = countCountedPauses(countedInputs(), TOL)
@@ -173,8 +173,8 @@ describe("caso reportado: header neto == detalle reconstruible", () => {
     const counted = countCountedPauses(countedInputs(), TOL)
     assert.deepEqual(libresBreakdownParts(counted), [
       "51 min baches",
-      "40 min exceso",
-      "13 min fuera de período",
+      "1 h 6 min exceso",
+      "19 min fuera de período",
     ])
   })
 
@@ -222,20 +222,20 @@ describe("header corto y legible con desglose en segundo nivel (tooltip)", () =>
     assert.match(html, /title="Desglose: 19 min bache/, "el desglose vive en el hover")
   })
 
-  it("mixto exceso + bache: corto visible, 2 términos netos en el tooltip (sin tolerancia)", () => {
-    // gap 09:30→09:39 = 9 min (exceso en período, neto 7) +
-    // gap 09:40→10:29 = 49 min (bache) → 56 min libres, 2 pausas.
+  it("mixto exceso + bache: corto visible, 2 términos completos en el tooltip", () => {
+    // gap 09:30→09:39 = 9 min (exceso en período, aporte = G completo) +
+    // gap 09:40→10:29 = 49 min (bache) → 58 min libres, 2 pausas.
     const html = headerHtml([
       delivery924("t1", 9, 30, 60),
       delivery924("t2", 9, 40, 60),
       delivery924("t3", 10, 30, 60),
     ])
-    assert.match(html, /56 min libres · 2 pausas \(1 exceso · 1 bache\)/, "forma corta en neto")
+    assert.match(html, /58 min libres · 2 pausas \(1 exceso · 1 bache\)/, "forma corta (G completo)")
     assert.doesNotMatch(html, /libres \(/, "sin paréntesis de desglose en el texto visible")
     assert.match(
       html,
-      /title="Desglose: 49 min baches \+ 7 min exceso/,
-      "baches + exceso neto en el hover, sin término de tolerancia",
+      /title="Desglose: 49 min baches \+ 9 min exceso/,
+      "baches + exceso (G completo) en el hover, sin término de tolerancia",
     )
     assert.doesNotMatch(html, /title="Desglose:[^"]*tolerancia/, "el desglose no lleva término de tolerancia")
   })
@@ -245,8 +245,8 @@ describe("audit sin aporte 0: minutos de display mandan, fuera de período intac
   it("el agrupador excluye el aporte ~0 pero conserva bucket y fuera de período", () => {
     const byBucket = groupTimelineGapsByExcessBucket(
       [
-        { fromIso: "2026-09-24T13:00:00.000Z", toIso: "2026-09-24T13:02:20.000Z", seconds: 140 }, // aporte 20 s → 0 min
-        { fromIso: "2026-09-24T13:10:00.000Z", toIso: "2026-09-24T13:15:00.000Z", seconds: 300 }, // aporte 180 s → 3 min
+        { fromIso: "2026-09-24T13:00:00.000Z", toIso: "2026-09-24T13:02:00.000Z", seconds: 120 }, // G == tol → aporte 0
+        { fromIso: "2026-09-24T13:10:00.000Z", toIso: "2026-09-24T13:15:00.000Z", seconds: 300 }, // aporte 300 s → 5 min
         { fromIso: "2026-09-24T11:00:00.000Z", toIso: "2026-09-24T11:05:00.000Z", seconds: 300 }, // 08:00 ART, fuera
       ],
       DAY,
@@ -263,16 +263,15 @@ describe("audit sin aporte 0: minutos de display mandan, fuera de período intac
   it("reconciliación a nivel minutos: las filas visibles suman el total del bucket", () => {
     const morning = groupTimelineGapsByExcessBucket(
       [
-        { fromIso: "2026-09-24T13:00:00.000Z", toIso: "2026-09-24T13:02:20.000Z", seconds: 140 }, // 20 s ocultos
-        { fromIso: "2026-09-24T13:10:00.000Z", toIso: "2026-09-24T13:15:00.000Z", seconds: 300 }, // 180 s visibles
+        { fromIso: "2026-09-24T13:00:00.000Z", toIso: "2026-09-24T13:02:00.000Z", seconds: 120 }, // aporte 0 (oculto)
+        { fromIso: "2026-09-24T13:10:00.000Z", toIso: "2026-09-24T13:15:00.000Z", seconds: 300 }, // 300 s visibles
       ],
       DAY,
       TOL,
     ).get(excessBucketFormKey(DAY, "morning"))!
     const visibleSum = morning.reduce((sum, gap) => sum + gap.excessSeconds, 0)
-    assert.equal(visibleSum, 180)
-    // El bucket del server sumaría 200 s (180 + 20 ocultos): en minutos de
-    // display es el mismo total (3 min), así que nada visible se pierde.
-    assert.equal(bacheMinutes(visibleSum), bacheMinutes(200), "el total en minutos no se mueve")
+    assert.equal(visibleSum, 300)
+    // El hueco en el piso aporta 0: nada visible se pierde.
+    assert.equal(bacheMinutes(visibleSum), bacheMinutes(300), "el total en minutos no se mueve")
   })
 })

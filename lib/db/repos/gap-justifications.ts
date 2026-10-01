@@ -14,7 +14,6 @@ import { randomUUID } from "node:crypto"
 import { mutate, query, queryOne } from "../query"
 import {
   EXCESS_PERIODS_SEC,
-  clampJustificationMinutesToNet,
   netMinutesOfWindowHM,
   type ExcessPeriod,
 } from "@/lib/domain/baches"
@@ -64,6 +63,15 @@ export type CreateJustificationInput = {
   windowFrom?: string
   windowTo?: string
   minutes: number
+  /**
+   * Neto DISCOUNTABLE de la ventana en minutos canónicos, resuelto por el caller
+   * (`resolveBacheWindowNetMinutes`, auditoría 2026-09-30). Ausente/null =
+   * `netMinutesOfWindowHM(from, to)`, el neto del SPAN — que para una ventana
+   * INTRA es MÁS ANCHO que el remanente `net − M` que la ventana realmente
+   * justifica. Cuando viene, es la única fuente del clamp de escritura y
+   * coincide con los `minutes` que los lectores exponen en la ventana.
+   */
+  windowNetMinutes?: number | null
   motive: string
   /** Link opcional — solo http(s); vacío/null = sin link. */
   link?: string | null
@@ -235,13 +243,26 @@ export async function createJustification(input: CreateJustificationInput): Prom
     // 2026-09-16): se registra el NETO de la ventana (round(net/60), sin
     // almuerzo), nunca el wall. Filas viejas con wall se clampean en lectura
     // (dashboard); acá se clampean en escritura para no crear más deuda.
-    const netMinutes = netMinutesOfWindowHM(input.windowFrom, input.windowTo)
+    //
+    // Auditoría 2026-09-30: el caller puede pasar `windowNetMinutes` con el neto
+    // REAL de la ventana (el remanente `net − M` de un intra, no el span). Cuando
+    // viene, manda sobre el neto del span: es lo único que garantiza que el
+    // registro no diga más minutos de los que la ventana justifica.
+    const spanNetMinutes = netMinutesOfWindowHM(input.windowFrom, input.windowTo)
+    const resolved = input.windowNetMinutes
+    const netMinutes =
+      typeof resolved === "number" && Number.isFinite(resolved)
+        ? Math.max(0, Math.floor(resolved))
+        : spanNetMinutes
     if (netMinutes <= 0) {
       throw new Error("La ventana neta es 0' (almuerzo excluido) — no se puede justificar.")
     }
     // Clamp silencioso con hint en UI ("la ventana neta es 29', se registra
     // 29"): el cliente autofillea el neto, esto cubre APIs viejas/manuales.
-    minutes = clampJustificationMinutesToNet(input.minutes, input.windowFrom, input.windowTo)
+    minutes = Math.max(0, Math.min(Math.round(input.minutes), netMinutes))
+    if (minutes <= 0) {
+      throw new Error("Minutos inválidos.")
+    }
     windowFrom = input.windowFrom
     windowTo = input.windowTo
   }

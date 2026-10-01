@@ -85,11 +85,11 @@ async function seedJuana(): Promise<{ taskId: string; memberId: string }> {
     status: "active",
     joinedAt: "2026-01-01",
   })
-  const task = await insertTask("u-m6", { title: "M6" })
+  const task = await insertTask("u-m6", { title: "M6", maxGapToleranceSeconds: 600 })
   // Dos ventanas netas: 13:00→14:30 (90' wall − 65' de almuerzo 13:00–14:05 =
   // 25' netos, sin permitido flexible: arranca en el borde 13:00) +
-  // 14:35→15:07 (32', sin pausa). Tareas cortas (5') para no emitir intra
-  // (≥15'). Total neto 57'.
+  // 14:35→15:07 (32', sin pausa). M=600 (≥ cada fila) para no emitir intra
+  // remanente. Total neto 57'.
   await insertSheetRows(
     task.id,
     [

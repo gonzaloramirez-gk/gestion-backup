@@ -3,8 +3,9 @@
  *
  * 1. Todo lo ≤ tolerancia NO se cuenta — ni en conteo de pausas ni en
  *    segundos. La tolerancia NO suma a "libres".
- * 2. Lo > tolerancia y < 10 min se suma en el EXCESO como NETO
- *    (`pieza − tolerancia`, nunca la duración completa).
+ * 2. Lo > tolerancia y < 10 min se suma en el EXCESO con su aporte COMPLETO
+ *    (modelo bache-overtime-in-tarea 2026-09-30: la tolerancia es solo el piso
+ *    de clasificación, NO se resta del aporte).
  * 3. Lo ≥ 10 min es bache tradicional (duración completa).
  * 4. `libres = baches + exceso` (+ fuera de período neto, ver abajo).
  * 5. Los justificados SIEMPRE se descuentan: libres es NETO de justificados,
@@ -40,14 +41,14 @@ describe("regla exacta: la tolerancia nunca suma", () => {
     assert.deepEqual(libresBreakdownParts(counted), [])
   })
 
-  it("gap de 8 min con tolerancia 3 → 1 pausa y 5 min de exceso (no 8)", () => {
+  it("gap de 8 min con tolerancia 3 → 1 pausa y 8 min de exceso (G completo)", () => {
     const counted = countCountedPauses([{ seconds: 480 }], TOL_3MIN)
     assert.equal(counted.count, 1)
     assert.equal(counted.excessCount, 1)
     assert.equal(counted.bacheCount, 0)
-    assert.equal(counted.seconds, 300)
-    assert.equal(counted.excessNetSeconds, 300)
-    assert.deepEqual(libresBreakdownParts(counted), ["5 min exceso"])
+    assert.equal(counted.seconds, 480)
+    assert.equal(counted.excessNetSeconds, 480)
+    assert.deepEqual(libresBreakdownParts(counted), ["8 min exceso"])
   })
 
   it("gap de 12 min → 1 bache de 12 min", () => {
@@ -58,11 +59,11 @@ describe("regla exacta: la tolerancia nunca suma", () => {
     assert.equal(counted.bacheSeconds, 720)
   })
 
-  it("fuera de período: gap de 8 min cuenta neto (5 min), sin bucket", () => {
+  it("fuera de período: gap de 8 min cuenta su aporte completo (8 min), sin bucket", () => {
     const counted = countCountedPauses([{ seconds: 480, period: null }], TOL_3MIN)
     assert.equal(counted.count, 1)
-    assert.equal(counted.seconds, 300)
-    assert.equal(counted.offPeriodSeconds, 300)
+    assert.equal(counted.seconds, 480)
+    assert.equal(counted.offPeriodSeconds, 480)
     assert.equal(counted.excessNetSeconds, 0)
   })
 })
@@ -105,11 +106,11 @@ describe("regla exacta: libres es NETO de justificados", () => {
       libresBreakdownParts({ bacheSeconds: 1560, excessNetSeconds: 2400, offPeriodSeconds: 0 }),
       ["26 min baches", "40 min exceso"],
     )
-    // Misma identidad a través de `countCountedPauses` (bache 26 min +
-    // exceso 9 min con tol 2 → neto 7): sin término de tolerancia.
+    // Misma identidad a través de `countCountedPauses` (bache 26 min + exceso
+    // 9 min con tol 2 → aporte 9 min): sin término de tolerancia.
     const counted = countCountedPauses([{ seconds: 1560 }, { seconds: 540 }], 120)
-    assert.equal(counted.seconds, 1560 + 420)
-    assert.deepEqual(libresBreakdownParts(counted), ["26 min baches", "7 min exceso"])
+    assert.equal(counted.seconds, 1560 + 540)
+    assert.deepEqual(libresBreakdownParts(counted), ["26 min baches", "9 min exceso"])
   })
 })
 
@@ -153,9 +154,10 @@ describe("regla exacta: el header es neto y sin tolerancia", () => {
         toleranceSeconds: TOL_3MIN,
       }),
     )
-    // Libres brutos 1500 + 300 = 1800 (30 min); pendiente 300 (5 min).
-    assert.match(html, /5 min pendientes · 25 min justificados · 2 pausas \(1 exceso · 1 bache\)/)
-    assert.match(html, /title="Desglose pendiente: 5 min exceso/)
+    // Libres brutos 1500 + 480 = 1980 (33 min); pendiente 480 (8 min, el
+    // aporte completo del cortito).
+    assert.match(html, /8 min pendientes · 25 min justificados · 2 pausas \(1 exceso · 1 bache\)/)
+    assert.match(html, /title="Desglose pendiente: 8 min exceso/)
     assert.doesNotMatch(html, /title="Desglose[^"]*tolerancia/)
   })
 
@@ -168,7 +170,7 @@ describe("regla exacta: el header es neto y sin tolerancia", () => {
         justifiedExcessSeconds: 300,
       }),
     )
-    assert.match(html, /0 min pendientes · 30 min justificados/)
+    assert.match(html, /3 min pendientes · 30 min justificados/)
     assert.doesNotMatch(html, /title="Desglose[^"]*tolerancia/)
   })
 })

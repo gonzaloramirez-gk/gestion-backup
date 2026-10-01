@@ -566,7 +566,7 @@ export function BachesView({
                           ) : null}
                           {person.excessSeconds > 0 ? (
                             <span
-                              title="Exceso acumulado (sub-10 min por encima del máximo tolerable, por período, tope 1 h). Suma al total; el neto descuenta lo justificado."
+                              title="Exceso acumulado (tramos sub-10 min por encima del máximo tolerable M, por período, tope 1 h; incluye el remanente dentro de una misma fila). El aporte es el tramo completo: la tolerancia no se resta. Suma al total; el neto descuenta lo justificado."
                               className="text-amber-600 dark:text-amber-400"
                             >
                               {" "}
@@ -632,7 +632,7 @@ export function BachesView({
                               ) : null}
                               {task.excessSeconds > 0 ? (
                                 <span
-                                  title="Exceso acumulado: huecos <10 min por encima del máximo tolerable, por período (tope 1 h). Suma al total; el neto descuenta lo justificado."
+                                  title="Exceso acumulado: tramos <10 min por encima del máximo tolerable M, por período (tope 1 h); incluye el remanente dentro de una misma fila. El aporte es el tramo completo: la tolerancia no se resta. Suma al total; el neto descuenta lo justificado."
                                   className="ml-2 rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400"
                                 >
                                   Exceso {formatBacheMinutes(task.excessSeconds)}
@@ -757,7 +757,7 @@ export function BachesView({
                                     ) : null}
                                     {dayExcessSeconds > 0 ? (
                                       <span
-                                        title="Exceso del día: huecos <10 min por encima del máximo tolerable, acumulados por período (tope 1 h). Suma al total."
+                                        title="Exceso del día: tramos <10 min por encima del máximo tolerable M, acumulados por período (tope 1 h); incluye el remanente dentro de una misma fila. El aporte es el tramo completo: la tolerancia no se resta. Suma al total."
                                         className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400"
                                       >
                                         Exceso {formatBacheMinutes(dayExcessSeconds)}

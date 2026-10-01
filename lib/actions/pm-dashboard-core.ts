@@ -293,10 +293,12 @@ export function computeBacheWindows(
       const curr = group[i]
       const seconds = gapBetweenRows(prev.timestampEnd, curr.timestampStart, curr.timestampEnd, busyOfDay)
       if (Number.isNaN(seconds) || seconds < effectiveThreshold) continue
-      // Fin de la ventana: caso lote (mismo start) el gap real va del finish
-      // anterior al finish actual — misma regla que buildGapDetails.
+      // Fin de la ventana: en el caso lote (OVERLAP real, `curr.start <
+      // prev.finish`) el gap real va del finish anterior al finish actual; con
+      // `curr.start === prev.finish` (filas que se tocan) el `to` es el propio
+      // inicio → ventana de ancho cero. MISMA regla que `buildGapDetails`.
       const to =
-        secondsOfDay(curr.timestampStart) > secondsOfDay(prev.timestampEnd)
+        secondsOfDay(curr.timestampStart) >= secondsOfDay(prev.timestampEnd)
           ? curr.timestampStart
           : curr.timestampEnd
       windows.push({

@@ -40,9 +40,16 @@ export type ExcessPeriodSlice = {
   seconds: number;
 };
 
-/** Tooltip canónico del exceso (compartido por render-only e interactivo). */
+/**
+ * Tooltip canónico del exceso (compartido por render-only e interactivo).
+ *
+ * Copy alineado al modelo baches-overtime-in-tarea (2026-09-30): el aporte es
+ * el TRAMO COMPLETO (la tolerancia M es solo el PISO de clasificación, no se
+ * resta) y la población incluye el remanente INTRA (`net − M` de una misma
+ * fila), no solo los huecos entre filas.
+ */
 const EXCESS_TIP =
-  "Exceso: huecos menores a 10 min por encima del máximo tolerable, acumulados por período (tope 1 h). Suma al total; el neto descuenta lo justificado.";
+  "Exceso: tramos menores a 10 min por encima del máximo tolerable (M), tanto huecos entre filas como el remanente dentro de una misma fila (net − M). El aporte es el tramo COMPLETO — la tolerancia no se resta. Acumulado por período (tope 1 h). Suma al total; el neto descuenta lo justificado.";
 
 /**
  * Días de una tarea para el detalle: UNIÓN de baches, cambios de iniciativa y

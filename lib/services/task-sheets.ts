@@ -961,14 +961,26 @@ export function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyIn
  * Gap real entre dos filas consecutivas del MISMO día.
  *
  * Shim canónico (baches-unificados): delega a `effectiveGapSeconds` (que a su
- * vez usa `splitGapByWindows`); solo conserva la regla de lote (mismo start →
+ * vez usa `splitGapByWindows`); solo conserva la regla de lote (OVERLAP real →
  * finish→finish). Devuelve NaN cuando no se puede calcular; 0 sin tiempo libre.
  *
- * Caso secuencial (M6): curr.start > prev.finish → gap = curr.start − prev.finish.
- * Caso lote (tag_dataset): la web app asigna bloques de 10 tareas con el
- * MISMO Timestamp_Init, así que curr.start <= prev.finish y el tiempo libre
- * real es la diferencia entre los Timestamp_Finish consecutivos (el
- * operador completó prev en prev.finish y completó curr en curr.finish).
+ * La REGLA del modelo es una sola: `G = curr.start − prev.finish`, y `G <= M` es
+ * transición normal (nunca bache, nunca exceso). Las dos ramas son:
+ * - Caso secuencial (M6): `curr.start >= prev.finish` → `G = curr.start − prev.finish`.
+ *   La IGUALDAD (`curr.start === prev.finish`, filas que SE TOCAN) cae acá y da
+ *   `G = 0`: no hay hueco entre dos filas pegadas, así que se ignora como
+ *   cualquier otro gap de ancho cero. Antes la igualdad caía en la rama de
+ *   lote y medía `prev.finish → curr.finish`, es decir el SPAN ENTERO de la
+ *   fila actual — y con los baches intra encima el header contaba ese
+ *   remanente DOS veces (una como inter + otra como intra `net − M`), dejando
+ *   `pauseTotals.seconds` POR ENCIMA del span real del día (ej: 9240 s para un
+ *   día de 8400 s; el correcto es 7020 s). Decisión de producto 2026-09-30.
+ * - Caso lote (tag_dataset): la web app asigna bloques de 10 tareas con el
+ *   MISMO Timestamp_Init, así que hay OVERLAP REAL (`curr.start < prev.finish`)
+ *   y el tiempo libre es la diferencia entre los Timestamp_Finish consecutivos
+ *   (el operador completó prev en prev.finish y completó curr en curr.finish).
+ *
+ * La comparación del lote es ESTRICTA (`<`): tocar no es solapar.
  */
 export function gapBetweenRows(prevEnd: string, currStart: string, currEnd: string, busy: BusyInterval[] = []): number {
   const fromSec = secondsOfDay(prevEnd)
@@ -976,11 +988,14 @@ export function gapBetweenRows(prevEnd: string, currStart: string, currEnd: stri
   const endSec = secondsOfDay(currEnd)
   if (Number.isNaN(fromSec) || Number.isNaN(startSec) || Number.isNaN(endSec)) return NaN
 
-  if (startSec > fromSec) {
-    // Secuencial: el tiempo libre es del fin de la anterior al inicio de la actual.
+  if (startSec >= fromSec) {
+    // Secuencial (incluye el contacto): el tiempo libre es del fin de la
+    // anterior al inicio de la actual. Con `curr.start === prev.finish` el gap
+    // bruto es 0 y `effectiveGapSeconds` devuelve 0 (ignorado).
     return effectiveGapSeconds(prevEnd, currStart, busy)
   }
-  // Mismo lote: el tiempo libre es entre los finishes (si la actual terminó después).
+  // Lote (OVERLAP real, `curr.start < prev.finish`): el tiempo libre es entre los
+  // finishes (si la actual terminó después).
   if (endSec <= fromSec) return 0
   return effectiveGapSeconds(prevEnd, currEnd, busy)
 }
@@ -1101,10 +1116,12 @@ export function computeSheetGaps(
       const seconds = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!, busy)
       if (Number.isNaN(seconds) || seconds < NOTIFICATION_GAP_THRESHOLD_SECONDS) continue
       const from = prev.timestampEnd!
-      // Fin de la ventana: en el caso lote (mismo start) el gap real va del
-      // finish anterior al finish actual — misma regla que buildGapDetails.
+      // Fin de la ventana: en el caso lote (OVERLAP real, `curr.start <
+      // prev.finish`) el gap real va del finish anterior al finish actual; con
+      // `curr.start === prev.finish` (filas que se tocan) el `to` es el propio
+      // inicio → ventana de ancho cero. MISMA regla que `buildGapDetails`.
       const to =
-        secondsOfDay(curr.timestampStart!) > secondsOfDay(prev.timestampEnd!)
+        secondsOfDay(curr.timestampStart!) >= secondsOfDay(prev.timestampEnd!)
           ? curr.timestampStart!
           : curr.timestampEnd!
       // Cobertura cross-fuente: la persona trabajaba en otra iniciativa
@@ -1978,10 +1995,12 @@ export async function recomputeTaskSheetDates(
       totalGap += gapSec
       if (gapSec > maxGap) maxGap = gapSec
       gapCount += 1
-      // Fin de la ventana: caso lote (mismo start) el gap real va del
-      // finish anterior al finish actual — misma regla que buildGapDetails.
+      // Fin de la ventana: en el caso lote (OVERLAP real, `curr.start <
+      // prev.finish`) el gap real va del finish anterior al finish actual; con
+      // `curr.start === prev.finish` (filas que se tocan) el `to` es el propio
+      // inicio → ventana de ancho cero. MISMA regla que `buildGapDetails`.
       const to =
-        secondsOfDay(curr.timestampStart!) > secondsOfDay(prev.timestampEnd!)
+        secondsOfDay(curr.timestampStart!) >= secondsOfDay(prev.timestampEnd!)
           ? curr.timestampStart!
           : curr.timestampEnd!
       gaps.push({ from: prev.timestampEnd!, to, seconds: gapSec })
@@ -2829,19 +2848,26 @@ export type TaskSheetView = {
    */
   excessBuckets?: Map<string, Map<string, ExcessBucket[]>>
   /**
-   * Ventanas de bache SIN capar por (miembro, fecha): descubiertas, >= 10 min
-   * (misma extracción que `gapDetails` pero sin el cap de 5 para que los
-   * totales canónicos no subcuenten días con > 5 baches). Solo rama scoped.
+   * Ventanas de bache SIN capar por (miembro, fecha), las CANÓNICAS del
+   * modelo: huecos INTER descubiertos (>= 10 min) MÁS el bache INTRA
+   * (`net − M >= 600`), ambos sin cobertura externa (un Covered va a switch).
+   * Misma extracción que `gapDetails` pero sin el cap de 5 para que los
+   * totales canónicos no subcuenten días con > 5 baches, y con el intra
+   * adentro para que el reporte de /seguimiento (columna "Bache", stacked
+   * "Trabajo vs baches", total del día y el PROMEDIO del badge de desvío)
+   * no diverge del header de la hoja, la timeline ni el overview
+   * (auditoría de promedios/badges 2026-09-30). Solo rama scoped.
    */
   bacheWindows?: Map<string, Map<string, TaskGapDetail[]>>
   /**
    * Ventanas INTRA de bache (span de la fila, segundos = remanente `net − M`)
    * por (miembro, fecha), con `coveredBy` cuando el switch las cubre. NO es lo
-   * mismo que `bacheWindows` (esa lista es solo inter y alimenta los totales
-   * canónicos del reporte): esto viaja para que el header de planilla pueda
-   * descontar la justificación de una ventana intra — que sí está en
-   * `pauseTotals.bacheSeconds` — con el mismo veredicto de cobertura. Solo
-   * rama scoped; ausente = sin baches intra (el header no resta nada de intra).
+   * mismo que `bacheWindows` (esa lista MIXTA alimenta los totales canónicos
+   * del reporte; esta es solo la porción intra): esto viaja para que el
+   * header de planilla pueda descontar la justificación de una ventana intra —
+   * que sí está en `pauseTotals.bacheSeconds` — con el mismo veredicto de
+   * cobertura. Solo rama scoped; ausente = sin baches intra (el header no
+   * resta nada de intra).
    */
   intraBacheWindows?: Map<string, Map<string, TaskGapDetail[]>>
   /**
@@ -3267,10 +3293,12 @@ export function buildGapDetails(
       if (Number.isNaN(seconds) || seconds < Math.max(thresholdSeconds, minSecondsFloor)) continue
       gaps.push({
         from: prev.timestampEnd!,
-        // El fin de la ventana: en el caso lote (mismo start) el gap real va
-        // del finish anterior al finish actual — con curr.start la ventana
-        // sería negativa y la barra no lo pintaría.
-        to: secondsOfDay(curr.timestampStart!) > secondsOfDay(prev.timestampEnd!)
+        // El fin de la ventana: en el caso lote (OVERLAP real, `curr.start <
+        // prev.finish`) el gap real va del finish anterior al finish actual; con
+        // `curr.start === prev.finish` (filas que se tocan) el `to` es el
+        // propio inicio → ventana de ancho cero (con curr.start la ventana
+        // sería negativa y la barra no lo pintaría).
+        to: secondsOfDay(curr.timestampStart!) >= secondsOfDay(prev.timestampEnd!)
           ? curr.timestampStart!
           : curr.timestampEnd!,
         seconds,
@@ -4235,6 +4263,10 @@ export async function getTaskSheetView(
   }
   const coverageSec = externalCoverageToSec(coverageByMemberDate)
   const { isCoveredExternal, isCoveredRange } = intraCoveragePredicates(coverageSec, intraWindows)
+  // Ventanas INTRA con su veredicto de cobertura (fuente ÚNICA: el header, el
+  // descuento de justificación y — desde la auditoría de promedios/badges
+  // 2026-09-30 — las ventanas canónicas de `bacheWindows`).
+  const intraBacheWindows = intraBacheWindowsForJustification(intraBaches, isCoveredExternal)
   // Detalle servido (>= 10 min, con covered marcado para el gris de la UI) +
   // agregados contados + ventanas de bache sin capar (para que los totales
   // canónicos no subcuenten días con > 5 baches).
@@ -4284,15 +4316,32 @@ export async function getTaskSheetView(
         rawDetails.set(memberId, byDateServed)
       }
       byDateServed.set(date, served)
-      const uncovered = served.filter((gap) => (gap.coveredBy?.length ?? 0) === 0)
-      if (uncovered.length > 0) {
-        let byDateBaches = bacheWindows.get(memberId)
-        if (!byDateBaches) {
-          byDateBaches = new Map()
-          bacheWindows.set(memberId, byDateBaches)
-        }
-        byDateBaches.set(date, uncovered)
+    }
+    // Ventanas canónicas de bache del día: huecos INTER descubiertos (>= 10 min)
+    // MÁS el bache INTRA (`net − M >= 600`) NO cubierto. Sin el intra, la
+    // columna "Bache", el stacked "Trabajo vs baches", el total del día y el
+    // PROMEDIO que clasifica el badge "Bache alto/ muy alto" de /seguimiento
+    // quedaban en 0 mientras el header de la hoja, la timeline unificada, el
+    // donut y el overview canónico pintaban el remanente (auditoría de
+    // promedios/badges 2026-09-30). Dedupe por ventana: una copia duplicada del
+    // origen con la MISMA (from, to) jamás suma dos veces (mismo criterio que el
+    // writer).
+    const canonicalBaches = new Map<string, TaskGapDetail>()
+    for (const gap of [
+      ...served.filter((gap) => (gap.coveredBy?.length ?? 0) === 0),
+      ...(intraBacheWindows.get(memberId)?.get(date) ?? []).filter(
+        (gap) => (gap.coveredBy?.length ?? 0) === 0,
+      ),
+    ]) {
+      canonicalBaches.set(`${gap.from}|${gap.to}`, gap)
+    }
+    if (canonicalBaches.size > 0) {
+      let byDateBaches = bacheWindows.get(memberId)
+      if (!byDateBaches) {
+        byDateBaches = new Map()
+        bacheWindows.set(memberId, byDateBaches)
       }
+      byDateBaches.set(date, [...canonicalBaches.values()])
     }
   }
   // Buckets canónicos de exceso (misma extracción, partición y cobertura que
@@ -4379,7 +4428,7 @@ export async function getTaskSheetView(
     pauseTotals,
     excessBuckets,
     bacheWindows,
-    intraBacheWindows: intraBacheWindowsForJustification(intraBaches, isCoveredExternal),
+    intraBacheWindows,
     reportRows: rowsForDetail,
     reportCoverage: coverageByMemberDate,
   }

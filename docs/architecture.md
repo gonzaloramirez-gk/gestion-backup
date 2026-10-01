@@ -5,6 +5,93 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Auditoría de promedios y badges de baches: el INTRA entra al reporte y el switch sale del promedio (2026-09-30)
+
+**Qué** (auditoría de badges/promedios contra el modelo de arriba, mismo día):
+tres números de /seguimiento seguían calculado sobre un SUB-CONJUNTO del
+modelo, así que la tarjeta se contradecía a sí misma y el badge describía un
+número que no era el de la fila.
+
+1. **`bacheWindows` solo tenía huecos INTER** (defecto). La vista scoped de
+   planilla armaba `bacheWindows` con `buildGapDetails` (inter) y las ventanas
+   intra iban solo a `intraBacheWindows` (header + descuento). Como
+   `sheet-range-report` se alimenta de `bacheWindows`, el remanente INTRA
+   (`net − M >= 600`) no llegaba a `stats.baches` / `bacheCount` /
+   `dayTotalSeconds` — y por lo tanto NI a la columna "Bache", NI al stacked
+   "Trabajo vs baches", NI a `avgBacheSeconds` (el promedio contra el que se
+   clasifica el badge "Bache alto / Bache muy alto"). Caso real (M=180, una
+   fila 08:40→10:40, `data/tracker.db`): header de la hoja "1 h 57 min libres ·
+   1 pausa (1 bache)", timeline con un gap `self` naranja de 7020 s, donut
+   contándolo — y columna, gráfico y promedio en **0**. Con el promedio en 0,
+   `classifyAbove` cortaba por `avg <= 0`: **el badge era imposible para un
+   bache 100 % intra**, que es justo el caso que el modelo volvió visible.
+2. **El promedio de TRAMO arrastraba switches.** `initiativePeriodHeadersFromTimelines`
+   y `initiativePeriodUserStatsFromTimeline` sumaban `gap.seconds` sin mirar
+   `coveredByInitiative` / `coveredBySwitch`, mientras el bache canónico del día
+   (`stats.baches`), el donut de la misma card y el overview los excluyen. Un
+   tramo con un switch inflaba `avgBacheSeconds` y el badge comparaba contra un
+   promedio que la columna de al lado no compartía.
+3. **Copy del exceso con la regla vieja** (solo texto): los tooltips de
+   `excess-by-period` / `baches-view` y la leyenda de la timeline decían
+   "huecos … por encima del máximo tolerable", o sea (a) solo huecos — desde el
+   2026-09-30 el exceso también incluye el remanente dentro de una misma fila —
+   y (b) "por encima del máximo tolerable", que se lee como tolerancia restada
+   cuando el modelo aporta el TRAMO COMPLETO.
+
+**Cómo**: `bacheWindows` de la rama scoped de planilla ahora es la lista
+CANÓNICA: huecos INTER descubiertos (>= 10 min) MÁS el intra no cubierto, con
+el veredicto de cobertura de `intraBacheWindowsForJustification` (el MISMO que
+usa `countCountedPauses`, así que el switch no entra) y dedupe por ventana
+`from|to` — sin ese dedupe, en el caso degenerado de filas que se tocan el mismo
+intervalo se contaría dos veces. `intraBacheWindowsForJustification` se calcula
+una sola vez y se comparte con el return de la vista. El filtro de covered del
+tramo se extrajo a `periodBacheSecondsOf` (fuente única del bache de período:
+la usan el promedio del encabezado y el dato de la fila del badge, que es lo
+que los hace comparables). Solo copy en (3).
+
+**Reglas**: un Covered es switch en TODAS partes — bache canónico del día,
+promedio del día, promedio de tramo, dato de tramo, donut y overview (antes el
+tramo era la única excepción). El badge y la columna que describe salen ahora
+de la MISMA fuente (`stats.baches`), así que no pueden discrepar. El INTRA
+cuenta como bache en cada superficie que ya lo contaba en el header
+(inclusive el `total_gap_seconds` del writer), nunca en los buckets de exceso.
+`avgBacheSeconds` del header del día = Σ baches / usuarios con >= 1 tarea
+(población = la misma que lista las filas). NO se tocó el modelo: `M`, la
+tolerancia, `BACHE_MIN_SECONDS`, los tope de 1 h y los umbrales de los badges
+(90/70 %, 110/150 %) quedan idénticos.
+
+Tests: `tests/baches-avg-badge-audit.test.ts` (bache 100 % intra, intra +
+inter + cortito, covered, el badge que dispara con el promedio ya intra-
+incluido, el guard de display y el corte de switch del tramo — DB-backed).
+Suite completa en verde (1714 tests) salvo los 4 archivos known-unstable.
+
+**Corregido por decisión del dueño de producto (2026-09-30)**: la comparación
+de la rama "lote" de `gapBetweenRows` es ahora **ESTRICTA**
+(`curr.start < prev.finish`): dos filas que se TOCAN
+(`curr.start === prev.finish`) ya NO caen en el lote, dan
+`G = next.start − prev.finish = 0` y se ignoran como cualquier otro gap de
+ancho cero. Antes medían `prev.finish → curr.finish`, es decir el span entero de
+la segunda fila, y con el intra encima el header sumaba ese remanente DOS veces
+(caso 08:40→10:40 + 10:40→11:00 con M=180: `pauseTotals.seconds` = 9240 =
+7020 + 1200 + 1020 para 8400 s de jornada → 8040 = 7020 + 1020). El día ya no
+puede superar su propio span.
+
+El **OVERLAP real** (el lote de `tag_dataset` con el MISMO `Timestamp_Init`)
+conserva el `finish → finish`: es el caso que el test de 25 min fija. Las cuatro
+espejos de la condición (`computeSheetGaps`, `buildGapDetails`,
+`recomputeTaskSheetDates`, `computeBacheWindows` del diálogo PM) cambiaron a la
+misma comparación, así que la ventana publicada para un contacto es de ANCHO
+CERO (`from === to`) y no puede disfrazarse de un hueco de N minutos. Nada más
+del modelo se movió: `M`, `BACHE_MIN_SECONDS`, umbrales de notificación,
+buckets y `R4` intactos.
+
+Tests: `tests/baches-touching-rows.test.ts` (contacto → `G = 0` y remanente
+contado una vez; el overlap conserva `finish → finish` en el header, en el
+writer y en el diálogo PM; gaps de ancho cero y `G = M` siguen ignorados;
+identidad del header y `seconds <= span` del día).
+
+---
+
 ## Baches overtime in-tarea: intra `net − M` + inter `G` + dedupe product-aware (2026-09-30)
 
 **Qué**: las filas de planilla escondían inactividad dentro de tareas largas
@@ -567,7 +654,7 @@ del término bache + caso exacto del usuario corregido).
 | `/seguimiento` planilla agregada + `/tasks/[id]` | `components/feature/task-sheet-detail.tsx` | `pauseTotals` del server (`countCountedPauses`) + `pendingTaskDayLibres` + `justifiedBacheSecondsOf` + `groupSheetGapsByExcessBucket` | round | Sí (ventana + exceso período) | miembro/día/tarea |
 | `/members/baches` y `/pm/seguimiento/baches` | `components/feature/baches/baches-view.tsx` + `lib/services/baches-overview.ts` | `summarizeBacheTotals` sobre `summarizeInitiativeDay` + `splitByCoverage` + `accumulateExcessBucketsByMemberDate` | round | Sí (neto, cap 1 h/período) | rango + célula |
 | Dialogs PM (`BachePersonDialog`, dashboard PM `/pm/[userId]`) | `components/feature/pm-dashboard/detail-dialogs.tsx` + `lib/actions/pm-dashboard-core.ts` | `getBacheWindowsAction` (`buildNetGaps` piso 10′, `bacheMinutes`, `clampedExcessJustificationSeconds`) + `ExcessJustifyList` con `reconcile` de `timelinePauseReconcile`/`pendingTaskDayLibres` | `bacheMinutes` (round) | Sí (minutos almacenados por ventana/bucket) | persona/día/tarea |
-| `/iniciativas` métricas (Bache / Prom. bache) | `components/feature/baches/initiative-metrics.tsx` + `lib/services/baches-metrics.ts` | `formatBacheMinutes(user.bacheSeconds/avgBacheSeconds)` sobre el overview agregado | round | Sí (agregado del overview) | rango + iniciativa |
+| `/iniciativas` métricas (Bache / Prom. bache) | `components/feature/baches/initiative-metrics.tsx` + `lib/services/baches-metrics.ts` | `formatBacheMinutes(user.bacheSeconds/avgBacheSeconds)` sobre `initiative_user_metrics` (agregados DIARIOS persistidos: `task_daily_stats.total_gap_seconds` en planilla, `initiative_daily_gap_stats.bache_seconds` en plataforma — bache ≥10′ bruto, pre-justificación, NO el overview) | round | No (bruto, histórico completo) | iniciativa + usuario (todo el histórico) |
 | `/analytics` | — | **no muestra minutos/conteos de bache/exceso** (verificado) | — | — | — |
 
 **Nota de política conocida (seguimiento)**: los KPIs agregados

@@ -322,7 +322,7 @@ describe("shipping push — ACK condicional: sólo se persiste lo confirmado (te
     for (const status of ["pending", "running", "error"]) {
       assert.equal(ackJob({ known: true, status, result: "" }).acked, false, `${status} no ack`)
     }
-    assert.equal(ackJob({ known: false }).acked, false)
+    assert.equal(ackJob({ known: false, status: "", result: null }).acked, false)
     assert.equal(
       ackJob({ known: true, status: "done", result: "1 insertadas, 1 colisiones (+0 reasignadas)" }).acked,
       false,

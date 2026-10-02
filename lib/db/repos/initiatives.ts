@@ -405,6 +405,34 @@ export async function listDeliveriesByRangeAndSchema(
 }
 
 /**
+ * Usernames RPC DISTINTOS con entregas en [desde, hasta] (con su full_name, para
+ * el matcher canónico). Lectura LIVIANA pensada para precomputar
+ * `preloadRpcMatches` una sola vez por rango: `SELECT DISTINCT` sobre
+ * `initiative_deliveries` (index-only scan de `idx_initiative_deliveries_range_cover`)
+ * materializa solo los pares (username, full_name) distintos — decenas, no las
+ * cientos de miles de entregas. El resultado depende SOLO del conjunto de
+ * actores, no de la ventana de días, así que sirve para chunkear el overview
+ * sin N+1 de matching.
+ *
+ * El raw es la fuente de verdad completa (la proyección se DERIVA de él), así
+ * que el DISTINCT no depende de particiones dirty ni del projection cache.
+ */
+export async function listDeliveryActorUsernames(
+  desde: string,
+  hasta: string,
+): Promise<Array<{ rpcUsername: string; rpcFullName: string | null }>> {
+  const rows = await query<{ rpc_username: string; rpc_full_name: string | null }>(
+    `SELECT DISTINCT d.rpc_username, d.rpc_full_name
+     FROM initiative_deliveries d
+     LEFT JOIN initiatives i ON i.schema_id = d.schema_id
+     WHERE d.art_date >= ? AND d.art_date <= ? AND i.archived_at IS NULL
+     ORDER BY d.rpc_username ASC`,
+    [desde, hasta],
+  )
+  return rows.map((row) => ({ rpcUsername: row.rpc_username, rpcFullName: row.rpc_full_name }))
+}
+
+/**
  * Aggregate read (migration 077): the per-`(art_date, schema_id, username)`
  * day totals for a closed range, optionally scoped to one initiative. This is
  * the `getInitiativeAnalytics` source of truth; the raw `listDeliveriesBy*`

@@ -944,7 +944,7 @@ describe("M6 mirror push — ACK condicional: sólo se persiste lo confirmado (t
     assert.equal(job.acked, false, "mismo gate por la vía del job")
     assert.equal(ackJob({ known: true, status: "done", result: "2 insertadas, 3 colisiones (+3 reasignadas)" }).acked, true)
     assert.equal(ackJob({ known: true, status: "error", result: "boom" }).acked, false, "job error NO ack")
-    assert.equal(ackJob({ known: false }).acked, false, "estado ilegible NO ack")
+    assert.equal(ackJob({ known: false, status: "", result: null }).acked, false, "estado ilegible NO ack")
   })
 })
 

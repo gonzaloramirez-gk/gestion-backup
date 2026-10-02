@@ -48,6 +48,7 @@ import { artDateMidnightMs, buildNetGaps, isIdleSpan, msToArtDaySeconds, toInter
 import type { TaskGapDetail, TaskSheetRowSpan } from "@/lib/domain";
 import type { InitiativeDeliveryRow } from "@/lib/db/schema";
 import { listDeliveriesByRange } from "@/lib/db/repos/initiatives";
+import { listDeliveryActorUsernames } from "@/lib/db/repos/initiatives";
 import { listInitiativeToleranceSeconds } from "@/lib/db/repos/initiatives";
 import { listMembersGlobalWithPerson, type GlobalMember } from "@/lib/db/repos/members";
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings";
@@ -63,7 +64,7 @@ import {
   getActiveForRange,
   type GapJustification,
 } from "@/lib/db/repos/gap-justifications";
-import { preloadRpcMatches } from "@/lib/services/seguimiento";
+import { preloadRpcMatches, type RpcMatch } from "@/lib/services/seguimiento";
 import {
   buildBusyIndex,
   buildGapDetails,
@@ -349,7 +350,15 @@ export function resolveBachesRange(params: {
   const periodo: BachePeriodo = params.periodo === "mes" ? "mes" : "semana";
   const ref = params.ref && isISODate(params.ref) ? params.ref : todayISO();
   const { desde, hasta } = periodo === "mes" ? monthRangeOfISO(ref) : weekRangeOfISO(ref);
-  return { desde, hasta, periodo, ref, rangeError: null };
+  // Tope de rango TAMBIÉN para el preset `mes` (mismo criterio visible que el
+  // personalizado): un mes calendario tiene ≤ 31 días, así que NUNCA recorta un
+  // mes normal — pero una URL armada a mano con `?ref` en un mes futuro lejano
+  // no puede materializar un rango arbitrario. `monthRangeOfISO` acota a un mes
+  // calendario, de modo que este clamp solo actúa como red de seguridad.
+  const clampedHasta = hasta > addDays(desde, BACHES_CUSTOM_MAX_DAYS - 1)
+    ? addDays(desde, BACHES_CUSTOM_MAX_DAYS - 1)
+    : hasta;
+  return { desde, hasta: clampedHasta, periodo, ref, rangeError: null };
 }
 
 function resolveCustomBachesRange(params: { desde?: string; hasta?: string }): BacheRange {
@@ -1288,10 +1297,13 @@ async function loadBachesOverviewUncached(
   preloadedDeliveries?: InitiativeDeliveryRow[],
 ): Promise<BacheCelulaGroup[]> {
   // listTasks (repo, sin cache de React): cada request ve el roster real.
-  const [tasks, members, deliveries, justifications, excessJustifications, supabaseTolerances] = await Promise.all([
+  // Los queries de metadata (justificaciones y tolerancias) siguen UNA vez por
+  // rango: son livianos y su clave/filtro ya acota por fecha. Las ENTREGAS, en
+  // cambio, son el query más pesado (medido: 288.717 filas para un mes) y por
+  // eso van DENTRO del loop, acotadas al chunk (≤7 días ≈ 1/5 de las filas).
+  const [tasks, members, justifications, excessJustifications, supabaseTolerances] = await Promise.all([
     listTasks(),
     listMembersGlobalWithPerson(),
-    preloadedDeliveries ?? listDeliveriesByRange(desde, hasta),
     // Activas de VENTANA del rango (sheets + Supabase) — UNA query; la
     // agregación matchea en memoria por clave de anclaje.
     getActiveForRange(desde, hasta),
@@ -1302,43 +1314,310 @@ async function loadBachesOverviewUncached(
     listInitiativeToleranceSeconds(),
   ]);
   const active = tasks.filter((task) => !task.archivedAt);
-  const dates = eachDateInRange(desde, hasta);
-  const rowsByTask = new Map<string, TaskSheetRowSpan[]>();
-  if (dates.length > 0 && active.length > 0) {
-    // UNA query por todo el conjunto activo (`task_id IN (…) AND date IN (…)`)
-    // en vez de N round trips (optimización de reads 2026-09-28). El batch
-    // devuelve task_id + las 4 columnas del render, ordenado por
-    // (task_id, member_id, date, sort_order): el array de cada tarea queda
-    // idéntico al de la query por tarea. Las tareas sin filas no entran al mapa
-    // (mismo default [] que el loop anterior).
-    const spans = await listSheetRowSpansByTaskIds(
-      active.map((task) => task.id),
-      dates,
+  // PRECOMPUTO GLOBAL de matches RPC→persona (UNA sola vez por rango): resolver
+  // el matcher es lo único que NO se puede hacer por chunk sin pagar N+1 (cada
+  // `preloadRpcMatches` pega a la BD y no hay caché a nivel módulo). El
+  // resultado depende SOLO del conjunto de usernames, no de la ventana de
+  // fechas, así que se recolecta del rango entero y se pasa resuelto a cada
+  // chunk. Las entregas que se materializan en RAM — el costo real — siguen
+  // acotadas al chunk.
+  const matches = await resolveRpcMatchesByRange(desde, hasta);
+  const allDates = eachDateInRange(desde, hasta);
+  const chunks = chunkDates(allDates, bachesChunkDays());
+  // Un solo chunk (lo normal en semana e incluso en un mes de 31 días) NO
+  // mergea nada: devuelve EXACTAMENTE el resultado del motor de siempre. La
+  // paridad bit a bit de este caso es la propiedad dura que cubren los tests.
+  const groupsByChunk: BacheCelulaGroup[][] = [];
+  for (const chunk of chunks) {
+    const chunkDesde = chunk[0] ?? desde;
+    const chunkHasta = chunk[chunk.length - 1] ?? hasta;
+    // Entregas SOLO de este chunk. Si el caller ya preloadió el rango entero
+    // (dashboard PM), se PARTICIONA en memoria por `art_date` en vez de
+    // re-consultar: el preload ya está pagado por el caller y particionar un
+    // array es barato. Sin preload, una query acotada al chunk.
+    const deliveries = preloadedDeliveries
+      ? pickDeliveriesInRange(preloadedDeliveries, chunkDesde, chunkHasta)
+      : await listDeliveriesByRange(chunkDesde, chunkHasta);
+    // Baches Supabase del chunk: cada entrada es de UN (persona, día, schema)
+    // y `buildSupabaseBaches` emite por `art_date|schema_id`, así que construir
+    // con las entregas del chunk es equivalente a construir el rango entero y
+    // filtrar después (menos memoria viva). Reuniones acotadas a los días del
+    // chunk; los matches ya vienen resueltos del rango entero.
+    const supabaseBaches = await buildSupabaseBaches(deliveries, members, chunkDesde, chunkHasta, matches);
+    const rowsByTask = new Map<string, TaskSheetRowSpan[]>();
+    if (chunk.length > 0 && active.length > 0) {
+      // UNA query por chunk (`task_id IN (…) AND date IN (…)` acotada a los
+      // días del chunk): el array de cada tarea mantiene el orden
+      // (task_id, member_id, date, sort_order) que la agregación espera.
+      const spans = await listSheetRowSpansByTaskIds(
+        active.map((task) => task.id),
+        chunk,
+      );
+      for (const span of spans) {
+        const list = rowsByTask.get(span.taskId);
+        if (list) list.push(span);
+        else rowsByTask.set(span.taskId, [span]);
+      }
+    }
+    // Sin `.flat()` que duplique el rango entero: `buildBusyIndex` solo necesita
+    // memberId+date, y su `dates` queda acotado a los días del chunk.
+    const chunkRows: TaskSheetRowSpan[] = [];
+    for (const list of rowsByTask.values()) chunkRows.push(...list);
+    const busy = chunkRows.length > 0 ? await buildBusyIndex(chunkRows) : new Map<string, BusyInterval[]>();
+    groupsByChunk.push(
+      aggregateBachesOverview({
+        tasks: active.map((task) => ({
+          id: task.id,
+          title: task.title,
+          maxGapToleranceSeconds: task.maxGapToleranceSeconds,
+        })),
+        members,
+        rowsByTask,
+        busy,
+        scopeCelulas,
+        // Ya acotadas al chunk: `buildSupabaseBaches` se construyó con las
+        // entregas de este rango, así que NO hace falta filtrarlas por fecha.
+        supabaseBaches,
+        // Justificaciones del RANGO COMPLETO en cada chunk: la clave de anclaje
+        // incluye la fecha (`gapJustificationKey`), así que el índice por chunk
+        // solo matchea ventanas del día; para chunks disjuntos por fecha el
+        // resultado es idéntico al de pasarlas una vez por el rango entero.
+        justifications,
+        excessJustifications,
+        supabaseTolerances,
+      }),
     );
-    for (const span of spans) {
-      const list = rowsByTask.get(span.taskId);
-      if (list) list.push(span);
-      else rowsByTask.set(span.taskId, [span]);
+  }
+  if (groupsByChunk.length <= 1) return groupsByChunk[0] ?? [];
+  return mergeBacheGroups(groupsByChunk);
+}
+
+/**
+ * Días por chunk del overview. Con 31 días (mes completo, el tope del rango)
+ * son 5 chunks; el pico de memoria por iteración cae ~7x. 7 días además
+ * alinea los lotes con la semana de trabajo, aunque la agregación es
+ * fecha-disjunta y no depende del borde semanal.
+ *
+ * `OVERVIEW_CHUNK_DAYS` permite a los tests forzar el troceado (p. ej. `1`
+ * para un chunk por día) sin tocar el default de producción.
+ */
+export function bachesChunkDays(): number {
+  const raw = process.env.OVERVIEW_CHUNK_DAYS
+  if (raw === undefined || raw === "") return BACHES_CHUNK_DAYS;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : BACHES_CHUNK_DAYS;
+}
+
+/** Default de producción (días por chunk) cuando no hay override. */
+export const BACHES_CHUNK_DAYS = 7;
+
+/** Parte fechas ya ordenadas en bloques disjuntos de a lo sumo `size`. */
+function chunkDates(dates: string[], size: number): string[][] {
+  if (dates.length === 0) return [];
+  const out: string[][] = [];
+  for (let i = 0; i < dates.length; i += size) out.push(dates.slice(i, i + size));
+  return out;
+}
+
+/**
+ * Índice del período en el orden natural canónico (`EXCESS_PERIODS_SEC`:
+ * morning → afternoon). El merge ordenaba con `localeCompare`, que da
+ * "afternoon" antes que "morning" — orden distinto al que produce el motor sin
+ * chunkear (y al que ve la UI). El rank restaura la paridad bit a bit dentro
+ * de un mismo día.
+ */
+function excessPeriodRank(period: ExcessPeriod): number {
+  const rank = EXCESS_PERIODS_SEC.findIndex((entry) => entry.period === period);
+  return rank === -1 ? EXCESS_PERIODS_SEC.length : rank;
+}
+
+/**
+ * Entregas del preload que caen dentro de [desde, hasta] por `art_date`.
+ * El caller que preloadió ya pagó la lectura del rango entero; particionar el
+ * array en memoria es barato y evita re-consultar la BD por chunk. `art_date`
+ * es la MISMAS clave que usa `listDeliveriesByRange` para acotar el rango.
+ */
+function pickDeliveriesInRange(
+  deliveries: InitiativeDeliveryRow[],
+  desde: string,
+  hasta: string,
+): InitiativeDeliveryRow[] {
+  const out: InitiativeDeliveryRow[] = [];
+  for (const delivery of deliveries) {
+    if (delivery.art_date >= desde && delivery.art_date <= hasta) out.push(delivery);
+  }
+  return out;
+}
+
+/**
+ * Resuelve el matcher RPC→persona UNA vez para el rango entero. El resultado
+ * depende SOLO del conjunto de usernames con entregas en el rango (no de la
+ * ventana de días), así que resolverlo por adelantado permite que
+ * `buildSupabaseBaches` corra por chunk sin pagar N+1 de `preloadRpcMatches`
+ * (que pega a la BD y no tiene caché a nivel módulo).
+ *
+ * Se traen los usernames distintos por el camino liviano del agregado
+ * (`listDeliveryActorUsernames`), NO las entregas: materializar el rango
+ * entero acá reintroduciría el pico de RAM que el chunking busca bajar.
+ */
+async function resolveRpcMatchesByRange(
+  desde: string,
+  hasta: string,
+): Promise<ReadonlyMap<string, RpcMatch>> {
+  const actors = await listDeliveryActorUsernames(desde, hasta);
+  if (actors.length === 0) return new Map();
+  return preloadRpcMatches(actors);
+}
+
+/**
+ * Merge de los `BacheCelulaGroup[]` de chunks FECHA-DISJUNTOS.
+ *
+ * Los chunks son disjuntos por fecha y la agregación es por
+ * (persona, tarea, fecha) — nunca cruza días —, así que el merge es una
+ * reconstrucción exacta:
+ * - Se concatenan los arrays de detalle (`baches` ya vienen cronológicos
+ *   dentro de cada chunk; como los días no se solapan, la concatenación en
+ *   orden de chunk preserva el orden cronológico global). Igual con
+ *   `switches` y `excessByPeriod`.
+ * - Los campos aditivos se suman EXCEPTO los derivados de un clamp por
+ *   (persona, tarea, fecha, período): `netSeconds` de una tarea es
+ *   `bacheNet + max(0, exceso − excesoJustificado)`. El `max(0, …)` no es
+ *   aditivo, así que la tarea NO suma su `netSeconds`: se RE-EJECUTA el fold
+ *   canónico (`summarizeBacheTotals`) sobre los baches y buckets mergeados.
+ *   `justifiedExcessSeconds` sí es aditivo: se calcula con un clamp POR BUCKET
+ *   (`clampedExcessJustificationSeconds`), y los buckets son por fecha, así
+ *   que sumar los aportes de chunks distintos es exacto.
+ * - Después se re-aplican los MISMOS comparadores del motor: tareas DESC por
+ *   neto de bache → personas DESC por neto → grupos con "Sin célula" al final.
+ */
+export function mergeBacheGroups(chunks: BacheCelulaGroup[][]): BacheCelulaGroup[] {
+  type TaskAcc = BacheTaskEntry;
+  type PersonAcc = {
+    key: string;
+    displayName: string;
+    tasks: Map<string, TaskAcc>;
+  };
+  const personsByCelula = new Map<string | null, Map<string, PersonAcc>>();
+
+  for (const groups of chunks) {
+    for (const group of groups) {
+      for (const person of group.persons) {
+        let byKey = personsByCelula.get(group.celula);
+        if (!byKey) {
+          byKey = new Map();
+          personsByCelula.set(group.celula, byKey);
+        }
+        let personAcc = byKey.get(person.key);
+        if (!personAcc) {
+          personAcc = { key: person.key, displayName: person.displayName, tasks: new Map() };
+          byKey.set(person.key, personAcc);
+        }
+        for (const task of person.tasks) {
+          const existing = personAcc.tasks.get(task.taskId);
+          if (!existing) {
+            // Copia profunda de los arrays: el merge no muta la salida de los
+            // chunks (contrato puro, testeable).
+            personAcc.tasks.set(task.taskId, {
+              ...task,
+              baches: [...task.baches],
+              switches: [...task.switches],
+              excessByPeriod: [...task.excessByPeriod],
+            });
+            continue;
+          }
+          existing.baches.push(...task.baches);
+          existing.switches.push(...task.switches);
+          existing.excessByPeriod.push(...task.excessByPeriod);
+          // Solo los aditivos; el neto se re-deriva abajo.
+          existing.justifiedExcessSeconds += task.justifiedExcessSeconds;
+        }
+      }
     }
   }
-  const allRows = [...rowsByTask.values()].flat();
-  const busy = allRows.length > 0 ? await buildBusyIndex(allRows) : new Map();
-  const supabaseBaches = await buildSupabaseBaches(deliveries, members, desde, hasta);
-  return aggregateBachesOverview({
-    tasks: active.map((task) => ({
-      id: task.id,
-      title: task.title,
-      maxGapToleranceSeconds: task.maxGapToleranceSeconds,
-    })),
-    members,
-    rowsByTask,
-    busy,
-    scopeCelulas,
-    supabaseBaches,
-    justifications,
-    excessJustifications,
-    supabaseTolerances,
+
+  const result: BacheCelulaGroup[] = [];
+  for (const [celula, byKey] of personsByCelula) {
+    const persons: BachePersonEntry[] = [];
+    for (const personAcc of byKey.values()) {
+      const tasks = [...personAcc.tasks.values()]
+        .map((task): BacheTaskEntry => {
+          // Mismos comparadores que el motor: baches y switches cronológicos;
+          // exceso por fecha y, dentro del día, orden natural del período.
+          task.baches.sort((a, b) =>
+            a.date === b.date ? a.from.localeCompare(b.from) : a.date.localeCompare(b.date),
+          );
+          task.switches.sort((a, b) =>
+            a.date === b.date ? a.from.localeCompare(b.from) : a.date.localeCompare(b.date),
+          );
+          task.excessByPeriod.sort((a, b) =>
+            a.date === b.date
+              ? excessPeriodRank(a.period) - excessPeriodRank(b.period)
+              : a.date.localeCompare(b.date),
+          );
+          const totals = summarizeBacheTotals({
+            baches: task.baches,
+            excessByPeriod: task.excessByPeriod,
+            justifiedExcessSeconds: task.justifiedExcessSeconds,
+          });
+          return {
+            ...task,
+            totalSeconds: totals.bacheSeconds + totals.excessSeconds,
+            bacheCount: totals.bacheCount,
+            justifiedSeconds: totals.justifiedSeconds,
+            justifiedCount: totals.justifiedCount,
+            partialCount: totals.partialCount,
+            excessSeconds: totals.excessSeconds,
+            justifiedExcessSeconds: totals.justifiedExcessSeconds,
+            netSeconds: totals.netSeconds,
+            netCount: totals.netCount,
+            switchCount: task.switches.length,
+            switchSeconds: task.switches.reduce((sum, item) => sum + item.seconds, 0),
+          };
+        })
+        .sort((a, b) => b.netSeconds - a.netSeconds || b.netCount - a.netCount);
+      if (tasks.length === 0) continue;
+      persons.push({
+        key: personAcc.key,
+        displayName: personAcc.displayName,
+        totalSeconds: tasks.reduce((sum, task) => sum + task.totalSeconds, 0),
+        bacheCount: tasks.reduce((sum, task) => sum + task.bacheCount, 0),
+        justifiedSeconds: tasks.reduce((sum, task) => sum + task.justifiedSeconds, 0),
+        justifiedCount: tasks.reduce((sum, task) => sum + task.justifiedCount, 0),
+        partialCount: tasks.reduce((sum, task) => sum + task.partialCount, 0),
+        excessSeconds: tasks.reduce((sum, task) => sum + task.excessSeconds, 0),
+        justifiedExcessSeconds: tasks.reduce((sum, task) => sum + task.justifiedExcessSeconds, 0),
+        netSeconds: tasks.reduce((sum, task) => sum + task.netSeconds, 0),
+        netCount: tasks.reduce((sum, task) => sum + task.netCount, 0),
+        switchCount: tasks.reduce((sum, task) => sum + task.switchCount, 0),
+        switchSeconds: tasks.reduce((sum, task) => sum + task.switchSeconds, 0),
+        tasks,
+      });
+    }
+    if (persons.length === 0) continue;
+    persons.sort((a, b) => b.netSeconds - a.netSeconds || b.netCount - a.netCount);
+    result.push({
+      celula,
+      totalSeconds: persons.reduce((sum, person) => sum + person.totalSeconds, 0),
+      bacheCount: persons.reduce((sum, person) => sum + person.bacheCount, 0),
+      justifiedSeconds: persons.reduce((sum, person) => sum + person.justifiedSeconds, 0),
+      justifiedCount: persons.reduce((sum, person) => sum + person.justifiedCount, 0),
+      partialCount: persons.reduce((sum, person) => sum + person.partialCount, 0),
+      excessSeconds: persons.reduce((sum, person) => sum + person.excessSeconds, 0),
+      justifiedExcessSeconds: persons.reduce((sum, person) => sum + person.justifiedExcessSeconds, 0),
+      netSeconds: persons.reduce((sum, person) => sum + person.netSeconds, 0),
+      netCount: persons.reduce((sum, person) => sum + person.netCount, 0),
+      switchCount: persons.reduce((sum, person) => sum + person.switchCount, 0),
+      switchSeconds: persons.reduce((sum, person) => sum + person.switchSeconds, 0),
+      persons,
+    });
+  }
+  // Peor neto primero; "Sin célula" siempre al final (comparador del motor).
+  result.sort((a, b) => {
+    if (a.celula === null && b.celula !== null) return 1;
+    if (b.celula === null && a.celula !== null) return -1;
+    return b.netSeconds - a.netSeconds || b.netCount - a.netCount;
   });
+  return result;
 }
 
 /**
@@ -1355,6 +1634,11 @@ async function loadBachesOverviewUncached(
  * PM). Sin member que linkee la persona → celula null ("Sin célula" en la PM,
  * fuera del scope de un supervisor).
  *
+ * `resolvedMatches` (opcional): mapa ya resuelto por el caller para el rango
+ * entero. Se usa cuando la función corre por chunk — resolver por chunk sería
+ * N+1 contra la BD. Ausente, se resuelve acá desde los usernames de
+ * `deliveries` (comportamiento original).
+ *
  * Limitación conocida: si el mismo humano tiene un member con `person_id`
  * NULL (link ambiguo por homónimos) y además entregas Supabase matcheadas, se
  * ven como dos entradas (una `member:<id>` de planilla y otra personId de
@@ -1365,6 +1649,7 @@ async function buildSupabaseBaches(
   members: GlobalMember[],
   desde: string,
   hasta: string,
+  resolvedMatches?: ReadonlyMap<string, RpcMatch>,
 ): Promise<SupabaseBacheEntry[]> {
   if (deliveries.length === 0) return [];
 
@@ -1375,14 +1660,20 @@ async function buildSupabaseBaches(
   }
 
   // Matcher bulk: una sola pasada por username distinto (misma semántica).
-  const uniqueUsernames = new Map<string, { rpcUsername: string; rpcFullName: string | null }>();
-  for (const delivery of deliveries) {
-    const key = delivery.rpc_username.trim().toLowerCase();
-    if (!uniqueUsernames.has(key)) {
-      uniqueUsernames.set(key, { rpcUsername: delivery.rpc_username, rpcFullName: delivery.rpc_full_name });
+  // Con matches ya resueltos por el caller se evita el round-trip por chunk.
+  let matches: ReadonlyMap<string, RpcMatch>;
+  if (resolvedMatches) {
+    matches = resolvedMatches;
+  } else {
+    const uniqueUsernames = new Map<string, { rpcUsername: string; rpcFullName: string | null }>();
+    for (const delivery of deliveries) {
+      const key = delivery.rpc_username.trim().toLowerCase();
+      if (!uniqueUsernames.has(key)) {
+        uniqueUsernames.set(key, { rpcUsername: delivery.rpc_username, rpcFullName: delivery.rpc_full_name });
+      }
     }
+    matches = await preloadRpcMatches([...uniqueUsernames.values()]);
   }
-  const matches = await preloadRpcMatches([...uniqueUsernames.values()]);
 
   const byPerson = new Map<string, InitiativeDeliveryRow[]>();
   for (const delivery of deliveries) {

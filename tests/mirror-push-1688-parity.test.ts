@@ -735,7 +735,7 @@ describe("1688 mirror push — `fila` explícita y ACK condicional (temp DB)", (
     assert.equal(ackJob({ known: true, status: "pending", result: "" }).acked, false)
     assert.equal(ackJob({ known: true, status: "running", result: "" }).acked, false)
     assert.equal(ackJob({ known: true, status: "error", result: "boom" }).acked, false)
-    assert.equal(ackJob({ known: false }).acked, false)
+    assert.equal(ackJob({ known: false, status: "", result: null }).acked, false)
     assert.equal(
       ackJob({ known: true, status: "done", result: "3 insertadas, 2 colisiones (+1 reasignadas)" }).acked,
       false,

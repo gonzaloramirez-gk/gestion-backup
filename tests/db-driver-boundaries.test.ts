@@ -60,6 +60,19 @@
  * grow.
  *
  * When you fix a call site, delete its allowlist entry in the same commit.
+ *
+ * WHERE IT STANDS (Slice 3b)
+ * The list is down to two categories, both of which are CONSTANTS, error classes
+ * or types rather than queries:
+ *   - `shared-symbol` (14): a `*-drizzle.ts` importing one pure value from its
+ *     libsql sibling (a scope-key rule, a retry-budget constant, an error class,
+ *     a re-exported row type). No Turso query can originate from these edges.
+ *   - `libsql-infra` (2): read-cache's in-process write counter and the data
+ *     version it folds into its cache key.
+ * Every `bypass` and `no-facade` entry is gone, and the companion
+ * `UNWIRED_FACADES` allowlist was deleted outright: the count of facades that
+ * fall through to libsql is now asserted to be ZERO rather than merely
+ * allowlisted, so a new unwired facade fails instead of becoming "known".
  */
 import assert from "node:assert/strict"
 import { readFileSync, readdirSync, statSync } from "node:fs"
@@ -220,68 +233,6 @@ const ENGINE_MODULES = (() => {
  * site; leaving one behind after fixing it fails the "no stale entries" test.
  */
 const KNOWN_EXCEPTIONS: Record<string, string> = {
-  // --- app/ surfaces still calling raw libsql repos whose facade already
-  // --- routes on the driver. Split-brain today: these read Turso under
-  // --- DB_DRIVER=supabase.
-  "app/pm/matcheadores/page.tsx -> lib/db/repos/members":
-    "bypass: members-switch.ts already dispatches — import it instead.",
-  "app/pm/matcheadores/page.tsx -> lib/db/repos/timeoff":
-    "bypass: timeoff-switch.ts already dispatches — import it instead.",
-  "app/pm/matcheadores/[personId]/page.tsx -> lib/db/repos/login-logs":
-    "bypass: login-logs-switch.ts already dispatches — import it instead.",
-  "app/pm/matcheadores/[personId]/page.tsx -> lib/db/repos/members":
-    "bypass: members-switch.ts already dispatches — import it instead.",
-  "app/pm/matcheadores/[personId]/page.tsx -> lib/db/repos/people":
-    "bypass: people-switch.ts already dispatches — import it instead.",
-  "app/pm/matcheadores/[personId]/page.tsx -> lib/db/repos/timeoff":
-    "bypass: timeoff-switch.ts already dispatches — import it instead.",
-  "app/pm/matcheadores/[personId]/page.tsx -> lib/db/repos/users":
-    "bypass: users-switch.ts already dispatches — import it instead.",
-
-  // --- lib/actions/ ---
-  "lib/actions/seguimiento-prefs.ts -> lib/db/repos/users":
-    "bypass: users-switch.ts already dispatches (getUserById) — import it instead.",
-  "lib/actions/seguimiento-prefs.ts -> lib/db/repos/seguimiento-prefs":
-    "no-facade: seguimiento-prefs.ts has no *-switch.ts; Slice 3b must add the facade.",
-
-  // --- app/ surfaces with no facade to migrate to yet ---
-  "app/pm/seguimiento/page.tsx -> lib/db/repos/seguimiento-prefs":
-    "no-facade: seguimiento-prefs.ts has no *-switch.ts; Slice 3b must add the facade.",
-  "app/seguimiento/page.tsx -> lib/db/repos/seguimiento-prefs":
-    "no-facade: seguimiento-prefs.ts has no *-switch.ts; Slice 3b must add the facade.",
-
-  // --- lib/services/ calling raw libsql repos whose facade already routes ---
-  "lib/services/baches-metrics.ts -> lib/db/repos/gap-justifications":
-    "shared-symbol: imports only isSupabaseTaskId (a pure id helper); move it to a DB-free module.",
-  "lib/services/gap-window-net.ts -> lib/db/repos/gap-justifications":
-    "shared-symbol: imports only isSupabaseTaskId (a pure id helper), same as baches-metrics; move it to a DB-free module.",
-  "lib/services/baches-metrics.ts -> lib/db/repos/initiative-metrics":
-    "no-facade: initiative-metrics.ts has no *-switch.ts; Slice 3b must port the reader.",
-  "lib/services/baches-metrics.ts -> lib/db/repos/members":
-    "bypass: members-switch.ts already dispatches (listMembersGlobalWithPerson) — import it instead.",
-  "lib/services/gap-excess.ts -> lib/db/repos/initiatives":
-    "bypass: initiatives-switch.ts already dispatches — import it instead.",
-  "lib/services/gap-excess.ts -> lib/db/repos/rpc-links":
-    "bypass: rpc-links-switch.ts already dispatches (preloadRpcMatches) — import it instead.",
-  "lib/services/gap-excess.ts -> lib/db/repos/task-sheets":
-    "bypass: task-sheets-switch.ts already dispatches — import it instead.",
-  "lib/services/initiative-metrics.ts -> lib/db/repos/initiative-metrics":
-    "no-facade: initiative-metrics.ts has no *-switch.ts; Slice 3b must port the reader.",
-  "lib/services/initiative-metrics.ts -> lib/db/repos/initiatives":
-    "bypass: initiatives-switch.ts already dispatches — import it instead.",
-  "lib/services/initiative-metrics.ts -> lib/db/repos/task-sheets":
-    "bypass: task-sheets-switch.ts already dispatches (listDoneStatsByTask) — import it instead.",
-  "lib/services/seguimiento.ts -> lib/db/repos/rpc-links":
-    "bypass: rpc-links-switch.ts already dispatches — import it instead.",
-  "lib/services/sheet-range-report.ts -> lib/db/repos/gap-justifications":
-    "bypass: gap-justifications-switch.ts already dispatches — import it instead.",
-  "lib/services/sheet-range-report.ts -> lib/db/repos/holidays":
-    "bypass: holidays-switch.ts already dispatches — import it instead.",
-  "lib/services/task-sheets.ts -> lib/db/repos/gap-excess-buckets":
-    "no-facade: gap-excess-buckets.ts has no *-switch.ts; Slice 3b must add the facade.",
-  "lib/services/ingest-intake.ts -> lib/db/repos/ingest-jobs":
-    "no-facade: ingest-jobs.ts has no *-switch.ts; Slice 3b must port the ingest queue.",
-
   // --- lib/db/ infrastructure that IS the libsql read path ---
   "lib/db/read-cache.ts -> lib/db/query":
     "libsql-infra: getWriteVersion() is the in-process write counter, not a DB read.",
@@ -289,7 +240,7 @@ const KNOWN_EXCEPTIONS: Record<string, string> = {
     "libsql-infra: getDataVersion() builds the Turso cache key; Slice 3b must key it per driver.",
 
   // --- Postgres layer re-exporting a DB-free symbol from its libsql sibling.
-  // --- No DB call, but the libsql module enters the runtime graph; Slice 3b
+  // --- No DB call, but the libsql module enters the runtime graph; a follow-up
   // --- should move the shared symbol into a module that imports no engine.
   "lib/db/repos/daily-guardia-drizzle.ts -> lib/db/repos/daily-guardia":
     "shared-symbol: re-exports hashFunFact (pure), not a DB call.",
@@ -311,7 +262,20 @@ const KNOWN_EXCEPTIONS: Record<string, string> = {
     "shared-symbol: imports the VacationConflictError classes (no DB call).",
   "lib/db/repos/weekend-board-drizzle.ts -> lib/db/repos/weekend-board":
     "shared-symbol: imports DEFAULT_BOARD_ID (a const), not a DB call.",
-}
+
+  // --- Slice 3b facades reaching their libsql sibling for a CONSTANT or a
+  // --- shared TYPE only. These are runtime imports (not "import type") because
+  // --- the symbols are values, but none performs a DB call, so under
+  // --- DB_DRIVER=supabase no Turso query can originate from here.
+  "lib/db/repos/gap-excess-buckets-drizzle.ts -> lib/db/repos/gap-excess-buckets":
+    "shared-symbol: re-exports gapExcessScopeKey (the pure scope-key rule), no DB call.",
+  "lib/db/repos/ingest-jobs-drizzle.ts -> lib/db/repos/ingest-jobs":
+    "shared-symbol: imports the INGEST_JOB_* constants (retry budget, stale window), no DB call.",
+  "lib/db/repos/seguimiento-prefs-drizzle.ts -> lib/db/repos/seguimiento-prefs":
+    "shared-symbol: imports MAX_SEGUIMIENTO_PREFS (a const cap), no DB call.",
+  "lib/db/repos/task-sheets-drizzle.ts -> lib/db/repos/task-sheets":
+    "shared-symbol: re-exports the TaskDoneStatRow type, no DB call.",
+};
 
 /** First word of a justification: the bucket, used for the run summary. */
 function categoryOf(justification: string): string {
@@ -383,39 +347,16 @@ function findUnwiredFacades(): { key: string; line: number }[] {
 }
 
 /**
- * Facade entry points with no Postgres implementation yet, each naming the
- * Drizzle function Slice 3b has to add (and where). Same discipline as
- * KNOWN_EXCEPTIONS: an entry goes stale — and fails the test — the moment the
- * facade grows its `useSupabase()` branch.
+ * Every facade entry point found WITHOUT a `useSupabase()` branch.
+ *
+ * There is deliberately no companion allowlist any more. This list used to be
+ * paired with an `UNWIRED_FACADES` map documenting which Drizzle function each
+ * entry still needed; Slice 3b implemented all of them and deleted the map, so
+ * the count is now asserted to be ZERO. Keeping an allowlist here would let a
+ * future unwired facade be "known" instead of failing, which is the exact
+ * failure mode this file exists to prevent.
  */
-const UNWIRED_FACADES: Record<string, string> = {
-  "lib/db/repos/initiatives-switch.ts :: listActiveInitiatives":
-    "needs listActiveInitiativesDrizzle in initiatives-drizzle.ts (archived_at IS NULL, name ordering).",
-  "lib/db/repos/initiatives-switch.ts :: getInitiativeToleranceSeconds":
-    "read already exists as module-private getInitiativeToleranceSecondsDrizzle (initiative-delivery-projection-drizzle.ts); export it.",
-  "lib/db/repos/initiatives-switch.ts :: listInitiativeToleranceSeconds":
-    "needs listInitiativeToleranceSecondsDrizzle in initiatives-drizzle.ts (bulk schema_id -> tolerance map).",
-  "lib/db/repos/initiatives-switch.ts :: listDeliveryDailyByRange":
-    "needs listDeliveryDailyByRangeDrizzle in initiatives-drizzle.ts (reads initiative_delivery_daily).",
-  "lib/db/repos/initiatives-switch.ts :: updateInitiativeConfig":
-    "needs updateInitiativeConfigDrizzle in initiatives-drizzle.ts (085 write: tolerance + archived_at).",
-  "lib/db/repos/tasks-switch.ts :: getSyncStatus":
-    "needs getSyncStatusDrizzle in tasks-drizzle.ts; taskSyncs[] has no Drizzle source yet.",
-  "lib/db/repos/task-sheets-switch.ts :: listSheetRowSpansByTaskIds":
-    "needs listSheetRowSpansByTaskIdsDrizzle in task-sheets-drizzle.ts (task_id x date IN (...) spans).",
-  "lib/db/repos/task-sheets-switch.ts :: touchTaskSheetDerivedComputedAt":
-    "needs touchTaskSheetDerivedComputedAtDrizzle in task-sheets-drizzle.ts (WRITE; port the sheet_content_version CAS).",
-  "lib/db/repos/timeoff-switch.ts :: listSanctionsCovering":
-    "needs listSanctionsCoveringDrizzle in timeoff-drizzle.ts.",
-  "lib/db/repos/timeoff-switch.ts :: listSanctionsUpTo":
-    "needs listSanctionsUpToDrizzle in timeoff-drizzle.ts.",
-}
-
 const UNWIRED_FOUND = findUnwiredFacades()
-const UNWIRED_NEW = UNWIRED_FOUND.filter((entry) => !(entry.key in UNWIRED_FACADES))
-const UNWIRED_STALE = Object.keys(UNWIRED_FACADES)
-  .filter((key) => !UNWIRED_FOUND.some((entry) => entry.key === key))
-  .sort()
 
 describe("db driver boundaries: no module reaches libsql outside the switch layer", () => {
   it("scans every source file under lib/, app/ and components/", () => {
@@ -510,31 +451,19 @@ describe("db driver boundaries: every facade entry point dispatches on the drive
     console.log(
       `db-driver-boundaries: ${UNWIRED_FOUND.length} facade entry points still fall through to libsql`,
     )
-    for (const entry of UNWIRED_FOUND) {
-      console.log(`  - ${entry.key} — ${UNWIRED_FACADES[entry.key]}`)
-    }
-    assert.ok(UNWIRED_FOUND.length > 0, "expected the migration to still have unwired facades")
-  })
-
-  it("rejects any facade entry point that silently falls through to libsql", () => {
+    for (const entry of UNWIRED_FOUND) console.log(`  - ${entry.key}`)
+    // Slice 3b closed the last of these, so the count is pinned at ZERO. An
+    // allowlist used to live here to document the missing Drizzle halves; it was
+    // deleted with its last entry, because a stale-tolerant list is exactly how
+    // a boundary test dies. A new unwired facade must now fail this directly.
     assert.deepEqual(
-      UNWIRED_NEW.map((entry) => entry.key),
+      UNWIRED_FOUND,
       [],
       `these *-switch.ts entry points never call useSupabase(), so they run libsql ` +
         `even under DB_DRIVER=supabase: the import graph is clean but the read still ` +
-        `hits Turso. Add the useSupabase() branch, or list the missing Drizzle ` +
-        `function in UNWIRED_FACADES:\n` +
-        UNWIRED_NEW.map((entry) => `  ${entry.key}  (line ${entry.line})`).join("\n"),
-    )
-  })
-
-  it("has no STALE unwired-facade entries (wiring a facade must drop its entry)", () => {
-    assert.deepEqual(
-      UNWIRED_STALE,
-      [],
-      `these UNWIRED_FACADES entries are already wired. Delete them, otherwise the ` +
-        `to-do list stops reflecting reality:\n` +
-        UNWIRED_STALE.map((key) => `  ${key} — ${UNWIRED_FACADES[key]}`).join("\n"),
+        `hits Turso. Add the useSupabase() branch with a real Drizzle ` +
+        `implementation behind it:` +
+        UNWIRED_FOUND.map((entry) => `  ${entry.key}  (line ${entry.line})`).join("\n"),
     )
   })
 })

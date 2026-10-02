@@ -27,7 +27,7 @@ import {
   getIngestJob,
   reclaimStaleIngestJobs,
   type IngestJob,
-} from "@/lib/db/repos/ingest-jobs"
+} from "@/lib/db/repos/ingest-jobs-switch"
 import {
   SheetsIngestError,
   assertIngestSecret,

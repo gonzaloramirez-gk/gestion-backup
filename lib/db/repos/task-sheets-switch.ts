@@ -31,6 +31,7 @@ export type {
   DayStatInput,
   TaskSheetDerivedRow,
   TaskDayFirstRow,
+  TaskDoneStatRow,
 } from "./task-sheets";
 
 export async function listTaskSheetMembers(...args: Parameters<typeof live.listTaskSheetMembers>): ReturnType<typeof live.listTaskSheetMembers> {
@@ -169,6 +170,14 @@ export async function listStatsByDates(...args: Parameters<typeof live.listStats
   return live.listStatsByDates(...args);
 }
 
+export async function listDoneStatsByTask(...args: Parameters<typeof live.listDoneStatsByTask>): ReturnType<typeof live.listDoneStatsByTask> {
+  if (useSupabase()) {
+    const mod = await import("./task-sheets-drizzle");
+    return mod.listDoneStatsByTaskDrizzle(...args);
+  }
+  return live.listDoneStatsByTask(...args);
+}
+
 export async function getTaskSheetDerived(...args: Parameters<typeof live.getTaskSheetDerived>): ReturnType<typeof live.getTaskSheetDerived> {
   if (useSupabase()) {
     const mod = await import("./task-sheets-drizzle");
@@ -282,16 +291,21 @@ export async function listTaskDayFirstRows(...args: Parameters<typeof live.listT
   return live.listTaskDayFirstRows(...args);
 }
 
-// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
-// repo libsql (re-adapt al switch pendiente). Funciona con el driver
-// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
 export async function listSheetRowSpansByTaskIds(...args: Parameters<typeof live.listSheetRowSpansByTaskIds>): ReturnType<typeof live.listSheetRowSpansByTaskIds> {
+  if (useSupabase()) {
+    const mod = await import("./task-sheets-drizzle");
+    return mod.listSheetRowSpansByTaskIdsDrizzle(...args);
+  }
   return live.listSheetRowSpansByTaskIds(...args);
 }
 
-// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
-// repo libsql (re-adapt al switch pendiente). Funciona con el driver
-// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+// WRITE: the sheet_content_version CAS. Kept as ONE guarded statement on both
+// drivers — see touchTaskSheetDerivedComputedAtDrizzle for why this needs no
+// extra arbitration on Postgres.
 export async function touchTaskSheetDerivedComputedAt(...args: Parameters<typeof live.touchTaskSheetDerivedComputedAt>): ReturnType<typeof live.touchTaskSheetDerivedComputedAt> {
+  if (useSupabase()) {
+    const mod = await import("./task-sheets-drizzle");
+    return mod.touchTaskSheetDerivedComputedAtDrizzle(...args);
+  }
   return live.touchTaskSheetDerivedComputedAt(...args);
 }

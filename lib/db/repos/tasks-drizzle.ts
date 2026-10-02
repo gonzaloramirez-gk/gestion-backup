@@ -39,7 +39,7 @@ import {
 import { normalizeRowTimestamps } from "./normalize-row";
 import { normalizePostgresTimestamp } from "../postgres-raw";
 import type { Task } from "@/lib/domain";
-import type { NewTask, UpdateTask } from "./tasks";
+import type { NewTask, SyncStatus, UpdateTask } from "./tasks";
 
 type TaskWithCreator = typeof tasks.$inferSelect & { createdByUsername: string | null };
 
@@ -264,6 +264,63 @@ export async function getDataVersionDrizzle(): Promise<string> {
   const sheetsAt = sheets[0]?.at ? normalizePostgresTimestamp(sheets[0].at) : "-";
   const lastAt = last[0]?.at ? normalizePostgresTimestamp(last[0].at) : "-";
   return `${sheetsAt}|${deliveries[0]?.at ?? 0}|${lastAt}`;
+}
+
+/**
+ * Full sync status: freshness stamps + the per-task sync list the SyncWatcher
+ * and `/api/sync-status` render. Mirrors tasks.ts `getSyncStatus`, including the
+ * exact `dataVersion` string format.
+ *
+ * Postgres divergences, all forced by the engine and all preserving the OUTCOME:
+ * - `MAX(rowid)` has no Postgres equivalent, so the delivery watermark is
+ *   `MAX(seq)` (the monotonic identity column) — exactly the substitution
+ *   getDataVersionDrizzle already documents.
+ * - `SUM(sheet_content_version)` / `COUNT(*)` are bigint in Postgres and arrive as
+ *   STRINGS; they are cast with `::int` here rather than being reinterpreted
+ *   downstream, matching the postgres-raw dialect contract.
+ * - The six scalar subqueries of the original collapse into aggregate selects,
+ *   which is the same set of reads over the same indexes.
+ */
+export async function getSyncStatusDrizzle(): Promise<SyncStatus> {
+  const db = getDrizzleDb();
+  const [sheetStats, deliveryStats, taskRows] = await Promise.all([
+    db
+      .select({
+        latestSync: max(tasks.lastSyncedAt),
+        // bigint/numeric aggregates arrive as STRINGS in Postgres, so the
+        // `::int` cast is what keeps the dataVersion string identical to the
+        // libsql one (see postgres-raw's dialect contract).
+        sheetContent: sql<number>`COALESCE(SUM(${tasks.sheetContentVersion}), 0)::int`,
+        taskCount: sql<number>`COUNT(*)::int`,
+        taskCreated: max(tasks.createdAt),
+      })
+      .from(tasks),
+    db
+      .select({
+        // Postgres has no rowid: MAX(seq) is the monotonic identity equivalent
+        // (see the getDataVersionDrizzle header).
+        deliveries: max(initiativeDeliveries.seq),
+        lastDelivery: max(initiativeDeliveries.submittedAt),
+      })
+      .from(initiativeDeliveries),
+    db
+      .select({ id: tasks.id, lastSyncedAt: tasks.lastSyncedAt })
+      .from(tasks)
+      .orderBy(asc(tasks.id)),
+  ]);
+  const sheet = sheetStats[0];
+  const delivery = deliveryStats[0];
+  const lastDeliveryAt = delivery?.lastDelivery
+    ? normalizePostgresTimestamp(delivery.lastDelivery)
+    : "-";
+  return {
+    lastSyncedAt: sheet?.latestSync ? normalizePostgresTimestamp(sheet.latestSync) : null,
+    dataVersion: `${Number(sheet?.sheetContent ?? 0)}:${Number(sheet?.taskCount ?? 0)}:${sheet?.taskCreated ? normalizePostgresTimestamp(sheet.taskCreated) : "-"}|${delivery?.deliveries ?? 0}|${lastDeliveryAt}`,
+    taskSyncs: taskRows.map((task) => ({
+      taskId: task.id,
+      lastSyncedAt: task.lastSyncedAt ? normalizePostgresTimestamp(task.lastSyncedAt) : null,
+    })),
+  };
 }
 
 /**

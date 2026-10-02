@@ -255,7 +255,7 @@ function buildProjectionChunks(
  * or pre-085 schema — the same rule as initiatives.ts
  * `getInitiativeToleranceSeconds`.
  */
-async function getInitiativeToleranceSecondsDrizzle(schemaId: string): Promise<number> {
+export async function getInitiativeToleranceSecondsDrizzle(schemaId: string): Promise<number> {
   const db = getDrizzleDb();
   const rows = await db
     .select({ tolerance: initiatives.maxGapToleranceSeconds })
@@ -270,11 +270,13 @@ async function getInitiativeToleranceSecondsDrizzle(schemaId: string): Promise<n
 /**
  * Bulk RPC → person matching (the `preloadRpcMatches` of ./rpc-links, ported):
  * manual links first, then exact email, then the canonical full name, then the
- * canonical username. Kept private here because only this maintenance consumes
- * it on the Postgres side; it belongs in rpc-links-drizzle when another caller
- * needs it.
+ * canonical username.
+ *
+ * Exported (it was private to this maintenance) because the rpc-links facade now
+ * routes `preloadRpcMatches` here — it was the missing Postgres half of that
+ * repo, and two independent copies of a matching rule is exactly how they drift.
  */
-async function preloadRpcMatchesDrizzle(
+export async function preloadRpcMatchesDrizzle(
   inputs: Array<{ rpcUsername: string; rpcFullName: string | null }>,
 ): Promise<Map<string, RpcMatch>> {
   const firstByKey = new Map<string, { rpcUsername: string; rpcFullName: string | null }>();

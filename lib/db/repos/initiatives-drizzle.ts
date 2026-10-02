@@ -16,10 +16,15 @@
  * The libsql functions stay the live path — nothing here is called by production
  * code yet (see lib/db/driver.ts).
  */
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
-import { initiativeDeliveries, initiatives } from "../drizzle-schema";
+import {
+  initiativeDailyGapStats,
+  initiativeDeliveries,
+  initiativeDeliveryDaily,
+  initiatives,
+} from "../drizzle-schema";
 import { normalizeRowTimestamps } from "./normalize-row";
 import {
   addTouchedPartition,
@@ -30,6 +35,7 @@ import {
 import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS } from "@/lib/domain/baches";
 import { toArgDate } from "@/lib/domain/date";
 import { parseDurationSeconds } from "@/lib/domain/seguimiento";
+import type { InitiativeDailyGapStatsRow, InitiativeDeliveryDailyRow } from "../schema";
 import type { DeliveryInput, DeliveryReadOptions, InitiativeInput } from "./initiatives";
 
 export {
@@ -356,4 +362,193 @@ export async function deleteInitiativeDrizzle(schemaId: string): Promise<void> {
   });
   await db.delete(initiatives).where(eq(initiatives.schemaId, schemaId));
   await recomputeDeliveryDailyDrizzle(schemaId, dates);
+}
+
+/**
+ * Active initiatives of the catalog (archived_at IS NULL), ordered by name —
+ * the source of the /seguimiento pills and of the sync (mirror of the active
+ * tasks in `tasks`). Archived ones keep their history but are neither listed
+ * nor synced. Mirrors initiatives.ts `listActiveInitiatives`.
+ *
+ * Postgres note: `ORDER BY name COLLATE NOCASE` is not valid here, so the
+ * ordering runs on `lower(name)` — the same functional-index expression the
+ * schema's catalog indexes use, so it is served by idx_initiatives_name rather
+ * than sorting in memory.
+ *
+ * The libsql version wraps the read in a try/catch that degrades to
+ * `listInitiatives()` for a pre-085 database missing the column. That branch is
+ * deliberately NOT reproduced: on Postgres the 085 column is part of the schema
+ * parity contract, so a missing `archived_at` means a genuinely broken/mismatched
+ * schema, and silently listing archived initiatives as active would be worse than
+ * failing loudly.
+ */
+export async function listActiveInitiativesDrizzle(): Promise<InitiativeRow[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(initiatives)
+    .where(isNull(initiatives.archivedAt))
+    .orderBy(sql`lower(${initiatives.name})`);
+  return rows.map(toInitiative);
+}
+
+/**
+ * Per-initiative gap tolerance (085) with the platform backstop for an unknown
+ * or pre-085 schema — the same rule as initiatives.ts
+ * `getInitiativeToleranceSeconds`.
+ *
+ * Re-exported (it was module-private) so the switched facade can route the read
+ * here without duplicating the tolerance rule.
+ */
+export { getInitiativeToleranceSecondsDrizzle } from "./initiative-delivery-projection-drizzle";
+
+/**
+ * EVERY row of ONE initiative's daily aggregate (metrics T6.1, O3: full history
+ * from aggregates, never a raw-row scan). Mirrors initiatives.ts
+ * `listDeliveryDailyForSchema`.
+ */
+export async function listDeliveryDailyForSchemaDrizzle(
+  schemaId: string,
+): Promise<InitiativeDeliveryDailyRow[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select({ daily: initiativeDeliveryDaily, initiativeName: initiatives.name })
+    .from(initiativeDeliveryDaily)
+    .leftJoin(initiatives, eq(initiatives.schemaId, initiativeDeliveryDaily.schemaId))
+    .where(eq(initiativeDeliveryDaily.schemaId, schemaId))
+    .orderBy(asc(initiativeDeliveryDaily.artDate), asc(initiativeDeliveryDaily.rpcUsername));
+  return rows.map((row) => toDeliveryDaily({ ...row.daily, initiativeName: row.initiativeName }));
+}
+
+type GapStatsRow = typeof initiativeDailyGapStats.$inferSelect;
+
+function toInitiativeGapStats(row: GapStatsRow): InitiativeDailyGapStatsRow {
+  return normalizeRowTimestamps({
+    art_date: row.artDate,
+    schema_id: row.schemaId,
+    rpc_username: row.rpcUsername,
+    bache_seconds: Number(row.bacheSeconds),
+    bache_count: Number(row.bacheCount),
+    computed_at: row.computedAt,
+  });
+}
+
+/** Daily bache aggregate rows of ONE initiative (084, T6.1). */
+export async function listInitiativeDailyGapStatsDrizzle(
+  schemaId: string,
+): Promise<InitiativeDailyGapStatsRow[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(initiativeDailyGapStats)
+    .where(eq(initiativeDailyGapStats.schemaId, schemaId))
+    .orderBy(asc(initiativeDailyGapStats.artDate), asc(initiativeDailyGapStats.rpcUsername));
+  return rows.map(toInitiativeGapStats);
+}
+
+/**
+ * Tolerances of the WHOLE catalog in ONE query (schema_id → seconds): the
+ * multi-initiative aggregation (`aggregateBachesOverview`) loads it once and
+ * resolves per task without an N+1. Mirrors initiatives.ts
+ * `listInitiativeToleranceSeconds`, including its rule that an unusable value is
+ * left OUT of the map so the caller falls back to the platform constant.
+ */
+export async function listInitiativeToleranceSecondsDrizzle(): Promise<Map<string, number>> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select({ schemaId: initiatives.schemaId, tolerance: initiatives.maxGapToleranceSeconds })
+    .from(initiatives);
+  const out = new Map<string, number>();
+  for (const row of rows) {
+    const value = Number(row.tolerance);
+    if (row.schemaId && Number.isFinite(value) && value >= 1) out.set(row.schemaId, Math.trunc(value));
+  }
+  return out;
+}
+
+type DeliveryDailyRow = typeof initiativeDeliveryDaily.$inferSelect & {
+  initiativeName: string | null;
+};
+
+function toDeliveryDaily(row: DeliveryDailyRow): InitiativeDeliveryDailyRow {
+  return normalizeRowTimestamps({
+    art_date: row.artDate,
+    schema_id: row.schemaId,
+    rpc_username: row.rpcUsername,
+    done_count: Number(row.doneCount),
+    retry_count: Number(row.retryCount),
+    sum_duration: Number(row.sumDuration),
+    rpc_full_name: row.rpcFullName,
+    last_submitted_at: row.lastSubmittedAt,
+    initiative_name: row.initiativeName ?? null,
+  });
+}
+
+/**
+ * Aggregate read (migration 077): the per-`(art_date, schema_id, username)`
+ * day totals for a closed range, optionally scoped to one initiative. This is
+ * the `getInitiativeAnalytics` source of truth. LEFT JOINs the catalog for
+ * `initiative_name` and keeps the deterministic (art_date, schema_id,
+ * rpc_username) order so the read fold's first-wins identity is stable — the
+ * order matters as much as the rows here. Mirrors initiatives.ts
+ * `listDeliveryDailyByRange`.
+ */
+export async function listDeliveryDailyByRangeDrizzle(
+  desde: string,
+  hasta: string,
+  schemaId?: string,
+): Promise<InitiativeDeliveryDailyRow[]> {
+  const db = getDrizzleDb();
+  const filters = [
+    sql`${initiativeDeliveryDaily.artDate} >= ${desde}`,
+    sql`${initiativeDeliveryDaily.artDate} <= ${hasta}`,
+  ];
+  if (schemaId) filters.push(eq(initiativeDeliveryDaily.schemaId, schemaId));
+  const rows = await db
+    .select({ daily: initiativeDeliveryDaily, initiativeName: initiatives.name })
+    .from(initiativeDeliveryDaily)
+    .leftJoin(initiatives, eq(initiatives.schemaId, initiativeDeliveryDaily.schemaId))
+    .where(and(...filters))
+    .orderBy(
+      asc(initiativeDeliveryDaily.artDate),
+      asc(initiativeDeliveryDaily.schemaId),
+      asc(initiativeDeliveryDaily.rpcUsername),
+    );
+  return rows.map((row) => toDeliveryDaily({ ...row.daily, initiativeName: row.initiativeName }));
+}
+
+/**
+ * Edits the config of ONE platform initiative (085): max tolerance and/or the
+ * reversible archive flag. `archivedAt` undefined leaves the flag alone;
+ * a string archives with that ISO; null un-archives. Deliveries and aggregates
+ * are untouched — the history is kept and the sync skips archived initiatives.
+ * Mirrors initiatives.ts `updateInitiativeConfig`.
+ *
+ * WRITE, no arbitration needed: this is a single-row UPDATE on a PK
+ * (`schema_id`) that writes caller-supplied ABSOLUTE values — there is no
+ * read-modify-write of shared state and no MAX()+1 sequence, so two concurrent
+ * edits are last-writer-wins exactly as they are on SQLite (where they are in
+ * fact serialized). An empty patch performs no write and just re-reads, which is
+ * what the libsql version does too.
+ */
+export async function updateInitiativeConfigDrizzle(
+  schemaId: string,
+  patch: { maxGapToleranceSeconds?: number; archivedAt?: string | null },
+): Promise<InitiativeRow | undefined> {
+  const db = getDrizzleDb();
+  const set: { maxGapToleranceSeconds?: number; archivedAt?: string | null; updatedAt?: string } = {};
+  if (patch.maxGapToleranceSeconds !== undefined) {
+    set.maxGapToleranceSeconds = patch.maxGapToleranceSeconds;
+  }
+  if (patch.archivedAt !== undefined) {
+    set.archivedAt = patch.archivedAt;
+  }
+  if (Object.keys(set).length > 0) {
+    await db
+      .update(initiatives)
+      .set({ ...set, updatedAt: new Date().toISOString() })
+      .where(eq(initiatives.schemaId, schemaId));
+  }
+  const rows = await db.select().from(initiatives).where(eq(initiatives.schemaId, schemaId));
+  return rows[0] ? toInitiative(rows[0]) : undefined;
 }

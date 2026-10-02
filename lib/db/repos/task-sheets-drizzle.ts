@@ -31,7 +31,9 @@ import type {
   TaskGoal,
   TaskSheetMember,
   TaskSheetRow,
+  TaskSheetRowSpanWithTask,
 } from "@/lib/domain";
+import type { TaskDoneStatRow } from "./task-sheets";
 
 type SheetRow = typeof taskSheetRows.$inferSelect;
 type StatRow = typeof taskDailyStats.$inferSelect;
@@ -112,6 +114,31 @@ function toSheetRow(row: SheetRow): TaskSheetRow {
     rivalAttValorDecision: row.rivalAttValorDecision,
     productId: row.productId,
   };
+}
+
+/**
+ * Narrow render-projection mapper — the Drizzle twin of task-sheets.ts
+ * `toSheetRowSpanWithTask`. The trimmed non-empty product travels in the
+ * projection; empty/null OMITS the key entirely (no payload widening for legacy
+ * rows, span-only fallback downstream), which is why this is not
+ * `productId: row.productId ?? null`.
+ */
+function toSheetRowSpanWithTaskDrizzle(row: {
+  taskId: string;
+  memberId: string;
+  date: string;
+  timestampStart: string | null;
+  timestampEnd: string | null;
+  productId: string | null;
+}): TaskSheetRowSpanWithTask {
+  const base = {
+    memberId: row.memberId,
+    date: row.date,
+    timestampStart: row.timestampStart,
+    timestampEnd: row.timestampEnd,
+  };
+  const product = row.productId?.trim() ? row.productId.trim() : null;
+  return product ? { taskId: row.taskId, ...base, productId: product } : { taskId: row.taskId, ...base };
 }
 
 // ---------------------------------------------------------------------------
@@ -407,6 +434,55 @@ export async function listSheetRowsByDatesDrizzle(taskId: string, dates: string[
   return rows.map(toSheetRow);
 }
 
+/**
+ * Narrow render projection of SEVERAL tasks × SEVERAL dates in ONE query
+ * (`task_id IN (…) AND date IN (…)`): replaces the per-task round trip the
+ * baches overview used to make. Returns the render columns and orders by
+ * (task_id, member_id, date, sort_order), so the array for EACH task is
+ * IDENTICAL to what `listSheetRowSpansByDates` returns — same rows, same order —
+ * and no downstream math changes. Mirrors task-sheets.ts
+ * `listSheetRowSpansByTaskIds`.
+ *
+ * The SQLite `INDEXED BY idx_sheet_rows_task_date` hint is dropped: Postgres
+ * plans that same (task_id, date, member_id, sort_order) index itself.
+ *
+ * Chunking differs from the libsql original and that is deliberate. The original
+ * capped each statement at MAX_SHEET_SPAN_PARAMS (900) SQLite VARIABLES because
+ * older SQLite builds default to SQLITE_MAX_VARIABLE_NUMBER = 999. Postgres
+ * allows 65535 bind parameters per statement, so chunking here would only add
+ * round trips. The per-chunk ordering guarantee still holds by construction: a
+ * task is never split across two inArray lists, and the ORDER BY is applied to
+ * every chunk, so concatenating them yields the same global order the single
+ * ordered read produces.
+ */
+export async function listSheetRowSpansByTaskIdsDrizzle(
+  taskIds: string[],
+  dates: string[],
+): Promise<TaskSheetRowSpanWithTask[]> {
+  const uniqTaskIds = [...new Set(taskIds)];
+  const uniqDates = [...new Set(dates)];
+  if (uniqTaskIds.length === 0 || uniqDates.length === 0) return [];
+  const db = getDrizzleDb();
+  const rows = await db
+    .select({
+      taskId: taskSheetRows.taskId,
+      memberId: taskSheetRows.memberId,
+      date: taskSheetRows.date,
+      timestampStart: taskSheetRows.timestampStart,
+      timestampEnd: taskSheetRows.timestampEnd,
+      productId: taskSheetRows.productId,
+    })
+    .from(taskSheetRows)
+    .where(and(inArray(taskSheetRows.taskId, uniqTaskIds), inArray(taskSheetRows.date, uniqDates)))
+    .orderBy(
+      asc(taskSheetRows.taskId),
+      asc(taskSheetRows.memberId),
+      asc(taskSheetRows.date),
+      asc(taskSheetRows.sortOrder),
+    );
+  return rows.map((row) => toSheetRowSpanWithTaskDrizzle(row));
+}
+
 /** Rows of ONE member on EXACT dates (on-demand timeline). */
 export async function listSheetRowsByMemberAndDatesDrizzle(
   taskId: string,
@@ -589,6 +665,47 @@ export async function upsertDayStatsBatchDrizzle(inputs: DayStatInput[]): Promis
   }
 }
 
+/**
+ * Minimal row for the per-initiative/user metrics (T6.1): only the `result =
+ * 'done'` daily aggregates (M2.2), never a raw-row scan.
+ */
+export type { TaskDoneStatRow } from "./task-sheets";
+
+/**
+ * 'done' daily aggregates of ONE task (all dates, all members) — the input of
+ * `refreshSheetInitiativeMetrics` (O4). ONE indexed query by
+ * (task_id, result, date). Mirrors task-sheets.ts `listDoneStatsByTask`,
+ * including its snake_case row shape (the metrics fold reads
+ * `member_id`/`avg_elapsed_seconds`/`rows_with_elapsed`/`total_gap_seconds`
+ * directly) and its NULL-vs-0 distinction on the elapsed columns.
+ */
+export async function listDoneStatsByTaskDrizzle(taskId: string): Promise<TaskDoneStatRow[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select({
+      memberId: taskDailyStats.memberId,
+      date: taskDailyStats.date,
+      count: taskDailyStats.count,
+      avgElapsedSeconds: taskDailyStats.avgElapsedSeconds,
+      rowsWithElapsed: taskDailyStats.rowsWithElapsed,
+      totalGapSeconds: taskDailyStats.totalGapSeconds,
+    })
+    .from(taskDailyStats)
+    .where(and(eq(taskDailyStats.taskId, taskId), eq(taskDailyStats.result, "done")))
+    .orderBy(asc(taskDailyStats.memberId), asc(taskDailyStats.date));
+  return rows.map((row) => ({
+    member_id: row.memberId,
+    date: row.date,
+    count: Number(row.count),
+    avg_elapsed_seconds:
+      row.avgElapsedSeconds === null || row.avgElapsedSeconds === undefined
+        ? null
+        : Number(row.avgElapsedSeconds),
+    rows_with_elapsed: Number(row.rowsWithElapsed ?? 0),
+    total_gap_seconds: Number(row.totalGapSeconds ?? 0),
+  }));
+}
+
 export async function listStatsInRangeDrizzle(
   taskId: string,
   memberIds: string[],
@@ -673,6 +790,51 @@ export async function upsertTaskSheetDerivedDrizzle(
       target: taskSheetDerived.taskId,
       set: { payload, gapThresholdSeconds, computedAt },
     });
+}
+
+/**
+ * Refreshes ONLY the freshness stamp after a successful byte-identical pull.
+ * Mirrors task-sheets.ts `touchTaskSheetDerivedComputedAt`.
+ *
+ * WRITE with an optimistic-concurrency guard, and this one is genuinely safe on
+ * Postgres WITHOUT extra arbitration, which is worth spelling out because the
+ * libsql version looks like a read-then-write:
+ *
+ * - The libsql original sends ONE statement whose WHERE carries the guard
+ *   (`EXISTS (SELECT 1 FROM tasks WHERE id = ? AND sheet_content_version = ?)`).
+ *   There is no separate read, so nothing can interleave: on SQLite the
+ *   statement is atomic, and on Postgres the EXISTS predicate is evaluated
+ *   against the same snapshot that drives the UPDATE, under the row lock taken
+ *   by that UPDATE. So the CAS stays a single statement here too.
+ * - Expressing it as `UPDATE ... WHERE task_id = ? AND EXISTS (...)` keeps the
+ *   guard in the same statement instead of resolving it in JS first, which WOULD
+ *   be a check-then-write. A 0-row result simply means the content version moved
+ *   (a concurrent sync rewrote the payload) and the stamp is correctly left
+ *   alone — the caller's own CAS contract, unchanged.
+ * - No `pg_advisory_xact_lock` is needed here: unlike the ingest claim, the
+ *   guard is on the SAME row being written, so Postgres's row lock plus the
+ *   statement-scoped predicate already arbitrate it. The advisory lock is the
+ *   right tool only when the invariant spans DIFFERENT rows (the ingest lane).
+ */
+export async function touchTaskSheetDerivedComputedAtDrizzle(
+  taskId: string,
+  expectedContentVersion: number,
+  computedAt: string,
+): Promise<void> {
+  const db = getDrizzleDb();
+  await db
+    .update(taskSheetDerived)
+    .set({ computedAt })
+    .where(
+      and(
+        eq(taskSheetDerived.taskId, taskId),
+        sql`EXISTS (
+          SELECT 1 FROM ${tasks}
+          WHERE ${tasks.id} = ${taskId}
+            AND ${tasks.sheetContentVersion} = ${expectedContentVersion}
+        )`,
+      ),
+    );
 }
 
 // ---------------------------------------------------------------------------

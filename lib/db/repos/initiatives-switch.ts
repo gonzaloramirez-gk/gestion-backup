@@ -18,6 +18,11 @@ export type {
   DeliveryInput,
 } from "./initiatives";
 
+export type {
+  InitiativeDailyGapStatsRow,
+  InitiativeDeliveryDailyRow,
+} from "../schema";
+
 export {
   compareDeliveriesBySubmittedAt,
 } from "./initiatives";
@@ -151,38 +156,63 @@ export async function deleteInitiative(...args: Parameters<typeof live.deleteIni
   return live.deleteInitiative(...args);
 }
 
-// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
-// repo libsql (re-adapt al switch pendiente). Funciona con el driver
-// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+export async function listDeliveryDailyForSchema(...args: Parameters<typeof live.listDeliveryDailyForSchema>): ReturnType<typeof live.listDeliveryDailyForSchema> {
+  if (useSupabase()) {
+    const mod = await import("./initiatives-drizzle");
+    return mod.listDeliveryDailyForSchemaDrizzle(...args);
+  }
+  return live.listDeliveryDailyForSchema(...args);
+}
+
+export async function listInitiativeDailyGapStats(...args: Parameters<typeof live.listInitiativeDailyGapStats>): ReturnType<typeof live.listInitiativeDailyGapStats> {
+  if (useSupabase()) {
+    const mod = await import("./initiatives-drizzle");
+    return mod.listInitiativeDailyGapStatsDrizzle(...args);
+  }
+  return live.listInitiativeDailyGapStats(...args);
+}
+
 export async function listActiveInitiatives(...args: Parameters<typeof live.listActiveInitiatives>): ReturnType<typeof live.listActiveInitiatives> {
+  if (useSupabase()) {
+    const mod = await import("./initiatives-drizzle");
+    return (await mod.listActiveInitiativesDrizzle(...args)).map(fromInitiative);
+  }
   return live.listActiveInitiatives(...args);
 }
 
-// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
-// repo libsql (re-adapt al switch pendiente). Funciona con el driver
-// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
 export async function getInitiativeToleranceSeconds(...args: Parameters<typeof live.getInitiativeToleranceSeconds>): ReturnType<typeof live.getInitiativeToleranceSeconds> {
+  if (useSupabase()) {
+    const mod = await import("./initiatives-drizzle");
+    return mod.getInitiativeToleranceSecondsDrizzle(...args);
+  }
   return live.getInitiativeToleranceSeconds(...args);
 }
 
-// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
-// repo libsql (re-adapt al switch pendiente). Funciona con el driver
-// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
 export async function listInitiativeToleranceSeconds(...args: Parameters<typeof live.listInitiativeToleranceSeconds>): ReturnType<typeof live.listInitiativeToleranceSeconds> {
+  if (useSupabase()) {
+    const mod = await import("./initiatives-drizzle");
+    return mod.listInitiativeToleranceSecondsDrizzle(...args);
+  }
   return live.listInitiativeToleranceSeconds(...args);
 }
 
-// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
-// repo libsql (re-adapt al switch pendiente). Funciona con el driver
-// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+// The Drizzle read already returns the snake_case aggregate row shape
+// (listDeliveryDailyByRangeDrizzle maps back to InitiativeDeliveryDailyRow), so
+// no facade-level row mapping is needed here.
 export async function listDeliveryDailyByRange(...args: Parameters<typeof live.listDeliveryDailyByRange>): ReturnType<typeof live.listDeliveryDailyByRange> {
+  if (useSupabase()) {
+    const mod = await import("./initiatives-drizzle");
+    return mod.listDeliveryDailyByRangeDrizzle(...args);
+  }
   return live.listDeliveryDailyByRange(...args);
 }
 
-// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
-// repo libsql (re-adapt al switch pendiente). Funciona con el driver
-// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
 export async function updateInitiativeConfig(...args: Parameters<typeof live.updateInitiativeConfig>): ReturnType<typeof live.updateInitiativeConfig> {
+  if (useSupabase()) {
+    const mod = await import("./initiatives-drizzle");
+    const row = await mod.updateInitiativeConfigDrizzle(...args);
+    return row ? fromInitiative(row) : undefined;
+  }
   return live.updateInitiativeConfig(...args);
 }
 

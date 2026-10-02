@@ -113,10 +113,11 @@ export async function getDataVersion(...args: Parameters<typeof live.getDataVers
   return live.getDataVersion(...args);
 }
 
-// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
-// repo libsql (re-adapt al switch pendiente). Funciona con el driver
-// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
 export async function getSyncStatus(...args: Parameters<typeof live.getSyncStatus>): ReturnType<typeof live.getSyncStatus> {
+  if (useSupabase()) {
+    const mod = await import("./tasks-drizzle");
+    return mod.getSyncStatusDrizzle(...args);
+  }
   return live.getSyncStatus(...args);
 }
 

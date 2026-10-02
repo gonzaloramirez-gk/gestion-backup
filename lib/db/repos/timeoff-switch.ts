@@ -49,16 +49,21 @@ export async function deleteTimeOff(...args: Parameters<typeof live.deleteTimeOf
   return live.deleteTimeOff(...args);
 }
 
-// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
-// repo libsql (re-adapt al switch pendiente). Funciona con el driver
-// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
+// AUTHORIZATION INPUT: sanctions gate marking daily tasks and assigning
+// guardias. An unwired branch here would read PRODUCTION sanctions (or none at
+// all) under DB_DRIVER=supabase — failing OPEN, silently.
 export async function listSanctionsCovering(...args: Parameters<typeof live.listSanctionsCovering>): ReturnType<typeof live.listSanctionsCovering> {
+  if (useSupabase()) {
+    const mod = await import("./timeoff-drizzle");
+    return mod.listSanctionsCoveringDrizzle(...args);
+  }
   return live.listSanctionsCovering(...args);
 }
 
-// Merge main→migrations-supabase: sin equivalente Drizzle todavía; cae al
-// repo libsql (re-adapt al switch pendiente). Funciona con el driver
-// default; NO usar con DB_DRIVER=supabase hasta adaptarla.
 export async function listSanctionsUpTo(...args: Parameters<typeof live.listSanctionsUpTo>): ReturnType<typeof live.listSanctionsUpTo> {
+  if (useSupabase()) {
+    const mod = await import("./timeoff-drizzle");
+    return mod.listSanctionsUpToDrizzle(...args);
+  }
   return live.listSanctionsUpTo(...args);
 }

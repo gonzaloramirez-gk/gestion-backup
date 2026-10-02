@@ -7,10 +7,10 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
-import { timeOff } from "../drizzle-schema";
+import { members, timeOff } from "../drizzle-schema";
 import { normalizeRowTimestamps } from "./normalize-row";
 import type { TimeOff, TimeOffStatus, TimeOffType } from "@/lib/domain";
 import type { NewTimeOff } from "./timeoff";
@@ -42,6 +42,12 @@ export async function insertTimeOffDrizzle(userId: string, input: NewTimeOff): P
   const db = getDrizzleDb();
   const id = randomUUID();
   const createdAt = new Date().toISOString();
+  // Sanctions are imposed, not requested — always approved at write. Mirrors
+  // timeoff.ts `insertTimeOff`: without this the Postgres path stored a sanction
+  // as `pending`, and the sanction gates below key on the ROW covering the day,
+  // so a pending sanction and an approved one authorize identically but render
+  // differently in the calendar (and an approve-only UI would never settle it).
+  const status: TimeOffStatus = input.type === "sanction" ? "approved" : (input.status ?? "pending");
   await db.insert(timeOff).values({
     id,
     userId,
@@ -49,7 +55,7 @@ export async function insertTimeOffDrizzle(userId: string, input: NewTimeOff): P
     startDate: input.startDate,
     endDate: input.endDate,
     type: input.type,
-    status: "pending",
+    status,
     note: input.note ?? null,
     createdAt,
   });
@@ -87,4 +93,61 @@ export async function deleteTimeOffDrizzle(userId: string, id: string): Promise<
   if (existing.length === 0) return false;
   await db.delete(timeOff).where(and(eq(timeOff.userId, userId), eq(timeOff.id, id)));
   return true;
+}
+
+/**
+ * AUTHORIZATION INPUT — the highest-risk read in the migration.
+ *
+ * Sanctions covering `date` (inclusive) for the given GLOBAL person ids.
+ * Single batched read joining `members.person_id`: a sanction stored on ANY
+ * member row of the same person blocks that person identity in every celula
+ * (multi-celula fan-out). Overlapping sanction rows union naturally — any
+ * covering row counts. Mirrors timeoff.ts `listSanctionsCovering`.
+ *
+ * GETTING THIS WRONG FAILS OPEN: an empty result means "nobody is sanctioned",
+ * which silently authorizes marking daily tasks and assigning guardias for a
+ * sanctioned person. That is why the JOIN to `members` (not the member id) and
+ * the `start_date <= date AND end_date >= date` inclusive range are reproduced
+ * exactly, rather than a "close enough" equivalent.
+ *
+ * Pure read, no arbitration needed: it authorizes nothing itself, it only
+ * reports what a writer already committed.
+ */
+export async function listSanctionsCoveringDrizzle(
+  personIds: string[],
+  date: string,
+): Promise<TimeOff[]> {
+  if (personIds.length === 0) return [];
+  const db = getDrizzleDb();
+  const rows = await db
+    .select({ sanction: timeOff })
+    .from(timeOff)
+    .innerJoin(members, eq(members.id, timeOff.memberId))
+    .where(
+      and(
+        inArray(members.personId, personIds),
+        eq(timeOff.type, "sanction"),
+        // Inclusive on both ends: a one-day sanction ([d, d]) must cover d.
+        sql`${timeOff.startDate} <= ${date}`,
+        sql`${timeOff.endDate} >= ${date}`,
+      ),
+    )
+    .orderBy(asc(timeOff.startDate));
+  return rows.map((row) => toTimeOff(row.sanction));
+}
+
+/**
+ * AUTHORIZATION INPUT — every sanction starting on or before `date`
+ * (cross-tenant, no user scope). The caller filters the extended guardias
+ * window (`isSanctionedForGuardias`) in JS — one range query per weekend
+ * render. Mirrors timeoff.ts `listSanctionsUpTo`.
+ */
+export async function listSanctionsUpToDrizzle(date: string): Promise<TimeOff[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(timeOff)
+    .where(and(eq(timeOff.type, "sanction"), sql`${timeOff.startDate} <= ${date}`))
+    .orderBy(asc(timeOff.startDate));
+  return rows.map(toTimeOff);
 }

@@ -2,8 +2,8 @@
  * Promedios por iniciativa — WU4 (T8–T9) de `seguimiento-baches-consistency`,
  * 2026-09-24, más decisión de usuario 2026-09 (el encabezado de /seguimiento
  * pasa a promedio DEL DÍA EN VISTA: las páginas de /seguimiento YA NO montan
- * `BachesInitiativeMetrics` — vive SOLO en /members/baches y
- * /pm/seguimiento/baches — y la vista YA NO pinta las KPI cards por célula).
+ * `BachesInitiativeMetrics`) y decisión 2026-10-02 (vive SOLO en
+ * /pm/seguimiento/baches; /members/baches deja de montarlo).
  *
  * Reglas cubiertas:
  * - R5 / C3 / D5: `BachesInitiativeMetrics` con `showEmpty` OPT-IN muestra un
@@ -209,9 +209,8 @@ describe("WU4 — showEmpty opt-in + paridad supervisor↔PM (R5/C3/D5)", () => 
   it("paridad: supervisor y PM montan el MISMO encabezado del día (decisión 2026-09, sin sección histórica)", () => {
     for (const page of ["app/seguimiento/page.tsx", "app/pm/seguimiento/page.tsx"]) {
       const source = readSource(page)
-      // La sección histórica vive SOLO en /members/baches y
-      // /pm/seguimiento/baches — en /seguimiento la reemplaza el encabezado
-      // del día (promedio del día en vista, 0 agregados históricos).
+      // En /seguimiento la sección histórica la reemplaza el encabezado del
+      // día (promedio del día en vista, 0 agregados históricos).
       assert.ok(!source.includes("BachesInitiativeMetrics"), `${page} no debe montar la sección histórica`)
       assert.ok(
         !source.includes("getBachesInitiativeMetrics"),
@@ -220,9 +219,23 @@ describe("WU4 — showEmpty opt-in + paridad supervisor↔PM (R5/C3/D5)", () => 
       assert.match(source, /InitiativeDayHeader/, `${page} debe montar el encabezado compartido`)
       assert.match(source, /headersFromDeliveries\(/, `${page} debe derivar de lo ya cargado (0 queries nuevas)`)
     }
-    for (const page of ["app/members/baches/page.tsx", "app/pm/seguimiento/baches/page.tsx"]) {
-      assert.match(readSource(page), /BachesInitiativeMetrics/, `${page} conserva la sección histórica`)
-    }
+    // Decisión 2026-10-02: /members/baches saca los promedios históricos (el
+    // supervisor solo quiere usuarios + baches); /pm/seguimiento/baches los
+    // conserva.
+    const members = readSource("app/members/baches/page.tsx")
+    assert.ok(
+      !members.includes("BachesInitiativeMetrics"),
+      "app/members/baches/page.tsx ya no monta la sección histórica",
+    )
+    assert.ok(
+      !members.includes("getBachesInitiativeMetrics"),
+      "app/members/baches/page.tsx ya no lee agregados históricos",
+    )
+    assert.match(
+      readSource("app/pm/seguimiento/baches/page.tsx"),
+      /BachesInitiativeMetrics/,
+      "app/pm/seguimiento/baches/page.tsx conserva la sección histórica",
+    )
   })
 })
 

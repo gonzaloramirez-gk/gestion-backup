@@ -187,13 +187,57 @@ function matchesBackfillLikePattern(value: string): boolean {
 }
 
 /**
+ * Slot físico de una fila.
+ *
+ * OJO — la clave real de unicidad NO incluye `result`. Sobreviven DOS
+ * índices UNIQUE en `task_sheet_rows`:
+ *   - `idx_sheet_rows_unique` (041): (task_id, member_id, date, result, sort_order)
+ *   - `idx_sheet_rows_dedup`  (030): (task_id, member_id, date, sort_order)
+ * El 041 dice en su comentario que "el índice de lookup viejo queda cubierto
+ * por el prefijo del UNIQUE" y dropea `idx_sheet_rows_lookup`, pero el
+ * `idx_sheet_rows_dedup` del 030 NUNCA se dropeó (verificado sobre una DB
+ * migrada: sigue ahí). Como es el más estricto, el `INSERT OR IGNORE` iguala
+ * por (member, date, sort_order): dos filas del mismo slot con resultados
+ * distintos también chocan. Por eso la clave va sin `result`.
+ */
+function slotKey(memberId: string, date: string, sortOrder: number): string {
+  return `${memberId}|${date}|${sortOrder}`
+}
+
+/**
+ * Grupo dentro del cual se busca un slot libre al reasignar: (member, date).
+ * Es el mismo grupo que indexa el UNIQUE efectivo — buscar dentro de
+ * (member, date, result) podría devolver un slot que choca con otra fila de
+ * la misma persona/día con otro resultado.
+ */
+function slotGroupKey(memberId: string, date: string): string {
+  return `${memberId}|${date}`
+}
+
+/** Cuántas filas INSERTÓ (nuevas), ACTUALIZÓ (backfill de timestamps), colisionaron y reasignaron slot. */
+export type InsertSheetRowsResult = {
+  inserted: number
+  updated: number
+  /**
+   * Filas cuya posición física ya estaba ocupada por OTRO contenido. Antes de
+   * la 092 esto terminaba en un `INSERT OR IGNORE` silencioso; ahora se
+   * reasignan y se insertan. Sirve de señal de salud del espejo.
+   */
+  colisiones: number
+  /** Subconjunto de `colisiones` que terminó con un `sort_order` nuevo. */
+  slotsReasignados: number
+}
+
+/**
  * Replaces the sheet rows for a task ONLY on the dates present in the batch.
  * Individual rows of previous days (timestamps) survive the daily sheet reset
  * — the history per day is preserved while the sheet only holds today's rows.
  *
- * Devuelve cuántas filas INSERTÓ (nuevas) y cuántas ACTUALIZÓ (backfill de
- * timestamps). El sync lo usa para decidir si algo cambió: si ambos son 0,
- * la hoja no trajo nada nuevo y el recompute de stats se puede saltar.
+ * Devuelve cuántas filas INSERTÓ (nuevas), cuántas ACTUALIZÓ (backfill de
+ * timestamps) y cuántas colisionaron de posición (con `slotsReasignados` =
+ * cuántas de esas encontraron un slot libre). El sync lo usa para decidir si
+ * algo cambió: si insertadas y actualizadas son 0, la hoja no trajo nada
+ * nuevo y el recompute de stats se puede saltar.
  */
 export async function insertSheetRows(
   taskId: string,
@@ -217,8 +261,8 @@ export async function insertSheetRows(
      */
     productId?: string | null
   }>,
-): Promise<{ inserted: number; updated: number }> {
-  if (rows.length === 0) return { inserted: 0, updated: 0 }
+): Promise<InsertSheetRowsResult> {
+  if (rows.length === 0) return { inserted: 0, updated: 0, colisiones: 0, slotsReasignados: 0 }
 
   // Dedup por CONTENIDO (a nivel de app): la misma fila física de la planilla
   // re-leída en OTRA posición (sort_order distinto — ediciones/reordenes de la
@@ -266,10 +310,94 @@ export async function insertSheetRows(
     return !knownKeys.has(key)
   })
 
+  // -----------------------------------------------------------------------
+  // Colisiones de POSICIÓN resueltas, no descartadas.
+  //
+  // El UNIQUE EFECTIVO es (task, member, date, sort_order) — sin `result`
+  // (ver `slotKey`: sobreviven dos índices UNIQUE y el del 030 es más
+  // estricto) — y el INSERT era `OR IGNORE`: si el slot ya estaba ocupado por
+  // OTRA fila, la nueva se perdía SIN error, `inserted` daba 0 y el push
+  // respondía `{ok:true, insertadas:0}` — el Apps Script marcaba la página
+  // como enviada para siempre. Medido el 2026-10-01: 5 de 10.288 filas de M6
+  // (0,05%) desaparecieron así. El trabajo se hacía y la UI nunca lo vio.
+  //
+  // El dedupe por CONTENIDO de arriba ya garantiza que una fila cuya posición
+  // está ocupada por SU PROPIA copia anterior no llega hasta acá: si el
+  // contenido coincide, la fila no está en `newRows`. Por lo tanto, un slot
+  // ocupado a esta altura SIEMPRE es contenido distinto → es una colisión
+  // real, y la respuesta es reasignar el slot, no tirar la fila.
+  //
+  // EXCEPTOPIA (importante): si el ocupante del slot es una fila LEGACY sin
+  // hora utilizable (está en `backfillKeys`), la fila entrante NO es una
+  // colisión: es la MISMA fila física con la hora recuperada — el fix de
+  // parseo AM/PM. Ahí la fila no se inserta (la actualiza el backfill de más
+  // abajo): reasignarle un slot nuevo dejaría las dos filas y contaría el
+  // mismo trabajo dos veces.
+  //
+  // Dos filas del mismo lote cuentan como ocupadas entre sí (se reservan al
+  // aceptarlas): si no, dos filas nuevas con el mismo `sort_order` caen en
+  // el mismo INSERT y la segunda la descarta `OR IGNORE` igual de silencioso.
+  // -----------------------------------------------------------------------
+  // Slots de filas existentes que esperan backfill de timestamps. Se calculan
+  // acá (antes de resolver colisiones) porque la resolución los necesita para
+  // distinguir "misma fila con la hora recuperada" de "otra fila de verdad".
+  // La clave del backfill SÍ incluye `result`: el UPDATE de más abajo filtra
+  // por result, así que una fila legacy con otro resultado en el mismo slot no
+  // es a la que hay que tocarle la hora.
+  const backfillKeys = new Set<string>()
+  for (const row of existingRows) {
+    if (row.timestamp_start === null || !matchesBackfillLikePattern(row.timestamp_start)) {
+      backfillKeys.add(`${row.member_id}|${row.date}|${row.result}|${row.sort_order}`)
+    }
+  }
+  const occupiedSlots = new Set<string>()
+  const maxSortOrderByGroup = new Map<string, number>()
+  for (const row of existingRows) {
+    occupiedSlots.add(slotKey(row.member_id, row.date, row.sort_order))
+    const group = slotGroupKey(row.member_id, row.date)
+    const current = maxSortOrderByGroup.get(group)
+    if (current === undefined || row.sort_order > current) {
+      maxSortOrderByGroup.set(group, row.sort_order)
+    }
+  }
+  let colisiones = 0
+  let slotsReasignados = 0
+  const prepared = newRows.flatMap((row) => {
+    const group = slotGroupKey(row.memberId, row.date)
+    const slot = slotKey(row.memberId, row.date, row.sortOrder)
+    if (!occupiedSlots.has(slot)) {
+      occupiedSlots.add(slot)
+      const current = maxSortOrderByGroup.get(group)
+      if (current === undefined || row.sortOrder > current) {
+        maxSortOrderByGroup.set(group, row.sortOrder)
+      }
+      return [row]
+    }
+    // Slot ocupado por la misma fila física sin hora utilizable: la entrante
+    // es su versión con la hora recuperada, no una colisión (ver cabecera).
+    if (backfillKeys.has(`${row.memberId}|${row.date}|${row.result}|${row.sortOrder}`)) return []
+    colisiones += 1
+    // Primeiro libre por encima del máximo del grupo: los `sort_order` del
+    // espejo son números de fila dispersos (el push manda páginas con
+    // `fila` explícita), así que "max + 1" no colide con nada que ya exista
+    // salvo que otra fila del mismo lote lo haya tomado — de ahí el while.
+    let candidate = (maxSortOrderByGroup.get(group) ?? 0) + 1
+    while (occupiedSlots.has(slotKey(row.memberId, row.date, candidate))) {
+      candidate += 1
+    }
+    occupiedSlots.add(slotKey(row.memberId, row.date, candidate))
+    maxSortOrderByGroup.set(group, candidate)
+    slotsReasignados += 1
+    return [{ ...row, sortOrder: candidate }]
+  })
+
   // Modelo inmutable: NUNCA se borran filas. La BD acumula todo lo que la
   // hoja mostró (aunque después el cliente borre filas, nuestro registro
   // y los baches calculados sobreviven). INSERT OR IGNORE queda como red de
-  // seguridad para la misma posición (migración 030).
+  // seguridad para la misma posición (migraciones 030/041) — con la
+  // reasignación de arriba ya no debería disparar nunca; si dispara, es un
+  // conflicto sin
+  // resolver y se loguea en vez de perder la fila en silencio.
   //
   // EXCEPCIÓN: si una fila ya insertada tenía timestamp NULL (el primer
   // sync no los trajo) y la hoja ahora los tiene, se actualiza — el fix de
@@ -277,8 +405,8 @@ export async function insertSheetRows(
   const CHUNK = 500
   let inserted = 0
   let updated = 0
-  for (let i = 0; i < newRows.length; i += CHUNK) {
-    const chunk = newRows.slice(i, i + CHUNK)
+  for (let i = 0; i < prepared.length; i += CHUNK) {
+    const chunk = prepared.slice(i, i + CHUNK)
     const placeholders = chunk.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")
     const params: Array<string | number | null> = []
     for (const row of chunk) {
@@ -302,6 +430,11 @@ export async function insertSheetRows(
       params,
     )
   }
+  if (inserted !== prepared.length) {
+    console.warn(
+      `[task-sheets] insertSheetRows: ${prepared.length - inserted} filas descartadas por conflicto de slot sin resolver (task ${taskId}). Es un bug: la reasignación de slots debería haberlo evitado.`,
+    )
+  }
   // Backfill de timestamps sobre las filas YA existentes del lote: filas que
   // llegaron SIN hora útil (NULL, o el formato crudo "HH:MM:SS a.m./p.m." de
   // un sync previo) y ahora traen hora normalizada → actualizarlas. El patch
@@ -315,12 +448,10 @@ export async function insertSheetRows(
   // (ver matchesBackfillLikePattern). El WHERE se mantiene en el UPDATE como
   // red de seguridad (carreras/duplicados del mismo batch). Mismo resultado,
   // 1 roundtrip por chunk en vez de 1 por fila.
-  const backfillKeys = new Set<string>()
-  for (const row of existingRows) {
-    if (row.timestamp_start === null || !matchesBackfillLikePattern(row.timestamp_start)) {
-      backfillKeys.add(`${row.member_id}|${row.date}|${row.result}|${row.sort_order}`)
-    }
-  }
+  //
+  // `backfillKeys` se calculo ARRIBA, antes de resolver las colisiones de
+  // slot: hace falta ahí para no reasignarle un slot a una fila que en
+  // realidad es la misma fila física con la hora recuperada.
   const backfillRows = rows.filter(
     (row) =>
       !!row.timestampStart &&
@@ -354,7 +485,7 @@ export async function insertSheetRows(
   if (inserted > 0 || updated > 0) {
     await mutate("UPDATE tasks SET sheet_content_version = sheet_content_version + 1 WHERE id = ?", [taskId])
   }
-  return { inserted, updated }
+  return { inserted, updated, colisiones, slotsReasignados }
 }
 
 /**
@@ -428,6 +559,31 @@ export async function listSheetRowsFromDate(taskId: string, fromDate: string): P
     [taskId, fromDate],
   )
   return rows.map(toSheetRow)
+}
+
+/**
+ * Último `timestamp_end` registrado por tarea en UNA fecha — la foto de "hasta
+ * dónde llegó el espejo hoy". La usa el /health del intake para exponer el
+ * `lagSeconds` por planilla: durante el incidente del 2026-10-01 nadie pudo ver
+ * que M6 llevaba horas sin recibir filas, porque `pending` solo contaba jobs y
+ * todos estaban encolados (no colgados).
+ *
+ * Devuelve `null` para las tareas sin filas con hora en esa fecha: todavía no
+ * llegó nada (o las filas son legacy sin hora), que no es lo mismo que "atrás".
+ * Trae el valor crudo de la BD (texto `YYYY-MM-DD HH:MM:SS`, hora ART); la
+ * conversión a latencia la hace el caller.
+ */
+export async function listSheetLastEndByTask(
+  date: string,
+): Promise<Array<{ taskId: string; lastEnd: string | null }>> {
+  const rows = await query<{ task_id: string; last_end: string | null }>(
+    `SELECT task_id, MAX(timestamp_end) AS last_end
+       FROM task_sheet_rows
+      WHERE date = ? AND timestamp_end IS NOT NULL
+      GROUP BY task_id`,
+    [date],
+  ).catch(() => [] as Array<{ task_id: string; last_end: string | null }>)
+  return rows.map((row) => ({ taskId: row.task_id, lastEnd: row.last_end }))
 }
 
 /**

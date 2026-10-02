@@ -31,8 +31,18 @@ export type IngestJob = {
 /** Retry budget for transient failures (terminal errors skip it, see intake). */
 export const INGEST_JOB_MAX_ATTEMPTS = 5
 
-/** A running job older than this is presumed orphaned (worker crash) and reclaimed. */
-export const INGEST_JOB_STALE_RUNNING_MS = 10 * 60 * 1000
+/**
+ * A running job older than this is presumed orphaned (worker crash) and reclaimed.
+ *
+ * Bajado de 10 min a 3 min el 2026-10-01: desde que el push sólo inserta y
+ * encola (092), el trabajo dentro del lock por planilla es de milisegundos —
+ * 3 min es holgado para cualquier insert sano y, sobre todo, acota a 3 min el
+ * congelamiento de una planilla entera cuando un job se cuelga de verdad (el
+ * incidente: 27 min de espera + job `6ff797f7` colgado, 80 jobs encolados y 0
+ * procesados). Antes, un cuelgue de 10 min bloqueaba la flota por el doble de
+ * tiempo del necesario.
+ */
+export const INGEST_JOB_STALE_RUNNING_MS = 3 * 60 * 1000
 
 function toJob(row: IngestJobRow): IngestJob {
   return {
@@ -85,16 +95,66 @@ export async function countPendingIngestJobs(): Promise<number> {
 }
 
 /**
+ * Edad en segundos del job pendiente MÁS VIEJO (los `running` cuentan como
+ * pendientes: también están esperando salir del lock). Es la latencia real de
+ * la ingesta — durante el incidente del 2026-10-01 `pending` valía 80 y no
+ * decía nada, porque no distingue "encolado" de "colgado". `null` = vacío.
+ */
+export async function oldestPendingIngestAgeSeconds(): Promise<number | null> {
+  const row = await queryOne<{ oldest: string | null }>(
+    "SELECT MIN(created_at) AS oldest FROM ingest_jobs WHERE status IN ('pending','running')",
+  ).catch(() => undefined)
+  if (!row?.oldest) return null
+  const ageMs = Date.now() - new Date(row.oldest).getTime()
+  return Number.isFinite(ageMs) && ageMs >= 0 ? Math.round(ageMs / 1000) : 0
+}
+
+/**
+ * Jobs `running` que superan la ventana stale: NO son trabajo en curso, son
+ * cuelgues (o un worker muerto a mitad de un claim). El claim no avanza la
+ * planilla mientras exista uno, así que cada segundo acá es un segundo de
+ * cola parada para toda esa planilla. Se lee antes de reclaimer para poder
+ * loguear QUÉ se liberó.
+ */
+export async function listStaleRunningIngestJobs(
+  nowMs: number = Date.now(),
+): Promise<Array<{ id: string; planilla: string; startedAt: string }>> {
+  const cutoff = new Date(nowMs - INGEST_JOB_STALE_RUNNING_MS).toISOString()
+  return query<{ id: string; planilla: string; started_at: string }>(
+    "SELECT id, planilla, started_at FROM ingest_jobs WHERE status = 'running' AND started_at IS NOT NULL AND started_at < ? ORDER BY started_at ASC",
+    [cutoff],
+  )
+    .catch(() => [])
+    .then((rows) =>
+      rows.map((row) => ({ id: row.id, planilla: row.planilla, startedAt: row.started_at })),
+    )
+}
+
+/**
  * Reclaims orphaned running jobs (worker died mid-claim) back to pending so
  * the next claim picks them up. Attempts already count the stale run against
  * the retry budget — a job that keeps crashing still ends in error.
+ *
+ * Devuelve cuántos liberó y loguea QUÉ liberó (id corto + planilla): es la
+ * única traza en el log del worker de cuándo se desbloqueó una planilla.
  */
 export async function reclaimStaleIngestJobs(nowMs: number = Date.now()): Promise<number> {
+  const stale = await listStaleRunningIngestJobs(nowMs)
   const cutoff = new Date(nowMs - INGEST_JOB_STALE_RUNNING_MS).toISOString()
-  return mutate(
+  const reclaimed = await mutate(
     "UPDATE ingest_jobs SET status = 'pending', started_at = NULL WHERE status = 'running' AND started_at IS NOT NULL AND started_at < ?",
     [cutoff],
   ).catch(() => 0)
+  if (reclaimed > 0) {
+    const freed = stale
+      .slice(0, reclaimed)
+      .map((job) => `${job.id.slice(0, 8)}(${job.planilla})@${job.startedAt.slice(11, 19)}`)
+      .join(", ")
+    console.warn(
+      `[ingest-jobs] reclaim: ${reclaimed} job(s) colgados -> pending: ${freed || "detalle no disponible"}`,
+    )
+  }
+  return reclaimed
 }
 
 /**

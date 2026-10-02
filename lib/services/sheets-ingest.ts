@@ -2,10 +2,20 @@
  * Ingesta push de planillas (POST /api/ingest/sheets) — la usa el proyecto
  * Apps Script para empujar filas trabajadas sin esperar el pull CSV.
  *
- * Pipeline INTENCIONALMENTE igual al del sync CSV (lib/services/task-sheets):
- * - Inserción idempotente vía `insertSheetRows` (dedupe por contenido).
- * - Recálculo SOLO de los miembro-día afectados vía
- *   `recomputeTaskSheetDates` (mismos umbrales/ventanas que el sync).
+ * Pipeline (cambiado el 2026-10-01 tras el incidente de M6):
+ * - Inserción idempotente vía `insertSheetRows` (dedupe por contenido +
+ *   resolución de colisiones de slot, que antes se perdían en silencio).
+ * - El push YA NO recalcula. Sólo ENCOLA las fechas tocadas en
+ *   `task_recompute_queue` (092); un drain del worker corre UN
+ *   `recomputeTaskSheetDates` por tarea con la unión de las fechas
+ *   pendientes (mismos umbrales/ventanas que el sync, sin cambios).
+ *
+ * POR QUÉ se separó: el lock por planilla de `ingest_jobs` (079) deja un solo
+ * job `running` en toda la flota, así que recalcular dentro del push ataba el
+ * throughput de M6 a la duración de UN recompute (~1 cada 16 s medidos: 1.800
+ * jobs en 9 h). Un solo job lento congelaba la planilla entera. Insertar es de
+ * milisegundos; recalcular, no — y ahora corre coalescido por tarea (~10–20
+ * recomputes/día en vez de ~1.800).
  *
  * El mapeo fila push → columnas de `task_sheet_rows` vive en
  * docs/sheets-ingest.md (tabla/columna, sin reinventar columnas).
@@ -16,6 +26,7 @@ import type { Task } from "@/lib/domain"
 import { isISODate } from "@/lib/domain/date"
 import { normalizePersonName } from "@/lib/domain/person"
 import { getMemberByPersonGlobal } from "@/lib/db/repos/members"
+import { enqueueRecomputeDates } from "@/lib/db/repos/task-recompute-queue"
 import { getTaskById, listTasks, setTaskLastSyncedAt } from "@/lib/db/repos/tasks"
 import {
   insertSheetRows,
@@ -30,7 +41,6 @@ import {
   isPerSiteCounting,
   normalizeTimestamp,
   parseElapsed,
-  recomputeTaskSheetDates,
   secondsOfDay,
 } from "@/lib/services/task-sheets"
 
@@ -46,6 +56,18 @@ export type SheetsIngestRow = {
   fin: string
   iniciativa?: string
   intento?: string | number
+  /**
+   * Número de fila REAL en el espejo (1-based, encabezado incluido). Es
+   * ADITIVO: sin él el comportamiento es el de siempre (`desdeFila + index`).
+   *
+   * POR QUÉ existe: `sort_order` es el slot físico de la fila (UNIQUE de
+   * `task_sheet_rows`), y el push derivaba el slot del OFFSET de página. Eso
+   * obligaba al Apps Script a mandar páginas CONTIGUAS del espejo: con las
+   * filas trabajadas dispersas entre 10k, 3.239 filas salían en ~1.098 páginas
+   * (muchas de 1 fila) y cada página era 1 job. Mandando el número de fila
+   * real, el origen puede agrupar filas no contiguas en una sola página.
+   */
+  fila?: number
   extras?: Record<string, string | number | boolean | null>
 }
 
@@ -150,7 +172,15 @@ export function validateIngestBody(json: unknown): SheetsIngestBody {
       `Lote demasiado grande: máximo ${SHEETS_INGEST_MAX_ROWS} filas por request (pagina el envío).`,
     )
   }
+  // Las páginas con `fila` explícita pueden ser NO contiguas a propósito (el
+  // origen agrupa filas dispersas del espejo para colapsar el número de
+  // requests), así que `filas.length` no tiene por qué calzar con el rango
+  // desdeFila–hastaFila. La validación de contigüidad se mantiene íntegra para
+  // el contrato legacy (sin `fila`), que sigue siendo el que deriva el slot
+  // por offset de página.
+  const hasExplicitRowNumbers = filas.some((fila) => isPlainObject(fila) && fila.fila !== undefined)
   if (
+    !hasExplicitRowNumbers &&
     desdeFila !== undefined &&
     hastaFila !== undefined &&
     filas.length !== (hastaFila as number) - (desdeFila as number) + 1
@@ -170,7 +200,8 @@ export function validateIngestBody(json: unknown): SheetsIngestBody {
 function validateIngestRow(fila: unknown, index: number): SheetsIngestRow {
   const where = `fila ${index}`
   if (!isPlainObject(fila)) throw badShape(`Cuerpo inválido: ${where} debe ser un objeto.`)
-  const { mail, inicio, fin, iniciativa, intento, extras } = fila as Record<string, unknown>
+  const { mail, inicio, fin, iniciativa, intento, fila: filaNumero, extras } =
+    fila as Record<string, unknown>
 
   if (typeof mail !== "string" || mail.trim().length === 0 || mail.trim().length > 320) {
     throw badShape(`Cuerpo inválido: ${where}.mail debe ser un string no vacío (máx. 320).`)
@@ -192,6 +223,11 @@ function validateIngestRow(fila: unknown, index: number): SheetsIngestRow {
   }
   if (typeof intento === "string" && intento.length > 100) {
     throw badShape(`Cuerpo inválido: ${where}.intento demasiado largo (máx. 100).`)
+  }
+  if (filaNumero !== undefined && (!Number.isInteger(filaNumero) || (filaNumero as number) < 1)) {
+    throw badShape(
+      `Cuerpo inválido: ${where}.fila debe ser un entero >= 1 (número de fila del espejo).`,
+    )
   }
 
   let cleanExtras: Record<string, string | number | boolean | null> | undefined
@@ -226,6 +262,7 @@ function validateIngestRow(fila: unknown, index: number): SheetsIngestRow {
     fin: (fin as string).trim(),
     ...(typeof iniciativa === "string" ? { iniciativa } : {}),
     ...(typeof intento !== "undefined" ? { intento: intento as string | number } : {}),
+    ...(typeof filaNumero === "number" ? { fila: filaNumero } : {}),
     ...(cleanExtras ? { extras: cleanExtras } : {}),
   }
 }
@@ -371,6 +408,11 @@ export async function mapIngestRows(
   const seenProducts = new Set<string>()
   const perSiteCounting = isPerSiteCounting(task)
   const baseOrder = body.desdeFila ?? 1
+  // `fila` explícita por fila: el slot físico real del espejo. Sin ella se
+  // mantiene el offset de página legacy (`desdeFila + index`), que sólo es
+  // correcto si las filas de la página son contiguas.
+  const sortOrderOf = (row: SheetsIngestRow, index: number): number =>
+    typeof row.fila === "number" ? row.fila : baseOrder + index
 
   const inputs: SheetRowInput[] = []
   const unmatched = new Map<string, number>()
@@ -450,7 +492,7 @@ export async function mapIngestRows(
       timestampStart,
       timestampEnd,
       elapsedSeconds: parseElapsed(fila.inicio, fila.fin),
-      sortOrder: baseOrder + index,
+      sortOrder: sortOrderOf(fila, index),
       detailJson: buildDetailJson(fila),
       offeringAttValorDecision:
         extrasPick(rowExtrasOf(fila), "offering_att_valor_decision", "offering") ?? null,
@@ -472,14 +514,25 @@ function rowExtrasOf(row: SheetsIngestRow): Record<string, string | number | boo
 
 export type SheetsIngestResult = {
   insertadas: number
+  /**
+   * Fechas ENCOLADAS para el drain de recompute (no recalculadas en el push —
+   * ver la cabecera del módulo). Se mantiene el nombre del contrato HTTP
+   * porque el Apps Script lo consume como "hubo trabajo que procesar".
+   */
   fechasRecalculadas: string[]
   omitidas: Array<{ mail: string; filas: number }>
+  /** Filas que llegaron a un slot ya ocupado por otro contenido (ver 092). */
+  colisiones: number
+  /** Subconjunto de `colisiones` que encontró un slot libre. */
+  slotsReasignados: number
 }
 
 /**
  * Pipeline del push: valida → resuelve tarea → mapea al formato interno →
- * inserta idempotente → recalcula SOLO los miembro-día afectados → estampa
- * el sync. Lanza SheetsIngestError con mensajes seguros.
+ * inserta idempotente (resolviendo colisiones de slot) → ENCOLA las fechas
+ * afectadas para el drain → estampa el sync. NO recalcula: ver la cabecera
+ * del módulo y `drainRecomputeQueue`. Lanza SheetsIngestError con mensajes
+ * seguros.
  */
 export async function ingestSheetPush(body: SheetsIngestBody): Promise<SheetsIngestResult> {
   const task = await resolveIngestTask(body.planilla)
@@ -495,16 +548,27 @@ export async function ingestSheetPush(body: SheetsIngestBody): Promise<SheetsIng
     }
     await setTaskLastSyncedAt(task.id, syncStamp)
     if (autoMatchedLinks > 0) invalidateTaskSheetDerivedCache(task.id)
-    return { insertadas: 0, fechasRecalculadas: [], omitidas }
+    return { insertadas: 0, fechasRecalculadas: [], omitidas, colisiones: 0, slotsReasignados: 0 }
   }
 
-  const { inserted, updated } = await insertSheetRows(task.id, inputs)
+  const { inserted, updated, colisiones, slotsReasignados } = await insertSheetRows(task.id, inputs)
   const affectedDates = [...new Set(inputs.map((row) => row.date))].sort()
   const changed = inserted > 0 || updated > 0
-  // Un solo sello para el recompute (payload derivado) y para el sync.
+  // Un solo sello para el enqueue (y para el sync).
   const syncStamp = new Date().toISOString()
   if (changed) {
-    await recomputeTaskSheetDates(task, affectedDates, { syncStamp })
+    // Desacoplar INSERT de RECOMPUTE: el push sólo encola. El drain corre un
+    // `recomputeTaskSheetDates` por tarea con la unión de las fechas
+    // pendientes. El sello `last_synced_at` va igual: es el timestamp
+    // operacional que la UI muestra y ordena, y ya no implica "stats al día"
+    // — esa lectura la da el payload derivado, que el drain refresca.
+    //
+    // NO se toca `task_sheet_derived.computed_at` acá: los stats de esas
+    // fechas todavía no están recalculados, y estampar el payload como
+    // fresco le mentiría al gate de frescura del render (lo serviría rancio
+    // por hasta 60 s). Sin sello, el render cae al recálculo completo y se
+    // auto-cura si el drain no llegara a correr.
+    await enqueueRecomputeDates(task.id, affectedDates)
   } else {
     try {
       if (autoMatchedLinks === 0) {
@@ -516,5 +580,11 @@ export async function ingestSheetPush(body: SheetsIngestBody): Promise<SheetsIng
   }
   await setTaskLastSyncedAt(task.id, syncStamp)
   if (changed || autoMatchedLinks > 0) invalidateTaskSheetDerivedCache(task.id)
-  return { insertadas: inserted, fechasRecalculadas: changed ? affectedDates : [], omitidas }
+  return {
+    insertadas: inserted,
+    fechasRecalculadas: changed ? affectedDates : [],
+    omitidas,
+    colisiones,
+    slotsReasignados,
+  }
 }

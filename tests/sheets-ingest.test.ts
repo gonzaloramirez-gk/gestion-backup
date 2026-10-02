@@ -4,7 +4,8 @@
  * - Auth: secreto válido/inválido/ausente (401/403 sin filtrar el secreto).
  * - Paridad con el pull CSV: el mismo trabajo contado por CSV y por push
  *   deja las mismas filas y los mismos stats (misma clasificación,
- *   mismos umbrales/ventanas de baches).
+ *   mismos umbrales/ventanas de baches). Como el push ya no recalcula
+ *   (092), los stats del push salen del drain coalescido.
  * - Batch vacío, shape inválido, planilla desconocida, cap de lote (413).
  * - Idempotencia: reenviar el mismo lote no duplica ni mueve los stats.
  *
@@ -20,6 +21,7 @@ import { insertTask } from "@/lib/db/repos/tasks"
 import { listAllSheetRows, listStatsAllTime } from "@/lib/db/repos/task-sheets"
 import { syncTaskSheet } from "@/lib/services/task-sheets"
 import { SHEETS_INGEST_MAX_ROWS } from "@/lib/services/sheets-ingest"
+import { drainRecomputeQueue } from "@/lib/services/ingest-intake"
 import { todayISO } from "@/lib/domain/date"
 import { resetDb, testDb } from "./helpers/db"
 
@@ -189,6 +191,12 @@ describe("POST /api/ingest/sheets — paridad con el pull CSV", () => {
     assert.equal(json.ok, true)
     assert.equal(json.insertadas, 2)
     assert.deepEqual(json.fechasRecalculadas, [date])
+    // El push sólo encola (092): los stats los escribe el drain coalescido,
+    // que corre el MISMO writer que el sync CSV. La paridad se prueba sobre
+    // el resultado del push + drain, no sobre el push solo.
+    assert.deepEqual(await listStatsAllTime(taskB.id, [memberB.id]), [])
+    const drained = await drainRecomputeQueue()
+    assert.deepEqual(drained, { tasks: 1, dates: 1, failed: 0 })
     const viaPush = await snapshot(taskB.id, memberB.id)
 
     assert.deepEqual(viaPush.rows, viaCsv.rows)
@@ -325,6 +333,10 @@ describe("POST /api/ingest/sheets — idempotencia", () => {
     assert.deepEqual(second.json.fechasRecalculadas, [])
 
     assert.equal((await listAllSheetRows(task.id)).length, 2)
+    // Los stats no existen hasta que corre el drain (092): el push no escribe
+    // task_daily_stats, sólo encola la fecha.
+    assert.deepEqual(await listStatsAllTime(task.id, [member.id]), [])
+    await drainRecomputeQueue()
     const stats = await listStatsAllTime(task.id, [member.id])
     assert.equal(stats.find((s) => s.result === "done")?.count, 2)
   })

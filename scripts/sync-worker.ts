@@ -42,8 +42,11 @@
  *
  * Además expone un intake lateral node:http (sin deps) para la ingesta async
  * de planillas: POST /ingest/sheets encola (202 rápido) y el drain consume
- * vía ingestSheetPush — saca el pesado de Vercel. Puerto por INGEST_PORT o
- * PORT (default 3001). Ver lib/services/ingest-intake.ts.
+ * vía ingestSheetPush — saca el pesado de Vercel. El push sólo INSERTA y
+ * encola las fechas tocadas (092); el mismo tick corre `drainRecomputeQueue`,
+ * un `recomputeTaskSheetDates` por tarea con la unión de las fechas
+ * pendientes. Puerto por INGEST_PORT o PORT (default 3001).
+ * Ver lib/services/ingest-intake.ts.
  *
  * Env opcionales:
  *   SYNC_INTERVAL_MS      (default 300000)
@@ -80,8 +83,9 @@ import {
   completeWeekendSyncRequest,
 } from "../lib/db/repos/weekend"
 import { isDailyGuardiaDue, runDailyGuardiaForDate } from "../lib/services/daily-guardia"
-import { claimNextIngestJobExcluding, reclaimStaleIngestJobs } from "../lib/db/repos/ingest-jobs"
-import { drainIngestLaneFromJob, resolveIngestPort, startIngestServer } from "../lib/services/ingest-intake"
+import { claimNextIngestJobExcluding, oldestPendingIngestAgeSeconds, reclaimStaleIngestJobs } from "../lib/db/repos/ingest-jobs"
+import { countRecomputeDates } from "../lib/db/repos/task-recompute-queue"
+import { drainIngestLaneFromJob, drainRecomputeQueue, resolveIngestPort, startIngestServer } from "../lib/services/ingest-intake"
 import { isWorkDay, isWorkTime, toArgDate, toArgHour, todayISO } from "../lib/domain/date"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
@@ -477,10 +481,29 @@ async function runIngestDrainIfDue(): Promise<void> {
         }),
     )
   }
-  if (lanes.length === 0) return
-  await Promise.all(lanes)
-  if (processed > 0) {
-    log(`ingest: ${done}/${processed} jobs ok (${lanes.length} carriles)`)
+  if (lanes.length > 0) {
+    await Promise.all(lanes)
+  }
+  // El drain de recompute corre DESPUÉS de los carriles, en el mismo tick: los
+  // pushes de este tick ya encolaron sus fechas, así que agruparlas ahora
+  // coalesce todo lo del tick en un recompute por tarea en vez de uno por job.
+  const recompute = await drainRecomputeQueue().catch((error) => {
+    log("ingest-recompute ERROR:", error instanceof Error ? error.message : error)
+    return { tasks: 0, dates: 0, failed: 0 }
+  })
+  // Resumen por tick con la edad del pending más viejo: la latencia de la
+  // ingesta se ve en el log sin tocar la UI (durante el incidente 2026-10-01
+  // sólo se veía `pending` — un número que no distingue encolado de colgado).
+  const pendingOldest = await oldestPendingIngestAgeSeconds().catch(() => null)
+  const dirtyDates = await countRecomputeDates().catch(() => -1)
+  if (processed > 0 || recompute.tasks > 0 || recompute.failed > 0 || pendingOldest !== null) {
+    log(
+      `ingest: ${done}/${processed} jobs ok (${lanes.length} carriles) | ` +
+        `recompute ${recompute.tasks} tareas / ${recompute.dates} fechas` +
+        (recompute.failed > 0 ? ` / ${recompute.failed} fallidas` : "") +
+        ` | pending más viejo ${pendingOldest === null ? "-" : `${pendingOldest}s`}` +
+        ` | fechas sucias restantes ${dirtyDates}`,
+    )
   }
 }
 

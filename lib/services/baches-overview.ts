@@ -48,11 +48,13 @@ import { artDateMidnightMs, buildNetGaps, isIdleSpan, msToArtDaySeconds, toInter
 import type { TaskGapDetail, TaskSheetRowSpan } from "@/lib/domain";
 import type { InitiativeDeliveryRow } from "@/lib/db/schema";
 import { listDeliveriesByRange } from "@/lib/db/repos/initiatives";
+import { listDeliveriesByRangeForUsernames } from "@/lib/db/repos/initiatives";
 import { listDeliveryActorUsernames } from "@/lib/db/repos/initiatives";
 import { listInitiativeToleranceSeconds } from "@/lib/db/repos/initiatives";
 import { listMembersGlobalWithPerson, type GlobalMember } from "@/lib/db/repos/members";
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings";
 import { listSheetRowSpansByTaskIds } from "@/lib/db/repos/task-sheets";
+import { withReadCache } from "@/lib/db/read-cache";
 import { listTasks } from "@/lib/db/repos/tasks";
 import { getUserById } from "@/lib/db/repos/users";
 import { computeSheetExcessBuckets } from "@/lib/services/gap-excess";
@@ -1287,7 +1289,11 @@ export async function loadBachesOverview(
     preloadedDeliveries?: InitiativeDeliveryRow[]
   },
 ): Promise<BacheCelulaGroup[]> {
-  return loadBachesOverviewUncached(desde, hasta, scopeCelulas, opts?.preloadedDeliveries)
+  // El preload solo cambia CÓMO se leen las entregas (mismo repo/args → mismo
+  // resultado), así que no entra en la clave de la caché.
+  return withReadCache("loadBachesOverview", [desde, hasta, scopeCelulas], () =>
+    loadBachesOverviewUncached(desde, hasta, scopeCelulas, opts?.preloadedDeliveries),
+  )
 }
 
 async function loadBachesOverviewUncached(
@@ -1321,7 +1327,47 @@ async function loadBachesOverviewUncached(
   // fechas, así que se recolecta del rango entero y se pasa resuelto a cada
   // chunk. Las entregas que se materializan en RAM — el costo real — siguen
   // acotadas al chunk.
-  const matches = await resolveRpcMatchesByRange(desde, hasta);
+  const actors = await listDeliveryActorUsernames(desde, hasta)
+  const matches: ReadonlyMap<string, RpcMatch> =
+    actors.length === 0 ? new Map() : await preloadRpcMatches(actors)
+  // Scope pushdown: con scope acotado (supervisor = SU célula) se filtran los
+  // datos PESADOS a esa célula ANTES de los motores. La paridad se mantiene
+  // porque el cómputo de baches es POR PERSONA (la cobertura cross-task y
+  // cross-source nunca cruza personas) y la emisión ya gatea por
+  // `inScope(member.celula)` (`ensurePerson`), así que un member fuera de scope
+  // nunca aportaba una salida propia. Se incluyen los members que COMPARTEN
+  // personId con un member en scope: una persona puede estar en varias células,
+  // y sus filas fuera de scope cubren baches de la MISMA persona dentro de scope
+  // (mismo personKey → la cobertura sí depende de ellas).
+  let scopedMemberIds: Set<string> | null = null
+  let scopedPersonIds: Set<string> | null = null
+  let scopedActorUsernames: string[] | null = null
+  if (scopeCelulas !== null && bachesScopePushdownEnabled()) {
+    scopedPersonIds = new Set<string>()
+    for (const member of members) {
+      if (member.celula !== null && scopeCelulas.includes(member.celula) && member.personId) {
+        scopedPersonIds.add(member.personId)
+      }
+    }
+    scopedMemberIds = new Set<string>()
+    for (const member of members) {
+      const inCelula = member.celula !== null && scopeCelulas.includes(member.celula)
+      const sharesPerson = member.personId !== null && scopedPersonIds.has(member.personId)
+      if (inCelula || sharesPerson) scopedMemberIds.add(member.id)
+    }
+    if (scopedMemberIds.size === 0) return []
+    // Scope pushdown de ENTREGAS: con los usernames en scope, la lectura por
+    // chunk usa `idx_initiative_deliveries_user_date` (solo esas filas) en vez
+    // de materializar la proyección de toda la empresa para después filtrar.
+    scopedActorUsernames = actors
+      .filter((actor) => {
+        const match = matches.get(actor.rpcUsername.trim().toLowerCase())
+        return match?.status === "matched" && scopedPersonIds!.has(match.personId)
+      })
+      .map((actor) => actor.rpcUsername)
+  }
+  const memberFilter = scopedMemberIds ? [...scopedMemberIds] : undefined
+
   const allDates = eachDateInRange(desde, hasta);
   const chunks = chunkDates(allDates, bachesChunkDays());
   // Un solo chunk (lo normal en semana e incluso en un mes de 31 días) NO
@@ -1331,13 +1377,26 @@ async function loadBachesOverviewUncached(
   for (const chunk of chunks) {
     const chunkDesde = chunk[0] ?? desde;
     const chunkHasta = chunk[chunk.length - 1] ?? hasta;
-    // Entregas SOLO de este chunk. Si el caller ya preloadió el rango entero
-    // (dashboard PM), se PARTICIONA en memoria por `art_date` en vez de
-    // re-consultar: el preload ya está pagado por el caller y particionar un
-    // array es barato. Sin preload, una query acotada al chunk.
-    const deliveries = preloadedDeliveries
+    // Entregas SOLO de este chunk. Con pushdown ON la lectura ya viene acotada
+    // por username (`idx_initiative_deliveries_user_date`): solo las entregas de
+    // las personas en scope. Si el caller ya preloadió el rango entero (dashboard
+    // PM), se PARTICIONA en memoria por `art_date` en vez de re-consultar; sin
+    // preload ni pushdown, una query acotada al chunk.
+    const rawDeliveries = preloadedDeliveries
       ? pickDeliveriesInRange(preloadedDeliveries, chunkDesde, chunkHasta)
-      : await listDeliveriesByRange(chunkDesde, chunkHasta);
+      : scopedActorUsernames
+        ? await listDeliveriesByRangeForUsernames(chunkDesde, chunkHasta, scopedActorUsernames)
+        : await listDeliveriesByRange(chunkDesde, chunkHasta);
+    // Cinto y tirantes del scope: con el pushdown por username ya no queda nada
+    // que recortar (no-op); en el path de `preloadedDeliveries` (dashboard PM)
+    // sí descarta las entregas de personas fuera de scope antes de
+    // `buildSupabaseBaches` para no gastar CPU en lo que no se muestra.
+    const deliveries = scopedPersonIds
+      ? rawDeliveries.filter((delivery) => {
+          const match = matches.get(delivery.rpc_username.trim().toLowerCase());
+          return match?.status === "matched" && scopedPersonIds!.has(match.personId);
+        })
+      : rawDeliveries;
     // Baches Supabase del chunk: cada entrada es de UN (persona, día, schema)
     // y `buildSupabaseBaches` emite por `art_date|schema_id`, así que construir
     // con las entregas del chunk es equivalente a construir el rango entero y
@@ -1349,9 +1408,12 @@ async function loadBachesOverviewUncached(
       // UNA query por chunk (`task_id IN (…) AND date IN (…)` acotada a los
       // días del chunk): el array de cada tarea mantiene el orden
       // (task_id, member_id, date, sort_order) que la agregación espera.
+      // `memberFilter` empuja el scope a la base (mismas filas/orden, solo se
+      // excluyen members fuera de scope).
       const spans = await listSheetRowSpansByTaskIds(
         active.map((task) => task.id),
         chunk,
+        memberFilter,
       );
       for (const span of spans) {
         const list = rowsByTask.get(span.taskId);
@@ -1411,6 +1473,16 @@ export function bachesChunkDays(): number {
 /** Default de producción (días por chunk) cuando no hay override. */
 export const BACHES_CHUNK_DAYS = 7;
 
+/**
+ * Scope pushdown on/off. Default ON; `BACHES_SCOPE_PUSHDOWN=0` lo desactiva.
+ * Es SOLO rendimiento: el resultado es idéntico (lo cubre el test de paridad
+ * que compara pushdown ON contra el camino de rango completo con el mismo
+ * scope). Existe para poder probar esa igualdad.
+ */
+export function bachesScopePushdownEnabled(): boolean {
+  return process.env.BACHES_SCOPE_PUSHDOWN !== "0"
+}
+
 /** Parte fechas ya ordenadas en bloques disjuntos de a lo sumo `size`. */
 function chunkDates(dates: string[], size: number): string[][] {
   if (dates.length === 0) return [];
@@ -1447,26 +1519,6 @@ function pickDeliveriesInRange(
     if (delivery.art_date >= desde && delivery.art_date <= hasta) out.push(delivery);
   }
   return out;
-}
-
-/**
- * Resuelve el matcher RPC→persona UNA vez para el rango entero. El resultado
- * depende SOLO del conjunto de usernames con entregas en el rango (no de la
- * ventana de días), así que resolverlo por adelantado permite que
- * `buildSupabaseBaches` corra por chunk sin pagar N+1 de `preloadRpcMatches`
- * (que pega a la BD y no tiene caché a nivel módulo).
- *
- * Se traen los usernames distintos por el camino liviano del agregado
- * (`listDeliveryActorUsernames`), NO las entregas: materializar el rango
- * entero acá reintroduciría el pico de RAM que el chunking busca bajar.
- */
-async function resolveRpcMatchesByRange(
-  desde: string,
-  hasta: string,
-): Promise<ReadonlyMap<string, RpcMatch>> {
-  const actors = await listDeliveryActorUsernames(desde, hasta);
-  if (actors.length === 0) return new Map();
-  return preloadRpcMatches(actors);
 }
 
 /**

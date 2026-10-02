@@ -662,31 +662,54 @@ const MAX_SHEET_SPAN_PARAMS = 900
  *
  * Se parte en chunks por el tope de variables: una tarea cae en UN solo chunk,
  * así el orden intra-tarea nunca se mezcla entre sentencias.
+ *
+ * `memberIds` (opcional) empuja el scope a la base: mismo WHERE + `AND
+ * member_id IN (…)`, MISMO `ORDER BY` y `INDEXED BY`, así el array de cada
+ * tarea sigue siendo el de la consulta sin filtro menos las filas de los
+ * members fuera de scope (scope pushdown: misma fila/orden, solo se excluyen
+ * members fuera de scope). Sin `memberIds` el comportamiento es idéntico al
+ * histórico. `memberIds` vacío → [] (mismo resultado que filtrar un conjunto
+ * vacío, sin query).
  */
 export async function listSheetRowSpansByTaskIds(
   taskIds: string[],
   dates: string[],
+  memberIds?: readonly string[],
 ): Promise<TaskSheetRowSpanWithTask[]> {
   const uniqTaskIds = [...new Set(taskIds)]
   const uniqDates = [...new Set(dates)]
+  const uniqMemberIds = memberIds ? [...new Set(memberIds)] : null
   if (uniqTaskIds.length === 0 || uniqDates.length === 0) return []
-  return withReadCache("listSheetRowSpansByTaskIds", [uniqTaskIds, [...uniqDates].sort()], async () => {
-    const perChunk = Math.max(1, MAX_SHEET_SPAN_PARAMS - uniqDates.length)
-    const datePlaceholders = uniqDates.map(() => "?").join(",")
-    const out: TaskSheetRowSpanWithTask[] = []
-    for (let i = 0; i < uniqTaskIds.length; i += perChunk) {
-      const chunk = uniqTaskIds.slice(i, i + perChunk)
-      const taskPlaceholders = chunk.map(() => "?").join(",")
-      const rows = await query<TaskSheetRowSpanWithTaskRow>(
-        `SELECT task_id, member_id, date, timestamp_start, timestamp_end, product_id FROM task_sheet_rows INDEXED BY idx_sheet_rows_task_date
-         WHERE task_id IN (${taskPlaceholders}) AND date IN (${datePlaceholders})
-         ORDER BY task_id ASC, member_id ASC, date ASC, sort_order ASC`,
-        [...chunk, ...uniqDates],
+  if (uniqMemberIds !== null && uniqMemberIds.length === 0) return []
+  // La clave incluye `uniqMemberIds` para no servir un resultado de OTRO scope
+  // (contaminación cruzada de caché entre supervisor y PM).
+  return withReadCache(
+    "listSheetRowSpansByTaskIds",
+    [uniqTaskIds, [...uniqDates].sort(), uniqMemberIds],
+    async () => {
+      const memberClause =
+        uniqMemberIds === null ? "" : ` AND member_id IN (${uniqMemberIds.map(() => "?").join(",")})`
+      const perChunk = Math.max(
+        1,
+        MAX_SHEET_SPAN_PARAMS - uniqDates.length - (uniqMemberIds?.length ?? 0),
       )
-      for (const row of rows) out.push(toSheetRowSpanWithTask(row))
-    }
-    return out
-  })
+      const datePlaceholders = uniqDates.map(() => "?").join(",")
+      const memberArgs = uniqMemberIds ?? []
+      const out: TaskSheetRowSpanWithTask[] = []
+      for (let i = 0; i < uniqTaskIds.length; i += perChunk) {
+        const chunk = uniqTaskIds.slice(i, i + perChunk)
+        const taskPlaceholders = chunk.map(() => "?").join(",")
+        const rows = await query<TaskSheetRowSpanWithTaskRow>(
+          `SELECT task_id, member_id, date, timestamp_start, timestamp_end, product_id FROM task_sheet_rows INDEXED BY idx_sheet_rows_task_date
+           WHERE task_id IN (${taskPlaceholders}) AND date IN (${datePlaceholders})${memberClause}
+           ORDER BY task_id ASC, member_id ASC, date ASC, sort_order ASC`,
+          [...chunk, ...uniqDates, ...memberArgs],
+        )
+        for (const row of rows) out.push(toSheetRowSpanWithTask(row))
+      }
+      return out
+    },
+  )
 }
 
 /**

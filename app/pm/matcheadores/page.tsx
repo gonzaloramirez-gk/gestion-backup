@@ -16,8 +16,8 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { requirePm } from "@/lib/auth-guard";
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members";
-import { listSanctionsUpTo } from "@/lib/db/repos/timeoff";
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch";
+import { listSanctionsUpTo } from "@/lib/db/repos/timeoff-switch";
 import type { TimeOffStatus } from "@/lib/domain/timeoff";
 import { TIME_OFF_STATUS_LABEL } from "@/lib/domain/timeoff";
 import { eachDateInRange, formatArgShortDay, todayISO } from "@/lib/domain/date";

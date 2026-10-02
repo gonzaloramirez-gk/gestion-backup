@@ -13,12 +13,12 @@
  * branch, i.e. ranges <= 7 days): large ranges stay detail-only.
  */
 
-import { getActiveExcessForRange, getActiveForRange } from "@/lib/db/repos/gap-justifications"
+import { getActiveExcessForRange, getActiveForRange } from "@/lib/db/repos/gap-justifications-switch"
 import { buildJustifiedMinutesMap, type JustifiedGapRef } from "@/lib/domain/gap-justification-keys"
 import { computeSheetInitiativeDayHeader, type InitiativeDayHeader } from "@/lib/domain/initiative-day-header"
 import type { InitiativeHourlyTasks } from "@/lib/domain/initiative-hourly-tasks"
 import { buildSheetRangeReport, type SheetReportSource } from "@/lib/domain/sheet-range-report"
-import { getHolidaysByRange } from "@/lib/db/repos/holidays"
+import { getHolidaysByRange } from "@/lib/db/repos/holidays-switch"
 import type { SupervisorRangeReport } from "@/lib/services/seguimiento"
 import {
   buildTaskWindows,

@@ -39,9 +39,9 @@ import {
   type BusyInterval,
   type CoverageWindowSec,
 } from "@/lib/services/task-sheets"
-import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
-import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives"
-import { preloadRpcMatches } from "@/lib/db/repos/rpc-links"
+import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets-switch"
+import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives-switch"
+import { preloadRpcMatches } from "@/lib/db/repos/rpc-links-switch"
 import type { TaskGapDetail, TaskSheetRow, TaskSheetRowSpan } from "@/lib/domain"
 
 export type SheetExcessInput = {

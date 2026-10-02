@@ -23,12 +23,12 @@ import type { Task } from "@/lib/domain"
 import {
   listDeliveryDailyForSchema,
   listInitiativeDailyGapStats,
-} from "@/lib/db/repos/initiatives"
-import { listDoneStatsByTask, type TaskDoneStatRow } from "@/lib/db/repos/task-sheets"
+} from "@/lib/db/repos/initiatives-switch"
+import { listDoneStatsByTask, type TaskDoneStatRow } from "@/lib/db/repos/task-sheets-switch"
 import {
   replaceInitiativeUserMetrics,
   type UpsertInitiativeUserMetricInput,
-} from "@/lib/db/repos/initiative-metrics"
+} from "@/lib/db/repos/initiative-metrics-switch"
 
 /** Acumulador por usuario (mismo shape para ambas fuentes). */
 type UserAcc = {

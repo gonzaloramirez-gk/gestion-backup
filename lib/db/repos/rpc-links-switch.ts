@@ -13,12 +13,29 @@ function useSupabase(): boolean {
 }
 
 export type {
+  RpcMatch,
   RpcPersonLink,
 } from "./rpc-links";
 
 export {
   normalizeRpcUsername,
+  rpcEmailOf,
+  SEGUIMIENTO_EMAIL_DOMAIN,
 } from "./rpc-links";
+
+/**
+ * Bulk RPC → person matching. The Postgres half lived as a module-private
+ * function inside initiative-delivery-projection-drizzle (it was written for
+ * that maintenance); it is re-exported here so this facade can dispatch on the
+ * driver instead of reading Turso's rpc links under DB_DRIVER=supabase.
+ */
+export async function preloadRpcMatches(...args: Parameters<typeof live.preloadRpcMatches>): ReturnType<typeof live.preloadRpcMatches> {
+  if (useSupabase()) {
+    const mod = await import("./initiative-delivery-projection-drizzle");
+    return mod.preloadRpcMatchesDrizzle(...args);
+  }
+  return live.preloadRpcMatches(...args);
+}
 
 export async function getRpcPersonLink(...args: Parameters<typeof live.getRpcPersonLink>): ReturnType<typeof live.getRpcPersonLink> {
   if (useSupabase()) {

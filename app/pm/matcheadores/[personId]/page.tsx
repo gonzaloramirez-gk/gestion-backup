@@ -19,11 +19,11 @@ import {
   PaginationPrevious,
 } from "@/components/ui/pagination";
 import { requirePm } from "@/lib/auth-guard";
-import { getPersonById } from "@/lib/db/repos/people";
-import { listMembersByPersonIds } from "@/lib/db/repos/members";
-import { getUserById } from "@/lib/db/repos/users";
-import { listLogsByPerson } from "@/lib/db/repos/login-logs";
-import { listSanctionsUpTo } from "@/lib/db/repos/timeoff";
+import { getPersonById } from "@/lib/db/repos/people-switch";
+import { listMembersByPersonIds } from "@/lib/db/repos/members-switch";
+import { getUserById } from "@/lib/db/repos/users-switch";
+import { listLogsByPerson } from "@/lib/db/repos/login-logs-switch";
+import { listSanctionsUpTo } from "@/lib/db/repos/timeoff-switch";
 import { getByMember } from "@/lib/services/tracking";
 import { getTimeOffByMember } from "@/lib/services/timeoff";
 import { listVacationsByMember } from "@/lib/services/vacations";

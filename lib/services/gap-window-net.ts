@@ -41,7 +41,7 @@ import { msToArtDaySeconds } from "@/lib/domain/seguimiento"
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings-switch"
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets-switch"
 import { getTaskById } from "@/lib/db/repos/tasks-switch"
-import { isSupabaseTaskId } from "@/lib/db/repos/gap-justifications"
+import { isSupabaseTaskId } from "@/lib/db/repos/gap-justifications-switch"
 import {
   buildBusyIndex,
   buildGapDetails,

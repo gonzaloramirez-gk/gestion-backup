@@ -17,11 +17,11 @@
  * La auth canónica es getCurrentUserId (lib/auth.ts) — sin segunda fuente.
  */
 import { getCurrentUserId } from "@/lib/auth"
-import { getUserById } from "@/lib/db/repos/users"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import {
   getSeguimientoPrefs,
   setSeguimientoPrefs,
-} from "@/lib/db/repos/seguimiento-prefs"
+} from "@/lib/db/repos/seguimiento-prefs-switch"
 
 async function requireSeguimientoReader(): Promise<string | null> {
   const userId = await getCurrentUserId()

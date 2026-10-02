@@ -97,7 +97,7 @@ import {
   rpcEmailOf,
   SEGUIMIENTO_EMAIL_DOMAIN,
   type RpcMatch,
-} from "@/lib/db/repos/rpc-links"
+} from "@/lib/db/repos/rpc-links-switch"
 
 // El matching bulk RPC → persona vive en el repo (rework-baches F6.5: la
 // mantención del agregado de plataforma lo necesita sin invertir la capa).

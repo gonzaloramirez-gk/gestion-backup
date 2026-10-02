@@ -10,10 +10,10 @@
  * (M3.3): el render degrada a "sin promedios", nunca a error.
  */
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
-import { isSupabaseTaskId } from "@/lib/db/repos/gap-justifications"
-import { listInitiativeUserMetricsByInitiatives } from "@/lib/db/repos/initiative-metrics"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { type RpcMatch } from "@/lib/db/repos/rpc-links"
+import { isSupabaseTaskId } from "@/lib/db/repos/gap-justifications-switch"
+import { listInitiativeUserMetricsByInitiatives } from "@/lib/db/repos/initiative-metrics-switch"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
+import { type RpcMatch } from "@/lib/db/repos/rpc-links-switch"
 import { sheetInitiativeKey } from "@/lib/domain/seguimiento"
 import type { BacheCelulaGroup } from "@/lib/services/baches-overview"
 

@@ -23,7 +23,7 @@ import {
 import { AppleCard } from "@/components/feature/card"
 import { requirePm } from "@/lib/auth-guard"
 import { listUsersByRole } from "@/lib/db/repos/users-switch"
-import { getSeguimientoPrefs } from "@/lib/db/repos/seguimiento-prefs"
+import { getSeguimientoPrefs } from "@/lib/db/repos/seguimiento-prefs-switch"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
 import { getInitiativeToleranceSeconds, listDeliveriesByRange, listDeliveriesByRangeAndSchema, listInitiatives } from "@/lib/db/repos/initiatives-switch"
 import { listCelulas } from "@/lib/db/repos/people-switch"

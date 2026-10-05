@@ -20,7 +20,12 @@
  */
 
 import { summarizeBacheTotals } from "@/lib/domain/bache-summary"
-import { clampedExcessJustificationSeconds, clampedJustificationSeconds, type ExcessBucket } from "@/lib/domain/baches"
+import {
+  clampedExcessJustificationSeconds,
+  clampedJustificationSeconds,
+  type ExcessBucket,
+  type MeetingWindowMs,
+} from "@/lib/domain/baches"
 import { eachDateInRange } from "@/lib/domain/date"
 import { normalizeGapHM, justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import {
@@ -74,6 +79,12 @@ export type SheetReportSource = {
   ultimaByMemberDate: ReadonlyMap<string, ReadonlyMap<string, string>>
   /** Work windows per (member, date) for the unified timelines. */
   windowsByMemberDate: ReadonlyMap<string, ReadonlyMap<string, TaskWindow[]>>
+  /**
+   * Reuniones de Calendar por `memberId|YYYY-MM-DD` (ms UTC): la timeline
+   * unificada las resta (paridad con el modal y las stats de planilla).
+   * Ausente = sin reuniones (comportamiento histórico).
+   */
+  busyByMemberDate?: ReadonlyMap<string, readonly MeetingWindowMs[]>
   /** Uncovered bache windows (>= 10 min, UNCAPPED) per (member, date). */
   bachesByMemberDate: ReadonlyMap<string, ReadonlyMap<string, TaskGapDetail[]>>
   /** Canonical excess buckets (capped) per (member, date). */
@@ -164,6 +175,9 @@ export function buildSheetRangeReport(src: SheetReportSource): SupervisorRangeRe
       // (their tasks count) with a null timeline, same as a platform member
       // without valid intervals.
       const windows = src.windowsByMemberDate.get(member.memberId)?.get(date) ?? []
+      // Reuniones del día (paridad con el modal/stats de planilla): el hueco
+      // cubierto por una reunión de Calendar deja de ser bache también acá.
+      const busy = src.busyByMemberDate?.get(`${member.memberId}|${date}`) ?? []
       const timeline =
         windows.length > 0
           ? buildUnifiedDayTimeline(
@@ -177,6 +191,7 @@ export function buildSheetRangeReport(src: SheetReportSource): SupervisorRangeRe
               {
                 date,
                 justifiedKeys: new Set(src.windowJustified.keys()),
+                ...(busy.length > 0 ? { busy } : null),
               },
             )
           : null

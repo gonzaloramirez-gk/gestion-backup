@@ -310,7 +310,7 @@ type BarSegment = {
   width: number
   center: number
   tooltip: string
-  kind: "work" | "gap" | "lunch" | "break" | "auto"
+  kind: "work" | "gap" | "lunch" | "break" | "meeting" | "auto"
   /** Clave de hover sync barra ↔ cards (gaps). El almuerzo/break no tienen cards. */
   gapKey: string | null
   severity: DayTimelineSeverity | null
@@ -326,6 +326,8 @@ type BarSegment = {
 const LUNCH_BAR = "bg-muted-foreground/25"
 /** Los breaks oficiales usan el MISMO gris que el almuerzo (spec del usuario). */
 const BREAK_BAR = LUNCH_BAR
+/** Las reuniones de Calendar usan el MISMO gris que el break (spec del usuario). */
+const MEETING_BAR = BREAK_BAR
 
 export function MemberTimeline({
   timeline,
@@ -527,6 +529,27 @@ export function MemberTimeline({
         center,
         tooltip: `Break · ${formatDuration(brk.seconds)}`,
         kind: "break",
+        gapKey: null,
+        severity: null,
+        seconds: null,
+        covered: false,
+        justified: false,
+      })
+    }
+    // Reuniones de Calendar (paridad planilla/plataforma): mismo gris que el
+    // break; el tooltip aclara que fue una reunión agendada (excluida del bache).
+    for (const meet of timeline.meetingWindows ?? []) {
+      const fromMs = new Date(meet.fromIso).getTime()
+      const toMs = new Date(meet.toIso).getTime()
+      if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) continue
+      const { left, width, center } = place(fromMs, toMs)
+      if (width <= 0.5) continue
+      result.push({
+        left,
+        width,
+        center,
+        tooltip: `En reunión (Calendar) · ${formatDuration(meet.seconds)}`,
+        kind: "meeting",
         gapKey: null,
         severity: null,
         seconds: null,
@@ -736,6 +759,27 @@ export function MemberTimeline({
                   />
                 </span>
               ))}
+            {segments
+              .filter((s) => s.kind === "meeting")
+              .map((s, i) => (
+                <span
+                  key={`meeting-${i}`}
+                  className="absolute inset-y-0"
+                  style={{ left: `${s.left}%`, width: `${s.width}%` }}
+                  title={s.tooltip}
+                  aria-label={s.tooltip}
+                  role="img"
+                  onMouseEnter={() => setTip({ text: s.tooltip, leftPct: s.center })}
+                  onMouseLeave={() => setTip(null)}
+                >
+                  <span
+                    className={cn(
+                      "absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full",
+                      MEETING_BAR,
+                    )}
+                  />
+                </span>
+              ))}
             {switchMarks.map((mark) => (
               <span
                 key={mark.key}
@@ -766,6 +810,14 @@ export function MemberTimeline({
             <span className="inline-flex items-center gap-1">
               <span className="size-2 rounded-full bg-gray-500/70 dark:bg-gray-400/70" /> Cambio de iniciativa
             </span>
+            {timeline.meetingWindows && timeline.meetingWindows.length > 0 ? (
+              <span
+                className="inline-flex items-center gap-1"
+                title="Reunión agendada en Google Calendar (no cuenta como bache)"
+              >
+                <span className="size-2 rounded-full bg-muted-foreground/25" /> Reunión (Calendar)
+              </span>
+            ) : null}
           </div>
         </>
       ) : (

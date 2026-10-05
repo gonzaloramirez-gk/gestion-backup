@@ -17,10 +17,13 @@ import { getActiveExcessForRange, getActiveForRange } from "@/lib/db/repos/gap-j
 import { buildJustifiedMinutesMap, type JustifiedGapRef } from "@/lib/domain/gap-justification-keys"
 import { computeSheetInitiativeDayHeader, type InitiativeDayHeader } from "@/lib/domain/initiative-day-header"
 import type { InitiativeHourlyTasks } from "@/lib/domain/initiative-hourly-tasks"
+import type { MeetingWindowMs } from "@/lib/domain/baches"
+import { artDateMidnightMs } from "@/lib/domain/seguimiento"
 import { buildSheetRangeReport, type SheetReportSource } from "@/lib/domain/sheet-range-report"
 import { getHolidaysByRange } from "@/lib/db/repos/holidays"
 import type { SupervisorRangeReport } from "@/lib/services/seguimiento"
 import {
+  buildBusyIndex,
   buildTaskWindows,
   getTaskSheetView,
   scopedSheetRangeDates,
@@ -37,6 +40,22 @@ export async function getSheetRangeReport(args: {
   const rows = detail.reportRows
   if (!rows || !detail.task.sheetUrl) return null
   const visibleIds = new Set(detail.members.map((member) => member.memberId))
+
+  // Reuniones de Calendar del rango (paridad con el modal/stats de planilla):
+  // `buildBusyIndex` resuelve member→person y trae las reuniones en UNA query
+  // (mismo helper que la plataforma y el detalle de planilla). Se convierten a
+  // ms UTC por día para la timeline unificada.
+  const rawBusy = await buildBusyIndex(rows)
+  const busyByMemberDate = new Map<string, MeetingWindowMs[]>()
+  for (const [key, list] of rawBusy) {
+    const date = key.slice(key.indexOf("|") + 1)
+    const midnight = artDateMidnightMs(date)
+    if (midnight === null) continue
+    busyByMemberDate.set(
+      key,
+      list.map((b) => ({ fromMs: midnight + b.startSec * 1000, toMs: midnight + b.endSec * 1000 })),
+    )
+  }
 
   const [windowRows, excessRows, holidays] = await Promise.all([
     getActiveForRange(desde, hasta),
@@ -129,6 +148,7 @@ export async function getSheetRangeReport(args: {
     elapsedByMemberDate,
     ultimaByMemberDate,
     windowsByMemberDate: buildTaskWindows(rows),
+    ...(busyByMemberDate.size > 0 ? { busyByMemberDate } : null),
     bachesByMemberDate: detail.bacheWindows ?? new Map(),
     excessByMemberDate: detail.excessBuckets ?? new Map(),
     windowJustified,

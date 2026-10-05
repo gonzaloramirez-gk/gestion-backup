@@ -1,0 +1,81 @@
+/**
+ * Ventana de guardias por feriado (T2) — función pura `resolveGuardiasWindow`.
+ *
+ * Cubre: finde normal (Sáb/Dom), lunes feriado (Sáb/Dom/Lun), viernes feriado
+ * (Vie/Sáb/Dom), ambos pegados (Vie..Lun) y entradas inválidas (fallback al
+ * finde normal). El `weekendKey` pasa a 3 (o 4) partes; `isValidWeekendKey`
+ * sigue aceptando el formato legacy de 2.
+ */
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+
+import {
+  isValidWeekendKey,
+  resolveGuardiasWindow,
+} from "@/lib/actions/guardias-board-core"
+
+const SAT = "2026-09-12"
+const SUN = "2026-09-13"
+const FRI = "2026-09-11"
+const MON = "2026-09-14"
+
+describe("resolveGuardiasWindow", () => {
+  it("sin feriado: ventana Sáb..Dom sin día extra (igual que hoy)", () => {
+    const window = resolveGuardiasWindow(SAT, SUN, new Set())
+    assert.deepEqual(window, {
+      extraDay: null,
+      startDate: SAT,
+      endDate: SUN,
+      days: ["saturday", "sunday"],
+      weekendKey: "2026-09-12|2026-09-13",
+    })
+    assert.equal(isValidWeekendKey(window.weekendKey), true)
+  })
+
+  it("lunes feriado: ventana Sáb..Lun con día extra monday", () => {
+    const window = resolveGuardiasWindow(SAT, SUN, new Set([MON]))
+    assert.deepEqual(window, {
+      extraDay: "monday",
+      startDate: SAT,
+      endDate: MON,
+      days: ["saturday", "sunday", "monday"],
+      weekendKey: "2026-09-12|2026-09-13|2026-09-14",
+    })
+    assert.equal(isValidWeekendKey(window.weekendKey), true)
+  })
+
+  it("viernes feriado: ventana Vie..Dom con día extra friday", () => {
+    const window = resolveGuardiasWindow(SAT, SUN, new Set([FRI]))
+    assert.deepEqual(window, {
+      extraDay: "friday",
+      startDate: FRI,
+      endDate: SUN,
+      days: ["friday", "saturday", "sunday"],
+      weekendKey: "2026-09-11|2026-09-12|2026-09-13",
+    })
+    assert.equal(isValidWeekendKey(window.weekendKey), true)
+  })
+
+  it("ambos pegados: ventana Vie..Lun con los 4 días (extraDay = friday)", () => {
+    const window = resolveGuardiasWindow(SAT, SUN, new Set([FRI, MON]))
+    assert.deepEqual(window.days, ["friday", "saturday", "sunday", "monday"])
+    assert.equal(window.extraDay, "friday")
+    assert.equal(window.startDate, FRI)
+    assert.equal(window.endDate, MON)
+    assert.equal(window.weekendKey, "2026-09-11|2026-09-12|2026-09-13|2026-09-14")
+    assert.equal(isValidWeekendKey(window.weekendKey), false) // 4 partes no es key válida
+  })
+
+  it("un feriado que no toca el finde no estira la ventana", () => {
+    const window = resolveGuardiasWindow(SAT, SUN, new Set(["2026-09-08"]))
+    assert.equal(window.extraDay, null)
+    assert.equal(window.startDate, SAT)
+    assert.equal(window.endDate, SUN)
+  })
+
+  it("fechas inválidas → finde normal defensivo (nunca lanza)", () => {
+    const window = resolveGuardiasWindow("nope", SUN, new Set([MON]))
+    assert.equal(window.extraDay, null)
+    assert.deepEqual(window.days, ["saturday", "sunday"])
+  })
+})

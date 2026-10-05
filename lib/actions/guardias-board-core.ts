@@ -21,7 +21,7 @@
  *   por parámetro (`isSupervisor`) para que el core sea puro.
  */
 import { LINEUP_SLOTS, type LineupRow } from "@/components/feature/guardias/guardias-shared"
-import { isISODate } from "@/lib/domain/date"
+import { addDays, isISODate } from "@/lib/domain/date"
 
 export type BoardPayload = {
   rows: LineupRow[]
@@ -308,16 +308,93 @@ export function weekendKeyOf(saturdayISO: string, sundayISO: string): string {
 }
 
 /**
- * `YYYY-MM-DD|YYYY-MM-DD` con dos fechas de calendario reales. El parser es
+ * `YYYY-MM-DD|YYYY-MM-DD` (finde normal) o `YYYY-MM-DD|YYYY-MM-DD|YYYY-MM-DD`
+ * (ventana estirada por un feriado pegado: viernes o lunes). El parser es
  * tolerante: cualquier entrada que no cumpla devuelve false (nunca lanza).
+ * El formato legacy de 2 partes sigue siendo válido.
  */
 export function isValidWeekendKey(key: unknown): key is string {
   if (typeof key !== "string") return false
-  const separator = key.indexOf("|")
-  if (separator === -1) return false
-  const saturday = key.slice(0, separator)
-  const sunday = key.slice(separator + 1)
-  return isISODate(saturday) && isISODate(sunday)
+  const parts = key.split("|")
+  if (parts.length !== 2 && parts.length !== 3) return false
+  return parts.every((part) => isISODate(part))
+}
+
+/** Día real de la ventana de guardias. */
+export type GuardiasDayKey = "friday" | "saturday" | "sunday" | "monday"
+
+/** Feriado pegado al finde que estira el armado. */
+export type GuardiasExtraDay = "friday" | "monday"
+
+export type GuardiasWindow = {
+  /** Feriado pegado que estira la ventana; null = finde normal. */
+  extraDay: GuardiasExtraDay | null
+  /** Primera fecha de la ventana (ISO). */
+  startDate: string
+  /** Última fecha de la ventana (ISO); es la que decide si el finde terminó. */
+  endDate: string
+  /** Días reales de la ventana, en orden cronológico. */
+  days: GuardiasDayKey[]
+  /** Clave del finde: 2 partes (normal) o 3 partes (feriado pegado). */
+  weekendKey: string
+}
+
+/**
+ * Ventana de guardias automática: si el viernes o el lunes pegado al finde es
+ * feriado, el armado se estira a 3 días (Vie..Dom o Sáb..Lun). PURO: el set de
+ * feriados entra por parámetro (`getHolidaysSet` lo resuelve en el caller).
+ *
+ * Cuando ambos lados son feriado la ventana cubre Vie..Lun (4 días) y
+ * `extraDay` reporta la extensión inicial (`friday`); `days` es la fuente
+ * autoritativa de los días reales. Fechas inválidas → finde normal defensivo.
+ */
+export function resolveGuardiasWindow(
+  saturdayISO: string,
+  sundayISO: string,
+  holidayDates: Set<string> = new Set(),
+): GuardiasWindow {
+  const normal: GuardiasWindow = {
+    extraDay: null,
+    startDate: saturdayISO,
+    endDate: sundayISO,
+    days: ["saturday", "sunday"],
+    weekendKey: weekendKeyOf(saturdayISO, sundayISO),
+  }
+  if (!isISODate(saturdayISO) || !isISODate(sundayISO)) return normal
+
+  const friday = addDays(saturdayISO, -1)
+  const monday = addDays(sundayISO, 1)
+  const hasFriday = holidayDates.has(friday)
+  const hasMonday = holidayDates.has(monday)
+
+  if (hasFriday && hasMonday) {
+    return {
+      extraDay: "friday",
+      startDate: friday,
+      endDate: monday,
+      days: ["friday", "saturday", "sunday", "monday"],
+      weekendKey: `${friday}|${saturdayISO}|${sundayISO}|${monday}`,
+    }
+  }
+  if (hasFriday) {
+    return {
+      extraDay: "friday",
+      startDate: friday,
+      endDate: sundayISO,
+      days: ["friday", "saturday", "sunday"],
+      weekendKey: `${friday}|${saturdayISO}|${sundayISO}`,
+    }
+  }
+  if (hasMonday) {
+    return {
+      extraDay: "monday",
+      startDate: saturdayISO,
+      endDate: monday,
+      days: ["saturday", "sunday", "monday"],
+      weekendKey: `${saturdayISO}|${sundayISO}|${monday}`,
+    }
+  }
+  return normal
 }
 
 /**

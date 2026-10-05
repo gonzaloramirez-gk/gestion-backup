@@ -202,6 +202,14 @@ describe("guardias-board-core ciclo de vida semanal", () => {
     assert.equal(isValidWeekendKey("2026-13-40|2026-09-13"), false)
     assert.equal(isValidWeekendKey(null), false)
   })
+
+  it("isValidWeekendKey acepta 3 partes (feriado) y sigue aceptando el legacy de 2", () => {
+    assert.equal(isValidWeekendKey("2026-09-12|2026-09-13"), true) // legacy 2 partes
+    assert.equal(isValidWeekendKey("2026-09-12|2026-09-13|2026-09-14"), true) // lunes feriado
+    assert.equal(isValidWeekendKey("2026-09-11|2026-09-12|2026-09-13"), true) // viernes feriado
+    assert.equal(isValidWeekendKey("2026-09-11|2026-09-12|2026-09-13|2026-09-14"), false)
+    assert.equal(isValidWeekendKey("2026-09-12|nope|2026-09-14"), false)
+  })
 })
 
 describe("guardias-board-core isPlaceOccupied", () => {

@@ -558,6 +558,8 @@ describe("date parsing (ES, best-effort)", () => {
     assert.deepEqual(parseWeekendDates("¿Quién puede? Sábado 12 y Domingo 13", REF), {
       saturdayDate: "2026-09-12",
       sundayDate: "2026-09-13",
+      extraDate: null,
+      extraDay: null,
     })
   })
 
@@ -565,6 +567,8 @@ describe("date parsing (ES, best-effort)", () => {
     assert.deepEqual(parseWeekendDates("SÁBADO 12 DE SEPTIEMBRE, domingo 13 de septiembre", REF), {
       saturdayDate: "2026-09-12",
       sundayDate: "2026-09-13",
+      extraDate: null,
+      extraDay: null,
     })
   })
 
@@ -572,6 +576,8 @@ describe("date parsing (ES, best-effort)", () => {
     assert.deepEqual(parseWeekendDates("sabado 12/09 y domingo 13/09", REF), {
       saturdayDate: "2026-09-12",
       sundayDate: "2026-09-13",
+      extraDate: null,
+      extraDay: null,
     })
   })
 
@@ -579,6 +585,8 @@ describe("date parsing (ES, best-effort)", () => {
     assert.deepEqual(parseWeekendDates("el finde que viene: sábado 3 de octubre", REF), {
       saturdayDate: "2026-10-03",
       sundayDate: null,
+      extraDate: null,
+      extraDay: null,
     })
   })
 
@@ -586,11 +594,41 @@ describe("date parsing (ES, best-effort)", () => {
     assert.deepEqual(parseWeekendDates(`Reaccionen según el legend: ${LEGEND}`, REF), {
       saturdayDate: null,
       sundayDate: null,
+      extraDate: null,
+      extraDay: null,
     })
   })
 
   it("weekday sanity: 'sábado 30' (miércoles real) → null", () => {
-    assert.deepEqual(parseWeekendDates("sábado 30", REF), { saturdayDate: null, sundayDate: null })
+    assert.deepEqual(parseWeekendDates("sábado 30", REF), {
+      saturdayDate: null,
+      sundayDate: null,
+      extraDate: null,
+      extraDay: null,
+    })
+  })
+
+  it("reconoce viernes y lunes (día extra por feriado)", () => {
+    assert.deepEqual(parseWeekendDates("Viernes 11, Sábado 12 y Domingo 13", REF), {
+      saturdayDate: "2026-09-12",
+      sundayDate: "2026-09-13",
+      extraDate: "2026-09-11",
+      extraDay: "friday",
+    })
+    assert.deepEqual(parseWeekendDates("Sábado 12, Domingo 13 y Lunes 14", REF), {
+      saturdayDate: "2026-09-12",
+      sundayDate: "2026-09-13",
+      extraDate: "2026-09-14",
+      extraDay: "monday",
+    })
+  })
+
+  it("weekday sanity del día extra: 'lunes 15' (martes real) no parsea", () => {
+    const parsed = parseWeekendDates("Sábado 12, Domingo 13 y Lunes 15", REF)
+    assert.equal(parsed.saturdayDate, "2026-09-12")
+    assert.equal(parsed.sundayDate, "2026-09-13")
+    assert.equal(parsed.extraDay, null)
+    assert.equal(parsed.extraDate, null)
   })
 })
 
@@ -979,6 +1017,8 @@ describe("weekend poll template (Guardias fin de semana)", () => {
     assert.deepEqual(parseWeekendDates(text, "2026-09-11"), {
       saturdayDate: "2026-09-12",
       sundayDate: "2026-09-13",
+      extraDate: null,
+      extraDay: null,
     })
   })
 
@@ -990,10 +1030,50 @@ describe("weekend poll template (Guardias fin de semana)", () => {
     assert.equal(isWeekendPollMessage(text), true)
   })
 
+  it("viernes feriado: dateLine y leyenda Viernes/Sábado/Domingo (≥3 emojis)", () => {
+    const text = buildWeekendPollText("2026-09-12", "2026-09-13", { extraDay: "friday" })
+
+    assert.ok(text.includes("viernes 11"))
+    assert.ok(text.includes("sábado 12"))
+    assert.ok(text.includes("domingo 13"))
+    assert.ok(text.includes(":large_green_circle: Viernes, Sábado y Domingo"))
+    assert.ok(text.includes(":large_yellow_circle: Viernes y Sábado"))
+    assert.ok(text.includes("los tres días"))
+    assert.equal(isWeekendPollMessage(text), true)
+    assert.deepEqual(parseWeekendDates(text, "2026-09-11"), {
+      saturdayDate: "2026-09-12",
+      sundayDate: "2026-09-13",
+      extraDate: "2026-09-11",
+      extraDay: "friday",
+    })
+  })
+
+  it("lunes feriado: dateLine y leyenda Sábado/Domingo/Lunes (≥3 emojis)", () => {
+    const text = buildWeekendPollText("2026-09-12", "2026-09-13", { extraDay: "monday" })
+
+    assert.ok(text.includes("domingo 13"))
+    assert.ok(text.includes("lunes 14"))
+    assert.ok(text.includes(":large_green_circle: Sábado, Domingo y Lunes"))
+    assert.ok(text.includes(":large_orange_circle: Domingo y Lunes"))
+    assert.ok(text.includes("los tres días"))
+    assert.equal(isWeekendPollMessage(text), true)
+    assert.deepEqual(parseWeekendDates(text, "2026-09-11"), {
+      saturdayDate: "2026-09-12",
+      sundayDate: "2026-09-13",
+      extraDate: "2026-09-14",
+      extraDay: "monday",
+    })
+  })
+
   it("parses 'sábado 12 y domingo 13 de Septiembre'", () => {
     assert.deepEqual(
       parseWeekendDates("Este sábado 12 y domingo 13 de Septiembre necesitamos cubrir", "2026-09-11"),
-      { saturdayDate: "2026-09-12", sundayDate: "2026-09-13" },
+      {
+        saturdayDate: "2026-09-12",
+        sundayDate: "2026-09-13",
+        extraDate: null,
+        extraDay: null,
+      },
     )
   })
 

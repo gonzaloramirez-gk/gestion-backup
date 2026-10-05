@@ -35,6 +35,9 @@ import {
   clearWeekendReactionPerson,
 } from "@/lib/db/repos/weekend"
 import { buildWeekendPollText } from "@/lib/services/slack-weekend-poll"
+import { getHolidaysSet } from "@/lib/services/holidays"
+import { addDays, isISODate } from "@/lib/domain/date"
+import { resolveGuardiasWindow } from "./guardias-board-core"
 import type { WeekendDayChoice } from "@/lib/db/schema"
 import { requireGuardiasUser } from "./guardias-auth"
 
@@ -84,8 +87,24 @@ export async function postWeekendPollAction(
     }
     const trimmedHours = hours?.trim() ?? ""
     if (trimmedHours.length > 40) return { ok: false, error: "Horario inválido" }
+    // Ventana por feriado (T2/T3): si el viernes o el lunes pegado al finde es
+    // feriado, la encuesta publicada refleja los días reales. Best-effort: sin
+    // cache de feriados se publica la leyenda normal.
+    let extraDay: "friday" | "monday" | null = null
+    if (isISODate(saturdayDate) && isISODate(sundayDate)) {
+      try {
+        const holidayDates = await getHolidaysSet(
+          addDays(saturdayDate, -1),
+          addDays(sundayDate, 1),
+        )
+        extraDay = resolveGuardiasWindow(saturdayDate, sundayDate, holidayDates).extraDay
+      } catch {
+        extraDay = null
+      }
+    }
     const text = buildWeekendPollText(saturdayDate, sundayDate, {
       hours: trimmedHours || undefined,
+      extraDay,
     })
     await requestWeekendPost(
       { channelId: channel, text, saturdayDate, sundayDate },

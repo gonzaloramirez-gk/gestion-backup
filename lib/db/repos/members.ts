@@ -213,6 +213,21 @@ export async function listMembersByPersonIds(personIds: string[]): Promise<Store
 }
 
 /**
+ * Removes a person from the project: deletes EVERY members row linked to
+ * `personId` across all celulas. A single DELETE statement is already
+ * atomic, so no multi-statement transaction is needed (repo-wide rule:
+ * never `transaction()` on libsql — orphaned connection). The people row
+ * and its history (logs, feedback) stay intact by design.
+ *
+ * Returns the number of removed member rows (0 = person unknown or
+ * already unlinked).
+ */
+export async function deleteMembersByPersonId(personId: string): Promise<number> {
+  if (!personId) return 0
+  return mutate("DELETE FROM members WHERE person_id = ?", [personId])
+}
+
+/**
  * Re-links every member of a celula (user_id) to their global person by
  * normalized name — the same rule as the boot backfill, scoped to one
  * tenant. Called after member insert/update (name changes) so the person_id

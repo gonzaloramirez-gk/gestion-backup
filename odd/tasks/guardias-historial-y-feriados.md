@@ -51,6 +51,12 @@ Dos features en `/guardias`:
   - Aceptación: con feriado, el tablero muestra la 3ra columna (Viernes o Lunes) y se puede ubicar/mover/remover gente ahí con la misma mecánica que sáb/dom; sin feriado, 2 columnas igual que hoy; payloads viejos `{sab,dom}` siguen cargando.
   - Checks: tests de core (place/remove/normalize con 3er día), suite del área verde, tsc/eslint.
   - Implementado: columnas genéricas `vie|sab|dom|lun` (payload con las 4 materializadas; legacy `{sab,dom}` cargable); `BoardOp.day`/parser/core genéricos; grilla N columnas derivadas de `resolveGuardiasWindow().days`; `dayOf`/`cellOf`/`handleSave`/roster/PNG genéricos; `weekendKey` real en drafts. Sin migración (el payload es JSON; no hubo cambio de esquema). Los borradores NO llevan el día extra (`saveWeekendDraftAction` vive en `lib/actions/guardias.ts`, fuera del alcance autorizado, y normaliza filas a `{sab,dom}`): el round-trip lo garantiza `weekend_board_state`.
+- [x] T7 — Historial estilo armado read-only (delegated direct, mismo writer) — **agregado 2026-10-05 (pedido usuario)**
+  - El modal `guardias-historial.tsx` hoy apila chips por día. Hay que llevarlo al estilo del armado: columnas lado a lado (sáb/dom + día extra si la ventana lo tiene), cada columna encabezada por la fecha, con los usuarios, luego los supervisores, y el **super de guardia** marcado (mismo lenguaje visual que el tablero: highlight de "de guardia").
+  - Gap de datos: `getWeekendAssignmentsWithNamesInRange` (lib/db/repos/weekend.ts:432) descarta `isOnDuty`; `buildGuardiasHistorialDays` (guardias-board-core.ts:458) solo devuelve personas. Extender para llevar `isOnDuty` y clasificar supervisores (reusar `listGuardiasPreloadedUsers`, users.ts:131, y el flag `isSupervisor`).
+  - Aceptación: modal read-only, ancho suficiente para las columnas, día arriba, usuarios / supers / super de guardia distinguidos, navegación ‹/› intacta, sin drag ni botones de escritura.
+  - Checks: tests de `buildGuardiasHistorialDays` (usuarios/supers/onDuty), invariante read-only del action, tsc/eslint.
+  - Implementado: `WeekendAssignmentWithName` lleva `isOnDuty`; `buildGuardiasHistorialDays(rows, sab, dom, isSupervisor?)` devuelve `{date, users[], supervisors[]}` con `onDuty` por persona (usuarios por nombre; supers con el de guardia primero). La acción clasifica con `listGuardiasPreloadedUsers` + `normalizePersonName` (misma fuente que `packRows`). El modal reusa el lenguaje del armado (grilla N columnas, hairlines, encabezado centrado, min-h-[44px] en mobile) y marca al super de guardia en celeste con escudo + "De guardia", todo read-only.
 
 ## Delivery
 - Estrategia: `single-pr`. Ramas: NO crear rama; trabajar directo en `main` (preferencia explícita del usuario). Commits work-unit en `main`, push a `main` al cerrar. Sin PR salvo pedido.
@@ -60,6 +66,7 @@ Dos features en `/guardias`:
 - 2026-10-05: creado tras explore (handoff ses_ef248f4a9ffelhks9oigOFarAN). 3 decisiones de producto registradas. Next: writer único T1–T4 + T5 verificación.
 - 2026-10-05 (writer): T1–T5 implementados on `main` con commits work-unit (ver Verification evidence). La sesión paralela `fix/planilla-timeline-switches` cambió la rama del working dir compartido tras el 2º commit; el commit del poll se movió a `main` (cherry-pick) y se restauró el puntero de la rama ajena. Riesgo: working dir compartido entre sesiones.
 - 2026-10-05 (writer, T6): columna del feriado implementada on `main` (ver Verification evidence). `LineupRow` genérico (`vie|sab|dom|lun`), core/parser genéricos, grilla N columnas desde la ventana. Sin migración.
+- 2026-10-05 (writer, T7): historial estilo armado read-only on `main` (ver Verification evidence). `isOnDuty` propagado, builder usuarios/supervisores/on-duty, modal N columnas. Sin migración.
 
 ## Verification evidence
 - `node --import tsx --test --test-force-exit tests/weekend-poll.test.ts tests/guardias-board-core.test.ts tests/weekend-board.test.ts tests/weekend-sync-queue.test.ts tests/sanctions-guardias.test.ts tests/guardias-window.test.ts tests/guardias-historial.test.ts`: tests 131 / pass 131 / fail 0.
@@ -75,4 +82,17 @@ Dos features en `/guardias`:
 - `npx eslint <archivos tocados>`: sin errores.
 - Commit (work-unit, `main`): `4de9d1d` feat(guardias): render the holiday extra day as a board column.
 - Migración: ninguna (el payload del tablero y del borrador es JSON: no hubo cambio de esquema).
+
+### T7 — Historial estilo armado read-only (2026-10-05)
+- `node --import tsx --test --test-force-exit tests/guardias-historial.test.ts tests/guardias-board-core.test.ts tests/weekend-poll.test.ts tests/guardias-window.test.ts tests/weekend-board.test.ts tests/weekend-sync-queue.test.ts tests/sanctions-guardias.test.ts`: tests 140 / pass 140 / fail 0 (incluye 1 test nuevo del flag `isOnDuty` en el loader y 2 del agrupado usuarios/supervisores/on-duty).
+- `npx tsc --noEmit`: sin errores.
+- `npx eslint <archivos tocados>`: sin errores.
+- Commit (work-unit, `main`): `96870d6` feat(guardias): render past-weekend history as a read-only board.
+- Migración: ninguna (solo se lee `weekend_assignments.is_on_duty`, ya existente desde 060).
+
+### Verificación independiente + cierre (2026-10-05)
+- Verificador read-only (subagente): veredicto **PASA con 2 warnings**. Suite del área 137/137, `tsc --noEmit` exit 0. Las 7 claims (ventana, mensajes, migración 093, N columnas, historial read-only) verificadas contra código real.
+- Push a `main`: `6d458ac..40c6c17` OK. `origin/main` al día.
+- Follow-up conocido (usuario eligió subir así): WARNING-1 = `isValidWeekendKey` rechaza la key de 4 partes cuando hay feriado viernes **y** lunes, así que `ensureWeekendLifecycle` no corre ese finde (puntual, se auto-corrige). WARNING-2 = en ese mismo caso el poll sólo nombra el viernes y omite el lunes aunque el tablero tenga 4 columnas. Ambos son del mismo caso borde (feriado viernes+lunes juntos).
+- SUGGESTION-1 (conocido): los drafts persistidos no incluyen el día extra; el estado autoritativo (`weekend_board_state`) sí lo ronda.
 

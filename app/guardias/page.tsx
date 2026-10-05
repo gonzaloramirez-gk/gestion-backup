@@ -17,11 +17,12 @@ import { listSlackPersonLinks } from "@/lib/db/repos/slack-person-links"
 import { listSanctionsUpTo } from "@/lib/db/repos/timeoff"
 import { isSanctionedForGuardias } from "@/lib/services/timeoff"
 import { weekendGeneralChannelId } from "@/lib/services/slack-weekend-poll"
-import { todayISO, addDays } from "@/lib/domain/date"
+import { getHolidaysSet } from "@/lib/services/holidays"
+import { todayISO, addDays, isISODate } from "@/lib/domain/date"
 import { normalizePersonName } from "@/lib/domain/person"
 import { ensureWeekendLifecycle } from "@/lib/db/repos/weekend-board"
 import { publishBoardState } from "@/lib/realtime/soketi-publish"
-import { isWeekendOver, weekendKeyOf } from "@/lib/actions/guardias-board-core"
+import { isWeekendOver, resolveGuardiasWindow } from "@/lib/actions/guardias-board-core"
 import { after } from "next/server"
 import { redirect } from "next/navigation"
 
@@ -42,7 +43,7 @@ function nextSaturdayISO(reference: string): string {
 }
 
 /** Etiqueta del fin de semana efectivo ("Sábado 14 de junio · Domingo 15 de junio"). */
-function formatWeekendLabel(saturday: string, sunday: string): string {
+function formatWeekendLabel(dates: string[]): string {
   const format = (iso: string) =>
     new Intl.DateTimeFormat("es", {
       weekday: "long",
@@ -51,7 +52,7 @@ function formatWeekendLabel(saturday: string, sunday: string): string {
       timeZone: "UTC",
     }).format(new Date(`${iso}T12:00:00Z`))
   const capitalize = (value: string) => (value ? value.charAt(0).toUpperCase() + value.slice(1) : value)
-  return `${capitalize(format(saturday))} · ${capitalize(format(sunday))}`
+  return dates.map((iso) => capitalize(format(iso))).join(" · ")
 }
 
 export default async function GuardiasPage({
@@ -120,9 +121,30 @@ export default async function GuardiasPage({
   const defaultSaturday = nextSaturdayISO(today)
   const saturdayDate = pollSaturday ?? params.sab ?? defaultSaturday
   const sundayDate = pollSunday ?? params.dom ?? addDays(defaultSaturday, 1)
+  // Ventana por feriado (T2): si el viernes o el lunes pegado al finde es
+  // feriado, el armado se estira a 3 días (Vie..Dom o Sáb..Lun). getHolidaysSet
+  // refresca el cache del día (isHoliday NO refresca). Best-effort: sin cache
+  // de feriados se conserva la ventana normal (nunca rompe el render).
+  let guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate)
+  if (isISODate(saturdayDate) && isISODate(sundayDate)) {
+    try {
+      const holidayDates = await getHolidaysSet(
+        addDays(saturdayDate, -1),
+        addDays(sundayDate, 1),
+      )
+      guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate, holidayDates)
+    } catch {
+      // Best-effort: se mantiene la ventana normal ya resuelta.
+    }
+  }
   // Wave 3 — todo lo que depende de las fechas efectivas, en paralelo.
-  const weekendKey = weekendKeyOf(saturdayDate, sundayDate)
-  const weekendOver = isWeekendOver(today, sundayDate)
+  const weekendKey = guardiasWindow.weekendKey
+  const windowDates = guardiasWindow.days.map((_, index) =>
+    addDays(guardiasWindow.startDate, index),
+  )
+  // El finde está terminado cuando hoy supera la ÚLTIMA fecha real de la
+  // ventana: con lunes feriado sigue activo hasta el lunes inclusive.
+  const weekendOver = isWeekendOver(today, guardiasWindow.endDate)
   // Ciclo de vida semanal (migración 068): corre en el primer read de la
   // página, ANTES de leer los candidatos manuales y de renderizar el tablero.
   // Resetea el tablero al cambiar de finde y, cuando el finde terminó
@@ -142,8 +164,8 @@ export default async function GuardiasPage({
       // Best-effort: un fallo del scheduler no afecta el render.
     }
   }
-  const rangeStart = saturdayDate < sundayDate ? saturdayDate : sundayDate
-  const rangeEnd = saturdayDate < sundayDate ? sundayDate : saturdayDate
+  const rangeStart = guardiasWindow.startDate
+  const rangeEnd = guardiasWindow.endDate
   const [workedLastWeekendByDay, assignments, draftRow, manualRows] =
     await Promise.all([
       getWorkedLastWeekendByDay(saturdayDate),
@@ -157,7 +179,7 @@ export default async function GuardiasPage({
   // badge es keep-listed: los candidatos sancionados siguen en el pool y el
   // armado, solo se marcan. Los deletes de /guardias quitan el listado, nunca
   // la sanción (vive en time_off, se borra en /calendar).
-  const latestWeekendDate = saturdayDate > sundayDate ? saturdayDate : sundayDate
+  const latestWeekendDate = guardiasWindow.endDate
   const sanctionedPersonIds: string[] = await (async () => {
     if (weekendOver) return [] as string[]
     const sanctions = await listSanctionsUpTo(latestWeekendDate)
@@ -169,8 +191,9 @@ export default async function GuardiasPage({
     const sanctioned = new Set<string>()
     for (const sanction of sanctions) {
       if (
-        isSanctionedForGuardias(sanction.startDate, sanction.endDate, saturdayDate) ||
-        isSanctionedForGuardias(sanction.startDate, sanction.endDate, sundayDate)
+        windowDates.some((date) =>
+          isSanctionedForGuardias(sanction.startDate, sanction.endDate, date),
+        )
       ) {
         const personId = memberToPerson.get(sanction.memberId)
         if (personId) sanctioned.add(personId)
@@ -480,7 +503,7 @@ export default async function GuardiasPage({
     }
   })()
 
-  const weekendLabel = formatWeekendLabel(saturdayDate, sundayDate)
+  const weekendLabel = formatWeekendLabel(windowDates)
 
   return (
     <div className="-mt-5 mx-[calc(50%-50vw+1rem)] overflow-x-clip px-4 sm:mx-[calc(50%-50vw+1.5rem)] sm:px-6 lg:px-8">

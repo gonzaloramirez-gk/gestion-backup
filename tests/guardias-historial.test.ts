@@ -1,11 +1,13 @@
 /**
- * Historial de guardias read-only (T1) — "Ver anteriores".
+ * Historial de guardias read-only (T1/T7) — "Ver anteriores".
  *
  * Cubre: loader `getWeekendAssignmentsWithNamesInRange` (merge de
- * weekend_assignments + people.display_name, fallback al personId) y el
- * agrupado puro `buildGuardiasHistorialDays` (días core sáb/dom siempre,
- * feriado pegado solo con filas, dedupe por persona, orden por nombre).
- * Read-only: ninguna función escribe en weekend_assignments.
+ * weekend_assignments + people.display_name, fallback al personId, y el flag
+ * `isOnDuty` de la migración 060) y el agrupado puro
+ * `buildGuardiasHistorialDays` (días core sáb/dom siempre, feriado pegado
+ * solo con filas, dedupe por persona, usuarios vs supervisores y super de
+ * guardia destacado). Read-only: ninguna función escribe en
+ * weekend_assignments.
  */
 import { beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
@@ -58,6 +60,23 @@ describe("getWeekendAssignmentsWithNamesInRange (read-only loader)", () => {
     )
   })
 
+  it("conserva el flag isOnDuty (supervisor de guardia)", async () => {
+    await seedPerson("sup", "Super Visor")
+    await seedPerson("reg", "Regu Lar")
+    await upsertWeekendAssignment(SAT, "sup", null, true)
+    await upsertWeekendAssignment(SAT, "reg", null, false)
+
+    const rows = await getWeekendAssignmentsWithNamesInRange(SAT, SAT)
+
+    assert.deepEqual(
+      rows.map((row) => ({ personId: row.personId, isOnDuty: row.isOnDuty })),
+      [
+        { personId: "reg", isOnDuty: false },
+        { personId: "sup", isOnDuty: true },
+      ],
+    )
+  })
+
   it("rango vacío → lista vacía sin tocar nada", async () => {
     assert.deepEqual(await getWeekendAssignmentsWithNamesInRange(SAT, SUN), [])
     assert.equal((await getWeekendAssignmentsInRange(FRI, MON)).length, 0)
@@ -71,20 +90,24 @@ describe("buildGuardiasHistorialDays (agrupado puro)", () => {
     { date: SUN, personId: "p1", displayName: "Ana Lopez" },
   ]
 
-  it("finde normal: solo sáb/dom, con las personas ordenadas por nombre", () => {
+  it("finde normal: solo sáb/dom, usuarios ordenados por nombre", () => {
     const days = buildGuardiasHistorialDays(rows, SAT, SUN)
     assert.deepEqual(days.map((day) => day.date), [SAT, SUN])
-    assert.deepEqual(days[0].people, [{ personId: "p1", displayName: "Ana Lopez" }])
-    assert.deepEqual(days[1].people, [
-      { personId: "p1", displayName: "Ana Lopez" },
-      { personId: "p2", displayName: "Beto Diaz" },
+    assert.deepEqual(days[0].users, [
+      { personId: "p1", displayName: "Ana Lopez", onDuty: false },
     ])
+    assert.deepEqual(days[1].users, [
+      { personId: "p1", displayName: "Ana Lopez", onDuty: false },
+      { personId: "p2", displayName: "Beto Diaz", onDuty: false },
+    ])
+    assert.deepEqual(days.map((day) => day.supervisors), [[], []])
   })
 
   it("día core sin asignaciones aparece vacío (no se omite)", () => {
     const days = buildGuardiasHistorialDays([], SAT, SUN)
     assert.deepEqual(days.map((day) => day.date), [SAT, SUN])
-    assert.deepEqual(days.map((day) => day.people), [[], []])
+    assert.deepEqual(days.map((day) => day.users), [[], []])
+    assert.deepEqual(days.map((day) => day.supervisors), [[], []])
   })
 
   it("feriado pegado (lunes) solo aparece si tiene asignaciones", () => {
@@ -94,7 +117,9 @@ describe("buildGuardiasHistorialDays (agrupado puro)", () => {
       SUN,
     )
     assert.deepEqual(withMonday.map((day) => day.date), [SAT, SUN, MON])
-    assert.deepEqual(withMonday[2].people, [{ personId: "p3", displayName: "Carla Ruiz" }])
+    assert.deepEqual(withMonday[2].users, [
+      { personId: "p3", displayName: "Carla Ruiz", onDuty: false },
+    ])
 
     // Sin filas del lunes, la ventana vuelve a sáb/dom.
     assert.deepEqual(buildGuardiasHistorialDays(rows, SAT, SUN).map((d) => d.date), [SAT, SUN])
@@ -107,6 +132,39 @@ describe("buildGuardiasHistorialDays (agrupado puro)", () => {
       SUN,
     )
     assert.deepEqual(withFriday.map((day) => day.date), [FRI, SAT, SUN])
+  })
+
+  it("separa usuarios de supervisores y marca el super de guardia", () => {
+    const mixed = buildGuardiasHistorialDays(
+      [
+        { date: SAT, personId: "p1", displayName: "Ana Lopez" },
+        { date: SAT, personId: "sup", displayName: "Zoe Sup", isOnDuty: true },
+        { date: SAT, personId: "sup2", displayName: "Abel Sup" },
+      ],
+      SAT,
+      SUN,
+      (personId) => personId.startsWith("sup"),
+    )
+    assert.deepEqual(mixed[0].users, [
+      { personId: "p1", displayName: "Ana Lopez", onDuty: false },
+    ])
+    // on-duty primero; el resto por nombre.
+    assert.deepEqual(mixed[0].supervisors, [
+      { personId: "sup", displayName: "Zoe Sup", onDuty: true },
+      { personId: "sup2", displayName: "Abel Sup", onDuty: false },
+    ])
+  })
+
+  it("sin clasificador los supervisores quedan como usuarios (default)", () => {
+    const days = buildGuardiasHistorialDays(
+      [{ date: SAT, personId: "sup", displayName: "Zoe Sup", isOnDuty: true }],
+      SAT,
+      SUN,
+    )
+    assert.deepEqual(days[0].supervisors, [])
+    assert.deepEqual(days[0].users, [
+      { personId: "sup", displayName: "Zoe Sup", onDuty: true },
+    ])
   })
 
   it("fechas inválidas → lista vacía (nunca lanza)", () => {

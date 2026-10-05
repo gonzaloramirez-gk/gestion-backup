@@ -441,11 +441,23 @@ export type GuardiasHistorialAssignment = {
   date: string
   personId: string
   displayName: string
+  /** Supervisor de guardia ese día (migración 060); ausente = false. */
+  isOnDuty?: boolean
+}
+
+/** Persona del historial por día, con su flag de guardia. */
+export type GuardiasHistorialPerson = {
+  personId: string
+  displayName: string
+  onDuty: boolean
 }
 
 export type GuardiasHistorialDay = {
   date: string
-  people: Array<{ personId: string; displayName: string }>
+  /** Guardias regulares (no supervisores), ordenados por nombre. */
+  users: GuardiasHistorialPerson[]
+  /** Supervisores (incluye PMs, misma clasificación que el tablero), on-duty primero. */
+  supervisors: GuardiasHistorialPerson[]
 }
 
 /**
@@ -453,12 +465,17 @@ export type GuardiasHistorialDay = {
  * read-only de /guardias. Los días core (sáb/dom) SIEMPRE aparecen, aunque
  * estén vacíos; el viernes o el lunes pegado solo cuando tiene asignaciones
  * (no hay feriado que consultar: el historial muestra lo realmente trabajado).
- * Deduplica persona por día y ordena por nombre. PURO: no toca la base.
+ * Deduplica persona por día, separa usuarios de supervisores con el
+ * clasificador recibido (la MISMA fuente que `packRows` en el tablero) y
+ * ordena de forma determinista: usuarios por nombre; supervisores con el
+ * "de guardia" primero y luego por nombre. Sin clasificador todo cae en
+ * `users` (compatible con llamadas viejas). PURO: no toca la base.
  */
 export function buildGuardiasHistorialDays(
   rows: GuardiasHistorialAssignment[],
   saturdayISO: string,
   sundayISO: string,
+  isSupervisor: (personId: string) => boolean = () => false,
 ): GuardiasHistorialDay[] {
   if (!isISODate(saturdayISO) || !isISODate(sundayISO)) return []
   const start = saturdayISO <= sundayISO ? saturdayISO : sundayISO
@@ -466,11 +483,17 @@ export function buildGuardiasHistorialDays(
   const lowerBound = addDays(start, -1)
   const upperBound = addDays(end, 1)
 
-  const byDate = new Map<string, Map<string, string>>()
+  const byDate = new Map<string, Map<string, GuardiasHistorialPerson>>()
   for (const row of rows) {
     if (row.date < lowerBound || row.date > upperBound) continue
-    const people = byDate.get(row.date) ?? new Map<string, string>()
-    if (!people.has(row.personId)) people.set(row.personId, row.displayName)
+    const people = byDate.get(row.date) ?? new Map<string, GuardiasHistorialPerson>()
+    if (!people.has(row.personId)) {
+      people.set(row.personId, {
+        personId: row.personId,
+        displayName: row.displayName,
+        onDuty: row.isOnDuty === true,
+      })
+    }
     byDate.set(row.date, people)
   }
 
@@ -480,10 +503,17 @@ export function buildGuardiasHistorialDays(
   }
   dates.sort()
 
-  return dates.map((date) => ({
-    date,
-    people: [...(byDate.get(date) ?? new Map<string, string>()).entries()]
-      .map(([personId, displayName]) => ({ personId, displayName }))
-      .sort((a, b) => a.displayName.localeCompare(b.displayName, "es")),
-  }))
+  const byName = (a: GuardiasHistorialPerson, b: GuardiasHistorialPerson) =>
+    a.displayName.localeCompare(b.displayName, "es")
+
+  return dates.map((date) => {
+    const people = [...(byDate.get(date) ?? new Map<string, GuardiasHistorialPerson>()).values()]
+    return {
+      date,
+      users: people.filter((person) => !isSupervisor(person.personId)).sort(byName),
+      supervisors: people
+        .filter((person) => isSupervisor(person.personId))
+        .sort((a, b) => Number(b.onDuty) - Number(a.onDuty) || byName(a, b)),
+    }
+  })
 }

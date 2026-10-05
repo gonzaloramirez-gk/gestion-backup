@@ -38,7 +38,13 @@ import {
 import { buildWeekendPollText } from "@/lib/services/slack-weekend-poll"
 import { getHolidaysSet } from "@/lib/services/holidays"
 import { addDays, isISODate } from "@/lib/domain/date"
-import { resolveGuardiasWindow, buildGuardiasHistorialDays } from "./guardias-board-core"
+import { normalizePersonName } from "@/lib/domain/person"
+import { listGuardiasPreloadedUsers } from "@/lib/db/repos/users"
+import {
+  resolveGuardiasWindow,
+  buildGuardiasHistorialDays,
+  type GuardiasHistorialDay,
+} from "./guardias-board-core"
 import type { WeekendDayChoice } from "@/lib/db/schema"
 import { requireGuardiasUser } from "./guardias-auth"
 
@@ -429,16 +435,32 @@ export async function getGuardHistoryAction(
   }
 }
 
-export type GuardiasHistorialDay = {
-  date: string
-  people: Array<{ personId: string; displayName: string }>
+/**
+ * PersonIds canónicos del roster precargado del tablero (supervisores + PMs):
+ * la MISMA fuente que clasifica `isSupervisor` en `packRows`, así el historial
+ * agrupa igual que el armado. El username del usuario se normaliza al personId
+ * canónico (`normalizePersonName`), que es la clave que guardan las
+ * asignaciones. Best-effort: un fallo del roster degrada a set vacío.
+ */
+async function loadGuardiasSupervisorPersonIds(): Promise<Set<string>> {
+  try {
+    const users = await listGuardiasPreloadedUsers()
+    return new Set(
+      users
+        .map((user) => normalizePersonName(user.username))
+        .filter((id): id is string => id !== null),
+    )
+  } catch {
+    return new Set()
+  }
 }
 
 /**
- * Historial READ-ONLY de un finde pasado (T1, "Ver anteriores"): por cada día
- * real (sáb/dom y, si hubo, el viernes/lunes pegado) devuelve quién trabajó.
- * Lee weekend_assignments + people y agrupa con el core puro — nunca escribe
- * ni toca el tablero actual. Fechas inválidas → { ok:false }.
+ * Historial READ-ONLY de un finde pasado (T1/T7, "Ver anteriores"): por cada
+ * día real (sáb/dom y, si hubo, el viernes/lunes pegado) devuelve quién trabajó,
+ * separado en usuarios y supervisores, con el super de guardia marcado. Lee
+ * weekend_assignments + people + el roster precargado y agrupa con el core
+ * puro — nunca escribe ni toca el tablero actual. Fechas inválidas → { ok:false }.
  */
 export async function getGuardiasHistorialAction(
   saturdayISO: string,
@@ -461,11 +483,17 @@ export async function getGuardiasHistorialAction(
       addDays(start, -1),
       addDays(end, 1),
     )
+    const supervisorPersonIds = await loadGuardiasSupervisorPersonIds()
     return {
       ok: true,
       saturdayDate: saturdayISO,
       sundayDate: sundayISO,
-      days: buildGuardiasHistorialDays(rows, saturdayISO, sundayISO),
+      days: buildGuardiasHistorialDays(
+        rows,
+        saturdayISO,
+        sundayISO,
+        (personId) => supervisorPersonIds.has(personId),
+      ),
     }
   } catch (error) {
     return toError(error)

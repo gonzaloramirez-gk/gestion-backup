@@ -422,12 +422,15 @@ export type WeekendAssignmentWithName = {
   date: string
   personId: string
   displayName: string
+  /** Supervisor de guardia ese día (migración 060). */
+  isOnDuty: boolean
 }
 
 /**
  * Asignaciones de un rango con el display_name de people (fallback al
- * personId si la persona no tiene fila). READ-ONLY: alimenta el historial
- * "Ver anteriores" de /guardias, nunca escribe. Sin asignaciones → [].
+ * personId si la persona no tiene fila) y el flag `isOnDuty` (migración 060).
+ * READ-ONLY: alimenta el historial "Ver anteriores" de /guardias, nunca
+ * escribe. Sin asignaciones → [].
  */
 export async function getWeekendAssignmentsWithNamesInRange(
   startDate: string,
@@ -442,6 +445,7 @@ export async function getWeekendAssignmentsWithNamesInRange(
     date: row.date,
     personId: row.personId,
     displayName: nameById.get(row.personId) ?? row.personId,
+    isOnDuty: row.isOnDuty,
   }))
 }
 

@@ -36,6 +36,8 @@ export type WeekendPoll = {
   messageTs: string
   saturdayDate: string | null
   sundayDate: string | null
+  /** Tercera fecha por feriado pegado (migración 093); null = finde normal. */
+  extraDate: string | null
   rawText: string
   scannedAt: string
 }
@@ -80,6 +82,8 @@ function toPoll(row: WeekendPollRow): WeekendPoll {
     messageTs: row.message_ts,
     saturdayDate: row.saturday_date,
     sundayDate: row.sunday_date,
+    // Pre-migración 093 la columna no existe → undefined se lee como null.
+    extraDate: row.extra_date ?? null,
     rawText: row.raw_text,
     scannedAt: row.scanned_at,
   }
@@ -116,12 +120,14 @@ function toAssignment(row: WeekendAssignmentRow): WeekendAssignment {
 /**
  * Crea o actualiza el poll por (channel_id, message_ts) y devuelve su id.
  * Re-scan: refresca fechas/texto/scanned_at sin duplicar la fila.
+ * `extraDate` (migración 093) = tercera fecha por feriado pegado (opcional).
  */
 export async function upsertWeekendPoll(input: {
   channelId: string
   messageTs: string
   saturdayDate: string | null
   sundayDate: string | null
+  extraDate?: string | null
   rawText: string
 }): Promise<string> {
   const now = new Date().toISOString()
@@ -131,15 +137,15 @@ export async function upsertWeekendPoll(input: {
   )
   if (existing) {
     await mutate(
-      "UPDATE weekend_polls SET saturday_date = ?, sunday_date = ?, raw_text = ?, scanned_at = ? WHERE id = ?",
-      [input.saturdayDate, input.sundayDate, input.rawText, now, existing.id],
+      "UPDATE weekend_polls SET saturday_date = ?, sunday_date = ?, extra_date = ?, raw_text = ?, scanned_at = ? WHERE id = ?",
+      [input.saturdayDate, input.sundayDate, input.extraDate ?? null, input.rawText, now, existing.id],
     )
     return existing.id
   }
   const id = randomUUID()
   await mutate(
-    "INSERT INTO weekend_polls (id, channel_id, message_ts, saturday_date, sunday_date, raw_text, scanned_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    [id, input.channelId, input.messageTs, input.saturdayDate, input.sundayDate, input.rawText, now],
+    "INSERT INTO weekend_polls (id, channel_id, message_ts, saturday_date, sunday_date, extra_date, raw_text, scanned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    [id, input.channelId, input.messageTs, input.saturdayDate, input.sundayDate, input.extraDate ?? null, input.rawText, now],
   )
   return id
 }

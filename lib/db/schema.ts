@@ -695,7 +695,7 @@ export type InitiativeDailyGapStatsRow = {
 // reacciones categorizadas, asignaciones reales y quota por fecha.
 // ---------------------------------------------------------------------------
 
-export const WEEKEND_DAY_CHOICES = ["both", "saturday", "sunday", "none", "conflict"] as const
+export const WEEKEND_DAY_CHOICES = ["both", "saturday", "sunday", "none", "conflict", "friday", "monday"] as const
 export type WeekendDayChoice = (typeof WEEKEND_DAY_CHOICES)[number]
 
 /** Encuesta de disponibilidad detectada en un canal (upsert por channel+ts). */
@@ -706,6 +706,11 @@ export type WeekendPollRow = {
   /** ISO best-effort parseado del texto (null = editable después). */
   saturday_date: string | null
   sunday_date: string | null
+  /**
+   * Tercera fecha best-effort (migración 093): viernes o lunes feriado pegado
+   * al finde. NULL = ventana normal de 2 días.
+   */
+  extra_date: string | null
   /** Texto crudo del mensaje — SIEMPRE se guarda (reparseable). */
   raw_text: string
   scanned_at: string

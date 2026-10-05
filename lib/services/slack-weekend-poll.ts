@@ -688,6 +688,7 @@ export async function scanWeekendPolls(
       messageTs: message.ts,
       saturdayDate: dates.saturdayDate,
       sundayDate: dates.sundayDate,
+      extraDate: dates.extraDate,
       rawText: message.text,
     })
     summary.reactionsStored += await replaceWeekendPollReactions(pollId, reactionInputs)

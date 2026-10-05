@@ -194,7 +194,9 @@ export type GuardiasCandidate = {
   personId: string | null;
   displayName: string;
   slackUserId: string;
-  choice: "both" | "saturday" | "sunday" | "none" | "conflict";
+  /** Emoji choice; 'friday'/'monday' reserved for holiday-adjacent polls
+   *  (migration 093) — the board only maps them to the 2-day grid. */
+  choice: "both" | "saturday" | "sunday" | "none" | "conflict" | "friday" | "monday";
   conflict: boolean;
   workedLastSaturday: boolean;
   workedLastSunday: boolean;

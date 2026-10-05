@@ -17,21 +17,32 @@ import {
   packRows,
   parseBoardOp,
   weekendKeyOf,
+  type BoardOp,
   type BoardPayload,
 } from "@/lib/actions/guardias-board-core"
-import { LINEUP_SLOTS } from "@/components/feature/guardias/guardias-shared"
+import {
+  LINEUP_SLOTS,
+  lineupDay,
+  type LineupDayKey,
+} from "@/components/feature/guardias/guardias-shared"
 
 const SUP = (key: string | null): boolean => key === "p:sup1" || key === "p:sup2"
 
 function emptyPayload(): BoardPayload {
   return {
-    rows: Array.from({ length: LINEUP_SLOTS }, () => ({ sab: null, dom: null })),
+    rows: Array.from({ length: LINEUP_SLOTS }, () => ({
+      vie: null,
+      sab: null,
+      dom: null,
+      lun: null,
+    })),
     onDuty: [],
   }
 }
 
-function countInDay(payload: BoardPayload, day: "sab" | "dom", key: string): number {
-  return payload.rows.filter((row) => row[day] === key).length
+/** Cuenta ocurrencias de una clave en una columna cualquiera del armado. */
+function countInDay(payload: BoardPayload, day: LineupDayKey, key: string): number {
+  return payload.rows.filter((row) => lineupDay(row, day) === key).length
 }
 
 describe("guardias-board-core place", () => {
@@ -212,6 +223,73 @@ describe("guardias-board-core ciclo de vida semanal", () => {
   })
 })
 
+describe("guardias-board-core día extra por feriado (T6)", () => {
+  it("place/remove operan sobre la columna 'vie' sin tocar sáb/dom", () => {
+    let payload = emptyPayload()
+    payload = applyGuardiasOp(payload, { kind: "place", day: "sab", personKey: "p:ana", index: 0 }, SUP).payload
+    payload = applyGuardiasOp(payload, { kind: "place", day: "vie", personKey: "p:ana", index: 2 }, SUP).payload
+    assert.equal(lineupDay(payload.rows[0], "sab"), "p:ana")
+    assert.equal(lineupDay(payload.rows[2], "vie"), "p:ana")
+    assert.equal(lineupDay(payload.rows[2], "sab"), null)
+    assert.equal(countInDay(payload, "vie", "p:ana"), 1)
+
+    const removed = applyGuardiasOp(payload, { kind: "remove", day: "vie", personKey: "p:ana" }, SUP)
+    assert.equal(removed.changed, true)
+    assert.equal(countInDay(removed.payload, "vie", "p:ana"), 0)
+    assert.equal(lineupDay(removed.payload.rows[0], "sab"), "p:ana")
+  })
+
+  it("place/remove operan sobre la columna 'lun'", () => {
+    let payload = emptyPayload()
+    payload = applyGuardiasOp(payload, { kind: "place", day: "lun", personKey: "p:beto", index: 1 }, SUP).payload
+    assert.equal(lineupDay(payload.rows[1], "lun"), "p:beto")
+    const removed = applyGuardiasOp(payload, { kind: "remove", day: "lun", personKey: "p:beto" }, SUP)
+    assert.equal(removed.changed, true)
+    assert.equal(countInDay(removed.payload, "lun", "p:beto"), 0)
+  })
+
+  it("normalize materializa vie/lun y mantiene cargable el payload legacy {sab,dom}", () => {
+    const coerced = coerceBoardPayload({
+      rows: [{ sab: "p:ana", dom: "p:beto" }],
+      onDuty: [],
+    })
+    assert.equal(lineupDay(coerced.rows[0], "sab"), "p:ana")
+    assert.equal(lineupDay(coerced.rows[0], "dom"), "p:beto")
+    assert.equal(lineupDay(coerced.rows[0], "vie"), null)
+    assert.equal(lineupDay(coerced.rows[0], "lun"), null)
+    // Sigue rellenando a LINEUP_SLOTS con las cuatro columnas nulas.
+    assert.equal(coerced.rows.length, LINEUP_SLOTS)
+    assert.equal(lineupDay(coerced.rows[LINEUP_SLOTS - 1], "vie"), null)
+  })
+
+  it("coerce conserva el día extra serializado", () => {
+    const coerced = coerceBoardPayload({
+      rows: [{ vie: "p:ana", sab: null, dom: null, lun: "p:beto" }],
+      onDuty: [],
+    })
+    assert.equal(lineupDay(coerced.rows[0], "vie"), "p:ana")
+    assert.equal(lineupDay(coerced.rows[0], "lun"), "p:beto")
+  })
+
+  it("mismo op stream → mismo payload (determinismo con día extra)", () => {
+    const ops: BoardOp[] = [
+      { kind: "place", day: "vie", personKey: "p:ana", index: 0 },
+      { kind: "place", day: "sab", personKey: "p:ana", index: 0 },
+      { kind: "place", day: "lun", personKey: "p:beto", index: 1 },
+      { kind: "remove", day: "sab", personKey: "p:ana" },
+    ]
+    let a = emptyPayload()
+    let b = emptyPayload()
+    for (const op of ops) {
+      a = applyGuardiasOp(a, op, SUP).payload
+      b = applyGuardiasOp(b, op, SUP).payload
+    }
+    assert.equal(JSON.stringify(a), JSON.stringify(b))
+    assert.equal(lineupDay(a.rows[0], "vie"), "p:ana")
+    assert.equal(lineupDay(a.rows[1], "lun"), "p:beto")
+  })
+})
+
 describe("guardias-board-core isPlaceOccupied", () => {
   it("marca occupied cuando la fila pedida quedó en manos de otra persona", () => {
     const payload = coerceBoardPayload({
@@ -273,6 +351,17 @@ describe("guardias-board-core parseBoardOp", () => {
     assert.deepEqual(parseBoardOp({ kind: "remove", day: "dom", personKey: "p:ana" }), {
       kind: "remove",
       day: "dom",
+      personKey: "p:ana",
+    })
+    assert.deepEqual(parseBoardOp({ kind: "place", day: "vie", personKey: "p:ana", index: 0 }), {
+      kind: "place",
+      day: "vie",
+      personKey: "p:ana",
+      index: 0,
+    })
+    assert.deepEqual(parseBoardOp({ kind: "remove", day: "lun", personKey: "p:ana" }), {
+      kind: "remove",
+      day: "lun",
       personKey: "p:ana",
     })
     assert.deepEqual(

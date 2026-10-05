@@ -20,7 +20,14 @@
  *   primera fila con supervisor (`packRows`, estable). La clasificación llega
  *   por parámetro (`isSupervisor`) para que el core sea puro.
  */
-import { LINEUP_SLOTS, type LineupRow } from "@/components/feature/guardias/guardias-shared"
+import {
+  LINEUP_SLOTS,
+  LINEUP_DAY_ORDER,
+  lineupDay,
+  setLineupDay,
+  type LineupDayKey,
+  type LineupRow,
+} from "@/components/feature/guardias/guardias-shared"
 import { addDays, eachDateInRange, isISODate } from "@/lib/domain/date"
 
 export type BoardPayload = {
@@ -29,8 +36,8 @@ export type BoardPayload = {
 }
 
 export type BoardOp =
-  | { kind: "place"; day: "sab" | "dom"; personKey: string; index: number }
-  | { kind: "remove"; day: "sab" | "dom"; personKey: string }
+  | { kind: "place"; day: LineupDayKey; personKey: string; index: number }
+  | { kind: "remove"; day: LineupDayKey; personKey: string }
   | { kind: "toggle-onduty"; day: string; personKey: string; on: boolean }
 
 /** Clasificación supervisor/no-supervisor de una clave (`p:…`), por parámetro. */
@@ -42,29 +49,43 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
 }
 
+/** true si `value` es una columna válida del armado (vie|sab|dom|lun). */
+function isLineupDayKey(value: unknown): value is LineupDayKey {
+  return value === "vie" || value === "sab" || value === "dom" || value === "lun"
+}
+
 function rowHasSupervisor(row: LineupRow, isSupervisor: IsSupervisor): boolean {
-  return (
-    (row.sab !== null && isSupervisor(row.sab)) ||
-    (row.dom !== null && isSupervisor(row.dom))
-  )
+  return LINEUP_DAY_ORDER.some((day) => {
+    const key = lineupDay(row, day)
+    return key !== null && isSupervisor(key)
+  })
 }
 
 /** Quita duplicados de la MISMA persona dentro de un mismo día (defensa extra). */
 function dedupeRows(rows: LineupRow[]): LineupRow[] {
-  const seenSab = new Set<string>()
-  const seenDom = new Set<string>()
+  const seen = new Map<LineupDayKey, Set<string>>()
+  for (const day of LINEUP_DAY_ORDER) seen.set(day, new Set())
   return rows.map((row) => {
-    let sab = row.sab
-    let dom = row.dom
-    if (sab !== null) {
-      if (seenSab.has(sab)) sab = null
-      else seenSab.add(sab)
+    const next: LineupRow = {
+      vie: lineupDay(row, "vie"),
+      sab: lineupDay(row, "sab"),
+      dom: lineupDay(row, "dom"),
+      lun: lineupDay(row, "lun"),
     }
-    if (dom !== null) {
-      if (seenDom.has(dom)) dom = null
-      else seenDom.add(dom)
+    for (const day of LINEUP_DAY_ORDER) {
+      const key = lineupDay(row, day)
+      if (key === null) {
+        setLineupDay(next, day, null)
+        continue
+      }
+      const set = seen.get(day)!
+      if (set.has(key)) setLineupDay(next, day, null)
+      else {
+        set.add(key)
+        setLineupDay(next, day, key)
+      }
     }
-    return { sab, dom }
+    return next
   })
 }
 
@@ -90,10 +111,12 @@ export function normalizeBoardPayload(
 ): BoardPayload {
   const rows = Array.isArray(payload?.rows) ? payload.rows : []
   const clean: LineupRow[] = rows.map((row) => ({
-    sab: typeof row?.sab === "string" && row.sab.length > 0 ? row.sab : null,
-    dom: typeof row?.dom === "string" && row.dom.length > 0 ? row.dom : null,
+    vie: lineupDay(row, "vie"),
+    sab: lineupDay(row, "sab"),
+    dom: lineupDay(row, "dom"),
+    lun: lineupDay(row, "lun"),
   }))
-  while (clean.length < LINEUP_SLOTS) clean.push({ sab: null, dom: null })
+  while (clean.length < LINEUP_SLOTS) clean.push({ vie: null, sab: null, dom: null, lun: null })
   const deduped = dedupeRows(clean)
   const packed = packRows(deduped, isSupervisor)
   const onDuty = Array.isArray(payload?.onDuty)
@@ -109,8 +132,10 @@ export function coerceBoardPayload(raw: unknown): BoardPayload {
   const rows: LineupRow[] = rowsRaw.map((entry) => {
     const row = isRecord(entry) ? entry : {}
     return {
+      vie: typeof row.vie === "string" ? row.vie : null,
       sab: typeof row.sab === "string" ? row.sab : null,
       dom: typeof row.dom === "string" ? row.dom : null,
+      lun: typeof row.lun === "string" ? row.lun : null,
     }
   })
   const onDutyRaw = Array.isArray(data.onDuty) ? data.onDuty : []
@@ -127,27 +152,27 @@ export function coerceBoardPayload(raw: unknown): BoardPayload {
  */
 function firstFreeRowIndex(
   rows: LineupRow[],
-  day: "sab" | "dom",
+  day: LineupDayKey,
   start: number,
   end: number,
   personKey: string,
 ): number | null {
   for (let i = start; i < end; i++) {
-    const cell = rows[i]?.[day] ?? null
+    const cell = lineupDay(rows[i], day)
     if (cell === null || cell === personKey) return i
   }
   return null
 }
 
-function indexOfPersonInDay(rows: LineupRow[], day: "sab" | "dom", personKey: string): number {
-  return rows.findIndex((row) => row[day] === personKey)
+function indexOfPersonInDay(rows: LineupRow[], day: LineupDayKey, personKey: string): number {
+  return rows.findIndex((row) => lineupDay(row, day) === personKey)
 }
 
-function clearPersonFromDay(rows: LineupRow[], day: "sab" | "dom", personKey: string): boolean {
+function clearPersonFromDay(rows: LineupRow[], day: LineupDayKey, personKey: string): boolean {
   let removed = false
   for (const row of rows) {
-    if (row[day] === personKey) {
-      row[day] = null
+    if (lineupDay(row, day) === personKey) {
+      setLineupDay(row, day, null)
       removed = true
     }
   }
@@ -190,14 +215,14 @@ function applyPlace(
     target = free
   }
 
-  const occupant = rows[target]?.[day] ?? null
+  const occupant = lineupDay(rows[target], day)
   // Primer-que-llega-gana: no se pisa a otra persona (op no aplica, sin MOVE).
   if (occupant !== null && occupant !== personKey) return false
   if (currentIndex === target) return true
 
   // MOVE: recién ahora se libera la celda actual y se coloca en el destino.
-  if (currentIndex !== -1) rows[currentIndex][day] = null
-  rows[target][day] = personKey
+  if (currentIndex !== -1) setLineupDay(rows[currentIndex], day, null)
+  setLineupDay(rows[target], day, personKey)
   return true
 }
 
@@ -261,7 +286,7 @@ export function isPlaceOccupied(payload: BoardPayload, op: BoardOp): boolean {
   if (!Number.isInteger(op.index) || op.index < 0 || op.index >= LINEUP_SLOTS) {
     return false
   }
-  const cell = payload.rows[op.index]?.[op.day] ?? null
+  const cell = lineupDay(payload.rows[op.index], op.day)
   return cell !== null && cell !== op.personKey
 }
 
@@ -287,7 +312,7 @@ export function parseBoardOp(raw: unknown): BoardOp {
     if (typeof raw.on !== "boolean") throw new Error("Estado de guardia inválido")
     return { kind, day, personKey, on: raw.on }
   }
-  if (day !== "sab" && day !== "dom") throw new Error("Día inválido en la operación")
+  if (!isLineupDayKey(day)) throw new Error("Día inválido en la operación")
   if (kind === "place") {
     const index = raw.index
     if (typeof index !== "number" || !Number.isInteger(index) || index < 0) {

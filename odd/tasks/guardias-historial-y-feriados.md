@@ -46,6 +46,11 @@ Dos features en `/guardias`:
   - Nota: el plan nombraba `069_weekend_extra_day.sql`; 069 ya existe (`069_capa1_read_indexes.sql`, migraciones hasta 092), se usó `093_weekend_extra_day.sql` para preservar el orden cronológico.
 - [x] T5 — Tests + cierre (delegated direct)
   - Suite completa del área en verde + spot-check del parent.
+- [x] T6 — Columna del feriado en el tablero (delegated direct, mismo writer) — **agregado 2026-10-05 tras revisión del gap**
+  - Hoy el armado son 2 columnas hardcodeadas: `LineupRow {sab, dom}` (components/feature/guardias/guardias-shared.ts), `BoardOp.day: "sab" | "dom"` + `applyPlace/indexOfPersonInDay/clearPersonFromDay` (lib/actions/guardias-board-core.ts:31-34,129-146), `emptyPayload` `{sab:null,dom:null}` (lib/db/repos/weekend-board.ts:45), grilla/drag (guardias-board.tsx: poolDragId 421, cellOf 2630, dayOf 2163, headings "Sábado ·" 3953-4059) y drafts.
+  - Aceptación: con feriado, el tablero muestra la 3ra columna (Viernes o Lunes) y se puede ubicar/mover/remover gente ahí con la misma mecánica que sáb/dom; sin feriado, 2 columnas igual que hoy; payloads viejos `{sab,dom}` siguen cargando.
+  - Checks: tests de core (place/remove/normalize con 3er día), suite del área verde, tsc/eslint.
+  - Implementado: columnas genéricas `vie|sab|dom|lun` (payload con las 4 materializadas; legacy `{sab,dom}` cargable); `BoardOp.day`/parser/core genéricos; grilla N columnas derivadas de `resolveGuardiasWindow().days`; `dayOf`/`cellOf`/`handleSave`/roster/PNG genéricos; `weekendKey` real en drafts. Sin migración (el payload es JSON; no hubo cambio de esquema). Los borradores NO llevan el día extra (`saveWeekendDraftAction` vive en `lib/actions/guardias.ts`, fuera del alcance autorizado, y normaliza filas a `{sab,dom}`): el round-trip lo garantiza `weekend_board_state`.
 
 ## Delivery
 - Estrategia: `single-pr`. Ramas: NO crear rama; trabajar directo en `main` (preferencia explícita del usuario). Commits work-unit en `main`, push a `main` al cerrar. Sin PR salvo pedido.
@@ -54,6 +59,7 @@ Dos features en `/guardias`:
 ## Progress
 - 2026-10-05: creado tras explore (handoff ses_ef248f4a9ffelhks9oigOFarAN). 3 decisiones de producto registradas. Next: writer único T1–T4 + T5 verificación.
 - 2026-10-05 (writer): T1–T5 implementados on `main` con commits work-unit (ver Verification evidence). La sesión paralela `fix/planilla-timeline-switches` cambió la rama del working dir compartido tras el 2º commit; el commit del poll se movió a `main` (cherry-pick) y se restauró el puntero de la rama ajena. Riesgo: working dir compartido entre sesiones.
+- 2026-10-05 (writer, T6): columna del feriado implementada on `main` (ver Verification evidence). `LineupRow` genérico (`vie|sab|dom|lun`), core/parser genéricos, grilla N columnas desde la ventana. Sin migración.
 
 ## Verification evidence
 - `node --import tsx --test --test-force-exit tests/weekend-poll.test.ts tests/guardias-board-core.test.ts tests/weekend-board.test.ts tests/weekend-sync-queue.test.ts tests/sanctions-guardias.test.ts tests/guardias-window.test.ts tests/guardias-historial.test.ts`: tests 131 / pass 131 / fail 0.

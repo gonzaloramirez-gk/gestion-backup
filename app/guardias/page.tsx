@@ -304,6 +304,19 @@ export default async function GuardiasPage({
     saturday: assignments.filter((row) => row.date === saturdayDate).map((row) => `p:${row.personId}`),
     sunday: assignments.filter((row) => row.date === sundayDate).map((row) => `p:${row.personId}`),
   }
+  // Días EXTRA del feriado (viernes o lunes pegado): asignaciones y on-duty
+  // por fecha para sembrar la columna extra antes del primer bootstrap.
+  const extraAssignments: Record<string, string[]> = {}
+  const extraOnDuty: Record<string, string[]> = {}
+  for (const date of windowDates) {
+    if (date === saturdayDate || date === sundayDate) continue
+    extraAssignments[date] = assignments
+      .filter((row) => row.date === date)
+      .map((row) => `p:${row.personId}`)
+    extraOnDuty[date] = assignments
+      .filter((row) => row.date === date && row.isOnDuty)
+      .map((row) => `p:${row.personId}`)
+  }
   // Supervisores de guardia por día (migración 060) — la exportación excluye
   // supervisores salvo estos; los trabajadores siempre se incluyen.
   const initialOnDuty = {
@@ -579,6 +592,13 @@ export default async function GuardiasPage({
         })()}
         syncPending={syncStatus.pending}
         dates={{ saturday: saturdayDate, sunday: sundayDate }}
+        weekendKey={weekendKey}
+        windowDays={windowDates.map((date, index) => ({
+          date,
+          day: guardiasWindow.days[index] ?? "saturday",
+        }))}
+        extraAssignments={weekendOver ? {} : extraAssignments}
+        extraOnDuty={weekendOver ? {} : extraOnDuty}
         hasPoll={latest !== null}
         manualPersonIds={weekendOver ? [] : manualPersonIds}
         manualCelulaByPerson={manualCelulaByPerson}

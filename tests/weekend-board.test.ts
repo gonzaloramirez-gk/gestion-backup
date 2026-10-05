@@ -84,6 +84,20 @@ describe("weekend-board repo", () => {
     assert.equal(rejected.payload.rows[0]?.sab, "p:ana")
   })
 
+  it("persiste el día extra del feriado (vie/lun) y el legacy sigue cargando", async () => {
+    await getBoardState()
+    await applyBoardMutation((payload) =>
+      applyGuardiasOp(payload, { kind: "place", day: "vie", personKey: "p:ana", index: 0 }),
+    )
+    await applyBoardMutation((payload) =>
+      applyGuardiasOp(payload, { kind: "place", day: "lun", personKey: "p:beto", index: 1 }),
+    )
+    const state = await getBoardState()
+    assert.equal(state.payload.rows[0]?.vie, "p:ana")
+    assert.equal(state.payload.rows[1]?.lun, "p:beto")
+    assert.equal(state.payload.rows[0]?.sab, null)
+  })
+
   it("dos mutaciones concurrentes no se pisan: ambas sobreviven (CAS)", async () => {
     await getBoardState()
     const [a, b] = await Promise.all([

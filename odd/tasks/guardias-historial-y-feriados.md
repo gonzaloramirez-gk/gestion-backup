@@ -69,3 +69,10 @@ Dos features en `/guardias`:
 - Migración: `lib/db/migrations/093_weekend_extra_day.sql` (aditiva; `weekend_polls.extra_date` + CHECK `day_choice` con 'friday'/'monday'; roundtrip libsql verde).
 - Pendiente: spot-check del parent.
 
+### T6 — Columna del feriado (2026-10-05)
+- `node --import tsx --test --test-force-exit tests/weekend-poll.test.ts tests/guardias-board-core.test.ts tests/guardias-window.test.ts tests/guardias-historial.test.ts tests/weekend-board.test.ts tests/weekend-sync-queue.test.ts tests/sanctions-guardias.test.ts`: tests 137 / pass 137 / fail 0 (incluye 5 tests nuevos de día extra en `guardias-board-core.test.ts` y 1 de persistencia vie/lun en `weekend-board.test.ts`).
+- `npx tsc --noEmit`: sin errores.
+- `npx eslint <archivos tocados>`: sin errores.
+- Commit (work-unit, `main`): `4de9d1d` feat(guardias): render the holiday extra day as a board column.
+- Migración: ninguna (el payload del tablero y del borrador es JSON: no hubo cambio de esquema).
+

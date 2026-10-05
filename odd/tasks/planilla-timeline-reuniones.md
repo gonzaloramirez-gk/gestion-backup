@@ -95,6 +95,13 @@ justificaciones.
   estos cambios — se confirmó con `git stash`).
 - E2E contra DB real (Emanuel Sánchez, M6, 2026-10-05): sin `busy` 1 bache de 993 s; con `busy` 0 baches
   y `meetingWindows` presente.
+- Verificación cruzada pedida por el usuario (que la reunión no sume en iniciativa, `/members/baches`,
+  vista PM ni dispare notificaciones): confirmada con wiring source-assertions + test DB-backed de
+  notificaciones (control: sin reunión alerta; con reunión: 0 notificaciones in-app/Slack).
+- Residuales detectados FUERA del pedido: (a) live strip `/` (`getLiveCellStatusUnified`,
+  `lib/services/seguimiento.ts:1609`) llama `buildUnifiedDayTimeline` sin `busy`; (b) los agregados
+  persistidos de PLATAFORMA (`foldDeliveryGapStats`, `foldDeliveryExcessBuckets`) no reciben `busy`
+  (planilla sí).
 
 ## Evidence
 

@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto"
 
 import { addDays, isISODate } from "../../domain/date"
 import { mutate, query, queryOne } from "../query"
+import { getPersonsByIds } from "./people"
 import type {
   WeekendAssignmentRow,
   WeekendDraftRow,
@@ -414,6 +415,34 @@ export async function getWeekendAssignmentsInRange(
     [startDate, endDate],
   )
   return rows.map(toAssignment)
+}
+
+/** Asignación de historial con el nombre de la persona ya mergeado. */
+export type WeekendAssignmentWithName = {
+  date: string
+  personId: string
+  displayName: string
+}
+
+/**
+ * Asignaciones de un rango con el display_name de people (fallback al
+ * personId si la persona no tiene fila). READ-ONLY: alimenta el historial
+ * "Ver anteriores" de /guardias, nunca escribe. Sin asignaciones → [].
+ */
+export async function getWeekendAssignmentsWithNamesInRange(
+  startDate: string,
+  endDate: string,
+): Promise<WeekendAssignmentWithName[]> {
+  const assignments = await getWeekendAssignmentsInRange(startDate, endDate)
+  if (assignments.length === 0) return []
+  const ids = [...new Set(assignments.map((row) => row.personId))]
+  const people = await getPersonsByIds(ids)
+  const nameById = new Map(people.map((person) => [person.id, person.displayName]))
+  return assignments.map((row) => ({
+    date: row.date,
+    personId: row.personId,
+    displayName: nameById.get(row.personId) ?? row.personId,
+  }))
 }
 
 /**

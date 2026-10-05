@@ -21,7 +21,7 @@
  *   por parámetro (`isSupervisor`) para que el core sea puro.
  */
 import { LINEUP_SLOTS, type LineupRow } from "@/components/feature/guardias/guardias-shared"
-import { addDays, isISODate } from "@/lib/domain/date"
+import { addDays, eachDateInRange, isISODate } from "@/lib/domain/date"
 
 export type BoardPayload = {
   rows: LineupRow[]
@@ -405,4 +405,60 @@ export function resolveGuardiasWindow(
 export function isWeekendOver(todayISO: string, sundayISO: string): boolean {
   if (!isISODate(todayISO) || !isISODate(sundayISO)) return false
   return todayISO > sundayISO
+}
+
+// ---------------------------------------------------------------------------
+// Historial read-only (T1) — agrupado puro de asignaciones por día
+// ---------------------------------------------------------------------------
+
+/** Asignación de historial ya resuelta con el nombre de la persona. */
+export type GuardiasHistorialAssignment = {
+  date: string
+  personId: string
+  displayName: string
+}
+
+export type GuardiasHistorialDay = {
+  date: string
+  people: Array<{ personId: string; displayName: string }>
+}
+
+/**
+ * Agrupa asignaciones (ya resueltas con nombre) por día para el historial
+ * read-only de /guardias. Los días core (sáb/dom) SIEMPRE aparecen, aunque
+ * estén vacíos; el viernes o el lunes pegado solo cuando tiene asignaciones
+ * (no hay feriado que consultar: el historial muestra lo realmente trabajado).
+ * Deduplica persona por día y ordena por nombre. PURO: no toca la base.
+ */
+export function buildGuardiasHistorialDays(
+  rows: GuardiasHistorialAssignment[],
+  saturdayISO: string,
+  sundayISO: string,
+): GuardiasHistorialDay[] {
+  if (!isISODate(saturdayISO) || !isISODate(sundayISO)) return []
+  const start = saturdayISO <= sundayISO ? saturdayISO : sundayISO
+  const end = saturdayISO <= sundayISO ? sundayISO : saturdayISO
+  const lowerBound = addDays(start, -1)
+  const upperBound = addDays(end, 1)
+
+  const byDate = new Map<string, Map<string, string>>()
+  for (const row of rows) {
+    if (row.date < lowerBound || row.date > upperBound) continue
+    const people = byDate.get(row.date) ?? new Map<string, string>()
+    if (!people.has(row.personId)) people.set(row.personId, row.displayName)
+    byDate.set(row.date, people)
+  }
+
+  const dates = [...eachDateInRange(start, end)]
+  for (const extra of [lowerBound, upperBound]) {
+    if (byDate.has(extra) && !dates.includes(extra)) dates.push(extra)
+  }
+  dates.sort()
+
+  return dates.map((date) => ({
+    date,
+    people: [...(byDate.get(date) ?? new Map<string, string>()).entries()]
+      .map(([personId, displayName]) => ({ personId, displayName }))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName, "es")),
+  }))
 }

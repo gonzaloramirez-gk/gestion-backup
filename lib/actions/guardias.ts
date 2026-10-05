@@ -27,6 +27,7 @@ import {
   addManualCandidate,
   deleteManualCandidate,
   getGuardHistory,
+  getWeekendAssignmentsWithNamesInRange,
   upsertWeekendDraft,
   clearWeekendDraft,
   requestWeekendScan,
@@ -37,7 +38,7 @@ import {
 import { buildWeekendPollText } from "@/lib/services/slack-weekend-poll"
 import { getHolidaysSet } from "@/lib/services/holidays"
 import { addDays, isISODate } from "@/lib/domain/date"
-import { resolveGuardiasWindow } from "./guardias-board-core"
+import { resolveGuardiasWindow, buildGuardiasHistorialDays } from "./guardias-board-core"
 import type { WeekendDayChoice } from "@/lib/db/schema"
 import { requireGuardiasUser } from "./guardias-auth"
 
@@ -423,6 +424,49 @@ export async function getGuardHistoryAction(
     if (!trimmed) return { ok: false, error: "Falta la persona" }
     const dates = await getGuardHistory(trimmed, limit)
     return { ok: true, dates }
+  } catch (error) {
+    return toError(error)
+  }
+}
+
+export type GuardiasHistorialDay = {
+  date: string
+  people: Array<{ personId: string; displayName: string }>
+}
+
+/**
+ * Historial READ-ONLY de un finde pasado (T1, "Ver anteriores"): por cada día
+ * real (sáb/dom y, si hubo, el viernes/lunes pegado) devuelve quién trabajó.
+ * Lee weekend_assignments + people y agrupa con el core puro — nunca escribe
+ * ni toca el tablero actual. Fechas inválidas → { ok:false }.
+ */
+export async function getGuardiasHistorialAction(
+  saturdayISO: string,
+  sundayISO: string,
+): Promise<
+  GuardiasActionResult & {
+    saturdayDate?: string
+    sundayDate?: string
+    days?: GuardiasHistorialDay[]
+  }
+> {
+  try {
+    await requireGuardiasUser()
+    if (!isISODate(saturdayISO) || !isISODate(sundayISO)) {
+      return { ok: false, error: "Fecha inválida" }
+    }
+    const start = saturdayISO <= sundayISO ? saturdayISO : sundayISO
+    const end = saturdayISO <= sundayISO ? sundayISO : saturdayISO
+    const rows = await getWeekendAssignmentsWithNamesInRange(
+      addDays(start, -1),
+      addDays(end, 1),
+    )
+    return {
+      ok: true,
+      saturdayDate: saturdayISO,
+      sundayDate: sundayISO,
+      days: buildGuardiasHistorialDays(rows, saturdayISO, sundayISO),
+    }
   } catch (error) {
     return toError(error)
   }

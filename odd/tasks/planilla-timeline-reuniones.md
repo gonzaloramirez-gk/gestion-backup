@@ -98,7 +98,7 @@ justificaciones.
 
 ## Evidence
 
-- Commit: _pendiente de registrar_.
+- Commit: `1caabfe` — fix(baches): la timeline de planilla resta reuniones de Calendar.
 
 ## Next step
 

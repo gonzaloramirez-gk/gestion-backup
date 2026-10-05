@@ -149,6 +149,7 @@ export async function getSheetRangeReport(args: {
     ultimaByMemberDate,
     windowsByMemberDate: buildTaskWindows(rows),
     ...(busyByMemberDate.size > 0 ? { busyByMemberDate } : null),
+    ...(detail.reportCoverage && detail.reportCoverage.size > 0 ? { coverageByMemberDate: detail.reportCoverage } : null),
     bachesByMemberDate: detail.bacheWindows ?? new Map(),
     excessByMemberDate: detail.excessBuckets ?? new Map(),
     windowJustified,

@@ -1352,6 +1352,12 @@ remanente intra; las reuniones viajan en `timeline.meetingWindows` y el
 `artDateMidnightMs`. Sin `busy` el resultado es idéntico al anterior
 (`tests/sheet-timeline-meetings.test.ts`).
 
+**Cobertura cross-task en la agregada de planilla (fix 2026-10-05)**: la barra
+marca `coveredByInitiative` para los huecos que pisan trabajo en OTRA iniciativa
+(`externalWork` en `buildUnifiedDayTimeline`, alimentado por `detail.reportCoverage`
+que ya devuelve `getTaskSheetView` — 0 queries nuevas), igual que el modal y la
+plataforma. Sin eso el hueco se contaba como bache (`tests/sheet-timeline-switches.test.ts`).
+
 ---
 
 ## Uniformidad de baches: /seguimiento y /members/baches sobre el MISMO motor (2026-09-24)

@@ -38,6 +38,7 @@ import {
   parseSheetTimestampMs,
   rankMembers,
   type DayTimeline,
+  type ExternalWorkInterval,
   type MemberDayStats,
 } from "@/lib/domain/seguimiento"
 import type { TaskGapDetail, TaskWindow } from "@/lib/domain/sheet"
@@ -85,6 +86,12 @@ export type SheetReportSource = {
    * Ausente = sin reuniones (comportamiento histórico).
    */
   busyByMemberDate?: ReadonlyMap<string, readonly MeetingWindowMs[]>
+  /**
+   * Trabajo de la persona en OTRAS iniciativas (cobertura cross-task) por
+   * `memberId|YYYY-MM-DD`: la timeline unificada marca los huecos cubiertos
+   * (`coveredByInitiative`, paridad con el modal). Ausente = sin cobertura.
+   */
+  coverageByMemberDate?: ReadonlyMap<string, ReadonlyArray<ExternalWorkInterval>>
   /** Uncovered bache windows (>= 10 min, UNCAPPED) per (member, date). */
   bachesByMemberDate: ReadonlyMap<string, ReadonlyMap<string, TaskGapDetail[]>>
   /** Canonical excess buckets (capped) per (member, date). */
@@ -178,6 +185,9 @@ export function buildSheetRangeReport(src: SheetReportSource): SupervisorRangeRe
       // Reuniones del día (paridad con el modal/stats de planilla): el hueco
       // cubierto por una reunión de Calendar deja de ser bache también acá.
       const busy = src.busyByMemberDate?.get(`${member.memberId}|${date}`) ?? []
+      // Cobertura cross-task del día (paridad con el modal): el hueco que pisa
+      // trabajo en otra iniciativa viaja `coveredByInitiative`, no bache.
+      const externalWork = src.coverageByMemberDate?.get(`${member.memberId}|${date}`) ?? []
       const timeline =
         windows.length > 0
           ? buildUnifiedDayTimeline(
@@ -192,6 +202,7 @@ export function buildSheetRangeReport(src: SheetReportSource): SupervisorRangeRe
                 date,
                 justifiedKeys: new Set(src.windowJustified.keys()),
                 ...(busy.length > 0 ? { busy } : null),
+                ...(externalWork.length > 0 ? { externalWork } : null),
               },
             )
           : null

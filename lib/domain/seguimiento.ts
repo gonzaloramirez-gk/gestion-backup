@@ -2008,6 +2008,12 @@ export type UnifiedDayInput = {
  */
 export type UnifiedTimelineOptions = TimelineJustifiedOptions & {
   busy?: ReadonlyArray<MeetingWindowMs> | null
+  /**
+   * Trabajo de la persona en OTRAS iniciativas el día (cobertura cross-task,
+   * paridad con `buildDayTimeline`): los huecos cubiertos viajan como
+   * `coveredByInitiative` (gris, no bache). Ausente = sin cobertura.
+   */
+  externalWork?: ReadonlyArray<ExternalWorkInterval> | null
 }
 
 /**
@@ -2039,6 +2045,9 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
   ]
   if (items.length === 0) return empty
   items.sort((a, b) => a.startMs - b.startMs)
+  // Intervalos propios (ms) para el idle-filter de `unionCoverNames`: misma
+  // fuente que la plataforma (`rawOwnMs`).
+  const ownMs = items.map((item) => ({ startMs: item.startMs, endMs: item.endMs }))
 
   const switches = detectInitiativeSwitches(
     items.map((item) => ({
@@ -2124,6 +2133,13 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
       if (coverFromName === null) coverFromName = g.transition.fromInitiative
       if (coverToName === null) coverToName = g.transition.toInitiative
     }
+    // Cobertura cross-task (paridad plataforma): el hueco que pisa trabajo de la
+    // persona en OTRA iniciativa no es inactividad. UNION ms-exacto o ventana
+    // display truncada + idle-filter (`unionCoverNames`).
+    const coveredByInitiative =
+      opts?.externalWork && opts.externalWork.length > 0
+        ? unionCoverNames(g.fromMs, g.toMs, opts.externalWork, ownMs)
+        : []
     const justified = g.justifiedSeconds > 0
     const viewKey =
       opts?.justifiedKeys && opts?.date
@@ -2140,6 +2156,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
       coveringSource,
       coverFromName,
       coverToName,
+      ...(coveredByInitiative.length > 0 ? { coveredByInitiative } : null),
       kind: g.kind,
       // Gate R4.3 del exceso (igual que buildDayTimeline).
       ...(g.parentNetSeconds !== undefined ? { parentNetSeconds: g.parentNetSeconds } : null),
@@ -2274,7 +2291,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
     workSeconds += item.workSeconds
   }
   const coveredGapSeconds = gaps
-    .filter((gap) => gap.coveredBySwitch)
+    .filter((gap) => gap.coveredBySwitch || (gap.coveredByInitiative?.length ?? 0) > 0)
     .reduce((sum, gap) => sum + gap.seconds, 0)
   const gapSeconds = gaps.reduce((sum, gap) => sum + gap.seconds, 0) - coveredGapSeconds
   const total = workSeconds + gapSeconds

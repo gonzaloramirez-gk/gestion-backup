@@ -2218,6 +2218,15 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
     }
     const remainder = Math.max(0, rawRemainder - meetingSec)
     if (remainder <= 0) continue
+    // Cobertura cross-task del INTRA (paridad con el modal): el remanente
+    // `net − M` de una fila que la persona pasó en OTRA iniciativa es un switch,
+    // no un bache. Predicado INTRA = solape estricto de interiores en ms
+    // (`externalCoverNames`); NO `unionCoverNames` (esa suma la ventana truncada
+    // + idle-filter del INTER y sobre-cubriría).
+    const coveredByInitiative =
+      opts?.externalWork && opts.externalWork.length > 0
+        ? externalCoverNames(item.startMs, item.endMs, opts.externalWork)
+        : []
     // Misma clave de anclaje que el resto de las ventanas
     // (`fecha|desde|hasta` HH:MM, `justifiedGapViewKey`): la justificación de
     // un intra se guarda sobre el SPAN de la fila, así que la vista tiene que
@@ -2242,6 +2251,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
       // M ya restado: el motor de pausas clasifica el remanente con piso 0
       // (`countCountedPauses`), igual que el header de planilla.
       alreadyNetted: true,
+      ...(coveredByInitiative.length > 0 ? { coveredByInitiative } : null),
       ...(justified
         ? {
             justified: true as const,

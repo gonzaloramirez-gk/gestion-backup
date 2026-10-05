@@ -101,3 +101,43 @@ describe("buildSheetRangeReport: cablea coverageByMemberDate en la timeline", ()
     assert.equal(timelinePauseReconcile(t, M).counted.bacheCount, 0)
   })
 })
+
+describe("buildUnifiedDayTimeline: cobertura del remanente intra (externalWork)", () => {
+  // Una fila larga (50′ = 3000 s) con M = 300 deja remanente intra de 2700 s.
+  const LONG = [{ start: at(9, 30, 0), end: at(10, 20, 0) }]
+  const INTRA_M = 300
+  const COVER_ROW: ExternalWorkInterval[] = [
+    {
+      startMs: MIDNIGHT + (9 * 3600 + 35 * 60) * 1000,
+      endMs: MIDNIGHT + (10 * 3600 + 15 * 60) * 1000,
+      initiativeName: "Search KMI MLC",
+    },
+  ]
+
+  function intraTimeline(withCover: boolean): DayTimeline {
+    return buildUnifiedDayTimeline(
+      { sheetTasks: [{ taskId: "M6", taskTitle: "M6", windows: LONG, maxToleranceSeconds: INTRA_M }] },
+      { date: DAY, ...(withCover ? { externalWork: COVER_ROW } : null) },
+    )
+  }
+
+  function intraGap(t: DayTimeline) {
+    return t.gaps.find((g) => g.kind === "self" && g.seconds >= 600)
+  }
+
+  it("sin cobertura el remanente intra cuenta como bache", () => {
+    const day = intraTimeline(false)
+    const gap = intraGap(day)
+    assert.ok(gap, "hay remanente intra ≥10 min")
+    assert.equal(gap.coveredByInitiative, undefined)
+    assert.equal(timelinePauseReconcile(day, INTRA_M).counted.bacheCount, 1)
+  })
+
+  it("con cobertura el remanente intra viaja cubierto (no bache)", () => {
+    const day = intraTimeline(true)
+    const gap = intraGap(day)
+    assert.ok(gap)
+    assert.deepEqual(gap.coveredByInitiative, ["Search KMI MLC"])
+    assert.equal(timelinePauseReconcile(day, INTRA_M).counted.bacheCount, 0)
+  })
+})

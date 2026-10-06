@@ -68,7 +68,7 @@ import {
 import { summarizeBacheTotals, summarizeInitiativeDay, splitByCoverage } from "@/lib/domain/bache-summary"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { listSheetRowsByMembersAndDate, listSheetRowsByMembersAndDates } from "@/lib/db/repos/task-sheets"
-import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
+import { listMeetingsByPersonsAndDates, type Meeting } from "@/lib/db/repos/meetings"
 import type { MeetingWindowMs } from "@/lib/domain/baches"
 import type { TaskWindow } from "@/lib/domain/sheet"
 import { getRpcPersonLink } from "@/lib/db/repos/rpc-links"
@@ -536,6 +536,12 @@ export async function loadSupabaseWorkByPersonByDates(
  * atribuibles a ninguna célula). Si schemaId es null se agregan todas las
  * iniciativas del día.
  */
+export type DailyReportReadContext = {
+  people: Awaited<ReturnType<typeof getPeopleBasicMap>>
+  windowJustifications?: Array<GapJustification & { authorName: string | null }>
+  meetings?: Meeting[]
+}
+
 export async function buildDailyReport(
   members: ReportMemberInput[],
   deliveries: InitiativeDeliveryRow[],
@@ -566,6 +572,8 @@ export async function buildDailyReport(
    * 1 query por día.
    */
   supabaseToleranceSeconds?: number,
+  /** Request-local inputs from the range; standalone daily callers keep their existing reads. */
+  readContext?: DailyReportReadContext,
 ): Promise<SupervisorDailyReport> {
   const rosterByPerson = new Map<string, ReportMemberInput>()
   for (const member of members) {
@@ -622,7 +630,7 @@ export async function buildDailyReport(
     if (member.personId) personIds.add(member.personId)
   }
   for (const entry of manualEntries) personIds.add(entry.match.personId)
-  const personById = await getPeopleBasicMap([...personIds])
+  const personById = readContext?.people ?? await getPeopleBasicMap([...personIds])
 
   // Justificados del día para el pintado azul (2026-09-15): UNA query por
   // reporte (task `supabase:<schema>`, fecha exacta), agrupados por persona.
@@ -635,7 +643,7 @@ export async function buildDailyReport(
   const windowJustifiedByPerson = new Map<string, number>()
   if (schemaId) {
     try {
-      const actives = await listActiveForSupabaseTask(`supabase:${schemaId}`, artDate, artDate)
+      const actives = readContext?.windowJustifications ?? await listActiveForSupabaseTask(`supabase:${schemaId}`, artDate, artDate)
       for (const j of actives) {
         if (!j.personId) continue
         let entry = justifiedByPerson.get(j.personId)
@@ -694,7 +702,7 @@ export async function buildDailyReport(
   try {
     const personIds = [...rosterPersonIds]
     if (personIds.length > 0) {
-      const meetings = await listMeetingsByPersonsAndDates(personIds, [artDate])
+      const meetings = readContext?.meetings ?? await listMeetingsByPersonsAndDates(personIds, [artDate])
       for (const m of meetings) {
         const fromMs = new Date(m.start).getTime()
         const toMs = new Date(m.end).getTime()
@@ -1156,30 +1164,29 @@ async function buildRangeReport(
     if (member.personId) personIds.add(member.personId)
   }
   for (const entry of manualEntries) personIds.add(entry.match.personId)
-  const personById = await getPeopleBasicMap([...personIds])
-
   // Cobertura externa del rango: UNA query para todo el rango (antes: 1 por día
   // con movimiento) — o CERO si el parent ya la trajo (`preloadedRange`).
   // El slice del día se pasa al núcleo, que así no consulta.
   const rangePersonIds = new Set(members.map((member) => member.personId).filter((id): id is string => !!id))
-  const externalByDate = await loadExternalWorkByPersonByDate(
-    desde,
-    hasta,
-    schemaId,
-    rangePersonIds,
-    matches,
-    preloadedRange,
-    hourlyMembers,
-  )
-
-  // Justificaciones de EXCESO del rango (083): UNA query para todos los días
-  // (cada reporte diario reutiliza el array y descuenta solo el suyo).
-  const excessRange = await getActiveExcessForRange(desde, hasta)
+  const movementDates = eachDateInRange(desde, hasta).filter((date) => (byDate.get(date)?.length ?? 0) > 0)
+  // Independent reads start together. Window justifications and meetings keep
+  // their daily best-effort behavior, but are fetched once for the range.
+  const [personById, externalByDate, excessRange, windowRange, meetingsRange] = await Promise.all([
+    getPeopleBasicMap([...personIds]),
+    loadExternalWorkByPersonByDate(desde, hasta, schemaId, rangePersonIds, matches, preloadedRange, hourlyMembers),
+    getActiveExcessForRange(desde, hasta),
+    schemaId && movementDates.length > 0
+      ? listActiveForSupabaseTask(`supabase:${schemaId}`, desde, hasta, movementDates).catch(() => undefined)
+      : Promise.resolve([]),
+    rangePersonIds.size > 0 && movementDates.length > 0
+      ? listMeetingsByPersonsAndDates([...rangePersonIds], movementDates).catch(() => undefined)
+      : Promise.resolve([]),
+  ])
 
   // Un reporte diario por día CON movimiento (reutiliza el núcleo: KPIs,
   // ranking, timelines y buckets por día, sin modelo mergeado nuevo).
   const days: SupervisorDailyReport[] = []
-  for (const date of eachDateInRange(desde, hasta)) {
+  for (const date of movementDates) {
     const dayRows = byDate.get(date) ?? []
     if (dayRows.length === 0) continue
     days.push(
@@ -1193,6 +1200,11 @@ async function buildRangeReport(
         externalByDate.get(date) ?? new Map(),
         excessRange,
         supabaseToleranceSeconds,
+        {
+          people: personById,
+          windowJustifications: windowRange?.filter((row) => row.gapDate === date),
+          meetings: meetingsRange?.filter((row) => row.dateArt === date),
+        },
       ),
     )
   }

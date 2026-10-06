@@ -24,6 +24,9 @@ import { getHolidaysByRange } from "@/lib/db/repos/holidays"
 import type { SupervisorRangeReport } from "@/lib/services/seguimiento"
 import {
   buildBusyIndex,
+  createSheetReadContext,
+  getTaskSheetReportBusy,
+  type SheetReadContext,
   buildTaskWindows,
   getTaskSheetView,
   scopedSheetRangeDates,
@@ -35,6 +38,7 @@ export async function getSheetRangeReport(args: {
   detail: TaskSheetView
   desde: string
   hasta: string
+  readContext?: SheetReadContext
 }): Promise<SupervisorRangeReport | null> {
   const { detail, desde, hasta } = args
   const rows = detail.reportRows
@@ -45,7 +49,7 @@ export async function getSheetRangeReport(args: {
   // `buildBusyIndex` resuelve member→person y trae las reuniones en UNA query
   // (mismo helper que la plataforma y el detalle de planilla). Se convierten a
   // ms UTC por día para la timeline unificada.
-  const rawBusy = await buildBusyIndex(rows)
+  const rawBusy = getTaskSheetReportBusy(detail) ?? await buildBusyIndex(rows)
   const busyByMemberDate = new Map<string, MeetingWindowMs[]>()
   for (const [key, list] of rawBusy) {
     const date = key.slice(key.indexOf("|") + 1)
@@ -57,11 +61,14 @@ export async function getSheetRangeReport(args: {
     )
   }
 
-  const [windowRows, excessRows, holidays] = await Promise.all([
+  const loadAnnotations = () => Promise.all([
     getActiveForRange(desde, hasta),
     getActiveExcessForRange(desde, hasta),
     getHolidaysByRange(desde, hasta),
   ])
+  const [windowRows, excessRows, holidays] = await (args.readContext
+    ? args.readContext.read(`annotations:${desde}:${hasta}`, loadAnnotations)
+    : loadAnnotations())
 
   const windowRefs: JustifiedGapRef[] = []
   for (const row of windowRows) {
@@ -168,7 +175,7 @@ export async function getSheetRangeReport(args: {
  * iniciativa, sin filtro de célula. La vista scoped (Día en línea, Focos)
  * sigue con la célula vista — solo el encabezado es global.
  *
- * UNA query extra acotada solo para el header (rango chico ≤ 7 días, mismos
+ * Lectura extra acotada solo para el header (rango chico ≤ 7 días, mismos
  * índices que la vista): trae la vista SIN filtro de célula y la pliega con
  * la MISMA capa canónica (`getSheetRangeReport` + `computeInitiativeDayHeader`).
  * El supervisor levanta además su restricción de roster propio
@@ -198,6 +205,7 @@ export async function getSheetGlobalDayHeaders(args: {
   /** Célula usada en la vista scoped (null = sin filtro). */
   scopedCelula: string | null
   isShipping?: boolean
+  readContext?: SheetReadContext
 }): Promise<SheetGlobalHeaderResult | null> {
   const { viewer, taskId, desde, hasta, scopedCelula, isShipping = false } = args
   // La vista scoped ya es global: sin fetch extra.
@@ -208,9 +216,10 @@ export async function getSheetGlobalDayHeaders(args: {
     const globalDetail = await getTaskSheetView(viewer, taskId, null, {
       desde,
       hasta,
+      readContext: args.readContext,
       ...(viewer.role === "supervisor" ? { globalRoster: true } : null),
     })
-    const globalRange = await getSheetRangeReport({ detail: globalDetail, desde, hasta })
+    const globalRange = await getSheetRangeReport({ detail: globalDetail, desde, hasta, readContext: args.readContext })
     if (!globalRange) return { headers: {}, hourlyTasks: undefined }
     const headers: Record<string, InitiativeDayHeader> = {}
     for (const day of globalRange.days) {
@@ -223,4 +232,29 @@ export async function getSheetGlobalDayHeaders(args: {
     console.warn(`[sheet-range-report] global day headers fallback task=${taskId}:`, err)
     return null
   }
+}
+
+
+/** Same independent canonical folds; only their immutable inputs are shared. */
+export async function getSheetSeguimientoReport(args: {
+  viewer: SheetViewer
+  taskId: string
+  celula: string | null
+  desde: string
+  hasta: string
+  isShipping?: boolean
+}): Promise<{ detail: TaskSheetView; range: SupervisorRangeReport | null; globalReport: SheetGlobalHeaderResult | null }> {
+  const { viewer, taskId, celula, desde, hasta, isShipping = false } = args
+  const readContext = createSheetReadContext()
+  const scoped = scopedSheetRangeDates(desde, hasta) !== null
+  const detail = await getTaskSheetView(viewer, taskId, scoped ? celula : null, scoped
+    ? { desde, hasta, readContext, ...(isShipping ? { globalRoster: true } : null) }
+    : { unscoped: true, readContext })
+  const range = await getSheetRangeReport({ detail, desde, hasta, readContext })
+  // Keep the previous early return: an empty scoped report must not load a
+  // global header. In particular an unknown cell does not widen the query.
+  const globalReport = range?.days.length
+    ? await getSheetGlobalDayHeaders({ viewer, taskId, desde, hasta, scopedCelula: celula, isShipping, readContext })
+    : null
+  return { detail, range, globalReport }
 }

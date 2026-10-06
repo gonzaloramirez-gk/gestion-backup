@@ -857,8 +857,9 @@ export function overlapWithBusy(fromSec: number, toSec: number, busy: BusyInterv
  */
 export async function buildBusyIndex(
   allRows: Array<Pick<TaskSheetRow, "memberId" | "date">>,
+  roster?: Awaited<ReturnType<typeof listMembersGlobalWithPerson>>,
 ): Promise<Map<string, BusyInterval[]>> {
-  const members = await listMembersGlobalWithPerson()
+  const members = roster ?? await listMembersGlobalWithPerson()
   const memberToPerson = new Map<string, string>()
   for (const m of members) {
     if (m.personId) memberToPerson.set(m.id, m.personId)
@@ -1562,6 +1563,7 @@ export async function loadSheetCoverageForMembers(
   taskId: string,
   memberIds: string[],
   affectedDates: string[],
+  knownRoster?: Awaited<ReturnType<typeof listMembersGlobalWithPerson>>,
 ): Promise<Map<string, ReadonlyArray<ExternalWorkInterval>>> {
   const out = new Map<string, ExternalWorkInterval[]>()
   if (affectedDates.length === 0 || memberIds.length === 0) return out
@@ -1594,7 +1596,7 @@ export async function loadSheetCoverageForMembers(
   }
 
   // 2) Plataforma: entregas de esas personas en esas fechas (cualquier schema).
-  const roster = await listMembersGlobalWithPerson()
+  const roster = knownRoster ?? await listMembersGlobalWithPerson()
   const personIdByMember = new Map(roster.map((member) => [member.id, member.personId]))
   const memberIdSet = new Set(memberIds)
   const personIds = new Set(
@@ -4082,16 +4084,40 @@ export function scopedSheetRangeDates(desde: string, hasta: string): string[] | 
   return rangeDates
 }
 
+/** Explicit lifetime: one sheet section, never a cross-request cache. */
+export function createSheetReadContext() {
+  const reads = new Map<string, Promise<unknown>>()
+  return {
+    read<T>(key: string, load: () => Promise<T>): Promise<T> {
+      let value = reads.get(key)
+      if (!value) {
+        value = load()
+        reads.set(key, value)
+        void value.catch(() => { if (reads.get(key) === value) reads.delete(key) })
+      }
+      return value as Promise<T>
+    },
+    forget(key: string) { reads.delete(key) },
+    coverage: [] as Array<{ taskId: string; members: Set<string>; dates: Set<string>; value: Map<string, ReadonlyArray<ExternalWorkInterval>> }>,
+  }
+}
+export type SheetReadContext = ReturnType<typeof createSheetReadContext>
+// Server-only metadata; meetings are not added to the client payload.
+const reportBusy = new WeakMap<TaskSheetView, Map<string, BusyInterval[]>>()
+export function getTaskSheetReportBusy(detail: TaskSheetView) { return reportBusy.get(detail) }
+
 export async function getTaskSheetView(
   viewer: SheetViewer,
   taskId: string,
   celula?: string | null,
-  options?: { unscoped?: boolean; desde?: string; hasta?: string; globalRoster?: boolean },
+  options?: { unscoped?: boolean; desde?: string; hasta?: string; globalRoster?: boolean; readContext?: SheetReadContext },
 ): Promise<TaskSheetView> {
-  const task = await getTaskById(taskId)
+  const context = options?.readContext
+  const read = <T>(key: string, load: () => Promise<T>): Promise<T> => context ? context.read(key, load) : load()
+  const task = await read(`task:${taskId}`, () => getTaskById(taskId))
   if (!task) throw new Error("Tarea no encontrada.")
   if (!task.sheetUrl) throw new Error("La tarea no tiene hoja vinculada.")
-  const [links, globalMembers] = await Promise.all([listTaskSheetMembers(taskId), listMembersGlobalWithPerson()])
+  const [links, globalMembers] = await Promise.all([read(`links:${taskId}`, () => listTaskSheetMembers(taskId)), read("roster", () => listMembersGlobalWithPerson())])
   const byId = new Map(globalMembers.map((member) => [member.id, member]))
   // Resolución GLOBAL de nombres: people.display_name ?? members.name — los
   // miembros de otras células dejan de verse como "Miembro eliminado".
@@ -4202,7 +4228,7 @@ export async function getTaskSheetView(
     ((): Promise<TaskDayStat[]> => {
       if (scopedDates) {
         const visible = new Set(viewMembers.map((member) => member.memberId))
-        return listStatsByDates(taskId, scopedDates).then((all) =>
+        return read(`stats:${taskId}:${scopedDates.join(",")}`, () => listStatsByDates(taskId, scopedDates)).then((all) =>
           all.filter((stat) => visible.has(stat.memberId)),
         )
       }
@@ -4217,7 +4243,7 @@ export async function getTaskSheetView(
     ((): Promise<TaskSheetRow[]> => {
       if (scopedDates) {
         const visible = new Set([...visibleIds])
-        return listSheetRowsByDates(taskId, scopedDates).then((all) =>
+        return read(`rows:${taskId}:${scopedDates.join(",")}`, () => listSheetRowsByDates(taskId, scopedDates)).then((all) =>
           all.filter((row) => visible.has(row.memberId)),
         )
       }
@@ -4226,7 +4252,8 @@ export async function getTaskSheetView(
   ])
   // Reuniones de Calendar de los miembros visibles (para que la vista de gaps
   // coincida con la BD — una reunión no es un bache).
-  const busyByMemberDate = await buildBusyIndex(rowsForDetail)
+  const busyKey = `busy:${taskId}:${[...new Set(rowsForDetail.map((row) => `${row.memberId}|${row.date}`))].sort().join(",")}`
+  const busyByMemberDate = await read(busyKey, () => buildBusyIndex(rowsForDetail, globalMembers))
   // S1 (rama scoped): mismo pipeline que el writer y que el fast path —
   // cobertura marcada + flex + saneado best-effort de stats viejos.
   const scopedMemberIds = viewMembers.map((member) => member.memberId)
@@ -4258,7 +4285,18 @@ export async function getTaskSheetView(
   ].sort()
   let coverageByMemberDate = new Map<string, ReadonlyArray<ExternalWorkInterval>>()
   if (allGapDates.length > 0) {
-    coverageByMemberDate = await loadSheetCoverageForMembers(taskId, scopedMemberIds, allGapDates)
+    const shared = context?.coverage.find((entry) => entry.taskId === taskId && scopedMemberIds.every((id) => entry.members.has(id)) && allGapDates.every((date) => entry.dates.has(date)))
+    if (shared) {
+      const members = new Set(scopedMemberIds)
+      const dates = new Set(allGapDates)
+      coverageByMemberDate = new Map([...shared.value].filter(([key]) => {
+        const [member, date] = key.split("|")
+        return members.has(member) && dates.has(date)
+      }))
+    } else {
+      coverageByMemberDate = await loadSheetCoverageForMembers(taskId, scopedMemberIds, allGapDates, globalMembers)
+      context?.coverage.push({ taskId, members: new Set(scopedMemberIds), dates: new Set(allGapDates), value: coverageByMemberDate })
+    }
     markGapDetailsCoverage(allDetails, coverageByMemberDate)
   }
   const coverageSec = externalCoverageToSec(coverageByMemberDate)
@@ -4377,6 +4415,7 @@ export async function getTaskSheetView(
     }
   }
   if (scopedStale.length > 0 && !scopedDerivedFresh && (await healStaleGapDetailDates(taskId, scopedStale))) {
+    if (scopedDates) context?.forget(`stats:${taskId}:${scopedDates.join(",")}`)
     scopedStats = scopedDates
       ? await listStatsByDates(taskId, scopedDates).then((all) => {
           const visible = new Set(scopedMemberIds)
@@ -4416,7 +4455,7 @@ export async function getTaskSheetView(
     }
   }
 
-  return {
+  const detail: TaskSheetView = {
     task,
     members: viewMembers,
     stats: statsToMatrix(scopedStats),
@@ -4432,6 +4471,8 @@ export async function getTaskSheetView(
     reportRows: rowsForDetail,
     reportCoverage: coverageByMemberDate,
   }
+  reportBusy.set(detail, busyByMemberDate)
+  return detail
 }
 
 /**

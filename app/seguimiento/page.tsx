@@ -37,10 +37,11 @@ import type { InitiativeDeliveryRow } from "@/lib/db/schema"
 import { listCelulas } from "@/lib/db/repos/people-switch"
 import { listTaskSheetMembers } from "@/lib/db/repos/task-sheets-switch"
 import { getAllTasks, getArchivedTasks } from "@/lib/services/tasks"
-import { getTaskSheetView, isShippingTask, scopedSheetRangeDates } from "@/lib/services/task-sheets"
-import { getSheetRangeReport, getSheetGlobalDayHeaders } from "@/lib/services/sheet-range-report"
+import { isShippingTask } from "@/lib/services/task-sheets"
+import { getSheetSeguimientoReport } from "@/lib/services/sheet-range-report"
 import { computeInitiativeDayHeader, computeSheetInitiativeDayHeader, headersFromDeliveries } from "@/lib/domain/initiative-day-header"
 import { getDataVersion } from "@/lib/db/repos/tasks-switch"
+import { withReadOnlyRequest, captureReadOnlyRequest, type ReadOnlyRequestContext } from "@/lib/db/read-request"
 import { resolveDateRange } from "@/lib/domain/date"
 import { buildSeguimientoCelulaHref, dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
 import type { Task } from "@/lib/domain"
@@ -175,7 +176,8 @@ function createScopedDataPromise(
   hasta: string,
   includeArchived = false,
 ): Promise<SeguimientoScopedData> {
-  if (!active || showEmpty) return Promise.resolve(EMPTY_SCOPED_DATA)
+  // Pure Sheets use their own coverage loader; no RPC report consumes this data.
+  if (!active?.schemaId || showEmpty) return Promise.resolve(EMPTY_SCOPED_DATA)
   return (async (): Promise<SeguimientoScopedData> => {
     // UNA query de rango + filtro en memoria a la iniciativa seleccionada
     // (mismo costo que siempre: el reporte y las células dependientes
@@ -222,6 +224,7 @@ async function ReportSection({
   scopedData,
   shippingMode = false,
   supabaseToleranceSeconds,
+  readRequest,
 }: {
   celula: string | null
   desde: string
@@ -240,7 +243,9 @@ async function ReportSection({
    * día). Ausente = constante legacy.
    */
   supabaseToleranceSeconds?: number
+  readRequest: ReadOnlyRequestContext
 }) {
+  return readRequest.run(async () => {
   const scoped = await scopedData
   const preload: CelulaReportPreload = {
     roster,
@@ -269,6 +274,7 @@ async function ReportSection({
       {...(supabaseToleranceSeconds !== undefined ? { pauseToleranceSeconds: supabaseToleranceSeconds } : null)}
     />
   )
+  })
 }
 
 /**
@@ -292,6 +298,7 @@ async function SheetAggregatedSection({
   hasta,
   viewerCelula,
   isShipping = false,
+  readRequest,
 }: {
   userId: string
   taskId: string
@@ -300,7 +307,9 @@ async function SheetAggregatedSection({
   hasta: string
   viewerCelula: string | null
   isShipping?: boolean
+  readRequest: ReadOnlyRequestContext
 }) {
+  return readRequest.run(async () => {
   const viewer = { id: userId, role: "supervisor" as const }
   // Rango chico (≤7 días) scoped a desde/hasta + célula; rango
   // grande/invertido → null = path viejo unscoped. Una sola fuente de verdad
@@ -308,32 +317,22 @@ async function SheetAggregatedSection({
   // Shipping: mismo rango scoped pero con roster global (globalRoster): los
   // stats siguen acotados al rango y solo se levanta la restricción de roster
   // propio del supervisor.
-  const useScoped = scopedSheetRangeDates(desde, hasta) !== null
-  const sheetDetail = useScoped
-    ? await getTaskSheetView(viewer, taskId, celula, { desde, hasta, ...(isShipping ? { globalRoster: true } : {}) })
-    : await getTaskSheetView(viewer, taskId, null, { unscoped: true })
+  const { detail: sheetDetail, range: sheetRange, globalReport } = await getSheetSeguimientoReport({
+    viewer, taskId, celula, desde, hasta, isShipping,
+  })
   // TODO(heal-writes): getTaskSheetView puede recomputar stats viejos
   // (recomputeTaskSheetDates) antes de servir; si la agregada tarda, mover el
   // saneado a background y servir lo persistido primero.
   // Vista agregada de planilla (KPIs + Día en línea + Focos): mismo componente
   // y misma capa canónica que plataforma. Solo con movimiento (sin días no hay
   // nada que mostrar — ya no existe el detalle embebido como fallback).
-  const sheetRange = await getSheetRangeReport({ detail: sheetDetail, desde, hasta })
   const sheetRangeWithMovement = sheetRange && sheetRange.days.length > 0 ? sheetRange : null
   if (!sheetRangeWithMovement) return null
-  // Encabezado del día GLOBAL (2026-09-24, todas las células, sin filtro):
-  // UNA query extra acotada solo para el header (`getSheetGlobalDayHeaders`:
-  // vista sin célula + misma capa canónica). La vista (Día en línea, Focos)
+  // Encabezado del día GLOBAL (todas las células, sin filtro): el loader
+  // comparte insumos con la vista scoped y conserva la misma capa canónica.
+  // La vista (Día en línea, Focos)
   // SIGUE con la célula vista. Sin fetch global necesario (ya global) o ante
   // fallo, fallback a la derivación scoped (la vista nunca rompe).
-  const globalReport = await getSheetGlobalDayHeaders({
-    viewer,
-    taskId,
-    desde,
-    hasta,
-    scopedCelula: celula,
-    ...(isShipping ? { isShipping: true as const } : null),
-  })
   const sheetDayHeaders: Record<string, ReturnType<typeof computeInitiativeDayHeader>> =
     globalReport?.headers ?? Object.fromEntries(sheetRangeWithMovement.days.map((day) => [day.artDate, computeSheetInitiativeDayHeader(day)]))
   return (
@@ -352,6 +351,7 @@ async function SheetAggregatedSection({
       {...(globalReport?.hourlyTasks ? { hourlyTasks: globalReport.hourlyTasks } : null)}
     />
   )
+  })
 }
 
 type SheetLinks = Awaited<ReturnType<typeof listTaskSheetMembers>>
@@ -566,12 +566,30 @@ export default async function SeguimientoPage({ searchParams }: Props) {
   const user = await getUserById(userId)
   if (!user || user.role !== "supervisor") redirect("/")
 
+  return withReadOnlyRequest(() => SeguimientoPageContent({ searchParams, userId, user }))
+}
+
+async function SeguimientoPageContent({ searchParams, userId, user }: {
+  searchParams: Props["searchParams"]
+  userId: string
+  user: NonNullable<Awaited<ReturnType<typeof getUserById>>>
+}) {
+  // React renders Suspense children later: pass an explicit captured scope.
+  const readRequest = captureReadOnlyRequest()
   const params = await searchParams
   // Rango cerrado [desde, hasta]: default un día (hoy, igual que el ?fecha=
   // anterior); ?fecha= legacy vale como alias desde=hasta=fecha.
   const { desde, hasta } = resolveDateRange(params)
 
-  const registered = await listInitiatives()
+  const [registered, known, tasks, archivedTasks, globalMembers, pmUsers, dataVersion] = await Promise.all([
+    listInitiatives(),
+    listCelulas(),
+    getAllTasks(),
+    getArchivedTasks(),
+    listMembersGlobalWithPerson(),
+    listUsersByRole("pm"),
+    getDataVersion(),
+  ])
   // Gestión de plataforma (085): las ARCHIVADAS salen de las pills pero
   // conservan el historial — se listan en su sección propia (reversible) y
   // siguen resolvibles por ?schema= explícito (deep-link, sin persistir).
@@ -580,7 +598,6 @@ export default async function SeguimientoPage({ searchParams }: Props) {
     .filter((initiative) => initiative.archived_at)
     .sort((a, b) => a.name.localeCompare(b.name, "es"))
 
-  const known = await listCelulas()
   const ownCelula = user.celula
   // Propia primero aunque quede vacía (listCelulas solo trae células con
   // miembros activos); resto en el orden conocido.
@@ -591,13 +608,6 @@ export default async function SeguimientoPage({ searchParams }: Props) {
   // Misma fuente que app/tasks/page.tsx (no duplicar lógica — mismos
   // servicios, mismos componentes/actions; lib/actions/tasks revalida
   // /seguimiento). /tasks sigue viva para deep-links, solo sale del nav.
-  const [tasks, archivedTasks, globalMembers, pmUsers, dataVersion] = await Promise.all([
-    getAllTasks(),
-    getArchivedTasks(),
-    listMembersGlobalWithPerson(),
-    listUsersByRole("pm"),
-    getDataVersion(),
-  ])
   // Las archivadas viven en su sección propia; acá solo las activas.
   const activeTasks = tasks.filter((task) => !task.archivedAt)
   // Excluir los members de la PM: el selector de planilla lista TODOS los
@@ -977,6 +987,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
                     hasta={hasta}
                     viewerCelula={ownCelula}
                     isShipping={isShippingTask(active.task)}
+                    readRequest={readRequest}
                   />
                 </Suspense>
               ) : null}
@@ -1010,6 +1021,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
             ownCelula={ownCelula}
             linkTargets={linkTargets}
             roster={globalMembers}
+            readRequest={readRequest}
             scopedData={scopedDataPromise}
             shippingMode={isShipping}
             {...(supabaseToleranceSeconds !== undefined ? { supabaseToleranceSeconds } : null)}

@@ -90,6 +90,14 @@ export async function listSheetRowsFromDate(...args: Parameters<typeof live.list
   return live.listSheetRowsFromDate(...args);
 }
 
+export async function listSheetLastEndByTask(...args: Parameters<typeof live.listSheetLastEndByTask>): ReturnType<typeof live.listSheetLastEndByTask> {
+  if (useSupabase()) {
+    const mod = await import("./task-sheets-drizzle");
+    return mod.listSheetLastEndByTaskDrizzle(...args);
+  }
+  return live.listSheetLastEndByTask(...args);
+}
+
 export async function listSheetRowsByDates(...args: Parameters<typeof live.listSheetRowsByDates>): ReturnType<typeof live.listSheetRowsByDates> {
   if (useSupabase()) {
     const mod = await import("./task-sheets-drizzle");

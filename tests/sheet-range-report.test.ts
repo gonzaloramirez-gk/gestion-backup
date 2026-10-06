@@ -207,7 +207,8 @@ describe("buildSheetRangeReport — paridad planilla/plataforma por código", ()
     // el bloque embebido se eliminó — ya no hay `withAggregatedReport` ni
     // `TaskSheetDetail`/`ActiveSheetChrome`/`SheetDetailSection` en
     // /seguimiento; la única superficie es la agregada.
-    assert.match(page, /getSheetRangeReport/)
+    assert.match(page, /getSheetSeguimientoReport/)
+    assert.match(page, /range:\s*sheetRange,\s*globalReport/, "el loader entrega el reporte scoped y el encabezado global por separado")
     assert.match(page, /SheetAggregatedSection/)
     assert.match(page, /disableDrilldown/)
     // …y la plataforma sigue montando el mismo componente en su sección.
@@ -282,14 +283,23 @@ describe("sheet global day header — 2 células (3 en vista + 2 fuera), header 
     assert.equal(scopedHeader.usuarios, 3, "el alcance por célula daría 3 (el bug)")
   })
 
-  it("supervisor y PM traen el header global con UNA query extra acotada (paridad)", () => {
-    for (const page of ["app/seguimiento/page.tsx", "app/pm/seguimiento/page.tsx"]) {
-      const source = readSource(page)
-      assert.match(source, /getSheetGlobalDayHeaders/, `${page} trae el header sin filtro de célula`)
-      assert.match(source, /scopedCelula/, `${page} pasa la célula vista para el fetch global`)
-    }
+  it("supervisor y PM conservan el header global y la vista scoped mediante el fold canónico", () => {
+    const supervisor = readSource("app/seguimiento/page.tsx")
+    assert.match(supervisor, /await getSheetSeguimientoReport\(\{\s*viewer, taskId, celula, desde, hasta, isShipping,/,
+      "el supervisor entrega célula y rango al orquestador de insumos compartidos")
+    assert.match(supervisor, /globalReport\?\.headers/, "el supervisor consume el header global, no el scoped")
+    const pm = readSource("app/pm/seguimiento/page.tsx")
+    assert.match(pm, /getSheetGlobalDayHeaders/, "PM conserva su llamada directa al header global")
+    assert.match(pm, /scopedCelula/, "PM informa la célula vista sin acotar el header")
     const service = readSource("lib/services/sheet-range-report.ts")
-    assert.match(service, /export async function getSheetGlobalDayHeaders/)
-    assert.match(service, /globalRoster/, "el supervisor levanta su restricción de roster para el header")
+    const globalHeader = service.slice(service.indexOf("export async function getSheetGlobalDayHeaders"), service.indexOf("export async function getSheetSeguimientoReport"))
+    assert.match(globalHeader, /getTaskSheetView\(viewer, taskId, null/, "el fetch del header NO filtra por célula")
+    assert.match(globalHeader, /globalRoster: true/, "el supervisor levanta su restricción de roster para el header")
+    assert.match(globalHeader, /getSheetRangeReport\(\{ detail: globalDetail/, "el header usa el mismo fold canónico")
+    assert.match(globalHeader, /computeSheetInitiativeDayHeader\(day\)/, "el encabezado deriva del día global canónico")
+    const orchestration = service.slice(service.indexOf("export async function getSheetSeguimientoReport"))
+    assert.match(orchestration, /getTaskSheetView\(viewer, taskId, scoped \? celula : null/, "el reporte conserva la célula seleccionada")
+    assert.match(orchestration, /getSheetRangeReport\(\{ detail, desde, hasta, readContext \}\)/, "el reporte scoped comparte insumos sin otro modelo de cálculo")
+    assert.match(orchestration, /range\?\.days\.length[\s\S]*getSheetGlobalDayHeaders\(\{[\s\S]*scopedCelula: celula[\s\S]*readContext/, "solo con movimiento se carga el header global mediante el contexto compartido")
   })
 })

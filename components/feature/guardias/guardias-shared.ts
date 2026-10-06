@@ -13,7 +13,35 @@
 
 export type CellVersion = { lamport: number; actor: string }
 
-export type LineupRow = { sab: string | null; dom: string | null }
+/**
+ * Claves de columna del armado. `sab`/`dom` son las históricas; `vie`/`lun`
+ * son el día extra por feriado pegado (T6). El payload guarda las cuatro para
+ * que la serialización sea determinista y el legacy `{sab,dom}` siga cargando.
+ */
+export type LineupDayKey = "vie" | "sab" | "dom" | "lun"
+
+/** Orden canónico de columnas (cronológico en la ventana estirada). */
+export const LINEUP_DAY_ORDER: readonly LineupDayKey[] = ["vie", "sab", "dom", "lun"]
+
+export type LineupRow = {
+  sab: string | null
+  dom: string | null
+  /** Día extra (viernes feriado). Opcional para mantener cargable el legacy. */
+  vie?: string | null
+  /** Día extra (lunes feriado). Opcional para mantener cargable el legacy. */
+  lun?: string | null
+}
+
+/** Lectura tolerante de una columna del armado (undefined/"" → null). */
+export function lineupDay(row: LineupRow | undefined, day: LineupDayKey): string | null {
+  const value = row?.[day]
+  return typeof value === "string" && value.length > 0 ? value : null
+}
+
+/** Escritura de una columna del armado. */
+export function setLineupDay(row: LineupRow, day: LineupDayKey, value: string | null): void {
+  row[day] = value
+}
 
 export type CellState = {
   personKey: string | null
@@ -28,16 +56,14 @@ export type OnDutyState = {
 }
 
 /**
- * Baseline persistido por el Guardar (mismas claves que el board:
- * `p:personId` en sab/dom y `fecha|p:personId` en duty). El board compara su
- * grilla contra esto para calcular `dirty`.
+ * Baseline persistido por el Guardar (claves por columna del armado:
+ * `p:personId` en vie/sab/dom/lun) + flags on-duty (`fecha|p:personId`). El
+ * board compara su grilla contra esto para calcular `dirty`.
  */
 export type SavedBaseline = {
-  sab: string[]
-  dom: string[]
+  /** Claves asignadas por cada columna del armado. */
+  days: Record<LineupDayKey, string[]>
   duty: string[]
-  quotaSab: number
-  quotaDom: number
 }
 
 /**
@@ -47,12 +73,18 @@ export type SavedBaseline = {
  */
 export const LINEUP_SLOTS = 20
 
-/** `sab:3` / `dom:12` — stable positional cell ids (module-internal). */
-function parsePositionalCellId(cellId: string): { day: "sab" | "dom"; index: number } | null {
+/** `vie:3` / `sab:3` / `dom:12` / `lun:7` — stable positional cell ids. */
+function parsePositionalCellId(cellId: string): { day: LineupDayKey; index: number } | null {
   const sep = cellId.indexOf(":")
   if (sep === -1) return null
   const day = cellId.slice(0, sep)
-  if (day !== "sab" && day !== "dom") return null
+  if (
+    day !== "vie" &&
+    day !== "sab" &&
+    day !== "dom" &&
+    day !== "lun"
+  )
+    return null
   const index = Number(cellId.slice(sep + 1))
   if (!Number.isInteger(index) || index < 0 || index > 500) return null
   return { day, index }
@@ -61,7 +93,8 @@ function parsePositionalCellId(cellId: string): { day: "sab" | "dom"; index: num
 /**
  * Deterministic rows from positional cells. Same input (cells) in every client
  * → identical rows and numbering. Holes are preserved (no compaction); the
- * grid always renders LINEUP_SLOTS rows.
+ * grid always renders LINEUP_SLOTS rows. All four columns are materialized so
+ * legacy two-day cells stay loadable (extra columns default to null).
  */
 export function cellsToRows(cells: Map<string, CellState>): LineupRow[] {
   let maxOccupied = -1
@@ -75,8 +108,10 @@ export function cellsToRows(cells: Map<string, CellState>): LineupRow[] {
   const rows: LineupRow[] = []
   for (let i = 0; i < total; i++) {
     rows.push({
+      vie: cells.get(`vie:${i}`)?.personKey ?? null,
       sab: cells.get(`sab:${i}`)?.personKey ?? null,
       dom: cells.get(`dom:${i}`)?.personKey ?? null,
+      lun: cells.get(`lun:${i}`)?.personKey ?? null,
     })
   }
   return rows
@@ -90,12 +125,12 @@ export function packKeysToRows(sabKeys: string[], domKeys: string[]): LineupRow[
   const sabOnly = sabKeys.filter((key) => !bothSet.has(key))
   const domOnly = domKeys.filter((key) => !bothSet.has(key))
   const rows: LineupRow[] = []
-  for (const key of bothInSabOrder) rows.push({ sab: key, dom: key })
+  for (const key of bothInSabOrder) rows.push({ vie: null, sab: key, dom: key, lun: null })
   const tail = Math.max(sabOnly.length, domOnly.length)
   for (let i = 0; i < tail; i++) {
-    rows.push({ sab: sabOnly[i] ?? null, dom: domOnly[i] ?? null })
+    rows.push({ vie: null, sab: sabOnly[i] ?? null, dom: domOnly[i] ?? null, lun: null })
   }
-  while (rows.length < LINEUP_SLOTS) rows.push({ sab: null, dom: null })
+  while (rows.length < LINEUP_SLOTS) rows.push({ vie: null, sab: null, dom: null, lun: null })
   return rows
 }
 
@@ -107,10 +142,10 @@ export function snapshotRowsToCells(
 ): Map<string, CellState> {
   const cells = new Map<string, CellState>()
   rows.forEach((row, index) => {
-    const sab = typeof row?.sab === "string" ? row.sab : null
-    const dom = typeof row?.dom === "string" ? row.dom : null
-    cells.set(`sab:${index}`, { personKey: sab, v: { ...v }, actorName })
-    cells.set(`dom:${index}`, { personKey: dom, v: { ...v }, actorName })
+    for (const day of LINEUP_DAY_ORDER) {
+      const personKey = typeof row?.[day] === "string" ? (row[day] as string) : null
+      cells.set(`${day}:${index}`, { personKey, v: { ...v }, actorName })
+    }
   })
   return cells
 }

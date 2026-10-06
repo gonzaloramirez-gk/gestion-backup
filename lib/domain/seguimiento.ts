@@ -2000,6 +2000,23 @@ export type UnifiedDayInput = {
 }
 
 /**
+ * Opciones de `buildUnifiedDayTimeline`: las de justificado + las reuniones de
+ * Calendar del día (ms UTC). Paridad con `buildDayTimeline` (plataforma): las
+ * reuniones se restan de los huecos vía `buildNetGaps` y del remanente intra de
+ * las filas de planilla, y viajan en `meetingWindows` para el render gris.
+ * Ausente = comportamiento histórico idéntico.
+ */
+export type UnifiedTimelineOptions = TimelineJustifiedOptions & {
+  busy?: ReadonlyArray<MeetingWindowMs> | null
+  /**
+   * Trabajo de la persona en OTRAS iniciativas el día (cobertura cross-task,
+   * paridad con `buildDayTimeline`): los huecos cubiertos viajan como
+   * `coveredByInitiative` (gris, no bache). Ausente = sin cobertura.
+   */
+  externalWork?: ReadonlyArray<ExternalWorkInterval> | null
+}
+
+/**
  * Timeline unificada de UN miembro en UN día sobre AMBAS fuentes: mergea,
  * ordena, detecta switches (las 4 direcciones) y parte por almuerzo + breaks
  * con la misma matemática que buildDayTimeline. Diferencias deliberadas:
@@ -2010,7 +2027,7 @@ export type UnifiedDayInput = {
  *   coveredGapSeconds; activePct se calcula sobre gapSeconds.
  * - intervals llevan source/taskTitle para el render.
  */
-export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJustifiedOptions): DayTimeline {
+export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTimelineOptions): DayTimeline {
   const empty: DayTimeline = {
     intervals: [],
     gaps: [],
@@ -2028,6 +2045,9 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJ
   ]
   if (items.length === 0) return empty
   items.sort((a, b) => a.startMs - b.startMs)
+  // Intervalos propios (ms) para el idle-filter de `unionCoverNames`: misma
+  // fuente que la plataforma (`rawOwnMs`).
+  const ownMs = items.map((item) => ({ startMs: item.startMs, endMs: item.endMs }))
 
   const switches = detectInitiativeSwitches(
     items.map((item) => ({
@@ -2072,6 +2092,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJ
     })),
     {
       thresholdSeconds: 0,
+      ...(opts?.busy && opts.busy.length > 0 ? { busy: opts.busy } : null),
       ...(opts?.justifiedKeys && opts?.date ? { justifiedKeys: opts.justifiedKeys, date: opts.date } : null),
     },
   )
@@ -2112,6 +2133,13 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJ
       if (coverFromName === null) coverFromName = g.transition.fromInitiative
       if (coverToName === null) coverToName = g.transition.toInitiative
     }
+    // Cobertura cross-task (paridad plataforma): el hueco que pisa trabajo de la
+    // persona en OTRA iniciativa no es inactividad. UNION ms-exacto o ventana
+    // display truncada + idle-filter (`unionCoverNames`).
+    const coveredByInitiative =
+      opts?.externalWork && opts.externalWork.length > 0
+        ? unionCoverNames(g.fromMs, g.toMs, opts.externalWork, ownMs)
+        : []
     const justified = g.justifiedSeconds > 0
     const viewKey =
       opts?.justifiedKeys && opts?.date
@@ -2128,6 +2156,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJ
       coveringSource,
       coverFromName,
       coverToName,
+      ...(coveredByInitiative.length > 0 ? { coveredByInitiative } : null),
       kind: g.kind,
       // Gate R4.3 del exceso (igual que buildDayTimeline).
       ...(g.parentNetSeconds !== undefined ? { parentNetSeconds: g.parentNetSeconds } : null),
@@ -2171,9 +2200,33 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJ
   // trabajo + bache = net de la fila (sin doble conteo ni minutos faltantes) y
   // el "% activo" cierra con la timeline. En plataforma el intra ya viaja por
   // `buildNetGaps` (self/idle); acá solo se agrega el de las filas de planilla.
+  const busy = opts?.busy ?? null
+  const intraMeetingWindows: Array<{ fromMs: number; toMs: number; seconds: number }> = []
   for (const item of items) {
-    const remainder = item.intraRemainderSeconds ?? 0
-    if (item.source !== "sheets" || remainder <= 0) continue
+    const rawRemainder = item.intraRemainderSeconds ?? 0
+    if (item.source !== "sheets" || rawRemainder <= 0) continue
+    // Reunión de Calendar dentro de la fila (paridad con el modal,
+    // `buildIntraBacheDetails`): no es trabajo ni bache. Se resta del remanente
+    // y el tramo de la reunión viaja para el render gris.
+    const meetingSec = busy && busy.length > 0 ? overlapMeetingMs(item.startMs, item.endMs, busy) / 1000 : 0
+    if (busy && meetingSec > 0) {
+      for (const b of busy) {
+        const from = Math.max(item.startMs, b.fromMs)
+        const to = Math.min(item.endMs, b.toMs)
+        if (to > from) intraMeetingWindows.push({ fromMs: from, toMs: to, seconds: (to - from) / 1000 })
+      }
+    }
+    const remainder = Math.max(0, rawRemainder - meetingSec)
+    if (remainder <= 0) continue
+    // Cobertura cross-task del INTRA (paridad con el modal): el remanente
+    // `net − M` de una fila que la persona pasó en OTRA iniciativa es un switch,
+    // no un bache. Predicado INTRA = solape estricto de interiores en ms
+    // (`externalCoverNames`); NO `unionCoverNames` (esa suma la ventana truncada
+    // + idle-filter del INTER y sobre-cubriría).
+    const coveredByInitiative =
+      opts?.externalWork && opts.externalWork.length > 0
+        ? externalCoverNames(item.startMs, item.endMs, opts.externalWork)
+        : []
     // Misma clave de anclaje que el resto de las ventanas
     // (`fecha|desde|hasta` HH:MM, `justifiedGapViewKey`): la justificación de
     // un intra se guarda sobre el SPAN de la fila, así que la vista tiene que
@@ -2198,6 +2251,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJ
       // M ya restado: el motor de pausas clasifica el remanente con piso 0
       // (`countCountedPauses`), igual que el header de planilla.
       alreadyNetted: true,
+      ...(coveredByInitiative.length > 0 ? { coveredByInitiative } : null),
       ...(justified
         ? {
             justified: true as const,
@@ -2218,6 +2272,18 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJ
     seconds: w.seconds,
     ...(w.reason ? { reason: w.reason } : null),
   }))
+  // Reuniones restadas (paridad con la plataforma): inter (vía buildNetGaps) +
+  // intra de planilla. Viajan para el render gris; ausentes sin busy o sin
+  // solape (shape compatible con las timelines que no traen reuniones).
+  const allMeetingWindows = [...net.meetingWindows, ...intraMeetingWindows]
+  const meetingWindows =
+    allMeetingWindows.length > 0
+      ? allMeetingWindows.map((w) => ({
+          fromIso: new Date(w.fromMs).toISOString(),
+          toIso: new Date(w.toMs).toISOString(),
+          seconds: w.seconds,
+        }))
+      : undefined
 
   let minStart = items[0].startMs
   let maxEnd = items[0].endMs
@@ -2235,7 +2301,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJ
     workSeconds += item.workSeconds
   }
   const coveredGapSeconds = gaps
-    .filter((gap) => gap.coveredBySwitch)
+    .filter((gap) => gap.coveredBySwitch || (gap.coveredByInitiative?.length ?? 0) > 0)
     .reduce((sum, gap) => sum + gap.seconds, 0)
   const gapSeconds = gaps.reduce((sum, gap) => sum + gap.seconds, 0) - coveredGapSeconds
   const total = workSeconds + gapSeconds
@@ -2245,6 +2311,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: TimelineJ
     gaps,
     lunchWindows,
     breakWindows,
+    ...(meetingWindows ? { meetingWindows } : null),
     coverage: { startIso: new Date(minStart).toISOString(), endIso: new Date(maxEnd).toISOString() },
     totals: {
       workSeconds,

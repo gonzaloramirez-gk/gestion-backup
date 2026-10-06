@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto"
 
 import { mutate, mutateOperational, query, queryOne } from "../query"
+import { withRequestRead } from "../read-request"
 import type { TaskRow } from "../schema"
 import type { Task } from "@/lib/domain"
 
@@ -207,6 +208,18 @@ export type SyncStatus = {
   taskSyncs: Array<{ taskId: string; lastSyncedAt: string | null }>
 }
 
+type DataVersionRow = {
+  sheetContent: number | null
+  taskCount: number | null
+  taskCreated: string | null
+  deliveries: number | null
+  lastDelivery: string | null
+}
+
+function formatDataVersion(row: DataVersionRow | undefined): string {
+  return `${row?.sheetContent ?? 0}:${row?.taskCount ?? 0}:${row?.taskCreated ?? "-"}|${row?.deliveries ?? 0}|${row?.lastDelivery ?? "-"}`
+}
+
 export async function getSyncStatus(): Promise<SyncStatus> {
   const rows = await query<{
     latestSync: string | null
@@ -230,13 +243,25 @@ export async function getSyncStatus(): Promise<SyncStatus> {
   )
   return {
     lastSyncedAt: row?.latestSync ?? null,
-    dataVersion: `${row?.sheetContent ?? 0}:${row?.taskCount ?? 0}:${row?.taskCreated ?? "-"}|${row?.deliveries ?? 0}|${row?.lastDelivery ?? "-"}`,
+    dataVersion: formatDataVersion(row),
     taskSyncs: taskRows.map((task) => ({ taskId: task.id, lastSyncedAt: task.last_synced_at })),
   }
 }
 
 export async function getDataVersion(): Promise<string> {
-  return (await getSyncStatus()).dataVersion
+  return withRequestRead("data-version", async () => {
+    // Cache validation needs only the semantic watermark, not watcher metadata
+    // or the full per-task sync list. Keep the exact same version components.
+    const rows = await query<DataVersionRow>(
+      `SELECT
+         (SELECT COALESCE(SUM(sheet_content_version), 0) FROM tasks) AS sheetContent,
+         (SELECT COUNT(*) FROM tasks) AS taskCount,
+         (SELECT MAX(created_at) FROM tasks) AS taskCreated,
+         (SELECT MAX(rowid) FROM initiative_deliveries) AS deliveries,
+         (SELECT MAX(submitted_at) FROM initiative_deliveries) AS lastDelivery`,
+    )
+    return formatDataVersion(rows[0])
+  })
 }
 
 /** Stamp the last sheet sync timestamp and clear any stored sync error. */

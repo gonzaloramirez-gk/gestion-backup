@@ -27,6 +27,7 @@ import {
   addManualCandidate,
   deleteManualCandidate,
   getGuardHistory,
+  getWeekendAssignmentsWithNamesInRange,
   upsertWeekendDraft,
   clearWeekendDraft,
   requestWeekendScan,
@@ -35,6 +36,15 @@ import {
   clearWeekendReactionPerson,
 } from "@/lib/db/repos/weekend-switch"
 import { buildWeekendPollText } from "@/lib/services/slack-weekend-poll"
+import { getHolidaysSet } from "@/lib/services/holidays"
+import { addDays, isISODate } from "@/lib/domain/date"
+import { normalizePersonName } from "@/lib/domain/person"
+import { listGuardiasPreloadedUsers } from "@/lib/db/repos/users-switch"
+import {
+  resolveGuardiasWindow,
+  buildGuardiasHistorialDays,
+  type GuardiasHistorialDay,
+} from "./guardias-board-core"
 import type { WeekendDayChoice } from "@/lib/db/schema"
 import { requireGuardiasUser } from "./guardias-auth"
 
@@ -84,8 +94,24 @@ export async function postWeekendPollAction(
     }
     const trimmedHours = hours?.trim() ?? ""
     if (trimmedHours.length > 40) return { ok: false, error: "Horario inválido" }
+    // Ventana por feriado (T2/T3): si el viernes o el lunes pegado al finde es
+    // feriado, la encuesta publicada refleja los días reales. Best-effort: sin
+    // cache de feriados se publica la leyenda normal.
+    let extraDay: "friday" | "monday" | null = null
+    if (isISODate(saturdayDate) && isISODate(sundayDate)) {
+      try {
+        const holidayDates = await getHolidaysSet(
+          addDays(saturdayDate, -1),
+          addDays(sundayDate, 1),
+        )
+        extraDay = resolveGuardiasWindow(saturdayDate, sundayDate, holidayDates).extraDay
+      } catch {
+        extraDay = null
+      }
+    }
     const text = buildWeekendPollText(saturdayDate, sundayDate, {
       hours: trimmedHours || undefined,
+      extraDay,
     })
     await requestWeekendPost(
       { channelId: channel, text, saturdayDate, sundayDate },
@@ -404,6 +430,71 @@ export async function getGuardHistoryAction(
     if (!trimmed) return { ok: false, error: "Falta la persona" }
     const dates = await getGuardHistory(trimmed, limit)
     return { ok: true, dates }
+  } catch (error) {
+    return toError(error)
+  }
+}
+
+/**
+ * PersonIds canónicos del roster precargado del tablero (supervisores + PMs):
+ * la MISMA fuente que clasifica `isSupervisor` en `packRows`, así el historial
+ * agrupa igual que el armado. El username del usuario se normaliza al personId
+ * canónico (`normalizePersonName`), que es la clave que guardan las
+ * asignaciones. Best-effort: un fallo del roster degrada a set vacío.
+ */
+async function loadGuardiasSupervisorPersonIds(): Promise<Set<string>> {
+  try {
+    const users = await listGuardiasPreloadedUsers()
+    return new Set(
+      users
+        .map((user) => normalizePersonName(user.username))
+        .filter((id): id is string => id !== null),
+    )
+  } catch {
+    return new Set()
+  }
+}
+
+/**
+ * Historial READ-ONLY de un finde pasado (T1/T7, "Ver anteriores"): por cada
+ * día real (sáb/dom y, si hubo, el viernes/lunes pegado) devuelve quién trabajó,
+ * separado en usuarios y supervisores, con el super de guardia marcado. Lee
+ * weekend_assignments + people + el roster precargado y agrupa con el core
+ * puro — nunca escribe ni toca el tablero actual. Fechas inválidas → { ok:false }.
+ */
+export async function getGuardiasHistorialAction(
+  saturdayISO: string,
+  sundayISO: string,
+): Promise<
+  GuardiasActionResult & {
+    saturdayDate?: string
+    sundayDate?: string
+    days?: GuardiasHistorialDay[]
+  }
+> {
+  try {
+    await requireGuardiasUser()
+    if (!isISODate(saturdayISO) || !isISODate(sundayISO)) {
+      return { ok: false, error: "Fecha inválida" }
+    }
+    const start = saturdayISO <= sundayISO ? saturdayISO : sundayISO
+    const end = saturdayISO <= sundayISO ? sundayISO : saturdayISO
+    const rows = await getWeekendAssignmentsWithNamesInRange(
+      addDays(start, -1),
+      addDays(end, 1),
+    )
+    const supervisorPersonIds = await loadGuardiasSupervisorPersonIds()
+    return {
+      ok: true,
+      saturdayDate: saturdayISO,
+      sundayDate: sundayISO,
+      days: buildGuardiasHistorialDays(
+        rows,
+        saturdayISO,
+        sundayISO,
+        (personId) => supervisorPersonIds.has(personId),
+      ),
+    }
   } catch (error) {
     return toError(error)
   }

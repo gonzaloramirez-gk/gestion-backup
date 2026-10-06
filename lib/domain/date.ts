@@ -132,6 +132,39 @@ export function toArgWeekday(date: Date): number {
 }
 
 /**
+ * Desplazamiento Argentina→UTC en ms para un instante dado (negativo: ART va
+ *adelantada). Se DERIVA del formateador de la app en vez de hardcodear -03:00:
+ * es la única forma de no depender del invariante "Argentina no tiene DST" y
+ * que esta función siga siendo correcta si algún día lo cambia.
+ *
+ * El ancla es un minuto exacto porque `toArgTime` formatea HH:MM (sin
+ * segundos): con un instante no alineado, los segundos omitidos se colarían
+ * como error en el offset. El offset es múltiplo de minutos, así que con el
+ * ancla alineada el resultado es exacto.
+ */
+function argOffsetMs(at: Date): number {
+  const atMinute = new Date(Math.floor(at.getTime() / 60_000) * 60_000)
+  const artWall = `${toArgDate(atMinute.toISOString())} ${toArgTime(atMinute)}`
+  return Date.parse(`${artWall.replace(" ", "T")}:00Z`) - atMinute.getTime()
+}
+
+/**
+ * Reloj de pared ART "YYYY-MM-DD HH:MM:SS" (el formato que persisten
+ * `task_sheet_rows.timestamp_start/end`, `normalizeTimestamp`) → epoch ms.
+ * `null` si no parsea.
+ *
+ * Hace falta porque comparar ese texto contra `Date.now()` exige conocer el
+ * offset: sin esta conversión, `new Date("2026-10-01 09:30:00")` se interpretaría
+ * como hora local del servidor (UTC en prod) y daría una latencia con 3 h de
+ * error. La usa el /health del intake para el `lagSeconds` por planilla.
+ */
+export function argWallClockToEpochMs(wallClock: string, now: Date = new Date()): number | null {
+  const asIfUtc = Date.parse(`${wallClock.trim().replace(" ", "T")}Z`)
+  if (Number.isNaN(asIfUtc)) return null
+  return asIfUtc - argOffsetMs(now)
+}
+
+/**
  * Whether `date` is a work day: Monday–Friday plus any WORK_WEEKEND_DAYS
  * (evaluated in Argentina time).
  */

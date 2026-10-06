@@ -1205,6 +1205,9 @@ export const weekendPolls = tracker.table(
     messageTs: text("message_ts").notNull(),
     saturdayDate: date("saturday_date", { mode: "string" }),
     sundayDate: date("sunday_date", { mode: "string" }),
+    // Third date from a holiday glued to the weekend (migration 093).
+    // NULL = a normal two-day weekend.
+    extraDate: date("extra_date", { mode: "string" }),
     rawText: text("raw_text").notNull(),
     scannedAt: timestamp("scanned_at", { withTimezone: true, mode: "string" }).notNull(),
   },
@@ -1231,7 +1234,7 @@ export const weekendPollReactions = tracker.table(
   (t) => [
     check(
       "weekend_poll_reactions_day_choice_check",
-      sql`day_choice IN ('both', 'saturday', 'sunday', 'none', 'conflict')`,
+      sql`day_choice IN ('both', 'saturday', 'sunday', 'none', 'conflict', 'friday', 'monday')`,
     ),
     unique("weekend_poll_reactions_poll_user_unique").on(t.pollId, t.slackUserId),
     index("idx_weekend_poll_reactions_person").on(t.personId),
@@ -1632,6 +1635,54 @@ export const loginLogs = tracker.table(
 );
 
 // ---------------------------------------------------------------------------
+// API tokens + feedback idempotency (094) and the sheet recompute queue (092)
+// ---------------------------------------------------------------------------
+
+// api_tokens: one external credential per supervisor (users.id). Only the
+// sha256 hex of the clear token is ever persisted; revoking stamps revoked_at
+// instead of deleting (audit trail).
+export const apiTokens = tracker.table(
+  "api_tokens",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    label: text("label"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "string" }),
+  },
+  (t) => [index("idx_api_tokens_token_hash").on(t.tokenHash)],
+);
+
+// api_feedback_requests: idempotency of POST /api/feedback by
+// (user_id, idempotency_key). A replay returns the already-created record_id.
+export const apiFeedbackRequests = tracker.table(
+  "api_feedback_requests",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    recordId: text("record_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [unique("api_feedback_requests_user_key_unique").on(t.userId, t.idempotencyKey)],
+);
+
+// task_recompute_queue: dirty (task, date) pairs the sheets push enqueues and a
+// worker drain coalesces into one recompute per task (092). The composite PK
+// makes the enqueue idempotent; requested_at refreshes on every enqueue so the
+// pending-age health signal reflects the latest request.
+export const taskRecomputeQueue = tracker.table(
+  "task_recompute_queue",
+  {
+    taskId: text("task_id").notNull(),
+    date: date("date", { mode: "string" }).notNull(),
+    requestedAt: timestamp("requested_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.taskId, t.date] })],
+);
+
+// ---------------------------------------------------------------------------
 // Runner bookkeeping (mirrors the libsql migration runner)
 // ---------------------------------------------------------------------------
 
@@ -1720,6 +1771,9 @@ export const TABLE_NAMES = [
   "task_assignments",
   "task_open_events",
   "login_logs",
+  "api_tokens",
+  "api_feedback_requests",
+  "task_recompute_queue",
   "schema_migrations",
   "seed_runs",
 ] as const;

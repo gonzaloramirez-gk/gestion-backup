@@ -1338,10 +1338,25 @@ micro-gap (cientos) en vez de reflejar el modelo nuevo.
 
 **Pendientes conocidos**:
 - Rango > 7 días en planilla: solo detalle (sin agregada ni `pauseTotals`).
-- La agregada de planilla no netea reuniones en la barra (los totales sí):
-  `buildUnifiedDayTimeline` no acepta `busy` (igual que antes en el detalle).
 - La PM (`/pm/seguimiento`) recibe los headers contados pero aún no la
   sección agregada (mismo builder, pendiente de montar).
+
+**Reuniones de Calendar en la agregada de planilla (fix 2026-10-05)**: la barra
+y el header de la agregada restan las reuniones igual que el modal, las stats de
+planilla y `/members/baches`. `buildUnifiedDayTimeline` acepta `busy`
+(`UnifiedTimelineOptions`), lo pasa a `buildNetGaps` y resta el solape del
+remanente intra; las reuniones viajan en `timeline.meetingWindows` y el
+`MemberTimeline` las pinta con el MISMO gris del break + leyenda "Reunión
+(Calendar)". `getSheetRangeReport` carga `buildBusyIndex(reportRows)` y convierte
+`MeetingBusyInterval` (segundos ART) → `MeetingWindowMs` (ms UTC) con
+`artDateMidnightMs`. Sin `busy` el resultado es idéntico al anterior
+(`tests/sheet-timeline-meetings.test.ts`).
+
+**Cobertura cross-task en la agregada de planilla (fix 2026-10-05)**: la barra
+marca `coveredByInitiative` para los huecos que pisan trabajo en OTRA iniciativa
+(`externalWork` en `buildUnifiedDayTimeline`, alimentado por `detail.reportCoverage`
+que ya devuelve `getTaskSheetView` — 0 queries nuevas), igual que el modal y la
+plataforma. Sin eso el hueco se contaba como bache (`tests/sheet-timeline-switches.test.ts`).
 
 ---
 

@@ -400,15 +400,22 @@ export async function listActiveForSupabaseTask(
   taskId: string,
   desde: string,
   hasta: string,
+  /** Optional exact movement dates: avoid reading annotations on empty days. */
+  dates?: readonly string[],
 ): Promise<Array<GapJustification & { authorName: string | null }>> {
+  const exactDates = dates === undefined ? undefined : [...new Set(dates)].filter((date) => date >= desde && date <= hasta).sort()
+  if (exactDates?.length === 0) return []
+  const datePredicate = exactDates
+    ? `j.gap_date IN (${exactDates.map(() => "?").join(",")})`
+    : "j.gap_date >= ? AND j.gap_date <= ?"
   const rows = await query<GapJustificationRow & { author_name: string | null }>(
     `SELECT j.*, u.username AS author_name
      FROM gap_justifications j
      LEFT JOIN users u ON u.id = j.author_user_id
      WHERE j.task_id = ? AND j.anchor_kind = 'window'
-       AND j.gap_date >= ? AND j.gap_date <= ? AND j.status = 'active'
+       AND ${datePredicate} AND j.status = 'active'
      ORDER BY j.gap_date DESC, j.window_from ASC`,
-    [taskId, desde, hasta],
+    [taskId, ...(exactDates ?? [desde, hasta])],
   )
   return rows.map((row) => ({ ...toGapJustification(row), authorName: row.author_name }))
 }

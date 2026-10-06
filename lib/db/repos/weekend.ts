@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto"
 
 import { addDays, isISODate } from "../../domain/date"
 import { mutate, query, queryOne } from "../query"
+import { getPersonsByIds } from "./people"
 import type {
   WeekendAssignmentRow,
   WeekendDraftRow,
@@ -36,6 +37,8 @@ export type WeekendPoll = {
   messageTs: string
   saturdayDate: string | null
   sundayDate: string | null
+  /** Tercera fecha por feriado pegado (migración 093); null = finde normal. */
+  extraDate: string | null
   rawText: string
   scannedAt: string
 }
@@ -80,6 +83,8 @@ function toPoll(row: WeekendPollRow): WeekendPoll {
     messageTs: row.message_ts,
     saturdayDate: row.saturday_date,
     sundayDate: row.sunday_date,
+    // Pre-migración 093 la columna no existe → undefined se lee como null.
+    extraDate: row.extra_date ?? null,
     rawText: row.raw_text,
     scannedAt: row.scanned_at,
   }
@@ -116,12 +121,14 @@ function toAssignment(row: WeekendAssignmentRow): WeekendAssignment {
 /**
  * Crea o actualiza el poll por (channel_id, message_ts) y devuelve su id.
  * Re-scan: refresca fechas/texto/scanned_at sin duplicar la fila.
+ * `extraDate` (migración 093) = tercera fecha por feriado pegado (opcional).
  */
 export async function upsertWeekendPoll(input: {
   channelId: string
   messageTs: string
   saturdayDate: string | null
   sundayDate: string | null
+  extraDate?: string | null
   rawText: string
 }): Promise<string> {
   const now = new Date().toISOString()
@@ -131,15 +138,15 @@ export async function upsertWeekendPoll(input: {
   )
   if (existing) {
     await mutate(
-      "UPDATE weekend_polls SET saturday_date = ?, sunday_date = ?, raw_text = ?, scanned_at = ? WHERE id = ?",
-      [input.saturdayDate, input.sundayDate, input.rawText, now, existing.id],
+      "UPDATE weekend_polls SET saturday_date = ?, sunday_date = ?, extra_date = ?, raw_text = ?, scanned_at = ? WHERE id = ?",
+      [input.saturdayDate, input.sundayDate, input.extraDate ?? null, input.rawText, now, existing.id],
     )
     return existing.id
   }
   const id = randomUUID()
   await mutate(
-    "INSERT INTO weekend_polls (id, channel_id, message_ts, saturday_date, sunday_date, raw_text, scanned_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    [id, input.channelId, input.messageTs, input.saturdayDate, input.sundayDate, input.rawText, now],
+    "INSERT INTO weekend_polls (id, channel_id, message_ts, saturday_date, sunday_date, extra_date, raw_text, scanned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    [id, input.channelId, input.messageTs, input.saturdayDate, input.sundayDate, input.extraDate ?? null, input.rawText, now],
   )
   return id
 }
@@ -408,6 +415,38 @@ export async function getWeekendAssignmentsInRange(
     [startDate, endDate],
   )
   return rows.map(toAssignment)
+}
+
+/** Asignación de historial con el nombre de la persona ya mergeado. */
+export type WeekendAssignmentWithName = {
+  date: string
+  personId: string
+  displayName: string
+  /** Supervisor de guardia ese día (migración 060). */
+  isOnDuty: boolean
+}
+
+/**
+ * Asignaciones de un rango con el display_name de people (fallback al
+ * personId si la persona no tiene fila) y el flag `isOnDuty` (migración 060).
+ * READ-ONLY: alimenta el historial "Ver anteriores" de /guardias, nunca
+ * escribe. Sin asignaciones → [].
+ */
+export async function getWeekendAssignmentsWithNamesInRange(
+  startDate: string,
+  endDate: string,
+): Promise<WeekendAssignmentWithName[]> {
+  const assignments = await getWeekendAssignmentsInRange(startDate, endDate)
+  if (assignments.length === 0) return []
+  const ids = [...new Set(assignments.map((row) => row.personId))]
+  const people = await getPersonsByIds(ids)
+  const nameById = new Map(people.map((person) => [person.id, person.displayName]))
+  return assignments.map((row) => ({
+    date: row.date,
+    personId: row.personId,
+    displayName: nameById.get(row.personId) ?? row.personId,
+    isOnDuty: row.isOnDuty,
+  }))
 }
 
 /**

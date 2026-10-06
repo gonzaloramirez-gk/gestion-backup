@@ -56,6 +56,7 @@ import {
   inArray,
   isNotNull,
   lt,
+  min,
   ne,
   notInArray,
   sql,
@@ -163,6 +164,52 @@ export async function countPendingIngestJobsDrizzle(): Promise<number> {
     .where(inArray(ingestJobs.status, ["pending", "running"]))
     .catch(() => []);
   return Number(rows[0]?.n ?? 0);
+}
+
+/**
+ * Age in seconds of the OLDEST pending job (`running` counts as pending: it is
+ * still waiting to leave the lock). `null` = empty. Mirrors ingest-jobs.ts
+ * `oldestPendingIngestAgeSeconds`.
+ */
+export async function oldestPendingIngestAgeSecondsDrizzle(): Promise<number | null> {
+  const rows = await getDrizzleDb()
+    .select({ oldest: min(ingestJobs.createdAt) })
+    .from(ingestJobs)
+    .where(inArray(ingestJobs.status, ["pending", "running"]))
+    .catch(() => [] as Array<{ oldest: string | null }>);
+  const oldest = rows[0]?.oldest;
+  if (!oldest) return null;
+  const normalized = normalizeRowTimestamps({ oldest }).oldest;
+  const ageMs = Date.now() - new Date(normalized).getTime();
+  return Number.isFinite(ageMs) && ageMs >= 0 ? Math.round(ageMs / 1000) : 0;
+}
+
+/**
+ * `running` jobs past the stale window: not work in progress, but a hang (or a
+ * worker that died mid-claim). Read before reclaiming so the worker can log
+ * WHAT it freed. Mirrors ingest-jobs.ts `listStaleRunningIngestJobs`.
+ */
+export async function listStaleRunningIngestJobsDrizzle(
+  nowMs: number = Date.now(),
+): Promise<Array<{ id: string; planilla: string; startedAt: string }>> {
+  const cutoff = new Date(nowMs - INGEST_JOB_STALE_RUNNING_MS).toISOString();
+  const rows = await getDrizzleDb()
+    .select({ id: ingestJobs.id, planilla: ingestJobs.planilla, startedAt: ingestJobs.startedAt })
+    .from(ingestJobs)
+    .where(
+      and(
+        eq(ingestJobs.status, "running"),
+        isNotNull(ingestJobs.startedAt),
+        lt(ingestJobs.startedAt, cutoff),
+      ),
+    )
+    .orderBy(asc(ingestJobs.startedAt))
+    .catch(() => [] as Array<{ id: string; planilla: string; startedAt: string | null }>);
+  return rows.map((row) => ({
+    id: row.id,
+    planilla: row.planilla,
+    startedAt: row.startedAt ?? "",
+  }));
 }
 
 /**

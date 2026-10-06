@@ -5,18 +5,24 @@
  * - The TS mapper below ports the SAME rules as the .gs (status gate
  *   done/completed, FECHA == inicio day, same-day pair, SYNC_FROM_DATE
  *   cutoff, omitted skip, stable key LOWER(mail)|day|product|site|result,
- *   SHA-256 over the canonical string, pages = consecutive mirror runs with
- *   desdeFila/hastaFila so sort_order == mirror row number). Classification
- *   reuses the server's `classifyResult`, so a divergence fails loudly here
- *   instead of in prod. (The .gs carries a small port of that function —
- *   keep the ORDER in sync.)
+ *   SHA-256 over the canonical string, and the per-row `fila` = real mirror row
+ *   number). Classification reuses the server's `classifyResult`, so a
+ *   divergence fails loudly here instead of in prod. (The .gs carries a small
+ *   port of that function — keep the ORDER in sync.)
+ * - Paging: pages are BY COUNT and may be NON-contiguous, because every row
+ *   carries its own `fila` and the server derives `sort_order` from that
+ *   instead of the page offset (the fix for the 2026-10-01 fragmentation:
+ *   ~1.098 pages → 4 on the same fixture). Legacy `desdeFila + index` is still
+ *   exercised without `fila`.
  * - Parity: the same M6-shaped work through the CSV pull (`syncTaskSheet`
  *   with stubbed fetch) and through the push endpoint leaves the same rows
  *   and the same stats.
  * - Delta: re-sending is a no-op (0 changed, server 0 inserts); an in-place
- *   edit at the same mirror position is positionally ignored EXACTLY like a
- *   CSV re-pull ignores it (UNIQUE 030/041 — append-only, accepted); a new
- *   bottom row inserts on both paths (proven by running both pulls).
+ *   edit at the same mirror position now INSERTS alongside the old row with a
+ *   reassigned slot (append-only, nothing updated or deleted) instead of being
+ *   silently dropped by the positional UNIQUE; a new bottom row inserts on
+ *   both paths (proven by running both pulls). The collision mechanics have
+ *   their own proof in `sheet-row-slot-collision.test.ts`.
  * - Origin dupes (same physical row twice): adjacent copies send once;
  *   split copies converge via server content dedupe ("un solo id").
  * - Cost: on a 10k-row shaped mirror fixture, per-tick CSV-full moves/parses
@@ -39,6 +45,7 @@ import { insertMember } from "@/lib/db/repos/members"
 import { insertTask } from "@/lib/db/repos/tasks"
 import { listAllSheetRows, listStatsAllTime } from "@/lib/db/repos/task-sheets"
 import { SYNC_FROM_DATE, classifyResult, syncTaskSheet } from "@/lib/services/task-sheets"
+import { drainRecomputeQueue } from "@/lib/services/ingest-intake"
 import { addDays, todayISO } from "@/lib/domain/date"
 import { resetDb, testDb } from "./helpers/db"
 
@@ -154,6 +161,8 @@ type PushBodyRow = {
   mail: string
   inicio: string
   fin: string
+  /** `fila` = número real de fila del espejo; el server lo usa como sort_order. */
+  fila: number
   extras: Record<string, string>
 }
 
@@ -163,9 +172,9 @@ type PushPage = { desdeFila: number; hastaFila: number; rows: BuiltRow[]; filas:
 
 /**
  * TS port of m6BuildPushRows_(): same filters, same key, same canonical hash
- * input. `n` = 1-based mirror row number (header = 1): the positional slot
- * the server stores as sort_order via desdeFila/hastaFila. Uses the server's
- * classifyResult so the .gs port and the server can never drift silently.
+ * input, and the same per-row `fila` (1-based mirror row number, header = 1).
+ * Uses the server's classifyResult so the .gs port and the server can never
+ * drift silently.
  */
 function buildPushRows(table: string[][]): { rows: BuiltRow[]; kept: number; total: number } {
   const header = table[0].map((h) => h.trim().toLowerCase())
@@ -213,7 +222,7 @@ function buildPushRows(table: string[][]): { rows: BuiltRow[]; kept: number; tot
     if (rawResult !== "") extras.FINAL_RESULT = rawResult
     if (product !== "") extras.GLOBAL_USER_PRODUCT_ID = product
     if (site !== "") extras.SIT_SITE_ID = site
-    rows.push({ n: r + 1, key, hash, body: { mail, inicio, fin, extras } })
+    rows.push({ n: r + 1, key, hash, body: { mail, inicio, fin, fila: r + 1, extras } })
   }
   return { rows, kept: rows.length, total }
 }
@@ -224,51 +233,74 @@ function diffState(state: Map<string, string>, built: BuiltRow[]): BuiltRow[] {
 }
 
 /**
- * TS port of m6GroupPages_(): maximal runs of consecutive mirror rows,
- * chunked to `cap`, with the per-page origin-dupe gate (same key twice in one
- * page keeps the first) and sub-splitting when the gate breaks contiguity.
+ * TS port of m6GroupPages_(): pages BY COUNT (`cap` rows each), ordered by
+ * mirror row number, WITHOUT requiring contiguity (each row carries its own
+ * `fila`, so the server derives the physical slot from that, not from the page
+ * offset). Per-page origin-dupe gate: same key twice in one page keeps the
+ * first, and it no longer splits the page into two.
  */
 function groupPages(changed: BuiltRow[], cap: number = PUSH_MAX_ROWS): PushPage[] {
   const ordered = [...changed].sort((a, b) => a.n - b.n)
-  const runs: BuiltRow[][] = []
-  let current: BuiltRow[] = []
-  for (const row of ordered) {
-    if (current.length > 0 && row.n !== current[current.length - 1].n + 1) {
-      runs.push(current)
-      current = []
-    }
-    current.push(row)
-  }
-  if (current.length > 0) runs.push(current)
-
   const pages: PushPage[] = []
-  const pageOf = (run: BuiltRow[]): PushPage => ({
-    desdeFila: run[0].n,
-    hastaFila: run[run.length - 1].n,
-    rows: run,
-    filas: run.map((r) => r.body),
-  })
-  for (const run of runs) {
-    for (let off = 0; off < run.length; off += cap) {
-      const chunk = run.slice(off, off + cap)
-      const seen = new Set<string>()
-      const kept = chunk.filter((row) => {
-        if (seen.has(row.key)) return false
-        seen.add(row.key)
-        return true
-      })
-      let sub: BuiltRow[] = []
-      for (const row of kept) {
-        if (sub.length > 0 && row.n !== sub[sub.length - 1].n + 1) {
-          pages.push(pageOf(sub))
-          sub = []
-        }
-        sub.push(row)
-      }
-      if (sub.length > 0) pages.push(pageOf(sub))
-    }
+  for (let off = 0; off < ordered.length; off += cap) {
+    const chunk = ordered.slice(off, off + cap)
+    const seen = new Set<string>()
+    const kept = chunk.filter((row) => {
+      if (seen.has(row.key)) return false
+      seen.add(row.key)
+      return true
+    })
+    if (kept.length === 0) continue
+    pages.push({
+      desdeFila: kept[0].n,
+      hastaFila: kept[kept.length - 1].n,
+      rows: kept,
+      filas: kept.map((r) => r.body),
+    })
   }
   return pages
+}
+
+/**
+ * TS port of m6PageAcked_()/m6DirectAcked_(): the ACK gate. A page's keys are
+ * only persisted once the server confirmed it CONSUMED the rows.
+ * - Direct mode (200): `ok === true` plus no unreassigned collision.
+ * - Intake mode (202 + id): only the terminal job status `done` acks, and even
+ *   then only if `colisiones` did not exceed `slotsReasignados` (an
+ *   unreassigned collision means a row never landed → retry the page).
+ */
+type AckDecision =
+  | { acked: true; reason: string }
+  | { acked: false; reason: string }
+
+function ackDirect(res: {
+  ok?: boolean
+  colisiones?: number | null
+  slotsReasignados?: number | null
+}): AckDecision {
+  if (!res.ok) return { acked: false, reason: "respuesta no ok" }
+  const colisiones = Number(res.colisiones ?? 0)
+  if (colisiones === 0) return { acked: true, reason: "ok" }
+  const reasignados = Number(res.slotsReasignados ?? 0)
+  return reasignados >= colisiones
+    ? { acked: true, reason: "colisiones reasignadas" }
+    : { acked: false, reason: `colisiones ${colisiones} > reasignadas ${reasignados}` }
+}
+
+/** Mirrors the `job.result` string the intake stores ("3 insertadas, 2 fechas encoladas"). */
+function ackJob(job: { known: boolean; status: string; result?: string | null }): AckDecision {
+  if (!job.known) return { acked: false, reason: "estado ilegible" }
+  if (job.status !== "done") return { acked: false, reason: `status ${job.status}` }
+  const text = String(job.result ?? "")
+  const col = text.match(/(\d+)\s*colisiones/)
+  if (!col) return { acked: true, reason: "done sin colisiones" }
+  const colisiones = Number(col[1])
+  if (colisiones === 0) return { acked: true, reason: "0 colisiones" }
+  const reas = text.match(/\+\s*(\d+)\s*reasignad/)
+  const reasignados = reas ? Number(reas[1]) : 0
+  return reasignados >= colisiones
+    ? { acked: true, reason: "colisiones reasignadas" }
+    : { acked: false, reason: `colisiones ${colisiones} > reasignadas ${reasignados}` }
 }
 
 /**
@@ -425,6 +457,11 @@ describe("M6 mirror push — parity CSV-pull vs push-delta (temp DB)", () => {
     const { insertadas } = await postPages(taskB.id, pages)
     assert.equal(insertadas, 4)
     const viaPushRows = await snapshotRows(taskB.id)
+    // El push sólo encola (092): los stats salen del drain coalescido, que
+    // corre el mismo writer que el pull CSV.
+    assert.deepEqual(await snapshotStats(taskB.id, [memberB1.id, memberB2.id]), [])
+    const drained = await drainRecomputeQueue()
+    assert.deepEqual(drained, { tasks: 1, dates: 1, failed: 0 })
     const viaPushStats = await snapshotStats(taskB.id, [memberB1.id, memberB2.id])
 
     assert.deepEqual(viaPushRows, viaCsvRows)
@@ -449,6 +486,44 @@ describe("M6 mirror push — parity CSV-pull vs push-delta (temp DB)", () => {
 
 describe("M6 mirror push — delta e idempotencia (temp DB)", () => {
   const date = todayISO()
+
+  it("el drain coalescido convierte el push en los MISMOS stats que el pull CSV", async () => {
+    // El push ya no recalcula (092): encola. Este caso fija que push + drain
+    // == pull CSV sobre el mismo trabajo, que es la paridad que importa ahora
+    // que el writer del push es el drain.
+    await seedUser("user-a", "sup-a")
+    const member = await insertMember("user-a", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const task = await insertTask("user-a", {
+      title: "M6",
+      sheetUrl: "https://docs.google.com/spreadsheets/d/m6-drain-1/edit?gid=0",
+    })
+
+    const restore = stubSheetCsv(mirrorToCsv(mirrorTable([
+      { user: "Juan Perez", status: "done", fecha: date, result: "Hard_match", product: "U1001", site: "MLB", start: `${date} 09:00:00`, end: `${date} 09:05:00` },
+      { user: "Juan Perez", status: "done", fecha: date, result: "Soft_match", product: "U1002", site: "MLM", start: `${date} 09:20:00`, end: `${date} 09:25:00` },
+    ])))
+    await syncTaskSheet(task.id)
+    restore()
+    const csvStats = await snapshotStats(task.id, [member.id])
+
+    await resetDb()
+    db = await testDb()
+    process.env.SHEETS_INGEST_SECRET = SECRET
+    await seedUser("user-a", "sup-a")
+    const memberB = await insertMember("user-a", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const taskB = await insertTask("user-a", { title: "M6" })
+    const { insertadas } = await postPages(taskB.id, groupPages(diffState(new Map(), buildPushRows(mirrorTable([
+      { user: "Juan Perez", status: "done", fecha: date, result: "Hard_match", product: "U1001", site: "MLB", start: `${date} 09:00:00`, end: `${date} 09:05:00` },
+      { user: "Juan Perez", status: "done", fecha: date, result: "Soft_match", product: "U1002", site: "MLM", start: `${date} 09:20:00`, end: `${date} 09:25:00` },
+    ])).rows)))
+    assert.equal(insertadas, 2)
+
+    // El push no escribe stats: los deja encolados para el drain.
+    assert.deepEqual(await snapshotStats(taskB.id, [memberB.id]), [])
+    const drained = await drainRecomputeQueue()
+    assert.deepEqual(drained, { tasks: 1, dates: 1, failed: 0 })
+    assert.deepEqual(await snapshotStats(taskB.id, [memberB.id]), csvStats)
+  })
 
   function rowV1(): MirrorSpec[] {
     return [
@@ -492,17 +567,25 @@ describe("M6 mirror push — delta e idempotencia (temp DB)", () => {
     const tick3 = diffState(state, buildPushRows(tableV3).rows)
     assert.equal(tick3.length, 3)
     const pages3 = groupPages(tick3)
-    assert.equal(pages3.length, 2)
-    assert.deepEqual([pages3[0].desdeFila, pages3[0].hastaFila], [2, 2])
-    assert.deepEqual([pages3[1].desdeFila, pages3[1].hastaFila], [4, 5])
+    // Paging por CANTIDAD: las filas 2, 4 y 5 son una sola página dispersa
+    // (antes eran dos: {2,2} y {4,5}). Con `fila` por fila el slot sigue
+    // siendo el número de fila real de cada una.
+    assert.equal(pages3.length, 1)
+    assert.deepEqual([pages3[0].desdeFila, pages3[0].hastaFila], [2, 5])
+    assert.deepEqual(pages3[0].filas.map((f) => f.fila), [2, 4, 5])
     const third = await postPages(task.id, pages3)
-    // Slot 2 is taken (positional UNIQUE 030): the same-slot edit is ignored
-    // server-side — EXACTLY what a CSV re-pull does (proven below). Only the
-    // two genuinely new slots insert. Append-only: nothing is updated.
-    assert.equal(third.insertadas, 2)
+    // La edición in-place (U2001 Hard→Soft) deja el slot 2 ocupado. El UNIQUE
+    // efectivo es (task, member, date, sort_order) — SIN result (ver
+    // `slotKey` en el repo: sobreviven los índices del 030 y del 041 y el del
+    // 030 manda) — así que la fila colisiona y se reasigna en vez de
+    // descartarse. Antes de la 092 esto se perdía en silencio: 2 insertadas y
+    // el trabajo del slot 2 invisible para siempre. Append-only: la fila vieja
+    // queda intacta, nunca se actualiza ni se borra.
+    assert.equal(third.insertadas, 3, "la edición in-place NO se pierde más")
     const pushRows = await snapshotRows(task.id)
-    assert.equal(pushRows.length, 4)
-    assert.ok(!pushRows.some((r) => r.product === "U2001" && r.result === "soft_match"))
+    assert.equal(pushRows.length, 5)
+    assert.ok(pushRows.some((r) => r.product === "U2001" && r.result === "soft_match"))
+    assert.ok(pushRows.some((r) => r.product === "U2001" && r.result === "hard_match"))
 
     // Same story via CSV re-pulls on a fresh DB: pull v1, then pull v3.
     await resetDb()
@@ -550,7 +633,11 @@ describe("M6 mirror push — delta e idempotencia (temp DB)", () => {
       return n
     }
     assert.equal(await replay(rowV1()), 2)
-    assert.equal(await replay(v3), 2)
+    // El replay de v3 inserta 3: las dos filas nuevas más la edición in-place
+    // del slot 2, que ahora se reasigna en vez de descartarse (092).
+    assert.equal(await replay(v3), 3)
+    // Push + drain vs pull CSV (092: el writer del push es ahora el drain).
+    await drainRecomputeQueue()
     const pushStats = await snapshotStats(taskD.id, [memberD.id])
     assert.deepEqual(pushStats, csvStats)
   })
@@ -565,11 +652,12 @@ describe("M6 mirror push — delta e idempotencia (temp DB)", () => {
       { user: "Juan Perez", status: "done", fecha: date, result: "Soft_match", product: "U3002", site: "MLM", start: `${date} 09:20:00`, end: `${date} 09:25:00` },
     ]
     const pages = groupPages(diffState(new Map(), buildPushRows(mirrorTable(adjacent)).rows))
-    // Same key twice: the intra-page gate keeps the first ("un solo id"), which
-    // splits contiguity -> one page per surviving slot, no filler rows.
-    assert.equal(pages.length, 2)
-    assert.deepEqual([pages[0].desdeFila, pages[0].hastaFila], [2, 2])
-    assert.deepEqual([pages[1].desdeFila, pages[1].hastaFila], [4, 4])
+    // Same key twice: the intra-page gate keeps the first ("un solo id"). Con
+    // paging por cantidad eso NO parte la página: queda una sola página
+    // dispersa con las filas 2 y 4 (el `fila` real de cada una).
+    assert.equal(pages.length, 1)
+    assert.deepEqual([pages[0].desdeFila, pages[0].hastaFila], [2, 4])
+    assert.deepEqual(pages[0].filas.map((f) => f.fila), [2, 4])
     const { insertadas } = await postPages(task.id, pages)
     assert.equal(insertadas, 2)
     assert.equal((await listAllSheetRows(task.id)).length, 2)
@@ -592,9 +680,12 @@ describe("M6 mirror push — delta e idempotencia (temp DB)", () => {
     const splitState = new Map<string, string>()
     splitState.set(splitBuilt[1].key, splitBuilt[1].hash) // middle row already known
     const splitPages = groupPages(diffState(splitState, splitBuilt))
-    assert.equal(splitPages.length, 2)
+    // Las dos copias vivas están en filas 2 y 4 con la MISMA clave: el gate
+    // intra-página conserva la primera ("un solo id"), así que queda UNA
+    // página con la fila 2. Antes eran dos páginas {2,2} y {4,4}.
+    assert.equal(splitPages.length, 1)
     assert.deepEqual([splitPages[0].desdeFila, splitPages[0].hastaFila], [2, 2])
-    assert.deepEqual([splitPages[1].desdeFila, splitPages[1].hastaFila], [4, 4])
+    assert.deepEqual(splitPages[0].filas.map((f) => f.fila), [2])
     const splitRes = await postPages(task2.id, splitPages)
     assert.equal(splitRes.insertadas, 1)
     assert.equal((await listAllSheetRows(task2.id)).length, 1)
@@ -635,8 +726,11 @@ describe("M6 mirror push — costo por tick: CSV-full vs push-delta (10k fixture
     const changed = diffState(state, built.rows)
     assert.equal(changed.length, 12)
     const pages = groupPages(changed)
-    assert.equal(pages.length, 2)
-    assert.ok(pages.every((p) => p.filas.length === p.hastaFila - p.desdeFila + 1))
+    // Orden de fila del espejo, sin exigir contigüidad: las 12 filas (7 al
+    // principio + 5 al final) entran en UNA sola página dispersa.
+    assert.equal(pages.length, 1)
+    assert.deepEqual([pages[0].desdeFila, pages[0].hastaFila], [2, 10_001])
+    assert.deepEqual(pages[0].filas.map((f) => f.fila), changed.map((r) => r.n))
 
     // Cost contrast per tick (bytes measured, not guessed).
     const csvBytes = Buffer.byteLength(mirrorToCsv(table), "utf8")
@@ -644,8 +738,11 @@ describe("M6 mirror push — costo por tick: CSV-full vs push-delta (10k fixture
       JSON.stringify({ planilla: "M6", filas: changed.map((r) => r.body) }),
       "utf8",
     )
+    const cells = table.length * MIRROR_HEADER.length
     console.log(
       `[m6-cost] mirror=${N} changed=${changed.length} pages=${pages.length} | ` +
+        `clear+copy: ${cells} celdas leídas + ${cells} escritas (DOMINANTE, no se pasa a delta: el origen rota) | ` +
+        `diff: ${built.rows.length} comparaciones de clave (~10ms) | ` +
         `CSV-full tick: fetch ${N} rows (${(csvBytes / 1024).toFixed(0)} KiB) + parse ${N} | ` +
         `push-delta tick: ${pages.length} POSTs x ${changed.length} rows (${(pushBytes / 1024).toFixed(1)} KiB) | ` +
         `steady tick sin cambios: CSV re-descarga ${N} filas igual; push manda 0 POSTs`,
@@ -686,30 +783,225 @@ describe("M6 mirror push — tick cap + checkpoint resume (pure, no DB)", () => 
     const built = buildPushRows(mirrorTable(specs)).rows
     assert.equal(built.length, 10)
     const pages = groupPages(diffState(new Map(), built))
-    assert.equal(pages.length, 10)
-    assert.ok(pages.every((p) => p.filas.length === p.hastaFila - p.desdeFila + 1))
+    // ANTES (paging contiguo): 10 páginas de 1 fila. AHORA (paging por
+    // cantidad): 1 sola página con las 10 filas dispersas.
+    assert.equal(pages.length, 1)
+    assert.deepEqual([pages[0].desdeFila, pages[0].hastaFila], [2, 20])
+    assert.deepEqual(pages[0].filas.map((f) => f.fila), [2, 4, 6, 8, 10, 12, 14, 16, 18, 20])
 
     // 0 = unlimited (the .gs default): no slicing.
-    assert.equal(capPages(pages, 0).length, 10)
-    assert.equal(capPages(pages, 999).length, 10)
+    assert.equal(capPages(pages, 0).length, 1)
+    assert.equal(capPages(pages, 999).length, 1)
 
-    // Tick 1 with M6_MAX_PAGES_PER_TICK=4: ack the prefix (the .gs persists
-    // it via the incremental checkpoint / final save; here via the map).
-    const first = capPages(pages, 4)
-    assert.equal(first.length, 4)
+    // El cap por tick sigue funcionando cuando hay más páginas que el tope.
+    const small = groupPages(diffState(new Map(), built), 4)
+    assert.equal(small.length, 3)
+    assert.deepEqual(small.map((p) => p.filas.length), [4, 4, 2])
+
+    // Tick 1 con cap: ackea el prefijo (el .gs lo persiste con el checkpoint
+    // incremental; acá con el mapa).
+    const first = capPages(small, 2)
+    assert.equal(first.length, 2)
     const state = new Map<string, string>()
     for (const page of first) for (const r of page.rows) state.set(r.key, r.hash)
 
-    // Tick 2 resumes with the remainder only — same bounds as the suffix,
-    // so resends stay byte-identical and contiguous.
+    // Tick 2 resumes with the remainder only — same rows, same `fila`, so
+    // the resend is byte-identical and dedupes to 0 inserts.
     const remaining = diffState(state, built)
-    assert.equal(remaining.length, 6)
+    assert.equal(remaining.length, 2)
     const nextPages = groupPages(remaining)
-    assert.equal(nextPages.length, 6)
+    assert.equal(nextPages.length, 1)
+    assert.deepEqual(nextPages[0].filas.map((f) => f.fila), [18, 20])
+  })
+})
+
+describe("M6 mirror push — `fila` explícita: el slot es la fila real del espejo (temp DB)", () => {
+  const date = todayISO()
+
+  async function seedMirrorTask(title: string): Promise<string> {
+    await seedUser("user-a", "sup-a")
+    await insertMember("user-a", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const task = await insertTask("user-a", { title })
+    return task.id
+  }
+
+  it("página NO contigua con `fila` por fila: sort_order = fila real de cada fila", async () => {
+    const taskId = await seedMirrorTask("M6 fila")
+    // 4 filas trabajadas en un espejo de 10, con 2 `omitted` entre ellas: la
+    // forma exacta que antes salía en 3 páginas (2,4,6 → una de 1 fila cada
+    // una) y hoy entra en UNA página dispersa.
+    const table = mirrorTable([
+      { user: "Juan Perez", status: "done", fecha: date, result: "Hard_match", product: "F1", site: "MLB", start: `${date} 09:00:00`, end: `${date} 09:05:00` },
+      { user: "Juan Perez", status: "done", fecha: date, result: "Omitted_Hard_Match", product: "X1", site: "MLB", start: `${date} 09:06:00`, end: `${date} 09:06:30` },
+      { user: "Juan Perez", status: "done", fecha: date, result: "Soft_match", product: "F2", site: "MLM", start: `${date} 09:10:00`, end: `${date} 09:15:00` },
+      { user: "Juan Perez", status: "done", fecha: date, result: "Omitted_Soft_Match", product: "X2", site: "MLB", start: `${date} 09:16:00`, end: `${date} 09:16:30` },
+      { user: "Juan Perez", status: "done", fecha: date, result: "Not_found", product: "F3", site: "MLB", start: `${date} 09:20:00`, end: `${date} 09:24:00` },
+    ])
+    const pages = groupPages(diffState(new Map(), buildPushRows(table).rows))
+    assert.equal(pages.length, 1, "las 3 filas trabajadas van en una sola página")
+    // filas del espejo 2, 4, 6 (header = 1): no contiguas, y el rango NO las
+    // contiene a todas (2..6 tiene 5 filas y sólo viajan 3).
+    assert.deepEqual([pages[0].desdeFila, pages[0].hastaFila], [2, 6])
+    assert.deepEqual(pages[0].filas.map((f) => f.fila), [2, 4, 6])
+    assert.equal(pages[0].filas.length, 3)
+
+    const { statuses, insertadas } = await postPages(taskId, pages)
+    assert.deepEqual(statuses, [200])
+    assert.equal(insertadas, 3)
+
+    // El `sort_order` final es el número de fila REAL de cada fila, no un
+    // offset de página. (rows[0] sería 2,4,6; el offset legacy daría 2,3,4.)
+    const stored = (await listAllSheetRows(taskId)).sort((a, b) => a.sortOrder - b.sortOrder)
+    assert.deepEqual(stored.map((r) => r.sortOrder), [2, 4, 6])
     assert.deepEqual(
-      nextPages.map((p) => [p.desdeFila, p.hastaFila]),
-      pages.slice(4).map((p) => [p.desdeFila, p.hastaFila]),
+      stored.map((r) => r.productId),
+      ["F1", "F2", "F3"],
     )
-    assert.ok(nextPages.every((p) => p.filas.length === p.hastaFila - p.desdeFila + 1))
+  })
+
+  it("sin `fila` el legacy desdeFila + index queda intacto", async () => {
+    const taskId = await seedMirrorTask("M6 legacy")
+    const body = {
+      planilla: taskId,
+      desdeFila: 7,
+      hastaFila: 8,
+      filas: [
+        { mail: "Juan Perez", inicio: `${date} 09:00:00`, fin: `${date} 09:05:00` },
+        { mail: "Juan Perez", inicio: `${date} 09:10:00`, fin: `${date} 09:15:00` },
+      ],
+    }
+    const { status, json } = await callPush(body)
+    assert.equal(status, 200)
+    assert.equal(json.insertadas, 2)
+    const stored = (await listAllSheetRows(taskId)).sort((a, b) => a.sortOrder - b.sortOrder)
+    assert.deepEqual(stored.map((r) => r.sortOrder), [7, 8], "offset de página, como siempre")
+  })
+
+  it("reenvío byte-idéntico con `fila` no inserta nada (idempotente)", async () => {
+    const taskId = await seedMirrorTask("M6 idempotente")
+    const table = mirrorTable([
+      { user: "Juan Perez", status: "done", fecha: date, result: "Hard_match", product: "I1", site: "MLB", start: `${date} 09:00:00`, end: `${date} 09:05:00` },
+      { user: "Juan Perez", status: "done", fecha: date, result: "Omitted_Hard_Match", product: "X1", site: "MLB", start: `${date} 09:06:00`, end: `${date} 09:06:30` },
+      { user: "Juan Perez", status: "done", fecha: date, result: "Soft_match", product: "I2", site: "MLM", start: `${date} 09:10:00`, end: `${date} 09:15:00` },
+    ])
+    const pages = groupPages(diffState(new Map(), buildPushRows(table).rows))
+    const first = await postPages(taskId, pages)
+    assert.equal(first.insertadas, 2)
+    const second = await postPages(taskId, pages)
+    assert.equal(second.insertadas, 0, "mismo `fila` + mismo contenido → 0 inserts")
+    assert.equal((await listAllSheetRows(taskId)).length, 2)
+  })
+})
+
+describe("M6 mirror push — ACK condicional: sólo se persiste lo confirmado (temp DB)", () => {
+  const date = todayISO()
+
+  function mirror(): string[][] {
+    return mirrorTable([
+      { user: "Juan Perez", status: "done", fecha: date, result: "Hard_match", product: "A1", site: "MLB", start: `${date} 09:00:00`, end: `${date} 09:05:00` },
+      { user: "Juan Perez", status: "done", fecha: date, result: "Omitted_Hard_Match", product: "G1", site: "MLB", start: `${date} 09:06:00`, end: `${date} 09:06:30` },
+      { user: "Juan Perez", status: "done", fecha: date, result: "Soft_match", product: "A2", site: "MLM", start: `${date} 09:10:00`, end: `${date} 09:15:00` },
+    ])
+  }
+
+  it("confirmación ok: las claves quedan en _push_state y el reenvío es no-op", async () => {
+    await seedUser("user-a", "sup-a")
+    await insertMember("user-a", { name: "Juan Perez", role: "", displayColor: "#0a84ff", status: "active", joinedAt: "2026-01-01" })
+    const task = await insertTask("user-a", { title: "M6 ack ok" })
+
+    const pages = groupPages(diffState(new Map(), buildPushRows(mirror()).rows))
+    const state = new Map<string, string>()
+
+    // El servidor consumió: se guarda el key→hash de la página.
+    assert.equal(ackDirect({ ok: true, colisiones: 0, slotsReasignados: 0 }).acked, true)
+    for (const r of pages[0].rows) state.set(r.key, r.hash)
+    assert.equal(state.size, 2)
+
+    const { insertadas } = await postPages(task.id, pages)
+    assert.equal(insertadas, 2)
+
+    // Tick siguiente con el mismo estado: no hay nadaChanged → 0 páginas.
+    assert.equal(diffState(state, buildPushRows(mirror()).rows).length, 0)
+    assert.equal(groupPages(diffState(state, buildPushRows(mirror()).rows)).length, 0)
+    // Y un reenvío forzado sigue siendo 0 inserts.
+    assert.equal((await postPages(task.id, pages)).insertadas, 0)
+  })
+
+  it("colisiones > slotsReasignados: NO se guarda y la página se reintenta", async () => {
+    const gate = ackDirect({ ok: true, colisiones: 3, slotsReasignados: 1 })
+    assert.equal(gate.acked, false, "una colisión sin reasignar = fila perdida")
+    assert.match(gate.reason, /colisiones 3 > reasignadas 1/)
+
+    const state = new Map<string, string>()
+    const pages = groupPages(diffState(state, buildPushRows(mirror()).rows))
+    // Sin guardar nada, la página siguechanged en el próximo tick.
+    assert.equal(pages.length, 1)
+    assert.deepEqual(pages[0].filas.map((f) => f.fila), [2, 4])
+    assert.equal(diffState(state, buildPushRows(mirror()).rows).length, 2)
+
+    // El intake formatea el mismo dato en `job.result` → misma decisión.
+    const job = ackJob({ known: true, status: "done", result: "2 insertadas, 1 fechas encoladas, 3 colisiones (+1 reasignadas)" })
+    assert.equal(job.acked, false, "mismo gate por la vía del job")
+    assert.equal(ackJob({ known: true, status: "done", result: "2 insertadas, 3 colisiones (+3 reasignadas)" }).acked, true)
+    assert.equal(ackJob({ known: true, status: "error", result: "boom" }).acked, false, "job error NO ack")
+    assert.equal(ackJob({ known: false, status: "", result: null }).acked, false, "estado ilegible NO ack")
+  })
+})
+
+describe("M6 mirror push — fragmentación colapsada (fixture de 10k)", () => {
+  it("3.239 filas trabajadas dispersas: ~1.098 páginas → 4", () => {
+    const date = todayISO()
+    const N = 10_000
+    // 7.500 filas trabajadas de 10.000, con ~1 de cada 3 `omitted`: la
+    // dispersión real que hacía 2.501 runs (y ~1.098 páginas observadas).
+    const specs: MirrorSpec[] = []
+    for (let i = 0; i < N; i += 1) {
+      const minute = 8 * 60 + (i % 600)
+      const hh = String(Math.floor(minute / 60)).padStart(2, "0")
+      const mm = String(minute % 60).padStart(2, "0")
+      const omitted = i % 3 === 2
+      specs.push({
+        user: `Cost User ${String(i % 50).padStart(2, "0")}`,
+        status: "done",
+        fecha: date,
+        result: omitted ? "Omitted_Hard_Match" : "Hard_match",
+        product: `P${i}`,
+        site: "MLB",
+        start: `${date} ${hh}:${mm}:00`,
+        end: `${date} ${hh}:${mm}:30`,
+      })
+    }
+    const built = buildPushRows(mirrorTable(specs))
+    // 1 de cada 3 filas es `omitted`: 6.667 trabajadas de 10.000.
+    assert.equal(built.kept, 6_667)
+
+    const changed = diffState(new Map(), built.rows)
+    const pages = groupPages(changed, PUSH_MAX_ROWS)
+
+    // ANTES: una página por run de filas consecutivas del espejo. AHORA: 4
+    // páginas por cantidad, con `fila` real por fila.
+    const ordered = [...changed].sort((a, b) => a.n - b.n)
+    const legacyPages = ordered.filter(
+      (row, i) => i === 0 || row.n !== ordered[i - 1].n + 1,
+    ).length
+    assert.ok(legacyPages > 2000, `el paging legacy debe fragmentar (${legacyPages})`)
+
+    assert.equal(pages.length, 4)
+    for (const page of pages) {
+      assert.ok(page.filas.length <= PUSH_MAX_ROWS)
+      assert.deepEqual(
+        page.filas.map((f) => f.fila),
+        page.rows.map((r) => r.n),
+        "cada fila viaja con su número real",
+      )
+    }
+    // El rango de la página es informativo: NO tiene que contenerlas todas.
+    assert.ok(pages[0].filas.length < pages[0].hastaFila - pages[0].desdeFila + 1)
+
+    console.log(
+      `[m6-fragmentacion] mirror=${N} trabajadas=${changed.length} | ` +
+        `paging legacy (runs contiguos) = ${legacyPages} páginas | ` +
+        `paging por cantidad (fila explícita) = ${pages.length} páginas`,
+    )
   })
 })

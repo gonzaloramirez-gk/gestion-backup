@@ -1,8 +1,10 @@
 # Push de planillas — POST /api/ingest/sheets
 
 El proyecto Apps Script empuja las filas trabajadas de cada planilla sin
-esperar el pull CSV. El pipeline es el MISMO que el del sync (`insertSheetRows`
-+ `recomputeTaskSheetDates`): mismas columnas, mismos umbrales/ventanas.
+esperar el pull CSV. El pipeline es el MISMO que el del sync: mismas columnas y
+mismos umbrales/ventanas, pero con INSERT y RECOMPUTE separados (migración 092)
+— el push inserta y encola las fechas, y un drain del worker corre
+`recomputeTaskSheetDates` por tarea. Ver "Push encola, el drain recalcula".
 
 ## Endpoint
 
@@ -22,12 +24,17 @@ respuestas). El proxy deja pasar `POST /api/ingest/sheets` sin sesión (sin 307 
 | Título ambiguo / archivada | 400 |
 | Mail sin miembro mapeado | 200 con `omitidas` (lote parcial: inserta lo mapeado, omite el resto) |
 | > 2000 filas | 413 (paginar) |
-| OK | 200 `{ ok: true, insertadas, omitidas, fechasRecalculadas }` |
+| OK | 200 `{ ok: true, insertadas, omitidas, fechasRecalculadas, colisiones, slotsReasignados }` |
 
-Respuesta OK exacta: `{ ok: true, insertadas: number, omitidas: Array<{ mail: string, filas: number }>, fechasRecalculadas: string[] }`
+Respuesta OK exacta: `{ ok: true, insertadas: number, omitidas: Array<{ mail: string, filas: number }>, fechasRecalculadas: string[], colisiones: number, slotsReasignados: number }`
 (`omitidas` = mails sin miembro mapeado agrupados con su conteo de filas,
-vacía cuando todo mapeó; `fechasRecalculadas` = fechas `YYYY-MM-DD` ordenadas cuyos stats se
-recalcularon; vacía cuando el lote no trajo nada nuevo).
+vacía cuando todo mapeó; `fechasRecalculadas` = fechas `YYYY-MM-DD` ordenadas
+que se **encolaron** para el drain de recompute — desde la migración 092 el push
+no recalcula, ver "Push encola, el drain recalcula" más abajo; vacía cuando el
+lote no trajo nada nuevo; `colisiones`/`slotsReasignados` = filas que llegaron a
+un slot ya ocupado por otro contenido, y cuántas de ellas consecaron un slot
+libre. **Son la señal de salud del espejo**: si `slotsReasignados < colisiones`
+alguna fila NO entró y el origen NO debe darla por consumida).
 
 ## Body
 
@@ -60,9 +67,15 @@ Reglas:
 
 - `planilla`: id de la tarea o título exacto (case-insensitive). Varios títulos
   iguales → 400 (usar el id). Archivada → 400.
-- `desdeFila`/`hastaFila` (opcionales, enteros ≥ 1): si vienen ambos,
-  `filas.length` debe ser `hastaFila − desdeFila + 1` (detecta truncados).
-  Definen el `sort_order` base (`desdeFila + índice`).
+- `desdeFila`/`hastaFila` (opcionales, enteros ≥ 1): si vienen ambos y el lote
+  NO trae `fila`, `filas.length` debe ser `hastaFila − desdeFila + 1` (detecta
+  truncados). Definen el `sort_order` base (`desdeFila + índice`).
+- `fila` por fila (opcional, entero ≥ 1): número de fila REAL en el espejo.
+  Aditivo y backward compatible — sin él, el `sort_order` sale del offset de
+  página como siempre. Sirve para mandar páginas NO contiguas (el origen puede
+  agrupar filas dispersas del espejo en un solo POST) y es lo que hace el slot
+  correcto aunque dos páginas compartan `desdeFila`. Cuando el lote trae
+  `fila`, se saltea el chequeo de contigüidad del rango.
 - `filas`: 0–2000. Vacío → `200 { ok: true, insertadas: 0, omitidas: [], fechasRecalculadas: [] }`.
 - `mail`: identificador del operador (email o nombre de la planilla).
 - `inicio`/`fin`: `"YYYY-MM-DD HH:MM:SS"` (fecha calendario real), mismo día
@@ -86,28 +99,51 @@ Reglas:
 | `inicio` | `timestamp_start` | mismo `normalizeTimestamp(inicio, date)` |
 | `fin` | `timestamp_end` | mismo `normalizeTimestamp(fin, date)` |
 | `inicio`+`fin` | `elapsed_seconds` | mismo `parseElapsed` (null si no positivo) |
-| `desdeFila + índice` | `sort_order` | base del rango push (el CSV usa nº de fila ×10) |
+| `fila` ?? `desdeFila + índice` | `sort_order` | slot físico de la fila: el `fila` real del espejo si viene, si no el offset de página (el CSV usa nº de fila ×10) |
 | `iniciativa` + `intento` + resto de `extras` | `detail_json` | JSON determinista (claves ordenadas); `detail` de extras va como `detail` |
 | `extras.OFFERING_ATT_VALOR_DECISION` / `offering` | `offering_att_valor_decision` | mismo alias del CSV |
 | `extras.RIVAL_ATT_VALOR_DECISION` / `rival` | `rival_att_valor_decision` | mismo alias del CSV |
 | `extras.GLOBAL_USER_PRODUCT_ID` / `PRODUCT_ID` | `product_id` | gate de duplicados del origen: misma clave que el sync (`member\|date\|product\|result`, + site en M6) — la 2ª copia del lote se ignora |
 | `extras.SIT_SITE_ID` / `site` | — (solo gate) | en M6 (`isPerSiteCounting`, título "M6") la clave de duplicados suma el site, igual que el sync; no se persiste (igual que el CSV) |
 
-Pipeline post-insert: `recomputeTaskSheetDates(task, fechas)` — conteos por
-(miembro, fecha, resultado) + agregado `"done"`, elapsed, gaps (piso global
-10 min, umbral por tarea si mayor, remanente intra `net − M`, almuerzo
-12:55–14:05 + breaks fijos 11:00–11:15/16:00–16:15 + reuniones restados) y
-`detectSheetGaps` best-effort (in-app 10 min / Slack 20 min, inter e intra).
-Luego estampa `last_synced_at` e invalida el
-cache derivado. El hash CSV (`sheet_csv_hash`) NO se toca: el próximo tick
-pull con CSV idéntico sigue siendo no-op (los stats ya están al día).
+Pipeline post-insert (desde la 092): el push **NO** recalcula — encola las
+fechas tocadas en `task_recompute_queue` y las recalcula el drain del worker
+(`drainRecomputeQueue`, un `recomputeTaskSheetDates` por tarea con la unión de
+las fechas pendientes). El recompute es conteos por (miembro, fecha, resultado)
++ agregado `"done"`, elapsed, gaps (piso global 10 min, umbral por tarea si
+mayor, remanente intra `net − M`, almuerzo 12:55–14:05 + breaks fijos
+11:00–11:15/16:00–16:15 + reuniones restados) y `detectSheetGaps` best-effort
+(in-app 10 min / Slack 20 min, inter e intra).
+
+El push sí estampa `last_synced_at` e invalida el cache derivado. NO estampa
+`task_sheet_derived.computed_at`: hasta que el drain corre, los stats de esas
+fechas no existen, y marcar el payload como fresco lo serviría rancio. Sin sello
+el render cae al recálculo completo y se auto-cura.
+
+El hash CSV (`sheet_csv_hash`) NO se toca: el próximo tick pull con CSV idéntico
+sigue siendo no-op.
 
 ## Paginado (contrato)
 
 Máximo 2000 filas por request. Lotes mayores → `413` con mensaje que pide
-paginar. Apps Script pagina por rangos contiguos (`desdeFila`/`hastaFila` +
-`filas` del mismo largo), en orden de planilla; cada página es independiente
-e idempotente, así que un reintento de página no duplica.
+paginar.
+
+Apps Script pagina **por cantidad** (`*_BATCH_SIZE`, default 1000), no por
+rangos contiguos: cada fila lleva su `fila` real del espejo, así que una página
+puede mezclar filas dispersas y `desdeFila`/`hastaFila` quedan como min/max
+informativos. Medido sobre un espejo de 10k filas (6.667 trabajadas): el
+paging por runs contiguos daba **3.334 páginas**, el paging por cantidad da
+**4**. Cada página es independiente e idempotente (mismo `fila` + mismo
+contenido → el dedupe por contenido la colapsa a 0 inserts), así que un
+reintento de página no duplica ni corrompe.
+
+**ACK contractual**: el origen sólo guarda las claves de una página en su hoja
+de estado cuando el servidor confirmó que la consumió (`GET /ingest/status?id=`
+con `status: "done"`, o respuesta directa `200` con `ok: true`). Si el job queda
+`error`, o el `result` reporta `colisiones > slotsReasignados`, la página NO se
+marca y se reintenta el próximo tick. Esto importaba: antes se marcaba al
+`202`, así que una fila descartada por el server quedaba como enviada para
+siempre.
 
 ## Rotar el secreto
 
@@ -160,31 +196,71 @@ es imposible leer a medio copiar). Lee `Hoja 1`, filtra
 `TASK_STATUS` done/completed + `FECHA` == día de `TIMESTAMP_START` + par
 same-day, clave estable `LOWER(mail)|día|producto|site|resultado-clasificado`,
 hash SHA-256 vs hoja oculta `_push_state` (`key|hash`, creada una vez —
-la ÚNICA escritura al spreadsheet, en hoja separada) y POSTea SOLO cambios en
-páginas de filas de mirror consecutivas (`desdeFila`/`hastaFila` = bounds del
-mirror, ≤ 2000) para que `sort_order` == nº de fila del mirror.
+la ÚNICA escritura al spreadsheet, en hoja separada) y POSTea SOLO cambios,
+cada fila con su `fila` real del espejo, agrupadas en páginas **por cantidad**
+(≤ 2000) sin exigir contigüidad: así `sort_order` == nº de fila del mirror y
+las filas dispersas no obligan a una página por bloque. Las claves se guardan en
+`_push_state` sólo cuando el servidor confirmó el consumo.
 
-Por qué el slot importa: `task_sheet_rows` tiene UNIQUEs posicionales (030
-sin resultado, 041 con resultado) — `INSERT OR IGNORE` descarta contenido
-nuevo con slot `(member, fecha, sort_order)` ocupado. Sin slots del mirror,
-el delta perdería filas en silencio; con ellos, el reenvío es byte-idéntico
-(0 insertadas) y la edición in-place se ignora igual que un re-pull CSV
-(append-only, aceptado). Regla: jamás renumerar 1..N filas dispersas.
+Por qué el slot importa: `task_sheet_rows` tiene el UNIQUE posicional
+`(task_id, member_id, date, sort_order)` (índice del 030; el del 041 añade
+`result` pero convive con él y el del 030 manda). Desde la 092 el
+`INSERT OR IGNORE` ya NO descarta la fila: si el slot está ocupado con otro
+contenido se le reasigna el primer slot libre del grupo `(member, fecha)`
+(`max(sort_order) + 1`, `+2`, …), y el resultado reporta `colisiones` /
+`slotsReasignados`. El reenvío byte-idéntico sigue dando 0 insertadas (dedupe
+por contenido) y la edición in-place entra como fila nueva, igual que un
+re-pull CSV (append-only: la vieja no se actualiza ni se borra). Regla: jamás
+renumerar 1..N filas dispersas.
 
 Seguridad del polling de producción (intacto por diseño): el script solo lee
 `Hoja 1` (la copia es otro archivo/trigger, sin modificar); `_push_state` no
 la lee la copia, no sale en el export CSV y no la ve el endpoint; el pipeline
-del server es el mismo del CSV (`insertSheetRows` + `recomputeTaskSheetDates`
-en fechas afectadas, sin tocar `sheet_csv_hash` — el próximo pull idéntico
-sigue no-op). Fallo del push = "llega por el próximo pull", nunca corrupción.
+del server es el mismo del CSV (`insertSheetRows` + `recomputeTaskSheetDates`,
+que ahora corre el drain sobre las fechas encoladas, sin tocar
+`sheet_csv_hash` — el próximo pull idéntico sigue no-op). Fallo del push =
+"llega por el próximo pull", nunca corrupción.
+
+## Push encola, el drain recalcula (migración 092)
+
+Desde 2026-10-01 el push **no recalcula**: inserta y encola las fechas tocadas
+en `task_recompute_queue`. El drain del worker (`drainRecomputeQueue`, una
+vez por tick de `INGEST_POLL_MS`) agrupa por tarea y corre UN
+`recomputeTaskSheetDates` con la unión de las fechas pendientes.
+
+Por qué: el lock por planilla de `ingest_jobs` deja un solo job `running` en
+toda la flota, así que recalcular dentro del push ataba el throughput de M6 a
+la duración de UN recompute (medido: 1.800 jobs en 9 h, o sea un job cada 16 s;
+un job colgado frozeó la planilla 27+ min con 80 encolados y 0 procesados, y la
+UI reportó "1 hora de inactividad" a gente que sí había trabajado). Insert es
+de milisegundos y queda cubierto por el lock; recalcular corre coalescido
+(~10–20 recomputes/día en vez de ~1.800).
+
+Consecuencias observables:
+
+- `fechasRecalculadas` = fechas **encoladas**, no ya recalculadas. Los stats
+  aparecen uno a un drain de distancia (~15 s).
+- El push NO estampa `task_sheet_derived.computed_at` cuando cambia algo: los
+  stats de esas fechas todavía no están listos y estampar el payload lo
+  serviría rancio. Sin sello, el render cae al recálculo completo y se auto-cura
+  si el drain no llegara a correr.
+- Una fecha reencolada durante su propio recompute no se pierde: el drain borra
+  sólo las fechas del lote que terminó de procesar (PK `(task_id, date)`).
+- `/health` expone `pendingOldestAgeSeconds`, `jobsColgados` y, por planilla,
+  `lagSeconds` (ahora − última fila de hoy) + `dirtyDates` (fechas encoladas).
 
 Prueba local (solo DBs temporales, cero writes a `data/tracker.db`):
-`tests/m6-mirror-push-parity.test.ts` (5: paridad filas+stats CSV↔push,
-guards del push, delta/idempotencia con re-pull CSV en paralelo,
-duplicados del origen, contraste de costo). Costo medido por tick en fixture
-10k: CSV-full baja+parsea 10000 filas (874 KiB); push-delta manda 2 POSTs ×
-12 filas (2.1 KiB); tick estable sin cambios: CSV re-descarga 10000 igual,
-push manda 0 POSTs.
+`tests/m6-mirror-push-parity.test.ts` (paridad filas+stats CSV↔push+drain,
+guards del push, delta/idempotencia con re-pull CSV en paralelo, duplicados
+del origen, contraste de costo);
+`tests/sheets-ingest-row-number.test.ts` (`fila` explícita: páginas no
+contiguas, validación, mixto con/sin `fila`);
+`tests/sheet-row-slot-collision.test.ts` (reasignación de slot, colisión
+intra-lote, y lo que NO es colisión);
+`tests/task-recompute-queue.test.ts` (cola idempotente + drain coalescido).
+Costo medido por tick en fixture 10k: CSV-full baja+parsea 10000 filas
+(874 KiB); push-delta manda 2 POSTs × 12 filas (2.1 KiB); tick estable sin
+cambios: CSV re-descarga 10000 igual, push manda 0 POSTs.
 
 ## Push delta 1688 (mirror `Hoja 1` → push)
 

@@ -20,8 +20,15 @@
  *   primera fila con supervisor (`packRows`, estable). La clasificación llega
  *   por parámetro (`isSupervisor`) para que el core sea puro.
  */
-import { LINEUP_SLOTS, type LineupRow } from "@/components/feature/guardias/guardias-shared"
-import { isISODate } from "@/lib/domain/date"
+import {
+  LINEUP_SLOTS,
+  LINEUP_DAY_ORDER,
+  lineupDay,
+  setLineupDay,
+  type LineupDayKey,
+  type LineupRow,
+} from "@/components/feature/guardias/guardias-shared"
+import { addDays, eachDateInRange, isISODate } from "@/lib/domain/date"
 
 export type BoardPayload = {
   rows: LineupRow[]
@@ -29,8 +36,8 @@ export type BoardPayload = {
 }
 
 export type BoardOp =
-  | { kind: "place"; day: "sab" | "dom"; personKey: string; index: number }
-  | { kind: "remove"; day: "sab" | "dom"; personKey: string }
+  | { kind: "place"; day: LineupDayKey; personKey: string; index: number }
+  | { kind: "remove"; day: LineupDayKey; personKey: string }
   | { kind: "toggle-onduty"; day: string; personKey: string; on: boolean }
 
 /** Clasificación supervisor/no-supervisor de una clave (`p:…`), por parámetro. */
@@ -42,29 +49,43 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
 }
 
+/** true si `value` es una columna válida del armado (vie|sab|dom|lun). */
+function isLineupDayKey(value: unknown): value is LineupDayKey {
+  return value === "vie" || value === "sab" || value === "dom" || value === "lun"
+}
+
 function rowHasSupervisor(row: LineupRow, isSupervisor: IsSupervisor): boolean {
-  return (
-    (row.sab !== null && isSupervisor(row.sab)) ||
-    (row.dom !== null && isSupervisor(row.dom))
-  )
+  return LINEUP_DAY_ORDER.some((day) => {
+    const key = lineupDay(row, day)
+    return key !== null && isSupervisor(key)
+  })
 }
 
 /** Quita duplicados de la MISMA persona dentro de un mismo día (defensa extra). */
 function dedupeRows(rows: LineupRow[]): LineupRow[] {
-  const seenSab = new Set<string>()
-  const seenDom = new Set<string>()
+  const seen = new Map<LineupDayKey, Set<string>>()
+  for (const day of LINEUP_DAY_ORDER) seen.set(day, new Set())
   return rows.map((row) => {
-    let sab = row.sab
-    let dom = row.dom
-    if (sab !== null) {
-      if (seenSab.has(sab)) sab = null
-      else seenSab.add(sab)
+    const next: LineupRow = {
+      vie: lineupDay(row, "vie"),
+      sab: lineupDay(row, "sab"),
+      dom: lineupDay(row, "dom"),
+      lun: lineupDay(row, "lun"),
     }
-    if (dom !== null) {
-      if (seenDom.has(dom)) dom = null
-      else seenDom.add(dom)
+    for (const day of LINEUP_DAY_ORDER) {
+      const key = lineupDay(row, day)
+      if (key === null) {
+        setLineupDay(next, day, null)
+        continue
+      }
+      const set = seen.get(day)!
+      if (set.has(key)) setLineupDay(next, day, null)
+      else {
+        set.add(key)
+        setLineupDay(next, day, key)
+      }
     }
-    return { sab, dom }
+    return next
   })
 }
 
@@ -90,10 +111,12 @@ export function normalizeBoardPayload(
 ): BoardPayload {
   const rows = Array.isArray(payload?.rows) ? payload.rows : []
   const clean: LineupRow[] = rows.map((row) => ({
-    sab: typeof row?.sab === "string" && row.sab.length > 0 ? row.sab : null,
-    dom: typeof row?.dom === "string" && row.dom.length > 0 ? row.dom : null,
+    vie: lineupDay(row, "vie"),
+    sab: lineupDay(row, "sab"),
+    dom: lineupDay(row, "dom"),
+    lun: lineupDay(row, "lun"),
   }))
-  while (clean.length < LINEUP_SLOTS) clean.push({ sab: null, dom: null })
+  while (clean.length < LINEUP_SLOTS) clean.push({ vie: null, sab: null, dom: null, lun: null })
   const deduped = dedupeRows(clean)
   const packed = packRows(deduped, isSupervisor)
   const onDuty = Array.isArray(payload?.onDuty)
@@ -109,8 +132,10 @@ export function coerceBoardPayload(raw: unknown): BoardPayload {
   const rows: LineupRow[] = rowsRaw.map((entry) => {
     const row = isRecord(entry) ? entry : {}
     return {
+      vie: typeof row.vie === "string" ? row.vie : null,
       sab: typeof row.sab === "string" ? row.sab : null,
       dom: typeof row.dom === "string" ? row.dom : null,
+      lun: typeof row.lun === "string" ? row.lun : null,
     }
   })
   const onDutyRaw = Array.isArray(data.onDuty) ? data.onDuty : []
@@ -127,27 +152,27 @@ export function coerceBoardPayload(raw: unknown): BoardPayload {
  */
 function firstFreeRowIndex(
   rows: LineupRow[],
-  day: "sab" | "dom",
+  day: LineupDayKey,
   start: number,
   end: number,
   personKey: string,
 ): number | null {
   for (let i = start; i < end; i++) {
-    const cell = rows[i]?.[day] ?? null
+    const cell = lineupDay(rows[i], day)
     if (cell === null || cell === personKey) return i
   }
   return null
 }
 
-function indexOfPersonInDay(rows: LineupRow[], day: "sab" | "dom", personKey: string): number {
-  return rows.findIndex((row) => row[day] === personKey)
+function indexOfPersonInDay(rows: LineupRow[], day: LineupDayKey, personKey: string): number {
+  return rows.findIndex((row) => lineupDay(row, day) === personKey)
 }
 
-function clearPersonFromDay(rows: LineupRow[], day: "sab" | "dom", personKey: string): boolean {
+function clearPersonFromDay(rows: LineupRow[], day: LineupDayKey, personKey: string): boolean {
   let removed = false
   for (const row of rows) {
-    if (row[day] === personKey) {
-      row[day] = null
+    if (lineupDay(row, day) === personKey) {
+      setLineupDay(row, day, null)
       removed = true
     }
   }
@@ -190,14 +215,14 @@ function applyPlace(
     target = free
   }
 
-  const occupant = rows[target]?.[day] ?? null
+  const occupant = lineupDay(rows[target], day)
   // Primer-que-llega-gana: no se pisa a otra persona (op no aplica, sin MOVE).
   if (occupant !== null && occupant !== personKey) return false
   if (currentIndex === target) return true
 
   // MOVE: recién ahora se libera la celda actual y se coloca en el destino.
-  if (currentIndex !== -1) rows[currentIndex][day] = null
-  rows[target][day] = personKey
+  if (currentIndex !== -1) setLineupDay(rows[currentIndex], day, null)
+  setLineupDay(rows[target], day, personKey)
   return true
 }
 
@@ -261,7 +286,7 @@ export function isPlaceOccupied(payload: BoardPayload, op: BoardOp): boolean {
   if (!Number.isInteger(op.index) || op.index < 0 || op.index >= LINEUP_SLOTS) {
     return false
   }
-  const cell = payload.rows[op.index]?.[op.day] ?? null
+  const cell = lineupDay(payload.rows[op.index], op.day)
   return cell !== null && cell !== op.personKey
 }
 
@@ -287,7 +312,7 @@ export function parseBoardOp(raw: unknown): BoardOp {
     if (typeof raw.on !== "boolean") throw new Error("Estado de guardia inválido")
     return { kind, day, personKey, on: raw.on }
   }
-  if (day !== "sab" && day !== "dom") throw new Error("Día inválido en la operación")
+  if (!isLineupDayKey(day)) throw new Error("Día inválido en la operación")
   if (kind === "place") {
     const index = raw.index
     if (typeof index !== "number" || !Number.isInteger(index) || index < 0) {
@@ -308,16 +333,93 @@ export function weekendKeyOf(saturdayISO: string, sundayISO: string): string {
 }
 
 /**
- * `YYYY-MM-DD|YYYY-MM-DD` con dos fechas de calendario reales. El parser es
+ * `YYYY-MM-DD|YYYY-MM-DD` (finde normal) o `YYYY-MM-DD|YYYY-MM-DD|YYYY-MM-DD`
+ * (ventana estirada por un feriado pegado: viernes o lunes). El parser es
  * tolerante: cualquier entrada que no cumpla devuelve false (nunca lanza).
+ * El formato legacy de 2 partes sigue siendo válido.
  */
 export function isValidWeekendKey(key: unknown): key is string {
   if (typeof key !== "string") return false
-  const separator = key.indexOf("|")
-  if (separator === -1) return false
-  const saturday = key.slice(0, separator)
-  const sunday = key.slice(separator + 1)
-  return isISODate(saturday) && isISODate(sunday)
+  const parts = key.split("|")
+  if (parts.length !== 2 && parts.length !== 3) return false
+  return parts.every((part) => isISODate(part))
+}
+
+/** Día real de la ventana de guardias. */
+export type GuardiasDayKey = "friday" | "saturday" | "sunday" | "monday"
+
+/** Feriado pegado al finde que estira el armado. */
+export type GuardiasExtraDay = "friday" | "monday"
+
+export type GuardiasWindow = {
+  /** Feriado pegado que estira la ventana; null = finde normal. */
+  extraDay: GuardiasExtraDay | null
+  /** Primera fecha de la ventana (ISO). */
+  startDate: string
+  /** Última fecha de la ventana (ISO); es la que decide si el finde terminó. */
+  endDate: string
+  /** Días reales de la ventana, en orden cronológico. */
+  days: GuardiasDayKey[]
+  /** Clave del finde: 2 partes (normal) o 3 partes (feriado pegado). */
+  weekendKey: string
+}
+
+/**
+ * Ventana de guardias automática: si el viernes o el lunes pegado al finde es
+ * feriado, el armado se estira a 3 días (Vie..Dom o Sáb..Lun). PURO: el set de
+ * feriados entra por parámetro (`getHolidaysSet` lo resuelve en el caller).
+ *
+ * Cuando ambos lados son feriado la ventana cubre Vie..Lun (4 días) y
+ * `extraDay` reporta la extensión inicial (`friday`); `days` es la fuente
+ * autoritativa de los días reales. Fechas inválidas → finde normal defensivo.
+ */
+export function resolveGuardiasWindow(
+  saturdayISO: string,
+  sundayISO: string,
+  holidayDates: Set<string> = new Set(),
+): GuardiasWindow {
+  const normal: GuardiasWindow = {
+    extraDay: null,
+    startDate: saturdayISO,
+    endDate: sundayISO,
+    days: ["saturday", "sunday"],
+    weekendKey: weekendKeyOf(saturdayISO, sundayISO),
+  }
+  if (!isISODate(saturdayISO) || !isISODate(sundayISO)) return normal
+
+  const friday = addDays(saturdayISO, -1)
+  const monday = addDays(sundayISO, 1)
+  const hasFriday = holidayDates.has(friday)
+  const hasMonday = holidayDates.has(monday)
+
+  if (hasFriday && hasMonday) {
+    return {
+      extraDay: "friday",
+      startDate: friday,
+      endDate: monday,
+      days: ["friday", "saturday", "sunday", "monday"],
+      weekendKey: `${friday}|${saturdayISO}|${sundayISO}|${monday}`,
+    }
+  }
+  if (hasFriday) {
+    return {
+      extraDay: "friday",
+      startDate: friday,
+      endDate: sundayISO,
+      days: ["friday", "saturday", "sunday"],
+      weekendKey: `${friday}|${saturdayISO}|${sundayISO}`,
+    }
+  }
+  if (hasMonday) {
+    return {
+      extraDay: "monday",
+      startDate: saturdayISO,
+      endDate: monday,
+      days: ["saturday", "sunday", "monday"],
+      weekendKey: `${saturdayISO}|${sundayISO}|${monday}`,
+    }
+  }
+  return normal
 }
 
 /**
@@ -328,4 +430,90 @@ export function isValidWeekendKey(key: unknown): key is string {
 export function isWeekendOver(todayISO: string, sundayISO: string): boolean {
   if (!isISODate(todayISO) || !isISODate(sundayISO)) return false
   return todayISO > sundayISO
+}
+
+// ---------------------------------------------------------------------------
+// Historial read-only (T1) — agrupado puro de asignaciones por día
+// ---------------------------------------------------------------------------
+
+/** Asignación de historial ya resuelta con el nombre de la persona. */
+export type GuardiasHistorialAssignment = {
+  date: string
+  personId: string
+  displayName: string
+  /** Supervisor de guardia ese día (migración 060); ausente = false. */
+  isOnDuty?: boolean
+}
+
+/** Persona del historial por día, con su flag de guardia. */
+export type GuardiasHistorialPerson = {
+  personId: string
+  displayName: string
+  onDuty: boolean
+}
+
+export type GuardiasHistorialDay = {
+  date: string
+  /** Guardias regulares (no supervisores), ordenados por nombre. */
+  users: GuardiasHistorialPerson[]
+  /** Supervisores (incluye PMs, misma clasificación que el tablero), on-duty primero. */
+  supervisors: GuardiasHistorialPerson[]
+}
+
+/**
+ * Agrupa asignaciones (ya resueltas con nombre) por día para el historial
+ * read-only de /guardias. Los días core (sáb/dom) SIEMPRE aparecen, aunque
+ * estén vacíos; el viernes o el lunes pegado solo cuando tiene asignaciones
+ * (no hay feriado que consultar: el historial muestra lo realmente trabajado).
+ * Deduplica persona por día, separa usuarios de supervisores con el
+ * clasificador recibido (la MISMA fuente que `packRows` en el tablero) y
+ * ordena de forma determinista: usuarios por nombre; supervisores con el
+ * "de guardia" primero y luego por nombre. Sin clasificador todo cae en
+ * `users` (compatible con llamadas viejas). PURO: no toca la base.
+ */
+export function buildGuardiasHistorialDays(
+  rows: GuardiasHistorialAssignment[],
+  saturdayISO: string,
+  sundayISO: string,
+  isSupervisor: (personId: string) => boolean = () => false,
+): GuardiasHistorialDay[] {
+  if (!isISODate(saturdayISO) || !isISODate(sundayISO)) return []
+  const start = saturdayISO <= sundayISO ? saturdayISO : sundayISO
+  const end = saturdayISO <= sundayISO ? sundayISO : saturdayISO
+  const lowerBound = addDays(start, -1)
+  const upperBound = addDays(end, 1)
+
+  const byDate = new Map<string, Map<string, GuardiasHistorialPerson>>()
+  for (const row of rows) {
+    if (row.date < lowerBound || row.date > upperBound) continue
+    const people = byDate.get(row.date) ?? new Map<string, GuardiasHistorialPerson>()
+    if (!people.has(row.personId)) {
+      people.set(row.personId, {
+        personId: row.personId,
+        displayName: row.displayName,
+        onDuty: row.isOnDuty === true,
+      })
+    }
+    byDate.set(row.date, people)
+  }
+
+  const dates = [...eachDateInRange(start, end)]
+  for (const extra of [lowerBound, upperBound]) {
+    if (byDate.has(extra) && !dates.includes(extra)) dates.push(extra)
+  }
+  dates.sort()
+
+  const byName = (a: GuardiasHistorialPerson, b: GuardiasHistorialPerson) =>
+    a.displayName.localeCompare(b.displayName, "es")
+
+  return dates.map((date) => {
+    const people = [...(byDate.get(date) ?? new Map<string, GuardiasHistorialPerson>()).values()]
+    return {
+      date,
+      users: people.filter((person) => !isSupervisor(person.personId)).sort(byName),
+      supervisors: people
+        .filter((person) => isSupervisor(person.personId))
+        .sort((a, b) => Number(b.onDuty) - Number(a.onDuty) || byName(a, b)),
+    }
+  })
 }

@@ -182,8 +182,11 @@ import {
   snapshotDutyToMap,
   snapshotRowsToCells,
   LINEUP_SLOTS,
+  LINEUP_DAY_ORDER,
+  lineupDay,
   type CellState,
   type CellVersion,
+  type LineupDayKey,
   type LineupRow,
   type OnDutyState,
   type SavedBaseline,
@@ -194,7 +197,9 @@ export type GuardiasCandidate = {
   personId: string | null;
   displayName: string;
   slackUserId: string;
-  choice: "both" | "saturday" | "sunday" | "none" | "conflict";
+  /** Emoji choice; 'friday'/'monday' reserved for holiday-adjacent polls
+   *  (migration 093) — the board only maps them to the 2-day grid. */
+  choice: "both" | "saturday" | "sunday" | "none" | "conflict" | "friday" | "monday";
   conflict: boolean;
   workedLastSaturday: boolean;
   workedLastSunday: boolean;
@@ -245,6 +250,21 @@ export type GuardiasBoardProps = {
   syncPending?: boolean;
   /** Effective weekend dates (poll, ?sab/?dom or next Saturday). */
   dates: { saturday: string; sunday: string };
+  /** Clave del finde efectivo (2 partes o 3/4 con feriado): identifica el
+   *  borrador y el ciclo de vida que comparte el servidor. */
+  weekendKey: string;
+  /** Columnas REALES del armado, en orden cronológico. Sin feriado son dos
+   *  (sábado, domingo); con feriado pegado se agrega el viernes o el lunes.
+   *  `day` es el día de ventana (`resolveGuardiasWindow().days[i]`). */
+  windowDays: Array<{
+    date: string;
+    day: "friday" | "saturday" | "sunday" | "monday";
+  }>;
+  /** Asignaciones guardadas por fecha para los días EXTRA del feriado
+   *  (`vie`/`lun`); siembran la grilla antes del primer bootstrap. */
+  extraAssignments?: Record<string, string[]>;
+  /** Supervisores de guardia por fecha para los días extra. */
+  extraOnDuty?: Record<string, string[]>;
   /** true = scanned Slack poll; false = manual mode. */
   hasPoll: boolean;
   /** Manually added personIds (shows a remove control). */
@@ -286,6 +306,17 @@ function keyForCandidate(candidate: GuardiasCandidate): string {
 function isLinkedKey(key: string): boolean {
   return key.startsWith("p:");
 }
+
+/** Día de ventana (`resolveGuardiasWindow`) → columna del armado. */
+const LINEUP_KEY_BY_WINDOW_DAY: Record<
+  "friday" | "saturday" | "sunday" | "monday",
+  LineupDayKey
+> = {
+  friday: "vie",
+  saturday: "sab",
+  sunday: "dom",
+  monday: "lun",
+};
 
 /** Row chrome (grip, ⋮ history, shield-off, remove ×): calm by default on
  *  desktop, revealed on row hover or keyboard focus-within; always visible
@@ -498,17 +529,24 @@ function poolPresence(candidate: GuardiasCandidate): {
 
 /** Valid drop days for a real choice: saturday -> [sab], sunday -> [dom],
  *  both -> [sab, dom], none/conflict + supervisor -> [sab, dom] (preloaded),
- *  none/conflict without supervisor (Otros) -> [] (stays blocked). */
+ *  friday/monday (poll del feriado) -> solo los días extra, none/conflict
+ *  without supervisor (Otros) -> [] (stays blocked). El feriado pegado se
+ *  suma a los días base: cualquier persona ya anotada en el finde puede cubrir
+ *  el día extra. */
 function validDaysForCandidate(
   candidate: GuardiasCandidate | undefined,
   saturdayDate: string,
   sundayDate: string,
+  extraDates: string[] = [],
 ): string[] {
   if (!candidate || candidate.personId === null) return [];
-  if (candidate.choice === "saturday") return [saturdayDate];
-  if (candidate.choice === "sunday") return [sundayDate];
-  if (candidate.choice === "both") return [saturdayDate, sundayDate];
-  if (candidate.isSupervisor) return [saturdayDate, sundayDate];
+  if (candidate.choice === "friday" || candidate.choice === "monday") {
+    return [...extraDates];
+  }
+  if (candidate.choice === "saturday") return [saturdayDate, ...extraDates];
+  if (candidate.choice === "sunday") return [sundayDate, ...extraDates];
+  if (candidate.choice === "both") return [saturdayDate, sundayDate, ...extraDates];
+  if (candidate.isSupervisor) return [saturdayDate, sundayDate, ...extraDates];
   return [];
 }
 
@@ -518,10 +556,12 @@ function availabilityMessage(
   saturdayDate: string,
   sundayDate: string,
 ): string {
-  if (validDays.length === 1 && validDays[0] === saturdayDate)
-    return "Solo anotado en sábado";
-  if (validDays.length === 1 && validDays[0] === sundayDate)
-    return "Solo anotado en domingo";
+  const hasSab = validDays.includes(saturdayDate);
+  const hasDom = validDays.includes(sundayDate);
+  if (hasSab && !hasDom) return "Solo anotado en sábado";
+  if (hasDom && !hasSab) return "Solo anotado en domingo";
+  if (hasSab && hasDom) return "Solo anotado sábado/domingo";
+  if (validDays.length > 0) return "Solo anotado el feriado";
   return "Solo anotado sábado/domingo";
 }
 
@@ -1225,75 +1265,46 @@ function EmptyCell({
   );
 }
 
-/** Synchronized weekend grid: one row = Saturday cell + Sunday cell, same
- * height, real gap, no vertical divider, no outer card. Same person both
- * days shares the row. Headers are plain text. */
+/** Synchronized weekend grid: one row = one cell per REAL column, same
+ *  height, real gap, no vertical divider, no outer card. Sin feriado son 2
+ *  columnas (Sáb|Dom); con feriado pegado se agrega el viernes o el lunes.
+ *  Same person across days shares the row. Headers are plain text. */
 function WeekendGrid({
-  saturdayDate,
-  sundayDate,
-  saturdayWeekday,
-  saturdayLabel,
-  sundayWeekday,
-  sundayLabel,
+  columns,
   rows,
-  quotaSab,
-  quotaDom,
   candidatesById,
-  highlightSab,
-  highlightDom,
+  highlightByDate,
   onRemoveCell,
   isOnDuty,
   onToggleOnDuty,
   sanctionedPersonIds,
 }: {
-  saturdayDate: string;
-  sundayDate: string;
-  saturdayWeekday: string;
-  saturdayLabel: string;
-  sundayWeekday: string;
-  sundayLabel: string;
+  /** Columnas reales del armado, en orden cronológico. */
+  columns: Array<{ date: string; key: LineupDayKey; weekday: string; label: string }>;
   /** Filas en orden VISUAL; `cellIndex` es el índice real de la celda. */
   rows: Array<{ row: LineupRow; cellIndex: number }>;
-  quotaSab: number;
-  quotaDom: number;
   candidatesById: Map<string, GuardiasCandidate>;
-  highlightSab: "idle" | "valid" | "invalid";
-  highlightDom: "idle" | "valid" | "invalid";
+  /** Highlight por fecha (idle/valid/invalid) del arrastre actual. */
+  highlightByDate: Map<string, "idle" | "valid" | "invalid">;
   onRemoveCell: (date: string, key: string) => void;
   isOnDuty: (date: string, key: string) => boolean;
   onToggleOnDuty: (date: string, key: string) => void;
   /** Personas sancionadas (efecto extendido): badge-only en el armado. */
   sanctionedPersonIds?: ReadonlySet<string>;
 }) {
-  const sabCount = rows.filter((entry) => entry.row.sab !== null).length;
-  const domCount = rows.filter((entry) => entry.row.dom !== null).length;
-  const sabFull = sabCount >= quotaSab;
-  const domFull = domCount >= quotaDom;
-  const sabActive = highlightSab !== "idle";
-  const domActive = highlightDom !== "idle";
-  const sabSortable = useMemo(
-    () =>
-      rows.flatMap((entry) =>
-        entry.row.sab ? [slotDragId(saturdayDate, entry.row.sab)] : [],
-      ),
-    [rows, saturdayDate],
+  const counts = columns.map(
+    (column) => rows.filter((entry) => lineupDay(entry.row, column.key) !== null).length,
   );
-  const domSortable = useMemo(
-    () =>
-      rows.flatMap((entry) =>
-        entry.row.dom ? [slotDragId(sundayDate, entry.row.dom)] : [],
-      ),
-    [rows, sundayDate],
-  );
+  const gridTemplate = { gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` };
   const allSortable = useMemo(
-    () => [...sabSortable, ...domSortable],
-    [sabSortable, domSortable],
-  );
-  const { setNodeRef: setSabFooterRef, isOver: isSabFooterOver } = useDroppable(
-    { id: columnDropId(saturdayDate) },
-  );
-  const { setNodeRef: setDomFooterRef, isOver: isDomFooterOver } = useDroppable(
-    { id: columnDropId(sundayDate) },
+    () =>
+      columns.flatMap((column) =>
+        rows.flatMap((entry) => {
+          const key = lineupDay(entry.row, column.key);
+          return key ? [slotDragId(column.date, key)] : [];
+        }),
+      ),
+    [columns, rows],
   );
   function cellName(key: string): string {
     const candidate = candidatesById.get(key);
@@ -1338,39 +1349,40 @@ function WeekendGrid({
   }
   return (
     <div className="relative flex min-w-0 flex-1 flex-col gap-1.5">
-      {/* Separación de columnas: hairline centrado sobre el gap, del header al
-          pie. pointer-events-none para no interferir con el drag. */}
-      <span
-        aria-hidden
-        className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-foreground/10"
-      />
-      <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2 border-b border-foreground/10 px-1 pb-0.5">
-        <div
-          className={cn(
-            "flex min-w-0 flex-col items-center gap-0 transition-opacity",
-            sabActive && highlightSab === "invalid" && "opacity-60",
-          )}
-        >
-          <p className="max-w-full truncate text-xs leading-tight font-semibold text-foreground">
-            {saturdayWeekday} · {saturdayLabel}
-          </p>
-          <span className="text-[11px] leading-tight text-muted-foreground tabular-nums">
-            {sabCount}/{quotaSab}
-          </span>
-        </div>
-        <div
-          className={cn(
-            "flex min-w-0 flex-col items-center gap-0 transition-opacity",
-            domActive && highlightDom === "invalid" && "opacity-60",
-          )}
-        >
-          <p className="max-w-full truncate text-xs leading-tight font-semibold text-foreground">
-            {sundayWeekday} · {sundayLabel}
-          </p>
-          <span className="text-[11px] leading-tight text-muted-foreground tabular-nums">
-            {domCount}/{quotaDom}
-          </span>
-        </div>
+      {/* Separación de columnas: un hairline por límite entre columnas.
+          pointer-events-none para no interferir con el drag. */}
+      {columns.slice(1).map((_, index) => (
+        <span
+          key={`divider-${index}`}
+          aria-hidden
+          className="pointer-events-none absolute inset-y-0 w-px -translate-x-1/2 bg-foreground/10"
+          style={{ left: `${((index + 1) / columns.length) * 100}%` }}
+        />
+      ))}
+      <div
+        className="grid shrink-0 gap-2 border-b border-foreground/10 px-1 pb-0.5"
+        style={gridTemplate}
+      >
+        {columns.map((column, index) => {
+          const highlight = highlightByDate.get(column.date) ?? "idle";
+          const active = highlight !== "idle";
+          return (
+            <div
+              key={`header-${column.date}`}
+              className={cn(
+                "flex min-w-0 flex-col items-center gap-0 transition-opacity",
+                active && highlight === "invalid" && "opacity-60",
+              )}
+            >
+              <p className="max-w-full truncate text-xs leading-tight font-semibold text-foreground">
+                {column.weekday} · {column.label}
+              </p>
+              <span className="text-[11px] leading-tight text-muted-foreground tabular-nums">
+                {counts[index]}/{LINEUP_SLOTS}
+              </span>
+            </div>
+          );
+        })}
       </div>
       <SortableContext
         items={allSortable}
@@ -1380,58 +1392,72 @@ function WeekendGrid({
           {rows.map(({ row, cellIndex }) => (
             <div
               key={`lineup-row-${cellIndex}`}
-              className="grid min-h-6 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2"
+              className="grid min-h-6 gap-2"
+              style={gridTemplate}
             >
-              <div className="flex min-w-0 flex-col justify-center">
-                {renderCell(saturdayDate, row.sab, cellIndex, highlightSab)}
-              </div>
-              <div className="flex min-w-0 flex-col justify-center">
-                {renderCell(sundayDate, row.dom, cellIndex, highlightDom)}
-              </div>
+              {columns.map((column) => (
+                <div
+                  key={`cell-${column.date}-${cellIndex}`}
+                  className="flex min-w-0 flex-col justify-center"
+                >
+                  {renderCell(
+                    column.date,
+                    lineupDay(row, column.key),
+                    cellIndex,
+                    highlightByDate.get(column.date) ?? "idle",
+                  )}
+                </div>
+              ))}
             </div>
           ))}
-          <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2 px-1">
-            <div
-              ref={setSabFooterRef}
-              className={cn(
-                "py-0.5 text-center text-[11px] transition-colors",
-                isSabFooterOver && highlightSab !== "invalid"
-                  ? "text-emerald-700 dark:text-emerald-300"
-                  : isSabFooterOver && highlightSab === "invalid"
-                    ? "text-destructive"
-                    : "text-muted-foreground",
-              )}
-            >
-              {isSabFooterOver && highlightSab === "invalid"
-                ? "No disponible"
-                : isSabFooterOver
-                  ? "Soltá para agregar fila"
-                  : sabFull
-                    ? "Cupo completo (20)"
-                    : "Arrastrá acá para agregar fila"}
-            </div>
-            <div
-              ref={setDomFooterRef}
-              className={cn(
-                "py-0.5 text-center text-[11px] transition-colors",
-                isDomFooterOver && highlightDom !== "invalid"
-                  ? "text-emerald-700 dark:text-emerald-300"
-                  : isDomFooterOver && highlightDom === "invalid"
-                    ? "text-destructive"
-                    : "text-muted-foreground",
-              )}
-            >
-              {isDomFooterOver && highlightDom === "invalid"
-                ? "No disponible"
-                : isDomFooterOver
-                  ? "Soltá para agregar fila"
-                  : domFull
-                    ? "Cupo completo (20)"
-                    : "Arrastrá acá para agregar fila"}
-            </div>
+          <div className="grid shrink-0 gap-2 px-1" style={gridTemplate}>
+            {columns.map((column, index) => (
+              <ColumnFooter
+                key={`footer-${column.date}`}
+                date={column.date}
+                highlight={highlightByDate.get(column.date) ?? "idle"}
+                full={counts[index] >= LINEUP_SLOTS}
+              />
+            ))}
           </div>
         </div>
       </SortableContext>
+    </div>
+  );
+}
+
+/** Column footer drop zone ("Arrastrá acá para agregar fila"). Cada columna
+ *  tiene su propio droppable: el número de columnas es dinámico (feriado). */
+function ColumnFooter({
+  date,
+  highlight,
+  full,
+}: {
+  date: string;
+  highlight: "idle" | "valid" | "invalid";
+  full: boolean;
+}) {
+  const { setNodeRef, isOver } = useDroppable({ id: columnDropId(date) });
+  const invalid = highlight === "invalid";
+  return (
+    <div
+      ref={setNodeRef}
+      className={cn(
+        "py-0.5 text-center text-[11px] transition-colors",
+        isOver && !invalid
+          ? "text-emerald-700 dark:text-emerald-300"
+          : isOver && invalid
+            ? "text-destructive"
+            : "text-muted-foreground",
+      )}
+    >
+      {isOver && invalid
+        ? "No disponible"
+        : isOver
+          ? "Soltá para agregar fila"
+          : full
+            ? "Cupo completo (20)"
+            : "Arrastrá acá para agregar fila"}
     </div>
   );
 }
@@ -1730,9 +1756,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   const router = useRouter();
   const { poll, candidates, viewer } = props;
   const [pending, startTransition] = useTransition();
-  // Armado FIJO: 20 lugares por día (sábado y domingo), sin configuración.
-  const quotaSab = LINEUP_SLOTS;
-  const quotaDom = LINEUP_SLOTS;
+  // Armado FIJO: 20 lugares por día, sin configuración.
   const [activeId, setActiveId] = useState<string | null>(null);
   const [poolQuery, setPoolQuery] = useState("");
   const [mounted, setMounted] = useState(false);
@@ -1791,8 +1815,70 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
 
   const saturdayDate = props.dates.saturday;
   const sundayDate = props.dates.sunday;
-  const saturdayHeading = formatDayHeading(saturdayDate);
-  const sundayHeading = formatDayHeading(sundayDate);
+
+  // Columnas REALES del armado: 2 sin feriado (Sáb|Dom), 3 con un feriado
+  // pegado (Vie|Sáb|Dom o Sáb|Dom|Lun) y 4 con ambos. La fuente es
+  // `windowDays` (derivado de `resolveGuardiasWindow().days`), nunca un 2/3
+  // hardcodeado.
+  const windowColumns = useMemo(
+    () =>
+      props.windowDays.map((entry) => {
+        const heading = formatDayHeading(entry.date);
+        return {
+          date: entry.date,
+          key: LINEUP_KEY_BY_WINDOW_DAY[entry.day],
+          weekday: heading.weekday,
+          label: heading.dateLabel,
+        };
+      }),
+    [props.windowDays],
+  );
+  const dayKeyByDate = useMemo(
+    () => new Map(windowColumns.map((column) => [column.date, column.key])),
+    [windowColumns],
+  );
+  const windowDateSet = useMemo(
+    () => new Set(windowColumns.map((column) => column.date)),
+    [windowColumns],
+  );
+  const windowDayKeys = useMemo(
+    () => windowColumns.map((column) => column.key),
+    [windowColumns],
+  );
+  const extraWindowDates = useMemo(
+    () =>
+      windowColumns
+        .filter((column) => column.date !== saturdayDate && column.date !== sundayDate)
+        .map((column) => column.date),
+    [windowColumns, saturdayDate, sundayDate],
+  );
+
+  /** Días asignados (claves `p:`) del último Guardar por columna. */
+  function buildInitialDays(): Record<LineupDayKey, string[]> {
+    const days: Record<LineupDayKey, string[]> = { vie: [], sab: [], dom: [], lun: [] };
+    for (const column of windowColumns) {
+      if (column.key === "sab") days.sab = props.initialAssignments.saturday;
+      else if (column.key === "dom") days.dom = props.initialAssignments.sunday;
+      else days[column.key] = props.extraAssignments?.[column.date] ?? [];
+    }
+    return days;
+  }
+
+  /** Flags on-duty (`fecha|clave`) del último Guardar, incluidos los extras. */
+  function buildInitialDuty(): string[] {
+    const duty = [
+      ...(props.initialOnDuty?.saturday ?? []).map(
+        (key) => `${props.dates.saturday}|${key}`,
+      ),
+      ...(props.initialOnDuty?.sunday ?? []).map(
+        (key) => `${props.dates.sunday}|${key}`,
+      ),
+    ];
+    for (const [date, keys] of Object.entries(props.extraOnDuty ?? {})) {
+      duty.push(...keys.map((key) => `${date}|${key}`));
+    }
+    return duty;
+  }
 
   // Sala única en la VPS: selectedCelula queda solo para carga inicial
   // agregada (alta de candidatos, form de canal); no fragmenta el canal.
@@ -1818,10 +1904,10 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
 
   /**
    * Grilla global convergente (fuente única): celdas estables
-   * `sab:<índice>` / `dom:<índice>` con `{personKey|null, v, actorName}` +
-   * on-duty por `fecha|clave`. Todos los clientes parten del MISMO snapshot
-   * (Guardado + borrador global) y aplican el MISMO log de ops por LWW →
-   * misma vista. Sin filas propias/ajenas, sin pendientes, sin fusionados.
+   * `vie|sab|dom|lun:<índice>` con `{personKey|null, v, actorName}` + on-duty
+   * por `fecha|clave`. Todos los clientes parten del MISMO snapshot (Guardado
+   * + borrador global) y aplican el MISMO log de ops por LWW → misma vista.
+   * Sin filas propias/ajenas, sin pendientes, sin fusionados.
    */
   const initialSnapshot = props.initialDraft ?? null;
   const initialVersion: CellVersion = useMemo(
@@ -1841,8 +1927,10 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       initialSnapshot.rows.length > 0
     ) {
       const cleanRows = initialSnapshot.rows.map((row) => ({
+        vie: typeof row?.vie === "string" ? row.vie : null,
         sab: typeof row?.sab === "string" ? row.sab : null,
         dom: typeof row?.dom === "string" ? row.dom : null,
+        lun: typeof row?.lun === "string" ? row.lun : null,
       }));
       return snapshotRowsToCells(cleanRows, initialVersion, initialActorName);
     }
@@ -1850,6 +1938,16 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       props.initialAssignments.saturday,
       props.initialAssignments.sunday,
     );
+    // Overlay del día extra del feriado: las asignaciones guardadas de
+    // vie/lun (por fecha) siembran la grilla antes del primer bootstrap.
+    for (const [date, keys] of Object.entries(props.extraAssignments ?? {})) {
+      const dayKey = dayKeyByDate.get(date);
+      if (!dayKey) continue;
+      keys.forEach((key, index) => {
+        const row = packed[index];
+        if (row) row[dayKey] = key;
+      });
+    }
     return snapshotRowsToCells(
       packed,
       { lamport: 0, actor: "baseline" },
@@ -1863,16 +1961,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       );
       return snapshotDutyToMap(keys, initialVersion, initialActorName);
     }
-    const keys = [
-      ...(props.initialOnDuty?.saturday ?? []).map(
-        (key) => `${props.dates.saturday}|${key}`,
-      ),
-      ...(props.initialOnDuty?.sunday ?? []).map(
-        (key) => `${props.dates.sunday}|${key}`,
-      ),
-    ];
     return snapshotDutyToMap(
-      keys,
+      buildInitialDuty(),
       { lamport: 0, actor: "baseline" },
       "Guardado",
     );
@@ -1881,18 +1971,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
    *  contra esto para calcular `dirty`. Lo actualiza el Guardar propio; los
    *  cambios ajenos llegan por el push `board-state` y no tocan el baseline. */
   const [baseline, setBaseline] = useState<SavedBaseline>(() => ({
-    sab: props.initialAssignments.saturday,
-    dom: props.initialAssignments.sunday,
-    duty: [
-      ...(props.initialOnDuty?.saturday ?? []).map(
-        (key) => `${props.dates.saturday}|${key}`,
-      ),
-      ...(props.initialOnDuty?.sunday ?? []).map(
-        (key) => `${props.dates.sunday}|${key}`,
-      ),
-    ],
-    quotaSab: LINEUP_SLOTS,
-    quotaDom: LINEUP_SLOTS,
+    days: buildInitialDays(),
+    duty: buildInitialDuty(),
   }));
   /** Tras un Guardar (propio o remoto) el borrador del server se limpió:
    *  se oculta la insignia de borrador ajeno sin necesidad de refresh. */
@@ -1968,9 +2048,12 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     const candidate = candidatesById.get(key);
     // Clave desconocida: sin datos para validar, se conserva.
     if (!candidate) return true;
-    return validDaysForCandidate(candidate, saturdayDate, sundayDate).includes(
-      date,
-    );
+    return validDaysForCandidate(
+      candidate,
+      saturdayDate,
+      sundayDate,
+      extraWindowDates,
+    ).includes(date);
   }
 
   /** Filas deterministas desde las celdas convergentes (misma función en todos). */
@@ -1981,22 +2064,29 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
    *  de celda (`cellIndex`) para que el drop siga apuntando a la misma celda. */
   const displayRows = useMemo(() => {
     const isSupervisorRow = (row: LineupRow): boolean =>
-      (row.sab !== null && candidatesById.get(row.sab)?.isSupervisor === true) ||
-      (row.dom !== null && candidatesById.get(row.dom)?.isSupervisor === true);
+      LINEUP_DAY_ORDER.some((day) => {
+        const key = lineupDay(row, day);
+        return key !== null && candidatesById.get(key)?.isSupervisor === true;
+      });
     return rows
       .map((row, cellIndex) => ({ row, cellIndex }))
       .map((entry) => ({ ...entry, rank: isSupervisorRow(entry.row) ? 1 : 0 }))
       .sort((a, b) => a.rank - b.rank);
   }, [rows, candidatesById]);
 
-  const sabKeys = useMemo(
-    () => rows.flatMap((row) => (row.sab ? [row.sab] : [])),
-    [rows],
-  );
-  const domKeys = useMemo(
-    () => rows.flatMap((row) => (row.dom ? [row.dom] : [])),
-    [rows],
-  );
+  /** Claves asignadas por columna del armado (vie|sab|dom|lun). */
+  const keysByDay = useMemo(() => {
+    const map: Record<LineupDayKey, string[]> = { vie: [], sab: [], dom: [], lun: [] };
+    for (const row of rows) {
+      for (const day of LINEUP_DAY_ORDER) {
+        const key = lineupDay(row, day);
+        if (key !== null) map[day].push(key);
+      }
+    }
+    return map;
+  }, [rows]);
+  const sabKeys = keysByDay.sab;
+  const domKeys = keysByDay.dom;
   /** Flags de guardia activos (incluye huérfanos invisibles; el Guardar filtra). */
   const onDutyKeys = useMemo(() => {
     const set = new Set<string>();
@@ -2007,8 +2097,9 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   }, [onDutyMap]);
 
   /** Lista de texto para RRHH: personas ASIGNADAS (incluye supervisores, sin
-   *  filtrar), SEPARADA POR DÍA. Quien trabaja ambos días aparece en las dos
-   *  secciones. Dentro de cada día, orden del armado y sin repetidos. */
+   *  filtrar), SEPARADA POR DÍA (incluye el feriado pegado). Quien trabaja
+   *  varios días aparece en cada sección. Dentro de cada día, orden del armado
+   *  y sin repetidos. */
   const roster = useMemo(() => {
     const build = (keys: string[]) => {
       const seen = new Set<string>();
@@ -2025,44 +2116,41 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       }
       return people;
     };
-    return {
-      saturday: build(sabKeys),
-      sunday: build(domKeys),
-      satLabel: formatModalDate(saturdayDate),
-      sunLabel: formatModalDate(sundayDate),
-    };
+    return windowColumns.map((column) => ({
+      date: column.date,
+      label: formatModalDate(column.date),
+      people: build(keysByDay[column.key]),
+    }));
   }, [
-    sabKeys,
-    domKeys,
+    keysByDay,
+    windowColumns,
     candidatesById,
     props.emailByPerson,
-    saturdayDate,
-    sundayDate,
   ]);
 
   const rosterText = useMemo(() => {
     return [
       "Guardias fin de semana",
       "",
-      roster.satLabel,
-      ...roster.saturday.map((person) => person.name),
-      "",
-      roster.sunLabel,
-      ...roster.sunday.map((person) => person.name),
+      ...roster.flatMap((section) => [
+        section.label,
+        ...section.people.map((person) => person.name),
+        "",
+      ]),
     ].join("\n");
   }, [roster]);
 
   /** Sucio global convergente: la grilla compartida vs el último Guardar. */
   const dirty = useMemo(() => {
-    const savedSab = new Set(baseline.sab);
-    const savedDom = new Set(baseline.dom);
-    if (sabKeys.length !== savedSab.size || domKeys.length !== savedDom.size)
-      return true;
-    for (const key of sabKeys) if (!savedSab.has(key)) return true;
-    for (const key of domKeys) if (!savedDom.has(key)) return true;
+    for (const day of LINEUP_DAY_ORDER) {
+      const saved = new Set(baseline.days[day] ?? []);
+      const current = keysByDay[day];
+      if (current.length !== saved.size) return true;
+      for (const key of current) if (!saved.has(key)) return true;
+    }
     const savedDuty = new Set(baseline.duty);
     // Solo flags de celdas asignadas cuentan (igual que el Guardar).
-    const assigned = new Set([...sabKeys, ...domKeys]);
+    const assigned = new Set(LINEUP_DAY_ORDER.flatMap((day) => keysByDay[day]));
     const currentDuty = new Set(
       [...onDutyKeys].filter((id) => {
         const sep = id.indexOf("|");
@@ -2070,7 +2158,9 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         return assigned.has(person);
       }),
     );
-    const savedAssigned = new Set([...savedSab, ...savedDom]);
+    const savedAssigned = new Set(
+      LINEUP_DAY_ORDER.flatMap((day) => baseline.days[day] ?? []),
+    );
     const savedDutyFiltered = new Set(
       [...savedDuty].filter((id) => {
         const sep = id.indexOf("|");
@@ -2081,7 +2171,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     if (currentDuty.size !== savedDutyFiltered.size) return true;
     for (const key of currentDuty) if (!savedDutyFiltered.has(key)) return true;
     return false;
-  }, [sabKeys, domKeys, onDutyKeys, baseline]);
+  }, [keysByDay, onDutyKeys, baseline]);
 
   /** Payload posicional derivado del estado de render actual. */
   function currentBoardPayload(): BoardPayload {
@@ -2158,8 +2248,9 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     }
   }
 
-  function dayOf(date: string): "sab" | "dom" {
-    return date === saturdayDate ? "sab" : "dom";
+  /** Columna del armado para una fecha real de la ventana. */
+  function dayOf(date: string): LineupDayKey {
+    return dayKeyByDate.get(date) ?? "sab";
   }
 
   /** Coloca/mueve a una persona en un día (valida vínculo + day-guard). */
@@ -2186,12 +2277,11 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     void emitOps([{ kind: "remove", day: dayOf(date), personKey }]);
   }
 
-  /** Quita a la persona del armado completo (ambos días). */
+  /** Quita a la persona del armado completo (todas las columnas reales). */
   function emitRemoveAll(personKey: string) {
-    void emitOps([
-      { kind: "remove", day: "sab", personKey },
-      { kind: "remove", day: "dom", personKey },
-    ]);
+    void emitOps(
+      windowDayKeys.map((day) => ({ kind: "remove" as const, day, personKey })),
+    );
   }
 
   /** Toggle "de guardia" — solo supervisores vinculados. */
@@ -2300,6 +2390,13 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   // mismo snapshot. Se limpia con el Guardar. updated_by/at es informativo.
   // Throttle: 12s + pausa en blur + flush al ocultar o cerrar
   // (visibilitychange hidden, pagehide, beforeunload).
+  //
+  // NOTA (T6): el día extra por feriado (vie/lun) NO viaja en el borrador.
+  // `saveWeekendDraftAction` (lib/actions/guardias.ts) normaliza las filas a
+  // `{sab, dom}` y su payload solo expone sabKeys/domKeys, fuera del alcance
+  // autorizado de este cambio. El round-trip del día extra lo garantiza el
+  // estado autoritativo `weekend_board_state` (op `place`/`remove` con `day`
+  // vie/lun), no el borrador.
   useEffect(() => {
     const sig = gridSig(cells, onDutyMap);
     if (!didInitPersistRef.current) {
@@ -2309,7 +2406,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     }
     draftLatestRef.current = {
       sig,
-      weekendKey: `${saturdayDate}|${sundayDate}`,
+      weekendKey: props.weekendKey,
       saturdayDate,
       sundayDate,
       sabKeys,
@@ -2447,26 +2544,27 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   // en vivo ya mantienen la convergencia.
   useEffect(() => {
     if (isDragging || dirty) return;
+    const initialDays = buildInitialDays();
     const packed = packKeysToRows(
       props.initialAssignments.saturday,
       props.initialAssignments.sunday,
     );
+    for (const day of LINEUP_DAY_ORDER) {
+      if (day === "sab" || day === "dom") continue;
+      (initialDays[day] ?? []).forEach((key, index) => {
+        const row = packed[index];
+        if (row) row[day] = key;
+      });
+    }
     const expectedDuty = new Map<string, OnDutyState>();
-    for (const key of props.initialOnDuty.saturday) {
-      expectedDuty.set(`${saturdayDate}|${key}`, {
+    for (const id of buildInitialDuty()) {
+      expectedDuty.set(id, {
         on: true,
         v: { lamport: 0, actor: "baseline" },
         actorName: "Guardado",
       });
     }
-    for (const key of props.initialOnDuty.sunday) {
-      expectedDuty.set(`${sundayDate}|${key}`, {
-        on: true,
-        v: { lamport: 0, actor: "baseline" },
-        actorName: "Guardado",
-      });
-    }
-    // Grilla == servidor: se adopta la prop como baseline vigente + cupos.
+    // Grilla == servidor: se adopta la prop como baseline vigente.
     if (
       gridSig(cells, onDutyMap) ===
       gridSig(
@@ -2480,16 +2578,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     ) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setBaseline({
-        sab: props.initialAssignments.saturday,
-        dom: props.initialAssignments.sunday,
-        duty: [
-          ...props.initialOnDuty.saturday.map(
-            (key) => `${saturdayDate}|${key}`,
-          ),
-          ...props.initialOnDuty.sunday.map((key) => `${sundayDate}|${key}`),
-        ],
-        quotaSab: LINEUP_SLOTS,
-        quotaDom: LINEUP_SLOTS,
+        days: initialDays,
+        duty: buildInitialDuty(),
       });
       return;
     }
@@ -2497,6 +2587,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   }, [
     props.initialAssignments,
     props.initialOnDuty,
+    props.extraAssignments,
+    props.extraOnDuty,
     isDragging,
     dirty,
   ]);
@@ -2612,12 +2704,14 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     ? (candidatesById.get(activeParsed.key) ?? null)
     : null;
   /** Días válidos según el día anotado real: pool y celda respetan la
-   *  disponibilidad (sábado solo no entra en domingo y viceversa). */
+   *  disponibilidad (sábado solo no entra en domingo y viceversa; el feriado
+   *  pegado se suma a los días base). */
   function validDaysForKey(key: string): string[] {
     return validDaysForCandidate(
       candidatesById.get(key),
       saturdayDate,
       sundayDate,
+      extraWindowDates,
     );
   }
   const activeValidDays: string[] = activeParsed
@@ -2626,7 +2720,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
   const draggingAssigned = activeParsed?.kind === "slot";
 
   function cellOf(date: string, row: LineupRow): string | null {
-    return date === saturdayDate ? row.sab : row.dom;
+    const day = dayKeyByDate.get(date);
+    return day ? lineupDay(row, day) : null;
   }
 
   function findRowForSlot(date: string, key: string): number {
@@ -2645,7 +2740,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     return null;
   }
 
-  /** Arrastre al pool: quita a la persona del armado completo (ambos días). */
+  /** Arrastre al pool: quita a la persona del armado completo (todas las columnas). */
   function removeFromAll(key: string) {
     emitRemoveAll(key);
   }
@@ -2682,7 +2777,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       }
       if (over.kind === "pool") return;
       if (over.kind === "column") {
-        if (over.date !== saturdayDate && over.date !== sundayDate) return;
+        if (!windowDateSet.has(over.date)) return;
         const already = rows.some(
           (row) => cellOf(over.date, row) === active.key,
         );
@@ -2700,7 +2795,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         return;
       }
       if (over.kind === "cell") {
-        if (over.date !== saturdayDate && over.date !== sundayDate) return;
+        if (!windowDateSet.has(over.date)) return;
         if (over.index < 0 || over.index >= rows.length) return;
         const already = rows.some(
           (row) => cellOf(over.date, row) === active.key,
@@ -2718,7 +2813,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       }
       if (over.kind === "slot") {
         // Pool sobre celda ocupada: va al primer lugar libre (sin desplazar).
-        if (over.date !== saturdayDate && over.date !== sundayDate) return;
+        if (!windowDateSet.has(over.date)) return;
         const already = rows.some(
           (row) => cellOf(over.date, row) === active.key,
         );
@@ -2746,7 +2841,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     const sourceIndex = findRowForSlot(active.date, active.key);
     if (sourceIndex === -1) return;
     if (over.kind === "column") {
-      if (over.date !== saturdayDate && over.date !== sundayDate) return;
+      if (!windowDateSet.has(over.date)) return;
       if (over.date === active.date) {
         if (blocksDate(over.date)) {
           toastBlocked();
@@ -2791,7 +2886,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       return;
     }
     if (over.kind === "cell") {
-      if (over.date !== saturdayDate && over.date !== sundayDate) return;
+      if (!windowDateSet.has(over.date)) return;
       if (over.index < 0 || over.index >= rows.length) return;
       if (over.index === sourceIndex && over.date === active.date) return;
       const targetRow = rows[over.index];
@@ -2825,7 +2920,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       return;
     }
     if (over.kind === "slot") {
-      if (over.date !== saturdayDate && over.date !== sundayDate) return;
+      if (!windowDateSet.has(over.date)) return;
       if (over.key === active.key && over.date === active.date) return;
       const targetIndex = rows.findIndex(
         (row) => cellOf(over.date, row) === over.key,
@@ -2895,37 +2990,26 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       if (candidate.isSupervisor) return true;
       return candidate.choice !== "none";
     };
-    const droppedUnlinked = [...sabKeys, ...domKeys].filter(
-      (key) => !key.startsWith("p:"),
-    ).length;
-    const sabPersonIds = [...new Set(linked(sabKeys).filter(isSavablePerson))];
-    const domPersonIds = [...new Set(linked(domKeys).filter(isSavablePerson))];
-    // Solo se persiste el flag de celdas asignadas (lo demás queda fuera).
-    const sabOnDuty = sabPersonIds.filter(
-      (personId) =>
-        onDutyMap.get(onDutyId(saturdayDate, `p:${personId}`))?.on === true,
-    );
-    const domOnDuty = domPersonIds.filter(
-      (personId) =>
-        onDutyMap.get(onDutyId(sundayDate, `p:${personId}`))?.on === true,
-    );
-    const payload: Array<{
-      date: string;
-      personIds: string[];
-      onDutyPersonIds: string[];
-    }> = [];
-    if (saturdayDate)
-      payload.push({
-        date: saturdayDate,
-        personIds: sabPersonIds,
-        onDutyPersonIds: sabOnDuty,
-      });
-    if (sundayDate)
-      payload.push({
-        date: sundayDate,
-        personIds: domPersonIds,
-        onDutyPersonIds: domOnDuty,
-      });
+    const droppedUnlinked = LINEUP_DAY_ORDER.flatMap(
+      (day) => keysByDay[day],
+    ).filter((key) => !key.startsWith("p:")).length;
+    // Una entrada por columna REAL del armado (2 sin feriado, 3/4 con feriado).
+    const perColumn = windowColumns.map((column) => {
+      const personIds = [
+        ...new Set(linked(keysByDay[column.key]).filter(isSavablePerson)),
+      ];
+      // Solo se persiste el flag de celdas asignadas (lo demás queda fuera).
+      const onDutyPersonIds = personIds.filter(
+        (personId) =>
+          onDutyMap.get(onDutyId(column.date, `p:${personId}`))?.on === true,
+      );
+      return { column, personIds, onDutyPersonIds };
+    });
+    const payload = perColumn.map(({ column, personIds, onDutyPersonIds }) => ({
+      date: column.date,
+      personIds,
+      onDutyPersonIds,
+    }));
     if (droppedUnlinked > 0) {
       toast.error(
         "Hay personas sin vincular que no se pueden guardar — vinculalas primero",
@@ -2937,16 +3021,20 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         toast.success("Armado guardado");
         // Nuevo baseline = lo efectivamente persistido (personIds), en el
         // mismo formato que el board usa para `dirty`.
-        const savedBaseline: SavedBaseline = {
-          sab: sabPersonIds.map((id) => `p:${id}`),
-          dom: domPersonIds.map((id) => `p:${id}`),
-          duty: [
-            ...sabOnDuty.map((id) => `${saturdayDate}|p:${id}`),
-            ...domOnDuty.map((id) => `${sundayDate}|p:${id}`),
-          ],
-          quotaSab,
-          quotaDom,
+        const savedDays: Record<LineupDayKey, string[]> = {
+          vie: [],
+          sab: [],
+          dom: [],
+          lun: [],
         };
+        const savedDuty: string[] = [];
+        for (const { column, personIds, onDutyPersonIds } of perColumn) {
+          savedDays[column.key] = personIds.map((id) => `p:${id}`);
+          savedDuty.push(
+            ...onDutyPersonIds.map((id) => `${column.date}|p:${id}`),
+          );
+        }
+        const savedBaseline: SavedBaseline = { days: savedDays, duty: savedDuty };
         setBaseline(savedBaseline);
         setDraftCleared(true);
         if (draftPersistTimerRef.current)
@@ -2954,7 +3042,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         lastPersistedSigRef.current = gridSig(cells, onDutyMap);
         setLastSavedAt(new Date());
         try {
-          await clearWeekendDraftAction(`${saturdayDate}|${sundayDate}`);
+          await clearWeekendDraftAction(props.weekendKey);
         } catch {
           // Sin tabla de borradores el Guardar sigue válido.
         }
@@ -3076,37 +3164,30 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     };
   })();
 
-  /** Exportación PNG compacta: listas por día con supervisores filtrados
+  /** Exportación PNG compacta: listas por columna con supervisores filtrados
    *  ANTES de numerar. Solo trabajadores asignados reales, en orden de
    *  armado, sin filas huecas por supervisores excluidos y sin relleno
    *  a 20. El supervisor de guardia va solo en la fila azul final. */
-  const { exportSabNames, exportDomNames, exportRowCount } = useMemo(() => {
+  const { exportNamesByColumn, exportRowCount } = useMemo(() => {
     const isSupervisor = (key: string): boolean =>
       candidatesById.get(key)?.isSupervisor === true;
-    const sabFiltered: string[] = [];
-    const sabSeen = new Set<string>();
-    for (const key of sabKeys) {
-      if (isSupervisor(key)) continue;
-      if (sabSeen.has(key)) continue;
-      sabSeen.add(key);
-      const candidate = candidatesById.get(key);
-      sabFiltered.push(candidate ? candidate.displayName : key.slice(2));
-    }
-    const domFiltered: string[] = [];
-    const domSeen = new Set<string>();
-    for (const key of domKeys) {
-      if (isSupervisor(key)) continue;
-      if (domSeen.has(key)) continue;
-      domSeen.add(key);
-      const candidate = candidatesById.get(key);
-      domFiltered.push(candidate ? candidate.displayName : key.slice(2));
-    }
+    const byColumn = windowColumns.map((column) => {
+      const seen = new Set<string>();
+      const names: string[] = [];
+      for (const key of keysByDay[column.key]) {
+        if (isSupervisor(key)) continue;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const candidate = candidatesById.get(key);
+        names.push(candidate ? candidate.displayName : key.slice(2));
+      }
+      return names;
+    });
     return {
-      exportSabNames: sabFiltered,
-      exportDomNames: domFiltered,
-      exportRowCount: Math.max(sabFiltered.length, domFiltered.length),
+      exportNamesByColumn: byColumn,
+      exportRowCount: byColumn.reduce((max, names) => Math.max(max, names.length), 0),
     };
-  }, [sabKeys, domKeys, candidatesById]);
+  }, [windowColumns, keysByDay, candidatesById]);
 
   /** Supervisores de guardia asignados ese día para el bloque final azul
    *  del PNG (después de las N filas compactas). Sin duplicados, en orden de armado. */
@@ -3121,19 +3202,15 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     return [...new Set(names)];
   }
 
-  const exportOnDutySab = exportOnDutyNames(saturdayDate, sabKeys);
-  const exportOnDutyDom = exportOnDutyNames(sundayDate, domKeys);
-  const exportOnDutySabLabel =
-    exportOnDutySab.length > 0 ? exportOnDutySab.join(", ") : "—";
-  const exportOnDutyDomLabel =
-    exportOnDutyDom.length > 0 ? exportOnDutyDom.join(", ") : "—";
-  const hasExportOnDuty =
-    exportOnDutySab.length > 0 || exportOnDutyDom.length > 0;
+  const exportOnDutyByColumn = windowColumns.map((column) =>
+    exportOnDutyNames(column.date, keysByDay[column.key]),
+  );
+  const hasExportOnDuty = exportOnDutyByColumn.some((names) => names.length > 0);
 
-  const exportSaturdayFull = formatExportFull(saturdayDate);
-  const exportSundayFull = formatExportFull(sundayDate);
-  const exportSaturdayShort = `${capitalizeEs(saturdayHeading.weekday)} · ${saturdayHeading.dateLabel}`;
-  const exportSundayShort = `${capitalizeEs(sundayHeading.weekday)} · ${sundayHeading.dateLabel}`;
+  const exportFullByColumn = windowColumns.map((column) => formatExportFull(column.date));
+  const exportShortByColumn = windowColumns.map(
+    (column) => `${capitalizeEs(column.weekday)} · ${column.label}`,
+  );
 
   async function handleExportImage() {
     if (exporting) return;
@@ -3428,18 +3505,17 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                   </p>
                 ) : (
                   <WeekendGrid
-                    saturdayDate={saturdayDate}
-                    sundayDate={sundayDate}
-                    saturdayWeekday={saturdayHeading.weekday}
-                    saturdayLabel={saturdayHeading.dateLabel}
-                    sundayWeekday={sundayHeading.weekday}
-                    sundayLabel={sundayHeading.dateLabel}
+                    columns={windowColumns}
                     rows={displayRows}
-                    quotaSab={quotaSab}
-                    quotaDom={quotaDom}
                     candidatesById={candidatesById}
-                    highlightSab={dayHighlight(saturdayDate)}
-                    highlightDom={dayHighlight(sundayDate)}
+                    highlightByDate={
+                      new Map(
+                        windowColumns.map((column) => [
+                          column.date,
+                          dayHighlight(column.date),
+                        ]),
+                      )
+                    }
                     isOnDuty={isCellOnDuty}
                     onToggleOnDuty={handleToggleOnDuty}
                     onRemoveCell={emitRemove}
@@ -3928,7 +4004,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
             color: "#4b5563",
           }}
         >
-          {exportSaturdayFull} · {exportSundayFull}
+          {exportFullByColumn.join(" · ")}
         </div>
         <table
           style={{
@@ -3940,97 +4016,68 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         >
           <thead>
             <tr>
-              <th
-                style={{
-                  textAlign: "left",
-                  padding: "10px 12px",
-                  backgroundColor: "#f3f4f6",
-                  color: "#111111",
-                  border: "1px solid #e5e7eb",
-                  fontWeight: 600,
-                }}
-              >
-                Sábado · {saturdayHeading.dateLabel} ({saturdayDate})
-              </th>
-              <th
-                style={{
-                  textAlign: "left",
-                  padding: "10px 12px",
-                  backgroundColor: "#f3f4f6",
-                  color: "#111111",
-                  border: "1px solid #e5e7eb",
-                  fontWeight: 600,
-                }}
-              >
-                Domingo · {sundayHeading.dateLabel} ({sundayDate})
-              </th>
+              {windowColumns.map((column) => (
+                <th
+                  key={`export-head-${column.date}`}
+                  style={{
+                    textAlign: "left",
+                    padding: "10px 12px",
+                    backgroundColor: "#f3f4f6",
+                    color: "#111111",
+                    border: "1px solid #e5e7eb",
+                    fontWeight: 600,
+                  }}
+                >
+                  {capitalizeEs(column.weekday)} · {column.label} ({column.date})
+                </th>
+              ))}
             </tr>
           </thead>
           <tbody>
             {Array.from({ length: exportRowCount }).map((_, index) => {
-              const sabName = exportSabNames[index] ?? "";
-              const domName = exportDomNames[index] ?? "";
               const striped = index % 2 === 1;
               return (
                 <tr
                   key={`export-row-${index}`}
                   style={{ backgroundColor: striped ? "#f9fafb" : "#ffffff" }}
                 >
-                  <td
-                    style={{
-                      padding: "9px 12px",
-                      border: "1px solid #e5e7eb",
-                      color: "#111111",
-                      wordBreak: "break-word",
-                      whiteSpace: "normal",
-                    }}
-                  >
-                    {sabName}
-                  </td>
-                  <td
-                    style={{
-                      padding: "9px 12px",
-                      border: "1px solid #e5e7eb",
-                      color: "#111111",
-                      wordBreak: "break-word",
-                      whiteSpace: "normal",
-                    }}
-                  >
-                    {domName}
-                  </td>
+                  {exportNamesByColumn.map((names, columnIndex) => (
+                    <td
+                      key={`export-cell-${columnIndex}`}
+                      style={{
+                        padding: "9px 12px",
+                        border: "1px solid #e5e7eb",
+                        color: "#111111",
+                        wordBreak: "break-word",
+                        whiteSpace: "normal",
+                      }}
+                    >
+                      {names[index] ?? ""}
+                    </td>
+                  ))}
                 </tr>
               );
             })}
             {hasExportOnDuty ? (
               <tr style={{ backgroundColor: "#E0F2FE" }}>
-                <td
-                  style={{
-                    padding: "9px 12px",
-                    border: "1px solid #7dd3fc",
-                    color: "#111111",
-                    fontWeight: 600,
-                    wordBreak: "break-word",
-                    whiteSpace: "normal",
-                  }}
-                >
-                  {exportOnDutySab.length > 0
-                    ? `Supervisor: ${exportOnDutySabLabel}`
-                    : ""}
-                </td>
-                <td
-                  style={{
-                    padding: "9px 12px",
-                    border: "1px solid #7dd3fc",
-                    color: "#111111",
-                    fontWeight: 600,
-                    wordBreak: "break-word",
-                    whiteSpace: "normal",
-                  }}
-                >
-                  {exportOnDutyDom.length > 0
-                    ? `Supervisor: ${exportOnDutyDomLabel}`
-                    : ""}
-                </td>
+                {windowColumns.map((column, columnIndex) => {
+                  const names = exportOnDutyByColumn[columnIndex] ?? [];
+                  return (
+                    <td
+                      key={`export-onduty-${column.date}`}
+                      style={{
+                        padding: "9px 12px",
+                        border: "1px solid #7dd3fc",
+                        color: "#111111",
+                        fontWeight: 600,
+                        wordBreak: "break-word",
+                        whiteSpace: "normal",
+                      }}
+                    >
+                      {names.length > 0 ? `Supervisor: ${names.join(", ")}` : ""}
+                    </td>
+                  );
+                })}
               </tr>
             ) : null}
           </tbody>
@@ -4043,8 +4090,12 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
             color: "#6b7280",
           }}
         >
-          {exportSaturdayShort} ({exportSabNames.length}) · {exportSundayShort}{" "}
-          ({exportDomNames.length})
+          {windowColumns
+            .map(
+              (_, index) =>
+                `${exportShortByColumn[index]} (${exportNamesByColumn[index]?.length ?? 0})`,
+            )
+            .join(" · ")}
         </div>
       </div>
 
@@ -4056,7 +4107,10 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           <DialogHeader>
             <DialogTitle>Guardias fin de semana</DialogTitle>
             <DialogDescription>
-              Sábado {roster.saturday.length} · Domingo {roster.sunday.length}.{" "}
+              {roster
+                .map((section) => `${section.label} ${section.people.length}`)
+                .join(" · ")}
+              .{" "}
               {dirty
                 ? "Hay cambios sin guardar: guardá el armado para que la lista coincida."
                 : "Listo para copiar"}

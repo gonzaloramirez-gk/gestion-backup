@@ -123,6 +123,23 @@ export async function listDeliveriesByRangeAndSchema(...args: Parameters<typeof 
   return live.listDeliveriesByRangeAndSchema(...args);
 }
 
+export async function listDeliveriesByRangeForUsernames(...args: Parameters<typeof live.listDeliveriesByRangeForUsernames>): ReturnType<typeof live.listDeliveriesByRangeForUsernames> {
+  if (useSupabase()) {
+    const mod = await import("./initiatives-drizzle");
+    return (await mod.listDeliveriesByRangeForUsernamesDrizzle(...args)).map(fromDelivery);
+  }
+  return live.listDeliveriesByRangeForUsernames(...args);
+}
+
+// Both drivers already return `{ rpcUsername, rpcFullName }`, so no remap.
+export async function listDeliveryActorUsernames(...args: Parameters<typeof live.listDeliveryActorUsernames>): ReturnType<typeof live.listDeliveryActorUsernames> {
+  if (useSupabase()) {
+    const mod = await import("./initiatives-drizzle");
+    return mod.listDeliveryActorUsernamesDrizzle(...args);
+  }
+  return live.listDeliveryActorUsernames(...args);
+}
+
 export async function listActiveInitiativeSchemas(...args: Parameters<typeof live.listActiveInitiativeSchemas>): ReturnType<typeof live.listActiveInitiativeSchemas> {
   if (useSupabase()) {
     const mod = await import("./initiatives-drizzle");

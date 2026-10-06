@@ -23,9 +23,10 @@ import {
   upsertDelivery,
   upsertInitiative,
 } from "@/lib/db/repos/initiatives"
-import { getCelulaRangeReport } from "@/lib/services/seguimiento"
+import { getCelulaRangeReport, getCelulaDailyReport } from "@/lib/services/seguimiento"
 import { addDays, resolveDateRange, todayISO } from "@/lib/domain/date"
 import { resetDb, testDb } from "./helpers/db"
+import { createJustification, listActiveForSupabaseTask } from "@/lib/db/repos/gap-justifications"
 
 let db: Client
 
@@ -153,6 +154,96 @@ describe("getCelulaRangeReport — agregado + días", () => {
       0,
     )
     assert.equal(dayTareas, range.ranked.reduce((acc, r) => acc + r.stats.tareas, 0))
+  })
+
+  it("shares range read inputs once without changing standalone daily reports", async () => {
+    const statements: string[] = []
+    const execute = db.execute.bind(db)
+    db.execute = async (statement) => {
+      statements.push(typeof statement === "string" ? statement : statement.sql)
+      return execute(statement)
+    }
+    let range
+    try {
+      range = await getCelulaRangeReport("Celula A", DAY1, DAY2, "s1")
+    } finally {
+      db.execute = execute
+    }
+    assert.equal(statements.filter((sql) => sql.includes("SELECT id, display_name, google_email, picture FROM people")).length, 1)
+    assert.equal(statements.filter((sql) => sql.includes("FROM person_meetings")).length, 1)
+    assert.equal(statements.filter((sql) => sql.includes("j.task_id = ? AND j.anchor_kind = 'window'")).length, 1)
+    for (const day of range.days) {
+      assert.deepEqual(day, await getCelulaDailyReport("Celula A", day.artDate, "s1"))
+    }
+  })
+
+  it("retries optional daily reads if the shared range read fails", async () => {
+    const expected = await getCelulaRangeReport("Celula A", DAY1, DAY2, "s1")
+    const execute = db.execute.bind(db)
+    let failedWindows = false
+    let failedMeetings = false
+    let windows = 0
+    let meetings = 0
+    db.execute = async (statement) => {
+      const sql = typeof statement === "string" ? statement : statement.sql
+      if (sql.includes("j.task_id = ? AND j.anchor_kind = 'window'")) {
+        windows++
+        if (!failedWindows) {
+          failedWindows = true
+          throw new Error("transient windows read")
+        }
+      }
+      if (sql.includes("FROM person_meetings")) {
+        meetings++
+        if (!failedMeetings) {
+          failedMeetings = true
+          throw new Error("transient meetings read")
+        }
+      }
+      return execute(statement)
+    }
+    try {
+      assert.deepEqual(await getCelulaRangeReport("Celula A", DAY1, DAY2, "s1"), expected)
+    } finally {
+      db.execute = execute
+    }
+    assert.equal(windows, 3, "one failed range read plus two daily retries")
+    assert.equal(meetings, 3, "one failed range read plus two daily retries")
+  })
+
+  it("reads window annotations only on exact movement dates in a sparse range", async () => {
+    await upsertInitiative({ schemaId: "sparse", name: "Sparse initiative" })
+    for (const [eventId, date] of [[10, DAY1], [11, DAY3]] as const) {
+      await upsertDelivery({ eventId, schemaId: "sparse", taskId: `t${eventId}`, rpcUsername: "juan.munoz", rpcFullName: "Juan Muñoz", submittedAt: `${date}T12:00:00.000Z`, durationSeconds: 300 })
+    }
+    for (const date of [DAY1, DAY2, DAY3]) {
+      await createJustification({ taskId: "supabase:sparse", memberId: "", personId: "juan.munoz", gapDate: date, windowFrom: "09:15", windowTo: "09:30", minutes: 15, motive: "Fixture", authorUserId: "sup-a" })
+    }
+    assert.equal((await listActiveForSupabaseTask("supabase:sparse", DAY1, DAY3)).length, 3)
+    const exact = await listActiveForSupabaseTask("supabase:sparse", DAY1, DAY3, [DAY3, DAY1, DAY1])
+    assert.deepEqual(exact.map((row) => row.gapDate), [DAY3, DAY1])
+    assert.deepEqual(await listActiveForSupabaseTask("supabase:sparse", DAY1, DAY3, []), [])
+    const execute = db.execute.bind(db)
+    const reads: Array<{ sql: string; args: unknown; rows: number }> = []
+    db.execute = async (statement) => {
+      const result = await execute(statement)
+      const sql = typeof statement === "string" ? statement : statement.sql
+      if (sql.includes("j.task_id = ? AND j.anchor_kind = 'window'")) {
+        reads.push({ sql, args: typeof statement === "string" ? [] : statement.args, rows: result.rows.length })
+      }
+      return result
+    }
+    let range
+    try {
+      range = await getCelulaRangeReport("Celula A", DAY1, DAY3, "sparse")
+    } finally {
+      db.execute = execute
+    }
+    assert.equal(reads.length, 1)
+    assert.ok(reads[0].sql.includes("j.gap_date IN (?,?)"))
+    assert.deepEqual(reads[0].args, ["supabase:sparse", DAY1, DAY3])
+    assert.equal(reads[0].rows, 2, "annotation on empty DAY2 is not read")
+    for (const day of range.days) assert.deepEqual(day, await getCelulaDailyReport("Celula A", day.artDate, "sparse"))
   })
 
   it("días vacíos se saltean (solo días con movimiento)", async () => {

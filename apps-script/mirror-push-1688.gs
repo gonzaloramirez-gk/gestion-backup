@@ -34,10 +34,13 @@
  * 4. Diffs against the hidden `_push_state_1688` sheet (key|hash, created +
  *    hidden on first run — the ONLY write to this spreadsheet).
  * 5. POSTs ONLY changed/new rows to POST /api/ingest/sheets, grouped into
- *    pages of CONSECUTIVE mirror rows (singletons allowed), each page with
- *    desdeFila/hastaFila = its mirror bounds and at most 2000 rows
+ *    pages BY COUNT (at most 2000 rows, at most 2000 per page), each row
+ *    carrying its real mirror row number as `fila`; desdeFila/hastaFila are the
+ *    min/max of those `fila` (informative: the server derives the slot from
+ *    `fila`, not from the page offset). Pages may be non-contiguous — that is
+ *    what collapses the ~1.098 pages of the 2026-10-01 incident into 4.
  *    (URL + secret come from Script Properties, never from code).
- * 6. Same robustness as the M6 script: state is checkpointed every 25 acked
+ * 6. Same robustness as the M6 script: state is checkpointed every 25 CONFIRMED
  *    pages (+ at end); optional `1688_MAX_PAGES_PER_TICK` (0 = unlimited)
  *    caps pages per tick; resends stay byte-identical.
  *
@@ -65,10 +68,13 @@
  *   FINAL_RESULT / product / site — all short), so the M6 push section
  *   carries no such truncation guard (intentional).
  *
- * WHY mirror-row slots (read before "simplifying" this): same as M6 —
+ * WHY mirror-row slots (read before "simplifying" the `fila`): same as M6 —
  * `task_sheet_rows` has positional UNIQUEs, so slot = mirror row number
- * (header = 1, first data row = 2) via desdeFila/hastaFila. NEVER send sparse
- * rows with a renumbered base (1..N).
+ * (header = 1, first data row = 2). It now travels EXPLICITLY as the per-row
+ * `fila`, which is what allows non-contiguous pages; without `fila` the server
+ * falls back to `desdeFila + index`, correct only for contiguous pages. Never
+ * send sparse rows with a renumbered base (1..N) and no `fila`: the slot would
+ * come from the page offset and would not be the mirror's.
  *
  * PROPERTIES (1688_ prefix mirrors the M6_ setup one-to-one; the prefix is
  * the only difference — see apps-script/README.md):
@@ -94,8 +100,12 @@ var M1688_DEFAULTS = {
   BATCH_SIZE: 1000,
   MAX_BATCH_SIZE: 2000,
   MAX_EXTRAS_VALUE_LEN: 2000, // mirrors the server cap (validatePushRow rejects longer extras strings with 400)
-  CHECKPOINT_PAGES: 25, // state save cadence (acked pages); + final save at end
-  MAX_PAGES_PER_TICK: 0, // 0 = unlimited; override via 1688_MAX_PAGES_PER_TICK
+  CHECKPOINT_PAGES: 25, // state save cadence (CONFIRMED pages only); + final save at end
+  // Confirmación de páginas encoladas (modo intake): el drain corre AL FINAL del
+  // tick, en rondas de 1 GET por job vivo. Ver "POR QUÉ el drain va al final".
+  STATUS_POLL_ATTEMPTS: 4, // rondas máximas de GET /ingest/status
+  STATUS_POLL_INTERVAL_MS: 1500, // pausa entre rondas
+  STATUS_DRAIN_DEADLINE_MS: 45000, // techo del drain: nunca más de 45s del tick  MAX_PAGES_PER_TICK: 0, // 0 = unlimited; override via 1688_MAX_PAGES_PER_TICK
   SYNC_FROM_DATE: "2026-08-13", // same sealed-history cutoff as the server
 };
 
@@ -154,6 +164,20 @@ function m1688MirrorPushTick() {
   var failedPages = 0;
   var acked = 0;
   var ackedPages = 0;
+  var pendingJobs = [];
+  // ACK de una página CONFIRMADA: las claves entran al mapa en memoria y se
+  // persisten con la cadencia de checkpoint (cada 25 páginas confirmadas).
+  function ackPage(page, insertadas) {
+    for (var k = 0; k < page.rows.length; k += 1) state.map[page.rows[k].key] = page.rows[k].hash;
+    acked += page.rows.length;
+    ackedPages += 1;
+    totalInsertadas += insertadas || 0;
+    if (ackedPages % M1688_DEFAULTS.CHECKPOINT_PAGES === 0) {
+      m1688SaveState_(ss, cfg.stateSheet, state.map);
+      console.log("[1688-push] checkpoint saved (" + acked + " keys, " + ackedPages + "/" + pages.length + " pages).");
+    }
+  }
+
   for (var p = 0; p < pages.length; p += 1) {
     var page = pages[p];
     var res = m1688PostBatch_(cfg.url, cfg.secret, {
@@ -167,25 +191,55 @@ function m1688MirrorPushTick() {
         (capped ? " (total " + pagesAll.length + ")" : "") +
         " mirrorRows=" + page.desdeFila + "-" + page.hastaFila +
         " rows=" + page.rows.length + " http=" + res.status +
-        " ok=" + res.ok + " insertadas=" + res.insertadas,
+        " enqueued=" + (res.enqueued ? "yes" : "no") + " insertadas=" + res.insertadas,
     );
-    if (res.ok) {
-      totalInsertadas += res.insertadas;
-      for (var k = 0; k < page.rows.length; k += 1) state.map[page.rows[k].key] = page.rows[k].hash;
-      acked += page.rows.length;
-      ackedPages += 1;
-      // Incremental checkpoint: a 6-minute timeout keeps progress and the
-      // next tick resumes with the remainder only (resends stay
-      // byte-identical, so already-acked rows dedupe to 0 inserts anyway).
-      if (ackedPages % M1688_DEFAULTS.CHECKPOINT_PAGES === 0) {
-        m1688SaveState_(ss, cfg.stateSheet, state.map);
-        console.log("[1688-push] checkpoint saved (" + acked + " keys, " + ackedPages + "/" + pages.length + " pages).");
-      }
-    } else {
-      failedPages += 1;
+    // 202 = encolado, NO consumido: la clave NO se guarda hasta ver `done` en
+    // /ingest/status. Antes el 202 ackeyaba y una fila descartada quedaba
+    // marcada como enviada para siempre.
+    if (res.enqueued) {
+      pendingJobs.push({ page: page, jobId: res.jobId });
+      continue;
     }
+    if (m1688DirectAcked_(res)) ackPage(page, res.insertadas);
+    else failedPages += 1;
   }
 
+  // Drain de confirmación al FINAL del tick (no por página: serializar sería
+  // Σ(espera) en vez de max(espera), y la página N+1 ni siquiera estaría
+  // encolada mientras esperamos la N). 1 GET por job vivo por ronda.
+  var remaining = pendingJobs;
+  var drainStart = Date.now();
+  var roundsLeft = M1688_DEFAULTS.STATUS_POLL_ATTEMPTS;
+  while (remaining.length > 0 && roundsLeft > 0 && Date.now() - drainStart < M1688_DEFAULTS.STATUS_DRAIN_DEADLINE_MS) {
+    var stillPending = [];
+    for (var q = 0; q < remaining.length; q += 1) {
+      var item = remaining[q];
+      var job = m1688JobStatus_(cfg, item.jobId);
+      if (!job.known || job.status === "pending" || job.status === "running") {
+        stillPending.push(item);
+        continue;
+      }
+      // Estado terminal: `done` consume, `error` no. Colisiones sin reasignar
+      // tampoco consumieron: sin slot libre la fila no entró.
+      if (m1688PageAcked_(job)) {
+        ackPage(item.page, 0);
+      } else {
+        failedPages += 1;
+        console.log("[1688-push] page job " + String(item.jobId).slice(0, 8) + " status=" + job.status + " — NO ack, se reintenta el próximo tick.");
+      }
+    }
+    remaining = stillPending;
+    if (remaining.length === 0) break;
+    roundsLeft -= 1;
+    if (roundsLeft > 0 && Date.now() - drainStart < M1688_DEFAULTS.STATUS_DRAIN_DEADLINE_MS) {
+      Utilities.sleep(M1688_DEFAULTS.STATUS_POLL_INTERVAL_MS);
+    }
+  }
+  if (remaining.length > 0) {
+    console.log("[1688-push] " + remaining.length + "/" + pendingJobs.length + " page(s) encoladas sin estado terminal tras " + M1688_DEFAULTS.STATUS_POLL_ATTEMPTS + " rondas — claves SIN guardar, se reintentan el próximo tick.");
+  }
+
+  // Guardado final SÓLO con claves confirmadas.
   if (acked > 0 && ackedPages % M1688_DEFAULTS.CHECKPOINT_PAGES !== 0) {
     m1688SaveState_(ss, cfg.stateSheet, state.map);
     console.log("[1688-push] state sheet updated (" + acked + " keys).");
@@ -212,6 +266,9 @@ function m1688LoadConfig_() {
   return {
     url: url,
     secret: secret,
+    // Base del intake (sin /status?id=): el 202 trae el id del job y el ACK
+    // condicional lo consulta acá. Mismo host y mismo secreto que el POST.
+    statusBase: m1688StatusBase_(url),
     planilla: (props["1688_PUSH_PLANILLA"] || M1688_DEFAULTS.PLANILLA).trim() || M1688_DEFAULTS.PLANILLA,
     mirrorSheet: (props["1688_MIRROR_SHEET"] || M1688_DEFAULTS.MIRROR_SHEET).trim() || M1688_DEFAULTS.MIRROR_SHEET,
     stateSheet: (props["1688_STATE_SHEET"] || M1688_DEFAULTS.STATE_SHEET).trim() || M1688_DEFAULTS.STATE_SHEET,
@@ -239,6 +296,83 @@ function m1688IsWorkTime_() {
 }
 
 /**
+ * Status endpoint of the intake, derived from the push URL:
+ * https://host/ingest/sheets -> https://host/ingest/status
+ * Keeps the ACK path in lockstep with the POST URL (same host + secret).
+ */
+function m1688StatusBase_(pushUrl) {
+  var trimmed = String(pushUrl == null ? "" : pushUrl).trim();
+  var cut2 = trimmed.lastIndexOf("/");
+  if (cut2 <= 0) return trimmed;
+  return trimmed.slice(0, cut2);
+}
+
+/**
+ * Reads one enqueued job's state. Never throws: an unreadable status means
+ * "not confirmed", so the page retries next tick.
+ */
+function m1688JobStatus_(cfg, jobId) {
+  var response;
+  try {
+    response = UrlFetchApp.fetch(cfg.statusBase + "/status?id=" + encodeURIComponent(jobId), {
+      method: "get",
+      headers: { "x-ingest-secret": cfg.secret, "ngrok-skip-browser-warning": "true" },
+      muteHttpExceptions: true,
+    });
+  } catch (err) {
+    console.log("[1688-push] status GET failed (network): " + (err && err.message ? err.message : err));
+    return { known: false };
+  }
+  var code = response.getResponseCode();
+  var text = "";
+  try { text = response.getContentText(); } catch (err) { text = ""; }
+  var parsed = null;
+  try { parsed = JSON.parse(text); } catch (err) { parsed = null; }
+  if (code === 200 && parsed && parsed.ok === true) {
+    var status = String(parsed.status || "");
+    if (status === "done" || status === "error" || status === "running" || status === "pending") {
+      return { known: true, status: status, result: String(parsed.result == null ? "" : parsed.result) };
+    }
+  }
+  return { known: false };
+}
+
+/**
+ * ¿El server CONSUMIÓ la página? Sólo entonces se guarda la clave.
+ * - Intake (202 + id): confirma el estado terminal `done`. Un `error` NO ack.
+ * - Colisiones: si el `result` reporta colisiones sin slotsReasignados
+ *   suficientes, alguna fila NO entró y la página se reintenta el próximo tick.
+ */
+function m1688PageAcked_(job) {
+  if (!job.known || job.status !== "done") return false;
+  var text = String(job.result == null ? "" : job.result);
+  var colMatch = text.match(/(\d+)\s*colisiones/);
+  if (!colMatch) return true;
+  var colisiones = Number(colMatch[1]) || 0;
+  if (colisiones === 0) return true;
+  var reasMatch = text.match(/\+\s*(\d+)\s*reasignad/);
+  var reasignados = reasMatch ? Number(reasMatch[1]) || 0 : 0;
+  if (reasignados < colisiones) {
+    console.log("[1688-push] job consumió la página con " + colisiones + " colisiones y sólo " + reasignados + " reasignadas — NO ack (se reintenta).");
+    return false;
+  }
+  return true;
+}
+
+/** The server reported the whole batch as consumed (direct mode, 200 + ok). */
+function m1688DirectAcked_(res) {
+  if (!res || !res.ok) return false;
+  var colisiones = Number(res.colisiones) || 0;
+  if (colisiones === 0) return true;
+  var reasignados = Number(res.slotsReasignados) || 0;
+  if (reasignados < colisiones) {
+    console.log("[1688-push] página con " + colisiones + " colisiones y sólo " + reasignados + " reasignadas — NO ack (se reintenta).");
+    return false;
+  }
+  return true;
+}
+
+/**
  * Groups changed rows into POST pages: maximal runs of CONSECUTIVE mirror
  * rows (singletons allowed), chunked to `batchSize`. Each page carries
  * desdeFila/hastaFila = its mirror bounds, so the server assigns
@@ -251,54 +385,30 @@ function m1688IsWorkTime_() {
  */
 function m1688GroupPages_(changed, batchSize) {
   var ordered = changed.slice().sort(function (a, b) { return a.n - b.n; });
-  var runs = [];
-  var current = [];
-  for (var i = 0; i < ordered.length; i += 1) {
-    if (current.length > 0 && ordered[i].n !== current[current.length - 1].n + 1) {
-      runs.push(current);
-      current = [];
-    }
-    current.push(ordered[i]);
-  }
-  if (current.length > 0) runs.push(current);
-
   var cap = Math.min(Math.max(batchSize, 1), M1688_DEFAULTS.MAX_BATCH_SIZE);
   var pages = [];
-  for (var r = 0; r < runs.length; r += 1) {
-    for (var off = 0; off < runs[r].length; off += cap) {
-      var chunk = runs[r].slice(off, off + cap);
-      var seen = {};
-      var kept = [];
-      for (var j = 0; j < chunk.length; j += 1) {
-        var gate = chunk[j].gateKey;
-        if (seen[gate]) continue;
-        seen[gate] = true;
-        kept.push(chunk[j]);
-      }
-      // Dropping an intra-page dupe can split contiguity (e.g. kept [5,7]):
-      // emit one page per consecutive sub-run so filas.length always matches
-      // desdeFila..hastaFila (the server rejects gapped ranges with 400).
-      var sub = [];
-      for (var s = 0; s < kept.length; s += 1) {
-        if (sub.length > 0 && kept[s].n !== sub[sub.length - 1].n + 1) {
-          pages.push(m1688PageOf_(sub));
-          sub = [];
-        }
-        sub.push(kept[s]);
-      }
-      if (sub.length > 0) pages.push(m1688PageOf_(sub));
+  for (var off = 0; off < ordered.length; off += cap) {
+    var chunk = ordered.slice(off, off + cap);
+    var seen = {};
+    var kept = [];
+    for (var j = 0; j < chunk.length; j += 1) {
+      var gate = chunk[j].gateKey;
+      if (seen[gate]) continue;
+      seen[gate] = true;
+      kept.push(chunk[j]);
     }
+    if (kept.length > 0) pages.push(m1688PageOf_(kept));
   }
   return pages;
 }
 
-/** One POST page from a consecutive run: filas.length == range length. */
-function m1688PageOf_(run) {
+/** One POST page from a COUNT-based chunk (may be NON-contiguous). */
+function m1688PageOf_(rows) {
   return {
-    desdeFila: run[0].n,
-    hastaFila: run[run.length - 1].n,
-    rows: run,
-    filas: run.map(function (r) { return r.body; }),
+    desdeFila: rows[0].n,
+    hastaFila: rows[rows.length - 1].n,
+    rows: rows,
+    filas: rows.map(function (r) { return r.body; }),
   };
 }
 
@@ -404,7 +514,16 @@ function m1688BuildPushRows_(values) {
       if (keyName === "" || extras[keyName] !== undefined) continue;
       m1688PutExtra_(extras, keyName, val, stats);
     }
-    var body = { mail: mailRaw, inicio: inicio, fin: fin, extras: extras };
+    var body = {
+      mail: mailRaw,
+      inicio: inicio,
+      fin: fin,
+      // `fila` = número real de fila del espejo (1-based, header incluido). El
+      // server lo usa como sort_order, así que páginas NO contiguas conservan el
+      // slot correcto: es lo que habilita el paging por cantidad.
+      fila: r + 1,
+      extras: extras,
+    };
     var hash = m1688Hash_(mailRaw.toLowerCase() + "|" + inicio + "|" + fin + "|" + result + "|" + product + "|" + site);
     rows.push({ n: r + 1, key: key, gateKey: key, hash: hash, body: body });
     stats.kept += 1;
@@ -533,7 +652,7 @@ function m1688PostBatch_(url, secret, payload) {
     });
   } catch (err) {
     console.log("[1688-push] POST failed (network): " + (err && err.message ? err.message : err));
-    return { status: 0, ok: false, insertadas: 0 };
+    return { status: 0, ok: false, enqueued: false, insertadas: 0 };
   }
   var status = response.getResponseCode();
   var text = "";
@@ -541,9 +660,24 @@ function m1688PostBatch_(url, secret, payload) {
   var parsed = null;
   try { parsed = JSON.parse(text); } catch (err) { parsed = null; }
   // Never log the payload secret or full bodies — counts only.
+  //
+  // 202 {ok, id, status:"pending"} = ENCOLADO, todavía NO consumido. La página
+  // queda pendiente de confirmación (GET /status) y sus claves NO se guardan
+  // hasta ver `done` — antes el 202 ackeyaba y una fila descartada quedaba
+  // marcada como enviada para siempre.
+  if (status === 202 && parsed && parsed.ok === true && parsed.id) {
+    return { status: status, ok: false, enqueued: true, jobId: String(parsed.id), insertadas: 0 };
+  }
   if (status === 200 && parsed && parsed.ok === true) {
-    return { status: status, ok: true, insertadas: Number(parsed.insertadas) || 0 };
+    return {
+      status: status,
+      ok: true,
+      enqueued: false,
+      insertadas: Number(parsed.insertadas) || 0,
+      colisiones: parsed.colisiones === undefined ? null : Number(parsed.colisiones) || 0,
+      slotsReasignados: parsed.slotsReasignados === undefined ? null : Number(parsed.slotsReasignados) || 0,
+    };
   }
   console.log("[1688-push] POST rejected http=" + status + " body=" + String(text).slice(0, 300));
-  return { status: status, ok: false, insertadas: 0 };
+  return { status: status, ok: false, enqueued: false, insertadas: 0 };
 }

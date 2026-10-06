@@ -405,6 +405,80 @@ export async function listDeliveriesByRangeAndSchema(
 }
 
 /**
+ * Entregas del rango [desde, hasta] limitadas a un conjunto de usernames RPC
+ * (scope pushdown de la vista de baches del supervisor). Lee el RAW —fuente de
+ * verdad— por `idx_initiative_deliveries_user_date (rpc_username, art_date)` en
+ * vez de materializar la proyección de TODA la empresa para después filtrar.
+ *
+ * Mismo WHERE base que `listDeliveriesByRange` (archivadas excluidas salvo
+ * `includeArchived`) y MISMO orden final que `readDeliveryProjection`: pre-sort
+ * total `art_date, schema_id, event_id` + sort estable por `submitted_at`. Como
+ * el pre-sort es un orden total (event_id único), el subconjunto por username
+ * queda en el mismo orden relativo que dentro del rango completo → resultado
+ * idéntico a `listDeliveriesByRange(desde, hasta).filter(u => usernames.has(u))`.
+ * Sin usernames → [] (sin query).
+ */
+export async function listDeliveriesByRangeForUsernames(
+  desde: string,
+  hasta: string,
+  usernames: readonly string[],
+  includeArchived = false,
+): Promise<InitiativeDeliveryRow[]> {
+  const unique = [...new Set(usernames.map((u) => u.trim()).filter((u) => u.length > 0))]
+  if (unique.length === 0) return []
+  const archive = includeArchived ? "" : " AND i.archived_at IS NULL"
+  const out: InitiativeDeliveryRow[] = []
+  // Tope conservador de parámetros por sentencia (mismo criterio que el resto
+  // del repo): 2 del rango + N usernames.
+  for (let i = 0; i < unique.length; i += 400) {
+    const chunk = unique.slice(i, i + 400)
+    const placeholders = chunk.map(() => "?").join(",")
+    const rows = await query<InitiativeDeliveryRow>(
+      `${DELIVERIES_WITH_INITIATIVE}
+       WHERE d.art_date >= ? AND d.art_date <= ? AND d.rpc_username IN (${placeholders})${archive}`,
+      [desde, hasta, ...chunk],
+    )
+    for (const row of rows) out.push(toDelivery(row))
+  }
+  out.sort(
+    (a, b) =>
+      a.art_date.localeCompare(b.art_date) ||
+      a.schema_id.localeCompare(b.schema_id) ||
+      a.event_id - b.event_id,
+  )
+  out.sort(compareDeliveriesBySubmittedAt)
+  return out
+}
+
+/**
+ * Usernames RPC DISTINTOS con entregas en [desde, hasta] (con su full_name, para
+ * el matcher canónico). Lectura LIVIANA pensada para precomputar
+ * `preloadRpcMatches` una sola vez por rango: `SELECT DISTINCT` sobre
+ * `initiative_deliveries` (index-only scan de `idx_initiative_deliveries_range_cover`)
+ * materializa solo los pares (username, full_name) distintos — decenas, no las
+ * cientos de miles de entregas. El resultado depende SOLO del conjunto de
+ * actores, no de la ventana de días, así que sirve para chunkear el overview
+ * sin N+1 de matching.
+ *
+ * El raw es la fuente de verdad completa (la proyección se DERIVA de él), así
+ * que el DISTINCT no depende de particiones dirty ni del projection cache.
+ */
+export async function listDeliveryActorUsernames(
+  desde: string,
+  hasta: string,
+): Promise<Array<{ rpcUsername: string; rpcFullName: string | null }>> {
+  const rows = await query<{ rpc_username: string; rpc_full_name: string | null }>(
+    `SELECT DISTINCT d.rpc_username, d.rpc_full_name
+     FROM initiative_deliveries d
+     LEFT JOIN initiatives i ON i.schema_id = d.schema_id
+     WHERE d.art_date >= ? AND d.art_date <= ? AND i.archived_at IS NULL
+     ORDER BY d.rpc_username ASC`,
+    [desde, hasta],
+  )
+  return rows.map((row) => ({ rpcUsername: row.rpc_username, rpcFullName: row.rpc_full_name }))
+}
+
+/**
  * Aggregate read (migration 077): the per-`(art_date, schema_id, username)`
  * day totals for a closed range, optionally scoped to one initiative. This is
  * the `getInitiativeAnalytics` source of truth; the raw `listDeliveriesBy*`

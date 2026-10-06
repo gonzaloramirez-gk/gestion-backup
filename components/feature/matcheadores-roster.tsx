@@ -5,6 +5,7 @@ import Link from "next/link";
 import { SearchIcon, SearchXIcon } from "lucide-react";
 
 import { AppleCard } from "@/components/feature/card";
+import { MatcheadorActionsMenu } from "@/components/feature/matcheador-actions-menu";
 import { PersonAvatar } from "@/components/feature/person-avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -117,17 +118,18 @@ export function MatcheadoresRoster({ groups }: { groups: MatcheadoresRosterGroup
               <AppleCard>
                 <ul className="grid grid-cols-1 gap-1 sm:grid-cols-2">
                   {group.rows.map((row) => (
-                    <li key={row.personId} className="min-w-0">
+                    <li key={row.personId} className="flex min-w-0 items-center gap-1">
                       <Link
                         href={`/pm/matcheadores/${encodeURIComponent(row.personId)}`}
                         aria-label={`Ver perfil de ${row.label}`}
-                        className="flex min-h-[44px] items-center gap-3 rounded-xl px-2 py-2 outline-none transition-colors hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-foreground/30"
+                        className="flex min-h-[44px] min-w-0 flex-1 items-center gap-3 rounded-xl px-2 py-2 outline-none transition-colors hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-foreground/30"
                       >
                         <PersonAvatar name={row.label} picture={row.picture} className="size-8" />
                         <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
                           {row.label}
                         </span>
                       </Link>
+                      <MatcheadorActionsMenu personId={row.personId} label={row.label} />
                     </li>
                   ))}
                 </ul>

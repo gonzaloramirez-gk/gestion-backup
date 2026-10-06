@@ -334,7 +334,12 @@ describe("write-path maintenance", () => {
   it("no-op sync skips the aggregate recompute batch entirely (S-4 write budget)", async () => {
     const task = await insertTask("user-a", { title: "NoOp", sheetUrl: SHEET_URL })
     const rows = [row("m1", "2026-08-10", "09:00:00", "09:05:00", 1)]
-    assert.deepEqual(await insertSheetRows(task.id, rows), { inserted: 1, updated: 0 })
+    assert.deepEqual(await insertSheetRows(task.id, rows), {
+      inserted: 1,
+      updated: 0,
+      colisiones: 0,
+      slotsReasignados: 0,
+    })
 
     // Count the write batches the second (no-op) call issues. With the S-4 gate
     // the aggregate DELETE+INSERT must not run at all: inserted === updated === 0.
@@ -345,7 +350,12 @@ describe("write-path maintenance", () => {
       return originalBatch(...args)
     }) as Client["batch"]
     try {
-      assert.deepEqual(await insertSheetRows(task.id, rows), { inserted: 0, updated: 0 })
+      assert.deepEqual(await insertSheetRows(task.id, rows), {
+        inserted: 0,
+        updated: 0,
+        colisiones: 0,
+        slotsReasignados: 0,
+      })
     } finally {
       db.batch = originalBatch
     }

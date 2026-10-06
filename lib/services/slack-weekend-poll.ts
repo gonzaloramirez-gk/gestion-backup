@@ -150,6 +150,10 @@ const MONTHS_ES: Record<string, number> = {
 export type ParsedWeekendDates = {
   saturdayDate: string | null
   sundayDate: string | null
+  /** Fecha del feriado pegado nombrado en el texto (viernes o lunes), o null. */
+  extraDate: string | null
+  /** Qué feriado pegado se nombró (para la ventana estirada). */
+  extraDay: "friday" | "monday" | null
 }
 
 function stripAccents(text: string): string {
@@ -251,7 +255,7 @@ function parseDateWindow(
  */
 function findDateAfterKeyword(
   normalized: string,
-  keyword: "sabado" | "domingo",
+  keyword: "sabado" | "domingo" | "viernes" | "lunes",
   referenceDate: string,
   requiredWeekday: number,
 ): string | null {
@@ -270,12 +274,20 @@ function findDateAfterKeyword(
  * Fechas del finde según el texto de la encuesta. Best-effort: devuelve
  * null por lado cuando no puede resolverlo con certeza (la PM lo edita
  * después). referenceDate = fecha del scan en ISO ART (resuelve mes/año).
+ * También reconoce el feriado pegado nombrado en la leyenda (viernes/lunes):
+ * `extraDate` + `extraDay` alimentan la ventana estirada y la 3ª fecha del
+ * poll.
  */
 export function parseWeekendDates(text: string, referenceDate: string): ParsedWeekendDates {
   const normalized = stripAccents(text.toLowerCase())
+  const fridayDate = findDateAfterKeyword(normalized, "viernes", referenceDate, 5)
+  const mondayDate = findDateAfterKeyword(normalized, "lunes", referenceDate, 1)
   return {
     saturdayDate: findDateAfterKeyword(normalized, "sabado", referenceDate, 6),
     sundayDate: findDateAfterKeyword(normalized, "domingo", referenceDate, 0),
+    // Con ambos feriados nombrados gana el lunes (extensión de la ventana).
+    extraDate: mondayDate ?? fridayDate ?? null,
+    extraDay: mondayDate ? "monday" : fridayDate ? "friday" : null,
   }
 }
 
@@ -313,23 +325,83 @@ function parseIsoDayMonth(iso: string): { day: number; month: number } | null {
   return { day, month }
 }
 
+/** Frase de días para la fecha: "sábado 12 y domingo 13 de Septiembre". */
+function buildDaysPhrase(
+  days: Array<{ wd: string; day: number; month: number }>,
+): string {
+  const sameMonth = days.every((day) => day.month === days[0].month)
+  if (sameMonth) {
+    const head = days.slice(0, -1).map((day) => `${day.wd} ${day.day}`)
+    const last = days[days.length - 1]
+    const list = days.length === 1 ? head[0] : `${head.join(", ")} y ${last.wd} ${last.day}`
+    return `${list} de ${MONTHS_ES_CAPITALIZED[days[0].month]}`
+  }
+  return days.map((day) => `${day.wd} ${day.day} de ${MONTHS_ES_CAPITALIZED[day.month]}`).join(", ")
+}
+
+/** Leyenda del poll según los días reales de la ventana (siempre los 4 emojis). */
+function buildLegend(extraDay: "friday" | "monday" | null): string[] {
+  if (extraDay === "friday") {
+    return [
+      ":large_green_circle: Viernes, Sábado y Domingo",
+      ":large_orange_circle: Domingo solamente",
+      ":large_yellow_circle: Viernes y Sábado",
+      ":red_circle: Ningún día disponible",
+    ]
+  }
+  if (extraDay === "monday") {
+    return [
+      ":large_green_circle: Sábado, Domingo y Lunes",
+      ":large_orange_circle: Domingo y Lunes",
+      ":large_yellow_circle: Sábado solamente",
+      ":red_circle: Ningún día disponible",
+    ]
+  }
+  return [
+    ":large_green_circle: Sábado y Domingo",
+    ":large_orange_circle: Domingo solamente",
+    ":large_yellow_circle: Sábado solamente",
+    ":red_circle: Ningún día disponible",
+  ]
+}
+
 /**
  * Texto oficial de la encuesta de guardias de fin de semana.
  * Fechas y horario parametrizados; el resto es el cuerpo fijo (Mercado Libre
  * con SPE Monitor/M6/1688, Shopee, Proxy/Temu y horas extraordinarias LCT).
  * El legend usa los 4 emojis exactos que lee el scan (≥1 reacción cuenta,
  * varias elecciones marcan conflicto). Español neutro.
+ *
+ * `extraDay` (ventana por feriado, T2/T3): cuando el viernes o el lunes pegado
+ * al finde es feriado, la dateLine y la leyenda reflejan los días reales
+ * (Vie/Sáb/Dom o Sáb/Dom/Lun) manteniendo los 4 emojis del legend para que el
+ * scan siga detectando la encuesta (≥3).
  */
 export function buildWeekendPollText(
   saturdayISO: string,
   sundayISO: string,
-  opts?: { hours?: string },
+  opts?: { hours?: string; extraDay?: "friday" | "monday" | null },
 ): string {
   const hours = opts?.hours?.trim() || WEEKEND_POLL_DEFAULT_HOURS
+  const extraDay = opts?.extraDay ?? null
   const sab = parseIsoDayMonth(saturdayISO)
   const dom = parseIsoDayMonth(sundayISO)
+  const fri = extraDay === "friday" ? parseIsoDayMonth(addDays(saturdayISO, -1)) : null
+  const mon = extraDay === "monday" ? parseIsoDayMonth(addDays(sundayISO, 1)) : null
   let dateLine: string
-  if (sab && dom) {
+  if (extraDay === "friday" && fri && sab && dom) {
+    dateLine = `Este ${buildDaysPhrase([
+      { wd: "viernes", day: fri.day, month: fri.month },
+      { wd: "sábado", day: sab.day, month: sab.month },
+      { wd: "domingo", day: dom.day, month: dom.month },
+    ])} necesitamos cubrir guardias de ${hours}.`
+  } else if (extraDay === "monday" && mon && sab && dom) {
+    dateLine = `Este ${buildDaysPhrase([
+      { wd: "sábado", day: sab.day, month: sab.month },
+      { wd: "domingo", day: dom.day, month: dom.month },
+      { wd: "lunes", day: mon.day, month: mon.month },
+    ])} necesitamos cubrir guardias de ${hours}.`
+  } else if (sab && dom) {
     if (sab.month === dom.month) {
       dateLine = `Este sábado ${sab.day} y domingo ${dom.day} de ${MONTHS_ES_CAPITALIZED[dom.month]} necesitamos cubrir guardias de ${hours}.`
     } else {
@@ -338,19 +410,17 @@ export function buildWeekendPollText(
   } else {
     dateLine = `Este fin de semana (${saturdayISO} / ${sundayISO}) necesitamos cubrir guardias de ${hours}.`
   }
+  const daysCount = extraDay ? "los tres días." : "ambos días."
   return [
     "<!channel> Les dejo la encuesta de disponibilidad para las guardias del fin de semana.",
     dateLine,
     "",
     "La guardia consiste en el monitoreo de Mercado Libre (SPE Monitor, M6 y planilla 1688), Shopee y Proxy/Temu.",
-    `Horario: ${hours} ambos días.`,
+    `Horario: ${hours} ${daysCount}`,
     "Las horas se reconocen como horas extraordinarias según LCT 20.744.",
     "",
     "Por favor reaccionen a este mensaje según su disponibilidad:",
-    ":large_green_circle: Sábado y Domingo",
-    ":large_orange_circle: Domingo solamente",
-    ":large_yellow_circle: Sábado solamente",
-    ":red_circle: Ningún día disponible",
+    ...buildLegend(extraDay),
   ].join("\n")
 }
 
@@ -618,6 +688,7 @@ export async function scanWeekendPolls(
       messageTs: message.ts,
       saturdayDate: dates.saturdayDate,
       sundayDate: dates.sundayDate,
+      extraDate: dates.extraDate,
       rawText: message.text,
     })
     summary.reactionsStored += await replaceWeekendPollReactions(pollId, reactionInputs)

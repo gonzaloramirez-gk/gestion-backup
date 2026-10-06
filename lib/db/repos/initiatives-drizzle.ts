@@ -16,7 +16,7 @@
  * The libsql functions stay the live path — nothing here is called by production
  * code yet (see lib/db/driver.ts).
  */
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import {
@@ -304,6 +304,76 @@ export async function listDeliveriesByRangeAndSchemaDrizzle(
       ),
     );
   return rows.map((row) => toDelivery({ ...row.delivery, initiativeName: row.initiativeName })).sort(bySubmittedAt);
+}
+
+/**
+ * Range [desde, hasta] limited to a set of RPC usernames (supervisor baches
+ * scope pushdown). Same base WHERE as `listDeliveriesByRange` (archived
+ * excluded unless `includeArchived`) and the SAME final order as the libsql
+ * read: pre-sort `(art_date, schema_id, event_id)` then a stable sort by
+ * `submitted_at`. Mirrors initiatives.ts `listDeliveriesByRangeForUsernames`.
+ */
+export async function listDeliveriesByRangeForUsernamesDrizzle(
+  desde: string,
+  hasta: string,
+  usernames: readonly string[],
+  includeArchived = false,
+): Promise<ReturnType<typeof toDelivery>[]> {
+  const unique = [...new Set(usernames.map((u) => u.trim()).filter((u) => u.length > 0))];
+  if (unique.length === 0) return [];
+  const db = getDrizzleDb();
+  const rows = await db
+    .select({ delivery: initiativeDeliveries, initiativeName: initiatives.name })
+    .from(initiativeDeliveries)
+    .leftJoin(initiatives, eq(initiatives.schemaId, initiativeDeliveries.schemaId))
+    .where(
+      and(
+        sql`${initiativeDeliveries.artDate} >= ${desde}`,
+        sql`${initiativeDeliveries.artDate} <= ${hasta}`,
+        inArray(initiativeDeliveries.rpcUsername, unique),
+        liveViewFilter({ includeArchived }),
+      ),
+    );
+  return rows
+    .map((row) => toDelivery({ ...row.delivery, initiativeName: row.initiativeName }))
+    .sort(
+      (a, b) =>
+        a.artDate.localeCompare(b.artDate) ||
+        a.schemaId.localeCompare(b.schemaId) ||
+        a.eventId - b.eventId,
+    )
+    .sort(bySubmittedAt);
+}
+
+/**
+ * DISTINCT RPC usernames with deliveries in [desde, hasta] (with their
+ * full_name for the canonical matcher). A LIGHT read meant to precompute
+ * `preloadRpcMatches` once per range. The LEFT JOIN + `archived_at IS NULL`
+ * keeps the libsql semantics: archived initiatives are dropped, orphan
+ * deliveries (no initiative row) stay. Mirrors initiatives.ts
+ * `listDeliveryActorUsernames`.
+ */
+export async function listDeliveryActorUsernamesDrizzle(
+  desde: string,
+  hasta: string,
+): Promise<Array<{ rpcUsername: string; rpcFullName: string | null }>> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .selectDistinct({
+      rpcUsername: initiativeDeliveries.rpcUsername,
+      rpcFullName: initiativeDeliveries.rpcFullName,
+    })
+    .from(initiativeDeliveries)
+    .leftJoin(initiatives, eq(initiatives.schemaId, initiativeDeliveries.schemaId))
+    .where(
+      and(
+        sql`${initiativeDeliveries.artDate} >= ${desde}`,
+        sql`${initiativeDeliveries.artDate} <= ${hasta}`,
+        isNull(initiatives.archivedAt),
+      ),
+    )
+    .orderBy(asc(initiativeDeliveries.rpcUsername));
+  return rows.map((row) => ({ rpcUsername: row.rpcUsername, rpcFullName: row.rpcFullName }));
 }
 
 /** Initiatives with deliveries on one ART day, ordered by name (NOCASE). */

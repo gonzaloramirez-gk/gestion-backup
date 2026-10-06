@@ -15,7 +15,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { and, asc, desc, eq, gte, isNotNull, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { getDrizzleDb } from "../drizzle";
@@ -377,7 +377,17 @@ export async function listActiveForSupabaseTaskDrizzle(
   taskId: string,
   desde: string,
   hasta: string,
+  /** Optional exact movement dates: avoid reading annotations on empty days. */
+  dates?: readonly string[],
 ): Promise<WithAuthor[]> {
+  const exactDates =
+    dates === undefined
+      ? undefined
+      : [...new Set(dates)].filter((date) => date >= desde && date <= hasta).sort();
+  if (exactDates?.length === 0) return [];
+  const dateFilter = exactDates
+    ? inArray(gapJustifications.gapDate, exactDates)
+    : and(gte(gapJustifications.gapDate, desde), lte(gapJustifications.gapDate, hasta));
   const db = getDrizzleDb();
   const rows = await db
     .select({ justification: gapJustifications, authorName: users.username })
@@ -387,8 +397,7 @@ export async function listActiveForSupabaseTaskDrizzle(
       and(
         eq(gapJustifications.taskId, taskId),
         eq(gapJustifications.anchorKind, "window"),
-        gte(gapJustifications.gapDate, desde),
-        lte(gapJustifications.gapDate, hasta),
+        dateFilter,
         eq(gapJustifications.status, "active"),
       ),
     )

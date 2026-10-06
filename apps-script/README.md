@@ -18,16 +18,23 @@ producción no se toca.
    the canonical content; diffs against the hidden `_push_state` sheet
    (`key|hash`, created + hidden on first run — the ONLY write to the
    spreadsheet, on a separate sheet).
-4. POSTs ONLY changed rows, grouped into pages of CONSECUTIVE mirror rows
-   (singletons allowed), each with `desdeFila`/`hastaFila` = its mirror
-   bounds, ≤ 2000 rows/page. `sort_order` == mirror row number, so resends are
-   byte-identical and idempotent, and edits behave exactly like a CSV re-pull
-   (see "Positional slots" below + `tests/m6-mirror-push-parity.test.ts`).
-5. Saves `_push_state` incrementally (every 25 acked pages + at end) and
-   optionally caps pages per tick via `M6_MAX_PAGES_PER_TICK` (`0` =
-   unlimited): a timeout or a cap leaves the remainder for the next tick
-   (see "Big first run" below). Resends stay byte-identical; contiguity
-   rule unchanged.
+4. POSTs ONLY changed rows, grouped into pages **by count** (≤
+   `M6_BATCH_SIZE`, capped at 2000), ordered by mirror row number but **not
+   requiring contiguity**. Every row carries its own **`fila`** = real mirror
+   row number (1-based, header included) and the server uses that as
+   `sort_order`. `desdeFila`/`hastaFila` are just the min/max of those `fila`
+   (informative). Resends stay byte-identical and idempotent: identity is
+   (real row + content), not position-in-page.
+5. **Acks a page in `_push_state` only when the server confirmed it consumed
+   the rows.** Direct mode (200): `ok === true` and no unreassigned collision.
+   Intake mode (202 + `id`): the page stays pending until
+   `GET /ingest/status?id=` reports terminal `done` — a `202` only means
+   "enqueued". A job in `error`, or a `done` whose `result` reports more
+   `colisiones` than `slotsReasignados`, does NOT ack: the page retries next
+   tick (see "Conditional ACK" below).
+6. Saves `_push_state` incrementally (every 25 **confirmed** pages + at end)
+   and optionally caps pages per tick via `M6_MAX_PAGES_PER_TICK` (`0` =
+   unlimited): a timeout or a cap leaves the remainder for the next tick.
 
 ## Setup (10 min)
 
@@ -58,9 +65,10 @@ producción no se toca.
 
 3. Run `m6MirrorPushTick` once manually with `M6_DRY_RUN=true`: check the
    Execution log shows `mirror rows=… kept=… changed=…` and `DRY RUN`.
-   On the real M6 mirror the first dry-run reports `changed=3239` in `1098`
-   pages (heavy fragmentation by omitted/filtered rows) — that is the
-   backlog the capped ticks below will drain, not an error.
+   The same work that used to report `changed=3239` in `1098` pages now
+   reports a handful (4 on the 10k fixture) — the fragmentation was rows
+   scattered between omitted/filtered ones, and pages are grouped by count
+   now that each row carries its real `fila`.
 4. Triggers: BORRÁ los viejos (`sincronizarPlanillasPesadas` y
    `m6MirrorPushTick`) y creá UNO solo (Triggers → Add Trigger): función
    `m6SyncAndPush`, event source Time-driven, cada **5 minutos**. No hay
@@ -116,47 +124,118 @@ logged):
 ```
 
 - Steady tick: `changed=0` → `nothing to send — no POST, state sheet untouched`.
-- Big first run: expect several ticks with `changed` shrinking each time
-  (e.g. `changed=3239 pages=1098` → capped `page 1/200 (total 1098)` +
-  `tick capped at 200/1098 pages … remainder retries next tick`). A
-  6-minute timeout mid-run is NOT a failure: checkpoints every 25 acked
-  pages already persisted, so the next tick resumes with the remainder
-  only (never from scratch); any byte-identical resend dedupes to
-  0 inserts server-side.
+- Big first run: pages are grouped by count, so a `3239`-row backlog is a
+  handful of pages, not ~1.098. A 6-minute timeout mid-run is NOT a failure:
+  checkpoints every 25 **confirmed** pages already persisted, so the next tick
+  resumes with the remainder only (never from scratch); any byte-identical
+  resend dedupes to 0 inserts server-side.
+- Intake mode adds one line per enqueued page plus the drain summary:
+  `page 1/4 … http=202 enqueued=yes`, then either a confirmation or
+  `… page(s) encoladas sin estado terminal … claves SIN guardar`.
 - `http=403` → wrong `M6_PUSH_SECRET`. `http=404` → wrong `M6_PUSH_PLANILLA`.
-  `http=413` → page too big (lower `M6_BATCH_SIZE`). `http=400` with a range
-  message → open an issue: pages must always be contiguous (see below).
+  `http=413` → page too big (lower `M6_BATCH_SIZE`).
+- `NO ack, se reintenta el próximo tick` → the server did not confirm the
+  page (job `error`, or more `colisiones` than `slotsReasignados`). Its keys
+  stay out of `_push_state`, so the next tick sends the identical page again.
 - A failed page keeps its keys out of `_push_state`, so the next tick retries
   exactly the missing pages.
 
-## Positional slots (why pages carry desdeFila/hastaFila)
+## Positional slots (`fila` por fila, no el offset de página)
 
 `task_sheet_rows` has positional UNIQUEs (migrations `030` without result,
-`041` with result): `INSERT OR IGNORE` silently drops a new-content row whose
-`(member, date, sort_order)` slot is taken. The CSV path derives the slot from
-the sheet position, so the push does the same (`slot` = mirror row number via
-the page range). Consequences, all proven by the parity test:
+`041` with result): the physical slot of a row is `(member, date,
+sort_order)`. The CSV path derives that slot from the sheet position, so the
+push does the same — `sort_order` = mirror row number (header = 1, first data
+row = 2).
 
-- Resends hit the same slot with the same content → 0 inserts.
-- A same-slot in-place edit is ignored server-side — EXACTLY like a CSV
-  re-pull (append-only, accepted; new bottom rows insert on both paths).
-- NEVER send sparse rows with a renumbered 1..N base: slots would collide
-  with unrelated old rows and new work would be silently lost. If you touch
-  the paging, keep `filas.length == hastaFila - desdeFila + 1` with slots ==
-  mirror numbers.
+**How it travels now: each row carries its own `fila`.** The server uses that
+value as `sort_order` when present and falls back to the legacy
+`desdeFila + index` only when it is absent. Consequences, all proven by the
+parity tests:
+
+- **Dispersed rows CAN be sent.** Identity is the real mirror row plus its
+  content, so a page may mix rows 2, 4 and 6. That is what collapses the
+  fragmentation of the 2026-10-01 incident (~1.098 pages → 4 on the same
+  fixture).
+- Resends hit the same `fila` with the same content → 0 inserts.
+- A same-`fila` edit appends alongside the old row (the server reassigns the
+  slot and reports `colisiones` / `slotsReasignados`) — append-only, the old
+  row is never updated or deleted, exactly like a CSV re-pull.
+- If the server finds the slot taken with different content and finds no free
+  slot to reassign to, it reports more `colisiones` than `slotsReasignados`.
+  The script then does **not** ack the page and retries it next tick. Nothing
+  is silently lost.
+- **Still forbidden:** sending sparse rows with a renumbered 1..N base **and no
+  `fila`** — the slot would come from the page offset and would not be the
+  mirror's. And legacy pages (no `fila`) must keep
+  `filas.length == hastaFila - desdeFila + 1`, which the server validates.
+
+## Conditional ACK (why `_push_state` only holds confirmed rows)
+
+A page's keys go into `_push_state` only after the server confirms it consumed
+the rows:
+
+| Mode | Confirms consumption |
+|---|---|
+| Direct (`200 {ok, insertadas, ...}`) | `ok === true` and `colisiones <= slotsReasignados` |
+| Intake (`202 {ok, id, status}`) | `GET /ingest/status?id=` reaches terminal `done` |
+
+A `202` only means the job is *enqueued*, not that the rows landed. Before this
+change the script acked on the `202`: if the server dropped a row (a slot
+collision hit `INSERT OR IGNORE`), that row stayed marked as sent **forever** and
+was never retried — the silent data loss of the incident.
+
+### Why the confirmation drain runs at the END of the tick
+
+The drain posts all pages first, records the returned job ids, then polls.
+Waiting per page (POST → wait `done` → POST next) measures the worst case,
+Σ(wait): the worker drains FIFO per planilla, so page N+1 isn't even enqueued
+while we wait for N. With the drain at the end the POSTs go out back to back,
+the worker chews through the whole batch, and by the time we start asking most
+jobs are already terminal — each round resolves several pages with one GET each.
+
+Measured on the 10k-row fixture: **4 pages → 4 POSTs + 1 round of 4 GETs**
+(~1–2s), against the old fragmented model where the same tick produced ~1.098
+jobs. `STATUS_POLL_ATTEMPTS` (default 4 rounds) and `STATUS_DRAIN_DEADLINE_MS`
+(default 45s) cap the drain so it can never eat the 6-minute budget. Jobs still
+non-terminal at the end of the drain keep their keys **out** of `_push_state`
+and retry next tick; a byte-identical resend dedupes to 0 inserts, so waiting
+costs nothing but a re-read.
 
 ## Cost evidence (measured, 10k-row shaped fixture)
 
 ```
-[m6-cost] mirror=10000 changed=12 pages=2
+[m6-fragmentacion] mirror=10000 trabajadas=6667
+  paging legacy (runs contiguos) = 3334 páginas
+  paging por cantidad (fila explícita) = 4 páginas
+
+[m6-cost] mirror=10000 changed=12 pages=1
+  clear+copy: 200020 celdas leídas + 200020 escritas  <- DOMINANTE
+  diff: 10000 comparaciones de clave (~10ms)
   CSV-full tick: fetch 10000 rows (874 KiB) + parse 10000
-  push-delta tick: 2 POSTs x 12 rows (2.1 KiB)
+  push-delta tick: 1 POST x 12 rows (2.2 KiB)
   steady tick: CSV re-downloads 10000 rows anyway; push sends 0 POSTs
 ```
 
+Where the tick time goes, and what was NOT changed:
+
+- **The full clear+copy of the mirror dominates** (~200k cells read + ~200k
+  written, in batches of 5000 with `sleep`). It is deliberately **not**
+  converted to an incremental delta: the origin tab is one tab *per run* and it
+  rotates (`results-20260512-102433`), so it is not append-only. Copying only
+  "the new rows" would leave the previous run's snapshot behind and, if the
+  origin ever reorders or rotates, would silently corrupt the mirror — no error,
+  just wrong slots. Integrity wins over seconds. Revisit only if the origin
+  becomes genuinely append-only.
+- The **diff is cheap** (10k in-memory key comparisons, ~10ms) and the
+  **SHA-256 is not the bottleneck**: the content key already gates it (only
+  rows that pass every filter get hashed). Hashing fewer rows would require
+  changing the `_push_state` schema, which is what guarantees the byte-identical
+  diff, so it was left alone.
+
 The server additionally scopes work to affected member-days only
-(`insertSheetRows` date-scoped SELECT + `recomputeTaskSheetDates` on the
-batch dates), while a CSV tick re-runs the full-sheet pipeline.
+(`insertSheetRows` date-scoped SELECT + recompute on the batch dates), while a
+CSV tick re-runs the full-sheet pipeline.
 
 ## Safety (why production polling is untouched)
 
@@ -172,8 +251,10 @@ batch dates), while a CSV tick re-runs the full-sheet pipeline.
   content dedupe + `recomputeTaskSheetDates` on affected dates only); the CSV
   hash is not touched, so the next pull tick with identical CSV stays a no-op.
 - Failure mode is "data arrives later via the next pull", never corruption:
-  failed pages are retried next tick, and the polling path keeps working
-  independently underneath.
+  failed or unconfirmed pages are retried next tick, and the polling path keeps
+  working independently underneath.
+- The mirror copy is deliberately kept as a full clear+copy: the origin tab
+  rotates per run, so an incremental delta could corrupt the mirror silently.
 
 ## 1688 mirror push (`mirror-push-1688.gs`)
 
@@ -224,11 +305,12 @@ notes above apply as-is (read them first). Local proof (temp DBs only):
 node --import tsx --test --test-force-exit tests/mirror-push-1688-parity.test.ts
 ```
 
- 4 tests: CSV↔push row+stat parity on 1688 headers (push via planilla title
- `"1688"`, incl. a `TIM_DAY` in dd/mm/yyyy), DETAIL/decisions/context
- mapping, push-side guards (incl. `TIM_DAY`-wins-over-`SEARCH_DATE`), and the
- no-site-split gate on both paths. In the Executions log expect the same
- lines as M6 with the `[1688-push]` tag.
+Tests: CSV↔push row+stat parity on 1688 headers (push via planilla title
+  `"1688"`, incl. a `TIM_DAY` in dd/mm/yyyy), DETAIL/decisions/context
+  mapping, push-side guards (incl. `TIM_DAY`-wins-over-`SEARCH_DATE`), the
+  no-site-split gate on both paths, the extras cap (2000 chars), plus the
+  non-contiguous-page/`fila` proof and the conditional-ACK gate. In the
+  Executions log expect the same lines as M6 with the `[1688-push]` tag.
 
 ## Shipping sync+push (`shipping-sync-and-push.gs`)
 
@@ -269,6 +351,9 @@ are identical:
 - Key = `LOWER(mail)|day|inicio|fin` + SHA-256 of the canonical content.
   `TASK_ID` and `TIME_PER_TASK` are deliberately ignored (provenance comes
   from the positional slot; elapsed is always recomputed from the pair).
+- Paging and ACK are the M6 ones (by count + per-row `fila`, ack only on
+  server confirmation): read "Positional slots" and "Conditional ACK" above
+  before touching `shipGroupPages_` or the tick.
 - First run: like M6, set `SHIPPING_MAX_PAGES_PER_TICK=200`, watch
   `changed` shrink over ticks, then remove the cap. In the Executions log
   expect `[shipping-copy] OK: …` + the usual `[shipping-push]` lines +
@@ -276,7 +361,8 @@ are identical:
 - Server contract proof (temp DBs only):
   `tests/shipping-push.test.ts` — the 2 real sample rows via `planilla
   "Shipping"` become 2 `done` rows with elapsed 40/58, stats done=2,
-  byte-identical resend dedupes to 0. No `result` extras anywhere.
+  byte-identical resend dedupes to 0, plus the non-contiguous-page/`fila`
+  proof and the conditional-ACK gate. No `result` extras anywhere.
 
 ## Catalog sync+push (`catalog-sync-and-push.gs`)
 
@@ -321,6 +407,11 @@ are identical:
   usual alias lists); optional `FINAL_RESULT` (+ product/site). If the real
   mirror has other headers, update the aliases/extras in
   `catBuildPushRows_` — paging/state/POST stay the same.
+- Intake + paging: this is the file that pointed `CATALOG_PUSH_URL` at the
+  async worker, so it is the reference for the conditional ACK (a `202` does
+  NOT ack; the tick drains `GET /ingest/status?id=` at the end and acks only
+  terminal `done`). Paging is by count with a per-row `fila`, same as M6 —
+  read "Positional slots" and "Conditional ACK" above.
 - First run: like M6, set `CATALOG_MAX_PAGES_PER_TICK=200`, watch
   `changed` shrink over ticks, then remove the cap. In the Executions log
   expect `[catalog-copy] OK: …` + the usual `[catalog-push]` lines +

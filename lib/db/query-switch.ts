@@ -61,3 +61,10 @@ export async function mutate(input: SqlInput, args: InValue[] = []): Promise<num
   }
   return libsql.mutate(libsqlSql(input), args);
 }
+
+/**
+ * In-process write counter shared by the read caches. It is a global counter,
+ * not a database read, so it is driver-independent: the switch layer owns it
+ * precisely so read-cache/read-request never reach ./query directly.
+ */
+export { getWriteVersion, bumpWriteVersion } from "./query";

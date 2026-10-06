@@ -13,7 +13,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { and, asc, avg, eq, gte, inArray, lte, max, sql } from "drizzle-orm";
+import { and, asc, avg, eq, gte, inArray, isNotNull, lte, max, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import {
@@ -33,7 +33,7 @@ import type {
   TaskSheetRow,
   TaskSheetRowSpanWithTask,
 } from "@/lib/domain";
-import type { TaskDoneStatRow } from "./task-sheets";
+import type { InsertSheetRowsResult, TaskDoneStatRow } from "./task-sheets";
 
 type SheetRow = typeof taskSheetRows.$inferSelect;
 type StatRow = typeof taskDailyStats.$inferSelect;
@@ -232,6 +232,21 @@ function matchesBackfillLikePattern(value: string): boolean {
   );
 }
 
+/** Effective UNIQUE slot key: (member, date, sort_order). */
+function slotKey(memberId: string, date: string, sortOrder: number): string {
+  return `${memberId}|${date}|${sortOrder}`;
+}
+
+/**
+ * Group within which a free slot is searched when reassigning: (member, date).
+ * It is the same group the effective UNIQUE indexes — searching inside
+ * (member, date, result) could return a slot that clashes with another row of
+ * the same person/day with a different result.
+ */
+function slotGroupKey(memberId: string, date: string): string {
+  return `${memberId}|${date}`;
+}
+
 export type SheetRowInput = {
   memberId: string
   date: string
@@ -257,8 +272,8 @@ export type SheetRowInput = {
 export async function insertSheetRowsDrizzle(
   taskId: string,
   rows: SheetRowInput[],
-): Promise<{ inserted: number; updated: number }> {
-  if (rows.length === 0) return { inserted: 0, updated: 0 };
+): Promise<InsertSheetRowsResult> {
+  if (rows.length === 0) return { inserted: 0, updated: 0, colisiones: 0, slotsReasignados: 0 };
   const db = getDrizzleDb();
 
   const batchDates = [...new Set(rows.map((row) => row.date))];
@@ -289,13 +304,80 @@ export async function insertSheetRowsDrizzle(
     return !knownKeys.has(key);
   });
 
+  // Slots of existing rows awaiting a timestamp backfill. Computed BEFORE the
+  // collision resolution because the resolver needs them to tell "the same row
+  // with its time recovered" from "a genuinely different row". The backfill key
+  // DOES include `result`: the UPDATE below filters by result, so a legacy row
+  // with another result in the same slot is not the one to touch.
+  const backfillKeys = new Set<string>();
+  for (const row of existingRows) {
+    if (row.timestampStart === null || !matchesBackfillLikePattern(row.timestampStart)) {
+      backfillKeys.add(`${row.memberId}|${row.date}|${row.result}|${row.sortOrder}`);
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // POSITION collisions resolved, not discarded (migration 092).
+  //
+  // The effective UNIQUE is (task, member, date, sort_order) and the INSERT
+  // used to be `OR IGNORE`: a new row landing on a slot occupied by OTHER
+  // content was silently lost. The content dedupe above already guarantees a
+  // row whose slot is occupied by ITS OWN previous copy never reaches here, so
+  // an occupied slot at this point is ALWAYS different content → a real
+  // collision, and the answer is to reassign the slot, not drop the row.
+  //
+  // EXCEPTION: if the slot's occupant is a LEGACY row without usable time (in
+  // `backfillKeys`), the incoming row is NOT a collision: it is the SAME
+  // physical row with the time recovered (the AM/PM parse fix). It is skipped
+  // here and updated by the backfill below.
+  // -----------------------------------------------------------------------
+  const occupiedSlots = new Set<string>();
+  const maxSortOrderByGroup = new Map<string, number>();
+  for (const row of existingRows) {
+    occupiedSlots.add(slotKey(row.memberId, row.date, row.sortOrder));
+    const group = slotGroupKey(row.memberId, row.date);
+    const current = maxSortOrderByGroup.get(group);
+    if (current === undefined || row.sortOrder > current) {
+      maxSortOrderByGroup.set(group, row.sortOrder);
+    }
+  }
+  let colisiones = 0;
+  let slotsReasignados = 0;
+  const prepared = newRows.flatMap((row) => {
+    const group = slotGroupKey(row.memberId, row.date);
+    const slot = slotKey(row.memberId, row.date, row.sortOrder);
+    if (!occupiedSlots.has(slot)) {
+      occupiedSlots.add(slot);
+      const current = maxSortOrderByGroup.get(group);
+      if (current === undefined || row.sortOrder > current) {
+        maxSortOrderByGroup.set(group, row.sortOrder);
+      }
+      return [row];
+    }
+    if (backfillKeys.has(`${row.memberId}|${row.date}|${row.result}|${row.sortOrder}`)) return [];
+    colisiones += 1;
+    // First free slot above the group's max: mirror sort_orders are sparse row
+    // numbers (the push sends pages with an explicit `fila`), so "max + 1" only
+    // collides with a row already taken by another row of the same batch — the
+    // while loop handles that.
+    let candidate = (maxSortOrderByGroup.get(group) ?? 0) + 1;
+    while (occupiedSlots.has(slotKey(row.memberId, row.date, candidate))) {
+      candidate += 1;
+    }
+    occupiedSlots.add(slotKey(row.memberId, row.date, candidate));
+    maxSortOrderByGroup.set(group, candidate);
+    slotsReasignados += 1;
+    return [{ ...row, sortOrder: candidate }];
+  });
+
   const CHUNK = 500;
   let inserted = 0;
   let updated = 0;
-  for (let i = 0; i < newRows.length; i += CHUNK) {
-    for (const row of newRows.slice(i, i + CHUNK)) {
+  for (let i = 0; i < prepared.length; i += CHUNK) {
+    for (const row of prepared.slice(i, i + CHUNK)) {
       // No id: GENERATED ALWAYS AS IDENTITY assigns it. Any positional
-      // conflict is ignored (migration 030 safety net).
+      // conflict is ignored (migration 030 safety net) — with the reassignment
+      // above it should never fire; if it does, it is logged below.
       const before = await db
         .insert(taskSheetRows)
         .values({
@@ -317,17 +399,16 @@ export async function insertSheetRowsDrizzle(
       inserted += before.length;
     }
   }
+  if (inserted !== prepared.length) {
+    console.warn(
+      `[task-sheets] insertSheetRowsDrizzle: ${prepared.length - inserted} filas descartadas por conflicto de slot sin resolver (task ${taskId}). Es un bug: la reasignación de slots debería haberlo evitado.`,
+    );
+  }
 
   // Timestamp backfill over the batch's existing rows: rows that arrived
   // WITHOUT usable time (NULL or raw "HH:MM:SS a.m./p.m.") and now carry
   // normalized time get updated. In-memory filter + chunked UPDATEs, same
   // predicate as the original WHERE (kept as a safety net).
-  const backfillKeys = new Set<string>();
-  for (const row of existingRows) {
-    if (row.timestampStart === null || !matchesBackfillLikePattern(row.timestampStart)) {
-      backfillKeys.add(`${row.memberId}|${row.date}|${row.result}|${row.sortOrder}`);
-    }
-  }
   const backfillRows = rows.filter(
     (row) =>
       !!row.timestampStart &&
@@ -373,7 +454,7 @@ export async function insertSheetRowsDrizzle(
       .set({ sheetContentVersion: sql`${tasks.sheetContentVersion} + 1` })
       .where(eq(tasks.id, taskId));
   }
-  return { inserted, updated };
+  return { inserted, updated, colisiones, slotsReasignados };
 }
 
 /** Individual rows of a member on a date (sorted by sort_order). */
@@ -422,7 +503,26 @@ export async function listSheetRowsFromDateDrizzle(
   return rows.map(toSheetRow);
 }
 
-/** Rows of EXACT dates — the sync's incremental recompute (no full history). */
+/**
+ * Last `timestamp_end` per task on ONE date - the "how far did the mirror get
+ * today" snapshot for the intake /health `lagSeconds`. `null` for tasks with no
+ * timed rows that date. Returns the raw DB value (TEXT `YYYY-MM-DD HH:MM:SS`,
+ * ART); the caller converts it to a latency. Mirrors task-sheets.ts
+ * `listSheetLastEndByTask`.
+ */
+export async function listSheetLastEndByTaskDrizzle(
+  date: string,
+): Promise<Array<{ taskId: string; lastEnd: string | null }>> {
+  const rows = await getDrizzleDb()
+    .select({ taskId: taskSheetRows.taskId, lastEnd: max(taskSheetRows.timestampEnd) })
+    .from(taskSheetRows)
+    .where(and(eq(taskSheetRows.date, date), isNotNull(taskSheetRows.timestampEnd)))
+    .groupBy(taskSheetRows.taskId)
+    .catch(() => [] as Array<{ taskId: string; lastEnd: string | null }>);
+  return rows.map((row) => ({ taskId: row.taskId, lastEnd: row.lastEnd }));
+}
+
+/** Rows of EXACT dates - the sync's incremental recompute (no full history). */
 export async function listSheetRowsByDatesDrizzle(taskId: string, dates: string[]): Promise<TaskSheetRow[]> {
   if (dates.length === 0) return [];
   const db = getDrizzleDb();
@@ -458,11 +558,19 @@ export async function listSheetRowsByDatesDrizzle(taskId: string, dates: string[
 export async function listSheetRowSpansByTaskIdsDrizzle(
   taskIds: string[],
   dates: string[],
+  memberIds?: readonly string[],
 ): Promise<TaskSheetRowSpanWithTask[]> {
   const uniqTaskIds = [...new Set(taskIds)];
   const uniqDates = [...new Set(dates)];
+  const uniqMemberIds = memberIds ? [...new Set(memberIds)] : null;
   if (uniqTaskIds.length === 0 || uniqDates.length === 0) return [];
+  if (uniqMemberIds !== null && uniqMemberIds.length === 0) return [];
   const db = getDrizzleDb();
+  const filters = [
+    inArray(taskSheetRows.taskId, uniqTaskIds),
+    inArray(taskSheetRows.date, uniqDates),
+  ];
+  if (uniqMemberIds !== null) filters.push(inArray(taskSheetRows.memberId, uniqMemberIds));
   const rows = await db
     .select({
       taskId: taskSheetRows.taskId,
@@ -473,7 +581,7 @@ export async function listSheetRowSpansByTaskIdsDrizzle(
       productId: taskSheetRows.productId,
     })
     .from(taskSheetRows)
-    .where(and(inArray(taskSheetRows.taskId, uniqTaskIds), inArray(taskSheetRows.date, uniqDates)))
+    .where(and(...filters))
     .orderBy(
       asc(taskSheetRows.taskId),
       asc(taskSheetRows.memberId),

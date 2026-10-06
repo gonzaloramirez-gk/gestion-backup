@@ -14,6 +14,12 @@
  * pipeline per claimed job and marks done/error — best-effort, never throws.
  * Explicit user pushes are processed even outside isWorkTime (unlike the
  * scheduled pull sync): the push IS the schedule.
+ *
+ * The push NO LONGER recomputes (incidente 2026-10-01): sólo inserta y encola
+ * las fechas tocadas. `drainRecomputeQueue` corre, una vez por tick del worker,
+ * UN `recomputeTaskSheetDates` por tarea con la unión de las fechas pendientes
+ * — el mismo agrupamiento que libera a la planilla del lock por planilla sin
+ * que el lock tenga que cubrir el trabajo pesado.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 
@@ -25,9 +31,22 @@ import {
   enqueueIngestJob,
   failIngestJob,
   getIngestJob,
+  listStaleRunningIngestJobs,
+  oldestPendingIngestAgeSeconds,
   reclaimStaleIngestJobs,
   type IngestJob,
 } from "@/lib/db/repos/ingest-jobs-switch"
+import {
+  clearRecomputeDates,
+  countRecomputeDates,
+  listRecomputeCountsByTask,
+  listRecomputeDates,
+  listRecomputeTaskIds,
+} from "@/lib/db/repos/task-recompute-queue-switch"
+import { listSheetLastEndByTask } from "@/lib/db/repos/task-sheets-switch"
+import { getTaskById, listAllTasksWithSheetUrl } from "@/lib/db/repos/tasks-switch"
+import { argWallClockToEpochMs, isWorkTime, toArgDate } from "@/lib/domain/date"
+import { recomputeTaskSheetDates } from "@/lib/services/task-sheets"
 import {
   SheetsIngestError,
   assertIngestSecret,
@@ -164,8 +183,78 @@ async function handleStatus(req: IncomingMessage, res: ServerResponse, url: URL)
   }
 }
 
+/**
+ * Salud por planilla: cuánto le falta a cada espejo y cuántas fechas esperan
+ * recompute. Es la señal que faltaba el 2026-10-01: `pending` contaba jobs y
+ * durante el incidente valía 80 sin distinguir "encolado" de "colgado", y
+ * nadie podía ver que M6 llevaba horas sin recibir filas.
+ *
+ * `lagSeconds` = ahora − MAX(timestamp_end) de las filas de HOY. Sólo tiene
+ * sentido dentro de la ventana laboral (`isWorkTime`): a las 3 de la mañana o
+ * en finde todo planilla tiene lag y el número no informa nada, así que fuera
+ * de ventana se omite entero en vez de publicar un falso positivo.
+ *
+ * `null` en `lagSeconds` = todavía no llegó ninguna fila con hora hoy (o la
+ * planilla no pushes); `0` = está al día.
+ */
+async function sheetHealth(now: Date): Promise<Array<Record<string, unknown>>> {
+  if (!isWorkTime(now)) return []
+  const today = toArgDate(now.toISOString())
+  const [tasks, lastEnds, dirtyByTask] = await Promise.all([
+    listAllTasksWithSheetUrl().catch(() => []),
+    listSheetLastEndByTask(today).catch(() => []),
+    listRecomputeCountsByTask().catch(() => new Map<string, number>()),
+  ])
+  const lastEndByTask = new Map(lastEnds.map((row) => [row.taskId, row.lastEnd]))
+  return tasks.map((task) => {
+    const lastEnd = lastEndByTask.get(task.id) ?? null
+    const lastEndMs = lastEnd ? argWallClockToEpochMs(lastEnd, now) : null
+    const lagSeconds =
+      lastEndMs === null ? null : Math.max(0, Math.round((now.getTime() - lastEndMs) / 1000))
+    return {
+      taskId: task.id,
+      titulo: task.title,
+      lastEnd,
+      lagSeconds,
+      dirtyDates: dirtyByTask.get(task.id) ?? 0,
+    }
+  })
+}
+
+/**
+ * /health: sin secreto (lo consume el balanceador / Dokploy), best-effort.
+ * `jobsColgados` se loguea con console.error SOLO cuando el conjunto cambia:
+ * es un cuelgue real — el claim no deja avanzar la planilla — y merece estar en
+ * la cola del log, pero el balanceador puede pegarle cada 10 s y el spam
+ * escondería la señal.
+ */
+let loggedHangingJobs = ""
 async function handleHealth(_req: IncomingMessage, res: ServerResponse): Promise<void> {
-  sendJson(res, 200, { ok: true, pending: await countPendingIngestJobs() })
+  const now = new Date()
+  const [pending, pendingOldestAgeSeconds, dirtyDates, planillas, hanging] = await Promise.all([
+    countPendingIngestJobs(),
+    oldestPendingIngestAgeSeconds(),
+    countRecomputeDates(),
+    sheetHealth(now),
+    listStaleRunningIngestJobs(),
+  ])
+  const hangingKey = hanging.map((job) => `${job.id}:${job.planilla}`).sort().join(",")
+  if (hangingKey && hangingKey !== loggedHangingJobs) {
+    loggedHangingJobs = hangingKey
+    console.error(
+      `[ingest-intake] ${hanging.length} job(s) running colgados: ${hanging
+        .map((job) => `${shortId(job.id)}(${job.planilla})@${job.startedAt.slice(11, 19)}`)
+        .join(", ")}`,
+    )
+  }
+  sendJson(res, 200, {
+    ok: true,
+    pending,
+    pendingOldestAgeSeconds,
+    jobsColgados: hanging.length,
+    dirtyDates,
+    planillas,
+  })
 }
 
 export type IngestServer = {
@@ -251,10 +340,15 @@ async function processClaimedIngestJob(
   try {
     const body = validateIngestBody(JSON.parse(job.payload) as unknown)
     const result = await ingestSheetPush(body)
-    const outcome = `${result.insertadas} insertadas, ${result.fechasRecalculadas.length} fechas`
+    const outcome = `${result.insertadas} insertadas, ${result.fechasRecalculadas.length} fechas encoladas`
     await completeIngestJob(job.id, true, outcome)
     summary.done += 1
-    log(`done ${shortId(job.id)} planilla=${body.planilla} ${outcome}`)
+    // Las colisiones en el log son la señal del incidente 2026-10-01: antes
+    // salían 0 y las filas se perdían igual (el `INSERT OR IGNORE` las
+    // descartaba en silencio y el job se marcaba done).
+    const collisions =
+      result.colisiones > 0 ? `, ${result.colisiones} colisiones (+${result.slotsReasignados} reasignadas)` : ""
+    log(`done ${shortId(job.id)} planilla=${body.planilla} ${outcome}${collisions}`)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     try {
@@ -336,5 +430,85 @@ export async function drainIngestLaneFromJob(firstJob: IngestJob): Promise<Inges
   summary.processed += rest.processed
   summary.done += rest.done
   summary.failed += rest.failed
+  return summary
+}
+
+export type RecomputeDrainSummary = { tasks: number; dates: number; failed: number }
+
+/**
+ * Tareas con un recompute en curso en ESTE proceso.
+ *
+ * POR QUÉ hace falta el guard: `recomputeTaskSheetDates` no es paralelizable
+ * dentro de una misma tarea. Sus tres escrituras anchas son leer-todo-Después-
+ * reemplazar-todo sobre el conjunto completo de la tarea:
+ *   - `refreshSheetInitiativeMetrics` → `replaceInitiativeUserMetrics`
+ *     (DELETE + INSERT de TODAS las métricas de la planilla, leídas de todos
+ *     los `task_daily_stats` de la tarea),
+ *   - `persistSheetExcessBuckets` → `replaceGapExcessBucketsForTaskDates`
+ *     (DELETE por task+fechas + INSERT de los frescos),
+ *   - `refreshTaskSheetDerivedPayload` (merge de las fechas afectadas + upsert).
+ * Dos recomputes simultáneos de la misma tarea se pisan y el último en escribir
+ * deja fuera al otro: el resultado es un agregado incompleto, es decir
+ * EXACTAMENTE el falso negativo que estamos arreglando. Con el set, la segunda
+ * pasada simplemente salta la tarea y la vuelve a tomar en el próximo tick (las
+ * fechas siguen encoladas).
+ *
+ * El guard es in-process a propósito (es el mismo patrón que
+ * `ingestInFlightByPlanilla` del worker). El drain corre en el worker, único
+ * proceso que consume la cola.
+ */
+const recomputeInFlightByTask = new Set<string>()
+
+/**
+ * Drain coalescido de la cola de recompute (092).
+ *
+ * POR TAREA, POR TICK: agrupa TODAS las fechas pendientes de la tarea y corre
+ * UN `recomputeTaskSheetDates` con la unión. Ese agrupamiento es el corazón
+ * del arreglo del incidente 2026-10-01: 1.800 jobs de M6 en 9 h pasaban por 1
+ * recompute cada uno; con la unión por fecha el día se cierra en ~1 por tarea
+ * (las fechas se repiten entre pushes, así que una persona que trabaja todo el
+ * día es UNA fila en la cola, no cientos).
+ *
+ * Sólo borra las fechas cuando el recompute terminó OK: un fallo deja la cola
+ * intacta y reintenta en el siguiente tick (best-effort, nunca tira). La tarea
+ * inexistente o archivada sí se limpia — no hay nada que recalcular y mantener
+ * la fila en la cola sería un error reintentado para siempre.
+ */
+export async function drainRecomputeQueue(): Promise<RecomputeDrainSummary> {
+  const summary: RecomputeDrainSummary = { tasks: 0, dates: 0, failed: 0 }
+  let taskIds: string[]
+  try {
+    taskIds = await listRecomputeTaskIds()
+  } catch (error) {
+    log("recompute-queue ERROR:", error instanceof Error ? error.message : String(error))
+    return summary
+  }
+  for (const taskId of taskIds) {
+    if (recomputeInFlightByTask.has(taskId)) continue
+    recomputeInFlightByTask.add(taskId)
+    try {
+      const dates = await listRecomputeDates(taskId)
+      if (dates.length === 0) continue
+      // `getTaskById` y no `resolveIngestTask`: la cola guarda task ids (el
+      // push ya resolvió título→tarea), así que el lookup por id es exacto y
+      // evita el listTasks() completo del resolver por título.
+      const task = await getTaskById(taskId)
+      if (!task || task.archivedAt) {
+        log(`recompute: task ${shortId(taskId)} borrada/archivada, ${dates.length} fechas descartadas`)
+        await clearRecomputeDates(taskId, dates)
+        continue
+      }
+      await recomputeTaskSheetDates(task, dates)
+      await clearRecomputeDates(taskId, dates)
+      summary.tasks += 1
+      summary.dates += dates.length
+    } catch (error) {
+      summary.failed += 1
+      log("recompute ERROR:", error instanceof Error ? error.message : String(error))
+      // Sin clear: las fechas se reintentan en el próximo tick.
+    } finally {
+      recomputeInFlightByTask.delete(taskId)
+    }
+  }
   return summary
 }

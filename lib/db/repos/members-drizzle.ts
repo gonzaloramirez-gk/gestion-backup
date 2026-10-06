@@ -249,3 +249,19 @@ export async function reclusterCelulaDrizzle(
   }
   return { linked, duplicates };
 }
+
+/**
+ * Removes a person from the project: deletes EVERY members row linked to
+ * `personId` across all celulas. A single DELETE is already atomic. The people
+ * row and its history stay intact by design. Returns the number of removed
+ * rows (0 = person unknown or already unlinked). Mirrors members.ts
+ * `deleteMembersByPersonId`.
+ */
+export async function deleteMembersByPersonIdDrizzle(personId: string): Promise<number> {
+  if (!personId) return 0;
+  const removed = await getDrizzleDb()
+    .delete(members)
+    .where(eq(members.personId, personId))
+    .returning({ id: members.id });
+  return removed.length;
+}

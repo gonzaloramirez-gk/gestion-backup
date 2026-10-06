@@ -27,9 +27,11 @@ import {
 import type { WeekendDayChoice } from "../schema";
 import { addDays, isISODate } from "../../domain/date";
 import { normalizeRowTimestamps } from "./normalize-row";
+import { getPersonsByIdsDrizzle } from "./people-drizzle";
 import { normalizePostgresTimestamp } from "../postgres-raw";
 import type {
   WeekendAssignment,
+  WeekendAssignmentWithName,
   WeekendDraft,
   WeekendPoll,
   WeekendPollChannelCount,
@@ -54,6 +56,7 @@ function toPoll(row: PollRow): WeekendPoll {
     messageTs: row.messageTs,
     saturdayDate: row.saturdayDate,
     sundayDate: row.sundayDate,
+    extraDate: row.extraDate ?? null,
     rawText: row.rawText,
     scannedAt: row.scannedAt,
   });
@@ -119,6 +122,7 @@ export async function upsertWeekendPollDrizzle(input: {
   messageTs: string
   saturdayDate: string | null
   sundayDate: string | null
+  extraDate?: string | null
   rawText: string
 }): Promise<string> {
   const db = getDrizzleDb();
@@ -130,7 +134,13 @@ export async function upsertWeekendPollDrizzle(input: {
   if (existing[0]) {
     await db
       .update(weekendPolls)
-      .set({ saturdayDate: input.saturdayDate, sundayDate: input.sundayDate, rawText: input.rawText, scannedAt: now })
+      .set({
+        saturdayDate: input.saturdayDate,
+        sundayDate: input.sundayDate,
+        extraDate: input.extraDate ?? null,
+        rawText: input.rawText,
+        scannedAt: now,
+      })
       .where(eq(weekendPolls.id, existing[0].id));
     return existing[0].id;
   }
@@ -141,6 +151,7 @@ export async function upsertWeekendPollDrizzle(input: {
     messageTs: input.messageTs,
     saturdayDate: input.saturdayDate,
     sundayDate: input.sundayDate,
+    extraDate: input.extraDate ?? null,
     rawText: input.rawText,
     scannedAt: now,
   });
@@ -432,6 +443,29 @@ export async function getWeekendAssignmentsInRangeDrizzle(
     .where(and(gte(weekendAssignments.date, startDate), lte(weekendAssignments.date, endDate)))
     .orderBy(asc(weekendAssignments.date), asc(weekendAssignments.personId));
   return rows.map(toAssignment);
+}
+
+/**
+ * Assignments of a range with people.display_name (fallback to personId when
+ * the person has no row) and the `isOnDuty` flag (migration 060). READ-ONLY:
+ * feeds the "Ver anteriores" history of /guardias, never writes. No
+ * assignments → []. Mirrors weekend.ts `getWeekendAssignmentsWithNamesInRange`.
+ */
+export async function getWeekendAssignmentsWithNamesInRangeDrizzle(
+  startDate: string,
+  endDate: string,
+): Promise<WeekendAssignmentWithName[]> {
+  const assignments = await getWeekendAssignmentsInRangeDrizzle(startDate, endDate);
+  if (assignments.length === 0) return [];
+  const ids = [...new Set(assignments.map((row) => row.personId))];
+  const people = await getPersonsByIdsDrizzle(ids);
+  const nameById = new Map(people.map((person) => [person.id, person.displayName]));
+  return assignments.map((row) => ({
+    date: row.date,
+    personId: row.personId,
+    displayName: nameById.get(row.personId) ?? row.personId,
+    isOnDuty: row.isOnDuty,
+  }));
 }
 
 /** Who worked each day of the weekend BEFORE referenceDate (Saturday vs Sunday). */

@@ -42,7 +42,12 @@ export type BoardState = {
 
 function emptyPayload(): BoardPayload {
   return {
-    rows: Array.from({ length: LINEUP_SLOTS }, () => ({ sab: null, dom: null })),
+    rows: Array.from({ length: LINEUP_SLOTS }, () => ({
+      vie: null,
+      sab: null,
+      dom: null,
+      lun: null,
+    })),
     onDuty: [],
   }
 }

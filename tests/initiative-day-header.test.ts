@@ -8,8 +8,9 @@
  *   promedio 5 por usuario).
  * - Día vacío → ceros (nunca NaN, nunca throw) y la vista no rompe.
  * - Supervisor y PM montan el MISMO componente (paridad estructural) y YA
- *   NO montan `BachesInitiativeMetrics` en /seguimiento (sigue vivo en
- *   /members/baches y /pm/seguimiento/baches).
+ *   NO montan `BachesInitiativeMetrics` en /seguimiento; los promedios
+ *   históricos viven SOLO en /pm/seguimiento/baches desde la decisión
+ *   2026-10-02 (el supervisor de /members/baches solo quiere usuarios + baches).
  * - La vista ya NO pinta las KPI cards eliminadas ("Tareas hoy",
  *   "Tiempo promedio", "Bache", "Total del día", "En cero").
  *
@@ -180,7 +181,7 @@ describe("initiative-day-header — paridad supervisor↔PM y limpieza de lo act
     }
   })
 
-  it("las páginas de /seguimiento YA NO montan la sección histórica (sigue viva en /members/baches y /pm/seguimiento/baches)", () => {
+  it("las páginas de /seguimiento YA NO montan la sección histórica (sigue viva SOLO en /pm/seguimiento/baches)", () => {
     for (const page of ["app/seguimiento/page.tsx", "app/pm/seguimiento/page.tsx"]) {
       const source = readSource(page)
       assert.ok(!source.includes("BachesInitiativeMetrics"), `${page} no debe montar la sección histórica`)
@@ -189,9 +190,23 @@ describe("initiative-day-header — paridad supervisor↔PM y limpieza de lo act
         `${page} no debe leer agregados históricos`,
       )
     }
-    for (const page of ["app/members/baches/page.tsx", "app/pm/seguimiento/baches/page.tsx"]) {
-      assert.match(readSource(page), /BachesInitiativeMetrics/, `${page} conserva la sección histórica`)
-    }
+    // Decisión 2026-10-02: /members/baches saca los promedios históricos (el
+    // supervisor solo quiere usuarios + baches); /pm/seguimiento/baches los
+    // conserva.
+    const members = readSource("app/members/baches/page.tsx")
+    assert.ok(
+      !members.includes("BachesInitiativeMetrics"),
+      "app/members/baches/page.tsx ya no monta la sección histórica",
+    )
+    assert.ok(
+      !members.includes("getBachesInitiativeMetrics"),
+      "app/members/baches/page.tsx ya no lee agregados históricos",
+    )
+    assert.match(
+      readSource("app/pm/seguimiento/baches/page.tsx"),
+      /BachesInitiativeMetrics/,
+      "app/pm/seguimiento/baches/page.tsx conserva la sección histórica",
+    )
   })
 
   it("la vista YA NO pinta las KPI cards eliminadas", () => {

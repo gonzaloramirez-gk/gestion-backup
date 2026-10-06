@@ -36,6 +36,7 @@ import {
   deleteWeekendAssignment,
   deleteWeekendPollsExcept,
   getWeekendAssignmentsInRange,
+  getWeekendPoll,
   getWorkedLastWeekend,
   getWorkedLastWeekendByDay,
   getWeekendQuota,
@@ -48,6 +49,7 @@ import {
   upsertWeekendPoll,
   upsertWeekendQuota,
 } from "@/lib/db/repos/weekend"
+import { migrate } from "@/lib/db/migrate"
 import {
   deleteSlackPersonLink,
   getSlackPersonLink,
@@ -558,6 +560,8 @@ describe("date parsing (ES, best-effort)", () => {
     assert.deepEqual(parseWeekendDates("¿Quién puede? Sábado 12 y Domingo 13", REF), {
       saturdayDate: "2026-09-12",
       sundayDate: "2026-09-13",
+      extraDate: null,
+      extraDay: null,
     })
   })
 
@@ -565,6 +569,8 @@ describe("date parsing (ES, best-effort)", () => {
     assert.deepEqual(parseWeekendDates("SÁBADO 12 DE SEPTIEMBRE, domingo 13 de septiembre", REF), {
       saturdayDate: "2026-09-12",
       sundayDate: "2026-09-13",
+      extraDate: null,
+      extraDay: null,
     })
   })
 
@@ -572,6 +578,8 @@ describe("date parsing (ES, best-effort)", () => {
     assert.deepEqual(parseWeekendDates("sabado 12/09 y domingo 13/09", REF), {
       saturdayDate: "2026-09-12",
       sundayDate: "2026-09-13",
+      extraDate: null,
+      extraDay: null,
     })
   })
 
@@ -579,6 +587,8 @@ describe("date parsing (ES, best-effort)", () => {
     assert.deepEqual(parseWeekendDates("el finde que viene: sábado 3 de octubre", REF), {
       saturdayDate: "2026-10-03",
       sundayDate: null,
+      extraDate: null,
+      extraDay: null,
     })
   })
 
@@ -586,11 +596,41 @@ describe("date parsing (ES, best-effort)", () => {
     assert.deepEqual(parseWeekendDates(`Reaccionen según el legend: ${LEGEND}`, REF), {
       saturdayDate: null,
       sundayDate: null,
+      extraDate: null,
+      extraDay: null,
     })
   })
 
   it("weekday sanity: 'sábado 30' (miércoles real) → null", () => {
-    assert.deepEqual(parseWeekendDates("sábado 30", REF), { saturdayDate: null, sundayDate: null })
+    assert.deepEqual(parseWeekendDates("sábado 30", REF), {
+      saturdayDate: null,
+      sundayDate: null,
+      extraDate: null,
+      extraDay: null,
+    })
+  })
+
+  it("reconoce viernes y lunes (día extra por feriado)", () => {
+    assert.deepEqual(parseWeekendDates("Viernes 11, Sábado 12 y Domingo 13", REF), {
+      saturdayDate: "2026-09-12",
+      sundayDate: "2026-09-13",
+      extraDate: "2026-09-11",
+      extraDay: "friday",
+    })
+    assert.deepEqual(parseWeekendDates("Sábado 12, Domingo 13 y Lunes 14", REF), {
+      saturdayDate: "2026-09-12",
+      sundayDate: "2026-09-13",
+      extraDate: "2026-09-14",
+      extraDay: "monday",
+    })
+  })
+
+  it("weekday sanity del día extra: 'lunes 15' (martes real) no parsea", () => {
+    const parsed = parseWeekendDates("Sábado 12, Domingo 13 y Lunes 15", REF)
+    assert.equal(parsed.saturdayDate, "2026-09-12")
+    assert.equal(parsed.sundayDate, "2026-09-13")
+    assert.equal(parsed.extraDay, null)
+    assert.equal(parsed.extraDate, null)
   })
 })
 
@@ -979,6 +1019,8 @@ describe("weekend poll template (Guardias fin de semana)", () => {
     assert.deepEqual(parseWeekendDates(text, "2026-09-11"), {
       saturdayDate: "2026-09-12",
       sundayDate: "2026-09-13",
+      extraDate: null,
+      extraDay: null,
     })
   })
 
@@ -990,10 +1032,50 @@ describe("weekend poll template (Guardias fin de semana)", () => {
     assert.equal(isWeekendPollMessage(text), true)
   })
 
+  it("viernes feriado: dateLine y leyenda Viernes/Sábado/Domingo (≥3 emojis)", () => {
+    const text = buildWeekendPollText("2026-09-12", "2026-09-13", { extraDay: "friday" })
+
+    assert.ok(text.includes("viernes 11"))
+    assert.ok(text.includes("sábado 12"))
+    assert.ok(text.includes("domingo 13"))
+    assert.ok(text.includes(":large_green_circle: Viernes, Sábado y Domingo"))
+    assert.ok(text.includes(":large_yellow_circle: Viernes y Sábado"))
+    assert.ok(text.includes("los tres días"))
+    assert.equal(isWeekendPollMessage(text), true)
+    assert.deepEqual(parseWeekendDates(text, "2026-09-11"), {
+      saturdayDate: "2026-09-12",
+      sundayDate: "2026-09-13",
+      extraDate: "2026-09-11",
+      extraDay: "friday",
+    })
+  })
+
+  it("lunes feriado: dateLine y leyenda Sábado/Domingo/Lunes (≥3 emojis)", () => {
+    const text = buildWeekendPollText("2026-09-12", "2026-09-13", { extraDay: "monday" })
+
+    assert.ok(text.includes("domingo 13"))
+    assert.ok(text.includes("lunes 14"))
+    assert.ok(text.includes(":large_green_circle: Sábado, Domingo y Lunes"))
+    assert.ok(text.includes(":large_orange_circle: Domingo y Lunes"))
+    assert.ok(text.includes("los tres días"))
+    assert.equal(isWeekendPollMessage(text), true)
+    assert.deepEqual(parseWeekendDates(text, "2026-09-11"), {
+      saturdayDate: "2026-09-12",
+      sundayDate: "2026-09-13",
+      extraDate: "2026-09-14",
+      extraDay: "monday",
+    })
+  })
+
   it("parses 'sábado 12 y domingo 13 de Septiembre'", () => {
     assert.deepEqual(
       parseWeekendDates("Este sábado 12 y domingo 13 de Septiembre necesitamos cubrir", "2026-09-11"),
-      { saturdayDate: "2026-09-12", sundayDate: "2026-09-13" },
+      {
+        saturdayDate: "2026-09-12",
+        sundayDate: "2026-09-13",
+        extraDate: null,
+        extraDay: null,
+      },
     )
   })
 
@@ -1171,5 +1253,52 @@ describe("filtro por canal + limpieza de polls de otros canales", () => {
     assert.deepEqual(await deleteWeekendPollsExcept(TEST_CHANNEL), { polls: 0, reactions: 0 })
     assert.deepEqual(await deleteWeekendPollsExcept("   "), { polls: 0, reactions: 0 })
     assert.equal((await listWeekendPollsWithReactions(50)).length, 1)
+  })
+})
+
+describe("migración 093 — tercera fecha del poll + day_choice ampliado", () => {
+  it("roundtrip de extra_date y acepta day_choice friday/monday sin romper filas viejas", async () => {
+    const pollId = await upsertWeekendPoll({
+      channelId: "C093",
+      messageTs: "1.1",
+      saturdayDate: "2026-09-12",
+      sundayDate: "2026-09-13",
+      extraDate: "2026-09-14",
+      rawText: "Sábado 12, Domingo 13 y Lunes 14",
+    })
+
+    const poll = await getWeekendPoll("C093", "1.1")
+    assert.equal(poll?.saturdayDate, "2026-09-12")
+    assert.equal(poll?.extraDate, "2026-09-14")
+
+    // La columna es nullable: un poll normal guarda extra_date NULL.
+    await upsertWeekendPoll({
+      channelId: "C093",
+      messageTs: "2.2",
+      saturdayDate: "2026-09-12",
+      sundayDate: "2026-09-13",
+      rawText: "finde normal",
+    })
+    assert.equal((await getWeekendPoll("C093", "2.2"))?.extraDate, null)
+
+    // CHECK ampliado: friday/monday conviven con los valores legacy.
+    await replaceWeekendPollReactions(pollId, [
+      { slackUserId: "U1", personId: null, dayChoice: "monday", conflict: 0 },
+      { slackUserId: "U2", personId: null, dayChoice: "friday", conflict: 0 },
+      { slackUserId: "U3", personId: null, dayChoice: "both", conflict: 0 },
+    ])
+    const reactions = (await listWeekendPollsWithReactions(50)).flatMap((entry) => entry.reactions)
+    assert.deepEqual(
+      reactions.map((reaction) => reaction.dayChoice).sort(),
+      ["both", "friday", "monday"],
+    )
+  })
+
+  it("migrate() dos veces es no-op (schema_migrations sin duplicados)", async () => {
+    await migrate(db)
+    const result = await db.execute(
+      "SELECT version, COUNT(*) AS n FROM schema_migrations GROUP BY version HAVING n > 1",
+    )
+    assert.equal(result.rows.length, 0)
   })
 })

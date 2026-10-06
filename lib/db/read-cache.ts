@@ -19,6 +19,8 @@
  * - TTL 0 (o cualquier fallo de la clave/versión) → se ejecuta el loader tal
  *   cual: comportamiento idéntico a no tener caché.
  * - Un error del loader NO se cachea.
+ * - Dentro de withReadOnlyRequest la validación comparte su watermark sólo
+ *   durante ese render; fuera del scope cada acceso vuelve a consultar la BD.
  *
  * Env:
  * - `READ_CACHE_TTL_MS`: TTL en ms (default 60000; `0` deshabilita).

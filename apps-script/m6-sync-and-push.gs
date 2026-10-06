@@ -40,6 +40,18 @@
  * el tick al límite, poné M6_MAX_PAGES_PER_TICK=200 y el resto converge en los
  * ticks siguientes. WORK HOURS: la copia corre siempre; el push mantiene su
  * gate actual (lun-vie 09:00-18:00, sáb-dom 09:00-13:00 ART).
+ *
+ * INCIDENTE 2026-10-01 (dos causas, las dos de este archivo):
+ * 1. Paginación: el server derivaba el slot físico (`sort_order`) del OFFSET de
+ *    página, así que las páginas debían ser tramos contiguos del espejo y las
+ *    filas trabajadas dispersas salían en ~1.098 páginas de ~3.239 filas (muchas
+ *    de 1 fila) = ~1.800 recomputes/día y 1h45m de latencia. Ahora cada fila
+ *    lleva su `fila` real y las páginas se arman POR CANTIDAD: 4 páginas.
+ * 2. ACK: la clave se guardaba apenas el POST devolvía 202 (encolado), sin
+ *    confirmar que el server insertara. Una fila descartada quedaba marcada
+ *    como enviada PARA SIEMPRE. Ahora la clave se guarda sólo con el estado
+ *    terminal `done`, y una página con colisiones sin reasignar se reintenta.
+ * Detalle de ambos al final del archivo ("WHY mirror-row slots").
  */
 
 var M6_DEFAULTS = {
@@ -48,9 +60,15 @@ var M6_DEFAULTS = {
   STATE_SHEET: "_push_state",
   BATCH_SIZE: 1000,
   MAX_BATCH_SIZE: 2000,
-  CHECKPOINT_PAGES: 25, // state save cadence (acked pages); + final save at end
+  CHECKPOINT_PAGES: 25, // state save cadence (CONFIRMED pages only); + final save at end
   MAX_PAGES_PER_TICK: 0, // 0 = unlimited; override via M6_MAX_PAGES_PER_TICK
   SYNC_FROM_DATE: "2026-08-13", // same sealed-history cutoff as the server
+  // Confirmación de páginas encoladas (modo intake). El drain corre AL FINAL
+  // del tick, en rondas: 1 GET por job vivo por ronda. Ver "POR QUÉ el drain
+  // va al final" abajo para el cálculo del presupuesto de 6 min.
+  STATUS_POLL_ATTEMPTS: 4, // rondas máximas de GET /ingest/status
+  STATUS_POLL_INTERVAL_MS: 1500, // pause entre rondas
+  STATUS_DRAIN_DEADLINE_MS: 45000, // techo del drain: nunca más de 45s del tick
 };
 
 /**
@@ -206,6 +224,13 @@ function m6MirrorPushTick(optOverride) {
     throw new Error('[m6-push] mirror sheet not found: "' + cfg.mirrorSheet + '"');
   }
   var values = mirror.getDataRange().getValues();
+  // El clear+copy completo del espejo es el costo dominante del tick (ver
+  // "COSTO DEL TICK" al final). NO se pasa a delta incremental a propósito:
+  // el origen (results-20260512-102433) es una pestaña POR CORRIDA que rota, no
+  // es append-only. Copiar sólo "las filas nuevas" dejaría en el espejo la
+  // foto de la corrida anterior: si el origen reordena o rota, el delta produce
+  // corrupción silenciosa (slots equivocados) sin ningún error visible. La
+  // integridad del espejo vale más que unos segundos de tick.
   var built = m6BuildPushRows_(values);
   console.log(
     "[m6-push] mirror rows=" + built.stats.total +
@@ -243,6 +268,21 @@ function m6MirrorPushTick(optOverride) {
   var failedPages = 0;
   var acked = 0;
   var ackedPages = 0;
+  var pendingJobs = [];
+  // ACK de una página CONFIRMADA. Las claves entran al mapa en memoria y se
+  // persisten con la cadencia de checkpoint (cada 25 páginas confirmadas), así
+  // un timeout a mitad de camino conserva lo ya confirmado.
+  function ackPage(page, insertadas) {
+    for (var k = 0; k < page.rows.length; k += 1) state.map[page.rows[k].key] = page.rows[k].hash;
+    acked += page.rows.length;
+    ackedPages += 1;
+    totalInsertadas += insertadas || 0;
+    if (ackedPages % M6_DEFAULTS.CHECKPOINT_PAGES === 0) {
+      m6SaveState_(ss, cfg.stateSheet, state.map);
+      console.log("[m6-push] checkpoint saved (" + acked + " keys, " + ackedPages + "/" + pages.length + " pages).");
+    }
+  }
+
   for (var p = 0; p < pages.length; p += 1) {
     var page = pages[p];
     var res = m6PostBatch_(cfg.url, cfg.secret, {
@@ -256,25 +296,71 @@ function m6MirrorPushTick(optOverride) {
         (capped ? " (total " + pagesAll.length + ")" : "") +
         " mirrorRows=" + page.desdeFila + "-" + page.hastaFila +
         " rows=" + page.rows.length + " http=" + res.status +
-        " ok=" + res.ok + " insertadas=" + res.insertadas,
+        " enqueued=" + (res.enqueued ? "yes" : "no") +
+        " insertadas=" + res.insertadas,
     );
-    if (res.ok) {
-      totalInsertadas += res.insertadas;
-      for (var k = 0; k < page.rows.length; k += 1) state.map[page.rows[k].key] = page.rows[k].hash;
-      acked += page.rows.length;
-      ackedPages += 1;
-      // Incremental checkpoint: a 6-minute timeout keeps progress and the
-      // next tick resumes with the remainder only (resends stay
-      // byte-identical, so already-acked rows dedupe to 0 inserts anyway).
-      if (ackedPages % M6_DEFAULTS.CHECKPOINT_PAGES === 0) {
-        m6SaveState_(ss, cfg.stateSheet, state.map);
-        console.log("[m6-push] checkpoint saved (" + acked + " keys, " + ackedPages + "/" + pages.length + " pages).");
-      }
-    } else {
-      failedPages += 1;
+    if (res.enqueued) {
+      // 202 = encolado, NO consumido. La clave NO se guarda acá: se guarda
+      // recién cuando GET /ingest/status dice `done` (ver el drain de más
+      // abajo). Antes se ACKeyaba en el 202 y una fila descartada por el
+      // server quedaba marcada como enviada para siempre.
+      pendingJobs.push({ page: page, jobId: res.jobId });
+      continue;
     }
+    if (m6DirectAcked_(res)) ackPage(page, res.insertadas);
+    else failedPages += 1;
   }
 
+  // Drain de confirmación (sólo modo intake). Ver "POR QUÉ el drain va al
+  // final del tick y no por página".
+  var remaining = pendingJobs;
+  var drainStart = Date.now();
+  var roundsLeft = M6_DEFAULTS.STATUS_POLL_ATTEMPTS;
+  while (remaining.length > 0 && roundsLeft > 0 && Date.now() - drainStart < M6_DEFAULTS.STATUS_DRAIN_DEADLINE_MS) {
+    var stillPending = [];
+    for (var q = 0; q < remaining.length; q += 1) {
+      var item = remaining[q];
+      var job = m6JobStatus_(cfg, item.jobId);
+      if (!job.known) {
+        // No se pudo leer el estado (404 después de una purga, red caída): se
+        // trata como NO confirmado. Nada se pierde — la página se reintenta.
+        stillPending.push(item);
+        continue;
+      }
+      if (job.status === "pending" || job.status === "running") {
+        stillPending.push(item);
+        continue;
+      }
+      // Estado terminal: `done` consume, `error` no. Las colisiones sin
+      // reasignar tampoco consumed: sin slot libre la fila no entró.
+      if (m6PageAcked_(job)) {
+        ackPage(item.page, 0);
+      } else {
+        failedPages += 1;
+        console.log(
+          "[m6-push] page job " + String(item.jobId).slice(0, 8) +
+            " status=" + job.status + " — NO ack, se reintenta el próximo tick.",
+        );
+      }
+    }
+    remaining = stillPending;
+    if (remaining.length === 0) break;
+    roundsLeft -= 1;
+    if (roundsLeft > 0 && Date.now() - drainStart < M6_DEFAULTS.STATUS_DRAIN_DEADLINE_MS) {
+      Utilities.sleep(M6_DEFAULTS.STATUS_POLL_INTERVAL_MS);
+    }
+  }
+  if (remaining.length > 0) {
+    console.log(
+      "[m6-push] " + remaining.length + "/" + pendingJobs.length +
+        " page(s) encoladas siguen sin estado terminal tras " + M6_DEFAULTS.STATUS_POLL_ATTEMPTS +
+        " rondas — claves SIN guardar, se reintentan el próximo tick.",
+    );
+  }
+
+  // Guardado final con las claves YA CONFIRMADAS. Las páginas encoladas sin
+  // estado terminal (o con colisiones sin reasignar) dejan sus claves fuera a
+  // propósito: el próximo tick las reintenta byte-idénticas y el server dedupea.
   if (acked > 0 && ackedPages % M6_DEFAULTS.CHECKPOINT_PAGES !== 0) {
     m6SaveState_(ss, cfg.stateSheet, state.map);
     console.log("[m6-push] state sheet updated (" + acked + " keys).");
@@ -301,6 +387,10 @@ function m6LoadConfig_() {
   return {
     url: url,
     secret: secret,
+    // URL base del intake (sin /status?id=): la respuesta 202 trae el id del
+    // job y el ACK condicional lo consulta acá. El server expone
+    // GET <base>/status?id=<jobId> en el mismo host que acepta el POST.
+    statusBase: m6StatusBase_(url),
     planilla: (props.M6_PUSH_PLANILLA || M6_DEFAULTS.PLANILLA).trim() || M6_DEFAULTS.PLANILLA,
     mirrorSheet: (props.M6_MIRROR_SHEET || M6_DEFAULTS.MIRROR_SHEET).trim() || M6_DEFAULTS.MIRROR_SHEET,
     stateSheet: (props.M6_STATE_SHEET || M6_DEFAULTS.STATE_SHEET).trim() || M6_DEFAULTS.STATE_SHEET,
@@ -328,67 +418,148 @@ function m6IsWorkTime_() {
 }
 
 /**
- * Groups changed rows into POST pages: maximal runs of CONSECUTIVE mirror
- * rows (singletons allowed), chunked to `batchSize`. Each page carries
- * desdeFila/hastaFila = its mirror bounds, so the server assigns
- * sort_order = mirror row number (positional stability — see WHY below).
- * Only changed rows are ever sent: runs are consecutive BY CONSTRUCTION
- * (no filler rows), so filas.length always matches the range.
+ * Groups changed rows into POST pages BY COUNT (chunked to `batchSize`),
+ * ordered by mirror row number but WITHOUT requiring contiguity.
+ *
+ * POR QUÉ (el incidente del 2026-10-01): el server derivaba el slot físico
+ * (`sort_order`) del OFFSET de página (`desdeFila + index`), así que las
+ * páginas tenían que ser tramos CONTIGUOS del espejo. Con las filas trabajadas
+ * dispersas entre 10k (muchas separadas por `omitted` o por filtradas), 3.239
+ * filas salían en ~1.098 páginas — muchas de una sola fila — y cada página era
+ * un job en la cola: ~1.800 recomputes/día y 1h45m entre el trabajo real y lo
+ * que la UI veía.
+ *
+ * Ahora cada fila viaja con `fila` = su número real del espejo, y el server lo
+ * usa como `sort_order`. Con la identidad POR FILA el rango de la página deja
+ * de ser una restricción: `desdeFila`/`hastaFila` quedan como min/max
+ * informativos. Con el mismo fixture el número de páginas cae de ~1.098 a 4.
+ *
  * Intra-page origin dupes (same mail|day|product|site|result twice, i.e. the
  * origin exported the same physical row twice) keep the FIRST only — the same
- * "solo se trabaja con un solo id" gate the server applies per request.
+ * "solo se trabaja con un solo id" gate the server applies per request. Ya no
+ * hace falta re-partir la página al partir la contigüidad: el `fila` explícito
+ * habilita páginas deliberadamente dispersas.
  */
 function m6GroupPages_(changed, batchSize) {
   var ordered = changed.slice().sort(function (a, b) { return a.n - b.n; });
-  var runs = [];
-  var current = [];
-  for (var i = 0; i < ordered.length; i += 1) {
-    if (current.length > 0 && ordered[i].n !== current[current.length - 1].n + 1) {
-      runs.push(current);
-      current = [];
-    }
-    current.push(ordered[i]);
-  }
-  if (current.length > 0) runs.push(current);
-
   var cap = Math.min(Math.max(batchSize, 1), M6_DEFAULTS.MAX_BATCH_SIZE);
   var pages = [];
-  for (var r = 0; r < runs.length; r += 1) {
-    for (var off = 0; off < runs[r].length; off += cap) {
-      var chunk = runs[r].slice(off, off + cap);
-      var seen = {};
-      var kept = [];
-      for (var j = 0; j < chunk.length; j += 1) {
-        var gate = chunk[j].gateKey;
-        if (seen[gate]) continue;
-        seen[gate] = true;
-        kept.push(chunk[j]);
-      }
-      // Dropping an intra-page dupe can split contiguity (e.g. kept [5,7]):
-      // emit one page per consecutive sub-run so filas.length always matches
-      // desdeFila..hastaFila (the server rejects gapped ranges with 400).
-      var sub = [];
-      for (var s = 0; s < kept.length; s += 1) {
-        if (sub.length > 0 && kept[s].n !== sub[sub.length - 1].n + 1) {
-          pages.push(m6PageOf_(sub));
-          sub = [];
-        }
-        sub.push(kept[s]);
-      }
-      if (sub.length > 0) pages.push(m6PageOf_(sub));
+  for (var off = 0; off < ordered.length; off += cap) {
+    var chunk = ordered.slice(off, off + cap);
+    var seen = {};
+    var kept = [];
+    for (var j = 0; j < chunk.length; j += 1) {
+      var gate = chunk[j].gateKey;
+      if (seen[gate]) continue;
+      seen[gate] = true;
+      kept.push(chunk[j]);
     }
+    if (kept.length > 0) pages.push(m6PageOf_(kept));
   }
   return pages;
 }
 
-/** One POST page from a consecutive run: filas.length == range length. */
-function m6PageOf_(run) {
+/**
+ * One POST page from a COUNT-based chunk (may be non-contiguous).
+ * desdeFila/hastaFila = min/max of the `fila` values: informative only now
+ * that every row carries its own `fila`.
+ */
+function m6PageOf_(rows) {
   return {
-    desdeFila: run[0].n,
-    hastaFila: run[run.length - 1].n,
-    rows: run,
-    filas: run.map(function (r) { return r.body; }),
+    desdeFila: rows[0].n,
+    hastaFila: rows[rows.length - 1].n,
+    rows: rows,
+    filas: rows.map(function (r) { return r.body; }),
   };
+}
+
+/**
+ * Status endpoint of the intake, derived from the push URL:
+ * https://host/ingest/sheets -> https://host/ingest/status
+ * Keeps the ACK path in lockstep with the POST URL (same host + same secret),
+ * so a 202 can always be resolved to its terminal status.
+ */
+function m6StatusBase_(pushUrl) {
+  var trimmed = String(pushUrl == null ? "" : pushUrl).trim();
+  var cut = trimmed.lastIndexOf("/");
+  if (cut <= 0) return trimmed;
+  return trimmed.slice(0, cut);
+}
+
+/**
+ * Reads the terminal/non-terminal state of one enqueued job.
+ * Never throws: an unreadable status means "not confirmed", so the page retries.
+ */
+function m6JobStatus_(cfg, jobId) {
+  var response;
+  try {
+    response = UrlFetchApp.fetch(cfg.statusBase + "/status?id=" + encodeURIComponent(jobId), {
+      method: "get",
+      headers: { "x-ingest-secret": cfg.secret, "ngrok-skip-browser-warning": "true" },
+      muteHttpExceptions: true,
+    });
+  } catch (err) {
+    console.log("[m6-push] status GET failed (network): " + (err && err.message ? err.message : err));
+    return { known: false };
+  }
+  var code = response.getResponseCode();
+  var text = "";
+  try { text = response.getContentText(); } catch (err) { text = ""; }
+  var parsed = null;
+  try { parsed = JSON.parse(text); } catch (err) { parsed = null; }
+  if (code === 200 && parsed && parsed.ok === true) {
+    var status = String(parsed.status || "");
+    if (status === "done" || status === "error" || status === "running" || status === "pending") {
+      return { known: true, status: status, result: String(parsed.result == null ? "" : parsed.result) };
+    }
+  }
+  return { known: false };
+}
+
+/**
+ * ¿El servidor consumió la página? Sólo entonces se guarda la clave.
+ *
+ * - Modo intake (202 + id): la confirmación es el estado TERMINAL `done`. Un
+ *   `error` NO ack: la página se reintenta el próximo tick.
+ * - Colisiones: si el `result` reporta `colisiones` sin `slotsReasignados`
+ *   suficiente, alguna fila NO entró (el servidor no encontró slot libre) y no
+ *   se puede dar por consumida → NO ack, se reintenta.
+ * - Modo directo (200 + ok): idem con las contadoras del body.
+ */
+function m6PageAcked_(job) {
+  if (!job.known || job.status !== "done") return false;
+  var text = String(job.result == null ? "" : job.result);
+  var colMatch = text.match(/(\d+)\s*colisiones/);
+  if (!colMatch) return true;
+  var colisiones = Number(colMatch[1]) || 0;
+  if (colisiones === 0) return true;
+  // El log del server arma el texto como "N colisiones (+M reasignadas)".
+  var reasMatch = text.match(/\+\s*(\d+)\s*reasignad/);
+  var reasignados = reasMatch ? Number(reasMatch[1]) || 0 : 0;
+  if (reasignados < colisiones) {
+    console.log(
+      "[m6-push] job consumió la página con " + colisiones +
+        " colisiones y sólo " + reasignados + " reasignadas — NO ack (se reintenta).",
+    );
+    return false;
+  }
+  return true;
+}
+
+/** The server reported the whole batch as consumed (modo directo, 200 + ok). */
+function m6DirectAcked_(res) {
+  if (!res || !res.ok) return false;
+  var colisiones = Number(res.colisiones) || 0;
+  if (colisiones === 0) return true;
+  var reasignados = Number(res.slotsReasignados) || 0;
+  if (reasignados < colisiones) {
+    console.log(
+      "[m6-push] página con " + colisiones + " colisiones y sólo " + reasignados +
+        " reasignadas — NO ack (se reintenta).",
+    );
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -458,7 +629,17 @@ function m6BuildPushRows_(values) {
     if (rawResult !== "") extras.FINAL_RESULT = rawResult;
     if (product !== "") extras.GLOBAL_USER_PRODUCT_ID = product;
     if (site !== "") extras.SIT_SITE_ID = site;
-    var body = { mail: mailRaw, inicio: inicio, fin: fin, extras: extras };
+    var body = {
+      mail: mailRaw,
+      inicio: inicio,
+      fin: fin,
+      // `fila` = número real de fila del espejo (1-based, encabezado incluido).
+      // El server lo usa como `sort_order`, así que páginas NO contiguas
+      // conservan el slot correcto. Es el campo que desbloquea el paging por
+      // cantidad en `m6GroupPages_` (ver WHY mirror-row slots al final).
+      fila: r + 1,
+      extras: extras,
+    };
     var hash = m6Hash_(mailRaw.toLowerCase() + "|" + inicio + "|" + fin + "|" + result + "|" + product + "|" + site);
     rows.push({ n: r + 1, key: key, gateKey: key, hash: hash, body: body });
     stats.kept += 1;
@@ -572,7 +753,7 @@ function m6PostBatch_(url, secret, payload) {
     });
   } catch (err) {
     console.log("[m6-push] POST failed (network): " + (err && err.message ? err.message : err));
-    return { status: 0, ok: false, insertadas: 0 };
+    return { status: 0, ok: false, enqueued: false, insertadas: 0 };
   }
   var status = response.getResponseCode();
   var text = "";
@@ -580,24 +761,80 @@ function m6PostBatch_(url, secret, payload) {
   var parsed = null;
   try { parsed = JSON.parse(text); } catch (err) { parsed = null; }
   // Never log the payload secret or full bodies — counts only.
+  //
+  // Modo intake: 202 {ok, id, status:"pending"} = ENCOLADO, todavía NO
+  // consumido. Se devuelve `enqueued` con el id y la página queda pendiente
+  // de confirmación: las claves NO se guardan hasta ver `done` en
+  // /status (ver `m6JobStatus_` + `m6PageAcked_`). Antes el 202 ackeyaba la
+  // página y una fila descartada en el server quedaba marcada como enviada
+  // para siempre — la pérdida silenciosa del incidente.
+  if (status === 202 && parsed && parsed.ok === true && parsed.id) {
+    return {
+      status: status,
+      ok: false, // aún no consumido
+      enqueued: true,
+      jobId: String(parsed.id),
+      insertadas: 0,
+    };
+  }
   if (status === 200 && parsed && parsed.ok === true) {
-    return { status: status, ok: true, insertadas: Number(parsed.insertadas) || 0 };
+    return {
+      status: status,
+      ok: true,
+      enqueued: false,
+      insertadas: Number(parsed.insertadas) || 0,
+      colisiones: parsed.colisiones === undefined ? null : Number(parsed.colisiones) || 0,
+      slotsReasignados: parsed.slotsReasignados === undefined ? null : Number(parsed.slotsReasignados) || 0,
+    };
   }
   console.log("[m6-push] POST rejected http=" + status + " body=" + String(text).slice(0, 300));
-  return { status: status, ok: false, insertadas: 0 };
+  return { status: status, ok: false, enqueued: false, insertadas: 0 };
 }
 
 /**
- * WHY mirror-row slots (read before "simplifying" the paging):
- * - `task_sheet_rows` has positional UNIQUEs (migrations 030 without result,
- *   041 with result): INSERT OR IGNORE silently drops any row whose
- *   (member, date, sort_order) slot is already taken — even when the content
- *   is brand new. The CSV path derives the slot from the sheet position, so
- *   the push MUST do the same: slot = mirror row number (header = 1, first
- *   data row = 2). A resend then hits the same slot with the same content and
- *   dedupes to 0 inserts (byte-identical, idempotent); an in-place edit at the
- *   same position is positionally ignored EXACTLY like a CSV re-pull would
- *   ignore it (append-only, accepted — proven by tests/m6-mirror-push-parity).
- * - NEVER send sparse rows with a renumbered base (1..N): their slots would
- *   collide with unrelated old rows and new effective rows would be lost.
+ * WHY mirror-row slots (read before "simplifying" el `fila`):
+ * - `task_sheet_rows` tiene UNIQUEs posicionales (migraciones 030 sin result,
+ *   041 con result): el slot físico de la fila es (member, date, sort_order) y
+ *   antes un slot ocupado se perdía en silencio (INSERT OR IGNORE). La vía CSV
+ *   deriva ese slot de la POSICIÓN de la fila, así que el push tiene que hacer
+ *   lo mismo: slot = nº de fila del espejo (header = 1, primera fila = 2).
+ * - CÓMO viaja hoy: cada fila lleva su `fila` explícita y el server la usa como
+ *   `sort_order`. Eso es lo que habilita páginas NO contiguas (el rango de la
+ *   página dejó de ser la fuente del slot). Sin `fila` el server mantiene el
+ *   legacy `desdeFila + index`, que sólo es correcto en páginas contiguas.
+ * - Determinismo: la identidad de una fila es (fila real + contenido), no su
+ *   posición en la página. Reenviar las MISMAS filas produce el mismo `fila` y
+ *   el mismo contenido → mismo insert (idempotente). Editar una fila en su
+ *   lugar sigue siendo append-only: la fila vieja no se actualiza ni se borra.
+ * - SÍ se pueden mandar filas dispersas: la identidad pasa a ser la fila real
+ *   del espejo. Si el servidor detecta el slot ocupado con OTRO contenido, lo
+ *   REASIGNA y lo reporta en `colisiones`/`slotsReasignados` (ya no se pierde
+ *   nada). Cuando esa reasignación no alcanza, el script NO ackea la página y
+ *   la reintenta — antes esas filas quedaban marcadas como enviadas para
+ *   siempre, que es la pérdida silenciosa del incidente del 2026-10-01.
+ * - Lo que sigue PROHIBIDO: mandar una fila sin `fila` en una página no
+ *   contigua. Sin `fila` el slot cae al offset (`desdeFila + index`) y dos
+ *   páginas dispersas calcularían slots que no son los del espejo.
+ *
+ * POR QUÉ el drain de confirmación va AL FINAL del tick y no por página:
+ * - Serializar (esperar `done` de la página N antes de POSTear la N+1) mide el
+ *   peor caso: Σ(espera por página). Con el worker drainando FIFO por planilla,
+ *   la página N+1 ni siquiera está encolada mientras esperamos la N.
+ * - Con el drain al final, los POST salen seguidos y el worker procesa toda la
+ *   tanda; cuando empezamos a preguntar, la mayoría ya está terminal y cada
+ *   ronda resuelve varias páginas con 1 GET cada una.
+ * - Coste medido con el fixture de 10k: 4 páginas → 4 POSTs + 1 ronda de 4 GETs
+ *   (~1-2s). Contra el viejo modelo fragmentado (1.098 páginas) esto además es
+ *   la diferencia entre 1 job y 1.098 por tick.
+ * - Lo que NO se pierde por esperar: la clave nunca se guarda antes del `done`,
+ *   y un reenvío es byte-idéntico (mismo `fila`, mismo contenido) → 0 inserts.
+ *
+ * COSTO DEL TICK (medido con el fixture de 10k que usan los tests):
+ * - El clear+copy completo del espejo es lo dominante: ~200k celdas leídas
+ *   (getDataRange) + ~200k escritas en lotes de 5000, más los `sleep(500)`.
+ * - El diff es barato: 10k comparaciones de clave en memoria (~10 ms).
+ * - El SHA-256 de las 10k filas NO se optimiza: la clave de contenido ya es el
+ *   gate previo (sólo se hashea lo que sobrevivió a todos los filtros), y
+ *   hashear menos exigiría cambiar el esquema de `_push_state`, que es lo que
+ *   garantiza el diff byte-idéntico. No se toca.
  */

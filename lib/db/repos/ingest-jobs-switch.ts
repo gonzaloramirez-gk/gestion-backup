@@ -48,6 +48,22 @@ export async function countPendingIngestJobs(...args: Parameters<typeof live.cou
   return live.countPendingIngestJobs(...args);
 }
 
+export async function oldestPendingIngestAgeSeconds(...args: Parameters<typeof live.oldestPendingIngestAgeSeconds>): ReturnType<typeof live.oldestPendingIngestAgeSeconds> {
+  if (useSupabase()) {
+    const mod = await import("./ingest-jobs-drizzle");
+    return mod.oldestPendingIngestAgeSecondsDrizzle(...args);
+  }
+  return live.oldestPendingIngestAgeSeconds(...args);
+}
+
+export async function listStaleRunningIngestJobs(...args: Parameters<typeof live.listStaleRunningIngestJobs>): ReturnType<typeof live.listStaleRunningIngestJobs> {
+  if (useSupabase()) {
+    const mod = await import("./ingest-jobs-drizzle");
+    return mod.listStaleRunningIngestJobsDrizzle(...args);
+  }
+  return live.listStaleRunningIngestJobs(...args);
+}
+
 export async function reclaimStaleIngestJobs(...args: Parameters<typeof live.reclaimStaleIngestJobs>): ReturnType<typeof live.reclaimStaleIngestJobs> {
   if (useSupabase()) {
     const mod = await import("./ingest-jobs-drizzle");

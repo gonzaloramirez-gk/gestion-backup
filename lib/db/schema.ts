@@ -695,7 +695,7 @@ export type InitiativeDailyGapStatsRow = {
 // reacciones categorizadas, asignaciones reales y quota por fecha.
 // ---------------------------------------------------------------------------
 
-export const WEEKEND_DAY_CHOICES = ["both", "saturday", "sunday", "none", "conflict"] as const
+export const WEEKEND_DAY_CHOICES = ["both", "saturday", "sunday", "none", "conflict", "friday", "monday"] as const
 export type WeekendDayChoice = (typeof WEEKEND_DAY_CHOICES)[number]
 
 /** Encuesta de disponibilidad detectada en un canal (upsert por channel+ts). */
@@ -706,6 +706,11 @@ export type WeekendPollRow = {
   /** ISO best-effort parseado del texto (null = editable después). */
   saturday_date: string | null
   sunday_date: string | null
+  /**
+   * Tercera fecha best-effort (migración 093): viernes o lunes feriado pegado
+   * al finde. NULL = ventana normal de 2 días.
+   */
+  extra_date: string | null
   /** Texto crudo del mensaje — SIEMPRE se guarda (reparseable). */
   raw_text: string
   scanned_at: string
@@ -808,4 +813,29 @@ export type IngestJobRow = {
   started_at: string | null
   finished_at: string | null
   result: string | null
+}
+
+// ---------------------------------------------------------------------------
+// API tokens externos (migration 094) — un token por supervisor para crear
+// feedback vía POST /api/feedback. Solo se guarda el sha256 hex del token.
+// ---------------------------------------------------------------------------
+
+export type ApiTokenRow = {
+  id: string
+  user_id: string
+  /** sha256 hex del token en claro — el token nunca se persiste. */
+  token_hash: string
+  label: string | null
+  created_at: string
+  /** NULL = activo; ISO = revocado (nunca se borra). */
+  revoked_at: string | null
+}
+
+/** Idempotencia del endpoint de feedback por (user_id, idempotency_key). */
+export type ApiFeedbackRequestRow = {
+  id: string
+  user_id: string
+  idempotency_key: string
+  record_id: string
+  created_at: string
 }

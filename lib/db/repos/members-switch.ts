@@ -90,6 +90,14 @@ export async function listMembersByPersonIds(...args: Parameters<typeof live.lis
   return live.listMembersByPersonIds(...args);
 }
 
+export async function deleteMembersByPersonId(...args: Parameters<typeof live.deleteMembersByPersonId>): ReturnType<typeof live.deleteMembersByPersonId> {
+  if (useSupabase()) {
+    const mod = await import("./members-drizzle");
+    return mod.deleteMembersByPersonIdDrizzle(...args);
+  }
+  return live.deleteMembersByPersonId(...args);
+}
+
 export async function reclusterCelula(...args: Parameters<typeof live.reclusterCelula>): ReturnType<typeof live.reclusterCelula> {
   if (useSupabase()) {
     const mod = await import("./members-drizzle");

@@ -856,8 +856,9 @@ export function overlapWithBusy(fromSec: number, toSec: number, busy: BusyInterv
  */
 export async function buildBusyIndex(
   allRows: Array<Pick<TaskSheetRow, "memberId" | "date">>,
+  roster?: Awaited<ReturnType<typeof listMembersGlobalWithPerson>>,
 ): Promise<Map<string, BusyInterval[]>> {
-  const members = await listMembersGlobalWithPerson()
+  const members = roster ?? await listMembersGlobalWithPerson()
   const memberToPerson = new Map<string, string>()
   for (const m of members) {
     if (m.personId) memberToPerson.set(m.id, m.personId)
@@ -1561,6 +1562,7 @@ export async function loadSheetCoverageForMembers(
   taskId: string,
   memberIds: string[],
   affectedDates: string[],
+  knownRoster?: Awaited<ReturnType<typeof listMembersGlobalWithPerson>>,
 ): Promise<Map<string, ReadonlyArray<ExternalWorkInterval>>> {
   const out = new Map<string, ExternalWorkInterval[]>()
   if (affectedDates.length === 0 || memberIds.length === 0) return out
@@ -1593,7 +1595,7 @@ export async function loadSheetCoverageForMembers(
   }
 
   // 2) Plataforma: entregas de esas personas en esas fechas (cualquier schema).
-  const roster = await listMembersGlobalWithPerson()
+  const roster = knownRoster ?? await listMembersGlobalWithPerson()
   const personIdByMember = new Map(roster.map((member) => [member.id, member.personId]))
   const memberIdSet = new Set(memberIds)
   const personIds = new Set(
@@ -1820,71 +1822,13 @@ async function persistSheetExcessBuckets(
   await replaceGapExcessBucketsForTaskDates(task.id, bucketDates, inputs)
 }
 
-/**
- * Recalcula stats SOLO de las fechas dadas, leyendo desde la BD ACUMULADA
- * (no del CSV) — la misma matemática que el sync: conteos por
- * (miembro, fecha, resultado) + agregado "done", elapsed, gaps con los
- * mismos umbrales/ventanas (piso global BACHE_MIN_SECONDS, M de la tarea para
- * el remanente intra `net − M`, almuerzo/reuniones) y
- * detección post-sync (detectSheetGaps, best-effort). La usan el sync CSV y
- * el push de Apps Script (POST /api/ingest/sheets): mismos umbrales,
- * mismas ventanas, mismo resultado.
- *
- * Régimen 2026-09-23 (decisión del usuario, HACIA ADELANTE sin backfill):
- * el `totalGapSeconds` que se persiste usa breaks FIJOS (11:00–11:15 /
- * 16:00–16:15, vía `effectiveGapSeconds` → splitter canónico). Las filas de
- * fechas que nunca se re-sincronizan conservan la matemática que tenían;
- * cada fecha que el sync/push vuelve a tocar se reescribe con la regla fija.
- *
- * Precondición: las filas ya están insertadas (insertSheetRows). No estampa
- * last_synced_at ni invalida caches — lo hace el caller.
- */
-export async function recomputeTaskSheetDates(
-  task: Task,
-  affectedDates: string[],
-  /**
-   * Sello ISO que el caller va a estampar en `tasks.last_synced_at` (mismo
-   * string): el payload derivado queda con ESE sello para que el render no lo
-   * considere viejo por milisegundos de diferencia. Ausente = `ahora`.
-   *
-   * `skipAggregates`: el saneado en LECTURA (`healStaleGapDetailDates`) llama
-   * a este writer para reescribir stats viejos, pero NO debe refrescar los
-   * agregados derivados (buckets de exceso + métricas de planilla): son
-   * writes de writer/worker, nunca de render (T6.4).
-   */
-  opts?: { syncStamp?: string; skipAggregates?: boolean },
-): Promise<void> {
-  const taskId = task.id
-  const keyOf = (memberId: string, date: string, result: SheetResult) => `${memberId}|${date}|${result}`
-  const allRows = await listSheetRowsByDates(taskId, affectedDates)
-
-  // Reuniones de Google Calendar de los miembros/fechas afectadas: se
-  // restan del gap (una reunión no es tiempo muerto). 1 query extra.
-  const busyByMemberDate = await buildBusyIndex(allRows)
-
-  // Cobertura externa (2026-09-16, hacia adelante): un hueco con trabajo en OTRA
-  // tarea de planilla o en una iniciativa de plataforma NO es bache. Se aplica
-  // solo a las fechas afectadas: lo que no se re-sincroniza queda con la
-  // matemática que tenía.
-  const coverageByMemberDate = await loadSheetCoverageByMemberDate(taskId, affectedDates, allRows)
-
-  const dbCounts = new Map<string, number>()
-  const dbElapsed = new Map<string, ElapsedAccum>()
-  for (const row of allRows) {
-    const result = row.result as SheetResult
-    const key = keyOf(row.memberId, row.date, result)
-    dbCounts.set(key, (dbCounts.get(key) ?? 0) + 1)
-    if (row.timestampStart && row.timestampEnd && row.elapsedSeconds !== null) {
-      accumulateElapsed(dbElapsed, key, row.elapsedSeconds)
-      // La fila ya es `done`: per-result y virtual son la MISMA clave — sin
-      // este guard se acumularía dos veces (sum y rowsWithElapsed ×2; el avg
-      // zafaba solo porque ambos se duplicaban). Visible en Shipping, donde
-      // TODAS las filas son done.
-      const doneKey = keyOf(row.memberId, row.date, "done")
-      if (doneKey !== key) accumulateElapsed(dbElapsed, doneKey, row.elapsedSeconds)
-    }
-  }
-
+/** Canonical writer gap fold, reused for read validation (INTER + INTRA). */
+export function computeSheetStatGaps(
+  task: Pick<Task, "maxGapToleranceSeconds">,
+  allRows: TaskSheetRow[],
+  busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
+  coverageByMemberDate: ReadonlyMap<string, ReadonlyArray<ExternalWorkInterval>> = new Map(),
+) {
   // Gaps desde las rows acumuladas (mismo algoritmo que el sync: ordenar
   // por timestamp_start, gap entre consecutivas, excluir almuerzo y gaps
   // bajo el umbral). La primera fila del día ya está en BD (no se borra),
@@ -2027,6 +1971,101 @@ export async function recomputeTaskSheetDates(
     gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd, gaps: marked.gaps })
   }
 
+  return gapByKey
+}
+
+/** Compare the SAME uncapped writer totals, never the INTER-only UI list. */
+export function findStaleSheetStatDates(
+  expected: ReturnType<typeof computeSheetStatGaps>,
+  stats: TaskDayStat[],
+  memberIds: ReadonlySet<string>,
+): string[] {
+  const stored = new Map(stats.filter((stat) => stat.result === "done" && memberIds.has(stat.memberId))
+    .map((stat) => [`${stat.memberId}|${stat.date}`, stat]))
+  const stale = new Set<string>()
+  const keys = new Set([...expected.keys(), ...stored.keys()])
+  for (const key of keys) {
+    const separator = key.lastIndexOf("|")
+    if (!memberIds.has(key.slice(0, separator))) continue
+    const fresh = expected.get(key)
+    const old = stored.get(key)
+    if (!old && !(fresh?.gapCount)) continue
+    if ((old?.totalGapSeconds ?? 0) !== (fresh?.totalGapSeconds ?? 0) ||
+        (old?.maxGapSeconds ?? 0) !== (fresh?.maxGapSeconds ?? 0) ||
+        (old?.gapCount ?? 0) !== (fresh?.gapCount ?? 0)) stale.add(key.slice(separator + 1))
+  }
+  return [...stale].sort()
+}
+
+/**
+ * Recalcula stats SOLO de las fechas dadas, leyendo desde la BD ACUMULADA
+ * (no del CSV) — la misma matemática que el sync: conteos por
+ * (miembro, fecha, resultado) + agregado "done", elapsed, gaps con los
+ * mismos umbrales/ventanas (piso global BACHE_MIN_SECONDS, M de la tarea para
+ * el remanente intra `net − M`, almuerzo/reuniones) y
+ * detección post-sync (detectSheetGaps, best-effort). La usan el sync CSV y
+ * el push de Apps Script (POST /api/ingest/sheets): mismos umbrales,
+ * mismas ventanas, mismo resultado.
+ *
+ * Régimen 2026-09-23 (decisión del usuario, HACIA ADELANTE sin backfill):
+ * el `totalGapSeconds` que se persiste usa breaks FIJOS (11:00–11:15 /
+ * 16:00–16:15, vía `effectiveGapSeconds` → splitter canónico). Las filas de
+ * fechas que nunca se re-sincronizan conservan la matemática que tenían;
+ * cada fecha que el sync/push vuelve a tocar se reescribe con la regla fija.
+ *
+ * Precondición: las filas ya están insertadas (insertSheetRows). No estampa
+ * last_synced_at ni invalida caches — lo hace el caller.
+ */
+export async function recomputeTaskSheetDates(
+  task: Task,
+  affectedDates: string[],
+  /**
+   * Sello ISO que el caller va a estampar en `tasks.last_synced_at` (mismo
+   * string): el payload derivado queda con ESE sello para que el render no lo
+   * considere viejo por milisegundos de diferencia. Ausente = `ahora`.
+   *
+   * `skipAggregates`: el saneado en LECTURA (`healStaleGapDetailDates`) llama
+   * a este writer para reescribir stats viejos, pero NO debe refrescar los
+   * agregados derivados (buckets de exceso + métricas de planilla): son
+   * writes de writer/worker, nunca de render (T6.4).
+   * `skipNotifications`: maintenance repairs must not emit sync events.
+   * Normal CSV/push/meeting recomputes preserve notification behavior.
+   */
+  opts?: { syncStamp?: string; skipAggregates?: boolean; skipNotifications?: boolean },
+): Promise<void> {
+  const taskId = task.id
+  const keyOf = (memberId: string, date: string, result: SheetResult) => `${memberId}|${date}|${result}`
+  const allRows = await listSheetRowsByDates(taskId, affectedDates)
+
+  // Reuniones de Google Calendar de los miembros/fechas afectadas: se
+  // restan del gap (una reunión no es tiempo muerto). 1 query extra.
+  const busyByMemberDate = await buildBusyIndex(allRows)
+
+  // Cobertura externa (2026-09-16, hacia adelante): un hueco con trabajo en OTRA
+  // tarea de planilla o en una iniciativa de plataforma NO es bache. Se aplica
+  // solo a las fechas afectadas: lo que no se re-sincroniza queda con la
+  // matemática que tenía.
+  const coverageByMemberDate = await loadSheetCoverageByMemberDate(taskId, affectedDates, allRows)
+
+  const dbCounts = new Map<string, number>()
+  const dbElapsed = new Map<string, ElapsedAccum>()
+  for (const row of allRows) {
+    const result = row.result as SheetResult
+    const key = keyOf(row.memberId, row.date, result)
+    dbCounts.set(key, (dbCounts.get(key) ?? 0) + 1)
+    if (row.timestampStart && row.timestampEnd && row.elapsedSeconds !== null) {
+      accumulateElapsed(dbElapsed, key, row.elapsedSeconds)
+      // La fila ya es `done`: per-result y virtual son la MISMA clave — sin
+      // este guard se acumularía dos veces (sum y rowsWithElapsed ×2; el avg
+      // zafaba solo porque ambos se duplicaban). Visible en Shipping, donde
+      // TODAS las filas son done.
+      const doneKey = keyOf(row.memberId, row.date, "done")
+      if (doneKey !== key) accumulateElapsed(dbElapsed, doneKey, row.elapsedSeconds)
+    }
+  }
+
+  const gapByKey = computeSheetStatGaps(task, allRows, busyByMemberDate, coverageByMemberDate)
+
   // Aggregate (memberId, date) totals for the "done" virtual stat.
   const dateTotals = new Map<string, number>()
   for (const [key, count] of dbCounts) {
@@ -2123,7 +2162,7 @@ export async function recomputeTaskSheetDates(
   // que la timeline/overview). Se pasa la cobertura en ms (no `...ToSec`) para
   // que el predicado compartido evalúe los mismos rangos que el resto.
   try {
-    await detectSheetGaps(task, allRows, coverageByMemberDate)
+    if (!opts?.skipNotifications) await detectSheetGaps(task, allRows, coverageByMemberDate)
   } catch {
     // Best-effort by design.
   }
@@ -3451,18 +3490,46 @@ export function findStaleGapDetailDates(
  * que usan el sync CSV y el push: idempotente, mismos números). Best-effort:
  * un fallo jamás rompe el render (se sirve lo recalculado igual).
  */
-async function healStaleGapDetailDates(taskId: string, staleDates: string[]): Promise<boolean> {
+// Pending maintenance only; never cache a completed repair or viewer output.
+const sheetStatRepairsInFlight = new Map<string, Promise<boolean>>()
+async function healStaleGapDetailDates(
+  taskId: string,
+  staleDates: string[],
+  inputFingerprint?: string,
+): Promise<boolean> {
   if (staleDates.length === 0) return false
   try {
     const task = await getTaskById(taskId)
     if (!task) return false
-    await recomputeTaskSheetDates(task, staleDates, {
-      syncStamp: task.lastSyncedAt ?? new Date().toISOString(),
-      // Saneado en LECTURA: reescribe stats pero NO los agregados derivados
-      // (buckets/métricas son writes de writer/worker, nunca de render).
-      skipAggregates: true,
-    })
-    return true
+    const repair = async (): Promise<boolean> => {
+      try {
+        await recomputeTaskSheetDates(task, staleDates, {
+          syncStamp: task.lastSyncedAt ?? new Date().toISOString(),
+          // Maintenance is not a sync event. Canonical stats still use the
+          // writer, but aggregates and notification emission remain sync-only.
+          skipAggregates: true,
+          skipNotifications: true,
+        })
+        return true
+      } catch {
+        return false
+      }
+    }
+    // Only scoped callers provide all source inputs (including meetings and
+    // external coverage). Do not coalesce older callers with unknown inputs.
+    if (!inputFingerprint) return repair()
+    const key = JSON.stringify([process.env.TURSO_DATABASE_URL ?? "file", taskId,
+      task.gapThresholdSeconds, task.maxGapToleranceSeconds, task.sheetContentVersion,
+      task.lastSyncedAt, [...staleDates].sort(), inputFingerprint])
+    const existing = sheetStatRepairsInFlight.get(key)
+    if (existing) return existing
+    const pending = repair()
+    sheetStatRepairsInFlight.set(key, pending)
+    try {
+      return await pending
+    } finally {
+      if (sheetStatRepairsInFlight.get(key) === pending) sheetStatRepairsInFlight.delete(key)
+    }
   } catch {
     return false
   }
@@ -4081,16 +4148,40 @@ export function scopedSheetRangeDates(desde: string, hasta: string): string[] | 
   return rangeDates
 }
 
+/** Explicit lifetime: one sheet section, never a cross-request cache. */
+export function createSheetReadContext() {
+  const reads = new Map<string, Promise<unknown>>()
+  return {
+    read<T>(key: string, load: () => Promise<T>): Promise<T> {
+      let value = reads.get(key)
+      if (!value) {
+        value = load()
+        reads.set(key, value)
+        void value.catch(() => { if (reads.get(key) === value) reads.delete(key) })
+      }
+      return value as Promise<T>
+    },
+    forget(key: string) { reads.delete(key) },
+    coverage: [] as Array<{ taskId: string; members: Set<string>; dates: Set<string>; value: Map<string, ReadonlyArray<ExternalWorkInterval>> }>,
+  }
+}
+export type SheetReadContext = ReturnType<typeof createSheetReadContext>
+// Server-only metadata; meetings are not added to the client payload.
+const reportBusy = new WeakMap<TaskSheetView, Map<string, BusyInterval[]>>()
+export function getTaskSheetReportBusy(detail: TaskSheetView) { return reportBusy.get(detail) }
+
 export async function getTaskSheetView(
   viewer: SheetViewer,
   taskId: string,
   celula?: string | null,
-  options?: { unscoped?: boolean; desde?: string; hasta?: string; globalRoster?: boolean },
+  options?: { unscoped?: boolean; desde?: string; hasta?: string; globalRoster?: boolean; readContext?: SheetReadContext },
 ): Promise<TaskSheetView> {
-  const task = await getTaskById(taskId)
+  const context = options?.readContext
+  const read = <T>(key: string, load: () => Promise<T>): Promise<T> => context ? context.read(key, load) : load()
+  const task = await read(`task:${taskId}`, () => getTaskById(taskId))
   if (!task) throw new Error("Tarea no encontrada.")
   if (!task.sheetUrl) throw new Error("La tarea no tiene hoja vinculada.")
-  const [links, globalMembers] = await Promise.all([listTaskSheetMembers(taskId), listMembersGlobalWithPerson()])
+  const [links, globalMembers] = await Promise.all([read(`links:${taskId}`, () => listTaskSheetMembers(taskId)), read("roster", () => listMembersGlobalWithPerson())])
   const byId = new Map(globalMembers.map((member) => [member.id, member]))
   // Resolución GLOBAL de nombres: people.display_name ?? members.name — los
   // miembros de otras células dejan de verse como "Miembro eliminado".
@@ -4201,7 +4292,7 @@ export async function getTaskSheetView(
     ((): Promise<TaskDayStat[]> => {
       if (scopedDates) {
         const visible = new Set(viewMembers.map((member) => member.memberId))
-        return listStatsByDates(taskId, scopedDates).then((all) =>
+        return read(`stats:${taskId}:${scopedDates.join(",")}`, () => listStatsByDates(taskId, scopedDates)).then((all) =>
           all.filter((stat) => visible.has(stat.memberId)),
         )
       }
@@ -4216,7 +4307,7 @@ export async function getTaskSheetView(
     ((): Promise<TaskSheetRow[]> => {
       if (scopedDates) {
         const visible = new Set([...visibleIds])
-        return listSheetRowsByDates(taskId, scopedDates).then((all) =>
+        return read(`rows:${taskId}:${scopedDates.join(",")}`, () => listSheetRowsByDates(taskId, scopedDates)).then((all) =>
           all.filter((row) => visible.has(row.memberId)),
         )
       }
@@ -4225,7 +4316,8 @@ export async function getTaskSheetView(
   ])
   // Reuniones de Calendar de los miembros visibles (para que la vista de gaps
   // coincida con la BD — una reunión no es un bache).
-  const busyByMemberDate = await buildBusyIndex(rowsForDetail)
+  const busyKey = `busy:${taskId}:${[...new Set(rowsForDetail.map((row) => `${row.memberId}|${row.date}`))].sort().join(",")}`
+  const busyByMemberDate = await read(busyKey, () => buildBusyIndex(rowsForDetail, globalMembers))
   // S1 (rama scoped): mismo pipeline que el writer y que el fast path —
   // cobertura marcada + flex + saneado best-effort de stats viejos.
   const scopedMemberIds = viewMembers.map((member) => member.memberId)
@@ -4257,7 +4349,18 @@ export async function getTaskSheetView(
   ].sort()
   let coverageByMemberDate = new Map<string, ReadonlyArray<ExternalWorkInterval>>()
   if (allGapDates.length > 0) {
-    coverageByMemberDate = await loadSheetCoverageForMembers(taskId, scopedMemberIds, allGapDates)
+    const shared = context?.coverage.find((entry) => entry.taskId === taskId && scopedMemberIds.every((id) => entry.members.has(id)) && allGapDates.every((date) => entry.dates.has(date)))
+    if (shared) {
+      const members = new Set(scopedMemberIds)
+      const dates = new Set(allGapDates)
+      coverageByMemberDate = new Map([...shared.value].filter(([key]) => {
+        const [member, date] = key.split("|")
+        return members.has(member) && dates.has(date)
+      }))
+    } else {
+      coverageByMemberDate = await loadSheetCoverageForMembers(taskId, scopedMemberIds, allGapDates, globalMembers)
+      context?.coverage.push({ taskId, members: new Set(scopedMemberIds), dates: new Set(allGapDates), value: coverageByMemberDate })
+    }
     markGapDetailsCoverage(allDetails, coverageByMemberDate)
   }
   const coverageSec = externalCoverageToSec(coverageByMemberDate)
@@ -4354,7 +4457,8 @@ export async function getTaskSheetView(
     },
   )
   let scopedStats = stats
-  const scopedStale = findStaleGapDetailDates(rawDetails, stats, new Set(scopedMemberIds))
+  const expectedStatGaps = computeSheetStatGaps(task, rowsForDetail, busyByMemberDate, coverageByMemberDate)
+  const scopedStale = findStaleSheetStatDates(expectedStatGaps, stats, new Set(scopedMemberIds))
   // Gate push-storm (misma ventana que el fast path): con el derivado recién
   // computado el heal en lectura solo re-escribiría lo que el writer ya dejó
   // fresco — se saltea (best-effort: ante cualquier duda se sanea igual que
@@ -4375,7 +4479,16 @@ export async function getTaskSheetView(
       scopedDerivedFresh = false
     }
   }
-  if (scopedStale.length > 0 && !scopedDerivedFresh && (await healStaleGapDetailDates(taskId, scopedStale))) {
+  // A new input generation must not join a repair computed from different
+  // rows, meetings or cross-source evidence. Hash only when repair is needed.
+  const repairFingerprint = scopedStale.length > 0 && !scopedDerivedFresh
+    ? createHash("sha256").update(JSON.stringify([
+        rowsForDetail.map((row) => [row.memberId, row.date, row.result, row.timestampStart, row.timestampEnd, row.elapsedSeconds, row.sortOrder, row.productId]),
+        [...busyByMemberDate], [...coverageByMemberDate],
+      ])).digest("hex")
+    : undefined
+  if (scopedStale.length > 0 && !scopedDerivedFresh && (await healStaleGapDetailDates(taskId, scopedStale, repairFingerprint))) {
+    if (scopedDates) context?.forget(`stats:${taskId}:${scopedDates.join(",")}`)
     scopedStats = scopedDates
       ? await listStatsByDates(taskId, scopedDates).then((all) => {
           const visible = new Set(scopedMemberIds)
@@ -4415,7 +4528,7 @@ export async function getTaskSheetView(
     }
   }
 
-  return {
+  const detail: TaskSheetView = {
     task,
     members: viewMembers,
     stats: statsToMatrix(scopedStats),
@@ -4431,6 +4544,8 @@ export async function getTaskSheetView(
     reportRows: rowsForDetail,
     reportCoverage: coverageByMemberDate,
   }
+  reportBusy.set(detail, busyByMemberDate)
+  return detail
 }
 
 /**

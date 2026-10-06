@@ -16,6 +16,7 @@ export type {
   WeekendPoll,
   WeekendPollReaction,
   WeekendAssignment,
+  WeekendAssignmentWithName,
   WeekendPollWithReactions,
   WeekendReactionInput,
   WeekendPollChannelCount,
@@ -151,6 +152,14 @@ export async function getWeekendAssignmentsInRange(...args: Parameters<typeof li
     return mod.getWeekendAssignmentsInRangeDrizzle(...args);
   }
   return live.getWeekendAssignmentsInRange(...args);
+}
+
+export async function getWeekendAssignmentsWithNamesInRange(...args: Parameters<typeof live.getWeekendAssignmentsWithNamesInRange>): ReturnType<typeof live.getWeekendAssignmentsWithNamesInRange> {
+  if (useSupabase()) {
+    const mod = await import("./weekend-drizzle");
+    return mod.getWeekendAssignmentsWithNamesInRangeDrizzle(...args);
+  }
+  return live.getWeekendAssignmentsWithNamesInRange(...args);
 }
 
 export async function getWorkedLastWeekendByDay(...args: Parameters<typeof live.getWorkedLastWeekendByDay>): ReturnType<typeof live.getWorkedLastWeekendByDay> {

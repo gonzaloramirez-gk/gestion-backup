@@ -50,6 +50,14 @@ Endpoint HTTP para que supervisores externos creen feedback (tracking records) d
   - Checks: tests de 401/404/422/200 + idempotencia + evaluaciones/tareas.
 - [x] T4 — Tests + cierre (delegated direct)
   - Suite nueva verde + área de tracking en verde + tsc/eslint.
+- [x] T5 — Rate limit (delegated direct, mismo writer) — **agregado 2026-10-06 (pedido usuario)**
+  - Nuevo `lib/services/rate-limit.ts`: limiter reusable en memoria, sliding window (patrón de `ingest-intake.ts:70-72,271-286`). `checkRateLimit(key, {max, windowMs})` → `{ allowed, remaining, retryAfterMs }` + `resetRateLimits()` para tests.
+  - Aplicar en `app/api/feedback/route.ts`: límite por IP ANTES de auth (protege el lookup) y por tenant (`userId`) DESPUÉS de auth. Excedido → 429 + `Retry-After`.
+  - Aceptación: N+1 requests en la ventana → 429; tests de ventana/reset.
+  - Checks: tests del limiter + del endpoint con 429.
+- [x] T6 — Doc de uso (delegated direct, mismo writer) — **agregado 2026-10-06 (pedido usuario)**
+  - `docs/feedback-endpoint.md`: cómo crear un token (script), contrato del endpoint, ejemplos `curl`, códigos de error, idempotencia y rate limits.
+  - Aceptación: doc breve y correcta, consistente con el código real.
 
 ## Constraints
 - El token en claro nunca se persiste ni se loguea.
@@ -63,6 +71,7 @@ Endpoint HTTP para que supervisores externos creen feedback (tracking records) d
 ## Progress
 - 2026-10-06: creado tras exploración (codegraph) + 4 decisiones de producto. Next: writer T1–T3 + T4.
 - 2026-10-06: T1–T4 implementados y verificados. Migración `094_api_tokens.sql` (tablas `api_tokens` + `api_feedback_requests`); repo `lib/db/repos/api-tokens.ts`; servicio `lib/services/api-tokens.ts` (sha256, Bearer/x-api-token, fail-closed); CLI `scripts/create-api-token.ts`; endpoint `app/api/feedback/route.ts` (email→persona→member, 401/400/404/422, idempotencia por `Idempotency-Key`); tests `tests/api-tokens.test.ts` + `tests/api-feedback.test.ts`.
+- 2026-10-06: T5–T6 implementados y verificados. `lib/services/rate-limit.ts` (sliding window reusable, `checkRateLimit`/`resetRateLimits`, defaults 60/60s, poda/evicción para acotar el Map); aplicado en el endpoint: límite por IP antes de auth y por tenant después, 429 + `Retry-After`; tests `tests/api-feedback-rate-limit.test.ts`; doc `docs/feedback-endpoint.md`.
 
 ## Verification evidence
 - `node --import tsx --test --test-force-exit tests/api-feedback.test.ts tests/api-tokens.test.ts` → 26 pass / 0 fail.
@@ -70,3 +79,7 @@ Endpoint HTTP para que supervisores externos creen feedback (tracking records) d
 - `npx tsc --noEmit` → exit 0.
 - `npx eslint lib/db/repos/api-tokens.ts lib/services/api-tokens.ts app/api/feedback/route.ts scripts/create-api-token.ts tests/api-feedback.test.ts tests/api-tokens.test.ts lib/db/schema.ts` → exit 0.
 - Migración: `094_api_tokens.sql`; `migrate()` dos veces es no-op (test dedicado).
+- Parent spot-check 2026-10-06: suite `api-feedback` + `api-tokens` → 26 pass / 0 fail. Lectura del endpoint y del servicio de auth: fail-closed, token solo como sha256, email→persona→member del tenant, reusa `createTrackingRecord`.
+- Push a `main`: `b5dd745..cb09f05` OK. `origin/main` al día.
+- T5/T6 (2026-10-06): `node --import tsx --test --test-force-exit tests/api-feedback.test.ts tests/api-tokens.test.ts tests/api-feedback-rate-limit.test.ts` → 35 pass / 0 fail. `npx tsc --noEmit` → exit 0. `npx eslint lib/services/rate-limit.ts app/api/feedback/route.ts tests/api-feedback-rate-limit.test.ts` → exit 0. Rate limit: por IP antes de auth (429 en vez de 401) y por tenant después; `Retry-After` presente; tests del limiter con clock inyectado (allow/block/ventana/reset/poda/evicción).
+- Riesgos conocidos (aceptables): errores de DB también devuelven 422 (no hay frontera tipada en el service); la fila de idempotencia se escribe después del insert (sin transacción, regla del repo) → un crash en el medio puede duplicar en un reintento. Rate limit en memoria: es por instancia (cada serverless tiene su ventana), no global.

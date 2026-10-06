@@ -3,7 +3,9 @@ import type { NewTrackingEvaluation, NewTrackingTask } from "@/lib/db/repos/trac
 import { getApiFeedbackRequest, insertApiFeedbackRequest } from "@/lib/db/repos/api-tokens"
 import { getMemberByPersonInCelula } from "@/lib/db/repos/members"
 import { getPersonByEmail } from "@/lib/db/repos/people"
+import { normalizeIp } from "@/lib/ip"
 import { authenticateApiToken } from "@/lib/services/api-tokens"
+import { checkRateLimit } from "@/lib/services/rate-limit"
 import { createTrackingRecord } from "@/lib/services/tracking"
 
 export const dynamic = "force-dynamic"
@@ -21,11 +23,22 @@ export const runtime = "nodejs"
  * contenido reusa `createTrackingRecord` (sanitiza el HTML y valida). Con el
  * header `Idempotency-Key`, un reintento devuelve el `recordId` ya creado.
  *
+ * Rate limit en memoria: por IP ANTES de auth (protege el lookup del token) y
+ * por tenant DESPUÉS de auth. Excedido → 429 con `Retry-After` (segundos).
+ *
  * Solo POST: Next responde 405 al resto de los métodos.
  */
 export async function POST(request: Request): Promise<Response> {
+  // Límite por IP ANTES de auth: corta el abuso antes del lookup del token.
+  const ipLimit = checkRateLimit(`ip:${clientIp(request)}`)
+  if (!ipLimit.allowed) return rateLimitedResponse(ipLimit.retryAfterMs)
+
   const auth = await authenticateApiToken(request)
   if (!auth) return errorResponse("No autorizado.", 401)
+
+  // Límite por tenant DESPUÉS de auth: un supervisor no agota su propia cuota.
+  const tenantLimit = checkRateLimit(`tenant:${auth.userId}`)
+  if (!tenantLimit.allowed) return rateLimitedResponse(tenantLimit.retryAfterMs)
 
   let body: unknown
   try {
@@ -86,6 +99,22 @@ class FeedbackError extends Error {
 
 function errorResponse(message: string, status: number): Response {
   return Response.json({ ok: false, error: message }, { status })
+}
+
+/** IP del cliente desde los headers del proxy (`x-forwarded-for`, si no `x-real-ip`). */
+function clientIp(request: Request): string {
+  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? ""
+  const raw = forwarded || request.headers.get("x-real-ip")?.trim() || ""
+  return normalizeIp(raw) ?? (raw || "unknown")
+}
+
+/** 429 con `Retry-After` (segundos) — mismo mensaje que la ingesta. */
+function rateLimitedResponse(retryAfterMs: number): Response {
+  const seconds = Math.max(1, Math.ceil(retryAfterMs / 1000))
+  return Response.json(
+    { ok: false, error: "Demasiados pedidos, reintentá en un minuto." },
+    { status: 429, headers: { "retry-after": String(seconds) } },
+  )
 }
 
 /**

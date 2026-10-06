@@ -1823,71 +1823,13 @@ async function persistSheetExcessBuckets(
   await replaceGapExcessBucketsForTaskDates(task.id, bucketDates, inputs)
 }
 
-/**
- * Recalcula stats SOLO de las fechas dadas, leyendo desde la BD ACUMULADA
- * (no del CSV) — la misma matemática que el sync: conteos por
- * (miembro, fecha, resultado) + agregado "done", elapsed, gaps con los
- * mismos umbrales/ventanas (piso global BACHE_MIN_SECONDS, M de la tarea para
- * el remanente intra `net − M`, almuerzo/reuniones) y
- * detección post-sync (detectSheetGaps, best-effort). La usan el sync CSV y
- * el push de Apps Script (POST /api/ingest/sheets): mismos umbrales,
- * mismas ventanas, mismo resultado.
- *
- * Régimen 2026-09-23 (decisión del usuario, HACIA ADELANTE sin backfill):
- * el `totalGapSeconds` que se persiste usa breaks FIJOS (11:00–11:15 /
- * 16:00–16:15, vía `effectiveGapSeconds` → splitter canónico). Las filas de
- * fechas que nunca se re-sincronizan conservan la matemática que tenían;
- * cada fecha que el sync/push vuelve a tocar se reescribe con la regla fija.
- *
- * Precondición: las filas ya están insertadas (insertSheetRows). No estampa
- * last_synced_at ni invalida caches — lo hace el caller.
- */
-export async function recomputeTaskSheetDates(
-  task: Task,
-  affectedDates: string[],
-  /**
-   * Sello ISO que el caller va a estampar en `tasks.last_synced_at` (mismo
-   * string): el payload derivado queda con ESE sello para que el render no lo
-   * considere viejo por milisegundos de diferencia. Ausente = `ahora`.
-   *
-   * `skipAggregates`: el saneado en LECTURA (`healStaleGapDetailDates`) llama
-   * a este writer para reescribir stats viejos, pero NO debe refrescar los
-   * agregados derivados (buckets de exceso + métricas de planilla): son
-   * writes de writer/worker, nunca de render (T6.4).
-   */
-  opts?: { syncStamp?: string; skipAggregates?: boolean },
-): Promise<void> {
-  const taskId = task.id
-  const keyOf = (memberId: string, date: string, result: SheetResult) => `${memberId}|${date}|${result}`
-  const allRows = await listSheetRowsByDates(taskId, affectedDates)
-
-  // Reuniones de Google Calendar de los miembros/fechas afectadas: se
-  // restan del gap (una reunión no es tiempo muerto). 1 query extra.
-  const busyByMemberDate = await buildBusyIndex(allRows)
-
-  // Cobertura externa (2026-09-16, hacia adelante): un hueco con trabajo en OTRA
-  // tarea de planilla o en una iniciativa de plataforma NO es bache. Se aplica
-  // solo a las fechas afectadas: lo que no se re-sincroniza queda con la
-  // matemática que tenía.
-  const coverageByMemberDate = await loadSheetCoverageByMemberDate(taskId, affectedDates, allRows)
-
-  const dbCounts = new Map<string, number>()
-  const dbElapsed = new Map<string, ElapsedAccum>()
-  for (const row of allRows) {
-    const result = row.result as SheetResult
-    const key = keyOf(row.memberId, row.date, result)
-    dbCounts.set(key, (dbCounts.get(key) ?? 0) + 1)
-    if (row.timestampStart && row.timestampEnd && row.elapsedSeconds !== null) {
-      accumulateElapsed(dbElapsed, key, row.elapsedSeconds)
-      // La fila ya es `done`: per-result y virtual son la MISMA clave — sin
-      // este guard se acumularía dos veces (sum y rowsWithElapsed ×2; el avg
-      // zafaba solo porque ambos se duplicaban). Visible en Shipping, donde
-      // TODAS las filas son done.
-      const doneKey = keyOf(row.memberId, row.date, "done")
-      if (doneKey !== key) accumulateElapsed(dbElapsed, doneKey, row.elapsedSeconds)
-    }
-  }
-
+/** Canonical writer gap fold, reused for read validation (INTER + INTRA). */
+export function computeSheetStatGaps(
+  task: Pick<Task, "maxGapToleranceSeconds">,
+  allRows: TaskSheetRow[],
+  busyByMemberDate: ReadonlyMap<string, BusyInterval[]> = new Map(),
+  coverageByMemberDate: ReadonlyMap<string, ReadonlyArray<ExternalWorkInterval>> = new Map(),
+) {
   // Gaps desde las rows acumuladas (mismo algoritmo que el sync: ordenar
   // por timestamp_start, gap entre consecutivas, excluir almuerzo y gaps
   // bajo el umbral). La primera fila del día ya está en BD (no se borra),
@@ -2030,6 +1972,101 @@ export async function recomputeTaskSheetDates(
     gapByKey.set(k, { totalGapSeconds: totalGap, maxGapSeconds: maxGap, gapCount, coverageStart, coverageEnd, gaps: marked.gaps })
   }
 
+  return gapByKey
+}
+
+/** Compare the SAME uncapped writer totals, never the INTER-only UI list. */
+export function findStaleSheetStatDates(
+  expected: ReturnType<typeof computeSheetStatGaps>,
+  stats: TaskDayStat[],
+  memberIds: ReadonlySet<string>,
+): string[] {
+  const stored = new Map(stats.filter((stat) => stat.result === "done" && memberIds.has(stat.memberId))
+    .map((stat) => [`${stat.memberId}|${stat.date}`, stat]))
+  const stale = new Set<string>()
+  const keys = new Set([...expected.keys(), ...stored.keys()])
+  for (const key of keys) {
+    const separator = key.lastIndexOf("|")
+    if (!memberIds.has(key.slice(0, separator))) continue
+    const fresh = expected.get(key)
+    const old = stored.get(key)
+    if (!old && !(fresh?.gapCount)) continue
+    if ((old?.totalGapSeconds ?? 0) !== (fresh?.totalGapSeconds ?? 0) ||
+        (old?.maxGapSeconds ?? 0) !== (fresh?.maxGapSeconds ?? 0) ||
+        (old?.gapCount ?? 0) !== (fresh?.gapCount ?? 0)) stale.add(key.slice(separator + 1))
+  }
+  return [...stale].sort()
+}
+
+/**
+ * Recalcula stats SOLO de las fechas dadas, leyendo desde la BD ACUMULADA
+ * (no del CSV) — la misma matemática que el sync: conteos por
+ * (miembro, fecha, resultado) + agregado "done", elapsed, gaps con los
+ * mismos umbrales/ventanas (piso global BACHE_MIN_SECONDS, M de la tarea para
+ * el remanente intra `net − M`, almuerzo/reuniones) y
+ * detección post-sync (detectSheetGaps, best-effort). La usan el sync CSV y
+ * el push de Apps Script (POST /api/ingest/sheets): mismos umbrales,
+ * mismas ventanas, mismo resultado.
+ *
+ * Régimen 2026-09-23 (decisión del usuario, HACIA ADELANTE sin backfill):
+ * el `totalGapSeconds` que se persiste usa breaks FIJOS (11:00–11:15 /
+ * 16:00–16:15, vía `effectiveGapSeconds` → splitter canónico). Las filas de
+ * fechas que nunca se re-sincronizan conservan la matemática que tenían;
+ * cada fecha que el sync/push vuelve a tocar se reescribe con la regla fija.
+ *
+ * Precondición: las filas ya están insertadas (insertSheetRows). No estampa
+ * last_synced_at ni invalida caches — lo hace el caller.
+ */
+export async function recomputeTaskSheetDates(
+  task: Task,
+  affectedDates: string[],
+  /**
+   * Sello ISO que el caller va a estampar en `tasks.last_synced_at` (mismo
+   * string): el payload derivado queda con ESE sello para que el render no lo
+   * considere viejo por milisegundos de diferencia. Ausente = `ahora`.
+   *
+   * `skipAggregates`: el saneado en LECTURA (`healStaleGapDetailDates`) llama
+   * a este writer para reescribir stats viejos, pero NO debe refrescar los
+   * agregados derivados (buckets de exceso + métricas de planilla): son
+   * writes de writer/worker, nunca de render (T6.4).
+   * `skipNotifications`: maintenance repairs must not emit sync events.
+   * Normal CSV/push/meeting recomputes preserve notification behavior.
+   */
+  opts?: { syncStamp?: string; skipAggregates?: boolean; skipNotifications?: boolean },
+): Promise<void> {
+  const taskId = task.id
+  const keyOf = (memberId: string, date: string, result: SheetResult) => `${memberId}|${date}|${result}`
+  const allRows = await listSheetRowsByDates(taskId, affectedDates)
+
+  // Reuniones de Google Calendar de los miembros/fechas afectadas: se
+  // restan del gap (una reunión no es tiempo muerto). 1 query extra.
+  const busyByMemberDate = await buildBusyIndex(allRows)
+
+  // Cobertura externa (2026-09-16, hacia adelante): un hueco con trabajo en OTRA
+  // tarea de planilla o en una iniciativa de plataforma NO es bache. Se aplica
+  // solo a las fechas afectadas: lo que no se re-sincroniza queda con la
+  // matemática que tenía.
+  const coverageByMemberDate = await loadSheetCoverageByMemberDate(taskId, affectedDates, allRows)
+
+  const dbCounts = new Map<string, number>()
+  const dbElapsed = new Map<string, ElapsedAccum>()
+  for (const row of allRows) {
+    const result = row.result as SheetResult
+    const key = keyOf(row.memberId, row.date, result)
+    dbCounts.set(key, (dbCounts.get(key) ?? 0) + 1)
+    if (row.timestampStart && row.timestampEnd && row.elapsedSeconds !== null) {
+      accumulateElapsed(dbElapsed, key, row.elapsedSeconds)
+      // La fila ya es `done`: per-result y virtual son la MISMA clave — sin
+      // este guard se acumularía dos veces (sum y rowsWithElapsed ×2; el avg
+      // zafaba solo porque ambos se duplicaban). Visible en Shipping, donde
+      // TODAS las filas son done.
+      const doneKey = keyOf(row.memberId, row.date, "done")
+      if (doneKey !== key) accumulateElapsed(dbElapsed, doneKey, row.elapsedSeconds)
+    }
+  }
+
+  const gapByKey = computeSheetStatGaps(task, allRows, busyByMemberDate, coverageByMemberDate)
+
   // Aggregate (memberId, date) totals for the "done" virtual stat.
   const dateTotals = new Map<string, number>()
   for (const [key, count] of dbCounts) {
@@ -2126,7 +2163,7 @@ export async function recomputeTaskSheetDates(
   // que la timeline/overview). Se pasa la cobertura en ms (no `...ToSec`) para
   // que el predicado compartido evalúe los mismos rangos que el resto.
   try {
-    await detectSheetGaps(task, allRows, coverageByMemberDate)
+    if (!opts?.skipNotifications) await detectSheetGaps(task, allRows, coverageByMemberDate)
   } catch {
     // Best-effort by design.
   }
@@ -3454,18 +3491,46 @@ export function findStaleGapDetailDates(
  * que usan el sync CSV y el push: idempotente, mismos números). Best-effort:
  * un fallo jamás rompe el render (se sirve lo recalculado igual).
  */
-async function healStaleGapDetailDates(taskId: string, staleDates: string[]): Promise<boolean> {
+// Pending maintenance only; never cache a completed repair or viewer output.
+const sheetStatRepairsInFlight = new Map<string, Promise<boolean>>()
+async function healStaleGapDetailDates(
+  taskId: string,
+  staleDates: string[],
+  inputFingerprint?: string,
+): Promise<boolean> {
   if (staleDates.length === 0) return false
   try {
     const task = await getTaskById(taskId)
     if (!task) return false
-    await recomputeTaskSheetDates(task, staleDates, {
-      syncStamp: task.lastSyncedAt ?? new Date().toISOString(),
-      // Saneado en LECTURA: reescribe stats pero NO los agregados derivados
-      // (buckets/métricas son writes de writer/worker, nunca de render).
-      skipAggregates: true,
-    })
-    return true
+    const repair = async (): Promise<boolean> => {
+      try {
+        await recomputeTaskSheetDates(task, staleDates, {
+          syncStamp: task.lastSyncedAt ?? new Date().toISOString(),
+          // Maintenance is not a sync event. Canonical stats still use the
+          // writer, but aggregates and notification emission remain sync-only.
+          skipAggregates: true,
+          skipNotifications: true,
+        })
+        return true
+      } catch {
+        return false
+      }
+    }
+    // Only scoped callers provide all source inputs (including meetings and
+    // external coverage). Do not coalesce older callers with unknown inputs.
+    if (!inputFingerprint) return repair()
+    const key = JSON.stringify([process.env.TURSO_DATABASE_URL ?? "file", taskId,
+      task.gapThresholdSeconds, task.maxGapToleranceSeconds, task.sheetContentVersion,
+      task.lastSyncedAt, [...staleDates].sort(), inputFingerprint])
+    const existing = sheetStatRepairsInFlight.get(key)
+    if (existing) return existing
+    const pending = repair()
+    sheetStatRepairsInFlight.set(key, pending)
+    try {
+      return await pending
+    } finally {
+      if (sheetStatRepairsInFlight.get(key) === pending) sheetStatRepairsInFlight.delete(key)
+    }
   } catch {
     return false
   }
@@ -4393,7 +4458,8 @@ export async function getTaskSheetView(
     },
   )
   let scopedStats = stats
-  const scopedStale = findStaleGapDetailDates(rawDetails, stats, new Set(scopedMemberIds))
+  const expectedStatGaps = computeSheetStatGaps(task, rowsForDetail, busyByMemberDate, coverageByMemberDate)
+  const scopedStale = findStaleSheetStatDates(expectedStatGaps, stats, new Set(scopedMemberIds))
   // Gate push-storm (misma ventana que el fast path): con el derivado recién
   // computado el heal en lectura solo re-escribiría lo que el writer ya dejó
   // fresco — se saltea (best-effort: ante cualquier duda se sanea igual que
@@ -4414,7 +4480,15 @@ export async function getTaskSheetView(
       scopedDerivedFresh = false
     }
   }
-  if (scopedStale.length > 0 && !scopedDerivedFresh && (await healStaleGapDetailDates(taskId, scopedStale))) {
+  // A new input generation must not join a repair computed from different
+  // rows, meetings or cross-source evidence. Hash only when repair is needed.
+  const repairFingerprint = scopedStale.length > 0 && !scopedDerivedFresh
+    ? createHash("sha256").update(JSON.stringify([
+        rowsForDetail.map((row) => [row.memberId, row.date, row.result, row.timestampStart, row.timestampEnd, row.elapsedSeconds, row.sortOrder, row.productId]),
+        [...busyByMemberDate], [...coverageByMemberDate],
+      ])).digest("hex")
+    : undefined
+  if (scopedStale.length > 0 && !scopedDerivedFresh && (await healStaleGapDetailDates(taskId, scopedStale, repairFingerprint))) {
     if (scopedDates) context?.forget(`stats:${taskId}:${scopedDates.join(",")}`)
     scopedStats = scopedDates
       ? await listStatsByDates(taskId, scopedDates).then((all) => {

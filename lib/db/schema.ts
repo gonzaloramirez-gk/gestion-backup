@@ -814,3 +814,28 @@ export type IngestJobRow = {
   finished_at: string | null
   result: string | null
 }
+
+// ---------------------------------------------------------------------------
+// API tokens externos (migration 094) — un token por supervisor para crear
+// feedback vía POST /api/feedback. Solo se guarda el sha256 hex del token.
+// ---------------------------------------------------------------------------
+
+export type ApiTokenRow = {
+  id: string
+  user_id: string
+  /** sha256 hex del token en claro — el token nunca se persiste. */
+  token_hash: string
+  label: string | null
+  created_at: string
+  /** NULL = activo; ISO = revocado (nunca se borra). */
+  revoked_at: string | null
+}
+
+/** Idempotencia del endpoint de feedback por (user_id, idempotency_key). */
+export type ApiFeedbackRequestRow = {
+  id: string
+  user_id: string
+  idempotency_key: string
+  record_id: string
+  created_at: string
+}

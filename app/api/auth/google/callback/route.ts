@@ -9,6 +9,7 @@ import { detectLocationChange, detectLoginSignals } from "@/lib/services/notific
 import { geolocate } from "@/lib/services/geolocate"
 import { updateLocation } from "@/lib/db/repos/login-logs"
 import { createPersonSession, PERSON_SESSION_COOKIE } from "@/lib/auth"
+import { processEmployeeLogin } from "@/lib/services/employee-late-warnings"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
@@ -72,6 +73,8 @@ export async function GET(request: NextRequest): Promise<Response> {
   // must never block the login redirect (design D7). Segunda pasada: si la
   // location se resuelve, se detecta location-change contra las 4 previas.
   const logId = result.logId
+  // Independent employee policy: third qualifying first login of the week only.
+  after(() => processEmployeeLogin(logId))
   after(async () => {
     try {
       const location = await geolocate(ip)

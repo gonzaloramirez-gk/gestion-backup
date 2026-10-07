@@ -32,6 +32,8 @@ import {
 import { LicensesWeekBlock } from "./licenses-week-block"
 import type { LicensesWeekDay } from "@/lib/services/peopleforce"
 import type { PmDashboardData, PmFilters } from "@/lib/services/pm-dashboard"
+import type { EmployeeWarning } from "@/lib/db/repos/employee-late-warnings"
+import { EmployeeWarningsBlock } from "./employee-warnings-block"
 
 /** Entrada escalonada: contenedor orquesta el stagger, cada item sube+fade. */
 const BENTO_CONTAINER = {
@@ -63,9 +65,10 @@ type PmDashboardViewProps = {
   celulas: string[]
   /** Mini calendario Lu..Vi con las licencias oficiales de la semana. */
   licensesWeek: LicensesWeekDay[]
+  employeeWarnings?: EmployeeWarning[]
 }
 
-export function PmDashboardView({ data, filters, celulas, licensesWeek }: PmDashboardViewProps) {
+export function PmDashboardView({ data, filters, celulas, licensesWeek, employeeWarnings = [] }: PmDashboardViewProps) {
   return (
     <motion.div variants={BENTO_CONTAINER} initial="hidden" animate="visible" className="space-y-8">
       {/* Filtros fecha/rango + célula (GET → el server re-renderiza) */}
@@ -163,6 +166,9 @@ export function PmDashboardView({ data, filters, celulas, licensesWeek }: PmDash
 
       <BentoItem>
         <LogsBlock accessLogs={data.accessLogs} />
+      </BentoItem>
+      <BentoItem>
+        <EmployeeWarningsBlock logs={employeeWarnings} />
       </BentoItem>
     </motion.div>
   )

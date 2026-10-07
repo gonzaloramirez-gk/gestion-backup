@@ -28,10 +28,26 @@ import {
   isOfficialLeave,
   isOfficialLeaveForCelula,
   normalizeLeaveRequests,
-  refreshPeopleForceIfStale,
+  refreshPeopleForceIfStale as refreshPeopleForce,
   supervisorIdForCelula,
 } from "@/lib/services/peopleforce"
+import type { PeopleForceDeps } from "@/lib/services/peopleforce"
 import { getPeopleForceLeavesByRange, getPeopleForceMeta, listPeopleForceUnmatched } from "@/lib/db/repos/peopleforce"
+
+/** Older focused fixtures omitted the documented v3 pagination envelope.
+ * Model a complete one-page API response; preserve every behavioral assertion.
+ * Integrity/partial-page tests call the unwrapped production service separately.
+ */
+function refreshPeopleForceIfStale(deps: PeopleForceDeps = {}, force = false) {
+  if (!deps.fetchJson) return refreshPeopleForce(deps, force)
+  const fetchJson = deps.fetchJson
+  return refreshPeopleForce({ ...deps, fetchJson: async (url) => {
+    const payload = await fetchJson(url)
+    const root = payload as { data?: unknown[]; metadata?: unknown }
+    if (!Array.isArray(root?.data) || root.metadata) return payload
+    return { ...root, metadata: { pagination: { page: 1, pages: 1, count: root.data.length, items: root.data.length } } }
+  } }, force)
+}
 
 const FIXTURE = JSON.parse(
   readFileSync(join(process.cwd(), "tests", "fixtures", "peopleforce-leave-requests.json"), "utf8"),

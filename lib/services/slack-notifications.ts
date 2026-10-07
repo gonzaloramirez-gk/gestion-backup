@@ -17,6 +17,32 @@
 import { getPersonById } from "@/lib/db/repos/people"
 import { recordAssignNotified } from "@/lib/db/repos/slack-assign-state"
 import { todayISO } from "@/lib/domain/date"
+import type { WarningDelivery } from "@/lib/db/repos/employee-late-warnings"
+
+/** Outcome-returning employee DM; deliberately NOT gated by assignment hours. */
+export async function sendEmployeeWarningDm(email: string | null, message: string): Promise<WarningDelivery> {
+  const token = process.env.SLACK_BOT_TOKEN?.trim()
+  if (!token || !email) return { status: "failed", error: !token ? "missing-token" : "missing-email" }
+  let posting = false
+  try {
+    const lookup = await fetch(`${SLACK_API_BASE}/users.lookupByEmail?email=${encodeURIComponent(email)}`, {
+      headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000),
+    })
+    const user = await lookup.json() as { ok?: boolean; user?: { id?: string }; error?: string }
+    if (!lookup.ok || !user.ok || !user.user?.id) return { status: "failed", error: user.error ?? "lookup-failed" }
+    posting = true
+    const response = await fetch(`${SLACK_API_BASE}/chat.postMessage`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ channel: user.user.id, text: message }), signal: AbortSignal.timeout(8000),
+    })
+    const result = await response.json() as { ok?: boolean; channel?: string; ts?: string; error?: string }
+    if (result.ok === false) return { status: "failed", error: result.error ?? "slack-rejected" }
+    if (response.ok && result.ok === true && result.channel && result.ts) return { status: "sent", channel: result.channel, ts: result.ts }
+    return { status: "uncertain", error: "incomplete-slack-confirmation" }
+  } catch (error) {
+    return { status: posting ? "uncertain" : "failed", error: error instanceof Error ? error.message : "network-error" }
+  }
+}
 
 /** Slack DM "channel" for a person (their Slack user id). */
 const SLACK_API_BASE = "https://slack.com/api"

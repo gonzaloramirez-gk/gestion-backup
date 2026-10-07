@@ -242,7 +242,6 @@ export async function handleOAuthCallback(
   deps: { exchange?: TokenExchanger; verifyToken?: TokenVerifier } = {},
 ): Promise<OAuthCallbackResult> {
   const { hostedDomain } = getGoogleConfig()
-  const now = input.now ?? new Date()
 
   // 1. State CSRF: signed cookie must verify AND match the URL param.
   const signed = input.stateCookie ? verify(input.stateCookie) : null
@@ -274,13 +273,16 @@ export async function handleOAuthCallback(
   }
 
   // 6. Login log with the matched flag (matched=0 = supervisor alert).
+  // Use successful authentication time, not callback start before token exchange.
+  const loginAt = (input.now ?? new Date()).toISOString()
   const log = await insertLog({
     personId: match.personId,
     email: claims.email ?? "",
-    loggedInAt: now.toISOString(),
+    loggedInAt: loginAt,
     ip: input.ip,
     userAgent: input.userAgent,
     matched: match.matched,
+    captureArrival: true,
   })
 
   return {
@@ -288,7 +290,7 @@ export async function handleOAuthCallback(
     email: claims.email ?? "",
     matched: match.matched,
     matchMethod: match.method,
-    loginAt: now.toISOString(),
+    loginAt: log.loggedInAt,
     logId: log.id,
   }
 }

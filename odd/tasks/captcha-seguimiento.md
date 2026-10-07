@@ -47,6 +47,7 @@ Seguimiento simple de iniciativa captcha (sin baches) con icono robot al lado de
 ## Delivery
 - Estrategia: `single-pr` por defecto salvo que el forecast supere ~400 líneas authored (se avisa antes del siguiente commit).
 - Commits work-unit en rama de feature con tests al lado del comportamiento; push/PR/merge los decide el usuario.
+- 2026-10-07 (pedido usuario): merge fast-forward de `feature/captcha-seguimiento` a `main` + push a `origin/main`. Las migraciones 098/099 aplican solas en el próximo boot (VPS y Vercel).
 
 ## Progress
 - 2026-10-07: creado tras explore (recharts 3.8, app-nav GUARDIAS_ITEM, roster global). 5 decisiones registradas. Next: T1.

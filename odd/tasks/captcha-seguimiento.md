@@ -32,7 +32,7 @@ Seguimiento simple de iniciativa captcha (sin baches) con icono robot al lado de
   - Migración aditiva `captcha_tasks` + repos upsert por `id`.
   - Aceptación: parser + agregados con tests para solved/banned/timed_out/desconocido y día ART borde.
   - Checks: `tests/captcha-*` nuevos en verde.
-- [ ] T2 — Worker tick cada 10 min + token en profile (delegated direct, dispara writer-trigger: 2+ archivos no triviales)
+- [x] T2 — Worker tick cada 10 min + token en profile (delegated direct, dispara writer-trigger: 2+ archivos no triviales)
   - Token diario en `/profile` (supervisor-only, ver `app/profile/page.tsx` + `ProfileForm`): guarda los 2 cookies del día; sin token → sin tick; primer guardado del día → habilita tick. Cron 10 min (ver `vercel.json` crons) + fetch con headers del curl (UA iPhone, referer) + corte por fecha y dedupe por `id` (solo inserta nuevos) + manejo 401/429 con backoff y flag sesión vencida + fallback import manual JSON.
   - Aceptación: con cookie válida trae y hace upsert; con 401 marca vencida y no reintenta en loop; sin cookie no rompe la UI.
   - Checks: tests del sync con fetch mockeado (200/401/429) + doc de cómo pegar la cookie.
@@ -58,6 +58,7 @@ Seguimiento simple de iniciativa captcha (sin baches) con icono robot al lado de
 - T1-cierre (2026-10-07): `098_captcha_tasks.sql` + `lib/db/repos/captcha-tasks.ts` + `scripts/import-captcha-json.ts` — import local `completed.json`: recibidas=1813 upserts=1813, día 2026-10-07 en_bd=1813, motivos solved=1682/timed_out=85/phone_banned=46. Commit work-unit.
 - T3 (2026-10-07): icono `Bot` junto a guardias en `app-nav.tsx` (vista única PM+supervisores) + ruta `/captchas?fecha=&celula=` con KPIs, ranking Completed con primera vez ART y avatar, Banned/Timed out, no ingresaron hasta el tick y Sin célula. `tsc`/`eslint` limpios. Commit work-unit.
 - T3-extra (2026-10-07): vínculo manual de Sin célula (`099_captcha_email_links` + `captcha-links.ts` + `actions` supervisor-only + `CaptchaLinkForm` con buscador) prevalece sobre el automático; charts pro con librería existente (área Completed por hora ART, funnel donut, top barras horizontal, espera/resolución medias, top host). Tests 7/7 + `tsc`/`eslint` limpios. Commit work-unit.
+- T2+T3-refino (2026-10-07): supervisores al fondo (`splitCaptchaSupervisors` por personId/email canónico, ej. sofia.lobello) fuera de los rankings de célula; solo queda el gráfico Completed por hora ART y va abajo del todo; token diario en `/profile` supervisores (`saveCaptchaSessionAction` + estado del día) habilita el tick; worker `runCaptchaTick` + `GET /api/cron/captcha` + cron `*/10 * * * *` en `vercel.json` con upsert solo-nuevo. Tests 8/8 + `tsc`/`eslint` limpios. Commit work-unit.
 - Pendiente.
 
 ## Key decisions log

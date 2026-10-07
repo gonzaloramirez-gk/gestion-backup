@@ -186,6 +186,7 @@ export function hourlyCaptchaCompleted(tasks: CaptchaTaskRaw[]): Array<{ hour: n
   }
   return counts.map((completed, hour) => ({ hour, label: `${String(hour).padStart(2, "0")}:00`, completed }));
 }
+/** Completed ranking, optionally scoped to one celula (null = all). */
 export function rankCaptchaCompleted(rows: CaptchaRankedRow[], celula: string | null): CaptchaRankedRow[] {
   const scoped = celula ? rows.filter((row) => row.celula === celula) : [...rows];
   return scoped.sort((a, b) => b.completed - a.completed || a.displayName.localeCompare(b.displayName, "es"));
@@ -214,4 +215,50 @@ export function captchaNotJoined(
     .filter((entry) => (celula ? entry.celula === celula : true))
     .filter((entry) => !entry.email || !normalizedActive.has(entry.email.trim().toLowerCase()))
     .sort((a, b) => (a.displayName ?? "").localeCompare(b.displayName ?? "", "es"));
+}
+
+export type CaptchaSupervisorSplit = {
+  workers: CaptchaRankedRow[];
+  supervisors: CaptchaRankedRow[];
+  unmappedRest: CaptchaUserDayStats[];
+};
+
+/**
+ * Partición supervisores al fondo: todo lo matcheable con un supervisor
+ * (por personId o por email) sale de los rankings de trabajadores y forma
+ * el ranking de supervisores. Los no matcheables con nadie siguen en
+ * "Sin célula" para vínculo manual.
+ */
+export function splitCaptchaSupervisors(
+  ranked: CaptchaRankedRow[],
+  unmapped: CaptchaUserDayStats[],
+  supervisorPersonIds: ReadonlySet<string>,
+  supervisorEmails: ReadonlySet<string>,
+): CaptchaSupervisorSplit {
+  const normalizedEmails = new Set<string>();
+  for (const email of supervisorEmails) normalizedEmails.add(email.trim().toLowerCase());
+  const workers: CaptchaRankedRow[] = [];
+  const supervisors: CaptchaRankedRow[] = [];
+  for (const row of ranked) {
+    const isSupervisor =
+      (row.personId !== null && supervisorPersonIds.has(row.personId)) || normalizedEmails.has(row.email);
+    if (isSupervisor) supervisors.push(row);
+    else workers.push(row);
+  }
+  const unmappedRest: CaptchaUserDayStats[] = [];
+  for (const entry of unmapped) {
+    if (normalizedEmails.has(entry.email)) {
+      supervisors.push({
+        ...entry,
+        displayName: entry.email,
+        picture: null,
+        personId: null,
+        celula: null,
+      });
+    } else {
+      unmappedRest.push(entry);
+    }
+  }
+  supervisors.sort((a, b) => b.completed - a.completed || a.displayName.localeCompare(b.displayName, "es"));
+  return { workers, supervisors, unmappedRest };
 }

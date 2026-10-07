@@ -10,6 +10,7 @@ import {
   joinCaptchaWithRoster,
   rankCaptchaCompleted,
   rankCaptchaFlagged,
+  splitCaptchaSupervisors,
 } from "../lib/domain/captcha";
 
 describe("captcha domain", () => {
@@ -151,5 +152,44 @@ describe("captcha domain", () => {
     );
     assert.equal(missing.length, 1);
     assert.equal(missing[0].email, "b@grupokelsoft.com");
+  });
+
+  it("splits supervisors to the bottom by personId or email", () => {
+    const ranked = [
+      {
+        email: "worker@grupokelsoft.com",
+        taken: 2,
+        completed: 2,
+        timedOut: 0,
+        banned: 0,
+        other: 0,
+        firstSeenIso: null,
+        avgWaitSeconds: null,
+        avgResolveSeconds: null,
+        displayName: "Worker",
+        picture: null,
+        personId: "worker",
+        celula: "Celula 1",
+      },
+      {
+        email: "sofia.lobello@grupokelsoft.com",
+        taken: 5,
+        completed: 5,
+        timedOut: 0,
+        banned: 0,
+        other: 0,
+        firstSeenIso: null,
+        avgWaitSeconds: null,
+        avgResolveSeconds: null,
+        displayName: "Sofia Lobello",
+        picture: null,
+        personId: "sofia.lobello",
+        celula: "Celula 1",
+      },
+    ];
+    const split = splitCaptchaSupervisors(ranked, [], new Set(["sofia.lobello"]), new Set());
+    assert.equal(split.workers.length, 1);
+    assert.equal(split.supervisors.length, 1);
+    assert.equal(split.supervisors[0].email, "sofia.lobello@grupokelsoft.com");
   });
 });

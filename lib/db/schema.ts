@@ -724,6 +724,7 @@ export type WeekendPollReactionRow = {
   /** people.id resuelto (email o vínculo manual); NULL = sin vincular. */
   person_id: string | null
   day_choice: WeekendDayChoice
+  available_days?: string | null
   /** 1 = el usuario reaccionó con más de una elección (day_choice = mayor prioridad). */
   conflict: number
   created_at: string

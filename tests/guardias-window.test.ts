@@ -79,3 +79,9 @@ describe("resolveGuardiasWindow", () => {
     assert.deepEqual(window.days, ["saturday", "sunday"])
   })
 })
+
+
+it("poll extraDate restores Monday when holiday cache is empty; unrelated dates ignored", () => {
+  assert.deepEqual(resolveGuardiasWindow("2026-10-10", "2026-10-11", new Set(), "2026-10-12").days, ["saturday", "sunday", "monday"])
+  assert.deepEqual(resolveGuardiasWindow("2026-10-10", "2026-10-11", new Set(), "2026-10-19").days, ["saturday", "sunday"])
+})

@@ -12,6 +12,7 @@
  * histórica `weekend_channels` queda sin uso y no la toca este repo.
  */
 import { randomUUID } from "node:crypto"
+import { parseAvailableDays, type AvailabilityDay } from "../../domain/weekend-availability"
 
 import { addDays, isISODate } from "../../domain/date"
 import { mutate, query, queryOne } from "../query"
@@ -49,6 +50,7 @@ export type WeekendPollReaction = {
   slackUserId: string
   personId: string | null
   dayChoice: WeekendDayChoice
+  availableDays?: AvailabilityDay[] | null
   conflict: number
   createdAt: string
 }
@@ -73,6 +75,7 @@ export type WeekendReactionInput = {
   slackUserId: string
   personId: string | null
   dayChoice: WeekendDayChoice
+  availableDays?: AvailabilityDay[] | null
   conflict: number
 }
 
@@ -97,6 +100,7 @@ function toReaction(row: WeekendPollReactionRow): WeekendPollReaction {
     slackUserId: row.slack_user_id,
     personId: row.person_id,
     dayChoice: row.day_choice,
+    availableDays: parseAvailableDays(row.available_days),
     conflict: row.conflict,
     createdAt: row.created_at,
   }
@@ -296,7 +300,7 @@ export async function replaceWeekendPollReactions(
   const persistable = reactions.filter((reaction) => reaction.dayChoice !== "none")
   for (const reaction of persistable) {
     await mutate(
-      "INSERT INTO weekend_poll_reactions (id, poll_id, slack_user_id, person_id, day_choice, conflict, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO weekend_poll_reactions (id, poll_id, slack_user_id, person_id, day_choice, conflict, created_at, available_days) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       [
         randomUUID(),
         pollId,
@@ -305,6 +309,7 @@ export async function replaceWeekendPollReactions(
         reaction.dayChoice,
         reaction.conflict,
         now,
+        reaction.availableDays == null ? null : JSON.stringify(reaction.availableDays),
       ],
     )
   }

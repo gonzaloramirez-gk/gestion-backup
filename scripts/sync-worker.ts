@@ -289,6 +289,8 @@ let lastCaptchaSyncMs = 0
  * Best-effort: un fallo no rompe el tick (igual que planillas/Supabase).
  */
 async function runCaptchaSyncIfDue(now: Date): Promise<void> {
+  // Fuera del horario laboral (lun-vie 9-18, finde 9-13 ART): deshabilitado.
+  if (!isWorkTime(now)) return
   const intervalMs = Number.isFinite(CAPTCHA_SYNC_MINUTES) && CAPTCHA_SYNC_MINUTES > 0 ? CAPTCHA_SYNC_MINUTES * 60_000 : 600_000
   if (now.getTime() - lastCaptchaSyncMs < intervalMs) return
   lastCaptchaSyncMs = now.getTime()

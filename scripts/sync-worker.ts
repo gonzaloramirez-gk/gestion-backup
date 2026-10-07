@@ -84,12 +84,15 @@ import {
 } from "../lib/db/repos/weekend"
 import { isDailyGuardiaDue, runDailyGuardiaForDate } from "../lib/services/daily-guardia"
 import { claimNextIngestJobExcluding, oldestPendingIngestAgeSeconds, reclaimStaleIngestJobs } from "../lib/db/repos/ingest-jobs"
+import { runCaptchaTick } from "../lib/services/captcha-sync"
 import { countRecomputeDates } from "../lib/db/repos/task-recompute-queue"
 import { drainIngestLaneFromJob, drainRecomputeQueue, resolveIngestPort, startIngestServer } from "../lib/services/ingest-intake"
 import { isWorkDay, isWorkTime, toArgDate, toArgHour, todayISO } from "../lib/domain/date"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
 const INGEST_POLL_MS = Number(process.env.INGEST_POLL_MS ?? 15_000)
+/** Tick de captcha (default 10 min): solo corre si hay token del día cargado. */
+const CAPTCHA_SYNC_MINUTES = Number(process.env.CAPTCHA_SYNC_MINUTES ?? 10)
 const ONCE = process.argv.includes("--once")
 
 /** El rollover corría a las 11:00 UTC en Vercel (08:00 ART). */
@@ -275,6 +278,26 @@ async function runMeetingRefreshIfDue(now: Date): Promise<void> {
   } catch (error) {
     log("meetings-recompute ERROR:", error instanceof Error ? error.message : error)
   }
+}
+
+let lastCaptchaSyncMs = 0
+
+/**
+ * Tick de captcha cada `CAPTCHA_SYNC_MINUTES` (default 10): trae el JSON del
+ * proveedor con los cookies del día y hace upsert solo de ids nuevos. Sin
+ * token cargado en /profile no tickea (el service lo marca como no_token).
+ * Best-effort: un fallo no rompe el tick (igual que planillas/Supabase).
+ */
+async function runCaptchaSyncIfDue(now: Date): Promise<void> {
+  const intervalMs = Number.isFinite(CAPTCHA_SYNC_MINUTES) && CAPTCHA_SYNC_MINUTES > 0 ? CAPTCHA_SYNC_MINUTES * 60_000 : 600_000
+  if (now.getTime() - lastCaptchaSyncMs < intervalMs) return
+  lastCaptchaSyncMs = now.getTime()
+  const result = await runCaptchaTick(now)
+  if (!result.ticked) {
+    if (result.reason !== "no_token") log(`captcha: sin tick (${result.reason}${result.detail ? ` ${result.detail}` : ""})`)
+    return
+  }
+  log(`captcha: +${result.inserted}/${result.fetched} (${result.artDate})`)
 }
 
 let lastHolidayRefreshDay = ""
@@ -555,6 +578,11 @@ async function runTick(): Promise<void> {
   } catch (error) {
     // Best-effort: sin marcar la hora, reintenta en el próximo tick.
     log("meetings ERROR:", error instanceof Error ? error.message : error)
+  }
+  try {
+    await runCaptchaSyncIfDue(new Date())
+  } catch (error) {
+    log("captcha ERROR:", error instanceof Error ? error.message : error)
   }
   try {
     // "En reunión ahora": consulta SOLO la BD local (sin tocar Google), cada

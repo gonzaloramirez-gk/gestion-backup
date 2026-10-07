@@ -21,6 +21,7 @@ import {
 import { toArgDate } from "@/lib/domain/date";
 import { normalizePersonName } from "@/lib/domain/person";
 import { CaptchaLinkForm } from "@/components/feature/captchas/captcha-link-form";
+import { CaptchaUserDialog } from "@/components/feature/captchas/captcha-user-dialog";
 import { PM_SEMANTIC } from "@/components/feature/pm-dashboard/mono-charts";
 import { MonoRoundedAreaChart } from "@/components/ui/mono-rounded-area";
 
@@ -200,17 +201,19 @@ export default async function CaptchasPage({
         ) : (
           <ul className="mt-2 divide-y divide-foreground/10">
             {completed.slice(0, 30).map((row, index) => (
-              <li key={row.email} className="flex items-center gap-3 py-2">
-                <span className="w-6 shrink-0 text-sm text-muted-foreground tabular-nums">{index + 1}</span>
-                <PersonAvatar name={row.displayName} picture={row.picture} className="size-8" />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{row.displayName}</span>
-                  <span className="block text-xs text-muted-foreground">
-                    primera {artHourMinute(row.firstSeenIso)}
-                    {row.celula ? ` · ${row.celula}` : ""}
-                  </span>
-                </span>
-                <span className="text-sm font-semibold tabular-nums">{row.completed}</span>
+              <li key={row.email}>
+                <CaptchaUserDialog email={row.email} displayName={row.displayName} fecha={fecha}>
+                    <span className="w-6 shrink-0 text-sm text-muted-foreground tabular-nums">{index + 1}</span>
+                    <PersonAvatar name={row.displayName} picture={row.picture} className="size-8" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium">{row.displayName}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        primera {artHourMinute(row.firstSeenIso)}
+                        {row.celula ? ` · ${row.celula}` : ""}
+                      </span>
+                    </span>
+                    <span className="text-sm font-semibold tabular-nums">{row.completed}</span>
+                </CaptchaUserDialog>
               </li>
             ))}
           </ul>
@@ -225,10 +228,12 @@ export default async function CaptchasPage({
           ) : (
             <ul className="mt-2 divide-y divide-foreground/10">
               {banned.slice(0, 20).map((row) => (
-                <li key={row.email} className="flex items-center gap-3 py-2">
-                  <PersonAvatar name={row.displayName} picture={row.picture} className="size-7" />
-                  <span className="min-w-0 flex-1 truncate text-sm">{row.displayName}</span>
-                  <span className="text-sm font-semibold tabular-nums">{row.banned}</span>
+                <li key={row.email}>
+                  <CaptchaUserDialog email={row.email} displayName={row.displayName} fecha={fecha}>
+                        <PersonAvatar name={row.displayName} picture={row.picture} className="size-7" />
+                      <span className="min-w-0 flex-1 truncate text-sm">{row.displayName}</span>
+                      <span className="text-sm font-semibold tabular-nums">{row.banned}</span>
+                    </CaptchaUserDialog>
                 </li>
               ))}
             </ul>
@@ -241,10 +246,12 @@ export default async function CaptchasPage({
           ) : (
             <ul className="mt-2 divide-y divide-foreground/10">
               {timedOut.slice(0, 20).map((row) => (
-                <li key={row.email} className="flex items-center gap-3 py-2">
-                  <PersonAvatar name={row.displayName} picture={row.picture} className="size-7" />
-                  <span className="min-w-0 flex-1 truncate text-sm">{row.displayName}</span>
-                  <span className="text-sm font-semibold tabular-nums">{row.timedOut}</span>
+                <li key={row.email}>
+                  <CaptchaUserDialog email={row.email} displayName={row.displayName} fecha={fecha}>
+                        <PersonAvatar name={row.displayName} picture={row.picture} className="size-7" />
+                      <span className="min-w-0 flex-1 truncate text-sm">{row.displayName}</span>
+                      <span className="text-sm font-semibold tabular-nums">{row.timedOut}</span>
+                    </CaptchaUserDialog>
                 </li>
               ))}
             </ul>
@@ -296,17 +303,19 @@ export default async function CaptchasPage({
         ) : (
           <ul className="mt-2 divide-y divide-foreground/10">
             {supervisorRanked.slice(0, 30).map((row, index) => (
-              <li key={row.email} className="flex items-center gap-3 py-2">
-                <span className="w-6 shrink-0 text-sm text-muted-foreground tabular-nums">{index + 1}</span>
-                <PersonAvatar name={row.displayName} picture={row.picture} className="size-8" />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{row.displayName}</span>
-                  <span className="block text-xs text-muted-foreground">
-                    primera {artHourMinute(row.firstSeenIso)}
-                    {row.celula ? ` · ${row.celula}` : ""}
-                  </span>
-                </span>
-                <span className="text-sm font-semibold tabular-nums">{row.completed}</span>
+              <li key={row.email}>
+                <CaptchaUserDialog email={row.email} displayName={row.displayName} fecha={fecha}>
+                    <span className="w-6 shrink-0 text-sm text-muted-foreground tabular-nums">{index + 1}</span>
+                    <PersonAvatar name={row.displayName} picture={row.picture} className="size-8" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium">{row.displayName}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        primera {artHourMinute(row.firstSeenIso)}
+                        {row.celula ? ` · ${row.celula}` : ""}
+                      </span>
+                    </span>
+                    <span className="text-sm font-semibold tabular-nums">{row.completed}</span>
+                </CaptchaUserDialog>
               </li>
             ))}
           </ul>

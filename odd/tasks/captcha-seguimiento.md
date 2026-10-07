@@ -27,7 +27,7 @@ Seguimiento simple de iniciativa captcha (sin baches) con icono robot al lado de
 - Proporcionalidad: sin review pesada por checkbox; review del slice al cerrar.
 
 ## Tasks
-- [ ] T1 — Dominio + migración captcha (direct inline, ruta declarada: parsing puro + 1 DDL, sin research adicional)
+- [x] T1 — Dominio + migración captcha (direct inline, ruta declarada: parsing puro + 1 DDL, sin research adicional)
   - Parser timestamps float→ISO/ART + `art_date`, clasificación `completion_reason` (solved/banned/timed_out/otros), agregados puros por usuario/día: primera vez, tomadas, completadas, tasa, tiempos espera/resolución/lead, por hora.
   - Migración aditiva `captcha_tasks` + repos upsert por `id`.
   - Aceptación: parser + agregados con tests para solved/banned/timed_out/desconocido y día ART borde.
@@ -55,6 +55,7 @@ Seguimiento simple de iniciativa captcha (sin baches) con icono robot al lado de
 
 ## Verification evidence
 - T1-dominio (2026-10-07, `feature/captcha-seguimiento`): `lib/domain/captcha.ts` + `tests/captcha-domain.test.ts` — `node --import tsx --test tests/captcha-domain.test.ts`: 5/5 pass. Pendiente T1-migración+repo (098 `captcha_tasks` + upsert por `id`).
+- T1-cierre (2026-10-07): `098_captcha_tasks.sql` + `lib/db/repos/captcha-tasks.ts` + `scripts/import-captcha-json.ts` — import local `completed.json`: recibidas=1813 upserts=1813, día 2026-10-07 en_bd=1813, motivos solved=1682/timed_out=85/phone_banned=46. Commit work-unit.
 - Pendiente.
 
 ## Key decisions log

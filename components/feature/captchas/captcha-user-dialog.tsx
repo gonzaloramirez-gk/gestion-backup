@@ -62,15 +62,13 @@ export function CaptchaUserDialog({
     const last = completedTimes[completedTimes.length - 1] ?? null;
     const spanMinutes =
       first && last ? Math.max(0, Math.round((new Date(last).getTime() - new Date(first).getTime()) / 60000)) : null;
-    const byHost = new Map<string, number>();
     const byReason = new Map<string, number>();
     for (const t of list) {
-      byHost.set(t.host ?? "—", (byHost.get(t.host ?? "—") ?? 0) + 1);
       byReason.set(t.reason, (byReason.get(t.reason) ?? 0) + 1);
     }
     const best = hourly.length > 0 ? hourly.reduce((a, b) => (b.completed > a.completed ? b : a)) : null;
     const total = list.length;
-    return { first, last, spanMinutes, byHost, byReason, best, total };
+    return { first, last, spanMinutes, byReason, best, total };
   })();
   const avg = (values: Array<number | null>): number | null => {
     const valid = values.filter((v): v is number => typeof v === "number" && Number.isFinite(v));
@@ -131,7 +129,7 @@ export function CaptchaUserDialog({
               )}
             </div>
             {summary ? (
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-2">
                 <div className="rounded-xl bg-foreground/5 p-3">
                   <p className="text-[11px] text-muted-foreground">Jornada</p>
                   <p className="text-sm font-semibold tabular-nums">
@@ -141,26 +139,6 @@ export function CaptchaUserDialog({
                     {summary.spanMinutes === null ? "—" : `${summary.spanMinutes} min activo`} · mejor bloque{" "}
                     {summary.best ? `${summary.best.label} (${summary.best.completed})` : "—"}
                   </p>
-                </div>
-                <div className="rounded-xl bg-foreground/5 p-3">
-                  <p className="text-[11px] text-muted-foreground">Por host</p>
-                  <div className="mt-1 space-y-1">
-                    {[...summary.byHost.entries()]
-                      .sort((a, b) => b[1] - a[1])
-                      .slice(0, 5)
-                      .map(([host, count]) => (
-                        <div key={host} className="flex items-center gap-2 text-xs tabular-nums">
-                          <span className="w-20 shrink-0 truncate">{host}</span>
-                          <span className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-foreground/10">
-                            <span
-                              className="block h-full rounded-full bg-foreground/60"
-                              style={{ width: `${Math.round((count / summary.total) * 100)}%` }}
-                            />
-                          </span>
-                          <span className="w-8 shrink-0 text-right font-medium">{count}</span>
-                        </div>
-                      ))}
-                  </div>
                 </div>
                 <div className="rounded-xl bg-foreground/5 p-3">
                   <p className="text-[11px] text-muted-foreground">Motivos</p>

@@ -106,7 +106,7 @@ export function CaptchaUserDialog({
                 { label: "Tomadas", value: `${tasks.length}` },
                 { label: "Espera media", value: avgWait === null ? "—" : `${Math.round(avgWait)}s` },
                 { label: "Resuelve media", value: avgResolve === null ? "—" : `${Math.round(avgResolve)}s` },
-                { label: "Primera", value: artHM(tasks[0]?.claimedIso ?? null) },
+                { label: "Hora de inicio", value: artHM(tasks[0]?.claimedIso ?? null) },
               ].map((kpi) => (
                 <div key={kpi.label} className="rounded-xl bg-foreground/5 p-2.5">
                   <p className="text-[11px] text-muted-foreground">{kpi.label}</p>

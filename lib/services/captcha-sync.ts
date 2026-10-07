@@ -33,6 +33,8 @@ export async function runCaptchaTick(now = new Date(), artDate?: string): Promis
   let response: Response;
   try {
     response = await fetch(CAPTCHA_URL, {
+      // Sin timeout el worker quedaría colgado si el proveedor no responde.
+      signal: AbortSignal.timeout(60_000),
       headers: {
         accept: "*/*",
         referer: "https://tasks.joinvillecontrol.com/",

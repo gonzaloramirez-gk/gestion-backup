@@ -36,7 +36,7 @@ Seguimiento simple de iniciativa captcha (sin baches) con icono robot al lado de
   - Token diario en `/profile` (supervisor-only, ver `app/profile/page.tsx` + `ProfileForm`): guarda los 2 cookies del día; sin token → sin tick; primer guardado del día → habilita tick. Cron 10 min (ver `vercel.json` crons) + fetch con headers del curl (UA iPhone, referer) + corte por fecha y dedupe por `id` (solo inserta nuevos) + manejo 401/429 con backoff y flag sesión vencida + fallback import manual JSON.
   - Aceptación: con cookie válida trae y hace upsert; con 401 marca vencida y no reintenta en loop; sin cookie no rompe la UI.
   - Checks: tests del sync con fetch mockeado (200/401/429) + doc de cómo pegar la cookie.
-- [ ] T3 — UI /captchas simple por célula/todos (delegated direct, dispara writer-trigger: page + componentes + nav)
+- [x] T3 — UI /captchas simple por célula/todos (delegated direct, dispara writer-trigger: page + componentes + nav)
   - Icono `Bot` junto a guardias en `app-nav.tsx`, ruta `/captchas?fecha=&celula=`, secciones: primera vez por usuario, ranking Completed (célula/todos), ranking Banned/Timed out, no ingresaron hasta el tick, Sin célula. Recharts existente.
   - Aceptación: con fecha siempre aplicada; orden por célula o todos; muestra las 4 datas pedidas sin baches.
   - Checks: render smoke + suite área verde, `tsc`/`eslint`.
@@ -56,6 +56,7 @@ Seguimiento simple de iniciativa captcha (sin baches) con icono robot al lado de
 ## Verification evidence
 - T1-dominio (2026-10-07, `feature/captcha-seguimiento`): `lib/domain/captcha.ts` + `tests/captcha-domain.test.ts` — `node --import tsx --test tests/captcha-domain.test.ts`: 5/5 pass. Pendiente T1-migración+repo (098 `captcha_tasks` + upsert por `id`).
 - T1-cierre (2026-10-07): `098_captcha_tasks.sql` + `lib/db/repos/captcha-tasks.ts` + `scripts/import-captcha-json.ts` — import local `completed.json`: recibidas=1813 upserts=1813, día 2026-10-07 en_bd=1813, motivos solved=1682/timed_out=85/phone_banned=46. Commit work-unit.
+- T3 (2026-10-07): icono `Bot` junto a guardias en `app-nav.tsx` (vista única PM+supervisores) + ruta `/captchas?fecha=&celula=` con KPIs, ranking Completed con primera vez ART y avatar, Banned/Timed out, no ingresaron hasta el tick y Sin célula. `tsc`/`eslint` limpios. Commit work-unit.
 - Pendiente.
 
 ## Key decisions log

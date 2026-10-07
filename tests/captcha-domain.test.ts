@@ -10,6 +10,7 @@ import {
   joinCaptchaWithRoster,
   rankCaptchaCompleted,
   rankCaptchaFlagged,
+  halfHourCaptchaCompleted,
   splitCaptchaSupervisors,
 } from "../lib/domain/captcha";
 
@@ -152,6 +153,24 @@ describe("captcha domain", () => {
     );
     assert.equal(missing.length, 1);
     assert.equal(missing[0].email, "b@grupokelsoft.com");
+  });
+
+  it("groups completed into active-window 30-minute buckets", () => {
+    const buckets = halfHourCaptchaCompleted([
+      "2026-10-07T12:05:00.000Z",
+      "2026-10-07T12:20:00.000Z",
+      "2026-10-07T13:10:00.000Z",
+      null,
+    ]);
+    assert.deepEqual(
+      buckets.map((b) => b.label),
+      ["09:00", "09:30", "10:00"],
+    );
+    assert.deepEqual(
+      buckets.map((b) => b.completed),
+      [2, 0, 1],
+    );
+    assert.deepEqual(halfHourCaptchaCompleted([null]), []);
   });
 
   it("splits supervisors to the bottom by personId or email", () => {

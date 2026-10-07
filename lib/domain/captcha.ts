@@ -186,6 +186,49 @@ export function hourlyCaptchaCompleted(tasks: CaptchaTaskRaw[]): Array<{ hour: n
   }
   return counts.map((completed, hour) => ({ hour, label: `${String(hour).padStart(2, "0")}:00`, completed }));
 }
+
+/** Minutos ART desde medianoche para un ISO (null si inválido). */
+export function captchaIsoToArtMinutes(iso: string | null): number | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("es-AR", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: "America/Argentina/Buenos_Aires",
+  }).formatToParts(date);
+  const hour = Number(parts.find((p) => p.type === "hour")?.value);
+  const minute = Number(parts.find((p) => p.type === "minute")?.value);
+  if (!Number.isInteger(hour) || !Number.isInteger(minute)) return null;
+  return hour * 60 + minute;
+}
+
+/**
+ * Completed en bloques de 30 min recortados a la ventana activa (del primer
+ * al último bloque con movimiento): el chart queda corto y legible en vez
+ * de 24/48 barras vacías.
+ */
+export function halfHourCaptchaCompleted(completedIsos: Array<string | null>): Array<{ label: string; completed: number }> {
+  const minutes: number[] = [];
+  for (const iso of completedIsos) {
+    const mins = captchaIsoToArtMinutes(iso);
+    if (mins !== null) minutes.push(mins);
+  }
+  if (minutes.length === 0) return [];
+  const first = Math.floor(Math.min(...minutes) / 30) * 30;
+  const last = Math.floor(Math.max(...minutes) / 30) * 30;
+  const buckets: Array<{ label: string; completed: number }> = [];
+  for (let start = first; start <= last; start += 30) {
+    const label = `${String(Math.floor(start / 60)).padStart(2, "0")}:${start % 60 === 0 ? "00" : "30"}`;
+    buckets.push({ label, completed: 0 });
+  }
+  for (const mins of minutes) {
+    const index = Math.floor((Math.floor(mins / 30) * 30 - first) / 30);
+    if (index >= 0 && index < buckets.length) buckets[index]!.completed += 1;
+  }
+  return buckets;
+}
 /** Completed ranking, optionally scoped to one celula (null = all). */
 export function rankCaptchaCompleted(rows: CaptchaRankedRow[], celula: string | null): CaptchaRankedRow[] {
   const scoped = celula ? rows.filter((row) => row.celula === celula) : [...rows];

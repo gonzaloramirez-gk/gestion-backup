@@ -4,9 +4,9 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { MonoRoundedAreaChart } from "@/components/ui/mono-rounded-area";
-import { MonoRoundedStackedBarChart } from "@/components/ui/mono-rounded-stacked-bar";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { PM_SEMANTIC } from "@/components/feature/pm-dashboard/mono-charts";
+import { halfHourCaptchaCompleted } from "@/lib/domain/captcha";
 import type { CaptchaUserTask } from "@/app/captchas/actions";
 
 function artHM(iso: string | null): string {
@@ -19,18 +19,6 @@ function artHM(iso: string | null): string {
     hour12: false,
     timeZone: "America/Argentina/Buenos_Aires",
   }).format(date);
-}
-
-function artHour(iso: string | null): number | null {
-  if (!iso) return null;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return null;
-  const hour = Number(
-    new Intl.DateTimeFormat("es-AR", { hour: "2-digit", hour12: false, timeZone: "America/Argentina/Buenos_Aires" }).format(
-      date,
-    ),
-  );
-  return Number.isInteger(hour) ? hour : null;
 }
 
 /** Fila clickeable que abre el modal de actividad del día del usuario. */
@@ -65,19 +53,7 @@ export function CaptchaUserDialog({
     }
   }
 
-  const hourly = (() => {
-    const counts = new Array<number>(24).fill(0);
-    for (const task of tasks ?? []) {
-      const hour = artHour(task.completedIso);
-      if (hour !== null) counts[hour]! += 1;
-    }
-    return counts.map((completed, hour) => ({ hora: `${String(hour).padStart(2, "0")}:00`, completed }));
-  })();
-  const perTask = (tasks ?? []).slice(0, 40).map((task, index) => ({
-    tarea: task.claimedIso ? artHM(task.claimedIso) : `#${index + 1}`,
-    espera: Math.round(task.waitSeconds ?? 0),
-    resuelve: Math.round(task.resolveSeconds ?? 0),
-  }));
+  const hourly = halfHourCaptchaCompleted((tasks ?? []).map((task) => task.completedIso));
   const avg = (values: Array<number | null>): number | null => {
     const valid = values.filter((v): v is number => typeof v === "number" && Number.isFinite(v));
     return valid.length === 0 ? null : valid.reduce((a, b) => a + b, 0) / valid.length;
@@ -92,7 +68,7 @@ export function CaptchaUserDialog({
       >
         {children}
       </DialogTrigger>
-      <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
+      <DialogContent className="max-h-[85vh] max-w-4xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>
             {displayName} · {fecha}
@@ -118,30 +94,18 @@ export function CaptchaUserDialog({
               ))}
             </div>
             <div>
-              <p className="mb-1 text-xs font-medium text-muted-foreground">Ritmo del día (completed por hora)</p>
-              <MonoRoundedAreaChart
-                data={hourly}
-                xKey="hora"
-                series={[{ key: "completed", label: "Completed" }]}
-                colors={[PM_SEMANTIC.onTime]}
-                height={160}
-              />
-            </div>
-            <div>
-              <p className="mb-1 text-xs font-medium text-muted-foreground">
-                Por tarea: espera vs resolución{tasks.length > 40 ? " (primeras 40)" : ""}
-              </p>
-              <MonoRoundedStackedBarChart
-                data={perTask}
-                xKey="tarea"
-                series={[
-                  { key: "espera", label: "Espera (s)" },
-                  { key: "resuelve", label: "Resuelve (s)" },
-                ]}
-                colors={[PM_SEMANTIC.justified, PM_SEMANTIC.onTime]}
-                height={200}
-                formatTooltipValue={(v) => `${v}s`}
-              />
+              <p className="mb-1 text-xs font-medium text-muted-foreground">Ritmo del día (completed por bloque de 30 min)</p>
+              {hourly.length === 0 ? (
+                <p className="py-4 text-center text-sm text-muted-foreground">Sin horarios válidos.</p>
+              ) : (
+                <MonoRoundedAreaChart
+                  data={hourly.map((bucket) => ({ bloque: bucket.label, completed: bucket.completed }))}
+                  xKey="bloque"
+                  series={[{ key: "completed", label: "Completed" }]}
+                  colors={[PM_SEMANTIC.onTime]}
+                  height={180}
+                />
+              )}
             </div>
             <ul className="divide-y divide-foreground/10">
               {tasks.map((task) => (

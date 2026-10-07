@@ -1,0 +1,197 @@
+import { toArgDate } from "@/lib/domain/date";
+
+export type CaptchaTaskRaw = {
+  id: string;
+  phone_id: string | null;
+  host: string | null;
+  provider: string | null;
+  completion_reason: string;
+  completed_by: string;
+  created_at: number;
+  claimed_at: number | null;
+  completed_at: number | null;
+};
+
+export type CaptchaReason = "completed" | "timed_out" | "banned" | "other";
+
+/** Raw `completion_reason` → canonical bucket (defensive: unknown → other). */
+export function classifyCaptchaReason(reason: string): CaptchaReason {
+  const normalized = (reason ?? "").trim().toLowerCase();
+  if (normalized === "solved") return "completed";
+  if (normalized === "timed_out" || normalized === "timed-out" || normalized === "timeout") return "timed_out";
+  if (normalized === "phone_banned" || normalized === "banned" || normalized === "banned_phone") return "banned";
+  return "other";
+}
+
+/** Unix float seconds → ISO string (null when invalid). */
+export function captchaUnixToIso(value: number | null | undefined): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null;
+  const date = new Date(value * 1000);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+/** Unix float seconds → ART date YYYY-MM-DD (via completed wall clock). */
+export function captchaUnixToArtDate(value: number | null | undefined): string | null {
+  const iso = captchaUnixToIso(value);
+  return iso ? toArgDate(iso) : null;
+}
+
+export type CaptchaUserDayStats = {
+  email: string;
+  taken: number;
+  completed: number;
+  timedOut: number;
+  banned: number;
+  other: number;
+  /** First seen in the day (min of claimed/completed ISO). */
+  firstSeenIso: string | null;
+  avgWaitSeconds: number | null;
+  avgResolveSeconds: number | null;
+};
+
+/** Pure per-user aggregation for ONE ART date (callers filter by date first). */
+export function aggregateCaptchaUserDay(tasks: CaptchaTaskRaw[]): CaptchaUserDayStats[] {
+  const byUser = new Map<string, CaptchaTaskRaw[]>();
+  for (const task of tasks) {
+    const key = (task.completed_by ?? "").trim().toLowerCase();
+    if (!key) continue;
+    const group = byUser.get(key);
+    if (group) group.push(task);
+    else byUser.set(key, [task]);
+  }
+  const out: CaptchaUserDayStats[] = [];
+  for (const [email, rows] of byUser) {
+    let completed = 0;
+    let timedOut = 0;
+    let banned = 0;
+    let other = 0;
+    let firstSeenMs = Number.POSITIVE_INFINITY;
+    let firstSeenIso: string | null = null;
+    const waits: number[] = [];
+    const resolves: number[] = [];
+    for (const row of rows) {
+      const bucket = classifyCaptchaReason(row.completion_reason);
+      if (bucket === "completed") completed += 1;
+      else if (bucket === "timed_out") timedOut += 1;
+      else if (bucket === "banned") banned += 1;
+      else other += 1;
+      for (const candidate of [row.claimed_at, row.completed_at]) {
+        if (typeof candidate !== "number" || !Number.isFinite(candidate)) continue;
+        const ms = candidate * 1000;
+        if (ms < firstSeenMs) {
+          firstSeenMs = ms;
+          firstSeenIso = new Date(ms).toISOString();
+        }
+      }
+      if (
+        typeof row.created_at === "number" &&
+        typeof row.claimed_at === "number" &&
+        Number.isFinite(row.created_at) &&
+        Number.isFinite(row.claimed_at) &&
+        row.claimed_at >= row.created_at
+      ) {
+        waits.push(row.claimed_at - row.created_at);
+      }
+      if (
+        typeof row.claimed_at === "number" &&
+        typeof row.completed_at === "number" &&
+        Number.isFinite(row.claimed_at) &&
+        Number.isFinite(row.completed_at) &&
+        row.completed_at >= row.claimed_at
+      ) {
+        resolves.push(row.completed_at - row.claimed_at);
+      }
+    }
+    const avg = (values: number[]): number | null =>
+      values.length === 0 ? null : values.reduce((acc, v) => acc + v, 0) / values.length;
+    out.push({
+      email,
+      taken: rows.length,
+      completed,
+      timedOut,
+      banned,
+      other,
+      firstSeenIso,
+      avgWaitSeconds: avg(waits),
+      avgResolveSeconds: avg(resolves),
+    });
+  }
+  return out;
+}
+
+export type CaptchaRosterEntry = {
+  email: string | null;
+  personId: string | null;
+  displayName: string | null;
+  picture: string | null;
+  celula: string | null;
+};
+
+export type CaptchaRankedRow = CaptchaUserDayStats & {
+  displayName: string;
+  picture: string | null;
+  personId: string | null;
+  celula: string | null;
+};
+
+/** Join user stats with the existing roster (email match, case-insensitive). */
+export function joinCaptchaWithRoster(
+  stats: CaptchaUserDayStats[],
+  roster: CaptchaRosterEntry[],
+): { ranked: CaptchaRankedRow[]; unmapped: CaptchaUserDayStats[] } {
+  const byEmail = new Map<string, CaptchaRosterEntry>();
+  for (const entry of roster) {
+    if (!entry.email) continue;
+    const key = entry.email.trim().toLowerCase();
+    if (!key || byEmail.has(key)) continue;
+    byEmail.set(key, entry);
+  }
+  const ranked: CaptchaRankedRow[] = [];
+  const unmapped: CaptchaUserDayStats[] = [];
+  for (const row of stats) {
+    const entry = byEmail.get(row.email);
+    if (!entry) {
+      unmapped.push(row);
+      continue;
+    }
+    ranked.push({
+      ...row,
+      displayName: entry.displayName ?? row.email,
+      picture: entry.picture ?? null,
+      personId: entry.personId,
+      celula: entry.celula,
+    });
+  }
+  return { ranked, unmapped };
+}
+
+/** Completed ranking, optionally scoped to one celula (null = all). */
+export function rankCaptchaCompleted(rows: CaptchaRankedRow[], celula: string | null): CaptchaRankedRow[] {
+  const scoped = celula ? rows.filter((row) => row.celula === celula) : [...rows];
+  return scoped.sort((a, b) => b.completed - a.completed || a.displayName.localeCompare(b.displayName, "es"));
+}
+
+/** Banned / timed-out ranking, optionally scoped to one celula (null = all). */
+export function rankCaptchaFlagged(
+  rows: CaptchaRankedRow[],
+  kind: "banned" | "timed_out",
+  celula: string | null,
+): CaptchaRankedRow[] {
+  const key = kind === "banned" ? "banned" : "timedOut";
+  const scoped = (celula ? rows.filter((row) => row.celula === celula) : [...rows]).filter((row) => row[key] > 0);
+  return scoped.sort((a, b) => b[key] - a[key] || a.displayName.localeCompare(b.displayName, "es"));
+}
+
+/** Roster members with no activity up to the tick (same celula scope rule). */
+export function captchaNotJoined(
+  roster: CaptchaRosterEntry[],
+  activeEmails: ReadonlySet<string>,
+  celula: string | null,
+): CaptchaRosterEntry[] {
+  const normalizedActive = new Set<string>();
+  for (const email of activeEmails) normalizedActive.add(email.trim().toLowerCase());
+  return roster
+    .filter((entry) => (celula ? entry.celula === celula : true))
+    .filter((entry) => !entry.email || !normalizedActive.has(entry.email.trim().toLowerCase()))
+    .sort((a, b) => (a.displayName ?? "").localeCompare(b.displayName ?? "", "es"));
+}

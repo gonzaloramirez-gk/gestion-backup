@@ -29,7 +29,7 @@ async function main(): Promise<void> {
     tasks as unknown as Parameters<typeof upsertCaptchaTasks>[0],
     new Date().toISOString(),
   );
-  console.log(`[captcha-import] recibidas=${result.received} upserts=${result.inserted}`);
+  console.log(`[captcha-import] recibidas=${result.received} nuevas=${result.inserted} ya_estaban=${result.skipped}`);
 
   const dates = new Set<string>();
   for (const row of await listCaptchaTasksByDate("2026-10-07")) dates.add(row.art_date);

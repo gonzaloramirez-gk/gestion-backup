@@ -34,29 +34,31 @@ function toRow(raw: CaptchaTaskRaw, fetchedAt: string): CaptchaTaskRow | null {
   };
 }
 
-/** Upsert por PK: solo inserta/actualiza los ids del lote (ahorra espacio y cómputo). */
+/** Upsert por PK: consulta primero qué ids ya están e inserta SOLO los
+ * nuevos (las tareas completed son inmutables: nada que actualizar en el
+ * histórico). Ahorra ~todas las escrituras en cada tick de 10 min. */
 export async function upsertCaptchaTasks(
   tasks: CaptchaTaskRaw[],
   fetchedAt = new Date().toISOString(),
-): Promise<{ received: number; inserted: number }> {
+): Promise<{ received: number; inserted: number; skipped: number }> {
   const rows = tasks.map((task) => toRow(task, fetchedAt)).filter((row): row is CaptchaTaskRow => row !== null);
-  if (rows.length === 0) return { received: tasks.length, inserted: 0 };
-  let inserted = 0;
-  for (const row of rows) {
-    const changed = await mutate(
+  if (rows.length === 0) return { received: tasks.length, inserted: 0, skipped: 0 };
+  const ids = [...new Set(rows.map((row) => row.id))];
+  const existing = new Set<string>();
+  for (let i = 0; i < ids.length; i += 500) {
+    const chunk = ids.slice(i, i + 500);
+    const found = await query<{ id: string }>(
+      `SELECT id FROM captcha_tasks WHERE id IN (${chunk.map(() => "?").join(", ")})`,
+      chunk,
+    );
+    for (const row of found) existing.add(row.id);
+  }
+  const fresh = rows.filter((row) => !existing.has(row.id));
+  for (const row of fresh) {
+    await mutate(
       `INSERT INTO captcha_tasks (id, phone_id, host, provider, completion_reason, completed_by, created_at, claimed_at, completed_at, art_date, fetched_at, raw_json)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET
-         phone_id = excluded.phone_id,
-         host = excluded.host,
-         provider = excluded.provider,
-         completion_reason = excluded.completion_reason,
-         completed_by = excluded.completed_by,
-         created_at = excluded.created_at,
-         claimed_at = excluded.claimed_at,
-         completed_at = excluded.completed_at,
-         art_date = excluded.art_date,
-         fetched_at = excluded.fetched_at`,
+       ON CONFLICT (id) DO NOTHING`,
       [
         row.id,
         row.phone_id,
@@ -72,9 +74,8 @@ export async function upsertCaptchaTasks(
         "{}",
       ],
     );
-    inserted += changed;
   }
-  return { received: tasks.length, inserted };
+  return { received: tasks.length, inserted: fresh.length, skipped: rows.length - fresh.length };
 }
 
 /** Tareas crudas de un día ART (la UI agrega en memoria con el dominio puro). */

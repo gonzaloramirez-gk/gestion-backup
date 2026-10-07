@@ -83,6 +83,14 @@ export async function listCaptchaTasksByDate(artDate: string): Promise<CaptchaTa
   return query<CaptchaTaskRow>("SELECT * FROM captcha_tasks WHERE art_date = ? ORDER BY completed_at ASC", [artDate]);
 }
 
+/** Tareas crudas de un rango ART cerrado (para la cobertura de seguimiento). */
+export async function listCaptchaTasksByRange(desde: string, hasta: string): Promise<CaptchaTaskRow[]> {
+  return query<CaptchaTaskRow>(
+    "SELECT * FROM captcha_tasks WHERE art_date >= ? AND art_date <= ? ORDER BY art_date ASC, completed_at ASC",
+    [desde, hasta],
+  );
+}
+
 export async function countCaptchaTasksByDate(artDate: string): Promise<number> {
   const row = await queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM captcha_tasks WHERE art_date = ?", [
     artDate,

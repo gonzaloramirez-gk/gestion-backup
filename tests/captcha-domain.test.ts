@@ -3,9 +3,11 @@ import { describe, it } from "node:test";
 
 import {
   aggregateCaptchaUserDay,
+  buildCaptchaSessions,
   captchaNotJoined,
   captchaUnixToArtDate,
   classifyCaptchaReason,
+  describeCaptchaSession,
   hourlyCaptchaCompleted,
   joinCaptchaWithRoster,
   rankCaptchaCompleted,
@@ -210,5 +212,30 @@ describe("captcha domain", () => {
     assert.equal(split.workers.length, 1);
     assert.equal(split.supervisors.length, 1);
     assert.equal(split.supervisors[0].email, "sofia.lobello@grupokelsoft.com");
+  });
+
+  it("chains sessions with 120s bridges and 10min gate", () => {
+    const base = Date.UTC(2026, 9, 7, 12, 0, 0);
+    const task = (startMin: number, durSec: number) => ({
+      claimedMs: base + startMin * 60000,
+      completedMs: base + startMin * 60000 + durSec * 1000,
+    });
+    // 12 tasks of 50s every minute: 12 min straight.
+    const burst = Array.from({ length: 12 }, (_, i) => task(i, 50));
+    // A short burst of 3 (3 min) after a 10 min pause.
+    const short = [task(30, 50), task(31, 50), task(32, 50)];
+    const sessions = buildCaptchaSessions([...burst, ...short]);
+    assert.equal(sessions.length, 1);
+    assert.equal(sessions[0].taskCount, 12);
+    assert.ok(sessions[0].endMs - sessions[0].startMs >= 600000);
+    assert.ok(describeCaptchaSession(sessions[0]).startsWith("Captcha: 12 tareas"));
+  });
+
+  it("ignores invalid entries and lone short tasks", () => {
+    assert.deepEqual(buildCaptchaSessions([{ claimedMs: null, completedMs: null }]), []);
+    assert.deepEqual(
+      buildCaptchaSessions([{ claimedMs: 1000, completedMs: 1000 + 60 * 1000 }]),
+      [],
+    );
   });
 });

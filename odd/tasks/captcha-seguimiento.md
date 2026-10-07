@@ -52,6 +52,7 @@ Seguimiento simple de iniciativa captcha (sin baches) con icono robot al lado de
 ## Progress
 - 2026-10-07: creado tras explore (recharts 3.8, app-nav GUARDIAS_ITEM, roster global). 5 decisiones registradas. Next: T1.
 - 2026-10-07 (refino): vista única PM/supervisores como guardias, token diario en `/profile` supervisores, sin token no hay tick, primer cargado inicia tick 10 min, corte por fecha + solo nuevos por `id`.
+- 2026-10-07 (cobertura, rama `feature/captcha-coverage`): captcha como fuente externa en seguimiento (`loadCaptchaWorkByPersonByDate` + merge en ambos loaders) con sesiones ≥10 min / puente ≤120s; display existente "Trabajó en Captcha" sin cambios de UI. Tests captcha 11/11 + cross-source/baches 66/66, `tsc`/`eslint` limpios.
 - Riesgo: subagent delegado bloqueado (`permission.rejected`) en esta sesión — se sigue con degradación transparente: T1/T4 inline acotados, T2/T3 vía writer único cuando el runtime lo permita; sin continuar multi-file inline en silencio.
 
 ## Verification evidence

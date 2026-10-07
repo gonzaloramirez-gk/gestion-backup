@@ -305,3 +305,71 @@ export function splitCaptchaSupervisors(
   supervisors.sort((a, b) => b.completed - a.completed || a.displayName.localeCompare(b.displayName, "es"));
   return { workers, supervisors, unmappedRest };
 }
+
+export type CaptchaSessionInput = { claimedMs: number | null; completedMs: number | null };
+
+export type CaptchaSession = {
+  startMs: number;
+  endMs: number;
+  taskCount: number;
+};
+
+/**
+ * Seguidillas de captcha de UN usuario en UN día: tareas ordenadas por claimed
+ * encadenadas mientras el hueco entre `completed` anterior y `claimed`
+ * siguiente no supere `bridgeSeconds`. Solo califican las que duran
+ * `minSessionSeconds` o más (default 120s / 600s): las cortas no excusan
+ * baches. Entradas inválidas (sin tiempos o fin <= inicio) se ignoran.
+ */
+export function buildCaptchaSessions(
+  tasks: CaptchaSessionInput[],
+  bridgeSeconds = 120,
+  minSessionSeconds = 600,
+): CaptchaSession[] {
+  const spans: Array<{ startMs: number; endMs: number }> = [];
+  for (const task of tasks) {
+    if (
+      typeof task.claimedMs !== "number" ||
+      typeof task.completedMs !== "number" ||
+      !Number.isFinite(task.claimedMs) ||
+      !Number.isFinite(task.completedMs) ||
+      !(task.completedMs > task.claimedMs)
+    ) {
+      continue;
+    }
+    spans.push({ startMs: task.claimedMs, endMs: task.completedMs });
+  }
+  spans.sort((a, b) => a.startMs - b.startMs);
+  const sessions: CaptchaSession[] = [];
+  let current: { startMs: number; endMs: number; taskCount: number } | null = null;
+  for (const span of spans) {
+    if (current && span.startMs - current.endMs <= bridgeSeconds * 1000) {
+      current = {
+        startMs: current.startMs,
+        endMs: Math.max(current.endMs, span.endMs),
+        taskCount: current.taskCount + 1,
+      };
+      continue;
+    }
+    if (current && current.endMs - current.startMs >= minSessionSeconds * 1000) {
+      sessions.push({ startMs: current.startMs, endMs: current.endMs, taskCount: current.taskCount });
+    }
+    current = { startMs: span.startMs, endMs: span.endMs, taskCount: 1 };
+  }
+  if (current && current.endMs - current.startMs >= minSessionSeconds * 1000) {
+    sessions.push({ startMs: current.startMs, endMs: current.endMs, taskCount: current.taskCount });
+  }
+  return sessions;
+}
+
+/** Evidencia legible de una sesión para auditoría ("Captcha: 23 tareas 09:31–10:14"). */
+export function describeCaptchaSession(session: CaptchaSession): string {
+  const fmt = (ms: number): string =>
+    new Intl.DateTimeFormat("es-AR", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+      timeZone: "America/Argentina/Buenos_Aires",
+    }).format(new Date(ms));
+  return `Captcha: ${session.taskCount} tareas ${fmt(session.startMs)}–${fmt(session.endMs)}`;
+}

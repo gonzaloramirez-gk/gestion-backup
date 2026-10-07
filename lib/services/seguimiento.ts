@@ -66,6 +66,7 @@ import {
   clampedJustificationSeconds,
 } from "@/lib/domain/baches"
 import { summarizeBacheTotals, summarizeInitiativeDay, splitByCoverage } from "@/lib/domain/bache-summary"
+import { loadCaptchaWorkByPersonByDate } from "@/lib/services/captcha-coverage"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { listSheetRowsByMembersAndDate, listSheetRowsByMembersAndDates } from "@/lib/db/repos/task-sheets"
 import { listMeetingsByPersonsAndDates, type Meeting } from "@/lib/db/repos/meetings"
@@ -420,6 +421,16 @@ async function loadExternalWorkByPerson(
       else byPerson.set(personId, [...intervals])
     }
   }
+  // Cobertura CAPTCHA (sesiones válidas ≥10 min como "cambio de iniciativa"):
+  // mismo merge que planilla, sin tocar su lógica.
+  const captchaByPerson = (await loadCaptchaWorkByPersonByDate(artDate, artDate, personIds)).get(artDate)
+  if (captchaByPerson) {
+    for (const [personId, intervals] of captchaByPerson) {
+      const list = byPerson.get(personId)
+      if (list) list.push(...intervals)
+      else byPerson.set(personId, [...intervals])
+    }
+  }
   return byPerson
 }
 
@@ -461,6 +472,20 @@ async function loadExternalWorkByPersonByDate(
     await memberPersonPairs(membersRoster),
   )
   for (const [date, byPerson] of sheetByDate) {
+    const existing = out.get(date)
+    if (!existing) {
+      out.set(date, new Map(byPerson))
+      continue
+    }
+    for (const [personId, intervals] of byPerson) {
+      const list = existing.get(personId)
+      if (list) list.push(...intervals)
+      else existing.set(personId, [...intervals])
+    }
+  }
+  // Cobertura CAPTCHA por fecha (mismo merge que planilla).
+  const captchaByDate = await loadCaptchaWorkByPersonByDate(desde, hasta, personIds)
+  for (const [date, byPerson] of captchaByDate) {
     const existing = out.get(date)
     if (!existing) {
       out.set(date, new Map(byPerson))

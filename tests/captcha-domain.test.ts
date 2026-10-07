@@ -6,6 +6,7 @@ import {
   captchaNotJoined,
   captchaUnixToArtDate,
   classifyCaptchaReason,
+  hourlyCaptchaCompleted,
   joinCaptchaWithRoster,
   rankCaptchaCompleted,
   rankCaptchaFlagged,
@@ -80,6 +81,63 @@ describe("captcha domain", () => {
     assert.equal(rankCaptchaCompleted(ranked, "Celula 1").length, 1);
     assert.equal(rankCaptchaCompleted(ranked, "Celula 2").length, 0);
     assert.equal(rankCaptchaFlagged(ranked, "banned", null).length, 0);
+  });
+
+  it("manual link rescues unmapped emails via personId", () => {
+    const stats = aggregateCaptchaUserDay([
+      {
+        id: "m",
+        phone_id: null,
+        host: null,
+        provider: null,
+        completion_reason: "solved",
+        completed_by: "externo@grupokelsoft.com",
+        created_at: 1791384662,
+        claimed_at: 1791384668,
+        completed_at: 1791384757,
+      },
+    ]);
+    const roster = [
+      { email: "otra@grupokelsoft.com", personId: "p1", displayName: "Real", picture: null, celula: "Celula 1" },
+    ];
+    const auto = joinCaptchaWithRoster(stats, roster);
+    assert.equal(auto.unmapped.length, 1);
+    const manual = joinCaptchaWithRoster(stats, roster, new Map([["externo@grupokelsoft.com", "p1"]]));
+    assert.equal(manual.unmapped.length, 0);
+    assert.equal(manual.ranked.length, 1);
+    assert.equal(manual.ranked[0].displayName, "Real");
+  });
+
+  it("buckets completed per ART hour", () => {
+    const buckets = hourlyCaptchaCompleted([
+      {
+        id: "a",
+        phone_id: null,
+        host: null,
+        provider: null,
+        completion_reason: "solved",
+        completed_by: "a@grupokelsoft.com",
+        created_at: 1791384662,
+        claimed_at: 1791384668,
+        completed_at: 1791384757,
+      },
+      {
+        id: "b",
+        phone_id: null,
+        host: null,
+        provider: null,
+        completion_reason: "timed_out",
+        completed_by: "a@grupokelsoft.com",
+        created_at: 1791384662,
+        claimed_at: 1791384668,
+        completed_at: 1791384757,
+      },
+    ]);
+    assert.equal(buckets.length, 24);
+    assert.equal(
+      buckets.reduce((acc, b) => acc + b.completed, 0),
+      1,
+    );
   });
 
   it("lists roster members with no activity", () => {

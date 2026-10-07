@@ -57,6 +57,7 @@ Seguimiento simple de iniciativa captcha (sin baches) con icono robot al lado de
 - T1-dominio (2026-10-07, `feature/captcha-seguimiento`): `lib/domain/captcha.ts` + `tests/captcha-domain.test.ts` — `node --import tsx --test tests/captcha-domain.test.ts`: 5/5 pass. Pendiente T1-migración+repo (098 `captcha_tasks` + upsert por `id`).
 - T1-cierre (2026-10-07): `098_captcha_tasks.sql` + `lib/db/repos/captcha-tasks.ts` + `scripts/import-captcha-json.ts` — import local `completed.json`: recibidas=1813 upserts=1813, día 2026-10-07 en_bd=1813, motivos solved=1682/timed_out=85/phone_banned=46. Commit work-unit.
 - T3 (2026-10-07): icono `Bot` junto a guardias en `app-nav.tsx` (vista única PM+supervisores) + ruta `/captchas?fecha=&celula=` con KPIs, ranking Completed con primera vez ART y avatar, Banned/Timed out, no ingresaron hasta el tick y Sin célula. `tsc`/`eslint` limpios. Commit work-unit.
+- T3-extra (2026-10-07): vínculo manual de Sin célula (`099_captcha_email_links` + `captcha-links.ts` + `actions` supervisor-only + `CaptchaLinkForm` con buscador) prevalece sobre el automático; charts pro con librería existente (área Completed por hora ART, funnel donut, top barras horizontal, espera/resolución medias, top host). Tests 7/7 + `tsc`/`eslint` limpios. Commit work-unit.
 - Pendiente.
 
 ## Key decisions log

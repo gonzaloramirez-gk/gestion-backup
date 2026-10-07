@@ -1,0 +1,58 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+
+import { requireAuth } from "@/lib/auth-guard";
+import { getUserById } from "@/lib/db/repos/users";
+import { getPersonById } from "@/lib/db/repos/people";
+import { deleteCaptchaEmailLink, normalizeCaptchaEmail, upsertCaptchaEmailLink } from "@/lib/db/repos/captcha-links";
+
+export type CaptchaLinkResult = { ok: true } | { ok: false; error: string };
+
+async function requireSupervisor(): Promise<string> {
+  const userId = await requireAuth();
+  const user = await getUserById(userId);
+  if (!user || user.role !== "supervisor") throw new Error("No autorizado");
+  return userId;
+}
+
+/** Vincula a mano un email del JSON a una persona (los "Sin célula"). */
+export async function linkCaptchaEmailAction(email: string, personId: string): Promise<CaptchaLinkResult> {
+  let supervisorId: string;
+  try {
+    supervisorId = await requireSupervisor();
+  } catch {
+    return { ok: false, error: "No autorizado" };
+  }
+  const key = normalizeCaptchaEmail(email ?? "");
+  const target = (personId ?? "").trim();
+  if (!key) return { ok: false, error: "El email no es válido" };
+  if (!target) return { ok: false, error: "Elegí a quién vincular" };
+  const person = await getPersonById(target);
+  if (!person) return { ok: false, error: "La persona no existe" };
+  try {
+    await upsertCaptchaEmailLink(key, person.id, supervisorId);
+    revalidatePath("/captchas");
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "No se pudo vincular" };
+  }
+}
+
+/** Desvincula un email (vuelve a "Sin célula" salvo match automático). */
+export async function unlinkCaptchaEmailAction(email: string): Promise<CaptchaLinkResult> {
+  try {
+    await requireSupervisor();
+  } catch {
+    return { ok: false, error: "No autorizado" };
+  }
+  const key = normalizeCaptchaEmail(email ?? "");
+  if (!key) return { ok: false, error: "El email no es válido" };
+  try {
+    await deleteCaptchaEmailLink(key);
+    revalidatePath("/captchas");
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "No se pudo desvincular" };
+  }
+}

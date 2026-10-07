@@ -134,13 +134,18 @@ export type CaptchaRankedRow = CaptchaUserDayStats & {
   celula: string | null;
 };
 
-/** Join user stats with the existing roster (email match, case-insensitive). */
+/** Join user stats with the existing roster (email match, case-insensitive).
+ * `manualLinks` (email → personId) prevalece sobre el automático, igual que
+ * `rpc_person_links` en seguimiento: permite rescatar los "Sin célula". */
 export function joinCaptchaWithRoster(
   stats: CaptchaUserDayStats[],
   roster: CaptchaRosterEntry[],
+  manualLinks?: ReadonlyMap<string, string>,
 ): { ranked: CaptchaRankedRow[]; unmapped: CaptchaUserDayStats[] } {
   const byEmail = new Map<string, CaptchaRosterEntry>();
+  const byPerson = new Map<string, CaptchaRosterEntry>();
   for (const entry of roster) {
+    if (entry.personId && !byPerson.has(entry.personId)) byPerson.set(entry.personId, entry);
     if (!entry.email) continue;
     const key = entry.email.trim().toLowerCase();
     if (!key || byEmail.has(key)) continue;
@@ -149,7 +154,8 @@ export function joinCaptchaWithRoster(
   const ranked: CaptchaRankedRow[] = [];
   const unmapped: CaptchaUserDayStats[] = [];
   for (const row of stats) {
-    const entry = byEmail.get(row.email);
+    const manualPersonId = manualLinks?.get(row.email);
+    const entry = (manualPersonId ? byPerson.get(manualPersonId) : undefined) ?? byEmail.get(row.email);
     if (!entry) {
       unmapped.push(row);
       continue;
@@ -165,7 +171,21 @@ export function joinCaptchaWithRoster(
   return { ranked, unmapped };
 }
 
-/** Completed ranking, optionally scoped to one celula (null = all). */
+/** Completed por hora ART (0-23) para el chart de franja del día. */
+export function hourlyCaptchaCompleted(tasks: CaptchaTaskRaw[]): Array<{ hour: number; label: string; completed: number }> {
+  const counts = new Array<number>(24).fill(0);
+  for (const task of tasks) {
+    if (classifyCaptchaReason(task.completion_reason) !== "completed") continue;
+    if (typeof task.completed_at !== "number" || !Number.isFinite(task.completed_at)) continue;
+    const hour = Number(
+      new Intl.DateTimeFormat("es-AR", { hour: "2-digit", hour12: false, timeZone: "America/Argentina/Buenos_Aires" }).format(
+        new Date(task.completed_at * 1000),
+      ),
+    );
+    if (Number.isInteger(hour) && hour >= 0 && hour < 24) counts[hour]! += 1;
+  }
+  return counts.map((completed, hour) => ({ hour, label: `${String(hour).padStart(2, "0")}:00`, completed }));
+}
 export function rankCaptchaCompleted(rows: CaptchaRankedRow[], celula: string | null): CaptchaRankedRow[] {
   const scoped = celula ? rows.filter((row) => row.celula === celula) : [...rows];
   return scoped.sort((a, b) => b.completed - a.completed || a.displayName.localeCompare(b.displayName, "es"));

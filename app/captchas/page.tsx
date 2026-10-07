@@ -5,17 +5,22 @@ import { AppleCard } from "@/components/feature/card";
 import { PersonAvatar } from "@/components/feature/person-avatar";
 import { PageHeader } from "@/components/layout/page-header";
 import { requireAuth } from "@/lib/auth-guard";
+import { getCaptchaEmailLinksMap } from "@/lib/db/repos/captcha-links";
 import { listCaptchaTasksByDate } from "@/lib/db/repos/captcha-tasks";
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members";
 import { getUserById } from "@/lib/db/repos/users";
 import {
   aggregateCaptchaUserDay,
   captchaNotJoined,
+  hourlyCaptchaCompleted,
   joinCaptchaWithRoster,
   rankCaptchaCompleted,
   rankCaptchaFlagged,
 } from "@/lib/domain/captcha";
 import { toArgDate } from "@/lib/domain/date";
+import { CaptchaLinkForm } from "@/components/feature/captchas/captcha-link-form";
+import { PmChart, PM_SEMANTIC } from "@/components/feature/pm-dashboard/mono-charts";
+import { MonoRoundedAreaChart } from "@/components/ui/mono-rounded-area";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -61,6 +66,7 @@ export default async function CaptchasPage({
       completed_at: row.completed_at,
     })),
   );
+  const manualLinks = await getCaptchaEmailLinksMap(stats.map((entry) => entry.email));
   const roster = members.map((member) => ({
     email: member.email,
     personId: member.personId,
@@ -68,7 +74,11 @@ export default async function CaptchasPage({
     picture: member.picture ?? null,
     celula: member.celula,
   }));
-  const { ranked, unmapped } = joinCaptchaWithRoster(stats, roster);
+  const { ranked, unmapped } = joinCaptchaWithRoster(stats, roster, manualLinks);
+  const linkTargets = roster
+    .filter((entry) => entry.personId && entry.displayName)
+    .map((entry) => ({ personId: entry.personId!, displayName: entry.displayName!, celula: entry.celula }))
+    .sort((a, b) => a.displayName.localeCompare(b.displayName, "es"));
   const celulas = [...new Set(roster.map((entry) => entry.celula).filter((c): c is string => !!c))].sort((a, b) =>
     a.localeCompare(b, "es"),
   );
@@ -85,6 +95,38 @@ export default async function CaptchasPage({
     banned: stats.reduce((acc, entry) => acc + entry.banned, 0),
     timedOut: stats.reduce((acc, entry) => acc + entry.timedOut, 0),
   };
+  const scopedRows = celula
+    ? rows.filter((row) => ranked.some((entry) => entry.email === row.completed_by && entry.celula === celula))
+    : rows;
+  const hourly = hourlyCaptchaCompleted(
+    scopedRows.map((row) => ({
+      id: row.id,
+      phone_id: row.phone_id,
+      host: row.host,
+      provider: row.provider,
+      completion_reason: row.completion_reason,
+      completed_by: row.completed_by,
+      created_at: row.created_at ?? 0,
+      claimed_at: row.claimed_at,
+      completed_at: row.completed_at,
+    })),
+  );
+  const hourlyHasMovement = hourly.some((bucket) => bucket.completed > 0);
+  const avgOf = (values: Array<number | null>): number | null => {
+    const valid = values.filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+    if (valid.length === 0) return null;
+    return valid.reduce((acc, v) => acc + v, 0) / valid.length;
+  };
+  const avgWait = avgOf(ranked.map((entry) => entry.avgWaitSeconds));
+  const avgResolve = avgOf(ranked.map((entry) => entry.avgResolveSeconds));
+  const hostTop = (() => {
+    const counts = new Map<string, number>();
+    for (const row of scopedRows) counts.set(row.host ?? "—", (counts.get(row.host ?? "—") ?? 0) + 1);
+    return [...counts.entries()]
+      .map(([name, value]) => ({ name, value }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 5);
+  })();
 
   const href = (nextCelula: string | null) => {
     const query = new URLSearchParams({ fecha });
@@ -148,6 +190,69 @@ export default async function CaptchasPage({
           Día {fecha} · tick hasta {new Date().toLocaleTimeString("es-AR")} · {celula ?? "todas las células"}
         </p>
       </AppleCard>
+
+      <AppleCard>
+        <h2 className="text-[15px] font-semibold">Completed por hora ART{celula ? ` · ${celula}` : ""}</h2>
+        {!hourlyHasMovement ? (
+          <p className="mt-2 text-sm text-muted-foreground">Sin movimiento este día.</p>
+        ) : (
+          <MonoRoundedAreaChart
+            data={hourly.map((bucket) => ({ hora: bucket.label, completed: bucket.completed }))}
+            xKey="hora"
+            series={[{ key: "completed", label: "Completed" }]}
+            colors={[PM_SEMANTIC.onTime]}
+            height={220}
+          />
+        )}
+        <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="rounded-xl bg-foreground/5 p-3">
+            <p className="text-xs text-muted-foreground">Espera media</p>
+            <p className="text-lg font-semibold tabular-nums">{avgWait === null ? "—" : `${Math.round(avgWait)}s`}</p>
+          </div>
+          <div className="rounded-xl bg-foreground/5 p-3">
+            <p className="text-xs text-muted-foreground">Resolución media</p>
+            <p className="text-lg font-semibold tabular-nums">
+              {avgResolve === null ? "—" : `${Math.round(avgResolve)}s`}
+            </p>
+          </div>
+          <div className="col-span-2 rounded-xl bg-foreground/5 p-3">
+            <p className="text-xs text-muted-foreground">Top host</p>
+            <p className="truncate text-sm font-medium">
+              {hostTop.length === 0 ? "—" : hostTop.map((h) => `${h.name} (${h.value})`).join(" · ")}
+            </p>
+          </div>
+        </div>
+      </AppleCard>
+
+      <div className="grid gap-6 md:grid-cols-2">
+        <AppleCard>
+          <h2 className="text-[15px] font-semibold">Funnel del día</h2>
+          <PmChart
+            spec={{
+              kind: "donut",
+              data: [
+                { name: "Completed", value: totals.completed },
+                { name: "Banned", value: totals.banned },
+                { name: "Timed out", value: totals.timedOut },
+              ],
+              colors: [PM_SEMANTIC.onTime, PM_SEMANTIC.late, PM_SEMANTIC.justified],
+            }}
+            height={220}
+          />
+        </AppleCard>
+        <AppleCard>
+          <h2 className="text-[15px] font-semibold">Top Completed</h2>
+          <PmChart
+            spec={{
+              kind: "bar",
+              layout: "horizontal",
+              data: completed.slice(0, 8).map((row) => ({ label: row.displayName, value: row.completed })),
+              colors: [PM_SEMANTIC.onTime],
+            }}
+            height={220}
+          />
+        </AppleCard>
+      </div>
 
       <AppleCard>
         <h2 className="text-[15px] font-semibold">Ranking Completed{celula ? ` · ${celula}` : ""}</h2>
@@ -229,9 +334,18 @@ export default async function CaptchasPage({
           </ul>
         )}
         {unmapped.length > 0 ? (
-          <p className="mt-3 text-xs text-muted-foreground">
-            Sin célula: {unmapped.length} usuario(s) del JSON sin match en el roster.
-          </p>
+          <div className="mt-4 space-y-3 border-t border-foreground/10 pt-3">
+            <h3 className="text-sm font-semibold">Sin célula: {unmapped.length} para vincular</h3>
+            {unmapped.slice(0, 20).map((entry) => (
+              <div key={entry.email} className="space-y-1 rounded-xl bg-foreground/5 p-3">
+                <p className="truncate text-sm font-medium">{entry.email}</p>
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  tomadas {entry.taken} · completed {entry.completed} · primera {artHourMinute(entry.firstSeenIso)}
+                </p>
+                <CaptchaLinkForm email={entry.email} targets={linkTargets} />
+              </div>
+            ))}
+          </div>
         ) : null}
       </AppleCard>
     </div>

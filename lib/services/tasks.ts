@@ -104,7 +104,12 @@ export async function createTask(createdBy: string, input: CreateTaskInput): Pro
 export async function updateTask(id: string, patch: UpdateTaskInput): Promise<Task> {
   if (patch.maxGapToleranceSeconds !== undefined) assertMaxGapToleranceSeconds(patch.maxGapToleranceSeconds)
   const sheetUrl = patch.sheetUrl === undefined ? undefined : normalizeSheetUrl(patch.sheetUrl)
-  if (patch.sheetUrl !== undefined && !sheetUrl) throw new Error("La URL no es una planilla de Google Sheets válida.")
+  // `null`/"" = LIMPIAR la planilla (válido): sólo un string NO vacío que no
+  // parsea es un error. Antes `!== undefined` trataba el `null` como inválido y
+  // hacía IMPOSIBLE quitar la URL de una tarea.
+  if (typeof patch.sheetUrl === "string" && patch.sheetUrl.trim() !== "" && !sheetUrl) {
+    throw new Error("La URL no es una planilla de Google Sheets válida.")
+  }
   // sheetColumnMap se normaliza aparte (objeto → JSON crudo); el resto pasa tal cual.
   // Sin título en el patch, el guard de Shipping (results: []) usa el título
   // actual de la tarea.

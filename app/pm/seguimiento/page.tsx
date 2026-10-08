@@ -344,8 +344,9 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
   // Igual que /seguimiento: el reporte Supabase de una Sheets pura CON
   // planilla es vacío por diseño y solo pintaría "Sin movimiento".
   const sheetsPure = active?.kind === "sheets" && !active.schemaId ? true : false
-  const hideSupabaseReport =
-    active?.kind === "sheets" && !active.schemaId && Boolean(active.task.sheetUrl) ? true : false
+  // Sin `sheetUrl` también: una planilla push-only (sin hoja vinculada) es
+  // Sheets pura y su reporte Supabase es vacío por diseño.
+  const hideSupabaseReport = sheetsPure
 
   // Scoped con UNA query de rango + filtro en memoria (antes: 2 queries del
   // mismo scope — scoped + reporte interno). Matches una vez para
@@ -457,10 +458,11 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
   // la célula del padre. El detalle embebido (`TaskSheetDetail`) YA NO se
   // monta (vive solo en /tasks/[id]). Misma regla que /seguimiento: rango
   // chico scoped a desde/hasta + célula efectiva, rango grande = unscoped
-  // (sin filas scoped la agregada queda vacía). Las mergeadas lo omiten (su
-  // agregada ya es el reporte Supabase scoped).
+  // (sin filas scoped la agregada queda vacía). Con o SIN `sheetUrl`: una
+  // planilla push-only (sin hoja vinculada) también muestra su reporte. Las
+  // mergeadas lo omiten (su agregada ya es el reporte Supabase scoped).
   const activeSheetTask =
-    active?.kind === "sheets" && active.task.sheetUrl && !active.schemaId ? active.task : null
+    active?.kind === "sheets" && !active.schemaId ? active.task : null
   const viewer = { id: userId, role: "pm" as const }
   let sheetRange: Awaited<ReturnType<typeof getSheetRangeReport>> = null
   let sheetPauseTolerance: number | undefined = undefined

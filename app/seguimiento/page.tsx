@@ -440,11 +440,11 @@ async function DependentCelulasSection({
 /**
  * Fila básica de una tarea Sheets en streaming (2026-09-24, "una vista =
  * un dato"): `TaskItem` bare con acciones (editar/archivar/eliminar). Vive en
- * su propio <Suspense> para no bloquear pills/filtros. Las tareas sin
- * `sheetUrl` muestran SOLO esta fila (sin agregada ni reporte Supabase con
- * movimiento); las CON planilla la muestran ARRIBA de su agregada
- * (`SheetAggregatedSection`), igual que las Supabase muestran su
- * `SupabaseInitiativeRow` con acciones.
+ * su propio <Suspense> para no bloquear pills/filtros. Va SIEMPRE, con o sin
+ * `sheetUrl`, ARRIBA de su agregada (`SheetAggregatedSection`): una planilla
+ * push-only (sin hoja vinculada, p.ej. hoja privada empujada por Apps Script)
+ * también muestra su reporte desde `task_sheet_rows`. Igual que las Supabase
+ * muestran su `SupabaseInitiativeRow` con acciones.
  */
 async function SheetBareSection({
   task,
@@ -868,11 +868,11 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
   // Solo-Sheets pura (sin scope Supabase): dependientes por links de planilla.
   // Con scope Supabase, por movimiento scoped de la iniciativa.
   const sheetsPure = active?.kind === "sheets" && !active.schemaId ? true : false
-  // El reporte Supabase de una Sheets pura CON planilla es vacío por diseño
-  // (scoped vacío) y solo pintaría la card "Sin movimiento" debajo de datos
-  // reales: se saltea la sección entera.
-  const hideSupabaseReport =
-    active?.kind === "sheets" && !active.schemaId && Boolean(active.task.sheetUrl) ? true : false
+  // El reporte Supabase de una Sheets pura es vacío por diseño (scoped vacío) y
+  // solo pintaría la card "Sin movimiento" debajo de datos reales: se saltea la
+  // sección entera. NO depende de `sheetUrl`: una planilla push-only (sin hoja
+  // vinculada, p.ej. hoja privada empujada por Apps Script) también es Sheets pura.
+  const hideSupabaseReport = sheetsPure
 
   // Vista agregada de planilla (2026-09-24, "una vista = un dato"): las
   // planillas puras montan el MISMO `SeguimientoRangeReport` que plataforma
@@ -941,7 +941,8 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
           Planilla pura = fila de gestión (`TaskItem` bare: editar/archivar/
           eliminar, igual que las Supabase) + su agregada
           (`SheetAggregatedSection`, mismo `SeguimientoRangeReport` que
-          plataforma); sin planilla = solo la fila básica; mergeada = fila
+          plataforma), con o sin `sheetUrl` (la push-only no tiene hoja
+          vinculada y su reporte sale de `task_sheet_rows`); mergeada = fila
           de gestión (su agregada ya es el reporte Supabase scoped). */}
       {!showEmpty && active ? (
         <div className="space-y-4">
@@ -977,7 +978,7 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
                   allMemberOptions={allMemberOptions}
                 />
               </Suspense>
-              {active.task.sheetUrl && sheetsPure ? (
+              {sheetsPure ? (
                 <Suspense fallback={<SheetDetailSkeleton />}>
                   <SheetAggregatedSection
                     userId={userId}

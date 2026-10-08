@@ -4181,7 +4181,9 @@ export async function getTaskSheetView(
   const read = <T>(key: string, load: () => Promise<T>): Promise<T> => context ? context.read(key, load) : load()
   const task = await read(`task:${taskId}`, () => getTaskById(taskId))
   if (!task) throw new Error("Tarea no encontrada.")
-  if (!task.sheetUrl) throw new Error("La tarea no tiene hoja vinculada.")
+  // Sin guard de `sheetUrl`: esta vista se arma con `task_sheet_rows`, no con la
+  // hoja. Una planilla push-only (sin URL vinculada — p.ej. una hoja privada
+  // empujada por Apps Script) tiene filas y debe poder verse igual.
   const [links, globalMembers] = await Promise.all([read(`links:${taskId}`, () => listTaskSheetMembers(taskId)), read("roster", () => listMembersGlobalWithPerson())])
   const byId = new Map(globalMembers.map((member) => [member.id, member]))
   // Resolución GLOBAL de nombres: people.display_name ?? members.name — los

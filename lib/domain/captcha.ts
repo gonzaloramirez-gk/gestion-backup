@@ -246,17 +246,22 @@ export function rankCaptchaFlagged(
   return scoped.sort((a, b) => b[key] - a[key] || a.displayName.localeCompare(b.displayName, "es"));
 }
 
-/** Roster members with no activity up to the tick (same celula scope rule). */
+/** Roster members with no activity up to the tick (same celula scope rule).
+ * `onLeavePersonIds` optionally excludes people on official non-short leave
+ * (resolved by the caller via listOfficialOnDate + isShortLeaveType): short
+ * leaves stay listed. Backwards-compatible: omitted = no leave filtering. */
 export function captchaNotJoined(
   roster: CaptchaRosterEntry[],
   activeEmails: ReadonlySet<string>,
   celula: string | null,
+  onLeavePersonIds?: ReadonlySet<string>,
 ): CaptchaRosterEntry[] {
   const normalizedActive = new Set<string>();
   for (const email of activeEmails) normalizedActive.add(email.trim().toLowerCase());
   return roster
     .filter((entry) => (celula ? entry.celula === celula : true))
     .filter((entry) => !entry.email || !normalizedActive.has(entry.email.trim().toLowerCase()))
+    .filter((entry) => !entry.personId || !onLeavePersonIds?.has(entry.personId))
     .sort((a, b) => (a.displayName ?? "").localeCompare(b.displayName ?? "", "es"));
 }
 

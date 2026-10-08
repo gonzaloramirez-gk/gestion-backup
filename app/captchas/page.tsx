@@ -8,7 +8,10 @@ import { requireAuth } from "@/lib/auth-guard";
 import { getCaptchaEmailLinksMap } from "@/lib/db/repos/captcha-links";
 import { listCaptchaTasksByDate } from "@/lib/db/repos/captcha-tasks";
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members";
+import { listOfficialOnDate } from "@/lib/db/repos/peopleforce";
 import { getUserById, listGuardiasPreloadedUsers } from "@/lib/db/repos/users";
+import { ensurePeopleForceCached } from "@/lib/services/peopleforce";
+import { isShortLeaveType } from "@/lib/domain/timeoff";
 import {
   aggregateCaptchaUserDay,
   captchaNotJoined,
@@ -106,7 +109,17 @@ export default async function CaptchasPage({
   const banned = rankCaptchaFlagged(effectiveRanked, "banned", celula);
   const timedOut = rankCaptchaFlagged(effectiveRanked, "timed_out", celula);
   const activeEmails = new Set(stats.map((entry) => entry.email));
-  const missing = captchaNotJoined(roster, activeEmails, celula);
+  // Official non-short leaves are not expected on captcha: exclude them from
+  // missing (PM onLeave pattern, but short leaves stay listed). Lazy ensure
+  // closes the morning race, same as daily-tasks buildSummary.
+  await ensurePeopleForceCached();
+  const missingBase = captchaNotJoined(roster, activeEmails, celula);
+  const missingPersonIds = missingBase.map((entry) => entry.personId).filter((id): id is string => !!id);
+  const officialLeaves = missingPersonIds.length > 0 ? await listOfficialOnDate(missingPersonIds, fecha) : [];
+  const onLeavePersonIds = new Set(
+    officialLeaves.filter((row) => !isShortLeaveType(row.leaveType)).map((row) => row.personId),
+  );
+  const missing = captchaNotJoined(roster, activeEmails, celula, onLeavePersonIds);
   const totals = {
     taken: stats.reduce((acc, entry) => acc + entry.taken, 0),
     completed: stats.reduce((acc, entry) => acc + entry.completed, 0),

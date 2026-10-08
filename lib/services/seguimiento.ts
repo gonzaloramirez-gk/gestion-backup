@@ -1726,6 +1726,12 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
     const preload = { roster: global, deliveries: activeDeliveries, matches }
 
     let notified = 0
+    // Diagnóstico (temporal): cuántos miembros/candidatos ve cada corrida —
+    // el detector devuelve 0 en silencio y sin esto no se sabe en qué etapa
+    // se corta. Barato (contadores) y sólo loguea un resumen.
+    let diagMembers = 0
+    let diagRealGap = 0
+    let diagCandidatos = 0
     for (const celula of celulas) {
       const status = await getLiveCellStatus(celula, artDate, Date.now(), preload)
       // Candidatos por miembro (puros, sin I/O): gaps reales ≥ umbral sobre
@@ -1735,11 +1741,14 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
       // iniciativa Supabase, no bache).
       const candidates: Array<{ member: LiveCellMember; gaps: DayTimelineGap[] }> = []
       for (const member of status.members) {
+        diagMembers += 1
         if (!member.hasRealGap || !member.timeline) continue
+        diagRealGap += 1
         const signals = member.timeline.gaps.filter(
           (gap) => !gap.coveredBySwitch && gap.seconds >= NOTIFICATION_GAP_THRESHOLD_SECONDS,
         )
         if (signals.length === 0) continue
+        diagCandidatos += 1
         candidates.push({ member, gaps: signals })
       }
       if (candidates.length === 0) continue
@@ -1857,9 +1866,15 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
         }
       }
     }
+    console.log(
+      `[supa-gaps] celulas=${celulas.length} miembros=${diagMembers} conBacheReal=${diagRealGap} candidatos=${diagCandidatos} notificados=${notified}`,
+    )
     return notified
-  } catch {
-    // Fire-and-forget: la detección nunca rompe el worker.
+  } catch (error) {
+    // Fire-and-forget: la detección nunca rompe el worker. Pero un fallo NO
+    // puede ser mudo: sin este log es imposible distinguir "no había baches"
+    // de "se rompió". El caller sólo loguea cuando notifica > 0.
+    console.error("[supa-gaps] ERROR:", error instanceof Error ? error.message : error)
     return 0
   }
 }

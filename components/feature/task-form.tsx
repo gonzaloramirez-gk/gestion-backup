@@ -348,11 +348,10 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
   }
 
   const hasSheet = Boolean(sheetUrl.trim())
-  // La sección de miembros (y el umbral de bache) queda visible aunque la URL
-  // esté vacía: para una planilla push-only (sin hoja vinculable) el mapeo
-  // usuario↔miembro ES de la tarea, no de la hoja. Sin esto, borrar la URL
-  // escondía la lista de usuarios.
-  const showPlanillaFields = hasSheet || (taskSheetMembers?.length ?? 0) > 0
+  // La sección de miembros (y el umbral de bache) se muestra en CUALQUIER tarea
+  // existente, haya o no URL. El mapeo usuario↔miembro ES de la tarea, no de la
+  // hoja: si se ocultaba, borrar la URL "hacía desaparecer" la lista de users.
+  const showPlanillaFields = hasSheet || Boolean(task) || (taskSheetMembers?.length ?? 0) > 0
   const toleranceSeconds = Number(maxTolerance)
   const validTolerance = Number.isInteger(toleranceSeconds) && toleranceSeconds >= 1
   const valid =

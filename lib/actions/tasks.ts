@@ -52,13 +52,26 @@ function revalidate(taskId?: string): void {
 export type CreateTaskActionResult = { task: Task; sync: TaskSyncSummary | null }
 
 /**
- * Sync del alta/edición de una tarea. Push-only (pull deshabilitado por env) NO
- * intenta bajar la hoja: puede ser privada (sólo el push de Apps Script la lee
- * desde adentro) y el error quedaría pegado en `last_sync_error` aunque la data
- * entre por push. En ese caso limpia un error viejo. Para el resto, un fallo del
- * fetch tampoco bloquea el guardado: vuelve como warning.
+ * Estado de sync del alta/edición de una tarea. Tres casos:
+ * - SIN `sheetUrl`: no hay pull que correr. Un `last_sync_error` viejo (de una
+ *   URL que se quitó, o de un pull fallido de una hoja inaccesible) ya no
+ *   aplica → se limpia. Es el camino limpio para una planilla **push-only**
+ *   (los datos entran por el push de Apps Script; el reporte se arma con
+ *   `task_sheet_rows`, no necesita URL).
+ * - Con URL y pull deshabilitado (`SHEET_PULL_DISABLED_*`): no intenta bajar la
+ *   hoja (puede ser privada) y limpia un error viejo.
+ * - Con URL normal: sync tolerante — un fallo del fetch no bloquea el guardado
+ *   (vuelve como warning; el error queda en `last_sync_error`).
  */
-async function syncTaskSheetForSave(task: Task): Promise<TaskSyncSummary | null> {
+async function syncTaskSheetForSave(
+  task: Task,
+  members: TaskSheetMembersInput,
+): Promise<TaskSyncSummary | null> {
+  if (!task.sheetUrl) {
+    await setTaskSyncError(task.id, null).catch(() => {})
+    return null
+  }
+  await replaceTaskSheetMembers(task.id, members)
   if (isSheetPullDisabled(task)) {
     await setTaskSyncError(task.id, null).catch(() => {})
     return null
@@ -80,11 +93,7 @@ export async function createTaskAction(
     assertMaxGapToleranceSeconds(input.maxGapToleranceSeconds)
     assertTaskSheetInput({ sheetUrl: input.sheetUrl, sheetMembers: input.sheetMembers ?? [] })
     const task = await createTask(userId, input)
-    let sync: TaskSyncSummary | null = null
-    if (task.sheetUrl) {
-      await replaceTaskSheetMembers(task.id, input.sheetMembers ?? [])
-      sync = await syncTaskSheetForSave(task)
-    }
+    const sync = await syncTaskSheetForSave(task, input.sheetMembers ?? [])
     return { task, sync }
   })
   if (result.ok) revalidate(result.data.task.id)
@@ -104,11 +113,7 @@ export async function updateTaskAction(
     const sheetUrl = patch.sheetUrl === undefined ? undefined : patch.sheetUrl || null
     assertTaskSheetInput({ sheetUrl: sheetUrl ?? undefined, sheetMembers: patch.sheetMembers ?? [] })
     const task = await updateTask(id, { ...patch, sheetUrl })
-    let sync: TaskSyncSummary | null = null
-    if (task.sheetUrl) {
-      await replaceTaskSheetMembers(task.id, patch.sheetMembers ?? [])
-      sync = await syncTaskSheetForSave(task)
-    }
+    const sync = await syncTaskSheetForSave(task, patch.sheetMembers ?? [])
     return { task, sync }
   })
   if (result.ok) revalidate(id)

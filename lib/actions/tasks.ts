@@ -66,7 +66,9 @@ export async function createTaskAction(
     let sync: TaskSyncSummary | null = null
     if (task.sheetUrl) {
       await replaceTaskSheetMembers(task.id, input.sheetMembers ?? [])
-      sync = await syncTaskSheet(task.id)
+      // La planilla puede ser inaccesible (privada): guardar la tarea NO debe
+      // fallar por eso. El error queda en last_sync_error y vuelve como warning.
+      sync = await syncTaskSheet(task.id, { tolerateError: true })
     }
     return { task, sync }
   })
@@ -90,7 +92,8 @@ export async function updateTaskAction(
     let sync: TaskSyncSummary | null = null
     if (task.sheetUrl) {
       await replaceTaskSheetMembers(task.id, patch.sheetMembers ?? [])
-      sync = await syncTaskSheet(task.id)
+      // Idem alta: hoja privada/inaccesible no debe bloquear el guardado.
+      sync = await syncTaskSheet(task.id, { tolerateError: true })
     }
     return { task, sync }
   })

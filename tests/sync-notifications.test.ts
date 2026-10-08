@@ -59,4 +59,19 @@ describe("syncTaskSheet wiring — sync-error en la transición", () => {
 
     assert.equal(await countNotifications(), 2)
   })
+
+  it("tolerateError → warning en vez de relanzar (no bloquea el guardado de la tarea)", async () => {
+    await seedUser("user-m6", "m6", null)
+    const task = await insertTask("user-m6", { title: "T1" })
+
+    // Mismo fallo que el primer test, pero con tolerateError: no tira.
+    const summary = await syncTaskSheet(task.id, { tolerateError: true })
+
+    assert.equal(summary.taskId, task.id)
+    assert.equal(summary.countedRows, 0)
+    assert.match(String(summary.warning), /no tiene una hoja vinculada/)
+    // El error igual quedó persistido para que la UI lo muestre.
+    const row = await db.execute({ sql: "SELECT last_sync_error FROM tasks WHERE id = ?", args: [task.id] })
+    assert.ok(String((row.rows[0] as unknown as { last_sync_error: string | null }).last_sync_error).length > 0)
+  })
 })

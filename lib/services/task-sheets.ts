@@ -2216,10 +2216,13 @@ export async function recomputeForMeetingChanges(
  * falla, el mensaje se persiste en la tarea (`last_sync_error`) para que la
  * UI lo muestre; un sync exitoso lo limpia.
  * Un sync sin filas contadas no es un fallo: se devuelve en `warning`.
+ * Con `tolerateError` el fallo NO se relanza: vuelve como `warning` — lo usa
+ * el alta/edición de tareas, que no debe fallar si la planilla es inaccesible
+ * (p.ej. privada: el push de Apps Script la lee desde adentro, el pull no).
  */
 export async function syncTaskSheet(
   taskId: string,
-  opts?: { forceRecomputeDates?: string[] },
+  opts?: { forceRecomputeDates?: string[]; tolerateError?: boolean },
 ): Promise<TaskSyncSummary> {
   // Hoisted FUERA del try: necesitamos el estado previo (lastSyncError) para
   // la señal de sync-error (transición ok→error) y el task para el payload,
@@ -2747,6 +2750,23 @@ export async function syncTaskSheet(
       await detectSyncError(task, previousSyncError, message)
     } catch {
       // Fire-and-forget.
+    }
+    // `tolerateError`: el alta/edición de una tarea NO debe fallar porque la
+    // planilla sea inaccesible (p.ej. privada: el push de Apps Script la lee
+    // desde adentro, pero el pull CSV del server no). El error ya quedó en
+    // `last_sync_error`; acá se devuelve como warning para que la UI lo muestre
+    // sin bloquear el guardado. El resto de callers sigue recibiendo el throw.
+    if (opts?.tolerateError) {
+      return {
+        taskId,
+        totalRows: 0,
+        countedRows: 0,
+        unmatchedUsers: {},
+        byResult: emptyResultCounts(),
+        byMember: {},
+        autoMatchedLinks: 0,
+        warning: message,
+      }
     }
     throw error
   }

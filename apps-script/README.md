@@ -443,7 +443,7 @@ checkpoints, ACK condicional, gate de horario) es el mismo de M6/Shipping.
   | `IGNAWEB_BATCH_SIZE` | no | `1000` | Filas por página (tope 2000) |
   | `IGNAWEB_MAX_PAGES_PER_TICK` | no | `0` (= unlimited) | Tope de páginas por tick; el resto se reintenta |
   | `IGNAWEB_DRY_RUN` | no | `false` | `true` = calcula + loguea, sin POST ni escritura de estado |
-  | `IGNAWEB_WORK_HOURS_GATE` | no | `false` | `true` replica el gate de M6/Shipping (lun-vie 09–18, sáb-dom 09–13 ART). Apagado por la cadencia diaria |
+  | `IGNAWEB_WORK_HOURS_GATE` | no | `true` | IgnaWeb corre **lun–vie 09:00–17:00 ART**; fuera de esa ventana el tick no hace POST. Poné `false` para desactivarlo |
   | `IGNAWEB_SYNC_FROM_DATE` | no | `2026-08-13` | Corte de histórico sellado (mismo que el server) |
   | `IGNAWEB_COL_USER` | no | `Users` | Nombre real de la columna de usuario |
   | `IGNAWEB_COL_DATE` | no | `FECHA` | Columna de día (opcional; sólo cross-check) |

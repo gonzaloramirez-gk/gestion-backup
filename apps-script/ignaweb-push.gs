@@ -43,7 +43,7 @@
  *   IGNAWEB_BATCH_SIZE                             (default 1000, tope 2000)
  *   IGNAWEB_MAX_PAGES_PER_TICK                     (default 0 = unlimited)
  *   IGNAWEB_DRY_RUN                                (default false)
- *   IGNAWEB_WORK_HOURS_GATE                        (default false; ver README)
+ *   IGNAWEB_WORK_HOURS_GATE                        (default true; lun-vie 09-17 ART)
  *   IGNAWEB_SYNC_FROM_DATE                         (default "2026-08-13")
  *   IGNAWEB_COL_USER / _COL_DATE / _COL_START / _COL_FINISH
  *   IGNAWEB_STATUS_POLL_ATTEMPTS                   (default 8)
@@ -72,10 +72,11 @@ var IGNAWEB_DEFAULTS = {
   COL_DATE: "FECHA",
   COL_START: "TIMESTAMP_INIT",
   COL_FINISH: "TIMESTAMP_FINISH",
-  // IgnaWeb sincroniza ~1 vez/día (histórico + analíticas): un trigger diario
-  // puede caer fuera de horario laboral, así que el gate viene APAGADO por
-  // defecto. Poné IGNAWEB_WORK_HOURS_GATE=true para replicar M6/Shipping.
-  WORK_HOURS_GATE: false,
+  // IgnaWeb corre de lunes a viernes 09:00–17:00 ART (ver
+  // `ignawebIsWorkTime_`). El gate viene ENCENDIDO por defecto: fuera de esa
+  // ventana el tick no hace POST. Poné IGNAWEB_WORK_HOURS_GATE=false para
+  // desactivarlo (p.ej. un backfill manual).
+  WORK_HOURS_GATE: true,
   // Confirmación de páginas encoladas (modo intake/worker): 1 GET por job vivo
   // por ronda, con techo duro para no comerse el tick. Los defaults están
   // pensados para el WORKER, que procesa la cola cada ~15s (INGEST_POLL_MS):
@@ -308,19 +309,18 @@ function ignawebLoadConfig_() {
 }
 
 /**
- * Gate de horario laboral (espeja `isWorkTime` del server): America/Argentina/
- * Buenos_Aires — lun-vie 09:00-18:00, sáb-dom 09:00-13:00. Usa TZ explícita en
+ * Gate de horario de IgnaWeb: America/Argentina/Buenos_Aires — **lunes a
+ * viernes 09:00–17:00**. Fin de semana NO corre. Usa TZ explícita en
  * Utilities.formatDate ("u" = ISO 1=lunes..7=domingo, "H" = 0-23), así no
- * depende del timezone del proyecto Apps Script. Sólo corre si
- * IGNAWEB_WORK_HOURS_GATE=true (default apagado, ver README).
+ * depende del timezone del proyecto Apps Script. Sólo se aplica si
+ * IGNAWEB_WORK_HOURS_GATE=true (default, ver README).
  */
 function ignawebIsWorkTime_() {
   var tz = "America/Argentina/Buenos_Aires";
   var now = new Date();
-  var dow = Number(Utilities.formatDate(now, tz, "u"));
+  var dow = Number(Utilities.formatDate(now, tz, "u")); // 1=lunes .. 7=domingo
   var hour = Number(Utilities.formatDate(now, tz, "H"));
-  if (dow <= 5) return hour >= 9 && hour < 18;
-  return hour >= 9 && hour < 13;
+  return dow <= 5 && hour >= 9 && hour < 17;
 }
 
 /**

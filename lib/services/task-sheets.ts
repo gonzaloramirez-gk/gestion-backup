@@ -2779,9 +2779,11 @@ export type TaskSheetSyncResult = { taskId: string; ok: boolean; skipped?: boole
  * Pull CSV desactivable por tarea (push-only M6, sin migración): cuando el id
  * de la tarea está en `SHEET_PULL_DISABLED_IDS` (coma-separado) o su título
  * exacto en `SHEET_PULL_DISABLED_TITLES`, el pull automático la saltea. Fuente
- * única: la usan `syncAllTaskSheets` (worker + cron fallback). El sync manual
- * (`syncTaskSheet` directo: botón "Sincronizar ahora", alta/edición) NO la
- * mira a propósito (acción explícita = backfill).
+ * única: la usan `syncAllTaskSheets` (worker + cron fallback) y el alta/edición
+ * de la tarea (una planilla push-only — hoja privada que sólo el push de Apps
+ * Script puede leer — no debe dejar un error de sync pegado). El botón
+ * "Sincronizar ahora" (`syncTaskSheet` directo) sigue IGNORÁNDOLA a propósito:
+ * es el backfill explícito.
  */
 function parseSheetPullDisabledList(value: string | undefined): string[] {
   if (!value) return []

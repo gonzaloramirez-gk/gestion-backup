@@ -21,6 +21,7 @@ import {
   createTaskGoal,
   deleteTaskGoal,
   getTaskSheetMembers,
+  isSheetPullDisabled,
   parseSheetUrl,
   suggestColumnMap,
   syncTaskSheet,
@@ -31,6 +32,7 @@ import {
   type UpdateTaskGoalInput,
 } from "@/lib/services/task-sheets"
 import { replaceTaskSheetMembers } from "@/lib/db/repos/task-sheets"
+import { setTaskSyncError } from "@/lib/db/repos/tasks"
 import { getTaskWindowsForDates, getTaskMemberPauseNetForDates } from "@/lib/services/task-sheets"
 import { runActionResult, type ActionResult } from "@/lib/actions/result"
 import { getCurrentUserId } from "@/lib/auth"
@@ -49,6 +51,21 @@ function revalidate(taskId?: string): void {
 
 export type CreateTaskActionResult = { task: Task; sync: TaskSyncSummary | null }
 
+/**
+ * Sync del alta/edición de una tarea. Push-only (pull deshabilitado por env) NO
+ * intenta bajar la hoja: puede ser privada (sólo el push de Apps Script la lee
+ * desde adentro) y el error quedaría pegado en `last_sync_error` aunque la data
+ * entre por push. En ese caso limpia un error viejo. Para el resto, un fallo del
+ * fetch tampoco bloquea el guardado: vuelve como warning.
+ */
+async function syncTaskSheetForSave(task: Task): Promise<TaskSyncSummary | null> {
+  if (isSheetPullDisabled(task)) {
+    await setTaskSyncError(task.id, null).catch(() => {})
+    return null
+  }
+  return syncTaskSheet(task.id, { tolerateError: true })
+}
+
 /** Sheet member mapping submitted with the task form. */
 export type TaskSheetMembersInput = Array<{ memberId: string; sheetUser: string }>
 
@@ -66,9 +83,7 @@ export async function createTaskAction(
     let sync: TaskSyncSummary | null = null
     if (task.sheetUrl) {
       await replaceTaskSheetMembers(task.id, input.sheetMembers ?? [])
-      // La planilla puede ser inaccesible (privada): guardar la tarea NO debe
-      // fallar por eso. El error queda en last_sync_error y vuelve como warning.
-      sync = await syncTaskSheet(task.id, { tolerateError: true })
+      sync = await syncTaskSheetForSave(task)
     }
     return { task, sync }
   })
@@ -92,8 +107,7 @@ export async function updateTaskAction(
     let sync: TaskSyncSummary | null = null
     if (task.sheetUrl) {
       await replaceTaskSheetMembers(task.id, patch.sheetMembers ?? [])
-      // Idem alta: hoja privada/inaccesible no debe bloquear el guardado.
-      sync = await syncTaskSheet(task.id, { tolerateError: true })
+      sync = await syncTaskSheetForSave(task)
     }
     return { task, sync }
   })

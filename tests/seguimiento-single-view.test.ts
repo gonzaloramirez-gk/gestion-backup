@@ -24,6 +24,7 @@ import { describe, it } from "node:test";
 
 import { buildSheetRangeReport, type SheetReportSource } from "@/lib/domain/sheet-range-report";
 import { summarizeBacheTotals } from "@/lib/domain/bache-summary";
+import { mergeInitiativeNames } from "@/lib/domain/seguimiento";
 
 function readSource(relativePath: string): string {
   return readFileSync(join(process.cwd(), relativePath), "utf8");
@@ -104,6 +105,41 @@ describe("seguimiento single-view — una vista = un dato (sin bloque embebido)"
     assert.match(detail, /export function TaskSheetDetail/);
     const taskPage = readSource("app/tasks/[id]/page.tsx");
     assert.match(taskPage, /<TaskSheetDetail/);
+  });
+});
+
+describe("seguimiento — mergeada sin movimiento Supabase muestra la planilla", () => {
+  it("mismo nombre en sheets+supabase da UNA entrada sheets con schemaId (la que el fallback detecta)", () => {
+    const refs = mergeInitiativeNames(
+      [{ id: "t1", title: "IgnaWeb", sortMs: 1 }],
+      [{ schemaId: "s1", name: "IgnaWeb", sortMs: 2 }],
+    );
+    assert.equal(refs.length, 1);
+    assert.equal(refs[0].source, "sheets");
+    assert.equal(refs[0].schemaId, "s1");
+  });
+
+  it("supervisor: la mergeada monta el fallback de planilla solo sin movimiento Supabase", () => {
+    const page = readSource("app/seguimiento/page.tsx");
+    assert.match(page, /MergedSheetFallbackSection/);
+    assert.match(page, /if \(scoped\.hasMovement\) return null/);
+    assert.match(page, /fetchSheetAggregatedReport/);
+    assert.match(page, /suppressEmpty/);
+    assert.match(page, /mergedTask/);
+    // Con movimiento Supabase la agregada Supabase sigue mandando (el
+    // fallback no monta nada) y la card "Sin movimiento" no se pinta.
+    assert.ok(!page.includes("<TaskSheetDetail"), "el fallback no resucita el detalle embebido");
+  });
+
+  it("PM: la mergeada sin movimiento carga la planilla y oculta el reporte vacío", () => {
+    const page = readSource("app/pm/seguimiento/page.tsx");
+    assert.match(page, /mergedSupabaseEmpty/);
+    assert.match(page, /hideSupabaseReport = sheetsPure \|\| mergedSupabaseEmpty/);
+    assert.ok(
+      page.includes("(!active.schemaId || mergedSupabaseEmpty)"),
+      "la planilla mergeada sin movimiento carga su agregada",
+    );
+    assert.ok(!page.includes("<TaskSheetDetail"), "el fallback no resucita el detalle embebido en PM");
   });
 });
 

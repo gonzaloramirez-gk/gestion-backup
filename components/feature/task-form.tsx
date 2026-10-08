@@ -348,6 +348,11 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
   }
 
   const hasSheet = Boolean(sheetUrl.trim())
+  // La sección de miembros (y el umbral de bache) queda visible aunque la URL
+  // esté vacía: para una planilla push-only (sin hoja vinculable) el mapeo
+  // usuario↔miembro ES de la tarea, no de la hoja. Sin esto, borrar la URL
+  // escondía la lista de usuarios.
+  const showPlanillaFields = hasSheet || (taskSheetMembers?.length ?? 0) > 0
   const toleranceSeconds = Number(maxTolerance)
   const validTolerance = Number.isInteger(toleranceSeconds) && toleranceSeconds >= 1
   const valid =
@@ -534,7 +539,7 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
         </div>
       ) : null}
 
-      {hasSheet ? (
+      {showPlanillaFields ? (
         <div className="space-y-1.5">
           <Label htmlFor={`task-gap-${formKey}`}>Umbral de bache (minutos)</Label>
           <Input
@@ -551,7 +556,7 @@ export function TaskForm({ members, task, taskSheetMembers, onClose }: TaskFormP
         </div>
       ) : null}
 
-      {hasSheet ? (
+      {showPlanillaFields ? (
         <div className="space-y-2 border-t border-foreground/5 pt-3">
           <Label className="text-sm font-semibold">Miembros que trabajan en la planilla</Label>
           <div className="space-y-2">

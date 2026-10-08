@@ -67,11 +67,16 @@ async function syncTaskSheetForSave(
   task: Task,
   members: TaskSheetMembersInput,
 ): Promise<TaskSyncSummary | null> {
+  // El mapeo miembro↔usuario es de la TAREA, no de la hoja: se persiste SIEMPRE
+  // (también en push-only sin URL, donde la hoja no se puede leer). Antes, sin
+  // URL no se guardaba y el mapeo se "perdía" al editar.
+  await replaceTaskSheetMembers(task.id, members)
   if (!task.sheetUrl) {
+    // Sin planilla no hay pull: limpiar un error de sync viejo (de una URL que
+    // se quitó, o de un pull fallido de una hoja inaccesible).
     await setTaskSyncError(task.id, null).catch(() => {})
     return null
   }
-  await replaceTaskSheetMembers(task.id, members)
   if (isSheetPullDisabled(task)) {
     await setTaskSyncError(task.id, null).catch(() => {})
     return null

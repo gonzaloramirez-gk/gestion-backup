@@ -332,6 +332,22 @@ export async function recordCaptchaBotPending(input: {
   )
 }
 
+/** Registra un envío MANUAL del ranking (slot propio; no compite con los cortes). */
+export async function recordCaptchaBotRankingManual(input: {
+  text: string
+  templateId: string | null
+  channelId: string | null
+  status: "ok" | "error"
+  error: string | null
+}): Promise<void> {
+  const now = new Date().toISOString()
+  await mutate(
+    `INSERT INTO captcha_bot_messages (id, kind, slot, template_id, text, channel_id, status, error, created_at)
+     VALUES (?, 'ranking', ?, ?, ?, ?, ?, ?, ?)`,
+    [randomUUID(), `ranking|manual|${now}`, input.templateId, input.text, input.channelId, input.status, input.error, now],
+  )
+}
+
 /** Último mensaje (opcional por tipo) — para no repetir la plantilla anterior. */
 export async function lastCaptchaBotMessage(kind?: CaptchaBotKind): Promise<CaptchaBotMessage | undefined> {
   const row = kind

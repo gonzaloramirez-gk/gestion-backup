@@ -45,6 +45,7 @@ import {
   lastCaptchaBotMessage,
   listCaptchaBotTemplates,
   recordCaptchaBotPending,
+  recordCaptchaBotRankingManual,
   seedCaptchaBotTemplatesIfEmpty,
   setCaptchaBotPendingAbove,
   type CaptchaBotTemplate,
@@ -292,6 +293,55 @@ export async function runCaptchaRankingPostIfDue(now: Date): Promise<void> {
     }
   } catch (error) {
     console.warn(`[captcha-bot] ranking check error:`, error instanceof Error ? error.message : error)
+  }
+}
+
+/**
+ * Envío MANUAL del ranking (botón de la tab Bot). Ignora horario, feriado y
+ * kill-switch porque es una acción explícita del supervisor/PM; solo exige
+ * canal configurado. Fuerza un tick fresco y no compite con la dedupe de los
+ * cortes (slot propio). Devuelve el texto enviado para feedback inmediato.
+ */
+export async function sendCaptchaRankingNow(
+  now: Date,
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  const config = await getCaptchaBotConfig()
+  const channelId = config.channelId?.trim()
+  if (!channelId) return { ok: false, error: "Configurá el ID del canal primero" }
+  try {
+    await runCaptchaTick(now)
+    await seedCaptchaBotTemplatesIfEmpty()
+    const artDate = toArgDate(now.toISOString())
+    const rows = await buildCaptchaRanking(artDate)
+    const rendered = renderFromBank(
+      await listCaptchaBotTemplates("ranking"),
+      (await lastCaptchaBotMessage("ranking"))?.templateId ?? null,
+      buildRankingVars({ fecha: artDate, hora: artHHMM(now), rows }),
+    )
+    if (!rendered) return { ok: false, error: "No hay plantillas de ranking cargadas" }
+    try {
+      await postCaptchaMessage(channelId, rendered.text)
+      await recordCaptchaBotRankingManual({
+        text: rendered.text,
+        templateId: rendered.templateId,
+        channelId,
+        status: "ok",
+        error: null,
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      await recordCaptchaBotRankingManual({
+        text: rendered.text,
+        templateId: rendered.templateId,
+        channelId,
+        status: "error",
+        error: message,
+      }).catch(() => undefined)
+      return { ok: false, error: message }
+    }
+    return { ok: true, text: rendered.text }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "No se pudo enviar el ranking" }
   }
 }
 

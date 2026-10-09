@@ -96,6 +96,24 @@ export async function saveCaptchaBotTemplateAction(
   }
 }
 
+/**
+ * Envía el ranking AHORA (botón manual). Ignora horario/feriado a propósito:
+ * es para probar la configuración sin esperar un corte.
+ */
+export async function sendCaptchaRankingNowAction(): Promise<
+  { ok: true; text: string } | { ok: false; error: string }
+> {
+  try {
+    await requireSupervisorOrPm();
+  } catch {
+    return { ok: false, error: "No autorizado" };
+  }
+  const { sendCaptchaRankingNow } = await import("@/lib/services/captcha-slack-bot");
+  const result = await sendCaptchaRankingNow(new Date());
+  if (result.ok) revalidatePath("/captchas");
+  return result;
+}
+
 /** Borra una plantilla del banco. */
 export async function deleteCaptchaBotTemplateAction(id: string): Promise<CaptchaBotActionResult> {
   try {

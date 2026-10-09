@@ -35,6 +35,8 @@ export function CaptchaBotForm({
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
+  const [manualPending, startManual] = useTransition();
+  const [preview, setPreview] = useState<string | null>(null);
 
   const [channelId, setChannelId] = useState(config.channelId);
   const [enabled, setEnabled] = useState(config.enabled);
@@ -57,6 +59,20 @@ export function CaptchaBotForm({
       });
       if (result.ok) toast.success("Configuración guardada");
       else toast.error(result.error);
+      router.refresh();
+    });
+  }
+
+  function sendRankingNow() {
+    startManual(async () => {
+      const { sendCaptchaRankingNowAction } = await import("@/app/captchas/bot-actions");
+      const result = await sendCaptchaRankingNowAction();
+      if (result.ok) {
+        setPreview(result.text);
+        toast.success("Ranking enviado al canal");
+      } else {
+        toast.error(result.error);
+      }
       router.refresh();
     });
   }
@@ -125,11 +141,26 @@ export function CaptchaBotForm({
             Bot activo
           </label>
         </div>
-        <div className="mt-4">
+        <div className="mt-4 flex flex-wrap gap-2">
           <Button type="button" size="sm" disabled={pending} onClick={saveConfig}>
             {pending ? "Guardando…" : "Guardar configuración"}
           </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={manualPending || pending}
+            onClick={sendRankingNow}
+          >
+            {manualPending ? "Enviando…" : "Enviar ranking ahora"}
+          </Button>
         </div>
+        {preview ? (
+          <div className="mt-3 rounded-xl bg-foreground/5 p-3">
+            <p className="text-xs font-medium text-muted-foreground">Último ranking enviado a mano</p>
+            <p className="mt-1 whitespace-pre-wrap text-sm">{preview}</p>
+          </div>
+        ) : null}
       </AppleCard>
 
       <TemplateBank kind="ranking" title="Plantillas de ranking" templates={rankingTemplates} />

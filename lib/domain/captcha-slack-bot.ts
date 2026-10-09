@@ -112,12 +112,17 @@ export function shouldAlert(
 
 /**
  * Ventana del poll de pendientes (ART): lun-vie 09:15–17:35, sáb 09:00–13:00,
- * domingo nunca. Límites inclusivos al minuto.
+ * domingo nunca. Lun-vie tiene una franja bloqueada 13:00–14:00 (no se avisa de
+ * pendientes en el almuerzo). Límites inclusivos al minuto.
  */
 export function isPendingPollWindow(now: Date): boolean {
   const weekday = toArgWeekday(now) // 0 = lunes … 6 = domingo
   const minutes = toArgHour(now) * 60 + toArgMinute(now)
-  if (weekday <= 4) return minutes >= 9 * 60 + 15 && minutes <= 17 * 60 + 35
+  if (weekday <= 4) {
+    // Franja bloqueada lun-vie: nada de avisos entre 13:00 y 14:00.
+    if (minutes >= 13 * 60 && minutes < 14 * 60) return false
+    return minutes >= 9 * 60 + 15 && minutes <= 17 * 60 + 35
+  }
   if (weekday === 5) return minutes >= 9 * 60 && minutes <= 13 * 60
   return false
 }

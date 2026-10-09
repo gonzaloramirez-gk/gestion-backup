@@ -111,6 +111,13 @@ describe("isPendingPollWindow", () => {
     assert.equal(isPendingPollWindow(MON(17, 36)), false)
   })
 
+  it("blocks the 13:00–14:00 band", () => {
+    assert.equal(isPendingPollWindow(MON(12, 59)), true)
+    assert.equal(isPendingPollWindow(MON(13, 0)), false)
+    assert.equal(isPendingPollWindow(MON(13, 59)), false)
+    assert.equal(isPendingPollWindow(MON(14, 0)), true)
+  })
+
   it("saturday 09:00–13:00 inclusive", () => {
     assert.equal(isPendingPollWindow(SAT(8, 59)), false)
     assert.equal(isPendingPollWindow(SAT(9, 0)), true)

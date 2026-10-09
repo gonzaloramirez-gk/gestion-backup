@@ -125,7 +125,8 @@ export function CaptchaBotForm({
       <AppleCard>
         <h2 className="text-[15px] font-semibold">Configuración</h2>
         <p className="text-xs text-muted-foreground">
-          El canal y los horarios corren en el worker (VPS). Los horarios son en hora Argentina (ART).
+          El canal y los horarios corren en el worker (VPS). Los horarios son en hora Argentina (ART). El aviso de
+          pendientes no se envía de lunes a viernes entre las 13:00 y las 14:00.
         </p>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <label className="space-y-1.5 text-xs text-muted-foreground">

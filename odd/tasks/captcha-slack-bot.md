@@ -100,6 +100,10 @@ missing piece is delivery + configuration.
 - `0f3a16e` feat(captcha): Slack bot backend (pending alert + ranking posts) —
   migration 100, repo, domain, service, worker wiring, 15 unit tests.
 - `2b68e21` feat(captcha): Bot tab in /captchas (config, templates, history).
+- `97f6c3c` feat(captcha): manual "send ranking now" button in Bot tab —
+  `sendCaptchaRankingNow` service + action + button (ignores schedule/holiday,
+  requires a channel; records in history with its own slot).
+- Merged to `main` (fast-forward, `a1abc95..97f6c3c`). NOT pushed.
 - Checks: `npx tsc --noEmit` OK; `npx eslint` on touched files OK;
   `npm run build` OK; `node --test tests/captcha-slack-bot.test.ts` 15/15.
 - Known pre-existing failures (verified on clean HEAD, unrelated):

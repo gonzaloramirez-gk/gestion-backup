@@ -55,25 +55,28 @@ missing piece is delivery + configuration.
 
 ## Tasks
 
-- [ ] **T1 — DB layer**: migration `100_captcha_slack_bot.sql` (config singleton,
-      templates, messages) + row types in `lib/db/schema.ts` + repo
-      `lib/db/repos/captcha-slack-bot.ts` (config get/upsert, template CRUD + seed,
-      message record with ranking-slot dedupe, `pending_above` state).
-      Route: delegated writer (backend core).
-- [ ] **T2 — Pure domain**: `lib/domain/captcha-slack-bot.ts` — template render,
+- [x] **T1 — DB layer**: migration `100_captcha_slack_bot.sql` (config singleton,
+      templates, messages) + repo `lib/db/repos/captcha-slack-bot.ts` (config
+      get/upsert, template CRUD + per-kind seed, ranking-slot claim, `pending_above`
+      state). Row types kept local to the repo (same precedent as `captcha-tasks.ts`).
+      Route: inline (delegation unavailable — `subagent` permission denied).
+- [x] **T2 — Pure domain**: `lib/domain/captcha-slack-bot.ts` — template render,
       ranking block builder, template rotation, schedule windows, edge-trigger.
-      Unit tests. Route: same writer as T1.
-- [ ] **T3 — Service**: `lib/services/captcha-slack-bot.ts` — `fetchTurkerStatus`,
-      `runCaptchaPendingCheck`, `runCaptchaRankingPost`, `postCaptchaMessage`,
-      ranking top-10 builder (reuse `aggregateCaptchaUserDay` +
-      `joinCaptchaWithRoster` + `splitCaptchaSupervisors`). Route: same writer.
-- [ ] **T4 — Worker wiring**: `scripts/sync-worker.ts` — 2-min pending guard,
-      ranking slot guard, holiday skip, best-effort. Route: same writer.
-- [ ] **T5 — Bot tab UI**: `/captchas` tab switch + Bot tab (config form, template
-      banks, history) + server actions gated supervisor/PM. Route: delegated
-      writer (UI).
-- [ ] **T6 — Verify**: `npm test`, `npm run lint`, `npx tsc --noEmit`; manual
-      round-trip of the tab. Route: verifier worker.
+      Unit tests. Route: inline.
+- [x] **T3 — Service**: `lib/services/captcha-slack-bot.ts` — `fetchTurkerStatus`,
+      `runCaptchaPendingCheck`, `runCaptchaRankingPostIfDue`, `postCaptchaMessage`,
+      ranking top-10 builder (reused `aggregateCaptchaUserDay` +
+      `joinCaptchaWithRoster` + `splitCaptchaSupervisors`). Route: inline.
+- [x] **T4 — Worker wiring**: `scripts/sync-worker.ts` — `runCaptchaBotIfDue`
+      (2-min pending guard + per-tick ranking), 60s timer + `--once` hook,
+      holiday skip and best-effort inside the service. Route: inline.
+- [x] **T5 — Bot tab UI**: `/captchas` `?tab=bot` switch + `CaptchaBotTab` +
+      `CaptchaBotForm` (config, template banks, history) + `bot-actions.ts` gated
+      supervisor/PM. Route: inline.
+- [x] **T6 — Verify**: `npx tsc --noEmit` clean; `npm test` — new suite 15/15 pass
+      (3 pre-existing failing files confirmed failing on clean HEAD); `eslint`
+      clean on touched files; `npm run build` OK. Manual round-trip of the tab
+      still pending (needs the running app + a real channel id). Route: inline.
 
 ## Delivery
 
@@ -94,4 +97,14 @@ missing piece is delivery + configuration.
 
 ## Evidence log
 
-- (pending)
+- `0f3a16e` feat(captcha): Slack bot backend (pending alert + ranking posts) —
+  migration 100, repo, domain, service, worker wiring, 15 unit tests.
+- `2b68e21` feat(captcha): Bot tab in /captchas (config, templates, history).
+- Checks: `npx tsc --noEmit` OK; `npx eslint` on touched files OK;
+  `npm run build` OK; `node --test tests/captcha-slack-bot.test.ts` 15/15.
+- Known pre-existing failures (verified on clean HEAD, unrelated):
+  `tests/peopleforce-timeline.test.ts`, `tests/slack-notifications.test.ts`,
+  `tests/task-sheets-repair-convergence.test.ts`.
+- Pending: end-to-end post to a real Slack channel (needs channel id + token in
+  the VPS env) and confirmation the provider `turker/status` accepts the daily
+  cookies. Manual bot-tab round-trip in the browser.

@@ -245,33 +245,12 @@ export async function deleteCaptchaBotTemplate(id: string): Promise<boolean> {
   return changes > 0
 }
 
-/** Plantillas default por tipo (se siembran solo si ese tipo está vacío). */
-const DEFAULT_TEMPLATES: Record<CaptchaBotKind, string[]> = {
-  ranking: [
-    "🏁 *Ranking captcha* — {fecha} {hora}\n\n{ranking}\n\nTotal del día: *{total}* completed entre {participantes} personas.",
-    "📊 Corte captcha de las {hora}\n\n{ranking}\n\n_{total} completadas · {participantes} participantes_",
-    "Top del día — captcha {fecha}\n\n{ranking}\n\n¡Buen ritmo! 🚀",
-  ],
-  pending: [
-    "⚠️ *Captcha*: hay *{pendientes}* tareas pendientes (umbral {umbral}). Hora: {hora}.",
-    "🚨 Se acumularon *{pendientes}* captchas sin tomar a las {hora} (más de {umbral}).",
-    "Ojo: la cola de captcha está en *{pendientes}* pendientes ({fecha} {hora}).",
-  ],
-}
-
-/** Siembra las plantillas default de un tipo solo si ese tipo no tiene ninguna. */
-export async function seedCaptchaBotTemplatesIfEmpty(): Promise<void> {
-  for (const kind of ["ranking", "pending"] as const) {
-    const existing = await queryOne<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM captcha_bot_templates WHERE kind = ?",
-      [kind],
-    )
-    if ((existing?.n ?? 0) > 0) continue
-    for (const body of DEFAULT_TEMPLATES[kind]) {
-      await insertCaptchaBotTemplate({ kind, body, createdBy: null })
-    }
-  }
-}
+/**
+ * El seed de plantillas default (3 variaciones por tipo) vive en la migración
+ * `101_captcha_bot_templates_seed.sql`, que corre una sola vez: así la tab Bot
+ * las muestra desde el arranque y las ediciones/borrados del usuario quedan
+ * firmes (el bot no reinyecta defaults).
+ */
 
 // ---------------------------------------------------------------------------
 // Mensajes / idempotencia

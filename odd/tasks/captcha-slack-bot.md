@@ -103,7 +103,12 @@ missing piece is delivery + configuration.
 - `97f6c3c` feat(captcha): manual "send ranking now" button in Bot tab —
   `sendCaptchaRankingNow` service + action + button (ignores schedule/holiday,
   requires a channel; records in history with its own slot).
-- Merged to `main` (fast-forward, `a1abc95..97f6c3c`). NOT pushed.
+- Merged to `main` (fast-forward, `a1abc95..97f6c3c`) and pushed.
+- Fix: templates were seeded lazily (only on send), so the tab showed empty
+  banks on a fresh DB. Moved the seed to migration
+  `101_captcha_bot_templates_seed.sql` (3 variations per kind, fixed ids,
+  `INSERT OR IGNORE`, once) and removed the lazy seeding so user edits/deletes
+  stick. Verified: 3 ranking + 3 pending rows on a fresh DB.
 - Checks: `npx tsc --noEmit` OK; `npx eslint` on touched files OK;
   `npm run build` OK; `node --test tests/captcha-slack-bot.test.ts` 15/15.
 - Known pre-existing failures (verified on clean HEAD, unrelated):

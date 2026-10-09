@@ -46,7 +46,6 @@ import {
   listCaptchaBotTemplates,
   recordCaptchaBotPending,
   recordCaptchaBotRankingManual,
-  seedCaptchaBotTemplatesIfEmpty,
   setCaptchaBotPendingAbove,
   type CaptchaBotTemplate,
 } from "@/lib/db/repos/captcha-slack-bot"
@@ -255,7 +254,6 @@ export async function runCaptchaRankingPostIfDue(now: Date): Promise<void> {
 
     try {
       await runCaptchaTick(now)
-      await seedCaptchaBotTemplatesIfEmpty()
       const rows = await buildCaptchaRanking(artDate)
       const rendered = renderFromBank(
         await listCaptchaBotTemplates("ranking"),
@@ -310,7 +308,6 @@ export async function sendCaptchaRankingNow(
   if (!channelId) return { ok: false, error: "Configurá el ID del canal primero" }
   try {
     await runCaptchaTick(now)
-    await seedCaptchaBotTemplatesIfEmpty()
     const artDate = toArgDate(now.toISOString())
     const rows = await buildCaptchaRanking(artDate)
     const rendered = renderFromBank(

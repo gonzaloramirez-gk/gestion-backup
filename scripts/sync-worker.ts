@@ -85,6 +85,7 @@ import {
 import { isDailyGuardiaDue, runDailyGuardiaForDate } from "../lib/services/daily-guardia"
 import { claimNextIngestJobExcluding, oldestPendingIngestAgeSeconds, reclaimStaleIngestJobs } from "../lib/db/repos/ingest-jobs"
 import { runCaptchaTick } from "../lib/services/captcha-sync"
+import { runCaptchaPendingCheck, runCaptchaRankingPostIfDue } from "../lib/services/captcha-slack-bot"
 import { countRecomputeDates } from "../lib/db/repos/task-recompute-queue"
 import { drainIngestLaneFromJob, drainRecomputeQueue, resolveIngestPort, startIngestServer } from "../lib/services/ingest-intake"
 import { isWorkDay, isWorkTime, toArgDate, toArgHour, todayISO } from "../lib/domain/date"
@@ -300,6 +301,30 @@ async function runCaptchaSyncIfDue(now: Date): Promise<void> {
     return
   }
   log(`captcha: +${result.inserted}/${result.fetched} (${result.artDate})`)
+}
+
+let lastCaptchaBotPendingMs = 0
+
+/**
+ * Bot de Slack de captchas. El aviso de pendientes respeta una cadencia propia
+ * de 2 min (timer de 60s + guard) y el ranking se evalúa cada tick: el service
+ * matchea el minuto del corte, saltea feriados y dedupea por slot en BD, así
+ * que llamarlo seguido es seguro. Best-effort: un fallo no rompe el tick.
+ */
+async function runCaptchaBotIfDue(now: Date): Promise<void> {
+  if (now.getTime() - lastCaptchaBotPendingMs >= 120_000) {
+    lastCaptchaBotPendingMs = now.getTime()
+    try {
+      await runCaptchaPendingCheck(now)
+    } catch (error) {
+      log("captcha-bot pendientes ERROR:", error instanceof Error ? error.message : error)
+    }
+  }
+  try {
+    await runCaptchaRankingPostIfDue(now)
+  } catch (error) {
+    log("captcha-bot ranking ERROR:", error instanceof Error ? error.message : error)
+  }
 }
 
 let lastHolidayRefreshDay = ""
@@ -650,6 +675,7 @@ async function main(): Promise<void> {
   await runIngestDrainIfDue()
   if (ONCE) {
     await runDailyGuardiaIfDue(new Date())
+    await runCaptchaBotIfDue(new Date())
     log("--once: terminado")
     process.exit(0)
   }
@@ -659,6 +685,9 @@ async function main(): Promise<void> {
   // tick caiga sí o sí dentro del minuto 08:59 ART. El chequeo es puro
   // (fecha/hora + marcador) y no toca red ni BD salvo el día que corresponde.
   setInterval(() => void runDailyGuardiaIfDue(new Date()), 60_000)
+  // Bot de captchas: timer de 60s para caer dentro del minuto exacto de cada
+  // corte de ranking y para la cadencia de 2 min del aviso de pendientes.
+  setInterval(() => void runCaptchaBotIfDue(new Date()), 60_000)
 }
 
 main().catch((error) => {

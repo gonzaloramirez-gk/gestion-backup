@@ -23,6 +23,7 @@ import {
 } from "@/lib/domain/captcha";
 import { toArgDate } from "@/lib/domain/date";
 import { normalizePersonName } from "@/lib/domain/person";
+import { CaptchaBotTab } from "@/components/feature/captchas/captcha-bot-tab";
 import { CaptchaLinkForm } from "@/components/feature/captchas/captcha-link-form";
 import { CaptchaUserDialog } from "@/components/feature/captchas/captcha-user-dialog";
 import { PM_SEMANTIC } from "@/components/feature/pm-dashboard/mono-charts";
@@ -44,10 +45,45 @@ function artHourMinute(iso: string | null): string {
   return `${parts} ART`;
 }
 
+/** Pills Dashboard | Bot de /captchas (links, estado por URL). */
+function CaptchaTabs({
+  active,
+  fecha,
+  celula,
+}: {
+  active: "dashboard" | "bot";
+  fecha: string;
+  celula: string | null;
+}) {
+  const dashboardQuery = new URLSearchParams({ fecha });
+  if (celula) dashboardQuery.set("celula", celula);
+  const base = "rounded-full px-3 py-1 text-sm";
+  const on = "bg-foreground font-medium text-background";
+  const off = "bg-foreground/5 text-muted-foreground";
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      <Link
+        href={`/captchas?${dashboardQuery.toString()}`}
+        aria-current={active === "dashboard" ? "page" : undefined}
+        className={`${base} ${active === "dashboard" ? on : off}`}
+      >
+        Dashboard
+      </Link>
+      <Link
+        href="/captchas?tab=bot"
+        aria-current={active === "bot" ? "page" : undefined}
+        className={`${base} ${active === "bot" ? on : off}`}
+      >
+        Bot
+      </Link>
+    </div>
+  );
+}
+
 export default async function CaptchasPage({
   searchParams,
 }: {
-  searchParams: Promise<{ fecha?: string; celula?: string }>;
+  searchParams: Promise<{ fecha?: string; celula?: string; tab?: string }>;
 }) {
   const userId = await requireAuth();
   const user = await getUserById(userId);
@@ -55,6 +91,17 @@ export default async function CaptchasPage({
 
   const params = await searchParams;
   const today = toArgDate(new Date().toISOString());
+
+  if (params.tab === "bot") {
+    return (
+      <div className="mx-auto w-full max-w-7xl space-y-6">
+        <PageHeader eyebrow="Seguimiento" title="Captcha" />
+        <CaptchaTabs active="bot" fecha={today} celula={null} />
+        <CaptchaBotTab />
+      </div>
+    );
+  }
+
   const fecha = params.fecha && /^\d{4}-\d{2}-\d{2}$/.test(params.fecha) ? params.fecha : today;
 
   const [rows, members, preloadedSupervisors] = await Promise.all([
@@ -153,6 +200,7 @@ export default async function CaptchasPage({
   return (
     <div className="mx-auto w-full max-w-7xl space-y-6">
       <PageHeader eyebrow="Seguimiento" title="Captcha" />
+      <CaptchaTabs active="dashboard" fecha={fecha} celula={celula} />
       <AppleCard>
         <form method="get" action="/captchas" className="flex flex-wrap items-end gap-3">
           <label className="space-y-1.5 text-xs text-muted-foreground">

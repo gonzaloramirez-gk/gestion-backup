@@ -27,6 +27,7 @@ import {
   artHHMM,
   buildPendingVars,
   buildRankingVars,
+  isPendingPollWindow,
   pickTemplateIndex,
   rankingCutFor,
   renderTemplate,
@@ -200,6 +201,9 @@ export async function runCaptchaPendingCheck(now: Date): Promise<void> {
   try {
     const config = await getCaptchaBotConfig()
     if (!config.enabled || !config.channelId) return
+    // Ventana del aviso (lun-vie 09:15–17:35, sáb 09:00–13:00, franja bloqueada
+    // 13:00–14:00 lun-vie): fuera de ahí no se consulta ni se avisa.
+    if (!isPendingPollWindow(now)) return
     const artDate = toArgDate(now.toISOString())
     if (await isHoliday(artDate)) return
     const cookie = await cookieHeaderFor(artDate)
@@ -208,7 +212,9 @@ export async function runCaptchaPendingCheck(now: Date): Promise<void> {
     if (!status) return
 
     const { alert, nextAbove } = shouldAlert(status.pending, config.pendingThreshold, config.pendingAbove)
-    if (alert) {
+    // Re-chequeo al momento del post: si el fetch se estiró y la ventana ya
+    // cerró (ej. arrancó 17:35:50 y terminó 17:36:10), no se postea.
+    if (alert && isPendingPollWindow(new Date())) {
       const text = renderFromBank(
         await listCaptchaBotTemplates("pending"),
         (await lastCaptchaBotMessage("pending"))?.templateId ?? null,

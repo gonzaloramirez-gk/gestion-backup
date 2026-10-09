@@ -109,6 +109,14 @@ missing piece is delivery + configuration.
   `101_captcha_bot_templates_seed.sql` (3 variations per kind, fixed ids,
   `INSERT OR IGNORE`, once) and removed the lazy seeding so user edits/deletes
   stick. Verified: 3 ranking + 3 pending rows on a fresh DB.
+- Split ranking templates: migration `102_captcha_bot_ranking_split.sql` turns
+  existing `ranking` into `ranking_temporal` and adds 3 `ranking_cierre`
+  defaults. Kind enum is now `pending | ranking_temporal | ranking_cierre`
+  (legacy `ranking` normalizes to temporal). Saturday uses the cierre set. The
+  manual button now has a temporal/cierre selector. Verified seed: 3/3/3.
+- UI: rebuilt the template cards (one card per variation, 5-row monospace
+  textarea, click-to-insert variable chips, live preview with sample data) and
+  three separate banks. `ingest-jobs.test.ts` flake (not a regression).
 - Checks: `npx tsc --noEmit` OK; `npx eslint` on touched files OK;
   `npm run build` OK; `node --test tests/captcha-slack-bot.test.ts` 15/15.
 - Known pre-existing failures (verified on clean HEAD, unrelated):

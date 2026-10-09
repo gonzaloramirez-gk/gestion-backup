@@ -11,8 +11,15 @@ import { randomUUID } from "node:crypto"
 
 import { mutate, query, queryOne } from "../query"
 
-/** Tipo de mensaje: ranking de completed o aviso de pendientes. */
-export type CaptchaBotKind = "ranking" | "pending"
+/** Tipo de plantilla/mensaje: aviso de pendientes, corte temporal o cierre. */
+export type CaptchaBotKind = "pending" | "ranking_temporal" | "ranking_cierre"
+
+/** Normaliza un kind crudo (incluye el legacy `ranking`) a la unión actual. */
+export function normalizeCaptchaBotKind(kind: string): CaptchaBotKind {
+  if (kind === "pending") return "pending"
+  if (kind === "ranking_cierre") return "ranking_cierre"
+  return "ranking_temporal"
+}
 
 export type CaptchaBotConfig = {
   id: string
@@ -115,7 +122,7 @@ function toConfig(row: CaptchaBotConfigRow): CaptchaBotConfig {
 function toTemplate(row: CaptchaBotTemplateRow): CaptchaBotTemplate {
   return {
     id: row.id,
-    kind: row.kind === "pending" ? "pending" : "ranking",
+    kind: normalizeCaptchaBotKind(row.kind),
     body: row.body,
     createdBy: row.created_by,
     createdAt: row.created_at,
@@ -127,7 +134,7 @@ function toMessage(row: CaptchaBotMessageRow): CaptchaBotMessage {
   const status = row.status === "ok" || row.status === "error" ? row.status : "pending"
   return {
     id: row.id,
-    kind: row.kind === "pending" ? "pending" : "ranking",
+    kind: normalizeCaptchaBotKind(row.kind),
     slot: row.slot,
     templateId: row.template_id,
     text: row.text,
@@ -260,12 +267,12 @@ export async function deleteCaptchaBotTemplate(id: string): Promise<boolean> {
  * Reserva el slot de un corte de ranking. Devuelve true si lo tomó (primera
  * vez) o false si ya existía — el caller NO debe postear de nuevo.
  */
-export async function claimCaptchaBotRankingSlot(slot: string): Promise<boolean> {
+export async function claimCaptchaBotRankingSlot(slot: string, kind: CaptchaBotKind): Promise<boolean> {
   const changes = await mutate(
     `INSERT INTO captcha_bot_messages (id, kind, slot, template_id, text, channel_id, status, error, created_at)
-     VALUES (?, 'ranking', ?, NULL, '', NULL, 'pending', NULL, ?)
+     VALUES (?, ?, ?, NULL, '', NULL, 'pending', NULL, ?)
      ON CONFLICT (slot) DO NOTHING`,
-    [randomUUID(), slot, new Date().toISOString()],
+    [randomUUID(), kind, slot, new Date().toISOString()],
   )
   return changes > 0
 }
@@ -313,6 +320,7 @@ export async function recordCaptchaBotPending(input: {
 
 /** Registra un envío MANUAL del ranking (slot propio; no compite con los cortes). */
 export async function recordCaptchaBotRankingManual(input: {
+  kind: CaptchaBotKind
   text: string
   templateId: string | null
   channelId: string | null
@@ -322,8 +330,8 @@ export async function recordCaptchaBotRankingManual(input: {
   const now = new Date().toISOString()
   await mutate(
     `INSERT INTO captcha_bot_messages (id, kind, slot, template_id, text, channel_id, status, error, created_at)
-     VALUES (?, 'ranking', ?, ?, ?, ?, ?, ?, ?)`,
-    [randomUUID(), `ranking|manual|${now}`, input.templateId, input.text, input.channelId, input.status, input.error, now],
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [randomUUID(), input.kind, `ranking_manual|${now}`, input.templateId, input.text, input.channelId, input.status, input.error, now],
   )
 }
 

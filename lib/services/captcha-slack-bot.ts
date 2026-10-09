@@ -47,11 +47,19 @@ import {
   recordCaptchaBotPending,
   recordCaptchaBotRankingManual,
   setCaptchaBotPendingAbove,
+  type CaptchaBotKind,
   type CaptchaBotTemplate,
 } from "@/lib/db/repos/captcha-slack-bot"
 
 const SLACK_API_BASE = "https://slack.com/api"
 export const CAPTCHA_STATUS_URL = "https://tasks.joinvillecontrol.com/api/turker/status"
+
+/** Corte → tipo de plantilla. El sábado (corte único) usa las de cierre. */
+const KIND_BY_CUT: Record<CaptchaBotRankingCut, CaptchaBotKind> = {
+  temporal: "ranking_temporal",
+  cierre: "ranking_cierre",
+  saturday: "ranking_cierre",
+}
 
 /** Mismo UA que el sync de completed (el proveedor solo sirve el JSON a mobile). */
 const IPHONE_UA =
@@ -249,15 +257,16 @@ export async function runCaptchaRankingPostIfDue(now: Date): Promise<void> {
     })
     if (!cut) return
 
+    const kind = KIND_BY_CUT[cut]
     const slot = `${artDate}|ranking|${cut}`
-    if (!(await claimCaptchaBotRankingSlot(slot))) return
+    if (!(await claimCaptchaBotRankingSlot(slot, kind))) return
 
     try {
       await runCaptchaTick(now)
       const rows = await buildCaptchaRanking(artDate)
       const rendered = renderFromBank(
-        await listCaptchaBotTemplates("ranking"),
-        (await lastCaptchaBotMessage("ranking"))?.templateId ?? null,
+        await listCaptchaBotTemplates(kind),
+        (await lastCaptchaBotMessage(kind))?.templateId ?? null,
         buildRankingVars({ fecha: artDate, hora: artHHMM(now), rows }),
       )
       if (!rendered) {
@@ -302,23 +311,28 @@ export async function runCaptchaRankingPostIfDue(now: Date): Promise<void> {
  */
 export async function sendCaptchaRankingNow(
   now: Date,
+  cut: "temporal" | "cierre" = "cierre",
 ): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
   const config = await getCaptchaBotConfig()
   const channelId = config.channelId?.trim()
   if (!channelId) return { ok: false, error: "Configurá el ID del canal primero" }
+  const kind = cut === "temporal" ? KIND_BY_CUT.temporal : KIND_BY_CUT.cierre
   try {
     await runCaptchaTick(now)
     const artDate = toArgDate(now.toISOString())
     const rows = await buildCaptchaRanking(artDate)
     const rendered = renderFromBank(
-      await listCaptchaBotTemplates("ranking"),
-      (await lastCaptchaBotMessage("ranking"))?.templateId ?? null,
+      await listCaptchaBotTemplates(kind),
+      (await lastCaptchaBotMessage(kind))?.templateId ?? null,
       buildRankingVars({ fecha: artDate, hora: artHHMM(now), rows }),
     )
-    if (!rendered) return { ok: false, error: "No hay plantillas de ranking cargadas" }
+    if (!rendered) {
+      return { ok: false, error: `No hay plantillas cargadas para el corte ${cut === "temporal" ? "temporal" : "de cierre"}` }
+    }
     try {
       await postCaptchaMessage(channelId, rendered.text)
       await recordCaptchaBotRankingManual({
+        kind,
         text: rendered.text,
         templateId: rendered.templateId,
         channelId,
@@ -328,6 +342,7 @@ export async function sendCaptchaRankingNow(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       await recordCaptchaBotRankingManual({
+        kind,
         text: rendered.text,
         templateId: rendered.templateId,
         channelId,

@@ -41,8 +41,15 @@ export async function CaptchaBotTab() {
           weekdayCierre: config.weekdayCierre,
           saturdayCut: config.saturdayCut,
         }}
-        rankingTemplates={templates.filter((tpl) => tpl.kind === "ranking").map((tpl) => ({ id: tpl.id, body: tpl.body }))}
-        pendingTemplates={templates.filter((tpl) => tpl.kind === "pending").map((tpl) => ({ id: tpl.id, body: tpl.body }))}
+        rankingTemporalTemplates={templates
+          .filter((tpl) => tpl.kind === "ranking_temporal")
+          .map((tpl) => ({ id: tpl.id, body: tpl.body }))}
+        rankingCierreTemplates={templates
+          .filter((tpl) => tpl.kind === "ranking_cierre")
+          .map((tpl) => ({ id: tpl.id, body: tpl.body }))}
+        pendingTemplates={templates
+          .filter((tpl) => tpl.kind === "pending")
+          .map((tpl) => ({ id: tpl.id, body: tpl.body }))}
       />
 
       <AppleCard>
@@ -56,7 +63,11 @@ export async function CaptchaBotTab() {
               <li key={message.id} className="py-2.5">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                   <span className="rounded-full bg-foreground/5 px-2 py-0.5 font-medium text-foreground">
-                    {message.kind === "ranking" ? "Ranking" : "Aviso"}
+                    {message.kind === "pending"
+                      ? "Aviso"
+                      : message.kind === "ranking_cierre"
+                        ? "Ranking · cierre"
+                        : "Ranking · temporal"}
                   </span>
                   <span className="tabular-nums">{formatStamp(message.createdAt)}</span>
                   <span

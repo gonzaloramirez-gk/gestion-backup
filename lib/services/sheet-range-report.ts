@@ -146,6 +146,22 @@ export async function getSheetRangeReport(args: {
     }
   }
 
+  // Conteos canónicos de pausas (mismo fold que el header de planilla, parte 2):
+  // viajan al reporte para que la timeline muestre los MISMOS números que las
+  // filas/stats — el cliente no re-cuenta nada.
+  const pauseCountsByMemberDate = new Map<
+    string,
+    Map<string, { count: number; excessCount: number; bacheCount: number }>
+  >()
+  for (const [memberId, byDate] of detail.pauseTotals ?? []) {
+    if (!visibleIds.has(memberId)) continue
+    const out = new Map<string, { count: number; excessCount: number; bacheCount: number }>()
+    for (const [date, totals] of byDate) {
+      out.set(date, { count: totals.count, excessCount: totals.excessCount, bacheCount: totals.bacheCount })
+    }
+    if (out.size > 0) pauseCountsByMemberDate.set(memberId, out)
+  }
+
   const source: SheetReportSource = {
     taskId: detail.task.id,
     taskTitle: detail.task.title,
@@ -161,6 +177,7 @@ export async function getSheetRangeReport(args: {
     excessByMemberDate: detail.excessBuckets ?? new Map(),
     windowJustified,
     excessJustified,
+    ...(pauseCountsByMemberDate.size > 0 ? { pauseCountsByMemberDate } : null),
     matchByMemberDate,
     holidays: new Map(holidays.map((h) => [h.date, h.name])),
     desde,

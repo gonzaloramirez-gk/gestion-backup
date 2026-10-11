@@ -65,7 +65,7 @@ import {
   clampedExcessJustificationSeconds,
   clampedJustificationSeconds,
 } from "@/lib/domain/baches"
-import { summarizeBacheTotals, summarizeInitiativeDay, splitByCoverage } from "@/lib/domain/bache-summary"
+import { summarizeBacheTotals, summarizeInitiativeDay, splitByCoverage, type SheetDayReconcile } from "@/lib/domain/bache-summary"
 import { loadCaptchaWorkByPersonByDate } from "@/lib/services/captcha-coverage"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { listSheetRowsByMembersAndDate, listSheetRowsByMembersAndDates } from "@/lib/db/repos/task-sheets"
@@ -168,7 +168,23 @@ export type SupervisorMemberInfo = {
   picture?: string | null
 }
 
-export type SupervisorMemberReportStats = MemberDayStats & SupervisorMemberInfo
+export type SupervisorMemberReportStats = MemberDayStats &
+  SupervisorMemberInfo & {
+    /**
+     * Términos canónicos del footer del diálogo de planilla ("Resumen del
+     * día"): los calcula el builder de planilla desde `summarizeBacheTotals`
+     * (misma fuente que las filas listadas, las stats y el overview) y el
+     * cliente solo los renderiza — 0 matemática en JS (Opción A 2026-10-09).
+     * Ausente en plataforma.
+     */
+    reconcile?: SheetDayReconcile
+    /**
+     * Conteos canónicos de pausas del día (mismo fold que `pauseTotals` del
+     * server): el header de la timeline los pinta tal cual — los MISMOS que las
+     * filas/stats. Ausente = plataforma.
+     */
+    pauseCounts?: { count: number; excessCount: number; bacheCount: number }
+  }
 
 export type UnlinkedDelivery = {
   rpcUsername: string

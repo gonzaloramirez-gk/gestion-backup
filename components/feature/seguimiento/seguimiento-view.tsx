@@ -56,7 +56,7 @@ import {
   type InitiativeDayHeader as InitiativeDayHeaderData,
 } from "@/lib/domain/initiative-day-header"
 import { MemberDayDialog } from "./member-dialog"
-import { MemberTimeline, timelinePauseReconcile } from "./member-timeline"
+import { MemberTimeline } from "./member-timeline"
 import { InitiativeHourlyChart } from "./initiative-hourly-chart"
 import { groupTimelineGapsByExcessBucket } from "@/components/feature/baches/excess-by-period"
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs"
@@ -536,26 +536,12 @@ export function SeguimientoReport({
     return groupTimelineGapsByExcessBucket(timeline.gaps, fecha, pauseToleranceSeconds)
   }, [sheetDrillKey, report.timelines, fecha, pauseToleranceSeconds])
 
-  // Footer de cierre del diálogo de planilla (fix R5): los tres términos
-  // PENDIENTES del header, con la MISMA matemática que `MemberTimeline`
-  // (`timelinePauseReconcile`) y la MISMA timeline — el total del modal no
-  // puede divergir del header. Fuente: `report.timelines` + stats ya cargados.
-  const sheetDialogReconcile = useMemo(() => {
-    const timeline = sheetDrillKey ? report.timelines[sheetDrillKey] : null
-    if (!timeline || !sheetDrillMember) return undefined
-    const r = timelinePauseReconcile(
-      timeline,
-      pauseToleranceSeconds,
-      Math.max(0, sheetDrillMember.stats.justifiedExcessSeconds ?? 0),
-    )
-    return {
-      pendingBacheSeconds: r.pendingBacheSeconds,
-      pendingExcessSeconds: r.pendingExcessSeconds,
-      justifiedBacheSeconds: r.justifiedBacheSeconds,
-      justifiedExcessSeconds: r.justifiedExcessSeconds,
-      offPeriodSeconds: r.offPeriodSeconds,
-    }
-  }, [sheetDrillKey, report.timelines, sheetDrillMember, pauseToleranceSeconds])
+  // Footer de cierre del diálogo de planilla (Opción A, 2026-10-09): los
+  // términos los calcula el SERVER con el net canónico (`summarizeBacheTotals`,
+  // la MISMA fuente que las filas listadas, las stats del reporte y el
+  // overview) y viajan en `stats.reconcile` — el cliente no re-computa nada,
+  // así el footer cierra con las filas por construcción.
+  const sheetDialogReconcile = sheetDrillMember?.stats.reconcile ?? undefined
 
   const isOwn = celula !== null && celula === ownCelula
 
@@ -733,6 +719,16 @@ export function SeguimientoReport({
                 compact
                 toleranceSeconds={pauseToleranceSeconds}
                 justifiedExcessSeconds={member.stats.justifiedExcessSeconds ?? 0}
+                canonicalPause={
+                  member.stats.reconcile && member.stats.pauseCounts
+                    ? {
+                        ...member.stats.reconcile,
+                        pauseCount: member.stats.pauseCounts.count,
+                        excessCount: member.stats.pauseCounts.excessCount,
+                        bacheCount: member.stats.pauseCounts.bacheCount,
+                      }
+                    : undefined
+                }
               />
             ) : null}
           </>

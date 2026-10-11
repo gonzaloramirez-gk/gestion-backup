@@ -19,7 +19,7 @@
  * disabled by the caller).
  */
 
-import { summarizeBacheTotals } from "@/lib/domain/bache-summary"
+import { sheetDayReconcileFromTotals, summarizeBacheTotals } from "@/lib/domain/bache-summary"
 import {
   clampedExcessJustificationSeconds,
   clampedJustificationSeconds,
@@ -100,6 +100,16 @@ export type SheetReportSource = {
   windowJustified: ReadonlyMap<string, number>
   /** Stacked justified minutes by `memberId|taskId|date|period` (excess). */
   excessJustified: ReadonlyMap<string, number>
+  /**
+   * Conteos canónicos de pausas por (miembro, fecha) — del `pauseTotals` de
+   * `getTaskSheetView` (mismo `countCountedPauses` con la extracción canónica):
+   * viajan al header de la timeline para que muestre los MISMOS conteos que las
+   * filas/stats (Opción A, parte 2).
+   */
+  pauseCountsByMemberDate?: ReadonlyMap<
+    string,
+    ReadonlyMap<string, { count: number; excessCount: number; bacheCount: number }>
+  >
   /**
    * Conteos de macheo por (miembro, fecha) desde `task_daily_stats`
    * (hard_match / soft_match / not_found). El server los deriva de la matriz
@@ -236,6 +246,7 @@ export function buildSheetRangeReport(src: SheetReportSource): SupervisorRangeRe
 
       const elapsed = src.elapsedByMemberDate.get(member.memberId)?.get(date)
       const match = src.matchByMemberDate?.get(member.memberId)?.get(date)
+      const pauseCounts = src.pauseCountsByMemberDate?.get(member.memberId)?.get(date)
       const stats: SupervisorMemberReportStats = {
         tareas,
         promedio: elapsed ? elapsed.avgSeconds : null,
@@ -251,6 +262,11 @@ export function buildSheetRangeReport(src: SheetReportSource): SupervisorRangeRe
         justifiedCount: totals.justifiedCount,
         partialCount: totals.partialCount,
         netCount: totals.netCount,
+        // Reconcile canónico del diálogo (Opción A 2026-10-09): MISMA cuenta
+        // que las filas/stats/overview; viaja listo para render (0 JS).
+        reconcile: sheetDayReconcileFromTotals(totals),
+        // Conteos canónicos de pausas (header de la timeline, parte 2).
+        ...(pauseCounts ? { pauseCounts } : null),
         // Conteos de macheo (planilla, 0 queries: viajan en `matchByMemberDate`);
         // ausentes = sin datos (plataforma/legacy: la UI oculta la línea).
         ...(match

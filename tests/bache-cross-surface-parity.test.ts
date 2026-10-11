@@ -289,7 +289,19 @@ describe("surfaces call the canonical helpers (source assertions)", () => {
   }
   it("header, modal, planilla and pm dashboard converge on the shared layer", () => {
     assert.match(source("components/feature/seguimiento/member-timeline.tsx"), /summarizePauseSplit/)
-    assert.match(source("components/feature/seguimiento/seguimiento-view.tsx"), /timelinePauseReconcile/)
+    // Opción A (2026-10-09): el footer del diálogo de planilla se alimenta del
+    // reconcile CANÓNICO del server (`stats.reconcile`, el mismo fold que las
+    // filas/stats/overview) — la vista NO re-computa pausas en el cliente.
+    assert.match(source("components/feature/seguimiento/seguimiento-view.tsx"), /stats\.reconcile/)
+    // Opción A, parte 2 (2026-10-09): el header de la timeline también consume
+    // los números canónicos del server (render literal, sin re-computar en el
+    // cliente) — header, filas, modal y stats muestran lo mismo.
+    assert.match(source("components/feature/seguimiento/seguimiento-view.tsx"), /canonicalPause/)
+    assert.match(source("components/feature/seguimiento/member-timeline.tsx"), /canonicalPause/)
+    assert.ok(
+      !source("components/feature/seguimiento/seguimiento-view.tsx").includes("timelinePauseReconcile"),
+      "seguimiento-view no re-computa pausas con la timeline en el cliente",
+    )
     assert.match(source("components/feature/seguimiento/member-dialog.tsx"), /timelinePauseReconcile/)
     assert.match(source("components/feature/baches/excess-by-period.tsx"), /reconcileFooterTotals/)
     assert.match(source("components/feature/task-sheet-detail.tsx"), /pendingTaskDayLibres/)

@@ -311,6 +311,10 @@ describe("WU5 — KPI doble + formato canónico de bache (C1/C4/R2)", () => {
     // que header y modal no vuelvan a divergir.
     assert.match(source, /summarizePauseSplit/)
     assert.match(readSource("lib/domain/baches.ts"), /countCountedPauses/)
-    assert.match(source, /formatBacheMinutes\(counted\.seconds\)/)
+    // Opción A 2026-10-09: el header puede pintar los libres CANÓNICOS del
+    // server (`libresSeconds` = pendiente + justificado cuando vienen) o los
+    // de la timeline (plataforma). El string viejo `counted.seconds` ya no
+    // existe: la referencia viva es `libresSeconds`.
+    assert.match(source, /formatBacheMinutes\(libresSeconds\)/)
   })
 })

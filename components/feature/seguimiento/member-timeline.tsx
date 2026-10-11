@@ -35,9 +35,10 @@ import { useMemo, useState } from "react"
 import { ClockIcon, TrendingUpIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import type { DayTimeline, DayTimelineGap, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
+import type { DayTimeline, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
 import { gapCrossSourceLabel, gapRotationLabel, getDayTimelineSeverity, msToArtDaySeconds } from "@/lib/domain/seguimiento"
 import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, activePctOfPending, classifyPieceSeconds, excessPeriodOfSecondsOfDay, libresBreakdownParts, pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes, summarizePauseSplit, type SheetPauseTotals } from "@/lib/domain/baches"
+import type { SheetDayReconcile } from "@/lib/domain/bache-summary"
 import { formatArgTime, formatDuration, truncateLabel } from "./format"
 
 /** Mismo umbral que task-sheet-detail: trabajos a < 2 min se dibujan juntos. */
@@ -329,12 +330,25 @@ const BREAK_BAR = LUNCH_BAR
 /** Las reuniones de Calendar usan el MISMO gris que el break (spec del usuario). */
 const MEETING_BAR = BREAK_BAR
 
+/**
+ * Números canónicos del header cuando la superficie los tiene (planilla): el
+ * server los calcula con el net canónico (`summarizeBacheTotals`) y el cliente
+ * solo los pinta — mismo fold que las filas listadas, las stats, el overview y
+ * el footer del modal (Opción A 2026-10-09). Ausente = plataforma.
+ */
+export type CanonicalPauseHeader = SheetDayReconcile & {
+  pauseCount: number
+  excessCount: number
+  bacheCount: number
+}
+
 export function MemberTimeline({
   timeline,
   artDate,
   compact = false,
   toleranceSeconds = SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
   justifiedExcessSeconds = 0,
+  canonicalPause,
 }: {
   timeline: DayTimeline
   artDate: string
@@ -361,6 +375,12 @@ export function MemberTimeline({
    * nuevas: el reporte ya lo trae). El header resta ambos.
    */
   justifiedExcessSeconds?: number
+  /**
+   * Números CANÓNICOS del server (planilla): con esto el header los renderiza
+   * tal cual (los MISMOS que las filas/stats/overview/modal) y la timeline
+   * queda solo como visual. Ausente = header timeline (plataforma).
+   */
+  canonicalPause?: CanonicalPauseHeader
 }) {
   const [tip, setTip] = useState<{ text: string; leftPct: number } | null>(null)
   const [highlightedGap, setHighlightedGap] = useState<string | null>(null)
@@ -601,32 +621,54 @@ export function MemberTimeline({
   // NUNCA suma a libres.
   const reconcile = timelinePauseReconcile(timeline, toleranceSeconds, justifiedExcessSeconds)
   const counted = reconcile.counted
-  const pauseCount = counted.count
   const split = timelineGapSplit(timeline)
-  const pendingCountedSeconds = reconcile.pendingCountedSeconds
-  // % activo: trabajo / (trabajo + libres PENDIENTES del modelo de pausas).
-  // Mismo denominador que cierra el header/footer (`pendingCountedSeconds`), así
-  // el % y las "libres" hablan del mismo tiempo: justificados afuera (no
-  // penalizan) y micro-huecos bajo tolerancia afuera (el modelo los ignora).
+  // Números del header: CANÓNICOS del server cuando vienen (planilla — mismo
+  // fold que las filas/stats/overview/footer, Opción A 2026-10-09); si no, el
+  // cálculo de la timeline (plataforma).
+  const pendingCountedSeconds = canonicalPause
+    ? canonicalPause.pendingBacheSeconds + canonicalPause.pendingExcessSeconds + canonicalPause.offPeriodSeconds
+    : reconcile.pendingCountedSeconds
+  const justifiedTotalSeconds = canonicalPause
+    ? canonicalPause.justifiedBacheSeconds + canonicalPause.justifiedExcessSeconds
+    : reconcile.justifiedTotalSeconds
+  const pauseCount = canonicalPause ? canonicalPause.pauseCount : counted.count
+  const excessCount = canonicalPause ? canonicalPause.excessCount : counted.excessCount
+  const bacheCount = canonicalPause ? canonicalPause.bacheCount : counted.bacheCount
+  const libresSeconds = canonicalPause ? pendingCountedSeconds + justifiedTotalSeconds : counted.seconds
+  // % activo: trabajo / (trabajo + libres PENDIENTES). Mismo denominador que
+  // cierra el header/footer (`pendingCountedSeconds`), así el % y las "libres"
+  // hablan del mismo tiempo: justificados afuera (no penalizan) y micro-huecos
+  // bajo tolerancia afuera (el modelo los ignora).
   // Ver `activePctOfPending` (el `totals.activePct` de los builders quedó legacy).
   const activePct = activePctOfPending(timeline.totals.workSeconds, pendingCountedSeconds)
-  const justifiedTotalSeconds = reconcile.justifiedTotalSeconds
-  const hasJustified = reconcile.hasJustified
+  const hasJustified = canonicalPause ? justifiedTotalSeconds > 0 : reconcile.hasJustified
   // Desglose de "libres" en SEGUNDO NIVEL (2026-09-24, header legible): la
   // primera lectura es corta ("X libres · N pausas (…)"); el
   // desglose exacto (baches + exceso neto + fuera de período, NUNCA
   // tolerancia — ver `libresBreakdownParts`) vive en el tooltip del hover
   // (`title`), no en el texto visible.
-  const libresParts = libresBreakdownParts(counted)
+  const libresParts = canonicalPause
+    ? libresBreakdownParts({
+        bacheSeconds: canonicalPause.pendingBacheSeconds + canonicalPause.justifiedBacheSeconds,
+        excessNetSeconds: canonicalPause.pendingExcessSeconds + canonicalPause.justifiedExcessSeconds,
+        offPeriodSeconds: canonicalPause.offPeriodSeconds,
+      })
+    : libresBreakdownParts(counted)
   const libresTitle =
     libresParts.length > 0
       ? `Desglose: ${libresParts.join(" + ")} (ver cortitos: el aporte es el tramo completo)`
       : "Sin pausas contadas"
-  const pendingParts = libresBreakdownParts({
-    bacheSeconds: reconcile.pendingBacheSeconds,
-    excessNetSeconds: reconcile.pendingExcessSeconds,
-    offPeriodSeconds: reconcile.offPeriodSeconds,
-  })
+  const pendingParts = canonicalPause
+    ? libresBreakdownParts({
+        bacheSeconds: canonicalPause.pendingBacheSeconds,
+        excessNetSeconds: canonicalPause.pendingExcessSeconds,
+        offPeriodSeconds: canonicalPause.offPeriodSeconds,
+      })
+    : libresBreakdownParts({
+        bacheSeconds: reconcile.pendingBacheSeconds,
+        excessNetSeconds: reconcile.pendingExcessSeconds,
+        offPeriodSeconds: reconcile.offPeriodSeconds,
+      })
   const pendingTitle =
     pendingParts.length > 0
       ? `Desglose pendiente: ${pendingParts.join(" + ")} (ver cortitos: el aporte es el tramo completo)`
@@ -652,8 +694,8 @@ export function MemberTimeline({
             title={hasJustified ? pendingTitle : libresTitle}
           >
             {hasJustified
-              ? `${formatBacheMinutes(pendingCountedSeconds)} pendientes · ${formatBacheMinutes(justifiedTotalSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`
-              : `${formatBacheMinutes(counted.seconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${counted.excessCount} exceso${counted.excessCount === 1 ? "" : "s"} · ${counted.bacheCount} bache${counted.bacheCount === 1 ? "" : "s"})`}
+              ? `${formatBacheMinutes(pendingCountedSeconds)} pendientes · ${formatBacheMinutes(justifiedTotalSeconds)} justificados · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${excessCount} exceso${excessCount === 1 ? "" : "s"} · ${bacheCount} bache${bacheCount === 1 ? "" : "s"})`
+              : `${formatBacheMinutes(libresSeconds)} libres · ${pauseCount} pausa${pauseCount === 1 ? "" : "s"} (${excessCount} exceso${excessCount === 1 ? "" : "s"} · ${bacheCount} bache${bacheCount === 1 ? "" : "s"})`}
             {split.coveredCount > 0 ? (
               <span className="text-muted-foreground">
                 {" "}

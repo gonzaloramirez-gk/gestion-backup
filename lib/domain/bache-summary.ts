@@ -273,4 +273,37 @@ export function summarizeBacheTotals(input: {
   }
 }
 
+/**
+ * Términos del footer "Resumen del día" del diálogo de planilla, derivados del
+ * net canónico (`summarizeBacheTotals`): MISMA fuente que las filas listadas,
+ * las stats del reporte y el overview. El server los calcula UNA vez y viajan
+ * en el reporte — el cliente solo los renderiza (0 matemática en JS).
+ *
+ * - `pendingBacheSeconds`: residuos de bache que alcanzan el piso (10 min),
+ *   el mismo criterio que `netSeconds`.
+ * - `pendingExcessSeconds`: exceso sin justificar (clamp ≥ 0).
+ * - `offPeriodSeconds`: 0 — el modelo canónico de planilla no tiene término
+ *   propio de fuera de período (esos tramos no alimentan buckets).
+ *
+ * Invariante: `pendingBache + pendingExcess === netSeconds`.
+ */
+export type SheetDayReconcile = {
+  pendingBacheSeconds: number
+  pendingExcessSeconds: number
+  justifiedBacheSeconds: number
+  justifiedExcessSeconds: number
+  offPeriodSeconds: number
+}
+
+export function sheetDayReconcileFromTotals(totals: CanonicalTotals): SheetDayReconcile {
+  const pendingExcessSeconds = Math.max(0, totals.excessSeconds - totals.justifiedExcessSeconds)
+  return {
+    pendingBacheSeconds: Math.max(0, totals.netSeconds - pendingExcessSeconds),
+    pendingExcessSeconds,
+    justifiedBacheSeconds: totals.justifiedSeconds,
+    justifiedExcessSeconds: totals.justifiedExcessSeconds,
+    offPeriodSeconds: 0,
+  }
+}
+
 export { bacheMinutes, formatBacheMinutes } from "./baches"

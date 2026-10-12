@@ -8,7 +8,9 @@
  *    proveedor ni postea;
  *  - dentro de ventana y con la cola sobre el umbral, postea exactamente una
  *    vez, registra el mensaje y persiste el estado edge-trigger;
- *  - si la ventana cierra entre el chequeo y el post (fetch lento), no postea.
+ *  - si la ventana cierra entre el chequeo y el post (fetch lento), no postea;
+ *  - feriado dentro de ventana (2026-10-12): consulta y postea igual — el skip
+ *    de feriados quedó sólo para el ranking (pedido del usuario 2026-10-12).
  *
  * BD: temp-file libsql (tests/helpers/db.ts) con migrate() completo; fetch
  * global stubbeado. Timestamps ART = UTC-3 (sin DST), resueltos en module
@@ -27,6 +29,7 @@ const DOM_1200 = Date.UTC(2026, 0, 11, 15, 0) // domingo
 const LUN_1730 = Date.UTC(2026, 0, 5, 20, 30) // dentro de ventana
 const LUN_173550 = Date.UTC(2026, 0, 5, 20, 35, 50) // ventana abierta al arrancar
 const LUN_173610 = Date.UTC(2026, 0, 5, 20, 36, 10) // ...y cerrada al postear
+const FERIADO_1730 = Date.UTC(2026, 9, 12, 20, 30) // lunes feriado 2026-10-12, 17:30 ART
 
 type Call = { url: string; text: string | null }
 
@@ -87,7 +90,7 @@ afterEach(() => {
   else process.env.SLACK_BOT_TOKEN = previousSlackToken
 })
 
-describe("runCaptchaPendingCheck — ventana horaria", () => {
+describe("runCaptchaPendingCheck — ventana horaria y feriados", () => {
   it("17:38 lun-vie: no consulta al proveedor ni postea (regresión 2026-10-09)", async () => {
     mock.timers.setTime(LUN_1738)
     await runCaptchaPendingCheck(new Date())
@@ -113,6 +116,22 @@ describe("runCaptchaPendingCheck — ventana horaria", () => {
     assert.equal(Number(messages.rows[0].n), 1, "el mensaje queda en el historial")
     const config = await db.execute("SELECT pending_above FROM captcha_bot_config WHERE id = 'singleton'")
     assert.equal(Number(config.rows[0].pending_above), 1, "el estado edge-trigger queda persistido")
+  })
+
+  it("feriado dentro de ventana: avisa igual (el skip de feriados es sólo del ranking)", async () => {
+    mock.timers.setTime(FERIADO_1730)
+    const db = await testDb()
+    await db.execute(
+      `INSERT INTO holidays (date, name, type, source)
+       VALUES ('2026-10-12', 'Día del Respeto a la Diversidad Cultural', 'trasladable', 'fallback')`,
+    )
+    await db.execute(
+      `INSERT INTO captcha_sync_state (art_date, session_cookie_0, session_cookie_1, updated_at)
+       VALUES ('2026-10-12', 'cookie-0', 'cookie-1', '2026-10-12T03:00:00.000Z')`,
+    )
+    await runCaptchaPendingCheck(new Date())
+    assert.equal(statusCalls().length, 1, "en feriado igual consulta el estado del proveedor")
+    assert.equal(slackPosts().length, 1, "y postea el aviso de pendientes")
   })
 
   it("la ventana cierra durante el fetch (17:35:50 → 17:36:10): no postea", async () => {

@@ -193,9 +193,10 @@ export async function postCaptchaMessage(channelId: string, text: string): Promi
 }
 
 /**
- * Aviso de pendientes. Sólo corre en ventana, día hábil no-feriado, con canal y
- * cookies vigentes. Edge-triggered: avisa al cruzar >umbral y siempre persiste
- * el nuevo estado. Best-effort: nunca lanza.
+ * Aviso de pendientes. Sólo corre en ventana (feriados incluidos: el
+ * encolamiento no se detiene), con canal y cookies vigentes. Edge-triggered:
+ * avisa al cruzar >umbral y siempre persiste el nuevo estado. Best-effort:
+ * nunca lanza.
  */
 export async function runCaptchaPendingCheck(now: Date): Promise<void> {
   try {
@@ -205,7 +206,6 @@ export async function runCaptchaPendingCheck(now: Date): Promise<void> {
     // 13:00–14:00 lun-vie): fuera de ahí no se consulta ni se avisa.
     if (!isPendingPollWindow(now)) return
     const artDate = toArgDate(now.toISOString())
-    if (await isHoliday(artDate)) return
     const cookie = await cookieHeaderFor(artDate)
     if (!cookie) return
     const status = await fetchTurkerStatus(cookie)

@@ -41,7 +41,8 @@ missing piece is delivery + configuration.
   All three times **configurable**. Before posting a ranking, force a fresh
   `runCaptchaTick` so the data is current (not up to 10 min stale).
 - **Skip national holidays** (`isHoliday(artDateISO)` from `lib/services/holidays.ts`)
-  for both the alert and the ranking.
+  for the ranking. Pending alert runs on holidays too (user request 2026-10-12:
+  the backlog keeps moving — only the time window applies).
 - **Templates**: bank stored in DB, per kind (`ranking` | `pending`), seeded with
   defaults, editable by any supervisor or PM. Random rotation avoiding the last
   used template.
@@ -125,3 +126,7 @@ missing piece is delivery + configuration.
 - Pending: end-to-end post to a real Slack channel (needs channel id + token in
   the VPS env) and confirmation the provider `turker/status` accepts the daily
   cookies. Manual bot-tab round-trip in the browser.
+- Change (2026-10-12, user request): pending alert no longer skips national
+  holidays — removed the `isHoliday` gate in `runCaptchaPendingCheck` (the
+  backlog keeps moving on holidays; only the time window applies). Ranking cuts
+  still skip holidays. Regression test: in-window holiday (2026-10-12) posts.

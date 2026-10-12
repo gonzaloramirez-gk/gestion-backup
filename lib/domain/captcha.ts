@@ -1,4 +1,5 @@
 import { toArgDate } from "@/lib/domain/date";
+import { normalizePersonName } from "@/lib/domain/person";
 
 export type CaptchaTaskRaw = {
   id: string;
@@ -263,6 +264,29 @@ export function captchaNotJoined(
     .filter((entry) => !entry.email || !normalizedActive.has(entry.email.trim().toLowerCase()))
     .filter((entry) => !entry.personId || !onLeavePersonIds?.has(entry.personId))
     .sort((a, b) => (a.displayName ?? "").localeCompare(b.displayName ?? "", "es"));
+}
+
+export type CaptchaSupervisorCandidate = { username: string; slackEmail?: string | null };
+
+/**
+ * Sets de matching para sacar a los supervisores del ranking general: persona
+ * canónica del username (supervisores con nombre) + emails corporativos
+ * (username tipo email o `slack_email` del user — cubre usernames que no son
+ * el email con el que trabajan captchas). Fuente: listGuardiasPreloadedUsers.
+ */
+export function captchaSupervisorSets(
+  entries: readonly CaptchaSupervisorCandidate[],
+): { personIds: Set<string>; emails: Set<string> } {
+  const personIds = new Set<string>();
+  const emails = new Set<string>();
+  for (const entry of entries) {
+    const canonical = normalizePersonName(entry.username);
+    if (canonical) personIds.add(canonical);
+    if (entry.username.includes("@")) emails.add(entry.username.trim().toLowerCase());
+    const slackEmail = entry.slackEmail?.trim().toLowerCase();
+    if (slackEmail) emails.add(slackEmail);
+  }
+  return { personIds, emails };
 }
 
 export type CaptchaSupervisorSplit = {

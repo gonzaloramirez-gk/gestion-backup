@@ -5,6 +5,7 @@ import {
   aggregateCaptchaUserDay,
   buildCaptchaSessions,
   captchaNotJoined,
+  captchaSupervisorSets,
   captchaUnixToArtDate,
   classifyCaptchaReason,
   describeCaptchaSession,
@@ -212,6 +213,40 @@ describe("captcha domain", () => {
     assert.equal(split.workers.length, 1);
     assert.equal(split.supervisors.length, 1);
     assert.equal(split.supervisors[0].email, "sofia.lobello@grupokelsoft.com");
+  });
+
+  it("classifies supervisors by slack_email even when the username is not an email", () => {
+    const sets = captchaSupervisorSets([
+      { username: "antonella.rossi@grupokelsoft.com" },
+      { username: "gonza", slackEmail: "gonzalo.ramirez@grupokelsoft.com" },
+      { username: "Gonzalo Ramirez" },
+    ]);
+    assert.ok(sets.emails.has("antonella.rossi@grupokelsoft.com"));
+    assert.ok(sets.emails.has("gonzalo.ramirez@grupokelsoft.com"));
+    assert.ok(sets.personIds.has("gonza"));
+    assert.ok(sets.personIds.has("gonzalo.ramirez"));
+    // El caso real: tareas de captchas con el email corporativo, persona "test".
+    const ranked = [
+      {
+        email: "gonzalo.ramirez@grupokelsoft.com",
+        taken: 19,
+        completed: 0,
+        timedOut: 19,
+        banned: 0,
+        other: 0,
+        firstSeenIso: null,
+        avgWaitSeconds: null,
+        avgResolveSeconds: null,
+        displayName: "test",
+        picture: null,
+        personId: "test",
+        celula: "Celula 5",
+      },
+    ];
+    const split = splitCaptchaSupervisors(ranked, [], sets.personIds, sets.emails);
+    assert.equal(split.workers.length, 0, "no queda en el ranking general");
+    assert.equal(split.supervisors.length, 1, "aparece en el ranking de supervisores");
+    assert.equal(split.supervisors[0].email, "gonzalo.ramirez@grupokelsoft.com");
   });
 
   it("chains sessions with 120s bridges and 10min gate", () => {

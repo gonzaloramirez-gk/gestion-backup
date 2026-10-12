@@ -15,6 +15,7 @@ import { isShortLeaveType } from "@/lib/domain/timeoff";
 import {
   aggregateCaptchaUserDay,
   captchaNotJoined,
+  captchaSupervisorSets,
   hourlyCaptchaCompleted,
   joinCaptchaWithRoster,
   rankCaptchaCompleted,
@@ -22,7 +23,6 @@ import {
   splitCaptchaSupervisors,
 } from "@/lib/domain/captcha";
 import { toArgDate } from "@/lib/domain/date";
-import { normalizePersonName } from "@/lib/domain/person";
 import { CaptchaBotTab } from "@/components/feature/captchas/captcha-bot-tab";
 import { CaptchaLinkForm } from "@/components/feature/captchas/captcha-link-form";
 import { CaptchaUserDialog } from "@/components/feature/captchas/captcha-user-dialog";
@@ -132,13 +132,7 @@ export default async function CaptchasPage({
     celula: member.celula,
   }));
   const { ranked, unmapped } = joinCaptchaWithRoster(stats, roster, manualLinks);
-  const supervisorPersonIds = new Set<string>();
-  const supervisorEmails = new Set<string>();
-  for (const entry of preloadedSupervisors) {
-    const canonical = normalizePersonName(entry.username);
-    if (canonical) supervisorPersonIds.add(canonical);
-    if (entry.username.includes("@")) supervisorEmails.add(entry.username.trim().toLowerCase());
-  }
+  const { personIds: supervisorPersonIds, emails: supervisorEmails } = captchaSupervisorSets(preloadedSupervisors);
   const split = splitCaptchaSupervisors(ranked, unmapped, supervisorPersonIds, supervisorEmails);
   const effectiveRanked = split.workers;
   const supervisorRanked = split.supervisors;

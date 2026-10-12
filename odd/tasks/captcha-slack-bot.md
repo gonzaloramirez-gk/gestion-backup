@@ -130,3 +130,10 @@ missing piece is delivery + configuration.
   holidays — removed the `isHoliday` gate in `runCaptchaPendingCheck` (the
   backlog keeps moving on holidays; only the time window applies). Ranking cuts
   still skip holidays. Regression test: in-window holiday (2026-10-12) posts.
+- Classification fix (2026-10-12, user request): supervisor matching now also
+  uses `users.slack_email` (supervisor "gonza" works captchas with his corporate
+  email but his username is not an email → surfaced in the worker ranking as
+  "test"). Page (`app/captchas/page.tsx`) and bot (`buildCaptchaRanking`) share
+  the new `captchaSupervisorSets` domain helper: that email is excluded from the
+  general ranking and the Slack posts, and lands in the supervisors ranking.
+  Regression test in `tests/captcha-domain.test.ts`.

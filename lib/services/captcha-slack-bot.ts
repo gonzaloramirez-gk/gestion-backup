@@ -19,6 +19,7 @@ import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { listGuardiasPreloadedUsers } from "@/lib/db/repos/users"
 import {
   aggregateCaptchaUserDay,
+  captchaSupervisorSets,
   joinCaptchaWithRoster,
   rankCaptchaCompleted,
   splitCaptchaSupervisors,
@@ -36,7 +37,6 @@ import {
   type CaptchaBotVars,
 } from "@/lib/domain/captcha-slack-bot"
 import { toArgDate } from "@/lib/domain/date"
-import { normalizePersonName } from "@/lib/domain/person"
 import { runCaptchaTick } from "@/lib/services/captcha-sync"
 import { isHoliday } from "@/lib/services/holidays"
 import {
@@ -145,13 +145,7 @@ export async function buildCaptchaRanking(
   const { ranked, unmapped } = joinCaptchaWithRoster(stats, roster, manualLinks)
 
   const preloadedSupervisors = await listGuardiasPreloadedUsers()
-  const supervisorPersonIds = new Set<string>()
-  const supervisorEmails = new Set<string>()
-  for (const entry of preloadedSupervisors) {
-    const canonical = normalizePersonName(entry.username)
-    if (canonical) supervisorPersonIds.add(canonical)
-    if (entry.username.includes("@")) supervisorEmails.add(entry.username.trim().toLowerCase())
-  }
+  const { personIds: supervisorPersonIds, emails: supervisorEmails } = captchaSupervisorSets(preloadedSupervisors)
   const split = splitCaptchaSupervisors(ranked, unmapped, supervisorPersonIds, supervisorEmails)
   return rankCaptchaCompleted(split.workers, null).map((row) => ({
     displayName: row.displayName,

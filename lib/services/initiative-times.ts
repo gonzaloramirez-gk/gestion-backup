@@ -34,7 +34,7 @@ import {
   listSheetCoverageByMemberRange,
   listSheetCoverageByTask,
 } from "@/lib/db/repos/task-sheets"
-import { listUserDayTimeByScope, listUserDayTimeForUser } from "@/lib/db/repos/user-day-time"
+import { listUserDayTimeByScope, listUserDayTimeForUser, listUserDayTimePairsInRange } from "@/lib/db/repos/user-day-time"
 import {
   artSecondsOfIsoUtc,
   averageSecondsOfDay,
@@ -132,6 +132,79 @@ export type UserTimesResult = {
   /** `brutoSumSeconds − totals.brutoSeconds` (tiempo compartido entre iniciativas). */
   overlapSeconds: number
   series: InitiativeTimesDayPoint[]
+}
+
+/**
+ * Alcance con actividad REAL en el rango (selector inteligente de /analytics):
+ * qué planillas y qué iniciativas de plataforma tuvieron trabajo, y qué
+ * members trabajaron — recortado por célula cuando viene. Fuente: el agregado
+ * persistido `initiative_user_time_days` (106), cero escaneo de crudos.
+ */
+export type AnalyticsActivityScope = {
+  sheetTaskIds: Set<string>
+  schemaIds: Set<string>
+  memberIds: Set<string>
+}
+
+export async function getAnalyticsActivityScope(input: {
+  range: InitiativeTimesRange
+  celula?: string | null
+  roster?: Awaited<ReturnType<typeof listMembersGlobalWithPerson>>
+}): Promise<AnalyticsActivityScope> {
+  const members = input.roster ?? (await listMembersGlobalWithPerson())
+  const wantedCelula = input.celula?.trim() || null
+  const scope: AnalyticsActivityScope = {
+    sheetTaskIds: new Set(),
+    schemaIds: new Set(),
+    memberIds: new Set(),
+  }
+  const pairs = await listUserDayTimePairsInRange(input.range.desde, input.range.hasta)
+  if (pairs.length === 0) return scope
+
+  const memberById = new Map(members.map((member) => [member.id, member]))
+
+  // Plataforma: username → personId (matches RPC) → célula y member del roster
+  // (misma convención "primer member por personId" del resto de la vista).
+  const supabaseUsernames = [...new Set(pairs.filter((pair) => pair.source === "supabase").map((pair) => pair.user_key))]
+  const celulaOfUsername = new Map<string, string | null>()
+  const memberOfUsername = new Map<string, string>()
+  if (supabaseUsernames.length > 0) {
+    const matches = await preloadRpcMatches(
+      supabaseUsernames.map((rpcUsername) => ({ rpcUsername, rpcFullName: null })),
+    )
+    const personCelula = new Map<string, string | null>()
+    const personMemberId = new Map<string, string>()
+    for (const member of members) {
+      if (!member.personId || personCelula.has(member.personId)) continue
+      personCelula.set(member.personId, member.celula ?? null)
+      personMemberId.set(member.personId, member.id)
+    }
+    for (const username of supabaseUsernames) {
+      const match = matches.get(username.trim().toLowerCase())
+      const personId = match && match.status === "matched" ? match.personId : null
+      celulaOfUsername.set(username, personId ? personCelula.get(personId) ?? null : null)
+      if (personId) {
+        const memberId = personMemberId.get(personId)
+        if (memberId) memberOfUsername.set(username, memberId)
+      }
+    }
+  }
+
+  for (const pair of pairs) {
+    if (pair.source === "sheet") {
+      const member = memberById.get(pair.user_key)
+      if (wantedCelula && (member?.celula ?? null) !== wantedCelula) continue
+      scope.sheetTaskIds.add(pair.scope_id)
+      if (member) scope.memberIds.add(member.id)
+      continue
+    }
+    if (wantedCelula && (celulaOfUsername.get(pair.user_key) ?? null) !== wantedCelula) continue
+    scope.schemaIds.add(pair.scope_id)
+    const memberId = memberOfUsername.get(pair.user_key)
+    if (memberId) scope.memberIds.add(memberId)
+  }
+
+  return scope
 }
 
 type DayAcc = { brutoSeconds: number; bacheSeconds: number; justSeconds: number }

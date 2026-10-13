@@ -16,7 +16,7 @@ import { InitiativeTimesTable } from "@/components/feature/analytics/times-table
 import { UserTimesTable } from "@/components/feature/analytics/user-times-table"
 import { Input } from "@/components/ui/input"
 import { requireAuth } from "@/lib/auth-guard"
-import { getInitiativeTimes, getUserTimes } from "@/lib/services/initiative-times"
+import { getAnalyticsActivityScope, getInitiativeTimes, getUserTimes } from "@/lib/services/initiative-times"
 import { getUserById } from "@/lib/db/repos/users"
 import { listActiveInitiatives } from "@/lib/db/repos/initiatives"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
@@ -73,26 +73,43 @@ export default async function AnalyticsPage({ searchParams }: Props) {
   ])
   const sheetTasks = tasks.filter((task) => task.sheetUrl)
 
-  // Selección de iniciativa: ?schema= (plataforma) sobre ?task= (planilla);
-  // default = primera planilla disponible, si no la primera iniciativa.
-  const selectedSchema = initiatives.find((row) => row.schema_id === params.schema) ?? null
-  const selectedTask = sheetTasks.find((task) => task.id === params.task) ?? null
-  const selection = selectedSchema
-    ? { source: "supabase" as const, schemaId: selectedSchema.schema_id, taskId: null }
-    : selectedTask
-      ? { source: "sheet" as const, taskId: selectedTask.id, schemaId: null }
-      : sheetTasks[0]
-        ? { source: "sheet" as const, taskId: sheetTasks[0].id, schemaId: null }
-        : initiatives[0]
-          ? { source: "supabase" as const, schemaId: initiatives[0].schema_id, taskId: null }
-          : null
-
   // Células del roster: el supervisor entra a la suya, la PM ve todas.
   const allCelulas = [...new Set(members.map((m) => m.celula).filter((c): c is string => Boolean(c)))].sort(
     (a, b) => a.localeCompare(b, "es"),
   )
   const defaultCelula = user?.role !== "pm" ? user?.celula ?? null : null
   const activeCelula = params.celula && allCelulas.includes(params.celula) ? params.celula : defaultCelula
+
+  // Selector INTELIGENTE: solo iniciativas (y usuarios) con actividad REAL en
+  // el rango, según la célula activa (agregado persistido 106 — cero crudos).
+  // Fallback al catálogo completo por grupo cuando no hay actividad, para no
+  // dejar la vista sin navegación.
+  const activity = await getAnalyticsActivityScope({ range, celula: activeCelula, roster: members })
+  const scopedSheetTasks = sheetTasks.filter((task) => activity.sheetTaskIds.has(task.id))
+  const scopedInitiatives = initiatives.filter((row) => activity.schemaIds.has(row.schema_id))
+  const visibleSheetTasks = scopedSheetTasks.length > 0 ? scopedSheetTasks : sheetTasks
+  const visibleInitiatives = scopedInitiatives.length > 0 ? scopedInitiatives : initiatives
+  const activityFiltered = scopedSheetTasks.length > 0 || scopedInitiatives.length > 0
+
+  // Selección de iniciativa: ?schema= (plataforma) sobre ?task= (planilla);
+  // default = primera planilla visible, si no la primera iniciativa visible.
+  const selectedSchema =
+    visibleInitiatives.find((row) => row.schema_id === params.schema) ??
+    initiatives.find((row) => row.schema_id === params.schema) ??
+    null
+  const selectedTask =
+    visibleSheetTasks.find((task) => task.id === params.task) ??
+    sheetTasks.find((task) => task.id === params.task) ??
+    null
+  const selection = selectedSchema
+    ? { source: "supabase" as const, schemaId: selectedSchema.schema_id, taskId: null }
+    : selectedTask
+      ? { source: "sheet" as const, taskId: selectedTask.id, schemaId: null }
+      : visibleSheetTasks[0]
+        ? { source: "sheet" as const, taskId: visibleSheetTasks[0].id, schemaId: null }
+        : visibleInitiatives[0]
+          ? { source: "supabase" as const, schemaId: visibleInitiatives[0].schema_id, taskId: null }
+          : null
 
   const selectedUsuario = members.find((member) => member.id === params.usuario) ?? null
 
@@ -139,14 +156,25 @@ export default async function AnalyticsPage({ searchParams }: Props) {
     return `/analytics?${sp.toString()}`
   }
 
+  // El picker SIEMPRE incluye la selección actual aunque no tenga actividad
+  // en el rango (deep-link o rango sin trabajo).
+  const pickerSheetTasks =
+    selection?.taskId && !visibleSheetTasks.some((task) => task.id === selection.taskId)
+      ? [...visibleSheetTasks, ...sheetTasks.filter((task) => task.id === selection.taskId)]
+      : visibleSheetTasks
+  const pickerInitiatives =
+    selection?.schemaId && !visibleInitiatives.some((row) => row.schema_id === selection.schemaId)
+      ? [...visibleInitiatives, ...initiatives.filter((row) => row.schema_id === selection.schemaId)]
+      : visibleInitiatives
+
   const pickerOptions = [
-    ...sheetTasks.map((task) => ({
+    ...pickerSheetTasks.map((task) => ({
       key: `task:${task.id}`,
       name: task.title,
       group: "Planillas" as const,
       href: hrefWith({ task: task.id, schema: null }),
     })),
-    ...initiatives.map((initiative) => ({
+    ...pickerInitiatives.map((initiative) => ({
       key: `schema:${initiative.schema_id}`,
       name: initiative.name,
       group: "Plataforma" as const,
@@ -159,7 +187,13 @@ export default async function AnalyticsPage({ searchParams }: Props) {
       : `schema:${selection.schemaId}`
     : null
 
-  const userPickerOptions = members.map((member) => ({
+  const scopedMembers = members.filter((member) => activity.memberIds.has(member.id))
+  const visibleMembers = scopedMembers.length > 0 ? scopedMembers : members
+  const pickerMembers =
+    selectedUsuario && !visibleMembers.some((member) => member.id === selectedUsuario.id)
+      ? [...visibleMembers, selectedUsuario]
+      : visibleMembers
+  const userPickerOptions = pickerMembers.map((member) => ({
     key: `member:${member.id}`,
     name: member.displayName ?? member.name,
     group: member.celula ?? "Sin célula",
@@ -235,6 +269,9 @@ export default async function AnalyticsPage({ searchParams }: Props) {
               placeholder="Elegir iniciativa…"
               ariaLabel="Elegir iniciativa"
             />
+          ) : null}
+          {activityFiltered ? (
+            <span className="text-[11px] text-muted-foreground">solo con actividad en el rango</span>
           ) : null}
         </div>
 

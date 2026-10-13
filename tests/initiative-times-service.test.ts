@@ -18,7 +18,7 @@ import { beforeEach, describe, it } from "node:test"
 import type { Client } from "@libsql/client"
 
 import { upsertDelivery, upsertInitiative } from "@/lib/db/repos/initiatives"
-import { getInitiativeTimes, getUserTimes } from "@/lib/services/initiative-times"
+import { getInitiativeTimes, getUserTimes, getAnalyticsActivityScope } from "@/lib/services/initiative-times"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
@@ -175,5 +175,33 @@ describe("initiative-times service — rango de fechas (plataforma)", () => {
       roster: [],
     })
     assert.equal(result, null)
+  })
+
+  it("getAnalyticsActivityScope: solo lo trabajado en el rango (agregado 106)", async () => {
+    await seedFixture()
+    const scope = await getAnalyticsActivityScope({
+      range: { desde: "2026-08-10", hasta: "2026-08-10" },
+      roster: [],
+    })
+    assert.ok(scope.schemaIds.has(SCHEMA), "el schema con actividad del día")
+    assert.equal(scope.sheetTaskIds.size, 0, "sin planillas trabajadas ese día")
+    assert.equal(scope.memberIds.size, 0, "sin roster no hay members resolubles")
+
+    const empty = await getAnalyticsActivityScope({
+      range: { desde: "2026-09-01", hasta: "2026-09-02" },
+      roster: [],
+    })
+    assert.equal(empty.schemaIds.size, 0)
+    assert.equal(empty.sheetTaskIds.size, 0)
+  })
+
+  it("getAnalyticsActivityScope con célula: recorta por la célula del user (plataforma)", async () => {
+    await seedFixture()
+    const scope = await getAnalyticsActivityScope({
+      range: { desde: "2026-08-10", hasta: "2026-08-10" },
+      celula: "Celula 5",
+      roster: [],
+    })
+    assert.equal(scope.schemaIds.size, 0, "usernames sin match/célula quedan fuera con filtro de célula")
   })
 })

@@ -111,3 +111,29 @@ export async function listUserDayTimeForUser(
   )
   return rows.map(toDbRow)
 }
+
+/** Pares (fuente, iniciativa, usuario) DISTINTOS con actividad en el rango —
+ *  insumo del selector inteligente de /analytics (qué trabajó quién). */
+export type UserDayTimePairRow = {
+  source: "sheet" | "supabase"
+  scope_id: string
+  user_key: string
+}
+
+export async function listUserDayTimePairsInRange(
+  desde: string,
+  hasta: string,
+): Promise<UserDayTimePairRow[]> {
+  const rows = await query<UserDayTimePairRow>(
+    `SELECT DISTINCT source, scope_id, user_key
+     FROM initiative_user_time_days
+     WHERE art_date >= ? AND art_date <= ?
+     ORDER BY source ASC, scope_id ASC, user_key ASC`,
+    [desde, hasta],
+  )
+  return rows.map((row) => ({
+    source: row.source === "sheet" ? "sheet" : "supabase",
+    scope_id: row.scope_id,
+    user_key: row.user_key,
+  }))
+}

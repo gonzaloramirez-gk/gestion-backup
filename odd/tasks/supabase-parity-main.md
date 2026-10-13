@@ -63,7 +63,7 @@ negocio de `main`; resolver el borrado de `odd/tasks/guardias-historial-y-feriad
       `sql-namespace-boundaries` verdes. Solo **forma**: 11 tablas + 3 columnas + `TABLE_NAMES`.
       Los dos tests de paridad comparan tablas/columnas/nullability/índices/CHECK, **no tipos**, y
       descubren el esperado del SQLite real (`sqlite_master` + `PRAGMA table_info`), no de un fixture.
-- [ ] **T4b** Paridad de **datos** de 095–106 en Postgres. El port de DDL no la cubre y
+- [x] **T4b** Paridad de **datos** de 095–106 en Postgres. **Hecha** (ver evidencia). El port de DDL no la cubre y
       `drizzle-kit generate` no emite `INSERT`/`UPDATE`. Faltan, verificado con evidencia:
       `101`/`102` (seed de 6 plantillas de `captcha_bot_templates` + split de ranking), `097`
       (activación/piso de `employee_warning_meta`), y el reset de los marcadores de backfill que
@@ -105,8 +105,8 @@ negocio de `main`; resolver el borrado de `odd/tasks/guardias-historial-y-feriad
       que ya existía para `components/ui/**`. Resultado: **112 errores → 0 errores**, exit 0, y quedan
       6 warnings preexistentes (4 parámetros `t` sin uso en `drizzle-schema.ts` y 2 imports sin uso en
       `lib/services/task-sheets.ts`) que no se tocaron a propósito para no ensuciar el diff.
-- [ ] **T7** Reporte de producción paralela Turso/Supabase (config, riesgos, runbook).
-- [ ] **T8** Commits por unidad de trabajo en la rama (sin push).
+- [x] **T7** Reporte de producción paralela Turso/Supabase (config, riesgos, runbook): apéndice F.
+- [x] **T8** Commits por unidad de trabajo en la rama (sin push).
 
 ## Evidence
 
@@ -308,6 +308,45 @@ hay runner para el driver `supabase` en la suite: `tests/helpers/db.ts` monta li
 está argumentada por construcción contra el contrato `libsql` y por los tripwires estructurales, no por
 una prueba de integración. Es el hueco de verificación más grande que queda abierto.
 
+### T4b — paridad de **datos** en Postgres
+
+El DDL no alcanza: `drizzle-kit generate` emite forma, no filas. Y del lado Postgres **no hay backfill de
+arranque** (`getDrizzleDb()` solo construye cliente y ORM; los backfills viven en `lib/db/connection.ts`,
+que es el camino libsql), así que copiar los datos es la **única** vía para que esos agregados existan en
+el otro motor.
+
+| Qué | Resultado |
+|---|---|
+| `scripts/supabase-slice-05.sql` (nuevo) | Seeds de plantillas de captcha (101), split de ranking (102) y activación de avisos (097), en la convención de los slices 01-04, idempotente y con los tres `UPDATE` condicionados al valor previo al split. |
+| Marcadores de 103-106 | **Deliberadamente NO se reproducen**, y el archivo dice por qué: los lee solo el arranque libsql, así que en Postgres nadie actuaría sobre el reset, y escribir `backfill-complete` de antemano sería exactamente la staleness silenciosa que esas migraciones existen para evitar. |
+| `scripts/migrate-data-to-supabase.ts` | de **60 a 82 specs** (de 84 tablas; las 2 exclusiones están escritas con motivo: la cola de recompute, efímera, y la tabla de marcadores de agregados). |
+| Columnas que faltaban en specs viejos | **8**, todas con dato de negocio. La peor: `initiatives.archived_at` — en el cutover **toda iniciativa archivada se habría leído como activa**. También las dos tolerancias máximas, `tasks.sheet_content_version`, `weekend_polls.extra_date` y las tres de anclaje de `gap_justifications`. |
+| Dos hallazgos que no estaban en la lista original | `initiative_delivery_daily` **entera** no tenía spec (no eran "dos columnas"), y `gap_excess_buckets`, `initiative_daily_gap_stats`, `task_hourly_starts` e `initiative_user_metrics` tampoco: son justo lo que lee `/analytics`. |
+
+**Orden de aplicación obligatorio** (el inverso conserva los defaults del seed en vez de las plantillas
+reales): DDL de `./drizzle` → slices 01-04 (RLS/PostgREST/GRANTs) → migración de datos → `slice-05`.
+
+### Verificación final del bloque (T5c + T5e + T4b)
+
+Gate medido: `db-driver-boundaries` **7/7**, `sql-namespace-boundaries` **5/5**,
+`drizzle-schema-parity` **11/11**, `tsc` **0 errores**, `npm run build` con driver default **y** con
+`DB_DRIVER=supabase` **exit 0**, y la suite completa **2114 tests / 2107 pass / 5 fail / 2 skipped**, con
+los 5 rojos atribuidos (2 preexistentes de `main` y 3 del flake de proceso de libsql en Windows; ninguno
+nuevo). Los 19 repos `*-drizzle` que la rama tocó tienen su hermano libsql **sin modificar**
+(`git diff --stat 1c5e9e1 -- <hermano>` vacío en los 19).
+
+La revisión encontró **cuatro divergencias residuales** que se cerraron después (retorno de vacaciones con
+cancelación concurrente, atomicidad de los chunks del backfill, borrado de hijos cuando el padre no existe,
+y reaplicación del slice sobre plantillas editadas), más un comentario que sobreafirmaba sobre el doble
+saludo: el caller atrapa el conflicto y manda un saludo de fallback igual, así que propagarlo da paridad,
+no prevención.
+
+**El límite más grande que queda, dicho sin maquillar: nada de esto se ejercitó contra un Postgres vivo.**
+La suite no tiene runner para `DB_DRIVER=supabase` (`tests/helpers/db.ts` monta libsql). Toda la paridad de
+T5c/T5e está argumentada por construcción contra el contrato libsql y por los tripwires estructurales. Lo
+primero que hay que hacer con la instancia real es un smoke de escritura y una comparación de **valores**,
+no de conteos.
+
 ### T6 — suite, typecheck y build en ambos drivers
 
 | Medición | Resultado |
@@ -470,3 +509,40 @@ El esquema es la mitad del trabajo. Para que la instancia Supabase sea testeable
   `verify-drizzle-repos.ts`, `verify-query-switch-parity.ts`.
 - Un **dominio con escritura** ejercitado de verdad en los dos deploys y comparado, no solo lecturas.
 - Verificar que cada proceso (web **y** worker) reporta el driver que creés que usa.
+
+### F. Estado medido al cerrar esta sesión (T7)
+
+**Lo que quedó listo para que pruebes en paralelo**
+
+- La rama `migrations-supabase` está nivelada con `main` y **compila**: 24 commits sobre el merge, árbol
+  limpio, **sin push**.
+- Los tres tripwires estructurales verdes: forma (11/11), namespace de SQL crudo (5/5) y capa de switch
+  (7/7, con 0 cruces no listados y las mismas 16 excepciones justificadas).
+- `npm run build` verde con **ambos** drivers.
+- Suite sin rojos nuevos: 2114/2107, con los 5 fallos atribuidos (2 de `main`, 3 del flake nativo de libsql
+  en Windows).
+- Los **19 repos Postgres** que la rama ya tenía, más los 10 que se agregaron, quedaron con la misma
+  semántica que su contraparte libsql en los 12 puntos donde divergían, y las 4 divergencias residuales
+  que destapó la revisión final.
+- La migración de datos cubre **82 de 84** tablas y **607 de 609** columnas mapeadas (las dos que faltan son
+  identidades generadas por Postgres: nombrarlas rompería el INSERT).
+
+**Los cinco pasos del runbook, en orden**
+
+1. `npx drizzle-kit migrate` con `SUPABASE_DB_URL_DIRECT` → crea el schema `tracker` y las tablas.
+2. Slices `01` a `04` a mano en el SQL Editor (RLS, PostgREST, GRANTs).
+3. `scripts/migrate-data-to-supabase.ts` → copia los datos de Turso.
+4. `scripts/supabase-slice-05.sql` a mano → los seeds y la activación que el DDL no lleva.
+5. Dos deploys con **dos workers** (uno por driver) y **un dueño de la escritura decidido antes de empezar**.
+
+**Riesgos que no están cerrados**
+
+- **Nada se probó contra Postgres vivo** (arriba). Es el riesgo número uno, y es de verificación, no de código.
+- **PK `TEXT` nullable en SQLite → `NOT NULL` en Postgres** (8 tablas): si en producción existieran filas con
+  PK `NULL`, la migración las rechaza. No hay evidencia de que existan; **chequearlo antes del cutover**.
+- **Dos workers sí o sí.** Si el web apunta a Supabase y el worker sigue en Turso, el web escribe Postgres y
+  el worker SQLite: split-brain, y del lado del worker no hay tripwire.
+- **`DB_DRIVER` desconocido tira excepción a propósito**: verificar la variable antes de cada deploy.
+- El override de eslint para `lib/db/repos/*-switch.ts` y el nombre `useSupabase()` quedan como deuda
+  (ver Follow-ups).
+- `initiative_delivery_hourly` no tiene writer conocido en `lib/db/` (posible gap de `main`, ver Follow-ups).

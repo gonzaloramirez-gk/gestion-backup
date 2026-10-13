@@ -60,6 +60,8 @@ export type InitiativeTimesUserRow = {
   /** Clave persistida: memberId (planilla) o username RPC (plataforma). */
   userKey: string
   displayName: string
+  /** people.picture (Google) — null = iniciales. */
+  picture: string | null
   celula: string | null
   /** Ancla de planilla ("" en plataforma). */
   memberId: string
@@ -229,6 +231,8 @@ type UserIdentity = {
   celula: string | null
   memberId: string
   personId: string | null
+  /** people.picture (Google) — null = iniciales. */
+  picture: string | null
 }
 
 function userAccFor(map: Map<string, UserAcc>, userKey: string): UserAcc {
@@ -339,6 +343,7 @@ function rollupTimes(input: {
     users.push({
       userKey,
       displayName: identity.displayName,
+      picture: identity.picture,
       celula: identity.celula,
       memberId: identity.memberId,
       personId: identity.personId,
@@ -406,10 +411,12 @@ export async function getInitiativeTimes(input: {
     // convención que `baches-metrics`).
     const personNameById = new Map<string, string>()
     const personCelulaById = new Map<string, string | null>()
+    const personPictureById = new Map<string, string>()
     for (const member of members) {
       if (!member.personId || personNameById.has(member.personId)) continue
       personNameById.set(member.personId, member.displayName ?? member.name)
       personCelulaById.set(member.personId, member.celula ?? null)
+      if (member.picture) personPictureById.set(member.personId, member.picture)
     }
 
     const personIdOf = (userKey: string): string | null => {
@@ -421,6 +428,7 @@ export async function getInitiativeTimes(input: {
       return {
         displayName: (personId ? personNameById.get(personId) : undefined) ?? userKey,
         celula: personId ? personCelulaById.get(personId) ?? null : null,
+        picture: personId ? personPictureById.get(personId) ?? null : null,
         memberId: "",
         personId,
       }
@@ -535,6 +543,7 @@ export async function getInitiativeTimes(input: {
     return {
       displayName: member?.displayName ?? member?.name ?? userKey,
       celula: member?.celula ?? null,
+      picture: member?.picture ?? null,
       memberId: userKey,
       personId: member?.personId ?? null,
     }

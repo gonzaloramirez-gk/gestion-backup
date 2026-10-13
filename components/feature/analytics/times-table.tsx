@@ -3,6 +3,7 @@
  * Bache · Justificado · Neto, con fila de totales. Server-render: los números
  * ya vienen calculados por el service para el rango seleccionado.
  */
+import { PersonAvatar } from "@/components/feature/person-avatar"
 import { formatDuration } from "@/components/feature/seguimiento/format"
 import { formatSecondsOfDayHm, type InitiativeTimeTotals } from "@/lib/domain/initiative-times"
 import type { InitiativeTimesUserRow } from "@/lib/services/initiative-times"
@@ -41,10 +42,17 @@ export function InitiativeTimesTable({
           {rows.map((row) => (
             <tr key={`${row.memberId || row.personId || row.userKey}`}>
               <td className="py-2 pr-4">
-                <span className="font-medium">{row.displayName}</span>
-                {row.celula ? (
-                  <span className="ml-2 text-xs text-muted-foreground">{row.celula}</span>
-                ) : null}
+                <span className="flex items-center gap-2">
+                  <PersonAvatar
+                    name={row.displayName}
+                    picture={row.picture}
+                    className="size-7 text-[10px]"
+                  />
+                  <span className="font-medium">{row.displayName}</span>
+                  {row.celula ? (
+                    <span className="text-xs text-muted-foreground">{row.celula}</span>
+                  ) : null}
+                </span>
               </td>
               <td className="py-2 pr-4 tabular-nums">{formatSecondsOfDayHm(row.startSeconds)}</td>
               <td className="py-2 pr-4 tabular-nums">{formatSecondsOfDayHm(row.endSeconds)}</td>

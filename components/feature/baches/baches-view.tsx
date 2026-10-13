@@ -7,6 +7,7 @@ import { ActivityIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/page-header";
 import { AppleCard } from "@/components/feature/card";
+import { PersonAvatar } from "@/components/feature/person-avatar";
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs";
 import { BachesInitiativeMetrics } from "@/components/feature/baches/initiative-metrics";
 import { Button } from "@/components/ui/button";
@@ -581,6 +582,11 @@ export function BachesView({
                 <AppleCard key={person.key}>
                   <div className="flex items-start justify-between gap-4">
                     <div className="flex min-w-0 items-start gap-2.5">
+                      <PersonAvatar
+                        name={person.displayName}
+                        picture={person.picture}
+                        className="mt-0.5 size-8 text-xs"
+                      />
                       <span className="mt-0.5 shrink-0 rounded-full bg-foreground/10 px-2 py-0.5 text-xs font-semibold text-foreground tabular-nums">
                         <span className="sr-only">Puesto </span>
                         {personIndex + 1}

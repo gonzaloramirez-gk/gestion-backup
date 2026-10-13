@@ -90,12 +90,15 @@ negocio de `main`; resolver el borrado de `odd/tasks/guardias-historial-y-feriad
       comportamiento: verificar este caso y barrer por otros paths libsql con transacción o
       read-modify-write sin contraparte Drizzle equivalente.
 - [x] **T6** Suite completa + typecheck + build en ambos drivers.
-- [ ] **T6b** Lint de la rama. `npx eslint` sobre los 32 archivos que cambiaron da **112 errores**,
+- [x] **T6b** Lint de la rama. `npx eslint` sobre los 32 archivos que cambiaron daba **112 errores**,
       todos `react-hooks/rules-of-hooks`: eslint interpreta el helper local `useSupabase()` de las
       facades como un hook de React. 43 los agregaron las facades nuevas de T5 y **69 ya estaban en
-      `1c5e9e1`** (la rama los traía de antes). No lo detectan ni `tsc` ni el build. Decisión
-      pendiente del usuario: override de eslint acotado a `lib/db/repos/*-switch.ts` (mínimo y
-      documentado) vs renombrar el helper en las ~37 facades + actualizar el regex del tripwire.
+      `1c5e9e1`** (la rama los traía de antes). No lo detectan ni `tsc` ni el build. **Decisión del
+      usuario: override acotado.** `eslint.config.mjs` apaga esa regla **solo** para
+      `lib/db/repos/*-switch.ts`, con el motivo escrito al lado, en la misma forma que el override
+      que ya existía para `components/ui/**`. Resultado: **112 errores → 0 errores**, exit 0, y quedan
+      6 warnings preexistentes (4 parámetros `t` sin uso en `drizzle-schema.ts` y 2 imports sin uso en
+      `lib/services/task-sheets.ts`) que no se tocaron a propósito para no ensuciar el diff.
 - [ ] **T7** Reporte de producción paralela Turso/Supabase (config, riesgos, runbook).
 - [ ] **T8** Commits por unidad de trabajo en la rama (sin push).
 
@@ -282,6 +285,12 @@ independiente. Relanzar Pi con el cwd en este repositorio destraba las tres cosa
 
 ## Follow-ups (fuera de alcance de esta feature)
 
+- **El nombre `useSupabase()` de las facades es deuda técnica.** No es un hook de React, pero se
+  llama como uno, y por eso hubo que apagar `react-hooks/rules-of-hooks` para
+  `lib/db/repos/*-switch.ts` (T6b). La limpieza de raíz es renombrarlo (p. ej. `isSupabaseDriver()`) en
+  las ~37 facades **y actualizar el regex del tripwire** en `tests/db-driver-boundaries.test.ts`: hoy
+  busca literalmente `useSupabase()`, así que un rename sin tocar el test dejaría el assert de
+  "facades unwired" mirando la nada. Va en un cambio propio, no dentro de esta feature.
 - **`initiative_delivery_hourly` sin writer.** La migración `105` documenta que la tabla la puebla un
   backfill, pero no se encontró ningún writer/backfill que la llene en `lib/db/` (solo aparece en el
   DDL). Es un posible gap de `main`, no de esta rama: **no se toca acá**. Verificar aparte si la

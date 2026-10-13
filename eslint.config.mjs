@@ -14,6 +14,16 @@ const eslintConfig = defineConfig([
       "react-hooks/set-state-in-effect": "off",
     },
   },
+  // The driver-switch facades in lib/db/repos name their local driver check
+  // `useSupabase()`. It is a plain boolean read of the configured DB driver, not
+  // a React hook, but the name makes react-hooks/rules-of-hooks flag every call
+  // site. The rule stays on everywhere else.
+  {
+    files: ["lib/db/repos/*-switch.ts"],
+    rules: {
+      "react-hooks/rules-of-hooks": "off",
+    },
+  },
   // Override default ignores of eslint-config-next.
   globalIgnores([
     // Default ignores of eslint-config-next:

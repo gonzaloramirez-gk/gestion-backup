@@ -13,6 +13,12 @@
  *   equivalent local-handle need, so every write runs inside
  *   `db.transaction(...)`, which is the actual atomic unit the original CAS
  *   depends on.
+ * - CONCURRENCY. A row-level CAS cannot protect an AGGREGATE, and libsql's
+ *   single writer hid that: `finalizeEmployeeArrival` marks the day then COUNTs
+ *   the week, so two concurrent finalizations of the same week each see 2 and
+ *   neither creates the third-day warning. That path takes a transaction-scoped
+ *   advisory lock on (person, week) — see WARNING_SCOPE_LOCK_SEED. The libsql
+ *   path already serializes and is untouched.
  * - AFFECTED ROWS. libsql reads `rowsAffected`; Drizzle/Postgres has no such
  *   counter, so conditional UPDATEs use `.returning()` and treat a non-empty
  *   result as "one row changed" (the CAS success test).
@@ -45,6 +51,39 @@ export type { EmployeeArrival, EmployeeWarning, WarningDelivery } from "./employ
 type LoginDayDbRow = typeof employeeLoginDays.$inferSelect;
 type WarningDbRow = typeof employeeLateWarningLogs.$inferSelect;
 type Tx = Parameters<Parameters<ReturnType<typeof getDrizzleDb>["transaction"]>[0]>[0];
+
+/**
+ * Lock-key namespace for the once-per-week warning aggregate. Its own seed keeps
+ * this family disjoint from the other advisory-lock domains (vacations 8101,
+ * supervisor-vacations 8202, ingest-jobs 8301). A `hashtextextended` collision
+ * between two scopes or two seeds would only make two writers serialize against
+ * each other — it can never let both in, so the worst case is contention, never
+ * a lost warning.
+ */
+const WARNING_SCOPE_LOCK_SEED = 8401;
+
+/**
+ * Serializes the week's finalize decision for one (person, week).
+ *
+ * WHY: under libsql/SQLite writes are serialized by the engine, so the
+ * read-modify-write "mark this day, COUNT the week, create the third-day
+ * warning" is indivisible for free. Under Postgres at READ COMMITTED it is not:
+ * with one day already counted, two concurrent finalizations of the week's two
+ * remaining days each COUNT 2, neither creates the warning, and both commit —
+ * three counted days with no alert. The row-level CAS protects a single row and
+ * cannot see the aggregate; only a lock over the aggregate's scope can. The lock
+ * is transaction-scoped: COMMIT/ROLLBACK releases it, so a crashed finalize
+ * never blocks the week.
+ */
+async function lockWarningWeek(tx: Tx, personId: string, weekStart: string): Promise<void> {
+  // JSON.stringify keeps the two variable-length fields unambiguous: no person
+  // id or date can concatenate into another pair's string, so the same week
+  // always maps to the same key.
+  const key = `employee-warning:${JSON.stringify([personId, weekStart])}`;
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, ${WARNING_SCOPE_LOCK_SEED}))`,
+  );
+}
 
 function toArrival(row: LoginDayDbRow): EmployeeArrival {
   return normalizeRowTimestamps({
@@ -169,6 +208,12 @@ export async function finalizeEmployeeArrivalDrizzle(
         .where(and(eq(employeeLoginDays.loginLogId, logId), eq(employeeLoginDays.state, "pending")));
       return null;
     }
+    // Serialize the week BEFORE the CAS update: the COUNT below must observe
+    // every other day of this week that commits while we wait here. The key is
+    // read from `existing` (not from the CAS result) because the lock has to be
+    // held across the UPDATE + COUNT pair, and person_id/week_start are
+    // immutable on this row.
+    if (existing) await lockWarningWeek(tx, existing.personId, existing.weekStart);
     const nextState = failed ? "error" : reason ? "excluded" : "counted";
     const changed = await tx
       .update(employeeLoginDays)

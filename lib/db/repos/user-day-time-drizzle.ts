@@ -11,11 +11,13 @@
  *   — DELETE + INSERTs must be indivisible or a reader catches the window where
  *   a task's day has NO union row (the day reads as zero time). `client.batch()`
  *   has no Postgres equivalent, so the same atomic unit comes from
- *   `db.transaction()`: the delete and every chunk of inserts commit together or
- *   not at all. No advisory lock is needed — the delete keys on
- *   (source='sheet', scope_id, art_date), so two concurrent replacements of the
- *   SAME task serialize on those rows into one of two consistent outcomes, and
- *   different tasks touch disjoint rows.
+ *   `db.transaction()`. It ALSO takes a transaction-scoped advisory lock on the
+ *   scope (see SHEET_SCOPE_LOCK_SEED) as its first statement: libsql serializes
+ *   writers, so its DELETE+INSERT can never interleave, but Postgres does not,
+ *   and when the partition is EMPTY the DELETE locks no row — a competing
+ *   INSERT of the same key slips past it and fails on the PK where libsql would
+ *   have produced last-writer-wins. The lock restores that serialized outcome
+ *   for one scope; different scopes touch disjoint rows and hold disjoint locks.
  * - JSON. `intervals_json` is a plain TEXT column on both engines: the domain
  *   (`foldSheetUserDayUnion`) already hands over a `JSON.stringify` payload, so
  *   the value is stored and read back byte-for-byte with no parse/stringify
@@ -37,7 +39,7 @@
  *   `[]` for an empty set, exactly like the original (an empty `IN ()` is not
  *   valid SQL on either engine).
  */
-import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 
 import type { UserDayTimeRow } from "@/lib/domain/user-day-time";
 
@@ -52,6 +54,42 @@ type UserDayTimeRawRow = typeof initiativeUserTimeDays.$inferSelect;
 
 /** Write chunk size — matches the other Drizzle repos; efficiency only. */
 const INSERT_CHUNK = 500;
+
+/** The Drizzle transaction handle, inferred from the shared client. */
+type DrizzleTx = Parameters<Parameters<ReturnType<typeof getDrizzleDb>["transaction"]>[0]>[0];
+
+/**
+ * Lock-key namespace for the sheet day-time replace. Its own seed keeps this
+ * family disjoint from the other advisory-lock domains (vacations 8101,
+ * supervisor-vacations 8202, ingest-jobs 8301). A `hashtextextended` collision
+ * between two scopes would only make them serialize against each other — never
+ * let both write at once — so the worst case is contention, not corruption.
+ */
+const SHEET_SCOPE_LOCK_SEED = 8501;
+
+/**
+ * Serializes sheet replacements of ONE scope.
+ *
+ * WHY: libsql/SQLite serializes writes, so `DELETE + INSERT` in one batch is
+ * indivisible; Postgres at READ COMMITTED is not. The DELETE keys on
+ * (source='sheet', scope_id, art_date) and therefore locks NO row when that
+ * partition is empty, so a competing INSERT for the same key is not blocked and
+ * one of the two transactions fails with a duplicate-key error where libsql
+ * would have produced a clean last-writer-wins. The granularity is the scope_id
+ * alone: any two replacements that can collide on the PK necessarily share
+ * scope_id, so this serializes exactly the pairs at risk — a key that included
+ * the date set would take DIFFERENT keys for [d1,d2] and [d2,d3] and leave their
+ * shared d2 unprotected. Valid only inside a transaction: COMMIT/ROLLBACK
+ * releases it.
+ */
+async function lockSheetScope(tx: DrizzleTx, scopeId: string): Promise<void> {
+  // scope_id is a single field, so there is nothing to concatenate and no
+  // separator ambiguity; the family prefix keeps it out of every other key space.
+  const key = `user-day-time-sheet:${scopeId}`;
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, ${SHEET_SCOPE_LOCK_SEED}))`,
+  );
+}
 
 /** Driver row -> snake_case contract row (same shape the libsql mapper emits). */
 function fromDbRow(row: UserDayTimeRawRow): UserDayTimeDbRow {
@@ -92,6 +130,9 @@ export async function replaceSheetUserDayTimeDrizzle(
   const db = getDrizzleDb();
   const computedAt = new Date().toISOString();
   await db.transaction(async (tx) => {
+    // First statement of the transaction: serialize this scope before the
+    // DELETE, which cannot lock rows that do not exist yet.
+    await lockSheetScope(tx, scopeId);
     await tx
       .delete(initiativeUserTimeDays)
       .where(

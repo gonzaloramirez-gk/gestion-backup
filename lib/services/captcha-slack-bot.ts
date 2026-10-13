@@ -44,6 +44,7 @@ import {
   finalizeCaptchaBotMessage,
   getCaptchaBotConfig,
   lastCaptchaBotMessage,
+  listCaptchaBotMessages,
   listCaptchaBotTemplates,
   recordCaptchaBotPending,
   recordCaptchaBotRankingManual,
@@ -234,10 +235,51 @@ export async function runCaptchaPendingCheck(now: Date): Promise<void> {
         console.warn(`[captcha-bot] aviso de pendientes falló:`, error instanceof Error ? error.message : error)
       }
     }
+    // POLÍTICA (at-least-once): primero se publica y recién después se marca
+    // `pending_above`. No es un descuido. Si el proceso muere en la ventana
+    // entre el 200 de Slack y este update, el aviso se DUPLICA en la corrida
+    // siguiente; la ventana queda acotada exactamente a esa muerte inmediata.
+    // El orden inverso (marcar antes de publicar) perdería el cruce y no lo
+    // recuperaría solo: el edge quedaría marcado sin avisar hasta que la cola
+    // vuelva a bajar y cruzar el umbral, que para un backlog puede ser horas.
+    // Para una alerta operativa, una alerta perdida es peor que una repetida.
     await setCaptchaBotPendingAbove(nextAbove)
   } catch (error) {
     console.warn(`[captcha-bot] pending check error:`, error instanceof Error ? error.message : error)
   }
+}
+
+/**
+ * Lease del slot de ranking. `created_at` es la única marca de tiempo que la
+ * tabla ya tiene, así que es el timestamp del reclamo. Diez minutos superan
+ * cualquier corrida viva (el presupuesto del job es ~90 s), así que un slot
+ * `pending` más viejo que esto pertenece a una corrida muerta.
+ */
+const RANKING_SLOT_LEASE_MS = 10 * 60 * 1000
+
+/**
+ * U3a-3 — reclama el slot del ranking, recuperando un reclamo muerto.
+ *
+ * `claimCaptchaBotRankingSlot` reserva el slot en `pending` ANTES de publicar y
+ * su `ON CONFLICT DO NOTHING` da por tomado cualquier `pending` previo. Un corte
+ * entre reservar y publicar (o entre publicar y finalizar) dejaba el slot
+ * trabado para siempre y el ranking del corte se perdía en silencio. Acá un
+ * `pending` más viejo que el lease se retoma; uno fresco se respeta (corrida en
+ * vuelo, o ya publicada pero todavía sin finalizar).
+ */
+async function claimRankingSlotOrRecoverStale(
+  slot: string,
+  kind: CaptchaBotKind,
+  now: Date,
+): Promise<boolean> {
+  if (await claimCaptchaBotRankingSlot(slot, kind)) return true
+  // Ya existe: sólo se recupera un reclamo viejo que nunca finalizó.
+  const recent = await listCaptchaBotMessages(200)
+  const row = recent.find((message) => message.slot === slot)
+  if (!row || row.status !== "pending") return false
+  const claimedAt = Date.parse(row.createdAt)
+  if (!Number.isFinite(claimedAt)) return false
+  return now.getTime() - claimedAt >= RANKING_SLOT_LEASE_MS
 }
 
 /**
@@ -259,7 +301,7 @@ export async function runCaptchaRankingPostIfDue(now: Date): Promise<void> {
 
     const kind = KIND_BY_CUT[cut]
     const slot = `${artDate}|ranking|${cut}`
-    if (!(await claimCaptchaBotRankingSlot(slot, kind))) return
+    if (!(await claimRankingSlotOrRecoverStale(slot, kind, now))) return
 
     try {
       await runCaptchaTick(now)

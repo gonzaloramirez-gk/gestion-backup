@@ -205,68 +205,96 @@ export default async function AnalyticsPage({ searchParams }: Props) {
         description="Por iniciativa o por usuario, sobre el rango elegido — planillas y plataforma: bruto efectivo, bache, justificado y neto, con horario típico y serie diaria."
       />
 
-      {/* Foco: iniciativa o usuario, y su selector con buscador. */}
-      <div className="flex flex-wrap items-center gap-2">
-        <Link href={hrefWith({ foco: null, usuario: null })} className={pillClass(!focoUsuario)}>
-          Por iniciativa
-        </Link>
-        <Link href={hrefWith({ foco: "usuario" })} className={pillClass(focoUsuario)}>
-          Por usuario
-        </Link>
-        <span className="ml-2 text-sm font-medium text-muted-foreground">
-          {focoUsuario ? "Usuario:" : "Iniciativa:"}
-        </span>
-        {focoUsuario ? (
-          <GroupedPicker
-            options={userPickerOptions}
-            selectedKey={selectedUsuario ? `member:${selectedUsuario.id}` : null}
-            placeholder="Elegir usuario…"
-            ariaLabel="Elegir usuario"
-          />
-        ) : selection ? (
-          <GroupedPicker
-            options={pickerOptions}
-            selectedKey={selectedKey}
-            placeholder="Elegir iniciativa…"
-            ariaLabel="Elegir iniciativa"
-          />
-        ) : null}
-      </div>
-
-      {/* Rango desde/hasta + presets (compartido por ambos focos). */}
-      <div className="flex flex-wrap items-end gap-2">
-        <div className="flex items-center gap-1.5">
-          {presets.map((preset) => (
-            <Link
-              key={preset.label}
-              href={hrefWith({ desde: preset.desde, hasta: preset.hasta })}
-              className={presetClass(range.desde === preset.desde && range.hasta === preset.hasta)}
-            >
-              {preset.label}
+      {/* Panel de controles: una sola superficie con filas etiquetadas —
+          Vista (foco + selector), Período (presets + rango) y Célula. */}
+      <div className="space-y-3 rounded-2xl bg-foreground/[0.03] p-3 ring-1 ring-foreground/5">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <span className="w-16 shrink-0 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+            Vista
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Link href={hrefWith({ foco: null, usuario: null })} className={pillClass(!focoUsuario)}>
+              Por iniciativa
             </Link>
-          ))}
+            <Link href={hrefWith({ foco: "usuario" })} className={pillClass(focoUsuario)}>
+              Por usuario
+            </Link>
+          </div>
+          <span className="hidden h-5 w-px bg-foreground/10 sm:block" aria-hidden />
+          {focoUsuario ? (
+            <GroupedPicker
+              options={userPickerOptions}
+              selectedKey={selectedUsuario ? `member:${selectedUsuario.id}` : null}
+              placeholder="Elegir usuario…"
+              ariaLabel="Elegir usuario"
+            />
+          ) : selection ? (
+            <GroupedPicker
+              options={pickerOptions}
+              selectedKey={selectedKey}
+              placeholder="Elegir iniciativa…"
+              ariaLabel="Elegir iniciativa"
+            />
+          ) : null}
         </div>
-        <form method="get" action="/analytics" className="flex items-end gap-2">
-          {selection?.schemaId && !focoUsuario ? <input type="hidden" name="schema" value={selection.schemaId} /> : null}
-          {selection?.taskId && !focoUsuario ? <input type="hidden" name="task" value={selection.taskId} /> : null}
-          {activeCelula && !focoUsuario ? <input type="hidden" name="celula" value={activeCelula} /> : null}
-          {focoUsuario ? <input type="hidden" name="foco" value="usuario" /> : null}
-          {focoUsuario && selectedUsuario ? <input type="hidden" name="usuario" value={selectedUsuario.id} /> : null}
-          <label className="flex flex-col gap-0.5 text-[11px] font-medium text-muted-foreground">
-            Desde
-            <Input type="date" name="desde" defaultValue={range.desde} className="h-8 w-[142px]" />
-          </label>
-          <label className="flex flex-col gap-0.5 text-[11px] font-medium text-muted-foreground">
-            Hasta
-            <Input type="date" name="hasta" defaultValue={range.hasta} className="h-8 w-[142px]" />
-          </label>
-          <button
-            type="submit"
-            className="h-8 rounded-full bg-foreground px-3.5 text-sm font-medium text-background transition-colors hover:bg-foreground/90"
-          >
-            Ver
-          </button>
-        </form>
+
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <span className="w-16 shrink-0 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+            Período
+          </span>
+          <div className="flex items-center gap-1.5">
+            {presets.map((preset) => (
+              <Link
+                key={preset.label}
+                href={hrefWith({ desde: preset.desde, hasta: preset.hasta })}
+                className={presetClass(range.desde === preset.desde && range.hasta === preset.hasta)}
+              >
+                {preset.label}
+              </Link>
+            ))}
+          </div>
+          <form method="get" action="/analytics" className="flex items-end gap-2">
+            {selection?.schemaId && !focoUsuario ? <input type="hidden" name="schema" value={selection.schemaId} /> : null}
+            {selection?.taskId && !focoUsuario ? <input type="hidden" name="task" value={selection.taskId} /> : null}
+            {activeCelula && !focoUsuario ? <input type="hidden" name="celula" value={activeCelula} /> : null}
+            {focoUsuario ? <input type="hidden" name="foco" value="usuario" /> : null}
+            {focoUsuario && selectedUsuario ? <input type="hidden" name="usuario" value={selectedUsuario.id} /> : null}
+            <label className="flex flex-col gap-0.5 text-[11px] font-medium text-muted-foreground">
+              Desde
+              <Input type="date" name="desde" defaultValue={range.desde} className="h-8 w-[142px]" />
+            </label>
+            <label className="flex flex-col gap-0.5 text-[11px] font-medium text-muted-foreground">
+              Hasta
+              <Input type="date" name="hasta" defaultValue={range.hasta} className="h-8 w-[142px]" />
+            </label>
+            <button
+              type="submit"
+              className="h-8 rounded-full bg-foreground px-3.5 text-sm font-medium text-background transition-colors hover:bg-foreground/90"
+            >
+              Ver
+            </button>
+          </form>
+        </div>
+
+        {!focoUsuario && allCelulas.length > 1 ? (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <span className="w-16 shrink-0 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+              Célula
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {user?.role === "pm" ? (
+                <Link href={hrefWith({ celula: null })} className={pillClass(!activeCelula)}>
+                  Todas
+                </Link>
+              ) : null}
+              {allCelulas.map((celula) => (
+                <Link key={celula} href={hrefWith({ celula })} className={pillClass(activeCelula === celula)}>
+                  {celula}
+                </Link>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {focoUsuario ? (
@@ -326,23 +354,6 @@ export default async function AnalyticsPage({ searchParams }: Props) {
         </div>
       ) : (
         <>
-          {/* Filtro por célula (default: la del supervisor; la PM ve todas). */}
-          {allCelulas.length > 1 ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-sm font-medium text-muted-foreground">Célula:</span>
-              {user?.role === "pm" ? (
-                <Link href={hrefWith({ celula: null })} className={pillClass(!activeCelula)}>
-                  Todas
-                </Link>
-              ) : null}
-              {allCelulas.map((celula) => (
-                <Link key={celula} href={hrefWith({ celula })} className={pillClass(activeCelula === celula)}>
-                  {celula}
-                </Link>
-              ))}
-            </div>
-          ) : null}
-
           {times && hasData ? (
             <>
               <InitiativeTimesHero

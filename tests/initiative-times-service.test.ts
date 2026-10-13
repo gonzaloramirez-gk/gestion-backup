@@ -18,7 +18,7 @@ import { beforeEach, describe, it } from "node:test"
 import type { Client } from "@libsql/client"
 
 import { upsertDelivery, upsertInitiative } from "@/lib/db/repos/initiatives"
-import { getInitiativeTimes } from "@/lib/services/initiative-times"
+import { getInitiativeTimes, getUserTimes } from "@/lib/services/initiative-times"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
@@ -81,6 +81,9 @@ describe("initiative-times service — rango de fechas (plataforma)", () => {
     assert.equal(result.series.length, 1)
     assert.equal(result.series[0].date, "2026-08-10")
     assert.equal(result.series[0].netoSeconds, 0)
+    assert.equal(result.hourly.total[8], 3600, "t1 inicia 08:00 ART")
+    assert.equal(result.hourly.total[10], 3600, "t2 inicia 10:00 ART")
+    assert.deepEqual(result.hourly.byUser["ana"]?.slice(8, 11), [3600, 0, 3600])
   })
 
   it("rango multi-día: serie completa con días sin datos en 0 y usuarios acotados", async () => {
@@ -149,5 +152,14 @@ describe("initiative-times service — rango de fechas (plataforma)", () => {
     assert.equal(franco.startSeconds, null, "tampoco aporta hora de inicio")
     const ana = result.users.find((row) => row.userKey === "ana")
     assert.equal(ana?.brutoSeconds, 7200, "los demás usuarios no cambian")
+  })
+
+  it("getUserTimes devuelve null si el member no existe", async () => {
+    const result = await getUserTimes({
+      memberId: "miembro-inexistente",
+      range: { desde: "2026-08-10", hasta: "2026-08-10" },
+      roster: [],
+    })
+    assert.equal(result, null)
   })
 })

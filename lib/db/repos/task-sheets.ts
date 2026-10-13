@@ -1045,6 +1045,60 @@ export async function listSheetCoverageByTask(taskId: string): Promise<TaskSheet
   }))
 }
 
+/** Agregados 'done' de UN miembro en el rango, con su task_id (vista por usuario). */
+export type TaskDoneStatByMemberRow = TaskDoneStatRow & { task_id: string }
+
+export async function listDoneStatsByMemberRange(
+  memberId: string,
+  desde: string,
+  hasta: string,
+): Promise<TaskDoneStatByMemberRow[]> {
+  const rows = await query<TaskDoneStatByMemberRow>(
+    `SELECT task_id, member_id, date, count, avg_elapsed_seconds, rows_with_elapsed, total_gap_seconds
+     FROM task_daily_stats
+     WHERE member_id = ? AND result = 'done' AND date >= ? AND date <= ?
+     ORDER BY task_id ASC, date ASC`,
+    [memberId, desde, hasta],
+  )
+  return rows.map((row) => ({
+    task_id: row.task_id,
+    member_id: row.member_id,
+    date: row.date,
+    count: Number(row.count),
+    avg_elapsed_seconds:
+      row.avg_elapsed_seconds === null || row.avg_elapsed_seconds === undefined
+        ? null
+        : Number(row.avg_elapsed_seconds),
+    rows_with_elapsed: Number(row.rows_with_elapsed ?? 0),
+    total_gap_seconds: Number(row.total_gap_seconds ?? 0),
+  }))
+}
+
+/** Cobertura diaria de UN miembro en el rango, con su task_id (vista por usuario). */
+export type TaskSheetCoverageByMemberRow = TaskSheetCoverageRow & { task_id: string }
+
+export async function listSheetCoverageByMemberRange(
+  memberId: string,
+  desde: string,
+  hasta: string,
+): Promise<TaskSheetCoverageByMemberRow[]> {
+  const rows = await query<TaskSheetCoverageByMemberRow>(
+    `SELECT task_id, member_id, date, coverage_start, coverage_end
+     FROM task_daily_stats
+     WHERE member_id = ? AND result = 'done' AND date >= ? AND date <= ?
+       AND coverage_start IS NOT NULL AND coverage_end IS NOT NULL
+     ORDER BY task_id ASC, date ASC`,
+    [memberId, desde, hasta],
+  )
+  return rows.map((row) => ({
+    task_id: row.task_id,
+    member_id: row.member_id,
+    date: row.date,
+    coverage_start: row.coverage_start,
+    coverage_end: row.coverage_end,
+  }))
+}
+
 // ---------------------------------------------------------------------------
 // Payload derivado de planilla (Etapa 2: la vista no escanea task_sheet_rows)
 // ---------------------------------------------------------------------------

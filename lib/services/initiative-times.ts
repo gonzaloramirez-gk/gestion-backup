@@ -1,30 +1,40 @@
 /**
- * Vista de tiempos por iniciativa (/analytics, S2–S9): por usuario y por
- * RANGO de fechas, desde datos PERSISTIDOS (0 agregación de crudos al render):
+ * Vista de tiempos (/analytics, S2–S9 y vistas por usuario/célula):
+ * orquestación de lecturas PERSISTIDAS (0 agregación de crudos al render).
  *
- * - Plataforma: `initiative_delivery_daily` (077/103: bruto diario +
- *   `first_start_at`/`last_submitted_at`) y `initiative_daily_gap_stats` (084:
- *   bache diario), ambas recortadas al rango.
- * - Planilla: `task_daily_stats` (bruto = `avg_elapsed_seconds ×
- *   rows_with_elapsed`, bache = `total_gap_seconds`) y
- *   `coverage_start`/`coverage_end`, recortadas al rango.
- * - Justificado: Σ minutos activos de `gap_justifications` por ancla y DÍA
- *   (`COALESCE(excess_date, gap_date)`, filtrado en SQL por rango).
+ * - Por iniciativa y rango (`getInitiativeTimes`): bruto VÁLIDO, bache,
+ *   justificado, neto y horario típico por usuario; serie diaria; desglose
+ *   horario (% de trabajo por hora) del total, por usuario y por célula.
+ * - Por usuario y rango (`getUserTimes`): el mismo detalle pero discriminado
+ *   por INICIATIVA — para quien trabaja en más de una.
  *
- * Salida: filas por usuario (horario típico promedio EN EL RANGO), totales y
- * la serie diaria del rango (para el área). El recorte por célula se aplica
- * ANTES de los totales y de la serie; el plegado puro vive en
+ * Fuentes: plataforma en agregados diarios (077/084/104/105) y horario (105);
+ * planilla en `task_daily_stats` (bruto = `avg_elapsed × rows`, bache =
+ * `total_gap_seconds`, `coverage_*` para horarios). Justificados por día y
+ * ancla (`gap_justifications`, rango en SQL). El recorte por célula se aplica
+ * ANTES de totales, serie y desglose horario; los plegados puros viven en
  * `lib/domain/initiative-times`.
  */
 import { eachDateInRange } from "@/lib/domain/date"
-import { sumActiveJustificationMinutes } from "@/lib/db/repos/gap-justifications"
 import {
+  sumActiveJustificationMinutes,
+  sumActiveJustificationMinutesByAnchor,
+} from "@/lib/db/repos/gap-justifications"
+import {
+  listDeliveryDailyByRange,
   listDeliveryDailyForSchema,
+  listDeliveryHourlyByRange,
   listInitiativeDailyGapStats,
+  listInitiativeDailyGapStatsByRange,
 } from "@/lib/db/repos/initiatives"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { type RpcMatch } from "@/lib/db/repos/rpc-links"
-import { listDoneStatsByTask, listSheetCoverageByTask } from "@/lib/db/repos/task-sheets"
+import {
+  listDoneStatsByMemberRange,
+  listDoneStatsByTask,
+  listSheetCoverageByMemberRange,
+  listSheetCoverageByTask,
+} from "@/lib/db/repos/task-sheets"
 import {
   artSecondsOfIsoUtc,
   averageSecondsOfDay,
@@ -35,6 +45,7 @@ import {
 } from "@/lib/domain/initiative-times"
 import { sheetInitiativeKey } from "@/lib/domain/seguimiento"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
+import { getAllTasks } from "@/lib/services/tasks"
 
 export type InitiativeTimesSource = "sheet" | "supabase"
 
@@ -72,6 +83,19 @@ export type InitiativeTimesDayPoint = {
   netoSeconds: number
 }
 
+/**
+ * Desglose horario (segundos por hora ART del INICIO, 24 índices) — insumo del
+ * comparativo "% de trabajo por hora". Ya recortado por célula.
+ */
+export type InitiativeHourlyBreakdown = {
+  /** Segundos por hora del total visible (iniciativa / usuario). */
+  total: number[]
+  /** Segundos por hora por usuario (`userKey`). */
+  byUser: Record<string, number[]>
+  /** Segundos por hora por célula (usuarios sin célula se omiten). */
+  byCelula: Record<string, number[]>
+}
+
 export type InitiativeTimesResult = {
   source: InitiativeTimesSource
   /** schema_id (plataforma) o `sheets:<taskId>` (planilla). */
@@ -80,6 +104,36 @@ export type InitiativeTimesResult = {
   users: InitiativeTimesUserRow[]
   totals: InitiativeTimeTotals
   /** Serie diaria del rango COMPLETO (días sin datos = 0), ya recortada por célula. */
+  series: InitiativeTimesDayPoint[]
+  hourly: InitiativeHourlyBreakdown
+}
+
+/** Una iniciativa dentro de la vista por usuario (`getUserTimes`). */
+export type UserTimesInitiativeRow = {
+  /** schema_id (plataforma) o taskId crudo (planilla). */
+  initiativeId: string
+  name: string
+  source: InitiativeTimesSource
+  startSeconds: number | null
+  endSeconds: number | null
+  days: number
+  brutoSeconds: number
+  bacheSeconds: number
+  justSeconds: number
+  pendienteSeconds: number
+  netoSeconds: number
+}
+
+export type UserTimesResult = {
+  /** memberId elegido. */
+  memberId: string
+  displayName: string
+  celula: string | null
+  personId: string | null
+  range: InitiativeTimesRange
+  /** Iniciativas del usuario en el rango, ordenadas por neto desc. */
+  rows: UserTimesInitiativeRow[]
+  totals: InitiativeTimeTotals
   series: InitiativeTimesDayPoint[]
 }
 
@@ -96,6 +150,10 @@ type UserIdentity = {
   celula: string | null
   memberId: string
   personId: string | null
+}
+
+function zeroHours(): number[] {
+  return new Array<number>(24).fill(0)
 }
 
 function userAccFor(map: Map<string, UserAcc>, userKey: string): UserAcc {
@@ -131,18 +189,19 @@ export function sortTimeRows(rows: InitiativeTimesUserRow[]): InitiativeTimesUse
 }
 
 /**
- * Plegado final: filas por usuario + totales + serie diaria, todo consistente
- * (mismos clamps por usuario-día en las tres salidas). El `acc` ya viene
- * recortado por célula.
+ * Plegado final: filas por usuario + totales + serie diaria + desglose horario,
+ * todo consistente (mismos clamps por usuario-día). El `acc` y el
+ * `hourlyByUser` ya vienen recortados por célula.
  */
 function rollupTimes(input: {
   source: InitiativeTimesSource
   initiativeId: string
   range: InitiativeTimesRange
   acc: Map<string, UserAcc>
+  hourlyByUser: Map<string, number[]>
   identityOf: (userKey: string) => UserIdentity
 }): InitiativeTimesResult {
-  const { source, initiativeId, range, acc, identityOf } = input
+  const { source, initiativeId, range, acc, hourlyByUser, identityOf } = input
   const dates = eachDateInRange(range.desde, range.hasta)
   const seriesAcc = new Map<string, InitiativeTimesDayPoint>()
   for (const date of dates) {
@@ -197,6 +256,19 @@ function rollupTimes(input: {
     })
   }
 
+  const hourlyTotal = zeroHours()
+  const hourlyByCelula: Record<string, number[]> = {}
+  const hourlyByUserOut: Record<string, number[]> = {}
+  for (const [userKey, hours] of hourlyByUser) {
+    hourlyByUserOut[userKey] = hours
+    for (let hour = 0; hour < 24; hour += 1) hourlyTotal[hour] += hours[hour] ?? 0
+    const celula = identityOf(userKey).celula
+    if (!celula) continue
+    const celulaHours = hourlyByCelula[celula] ?? zeroHours()
+    for (let hour = 0; hour < 24; hour += 1) celulaHours[hour] += hours[hour] ?? 0
+    hourlyByCelula[celula] = celulaHours
+  }
+
   return {
     source,
     initiativeId,
@@ -204,6 +276,7 @@ function rollupTimes(input: {
     users: sortTimeRows(users),
     totals: computeInitiativeTimeTotals(users),
     series: dates.map((date) => seriesAcc.get(date)!),
+    hourly: { total: hourlyTotal, byUser: hourlyByUserOut, byCelula: hourlyByCelula },
   }
 }
 
@@ -229,10 +302,11 @@ export async function getInitiativeTimes(input: {
     const schemaId = input.schemaId?.trim()
     if (!schemaId) return null
 
-    const [daily, gapStats, justSums] = await Promise.all([
+    const [daily, gapStats, justSums, hourlyRows] = await Promise.all([
       listDeliveryDailyForSchema(schemaId),
       listInitiativeDailyGapStats(schemaId),
       sumActiveJustificationMinutes([`supabase:${schemaId}`], input.range),
+      listDeliveryHourlyByRange(desde, hasta, schemaId),
     ])
 
     const dayRows = daily.filter((row) => inRange(row.art_date))
@@ -300,7 +374,23 @@ export async function getInitiativeTimes(input: {
     const scoped = new Map(
       [...acc].filter(([userKey]) => !wantedCelula || identityOf(userKey).celula === wantedCelula),
     )
-    return rollupTimes({ source: "supabase", initiativeId: schemaId, range: input.range, acc: scoped, identityOf })
+    const scopedKeys = new Set(scoped.keys())
+    const hourlyByUser = new Map<string, number[]>()
+    for (const row of hourlyRows) {
+      if (!scopedKeys.has(row.rpc_username)) continue
+      const hours = hourlyByUser.get(row.rpc_username) ?? zeroHours()
+      hours[row.hour] = (hours[row.hour] ?? 0) + Number(row.seconds)
+      hourlyByUser.set(row.rpc_username, hours)
+    }
+
+    return rollupTimes({
+      source: "supabase",
+      initiativeId: schemaId,
+      range: input.range,
+      acc: scoped,
+      hourlyByUser,
+      identityOf,
+    })
   }
 
   const taskId = input.taskId?.trim()
@@ -325,13 +415,31 @@ export async function getInitiativeTimes(input: {
   }
 
   const acc = new Map<string, UserAcc>()
+  const hourlyByUser = new Map<string, number[]>()
+  // Hora de la primera fila (coverage_start) por (miembro, fecha) para atribuir
+  // el bruto del día a su hora — misma convención de atribución por INICIO.
+  const coverageHourByKey = new Map<string, number>()
+  for (const row of coverage) {
+    if (!inRange(row.date)) continue
+    const seconds = sheetWallSecondsOfDay(row.coverage_start)
+    if (seconds === null) continue
+    coverageHourByKey.set(`${row.member_id}\u0000${row.date}`, Math.min(23, Math.floor(seconds / 3600)))
+  }
   for (const row of stats) {
     if (!inRange(row.date)) continue
     const day = dayAccFor(userAccFor(acc, row.member_id), row.date)
+    let dayBruto = 0
     if (row.avg_elapsed_seconds !== null && row.rows_with_elapsed > 0) {
-      day.brutoSeconds += Math.round(row.avg_elapsed_seconds * row.rows_with_elapsed)
+      dayBruto = Math.round(row.avg_elapsed_seconds * row.rows_with_elapsed)
     }
+    day.brutoSeconds += dayBruto
     day.bacheSeconds += Number(row.total_gap_seconds ?? 0)
+    const hour = coverageHourByKey.get(`${row.member_id}\u0000${row.date}`)
+    if (hour !== undefined && dayBruto > 0) {
+      const hours = hourlyByUser.get(row.member_id) ?? zeroHours()
+      hours[hour] += dayBruto
+      hourlyByUser.set(row.member_id, hours)
+    }
   }
   for (const row of coverage) {
     if (!inRange(row.date)) continue
@@ -350,5 +458,204 @@ export async function getInitiativeTimes(input: {
   const scoped = new Map(
     [...acc].filter(([userKey]) => !wantedCelula || identityOf(userKey).celula === wantedCelula),
   )
-  return rollupTimes({ source: "sheet", initiativeId, range: input.range, acc: scoped, identityOf })
+  const scopedKeys = new Set(scoped.keys())
+  const scopedHourly = new Map([...hourlyByUser].filter(([userKey]) => scopedKeys.has(userKey)))
+
+  return rollupTimes({
+    source: "sheet",
+    initiativeId,
+    range: input.range,
+    acc: scoped,
+    hourlyByUser: scopedHourly,
+    identityOf,
+  })
+}
+
+/**
+ * Vista POR USUARIO (discrimina por iniciativa): el member elegido, su
+ * división de tiempos entre TODAS las iniciativas donde trabajó en el rango
+ * (plataforma vía matches RPC del personId; planilla por `member_id`), más
+ * totales y serie diaria combinada. Devuelve null si el member no existe.
+ */
+export async function getUserTimes(input: {
+  memberId: string
+  range: InitiativeTimesRange
+  roster?: Awaited<ReturnType<typeof listMembersGlobalWithPerson>>
+}): Promise<UserTimesResult | null> {
+  const members = input.roster ?? (await listMembersGlobalWithPerson())
+  const member = members.find((entry) => entry.id === input.memberId)
+  if (!member) return null
+  const { desde, hasta } = input.range
+  const personId = member.personId ?? null
+
+  interface InitAcc {
+    name: string
+    byDate: Map<string, DayAcc>
+    starts: number[]
+    ends: number[]
+  }
+  const accs = new Map<string, InitAcc>()
+  const accFor = (initiativeId: string, name: string): InitAcc => {
+    const existing = accs.get(initiativeId)
+    if (existing) return existing
+    const created: InitAcc = { name, byDate: new Map(), starts: [], ends: [] }
+    accs.set(initiativeId, created)
+    return created
+  }
+  const dayOf = (acc: InitAcc, date: string): DayAcc => {
+    const existing = acc.byDate.get(date)
+    if (existing) return existing
+    const created: DayAcc = { brutoSeconds: 0, bacheSeconds: 0, justSeconds: 0 }
+    acc.byDate.set(date, created)
+    return created
+  }
+
+  // Justificados del usuario: anclas person (plataforma) y member (planilla).
+  const justRows = await sumActiveJustificationMinutesByAnchor({
+    desde,
+    hasta,
+    personId,
+    memberId: input.memberId,
+  })
+
+  // --- Plataforma (por personId vía matches RPC) ---
+  if (personId) {
+    const allDaily = await listDeliveryDailyByRange(desde, hasta)
+    const usernames = [...new Set(allDaily.map((row) => row.rpc_username))]
+    const matches: Map<string, RpcMatch> =
+      usernames.length > 0
+        ? await preloadRpcMatches(usernames.map((rpcUsername) => ({ rpcUsername, rpcFullName: null })))
+        : new Map()
+    const userUsernames = new Set(
+      usernames.filter((username) => {
+        const match = matches.get(username.trim().toLowerCase())
+        return match && match.status === "matched" && match.personId === personId
+      }),
+    )
+    if (userUsernames.size > 0) {
+      const userDaily = allDaily.filter((row) => userUsernames.has(row.rpc_username))
+      const gapRows = (await listInitiativeDailyGapStatsByRange(desde, hasta)).filter((row) =>
+        userUsernames.has(row.rpc_username),
+      )
+      for (const row of userDaily) {
+        const acc = accFor(row.schema_id, row.initiative_name ?? row.schema_id)
+        const day = dayOf(acc, row.art_date)
+        day.brutoSeconds += Number(row.sum_valid_duration)
+        const start = artSecondsOfIsoUtc(row.first_start_at)
+        if (start !== null) acc.starts.push(start)
+        const end = artSecondsOfIsoUtc(row.last_submitted_at)
+        if (end !== null) acc.ends.push(end)
+      }
+      for (const row of gapRows) {
+        dayOf(accFor(row.schema_id, row.schema_id), row.art_date).bacheSeconds += Number(row.bache_seconds)
+      }
+      for (const row of justRows) {
+        if (!row.task_id.startsWith("supabase:")) continue
+        const schemaId = row.task_id.slice("supabase:".length)
+        const acc = accFor(schemaId, schemaId)
+        dayOf(acc, row.day).justSeconds += row.minutes * 60
+      }
+    }
+  }
+
+  // --- Planilla (por member_id) ---
+  const [doneStats, coverage, tasks] = await Promise.all([
+    listDoneStatsByMemberRange(input.memberId, desde, hasta),
+    listSheetCoverageByMemberRange(input.memberId, desde, hasta),
+    getAllTasks(),
+  ])
+  const titleById = new Map(tasks.map((task) => [task.id, task.title]))
+  for (const row of doneStats) {
+    const acc = accFor(row.task_id, titleById.get(row.task_id) ?? row.task_id)
+    const day = dayOf(acc, row.date)
+    if (row.avg_elapsed_seconds !== null && row.rows_with_elapsed > 0) {
+      day.brutoSeconds += Math.round(row.avg_elapsed_seconds * row.rows_with_elapsed)
+    }
+    day.bacheSeconds += Number(row.total_gap_seconds ?? 0)
+  }
+  for (const row of coverage) {
+    const acc = accFor(row.task_id, titleById.get(row.task_id) ?? row.task_id)
+    const start = sheetWallSecondsOfDay(row.coverage_start)
+    if (start !== null) acc.starts.push(start)
+    const end = sheetWallSecondsOfDay(row.coverage_end)
+    if (end !== null) acc.ends.push(end)
+  }
+  for (const row of justRows) {
+    if (row.task_id.startsWith("supabase:")) continue
+    const acc = accFor(row.task_id, titleById.get(row.task_id) ?? row.task_id)
+    dayOf(acc, row.day).justSeconds += row.minutes * 60
+  }
+
+  // `initiative_name` del agregado puede faltar si la iniciativa no está
+  // catalogada: el fallback es el schemaId (queda claro que es plataforma).
+  const dates = eachDateInRange(desde, hasta)
+  const seriesAcc = new Map<string, InitiativeTimesDayPoint>()
+  for (const date of dates) {
+    seriesAcc.set(date, {
+      date,
+      brutoSeconds: 0,
+      bacheSeconds: 0,
+      justSeconds: 0,
+      pendienteSeconds: 0,
+      netoSeconds: 0,
+    })
+  }
+
+  const rows: UserTimesInitiativeRow[] = []
+  const timeRows: Array<{ brutoSeconds: number; bacheSeconds: number; justSeconds: number }> = []
+  for (const [initiativeId, acc] of accs) {
+    let brutoSeconds = 0
+    let bacheSeconds = 0
+    let justSeconds = 0
+    let pendienteSeconds = 0
+    let netoSeconds = 0
+    for (const [date, day] of acc.byDate) {
+      const values = computeUserTimeValues(day)
+      brutoSeconds += day.brutoSeconds
+      bacheSeconds += day.bacheSeconds
+      justSeconds += day.justSeconds
+      pendienteSeconds += values.pendienteSeconds
+      netoSeconds += values.netoSeconds
+      const point = seriesAcc.get(date)
+      if (point) {
+        point.brutoSeconds += day.brutoSeconds
+        point.bacheSeconds += day.bacheSeconds
+        point.justSeconds += day.justSeconds
+        point.pendienteSeconds += values.pendienteSeconds
+        point.netoSeconds += values.netoSeconds
+      }
+    }
+    const source: InitiativeTimesSource = initiativeId.startsWith("supabase:")
+      ? "supabase"
+      : titleById.has(initiativeId)
+        ? "sheet"
+        : "supabase"
+    rows.push({
+      initiativeId,
+      name: acc.name,
+      source,
+      startSeconds: averageSecondsOfDay(acc.starts),
+      endSeconds: averageSecondsOfDay(acc.ends),
+      days: acc.byDate.size,
+      brutoSeconds,
+      bacheSeconds,
+      justSeconds,
+      pendienteSeconds,
+      netoSeconds,
+    })
+    timeRows.push({ brutoSeconds, bacheSeconds, justSeconds })
+  }
+
+  rows.sort((a, b) => b.netoSeconds - a.netoSeconds || a.name.localeCompare(b.name, "es"))
+
+  return {
+    memberId: input.memberId,
+    displayName: member.displayName ?? member.name,
+    celula: member.celula ?? null,
+    personId,
+    range: input.range,
+    rows,
+    totals: computeInitiativeTimeTotals(timeRows),
+    series: dates.map((date) => seriesAcc.get(date)!),
+  }
 }

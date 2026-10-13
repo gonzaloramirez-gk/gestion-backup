@@ -435,6 +435,53 @@ export async function sumActiveJustificationMinutes(
 }
 
 /**
+ * Minutos ACTIVOS por (task_id, día) para UN ancla (person_id de plataforma,
+ * member_id de planilla — se suman AMBAS cuando el usuario tiene las dos) en
+ * el rango. Insumo de la vista por usuario de /analytics: el caller mapea
+ * `task_id` a su iniciativa (`supabase:<schema>` o taskId crudo de planilla).
+ */
+export type AnchorJustificationDayRow = {
+  task_id: string
+  /** Jornada del ancla (YYYY-MM-DD). */
+  day: string
+  minutes: number
+}
+
+export async function sumActiveJustificationMinutesByAnchor(input: {
+  desde: string
+  hasta: string
+  personId?: string | null
+  memberId?: string | null
+}): Promise<AnchorJustificationDayRow[]> {
+  const personId = input.personId?.trim()
+  const memberId = input.memberId?.trim()
+  if (!personId && !memberId) return []
+  const anchorClauses: string[] = []
+  const args: string[] = []
+  if (personId) {
+    anchorClauses.push("person_id = ?")
+    args.push(personId)
+  }
+  if (memberId) {
+    anchorClauses.push("member_id = ?")
+    args.push(memberId)
+  }
+  const rows = await query<AnchorJustificationDayRow>(
+    `SELECT task_id, COALESCE(excess_date, gap_date) AS day, COALESCE(SUM(minutes), 0) AS minutes
+     FROM gap_justifications
+     WHERE status = 'active' AND (${anchorClauses.join(" OR ")})
+       AND COALESCE(excess_date, gap_date) >= ? AND COALESCE(excess_date, gap_date) <= ?
+     GROUP BY task_id, day`,
+    [...args, input.desde, input.hasta],
+  )
+  return rows.map((row) => ({
+    task_id: row.task_id,
+    day: String(row.day),
+    minutes: Number(row.minutes ?? 0),
+  }))
+}
+
+/**
  * Activas de UNA tarea Supabase en el rango, TODAS las personas (2026-09-15,
  * pintado azul de timelines): UNA query con autor para marcar gaps sin N+1.
  * El match por ventana/persona lo resuelve el caller (misma view-key

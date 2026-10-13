@@ -704,6 +704,22 @@ export type InitiativeDailyGapStatsRow = {
   computed_at: string
 }
 
+/**
+ * Agregado horario de plataforma (migración 105): segundos de bruto VÁLIDO
+ * por (día, schema, usuario, hora ART del INICIO de la tarea). Mantenido por
+ * el mismo fold que `initiative_delivery_daily` (`recomputeDeliveryDaily`) y
+ * el boot backfill. Insumo del comparativo "% de trabajo por hora".
+ */
+export type InitiativeDeliveryHourlyRow = {
+  art_date: string
+  schema_id: string
+  rpc_username: string
+  /** Hora ART (0..23) del inicio del span válido. */
+  hour: number
+  /** Segundos de duración atribuidos a esa hora. */
+  seconds: number
+}
+
 // ---------------------------------------------------------------------------
 // Guardias de finde (migration 058) — encuesta de disponibilidad de Slack,
 // reacciones categorizadas, asignaciones reales y quota por fecha.

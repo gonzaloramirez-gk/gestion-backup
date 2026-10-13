@@ -15,11 +15,11 @@ import type { InitiativeTimeTotals } from "@/lib/domain/initiative-times"
 
 export function InitiativeTimesHero({
   totals,
-  source,
+  scopeLabel,
   rangeLabel,
 }: {
   totals: InitiativeTimeTotals
-  source: "sheet" | "supabase"
+  scopeLabel: string
   rangeLabel: string
 }) {
   const tiles = [
@@ -39,7 +39,7 @@ export function InitiativeTimesHero({
         <div>
           <AppleCardTitle>Tiempo de la iniciativa</AppleCardTitle>
           <AppleCardDescription>
-            {rangeLabel} · {source === "sheet" ? "Planilla" : "Plataforma"}
+            {rangeLabel} · {scopeLabel}
           </AppleCardDescription>
         </div>
         <div className="text-right">

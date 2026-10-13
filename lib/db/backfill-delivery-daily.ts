@@ -23,6 +23,7 @@
 import type { Client } from "@libsql/client"
 
 import { foldDeliveryDaily, foldDeliveryHourly, type DeliveryDailyRawRow } from "@/lib/domain/delivery-daily"
+import { foldDeliveryUserDayUnion } from "@/lib/domain/user-day-time"
 
 /** Completion-marker key in `initiative_delivery_daily_meta` (migration 078). */
 export const DELIVERY_DAILY_BACKFILL_KEY = "backfill-complete"
@@ -102,6 +103,33 @@ export async function backfillDeliveryDaily(client: Client): Promise<DeliveryDai
                 (art_date, schema_id, rpc_username, hour, seconds)
               VALUES (?, ?, ?, ?, ?)`,
         args: [row.art_date, row.schema_id, row.rpc_username, row.hour, row.seconds],
+      })),
+      "write",
+    )
+  }
+
+  // Uniones por día/iniciativa/usuario (106): mismo fold de crudos — el
+  // "bruto efectivo" que las vistas de /analytics leen sin tocar raw.
+  const userDayUnions = foldDeliveryUserDayUnion(rawResult.rows as unknown as DeliveryDailyRawRow[])
+
+  await client.execute("DELETE FROM initiative_user_time_days WHERE source = 'supabase'")
+
+  for (let i = 0; i < userDayUnions.length; i += 500) {
+    const chunk = userDayUnions.slice(i, i + 500)
+    await client.batch(
+      chunk.map((row) => ({
+        sql: `INSERT INTO initiative_user_time_days
+                (art_date, source, scope_id, user_key, union_seconds, intervals_json, computed_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          row.artDate,
+          row.source,
+          row.scopeId,
+          row.userKey,
+          Math.max(0, Math.trunc(row.unionSeconds)),
+          row.intervalsJson,
+          new Date().toISOString(),
+        ],
       })),
       "write",
     )

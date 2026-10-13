@@ -735,6 +735,31 @@ describe("105 initiative_delivery_hourly — % de trabajo por hora", () => {
   })
 })
 
+describe("106 initiative_user_time_days — unión por día/iniciativa/usuario", () => {
+  it("write path: el recompute mantiene la unión efectiva y su payload", async () => {
+    await upsertInitiative({ schemaId: SCHEMA, name: "Alpha" })
+    await upsertDelivery({ eventId: 1, schemaId: SCHEMA, taskId: "t1", rpcUsername: "ana", submittedAt: "2026-08-10T12:00:00.000Z", durationSeconds: 3600 })
+    await upsertDelivery({ eventId: 2, schemaId: SCHEMA, taskId: "t2", rpcUsername: "ana", submittedAt: "2026-08-10T11:30:00.000Z", durationSeconds: 3600 })
+    const rows = await query<{ union_seconds: number; intervals_json: string }>(
+      "SELECT union_seconds, intervals_json FROM initiative_user_time_days WHERE scope_id = ? AND user_key = 'ana'",
+      [SCHEMA],
+    )
+    assert.equal(rows.length, 1)
+    assert.equal(Number(rows[0].union_seconds), 5400, "unión 1 h 30, no 2 h")
+    assert.equal(rows[0].intervals_json, "[[27000,32400]]")
+
+    // El rebuild del backfill (marcador reseteado) re-deriva el agregado.
+    await db.execute("DELETE FROM initiative_delivery_daily_meta WHERE key = 'backfill-complete'")
+    const run = await backfillDeliveryDaily(db)
+    assert.equal(run.skippedRun, false)
+    const after = await query<{ union_seconds: number }>(
+      "SELECT union_seconds FROM initiative_user_time_days WHERE scope_id = ? AND user_key = 'ana'",
+      [SCHEMA],
+    )
+    assert.equal(Number(after[0].union_seconds), 5400)
+  })
+})
+
 describe("W2 write-path maintenance", () => {
   it("upsertDelivery moving a delivery between days updates BOTH partitions", async () => {
     await upsertInitiative({ schemaId: SCHEMA, name: "Alpha" })

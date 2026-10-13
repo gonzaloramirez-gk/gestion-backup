@@ -21,6 +21,7 @@ import {
   foldDeliveryHourly,
   type DeliveryDailyRawRow,
 } from "@/lib/domain/delivery-daily"
+import { foldDeliveryUserDayUnion } from "@/lib/domain/user-day-time"
 import { EXCESS_CAP_SEC, SUPABASE_MAX_GAP_TOLERANCE_SECONDS } from "@/lib/domain/baches"
 import { gapExcessBucketStatements } from "./gap-excess-buckets"
 import { preloadRpcMatches } from "./rpc-links"
@@ -888,6 +889,24 @@ export async function recomputeDeliveryDaily(
               (art_date, schema_id, rpc_username, hour, seconds)
             VALUES (?, ?, ?, ?, ?)`,
       args: [row.art_date, row.schema_id, row.rpc_username, row.hour, row.seconds],
+    })),
+    {
+      sql: `DELETE FROM initiative_user_time_days WHERE source = 'supabase' AND scope_id = ? AND art_date IN (${placeholders})`,
+      args: [schemaId, ...dates],
+    },
+    ...foldDeliveryUserDayUnion(raw).map((row) => ({
+      sql: `INSERT INTO initiative_user_time_days
+              (art_date, source, scope_id, user_key, union_seconds, intervals_json, computed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      args: [
+        row.artDate,
+        row.source,
+        row.scopeId,
+        row.userKey,
+        Math.max(0, Math.trunc(row.unionSeconds)),
+        row.intervalsJson,
+        new Date().toISOString(),
+      ],
     })),
     ...excessStatements,
     ...dates.map((date) => ({

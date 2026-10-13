@@ -14,6 +14,7 @@ import { createClient, type Client } from "@libsql/client"
 import { migrate } from "./migrate"
 import { backfillPeople } from "./backfill-people"
 import { backfillDeliveryDaily } from "./backfill-delivery-daily"
+import { backfillSheetUserTimeDays } from "./backfill-sheet-user-time"
 import { backfillInitiativeDailyGapStats } from "./backfill-initiative-metrics"
 import { ensureProdUsers } from "./prod-seed"
 import { DB_DIR, DB_PATH } from "./paths"
@@ -91,6 +92,9 @@ async function init(): Promise<Client> {
     // normalization matches the live read path; cheap and guarded — skips once
     // the aggregate has rows, so per-test bootstraps stay fast.
     await backfillDeliveryDaily(client)
+    // Uniones de planilla por día/iniciativa/usuario (migración 106): marcador
+    // propio; el rebuild de plataforma ya salió en el paso anterior.
+    await backfillSheetUserTimeDays(client)
     // Daily gap aggregate (migration 084 is DDL only): same JS-fold rule as
     // the live maintenance, guarded by its own completion marker.
     await backfillInitiativeDailyGapStats(client)

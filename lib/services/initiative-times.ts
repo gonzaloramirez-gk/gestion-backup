@@ -21,9 +21,6 @@ import {
   sumActiveJustificationMinutesByAnchor,
 } from "@/lib/db/repos/gap-justifications"
 import {
-  listDeliveryActorUsernames,
-  listDeliveriesByRangeAndSchema,
-  listDeliveriesByRangeForUsernames,
   listDeliveryDailyByRange,
   listDeliveryDailyForSchema,
   listDeliveryHourlyByRange,
@@ -37,10 +34,8 @@ import {
   listDoneStatsByTask,
   listSheetCoverageByMemberRange,
   listSheetCoverageByTask,
-  listSheetRowIntervalsByMemberRange,
-  listSheetRowIntervalsByTaskRange,
 } from "@/lib/db/repos/task-sheets"
-import { deliveryMsOf } from "@/lib/domain/delivery-daily"
+import { listUserDayTimeByScope, listUserDayTimeForUser } from "@/lib/db/repos/user-day-time"
 import {
   artSecondsOfIsoUtc,
   averageSecondsOfDay,
@@ -52,13 +47,8 @@ import {
   type InitiativeTimeTotals,
   type SecondsInterval,
 } from "@/lib/domain/initiative-times"
-import {
-  dedupeDeliveries,
-  normalizeDeliveryUsername,
-  parseSheetTimestampMs,
-  sheetInitiativeKey,
-  toInterval,
-} from "@/lib/domain/seguimiento"
+import { sheetInitiativeKey } from "@/lib/domain/seguimiento"
+import { parseDayIntervals } from "@/lib/domain/user-day-time"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { getAllTasks } from "@/lib/services/tasks"
 
@@ -393,30 +383,15 @@ export async function getInitiativeTimes(input: {
       dayAccFor(userAccFor(acc, userKey), row.day).justSeconds += row.minutes * 60
     }
 
-    // Unión real por (usuario, día) — MISMO criterio que la vista por usuario
-    // (el bruto no puede pisar minutos): M6 2026-10-09 sumaba 7 h 18 (Σ
-    // duraciones) y su unión son 4 h 56. Los días sin crudos conservan la
-    // suma de los agregados.
-    const rawDeliveries = await listDeliveriesByRangeAndSchema(desde, hasta, schemaId)
-    const byUserDay = new Map<string, typeof rawDeliveries>()
-    for (const row of rawDeliveries) {
-      const key = `${row.rpc_username}\u0000${row.art_date}`
-      const group = byUserDay.get(key)
-      if (group) group.push(row)
-      else byUserDay.set(key, [row])
-    }
-    for (const group of byUserDay.values()) {
-      const userKey = group[0].rpc_username
-      const date = group[0].art_date
-      const day = acc.get(userKey)?.byDate.get(date)
+    // Unión real por (usuario, día) desde el AGREGADO persistido (106) — mismo
+    // criterio que la vista por usuario (M6 2026-10-09: 7 h 18 sumadas vs
+    // 4 h 56 efectivas), sin escanear crudos al render. Los días sin fila
+    // conservan la suma de los agregados.
+    const unionRows = await listUserDayTimeByScope(desde, hasta, schemaId)
+    for (const row of unionRows) {
+      const day = acc.get(row.user_key)?.byDate.get(row.art_date)
       if (!day) continue
-      const ordered = [...group].sort((a, b) => deliveryMsOf(a.submitted_at) - deliveryMsOf(b.submitted_at))
-      const intervals: SecondsInterval[] = []
-      for (const winner of dedupeDeliveries(ordered)) {
-        const interval = toInterval(winner.submitted_at, winner.duration_seconds)
-        if (interval !== null) intervals.push(interval)
-      }
-      day.brutoSeconds = unionIntervalSeconds(intervals)
+      day.brutoSeconds = Number(row.union_seconds)
     }
 
     const scoped = new Map(
@@ -503,31 +478,13 @@ export async function getInitiativeTimes(input: {
     dayAccFor(userAccFor(acc, userKey), row.day).justSeconds += row.minutes * 60
   }
 
-  // Unión real por (miembro, día) de los tramos de la planilla (mismo criterio
-  // que la vista por usuario): las filas solapadas cuentan UNA vez.
-  const taskIntervals = await listSheetRowIntervalsByTaskRange(taskId, desde, hasta)
-  const intervalsByMemberDay = new Map<string, SecondsInterval[]>()
-  for (const row of taskIntervals) {
-    const startMs = parseSheetTimestampMs(row.timestamp_start)
-    if (startMs === null) continue
-    const endFromStamp = parseSheetTimestampMs(row.timestamp_end)
-    const endMs =
-      endFromStamp !== null && endFromStamp > startMs
-        ? endFromStamp
-        : row.elapsed_seconds !== null && row.elapsed_seconds > 0
-          ? startMs + row.elapsed_seconds * 1000
-          : null
-    if (endMs === null) continue
-    const key = `${row.member_id}\u0000${row.date}`
-    const list = intervalsByMemberDay.get(key) ?? []
-    list.push({ startMs, endMs })
-    intervalsByMemberDay.set(key, list)
-  }
-  for (const [key, list] of intervalsByMemberDay) {
-    const [memberId, date] = key.split("\u0000")
-    const day = acc.get(memberId)?.byDate.get(date)
+  // Unión real por (miembro, día) desde el AGREGADO persistido (106) — el
+  // writer único de planilla lo mantiene; sin escanear filas al render.
+  const unionRows = await listUserDayTimeByScope(desde, hasta, taskId)
+  for (const row of unionRows) {
+    const day = acc.get(row.user_key)?.byDate.get(row.art_date)
     if (!day) continue
-    day.brutoSeconds = unionIntervalSeconds(list)
+    day.brutoSeconds = Number(row.union_seconds)
   }
 
   const scoped = new Map(
@@ -642,28 +599,12 @@ export async function getUserTimes(input: {
         dayOf(acc, row.day).justSeconds += row.minutes * 60
       }
 
-      // Intervalos crudos: el agregado guarda la clave normalizada, así que
-      // primero se resuelven las variantes RAW del rango (actores) y después
-      // las entregas van por la index (rpc_username, art_date) → ganadoras por
-      // tarea → spans válidos por (schema, día).
-      const actorRows = await listDeliveryActorUsernames(desde, hasta)
-      const rawNames = actorRows
-        .filter((actor) => userUsernames.has(normalizeDeliveryUsername(actor.rpcUsername)))
-        .map((actor) => actor.rpcUsername)
-      const rawDeliveries = await listDeliveriesByRangeForUsernames(desde, hasta, rawNames)
-      const bySchemaDay = new Map<string, typeof rawDeliveries>()
-      for (const row of rawDeliveries) {
-        const key = `${row.schema_id}\u0000${row.art_date}`
-        const group = bySchemaDay.get(key)
-        if (group) group.push(row)
-        else bySchemaDay.set(key, [row])
-      }
-      for (const group of bySchemaDay.values()) {
-        const ordered = [...group].sort((a, b) => deliveryMsOf(a.submitted_at) - deliveryMsOf(b.submitted_at))
-        for (const winner of dedupeDeliveries(ordered)) {
-          const interval = toInterval(winner.submitted_at, winner.duration_seconds)
-          if (interval === null) continue
-          addInterval(winner.schema_id, winner.art_date, interval)
+      // Uniones persistidas del usuario (106): los tramos fusionados del día
+      // alimentan la unión/solapado SIN escanear crudos.
+      const unionRows = await listUserDayTimeForUser(desde, hasta, "supabase", [...userUsernames])
+      for (const row of unionRows) {
+        for (const interval of parseDayIntervals(row.intervals_json)) {
+          addInterval(row.scope_id, row.art_date, interval)
         }
       }
     }
@@ -697,21 +638,13 @@ export async function getUserTimes(input: {
     dayOf(acc, row.day).justSeconds += row.minutes * 60
   }
 
-  // Intervalos crudos de planilla: cada fila con timestamp es un tramo de
-  // trabajo (end = timestamp_end ?? start + elapsed) que entra a la unión.
-  const sheetRows = await listSheetRowIntervalsByMemberRange(input.memberId, desde, hasta)
-  for (const row of sheetRows) {
-    const startMs = parseSheetTimestampMs(row.timestamp_start)
-    if (startMs === null) continue
-    const endFromStamp = parseSheetTimestampMs(row.timestamp_end)
-    const endMs =
-      endFromStamp !== null && endFromStamp > startMs
-        ? endFromStamp
-        : row.elapsed_seconds !== null && row.elapsed_seconds > 0
-          ? startMs + row.elapsed_seconds * 1000
-          : null
-    if (endMs === null) continue
-    addInterval(row.task_id, row.date, { startMs, endMs })
+  // Uniones persistidas de planilla del miembro (106): los tramos fusionados
+  // del agregado alimentan la unión/solapado — nada de crudos al render.
+  const sheetUnionRows = await listUserDayTimeForUser(desde, hasta, "sheet", [input.memberId])
+  for (const row of sheetUnionRows) {
+    for (const interval of parseDayIntervals(row.intervals_json)) {
+      addInterval(row.scope_id, row.art_date, interval)
+    }
   }
 
   // `initiative_name` del agregado puede faltar si la iniciativa no está

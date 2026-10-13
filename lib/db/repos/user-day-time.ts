@@ -1,0 +1,113 @@
+/**
+ * Repositorio de uniones por día/iniciativa/usuario (migración 106) — el
+ * agregado que evita que /analytics escanee filas crudas al render.
+ *
+ * Escritores: `recomputeDeliveryDaily` (plataforma, dentro de su batch),
+ * el writer único de planilla (vía `replaceSheetUserDayTime`) y los backfills
+ * de boot. Lectores: las vistas de /analytics (por iniciativa y por usuario).
+ */
+import type { InStatement } from "@libsql/client"
+
+import { getDb } from "../connection"
+import { query } from "../query"
+import type { UserDayTimeRow } from "@/lib/domain/user-day-time"
+
+export type UserDayTimeDbRow = {
+  art_date: string
+  source: "sheet" | "supabase"
+  scope_id: string
+  user_key: string
+  union_seconds: number
+  intervals_json: string
+}
+
+const INSERT_SQL = `INSERT INTO initiative_user_time_days
+  (art_date, source, scope_id, user_key, union_seconds, intervals_json, computed_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?)`
+
+function toDbRow(row: UserDayTimeDbRow): UserDayTimeDbRow {
+  return {
+    art_date: row.art_date,
+    source: row.source === "sheet" ? "sheet" : "supabase",
+    scope_id: row.scope_id,
+    user_key: row.user_key,
+    union_seconds: Number(row.union_seconds),
+    intervals_json: row.intervals_json,
+  }
+}
+
+function insertStatements(rows: ReadonlyArray<UserDayTimeRow>, computedAt: string): InStatement[] {
+  return rows.map((row) => ({
+    sql: INSERT_SQL,
+    args: [
+      row.artDate,
+      row.source,
+      row.scopeId,
+      row.userKey,
+      Math.max(0, Math.trunc(row.unionSeconds)),
+      row.intervalsJson,
+      computedAt,
+    ],
+  }))
+}
+
+/**
+ * Reemplaza (DELETE + INSERT en un batch) las uniones de planilla de UNA tarea
+ * en las fechas dadas — el writer único de stats la llama tras reescribir sus
+ * stats, así que el agregado nunca queda desfasado de las filas.
+ */
+export async function replaceSheetUserDayTime(
+  scopeId: string,
+  dates: readonly string[],
+  rows: ReadonlyArray<UserDayTimeRow>,
+): Promise<void> {
+  if (dates.length === 0) return
+  const client = await getDb()
+  const computedAt = new Date().toISOString()
+  const placeholders = dates.map(() => "?").join(", ")
+  const statements: InStatement[] = [
+    {
+      sql: `DELETE FROM initiative_user_time_days
+            WHERE source = 'sheet' AND scope_id = ? AND art_date IN (${placeholders})`,
+      args: [scopeId, ...dates],
+    },
+    ...insertStatements(rows, computedAt),
+  ]
+  await client.batch(statements, "write")
+}
+
+/** Uniones de UNA iniciativa (plataforma o planilla) en el rango. */
+export async function listUserDayTimeByScope(
+  desde: string,
+  hasta: string,
+  scopeId: string,
+): Promise<UserDayTimeDbRow[]> {
+  const rows = await query<UserDayTimeDbRow>(
+    `SELECT art_date, source, scope_id, user_key, union_seconds, intervals_json
+     FROM initiative_user_time_days
+     WHERE scope_id = ? AND art_date >= ? AND art_date <= ?
+     ORDER BY art_date ASC, user_key ASC`,
+    [scopeId, desde, hasta],
+  )
+  return rows.map(toDbRow)
+}
+
+/** Uniones de UN usuario (por sus claves) en el rango, para UNA fuente. */
+export async function listUserDayTimeForUser(
+  desde: string,
+  hasta: string,
+  source: "sheet" | "supabase",
+  userKeys: readonly string[],
+): Promise<UserDayTimeDbRow[]> {
+  const unique = [...new Set(userKeys.map((key) => key.trim()).filter((key) => key.length > 0))]
+  if (unique.length === 0) return []
+  const placeholders = unique.map(() => "?").join(", ")
+  const rows = await query<UserDayTimeDbRow>(
+    `SELECT art_date, source, scope_id, user_key, union_seconds, intervals_json
+     FROM initiative_user_time_days
+     WHERE source = ? AND user_key IN (${placeholders}) AND art_date >= ? AND art_date <= ?
+     ORDER BY art_date ASC, scope_id ASC`,
+    [source, ...unique, desde, hasta],
+  )
+  return rows.map(toDbRow)
+}

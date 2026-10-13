@@ -40,6 +40,8 @@ import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
 import { BACHE_MIN_SECONDS, INTRA_OVERTIME_DEFAULT_TOLERANCE_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, accumulateCortitoBucketsByMemberDate, buildClosedBacheMessage, countCountedPauses, excessPeriodOfSecondsOfDay, netRangesOfGapSec, overlapBusySeconds, overlapWithBreaksSec, parseBacheDaySeconds, type ExcessBucket, type ExcessGapRange, type ExcessPiece, type MeetingBusyInterval, type SheetPauseTotals } from "@/lib/domain/baches"
 import { loadSupabaseWorkByPersonByDates } from "@/lib/services/seguimiento"
 import { refreshSheetInitiativeMetrics } from "@/lib/services/initiative-metrics"
+import { replaceSheetUserDayTime } from "@/lib/db/repos/user-day-time"
+import { foldSheetUserDayUnion } from "@/lib/domain/user-day-time"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, listTasks, setTaskLastSyncedAt, setTaskSheetCsvHash, setTaskSyncError } from "@/lib/db/repos/tasks"
@@ -2136,6 +2138,26 @@ export async function recomputeTaskSheetDates(
     }
     try {
       await refreshSheetInitiativeMetrics(task)
+    } catch {
+      // Best-effort by design.
+    }
+    // Uniones por día/iniciativa/usuario (106): el writer único mantiene el
+    // "bruto efectivo" que /analytics lee sin escanear filas.
+    try {
+      await replaceSheetUserDayTime(
+        taskId,
+        affectedDates,
+        foldSheetUserDayUnion(
+          allRows.map((row) => ({
+            taskId,
+            memberId: row.memberId,
+            date: row.date,
+            timestampStart: row.timestampStart,
+            timestampEnd: row.timestampEnd,
+            elapsedSeconds: row.elapsedSeconds,
+          })),
+        ),
+      )
     } catch {
       // Best-effort by design.
     }

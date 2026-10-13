@@ -74,13 +74,21 @@ daemon conservando un CLI para one-offs; trocear el backfill que todavía lee to
       pendientes, ranking). **Hecha** — sin cambiar la concurrencia (ver evidencia U2b).
 - [ ] **U3** Presupuesto por invocación y **seguridad al corte**. Con cron, cortar a la mitad deja de ser
       la excepción y pasa a ser lo normal, así que cada lugar que hoy no es crash-safe se vuelve un bug
-      de datos. Los que el mapa marcó (path:line en la evidencia de U1): el `INSERT` de filas y su
-      encolado de recompute **no son atómicos** (un corte ahí deja filas sin recalcular, y el reenvío
-      de duplicados no encola); el `DELETE` de la cola de recompute **no compara `requested_at`**, así
-      que puede borrar una fecha reencolada mientras calculaba; el rollover **archiva antes de insertar**
-      el reemplazo; el calendar **persiste los eventos antes** de recalcular, así que un corte pierde
-      `changedPersonIds`; el ranking **reserva el slot antes de enviar** (corte = slot pendiente no
-      reintentable); el parte diario y los pendientes **postean antes de marcar** (duplicables).
+      de datos. **Orden deliberado: primero U3a (hacer seguro el corte), después U3b (introducir el
+      corte con presupuesto).** Al revés se mete la pérdida antes de tener la red.
+- [x] **U3a-1** Cadena de planilla: el `INSERT` de filas y su encolado de recompute **no son atómicos**
+      (`sheets-ingest.ts:554-571`, y el reenvío de duplicados **no encola**), y el `DELETE` de la cola
+      **no compara `requested_at`** (`task-recompute-queue-drizzle.ts:95-105`), así que puede borrar una
+      fecha reencolada mientras calculaba. **Hecha** (ver evidencia U3a-1).
+- [ ] **U3a-2** Derivados de datos: el rollover **archiva antes de insertar** el reemplazo
+      (`task-sheets.ts:5065-5077`) y el calendar **persiste los eventos antes** de recalcular, así que
+      un corte pierde `changedPersonIds` (`google-meetings.ts:106,143`).
+- [ ] **U3a-3** Avisos externos: el ranking **reserva el slot antes de enviar**
+      (`captcha-slack-bot.ts:265-266`) y el parte diario y los pendientes **postean antes de marcar**, así
+      que un corte los duplica o los deja irrecuperables.
+- [ ] **U3b** Presupuesto por invocación: `SyncJobContext` gana deadline y presupuesto, los drenadores
+      aceptan un lote máximo, y **los defaults preservan el comportamiento del daemon** (sin presupuesto =
+      se comporta como hoy). Lo que sobra lo toma la invocación siguiente.
 - [ ] **U4** Locks durables por job: reemplazar el anti-solape en memoria por `pg_try_advisory_lock`
       dentro de la base, porque `pg_net` no permite detectar solape desde el scheduler. Incluye dos
       **exclusiones que hoy no excluyen**: el claim de la cola manual de guardias relee `running` sin
@@ -182,5 +190,47 @@ Verificación: `tsc` 0, los tres tripwires 23/23, y los tests de los dominios mo
 (92/92 en la corrida limpia; el flake de proceso de `ingest-jobs` aparece y desaparece con
 `--test-concurrency=1`). Carga del registro verificada por inspección: 11 de tick + 4 de timer, y un
 nombre desconocido no rompe.
+
+### U3a-1 — cadena de planilla: el corte ya no pierde el recompute
+
+Dos agujeros, los dos casi inalcanzables mientras el daemon iteraba hasta terminar y los dos normales
+con invocaciones acotadas:
+
+1. **El encolado era condicional.** El push insertaba las filas y después encolaba sus fechas, y encolaba
+   **solo si el push había traído filas nuevas**. Un corte entre las dos escrituras dejaba las filas
+   confirmadas y las fechas sin encolar, y el reenvío que debía curarlo —el Apps Script reenviando la
+   página tras un timeout— traía solo duplicados, que por diseño no encolaban. Esas fechas no se
+   recalculaban nunca: la planilla se veía y los derivados no. El encolado ahora es incondicional por
+   página, e idempotente porque la cola está indexada por tarea y fecha, así que cualquier reenvío cura
+   el estado.
+2. **La limpieza no comparaba `requested_at`.** Se listaban las fechas, se calculaban (tarda) y el
+   `DELETE` final borraba igual una fecha reencolada durante el cálculo: ese recompute se perdía. Ahora
+   el listado registra el `requested_at` que vio y la limpieza solo borra lo que sigue en o por debajo de
+   ese snapshot.
+
+**Invariante que ahora se sostiene:** *para toda fecha de una página, o el insert no commiteó, o esa
+fecha está en la cola — porque este push la encoló incondicionalmente, o porque cualquier reenvío de la
+página la vuelve a encolar.* No queda ningún estado posterior a un corte en el que las filas estén
+confirmadas y la fecha no pueda reencolarse.
+
+**Contrato del ACK intacto:** `fechasRecalculadas` sigue significando "este push trajo trabajo nuevo",
+así que un reenvío duplicado devuelve `[]`. Lo que cambió es estado interno de la cola.
+
+**Cambio de comportamiento deliberado, con el costo escrito:** el test que afirmaba
+"push duplicado no reencola" (`tests/task-recompute-queue.test.ts`) codificaba una **optimización**
+—no recalcules si nada cambió— y ahora afirma la invariante de durabilidad manteniendo la aserción del
+contrato. El trade: un recompute extra por cada reenvío duplicado, aceptado a cambio de no saltear uno
+en silencio. El reenvío es el camino de **recuperación**, no el normal.
+
+**Lo ideal no era alcanzable:** la atomicidad del insert+encolado. `insertSheetRowsDrizzle` no es una
+sola transacción (hace un `SELECT`, un `INSERT` por fila y backfills por chunk) y los dos repos no
+comparten handle de transacción: el `enqueue` vive en otro repo del switch. Queda como deuda con la
+razón escrita.
+
+**Divergencia deliberada con el camino libsql (documentada, no arreglada):** el hermano
+`lib/db/repos/task-recompute-queue.ts:86-95` tiene **el mismo agujero** en `clearRecomputeDates` (borra
+por `(task_id, date)` sin guarda de `requested_at`). No se tocó: el camino que va a correr es Postgres, y
+cambiar el libsql en esta unidad habría mezclado dos intenciones. Si el rollback a Turso se usara de
+verdad, ese agujero sigue ahí.
 
 _(el resto se completa al cerrar cada unidad)_

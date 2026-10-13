@@ -7,7 +7,7 @@ import { ActivityIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/page-header";
 import { AppleCard } from "@/components/feature/card";
-import { BachePersonDialog, bacheWindowFormKey } from "@/components/feature/pm-dashboard/detail-dialogs";
+import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs";
 import { BachesInitiativeMetrics } from "@/components/feature/baches/initiative-metrics";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -260,13 +260,6 @@ export function BachesView({
     personName: string;
     initiativeTitle: string;
     date: string;
-    /**
-     * Auto-form dentro del modal del DÍA (patrón member-day): Justificar sobre
-     * una ventana abre el modal ENTERO del día con todo lo de esa iniciativa y
-     * deja el form de ESA ventana listo en un paso (`fecha-desde-hasta`). Ver
-     * (ya justificado) abre el día sin auto-form (detalle).
-     */
-    initialFormKey: string | null;
   } | null>(null);
   // Solo la vista del supervisor (sin selector de célula) ofrece justificar;
   // la vista PM (celulas definido) es solo lectura.
@@ -802,7 +795,6 @@ export function BachesView({
                                                   personName: person.displayName,
                                                   initiativeTitle: task.taskTitle,
                                                   date: day.date,
-                                                  initialFormKey: null,
                                                 })
                                             : undefined
                                         }
@@ -828,9 +820,31 @@ export function BachesView({
                                       </span>
                                     ) : null}
                                   </div>
-                                  <p className={cn(NUM_COL, NUM_INSET, "shrink-0 text-sm font-semibold text-foreground")}>
-                                    {day.baches.length > 0 ? formatBacheMinutes(dayNetSeconds) : null}
-                                  </p>
+                                  <div className="flex shrink-0 items-center gap-2">
+                                    <p className={cn(NUM_COL, NUM_INSET, "text-sm font-semibold text-foreground")}>
+                                      {day.baches.length > 0 ? formatBacheMinutes(dayNetSeconds) : null}
+                                    </p>
+                                    {canJustify && dayRows.length > 0 ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setJustifyTarget({
+                                            taskId: task.taskId,
+                                            memberId: task.taskId.startsWith("supabase:")
+                                              ? ""
+                                              : sheetMemberIdOf(task, person.key),
+                                            personId: task.taskId.startsWith("supabase:") ? person.key : null,
+                                            personName: person.displayName,
+                                            initiativeTitle: task.taskTitle,
+                                            date: day.date,
+                                          })
+                                        }
+                                        className="shrink-0 rounded-full border border-foreground/15 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+                                      >
+                                        Justificar
+                                      </button>
+                                    ) : null}
+                                  </div>
                                 </div>
                                 <ul className="divide-y divide-foreground/5">
                                   {dayRows.map(({ bache, from, seconds }) => (
@@ -886,37 +900,6 @@ export function BachesView({
                                         {formatBacheMinutes(seconds)}
                                       </p>
                                       </div>
-                                      {canJustify ? (
-                                        <div className="mt-1 flex justify-end">
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setJustifyTarget({
-                                                taskId: task.taskId,
-                                                memberId: task.taskId.startsWith("supabase:")
-                                                  ? ""
-                                                  : sheetMemberIdOf(task, person.key),
-                                                personId: task.taskId.startsWith("supabase:") ? person.key : null,
-                                                personName: person.displayName,
-                                                initiativeTitle: task.taskTitle,
-                                                date: bache.date,
-                                                // Ventana ORIGINAL (sin el corrimiento por absorbido del
-                                                // display): la clave del form matchea la ventana del diálogo.
-                                                initialFormKey: bache.justified
-                                                  ? null
-                                                  : bacheWindowFormKey(
-                                                      bache.date,
-                                                      formatHM(bache.from),
-                                                      formatHM(bache.to),
-                                                    ),
-                                              })
-                                            }
-                                            className="shrink-0 rounded-full border border-foreground/15 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
-                                          >
-                                            {bache.justified ? "Ver" : "Justificar"}
-                                          </button>
-                                        </div>
-                                      ) : null}
                                       {bache.pieces && bache.pieces.length > 1 ? (
                                         <ul className="mt-0.5 space-y-0.5 pl-4">
                                           {bache.pieces.map((piece) => (
@@ -1008,7 +991,6 @@ export function BachesView({
         personId={justifyTarget?.personId ?? null}
         desde={justifyTarget?.date ?? ""}
         hasta={justifyTarget?.date ?? ""}
-        initialFormKey={justifyTarget?.initialFormKey ?? null}
       />
     </div>
   );

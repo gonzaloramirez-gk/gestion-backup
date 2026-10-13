@@ -5,7 +5,7 @@ import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch";
 import { getPmDashboard } from "@/lib/services/pm-dashboard";
 import { listLicensesWeek } from "@/lib/services/peopleforce";
 import { isISODate, todayISO } from "@/lib/domain/date";
-import { listEmployeeWarnings } from "@/lib/db/repos/employee-late-warnings";
+import { listEmployeeWarnings } from "@/lib/db/repos/employee-late-warnings-switch";
 
 export const metadata = {
   title: "Panel PM",

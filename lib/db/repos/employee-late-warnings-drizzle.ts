@@ -1,0 +1,311 @@
+/**
+ * Employee late warnings repository — Drizzle (Supabase Postgres) parallel.
+ *
+ * One-to-one mirror of lib/db/repos/employee-late-warnings.ts: the raw
+ * first-login signal (employee_login_days), the once-per-week warning log
+ * (employee_late_warning_logs) and the rollout activation KV
+ * (employee_warning_meta). The libsql functions stay the live path — nothing
+ * here is called by production code except through the *-switch facade.
+ *
+ * EQUIVALENCE NOTES (explicit dialect decisions):
+ * - TRANSACTIONS. The libsql repo serializes native handles locally
+ *   (writeTail) and relies on the DB for cross-instance safety. Postgres has no
+ *   equivalent local-handle need, so every write runs inside
+ *   `db.transaction(...)`, which is the actual atomic unit the original CAS
+ *   depends on.
+ * - AFFECTED ROWS. libsql reads `rowsAffected`; Drizzle/Postgres has no such
+ *   counter, so conditional UPDATEs use `.returning()` and treat a non-empty
+ *   result as "one row changed" (the CAS success test).
+ * - TIMESTAMPS. Postgres echoes `timestamptz` as `YYYY-MM-DD HH:mm:ss+00`; the
+ *   mappers run `normalizeRowTimestamps` so callers see the same ISO string as
+ *   libsql. The one place the original compares `first_at < activation` as TEXT
+ *   is done here with `Date.parse` numbers, because the two engines' raw string
+ *   shapes are not lexicographically comparable across the boundary.
+ */
+import { randomUUID } from "node:crypto";
+
+import { and, asc, count, desc, eq, gte, lte, sql } from "drizzle-orm";
+
+import { EMPLOYEE_WARNING_START, employeeWarningMessage } from "@/lib/domain/employee-late-warning";
+
+import { getDrizzleDb } from "../drizzle";
+import {
+  employeeLateWarningLogs,
+  employeeLoginDays,
+  employeeWarningMeta,
+  members,
+  people,
+  users,
+} from "../drizzle-schema";
+import type { EmployeeArrival, EmployeeWarning, WarningDelivery } from "./employee-late-warnings";
+import { normalizeRowTimestamps } from "./normalize-row";
+
+export type { EmployeeArrival, EmployeeWarning, WarningDelivery } from "./employee-late-warnings";
+
+type LoginDayDbRow = typeof employeeLoginDays.$inferSelect;
+type WarningDbRow = typeof employeeLateWarningLogs.$inferSelect;
+type Tx = Parameters<Parameters<ReturnType<typeof getDrizzleDb>["transaction"]>[0]>[0];
+
+function toArrival(row: LoginDayDbRow): EmployeeArrival {
+  return normalizeRowTimestamps({
+    person_id: row.personId,
+    local_date: row.localDate,
+    week_start: row.weekStart,
+    first_at: row.firstAt,
+    login_log_id: row.loginLogId,
+    state: row.state as EmployeeArrival["state"],
+    reason: row.reason,
+  });
+}
+
+function toWarning(row: WarningDbRow): EmployeeWarning {
+  return normalizeRowTimestamps({
+    id: row.id,
+    person_id: row.personId,
+    week_start: row.weekStart,
+    local_date: row.localDate,
+    first_at: row.firstAt,
+    person_name: row.personName,
+    email: row.email,
+    celula: row.celula,
+    weekly_count: Number(row.weeklyCount),
+    message: row.message,
+    status: row.status as EmployeeWarning["status"],
+    error: row.error,
+    channel: row.channel,
+    slack_ts: row.slackTs,
+    attempted_at: row.attemptedAt,
+    completed_at: row.completedAt,
+  });
+}
+
+/**
+ * Effective activation floor: the stored `activated_at` meta, never earlier
+ * than EMPLOYEE_WARNING_START. Same parse/`Math.max` rule as the libsql
+ * original; a missing or unparseable value yields null (feature off).
+ */
+async function effectiveActivationDrizzle(tx: Tx): Promise<string | null> {
+  const rows = await tx
+    .select({ value: employeeWarningMeta.value })
+    .from(employeeWarningMeta)
+    .where(eq(employeeWarningMeta.key, "activated_at"));
+  const raw = rows[0]?.value;
+  const timestamp = raw == null ? NaN : Date.parse(raw);
+  if (!Number.isFinite(timestamp)) return null;
+  return new Date(Math.max(timestamp, Date.parse(EMPLOYEE_WARNING_START))).toISOString();
+}
+
+/** One first-login day for a login log id, or undefined. */
+export async function getEmployeeArrivalDrizzle(logId: string): Promise<EmployeeArrival | undefined> {
+  const rows = await getDrizzleDb()
+    .select()
+    .from(employeeLoginDays)
+    .where(eq(employeeLoginDays.loginLogId, logId))
+    .limit(1);
+  return rows[0] ? toArrival(rows[0]) : undefined;
+}
+
+/** Counted days of a pending warning, ordered by local date (same join as libsql). */
+export async function employeeWarningDaysDrizzle(id: string): Promise<EmployeeArrival[]> {
+  const rows = await getDrizzleDb()
+    .select({ day: employeeLoginDays })
+    .from(employeeLoginDays)
+    .innerJoin(
+      employeeLateWarningLogs,
+      and(
+        eq(employeeLoginDays.personId, employeeLateWarningLogs.personId),
+        eq(employeeLoginDays.weekStart, employeeLateWarningLogs.weekStart),
+      ),
+    )
+    .where(
+      and(
+        eq(employeeLateWarningLogs.id, id),
+        eq(employeeLateWarningLogs.status, "pending"),
+        eq(employeeLoginDays.state, "counted"),
+      ),
+    )
+    .orderBy(asc(employeeLoginDays.localDate));
+  return rows.map((row) => toArrival(row.day));
+}
+
+/** Marks a pending warning as failed (eligibility could not be established). */
+export async function blockEmployeeWarningDrizzle(id: string, error: string): Promise<void> {
+  const db = getDrizzleDb();
+  await db.transaction(async (tx) => {
+    await tx
+      .update(employeeLateWarningLogs)
+      .set({ status: "failed", error, completedAt: new Date().toISOString() })
+      .where(and(eq(employeeLateWarningLogs.id, id), eq(employeeLateWarningLogs.status, "pending")));
+  });
+}
+
+/**
+ * Finalizes an arrival day and, at the third counted late day, creates the
+ * once-per-week warning. Eligibility is computed before the transaction; the
+ * finalization is CAS: the UPDATE's `state='pending'` guard both changes and
+ * reports the winner atomically. `onConflictDoNothing` on (person, week) keeps
+ * the creation idempotent, and the insert's returning row count is the CAS
+ * signal, exactly like libsql's `rowsAffected`.
+ */
+export async function finalizeEmployeeArrivalDrizzle(
+  logId: string,
+  reason: string | null,
+  failed = false,
+): Promise<string | null> {
+  const db = getDrizzleDb();
+  return db.transaction(async (tx) => {
+    const activation = await effectiveActivationDrizzle(tx);
+    const existingRows = await tx
+      .select()
+      .from(employeeLoginDays)
+      .where(eq(employeeLoginDays.loginLogId, logId))
+      .limit(1);
+    const existing = existingRows[0];
+    const existingAt = existing ? Date.parse(toArrival(existing).first_at) : NaN;
+    if (!activation || (existing && existingAt < Date.parse(activation))) {
+      await tx
+        .update(employeeLoginDays)
+        .set({ state: "excluded", reason: "before-activation" })
+        .where(and(eq(employeeLoginDays.loginLogId, logId), eq(employeeLoginDays.state, "pending")));
+      return null;
+    }
+    const nextState = failed ? "error" : reason ? "excluded" : "counted";
+    const changed = await tx
+      .update(employeeLoginDays)
+      .set({ state: nextState, reason })
+      .where(and(eq(employeeLoginDays.loginLogId, logId), eq(employeeLoginDays.state, "pending")))
+      .returning();
+    const day = changed.length === 1 ? toArrival(changed[0]!) : undefined;
+    let warningId: string | null = null;
+    if (day && !reason && !failed) {
+      const counted = await tx
+        .select({ n: count() })
+        .from(employeeLoginDays)
+        .where(
+          and(
+            eq(employeeLoginDays.personId, day.person_id),
+            eq(employeeLoginDays.weekStart, day.week_start),
+            eq(employeeLoginDays.state, "counted"),
+            gte(employeeLoginDays.firstAt, activation),
+          ),
+        );
+      if (Number(counted[0]?.n ?? 0) === 3) {
+        const person = await tx
+          .select({ displayName: people.displayName, googleEmail: people.googleEmail })
+          .from(people)
+          .where(eq(people.id, day.person_id))
+          .limit(1);
+        const name = person[0]?.displayName ?? day.person_id;
+        const cell = await tx
+          .select({ celula: users.celula })
+          .from(members)
+          .innerJoin(users, eq(users.id, members.userId))
+          .where(and(eq(members.personId, day.person_id), eq(members.status, "active")))
+          .orderBy(asc(members.id))
+          .limit(1);
+        const id = randomUUID();
+        const inserted = await tx
+          .insert(employeeLateWarningLogs)
+          .values({
+            id,
+            personId: day.person_id,
+            weekStart: day.week_start,
+            localDate: day.local_date,
+            firstAt: day.first_at,
+            personName: name,
+            email: person[0]?.googleEmail ?? null,
+            celula: cell[0]?.celula ?? null,
+            weeklyCount: 3,
+            message: employeeWarningMessage(name),
+            status: "pending",
+          })
+          .onConflictDoNothing({
+            target: [employeeLateWarningLogs.personId, employeeLateWarningLogs.weekStart],
+          })
+          .returning({ id: employeeLateWarningLogs.id });
+        if (inserted.length === 1) warningId = id;
+      }
+    }
+    return warningId;
+  });
+}
+
+/**
+ * Claims a pending warning for delivery: moves it to `sending` only when the
+ * activation window is open AND the person still has exactly three counted days
+ * at/after activation. The correlated count lives INSIDE the UPDATE's WHERE so
+ * the claim is a single atomic compare-and-set (a pre-check would be TOCTOU).
+ */
+export async function claimEmployeeWarningDrizzle(id: string): Promise<EmployeeWarning | undefined> {
+  const db = getDrizzleDb();
+  return db.transaction(async (tx) => {
+    const activation = await effectiveActivationDrizzle(tx);
+    const now = new Date().toISOString();
+    if (!activation || now < activation) return undefined;
+    const rows = await tx
+      .update(employeeLateWarningLogs)
+      .set({ status: "sending", attemptedAt: now })
+      .where(
+        and(
+          eq(employeeLateWarningLogs.id, id),
+          eq(employeeLateWarningLogs.status, "pending"),
+          gte(employeeLateWarningLogs.firstAt, activation),
+          sql`(SELECT COUNT(*) FROM ${employeeLoginDays} d
+               WHERE d.person_id = ${employeeLateWarningLogs.personId}
+                 AND d.week_start = ${employeeLateWarningLogs.weekStart}
+                 AND d.state = 'counted' AND d.first_at >= ${activation}) = 3`,
+        ),
+      )
+      .returning();
+    return rows[0] ? toWarning(rows[0]) : undefined;
+  });
+}
+
+/** Records the settled delivery outcome of a claimed (`sending`) warning. */
+export async function finishEmployeeWarningDrizzle(id: string, outcome: WarningDelivery): Promise<void> {
+  if (outcome.status === "sent" && (!outcome.channel || !outcome.ts)) {
+    throw new Error("Slack confirmation incomplete");
+  }
+  const db = getDrizzleDb();
+  await db.transaction(async (tx) => {
+    await tx
+      .update(employeeLateWarningLogs)
+      .set({
+        status: outcome.status,
+        error: outcome.error ?? null,
+        channel: outcome.channel ?? null,
+        slackTs: outcome.ts ?? null,
+        completedAt: new Date().toISOString(),
+      })
+      .where(and(eq(employeeLateWarningLogs.id, id), eq(employeeLateWarningLogs.status, "sending")));
+  });
+}
+
+/**
+ * Warning log list for a closed date range, optional cell filter, newest first.
+ * A `sending` row older than five minutes is surfaced as `uncertain` — a crash
+ * after posting is ambiguous, never auto-retried (same rule as libsql).
+ */
+export async function listEmployeeWarningsDrizzle(filters: {
+  desde: string;
+  hasta: string;
+  celula: string | null;
+}): Promise<EmployeeWarning[]> {
+  const rows = await getDrizzleDb()
+    .select()
+    .from(employeeLateWarningLogs)
+    .where(
+      and(
+        gte(employeeLateWarningLogs.localDate, filters.desde),
+        lte(employeeLateWarningLogs.localDate, filters.hasta),
+        filters.celula ? eq(employeeLateWarningLogs.celula, filters.celula) : undefined,
+      ),
+    )
+    .orderBy(desc(employeeLateWarningLogs.firstAt), desc(employeeLateWarningLogs.id))
+    .limit(200);
+  return rows.map(toWarning).map((row) =>
+    row.status === "sending" && row.attempted_at && Date.now() - new Date(row.attempted_at).getTime() > 5 * 60000
+      ? { ...row, status: "uncertain", error: "Envío sin confirmación final; requiere revisión manual." }
+      : row,
+  );
+}

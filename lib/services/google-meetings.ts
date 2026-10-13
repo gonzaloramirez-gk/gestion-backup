@@ -11,6 +11,7 @@ import { addDays, todayISO } from "@/lib/domain/date"
 import { getGoogleRefreshToken, getPersonById, setGoogleRefreshToken } from "@/lib/db/repos/people-switch"
 import { getPersonsByIds } from "@/lib/db/repos/people-switch"
 import {
+  listMeetingsByPersonAndDay,
   listMeetingsByPersonsInRange,
   listMeetingsInWindow,
   listPersonsWithCalendar,
@@ -18,6 +19,8 @@ import {
   type Meeting,
   type MeetingInput,
 } from "@/lib/db/repos/meetings-switch"
+import { listSheetRowsByMembersAndDate } from "@/lib/db/repos/task-sheets-switch"
+import { enqueueRecomputeDates } from "@/lib/db/repos/task-recompute-queue-switch"
 import { CalendarRateLimitError, getCalendarAccessToken, listDayEvents, RevokedTokenError } from "@/lib/services/calendar"
 import { cellSupervisorTargets, notify, type NotificationTarget } from "@/lib/services/notifications"
 import { listSupervisorsByCelula } from "@/lib/db/repos/users-switch"
@@ -71,6 +74,32 @@ export function dayWindow(dateArt: string): { timeMin: string; timeMax: string }
 }
 
 /**
+ * U3a-2 — intención DURABLE del recompute forzado por reuniones nuevas.
+ *
+ * El tick armaba `changedPersonIds` EN MEMORIA y recomputaba después de
+ * persistir; un corte en el medio dejaba los eventos guardados (ya no son
+ * "nuevos") y esas (tarea, fecha) no se recalculaban nunca, sin error visible.
+ * Acá se encolan en `task_recompute_queue` ANTES de persistir el día: la cola
+ * es idempotente por (task_id, date) y la drena el job de recompute, así que la
+ * próxima invocación las levanta aunque el proceso muera entre escrituras.
+ */
+async function enqueueMeetingRecomputeForPerson(personId: string, dateArt: string): Promise<void> {
+  try {
+    const roster = await listMembersGlobalWithPerson()
+    const memberIds = roster.filter((m) => m.personId === personId).map((m) => m.id)
+    if (memberIds.length === 0) return
+    const rows = await listSheetRowsByMembersAndDate(memberIds, dateArt)
+    const taskIds = [...new Set(rows.map((row) => row.taskId))]
+    for (const taskId of taskIds) {
+      await enqueueRecomputeDates(taskId, [dateArt])
+    }
+  } catch {
+    // Best-effort: la cola no es la autoridad; el recompute en memoria del
+    // tick (sync-jobs) sigue corriendo tras el refresh.
+  }
+}
+
+/**
  * Refresca las reuniones del día de una persona con calendario vinculado.
  * Persiste y devuelve las nuevas (para la notificación de Fase 4).
  * `deps` permite inyectar listDayEvents/getCalendarAccessToken falsos en
@@ -103,7 +132,32 @@ export async function refreshMeetingsForPerson(
       end: new Date(e.end).toISOString(),
       status: e.status,
     }))
+    // U3a-2 — intención DURABLE del recompute, encolada DOS veces: antes y
+    // después de persistir el día. La cola es idempotente por (task_id, date)
+    // (`ON CONFLICT DO UPDATE` sobre requested_at), así que el segundo encolado
+    // no duplica trabajo: solo garantiza que la última palabra la tenga el
+    // estado ya persistido.
+    //   - 1er encolado (antes de `replaceMeetingsForDay`): un corte entre el
+    //     encolado y el reemplazo deja la intención escrita; recomputar con las
+    //     reuniones viejas es idempotente y sin daño. Sin él, un corte entre
+    //     persistir y lo de después no dejaría rastro.
+    //   - 2do encolado (después de `replaceMeetingsForDay`): si el drenador ya
+    //     había consumido la entrada anterior (list + recompute + clear) antes
+    //     del reemplazo, la cola quedaba vacía y el estado nuevo nadie lo
+    //     anunciaba. Este encolado es el que reabre la fecha con el estado
+    //     persistido. Se hace pegado al reemplazo para minimizar la ventana.
+    // Sin eventos nuevos no se encola, para no forzar recomputes en cada
+    // refresh de 20min.
+    const persisted = await listMeetingsByPersonAndDay(personId, dateArt)
+    const persistedIds = new Set(persisted.map((m) => m.googleEventId))
+    const hasNewEvents = inputs.some((m) => !persistedIds.has(m.googleEventId))
+    if (hasNewEvents) {
+      await enqueueMeetingRecomputeForPerson(personId, dateArt)
+    }
     const { newEventIds } = await replaceMeetingsForDay(personId, dateArt, inputs)
+    if (hasNewEvents) {
+      await enqueueMeetingRecomputeForPerson(personId, dateArt)
+    }
     // Notificar las reuniones nuevas (best-effort, no rompe el refresh).
     await notifyNewMeetings(personId, inputs, newEventIds)
     return { status: "linked", meetings: inputs.length, newEventIds }

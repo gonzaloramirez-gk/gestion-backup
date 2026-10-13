@@ -5042,8 +5042,12 @@ export async function updateTaskGoal(userId: string, id: string, patch: UpdateTa
  * Rollover diario de objetivos (cron 8am ART): archiva con snapshot de
  * período todo objetivo diario activo cuyo período ya venció y crea el
  * reemplazo del día con fechas fijas = hoy (queda "esperando limpio" hasta
- * el primer sync de las 9am). Idempotente: una segunda corrida el mismo día
- * no encuentra diarios activos vencidos → no-op.
+ * el primer sync de las 9am).
+ *
+ * IDEMPOTENTE, incluso tras un corte a mitad de camino: el reemplazo de hoy
+ * (fechas fijas = hoy) se detecta por su propia ventana y la corrida se saltea
+ * ese objetivo entero, así que repetir el rollover el mismo día no duplica la
+ * fila ni deja el día sin objetivo.
  */
 export async function rolloverDailyGoals(): Promise<{ archived: number; created: number }> {
   const goals = await listAllActiveDailyGoals()
@@ -5051,7 +5055,36 @@ export async function rolloverDailyGoals(): Promise<{ archived: number; created:
   let archived = 0
   let created = 0
 
+  /**
+   * ¿El reemplazo de hoy ya lo escribió una corrida anterior de este rollover?
+   *
+   * Predicado preciso a propósito: la ventana del reemplazo es fija
+   * (`startDate = endDate = hoy`) y este rollover es el ÚNICO que escribe fechas
+   * fijas (`createTaskGoal` nunca las manda), así que `startDate === hoy`
+   * identifica al reemplazo sin ambigüedad.
+   *
+   * NO sirve el guard genérico "ya hay un objetivo activo sin vencer": con el
+   * orden crear→archivar, en el momento del insert el objetivo VENCIDO todavía
+   * está `active` (se archiva después), así que ese predicado lo tomaría como
+   * vigente y bloquearía la fila legítima — y si su `endDate` es `null` (ancla
+   * dinámica) el falso positivo es directo. `endDate >= hoy` descarta además
+   * una ventana que arranca hoy pero ya terminó.
+   */
+  const hasTodayReplacement = (userId: string, taskId: string): boolean =>
+    goals.some(
+      (other) =>
+        other.userId === userId &&
+        other.taskId === taskId &&
+        other.startDate === today &&
+        (other.endDate ?? "") >= today,
+    )
+
   for (const goal of goals) {
+    // El reemplazo de hoy ya existe: no se re-inserta ni se archiva a sí mismo
+    // (su período se calcula con ancla dinámica y se leería como vencido,
+    // dejando el día sin objetivo).
+    if (goal.startDate === today && (goal.endDate ?? "") >= today) continue
+
     // Mismo cálculo de período que getTaskGoalView (ancla dinámica).
     const links = await listTaskSheetMembers(goal.taskId)
     const memberIds =
@@ -5062,19 +5095,29 @@ export async function rolloverDailyGoals(): Promise<{ archived: number; created:
     // El período aún no venció (hoy o futuro): no se toca.
     if (period.endDate >= today) continue
 
+    // U3a-2: el reemplazo se crea ANTES de archivar el vencido. Atomicidad no
+    // es alcanzable desde acá (los repos de archivar/insertar abren cada uno su
+    // propio handle; una transacción conjunta exigiría variantes con `tx` en
+    // lib/db/repos/*, fuera de esta unidad), así que se invierte el orden: el
+    // peor estado tras un corte entre las dos escrituras es "el reemplazo de hoy
+    // ya activo + el vencido todavía activo", y la próxima corrida archiva el
+    // vencido sin volver a insertar (ver `hasTodayReplacement`). El estado "día
+    // sin objetivo activo" deja de existir, y el duplicado tampoco.
+    if (!hasTodayReplacement(goal.userId, goal.taskId)) {
+      await insertTaskGoal(goal.userId, {
+        taskId: goal.taskId,
+        name: goal.name,
+        target: goal.target,
+        type: goal.type,
+        memberIds: goal.memberIds.length > 0 ? goal.memberIds : undefined,
+        startDate: today,
+        endDate: today,
+      })
+      created += 1
+    }
+
     await archiveTaskGoalWithPeriod(goal.userId, goal.id, period.startDate, period.endDate)
     archived += 1
-
-    await insertTaskGoal(goal.userId, {
-      taskId: goal.taskId,
-      name: goal.name,
-      target: goal.target,
-      type: goal.type,
-      memberIds: goal.memberIds.length > 0 ? goal.memberIds : undefined,
-      startDate: today,
-      endDate: today,
-    })
-    created += 1
   }
 
   return { archived, created }

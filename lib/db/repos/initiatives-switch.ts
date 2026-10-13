@@ -224,6 +224,17 @@ export async function listDeliveryDailyByRange(...args: Parameters<typeof live.l
   return live.listDeliveryDailyByRange(...args);
 }
 
+// The Drizzle read already returns the snake_case gap-stats row shape
+// (listInitiativeDailyGapStatsByRangeDrizzle maps through toInitiativeGapStats),
+// so no facade-level row mapping is needed here.
+export async function listInitiativeDailyGapStatsByRange(...args: Parameters<typeof live.listInitiativeDailyGapStatsByRange>): ReturnType<typeof live.listInitiativeDailyGapStatsByRange> {
+  if (useSupabase()) {
+    const mod = await import("./initiatives-drizzle");
+    return mod.listInitiativeDailyGapStatsByRangeDrizzle(...args);
+  }
+  return live.listInitiativeDailyGapStatsByRange(...args);
+}
+
 export async function updateInitiativeConfig(...args: Parameters<typeof live.updateInitiativeConfig>): ReturnType<typeof live.updateInitiativeConfig> {
   if (useSupabase()) {
     const mod = await import("./initiatives-drizzle");

@@ -131,3 +131,19 @@ export async function listActiveExcessForTaskPerson(...args: Parameters<typeof l
   }
   return live.listActiveExcessForTaskPerson(...args);
 }
+
+export async function sumActiveJustificationMinutes(...args: Parameters<typeof live.sumActiveJustificationMinutes>): ReturnType<typeof live.sumActiveJustificationMinutes> {
+  if (useSupabase()) {
+    const mod = await import("./gap-justifications-drizzle");
+    return mod.sumActiveJustificationMinutesDrizzle(...args);
+  }
+  return live.sumActiveJustificationMinutes(...args);
+}
+
+export async function sumActiveJustificationMinutesByAnchor(...args: Parameters<typeof live.sumActiveJustificationMinutesByAnchor>): ReturnType<typeof live.sumActiveJustificationMinutesByAnchor> {
+  if (useSupabase()) {
+    const mod = await import("./gap-justifications-drizzle");
+    return mod.sumActiveJustificationMinutesByAnchorDrizzle(...args);
+  }
+  return live.sumActiveJustificationMinutesByAnchor(...args);
+}

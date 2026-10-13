@@ -16,7 +16,7 @@
  * The libsql functions stay the live path — nothing here is called by production
  * code yet (see lib/db/driver.ts).
  */
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import {
@@ -513,6 +513,34 @@ export async function listInitiativeDailyGapStatsDrizzle(
     .from(initiativeDailyGapStats)
     .where(eq(initiativeDailyGapStats.schemaId, schemaId))
     .orderBy(asc(initiativeDailyGapStats.artDate), asc(initiativeDailyGapStats.rpcUsername));
+  return rows.map(toInitiativeGapStats);
+}
+
+/**
+ * Daily bache aggregate rows of EVERY initiative in the closed [desde, hasta]
+ * range — the per-user view of /analytics filters by its own usernames.
+ * Mirrors initiatives.ts `listInitiativeDailyGapStatsByRange`, including the
+ * (art_date, schema_id, rpc_username) order.
+ */
+export async function listInitiativeDailyGapStatsByRangeDrizzle(
+  desde: string,
+  hasta: string,
+): Promise<InitiativeDailyGapStatsRow[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(initiativeDailyGapStats)
+    .where(
+      and(
+        gte(initiativeDailyGapStats.artDate, desde),
+        lte(initiativeDailyGapStats.artDate, hasta),
+      ),
+    )
+    .orderBy(
+      asc(initiativeDailyGapStats.artDate),
+      asc(initiativeDailyGapStats.schemaId),
+      asc(initiativeDailyGapStats.rpcUsername),
+    );
   return rows.map(toInitiativeGapStats);
 }
 

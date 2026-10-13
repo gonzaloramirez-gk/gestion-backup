@@ -33,7 +33,7 @@ import type {
   TaskSheetRow,
   TaskSheetRowSpanWithTask,
 } from "@/lib/domain";
-import type { InsertSheetRowsResult, TaskDoneStatRow } from "./task-sheets";
+import type { InsertSheetRowsResult, TaskDoneStatByMemberRow, TaskDoneStatRow, TaskSheetCoverageByMemberRow, TaskSheetCoverageRow } from "./task-sheets";
 
 type SheetRow = typeof taskSheetRows.$inferSelect;
 type StatRow = typeof taskDailyStats.$inferSelect;
@@ -811,6 +811,125 @@ export async function listDoneStatsByTaskDrizzle(taskId: string): Promise<TaskDo
         : Number(row.avgElapsedSeconds),
     rows_with_elapsed: Number(row.rowsWithElapsed ?? 0),
     total_gap_seconds: Number(row.totalGapSeconds ?? 0),
+  }));
+}
+
+/**
+ * 'done' daily aggregates of ONE member in the closed range, carrying the
+ * task_id — the per-user view of /analytics. Mirrors task-sheets.ts
+ * `listDoneStatsByMemberRange`, including the NULL-vs-0 distinction on
+ * avg_elapsed_seconds and the Number() normalization of the counters.
+ */
+export async function listDoneStatsByMemberRangeDrizzle(
+  memberId: string,
+  desde: string,
+  hasta: string,
+): Promise<TaskDoneStatByMemberRow[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select({
+      taskId: taskDailyStats.taskId,
+      memberId: taskDailyStats.memberId,
+      date: taskDailyStats.date,
+      count: taskDailyStats.count,
+      avgElapsedSeconds: taskDailyStats.avgElapsedSeconds,
+      rowsWithElapsed: taskDailyStats.rowsWithElapsed,
+      totalGapSeconds: taskDailyStats.totalGapSeconds,
+    })
+    .from(taskDailyStats)
+    .where(
+      and(
+        eq(taskDailyStats.memberId, memberId),
+        eq(taskDailyStats.result, "done"),
+        gte(taskDailyStats.date, desde),
+        lte(taskDailyStats.date, hasta),
+      ),
+    )
+    .orderBy(asc(taskDailyStats.taskId), asc(taskDailyStats.date));
+  return rows.map((row) => ({
+    task_id: row.taskId,
+    member_id: row.memberId,
+    date: row.date,
+    count: Number(row.count),
+    avg_elapsed_seconds:
+      row.avgElapsedSeconds === null || row.avgElapsedSeconds === undefined
+        ? null
+        : Number(row.avgElapsedSeconds),
+    rows_with_elapsed: Number(row.rowsWithElapsed ?? 0),
+    total_gap_seconds: Number(row.totalGapSeconds ?? 0),
+  }));
+}
+
+/**
+ * Daily coverage of ONE task (all members, all dates): the 'done' rows whose
+ * (coverage_start, coverage_end) are BOTH present. Mirrors task-sheets.ts
+ * `listSheetCoverageByTask`; the two columns are non-null by the WHERE, so the
+ * schema's nullable text type is narrowed with an assertion.
+ */
+export async function listSheetCoverageByTaskDrizzle(taskId: string): Promise<TaskSheetCoverageRow[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select({
+      memberId: taskDailyStats.memberId,
+      date: taskDailyStats.date,
+      coverageStart: taskDailyStats.coverageStart,
+      coverageEnd: taskDailyStats.coverageEnd,
+    })
+    .from(taskDailyStats)
+    .where(
+      and(
+        eq(taskDailyStats.taskId, taskId),
+        eq(taskDailyStats.result, "done"),
+        isNotNull(taskDailyStats.coverageStart),
+        isNotNull(taskDailyStats.coverageEnd),
+      ),
+    )
+    .orderBy(asc(taskDailyStats.memberId), asc(taskDailyStats.date));
+  return rows.map((row) => ({
+    member_id: row.memberId,
+    date: row.date,
+    coverage_start: row.coverageStart as string,
+    coverage_end: row.coverageEnd as string,
+  }));
+}
+
+/**
+ * Daily coverage of ONE member in the closed range, carrying the task_id —
+ * the per-user view of /analytics. Mirrors task-sheets.ts
+ * `listSheetCoverageByMemberRange`.
+ */
+export async function listSheetCoverageByMemberRangeDrizzle(
+  memberId: string,
+  desde: string,
+  hasta: string,
+): Promise<TaskSheetCoverageByMemberRow[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select({
+      taskId: taskDailyStats.taskId,
+      memberId: taskDailyStats.memberId,
+      date: taskDailyStats.date,
+      coverageStart: taskDailyStats.coverageStart,
+      coverageEnd: taskDailyStats.coverageEnd,
+    })
+    .from(taskDailyStats)
+    .where(
+      and(
+        eq(taskDailyStats.memberId, memberId),
+        eq(taskDailyStats.result, "done"),
+        gte(taskDailyStats.date, desde),
+        lte(taskDailyStats.date, hasta),
+        isNotNull(taskDailyStats.coverageStart),
+        isNotNull(taskDailyStats.coverageEnd),
+      ),
+    )
+    .orderBy(asc(taskDailyStats.taskId), asc(taskDailyStats.date));
+  return rows.map((row) => ({
+    task_id: row.taskId,
+    member_id: row.memberId,
+    date: row.date,
+    coverage_start: row.coverageStart as string,
+    coverage_end: row.coverageEnd as string,
   }));
 }
 

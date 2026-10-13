@@ -15,7 +15,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { and, asc, desc, eq, gte, inArray, isNotNull, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, lte, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { getDrizzleDb } from "../drizzle";
@@ -33,6 +33,8 @@ import {
   type ExcessPeriod,
 } from "@/lib/domain/baches";
 import type {
+  ActiveJustificationSumRow,
+  AnchorJustificationDayRow,
   CreateJustificationInput,
   GapJustification,
   GapJustificationAnchorKind,
@@ -526,4 +528,111 @@ export async function listHistoryGroupedDrizzle(
     userGroup.justifications.push(entry);
   }
   return [...bySupervisor.values()];
+}
+
+/**
+ * Active minutes per (task, member, person, day, anchor) for a SET of tasks —
+ * the per-initiative justified fold of /analytics. Mirrors gap-justifications.ts
+ * `sumActiveJustificationMinutes`: `COALESCE(SUM(minutes), 0)` so a group with
+ * no rows is 0 and NOT NULL, filtered to `status = 'active'`, optionally bounded
+ * by the anchor day (excess_date falls back to gap_date).
+ */
+export async function sumActiveJustificationMinutesDrizzle(
+  taskIds: readonly string[],
+  range?: { desde: string; hasta: string },
+): Promise<ActiveJustificationSumRow[]> {
+  if (taskIds.length === 0) return [];
+  const db = getDrizzleDb();
+  // `::text` is REQUIRED: a raw SQL expression bypasses Drizzle's column
+  // mapper, and postgres.js parses a `date` (OID 1082) into a JS Date. Casting
+  // to text keeps the libsql `YYYY-MM-DD` string shape; ISO date text also
+  // compares lexicographically in the range filters below.
+  const day = sql<string>`coalesce(${gapJustifications.excessDate}, ${gapJustifications.gapDate})::text`;
+  // Postgres returns SUM(numeric/bigint) as a string (and NULL when the group
+  // is empty); COALESCE turns the empty group into 0, Number() normalizes the
+  // string — the libsql driver already hands back a number.
+  const minutes = sql<string>`coalesce(sum(${gapJustifications.minutes}), 0)`;
+  const conditions = [
+    eq(gapJustifications.status, "active"),
+    inArray(gapJustifications.taskId, [...taskIds]),
+  ];
+  if (range) conditions.push(sql`${day} >= ${range.desde}`, sql`${day} <= ${range.hasta}`);
+  const rows = await db
+    .select({
+      taskId: gapJustifications.taskId,
+      memberId: gapJustifications.memberId,
+      personId: gapJustifications.personId,
+      day,
+      anchorKind: gapJustifications.anchorKind,
+      excessPeriod: gapJustifications.excessPeriod,
+      minutes,
+    })
+    .from(gapJustifications)
+    .where(and(...conditions))
+    .groupBy(
+      gapJustifications.taskId,
+      gapJustifications.memberId,
+      gapJustifications.personId,
+      day,
+      gapJustifications.anchorKind,
+      gapJustifications.excessPeriod,
+    );
+  return rows.map((row) => ({
+    task_id: row.taskId,
+    member_id: row.memberId,
+    person_id: row.personId ?? null,
+    day: String(row.day),
+    anchor_kind: toAnchorKind(row.anchorKind),
+    excess_period: toExcessPeriod(row.excessPeriod),
+    minutes: Number(row.minutes ?? 0),
+  }));
+}
+
+/**
+ * Active minutes per (task, day, anchor) for ONE anchor — person (platform) OR
+ * member (sheet), both when the user has the two. Mirrors gap-justifications.ts
+ * `sumActiveJustificationMinutesByAnchor`, including its early return when both
+ * anchors are blank and the OR between them.
+ */
+export async function sumActiveJustificationMinutesByAnchorDrizzle(input: {
+  desde: string;
+  hasta: string;
+  personId?: string | null;
+  memberId?: string | null;
+}): Promise<AnchorJustificationDayRow[]> {
+  const personId = input.personId?.trim();
+  const memberId = input.memberId?.trim();
+  if (!personId && !memberId) return [];
+  const db = getDrizzleDb();
+  // Same `::text` cast and reason as sumActiveJustificationMinutesDrizzle.
+  const day = sql<string>`coalesce(${gapJustifications.excessDate}, ${gapJustifications.gapDate})::text`;
+  const minutes = sql<string>`coalesce(sum(${gapJustifications.minutes}), 0)`;
+  const anchorConditions: Parameters<typeof or> = [];
+  if (personId) anchorConditions.push(eq(gapJustifications.personId, personId));
+  if (memberId) anchorConditions.push(eq(gapJustifications.memberId, memberId));
+  const rows = await db
+    .select({
+      taskId: gapJustifications.taskId,
+      day,
+      anchorKind: gapJustifications.anchorKind,
+      excessPeriod: gapJustifications.excessPeriod,
+      minutes,
+    })
+    .from(gapJustifications)
+    .where(
+      and(
+        eq(gapJustifications.status, "active"),
+        or(...anchorConditions),
+        sql`${day} >= ${input.desde}`,
+        sql`${day} <= ${input.hasta}`,
+      ),
+    )
+    .groupBy(gapJustifications.taskId, day, gapJustifications.anchorKind, gapJustifications.excessPeriod);
+  return rows.map((row) => ({
+    task_id: row.taskId,
+    day: String(row.day),
+    anchor_kind: toAnchorKind(row.anchorKind),
+    excess_period: toExcessPeriod(row.excessPeriod),
+    minutes: Number(row.minutes ?? 0),
+  }));
 }

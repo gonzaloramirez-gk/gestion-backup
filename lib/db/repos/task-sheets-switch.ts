@@ -186,6 +186,30 @@ export async function listDoneStatsByTask(...args: Parameters<typeof live.listDo
   return live.listDoneStatsByTask(...args);
 }
 
+export async function listDoneStatsByMemberRange(...args: Parameters<typeof live.listDoneStatsByMemberRange>): ReturnType<typeof live.listDoneStatsByMemberRange> {
+  if (useSupabase()) {
+    const mod = await import("./task-sheets-drizzle");
+    return mod.listDoneStatsByMemberRangeDrizzle(...args);
+  }
+  return live.listDoneStatsByMemberRange(...args);
+}
+
+export async function listSheetCoverageByTask(...args: Parameters<typeof live.listSheetCoverageByTask>): ReturnType<typeof live.listSheetCoverageByTask> {
+  if (useSupabase()) {
+    const mod = await import("./task-sheets-drizzle");
+    return mod.listSheetCoverageByTaskDrizzle(...args);
+  }
+  return live.listSheetCoverageByTask(...args);
+}
+
+export async function listSheetCoverageByMemberRange(...args: Parameters<typeof live.listSheetCoverageByMemberRange>): ReturnType<typeof live.listSheetCoverageByMemberRange> {
+  if (useSupabase()) {
+    const mod = await import("./task-sheets-drizzle");
+    return mod.listSheetCoverageByMemberRangeDrizzle(...args);
+  }
+  return live.listSheetCoverageByMemberRange(...args);
+}
+
 export async function getTaskSheetDerived(...args: Parameters<typeof live.getTaskSheetDerived>): ReturnType<typeof live.getTaskSheetDerived> {
   if (useSupabase()) {
     const mod = await import("./task-sheets-drizzle");

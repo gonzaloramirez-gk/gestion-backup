@@ -83,12 +83,22 @@ negocio de `main`; resolver el borrado de `odd/tasks/guardias-historial-y-feriad
       (b) `user-day-time-drizzle.ts` — el replace hace `DELETE` sobre una partición que puede estar
       vacía (no bloquea filas inexistentes), así que un `INSERT` competidor puede chocar por PK donde
       libsql serializa.
-- [ ] **T5c** Auditar la paridad **funcional** de los mapeos Drizzle que ya existían en la rama, no solo
-      la que ve el tripwire. Hallazgo del explorer: `lib/db/repos/login-logs-drizzle.ts:31-45` solo
-      inserta el login, mientras el path libsql (`lib/db/repos/login-logs.ts:58-74`) captura la
-      llegada en la misma transacción. `db-driver-boundaries` verde **no** prueba equivalencia de
-      comportamiento: verificar este caso y barrer por otros paths libsql con transacción o
-      read-modify-write sin contraparte Drizzle equivalente.
+- [x] **T5c** Auditar la paridad **funcional** de los mapeos Drizzle que ya existían en la rama, no solo
+      la que ve el tripwire. **Cerrada en dos partes:** T5c-1 arregló el productor de llegadas
+      (`login-logs-drizzle` no capturaba, así que con `DB_DRIVER=supabase` `employee_login_days`
+      nunca se llenaba y **todo** el dominio de avisos quedaba muerto en Postgres); T5c-2 barrió los
+      pares `<X>.ts` vs `<X>-drizzle.ts` y encontró **11 divergencias más**, todas preexistentes.
+      `db-driver-boundaries` verde **no** prueba equivalencia de comportamiento: lo confirma este
+      barrido.
+- [ ] **T5e** Cerrar las divergencias del barrido T5c-2 (lista completa y priorizada en la evidencia
+      de T5c). Son preexistentes, no las introdujo esta feature, pero son el objetivo mismo de la
+      paridad: con `DB_DRIVER=supabase` la instancia paralela calcula distinto o pierde datos. Orden
+      propuesto por impacto: (1) cadena de analytics — proyección de entregas que no escribe
+      `first_start_at`/`sum_valid_duration` ni las uniones de `initiative_user_time_days`;
+      (2) atomicidad — reemplazo de reuniones sin transacción, day-stats de planilla sin batch, tarea
+      borrada que deja uniones huérfanas; (3) escrituras condicionales evaluadas en `SELECT`;
+      (4) serialización de particiones y `MAX(position)+1`; (5) contrato de `getDataVersion`.
+      **Decisión de alcance pendiente del usuario.**
 - [x] **T6** Suite completa + typecheck + build en ambos drivers.
 - [x] **T6b** Lint de la rama. `npx eslint` sobre los 32 archivos que cambiaron daba **112 errores**,
       todos `react-hooks/rules-of-hooks`: eslint interpreta el helper local `useSupabase()` de las
@@ -203,6 +213,73 @@ semántica de motores):
 
 Riesgo residual declarado: `captcha-tasks-drizzle` no devuelve `raw_json` (el `SELECT *` de libsql sí
 lo trae, pero no está en el tipo publicado y ningún consumidor lo lee).
+
+### T5c — paridad funcional (el tripwire no la ve)
+
+**T5c-1 (arreglado, commit `89cca4e`).** `login-logs-drizzle` solo insertaba el login; `login-logs.ts`
+(libsql) captura la llegada en la misma transacción. Con `DB_DRIVER=supabase`, `employee_login_days`
+nunca recibía una fila: sin llegadas no hay conteo semanal, no hay aviso del tercer día y el dominio
+entero queda muerto en Postgres. Se resolvió con un `captureEmployeeArrivalDrizzle(tx, …)` reutilizable
+en el repo de late-warnings, llamado dentro de la transacción del insert, con la semántica de libsql:
+commit de los dos o de ninguno, login previo del mismo día ART marca `excluded` con su `first_at`, piso
+de activación con early-return, y captura fallida que reinserta el login solo para no perderlo. Acá no
+va advisory lock porque libsql tampoco lo usa: es un upsert de una fila, no el agregado semanal.
+
+**T5c-2 (barrido, hallazgos abiertos como T5e).** Todas las siguientes son **preexistentes en la
+rama**, no las introdujo esta feature, y ninguna la puede ver el tripwire. Rutas relativas a
+`lib/db/repos/`. "Confirmado" = diferencia demostrable en el código; el escenario de reproducción
+contra Postgres no está verificado.
+
+*Pérdida o valores incorrectos, en silencio:*
+
+1. **La proyección de entregas no escribe dos columnas calculadas.** `initiatives.ts:819-833` inserta
+   `first_start_at` y `sum_valid_duration`; `initiative-delivery-projection-drizzle.ts:500-512` los
+   omite después de borrar la partición, así que quedan NULL y 0 por default (103/104). `/analytics`
+   consume justo esos campos (`lib/services/initiative-times.ts:451-452`). **Es el writer, no el mapper.**
+2. **No mantiene las uniones diarias de plataforma.** `initiatives.ts:854-869` hace DELETE+INSERT de
+   `initiative_user_time_days` con `foldDeliveryUserDayUnion`; `initiative-delivery-projection-drizzle.ts:515-581`
+   no escribe esas uniones. Quedan vacías con entregas nuevas y obsoletas al borrar entregas; el
+   selector de actividad las lee (`lib/services/initiative-times.ts:152-172`).
+3. **Borrar una tarea deja tiempo huérfano.** `tasks.ts:159` borra las uniones `source='sheet'`,
+   `scope_id=id`; `tasks-drizzle.ts:197-209` borra otros hijos y la tarea pero no esas filas, y la
+   tabla no declara FK al task. Una tarea borrada sigue aportando pares y tiempo a analytics.
+4. **Reemplazo de reuniones sin atomicidad.** `meetings.ts:58-100` lee, borra e inserta en una
+   transacción con rollback; `meetings-drizzle.ts:42-70` va en autocommit: si falla el segundo INSERT
+   quedan borradas las reuniones previas y persistida parte del reemplazo. Aun sin fallo, un lector
+   intermedio ve cero reuniones.
+5. **Day-stats de planilla sin batch.** `task-sheets.ts:913-931` aplica hasta 500 upserts en un batch
+   atómico; `task-sheets-drizzle.ts:759-773` los ejecuta uno por uno sin transacción: un error a mitad
+   deja el prefijo aplicado.
+
+*Escrituras condicionales y carreras:*
+
+6. **El backfill evalúa la condición en `SELECT` y escribe por id.** `task-sheets.ts:465-479` la lleva
+   en el propio UPDATE; `task-sheets-drizzle.ts:419-443` no: A selecciona una fila legacy, B la
+   normaliza, A la sobrescribe con su payload viejo y encima cuenta el `updated`.
+7. **`COALESCE` atómico traducido a valores preleídos.** `vacations.ts:433-435` preserva el motivo de
+   rechazo vigente cuando el argumento es NULL; `vacations-drizzle.ts:411-422` escribe el motivo leído
+   antes, así que una aprobación concurrente puede **borrar un rechazo recién escrito**. Misma
+   transformación en `daily-guardia.ts:128-131` vs `daily-guardia-drizzle.ts:97-115`.
+8. **Reemplazos de partición sin lock.** `gap-excess-buckets.ts:148-155` y `initiative-metrics.ts:68-90`
+   serializan DELETE+upsert en batch; sus pares Drizzle tienen transacción pero **ningún lock de
+   partición**: con la partición vacía, A y B borran sin bloquear filas, insertan claves distintas y
+   ambas commitean → queda `A ∪ B` en vez del último reemplazo (y por PK si las claves coinciden).
+   Es la misma raíz que T5d.
+9. **`MAX(position)+1` fuera del INSERT.** `task-assignments.ts:63-68` lo calcula inside;
+   `task-assignments-drizzle.ts:35-57` separa SELECT e INSERT sin lock: dos asignaciones leen el mismo
+   máximo y persisten la misma posición (el conflicto cubre task/person/date, no posición).
+10. **Conflicto de saludo convertido en éxito falso.** `slack-assign-state.ts:28-33` hace INSERT
+    normal y el segundo competidor falla por PK; `slack-assign-state-drizzle.ts:30-35` hace
+    DO NOTHING, ignora si insertó y devuelve igual `greetedBefore:false`: dos avisos concurrentes
+    reportan "primer saludo" y el contador queda en 0.
+11. **`getDataVersion` con fórmula distinta.** `tasks.ts:252-264` suma content-version, COUNT y MAX de
+    creación y excluye el sync operacional; `tasks-drizzle.ts:256-268` usa MAX de `last_synced_at` y
+    omite esos tres. Impacto acotado hoy: `lib/db/read-cache.ts:29` todavía importa el repo libsql.
+
+**No auditado (NO VERIFICADO), por proporcionalidad:** los pares `api-tokens`, `attendance`, `boards`,
+`captcha-*`, `holidays`, `notification-prefs`, `notifications`, `people`, `peopleforce`, `rpc-links`,
+`seguimiento-prefs`, `slack-person-links`, `task-bank`, `timeoff`, `tracking`, `users`, `vacation-config`;
+los nombres `task-bank`, `tracking` y `peopleforce` quedan como candidatos relevantes, no descartados.
 
 ### T6 — suite, typecheck y build en ambos drivers
 

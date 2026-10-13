@@ -25,6 +25,11 @@
  * (early-return antes de notificar; kill-switch NOTIFICATIONS_ENABLED
  * también respetado).
  *
+ * El tick del daemon es un loop sobre `SYNC_JOBS` (lib/services/sync-jobs.ts),
+ * que conserva el orden y el try/catch por paso; mover un carril a ese registro
+ * no cambia ventanas, cadencias ni defaults. El resto de los timers
+ * independientes (ingesta, parte diario, bot de captcha) siguen viviendo acá.
+ *
  * Uso:
  *   npx tsx scripts/sync-worker.ts            # daemon (Docker/Dokploy)
  *   npx tsx scripts/sync-worker.ts --once     # una corrida y sale (test)
@@ -65,243 +70,16 @@
  * /ingest/status y /health. El resto del worker solo necesita salida a
  * internet (Turso + Google Sheets + Supabase).
  */
-import { recomputeForMeetingChanges, rolloverDailyGoals, syncAllTaskSheets } from "../lib/services/task-sheets"
-import { syncAllInitiatives } from "../lib/services/supabase-sync"
-import { detectSupabaseLongGaps } from "../lib/services/seguimiento"
-import { notificationsEnabled } from "../lib/services/notifications"
-import { detectMeetingsNow, isMeetingRefreshDue, meetingRefreshIntervalMs, meetingRefreshMinutes, refreshAllMeetings } from "../lib/services/google-meetings"
-import { listMembersGlobalWithPerson } from "../lib/db/repos/members"
-import { refreshHolidaysIfStale } from "../lib/services/holidays"
-import { refreshPeopleForceIfStale } from "../lib/services/peopleforce"
-import {
-  isWeekendScanWindow,
-  postWeekendPollToSlack,
-  scanWeekendPolls,
-} from "../lib/services/slack-weekend-poll"
-import {
-  claimNextWeekendSyncRequest,
-  completeWeekendSyncRequest,
-} from "../lib/db/repos/weekend-switch"
 import { isDailyGuardiaDue, runDailyGuardiaForDate } from "../lib/services/daily-guardia"
 import { claimNextIngestJobExcluding, oldestPendingIngestAgeSeconds, reclaimStaleIngestJobs } from "../lib/db/repos/ingest-jobs-switch"
-import { runCaptchaTick } from "../lib/services/captcha-sync"
 import { runCaptchaPendingCheck, runCaptchaRankingPostIfDue } from "../lib/services/captcha-slack-bot"
 import { countRecomputeDates } from "../lib/db/repos/task-recompute-queue-switch"
 import { drainIngestLaneFromJob, drainRecomputeQueue, resolveIngestPort, startIngestServer } from "../lib/services/ingest-intake"
-import { isWorkDay, isWorkTime, toArgDate, toArgHour, todayISO } from "../lib/domain/date"
+import { SYNC_JOBS, log } from "../lib/services/sync-jobs"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
 const INGEST_POLL_MS = Number(process.env.INGEST_POLL_MS ?? 15_000)
-/** Tick de captcha (default 10 min): solo corre si hay token del día cargado. */
-const CAPTCHA_SYNC_MINUTES = Number(process.env.CAPTCHA_SYNC_MINUTES ?? 10)
 const ONCE = process.argv.includes("--once")
-
-/** El rollover corría a las 11:00 UTC en Vercel (08:00 ART). */
-const ROLLOVER_UTC_HOUR = 11
-
-function log(...args: unknown[]): void {
-  console.log(`[sync-worker ${new Date().toISOString()}]`, ...args)
-}
-
-/** Log del cambio de estado horario: evita spam de "skip" cada 5 min. */
-let lastWorkState: "work" | "off" | null = null
-function noteWorkState(now: Date): void {
-  const state = isWorkTime(now) ? "work" : "off"
-  if (state !== lastWorkState) {
-    log(`estado horario: ${state}`)
-    lastWorkState = state
-  }
-}
-
-async function runSync(): Promise<void> {
-  const now = new Date()
-  noteWorkState(now)
-  if (!isWorkTime(now)) return
-
-  const started = Date.now()
-  log("sync: arrancando")
-  const results = await syncAllTaskSheets()
-  const failed = results.filter((r) => !r.ok)
-  const skipped = results.filter((r) => r.skipped)
-  log(
-    `sync: ${results.length} tareas, ${failed.length} fallaron, ${skipped.length} con pull deshabilitado (${Date.now() - started}ms)`,
-    failed.length > 0 ? failed.map((r) => `${r.taskId}: ${r.error}`) : "",
-  )
-}
-
-let lastRolloverDay = ""
-/** Warn de env Supabase faltante: una sola vez (sin spam cada tick). */
-let warnedSupabaseEnv = false
-
-/**
- * IDs vistos por iniciativa, VIVOS entre ticks. El set se llena con IDs del
- * payload Supabase (y checks por PK); no descarga todo el histórico al iniciar
- * el proceso. El sync conserva la BD como fuente de verdad ante reinicios.
- */
-const supabaseKnownEvents = new Map<string, Set<number>>()
-
-/**
- * Sync de entregas de iniciativas (Supabase RPC → Turso local), cada tick
- * dentro de la ventana laboral. Reusa syncAllInitiatives — NO reimplementa
- * el fetching (el incremental por iniciativa vive adentro). Best-effort:
- * NUNCA lanza (un fallo no rompe el sync de planillas ni el tick).
- */
-async function runSupabaseSync(): Promise<void> {
-  if (!isWorkTime(new Date())) return
-  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
-    if (!warnedSupabaseEnv) {
-      warnedSupabaseEnv = true
-      console.warn(
-        "[sync-worker] supabase: skip (sin SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY)",
-      )
-    }
-    return
-  }
-
-  try {
-    const started = Date.now()
-    log("supabase: arrancando")
-    const outcomes = await syncAllInitiatives({ knownEvents: supabaseKnownEvents })
-    const succeeded = outcomes.filter((o) => o.ok).length
-    const upserted = outcomes.reduce((n, o) => n + (o.ok ? o.upserted : 0), 0)
-    log(
-      `supabase: ${succeeded}/${outcomes.length} iniciativas, ${upserted} nuevas (${Date.now() - started}ms)`,
-    )
-    for (const outcome of outcomes) {
-      if (!outcome.ok) {
-        console.warn(`[sync-worker] supabase: ${outcome.schemaId} falló: ${outcome.error}`)
-      }
-    }
-  } catch (error) {
-    console.warn(
-      "[sync-worker] supabase ERROR:",
-      error instanceof Error ? error.message : error,
-    )
-  }
-}
-
-/** Throttle del chequeo de baches Supabase: 1x cada 15 min (las keys
- * idempotentes ya dedupean; no hace falta correrlo en cada tick de 5 min). */
-let lastSupaGapCheckMs = 0
-const SUPA_GAP_CHECK_INTERVAL_MS = 15 * 60 * 1000
-
-/**
- * Baches largos de Supabase (espejo worker-side de los gaps de sheets):
- * corre después del sync de entregas, SOLO en ventana laboral y con el
- * kill-switch de notificaciones (mismo patrón que detectMeetingsNow).
- * Best-effort: nunca rompe el tick.
- */
-async function runSupabaseGapCheckIfDue(now: Date): Promise<void> {
-  if (!isWorkTime(now) || !notificationsEnabled()) return
-  if (now.getTime() - lastSupaGapCheckMs < SUPA_GAP_CHECK_INTERVAL_MS) return
-  lastSupaGapCheckMs = now.getTime()
-
-  const started = Date.now()
-  const notified = await detectSupabaseLongGaps()
-  if (notified > 0) log(`supa-gaps: ${notified} baches largos notificados (${Date.now() - started}ms)`)
-}
-
-async function runRolloverIfDue(now: Date): Promise<void> {
-  const todayUtc = now.toISOString().slice(0, 10)
-  if (lastRolloverDay === todayUtc) return
-  if (now.getUTCHours() < ROLLOVER_UTC_HOUR) return
-  if (!isWorkDay(now)) {
-    // Misma regla que el cron de Vercel: fin de semana no se toca la hoja.
-    lastRolloverDay = todayUtc
-    log("rollover: skip (fin de semana)")
-    return
-  }
-  if (!isWorkTime(now)) {
-    // Fuera de ventana: NO se marca el día — corre cuando abre la ventana.
-    return
-  }
-
-  const started = Date.now()
-  log("rollover: arrancando")
-  const { archived, created } = await rolloverDailyGoals()
-  lastRolloverDay = todayUtc
-  log(`rollover: ${archived} archivados, ${created} creados (${Date.now() - started}ms)`)
-}
-
-let lastMeetingRefreshMs = 0
-
-/**
- * Refresca las reuniones de Calendar de todas las personas vinculadas, cada
- * 20 min dentro del horario laboral (`MEETING_REFRESH_MINUTES`, default 20;
- * `isWorkTime`: lun-vie 9-18 + finde 9-13 ART). El refresh sigue GLOBAL por
- * persona con token (NO por célula: el scope por célula vive en notis y
- * recompute, sin cambiar permisos). Best-effort: un fallo no rompe el tick.
- *
- * Garantía "imprevista 20min": una reunión que aparece en Calendar tarda a lo
- * sumo un tick (≈20 min) en estar en `person_meetings` y, si trae eventos
- * nuevos, fuerza el recompute de ESA fecha aunque el CSV siga idéntico
- * (el short-circuit por `sheetCsvHash` no la taparía) — el bache con reunión
- * deja de contar en sheets y plataforma en el siguiente render.
- */
-async function runMeetingRefreshIfDue(now: Date): Promise<void> {
-  if (!isWorkTime(now)) return
-  const intervalMs = meetingRefreshIntervalMs()
-  if (!isMeetingRefreshDue(lastMeetingRefreshMs, now.getTime(), intervalMs)) return
-  lastMeetingRefreshMs = now.getTime()
-
-  const started = Date.now()
-  log(`meetings: refresh cada ${meetingRefreshMinutes()}min`)
-  const { refreshed, linked, changedPersonIds, newEvents } = await refreshAllMeetings()
-  log(`meetings: ${refreshed} personas, ${linked} con datos (${Date.now() - started}ms)`)
-  if (changedPersonIds.length === 0) return
-  // Visibilidad interna por célula (solo log: el refresh es global por
-  // persona con token; el scope por célula sigue en notis/recompute).
-  try {
-    const roster = await listMembersGlobalWithPerson()
-    const wanted = new Set(changedPersonIds)
-    const byCelula = new Map<string, number>()
-    let withoutCell = 0
-    for (const member of roster) {
-      if (!member.personId || !wanted.has(member.personId)) continue
-      if (member.celula) byCelula.set(member.celula, (byCelula.get(member.celula) ?? 0) + 1)
-      else withoutCell += 1
-    }
-    const cells = [...byCelula.entries()].map(([celula, n]) => `${celula}:${n}`).join(", ")
-    log(
-      `meetings: ${newEvents} nuevas en ${changedPersonIds.length} personas` +
-        (cells ? ` por célula [${cells}]` : "") +
-        (withoutCell > 0 ? ` +${withoutCell} sin célula` : ""),
-    )
-  } catch {
-    log(`meetings: ${newEvents} nuevas en ${changedPersonIds.length} personas`)
-  }
-  // Recompute forzado aunque el CSV siga igual (las reuniones no vienen en
-  // el CSV: sin esto el short-circuit por hash las ignoraría hasta que la
-  // hoja cambie).
-  try {
-    const { recomputed } = await recomputeForMeetingChanges(changedPersonIds, todayISO())
-    if (recomputed > 0) log(`meetings: recompute forzado en ${recomputed} tareas (CSV igual, meetings nuevas)`)
-  } catch (error) {
-    log("meetings-recompute ERROR:", error instanceof Error ? error.message : error)
-  }
-}
-
-let lastCaptchaSyncMs = 0
-
-/**
- * Tick de captcha cada `CAPTCHA_SYNC_MINUTES` (default 10): trae el JSON del
- * proveedor con los cookies del día y hace upsert solo de ids nuevos. Sin
- * token cargado en /profile no tickea (el service lo marca como no_token).
- * Best-effort: un fallo no rompe el tick (igual que planillas/Supabase).
- */
-async function runCaptchaSyncIfDue(now: Date): Promise<void> {
-  // Fuera del horario laboral (lun-vie 9-18, finde 9-13 ART): deshabilitado.
-  if (!isWorkTime(now)) return
-  const intervalMs = Number.isFinite(CAPTCHA_SYNC_MINUTES) && CAPTCHA_SYNC_MINUTES > 0 ? CAPTCHA_SYNC_MINUTES * 60_000 : 600_000
-  if (now.getTime() - lastCaptchaSyncMs < intervalMs) return
-  lastCaptchaSyncMs = now.getTime()
-  const result = await runCaptchaTick(now)
-  if (!result.ticked) {
-    if (result.reason !== "no_token") log(`captcha: sin tick (${result.reason}${result.detail ? ` ${result.detail}` : ""})`)
-    return
-  }
-  log(`captcha: +${result.inserted}/${result.fetched} (${result.artDate})`)
-}
 
 let lastCaptchaBotPendingMs = 0
 
@@ -327,59 +105,7 @@ async function runCaptchaBotIfDue(now: Date): Promise<void> {
   }
 }
 
-let lastHolidayRefreshDay = ""
-
-/**
- * Cache de feriados: 1x/día ART (el chequeo del meta es barato; el refresh
- * real descarga 2026/2027 + overrides). Best-effort: la API puede fallar y
- * el service degrada a fallback sin error (VR-6).
- */
-async function runHolidayRefreshIfDue(now: Date): Promise<void> {
-  // Fuera de ventana: no se marca el día — corre cuando abre la ventana.
-  if (!isWorkTime(now)) return
-  const todayArt = toArgDate(now.toISOString())
-  if (lastHolidayRefreshDay === todayArt) return
-  lastHolidayRefreshDay = todayArt
-
-  const started = Date.now()
-  const { fetched, source } = await refreshHolidaysIfStale()
-  if (fetched) log(`holidays: refresh desde ${source} (${Date.now() - started}ms)`)
-}
-
-let lastPeopleForceRefreshDay = ""
-
-/**
- * Sync automático de guardias de finde: mar/mié 9 y 16, jue 9 y 10 ART (la
- * decisión es los jueves; el último tick es el jueves 10:00). El worker hace
- * tick cada 5 min: el slot día|hora garantiza 1 scan por banda horaria exacta
- * — el jueves 9 y el jueves 10 son bandas distintas y corren como dos reads
- * separados. Usa force:true para que la última decisión sobrescriba (replace
- * total de reacciones, nunca append); fuera de ventana no hace nada. Lee SOLO
- * el canal general de Slack. Best-effort: nunca rompe el tick.
- */
-let lastWeekendSyncSlot = ""
 let lastDailyGuardiaDate = ""
-
-function weekendSyncSlot(now: Date): string | null {
-  if (!isWeekendScanWindow(now)) return null
-  const day = toArgDate(now.toISOString())
-  return `${day}|${toArgHour(now)}`
-}
-
-async function runWeekendPollSyncIfDue(now: Date): Promise<void> {
-  const slot = weekendSyncSlot(now)
-  if (!slot) return
-  if (slot === lastWeekendSyncSlot) return
-  lastWeekendSyncSlot = slot
-  try {
-    const summary = await scanWeekendPolls({ force: true, now })
-    log(`weekend-poll: slot ${slot} ${summary.ok}/${summary.channels} canal · ${summary.reactionsStored} reacciones`)
-  } catch (error) {
-    // Sin marcar el slot: reintenta en el próximo tick.
-    lastWeekendSyncSlot = ""
-    log("weekend-poll ERROR:", error instanceof Error ? error.message : error)
-  }
-}
 
 /**
  * Parte diario de guardia: UN SOLO intento normal por día hábil, dentro del
@@ -406,74 +132,6 @@ async function runDailyGuardiaIfDue(now: Date): Promise<void> {
   } catch (error) {
     lastDailyGuardiaDate = artDate
     log("daily-guardia ERROR:", error instanceof Error ? error.message : error)
-  }
-}
-
-/**
- * Cola manual de guardias (Vercel solo encola, nunca llama a Slack).
- * Corre en CADA tick sin ventana: el pedido es explícito del usuario y usa
- * force=true. Best-effort por pedido: un fallo marca error y sigue con el
- * siguiente; nunca rompe el tick.
- */
-async function runWeekendSyncQueueIfDue(now: Date): Promise<void> {
-  for (;;) {
-    let request
-    try {
-      request = await claimNextWeekendSyncRequest()
-    } catch (error) {
-      log("weekend-queue ERROR (claim):", error instanceof Error ? error.message : error)
-      return
-    }
-    if (!request) return
-    try {
-      if (request.kind === "scan") {
-        const summary = await scanWeekendPolls({ force: true, now })
-        await completeWeekendSyncRequest(
-          request.id,
-          true,
-          `${summary.ok}/${summary.channels} canal · ${summary.reactionsStored} reacciones`,
-        )
-        log(`weekend-queue: scan ${request.id.slice(0, 8)} ${summary.ok}/${summary.channels} canal · ${summary.reactionsStored} reacciones`)
-      } else {
-        const payload = JSON.parse(request.payload) as {
-          channelId?: string
-          text?: string
-        }
-        const channelId = typeof payload.channelId === "string" ? payload.channelId.trim() : ""
-        const text = typeof payload.text === "string" ? payload.text : ""
-        if (!channelId || !text.trim()) throw new Error("Pedido de publicación inválido")
-        const ts = await postWeekendPollToSlack(channelId, text)
-        await completeWeekendSyncRequest(request.id, true, `publicado ${ts}`)
-        log(`weekend-queue: post ${request.id.slice(0, 8)} en ${channelId} ts=${ts}`)
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      try {
-        await completeWeekendSyncRequest(request.id, false, message)
-      } catch {
-        // Best-effort: el pedido queda en running y se reintenta por antigüedad.
-      }
-      log(`weekend-queue ERROR (${request.kind} ${request.id.slice(0, 8)}):`, message)
-    }
-  }
-}
-
-/**
- * Licencias de PeopleForce: 1x/día ART (el propio service tiene su day-marker
- * en peopleforce_sync_meta; el guard de acá evita el chequeo repetido en cada
- * tick). Best-effort: sin PEOPLEFORCE_API_KEY o con fallo de fetch el service
- * degrada sin error (fail-open, REQ-2/REQ-8).
- */
-async function runPeopleForceRefreshIfDue(now: Date): Promise<void> {
-  if (!isWorkTime(now)) return
-  const todayArt = toArgDate(now.toISOString())
-  if (lastPeopleForceRefreshDay === todayArt) return
-  lastPeopleForceRefreshDay = todayArt
-
-  const started = Date.now()
-  const { fetched, matched, unmatched } = await refreshPeopleForceIfStale()
-  if (fetched) {
-    log(`peopleforce: ${matched} licencias matcheadas, ${unmatched} sin match (${Date.now() - started}ms)`)
   }
 }
 
@@ -578,71 +236,21 @@ async function tick(): Promise<void> {
   }
 }
 
+/**
+ * Tick: loop sobre `SYNC_JOBS` en el orden histórico, con un try/catch por
+ * paso (un paso que falla no aborta los siguientes). El log de error usa el
+ * `name` del job, que es el mismo prefijo que tenía cada paso inline.
+ */
 async function runTick(): Promise<void> {
-  try {
-    await runSync()
-  } catch (error) {
-    log("sync ERROR:", error instanceof Error ? error.message : error)
-  }
-  try {
-    await runSupabaseSync()
-  } catch (error) {
-    log("supabase ERROR:", error instanceof Error ? error.message : error)
-  }
-  try {
-    await runSupabaseGapCheckIfDue(new Date())
-  } catch (error) {
-    log("supa-gaps ERROR:", error instanceof Error ? error.message : error)
-  }
-  try {
-    await runRolloverIfDue(new Date())
-  } catch (error) {
-    // Sin marcar lastRolloverDay: reintenta en el próximo tick.
-    log("rollover ERROR:", error instanceof Error ? error.message : error)
-  }
-  try {
-    await runMeetingRefreshIfDue(new Date())
-  } catch (error) {
-    // Best-effort: sin marcar la hora, reintenta en el próximo tick.
-    log("meetings ERROR:", error instanceof Error ? error.message : error)
-  }
-  try {
-    await runCaptchaSyncIfDue(new Date())
-  } catch (error) {
-    log("captcha ERROR:", error instanceof Error ? error.message : error)
-  }
-  try {
-    // "En reunión ahora": consulta SOLO la BD local (sin tocar Google), cada
-    // tick. Dedupe por uniqueKey (meeting:now) — un evento notifica una vez.
-    // Fuera de ventana o con el kill-switch apagado: cero detección y cero
-    // escrituras (early-return antes de notificar).
-    const now = new Date()
-    if (isWorkTime(now) && notificationsEnabled()) {
-      const notified = await detectMeetingsNow(now)
-      if (notified > 0) log(`meetings: ${notified} "en reunión" notificadas`)
+  for (const job of SYNC_JOBS) {
+    try {
+      const now = new Date()
+      const ctx = { now }
+      if (!job.isDue(ctx)) continue
+      await job.run(ctx)
+    } catch (error) {
+      log(`${job.name} ERROR:`, error instanceof Error ? error.message : error)
     }
-  } catch (error) {
-    log("meetings-now ERROR:", error instanceof Error ? error.message : error)
-  }
-  try {
-    await runHolidayRefreshIfDue(new Date())
-  } catch (error) {
-    log("holidays ERROR:", error instanceof Error ? error.message : error)
-  }
-  try {
-    await runPeopleForceRefreshIfDue(new Date())
-  } catch (error) {
-    log("peopleforce ERROR:", error instanceof Error ? error.message : error)
-  }
-  try {
-    await runWeekendPollSyncIfDue(new Date())
-  } catch (error) {
-    log("weekend-poll ERROR:", error instanceof Error ? error.message : error)
-  }
-  try {
-    await runWeekendSyncQueueIfDue(new Date())
-  } catch (error) {
-    log("weekend-queue ERROR:", error instanceof Error ? error.message : error)
   }
 }
 

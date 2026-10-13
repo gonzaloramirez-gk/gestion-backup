@@ -514,8 +514,9 @@ El esquema es la mitad del trabajo. Para que la instancia Supabase sea testeable
 
 **Lo que quedó listo para que pruebes en paralelo**
 
-- La rama `migrations-supabase` está nivelada con `main` y **compila**: 26 commits sobre el merge, árbol
-  limpio, **sin push**.
+- La rama `migrations-supabase` está nivelada con `main` y **compila**: más de una veintena de commits
+  sobre el merge (el número exacto se lee con `git log --oneline 1c5e9e1..HEAD`, porque cada commit de
+  documentación lo mueve), árbol limpio, **sin push**.
 - Los tres tripwires estructurales verdes: forma (11/11), namespace de SQL crudo (5/5) y capa de switch
   (7/7, con 0 cruces no listados y las mismas 16 excepciones justificadas).
 - `npm run build` verde con **ambos** drivers.

@@ -53,8 +53,24 @@ negocio de `main`; resolver el borrado de `odd/tasks/guardias-historial-y-feriad
 - [x] **T1** Merge de `main` en `migrations-supabase`, resolviendo los 6 conflictos por facades.
 - [x] **T2** Instalar deps y capturar el baseline RED de la suite con evidencia.
 - [x] **T3** Atribuir los fallos no estructurales (¿`main`, merge o entorno?).
-- [ ] **T4** Portar 095–106 a `drizzle-schema.ts` + migración `drizzle/`; `drizzle-schema-parity` y
-      `sql-namespace-boundaries` verdes.
+- [x] **T3b** Defectos de seguimiento del merge que `tsc` destapó: la rama **no compilaba**. (a)
+      `app/analytics/page.tsx` quedó con `todayISO` importado dos veces (la línea de la rama + la de
+      `main`) y `daysFromNow` sin uso: la resolución del merge tomó el cuerpo de `main` y dejó el
+      import de la rama; (b) `lib/db/repos/initiatives-drizzle.ts` `toDeliveryDaily()` no mapeaba
+      `first_start_at` / `sum_valid_duration`, que `main` ya exige en `InitiativeDeliveryDailyRow`
+      (`lib/db/schema.ts:644`). Ninguno de los dos lo detectaban los tests: solo `tsc`/build.
+- [x] **T4** Portar 095–106 a `drizzle-schema.ts` + migración `drizzle/`; `drizzle-schema-parity` y
+      `sql-namespace-boundaries` verdes. Solo **forma**: 11 tablas + 3 columnas + `TABLE_NAMES`.
+      Los dos tests de paridad comparan tablas/columnas/nullability/índices/CHECK, **no tipos**, y
+      descubren el esperado del SQLite real (`sqlite_master` + `PRAGMA table_info`), no de un fixture.
+- [ ] **T4b** Paridad de **datos** de 095–106 en Postgres. El port de DDL no la cubre y
+      `drizzle-kit generate` no emite `INSERT`/`UPDATE`. Faltan, verificado con evidencia:
+      `101`/`102` (seed de 6 plantillas de `captcha_bot_templates` + split de ranking), `097`
+      (activación/piso de `employee_warning_meta`), y el reset de los marcadores de backfill que
+      hacen `103`/`104`/`105` (delivery) y `106` (delivery + sheet). Sin esto, un deploy Supabase
+      queda con la tabla de plantillas vacía y con agregados que creen estar completos.
+      Destino natural: los `scripts/supabase-slice-0N.sql` (convención del runbook: lo que Drizzle
+      no modela) o un seed idempotente, a decidir en T4b.
 - [ ] **T5a** Repos Drizzle + facades de los 6 dominios nuevos (captcha-links, captcha-tasks,
       captcha-sync, captcha-slack-bot, employee-late-warnings, user-day-time).
 - [ ] **T5b** Enrutar los 35 call sites por los facades y `@/lib/db/query-switch`;
@@ -64,6 +80,66 @@ negocio de `main`; resolver el borrado de `odd/tasks/guardias-historial-y-feriad
 - [ ] **T8** Commits por unidad de trabajo en la rama (sin push).
 
 ## Evidence
+
+### T3b — seguimiento del merge (build roto)
+
+`npx tsc --noEmit` sobre `1c5e9e1` daba **2 errores**, ninguno detectable por la suite:
+
+- `app/analytics/page.tsx` **TS2300**: `todayISO` importado dos veces — la resolución del merge tomó
+  el cuerpo de `main` (que ya lo importa en `:24`) y dejó la línea de import de la rama, que además
+  traía `daysFromNow` **sin uso** en el cuerpo de `main`. Fix: se borró esa línea entera; el
+  `daysFromNow` no se reubicó porque no se usa en el archivo resultante.
+- `lib/db/repos/initiatives-drizzle.ts` **TS2739**: `toDeliveryDaily()` no mapeaba `first_start_at`
+  ni `sum_valid_duration`, que `main` ya exige en `InitiativeDeliveryDailyRow` (`lib/db/schema.ts:644`,
+  migraciones 103/104). Fix: se agregaron los dos campos espejando literalmente el path libsql
+  (`lib/db/repos/initiatives.ts:513`), incluidos los fallbacks `?? null` y `Number(... ?? 0)`.
+
+Evidencia: `npx tsc --noEmit` posterior = **salida vacía, 0 errores** (verificado dos veces, por el
+worker y por el verificador independiente). `git diff HEAD -- app/analytics/page.tsx` = una sola
+línea eliminada; el mapper quedó equivalente campo por campo (11 campos) contra el tipo y contra el
+path libsql.
+
+### T4 — port de 095–106 (11 tablas + 3 columnas)
+
+`drizzle/0001_broad_patriot.sql` + `drizzle/meta/0001_snapshot.json` + entrada de journal, generados
+con `drizzle-kit generate` (nunca escritos a mano). Declarados en `lib/db/drizzle-schema.ts`:
+
+| Origen | Qué |
+|---|---|
+| 095 | `weekend_poll_reactions.available_days` (text) |
+| 096 | `employee_warning_meta`, `employee_login_days`, `employee_late_warning_logs` |
+| 098 | `captcha_tasks`, `captcha_sync_state` |
+| 099 | `captcha_email_links` |
+| 100 | `captcha_bot_config`, `captcha_bot_templates`, `captcha_bot_messages` |
+| 103/104 | `initiative_delivery_daily.first_start_at`, `.sum_valid_duration` (int NOT NULL DEFAULT 0) |
+| 105 | `initiative_delivery_hourly` (PK `art_date, schema_id, rpc_username, hour`) |
+| 106 | `initiative_user_time_days` (PK `art_date, source, scope_id, user_key`, CHECK `source`) |
+
+Criterio de aceptación, reproducido de forma independiente por el verificador (dos corridas cada uno,
+cero skip):
+
+| Comando | Resultado |
+|---|---|
+| `tests/drizzle-schema-parity.test.ts` | **11/11 pass, 0 fail** |
+| `tests/sql-namespace-boundaries.test.ts` | **5/5 pass, 0 fail** |
+| `npx tsc --noEmit` | **0 errores** |
+| `drizzle-kit generate` (2ª corrida) | `No schema changes, nothing to migrate` → **drift 0** |
+
+Auditoría de fidelidad del DDL (tabla por tabla contra 095–106): ninguna columna, PK, UNIQUE, índice
+(con su nombre SQL exacto), CHECK ni DEFAULT faltante. Dos divergencias **deliberadas y documentadas**:
+
+1. **PK `TEXT` nullable en SQLite → `NOT NULL` en Postgres** (8 tablas). SQLite permite `NULL` en una
+   PK `TEXT` de tabla ordinaria; Postgres no puede. El contrato del test lo exime explícitamente
+   (`tests/drizzle-schema-parity.test.ts:275-277`: solo falla el caso inverso). Riesgo residual real
+   pero acotado: si en la data de producción existieran filas con PK `NULL`, la migración de datos
+   las rechazaría. No hay evidencia de que existan; **queda como chequeo previo al cutover**.
+2. `WITHOUT ROWID` (105/106) no tiene equivalente Postgres: **no portado a propósito**.
+
+**Drift de arrastre (honesto, no error del port):** el `0000_snapshot` no contenía `api_tokens`,
+`api_feedback_requests`, `task_recompute_queue` ni `weekend_polls.extra_date`, y su CHECK de
+`day_choice` era el viejo de 5 valores; el `drizzle-schema.ts` de HEAD ya los declaraba. El `0001`
+los crea/amplía. Verificado contra `drizzle/meta/0000_snapshot.json` y contra el schema de HEAD: es
+diff real, y no colisiona con los `scripts/supabase-slice-0N.sql`.
 
 ### T1 — merge (commit `1c5e9e1`)
 

@@ -556,20 +556,27 @@ export async function ingestSheetPush(body: SheetsIngestBody): Promise<SheetsIng
   const changed = inserted > 0 || updated > 0
   // Un solo sello para el enqueue (y para el sync).
   const syncStamp = new Date().toISOString()
-  if (changed) {
-    // Desacoplar INSERT de RECOMPUTE: el push sólo encola. El drain corre un
-    // `recomputeTaskSheetDates` por tarea con la unión de las fechas
-    // pendientes. El sello `last_synced_at` va igual: es el timestamp
-    // operacional que la UI muestra y ordena, y ya no implica "stats al día"
-    // — esa lectura la da el payload derivado, que el drain refresca.
-    //
-    // NO se toca `task_sheet_derived.computed_at` acá: los stats de esas
-    // fechas todavía no están recalculados, y estampar el payload como
-    // fresco le mentiría al gate de frescura del render (lo serviría rancio
-    // por hasta 60 s). Sin sello, el render cae al recálculo completo y se
-    // auto-cura si el drain no llegara a correr.
-    await enqueueRecomputeDates(task.id, affectedDates)
-  } else {
+  // U3a-1: el encolado es INCONDICIONAL por página, no "sólo si hubo filas
+  // nuevas". El INSERT de filas y el enqueue son dos escrituras separadas (el
+  // insert no corre en una transacción que podamos compartir; ver
+  // `insertSheetRowsDrizzle`: SELECT + INSERT por fila + backfill por chunk),
+  // así que un corte entre ambas deja filas escritas sin recompute. Encolar
+  // SIEMPRE es la única forma de que el reenvío cure ese estado: un push
+  // duplicado (todas las filas ya existían, `changed === false`) vuelve a
+  // pedir las fechas de la página y el drain las recalcula. El encolado es
+  // idempotente por (task_id, date) y sólo refresca `requested_at`.
+  //
+  // Desacoplar INSERT de RECOMPUTE: el push sólo encola; el drain corre un
+  // `recomputeTaskSheetDates` por tarea con la unión de las fechas pendientes.
+  await enqueueRecomputeDates(task.id, affectedDates)
+  if (!changed) {
+    // NO se toca `task_sheet_derived.computed_at` cuando el push SÍ cambió
+    // algo: los stats de esas fechas todavía no están recalculados, y estampar
+    // el payload como fresco le mentiría al gate de frescura del render (lo
+    // serviría rancio por hasta 60 s). Sin sello, el render cae al recálculo
+    // completo y se auto-cura si el drain no llegara a correr. Un push
+    // duplicado, en cambio, no cambió los inputs del derivado: se mantiene el
+    // sello para no forzar un rebuild histórico.
     try {
       if (autoMatchedLinks === 0) {
         await touchTaskSheetDerivedComputedAt(task.id, task.sheetContentVersion ?? 0, syncStamp)
@@ -582,6 +589,10 @@ export async function ingestSheetPush(body: SheetsIngestBody): Promise<SheetsIng
   if (changed || autoMatchedLinks > 0) invalidateTaskSheetDerivedCache(task.id)
   return {
     insertadas: inserted,
+    // El contrato del ACK NO cambia: `fechasRecalculadas` sigue significando
+    // "el push trajo trabajo nuevo" (filas insertadas o backfilleadas), no
+    // "lo que se encoló internamente". Un reenvío 100% duplicado sigue
+    // devolviendo [] aunque por dentro haya re-pedido la fecha.
     fechasRecalculadas: changed ? affectedDates : [],
     omitidas,
     colisiones,

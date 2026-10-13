@@ -366,7 +366,19 @@ describe("ingestSheetPush encola; drainRecomputeQueue recalcula", () => {
     assert.deepEqual(await drainRecomputeQueue(), { tasks: 0, dates: 0, failed: 0 })
   })
 
-  it("push duplicado no reencola (0 insertadas → sin fechas pendientes)", async () => {
+  it("un push duplicado reencola igual (durabilidad del corte)", async () => {
+    // U3a-1: el encolado pasó de condicional ("si nada cambió, no recalcules")
+    // a INCONDICIONAL por página. El trade: cuesta un recompute extra en cada
+    // reenvío de una página 100% duplicada, y se acepta a cambio de que un
+    // corte entre el INSERT y el encolado no deje una fecha sin recalcular
+    // nunca; el reenvío es el camino de RECUPERACIÓN, no el normal.
+    //
+    // El arreglo ideal sería la atomicidad del insert+encolado, hoy no
+    // alcanzable: `insertSheetRowsDrizzle` no es una sola transacción
+    // (SELECT + INSERT por fila + backfill por chunk) y los repos no comparten
+    // handle de transacción (el enqueue vive en otro repo del switch).
+    // El ACK no cambia: `fechasRecalculadas` sigue significando "el push trajo
+    // trabajo nuevo", así que un reenvío duplicado devuelve [].
     const { taskId } = await seedTaskWithMember("Dup")
     const body = {
       planilla: taskId,
@@ -377,8 +389,11 @@ describe("ingestSheetPush encola; drainRecomputeQueue recalcula", () => {
 
     const second = await ingestSheetPush(body)
     assert.equal(second.insertadas, 0)
-    assert.deepEqual(second.fechasRecalculadas, [])
-    assert.equal(await countRecomputeDates(taskId), 0)
-    assert.deepEqual(await drainRecomputeQueue(), { tasks: 0, dates: 0, failed: 0 })
+    assert.deepEqual(second.fechasRecalculadas, [], "el ACK no cambia: sin trabajo nuevo")
+    // Invariante nueva: la fecha vuelve a quedar encolada y el drain la cubre,
+    // aunque todas las filas ya existían.
+    assert.equal(await countRecomputeDates(taskId), 1, "el reenvío duplicado reencola la fecha")
+    assert.deepEqual(await drainRecomputeQueue(), { tasks: 1, dates: 1, failed: 0 })
+    assert.equal(await countRecomputeDates(taskId), 0, "el drain limpió la fecha reencolada")
   })
 })

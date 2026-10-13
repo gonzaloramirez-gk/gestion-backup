@@ -9,7 +9,7 @@
  * health signal reflects the latest request. The libsql functions stay the live
  * path (see lib/db/driver.ts).
  */
-import { and, asc, count, eq, inArray, min } from "drizzle-orm";
+import { and, asc, count, eq, inArray, lte, min } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import { taskRecomputeQueue } from "../drizzle-schema";
@@ -67,22 +67,48 @@ export async function listRecomputeTaskIdsDrizzle(): Promise<string[]> {
   return rows.map((row) => row.taskId);
 }
 
+/**
+ * `requested_at` snapshot per task, captured by `listRecomputeDatesDrizzle` and
+ * consumed by `clearRecomputeDatesDrizzle`.
+ *
+ * WHY module state instead of a parameter: the drainer is the only production
+ * caller and it lives outside this unit's edit surface, and the switch facade
+ * types the call from the libsql sibling's `(taskId, dates)` signature, so a
+ * third argument could not travel through `Parameters<typeof
+ * live.clearRecomputeDates>` without touching both. The snapshot is the MAX
+ * `requested_at` read at list time (DB-written timestamps, so no clock skew
+ * against `Date.now()`): the DELETE drops a date only when its row is still
+ * `<= snapshot`, i.e. it was NOT re-requested while the recompute ran.
+ */
+const listedRequestedAtByTask = new Map<string, string>();
+
 /** Pending dates of ONE task, ascending (same order the CSV uses). */
 export async function listRecomputeDatesDrizzle(taskId: string): Promise<string[]> {
   const rows = await getDrizzleDb()
-    .select({ date: taskRecomputeQueue.date })
+    .select({ date: taskRecomputeQueue.date, requestedAt: taskRecomputeQueue.requestedAt })
     .from(taskRecomputeQueue)
     .where(eq(taskRecomputeQueue.taskId, taskId))
     .orderBy(asc(taskRecomputeQueue.date))
-    .catch(() => [] as Array<{ date: string }>);
+    .catch(() => [] as Array<{ date: string; requestedAt: string }>);
+  if (rows.length > 0) {
+    let snapshot = rows[0].requestedAt;
+    for (const row of rows) if (row.requestedAt > snapshot) snapshot = row.requestedAt;
+    listedRequestedAtByTask.set(taskId, snapshot);
+  } else {
+    listedRequestedAtByTask.delete(taskId);
+  }
   return rows.map((row) => row.date);
 }
 
 /**
- * Deletes ONLY the dates the drain finished recomputing. Complementary to the
- * idempotent enqueue: a date re-enqueued while its recompute ran (concurrent
- * push) is not touched by the DELETE and waits for the next tick instead of
- * being lost.
+ * Deletes ONLY the dates the drain finished recomputing AND that were not
+ * re-requested while it ran. Complementary to the idempotent enqueue: the
+ * snapshot captured by {@link listRecomputeDatesDrizzle} is compared against
+ * each row's `requested_at`, so a date re-enqueued during the compute
+ * (concurrent push) has a fresher `requested_at` and survives the DELETE,
+ * waiting for the next tick instead of being lost. When no snapshot exists
+ * (direct call without a preceding list, e.g. tests) the delete stays
+ * unconditional, preserving the previous behaviour.
  */
 export async function clearRecomputeDatesDrizzle(
   taskId: string,
@@ -90,9 +116,17 @@ export async function clearRecomputeDatesDrizzle(
 ): Promise<void> {
   const clean = cleanDates(dates);
   if (clean.length === 0) return;
+  const snapshot = listedRequestedAtByTask.get(taskId);
+  listedRequestedAtByTask.delete(taskId);
   await getDrizzleDb()
     .delete(taskRecomputeQueue)
-    .where(and(eq(taskRecomputeQueue.taskId, taskId), inArray(taskRecomputeQueue.date, clean)));
+    .where(
+      and(
+        eq(taskRecomputeQueue.taskId, taskId),
+        inArray(taskRecomputeQueue.date, clean),
+        snapshot ? lte(taskRecomputeQueue.requestedAt, snapshot) : undefined,
+      ),
+    );
 }
 
 /**

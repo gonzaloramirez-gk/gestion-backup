@@ -16,8 +16,11 @@
  *   - `run(ctx)`: el trabajo del paso. NO reimplementa lógica de negocio, solo
  *     la orquestación que vivía en el worker.
  *
- * NO incluye los timers independientes (ingesta, parte diario, bot de captcha):
- * esos siguen en el worker y se mueven en U2b.
+ * Los timers independientes (ingesta, parte diario, bot de captcha) viven en
+ * `SYNC_TIMER_JOBS` (U2b): mismo contrato `isDue`/`run`, invocables por nombre
+ * con `runSyncJobByName`. El daemon conserva sus `setInterval` propios y los
+ * dispara por nombre, así que la concurrencia (tick + timers en paralelo) y
+ * las cadencias quedan EXACTAMENTE iguales.
  */
 import { recomputeForMeetingChanges, rolloverDailyGoals, syncAllTaskSheets } from "./task-sheets"
 import { syncAllInitiatives } from "./supabase-sync"
@@ -39,6 +42,15 @@ import {
   completeWeekendSyncRequest,
 } from "../db/repos/weekend-switch"
 import { runCaptchaTick } from "./captcha-sync"
+import { isDailyGuardiaDue, runDailyGuardiaForDate } from "./daily-guardia"
+import {
+  claimNextIngestJobExcluding,
+  oldestPendingIngestAgeSeconds,
+  reclaimStaleIngestJobs,
+} from "../db/repos/ingest-jobs-switch"
+import { runCaptchaPendingCheck, runCaptchaRankingPostIfDue } from "./captcha-slack-bot"
+import { countRecomputeDates } from "../db/repos/task-recompute-queue-switch"
+import { drainIngestLaneFromJob, drainRecomputeQueue } from "./ingest-intake"
 import { isWorkDay, isWorkTime, toArgDate, toArgHour, todayISO } from "../domain/date"
 
 /** Tick de captcha (default 10 min): solo corre si hay token del día cargado. */
@@ -180,7 +192,10 @@ export const SYNC_JOBS: readonly SyncJob[] = [
       if (lastRolloverDay === todayUtc) return false
       if (ctx.now.getUTCHours() < ROLLOVER_UTC_HOUR) return false
       if (!isWorkDay(ctx.now)) {
-        // Misma regla que el cron de Vercel: fin de semana no se toca la hoja.
+        // isWorkDay incluye sábado y domingo (WORK_WEEKEND_DAYS), así que el
+        // rollover también corre el fin de semana: con la config confirmada
+        // esta rama no se alcanza y queda como red de seguridad. (El comentario
+        // viejo decía "fin de semana no se toca la hoja" — era falso.)
         lastRolloverDay = todayUtc
         log("rollover: skip (fin de semana)")
         return false
@@ -394,3 +409,209 @@ export const SYNC_JOBS: readonly SyncJob[] = [
     },
   },
 ]
+
+/**
+ * Timers independientes (U2b).
+ *
+ * Estos carriles NO corren dentro del tick: cada uno tiene su `setInterval`
+ * propio en el daemon (ingesta cada `INGEST_POLL_MS` = 15 s; parte diario y bot
+ * de captcha cada 60 s) y corre EN PARALELO al tick. El daemon los dispara por
+ * nombre con `runSyncJobByName` y la concurrencia no cambia: mismos timers,
+ * mismas cadencias, mismos cuerpos.
+ *
+ * El estado de módulo del marcado se mudó junto con los cuerpos (mismo
+ * proceso). El orden "marcar ANTES de correr el trabajo" se conserva tal
+ * cual: cambiarlo es U3/U4, no esta unidad.
+ */
+let lastCaptchaBotPendingMs = 0
+let lastDailyGuardiaDate = ""
+
+/** Carriles de ingesta en vuelo en ESTE proceso (ver el job `ingest`). */
+const INGEST_MAX_LANES = 3
+const ingestInFlightByPlanilla = new Set<string>()
+
+export const SYNC_TIMER_JOBS: readonly SyncJob[] = [
+  {
+    name: "ingest",
+    // Sin ventana horaria: el push del intake ES el schedule y el timer de
+    // 15 s el único disparador. No hay guarda de tiempo; el tope de carriles
+    // es estado in-process y se chequea en `run`, igual que en el worker.
+    isDue() {
+      return true
+    },
+    /**
+     * Drain de la cola async de ingesta (ver lib/services/ingest-intake.ts).
+     * Best-effort: nunca rompe el tick.
+     *
+     * Paralelo por planilla (hasta INGEST_MAX_LANES carriles): la misma
+     * planilla nunca corre en paralelo — el set in-flight la reserva en este
+     * proceso y el claim atómico la bloquea a nivel BD (vale entre
+     * procesos/reinicios) —, mientras planillas distintas drenan en paralelo
+     * bajo Promise.all. Cada carril es ilimitado por tick (drena SU planilla
+     * hasta vaciarla). Los ticks solapados solo suman carriles hasta el tope
+     * global; el resto de workers (sync, supabase, meetings…) conservan su
+     * single-flight propio.
+     */
+    async run() {
+      if (ingestInFlightByPlanilla.size >= INGEST_MAX_LANES) return
+      try {
+        await reclaimStaleIngestJobs()
+      } catch (error) {
+        log("ingest-reclaim ERROR:", error instanceof Error ? error.message : error)
+      }
+      // Seeds secuenciales (sin carrera entre sí): cada claim ya excluye las
+      // planillas con carril abierto + las que tienen un job running en BD.
+      const lanes: Array<Promise<void>> = []
+      let processed = 0
+      let done = 0
+      for (let i = ingestInFlightByPlanilla.size; i < INGEST_MAX_LANES; i += 1) {
+        let job
+        try {
+          job = await claimNextIngestJobExcluding([...ingestInFlightByPlanilla])
+        } catch (error) {
+          log("ingest-claim ERROR:", error instanceof Error ? error.message : error)
+          break
+        }
+        if (!job) break
+        const claimed = job
+        ingestInFlightByPlanilla.add(claimed.planilla)
+        lanes.push(
+          drainIngestLaneFromJob(claimed)
+            .then((summary) => {
+              processed += summary.processed
+              done += summary.done
+            })
+            .catch((error) => {
+              log("ingest ERROR:", error instanceof Error ? error.message : error)
+            })
+            .finally(() => {
+              ingestInFlightByPlanilla.delete(claimed.planilla)
+            }),
+        )
+      }
+      if (lanes.length > 0) {
+        await Promise.all(lanes)
+      }
+      // El drain de recompute corre DESPUÉS de los carriles, en el mismo tick:
+      // los pushes de este tick ya encolaron sus fechas, así que agruparlas
+      // ahora coalesce todo lo del tick en un recompute por tarea en vez de uno
+      // por job.
+      const recompute = await drainRecomputeQueue().catch((error) => {
+        log("ingest-recompute ERROR:", error instanceof Error ? error.message : error)
+        return { tasks: 0, dates: 0, failed: 0 }
+      })
+      // Resumen por tick con la edad del pending más viejo: la latencia de la
+      // ingesta se ve en el log sin tocar la UI (durante el incidente
+      // 2026-10-01 sólo se veía `pending` — un número que no distingue
+      // encolado de colgado).
+      const pendingOldest = await oldestPendingIngestAgeSeconds().catch(() => null)
+      const dirtyDates = await countRecomputeDates().catch(() => -1)
+      if (processed > 0 || recompute.tasks > 0 || recompute.failed > 0 || pendingOldest !== null) {
+        log(
+          `ingest: ${done}/${processed} jobs ok (${lanes.length} carriles) | ` +
+            `recompute ${recompute.tasks} tareas / ${recompute.dates} fechas` +
+            (recompute.failed > 0 ? ` / ${recompute.failed} fallidas` : "") +
+            ` | pending más viejo ${pendingOldest === null ? "-" : `${pendingOldest}s`}` +
+            ` | fechas sucias restantes ${dirtyDates}`,
+        )
+      }
+    },
+  },
+  {
+    name: "daily-guardia",
+    // Guarda pura: día hábil + a partir de 08:59 ART + no marcado hoy. El
+    // marcado del día vive en `run` (igual que antes: se cierra el día al
+    // terminar, excepto `retry`, para que ningún otro tick toque la feature).
+    isDue(ctx) {
+      return isDailyGuardiaDue(ctx.now, lastDailyGuardiaDate).due
+    },
+    /**
+     * Parte diario de guardia: UN SOLO intento normal por día hábil, dentro del
+     * minuto 08:59 ART (el timer dedicado de 60s garantiza que algún tick caiga
+     * en ese minuto). Única excepción: si falla la API del dato, ese run no
+     * postea y el próximo tick postea sin dato (máximo 2 runs y 1 solo mensaje
+     * por día). El día se marca en todos los demás casos para que ningún otro
+     * tick toque la feature. Si el proceso muere a mitad de corrida, al
+     * reiniciar la fila `pending` permite retomar sin duplicar un post enviado.
+     */
+    async run(ctx) {
+      const artDate = toArgDate(ctx.now.toISOString())
+      try {
+        const result = await runDailyGuardiaForDate(artDate)
+        // "retry" = falló el dato: el próximo tick postea sin dato. Todo lo
+        // demás (posted / already-posted / skipped / error) cierra el día.
+        if (result.status !== "retry") lastDailyGuardiaDate = artDate
+        log(
+          `daily-guardia: ${artDate} ${result.status}${
+            result.status === "posted" ? ` ts=${result.ts}` : ""
+          }${result.status === "error" || result.status === "retry" ? ` (${result.reason})` : ""}`,
+        )
+      } catch (error) {
+        lastDailyGuardiaDate = artDate
+        log("daily-guardia ERROR:", error instanceof Error ? error.message : error)
+      }
+    },
+  },
+  {
+    // Fase 1 del bot de captcha: aviso de pendientes, cadencia propia de 2 min
+    // (timer de 60s + esta guarda). Se expone como job separado del ranking
+    // porque "cuando le toca" es distinto: el ranking matchea el minuto del
+    // corte y el pendiente es una cadencia fija. Así cada fase se puede
+    // disparar sola (U5/U6) sin arrastrar la cadencia de la otra.
+    name: "captcha-pending",
+    isDue(ctx) {
+      if (ctx.now.getTime() - lastCaptchaBotPendingMs < 120_000) return false
+      lastCaptchaBotPendingMs = ctx.now.getTime()
+      return true
+    },
+    async run(ctx) {
+      try {
+        await runCaptchaPendingCheck(ctx.now)
+      } catch (error) {
+        log("captcha-bot pendientes ERROR:", error instanceof Error ? error.message : error)
+      }
+    },
+  },
+  {
+    // Fase 2: el service matchea el minuto del corte, saltea feriados y
+    // dedupea por slot en BD, así que llamarlo cada 60 s es seguro y es lo que
+    // hacía el timer del worker: sin guarda de tiempo acá.
+    name: "captcha-ranking",
+    isDue() {
+      return true
+    },
+    async run(ctx) {
+      try {
+        await runCaptchaRankingPostIfDue(ctx.now)
+      } catch (error) {
+        log("captcha-bot ranking ERROR:", error instanceof Error ? error.message : error)
+      }
+    },
+  },
+]
+
+/** Todos los jobs del registro (tick + timers) por nombre. */
+const JOBS_BY_NAME = new Map<string, SyncJob>(
+  [...SYNC_JOBS, ...SYNC_TIMER_JOBS].map((job) => [job.name, job]),
+)
+
+/**
+ * Disparo por nombre: resuelve el job en el registro y aplica la misma guarda
+ * y el mismo try/catch por paso que el tick. Lo usa el daemon para los timers
+ * independientes (nunca los mete dentro del loop del tick: la concurrencia no
+ * cambia) y es el punto de entrada para los endpoints de cron de U5.
+ */
+export async function runSyncJobByName(name: string, now: Date = new Date()): Promise<void> {
+  const job = JOBS_BY_NAME.get(name)
+  if (!job) {
+    log(`${name} ERROR: job desconocido en el registro`)
+    return
+  }
+  const ctx: SyncJobContext = { now }
+  try {
+    if (!job.isDue(ctx)) return
+    await job.run(ctx)
+  } catch (error) {
+    log(`${job.name} ERROR:`, error instanceof Error ? error.message : error)
+  }
+}

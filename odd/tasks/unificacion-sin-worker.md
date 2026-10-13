@@ -67,11 +67,11 @@ daemon conservando un CLI para one-offs; trocear el backfill que todavía lee to
 ## Tasks
 
 - [x] **U1** Auditar el tick y los endpoints de cron existentes (ver evidencia U1).
-- [ ] **U2a** Crear el registro de jobs (nombre, `isDue`, `run(presupuesto)`) y mover los 11 pasos del
+- [x] **U2a** Crear el registro de jobs (nombre, `isDue`, `run(presupuesto)`) y mover los 11 pasos del
       tick, dejando el daemon como un loop sobre el registro. El path libsql queda idéntico: mismas
-      ventanas, mismo orden, mismo `try/catch` por paso.
-- [ ] **U2b** Mover al registro los timers independientes (ingesta, parte diario, bot de captcha,
-      pendientes, ranking).
+      ventanas, mismo orden, mismo `try/catch` por paso. **Hecha** (`844e5ec`).
+- [x] **U2b** Mover al registro los timers independientes (ingesta, parte diario, bot de captcha,
+      pendientes, ranking). **Hecha** — sin cambiar la concurrencia (ver evidencia U2b).
 - [ ] **U3** Presupuesto por invocación y **seguridad al corte**. Con cron, cortar a la mitad deja de ser
       la excepción y pasa a ser lo normal, así que cada lugar que hoy no es crash-safe se vuelve un bug
       de datos. Los que el mapa marcó (path:line en la evidencia de U1): el `INSERT` de filas y su
@@ -146,5 +146,41 @@ comentario viejo, o al revés. **Necesita tu lectura.**
 
 Orden que **no** se puede romper al partirlo: ingestar → encolar → recomputar; calendar → recompute →
 meetings-now; sheets+iniciativas → baches (si corre antes, alerta falsa); completed fresco → ranking.
+
+### U2a/U2b — el registro de jobs
+
+`lib/services/sync-jobs.ts` declara cada unidad como `SyncJob { name, isDue(ctx), run(ctx) }`:
+**11 jobs de tick** (`sync`, `supabase`, `supa-gaps`, `rollover`, `meetings`, `captcha`,
+`meetings-now`, `holidays`, `peopleforce`, `weekend-poll`, `weekend-queue`) más
+**4 de timer** (`ingest` 15 s, `daily-guardia` 60 s, `captcha-pending`, `captcha-ranking`) y un
+`runSyncJobByName(name, now)` para invocar uno solo por nombre, que es lo que va a usar el cron.
+
+El daemon quedó como un loop sobre el registro más **un `setInterval` por timer, en paralelo al tick,
+igual que antes**: los cuerpos se movieron, la concurrencia no. El estado de módulo viajó con su lane
+(los diez flags de cadencia más `ingestInFlightByPlanilla` y `INGEST_MAX_LANES`); no hay closures
+cruzadas entre pasos.
+
+Dos decisiones que quedaron tomadas acá y conviene no revertir sin pensarlas:
+
+- **Captcha se expone como dos jobs, no uno.** "Cuándo le toca" difiere: los pendientes tienen cadencia
+  fija de 2 minutos y el ranking depende del minuto del corte. El daemon conserva **un** timer de 60 s
+  que llama a los dos en orden con el **mismo** instante, así que no cambia ni el orden ni la semántica
+  temporal, y U6 los puede poner como dos entradas de cron con cadencias distintas.
+- **El marcado en memoria sigue marcándose donde estaba** (varios lanes marcan *antes* de correr). Es
+  deliberado: el orden de marcado es parte de U3/U4 y cambiarlo acá habría metido un cambio de
+  comportamiento dentro de una mudanza.
+
+**Corrección documental (decisión del usuario):** el usuario confirmó que el rollover de objetivos
+**debe** correr sábado y domingo (hay actividad real de fin de semana). El código estaba bien y los
+comentarios mentían: se corrigieron `isWorkDay`, `WORK_HOURS`, `WORK_WEEKEND_DAYS` y `WEEKEND_HOURS` en
+`lib/domain/date.ts`, el comentario del lane de rollover y la cabecera del worker. Son **solo
+comentarios**: el diff de `date.ts` no tiene una sola línea que no esté dentro de un bloque de
+comentario. Importa porque un comentario que dice "L-V" sobre una guarda que incluye el finde es
+justo lo que hace que alguien lo "arregle" y rompa la actividad de fin de semana.
+
+Verificación: `tsc` 0, los tres tripwires 23/23, y los tests de los dominios movidos verdes
+(92/92 en la corrida limpia; el flake de proceso de `ingest-jobs` aparece y desaparece con
+`--test-concurrency=1`). Carga del registro verificada por inspección: 11 de tick + 4 de timer, y un
+nombre desconocido no rompe.
 
 _(el resto se completa al cerrar cada unidad)_

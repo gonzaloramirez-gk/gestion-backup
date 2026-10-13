@@ -12,9 +12,11 @@ export const runtime = "nodejs"
  * reemplazo del día con fechas fijas = hoy, "limpio" hasta el primer sync
  * de las 9am. Protected by CRON_SECRET.
  *
- * Weekend skip: la hoja solo se actualiza en días hábiles (L-V), así que en
- * sábado/domingo no se crean objetivos que nunca tendrían data (quedarían
- * midiendo 0). Constante ajustable: WORK_WEEKEND_DAYS en lib/domain/date.ts.
+ * Ventana de días: NO hay weekend skip. `isWorkDay` incluye sábado y domingo
+ * (WORK_WEEKEND_DAYS en lib/domain/date.ts) porque el equipo también trabaja el
+ * fin de semana, así que el rollover también corre esos días. El comentario
+ * anterior afirmaba lo contrario y era falso; el código nunca salteó el finde.
+ * Horario: WORK_HOURS en días de semana, WEEKEND_HOURS el sábado y el domingo.
  */
 export async function GET(request: Request): Promise<Response> {
   const expected = process.env.CRON_SECRET

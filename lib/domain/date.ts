@@ -43,21 +43,24 @@ const argWeekdayFormatter = new Intl.DateTimeFormat("en-US", {
 })
 
 /**
- * Horario laboral argentino: la hoja de Google solo se actualiza de lunes a
- * viernes entre las 09:00 y las 18:00 (America/Argentina/Buenos_Aires). El
- * cron de sync no debe pegarle a la hoja fuera de esa ventana.
+ * Horario laboral de semana (lunes a viernes): 09:00–18:00
+ * (America/Argentina/Buenos_Aires). El fin de semana también es laborable,
+ * con la ventana reducida de WEEKEND_HOURS (ver `isWorkTime`): la hoja recibe
+ * trabajo los 7 días, cada uno dentro de su ventana.
  */
 export const WORK_HOURS = { startHour: 9, endHour: 18 } as const
 
 /**
  * Días de fin de semana considerados laborables (0 = lunes … 6 = domingo).
- * Si el equipo trabaja los sábados, agregá 5 acá y isWorkTime lo respeta.
+ * Sábado (5) y domingo (6) están INCLUIDOS: hay actividad de fin de semana,
+ * así que `isWorkDay` devuelve true y el rollover de objetivos diarios corre
+ * también sábado y domingo. Sacar un día de acá lo vuelve no laborable.
  */
 export const WORK_WEEKEND_DAYS: ReadonlyArray<number> = [5, 6]
 
 /**
  * Ventana reducida del fin de semana (sábado/domingo): 09:00–13:00.
- * Los sábados el equipo trabaja media jornada; fuera de esta ventana el
+ * Sábado y domingo el equipo trabaja media jornada; fuera de esta ventana el
  * sync se saltea (misma regla que WORK_HOURS pero con horario propio).
  */
 export const WEEKEND_HOURS = { startHour: 9, endHour: 13 } as const
@@ -165,8 +168,9 @@ export function argWallClockToEpochMs(wallClock: string, now: Date = new Date())
 }
 
 /**
- * Whether `date` is a work day: Monday–Friday plus any WORK_WEEKEND_DAYS
- * (evaluated in Argentina time).
+ * Whether `date` is a work day: Monday–Friday plus WORK_WEEKEND_DAYS, which
+ * includes Saturday and Sunday (evaluated in Argentina time). Por eso el
+ * rollover de objetivos diarios corre también el fin de semana.
  */
 export function isWorkDay(date: Date): boolean {
   const weekday = toArgWeekday(date)

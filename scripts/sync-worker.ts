@@ -8,7 +8,9 @@
  *   2. sync de entregas de iniciativas Supabase → Turso (syncAllInitiatives,
  *      best-effort: nunca rompe el tick),
  * y 1 vez por día dentro de la ventana: rollover de objetivos (a partir de
- * las 11:00 UTC, weekend skip como el cron de Vercel), refresh de meetings
+ * las 11:00 UTC; con WORK_WEEKEND_DAYS = [sáb, dom] `isWorkDay` es true los 7
+ * días, así que corre también sábado y domingo — no hay weekend skip), refresh
+ * de meetings
  * cada 20 min (`MEETING_REFRESH_MINUTES`, default 20) y refresh diario de
  * feriados (si toca fuera de ventana, corren cuando la ventana abre — no se
  * marcan como hechos).
@@ -27,8 +29,11 @@
  *
  * El tick del daemon es un loop sobre `SYNC_JOBS` (lib/services/sync-jobs.ts),
  * que conserva el orden y el try/catch por paso; mover un carril a ese registro
- * no cambia ventanas, cadencias ni defaults. El resto de los timers
- * independientes (ingesta, parte diario, bot de captcha) siguen viviendo acá.
+ * no cambia ventanas, cadencias ni defaults. Los timers independientes
+ * (ingesta, parte diario, bot de captcha) viven en `SYNC_TIMER_JOBS` del mismo
+ * registro: cada `setInterval` propio sigue existiendo y los dispara por nombre
+ * (`runSyncJobByName`), así que la concurrencia sigue siendo tick + timers en
+ * paralelo, con las mismas cadencias.
  *
  * Uso:
  *   npx tsx scripts/sync-worker.ts            # daemon (Docker/Dokploy)
@@ -70,149 +75,23 @@
  * /ingest/status y /health. El resto del worker solo necesita salida a
  * internet (Turso + Google Sheets + Supabase).
  */
-import { isDailyGuardiaDue, runDailyGuardiaForDate } from "../lib/services/daily-guardia"
-import { claimNextIngestJobExcluding, oldestPendingIngestAgeSeconds, reclaimStaleIngestJobs } from "../lib/db/repos/ingest-jobs-switch"
-import { runCaptchaPendingCheck, runCaptchaRankingPostIfDue } from "../lib/services/captcha-slack-bot"
-import { countRecomputeDates } from "../lib/db/repos/task-recompute-queue-switch"
-import { drainIngestLaneFromJob, drainRecomputeQueue, resolveIngestPort, startIngestServer } from "../lib/services/ingest-intake"
-import { SYNC_JOBS, log } from "../lib/services/sync-jobs"
+import { resolveIngestPort, startIngestServer } from "../lib/services/ingest-intake"
+import { SYNC_JOBS, log, runSyncJobByName } from "../lib/services/sync-jobs"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
 const INGEST_POLL_MS = Number(process.env.INGEST_POLL_MS ?? 15_000)
 const ONCE = process.argv.includes("--once")
 
-let lastCaptchaBotPendingMs = 0
-
 /**
- * Bot de Slack de captchas. El aviso de pendientes respeta una cadencia propia
- * de 2 min (timer de 60s + guard) y el ranking se evalúa cada tick: el service
- * matchea el minuto del corte, saltea feriados y dedupea por slot en BD, así
- * que llamarlo seguido es seguro. Best-effort: un fallo no rompe el tick.
+ * Dos fases del bot de captcha en el MISMO timer de 60 s, en el mismo orden y
+ * con el MISMO instante que antes (primero pendientes, después ranking). Cada
+ * fase se resuelve por nombre en `SYNC_TIMER_JOBS`: la concurrencia y las
+ * cadencias no cambian (pendientes con su guarda de 2 min, ranking en cada
+ * tick de 60 s).
  */
-async function runCaptchaBotIfDue(now: Date): Promise<void> {
-  if (now.getTime() - lastCaptchaBotPendingMs >= 120_000) {
-    lastCaptchaBotPendingMs = now.getTime()
-    try {
-      await runCaptchaPendingCheck(now)
-    } catch (error) {
-      log("captcha-bot pendientes ERROR:", error instanceof Error ? error.message : error)
-    }
-  }
-  try {
-    await runCaptchaRankingPostIfDue(now)
-  } catch (error) {
-    log("captcha-bot ranking ERROR:", error instanceof Error ? error.message : error)
-  }
-}
-
-let lastDailyGuardiaDate = ""
-
-/**
- * Parte diario de guardia: UN SOLO intento normal por día hábil, dentro del
- * minuto 08:59 ART (el timer dedicado de 60s garantiza que algún tick caiga
- * en ese minuto). Única excepción: si falla la API del dato, ese run no
- * postea y el próximo tick postea sin dato (máximo 2 runs y 1 solo mensaje
- * por día). El día se marca en todos los demás casos para que ningún otro
- * tick toque la feature. Si el proceso muere a mitad de corrida, al
- * reiniciar la fila `pending` permite retomar sin duplicar un post enviado.
- */
-async function runDailyGuardiaIfDue(now: Date): Promise<void> {
-  const { due, artDate } = isDailyGuardiaDue(now, lastDailyGuardiaDate)
-  if (!due) return
-  try {
-    const result = await runDailyGuardiaForDate(artDate)
-    // "retry" = falló el dato: el próximo tick postea sin dato. Todo lo
-    // demás (posted / already-posted / skipped / error) cierra el día.
-    if (result.status !== "retry") lastDailyGuardiaDate = artDate
-    log(
-      `daily-guardia: ${artDate} ${result.status}${
-        result.status === "posted" ? ` ts=${result.ts}` : ""
-      }${result.status === "error" || result.status === "retry" ? ` (${result.reason})` : ""}`,
-    )
-  } catch (error) {
-    lastDailyGuardiaDate = artDate
-    log("daily-guardia ERROR:", error instanceof Error ? error.message : error)
-  }
-}
-
-/**
- * Drain de la cola async de ingesta (ver lib/services/ingest-intake.ts).
- * Pedido explícito del usuario vía push: corre SIEMPRE, sin ventana laboral
- * (decisión documentada en el intake — el push ES el schedule). Best-effort:
- * nunca rompe el tick.
- *
- * Paralelo por planilla (hasta INGEST_MAX_LANES carriles): la misma planilla
- * nunca corre en paralelo — el set in-flight la reserva en este proceso y el
- * claim atómico la bloquea a nivel BD (vale entre procesos/reinicios)—,
- * mientras planillas distintas drenan en paralelo bajo Promise.all. Cada
- * carril es ilimitado por tick (drena SU planilla hasta vaciarla). Los ticks
- * solapados solo suman carriles hasta el tope global; el resto de workers
- * (sync, supabase, meetings…) conservan su single-flight propio.
- */
-const INGEST_MAX_LANES = 3
-const ingestInFlightByPlanilla = new Set<string>()
-
-async function runIngestDrainIfDue(): Promise<void> {
-  if (ingestInFlightByPlanilla.size >= INGEST_MAX_LANES) return
-  try {
-    await reclaimStaleIngestJobs()
-  } catch (error) {
-    log("ingest-reclaim ERROR:", error instanceof Error ? error.message : error)
-  }
-  // Seeds secuenciales (sin carrera entre sí): cada claim ya excluye las
-  // planillas con carril abierto + las que tienen un job running en BD.
-  const lanes: Array<Promise<void>> = []
-  let processed = 0
-  let done = 0
-  for (let i = ingestInFlightByPlanilla.size; i < INGEST_MAX_LANES; i += 1) {
-    let job
-    try {
-      job = await claimNextIngestJobExcluding([...ingestInFlightByPlanilla])
-    } catch (error) {
-      log("ingest-claim ERROR:", error instanceof Error ? error.message : error)
-      break
-    }
-    if (!job) break
-    const claimed = job
-    ingestInFlightByPlanilla.add(claimed.planilla)
-    lanes.push(
-      drainIngestLaneFromJob(claimed)
-        .then((summary) => {
-          processed += summary.processed
-          done += summary.done
-        })
-        .catch((error) => {
-          log("ingest ERROR:", error instanceof Error ? error.message : error)
-        })
-        .finally(() => {
-          ingestInFlightByPlanilla.delete(claimed.planilla)
-        }),
-    )
-  }
-  if (lanes.length > 0) {
-    await Promise.all(lanes)
-  }
-  // El drain de recompute corre DESPUÉS de los carriles, en el mismo tick: los
-  // pushes de este tick ya encolaron sus fechas, así que agruparlas ahora
-  // coalesce todo lo del tick en un recompute por tarea en vez de uno por job.
-  const recompute = await drainRecomputeQueue().catch((error) => {
-    log("ingest-recompute ERROR:", error instanceof Error ? error.message : error)
-    return { tasks: 0, dates: 0, failed: 0 }
-  })
-  // Resumen por tick con la edad del pending más viejo: la latencia de la
-  // ingesta se ve en el log sin tocar la UI (durante el incidente 2026-10-01
-  // sólo se veía `pending` — un número que no distingue encolado de colgado).
-  const pendingOldest = await oldestPendingIngestAgeSeconds().catch(() => null)
-  const dirtyDates = await countRecomputeDates().catch(() => -1)
-  if (processed > 0 || recompute.tasks > 0 || recompute.failed > 0 || pendingOldest !== null) {
-    log(
-      `ingest: ${done}/${processed} jobs ok (${lanes.length} carriles) | ` +
-        `recompute ${recompute.tasks} tareas / ${recompute.dates} fechas` +
-        (recompute.failed > 0 ? ` / ${recompute.failed} fallidas` : "") +
-        ` | pending más viejo ${pendingOldest === null ? "-" : `${pendingOldest}s`}` +
-        ` | fechas sucias restantes ${dirtyDates}`,
-    )
-  }
+async function runCaptchaBotTick(now: Date = new Date()): Promise<void> {
+  await runSyncJobByName("captcha-pending", now)
+  await runSyncJobByName("captcha-ranking", now)
 }
 
 /**
@@ -280,22 +159,25 @@ async function main(): Promise<void> {
     )
   }
   await tick()
-  await runIngestDrainIfDue()
+  await runSyncJobByName("ingest")
   if (ONCE) {
-    await runDailyGuardiaIfDue(new Date())
-    await runCaptchaBotIfDue(new Date())
+    await runSyncJobByName("daily-guardia")
+    await runCaptchaBotTick()
     log("--once: terminado")
     process.exit(0)
   }
   setInterval(() => void tick(), SYNC_INTERVAL_MS)
-  setInterval(() => void runIngestDrainIfDue(), INGEST_POLL_MS)
+  // Mismos timers y mismas cadencias: el disparo ahora se resuelve por nombre
+  // en el registro (`SYNC_TIMER_JOBS`). El ingest sigue siendo un timer propio
+  // y paralelo al tick, NO un paso del loop.
+  setInterval(() => void runSyncJobByName("ingest"), INGEST_POLL_MS)
   // Parte diario: timer propio de 60s (no el tick de 5 min) para que algún
   // tick caiga sí o sí dentro del minuto 08:59 ART. El chequeo es puro
   // (fecha/hora + marcador) y no toca red ni BD salvo el día que corresponde.
-  setInterval(() => void runDailyGuardiaIfDue(new Date()), 60_000)
+  setInterval(() => void runSyncJobByName("daily-guardia"), 60_000)
   // Bot de captchas: timer de 60s para caer dentro del minuto exacto de cada
   // corte de ranking y para la cadencia de 2 min del aviso de pendientes.
-  setInterval(() => void runCaptchaBotIfDue(new Date()), 60_000)
+  setInterval(() => void runCaptchaBotTick(), 60_000)
 }
 
 main().catch((error) => {

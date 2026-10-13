@@ -26,6 +26,7 @@ import { cellSupervisorTargets, notify, type NotificationTarget } from "@/lib/se
 import { listSupervisorsByCelula } from "@/lib/db/repos/users-switch"
 import type { User } from "@/lib/domain"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
+import type { SyncJobBudget } from "@/lib/services/sync-jobs"
 
 export type RefreshResult = {
   /** "linked" = había token; "none" = sin calendario vinculado. */
@@ -177,7 +178,7 @@ export async function refreshMeetingsForPerson(
 }
 
 /** Refresca TODAS las personas con calendario vinculado (worker cada 20min). */
-export async function refreshAllMeetings(): Promise<{
+export async function refreshAllMeetings(budget?: SyncJobBudget): Promise<{
   refreshed: number
   linked: number
   /** Personas con eventos NUEVOS en este refresh (para forzar recompute aunque el CSV siga igual). */
@@ -185,10 +186,36 @@ export async function refreshAllMeetings(): Promise<{
   newEvents: number
 }> {
   const persons = await listPersonsWithCalendar()
+  // U3b-2 — presupuesto OPCIONAL. SIN `budget`, `ordered` es el array tal cual
+  // lo devuelve el repo: mismo alcance y mismo orden que el daemon de hoy. CON
+  // `budget`, orden determinista estable por `id`.
+  //
+  // No existe marcador de "último refresh" por persona: la tabla `people` solo
+  // tiene `google_calendar_linked_at`, que se escribe al vincular y NO cambia
+  // en cada refresh, así que ordenar por él fijaría siempre el mismo prefijo y
+  // dejaría el resto sin atender. `person_meetings.updated_at` existe pero solo
+  // se toca cuando hay eventos (las personas sin eventos del día no dejan
+  // marca), así que tampoco sirve como staleness. Sin poder agregar estado
+  // nuevo (fuera de alcance), el criterio más cercano es `id` ascendente.
+  // Residual documentado: con orden fijo, la equidad depende de que el barrido
+  // completo avance; si el cupo corta siempre el mismo prefijo, la cola no
+  // rota (no hay, en este nivel, con qué rotarla sin inventar estado).
+  const ordered = budget
+    ? [...persons].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    : persons
+  let refreshed = 0
   let linked = 0
   const changedPersonIds: string[] = []
   let newEvents = 0
-  for (const person of persons) {
+  for (const person of ordered) {
+    // Deadline/cupo ANTES de cada persona: la unidad es la persona, y su
+    // refresh corre ENTERO (encolado de recompute + persistencia transaccional
+    // incluidos), así que un corte nunca deja a una persona a medio refrescar;
+    // lo no visitado queda entero para la próxima invocación. Sin presupuesto
+    // no corta nunca y `refreshed` termina valiendo `persons.length`, igual
+    // que hoy.
+    if (budget && (refreshed >= budget.maxItems || Date.now() >= budget.deadlineAt)) break
+    refreshed += 1
     try {
       const result = await refreshMeetingsForPerson(person.id)
       if (result.status === "linked") linked += 1
@@ -200,7 +227,7 @@ export async function refreshAllMeetings(): Promise<{
       // Best-effort por persona: un fallo no frena al resto.
     }
   }
-  return { refreshed: persons.length, linked, changedPersonIds, newEvents }
+  return { refreshed, linked, changedPersonIds, newEvents }
 }
 
 /**

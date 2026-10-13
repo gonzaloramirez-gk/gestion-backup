@@ -207,9 +207,9 @@ export const SYNC_JOBS: readonly SyncJob[] = [
       lastSupaGapCheckMs = ctx.now.getTime()
       return true
     },
-    async run() {
+    async run(ctx) {
       const started = Date.now()
-      const notified = await detectSupabaseLongGaps()
+      const notified = await detectSupabaseLongGaps(todayISO(), ctx.budget)
       if (notified > 0) log(`supa-gaps: ${notified} baches largos notificados (${Date.now() - started}ms)`)
     },
   },
@@ -251,10 +251,10 @@ export const SYNC_JOBS: readonly SyncJob[] = [
       lastMeetingRefreshMs = ctx.now.getTime()
       return true
     },
-    async run() {
+    async run(ctx) {
       const started = Date.now()
       log(`meetings: refresh cada ${meetingRefreshMinutes()}min`)
-      const { refreshed, linked, changedPersonIds, newEvents } = await refreshAllMeetings()
+      const { refreshed, linked, changedPersonIds, newEvents } = await refreshAllMeetings(ctx.budget)
       log(`meetings: ${refreshed} personas, ${linked} con datos (${Date.now() - started}ms)`)
       if (changedPersonIds.length === 0) return
       // Visibilidad interna por célula (solo log: el refresh es global por

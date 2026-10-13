@@ -24,6 +24,7 @@
  * drill-down valida contra el roster global (cualquier miembro auditable).
  */
 import { normalizePersonName } from "@/lib/domain/person"
+import type { SyncJobBudget } from "@/lib/services/sync-jobs"
 import { eachDateInRange, todayISO } from "@/lib/domain/date"
 import {
   buildInitiativeHourlyTasks,
@@ -1723,12 +1724,34 @@ export async function getLiveCellStatusUnified(
  *
  * Best-effort: un fallo jamás rompe el worker. Devuelve lo notificado.
  */
-export async function detectSupabaseLongGaps(artDate: string = todayISO()): Promise<number> {
+export async function detectSupabaseLongGaps(
+  artDate: string = todayISO(),
+  budget?: SyncJobBudget,
+): Promise<number> {
   try {
     if (!notificationsEnabled()) return 0
     if (artDate !== todayISO()) return 0
     const celulas = await listCelulas()
     if (celulas.length === 0) return 0
+    // U3b-2 — presupuesto OPCIONAL. La unidad es la CÉLULA: `getLiveCellStatus`
+    // carga y proyecta la célula entera en una sola pasada, y adentro el estado
+    // por miembro/gap no se persiste a medias (las notificaciones son
+    // idempotentes por `uniqueKey` y el Slack se dispara dentro de la misma
+    // pasada), así que una célula que no se alcanza queda entera y
+    // reintentable para la próxima invocación. Sin marcador de staleness por
+    // célula (la detección es de HOY y no guarda estado), el orden CON
+    // presupuesto es determinista estable por nombre; `listCelulas()` ya viene
+    // ordenado NOCASE, así que esto solo lo hace explícito. La equidad depende
+    // de que el barrido avance. SIN presupuesto se recorre el array del repo
+    // tal cual: mismo alcance y mismo orden que hoy.
+    const ordered = budget
+      ? [...celulas].sort((a, b) => {
+          const la = a.toLowerCase()
+          const lb = b.toLowerCase()
+          if (la !== lb) return la < lb ? -1 : 1
+          return a < b ? -1 : a > b ? 1 : 0
+        })
+      : celulas
     const global = await listMembersGlobalWithPerson()
     const memberById = new Map(global.map((m) => [m.id, m]))
     // Entregas del día + matches UNA vez para TODAS las células (cada
@@ -1757,7 +1780,11 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
     let diagMembers = 0
     let diagRealGap = 0
     let diagCandidatos = 0
-    for (const celula of celulas) {
+    let processedCells = 0
+    for (const celula of ordered) {
+      // Deadline/cupo ANTES de cada célula. Sin presupuesto no corta nunca.
+      if (budget && (processedCells >= budget.maxItems || Date.now() >= budget.deadlineAt)) break
+      processedCells += 1
       const status = await getLiveCellStatus(celula, artDate, Date.now(), preload)
       // Candidatos por miembro (puros, sin I/O): gaps reales ≥ umbral sobre
       // la timeline Supabase (el almuerzo ya viene excluido; los micro ≤ 5 min

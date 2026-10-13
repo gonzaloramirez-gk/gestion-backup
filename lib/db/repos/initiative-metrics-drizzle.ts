@@ -9,7 +9,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import { initiativeUserMetrics } from "../drizzle-schema";
@@ -26,6 +26,37 @@ export type {
 } from "./initiative-metrics";
 
 type MetricsRow = typeof initiativeUserMetrics.$inferSelect;
+
+/** The Drizzle transaction handle, inferred from the shared client. */
+type DrizzleTx = Parameters<Parameters<ReturnType<typeof getDrizzleDb>["transaction"]>[0]>[0];
+
+/**
+ * Lock-key namespace for the per-initiative metrics recompute. Its own seed
+ * keeps this family disjoint from the other advisory-lock domains (vacations
+ * 8101, supervisor-vacations 8202, ingest-jobs 8301, employee-warnings 8401,
+ * sheet-day-time 8501, gap-excess-buckets 8601).
+ */
+const INITIATIVE_METRICS_LOCK_SEED = 8701;
+
+/**
+ * Serializes metrics recomputes of ONE initiative.
+ *
+ * WHY: libsql/SQLite serializes writers, so the `client.batch` DELETE+INSERT is
+ * indivisible; Postgres at READ COMMITTED is not. The DELETE keys on
+ * `initiative_id` and locks NO row when the initiative has no metrics yet, so a
+ * competing INSERT of an overlapping (initiative_id, user_key) slips past it and
+ * one transaction fails on the PK where libsql produced last-writer-wins. The
+ * granularity is the initiative_id alone: a key including the user set would
+ * take different keys for overlapping sets and leave their shared users
+ * unprotected. Transaction-scoped: COMMIT/ROLLBACK releases it.
+ */
+async function lockInitiativeMetrics(tx: DrizzleTx, initiativeId: string): Promise<void> {
+  // A family prefix plus a single field: no separator ambiguity.
+  const key = `initiative-metrics:${initiativeId}`;
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, ${INITIATIVE_METRICS_LOCK_SEED}))`,
+  );
+}
 
 function toMetric(row: MetricsRow): InitiativeUserMetric {
   return normalizeRowTimestamps({
@@ -60,13 +91,13 @@ function toMetric(row: MetricsRow): InitiativeUserMetric {
  * exactly one transaction: all-or-nothing, readers in READ COMMITTED see the
  * pre-DELETE state until COMMIT and the post-INSERT state after it.
  *
- * No advisory lock is needed. The invariant is "a recompute replaces exactly its
- * own initiative's rows", the statements key on `initiative_id`, and Postgres's
- * row locks on the DELETE make concurrent recomputes of the SAME initiative
- * serialize into one of two consistent outcomes (last committer wins whole) —
- * which is the same last-writer-wins the libsql batch has. Recomputes of
- * DIFFERENT initiatives touch disjoint rows and never block each other. What must
- * NOT happen is a partial recompute, and that is what the transaction prevents.
+ * CONCURRENCY. The transaction alone is not enough. When the initiative has no
+ * rows yet the DELETE locks nothing, so a competing recompute of the SAME
+ * initiative can insert an overlapping (initiative_id, user_key) and both commit
+ * (or one fails on the PK) where libsql's single writer gave last-writer-wins.
+ * The function therefore takes a transaction-scoped advisory lock on the
+ * initiative (see INITIATIVE_METRICS_LOCK_SEED) as its first statement;
+ * DIFFERENT initiatives touch disjoint rows and never block each other.
  *
  * Re-running with the same data leaves byte-identical rows and no duplicates
  * (M3.1): the PK is (initiative_id, user_key), so the INSERTs cannot fan out.
@@ -90,6 +121,9 @@ export async function replaceInitiativeUserMetricsDrizzle(
     computedAt: input.computedAt ?? computedAt,
   }));
   await db.transaction(async (tx) => {
+    // First statement of the transaction: serialize this initiative before the
+    // DELETE, which cannot lock rows that do not exist yet.
+    await lockInitiativeMetrics(tx, initiativeId);
     await tx.delete(initiativeUserMetrics).where(eq(initiativeUserMetrics.initiativeId, initiativeId));
     // Chunked like every other bulk insert in this codebase (500) so a large
     // initiative cannot build a statement past Postgres' 65535 bind limit.

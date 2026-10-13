@@ -65,6 +65,40 @@ const CONFLICT_TARGET = [
   gapExcessBuckets.period,
 ];
 
+/** The Drizzle transaction handle, inferred from the shared client. */
+type DrizzleTx = Parameters<Parameters<ReturnType<typeof getDrizzleDb>["transaction"]>[0]>[0];
+
+/**
+ * Lock-key namespace for the per-task bucket replace. Its own seed keeps this
+ * family disjoint from the other advisory-lock domains (vacations 8101,
+ * supervisor-vacations 8202, ingest-jobs 8301, employee-warnings 8401,
+ * sheet-day-time 8501). A `hashtextextended` collision between two scopes only
+ * makes them serialize against each other — never let both in — so the worst
+ * case is contention, not corruption.
+ */
+const BUCKET_TASK_LOCK_SEED = 8601;
+
+/**
+ * Serializes bucket replacements of ONE task.
+ *
+ * WHY: libsql/SQLite serializes writers, so `DELETE + INSERT` in one batch is
+ * indivisible; Postgres at READ COMMITTED is not. The DELETE keys on
+ * (task_id, bucket_date) and therefore locks NO row when that partition is
+ * empty, so a competing INSERT of the same key is not blocked and both commit
+ * — leaving A∪B instead of the last writer's whole replacement. The granularity
+ * is the task_id alone: any two replacements that can collide share the task,
+ * while a key that included the date set would take different keys for
+ * overlapping sets and leave their shared dates unprotected. Transaction-scoped:
+ * COMMIT/ROLLBACK releases it.
+ */
+async function lockBucketTask(tx: DrizzleTx, taskId: string): Promise<void> {
+  // A family prefix plus a single field: nothing to concatenate, no ambiguity.
+  const key = `gap-excess-buckets:${taskId}`;
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, ${BUCKET_TASK_LOCK_SEED}))`,
+  );
+}
+
 /**
  * Atomic batch upsert (chunks of 500): one roundtrip per chunk instead of one
  * per bucket, without duplicating rows (the 082 unique index).
@@ -117,11 +151,14 @@ export async function upsertGapExcessBucketsDrizzle(
  * `client.batch()` has no Postgres equivalent, so the same outcome comes from
  * `db.transaction()`.
  *
- * No advisory lock: the statements key on (task_id, bucket_date), so two
- * concurrent replacements of the SAME task serialize on those rows into one of
- * two consistent outcomes (last committer's whole set wins), and replacements
- * for DIFFERENT tasks touch disjoint rows. What must not happen is a partial
- * replace, and the transaction is what prevents it.
+ * WRITE, and the transaction alone is NOT enough: it also takes a
+ * transaction-scoped advisory lock on the task (see BUCKET_TASK_LOCK_SEED) as
+ * its first statement. libsql serializes writers, so its batch cannot
+ * interleave, but Postgres does not, and when the partition is EMPTY the DELETE
+ * locks no row — a competing INSERT of a different key slips past it and both
+ * commit, so the table ends up with A∪B instead of the last writer's whole
+ * replacement. The lock restores the serialized outcome for one task; different
+ * tasks touch disjoint rows and hold disjoint locks.
  */
 export async function replaceGapExcessBucketsForTaskDatesDrizzle(
   taskId: string,
@@ -132,6 +169,9 @@ export async function replaceGapExcessBucketsForTaskDatesDrizzle(
   if (dates.length === 0) return;
   const db = getDrizzleDb();
   await db.transaction(async (tx) => {
+    // First statement of the transaction: serialize this task before the DELETE,
+    // which cannot lock rows that do not exist yet.
+    await lockBucketTask(tx, taskId);
     await tx.delete(gapExcessBuckets).where(and(eq(gapExcessBuckets.taskId, taskId), inArray(gapExcessBuckets.bucketDate, dates)));
     if (inputs.length === 0) return;
     for (let i = 0; i < inputs.length; i += 500) {

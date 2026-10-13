@@ -7,7 +7,12 @@
  * inside `db.transaction()` here. Postgres statement atomicity is not enough:
  * a mid-sequence failure would leave the previous meetings deleted and only
  * part of the replacement persisted, and a concurrent reader would see the day
- * as meeting-free and compute gaps wrong. The read stays INSIDE the
+ * as meeting-free and compute gaps wrong. It ALSO takes a transaction-scoped
+ * advisory lock on (person, day) — see MEETINGS_SCOPE_LOCK_SEED — as its first
+ * statement: libsql's single writer made concurrent replacements of the same day
+ * last-writer-wins, but Postgres locks no row when that partition is empty, so a
+ * duplicate google_event_id can collide on unique(person_id, google_event_id).
+ * The read stays INSIDE the
  * transaction, exactly as on libsql, so the new-event set is the one the
  * replacement actually consumed. The libsql functions stay
  * the live path — nothing here is called by production code yet
@@ -15,12 +20,44 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { and, asc, count, eq, gte, inArray, isNotNull, lte } from "drizzle-orm";
+import { and, asc, count, eq, gte, inArray, isNotNull, lte, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import { people, personMeetings } from "../drizzle-schema";
 import { normalizeRowTimestamps } from "./normalize-row";
 import type { Meeting, MeetingInput } from "./meetings";
+
+/** The Drizzle transaction handle, inferred from the shared client. */
+type DrizzleTx = Parameters<Parameters<ReturnType<typeof getDrizzleDb>["transaction"]>[0]>[0];
+
+/**
+ * Lock-key namespace for the per-(person, day) meeting replace. Its own seed
+ * keeps this family disjoint from the other advisory-lock domains (vacations
+ * 8101, supervisor-vacations 8202, ingest-jobs 8301, employee-warnings 8401,
+ * sheet-day-time 8501, gap-excess-buckets 8601, initiative-metrics 8701,
+ * task-assignments 8801).
+ */
+const MEETINGS_SCOPE_LOCK_SEED = 8901;
+
+/**
+ * Serializes the meeting replacement of ONE (person, day).
+ *
+ * WHY: libsql/SQLite serializes writers, so the read + DELETE + INSERT batch is
+ * indivisible; Postgres at READ COMMITTED is not. With the (person, day)
+ * partition EMPTY the DELETE locks no row, so two concurrent replacements can
+ * both INSERT the same google_event_id and one fails on
+ * unique(person_id, google_event_id) — where libsql gave last-writer-wins. The
+ * granularity is (person, day): the DELETE keys on both, and other people/days
+ * touch disjoint rows. Transaction-scoped: COMMIT/ROLLBACK releases it.
+ */
+async function lockMeetingsDay(tx: DrizzleTx, personId: string, dateArt: string): Promise<void> {
+  // JSON.stringify keeps the two variable-length fields unambiguous: no person
+  // id or date can concatenate into another pair's string.
+  const key = `meetings:${JSON.stringify([personId, dateArt])}`;
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, ${MEETINGS_SCOPE_LOCK_SEED}))`,
+  );
+}
 
 function toMeeting(row: typeof personMeetings.$inferSelect): Meeting {
   return normalizeRowTimestamps({
@@ -49,6 +86,9 @@ export async function replaceMeetingsForDayDrizzle(
   // libsql's `client.transaction("write")`, so a failure mid-replacement rolls
   // back to the previous meetings and no reader ever sees an empty day.
   return db.transaction(async (tx) => {
+    // First statement of the transaction: serialize this (person, day) before the
+    // read/DELETE, which cannot lock rows that do not exist yet.
+    await lockMeetingsDay(tx, personId, dateArt);
     const prev = await tx
       .select({ googleEventId: personMeetings.googleEventId })
       .from(personMeetings)

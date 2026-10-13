@@ -3,9 +3,12 @@
  *
  * One-to-one mirror of lib/db/repos/task-assignments.ts: per-person per-day
  * links, idempotent on (task, person, date). The position subselect becomes
- * a read-then-write (MAX(position) + 1 per person+date). NOCASE ordering
- * becomes LOWER(). The libsql functions stay the live path — nothing here is
- * called by production code yet (see lib/db/driver.ts).
+ * a read-then-write (MAX(position) + 1 per person+date) that runs inside a
+ * transaction holding a per-(person, date) advisory lock, because Postgres at
+ * READ COMMITTED does not serialize the read and the write like SQLite's single
+ * writer did. NOCASE ordering becomes LOWER(). The libsql functions stay the
+ * live path — nothing here is called by production code yet (see
+ * lib/db/driver.ts).
  */
 import { randomUUID } from "node:crypto";
 
@@ -21,6 +24,37 @@ import type {
   AssignmentWithDetails,
 } from "./task-assignments";
 
+/** The Drizzle transaction handle, inferred from the shared client. */
+type DrizzleTx = Parameters<Parameters<ReturnType<typeof getDrizzleDb>["transaction"]>[0]>[0];
+
+/**
+ * Lock-key namespace for the assignment position sequence. Its own seed keeps
+ * this family disjoint from the other advisory-lock domains (vacations 8101,
+ * supervisor-vacations 8202, ingest-jobs 8301, employee-warnings 8401,
+ * sheet-day-time 8501, gap-excess-buckets 8601, initiative-metrics 8701).
+ */
+const ASSIGNMENT_SCOPE_LOCK_SEED = 8801;
+
+/**
+ * Serializes the position sequence of ONE (person, date).
+ *
+ * WHY: libsql computes `MAX(position)+1` INSIDE the INSERT, so its single writer
+ * makes the read and the write one atomic step. Postgres needs two statements,
+ * and at READ COMMITTED two concurrent assignments of the same person+date read
+ * the same maximum and persist the SAME position — the table's unique
+ * (task, person, date) does not cover position, so nothing else arbitrates it.
+ * The granularity is (person, date): assignments for different people or days
+ * touch disjoint sequences. Transaction-scoped: COMMIT/ROLLBACK releases it.
+ */
+async function lockAssignmentScope(tx: DrizzleTx, personId: string, assignDate: string): Promise<void> {
+  // JSON.stringify keeps the two variable-length fields unambiguous: no person
+  // id or date can concatenate into another pair's string.
+  const key = `task-assignments:${JSON.stringify([personId, assignDate])}`;
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, ${ASSIGNMENT_SCOPE_LOCK_SEED}))`,
+  );
+}
+
 /**
  * Inserts many assignments, skipping existing (task, person, date) triples.
  * Returns created/skipped counts plus per-person inserts (for side effects —
@@ -32,36 +66,43 @@ export async function assignManyDrizzle(inputs: AssignmentInput[]): Promise<Assi
   let skipped = 0;
   const byPerson: Record<string, number> = {};
   for (const input of inputs) {
-    const top = await db
-      .select({ value: max(taskAssignments.position) })
-      .from(taskAssignments)
-      .where(
-        and(
-          eq(taskAssignments.personId, input.personId),
-          eq(taskAssignments.assignDate, input.assignDate),
-        ),
-      );
-    const id = randomUUID();
-    // The real rowcount decides assigned vs skipped: onConflictDoNothing
-    // returns zero rows for an existing triple. A skipped triple must never
-    // be reported as assigned (the caller may notify on assigned > 0).
-    const inserted = await db
-      .insert(taskAssignments)
-      .values({
-        id,
-        taskId: input.taskId,
-        personId: input.personId,
-        assignDate: input.assignDate,
-        assignedBy: input.assignedBy,
-        linkSnapshot: input.linkSnapshot,
-        position: Number(top[0]?.value ?? 0) + 1,
-        createdAt: new Date().toISOString(),
-      })
-      .onConflictDoNothing({
-        target: [taskAssignments.taskId, taskAssignments.personId, taskAssignments.assignDate],
-      })
-      .returning({ id: taskAssignments.id });
-    if (inserted.length > 0) {
+    // The MAX(position) read and the INSERT must be one atomic unit, or two
+    // concurrent assignments of the same (person, date) persist the same
+    // position. The lock is the first statement, before the read it depends on.
+    const created = await db.transaction(async (tx) => {
+      await lockAssignmentScope(tx, input.personId, input.assignDate);
+      const top = await tx
+        .select({ value: max(taskAssignments.position) })
+        .from(taskAssignments)
+        .where(
+          and(
+            eq(taskAssignments.personId, input.personId),
+            eq(taskAssignments.assignDate, input.assignDate),
+          ),
+        );
+      const id = randomUUID();
+      // The real rowcount decides assigned vs skipped: onConflictDoNothing
+      // returns zero rows for an existing triple. A skipped triple must never
+      // be reported as assigned (the caller may notify on assigned > 0).
+      const inserted = await tx
+        .insert(taskAssignments)
+        .values({
+          id,
+          taskId: input.taskId,
+          personId: input.personId,
+          assignDate: input.assignDate,
+          assignedBy: input.assignedBy,
+          linkSnapshot: input.linkSnapshot,
+          position: Number(top[0]?.value ?? 0) + 1,
+          createdAt: new Date().toISOString(),
+        })
+        .onConflictDoNothing({
+          target: [taskAssignments.taskId, taskAssignments.personId, taskAssignments.assignDate],
+        })
+        .returning({ id: taskAssignments.id });
+      return inserted.length > 0;
+    });
+    if (created) {
       assigned += 1;
       byPerson[input.personId] = (byPerson[input.personId] ?? 0) + 1;
     } else {

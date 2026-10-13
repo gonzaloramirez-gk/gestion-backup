@@ -159,10 +159,18 @@ async function main(): Promise<void> {
       lastSyncedAt: str(r.last_synced_at), lastSyncError: str(r.last_sync_error),
       gapThresholdSeconds: num0(r.gap_threshold_seconds, 120), archivedAt: str(r.archived_at),
       sheetColumnMap: str(r.sheet_column_map), sheetCsvHash: str(r.sheet_csv_hash), createdAt: str(r.created_at),
+      // 081/091: NOT NULL with a column DEFAULT, so the schema default is the
+      // only fallback (the sqlite row always carries a value after migration).
+      maxGapToleranceSeconds: num0(r.max_gap_tolerance_seconds, 120),
+      sheetContentVersion: num0(r.sheet_content_version),
     }) },
     { name: "initiatives", table: T("initiatives"), target: C("initiatives", "schemaId"), map: (r) => ({
       schemaId: str(r.schema_id), name: str(r.name), teamOwner: str(r.team_owner), bu: str(r.bu),
       track: str(r.track), createdAt: str(r.created_at), updatedAt: str(r.updated_at),
+      // 085: max_gap_tolerance_seconds is NOT NULL DEFAULT 120; archived_at is
+      // NULL = active, so a NULL value MUST travel as NULL (never a guess).
+      maxGapToleranceSeconds: num0(r.max_gap_tolerance_seconds, 120),
+      archivedAt: str(r.archived_at),
     }) },
     { name: "holidays", table: T("holidays"), target: C("holidays", "date"), map: (r) => ({
       date: str(r.date), name: str(r.name), type: str(r.type) ?? "feriado", source: str(r.source) ?? "api",
@@ -315,6 +323,8 @@ async function main(): Promise<void> {
       userId: str(r.user_id), maxBlocks: num0(r.max_blocks, 2), updatedBy: str(r.updated_by),
       updatedAt: str(r.updated_at),
     }) },
+    // No seq: GENERATED ALWAYS AS IDENTITY assigns it; (schema_id, event_id)
+    // is the natural unique target, so deliberately omitted.
     { name: "initiative_deliveries", table: T("initiative_deliveries"), target: C("initiative_deliveries", "schemaId", "eventId"), map: (r) => ({
       eventId: num0(r.event_id), schemaId: str(r.schema_id), taskId: str(r.task_id),
       rpcUserId: str(r.rpc_user_id), rpcUsername: str(r.rpc_username), rpcFullName: str(r.rpc_full_name),
@@ -459,7 +469,9 @@ async function main(): Promise<void> {
     }) },
     { name: "weekend_polls", table: T("weekend_polls"), target: C("weekend_polls", "id"), map: (r) => ({
       id: str(r.id), channelId: str(r.channel_id), messageTs: str(r.message_ts),
-      saturdayDate: str(r.saturday_date), sundayDate: str(r.sunday_date), rawText: str(r.raw_text),
+      saturdayDate: str(r.saturday_date), sundayDate: str(r.sunday_date),
+      // 093: optional best-effort third date; NULL when the poll text had none.
+      extraDate: str(r.extra_date), rawText: str(r.raw_text),
       scannedAt: str(r.scanned_at),
     }) },
     { name: "weekend_poll_reactions", table: T("weekend_poll_reactions"), target: C("weekend_poll_reactions", "id"), map: (r) => ({
@@ -537,6 +549,11 @@ async function main(): Promise<void> {
       personId: str(r.person_id), gapDate: str(r.gap_date), windowFrom: str(r.window_from),
       windowTo: str(r.window_to), minutes: num0(r.minutes), motive: str(r.motive),
       link: str(r.link), authorUserId: str(r.author_user_id), status: str(r.status) ?? "active",
+      // 083: anchor_kind is NOT NULL DEFAULT 'window' (bache rows); excess_date/
+      // excess_period are NULL on 'window' rows and MUST stay NULL, otherwise a
+      // justified-excess anchor would be read as a bache window.
+      anchorKind: str(r.anchor_kind) ?? "window",
+      excessDate: str(r.excess_date), excessPeriod: str(r.excess_period),
       createdAt: str(r.created_at), voidedAt: str(r.voided_at),
     }) },
     // External credentials (094) and POST /api/feedback idempotency (094).

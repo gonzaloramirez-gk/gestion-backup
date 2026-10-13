@@ -8,7 +8,9 @@
  * chunk size), INSERT OR IGNORE becomes onConflictDoNothing, the SQLite
  * INDEXED BY hints are dropped (Postgres plans the same indexes itself),
  * and the LIKE backfill predicate is mirrored in JS (same helper) with the
- * SQL predicate kept as a safety net. The libsql functions stay the live
+ * SQL predicate kept as a safety net). Batch day-stat writes keep libsql's
+ * atomic `client.batch()` unit as one `db.transaction()` per 500-row chunk.
+ * The libsql functions stay the live
  * path — nothing here is called by production code yet (see lib/db/driver.ts).
  */
 import { randomUUID } from "node:crypto";
@@ -38,6 +40,12 @@ import type { InsertSheetRowsResult, TaskDoneStatByMemberRow, TaskDoneStatRow, T
 type SheetRow = typeof taskSheetRows.$inferSelect;
 type StatRow = typeof taskDailyStats.$inferSelect;
 type GoalRow = typeof taskGoals.$inferSelect;
+
+/** The Drizzle transaction handle, inferred from the shared client. */
+type DrizzleTx = Parameters<Parameters<ReturnType<typeof getDrizzleDb>["transaction"]>[0]>[0];
+
+/** Anything the day-stat upsert can run on: the pooled client or an open transaction. */
+type DrizzleExecutor = ReturnType<typeof getDrizzleDb> | DrizzleTx;
 
 function toMember(row: typeof taskSheetMembers.$inferSelect): TaskSheetMember {
   return { taskId: row.taskId, memberId: row.memberId, sheetUser: row.sheetUser };
@@ -710,6 +718,35 @@ function dayStatValues(input: DayStatInput) {
   };
 }
 
+/**
+ * The single column-by-column upsert statement, runnable on the shared client
+ * (autocommit, for one stat) or inside a transaction (for a batch chunk).
+ * Extracted so the batch path reuses the EXACT same statement, target and SET
+ * list instead of a parallel copy that could drift.
+ */
+async function runDayStatUpsert(executor: DrizzleExecutor, input: DayStatInput): Promise<void> {
+  const values = dayStatValues(input);
+  await executor
+    .insert(taskDailyStats)
+    .values(values)
+    .onConflictDoUpdate({
+      target: [taskDailyStats.taskId, taskDailyStats.memberId, taskDailyStats.date, taskDailyStats.result],
+      set: {
+        count: values.count,
+        avgElapsedSeconds: values.avgElapsedSeconds,
+        minElapsedSeconds: values.minElapsedSeconds,
+        maxElapsedSeconds: values.maxElapsedSeconds,
+        rowsWithElapsed: values.rowsWithElapsed,
+        totalGapSeconds: values.totalGapSeconds,
+        maxGapSeconds: values.maxGapSeconds,
+        gapCount: values.gapCount,
+        coverageStart: values.coverageStart,
+        coverageEnd: values.coverageEnd,
+        gapWindowsJson: values.gapWindowsJson,
+      },
+    });
+}
+
 /** Absolute upsert: the sync recomputes full-day counts each run. */
 export async function upsertDayStatDrizzle(
   taskId: string,
@@ -732,44 +769,28 @@ export async function upsertDayStatDrizzle(
     gapWindowsJson?: string | null
   },
 ): Promise<void> {
-  const db = getDrizzleDb();
-  const values = dayStatValues({ taskId, memberId, date, result, count, timeStats, gapStats });
-  await db
-    .insert(taskDailyStats)
-    .values(values)
-    .onConflictDoUpdate({
-      target: [taskDailyStats.taskId, taskDailyStats.memberId, taskDailyStats.date, taskDailyStats.result],
-      set: {
-        count: values.count,
-        avgElapsedSeconds: values.avgElapsedSeconds,
-        minElapsedSeconds: values.minElapsedSeconds,
-        maxElapsedSeconds: values.maxElapsedSeconds,
-        rowsWithElapsed: values.rowsWithElapsed,
-        totalGapSeconds: values.totalGapSeconds,
-        maxGapSeconds: values.maxGapSeconds,
-        gapCount: values.gapCount,
-        coverageStart: values.coverageStart,
-        coverageEnd: values.coverageEnd,
-        gapWindowsJson: values.gapWindowsJson,
-      },
-    });
+  await runDayStatUpsert(getDrizzleDb(), { taskId, memberId, date, result, count, timeStats, gapStats });
 }
 
-/** Batch upsert in chunks of 500 (same column-by-column DO UPDATE). */
+/**
+ * Batch upsert in chunks of 500 — one `db.transaction()` PER CHUNK, the exact
+ * atomic unit of the libsql `client.batch(chunk, "write")` (each chunk commits
+ * or none of it does; chunks are independent, as on libsql). Order is preserved
+ * by running the chunk sequentially: the aggregate `done` row still overrides
+ * the per-result rows exactly as in the libsql loop. A failure mid-chunk now
+ * rolls the whole chunk back instead of leaving a half-applied prefix that no
+ * reader could distinguish from a real result mix.
+ */
 export async function upsertDayStatsBatchDrizzle(inputs: DayStatInput[]): Promise<void> {
   if (inputs.length === 0) return;
+  const db = getDrizzleDb();
   for (let i = 0; i < inputs.length; i += 500) {
-    for (const input of inputs.slice(i, i + 500)) {
-      await upsertDayStatDrizzle(
-        input.taskId,
-        input.memberId,
-        input.date,
-        input.result,
-        input.count,
-        input.timeStats,
-        input.gapStats,
-      );
-    }
+    const chunk = inputs.slice(i, i + 500);
+    await db.transaction(async (tx) => {
+      for (const input of chunk) {
+        await runDayStatUpsert(tx, input);
+      }
+    });
   }
 }
 

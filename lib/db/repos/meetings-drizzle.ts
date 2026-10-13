@@ -2,10 +2,14 @@
  * Meetings repository — Drizzle (Supabase Postgres) parallel.
  *
  * One-to-one mirror of lib/db/repos/meetings.ts: read-only Google Calendar
- * mirror. The libsql replaceMeetingsForDay runs in a write transaction;
- * here the same delete + insert sequence runs as autocommit statements
- * (Postgres statements are atomic; the sync is single-writer per person/day
- * and re-runs are idempotent by full replacement). The libsql functions stay
+ * mirror. `replaceMeetingsForDay` runs in a write transaction on libsql
+ * (read + DELETE + INSERTs, rollback on error), so the same sequence runs
+ * inside `db.transaction()` here. Postgres statement atomicity is not enough:
+ * a mid-sequence failure would leave the previous meetings deleted and only
+ * part of the replacement persisted, and a concurrent reader would see the day
+ * as meeting-free and compute gaps wrong. The read stays INSIDE the
+ * transaction, exactly as on libsql, so the new-event set is the one the
+ * replacement actually consumed. The libsql functions stay
  * the live path — nothing here is called by production code yet
  * (see lib/db/driver.ts).
  */
@@ -41,34 +45,39 @@ export async function replaceMeetingsForDayDrizzle(
   meetings: MeetingInput[],
 ): Promise<{ newEventIds: string[] }> {
   const db = getDrizzleDb();
-  const prev = await db
-    .select({ googleEventId: personMeetings.googleEventId })
-    .from(personMeetings)
-    .where(and(eq(personMeetings.personId, personId), eq(personMeetings.dateArt, dateArt)));
-  const prevIds = new Set(prev.map((r) => r.googleEventId));
+  // One transaction for read + DELETE + INSERTs: the same atomic unit as
+  // libsql's `client.transaction("write")`, so a failure mid-replacement rolls
+  // back to the previous meetings and no reader ever sees an empty day.
+  return db.transaction(async (tx) => {
+    const prev = await tx
+      .select({ googleEventId: personMeetings.googleEventId })
+      .from(personMeetings)
+      .where(and(eq(personMeetings.personId, personId), eq(personMeetings.dateArt, dateArt)));
+    const prevIds = new Set(prev.map((r) => r.googleEventId));
 
-  await db
-    .delete(personMeetings)
-    .where(and(eq(personMeetings.personId, personId), eq(personMeetings.dateArt, dateArt)));
+    await tx
+      .delete(personMeetings)
+      .where(and(eq(personMeetings.personId, personId), eq(personMeetings.dateArt, dateArt)));
 
-  const now = new Date().toISOString();
-  const newEventIds: string[] = [];
-  for (const m of meetings) {
-    if (!prevIds.has(m.googleEventId)) newEventIds.push(m.googleEventId);
-    await db.insert(personMeetings).values({
-      id: randomUUID(),
-      personId,
-      googleEventId: m.googleEventId,
-      title: m.title,
-      start: m.start,
-      end: m.end,
-      dateArt,
-      status: m.status,
-      createdAt: now,
-      updatedAt: now,
-    });
-  }
-  return { newEventIds };
+    const now = new Date().toISOString();
+    const newEventIds: string[] = [];
+    for (const m of meetings) {
+      if (!prevIds.has(m.googleEventId)) newEventIds.push(m.googleEventId);
+      await tx.insert(personMeetings).values({
+        id: randomUUID(),
+        personId,
+        googleEventId: m.googleEventId,
+        title: m.title,
+        start: m.start,
+        end: m.end,
+        dateArt,
+        status: m.status,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    return { newEventIds };
+  });
 }
 
 /** One person's meetings on one ART date (for gap exclusion). */

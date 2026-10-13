@@ -17,8 +17,10 @@ export function UserTimesTable({
   if (rows.length === 0) {
     return <p className="text-sm text-muted-foreground">Sin actividad en el rango para este usuario.</p>
   }
-  const brutoSumSeconds = rows.reduce((sum, row) => sum + row.brutoSeconds, 0)
-  const overlapSeconds = Math.max(0, brutoSumSeconds - totals.brutoSeconds)
+  const overlapSeconds = Math.max(
+    0,
+    rows.reduce((sum, row) => sum + row.brutoSeconds, 0) - totals.brutoSeconds,
+  )
   return (
     <>
       <div className="overflow-x-auto">
@@ -95,12 +97,6 @@ export function UserTimesTable({
           </tfoot>
         </table>
       </div>
-      <p className="text-xs text-muted-foreground">
-        Bruto por fila = unión de sus propios intervalos; el TOTAL es tiempo EFECTIVO, sin pisarse entre
-        iniciativas: suma por iniciativa {formatDuration(brutoSumSeconds)}
-        {overlapSeconds > 0 ? ` · solapado ${formatDuration(overlapSeconds)}` : ""} · efectivo{" "}
-        {formatDuration(totals.brutoSeconds)}.
-      </p>
     </>
   )
 }

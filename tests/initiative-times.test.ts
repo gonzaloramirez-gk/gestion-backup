@@ -12,7 +12,9 @@ import {
   computeInitiativeTimeTotals,
   computeUserTimeValues,
   formatSecondsOfDayHm,
+  overlapIntervalSeconds,
   sheetWallSecondsOfDay,
+  unionIntervalSeconds,
 } from "@/lib/domain/initiative-times"
 
 describe("initiative-times — horario típico (S5)", () => {
@@ -41,6 +43,34 @@ describe("initiative-times — horario típico (S5)", () => {
     assert.equal(formatSecondsOfDayHm(0), "00:00")
     assert.equal(formatSecondsOfDayHm(86399), "23:59", "nunca 24:00")
     assert.equal(formatSecondsOfDayHm(null), "—")
+  })
+})
+
+describe("initiative-times — unión y solapado de intervalos", () => {
+  const iv = (startMs: number, endMs: number) => ({ startMs, endMs })
+
+  it("unionIntervalSeconds: los intervalos solapados cuentan una sola vez", () => {
+    assert.equal(unionIntervalSeconds([]), 0)
+    assert.equal(unionIntervalSeconds([iv(0, 1000)]), 1)
+    assert.equal(unionIntervalSeconds([iv(0, 1000), iv(2000, 3000)]), 2)
+    assert.equal(unionIntervalSeconds([iv(0, 2000), iv(1000, 3000)]), 3, "solape 1s..2s")
+    assert.equal(unionIntervalSeconds([iv(0, 1000), iv(2000, 3000), iv(2500, 4000)]), 3)
+  })
+
+  it("overlapIntervalSeconds: intersección medida contra la unión de las otras", () => {
+    assert.equal(overlapIntervalSeconds([], [iv(0, 1000)]), 0)
+    assert.equal(overlapIntervalSeconds([iv(0, 2000)], []), 0)
+    assert.equal(overlapIntervalSeconds([iv(0, 2000)], [iv(1000, 3000)]), 1)
+    assert.equal(
+      overlapIntervalSeconds([iv(0, 1000), iv(2000, 3000)], [iv(500, 2500)]),
+      1,
+      "0,5 s en 500..1000 + 0,5 s en 2000..2500",
+    )
+    assert.equal(
+      overlapIntervalSeconds([iv(0, 3000)], [iv(0, 1000), iv(1000, 2000)]),
+      2,
+      "la unión de las otras evita el doble conteo interno",
+    )
   })
 })
 

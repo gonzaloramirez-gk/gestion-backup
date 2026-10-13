@@ -1074,6 +1074,38 @@ export async function listDoneStatsByMemberRange(
   }))
 }
 
+/** Intervalos crudos de filas de UN miembro en el rango (unión de tiempos de la vista por usuario). */
+export type TaskSheetRowIntervalRow = {
+  task_id: string
+  date: string
+  timestamp_start: string
+  timestamp_end: string | null
+  elapsed_seconds: number | null
+}
+
+export async function listSheetRowIntervalsByMemberRange(
+  memberId: string,
+  desde: string,
+  hasta: string,
+): Promise<TaskSheetRowIntervalRow[]> {
+  const rows = await query<TaskSheetRowIntervalRow>(
+    `SELECT task_id, date, timestamp_start, timestamp_end, elapsed_seconds
+     FROM task_sheet_rows
+     WHERE member_id = ? AND date >= ? AND date <= ?
+       AND timestamp_start IS NOT NULL AND timestamp_start LIKE '____-__-__ __:__:__'
+     ORDER BY date ASC, task_id ASC, sort_order ASC`,
+    [memberId, desde, hasta],
+  )
+  return rows.map((row) => ({
+    task_id: row.task_id,
+    date: row.date,
+    timestamp_start: row.timestamp_start,
+    timestamp_end: row.timestamp_end ?? null,
+    elapsed_seconds:
+      row.elapsed_seconds === null || row.elapsed_seconds === undefined ? null : Number(row.elapsed_seconds),
+  }))
+}
+
 /** Cobertura diaria de UN miembro en el rango, con su task_id (vista por usuario). */
 export type TaskSheetCoverageByMemberRow = TaskSheetCoverageRow & { task_id: string }
 

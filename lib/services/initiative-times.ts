@@ -21,6 +21,8 @@ import {
   sumActiveJustificationMinutesByAnchor,
 } from "@/lib/db/repos/gap-justifications"
 import {
+  listDeliveryActorUsernames,
+  listDeliveriesByRangeForUsernames,
   listDeliveryDailyByRange,
   listDeliveryDailyForSchema,
   listDeliveryHourlyByRange,
@@ -34,16 +36,27 @@ import {
   listDoneStatsByTask,
   listSheetCoverageByMemberRange,
   listSheetCoverageByTask,
+  listSheetRowIntervalsByMemberRange,
 } from "@/lib/db/repos/task-sheets"
+import { deliveryMsOf } from "@/lib/domain/delivery-daily"
 import {
   artSecondsOfIsoUtc,
   averageSecondsOfDay,
   computeInitiativeTimeTotals,
   computeUserTimeValues,
+  overlapIntervalSeconds,
   sheetWallSecondsOfDay,
+  unionIntervalSeconds,
   type InitiativeTimeTotals,
+  type SecondsInterval,
 } from "@/lib/domain/initiative-times"
-import { sheetInitiativeKey } from "@/lib/domain/seguimiento"
+import {
+  dedupeDeliveries,
+  normalizeDeliveryUsername,
+  parseSheetTimestampMs,
+  sheetInitiativeKey,
+  toInterval,
+} from "@/lib/domain/seguimiento"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { getAllTasks } from "@/lib/services/tasks"
 
@@ -118,6 +131,8 @@ export type UserTimesInitiativeRow = {
   endSeconds: number | null
   days: number
   brutoSeconds: number
+  /** Segundos de esta iniciativa pisados por OTRA el mismo día (unión real). */
+  solapadoSeconds: number
   bacheSeconds: number
   justSeconds: number
   pendienteSeconds: number
@@ -133,7 +148,12 @@ export type UserTimesResult = {
   range: InitiativeTimesRange
   /** Iniciativas del usuario en el rango, ordenadas por neto desc. */
   rows: UserTimesInitiativeRow[]
+  /** Totales del rango: `brutoSeconds` es el EFECTIVO (unión, sin pisarse). */
   totals: InitiativeTimeTotals
+  /** Suma de los brutos POR INICIATIVA (antes de descontar el solapado). */
+  brutoSumSeconds: number
+  /** `brutoSumSeconds − totals.brutoSeconds` (tiempo compartido entre iniciativas). */
+  overlapSeconds: number
   series: InitiativeTimesDayPoint[]
 }
 
@@ -518,6 +538,17 @@ export async function getUserTimes(input: {
     memberId: input.memberId,
   })
 
+  // Intervalos crudos por (iniciativa, día) — insumo de la UNIÓN de tiempos:
+  // el bruto efectivo del usuario no puede pisar minutos de dos iniciativas.
+  const intervalsByInitDay = new Map<string, Map<string, SecondsInterval[]>>()
+  const addInterval = (initiativeId: string, date: string, interval: SecondsInterval): void => {
+    const perDay = intervalsByInitDay.get(initiativeId) ?? new Map<string, SecondsInterval[]>()
+    const list = perDay.get(date) ?? []
+    list.push(interval)
+    perDay.set(date, list)
+    intervalsByInitDay.set(initiativeId, perDay)
+  }
+
   // --- Plataforma (por personId vía matches RPC) ---
   if (personId) {
     const allDaily = await listDeliveryDailyByRange(desde, hasta)
@@ -555,6 +586,31 @@ export async function getUserTimes(input: {
         const acc = accFor(schemaId, schemaId)
         dayOf(acc, row.day).justSeconds += row.minutes * 60
       }
+
+      // Intervalos crudos: el agregado guarda la clave normalizada, así que
+      // primero se resuelven las variantes RAW del rango (actores) y después
+      // las entregas van por la index (rpc_username, art_date) → ganadoras por
+      // tarea → spans válidos por (schema, día).
+      const actorRows = await listDeliveryActorUsernames(desde, hasta)
+      const rawNames = actorRows
+        .filter((actor) => userUsernames.has(normalizeDeliveryUsername(actor.rpcUsername)))
+        .map((actor) => actor.rpcUsername)
+      const rawDeliveries = await listDeliveriesByRangeForUsernames(desde, hasta, rawNames)
+      const bySchemaDay = new Map<string, typeof rawDeliveries>()
+      for (const row of rawDeliveries) {
+        const key = `${row.schema_id}\u0000${row.art_date}`
+        const group = bySchemaDay.get(key)
+        if (group) group.push(row)
+        else bySchemaDay.set(key, [row])
+      }
+      for (const group of bySchemaDay.values()) {
+        const ordered = [...group].sort((a, b) => deliveryMsOf(a.submitted_at) - deliveryMsOf(b.submitted_at))
+        for (const winner of dedupeDeliveries(ordered)) {
+          const interval = toInterval(winner.submitted_at, winner.duration_seconds)
+          if (interval === null) continue
+          addInterval(winner.schema_id, winner.art_date, interval)
+        }
+      }
     }
   }
 
@@ -586,6 +642,23 @@ export async function getUserTimes(input: {
     dayOf(acc, row.day).justSeconds += row.minutes * 60
   }
 
+  // Intervalos crudos de planilla: cada fila con timestamp es un tramo de
+  // trabajo (end = timestamp_end ?? start + elapsed) que entra a la unión.
+  const sheetRows = await listSheetRowIntervalsByMemberRange(input.memberId, desde, hasta)
+  for (const row of sheetRows) {
+    const startMs = parseSheetTimestampMs(row.timestamp_start)
+    if (startMs === null) continue
+    const endFromStamp = parseSheetTimestampMs(row.timestamp_end)
+    const endMs =
+      endFromStamp !== null && endFromStamp > startMs
+        ? endFromStamp
+        : row.elapsed_seconds !== null && row.elapsed_seconds > 0
+          ? startMs + row.elapsed_seconds * 1000
+          : null
+    if (endMs === null) continue
+    addInterval(row.task_id, row.date, { startMs, endMs })
+  }
+
   // `initiative_name` del agregado puede faltar si la iniciativa no está
   // catalogada: el fallback es el schemaId (queda claro que es plataforma).
   const dates = eachDateInRange(desde, hasta)
@@ -599,6 +672,45 @@ export async function getUserTimes(input: {
       pendienteSeconds: 0,
       netoSeconds: 0,
     })
+  }
+
+  // --- Unión de tiempos ("que no se pisen") ---
+  // Por (iniciativa, día) el bruto de la fila pasa a ser la UNIÓN de sus
+  // intervalos propios; el día y el total del usuario usan la unión de TODAS
+  // las iniciativas (los minutos compartidos cuentan UNA vez). Los días sin
+  // intervalos crudos conservan la suma de los agregados.
+  const intervalsByDate = new Map<string, SecondsInterval[]>()
+  for (const perDay of intervalsByInitDay.values()) {
+    for (const [date, list] of perDay) {
+      const existing = intervalsByDate.get(date)
+      if (existing) existing.push(...list)
+      else intervalsByDate.set(date, [...list])
+    }
+  }
+  for (const [initiativeId, perDay] of intervalsByInitDay) {
+    const acc = accs.get(initiativeId)
+    if (!acc) continue
+    for (const [date, list] of perDay) {
+      const day = acc.byDate.get(date)
+      if (!day) continue
+      day.brutoSeconds = unionIntervalSeconds(list)
+    }
+  }
+  const unionSecondsByDate = new Map<string, number>()
+  for (const [date, list] of intervalsByDate) unionSecondsByDate.set(date, unionIntervalSeconds(list))
+  const solapadoByInit = new Map<string, number>()
+  for (const [initiativeId, perDay] of intervalsByInitDay) {
+    let solapado = 0
+    for (const [date, list] of perDay) {
+      let others: SecondsInterval[] = []
+      for (const [otherId, otherPerDay] of intervalsByInitDay) {
+        if (otherId === initiativeId) continue
+        const otherList = otherPerDay.get(date)
+        if (otherList && otherList.length > 0) others = others.concat(otherList)
+      }
+      if (others.length > 0) solapado += overlapIntervalSeconds(list, others)
+    }
+    solapadoByInit.set(initiativeId, solapado)
   }
 
   const rows: UserTimesInitiativeRow[] = []
@@ -638,6 +750,7 @@ export async function getUserTimes(input: {
       endSeconds: averageSecondsOfDay(acc.ends),
       days: acc.byDate.size,
       brutoSeconds,
+      solapadoSeconds: solapadoByInit.get(initiativeId) ?? 0,
       bacheSeconds,
       justSeconds,
       pendienteSeconds,
@@ -648,6 +761,28 @@ export async function getUserTimes(input: {
 
   rows.sort((a, b) => b.netoSeconds - a.netoSeconds || a.name.localeCompare(b.name, "es"))
 
+  let brutoSumSeconds = 0
+  for (const row of rows) brutoSumSeconds += row.brutoSeconds
+  const totalsBase = computeInitiativeTimeTotals(timeRows)
+  let unionTotalSeconds = 0
+  for (const date of dates) {
+    const dayUnion = unionSecondsByDate.get(date)
+    if (dayUnion !== undefined) {
+      unionTotalSeconds += dayUnion
+      continue
+    }
+    let fallback = 0
+    for (const acc of accs.values()) fallback += acc.byDate.get(date)?.brutoSeconds ?? 0
+    unionTotalSeconds += fallback
+  }
+  const totals: InitiativeTimeTotals = {
+    brutoSeconds: unionTotalSeconds,
+    bacheSeconds: totalsBase.bacheSeconds,
+    justSeconds: totalsBase.justSeconds,
+    pendienteSeconds: totalsBase.pendienteSeconds,
+    netoSeconds: Math.max(0, unionTotalSeconds - totalsBase.pendienteSeconds),
+  }
+
   return {
     memberId: input.memberId,
     displayName: member.displayName ?? member.name,
@@ -655,7 +790,9 @@ export async function getUserTimes(input: {
     personId,
     range: input.range,
     rows,
-    totals: computeInitiativeTimeTotals(timeRows),
+    totals,
+    brutoSumSeconds,
+    overlapSeconds: Math.max(0, brutoSumSeconds - unionTotalSeconds),
     series: dates.map((date) => seriesAcc.get(date)!),
   }
 }

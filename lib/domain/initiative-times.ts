@@ -104,3 +104,58 @@ export function computeInitiativeTimeTotals(users: ReadonlyArray<InitiativeTimeU
   }
   return totals
 }
+
+// ---------------------------------------------------------------------------
+// Unión de intervalos (vista por usuario: "que no se pisen")
+// ---------------------------------------------------------------------------
+
+/** Intervalo en ms UTC (mismo shape que `TaskInterval`). */
+export type SecondsInterval = { startMs: number; endMs: number }
+
+function mergeIntervals(intervals: ReadonlyArray<SecondsInterval>): SecondsInterval[] {
+  if (intervals.length === 0) return []
+  const ordered = [...intervals].sort((a, b) => a.startMs - b.startMs)
+  const merged: SecondsInterval[] = [{ startMs: ordered[0].startMs, endMs: ordered[0].endMs }]
+  for (let i = 1; i < ordered.length; i += 1) {
+    const last = merged[merged.length - 1]
+    const item = ordered[i]
+    if (item.startMs > last.endMs) merged.push({ startMs: item.startMs, endMs: item.endMs })
+    else if (item.endMs > last.endMs) last.endMs = item.endMs
+  }
+  return merged
+}
+
+/** Segundos de la UNIÓN de intervalos (los solapados cuentan una sola vez). */
+export function unionIntervalSeconds(intervals: ReadonlyArray<SecondsInterval>): number {
+  const merged = mergeIntervals(intervals)
+  let totalMs = 0
+  for (const item of merged) totalMs += Math.max(0, item.endMs - item.startMs)
+  return totalMs / 1000
+}
+
+/**
+ * Segundos de `intervals` cubiertos por la UNIÓN de `others` (intersección
+ * medida) — el "solapado" de una iniciativa contra las demás.
+ */
+export function overlapIntervalSeconds(
+  intervals: ReadonlyArray<SecondsInterval>,
+  others: ReadonlyArray<SecondsInterval>,
+): number {
+  if (intervals.length === 0 || others.length === 0) return 0
+  const selfMerged = mergeIntervals(intervals)
+  const otherMerged = mergeIntervals(others)
+  let totalMs = 0
+  let cursor = 0
+  for (const self of selfMerged) {
+    while (cursor < otherMerged.length && otherMerged[cursor].endMs <= self.startMs) cursor += 1
+    let probe = cursor
+    while (probe < otherMerged.length && otherMerged[probe].startMs < self.endMs) {
+      totalMs += Math.max(
+        0,
+        Math.min(self.endMs, otherMerged[probe].endMs) - Math.max(self.startMs, otherMerged[probe].startMs),
+      )
+      probe += 1
+    }
+  }
+  return totalMs / 1000
+}

@@ -1015,6 +1015,36 @@ export async function listDoneStatsByTask(taskId: string): Promise<TaskDoneStatR
   }))
 }
 
+/**
+ * Cobertura diaria (primera/última fila con timestamp) de UNA tarea de
+ * planilla — insumo del horario típico de /analytics (S5): por miembro y día,
+ * `coverage_start`/`coverage_end` en formato planilla "YYYY-MM-DD HH:MM:SS"
+ * (wall local ART). Mismo filtro que usa la capa de cobertura (result 'done').
+ */
+export type TaskSheetCoverageRow = {
+  member_id: string
+  date: string
+  coverage_start: string
+  coverage_end: string
+}
+
+export async function listSheetCoverageByTask(taskId: string): Promise<TaskSheetCoverageRow[]> {
+  const rows = await query<TaskSheetCoverageRow>(
+    `SELECT member_id, date, coverage_start, coverage_end
+     FROM task_daily_stats
+     WHERE task_id = ? AND result = 'done'
+       AND coverage_start IS NOT NULL AND coverage_end IS NOT NULL
+     ORDER BY member_id ASC, date ASC`,
+    [taskId],
+  )
+  return rows.map((row) => ({
+    member_id: row.member_id,
+    date: row.date,
+    coverage_start: row.coverage_start,
+    coverage_end: row.coverage_end,
+  }))
+}
+
 // ---------------------------------------------------------------------------
 // Payload derivado de planilla (Etapa 2: la vista no escanea task_sheet_rows)
 // ---------------------------------------------------------------------------

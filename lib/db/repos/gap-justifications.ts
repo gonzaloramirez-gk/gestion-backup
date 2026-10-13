@@ -391,6 +391,39 @@ export async function listActiveForTaskPerson(
 }
 
 /**
+ * Minutos ACTIVOS de justificación por ancla (task × member/person) — insumo
+ * del histórico de justificados de /analytics (S4). Agrupa las activas de las
+ * `taskIds` dadas (una sola query; lista vacía ⇒ sin query). El caller resuelve
+ * el ancla a usuario: planilla usa `member_id` (person_id NULL), plataforma usa
+ * `person_id` (member_id "").
+ */
+export type ActiveJustificationSumRow = {
+  task_id: string
+  member_id: string
+  person_id: string | null
+  minutes: number
+}
+
+export async function sumActiveJustificationMinutes(
+  taskIds: readonly string[],
+): Promise<ActiveJustificationSumRow[]> {
+  if (taskIds.length === 0) return []
+  const rows = await query<ActiveJustificationSumRow>(
+    `SELECT task_id, member_id, person_id, COALESCE(SUM(minutes), 0) AS minutes
+     FROM gap_justifications
+     WHERE status = 'active' AND task_id IN (${taskIds.map(() => "?").join(", ")})
+     GROUP BY task_id, member_id, person_id`,
+    [...taskIds],
+  )
+  return rows.map((row) => ({
+    task_id: row.task_id,
+    member_id: row.member_id,
+    person_id: row.person_id ?? null,
+    minutes: Number(row.minutes ?? 0),
+  }))
+}
+
+/**
  * Activas de UNA tarea Supabase en el rango, TODAS las personas (2026-09-15,
  * pintado azul de timelines): UNA query con autor para marcar gaps sin N+1.
  * El match por ventana/persona lo resuelve el caller (misma view-key

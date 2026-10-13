@@ -1,0 +1,36 @@
+# Analíticas por iniciativa (/analytics)
+
+Objetivo: reemplazar la vista `/analytics` por una experiencia centrada en iniciativas (planilla + supabase) con tiempos reales por usuario — bruto, bache, justificado, neto y horario típico de inicio/fin — sin conteos de tareas.
+Branch: `feat/analiticas-iniciativas`. Delivery: ask-on-risk (forecast ≈900 líneas > 400 → definir estrategia de PR al preparar el PR; los commits locales por unidad de trabajo van en esta branch). Test runner: `node --import tsx --test --test-force-exit`.
+
+## Specs
+
+- **S1 — Reemplazo total de la vista.** Se elimina la página actual (analíticas de planilla con conteos y panel plataforma) y `components/feature/analytics-dashboard.tsx`. Motivo textual del usuario: "la quiero borrar porque la info que me aporta no sirve".
+- **S2 — La unidad es la iniciativa** (planilla Y supabase), con selector unificado (misma lista que `/seguimiento`). Al cambiar de iniciativa se ve su data (server-side por URL, patrón `?task=`/`?schema=`). Quotes: "Quiero que todo gire entorno a las iniciativas tanto planillas como supabase"; "Si se cambia de inicaitiva se tiene que ver".
+- **S3 — Filtro por célula** en tabs (default: célula del supervisor; PM: Todas + cada una). Los usuarios y totales se recortan por la célula de cada usuario.
+- **S4 — Por usuario (histórico completo en la iniciativa):** Bruto = `initiative_user_metrics.sum_task_seconds`; Bache = `bache_seconds` (bruto pre-justificación, ≥10′, misma convención del repo); Justificado = Σ minutos activos de `gap_justifications` anclados a la iniciativa; Neto = Bruto − (Bache − Justificado), clamp ≥ 0 (supuesto S8c). Fuentes: `initiative_user_metrics` (084), `gap_justifications` (065/066/083).
+- **S5 — Inicio/Fin "típicos" por usuario.** Por cada día ART con actividad en la iniciativa: inicio = hora de inicio de su PRIMERA tarea de esa iniciativa ese día; fin = hora de entrega de su ÚLTIMA tarea de esa iniciativa ese día. La rotación diaria entre iniciativas no altera el cálculo (siempre scope a la iniciativa seleccionada). Se muestra el promedio de esos días en HH:MM. Quote textual: "primer horario del dia registrado que inicio la primera tarea de actividad y horario de entrega de su ultima tarea de esa activdad. Ojo que en el dia puede rotar de iniciativas." Plataforma: inicio = `submitted_at − duration_seconds`; fin = `submitted_at`. Planilla: `coverage_start` / `coverage_end` diarios de `task_daily_stats`. Inicio que cae antes de medianoche ART → clamp 0:00 (supuesto S8d).
+- **S6 — Experiencia UX/UI con gráficos de la casa** (recharts + kit `mono-*`/`sparkline` ya instalado): hero de la iniciativa con el neto protagonista + cascada Bruto → −Bache → +Justificado → =Neto; ranking de usuarios por neto (barras apiladas neto/bache); tabla simple por usuario (Inicio · Fin · Bruto · Bache · Justificado · Neto). Sin conteos de tareas ni promedios por tarea. Quotes: "sea una experiencia ux ui… tenemos librerías instaladas de graficos muy lindos… pero que sea algo mas simple y de info de verdad"; "Sin conteos pesados ni nada de eso".
+- **S7 — Sin agregación histórica pesada al render** (principio del repo): el inicio diario de plataforma vive en el agregado `initiative_delivery_daily` (columna nueva `first_start_at`, mantenida por el fold compartido + backfill de boot, patrón 077/078); el fin se lee de `last_submitted_at` existente; planilla ya tiene `coverage_*` diarios persistidos.
+- **S8 — Supuestos (marcados, corregibles):** (a) iniciativa con ambas fuentes → toggle Planilla/Plataforma, default la que tenga datos; (b) ranking top 15 + "y N más"; (c) neto con clamp ≥ 0; (d) sin selector de período: histórico completo; (e) "actividad" del quote = la iniciativa.
+
+## Tasks
+
+- T1 [S7] Migración 103: `first_start_at` en `initiative_delivery_daily` + reset del marcador de backfill — inline — ✅ `59f0cae`
+- T2 [S7] Fold `foldDeliveryDailyTotals` + backfill + `recomputeDeliveryDaily` + tipos (`DeliveryDailyKey`, `InitiativeDeliveryDailyRow`) — inline — ✅ `59f0cae`
+- T3 [S4,S5] Repo: inicio/fin de planilla (`listSheetCoverageByTask`) + Σ justificados (`sumActiveJustificationMinutes`); plataforma reutiliza `listDeliveryDailyForSchema` — inline — ✅
+- T4 [S4,S5,S6] Dominio puro `lib/domain/initiative-times.ts` (promedio HH:MM + cascada con clamps) + `tests/initiative-times.test.ts` 6/6 — inline — ✅
+- T5 [S3,S4,S5] Servicio de vista: roster/célula + matches RPC + view-model — pendiente
+- T6 [S1,S2,S6] UI: página nueva + componentes (pills de iniciativa, tabs de célula reutilizadas, hero cascada, ranking, tabla) — pendiente
+- T7 [S1] Borrar `components/feature/analytics-dashboard.tsx` + actualizar `docs/architecture.md` (referencias a la vista vieja) — pendiente
+- T8 [S1–S7] Tests de integración (DB temp): migración+backfill, lecturas, servicio — pendiente
+- T9 [todos] Verificación: focused + suite + `tsc --noEmit` — pendiente
+
+## Log
+
+- L1 (2026-10-13, textual): "Necesito modificar toda la vista de /analytics. enrelidad la quiero borrar porque la info que me aporta no sirve. Quiero algo mas simple Celulas iniciativas Tiempos historicos de los usuarios, tiempo bruto por iniciativa, luego tiempo de baches, justificados y tiempo neto en la iniciativa. Si se cambia de inicaitiva se tiene que ver pero algo como mas simple porque ahora muestra cantidad de tareas y demas. Quiero que todo gire entorno a las iniciativas tanto planillas como supabase, sus tiempos en ellos. horas de inicio y hora de fin. Sin conteos pesados ni nada de eso"
+- L2 (2026-10-13, textual): "si mas que un tablero, sea una experiencia ux ui. tenemos librerías instaladas de graficos muy lindos, podemos usar eso para la nueva arquitectura de analiticas, pero que sea algo mas simple y de info de verdad"
+- L3 (2026-10-13, textual): "claro primer horario del dia registrado que inicio la primera tarea de actividad y horario de entrega de su ultima tarea de esa activdad. Ojo que en el dia puede rotar de iniciativas."
+- L4 (2026-10-13, análisis): mapeo de fuentes por número (bruto/bache vía `initiative_user_metrics`; justificado vía `gap_justifications`; inicio/fin vía agregado plataforma + `coverage_*` de planilla). Decisión S7 (extender el agregado en lugar de escanear crudo al render). Repo: branch `feat/analiticas-iniciativas` creada desde `main`; hay cambios sin commitear ajenos a esta feature (no se tocan): `odd/tasks/guardias-historial-y-feriados.md` (M), `evaluacion-2026-09.csv`, `odd/tasks/pm-matcheadores-acciones.md`, `witchq` (untracked).
+- L5 (2026-10-13, ejecución): T1+T2 en commit `59f0cae` — migración 103 (`first_start_at` + reset del marcador), fold/backfill/recompute/tipos, tests 23/23 en `analytics-deliveries-aggregate` + 42/42 suites relacionadas + `tsc` limpio. Disciplina: el fold se implementó en el mismo lote que sus tests (RED no observado para esa pieza; modo Standard del repo, tests verdes contra el crudo real).
+- L6 (2026-10-13, ejecución): T3+T4 (este work unit) — dominio puro `initiative-times` (segundos-del-día ART, promedio, HH:MM, cascada con clamps) + tests 6/6; lecturas de repo: `listSheetCoverageByTask` (formato planilla "YYYY-MM-DD HH:MM:SS") y `sumActiveJustificationMinutes` (activas agrupadas por ancla). `tsc` limpio. Integración con DB en T8.

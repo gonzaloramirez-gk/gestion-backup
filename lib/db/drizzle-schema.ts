@@ -968,6 +968,12 @@ export const initiativeDeliveryDaily = tracker.table(
       withTimezone: true,
       mode: "string",
     }),
+    // 103: earliest start ISO of the day (same `toInterval` rule as tombstones);
+    // NULL when no winning delivery has a valid span.
+    firstStartAt: timestamp("first_start_at", { withTimezone: true, mode: "string" }),
+    // 104: valid gross seconds (spans crossing ART midnight excluded).
+    // `sum_duration` stays untouched for the previous consumers.
+    sumValidDuration: integer("sum_valid_duration").notNull().default(0),
   },
   (t) => [
     primaryKey({ columns: [t.artDate, t.schemaId, t.rpcUsername] }),
@@ -1228,6 +1234,8 @@ export const weekendPollReactions = tracker.table(
     slackUserId: text("slack_user_id").notNull(),
     personId: text("person_id").references(() => people.id),
     dayChoice: text("day_choice").notNull(),
+    // 095: exact per-day availability; NULL preserves the historical choice.
+    availableDays: text("available_days"),
     conflict: integer("conflict").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
   },
@@ -1683,6 +1691,217 @@ export const taskRecomputeQueue = tracker.table(
 );
 
 // ---------------------------------------------------------------------------
+// Employee late warnings (096) + captcha tracking (098-102) and the hourly /
+// per-user delivery aggregates (105/106)
+// ---------------------------------------------------------------------------
+
+// employee_warning_meta: durable rollout KV for the late-warning feature (096);
+// 097 only raises the `activated_at` floor when a later deployment moved it.
+export const employeeWarningMeta = tracker.table("employee_warning_meta", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+});
+
+// employee_login_days: one first-login per (person, ART day), the raw signal the
+// weekly counter folds (096). `state` keeps a counted arrival immutable; the
+// `_week` index serves the weekly count read.
+export const employeeLoginDays = tracker.table(
+  "employee_login_days",
+  {
+    personId: text("person_id")
+      .notNull()
+      .references(() => people.id),
+    localDate: date("local_date", { mode: "string" }).notNull(),
+    weekStart: date("week_start", { mode: "string" }).notNull(),
+    firstAt: timestamp("first_at", { withTimezone: true, mode: "string" }).notNull(),
+    loginLogId: text("login_log_id").notNull(),
+    state: text("state").notNull(),
+    reason: text("reason"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.personId, t.localDate] }),
+    check(
+      "employee_login_days_state_check",
+      sql`state IN ('pending', 'counted', 'excluded', 'error')`,
+    ),
+    index("employee_login_days_week").on(t.personId, t.weekStart, t.state),
+  ],
+);
+
+// employee_late_warning_logs: ONE warning per (person, week) with its delivery
+// lifecycle (096). `weekly_count = 3` is a CHECK, so a row can only exist for a
+// full three-late week.
+export const employeeLateWarningLogs = tracker.table(
+  "employee_late_warning_logs",
+  {
+    id: text("id").primaryKey(),
+    personId: text("person_id")
+      .notNull()
+      .references(() => people.id),
+    weekStart: date("week_start", { mode: "string" }).notNull(),
+    localDate: date("local_date", { mode: "string" }).notNull(),
+    firstAt: timestamp("first_at", { withTimezone: true, mode: "string" }).notNull(),
+    personName: text("person_name").notNull(),
+    email: text("email"),
+    celula: text("celula"),
+    weeklyCount: integer("weekly_count").notNull(),
+    message: text("message").notNull(),
+    status: text("status").notNull(),
+    error: text("error"),
+    channel: text("channel"),
+    slackTs: text("slack_ts"),
+    attemptedAt: timestamp("attempted_at", { withTimezone: true, mode: "string" }),
+    completedAt: timestamp("completed_at", { withTimezone: true, mode: "string" }),
+  },
+  (t) => [
+    check("employee_late_warning_logs_weekly_count_check", sql`weekly_count = 3`),
+    check(
+      "employee_late_warning_logs_status_check",
+      sql`status IN ('pending', 'sending', 'sent', 'failed', 'uncertain')`,
+    ),
+    unique("employee_late_warning_logs_person_week_unique").on(t.personId, t.weekStart),
+    index("employee_warning_logs_date").on(t.localDate),
+  ],
+);
+
+// captcha_tasks: one row per external captcha task.id (098), raw provider
+// payload plus the ART date derived from `completed_at` (fallback `claimed_at`).
+// The three lookups keep the SQLite index names.
+//
+// `created_at`/`claimed_at`/`completed_at` are the provider's float epoch
+// seconds, NOT timestamps. `art_date` stays TEXT on purpose: the provider gives
+// no completion time for some rows, so the insert path writes '' (a DATE column
+// cannot accept that, and the SQLite DEFAULT is '').
+export const captchaTasks = tracker.table(
+  "captcha_tasks",
+  {
+    id: text("id").primaryKey(),
+    phoneId: text("phone_id"),
+    host: text("host"),
+    provider: text("provider"),
+    completionReason: text("completion_reason").notNull().default("unknown"),
+    completedBy: text("completed_by").notNull().default(""),
+    createdAt: doublePrecision("created_at"),
+    claimedAt: doublePrecision("claimed_at"),
+    completedAt: doublePrecision("completed_at"),
+    artDate: text("art_date").notNull().default(""),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true, mode: "string" }).notNull(),
+    rawJson: text("raw_json").notNull().default("{}"),
+  },
+  (t) => [
+    index("idx_captcha_tasks_art_date").on(t.artDate),
+    index("idx_captcha_tasks_completed_by").on(t.completedBy),
+    index("idx_captcha_tasks_reason").on(t.completionReason),
+  ],
+);
+
+// captcha_sync_state: one row per ART day holding the day's cookies, last tick
+// and counters (098). `art_date` stays TEXT for the same reason as captcha_tasks.
+export const captchaSyncState = tracker.table("captcha_sync_state", {
+  artDate: text("art_date").primaryKey(),
+  sessionCookie0: text("session_cookie_0"),
+  sessionCookie1: text("session_cookie_1"),
+  updatedBy: text("updated_by"),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }),
+  lastTickAt: timestamp("last_tick_at", { withTimezone: true, mode: "string" }),
+  lastStatus: text("last_status"),
+  lastFetched: integer("last_fetched").notNull().default(0),
+  lastInserted: integer("last_inserted").notNull().default(0),
+});
+
+// captcha_email_links: manual email -> person link keyed by the normalized email
+// (099); prevails over the automatic email match. Supervisor-only writes.
+export const captchaEmailLinks = tracker.table("captcha_email_links", {
+  email: text("email").primaryKey(),
+  personId: text("person_id").notNull(),
+  createdBy: text("created_by"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+});
+
+// captcha_bot_config: single row (id = 'singleton') with the dedicated Slack
+// channel, threshold and ranking cut times (100). INTEGER 0/1 flags stay
+// INTEGER to preserve the SQLite number semantics.
+export const captchaBotConfig = tracker.table("captcha_bot_config", {
+  id: text("id").primaryKey(),
+  channelId: text("channel_id"),
+  enabled: integer("enabled").notNull().default(1),
+  pendingThreshold: integer("pending_threshold").notNull().default(10),
+  pendingAbove: integer("pending_above").notNull().default(0),
+  weekdayTemporal: text("weekday_temporal").notNull().default("11:15"),
+  weekdayCierre: text("weekday_cierre").notNull().default("17:00"),
+  saturdayCut: text("saturday_cut").notNull().default("12:00"),
+  updatedBy: text("updated_by"),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }),
+});
+
+// captcha_bot_templates: editable message bank per kind (100; seeded by 101,
+// split into ranking_temporal / ranking_cierre by 102).
+export const captchaBotTemplates = tracker.table(
+  "captcha_bot_templates",
+  {
+    id: text("id").primaryKey(),
+    kind: text("kind").notNull(),
+    body: text("body").notNull(),
+    createdBy: text("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [index("idx_captcha_bot_templates_kind").on(t.kind)],
+);
+
+// captcha_bot_messages: sent-message history (100); the UNIQUE `slot`
+// (YYYY-MM-DD|ranking|<corte>) is the ranking-cut idempotency guard.
+export const captchaBotMessages = tracker.table(
+  "captcha_bot_messages",
+  {
+    id: text("id").primaryKey(),
+    kind: text("kind").notNull(),
+    slot: text("slot").notNull(),
+    templateId: text("template_id"),
+    text: text("text").notNull(),
+    channelId: text("channel_id"),
+    status: text("status").notNull(),
+    error: text("error"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [uniqueIndex("idx_captcha_bot_messages_slot").on(t.slot)],
+);
+
+// initiative_delivery_hourly: valid gross seconds per ART start hour, per
+// (day, schema, user) (105). WITHOUT ROWID is a SQLite storage detail with no
+// Postgres counterpart.
+export const initiativeDeliveryHourly = tracker.table(
+  "initiative_delivery_hourly",
+  {
+    artDate: date("art_date", { mode: "string" }).notNull(),
+    schemaId: text("schema_id").notNull(),
+    rpcUsername: text("rpc_username").notNull(),
+    hour: integer("hour").notNull(),
+    seconds: integer("seconds").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.artDate, t.schemaId, t.rpcUsername, t.hour] })],
+);
+
+// initiative_user_time_days: merged daily intervals per (day, source, scope,
+// user) (106) — /analytics reads this aggregate instead of raw rows.
+export const initiativeUserTimeDays = tracker.table(
+  "initiative_user_time_days",
+  {
+    artDate: date("art_date", { mode: "string" }).notNull(),
+    source: text("source").notNull(),
+    scopeId: text("scope_id").notNull(),
+    userKey: text("user_key").notNull(),
+    unionSeconds: integer("union_seconds").notNull(),
+    intervalsJson: text("intervals_json").notNull(),
+    computedAt: timestamp("computed_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    check("initiative_user_time_days_source_check", sql`source IN ('sheet', 'supabase')`),
+    primaryKey({ columns: [t.artDate, t.source, t.scopeId, t.userKey] }),
+  ],
+);
+
+// ---------------------------------------------------------------------------
 // Runner bookkeeping (mirrors the libsql migration runner)
 // ---------------------------------------------------------------------------
 
@@ -1774,6 +1993,17 @@ export const TABLE_NAMES = [
   "api_tokens",
   "api_feedback_requests",
   "task_recompute_queue",
+  "employee_warning_meta",
+  "employee_login_days",
+  "employee_late_warning_logs",
+  "captcha_tasks",
+  "captcha_sync_state",
+  "captcha_email_links",
+  "captcha_bot_config",
+  "captcha_bot_templates",
+  "captcha_bot_messages",
+  "initiative_delivery_hourly",
+  "initiative_user_time_days",
   "schema_migrations",
   "seed_runs",
 ] as const;

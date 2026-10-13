@@ -27,6 +27,7 @@ import { and, asc, eq, isNotNull, isNull, max, sql } from "drizzle-orm";
 import { getDrizzleDb } from "../drizzle";
 import {
   initiativeDeliveries,
+  initiativeUserTimeDays,
   taskDailyStats,
   taskDayFirstRows,
   taskGoals,
@@ -183,8 +184,6 @@ export async function updateTaskByIdDrizzle(id: string, patch: UpdateTask): Prom
 
 export async function deleteTaskByIdDrizzle(id: string): Promise<boolean> {
   const db = getDrizzleDb();
-  const existing = await db.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, id));
-  if (existing.length === 0) return false;
   // All-or-nothing, which the original CANNOT express: its six `mutate()`
   // calls are autocommit because libsql's `transaction("write")` can leave an
   // ORPHANED connection holding a lock on the database file (see the long note
@@ -194,18 +193,28 @@ export async function deleteTaskByIdDrizzle(id: string): Promise<boolean> {
   // reader never sees the task gone with its children still there — holds here.
   // task_hourly_starts (075) joins the set: leaving it behind would keep the
   // rhythm-by-hour series serving a deleted initiative.
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     await tx.delete(taskSheetMembers).where(eq(taskSheetMembers.taskId, id));
     await tx.delete(taskSheetRows).where(eq(taskSheetRows.taskId, id));
     await tx.delete(taskHourlyStarts).where(eq(taskHourlyStarts.taskId, id));
     await tx.delete(taskDayFirstRows).where(eq(taskDayFirstRows.taskId, id));
+    // Sheet user-day unions are keyed by scope_id = task id (the fold stamps
+    // taskId as scopeId, see backfill-sheet-user-time.ts), exactly as the
+    // libsql delete does. The table declares no FK to tasks, so nothing else
+    // removes them and a deleted task would keep feeding /analytics.
+    await tx
+      .delete(initiativeUserTimeDays)
+      .where(and(eq(initiativeUserTimeDays.source, "sheet"), eq(initiativeUserTimeDays.scopeId, id)));
     await tx.delete(taskDailyStats).where(eq(taskDailyStats.taskId, id));
     // Goals are per-user but the task is global: deleting the task removes
     // every supervisor's goals for it (task_goals.user_id stays tenant-scoped).
     await tx.delete(taskGoals).where(eq(taskGoals.taskId, id));
-    await tx.delete(tasks).where(eq(tasks.id, id));
+    // The returned row count IS the same "changes > 0" the libsql path
+    // derives from its DELETE: no pre-check SELECT, so a concurrent removal
+    // between a read and the write can no longer report a false success.
+    const deleted = await tx.delete(tasks).where(eq(tasks.id, id)).returning({ id: tasks.id });
+    return deleted.length > 0;
   });
-  return true;
 }
 
 /** Marks a task done, stamping the completion date (YYYY-MM-DD). */
@@ -245,25 +254,46 @@ export async function getLastSyncedAtDrizzle(): Promise<string | null> {
 }
 
 /**
- * Cheap combined version for the live SyncWatcher: sheets
- * MAX(last_synced_at) + deliveries MAX(seq) and MAX(submitted_at).
+ * Cheap semantic watermark for the live SyncWatcher, mirroring the libsql
+ * `getDataVersion` term by term (and byte-for-byte with getSyncStatusDrizzle's
+ * `dataVersion`): sheet_content_version SUM + task COUNT + MAX(created_at), then
+ * deliveries MAX(seq) + MAX(submitted_at). `last_synced_at` is DELIBERATELY
+ * excluded because it is operational — a plain sync must not repaint.
+ *
  * MAX(seq) is the identity-column equivalent of SQLite's MAX(rowid):
  * monotonic on insert, unmoved by in-place updates, and it still advances on
  * a delete+insert even when the row count is unchanged. Backed by
  * idx_initiative_deliveries_seq, so it is an O(1) index-only max (COUNT(*)
- * would scan 145k+ rows every poll).
+ * would scan 145k+ rows every poll). Postgres `SUM`/`COUNT` are bigint and
+ * arrive as STRINGS, hence the `::int` casts.
  */
 export async function getDataVersionDrizzle(): Promise<string> {
   const db = getDrizzleDb();
-  const sheets = await db.select({ at: max(tasks.lastSyncedAt) }).from(tasks);
-  const deliveries = await db.select({ at: max(initiativeDeliveries.seq) }).from(initiativeDeliveries);
-  const last = await db.select({ at: max(initiativeDeliveries.submittedAt) }).from(initiativeDeliveries);
+  const [sheetStats, deliveryStats] = await Promise.all([
+    db
+      .select({
+        sheetContent: sql<number>`COALESCE(SUM(${tasks.sheetContentVersion}), 0)::int`,
+        taskCount: sql<number>`COUNT(*)::int`,
+        taskCreated: max(tasks.createdAt),
+      })
+      .from(tasks),
+    db
+      .select({
+        deliveries: max(initiativeDeliveries.seq),
+        lastDelivery: max(initiativeDeliveries.submittedAt),
+      })
+      .from(initiativeDeliveries),
+  ]);
+  const sheet = sheetStats[0];
+  const delivery = deliveryStats[0];
   // The watcher compares this string byte-for-byte against the libsql variant,
-  // so the two timestamptz aggregates must use the same ISO shape (bare
+  // so the timestamptz aggregates must use the same ISO shape (bare
   // postgres-js echoes them as "YYYY-MM-DD HH:mm:ss+00").
-  const sheetsAt = sheets[0]?.at ? normalizePostgresTimestamp(sheets[0].at) : "-";
-  const lastAt = last[0]?.at ? normalizePostgresTimestamp(last[0].at) : "-";
-  return `${sheetsAt}|${deliveries[0]?.at ?? 0}|${lastAt}`;
+  const taskCreated = sheet?.taskCreated ? normalizePostgresTimestamp(sheet.taskCreated) : "-";
+  const lastDelivery = delivery?.lastDelivery
+    ? normalizePostgresTimestamp(delivery.lastDelivery)
+    : "-";
+  return `${Number(sheet?.sheetContent ?? 0)}:${Number(sheet?.taskCount ?? 0)}:${taskCreated}|${delivery?.deliveries ?? 0}|${lastDelivery}`;
 }
 
 /**

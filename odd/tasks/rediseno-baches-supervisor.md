@@ -1,0 +1,26 @@
+# Rediseño de /members/baches (jerarquía UX/UI)
+
+Objetivo: rehacer la jerarquía visual de la vista de baches del supervisor (`BachesView`, compartida con `/pm/seguimiento/baches`) — los totales en prosa y el árbol plano tarea→día→bache hacían la info difícil de leer.
+Branch: `feat/analiticas-iniciativas` (misma rama de trabajo de la sesión). Delivery: ask-on-risk. Test runner: `node --import tsx --test --test-force-exit`.
+
+## Specs
+
+- **S1 — Diagnóstico del usuario (textual):** "podemos rediseñar /members/baches?periodo=personalizado&desde=2026-10-09&hasta=2026-10-09 porque siento que no es claro la info y no se no me gusta, aporta valor siendo un ux ui senior y mejorando las jerarquias y como se muestra la info".
+- **S2 — Jerarquía MACRO:** los totales dejan de ser una línea de prosa y pasan a una grilla de 4 tiles (Inactivo pendiente / Exceso / Justificados / Personas) con valor grande, label arriba y hint de composición (`StatTile`, local al archivo).
+- **S3 — Persona escaneable:** la meta-línea corrida de 6 datos se convierte en chips consistentes (`CHIP` const única): pendientes y tareas (neutros), justificados/parciales (azul), cambios de iniciativa (muted), exceso (ámbar).
+- **S4 — Puesto visible:** el número de ranking pasa de texto plano a chip (`bg-foreground/10`, tabular-nums) para anclar el orden.
+- **S5 — Profundidad del árbol:** cada bloque de DÍA dentro de una tarea lleva `border-l-2 + pl-3` (se lee como hijo de la tarea) y la barra de la persona sube a `h-1.5`.
+- **S6 — Rótulo de sección:** cuando la vista no muestra secciones por célula (supervisor), aparece el label "Detalle por persona" (uppercase tracking-wide muted) entre los tiles y las cards.
+- **S7 — No romper:** misma vista para la PM (células/PM = solo lectura), flujos de justificación y diálogos intactos; los tests que auditan el SOURCE (`baches-view-format-parity`, `baches-person-dialog-audit`, `member-day-justify-direct`) siguen verdes.
+
+## Tasks
+
+- T1 [S2] Tiles macro (StatTile + grilla) reemplazan la prosa de totales — ✅
+- T2 [S3,S4] Chips de persona + chip de puesto + barra h-1.5 — ✅
+- T3 [S5,S6] Profundidad del árbol (border-l en días) + label "Detalle por persona" — ✅
+- T4 [S7] Verificación: tsc + eslint limpios; 43/43 en los suites de baches/source-audit — ✅
+
+## Log
+
+- L1 (2026-10-13, textual): "che podemos rediseñar /members/baches?periodo=personalizado&desde=2026-10-09&hasta=2026-10-09 porque siento que no es claro la info y no se no me gusta, aporta valor siendo un ux ui senior y mejorando las jerarquias y como se muestra la info"
+- L2 (2026-10-13, ejecución): pase de jerarquía (T1–T4) sobre `baches-view.tsx` — sin cambios de lógica/datos; copy de totales reemplazado por tiles (los textos viejos no estaban atados a tests). Evidencia: 43/43 + tsc/eslint limpios. La barra sigue siendo proporcional al máximo del alcance (peor = 100 %). Próximos pasos posibles si el usuario quiere más: personas colapsables (peor abierta por defecto), toolbar unificada, comparativa por persona con la barra + delta vs promedio del alcance.

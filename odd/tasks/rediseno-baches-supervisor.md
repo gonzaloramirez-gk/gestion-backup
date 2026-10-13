@@ -12,6 +12,7 @@ Branch: `feat/analiticas-iniciativas` (misma rama de trabajo de la sesión). Del
 - **S5 — Profundidad del árbol:** cada bloque de DÍA dentro de una tarea lleva `border-l-2 + pl-3` (se lee como hijo de la tarea) y la barra de la persona sube a `h-1.5`.
 - **S6 — Rótulo de sección:** cuando la vista no muestra secciones por célula (supervisor), aparece el label "Detalle por persona" (uppercase tracking-wide muted) entre los tiles y las cards.
 - **S7 — No romper:** misma vista para la PM (células/PM = solo lectura), flujos de justificación y diálogos intactos; los tests que auditan el SOURCE (`baches-view-format-parity`, `baches-person-dialog-audit`, `member-day-justify-direct`) siguen verdes.
+- **S8 — Justificar desde la vista para AMBAS fuentes (pedido del usuario):** el botón **Justificar/Ver** por ventana ahora también aplica a baches de **planilla** (antes solo Supabase) — abre el MISMO `BachePersonDialog` con el ancla de planilla (`memberId` del task entry; fallback `member:<id>`); el pill de "Justificado" del día también abre el diálogo para planilla. El service agrega `memberId?` a `BacheTaskEntry` (primer member que aportó la entrada; `mergeBacheGroups` lo propaga por spread). La vista PM sigue siendo solo lectura.
 
 ## Tasks
 
@@ -19,8 +20,11 @@ Branch: `feat/analiticas-iniciativas` (misma rama de trabajo de la sesión). Del
 - T2 [S3,S4] Chips de persona + chip de puesto + barra h-1.5 — ✅
 - T3 [S5,S6] Profundidad del árbol (border-l en días) + label "Detalle por persona" — ✅
 - T4 [S7] Verificación: tsc + eslint limpios; 43/43 en los suites de baches/source-audit — ✅
+- T5 [S8] Justificar desde la vista (planilla incluida): botón Justificar/Ver por ventana + pill del día abren el BachePersonDialog con ancla memberId; `memberId?` en BacheTaskEntry — ✅
 
 ## Log
 
 - L1 (2026-10-13, textual): "che podemos rediseñar /members/baches?periodo=personalizado&desde=2026-10-09&hasta=2026-10-09 porque siento que no es claro la info y no se no me gusta, aporta valor siendo un ux ui senior y mejorando las jerarquias y como se muestra la info"
 - L2 (2026-10-13, ejecución): pase de jerarquía (T1–T4) sobre `baches-view.tsx` — sin cambios de lógica/datos; copy de totales reemplazado por tiles (los textos viejos no estaban atados a tests). Evidencia: 43/43 + tsc/eslint limpios. La barra sigue siendo proporcional al máximo del alcance (peor = 100 %). Próximos pasos posibles si el usuario quiere más: personas colapsables (peor abierta por defecto), toolbar unificada, comparativa por persona con la barra + delta vs promedio del alcance.
+- L3 (2026-10-13, textual del usuario): "y que tambien se pueda justificar desde esa vista si se desea"
+- L4 (2026-10-13, ejecución): T5 — justificación desde la vista para PLANILLA (además de Supabase): el gate `canOpenSupaJustify && taskId.startsWith("supabase:")` se reemplazó por `canJustify` con ancla según fuente (platform → personId; planilla → `memberId` del entry, fallback `member:<id>`); el pill del día y el botón por ventana usan el mismo target; el diálogo (`BachePersonDialog`) sigue resolviendo ventanas/permisos server-side (getBacheWindowsAction cubre ambas fuentes). Service: `memberId?` en BacheTaskEntry + TaskAcc + `taskEntryOf` (primer member) + passthrough del mapper; merge lo propaga por spread. Evidencia: 98/98 en baches (overview + audits de source + paridad cross-surface) + tsc/eslint limpios.

@@ -197,6 +197,14 @@ export type BacheTaskEntry = {
   taskId: string;
   taskTitle: string;
   /**
+   * memberId de la fila de planilla que alimentó la entrada (SOLO planilla;
+   * plataforma ancla por personId en `BachePersonEntry.key`). Es el ancla del
+   * diálogo de justificación abierto desde la vista de baches ("Justificar"
+   * por ventana). Primer member que aportó la entrada — el fan-out de una
+   * misma persona en la MISMA tarea ya viene mergeado por persona.
+   */
+  memberId?: string;
+  /**
    * Raw: bache + exceso (R6.1). Incluye lo justificado (igual que antes).
    */
   totalSeconds: number;
@@ -683,6 +691,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
   type TaskAcc = {
     taskId: string;
     taskTitle: string;
+    /** Ancla de planilla (primer member que aportó la entrada; ver BacheTaskEntry). */
+    memberId?: string;
     baches: BacheItem[];
     switches: BacheSwitch[];
     /** Exceso por fecha (buckets por período, ya capeados a 1 h, R2). */
@@ -706,12 +716,14 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     acc: PersonAcc,
     taskId: string,
     taskTitle: string,
+    memberId?: string,
   ): TaskAcc => {
     let entry = acc.tasks.get(taskId);
     if (!entry) {
       entry = { taskId, taskTitle, baches: [], switches: [], excessByDate: new Map() };
       acc.tasks.set(taskId, entry);
     }
+    if (memberId && !entry.memberId) entry.memberId = memberId;
     return entry;
   };
 
@@ -898,7 +910,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       }
       const excessOfMember = excessByMemberDate.get(memberId);
       if (excessOfMember) {
-        const entry = taskEntryOf(acc, task.id, task.title);
+        const entry = taskEntryOf(acc, task.id, task.title, memberId);
         for (const [date, buckets] of excessOfMember) {
           entry.excessByDate.set(date, mergeExcessBuckets(entry.excessByDate.get(date), buckets));
         }
@@ -923,7 +935,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       if (Number.isFinite(fromSec) && Number.isFinite(toSec) && coverEntries.length > 0) {
         const coveredBy = coveredByNames(coverEntries, fromSec, toSec, date, dayWindows);
         if (coveredBy.length > 0) {
-          taskEntryOf(acc, task.id, task.title).switches.push({
+          taskEntryOf(acc, task.id, task.title, memberId).switches.push({
             date,
             from: gap.from,
             to: gap.to,
@@ -941,7 +953,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
             clampedJustificationSeconds(stackedMinutes, justification.windowFrom, justification.windowTo),
           )
         : 0;
-      taskEntryOf(acc, task.id, task.title).baches.push({
+      taskEntryOf(acc, task.id, task.title, memberId).baches.push({
         date,
         from: gap.from,
         to: gap.to,
@@ -1133,6 +1145,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         return {
           taskId: entry.taskId,
           taskTitle: entry.taskTitle,
+          ...(entry.memberId ? { memberId: entry.memberId } : null),
           // Total del día = bache + exceso (R6.1).
           totalSeconds: totals.bacheSeconds + totals.excessSeconds,
           bacheCount: totals.bacheCount,

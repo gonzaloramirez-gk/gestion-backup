@@ -248,21 +248,26 @@ export function BachesView({
   initiativeMetrics,
 }: BachesViewProps) {
   const router = useRouter();
-  // Diálogo de justificar/anular para baches Supabase (supervisor): reutiliza
-  // el MISMO BachePersonDialog del PM (misma UX/reglas/claves
-  // supabase:<schema>|personId|fecha|desde|hasta). Sheets se justifica desde
-  // el detalle de la tarea (task-sheet-detail, intacto). La PM es solo lectura
-  // (celulas definido → sin botones).
-  const [supaJustify, setSupaJustify] = useState<{
+  // Diálogo de justificar/anular (supervisor) — MISMO BachePersonDialog del PM
+  // (misma UX/reglas/claves). Sirve para las DOS fuentes: plataforma
+  // (personId, clave supabase:<schema>|personId|…) y planilla (memberId del
+  // task entry). El diálogo resuelve ventanas/permisos en el server. La PM es
+  // solo lectura (celulas definido → sin botones).
+  const [justifyTarget, setJustifyTarget] = useState<{
     taskId: string;
-    personId: string;
+    memberId: string;
+    personId: string | null;
     personName: string;
     initiativeTitle: string;
     date: string;
   } | null>(null);
   // Solo la vista del supervisor (sin selector de célula) ofrece justificar;
   // la vista PM (celulas definido) es solo lectura.
-  const canOpenSupaJustify = celulas === undefined;
+  const canJustify = celulas === undefined;
+  // Ancla de planilla del diálogo: memberId del task entry (fallback: el
+  // sufijo de la key `member:<id>` cuando la persona no tiene link global).
+  const sheetMemberIdOf = (task: { memberId?: string }, personKey: string): string =>
+    task.memberId ?? (personKey.startsWith("member:") ? personKey.slice("member:".length) : "");
   const prevRef = periodo === "mes" ? addDays(desde, -1) : addDays(refParam, -7);
   const nextRef = periodo === "mes" ? addDays(hasta, 1) : addDays(refParam, 7);
   const canGoNext = hasta < today;
@@ -779,11 +784,14 @@ export function BachesView({
                                         className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
                                         motives={justificationMotives(day.baches)}
                                         onOpen={
-                                          canOpenSupaJustify && task.taskId.startsWith("supabase:")
+                                          canJustify
                                             ? () =>
-                                                setSupaJustify({
+                                                setJustifyTarget({
                                                   taskId: task.taskId,
-                                                  personId: person.key,
+                                                  memberId: task.taskId.startsWith("supabase:")
+                                                    ? ""
+                                                    : sheetMemberIdOf(task, person.key),
+                                                  personId: task.taskId.startsWith("supabase:") ? person.key : null,
                                                   personName: person.displayName,
                                                   initiativeTitle: task.taskTitle,
                                                   date: day.date,
@@ -870,14 +878,17 @@ export function BachesView({
                                         {formatBacheMinutes(seconds)}
                                       </p>
                                       </div>
-                                      {canOpenSupaJustify && task.taskId.startsWith("supabase:") ? (
+                                      {canJustify ? (
                                         <div className="mt-1 flex justify-end">
                                           <button
                                             type="button"
                                             onClick={() =>
-                                              setSupaJustify({
+                                              setJustifyTarget({
                                                 taskId: task.taskId,
-                                                personId: person.key,
+                                                memberId: task.taskId.startsWith("supabase:")
+                                                  ? ""
+                                                  : sheetMemberIdOf(task, person.key),
+                                                personId: task.taskId.startsWith("supabase:") ? person.key : null,
                                                 personName: person.displayName,
                                                 initiativeTitle: task.taskTitle,
                                                 date: bache.date,
@@ -966,20 +977,20 @@ export function BachesView({
         </>
       )}
       <BachePersonDialog
-        open={supaJustify !== null}
+        open={justifyTarget !== null}
         onOpenChange={(open) => {
           if (!open) {
-            setSupaJustify(null);
+            setJustifyTarget(null);
             router.refresh();
           }
         }}
-        personName={supaJustify?.personName ?? ""}
-        initiativeTitle={supaJustify?.initiativeTitle ?? ""}
-        taskId={supaJustify?.taskId ?? ""}
-        memberId=""
-        personId={supaJustify?.personId ?? null}
-        desde={supaJustify?.date ?? ""}
-        hasta={supaJustify?.date ?? ""}
+        personName={justifyTarget?.personName ?? ""}
+        initiativeTitle={justifyTarget?.initiativeTitle ?? ""}
+        taskId={justifyTarget?.taskId ?? ""}
+        memberId={justifyTarget?.memberId ?? ""}
+        personId={justifyTarget?.personId ?? null}
+        desde={justifyTarget?.date ?? ""}
+        hasta={justifyTarget?.date ?? ""}
       />
     </div>
   );

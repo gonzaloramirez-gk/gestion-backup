@@ -35,7 +35,7 @@ import {
   listSheetCoverageByMemberRange,
   listSheetCoverageByTask,
 } from "@/lib/db/repos/task-sheets"
-import { listUserDayTimeByScope, listUserDayTimeForUser, listUserDayTimePairsInRange } from "@/lib/db/repos/user-day-time"
+import { listUserDayTimeByScope, listUserDayTimeForUser, listUserDayTimePairsInRange } from "@/lib/db/repos/user-day-time-switch"
 import {
   artSecondsOfIsoUtc,
   averageSecondsOfDay,

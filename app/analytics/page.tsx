@@ -41,9 +41,6 @@ type Props = {
   }>
 }
 
-/** Máximo de usuarios del ranking visual (la tabla va completa). */
-const RANKING_LIMIT = 15
-
 /** "YYYY-MM-DD" → "DD/MM" (labels del rango). */
 function shortDate(iso: string): string {
   const [, month, day] = iso.split("-")
@@ -168,7 +165,7 @@ export default async function AnalyticsPage({ searchParams }: Props) {
         : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
     )
 
-  const rankingRows = (times?.users ?? []).slice(0, RANKING_LIMIT).map((row) => ({
+  const rankingRows = (times?.users ?? []).map((row) => ({
     name: row.displayName,
     netoSeconds: row.netoSeconds,
   }))
@@ -267,18 +264,15 @@ export default async function AnalyticsPage({ searchParams }: Props) {
               <AppleCard>
                 <AppleCardHeader>
                   <div>
-                    <AppleCardTitle>Por usuario</AppleCardTitle>
+                    <AppleCardTitle>Registro por usuario</AppleCardTitle>
                     <AppleCardDescription>
-                      Ranking por tiempo neto (top {Math.min(RANKING_LIMIT, times.users.length)}) y detalle del rango.
+                      Todos los usuarios con actividad en el rango, ordenados por tiempo neto.
                     </AppleCardDescription>
                   </div>
                 </AppleCardHeader>
-                <InitiativeTimesRanking rows={rankingRows} />
-                {times.users.length > RANKING_LIMIT ? (
-                  <p className="text-xs text-muted-foreground">
-                    y {times.users.length - RANKING_LIMIT} usuarios más en la tabla.
-                  </p>
-                ) : null}
+                <div className="max-h-[460px] overflow-y-auto">
+                  <InitiativeTimesRanking rows={rankingRows} />
+                </div>
                 <InitiativeTimesTable rows={times.users} totals={times.totals} />
               </AppleCard>
             </>

@@ -279,7 +279,9 @@ export async function getInitiativeTimes(input: {
     for (const row of dayRows) {
       const user = userAccFor(acc, row.rpc_username)
       const day = dayAccFor(user, row.art_date)
-      day.brutoSeconds += Number(row.sum_duration)
+      // Bruto VÁLIDO (104): excluye tareas dejadas abiertas que cruzan la
+      // medianoche ART — el caso auditado de 17,5 h en UNA entrega.
+      day.brutoSeconds += Number(row.sum_valid_duration)
       const start = artSecondsOfIsoUtc(row.first_start_at)
       if (start !== null) user.starts.push(start)
       const end = artSecondsOfIsoUtc(row.last_submitted_at)

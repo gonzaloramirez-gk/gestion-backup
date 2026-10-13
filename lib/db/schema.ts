@@ -658,6 +658,13 @@ export type InitiativeDeliveryDailyRow = {
    */
   first_start_at: string | null
   /**
+   * Bruto VÁLIDO del día (migración 104): Σ duración de las ganadoras con span
+   * válido (`toInterval`) — excluye tareas dejadas abiertas que cruzan la
+   * medianoche ART. Es el "bruto trabajado" de /analytics; `sum_duration`
+   * queda como el bruto crudo histórico de los consumidores previos.
+   */
+  sum_valid_duration: number
+  /**
    * Nombre de la iniciativa (JOIN con initiatives, no columna real — solo
    * presente en filas de listDeliveryDailyByRange; null si no está catalogada).
    */

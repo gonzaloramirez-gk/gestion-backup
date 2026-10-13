@@ -81,7 +81,7 @@ async function insertRawDelivery(delivery: RawDelivery): Promise<void> {
 async function readAggregate(): Promise<InitiativeDeliveryDailyRow[]> {
   return query<InitiativeDeliveryDailyRow>(
     `SELECT art_date, schema_id, rpc_username, done_count, retry_count,
-            sum_duration, rpc_full_name, last_submitted_at, first_start_at
+            sum_duration, rpc_full_name, last_submitted_at, first_start_at, sum_valid_duration
      FROM initiative_delivery_daily
      ORDER BY art_date, schema_id, rpc_username`,
   )
@@ -678,6 +678,33 @@ describe("103 first_start_at — primera tarea del día por (día, schema, usuar
     rows = await readAggregate()
     assert.equal(rows.length, 1, "la fila manual stale desaparece en el rebuild")
     assert.equal(rows[0].first_start_at, "2026-08-10T11:58:20.000Z")
+  })
+})
+
+describe("104 sum_valid_duration — bruto sin tareas abiertas de un día para otro", () => {
+  it("fold: excluye del bruto válido la entrega que cruza la medianoche ART", () => {
+    const totals = foldDeliveryDailyTotals([
+      { art_date: "2026-08-10", schema_id: "s", rpc_username: "ana", task_id: "t1", rpc_full_name: null, submitted_at: "2026-08-10T12:00:00.000Z", duration_seconds: 100, attempt_number: 1 },
+      // Abierta de un día para el otro: fin 00:30 ART, inicio 22:30 ART del día anterior.
+      { art_date: "2026-08-10", schema_id: "s", rpc_username: "ana", task_id: "t2", rpc_full_name: null, submitted_at: "2026-08-10T03:30:00.000Z", duration_seconds: 7200, attempt_number: 1 },
+    ])
+    assert.equal(totals.sum_duration, 7300, "el bruto crudo conserva la suma histórica")
+    assert.equal(totals.sum_valid_duration, 100, "solo la ganadora con span válido")
+  })
+
+  it("write path y rebuild del backfill persisten el bruto válido", async () => {
+    await upsertInitiative({ schemaId: SCHEMA, name: "Alpha" })
+    await upsertDelivery({ eventId: 1, schemaId: SCHEMA, taskId: "t1", rpcUsername: "ana", submittedAt: "2026-08-10T12:00:00.000Z", durationSeconds: 100 })
+    await upsertDelivery({ eventId: 2, schemaId: SCHEMA, taskId: "t2", rpcUsername: "ana", submittedAt: "2026-08-10T03:30:00.000Z", durationSeconds: 7200 })
+    let rows = await readAggregate()
+    assert.equal(rows[0].sum_duration, 7300)
+    assert.equal(rows[0].sum_valid_duration, 100, "la abierta no cuenta en el válido")
+
+    await db.execute("DELETE FROM initiative_delivery_daily_meta WHERE key = 'backfill-complete'")
+    const run = await backfillDeliveryDaily(db)
+    assert.equal(run.skippedRun, false, "sin marcador el rebuild corre")
+    rows = await readAggregate()
+    assert.equal(rows[0].sum_valid_duration, 100, "el rebuild re-deriva el bruto válido")
   })
 })
 

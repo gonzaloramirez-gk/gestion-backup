@@ -506,7 +506,7 @@ export async function listDeliveryDailyByRange(
 
 const DELIVERY_DAILY_WITH_INITIATIVE = `SELECT d.art_date, d.schema_id, d.rpc_username,
     d.done_count, d.retry_count, d.sum_duration, d.rpc_full_name, d.last_submitted_at,
-    d.first_start_at, i.name AS initiative_name
+    d.first_start_at, d.sum_valid_duration, i.name AS initiative_name
   FROM initiative_delivery_daily d LEFT JOIN initiatives i ON i.schema_id = d.schema_id`
 
 function toDeliveryDaily(row: InitiativeDeliveryDailyRow): InitiativeDeliveryDailyRow {
@@ -520,6 +520,7 @@ function toDeliveryDaily(row: InitiativeDeliveryDailyRow): InitiativeDeliveryDai
     rpc_full_name: row.rpc_full_name,
     last_submitted_at: row.last_submitted_at,
     first_start_at: row.first_start_at ?? null,
+    sum_valid_duration: Number(row.sum_valid_duration ?? 0),
     initiative_name: row.initiative_name ?? null,
   }
 }
@@ -799,8 +800,8 @@ export async function recomputeDeliveryDaily(
     ...aggregates.map((row) => ({
       sql: `INSERT INTO initiative_delivery_daily
               (art_date, schema_id, rpc_username, done_count, retry_count,
-               sum_duration, rpc_full_name, last_submitted_at, first_start_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               sum_duration, rpc_full_name, last_submitted_at, first_start_at, sum_valid_duration)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         row.art_date,
         row.schema_id,
@@ -811,6 +812,7 @@ export async function recomputeDeliveryDaily(
         row.rpc_full_name,
         row.last_submitted_at,
         row.first_start_at,
+        row.sum_valid_duration,
       ],
     })),
     {

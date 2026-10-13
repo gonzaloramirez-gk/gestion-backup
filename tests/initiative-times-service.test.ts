@@ -130,4 +130,24 @@ describe("initiative-times service — rango de fechas (plataforma)", () => {
     assert.equal(result.series[0].netoSeconds, 0)
     assert.equal(result.totals.brutoSeconds, 0)
   })
+
+  it("una entrega abierta de un día para el otro no infla el bruto (104)", async () => {
+    await seedFixture()
+    // Caso auditado real (franco.gegon 2026-10-09): UNA tarea dejada abierta
+    // toda la noche (63.079 s) que cruzaba la medianoche ART.
+    await upsertDelivery({ eventId: 9, schemaId: SCHEMA, taskId: "t-overnight", rpcUsername: "franco", submittedAt: "2026-08-10T03:30:00.000Z", durationSeconds: 63079 })
+    const result = await getInitiativeTimes({
+      source: "supabase",
+      schemaId: SCHEMA,
+      range: { desde: "2026-08-10", hasta: "2026-08-10" },
+      roster: [],
+    })
+    assert.ok(result)
+    const franco = result.users.find((row) => row.userKey === "franco")
+    assert.ok(franco)
+    assert.equal(franco.brutoSeconds, 0, "su única entrega cruza la medianoche → sin bruto válido")
+    assert.equal(franco.startSeconds, null, "tampoco aporta hora de inicio")
+    const ana = result.users.find((row) => row.userKey === "ana")
+    assert.equal(ana?.brutoSeconds, 7200, "los demás usuarios no cambian")
+  })
 })

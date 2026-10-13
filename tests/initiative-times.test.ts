@@ -90,6 +90,17 @@ describe("initiative-times — cascada (S4/S6)", () => {
       { pendienteSeconds: 900, netoSeconds: 0 },
       "el neto nunca queda negativo",
     )
+    assert.deepEqual(
+      computeUserTimeValues({
+        brutoSeconds: 8000,
+        bacheSeconds: 1000,
+        justSeconds: 400,
+        excesoSeconds: 300,
+        excesoPendienteSeconds: 120,
+      }),
+      { pendienteSeconds: 720, netoSeconds: 7280 },
+      "el exceso pendiente suma al pendiente (conjunto bache + exceso)",
+    )
   })
 
   it("computeInitiativeTimeTotals: suma por usuario con los mismos clamps", () => {
@@ -98,12 +109,20 @@ describe("initiative-times — cascada (S4/S6)", () => {
         { brutoSeconds: 8000, bacheSeconds: 1000, justSeconds: 400 },
         { brutoSeconds: 500, bacheSeconds: 900, justSeconds: 0 },
       ]),
-      { brutoSeconds: 8500, bacheSeconds: 1900, justSeconds: 400, pendienteSeconds: 1500, netoSeconds: 7400 },
+      {
+        brutoSeconds: 8500,
+        bacheSeconds: 1900,
+        justSeconds: 400,
+        excesoSeconds: 0,
+        pendienteSeconds: 1500,
+        netoSeconds: 7400,
+      },
     )
     assert.deepEqual(computeInitiativeTimeTotals([]), {
       brutoSeconds: 0,
       bacheSeconds: 0,
       justSeconds: 0,
+      excesoSeconds: 0,
       pendienteSeconds: 0,
       netoSeconds: 0,
     })

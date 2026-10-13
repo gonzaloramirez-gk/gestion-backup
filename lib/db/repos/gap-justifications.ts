@@ -405,6 +405,10 @@ export type ActiveJustificationSumRow = {
   person_id: string | null
   /** Jornada del ancla (YYYY-MM-DD). */
   day: string
+  /** 'window' = ventana de bache; 'excess' = exceso por período (083). */
+  anchor_kind: "window" | "excess"
+  /** Período del exceso (solo anchor 'excess'); null en ventanas. */
+  excess_period: ExcessPeriod | null
   minutes: number
 }
 
@@ -419,10 +423,11 @@ export async function sumActiveJustificationMinutes(
   const args = range ? [...taskIds, range.desde, range.hasta] : [...taskIds]
   const rows = await query<ActiveJustificationSumRow>(
     `SELECT task_id, member_id, person_id, COALESCE(excess_date, gap_date) AS day,
+            anchor_kind, excess_period,
             COALESCE(SUM(minutes), 0) AS minutes
      FROM gap_justifications
      WHERE status = 'active' AND task_id IN (${taskIds.map(() => "?").join(", ")})${rangeClause}
-     GROUP BY task_id, member_id, person_id, day`,
+     GROUP BY task_id, member_id, person_id, day, anchor_kind, excess_period`,
     args,
   )
   return rows.map((row) => ({
@@ -430,6 +435,9 @@ export async function sumActiveJustificationMinutes(
     member_id: row.member_id,
     person_id: row.person_id ?? null,
     day: String(row.day),
+    anchor_kind: row.anchor_kind === "excess" ? "excess" : "window",
+    excess_period:
+      row.excess_period === "morning" || row.excess_period === "afternoon" ? row.excess_period : null,
     minutes: Number(row.minutes ?? 0),
   }))
 }
@@ -444,6 +452,10 @@ export type AnchorJustificationDayRow = {
   task_id: string
   /** Jornada del ancla (YYYY-MM-DD). */
   day: string
+  /** 'window' = ventana de bache; 'excess' = exceso por período (083). */
+  anchor_kind: "window" | "excess"
+  /** Período del exceso (solo anchor 'excess'); null en ventanas. */
+  excess_period: ExcessPeriod | null
   minutes: number
 }
 
@@ -467,16 +479,21 @@ export async function sumActiveJustificationMinutesByAnchor(input: {
     args.push(memberId)
   }
   const rows = await query<AnchorJustificationDayRow>(
-    `SELECT task_id, COALESCE(excess_date, gap_date) AS day, COALESCE(SUM(minutes), 0) AS minutes
+    `SELECT task_id, COALESCE(excess_date, gap_date) AS day,
+            anchor_kind, excess_period,
+            COALESCE(SUM(minutes), 0) AS minutes
      FROM gap_justifications
      WHERE status = 'active' AND (${anchorClauses.join(" OR ")})
        AND COALESCE(excess_date, gap_date) >= ? AND COALESCE(excess_date, gap_date) <= ?
-     GROUP BY task_id, day`,
+     GROUP BY task_id, day, anchor_kind, excess_period`,
     [...args, input.desde, input.hasta],
   )
   return rows.map((row) => ({
     task_id: row.task_id,
     day: String(row.day),
+    anchor_kind: row.anchor_kind === "excess" ? "excess" : "window",
+    excess_period:
+      row.excess_period === "morning" || row.excess_period === "afternoon" ? row.excess_period : null,
     minutes: Number(row.minutes ?? 0),
   }))
 }

@@ -32,6 +32,7 @@ export function UserTimesTable({
               <th className="py-2 pr-4 text-right font-medium">Bruto</th>
               <th className="py-2 pr-4 text-right font-medium">Solapado</th>
               <th className="py-2 pr-4 text-right font-medium">Bache</th>
+              <th className="py-2 pr-4 text-right font-medium">Exceso</th>
               <th className="py-2 pr-4 text-right font-medium">Justificado</th>
               <th className="py-2 text-right font-medium">Neto</th>
             </tr>
@@ -53,6 +54,25 @@ export function UserTimesTable({
                   {row.solapadoSeconds > 0 ? formatDuration(row.solapadoSeconds) : "—"}
                 </td>
                 <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(row.bacheSeconds)}</td>
+                <td className="py-2 pr-4 text-right tabular-nums">
+                  {row.excesoSeconds > 0 ? (
+                    <span className="block">
+                      {formatDuration(row.excesoSeconds)}
+                      {row.excesoByPeriod.length > 0 ? (
+                        <span className="block text-[10px] leading-tight text-muted-foreground">
+                          {row.excesoByPeriod
+                            .map(
+                              (entry) =>
+                                `${entry.period === "morning" ? "Mañana" : "Tarde"} ${formatDuration(entry.seconds)}`,
+                            )
+                            .join(" · ")}
+                        </span>
+                      ) : null}
+                    </span>
+                  ) : (
+                    "—"
+                  )}
+                </td>
                 <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(row.justSeconds)}</td>
                 <td className="py-2 text-right font-medium tabular-nums">{formatDuration(row.netoSeconds)}</td>
               </tr>
@@ -68,6 +88,7 @@ export function UserTimesTable({
                 {overlapSeconds > 0 ? formatDuration(overlapSeconds) : "—"}
               </td>
               <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(totals.bacheSeconds)}</td>
+              <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(totals.excesoSeconds)}</td>
               <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(totals.justSeconds)}</td>
               <td className="py-2 text-right tabular-nums">{formatDuration(totals.netoSeconds)}</td>
             </tr>

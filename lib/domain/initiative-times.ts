@@ -60,20 +60,39 @@ export function formatSecondsOfDayHm(seconds: number | null): string {
 export type InitiativeTimeUser = {
   brutoSeconds: number
   bacheSeconds: number
+  /**
+   * Justificado de VENTANAS de bache (anchor 'window'), en segundos.
+   */
   justSeconds: number
+  /** Exceso bruto del rango (buckets 082 post-tope). Ausente = 0. */
+  excesoSeconds?: number
+  /**
+   * Exceso PENDIENTE ya neteado: el caller resta por bucket el justificado de
+   * exceso capeado a los segundos del bucket (misma regla del overview de
+   * baches) y pasa el remanente acá. Ausente = 0.
+   */
+  excesoPendienteSeconds?: number
 }
 
 export type InitiativeUserTimeValues = {
-  /** Bache NO justificado (clamp ≥ 0). */
+  /** Bache pendiente (clamp ≥ 0) + exceso pendiente. */
   pendienteSeconds: number
   /** Bruto − pendiente (clamp ≥ 0). */
   netoSeconds: number
 }
 
-/** Pendiente/neto de UN usuario con los mismos clamps en todas las superficies. */
+/**
+ * Pendiente/neto de UN usuario con los mismos clamps en todas las
+ * superficies: `pendiente = max(0, bache − justificadoVentanas) +
+ * excesoPendiente` (el exceso ya viene neteado por bucket del caller) y
+ * `neto = max(0, bruto − pendiente)`. El conjunto bache+exceso es el "bache
+ * diario" canónico de /members/baches.
+ */
 export function computeUserTimeValues(user: InitiativeTimeUser): InitiativeUserTimeValues {
   const bruto = Math.max(0, user.brutoSeconds)
-  const pendiente = Math.max(0, Math.max(0, user.bacheSeconds) - Math.max(0, user.justSeconds))
+  const pendienteBache = Math.max(0, Math.max(0, user.bacheSeconds) - Math.max(0, user.justSeconds))
+  const pendienteExceso = Math.max(0, user.excesoPendienteSeconds ?? 0)
+  const pendiente = pendienteBache + pendienteExceso
   return { pendienteSeconds: pendiente, netoSeconds: Math.max(0, bruto - pendiente) }
 }
 
@@ -81,6 +100,8 @@ export type InitiativeTimeTotals = {
   brutoSeconds: number
   bacheSeconds: number
   justSeconds: number
+  /** Exceso bruto post-tope de los usuarios del scope. */
+  excesoSeconds: number
   pendienteSeconds: number
   netoSeconds: number
 }
@@ -91,6 +112,7 @@ export function computeInitiativeTimeTotals(users: ReadonlyArray<InitiativeTimeU
     brutoSeconds: 0,
     bacheSeconds: 0,
     justSeconds: 0,
+    excesoSeconds: 0,
     pendienteSeconds: 0,
     netoSeconds: 0,
   }
@@ -99,6 +121,7 @@ export function computeInitiativeTimeTotals(users: ReadonlyArray<InitiativeTimeU
     totals.brutoSeconds += Math.max(0, user.brutoSeconds)
     totals.bacheSeconds += Math.max(0, user.bacheSeconds)
     totals.justSeconds += Math.max(0, user.justSeconds)
+    totals.excesoSeconds += Math.max(0, user.excesoSeconds ?? 0)
     totals.pendienteSeconds += pendienteSeconds
     totals.netoSeconds += netoSeconds
   }

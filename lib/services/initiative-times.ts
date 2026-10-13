@@ -16,6 +16,7 @@
  * `lib/domain/initiative-times`.
  */
 import { eachDateInRange } from "@/lib/domain/date"
+import { listGapExcessBucketsByRange, type GapExcessBucket } from "@/lib/db/repos/gap-excess-buckets"
 import {
   sumActiveJustificationMinutes,
   sumActiveJustificationMinutesByAnchor,
@@ -72,6 +73,10 @@ export type InitiativeTimesUserRow = {
   days: number
   brutoSeconds: number
   bacheSeconds: number
+  /** Exceso bruto del rango (buckets 082 post-tope). */
+  excesoSeconds: number
+  /** Desglose del exceso por período (mañana/tarde), solo > 0. */
+  excesoByPeriod: Array<{ period: "morning" | "afternoon"; seconds: number }>
   justSeconds: number
   pendienteSeconds: number
   netoSeconds: number
@@ -111,6 +116,10 @@ export type UserTimesInitiativeRow = {
   /** Segundos de esta iniciativa pisados por OTRA el mismo día (unión real). */
   solapadoSeconds: number
   bacheSeconds: number
+  /** Exceso bruto del rango (buckets 082 post-tope). */
+  excesoSeconds: number
+  /** Desglose del exceso por período (mañana/tarde), solo > 0. */
+  excesoByPeriod: Array<{ period: "morning" | "afternoon"; seconds: number }>
   justSeconds: number
   pendienteSeconds: number
   netoSeconds: number
@@ -238,6 +247,19 @@ function dayAccFor(user: UserAcc, date: string): DayAcc {
   return created
 }
 
+/** Desglose visible del exceso (mañana → tarde, solo > 0). */
+function periodBreakdown(
+  byPeriod: Map<"morning" | "afternoon", number> | undefined,
+): Array<{ period: "morning" | "afternoon"; seconds: number }> {
+  if (!byPeriod) return []
+  const out: Array<{ period: "morning" | "afternoon"; seconds: number }> = []
+  for (const period of ["morning", "afternoon"] as const) {
+    const seconds = byPeriod.get(period) ?? 0
+    if (seconds > 0) out.push({ period, seconds })
+  }
+  return out
+}
+
 /** Recorte por célula del scope visible (sin célula ⇒ todas). */
 export function filterRowsByCelula(
   rows: InitiativeTimesUserRow[],
@@ -264,8 +286,14 @@ function rollupTimes(input: {
   range: InitiativeTimesRange
   acc: Map<string, UserAcc>
   identityOf: (userKey: string) => UserIdentity
+  /** Justificado de VENTANAS por `userKey\0date`, segundos (clamp del bache). */
+  justWindowByUserDay: Map<string, number>
+  /** Exceso PENDIENTE por `userKey\0date`, ya neteado por bucket. */
+  excesoPendienteByUserDay: Map<string, number>
+  /** Exceso bruto por usuario (total + desglose por período). */
+  excesoByUser: Map<string, { total: number; byPeriod: Map<"morning" | "afternoon", number> }>
 }): InitiativeTimesResult {
-  const { source, initiativeId, range, acc, identityOf } = input
+  const { source, initiativeId, range, acc, identityOf, justWindowByUserDay, excesoPendienteByUserDay, excesoByUser } = input
   const dates = eachDateInRange(range.desde, range.hasta)
   const seriesAcc = new Map<string, InitiativeTimesDayPoint>()
   for (const date of dates) {
@@ -287,7 +315,12 @@ function rollupTimes(input: {
     let pendienteSeconds = 0
     let netoSeconds = 0
     for (const [date, day] of user.byDate) {
-      const values = computeUserTimeValues(day)
+      const values = computeUserTimeValues({
+        brutoSeconds: day.brutoSeconds,
+        bacheSeconds: day.bacheSeconds,
+        justSeconds: justWindowByUserDay.get(`${userKey}\u0000${date}`) ?? 0,
+        excesoPendienteSeconds: excesoPendienteByUserDay.get(`${userKey}\u0000${date}`) ?? 0,
+      })
       brutoSeconds += day.brutoSeconds
       bacheSeconds += day.bacheSeconds
       justSeconds += day.justSeconds
@@ -314,6 +347,8 @@ function rollupTimes(input: {
       days: user.byDate.size,
       brutoSeconds,
       bacheSeconds,
+      excesoSeconds: excesoByUser.get(userKey)?.total ?? 0,
+      excesoByPeriod: periodBreakdown(excesoByUser.get(userKey)?.byPeriod),
       justSeconds,
       pendienteSeconds,
       netoSeconds,
@@ -352,10 +387,11 @@ export async function getInitiativeTimes(input: {
     const schemaId = input.schemaId?.trim()
     if (!schemaId) return null
 
-    const [daily, gapStats, justSums] = await Promise.all([
+    const [daily, gapStats, justSums, excessBuckets] = await Promise.all([
       listDeliveryDailyForSchema(schemaId),
       listInitiativeDailyGapStats(schemaId),
       sumActiveJustificationMinutes([`supabase:${schemaId}`], input.range),
+      listGapExcessBucketsByRange(desde, hasta, [`supabase:${schemaId}`]),
     ])
 
     const dayRows = daily.filter((row) => inRange(row.art_date))
@@ -413,11 +449,46 @@ export async function getInitiativeTimes(input: {
     for (const row of gapRows) {
       dayAccFor(userAccFor(acc, row.rpc_username), row.art_date).bacheSeconds += Number(row.bache_seconds)
     }
+    const justWindowByUserDay = new Map<string, number>()
+    const justExcessByUserDayPeriod = new Map<string, number>()
     for (const row of justSums) {
       if (!row.person_id) continue
       const userKey = userKeyByPerson.get(row.person_id)
       if (!userKey) continue
-      dayAccFor(userAccFor(acc, userKey), row.day).justSeconds += row.minutes * 60
+      const seconds = row.minutes * 60
+      dayAccFor(userAccFor(acc, userKey), row.day).justSeconds += seconds
+      if (row.anchor_kind === "excess") {
+        if (row.excess_period) {
+          const key = `${userKey}\u0000${row.day}\u0000${row.excess_period}`
+          justExcessByUserDayPeriod.set(key, (justExcessByUserDayPeriod.get(key) ?? 0) + seconds)
+        }
+      } else {
+        const key = `${userKey}\u0000${row.day}`
+        justWindowByUserDay.set(key, (justWindowByUserDay.get(key) ?? 0) + seconds)
+      }
+    }
+
+    // Exceso por período (082, post-tope): el pendiente descuenta el
+    // justificado de exceso CAPEADO a los segundos del bucket (misma regla del
+    // overview de baches). El conjunto bache + exceso es el "bache diario".
+    const excesoByUser = new Map<string, { total: number; byPeriod: Map<"morning" | "afternoon", number> }>()
+    const excesoPendienteByUserDay = new Map<string, number>()
+    for (const bucket of excessBuckets) {
+      const personId = bucket.scopeKey.startsWith("person:") ? bucket.scopeKey.slice("person:".length) : null
+      const userKey = personId ? userKeyByPerson.get(personId) : null
+      if (!userKey || bucket.excessSeconds <= 0) continue
+      const justExcess =
+        justExcessByUserDayPeriod.get(`${userKey}\u0000${bucket.bucketDate}\u0000${bucket.period}`) ?? 0
+      const pendiente = Math.max(0, bucket.excessSeconds - Math.min(bucket.excessSeconds, justExcess))
+      const entry = excesoByUser.get(userKey) ?? {
+        total: 0,
+        byPeriod: new Map<"morning" | "afternoon", number>(),
+      }
+      entry.total += bucket.excessSeconds
+      entry.byPeriod.set(bucket.period, (entry.byPeriod.get(bucket.period) ?? 0) + bucket.excessSeconds)
+      excesoByUser.set(userKey, entry)
+      const pendKey = `${userKey}\u0000${bucket.bucketDate}`
+      excesoPendienteByUserDay.set(pendKey, (excesoPendienteByUserDay.get(pendKey) ?? 0) + pendiente)
     }
 
     // Unión real por (usuario, día) desde el AGREGADO persistido (106) — mismo
@@ -441,6 +512,9 @@ export async function getInitiativeTimes(input: {
       range: input.range,
       acc: scoped,
       identityOf,
+      justWindowByUserDay,
+      excesoPendienteByUserDay,
+      excesoByUser,
     })
   }
 
@@ -448,10 +522,11 @@ export async function getInitiativeTimes(input: {
   if (!taskId) return null
   const initiativeId = sheetInitiativeKey(taskId)
 
-  const [stats, coverage, justSums] = await Promise.all([
+  const [stats, coverage, justSums, excessBuckets] = await Promise.all([
     listDoneStatsByTask(taskId),
     listSheetCoverageByTask(taskId),
     sumActiveJustificationMinutes([taskId], input.range),
+    listGapExcessBucketsByRange(desde, hasta, [taskId]),
   ])
 
   const memberById = new Map(members.map((member) => [member.id, member]))
@@ -482,10 +557,45 @@ export async function getInitiativeTimes(input: {
     const end = sheetWallSecondsOfDay(row.coverage_end)
     if (end !== null) user.ends.push(end)
   }
+  const justWindowByUserDay = new Map<string, number>()
+  const justExcessByUserDayPeriod = new Map<string, number>()
   for (const row of justSums) {
     const userKey = row.member_id.trim()
     if (!userKey) continue
-    dayAccFor(userAccFor(acc, userKey), row.day).justSeconds += row.minutes * 60
+    const seconds = row.minutes * 60
+    dayAccFor(userAccFor(acc, userKey), row.day).justSeconds += seconds
+    if (row.anchor_kind === "excess") {
+      if (row.excess_period) {
+        const key = `${userKey}\u0000${row.day}\u0000${row.excess_period}`
+        justExcessByUserDayPeriod.set(key, (justExcessByUserDayPeriod.get(key) ?? 0) + seconds)
+      }
+    } else {
+      const key = `${userKey}\u0000${row.day}`
+      justWindowByUserDay.set(key, (justWindowByUserDay.get(key) ?? 0) + seconds)
+    }
+  }
+
+  // Exceso por período (082) de planilla: el pendiente netea por bucket el
+  // justificado de exceso (misma regla del overview de baches).
+  const excesoByUser = new Map<string, { total: number; byPeriod: Map<"morning" | "afternoon", number> }>()
+  const excesoPendienteByUserDay = new Map<string, number>()
+  for (const bucket of excessBuckets) {
+    const userKey = bucket.scopeKey.startsWith("member:")
+      ? bucket.scopeKey.slice("member:".length)
+      : null
+    if (!userKey || bucket.excessSeconds <= 0) continue
+    const justExcess =
+      justExcessByUserDayPeriod.get(`${userKey}\u0000${bucket.bucketDate}\u0000${bucket.period}`) ?? 0
+    const pendiente = Math.max(0, bucket.excessSeconds - Math.min(bucket.excessSeconds, justExcess))
+    const entry = excesoByUser.get(userKey) ?? {
+      total: 0,
+      byPeriod: new Map<"morning" | "afternoon", number>(),
+    }
+    entry.total += bucket.excessSeconds
+    entry.byPeriod.set(bucket.period, (entry.byPeriod.get(bucket.period) ?? 0) + bucket.excessSeconds)
+    excesoByUser.set(userKey, entry)
+    const pendKey = `${userKey}\u0000${bucket.bucketDate}`
+    excesoPendienteByUserDay.set(pendKey, (excesoPendienteByUserDay.get(pendKey) ?? 0) + pendiente)
   }
 
   // Unión real por (miembro, día) desde el AGREGADO persistido (106) — el
@@ -507,6 +617,9 @@ export async function getInitiativeTimes(input: {
     range: input.range,
     acc: scoped,
     identityOf,
+    justWindowByUserDay,
+    excesoPendienteByUserDay,
+    excesoByUser,
   })
 }
 
@@ -568,6 +681,29 @@ export async function getUserTimes(input: {
     intervalsByInitDay.set(initiativeId, perDay)
   }
 
+  // Exceso (082) y justificado SPLIT (ventanas vs exceso) del usuario: base
+  // del neto canónico (bache + exceso, misma matemática de /members/baches).
+  const excessBucketsAll = await listGapExcessBucketsByRange(desde, hasta)
+  const justWindowByInitDay = new Map<string, number>()
+  const justExcessByInitDayPeriod = new Map<string, number>()
+  const excesoByInit = new Map<string, { total: number; byPeriod: Map<"morning" | "afternoon", number> }>()
+  const excesoPendienteByInitDay = new Map<string, number>()
+  const applyBucket = (initiativeId: string, bucket: GapExcessBucket): void => {
+    if (bucket.excessSeconds <= 0) return
+    const justExcess =
+      justExcessByInitDayPeriod.get(`${initiativeId}\u0000${bucket.bucketDate}\u0000${bucket.period}`) ?? 0
+    const pendiente = Math.max(0, bucket.excessSeconds - Math.min(bucket.excessSeconds, justExcess))
+    const entry = excesoByInit.get(initiativeId) ?? {
+      total: 0,
+      byPeriod: new Map<"morning" | "afternoon", number>(),
+    }
+    entry.total += bucket.excessSeconds
+    entry.byPeriod.set(bucket.period, (entry.byPeriod.get(bucket.period) ?? 0) + bucket.excessSeconds)
+    excesoByInit.set(initiativeId, entry)
+    const pendKey = `${initiativeId}\u0000${bucket.bucketDate}`
+    excesoPendienteByInitDay.set(pendKey, (excesoPendienteByInitDay.get(pendKey) ?? 0) + pendiente)
+  }
+
   // --- Plataforma (por personId vía matches RPC) ---
   if (personId) {
     const allDaily = await listDeliveryDailyByRange(desde, hasta)
@@ -603,7 +739,23 @@ export async function getUserTimes(input: {
         if (!row.task_id.startsWith("supabase:")) continue
         const schemaId = row.task_id.slice("supabase:".length)
         const acc = accFor(schemaId, schemaId)
-        dayOf(acc, row.day).justSeconds += row.minutes * 60
+        const seconds = row.minutes * 60
+        dayOf(acc, row.day).justSeconds += seconds
+        if (row.anchor_kind === "excess") {
+          if (row.excess_period) {
+            const key = `${schemaId}\u0000${row.day}\u0000${row.excess_period}`
+            justExcessByInitDayPeriod.set(key, (justExcessByInitDayPeriod.get(key) ?? 0) + seconds)
+          }
+        } else {
+          const key = `${schemaId}\u0000${row.day}`
+          justWindowByInitDay.set(key, (justWindowByInitDay.get(key) ?? 0) + seconds)
+        }
+      }
+      for (const bucket of excessBucketsAll) {
+        if (!bucket.scopeKey.startsWith("person:")) continue
+        if (bucket.scopeKey.slice("person:".length) !== personId) continue
+        if (!bucket.taskId.startsWith("supabase:")) continue
+        applyBucket(bucket.taskId.slice("supabase:".length), bucket)
       }
 
       // Uniones persistidas del usuario (106): los tramos fusionados del día
@@ -642,7 +794,23 @@ export async function getUserTimes(input: {
   for (const row of justRows) {
     if (row.task_id.startsWith("supabase:")) continue
     const acc = accFor(row.task_id, titleById.get(row.task_id) ?? row.task_id)
-    dayOf(acc, row.day).justSeconds += row.minutes * 60
+    const seconds = row.minutes * 60
+    dayOf(acc, row.day).justSeconds += seconds
+    if (row.anchor_kind === "excess") {
+      if (row.excess_period) {
+        const key = `${row.task_id}\u0000${row.day}\u0000${row.excess_period}`
+        justExcessByInitDayPeriod.set(key, (justExcessByInitDayPeriod.get(key) ?? 0) + seconds)
+      }
+    } else {
+      const key = `${row.task_id}\u0000${row.day}`
+      justWindowByInitDay.set(key, (justWindowByInitDay.get(key) ?? 0) + seconds)
+    }
+  }
+  for (const bucket of excessBucketsAll) {
+    if (!bucket.scopeKey.startsWith("member:")) continue
+    if (bucket.scopeKey.slice("member:".length) !== input.memberId) continue
+    if (bucket.taskId.startsWith("supabase:")) continue
+    applyBucket(bucket.taskId, bucket)
   }
 
   // Uniones persistidas de planilla del miembro (106): los tramos fusionados
@@ -709,15 +877,29 @@ export async function getUserTimes(input: {
   }
 
   const rows: UserTimesInitiativeRow[] = []
-  const timeRows: Array<{ brutoSeconds: number; bacheSeconds: number; justSeconds: number }> = []
+  const timeRows: Array<{
+    brutoSeconds: number
+    bacheSeconds: number
+    justSeconds: number
+    excesoSeconds: number
+    excesoPendienteSeconds: number
+  }> = []
   for (const [initiativeId, acc] of accs) {
     let brutoSeconds = 0
     let bacheSeconds = 0
     let justSeconds = 0
     let pendienteSeconds = 0
     let netoSeconds = 0
+    let excesoPendienteTotal = 0
     for (const [date, day] of acc.byDate) {
-      const values = computeUserTimeValues(day)
+      const excesoPendiente = excesoPendienteByInitDay.get(`${initiativeId}\u0000${date}`) ?? 0
+      excesoPendienteTotal += excesoPendiente
+      const values = computeUserTimeValues({
+        brutoSeconds: day.brutoSeconds,
+        bacheSeconds: day.bacheSeconds,
+        justSeconds: justWindowByInitDay.get(`${initiativeId}\u0000${date}`) ?? 0,
+        excesoPendienteSeconds: excesoPendiente,
+      })
       brutoSeconds += day.brutoSeconds
       bacheSeconds += day.bacheSeconds
       justSeconds += day.justSeconds
@@ -747,11 +929,19 @@ export async function getUserTimes(input: {
       brutoSeconds,
       solapadoSeconds: solapadoByInit.get(initiativeId) ?? 0,
       bacheSeconds,
+      excesoSeconds: excesoByInit.get(initiativeId)?.total ?? 0,
+      excesoByPeriod: periodBreakdown(excesoByInit.get(initiativeId)?.byPeriod),
       justSeconds,
       pendienteSeconds,
       netoSeconds,
     })
-    timeRows.push({ brutoSeconds, bacheSeconds, justSeconds })
+    timeRows.push({
+      brutoSeconds,
+      bacheSeconds,
+      justSeconds,
+      excesoSeconds: excesoByInit.get(initiativeId)?.total ?? 0,
+      excesoPendienteSeconds: excesoPendienteTotal,
+    })
   }
 
   rows.sort((a, b) => b.netoSeconds - a.netoSeconds || a.name.localeCompare(b.name, "es"))
@@ -774,6 +964,7 @@ export async function getUserTimes(input: {
     brutoSeconds: unionTotalSeconds,
     bacheSeconds: totalsBase.bacheSeconds,
     justSeconds: totalsBase.justSeconds,
+    excesoSeconds: totalsBase.excesoSeconds,
     pendienteSeconds: totalsBase.pendienteSeconds,
     netoSeconds: Math.max(0, unionTotalSeconds - totalsBase.pendienteSeconds),
   }

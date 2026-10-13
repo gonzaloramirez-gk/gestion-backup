@@ -25,8 +25,9 @@ export function InitiativeTimesHero({
   const tiles = [
     { label: "Bruto", value: formatDuration(totals.brutoSeconds), hint: "tiempo de tareas entregado" },
     { label: "Bache", value: formatDuration(totals.bacheSeconds), hint: "pausas de ≥ 10 min (bruto)" },
-    { label: "Justificado", value: formatDuration(totals.justSeconds), hint: "bache con motivo cargado" },
-    { label: "Bache pendiente", value: formatDuration(totals.pendienteSeconds), hint: "lo que descuenta al bruto" },
+    { label: "Exceso", value: formatDuration(totals.excesoSeconds), hint: "tramos < 10 min por período" },
+    { label: "Justificado", value: formatDuration(totals.justSeconds), hint: "bache + exceso con motivo" },
+    { label: "Pendiente", value: formatDuration(totals.pendienteSeconds), hint: "lo que descuenta al bruto" },
   ]
   // Escalas sobre el bruto (clamp: pendiente y neto nunca exceden el bruto).
   const base = totals.brutoSeconds > 0 ? totals.brutoSeconds : 0
@@ -48,7 +49,7 @@ export function InitiativeTimesHero({
         </div>
       </AppleCardHeader>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         {tiles.map((tile) => (
           <div key={tile.label} className="rounded-2xl bg-foreground/[0.03] p-3 ring-1 ring-foreground/5">
             <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{tile.label}</p>

@@ -75,6 +75,7 @@ describe("initiative-times service — rango de fechas (plataforma)", () => {
       brutoSeconds: 7200,
       bacheSeconds: 10800,
       justSeconds: 0,
+      excesoSeconds: 0,
       pendienteSeconds: 10800,
       netoSeconds: 0,
     })
@@ -111,6 +112,7 @@ describe("initiative-times service — rango de fechas (plataforma)", () => {
       brutoSeconds: 9000,
       bacheSeconds: 12600,
       justSeconds: 0,
+      excesoSeconds: 0,
       pendienteSeconds: 12600,
       netoSeconds: 0,
     })

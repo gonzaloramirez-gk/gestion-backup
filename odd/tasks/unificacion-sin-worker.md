@@ -89,19 +89,40 @@ daemon conservando un CLI para one-offs; trocear el backfill que todavía lee to
 - [x] **U3a-3** Avisos externos: el ranking **reserva el slot antes de enviar**
       (`captcha-slack-bot.ts:265-266`) y el parte diario y los pendientes **postean antes de marcar**, así
       que un corte los duplica o los deja irrecuperables. **Hecha** (ver evidencia U3a-3).
-- [ ] **U3b-1** Presupuesto en los dos drenadores (ingesta por carril y recompute) y en el pull de
-      planillas: `SyncJobContext` gana deadline y lote máximo, **los defaults preservan el comportamiento
-      del daemon** (sin presupuesto = como hoy), lo que no se procesa queda en la cola para la próxima
-      invocación, y las colecciones grandes (tareas) se recorren **por las más viejas primero** para que
-      nadie quede sin atender. Lo que sobra lo toma la invocación siguiente.
-- [ ] **U3b-2** Presupuesto en las colecciones sin cola propia (calendar por persona, baches por célula):
-      mismo criterio de "las más viejas primero" y deadline por unidad.
-- [ ] **U4** Locks durables por job: reemplazar el anti-solape en memoria por `pg_try_advisory_lock`
-      dentro de la base, porque `pg_net` no permite detectar solape desde el scheduler. Incluye dos
-      **exclusiones que hoy no excluyen**: el claim de la cola manual de guardias relee `running` sin
-      verificar quién ganó el `UPDATE` (`weekend-drizzle:790-795`) y el parte diario devuelve la fila
-      existente a **ambos** callers (`daily-guardia-drizzle:53-80`). Con más invocaciones concurrentes
-      (cron por minuto) eso pasa de latente a diario.
+- [x] **U3b-1** Presupuesto en los dos drenadores (ingesta por carril y recompute) y en el pull de
+      planillas: **Hecha** (`fce5c8a`).
+- [x] **U3b-2** Presupuesto en las colecciones sin cola propia (calendar por persona, baches por célula):
+      **Hecha** (`b95f8ee`).
+
+**Residuos de equidad que deja U3b, y que U5 tiene que tener en cuenta al elegir los presupuestos:**
+(a) el recompute recorre las tareas en orden de `taskId`, así que una tarea con llegada continua de
+fechas sucias puede monopolizar; (b) el calendar y los baches **no tienen marcador de staleness por
+unidad** (el `google_calendar_linked_at` es la fecha de vinculación, no de refresh, y la detección de
+baches es stateless sobre hoy), así que con un presupuesto chico se visita siempre el mismo prefijo y la
+equidad depende de que el barrido avance. Nada se pierde en ninguno de los dos: lo que no se procesa
+queda pendiente o se vuelve a visitar. Verificación de U3b-2: `tsc` 0, tripwires 23/23 y 299/299 de los
+dominios de meetings y baches.
+- [x] **U4a** Los dos claims que no excluían (`141ce0d`): la cola manual de guardias toma la propiedad
+      del resultado del `UPDATE` condicional **en los dos motores**, y el parte diario pasa a tener
+      **dueño único** con el contrato del claim ensanchado a `DailyGuardiaPost | undefined`
+      (tambien en libsql) y el consumidor dejando de publicar una fila que no reclamó.
+- [ ] **U4b** **Cerrar la regresión que dejó U4a, con la lease del parte diario.** Al quitar el atajo
+      `existing ?? claim(...)` se fue también el accidente que recuperaba un parte cuyo proceso murió
+      **entre reclamar y publicar**: hoy esa caída **pierde el día** en vez de duplicarlo, y el atajo
+      viejo lo recuperaba. El arreglo es una lease de claim, y necesita **una columna que el schema no
+      tiene**: `daily_guardia_posts.posting_at` (timestamptz nullable), escrita **en el propio INSERT**
+      y renovada al reclamar, con la regla de retoma "abandonada si la lease venció". No sirve reusar
+      `created_at`: la fila puede crearse mucho antes de la corrida de las 08:59 (la reserva del parte),
+      así que no marca cuándo se reclamó. Incluye: schema en los dos motores, las dos migraciones, el
+      spec de migración de datos (el checker exige toda columna real mapeada) y el `CHECK` intacto.
+- [ ] **U4c** Locks durables por job, para que el solape de invocaciones no ejecute trabajo de más, más
+      las dos carreras que U3a-3 destapó: el lease del ranking **no excluye solape** (dos invocaciones
+      pueden leer el mismo slot vencido y publicar las dos) y `pending_above` es un booleano **sin dueño**
+      (dos polls concurrentes leen `false` y postean los dos). Decidir el mecanismo con evidencia:
+      `pg_try_advisory_lock` sobre una conexión reservada cuesta un slot del pool (hay un tope de
+      conexiones por instancia), y una tabla de locks es durable pero es schema nuevo. Preferí reusar lo
+      que ya existe (el claim con `running` + reclaim de `ingest_jobs`) y, si hace falta schema, PARAR y
+      reportar la forma exacta en vez de agregarlo.
 - [ ] **U5** Endpoints de job acotados, con presupuesto y `maxDuration`, protegidos por `CRON_SECRET`.
 - [ ] **U6** Slice de Supabase con `pg_cron` + `pg_net`: extensiones, secreto por `ALTER DATABASE`, y
       una entrada de cron por job con su cadencia (incluidos los de horario fijo: parte diario desde

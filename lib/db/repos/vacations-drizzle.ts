@@ -415,7 +415,7 @@ export async function setVacationApprovalDrizzle(
     column === "status_supervisor"
       ? { statusSupervisor: status, updatedAt: now }
       : { statusPm: status, updatedAt: now };
-  await db
+  const written = await db
     .update(vacationRequests)
     // COALESCE against the live column INSIDE the UPDATE (mirror of the libsql
     // statement): preserving `row.rejectionReason` read beforehand lets a
@@ -424,6 +424,12 @@ export async function setVacationApprovalDrizzle(
       ...patch,
       rejectionReason: sql`COALESCE(${rejectionReason}, ${vacationRequests.rejectionReason})`,
     })
-    .where(and(eq(vacationRequests.id, id), isNull(vacationRequests.cancelledAt)));
+    .where(and(eq(vacationRequests.id, id), isNull(vacationRequests.cancelledAt)))
+    .returning({ id: vacationRequests.id });
+  // Mirror libsql `changes === 0`: if the UPDATE matched no row (a concurrent
+  // cancel set cancelled_at between the read above and this write) the answer
+  // is undefined, not a stale re-read that reports a cancelled request as if it
+  // had just been approved.
+  if (written.length === 0) return undefined;
   return readRequest(id);
 }

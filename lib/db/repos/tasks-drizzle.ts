@@ -184,16 +184,29 @@ export async function updateTaskByIdDrizzle(id: string, patch: UpdateTask): Prom
 
 export async function deleteTaskByIdDrizzle(id: string): Promise<boolean> {
   const db = getDrizzleDb();
-  // All-or-nothing, which the original CANNOT express: its six `mutate()`
+  // All-or-nothing, which the original CANNOT express: its seven `mutate()`
   // calls are autocommit because libsql's `transaction("write")` can leave an
   // ORPHANED connection holding a lock on the database file (see the long note
   // in vacations.ts). Postgres has no such bug and `db.transaction` IS the
   // atomic-batch primitive (same divergence taken in
-  // initiative-delivery-projection-drizzle.ts), so the intended outcome — a
-  // reader never sees the task gone with its children still there — holds here.
-  // task_hourly_starts (075) joins the set: leaving it behind would keep the
-  // rhythm-by-hour series serving a deleted initiative.
+  // initiative-delivery-projection-drizzle.ts).
+  //
+  // Order now mirrors the libsql contract: the PARENT is deleted FIRST and the
+  // children are only touched when its DELETE actually removed a row
+  // (`changes > 0` / RETURNING non-empty). The old children-first order wiped
+  // orphaned children even when the task did not exist, which the libsql does
+  // not. This does NOT reopen the visibility problem children-first avoided:
+  // everything runs in the SAME transaction, so under MVCC no reader observes
+  // the intermediate state (parent gone, children still present) — a reader
+  // sees either the pre-delete snapshot or the committed post-delete state, and
+  // a rollback restores the parent too. task_hourly_starts (075) joins the set:
+  // leaving it behind would keep the rhythm-by-hour series serving a deleted
+  // initiative.
   return db.transaction(async (tx) => {
+    const deleted = await tx.delete(tasks).where(eq(tasks.id, id)).returning({ id: tasks.id });
+    // No row deleted: return false WITHOUT cleaning children, exactly like the
+    // libsql `if (changes > 0)` guard.
+    if (deleted.length === 0) return false;
     await tx.delete(taskSheetMembers).where(eq(taskSheetMembers.taskId, id));
     await tx.delete(taskSheetRows).where(eq(taskSheetRows.taskId, id));
     await tx.delete(taskHourlyStarts).where(eq(taskHourlyStarts.taskId, id));
@@ -209,11 +222,7 @@ export async function deleteTaskByIdDrizzle(id: string): Promise<boolean> {
     // Goals are per-user but the task is global: deleting the task removes
     // every supervisor's goals for it (task_goals.user_id stays tenant-scoped).
     await tx.delete(taskGoals).where(eq(taskGoals.taskId, id));
-    // The returned row count IS the same "changes > 0" the libsql path
-    // derives from its DELETE: no pre-check SELECT, so a concurrent removal
-    // between a read and the write can no longer report a false success.
-    const deleted = await tx.delete(tasks).where(eq(tasks.id, id)).returning({ id: tasks.id });
-    return deleted.length > 0;
+    return true;
   });
 }
 

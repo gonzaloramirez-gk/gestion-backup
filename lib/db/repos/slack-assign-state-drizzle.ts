@@ -28,10 +28,15 @@ export async function recordAssignNotifiedDrizzle(
     .where(and(eq(slackAssignGreeted.personId, personId), eq(slackAssignGreeted.date, date)));
   const row = existing[0];
   if (!row) {
-    // Plain INSERT, no ON CONFLICT: libsql lets the second concurrent
-    // competitor FAIL on the PK and propagates that error to the caller (the
-    // failure IS the signal that someone already greeted). DO NOTHING returned
-    // greetedBefore=false to both racers and lost that signal.
+    // Plain INSERT, no ON CONFLICT: the libsql contract lets the second
+    // concurrent competitor FAIL on the PK and propagates that error, exactly
+    // as the original does. This does NOT prevent a double greeting. The
+    // caller (lib/services/slack-notifications.ts) catches ANY error from this
+    // call, logs it and sends a fallback greeting anyway, so a lost PK race
+    // still produces a greeting. The point of this shape is behavioral parity:
+    // both drivers surface the same exception to the same caller, and the
+    // caller decides what to do with it. DO NOTHING was the divergence — it
+    // returned greetedBefore=false to both racers and hid the conflict.
     await db
       .insert(slackAssignGreeted)
       .values({ personId, date, followups: 0, updatedAt: now });

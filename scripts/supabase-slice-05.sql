@@ -28,7 +28,7 @@
 -- lib/db/drizzle.ts pins to `tracker`).
 -- HOW TO APPLY: paste this file into the Supabase SQL Editor and run it, or
 -- run it through any Postgres client. One time per environment. IDEMPOTENT:
--- a second run is a no-op (see TRANSLATION DECISIONS 3-5).
+-- mostly a no-op on a second run (see TRANSLATION DECISIONS 3-8).
 --
 -- SOURCE: lib/db/migrations/097_employee_warning_activation_floor.sql (1 row),
 -- lib/db/migrations/101_captcha_bot_templates_seed.sql (6 rows),
@@ -60,12 +60,32 @@
 --    a second run re-evaluates the guard and matches 0 rows.
 -- 4. The `kind` rewrite of 102 (`'ranking' -> 'ranking_temporal'`) is
 --    idempotent by construction on re-run: after the first run no row has
---    kind = 'ranking', so the second run matches 0 rows. The three `body`
---    rewrites are keyed by the fixed ids this same file just seeded, so they
---    rewrite the same three values on every run.
--- 5. No statement here DELETEs, TRUNCATEs or otherwise removes a row, and no
---    UPDATE is unguarded: this file can be re-applied to a live environment.
---    That is also why the marker decision in section 4 is comment-only.
+--    kind = 'ranking', so the second run matches 0 rows.
+-- 5. The three `body` rewrites of 102 are GUARDED on the pre-split value from
+--    101 (`WHERE id = <seed id> AND body = <101 body>`). A row the user has
+--    already edited stops matching the guard, so a re-run is a no-op on it.
+--    Without the guard the re-run would overwrite the edit with the seed
+--    default — which is what this file used to do.
+-- 6. DELETION IS NOT PRESERVED, and this file no longer pretends otherwise.
+--    The two `INSERT ... ON CONFLICT DO NOTHING` blocks (sections 2 and 3c)
+--    re-create a seed id whose row was deleted: a missing row produces no
+--    conflict, so DO NOTHING does not stop the insert. Only EDITS are safe.
+--    Keeping a delete durable needs a marker table, which is out of scope for
+--    a one-time data slice; the honest contract is "user edits survive, deleted
+--    defaults come back".
+-- 7. RECOMMENDED ORDER: DDL -> data migration -> this file, and the order
+--    matters. `scripts/migrate-data-to-supabase.ts` must land FIRST. On a fresh
+--    instance, if this seed runs before the copy, the copy's own `ON CONFLICT
+--    DO NOTHING` finds the seed defaults already planted at those fixed ids
+--    and silently keeps THEM instead of the user's customized templates. With
+--    the copy first, the seed INSERTs no-op against the real rows and the
+--    guarded UPDATEs no-op against the already-split state — the state the Bot
+--    tab owns. Applying the slice twice is safe; applying it before the copy
+--    is not.
+-- 8. No statement here DELETEs, TRUNCATEs or otherwise removes a row, and every
+--    UPDATE carries a guard: this file can be re-applied to a live environment
+--    without overwriting user edits. That is also why the marker decision in
+--    section 4 is comment-only.
 
 -- ---------------------------------------------------------------------------
 -- 1. employee_warning_meta: durable activation floor (migration 097)
@@ -100,8 +120,11 @@ ON CONFLICT (key) DO UPDATE
 -- which Postgres parses natively.
 --
 -- DO NOTHING (not DO UPDATE) on purpose: this is a seed, not a sync. Once the
--- bank lives in the DB, the Bot tab owns it — deleting or editing a default
--- variant must survive a re-run of this file.
+-- bank lives in the DB, editing a default variant is preserved on a re-run
+-- (the existing id wins and the row is skipped). A DELETED seed row, however,
+-- IS re-created — with no row there is no conflict to skip and no marker
+-- remembers the delete (TRANSLATION DECISION 6). Same fixed-id semantics as
+-- migration 101 on SQLite.
 --
 -- ON CONFLICT target: (id), the PRIMARY KEY declared at
 -- lib/db/drizzle-schema.ts:1841.
@@ -141,15 +164,22 @@ UPDATE tracker.captcha_bot_templates
 
 -- Step 3b: the three seeded 'ranking' bodies are rewritten to speak about
 -- "hasta ahora" — they used to say "total del día", which is now the closing
--- message's job. Keyed by the fixed seed ids, so nothing user-created is
--- touched.
+-- message's job. Keyed by the fixed seed ids AND guarded on the exact pre-split
+-- body from 101: once the user edits a variant the guard stops matching, so a
+-- re-run leaves the edit alone. Without the guard this file would clobber it
+-- (TRANSLATION DECISION 5).
 UPDATE tracker.captcha_bot_templates
    SET body = '🏁 *Ranking captcha* (parcial) — {fecha} {hora}
 
 {ranking}
 
 Hasta el momento: *{total}* completed entre {participantes} personas.'
- WHERE id = 'captcha-bot-tpl-ranking-1';
+ WHERE id = 'captcha-bot-tpl-ranking-1'
+   AND body = '🏁 *Ranking captcha* — {fecha} {hora}
+
+{ranking}
+
+Total del día: *{total}* completed entre {participantes} personas.';
 
 UPDATE tracker.captcha_bot_templates
    SET body = '📊 Corte captcha de las {hora}
@@ -157,7 +187,12 @@ UPDATE tracker.captcha_bot_templates
 {ranking}
 
 _{total} completadas hasta ahora · {participantes} participantes_'
- WHERE id = 'captcha-bot-tpl-ranking-2';
+ WHERE id = 'captcha-bot-tpl-ranking-2'
+   AND body = '📊 Corte captcha de las {hora}
+
+{ranking}
+
+_{total} completadas · {participantes} participantes_';
 
 UPDATE tracker.captcha_bot_templates
    SET body = 'Top del momento — captcha {fecha} {hora}
@@ -165,7 +200,12 @@ UPDATE tracker.captcha_bot_templates
 {ranking}
 
 ¡Sigan así! 🚀'
- WHERE id = 'captcha-bot-tpl-ranking-3';
+ WHERE id = 'captcha-bot-tpl-ranking-3'
+   AND body = 'Top del día — captcha {fecha}
+
+{ranking}
+
+¡Buen ritmo! 🚀';
 
 -- Step 3c: three default variations of the new closing kind. ON CONFLICT (id)
 -- DO NOTHING for the same seed semantics as section 2.

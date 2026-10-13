@@ -423,29 +423,40 @@ export async function insertSheetRowsDrizzle(
       backfillKeys.has(`${row.memberId}|${row.date}|${row.result}|${row.sortOrder}`),
   );
   for (let i = 0; i < backfillRows.length; i += CHUNK) {
-    for (const row of backfillRows.slice(i, i + CHUNK)) {
-      const written = await db
-        .update(taskSheetRows)
-        .set({
-          timestampStart: row.timestampStart,
-          timestampEnd: row.timestampEnd,
-          elapsedSeconds: row.elapsedSeconds,
-        })
-        .where(
-          and(
-            eq(taskSheetRows.taskId, taskId),
-            eq(taskSheetRows.memberId, row.memberId),
-            eq(taskSheetRows.date, row.date),
-            eq(taskSheetRows.result, row.result),
-            eq(taskSheetRows.sortOrder, row.sortOrder),
-            sql`(${taskSheetRows.timestampStart} IS NULL OR ${taskSheetRows.timestampStart} NOT LIKE '____-__-__ __:__:__')`,
-          ),
-        )
-        // Only rows the UPDATE really touched count as `updated` (libsql uses
-        // rowsAffected), not every row the stale SELECT matched.
-        .returning({ id: taskSheetRows.id });
-      updated += written.length;
-    }
+    const chunk = backfillRows.slice(i, i + CHUNK);
+    // One `db.transaction()` PER CHUNK — the exact atomic unit of the libsql
+    // `client.batch(chunk, "write")`, same shape as upsertDayStatsBatchDrizzle
+    // below. A failure mid-chunk now rolls the whole chunk back instead of
+    // leaving a half-applied prefix that no reader could distinguish from a
+    // real result mix.
+    const touched = await db.transaction(async (tx) => {
+      let written = 0;
+      for (const row of chunk) {
+        const rows = await tx
+          .update(taskSheetRows)
+          .set({
+            timestampStart: row.timestampStart,
+            timestampEnd: row.timestampEnd,
+            elapsedSeconds: row.elapsedSeconds,
+          })
+          .where(
+            and(
+              eq(taskSheetRows.taskId, taskId),
+              eq(taskSheetRows.memberId, row.memberId),
+              eq(taskSheetRows.date, row.date),
+              eq(taskSheetRows.result, row.result),
+              eq(taskSheetRows.sortOrder, row.sortOrder),
+              sql`(${taskSheetRows.timestampStart} IS NULL OR ${taskSheetRows.timestampStart} NOT LIKE '____-__-__ __:__:__')`,
+            ),
+          )
+          // Only rows the UPDATE really touched count as `updated` (libsql uses
+          // rowsAffected), not every row the stale SELECT matched.
+          .returning({ id: taskSheetRows.id });
+        written += rows.length;
+      }
+      return written;
+    });
+    updated += touched;
   }
   // Migration 089 maintains the hourly aggregate transactionally on every raw
   // row mutation, including the timestamp backfill, so no full-day reread is

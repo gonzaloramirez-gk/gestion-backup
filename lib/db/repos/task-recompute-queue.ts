@@ -68,20 +68,46 @@ export async function listRecomputeTaskIds(): Promise<string[]> {
   return rows.map((row) => row.task_id)
 }
 
+/**
+ * Snapshot de `requested_at` por tarea, capturado por `listRecomputeDates` y
+ * consumido por `clearRecomputeDates`.
+ *
+ * POR QUÉ estado de módulo en vez de un parámetro: el drenador es el único
+ * caller de producción y vive fuera de la superficie de edición de esta
+ * unidad, y la facade (`task-recompute-queue-switch.ts`) tipea la llamada desde
+ * la firma libsql `(taskId, dates)`, así que un tercer argumento no podría
+ * viajar por `Parameters<typeof live.clearRecomputeDates>` sin tocar ambos. El
+ * snapshot es el MAX `requested_at` leído al listar (timestamps escritos por la
+ * DB, sin reloj propio): el DELETE descarta una fecha solo cuando su fila sigue
+ * en `<= snapshot`, i.e. NO fue reencolada mientras el recompute corría.
+ */
+const listedRequestedAtByTask = new Map<string, string>()
+
 /** Fechas pendientes de UNA tarea, ascendentes (mismo orden que el CSV usa). */
 export async function listRecomputeDates(taskId: string): Promise<string[]> {
-  const rows = await query<{ date: string }>(
-    "SELECT date FROM task_recompute_queue WHERE task_id = ? ORDER BY date ASC",
+  const rows = await query<{ date: string; requested_at: string }>(
+    "SELECT date, requested_at FROM task_recompute_queue WHERE task_id = ? ORDER BY date ASC",
     [taskId],
-  ).catch(() => [] as Array<{ date: string }>)
+  ).catch(() => [] as Array<{ date: string; requested_at: string }>)
+  if (rows.length > 0) {
+    let snapshot = rows[0].requested_at
+    for (const row of rows) if (row.requested_at > snapshot) snapshot = row.requested_at
+    listedRequestedAtByTask.set(taskId, snapshot)
+  } else {
+    listedRequestedAtByTask.delete(taskId)
+  }
   return rows.map((row) => row.date)
 }
 
 /**
- * Borra SOLO las fechas que el drain terminó de recomputar. Es la operación
- * complementaria del enqueue idempotente: si una fecha se reencola mientras su
- * recompute corría (un push concurrente), el DELETE no la toca y queda para el
- * siguiente tick — en vez de perderse.
+ * Borra SOLO las fechas que el drain terminó de recomputar Y que no se
+ * reencolaron mientras corría. Es la operación complementaria del enqueue
+ * idempotente: el snapshot que capturó {@link listRecomputeDates} se compara
+ * contra el `requested_at` de cada fila, así que una fecha reencolada durante
+ * el recompute (un push concurrente) tiene un `requested_at` más fresco y
+ * sobrevive al DELETE, esperando el próximo tick — en vez de perderse. Sin
+ * snapshot (llamada directa sin un list previo, p.ej. tests) el delete queda
+ * incondicional, preservando el comportamiento anterior.
  */
 export async function clearRecomputeDates(
   taskId: string,
@@ -89,11 +115,15 @@ export async function clearRecomputeDates(
 ): Promise<void> {
   const clean = cleanDates(dates)
   if (clean.length === 0) return
+  const snapshot = listedRequestedAtByTask.get(taskId)
+  listedRequestedAtByTask.delete(taskId)
   const placeholders = clean.map(() => "?").join(", ")
-  await mutate(`DELETE FROM task_recompute_queue WHERE task_id = ? AND date IN (${placeholders})`, [
-    taskId,
-    ...clean,
-  ])
+  const guard = snapshot ? " AND requested_at <= ?" : ""
+  const args = snapshot ? [taskId, ...clean, snapshot] : [taskId, ...clean]
+  await mutate(
+    `DELETE FROM task_recompute_queue WHERE task_id = ? AND date IN (${placeholders})${guard}`,
+    args,
+  )
 }
 
 /**

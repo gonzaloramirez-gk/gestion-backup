@@ -154,6 +154,23 @@ describe("initiative-times service — rango de fechas (plataforma)", () => {
     assert.equal(ana?.brutoSeconds, 7200, "los demás usuarios no cambian")
   })
 
+  it("el bruto por usuario DENTRO de la iniciativa es la UNIÓN (tareas que se pisan cuentan una vez)", async () => {
+    await upsertInitiative({ schemaId: SCHEMA, name: "Init" })
+    // t1 11:00–12:00Z y t2 10:30–11:30Z → suma 2 h, unión 1 h 30.
+    await upsertDelivery({ eventId: 1, schemaId: SCHEMA, taskId: "t1", rpcUsername: "ana", submittedAt: "2026-08-10T12:00:00.000Z", durationSeconds: 3600 })
+    await upsertDelivery({ eventId: 2, schemaId: SCHEMA, taskId: "t2", rpcUsername: "ana", submittedAt: "2026-08-10T11:30:00.000Z", durationSeconds: 3600 })
+    const result = await getInitiativeTimes({
+      source: "supabase",
+      schemaId: SCHEMA,
+      range: { desde: "2026-08-10", hasta: "2026-08-10" },
+      roster: [],
+    })
+    assert.ok(result)
+    const ana = result.users.find((row) => row.userKey === "ana")
+    assert.equal(ana?.brutoSeconds, 5400, "unión 1 h 30, no la suma (2 h)")
+    assert.equal(result.totals.brutoSeconds, 5400)
+  })
+
   it("getUserTimes devuelve null si el member no existe", async () => {
     const result = await getUserTimes({
       memberId: "miembro-inexistente",

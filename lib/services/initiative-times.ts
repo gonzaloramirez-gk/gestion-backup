@@ -22,6 +22,7 @@ import {
 } from "@/lib/db/repos/gap-justifications"
 import {
   listDeliveryActorUsernames,
+  listDeliveriesByRangeAndSchema,
   listDeliveriesByRangeForUsernames,
   listDeliveryDailyByRange,
   listDeliveryDailyForSchema,
@@ -37,6 +38,7 @@ import {
   listSheetCoverageByMemberRange,
   listSheetCoverageByTask,
   listSheetRowIntervalsByMemberRange,
+  listSheetRowIntervalsByTaskRange,
 } from "@/lib/db/repos/task-sheets"
 import { deliveryMsOf } from "@/lib/domain/delivery-daily"
 import {
@@ -391,6 +393,32 @@ export async function getInitiativeTimes(input: {
       dayAccFor(userAccFor(acc, userKey), row.day).justSeconds += row.minutes * 60
     }
 
+    // Unión real por (usuario, día) — MISMO criterio que la vista por usuario
+    // (el bruto no puede pisar minutos): M6 2026-10-09 sumaba 7 h 18 (Σ
+    // duraciones) y su unión son 4 h 56. Los días sin crudos conservan la
+    // suma de los agregados.
+    const rawDeliveries = await listDeliveriesByRangeAndSchema(desde, hasta, schemaId)
+    const byUserDay = new Map<string, typeof rawDeliveries>()
+    for (const row of rawDeliveries) {
+      const key = `${row.rpc_username}\u0000${row.art_date}`
+      const group = byUserDay.get(key)
+      if (group) group.push(row)
+      else byUserDay.set(key, [row])
+    }
+    for (const group of byUserDay.values()) {
+      const userKey = group[0].rpc_username
+      const date = group[0].art_date
+      const day = acc.get(userKey)?.byDate.get(date)
+      if (!day) continue
+      const ordered = [...group].sort((a, b) => deliveryMsOf(a.submitted_at) - deliveryMsOf(b.submitted_at))
+      const intervals: SecondsInterval[] = []
+      for (const winner of dedupeDeliveries(ordered)) {
+        const interval = toInterval(winner.submitted_at, winner.duration_seconds)
+        if (interval !== null) intervals.push(interval)
+      }
+      day.brutoSeconds = unionIntervalSeconds(intervals)
+    }
+
     const scoped = new Map(
       [...acc].filter(([userKey]) => !wantedCelula || identityOf(userKey).celula === wantedCelula),
     )
@@ -473,6 +501,33 @@ export async function getInitiativeTimes(input: {
     const userKey = row.member_id.trim()
     if (!userKey) continue
     dayAccFor(userAccFor(acc, userKey), row.day).justSeconds += row.minutes * 60
+  }
+
+  // Unión real por (miembro, día) de los tramos de la planilla (mismo criterio
+  // que la vista por usuario): las filas solapadas cuentan UNA vez.
+  const taskIntervals = await listSheetRowIntervalsByTaskRange(taskId, desde, hasta)
+  const intervalsByMemberDay = new Map<string, SecondsInterval[]>()
+  for (const row of taskIntervals) {
+    const startMs = parseSheetTimestampMs(row.timestamp_start)
+    if (startMs === null) continue
+    const endFromStamp = parseSheetTimestampMs(row.timestamp_end)
+    const endMs =
+      endFromStamp !== null && endFromStamp > startMs
+        ? endFromStamp
+        : row.elapsed_seconds !== null && row.elapsed_seconds > 0
+          ? startMs + row.elapsed_seconds * 1000
+          : null
+    if (endMs === null) continue
+    const key = `${row.member_id}\u0000${row.date}`
+    const list = intervalsByMemberDay.get(key) ?? []
+    list.push({ startMs, endMs })
+    intervalsByMemberDay.set(key, list)
+  }
+  for (const [key, list] of intervalsByMemberDay) {
+    const [memberId, date] = key.split("\u0000")
+    const day = acc.get(memberId)?.byDate.get(date)
+    if (!day) continue
+    day.brutoSeconds = unionIntervalSeconds(list)
   }
 
   const scoped = new Map(

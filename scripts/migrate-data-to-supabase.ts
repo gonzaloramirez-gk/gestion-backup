@@ -309,6 +309,24 @@ async function main(): Promise<void> {
       durationSeconds: num0(r.duration_seconds), attemptNumber: num0(r.attempt_number, 1),
       teamOwner: str(r.team_owner), bu: str(r.bu), track: str(r.track), activity: str(r.activity),
     }) },
+    // Platform aggregates (077 + 103/104/105/106). Populated on the libsql side
+    // by the boot backfill (backfillDeliveryDaily / backfillSheetUserTimeDays),
+    // which has NO Postgres counterpart — copied here as-is so /analytics reads
+    // the same historical aggregates on Supabase. `sum_duration` is a REAL.
+    { name: "initiative_delivery_daily", table: T("initiative_delivery_daily"), target: C("initiative_delivery_daily", "artDate", "schemaId", "rpcUsername"), map: (r) => ({
+      artDate: str(r.art_date), schemaId: str(r.schema_id), rpcUsername: str(r.rpc_username),
+      doneCount: num0(r.done_count), retryCount: num0(r.retry_count), sumDuration: num0(r.sum_duration),
+      rpcFullName: str(r.rpc_full_name), lastSubmittedAt: str(r.last_submitted_at),
+      firstStartAt: str(r.first_start_at), sumValidDuration: num0(r.sum_valid_duration),
+    }) },
+    { name: "initiative_delivery_hourly", table: T("initiative_delivery_hourly"), target: C("initiative_delivery_hourly", "artDate", "schemaId", "rpcUsername", "hour"), map: (r) => ({
+      artDate: str(r.art_date), schemaId: str(r.schema_id), rpcUsername: str(r.rpc_username),
+      hour: num0(r.hour), seconds: num0(r.seconds),
+    }) },
+    { name: "initiative_user_time_days", table: T("initiative_user_time_days"), target: C("initiative_user_time_days", "artDate", "source", "scopeId", "userKey"), map: (r) => ({
+      artDate: str(r.art_date), source: str(r.source), scopeId: str(r.scope_id), userKey: str(r.user_key),
+      unionSeconds: num0(r.union_seconds), intervalsJson: str(r.intervals_json), computedAt: str(r.computed_at),
+    }) },
     { name: "rpc_person_links", table: T("rpc_person_links"), target: C("rpc_person_links", "rpcUsername"), map: (r) => ({
       rpcUsername: str(r.rpc_username), personId: str(r.person_id), createdBy: str(r.created_by),
       createdAt: str(r.created_at),
@@ -342,6 +360,55 @@ async function main(): Promise<void> {
       id: str(r.id), personId: str(r.person_id), email: str(r.email), loggedInAt: str(r.logged_in_at),
       ip: str(r.ip), location: str(r.location), userAgent: str(r.user_agent), matched: num0(r.matched),
     }) },
+    // Late-warning feature (096). employee_warning_meta is the rollout KV;
+    // employee_login_days is one first-login per (person, ART day) and
+    // employee_late_warning_logs is one warning per (person, week).
+    { name: "employee_warning_meta", table: T("employee_warning_meta"), target: C("employee_warning_meta", "key"), map: (r) => ({
+      key: str(r.key), value: str(r.value),
+    }) },
+    { name: "employee_login_days", table: T("employee_login_days"), target: C("employee_login_days", "personId", "localDate"), map: (r) => ({
+      personId: str(r.person_id), localDate: str(r.local_date), weekStart: str(r.week_start),
+      firstAt: str(r.first_at), loginLogId: str(r.login_log_id), state: str(r.state), reason: str(r.reason),
+    }) },
+    { name: "employee_late_warning_logs", table: T("employee_late_warning_logs"), target: C("employee_late_warning_logs", "id"), map: (r) => ({
+      id: str(r.id), personId: str(r.person_id), weekStart: str(r.week_start), localDate: str(r.local_date),
+      firstAt: str(r.first_at), personName: str(r.person_name), email: str(r.email), celula: str(r.celula),
+      weeklyCount: num0(r.weekly_count), message: str(r.message), status: str(r.status), error: str(r.error),
+      channel: str(r.channel), slackTs: str(r.slack_ts), attemptedAt: str(r.attempted_at),
+      completedAt: str(r.completed_at),
+    }) },
+    // Captcha seguimiento (098/099/100). `created_at`/`claimed_at`/
+    // `completed_at` are the provider's float epoch SECONDS (REAL) — copied as
+    // numbers, never reinterpreted. `art_date` stays TEXT (may be '').
+    { name: "captcha_tasks", table: T("captcha_tasks"), target: C("captcha_tasks", "id"), map: (r) => ({
+      id: str(r.id), phoneId: str(r.phone_id), host: str(r.host), provider: str(r.provider),
+      completionReason: str(r.completion_reason) ?? "unknown", completedBy: str(r.completed_by) ?? "",
+      createdAt: num(r.created_at), claimedAt: num(r.claimed_at), completedAt: num(r.completed_at),
+      artDate: str(r.art_date) ?? "", fetchedAt: str(r.fetched_at), rawJson: str(r.raw_json) ?? "{}",
+    }) },
+    { name: "captcha_sync_state", table: T("captcha_sync_state"), target: C("captcha_sync_state", "artDate"), map: (r) => ({
+      artDate: str(r.art_date), sessionCookie0: str(r.session_cookie_0), sessionCookie1: str(r.session_cookie_1),
+      updatedBy: str(r.updated_by), updatedAt: str(r.updated_at), lastTickAt: str(r.last_tick_at),
+      lastStatus: str(r.last_status), lastFetched: num0(r.last_fetched), lastInserted: num0(r.last_inserted),
+    }) },
+    { name: "captcha_email_links", table: T("captcha_email_links"), target: C("captcha_email_links", "email"), map: (r) => ({
+      email: str(r.email), personId: str(r.person_id), createdBy: str(r.created_by), createdAt: str(r.created_at),
+    }) },
+    { name: "captcha_bot_config", table: T("captcha_bot_config"), target: C("captcha_bot_config", "id"), map: (r) => ({
+      id: str(r.id), channelId: str(r.channel_id), enabled: num0(r.enabled, 1),
+      pendingThreshold: num0(r.pending_threshold, 10), pendingAbove: num0(r.pending_above),
+      weekdayTemporal: str(r.weekday_temporal) ?? "11:15", weekdayCierre: str(r.weekday_cierre) ?? "17:00",
+      saturdayCut: str(r.saturday_cut) ?? "12:00", updatedBy: str(r.updated_by), updatedAt: str(r.updated_at),
+    }) },
+    { name: "captcha_bot_templates", table: T("captcha_bot_templates"), target: C("captcha_bot_templates", "id"), map: (r) => ({
+      id: str(r.id), kind: str(r.kind), body: str(r.body), createdBy: str(r.created_by),
+      createdAt: str(r.created_at), updatedAt: str(r.updated_at),
+    }) },
+    { name: "captcha_bot_messages", table: T("captcha_bot_messages"), target: C("captcha_bot_messages", "id"), map: (r) => ({
+      id: str(r.id), kind: str(r.kind), slot: str(r.slot), templateId: str(r.template_id),
+      text: str(r.text), channelId: str(r.channel_id), status: str(r.status), error: str(r.error),
+      createdAt: str(r.created_at),
+    }) },
     { name: "task_assignments", table: T("task_assignments"), target: C("task_assignments", "id"), map: (r) => ({
       id: str(r.id), taskId: str(r.task_id), personId: str(r.person_id), assignDate: str(r.assign_date),
       assignedBy: str(r.assigned_by), linkSnapshot: str(r.link_snapshot), createdAt: str(r.created_at),
@@ -358,7 +425,8 @@ async function main(): Promise<void> {
     }) },
     { name: "weekend_poll_reactions", table: T("weekend_poll_reactions"), target: C("weekend_poll_reactions", "id"), map: (r) => ({
       id: str(r.id), pollId: str(r.poll_id), slackUserId: str(r.slack_user_id), personId: str(r.person_id),
-      dayChoice: str(r.day_choice), conflict: num0(r.conflict), createdAt: str(r.created_at),
+      dayChoice: str(r.day_choice), availableDays: str(r.available_days), conflict: num0(r.conflict),
+      createdAt: str(r.created_at),
     }) },
     { name: "weekend_assignments", table: T("weekend_assignments"), target: C("weekend_assignments", "id"), map: (r) => ({
       id: str(r.id), date: str(r.date), personId: str(r.person_id), createdBy: str(r.created_by),
@@ -428,7 +496,7 @@ async function main(): Promise<void> {
   console.log(`TABLES TO COPY: ${selected.length}/${specs.length}${dryRun ? " (DRY RUN — no writes)" : ""}`);
 
   // Pre-flight: every sqlite table must have a PK or unique index, otherwise
-  // re-runs could duplicate. (All 60 have PK — this asserts it on the snapshot.)
+  // re-runs could duplicate. (All 72 have PK — this asserts it on the snapshot.)
   const withoutUnique: string[] = [];
   for (const spec of selected) {
     const info = await lite.execute(`PRAGMA table_info("${spec.name}")`);

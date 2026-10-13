@@ -30,15 +30,16 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { and, asc, count, desc, eq, gte, lte, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, lt, lte, ne, sql } from "drizzle-orm";
 
-import { EMPLOYEE_WARNING_START, employeeWarningMessage } from "@/lib/domain/employee-late-warning";
+import { EMPLOYEE_WARNING_START, arrivalPolicy, employeeWarningMessage } from "@/lib/domain/employee-late-warning";
 
 import { getDrizzleDb } from "../drizzle";
 import {
   employeeLateWarningLogs,
   employeeLoginDays,
   employeeWarningMeta,
+  loginLogs,
   members,
   people,
   users,
@@ -132,6 +133,58 @@ async function effectiveActivationDrizzle(tx: Tx): Promise<string | null> {
   const timestamp = raw == null ? NaN : Date.parse(raw);
   if (!Number.isFinite(timestamp)) return null;
   return new Date(Math.max(timestamp, Date.parse(EMPLOYEE_WARNING_START))).toISOString();
+}
+
+/**
+ * Captures the arrival day for a login, INSIDE the same transaction as the
+ * login insert (mirror of libsql `captureEmployeeArrival`).
+ *
+ * Parity notes:
+ * - The activation floor is read in-transaction; a missing/inactive floor or a
+ *   login before it returns WITHOUT capturing (the login still commits).
+ * - The FIRST login of the ART day wins: any earlier login in the
+ *   [date 03:00Z, next 03:00Z) window (excluding the current log) makes the new
+ *   row `excluded`/`earlier-login` with that earlier timestamp; otherwise the
+ *   row starts `pending` with the current `at`.
+ * - `ON CONFLICT(person_id, local_date) DO NOTHING` keeps the day idempotent.
+ * - No advisory lock: this is a single-row upsert, not the week aggregate that
+ *   `finalizeEmployeeArrivalDrizzle` serializes with WARNING_SCOPE_LOCK_SEED.
+ */
+export async function captureEmployeeArrivalDrizzle(
+  tx: Tx,
+  input: { personId: string; logId: string; at: string },
+): Promise<void> {
+  const policy = arrivalPolicy(input.at);
+  const activation = await effectiveActivationDrizzle(tx);
+  if (!activation || new Date(input.at).toISOString() < activation) return;
+  const nextDate = new Date(`${policy.date}T00:00:00.000Z`);
+  nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+  const previous = await tx
+    .select({ loggedInAt: loginLogs.loggedInAt })
+    .from(loginLogs)
+    .where(
+      and(
+        eq(loginLogs.personId, input.personId),
+        ne(loginLogs.id, input.logId),
+        gte(loginLogs.loggedInAt, `${policy.date}T03:00:00.000Z`),
+        lt(loginLogs.loggedInAt, `${nextDate.toISOString().slice(0, 10)}T03:00:00.000Z`),
+      ),
+    )
+    .orderBy(asc(loginLogs.loggedInAt), asc(loginLogs.id))
+    .limit(1);
+  const earlier = previous[0];
+  await tx
+    .insert(employeeLoginDays)
+    .values({
+      personId: input.personId,
+      localDate: policy.date,
+      weekStart: policy.weekStart,
+      firstAt: earlier ? earlier.loggedInAt : input.at,
+      loginLogId: input.logId,
+      state: earlier ? "excluded" : "pending",
+      reason: earlier ? "earlier-login" : null,
+    })
+    .onConflictDoNothing({ target: [employeeLoginDays.personId, employeeLoginDays.localDate] });
 }
 
 /** One first-login day for a login log id, or undefined. */

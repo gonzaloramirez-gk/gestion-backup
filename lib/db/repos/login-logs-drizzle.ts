@@ -13,6 +13,7 @@ import { and, asc, count, desc, eq, gte, lt, ne } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import { loginLogs, people } from "../drizzle-schema";
+import { captureEmployeeArrivalDrizzle } from "./employee-late-warnings-drizzle";
 import { normalizeRowTimestamps } from "./normalize-row";
 import type { AccessLogEntry, AccessLogGroup, LogPage, LoginLog, LoginLogInput } from "./login-logs";
 
@@ -32,7 +33,7 @@ function toLoginLog(row: typeof loginLogs.$inferSelect): LoginLog {
 export async function insertLogDrizzle(input: LoginLogInput): Promise<LoginLog> {
   const db = getDrizzleDb();
   const id = randomUUID();
-  await db.insert(loginLogs).values({
+  const values = {
     id,
     personId: input.personId,
     email: input.email,
@@ -40,7 +41,29 @@ export async function insertLogDrizzle(input: LoginLogInput): Promise<LoginLog> 
     ip: input.ip,
     userAgent: input.userAgent,
     matched: input.matched ? 1 : 0,
-  });
+  };
+  // Parity with libsql: the login insert and the arrival capture share ONE
+  // transaction. If the capture throws, the transaction rolls back and takes
+  // the login with it; the fallback insert below then preserves the login on
+  // its own (uncaptured), exactly like the libsql catch/`captured` flag.
+  const personId = input.personId;
+  let captured = false;
+  if (input.captureArrival && personId) {
+    try {
+      await db.transaction(async (tx) => {
+        await tx.insert(loginLogs).values(values);
+        await captureEmployeeArrivalDrizzle(tx, { personId, logId: id, at: input.loggedInAt });
+      });
+      captured = true;
+    } catch (error) {
+      console.error("[employee-warning] Arrival capture failed; preserving login:", error);
+    }
+  }
+  // Plain path (no capture) AND the post-rollback fallback: insert idempotently,
+  // matching libsql's `ON CONFLICT(id) DO NOTHING`.
+  if (!captured) {
+    await db.insert(loginLogs).values(values).onConflictDoNothing({ target: loginLogs.id });
+  }
   const rows = await db.select().from(loginLogs).where(eq(loginLogs.id, id));
   if (!rows[0]) throw new Error(`Login log ${id} could not be read after insert.`);
   return toLoginLog(rows[0]);

@@ -12,11 +12,11 @@
  */
 import {
   getCaptchaSyncState,
-} from "@/lib/db/repos/captcha-sync"
-import { getCaptchaEmailLinksMap } from "@/lib/db/repos/captcha-links"
-import { listCaptchaTasksByDate } from "@/lib/db/repos/captcha-tasks"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { listGuardiasPreloadedUsers } from "@/lib/db/repos/users"
+} from "@/lib/db/repos/captcha-sync-switch"
+import { getCaptchaEmailLinksMap } from "@/lib/db/repos/captcha-links-switch"
+import { listCaptchaTasksByDate } from "@/lib/db/repos/captcha-tasks-switch"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
+import { listGuardiasPreloadedUsers } from "@/lib/db/repos/users-switch"
 import {
   aggregateCaptchaUserDay,
   captchaSupervisorSets,
@@ -50,7 +50,7 @@ import {
   setCaptchaBotPendingAbove,
   type CaptchaBotKind,
   type CaptchaBotTemplate,
-} from "@/lib/db/repos/captcha-slack-bot"
+} from "@/lib/db/repos/captcha-slack-bot-switch"
 
 const SLACK_API_BASE = "https://slack.com/api"
 export const CAPTCHA_STATUS_URL = "https://tasks.joinvillecontrol.com/api/turker/status"

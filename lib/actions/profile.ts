@@ -2,7 +2,7 @@
 
 import { getCurrentUserId } from "@/lib/auth"
 import { getUserById, updateCelula, updateSlackEmail } from "@/lib/db/repos/users-switch"
-import { getCaptchaSyncState, saveCaptchaSession } from "@/lib/db/repos/captcha-sync"
+import { getCaptchaSyncState, saveCaptchaSession } from "@/lib/db/repos/captcha-sync-switch"
 import { toArgDate } from "@/lib/domain/date"
 
 const MAX_CELULA_LENGTH = 40

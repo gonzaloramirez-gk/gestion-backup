@@ -3,14 +3,14 @@
 import { revalidatePath } from "next/cache";
 
 import { requireAuth } from "@/lib/auth-guard";
-import { getUserById } from "@/lib/db/repos/users";
+import { getUserById } from "@/lib/db/repos/users-switch";
 import {
   deleteCaptchaBotTemplate,
   insertCaptchaBotTemplate,
   updateCaptchaBotTemplate,
   upsertCaptchaBotConfig,
   type CaptchaBotKind,
-} from "@/lib/db/repos/captcha-slack-bot";
+} from "@/lib/db/repos/captcha-slack-bot-switch";
 import { parseHHMM } from "@/lib/domain/captcha-slack-bot";
 
 export type CaptchaBotActionResult = { ok: true } | { ok: false; error: string };

@@ -3,7 +3,7 @@ import {
   getCaptchaBotConfig,
   listCaptchaBotMessages,
   listCaptchaBotTemplates,
-} from "@/lib/db/repos/captcha-slack-bot";
+} from "@/lib/db/repos/captcha-slack-bot-switch";
 
 import { CaptchaBotForm } from "./captcha-bot-form";
 

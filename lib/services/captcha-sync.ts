@@ -1,5 +1,5 @@
-import { getCaptchaSyncState, recordCaptchaTick } from "@/lib/db/repos/captcha-sync";
-import { upsertCaptchaTasks } from "@/lib/db/repos/captcha-tasks";
+import { getCaptchaSyncState, recordCaptchaTick } from "@/lib/db/repos/captcha-sync-switch";
+import { upsertCaptchaTasks } from "@/lib/db/repos/captcha-tasks-switch";
 import type { CaptchaTaskRaw } from "@/lib/domain/captcha";
 import { toArgDate } from "@/lib/domain/date";
 

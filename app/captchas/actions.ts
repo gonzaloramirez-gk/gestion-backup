@@ -3,9 +3,9 @@
 import { revalidatePath } from "next/cache";
 
 import { requireAuth } from "@/lib/auth-guard";
-import { getUserById } from "@/lib/db/repos/users";
-import { getPersonById } from "@/lib/db/repos/people";
-import { deleteCaptchaEmailLink, normalizeCaptchaEmail, upsertCaptchaEmailLink } from "@/lib/db/repos/captcha-links";
+import { getUserById } from "@/lib/db/repos/users-switch";
+import { getPersonById } from "@/lib/db/repos/people-switch";
+import { deleteCaptchaEmailLink, normalizeCaptchaEmail, upsertCaptchaEmailLink } from "@/lib/db/repos/captcha-links-switch";
 
 export type CaptchaLinkResult = { ok: true } | { ok: false; error: string };
 
@@ -79,7 +79,7 @@ export async function getCaptchaUserDayAction(
   if (!/^\d{4}-\d{2}-\d{2}$/.test(artDate ?? "")) return { ok: false, error: "Fecha inválida" };
   const key = normalizeCaptchaEmail(email ?? "");
   if (!key) return { ok: false, error: "Email inválido" };
-  const { listCaptchaTasksByDate } = await import("@/lib/db/repos/captcha-tasks");
+  const { listCaptchaTasksByDate } = await import("@/lib/db/repos/captcha-tasks-switch");
   const { captchaUnixToIso } = await import("@/lib/domain/captcha");
   const rows = await listCaptchaTasksByDate(artDate);
   const tasks: CaptchaUserTask[] = [];

@@ -5,11 +5,11 @@ import { AppleCard } from "@/components/feature/card";
 import { PersonAvatar } from "@/components/feature/person-avatar";
 import { PageHeader } from "@/components/layout/page-header";
 import { requireAuth } from "@/lib/auth-guard";
-import { getCaptchaEmailLinksMap } from "@/lib/db/repos/captcha-links";
-import { listCaptchaTasksByDate } from "@/lib/db/repos/captcha-tasks";
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members";
-import { listOfficialOnDate } from "@/lib/db/repos/peopleforce";
-import { getUserById, listGuardiasPreloadedUsers } from "@/lib/db/repos/users";
+import { getCaptchaEmailLinksMap } from "@/lib/db/repos/captcha-links-switch";
+import { listCaptchaTasksByDate } from "@/lib/db/repos/captcha-tasks-switch";
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch";
+import { listOfficialOnDate } from "@/lib/db/repos/peopleforce-switch";
+import { getUserById, listGuardiasPreloadedUsers } from "@/lib/db/repos/users-switch";
 import { ensurePeopleForceCached } from "@/lib/services/peopleforce";
 import { isShortLeaveType } from "@/lib/domain/timeoff";
 import {

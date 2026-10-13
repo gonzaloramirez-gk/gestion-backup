@@ -1,5 +1,5 @@
-import { getPersonIdsByEmails, listCaptchaEmailLinks } from "@/lib/db/repos/captcha-links";
-import { listCaptchaTasksByRange } from "@/lib/db/repos/captcha-tasks";
+import { getPersonIdsByEmails, listCaptchaEmailLinks } from "@/lib/db/repos/captcha-links-switch";
+import { listCaptchaTasksByRange } from "@/lib/db/repos/captcha-tasks-switch";
 import { buildCaptchaSessions } from "@/lib/domain/captcha";
 import type { ExternalWorkInterval } from "@/lib/domain/seguimiento";
 

@@ -93,21 +93,20 @@ export async function completeDailyGuardiaPostDrizzle(
   const db = getDrizzleDb();
   const now = new Date().toISOString();
   const status = input.ok ? "posted" : "error";
-  const current = await db
-    .select()
-    .from(dailyGuardiaPosts)
-    .where(eq(dailyGuardiaPosts.calendarDate, calendarDate));
-  const row = current[0];
-  if (!row) return;
+  // COALESCE / CASE against the live column INSIDE the UPDATE, exactly like
+  // the libsql statement. Reading first and preserving `row.*` lets a
+  // concurrent completion be rolled back to stale slack_ts / fun_fact_id /
+  // rendered_text / posted_at. No existence pre-check either: libsql just runs
+  // the UPDATE, which is a no-op when the date has no row.
   await db
     .update(dailyGuardiaPosts)
     .set({
       status,
-      slackTs: input.slackTs ?? row.slackTs,
-      funFactId: input.funFactId ?? row.funFactId,
-      renderedText: input.renderedText ?? row.renderedText,
+      slackTs: sql`COALESCE(${input.slackTs ?? null}, ${dailyGuardiaPosts.slackTs})`,
+      funFactId: sql`COALESCE(${input.funFactId ?? null}, ${dailyGuardiaPosts.funFactId})`,
+      renderedText: sql`COALESCE(${input.renderedText ?? null}, ${dailyGuardiaPosts.renderedText})`,
       error: input.error ?? null,
-      postedAt: status === "posted" ? now : row.postedAt,
+      postedAt: sql`CASE WHEN ${status} = 'posted' THEN ${now} ELSE ${dailyGuardiaPosts.postedAt} END`,
     })
     .where(eq(dailyGuardiaPosts.calendarDate, calendarDate));
   if (input.ok && input.funFactId) {

@@ -28,10 +28,13 @@ export async function recordAssignNotifiedDrizzle(
     .where(and(eq(slackAssignGreeted.personId, personId), eq(slackAssignGreeted.date, date)));
   const row = existing[0];
   if (!row) {
+    // Plain INSERT, no ON CONFLICT: libsql lets the second concurrent
+    // competitor FAIL on the PK and propagates that error to the caller (the
+    // failure IS the signal that someone already greeted). DO NOTHING returned
+    // greetedBefore=false to both racers and lost that signal.
     await db
       .insert(slackAssignGreeted)
-      .values({ personId, date, followups: 0, updatedAt: now })
-      .onConflictDoNothing({ target: [slackAssignGreeted.personId, slackAssignGreeted.date] });
+      .values({ personId, date, followups: 0, updatedAt: now });
     return { greetedBefore: false, followupIndex: 0 };
   }
   await db

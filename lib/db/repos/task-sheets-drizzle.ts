@@ -413,10 +413,9 @@ export async function insertSheetRowsDrizzle(
     );
   }
 
-  // Timestamp backfill over the batch's existing rows: rows that arrived
-  // WITHOUT usable time (NULL or raw "HH:MM:SS a.m./p.m.") and now carry
-  // normalized time get updated. In-memory filter + chunked UPDATEs, same
-  // predicate as the original WHERE (kept as a safety net).
+  // The predicate travels inside the UPDATE, mirroring the libsql WHERE:
+  // selecting first and writing by id lets a concurrent normalizer win and
+  // still be overwritten by this stale payload (and counted as updated).
   const backfillRows = rows.filter(
     (row) =>
       !!row.timestampStart &&
@@ -425,9 +424,13 @@ export async function insertSheetRowsDrizzle(
   );
   for (let i = 0; i < backfillRows.length; i += CHUNK) {
     for (const row of backfillRows.slice(i, i + CHUNK)) {
-      const candidates = await db
-        .select({ id: taskSheetRows.id })
-        .from(taskSheetRows)
+      const written = await db
+        .update(taskSheetRows)
+        .set({
+          timestampStart: row.timestampStart,
+          timestampEnd: row.timestampEnd,
+          elapsedSeconds: row.elapsedSeconds,
+        })
         .where(
           and(
             eq(taskSheetRows.taskId, taskId),
@@ -437,18 +440,11 @@ export async function insertSheetRowsDrizzle(
             eq(taskSheetRows.sortOrder, row.sortOrder),
             sql`(${taskSheetRows.timestampStart} IS NULL OR ${taskSheetRows.timestampStart} NOT LIKE '____-__-__ __:__:__')`,
           ),
-        );
-      for (const candidate of candidates) {
-        await db
-          .update(taskSheetRows)
-          .set({
-            timestampStart: row.timestampStart,
-            timestampEnd: row.timestampEnd,
-            elapsedSeconds: row.elapsedSeconds,
-          })
-          .where(eq(taskSheetRows.id, candidate.id));
-        updated += 1;
-      }
+        )
+        // Only rows the UPDATE really touched count as `updated` (libsql uses
+        // rowsAffected), not every row the stale SELECT matched.
+        .returning({ id: taskSheetRows.id });
+      updated += written.length;
     }
   }
   // Migration 089 maintains the hourly aggregate transactionally on every raw

@@ -417,7 +417,13 @@ export async function setVacationApprovalDrizzle(
       : { statusPm: status, updatedAt: now };
   await db
     .update(vacationRequests)
-    .set({ ...patch, rejectionReason: rejectionReason ?? row.rejectionReason })
+    // COALESCE against the live column INSIDE the UPDATE (mirror of the libsql
+    // statement): preserving `row.rejectionReason` read beforehand lets a
+    // concurrent rejection be silently erased by a stale approval.
+    .set({
+      ...patch,
+      rejectionReason: sql`COALESCE(${rejectionReason}, ${vacationRequests.rejectionReason})`,
+    })
     .where(and(eq(vacationRequests.id, id), isNull(vacationRequests.cancelledAt)));
   return readRequest(id);
 }

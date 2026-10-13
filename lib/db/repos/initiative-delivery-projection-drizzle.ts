@@ -42,6 +42,7 @@ import {
   initiativeDeliveryDaily,
   initiativeDeliveryProjection,
   initiativeDeliveryProjectionDirty,
+  initiativeUserTimeDays,
   initiatives,
   people,
 } from "../drizzle-schema";
@@ -53,6 +54,7 @@ import {
   foldDeliveryGapStats,
 } from "@/lib/domain/delivery-daily";
 import { normalizePersonName } from "@/lib/domain/person";
+import { foldDeliveryUserDayUnion } from "@/lib/domain/user-day-time";
 import { getRpcPersonLinksMapDrizzle } from "./rpc-links-drizzle";
 import { normalizeRpcUsername, rpcEmailOf, type RpcMatch } from "./rpc-links";
 
@@ -508,6 +510,11 @@ export async function recomputeDeliveryDailyDrizzle(
           sumDuration: row.sum_duration,
           rpcFullName: row.rpc_full_name,
           lastSubmittedAt: row.last_submitted_at,
+          // 103/104: derived columns written by the libsql path too — the
+          // folding pure layer already computes them, so omitting them here
+          // left them at the schema defaults (NULL / 0) and diverged /analytics.
+          firstStartAt: row.first_start_at,
+          sumValidDuration: row.sum_valid_duration,
         })),
       );
     }
@@ -528,6 +535,34 @@ export async function recomputeDeliveryDailyDrizzle(
           rpcUsername: row.rpc_username,
           bacheSeconds: row.bache_seconds,
           bacheCount: row.bache_count,
+          computedAt,
+        })),
+      );
+    }
+
+    // 106: daily platform unions per (day, schema, user). DELETE the refreshed
+    // dates + INSERT the fresh folds in the SAME transaction (libsql does this
+    // in its batch). `foldDeliveryUserDayUnion` is a real UNION of intervals,
+    // so a stale/removed delivery never survives the partition rewrite.
+    const userDayUnions = foldDeliveryUserDayUnion(raw);
+    await tx
+      .delete(initiativeUserTimeDays)
+      .where(
+        and(
+          eq(initiativeUserTimeDays.source, "supabase"),
+          eq(initiativeUserTimeDays.scopeId, schemaId),
+          inArray(initiativeUserTimeDays.artDate, dates),
+        ),
+      );
+    for (let i = 0; i < userDayUnions.length; i += 500) {
+      await tx.insert(initiativeUserTimeDays).values(
+        userDayUnions.slice(i, i + 500).map((row) => ({
+          artDate: row.artDate,
+          source: row.source,
+          scopeId: row.scopeId,
+          userKey: row.userKey,
+          unionSeconds: Math.max(0, Math.trunc(row.unionSeconds)),
+          intervalsJson: row.intervalsJson,
           computedAt,
         })),
       );

@@ -818,7 +818,14 @@ export async function requestWeekendPost(
 
 /**
  * Reclama el pedido pendiente más viejo (el worker lo marca running).
- * Un solo worker: SELECT + UPDATE sin transacción alcanza.
+ *
+ * La propiedad es el RESULTADO del UPDATE condicional, no una relectura: dos
+ * invocaciones concurrentes pueden hacer SELECT del MISMO `pending`; solo la
+ * cuyo `UPDATE ... WHERE status = 'pending'` afecta una fila lo obtiene. La
+ * perdedora afecta 0 filas y recibe `undefined`, en vez de releer la fila que
+ * la ganadora ya movió a `running` y creer que la posee (esa relectura era el
+ * defecto: ambas procesaban y publicaban el mismo pedido). Un solo caller no
+ * cambia: el `pending` más viejo transiciona y se devuelve con la misma forma.
  */
 export async function claimNextWeekendSyncRequest(): Promise<WeekendSyncRequest | undefined> {
   const next = await queryOne<WeekendSyncRequestRow>(
@@ -826,16 +833,14 @@ export async function claimNextWeekendSyncRequest(): Promise<WeekendSyncRequest 
   ).catch(() => undefined)
   if (!next) return undefined
   const now = new Date().toISOString()
-  await mutate("UPDATE weekend_sync_requests SET status = 'running', started_at = ? WHERE id = ? AND status = 'pending'", [
-    now,
-    next.id,
-  ])
-  const claimed = await queryOne<WeekendSyncRequestRow>(
-    "SELECT * FROM weekend_sync_requests WHERE id = ?",
-    [next.id],
+  const changes = await mutate(
+    "UPDATE weekend_sync_requests SET status = 'running', started_at = ? WHERE id = ? AND status = 'pending'",
+    [now, next.id],
   )
-  if (!claimed || claimed.status !== "running") return undefined
-  return toSyncRequest(claimed)
+  // 0 filas afectadas = otra invocación ganó este pedido; devolver su fila acá
+  // se la entregaría a dos dueños.
+  if (changes === 0) return undefined
+  return toSyncRequest({ ...next, status: "running", started_at: now })
 }
 
 /** Marca el pedido como terminado (done/error) con resultado informativo. */

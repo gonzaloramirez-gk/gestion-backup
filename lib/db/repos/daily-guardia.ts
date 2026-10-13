@@ -78,8 +78,28 @@ export async function getDailyGuardiaPost(calendarDate: string): Promise<DailyGu
 }
 
 /**
- * Reserva idempotente la fila del día. Si ya existe (por reinicio del worker
- * a mitad de corrida), devuelve la existente para retomarla o saltearla.
+ * Reserva idempotente la fila del día.
+ *
+ * La propiedad es el RESULTADO del statement, nunca una relectura: el
+ * `INSERT ... ON CONFLICT (calendar_date) DO NOTHING` lo gana (affected rows = 1)
+ * el caller que CREÓ la fila. El que chocó no creó nada y recibe `undefined`, así
+ * que no puede publicar sobre una fila ajena. La versión anterior releía y
+ * devolvía la fila a AMBOS callers: dos invocaciones concurrentes posteaban.
+ *
+ * Una fila de un run PREVIO es retomable solo si aquel run la cedió
+ * explícitamente: `status = 'error'` (falló el post de Slack) o
+ * `status = 'pending' AND fun_fact_attempted = 1` (se intentó la API del dato y
+ * el run se postergó). Una fila nueva creada en paralelo es `pending` con
+ * `fun_fact_attempted = 0`: el caller que perdió el INSERT recibe `undefined` y
+ * saltea, en vez de retomar una fila que no le pertenece. Con un solo caller el
+ * comportamiento no cambia: crea la fila o retoma una cedida.
+ *
+ * RESIDUAL (U4b): retomar una fila cedida NO es exclusivo. Sin un estado
+ * `running` ni una columna de lease (`posting_at`) no hay forma durable de
+ * distinguir dos invocaciones concurrentes, así que ambas pueden retomarla y
+ * publicar el mismo día. La forma que faltaría es `status = 'running'` con su
+ * CHECK ampliado (o una columna `posting_at`), puesta de forma atómica por el
+ * UPDATE de retoma.
  */
 export async function claimDailyGuardiaPost(input: {
   calendarDate: string
@@ -90,8 +110,8 @@ export async function claimDailyGuardiaPost(input: {
   ignawebLabel: string
   slackChannelId: string
   requestedBy?: string
-}): Promise<DailyGuardiaPost> {
-  await mutate(
+}): Promise<DailyGuardiaPost | undefined> {
+  const created = await mutate(
     `INSERT INTO daily_guardia_posts
       (calendar_date, business_day_index, supers_group_key, supers_label, ignaweb_group_key, ignaweb_label, slack_channel_id, requested_by, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -108,9 +128,21 @@ export async function claimDailyGuardiaPost(input: {
       new Date().toISOString(),
     ],
   )
-  const post = await getDailyGuardiaPost(input.calendarDate)
-  if (!post) throw new Error("No se pudo reservar el parte diario")
-  return post
+  if (created > 0) {
+    const post = await getDailyGuardiaPost(input.calendarDate)
+    if (!post) throw new Error("No se pudo reservar el parte diario")
+    return post
+  }
+  // Choque: solo una fila cedida por un run previo es retomable. El UPDATE
+  // no-op hace de claim y devuelve las filas matcheadas (affected rows).
+  const resumed = await mutate(
+    `UPDATE daily_guardia_posts SET error = error
+     WHERE calendar_date = ? AND status <> 'posted'
+       AND (status = 'error' OR fun_fact_attempted = 1)`,
+    [input.calendarDate],
+  )
+  if (resumed === 0) return undefined
+  return getDailyGuardiaPost(input.calendarDate)
 }
 
 export async function completeDailyGuardiaPost(

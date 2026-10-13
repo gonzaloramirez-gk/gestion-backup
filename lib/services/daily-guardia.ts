@@ -240,17 +240,23 @@ export async function runDailyGuardiaForDate(artDate: string): Promise<DailyGuar
   if (existing?.status === "posted") {
     return { ran: false, date: artDate, status: "already-posted", reason: "already-posted" }
   }
-  const post =
-    existing ??
-    (await claimDailyGuardiaPost({
-      calendarDate: artDate,
-      businessDayIndex: selection.businessDayIndex,
-      supersGroupKey: selection.supersGroupKey,
-      supersLabel: selection.supersLabel,
-      ignawebGroupKey: selection.ignawebGroupKey,
-      ignawebLabel: selection.ignawebLabel,
-      slackChannelId: DAILY_GUARDIA_CHANNEL_ID,
-    }))
+  // La propiedad es el RESULTADO del claim, no la fila preleída: con
+  // `existing ?? claim(...)` una fila pendiente PREVIA se publicaba sin
+  // reclamarla, así que dos invocaciones concurrentes posteaban dos veces.
+  // `claim` devuelve la fila solo al que la creó (o al que retoma una que un
+  // run previo cedió); el que pierde recibe undefined y saltea.
+  const post = await claimDailyGuardiaPost({
+    calendarDate: artDate,
+    businessDayIndex: selection.businessDayIndex,
+    supersGroupKey: selection.supersGroupKey,
+    supersLabel: selection.supersLabel,
+    ignawebGroupKey: selection.ignawebGroupKey,
+    ignawebLabel: selection.ignawebLabel,
+    slackChannelId: DAILY_GUARDIA_CHANNEL_ID,
+  })
+  if (!post) {
+    return { ran: false, date: artDate, status: "skipped", reason: "claimed-elsewhere" }
+  }
 
   if (!process.env.SLACK_BOT_TOKEN?.trim()) {
     const rendered = buildDailyGuardiaText({

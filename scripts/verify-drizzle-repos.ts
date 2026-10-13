@@ -613,7 +613,7 @@ async function main(): Promise<void> {
         supersGroupKey: "a", supersLabel: "A", ignawebGroupKey: "b", ignawebLabel: "B",
         slackChannelId: "DRZ",
       });
-      report("daily-guardia", "claim", claimed.status === "pending");
+      report("daily-guardia", "claim", claimed?.status === "pending");
       const fact = await guardia.upsertDailyGuardiaFunFactDrizzle({ factText: "Drz fact unique 2099" });
       report("daily-guardia", "fun fact created", fact.created === true);
       const factAgain = await guardia.upsertDailyGuardiaFunFactDrizzle({ factText: "Drz fact unique 2099" });

@@ -774,7 +774,22 @@ export async function requestWeekendPostDrizzle(
   return toSyncRequest(rows[0]);
 }
 
-/** Claims the oldest pending request (the worker marks it running). */
+/**
+ * Claims the oldest pending request (the worker marks it running).
+ *
+ * Ownership is the RESULT OF THE CONDITIONAL UPDATE, not a re-read — the same
+ * decision the ingest claim makes (`ingest-jobs-drizzle.ts:claimOldestEligibleDrizzle`:
+ * "the conditional UPDATE is the ownership decision"). Two concurrent
+ * invocations may both SELECT the same oldest `pending` row; only the one whose
+ * `UPDATE ... WHERE status = 'pending'` matches a row gets it back through
+ * `RETURNING`. The loser matches 0 rows and gets `undefined` instead of
+ * re-reading the row the winner just moved to `running` and believing it owns
+ * it (that re-read was the defect: both callers processed and published the
+ * same request).
+ *
+ * A single caller is unchanged: the oldest `pending` row is transitioned and
+ * returned with the same shape as before.
+ */
 export async function claimNextWeekendSyncRequestDrizzle(): Promise<WeekendSyncRequest | undefined> {
   const db = getDrizzleDb();
   const next = await db
@@ -786,12 +801,14 @@ export async function claimNextWeekendSyncRequestDrizzle(): Promise<WeekendSyncR
   const row = next[0];
   if (!row) return undefined;
   const now = new Date().toISOString();
-  await db
+  const claimed = await db
     .update(weekendSyncRequests)
     .set({ status: "running", startedAt: now })
-    .where(and(eq(weekendSyncRequests.id, row.id), eq(weekendSyncRequests.status, "pending")));
-  const claimed = await db.select().from(weekendSyncRequests).where(eq(weekendSyncRequests.id, row.id));
-  if (!claimed[0] || claimed[0].status !== "running") return undefined;
+    .where(and(eq(weekendSyncRequests.id, row.id), eq(weekendSyncRequests.status, "pending")))
+    .returning();
+  // 0 rows returned means a concurrent invocation won this request; returning
+  // the winner's row here would hand it to two owners.
+  if (!claimed[0]) return undefined;
   return toSyncRequest(claimed[0]);
 }
 

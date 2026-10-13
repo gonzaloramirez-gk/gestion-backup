@@ -8,7 +8,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 
-import { desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, ne, or, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import { dailyGuardiaFunFacts, dailyGuardiaPosts } from "../drizzle-schema";
@@ -47,8 +47,27 @@ export async function getDailyGuardiaPostDrizzle(calendarDate: string): Promise<
 }
 
 /**
- * Idempotent daily-row claim. When the row exists (worker restarted
- * mid-run), the existing row is returned to resume or skip it.
+ * Idempotent daily-row claim.
+ *
+ * Ownership is the RESULT of the statement, never a re-read: the INSERT ...
+ * ON CONFLICT DO NOTHING RETURNING * hands the row to the caller that actually
+ * CREATED it. A caller that hit the conflict created nothing, so it must NOT
+ * claim the row and publish over it. The previous version re-read the row and
+ * returned it to BOTH callers, so two concurrent invocations both posted.
+ *
+ * A row left by a PREVIOUS run is resumable only when that run explicitly
+ * yielded it: `status = 'error'` (the Slack post failed) or `status = 'pending'
+ * AND fun_fact_attempted = 1` (the fun-fact API was attempted and the run
+ * deferred). A fresh row created concurrently is `pending` with
+ * `fun_fact_attempted = 0`, so the caller that lost the INSERT gets `undefined`
+ * and skips instead of resuming a row it does not own. Single-caller behaviour
+ * is unchanged: it either creates the row or resumes a yielded one.
+ *
+ * RESIDUAL (U4b): resuming a pre-existing yielded row is NOT exclusive. Without
+ * a `running` state or a `posting_at` lease column there is no durable way to
+ * tell two concurrent invocations apart, so both can resume and post the same
+ * day. The missing form is `status = 'running'` with a CHECK widened to allow
+ * it (or a `posting_at` column), set atomically by the resume UPDATE.
  */
 export async function claimDailyGuardiaPostDrizzle(input: {
   calendarDate: string
@@ -59,9 +78,9 @@ export async function claimDailyGuardiaPostDrizzle(input: {
   ignawebLabel: string
   slackChannelId: string
   requestedBy?: string
-}): Promise<DailyGuardiaPost> {
+}): Promise<DailyGuardiaPost | undefined> {
   const db = getDrizzleDb();
-  await db
+  const created = await db
     .insert(dailyGuardiaPosts)
     .values({
       calendarDate: input.calendarDate,
@@ -74,10 +93,24 @@ export async function claimDailyGuardiaPostDrizzle(input: {
       requestedBy: input.requestedBy ?? "worker",
       createdAt: new Date().toISOString(),
     })
-    .onConflictDoNothing({ target: dailyGuardiaPosts.calendarDate });
-  const post = await getDailyGuardiaPostDrizzle(input.calendarDate);
-  if (!post) throw new Error("No se pudo reservar el parte diario");
-  return post;
+    .onConflictDoNothing({ target: dailyGuardiaPosts.calendarDate })
+    .returning();
+  if (created[0]) return toPost(created[0]);
+  // Conflict: only a row a previous run explicitly yielded is resumable. The
+  // no-op SET makes the UPDATE a claim returning the matched row (RETURNING *).
+  const resumed = await db
+    .update(dailyGuardiaPosts)
+    .set({ error: sql`${dailyGuardiaPosts.error}` })
+    .where(
+      and(
+        eq(dailyGuardiaPosts.calendarDate, input.calendarDate),
+        ne(dailyGuardiaPosts.status, "posted"),
+        or(eq(dailyGuardiaPosts.status, "error"), eq(dailyGuardiaPosts.funFactAttempted, 1)),
+      ),
+    )
+    .returning();
+  if (!resumed[0]) return undefined;
+  return toPost(resumed[0]);
 }
 
 export async function completeDailyGuardiaPostDrizzle(

@@ -90,15 +90,11 @@ negocio de `main`; resolver el borrado de `odd/tasks/guardias-historial-y-feriad
       pares `<X>.ts` vs `<X>-drizzle.ts` y encontró **11 divergencias más**, todas preexistentes.
       `db-driver-boundaries` verde **no** prueba equivalencia de comportamiento: lo confirma este
       barrido.
-- [ ] **T5e** Cerrar las divergencias del barrido T5c-2 (lista completa y priorizada en la evidencia
+- [x] **T5e** Cerrar las divergencias del barrido T5c-2 (lista completa y priorizada en la evidencia
       de T5c). Son preexistentes, no las introdujo esta feature, pero son el objetivo mismo de la
-      paridad: con `DB_DRIVER=supabase` la instancia paralela calcula distinto o pierde datos. Orden
-      propuesto por impacto: (1) cadena de analytics — proyección de entregas que no escribe
-      `first_start_at`/`sum_valid_duration` ni las uniones de `initiative_user_time_days`;
-      (2) atomicidad — reemplazo de reuniones sin transacción, day-stats de planilla sin batch, tarea
-      borrada que deja uniones huérfanas; (3) escrituras condicionales evaluadas en `SELECT`;
-      (4) serialización de particiones y `MAX(position)+1`; (5) contrato de `getDataVersion`.
-      **Decisión de alcance pendiente del usuario.**
+      paridad: con `DB_DRIVER=supabase` la instancia paralela calcula distinto o pierde datos.
+      **Decisión del usuario: las 11**, en cinco unidades ordenadas por impacto. **Cerradas las 11 y
+      una doceava que apareció durante el trabajo.** Evidencia por hallazgo en la sección T5e.
 - [x] **T6** Suite completa + typecheck + build en ambos drivers.
 - [x] **T6b** Lint de la rama. `npx eslint` sobre los 32 archivos que cambiaron daba **112 errores**,
       todos `react-hooks/rules-of-hooks`: eslint interpreta el helper local `useSupabase()` de las
@@ -280,6 +276,37 @@ contra Postgres no está verificado.
 `captcha-*`, `holidays`, `notification-prefs`, `notifications`, `people`, `peopleforce`, `rpc-links`,
 `seguimiento-prefs`, `slack-person-links`, `task-bank`, `timeoff`, `tracking`, `users`, `vacation-config`;
 los nombres `task-bank`, `tracking` y `peopleforce` quedan como candidatos relevantes, no descartados.
+
+### T5e — las 11 divergencias de comportamiento del barrido (más una)
+
+Cinco unidades. En todas el contrato fue el `libsql`, que no se tocó: los cambios viven solo en los
+`*-drizzle.ts`.
+
+| Unidad | Commit | Hallazgos | Qué se hizo |
+|---|---|---|---|
+| T5e-1 | `2d81277` | 1, 2 | La proyección de entregas escribe `first_start_at` y `sum_valid_duration` y mantiene las uniones de `initiative_user_time_days` (mismo fold, mismo predicado `source='supabase'` + `scope_id` + `art_date`, misma transacción). |
+| T5e-2 | `32fbddc` | 4, 5 | Reuniones y day-stats de planilla vuelven a tener la unidad atómica del libsql: una transacción para el reemplazo, una por chunk de 500 para los day-stats. |
+| T5e-3 | `a5b7f5f` | 6, 7, 10 | La condición de escritura volvió al `WHERE` (backfill de timestamps, con el `updated` contando solo lo que `RETURNING` reporta); `COALESCE`/`CASE` contra la columna viva en vacaciones y daily-guardia; el conflicto de saludo vuelve a propagarse como en libsql. |
+| T5e-4 | `7a89ab2` | 8, 9 + reuniones | Advisory lock de scope en los reemplazos de partición (task, iniciativa) y en `MAX(position)+1` (persona+fecha); el de reuniones apareció en T5e-2. Semilla distinta por dominio, un solo lock por transacción. |
+| T5e-5 | `00b9323` | 3, 11 + 12 | El borrado de tareas limpia las uniones `source='sheet'` de su task (ninguna FK lo hacía) y `getDataVersion` replica la fórmula del libsql; el pre-chequeo del borrado se reemplazó por `DELETE … RETURNING`, que es el `changes > 0` del libsql. |
+
+Hallazgo 12, que **no estaba en el barrido** y lo encontró la comparación sentencia por sentencia de
+T5e-5: el borrado del path Postgres pre-chequeaba con un `SELECT` y devolvía `true` aunque la fila
+desapareciera antes del `DELETE`, donde el `libsql` devuelve `false` por `changes>0`.
+
+Dos divergencias que se dejaron **deliberadamente** y quedan documentadas en el código:
+
+- El orden del borrado de tareas difiere: el libsql borra padre→hijos en autocommit, el Drizzle
+  hijos→padre dentro de una transacción. El orden del Drizzle es el más seguro (un lector nunca ve la
+  tarea sin sus hijos) y ya estaba así.
+- `postedAt` del daily-guardia usa `CASE WHEN ${status} = 'posted' THEN ${now} ELSE posted_at END`
+  sin cast explícito. Es el mismo patrón que el `libsql`; si en la instancia real Postgres no infiere
+  el tipo del parámetro, el fix mínimo es un `::timestamptz` que no cambia el contrato.
+
+**Límite de esta evidencia:** ninguno de estos arreglos se pudo ejercitar contra un Postgres vivo (no
+hay runner para el driver `supabase` en la suite: `tests/helpers/db.ts` monta libsql). La equivalencia
+está argumentada por construcción contra el contrato `libsql` y por los tripwires estructurales, no por
+una prueba de integración. Es el hueco de verificación más grande que queda abierto.
 
 ### T6 — suite, typecheck y build en ambos drivers
 

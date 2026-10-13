@@ -5,7 +5,8 @@
  * Guardado por marcador propio (`user-time-sheet-complete` en
  * `initiative_delivery_daily_meta`): el rebuild de plataforma lo maneja
  * `backfillDeliveryDaily` en su propio run (mismo marcador de 077/078).
- * Tareas procesadas de a UNA (bounded); el marcador se escribe AL FINAL, así
+ * Lectura por TAREA + DÍA (bounded por partición, incidente prod 2026-10-13:
+ * una respuesta gigante sobre hrana revienta `mem_hrana_response`); el marcador se escribe AL FINAL, así
  * que un crash a mitad de camino deja el guard claro y el próximo boot
  * reconstruye desde cero. Sin ninguna fila de planilla no se escribe marcador
  * (re-chequeo barato, mismo criterio que el backfill de plataforma).
@@ -41,42 +42,52 @@ export async function backfillSheetUserTimeDays(client: Client): Promise<SheetUs
 
   let inserted = 0
   for (const taskId of taskIds) {
-    const raw = await client.execute({
-      sql: `SELECT task_id, member_id, date, timestamp_start, timestamp_end, elapsed_seconds
-            FROM task_sheet_rows
-            WHERE task_id = ? AND timestamp_start IS NOT NULL
-              AND timestamp_start LIKE '____-__-__ __:__:__'`,
+    // Por TAREA + DÍA (bounded): una tarea con decenas de miles de filas en una
+    // sola respuesta no es segura sobre hrana/Turso (mismo incidente prod
+    // 2026-10-13 que el backfill de plataforma). El fold es el mismo, por partición.
+    const datesResult = await client.execute({
+      sql: "SELECT DISTINCT date FROM task_sheet_rows WHERE task_id = ? ORDER BY date",
       args: [taskId],
     })
-    if (raw.rows.length === 0) continue
-    const input: SheetUnionInputRow[] = raw.rows.map((row) => ({
-      taskId: String(row.task_id),
-      memberId: String(row.member_id),
-      date: String(row.date),
-      timestampStart: row.timestamp_start === null ? null : String(row.timestamp_start),
-      timestampEnd: row.timestamp_end === null ? null : String(row.timestamp_end),
-      elapsedSeconds: row.elapsed_seconds === null ? null : Number(row.elapsed_seconds),
-    }))
-    const unionRows = foldSheetUserDayUnion(input)
-    for (let i = 0; i < unionRows.length; i += 500) {
-      const chunk = unionRows.slice(i, i + 500)
-      await client.batch(
-        chunk.map((row) => ({
-          sql: INSERT_SQL,
-          args: [
-            row.artDate,
-            row.source,
-            row.scopeId,
-            row.userKey,
-            Math.max(0, Math.trunc(row.unionSeconds)),
-            row.intervalsJson,
-            new Date().toISOString(),
-          ],
-        })),
-        "write",
-      )
+    for (const dateRow of datesResult.rows) {
+      const date = String(dateRow.date)
+      const raw = await client.execute({
+        sql: `SELECT task_id, member_id, date, timestamp_start, timestamp_end, elapsed_seconds
+              FROM task_sheet_rows
+              WHERE task_id = ? AND date = ? AND timestamp_start IS NOT NULL
+                AND timestamp_start LIKE '____-__-__ __:__:__'`,
+        args: [taskId, date],
+      })
+      if (raw.rows.length === 0) continue
+      const input: SheetUnionInputRow[] = raw.rows.map((row) => ({
+        taskId: String(row.task_id),
+        memberId: String(row.member_id),
+        date: String(row.date),
+        timestampStart: row.timestamp_start === null ? null : String(row.timestamp_start),
+        timestampEnd: row.timestamp_end === null ? null : String(row.timestamp_end),
+        elapsedSeconds: row.elapsed_seconds === null ? null : Number(row.elapsed_seconds),
+      }))
+      const unionRows = foldSheetUserDayUnion(input)
+      for (let i = 0; i < unionRows.length; i += 500) {
+        const chunk = unionRows.slice(i, i + 500)
+        await client.batch(
+          chunk.map((row) => ({
+            sql: INSERT_SQL,
+            args: [
+              row.artDate,
+              row.source,
+              row.scopeId,
+              row.userKey,
+              Math.max(0, Math.trunc(row.unionSeconds)),
+              row.intervalsJson,
+              new Date().toISOString(),
+            ],
+          })),
+          "write",
+        )
+      }
+      inserted += unionRows.length
     }
-    inserted += unionRows.length
   }
 
   await client.execute({

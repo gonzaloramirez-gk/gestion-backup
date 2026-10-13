@@ -88,16 +88,25 @@ async function init(): Promise<Client> {
     // Global people identity: links members to people rows by normalized
     // name (idempotent; skips once the people table is converged).
     await backfillPeople(client)
-    // Delivery daily aggregate (migration 077 is DDL only). JS fold so the key
-    // normalization matches the live read path; cheap and guarded — skips once
-    // the aggregate has rows, so per-test bootstraps stay fast.
-    await backfillDeliveryDaily(client)
-    // Uniones de planilla por día/iniciativa/usuario (migración 106): marcador
-    // propio; el rebuild de plataforma ya salió en el paso anterior.
-    await backfillSheetUserTimeDays(client)
-    // Daily gap aggregate (migration 084 is DDL only): same JS-fold rule as
-    // the live maintenance, guarded by its own completion marker.
-    await backfillInitiativeDailyGapStats(client)
+    // Backfills PESADOS de agregados: NO corren en Vercel. Un cold start
+    // serverless no es el lugar para un rebuild completo (límite de respuesta
+    // de hrana/Turso + timeout de función): el incidente 2026-10-13 dejó el
+    // sitio en 500 porque un deploy reseteó los marcadores y cada isolate nuevo
+    // reintentó la lectura gigante. El worker/VPS (o local) los completa una vez
+    // y escribe los marcadores COMPARTIDOS en Turso; desde entonces Vercel los
+    // saltea igual — el chequeo del marcador sigue corriendo ahí y es barato.
+    if (!process.env.VERCEL) {
+      // Delivery daily aggregate (migration 077 is DDL only). JS fold so the key
+      // normalization matches the live read path; cheap and guarded — skips once
+      // the aggregate has rows, so per-test bootstraps stay fast.
+      await backfillDeliveryDaily(client)
+      // Uniones de planilla por día/iniciativa/usuario (migración 106): marcador
+      // propio; el rebuild de plataforma ya salió en el paso anterior.
+      await backfillSheetUserTimeDays(client)
+      // Daily gap aggregate (migration 084 is DDL only): same JS-fold rule as
+      // the live maintenance, guarded by its own completion marker.
+      await backfillInitiativeDailyGapStats(client)
+    }
     await ensureDefaultUser(client)
     await ensureDefaultPm(client)
     // Production-only: seeds the real team accounts (emails + initial

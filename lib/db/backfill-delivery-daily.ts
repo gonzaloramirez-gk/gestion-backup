@@ -49,12 +49,29 @@ export async function backfillDeliveryDaily(client: Client): Promise<DeliveryDai
   )
   if (marker.rows.length > 0) return { rows: 0, skippedRun: true }
 
-  const rawResult = await client.execute(
-    `SELECT art_date, schema_id, rpc_username, task_id, rpc_full_name,
-            submitted_at, duration_seconds, attempt_number
-     FROM initiative_deliveries`,
+  // Lectura POR DÍA (bounded): una sola query con TODAS las entregas (~413k
+  // filas, ~19 MB de respuesta) revienta el límite de hrana/Turso
+  // (`mem_hrana_response` → socket cerrado a mitad) — incidente prod
+  // 2026-10-13. Mismo fold compartido, aplicado por partición diaria.
+  const dateResult = await client.execute(
+    "SELECT DISTINCT art_date FROM initiative_deliveries ORDER BY art_date",
   )
-  const aggregates = foldDeliveryDaily(rawResult.rows as unknown as DeliveryDailyRawRow[])
+  const dates = dateResult.rows.map((row) => String(row.art_date))
+  if (dates.length === 0) return { rows: 0, skippedRun: false }
+
+  const aggregates: ReturnType<typeof foldDeliveryDaily> = []
+  const userDayUnions: ReturnType<typeof foldDeliveryUserDayUnion> = []
+  for (const date of dates) {
+    const dayResult = await client.execute({
+      sql: `SELECT art_date, schema_id, rpc_username, task_id, rpc_full_name,
+                   submitted_at, duration_seconds, attempt_number
+            FROM initiative_deliveries WHERE art_date = ?`,
+      args: [date],
+    })
+    const dayRows = dayResult.rows as unknown as DeliveryDailyRawRow[]
+    aggregates.push(...foldDeliveryDaily(dayRows))
+    userDayUnions.push(...foldDeliveryUserDayUnion(dayRows))
+  }
 
   // Nothing to fold: do NOT write the marker. There is no population to mark
   // complete, so the next boot simply re-checks (cheap over an empty table);
@@ -91,10 +108,8 @@ export async function backfillDeliveryDaily(client: Client): Promise<DeliveryDai
     )
   }
 
-  // Uniones por día/iniciativa/usuario (106): mismo fold de crudos — el
-  // "bruto efectivo" que las vistas de /analytics leen sin tocar raw.
-  const userDayUnions = foldDeliveryUserDayUnion(rawResult.rows as unknown as DeliveryDailyRawRow[])
-
+  // Uniones por día/iniciativa/usuario (106): fold acumulado por día en el loop
+  // de arriba — el "bruto efectivo" que las vistas de /analytics leen sin tocar raw.
   await client.execute("DELETE FROM initiative_user_time_days WHERE source = 'supabase'")
 
   for (let i = 0; i < userDayUnions.length; i += 500) {

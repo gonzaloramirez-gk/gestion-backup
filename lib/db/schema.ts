@@ -705,10 +705,10 @@ export type InitiativeDailyGapStatsRow = {
 }
 
 /**
- * Agregado horario de plataforma (migración 105): segundos de bruto VÁLIDO
- * por (día, schema, usuario, hora ART del INICIO de la tarea). Mantenido por
- * el mismo fold que `initiative_delivery_daily` (`recomputeDeliveryDaily`) y
- * el boot backfill. Insumo del comparativo "% de trabajo por hora".
+ * Agregado horario (105) — TABLA HISTÓRICA sin pipeline: el comparativo "% de
+ * trabajo por hora" se quitó de /analytics (2026-10-13, "no aporta") y con él
+ * sus writers/lectores. La tabla puede eliminarse con una migración futura si
+ * se confirma que no vuelve.
  */
 export type InitiativeDeliveryHourlyRow = {
   art_date: string

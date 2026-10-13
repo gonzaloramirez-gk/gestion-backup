@@ -11,7 +11,6 @@ import {
 import { GroupedPicker } from "@/components/feature/analytics/grouped-picker"
 import { InitiativeTimesArea } from "@/components/feature/analytics/times-area"
 import { InitiativeTimesHero } from "@/components/feature/analytics/times-hero"
-import { InitiativeTimesHourlyChart } from "@/components/feature/analytics/times-hourly-chart"
 import { InitiativeTimesRanking } from "@/components/feature/analytics/times-ranking"
 import { InitiativeTimesTable } from "@/components/feature/analytics/times-table"
 import { UserTimesTable } from "@/components/feature/analytics/user-times-table"
@@ -42,7 +41,6 @@ type Props = {
     fecha?: string
     foco?: string
     usuario?: string
-    cmp?: string
   }>
 }
 
@@ -54,10 +52,11 @@ function shortDate(iso: string): string {
 
 /**
  * Analíticas por fecha (S1–S10): dos focos — POR INICIATIVA (planilla o
- * plataforma, con el registro de usuarios, el desglose horario y el
- * comparativo de una célula/usuario contra el promedio) y POR USUARIO (su
- * división entre iniciativas, para quien trabaja en más de una). Todo acotado
- * al rango desde/hasta (default hoy) y server-first por URL.
+ * plataforma, con el registro de usuarios por tiempo efectivo) y POR USUARIO
+ * (su división entre iniciativas, para quien trabaja en más de una). Todo
+ * acotado al rango desde/hasta (default hoy) y server-first por URL. La card
+ * "Por día" solo aparece con rangos de más de un día (con una sola fecha una
+ * serie de un punto no aporta).
  */
 export default async function AnalyticsPage({ searchParams }: Props) {
   const userId = await requireAuth()
@@ -65,6 +64,7 @@ export default async function AnalyticsPage({ searchParams }: Props) {
   const params = await searchParams
   const range = resolveDateRange(params)
   const focoUsuario = params.foco === "usuario"
+  const multiDay = range.desde !== range.hasta
 
   const [tasks, initiatives, members] = await Promise.all([
     getAllTasks(),
@@ -96,22 +96,23 @@ export default async function AnalyticsPage({ searchParams }: Props) {
 
   const selectedUsuario = members.find((member) => member.id === params.usuario) ?? null
 
-  const times = !focoUsuario && selection
-    ? await getInitiativeTimes({
-        source: selection.source,
-        taskId: selection.taskId,
-        schemaId: selection.schemaId,
-        celula: activeCelula,
-        range,
-        roster: members,
-      })
-    : null
+  const times =
+    !focoUsuario && selection
+      ? await getInitiativeTimes({
+          source: selection.source,
+          taskId: selection.taskId,
+          schemaId: selection.schemaId,
+          celula: activeCelula,
+          range,
+          roster: members,
+        })
+      : null
   const userTimes =
     focoUsuario && selectedUsuario
       ? await getUserTimes({ memberId: selectedUsuario.id, range, roster: members })
       : null
 
-  // Hrefs server-first: preservan foco + selección + célula + rango + comparación.
+  // Hrefs server-first: preservan foco + selección + célula + rango.
   const hrefWith = (override: {
     task?: string | null
     schema?: string | null
@@ -120,7 +121,6 @@ export default async function AnalyticsPage({ searchParams }: Props) {
     hasta?: string
     foco?: string | null
     usuario?: string | null
-    cmp?: string | null
   }) => {
     const sp = new URLSearchParams()
     const merged: Record<string, string | null> = {
@@ -131,7 +131,6 @@ export default async function AnalyticsPage({ searchParams }: Props) {
       hasta: range.hasta,
       foco: focoUsuario ? "usuario" : null,
       usuario: focoUsuario ? selectedUsuario?.id ?? null : null,
-      cmp: params.cmp ?? null,
       ...override,
     }
     for (const [key, value] of Object.entries(merged)) {
@@ -164,47 +163,8 @@ export default async function AnalyticsPage({ searchParams }: Props) {
     key: `member:${member.id}`,
     name: member.displayName ?? member.name,
     group: member.celula ?? "Sin célula",
-    href: hrefWith({ foco: "usuario", usuario: member.id, cmp: null }),
+    href: hrefWith({ foco: "usuario", usuario: member.id }),
   }))
-
-  // Comparación del desglose horario: `c:<célula>` o `u:<userKey>`.
-  let cmpSelection: { key: string; label: string; seconds: number[] } | null = null
-  if (times && params.cmp) {
-    const raw = params.cmp
-    if (raw.startsWith("c:")) {
-      const celula = raw.slice(2)
-      const seconds = times.hourly.byCelula[celula]
-      if (seconds) cmpSelection = { key: raw, label: celula, seconds }
-    } else if (raw.startsWith("u:")) {
-      const userKey = raw.slice(2)
-      const seconds = times.hourly.byUser[userKey]
-      if (seconds) {
-        const row = times.users.find((entry) => entry.userKey === userKey)
-        cmpSelection = { key: raw, label: row?.displayName ?? userKey, seconds }
-      }
-    }
-  }
-  const compareOptions = times
-    ? [
-        ...Object.keys(times.hourly.byCelula)
-          .sort((a, b) => a.localeCompare(b, "es"))
-          .map((celula) => ({
-            key: `c:${celula}`,
-            name: celula,
-            group: "Células",
-            href: hrefWith({ cmp: `c:${celula}` }),
-          })),
-        ...times.users
-          .filter((row) => times.hourly.byUser[row.userKey])
-          .map((row) => ({
-            key: `u:${row.userKey}`,
-            name: row.displayName,
-            group: "Usuarios",
-            href: hrefWith({ cmp: `u:${row.userKey}` }),
-          })),
-      ]
-    : []
-  const hasHourly = Boolean(times && times.hourly.total.some((seconds) => seconds > 0))
 
   const rangeLabel =
     range.desde === range.hasta ? shortDate(range.desde) : `${shortDate(range.desde)} → ${shortDate(range.hasta)}`
@@ -242,12 +202,12 @@ export default async function AnalyticsPage({ searchParams }: Props) {
       <PageHeader
         eyebrow="Analíticas"
         title="Tiempos por fecha"
-        description="Por iniciativa o por usuario, sobre el rango elegido — planillas y plataforma: bruto, bache, justificado y neto, con horario típico, serie diaria y % de trabajo por hora."
+        description="Por iniciativa o por usuario, sobre el rango elegido — planillas y plataforma: bruto efectivo, bache, justificado y neto, con horario típico y serie diaria."
       />
 
       {/* Foco: iniciativa o usuario, y su selector con buscador. */}
       <div className="flex flex-wrap items-center gap-2">
-        <Link href={hrefWith({ foco: null, usuario: null, cmp: null })} className={pillClass(!focoUsuario)}>
+        <Link href={hrefWith({ foco: null, usuario: null })} className={pillClass(!focoUsuario)}>
           Por iniciativa
         </Link>
         <Link href={hrefWith({ foco: "usuario" })} className={pillClass(focoUsuario)}>
@@ -292,7 +252,6 @@ export default async function AnalyticsPage({ searchParams }: Props) {
           {activeCelula && !focoUsuario ? <input type="hidden" name="celula" value={activeCelula} /> : null}
           {focoUsuario ? <input type="hidden" name="foco" value="usuario" /> : null}
           {focoUsuario && selectedUsuario ? <input type="hidden" name="usuario" value={selectedUsuario.id} /> : null}
-          {!focoUsuario && params.cmp ? <input type="hidden" name="cmp" value={params.cmp} /> : null}
           <label className="flex flex-col gap-0.5 text-[11px] font-medium text-muted-foreground">
             Desde
             <Input type="date" name="desde" defaultValue={range.desde} className="h-8 w-[142px]" />
@@ -318,17 +277,19 @@ export default async function AnalyticsPage({ searchParams }: Props) {
               scopeLabel={`Usuario${userTimes.celula ? ` · ${userTimes.celula}` : ""}`}
               rangeLabel={rangeLabel}
             />
-            <AppleCard>
-              <AppleCardHeader>
-                <div>
-                  <AppleCardTitle>Por día</AppleCardTitle>
-                  <AppleCardDescription>
-                    Neto, bache y justificado de cada día del rango ({rangeLabel}), en minutos.
-                  </AppleCardDescription>
-                </div>
-              </AppleCardHeader>
-              <InitiativeTimesArea series={userTimes.series} />
-            </AppleCard>
+            {multiDay ? (
+              <AppleCard>
+                <AppleCardHeader>
+                  <div>
+                    <AppleCardTitle>Por día</AppleCardTitle>
+                    <AppleCardDescription>
+                      Neto, bache y justificado de cada día del rango ({rangeLabel}), en minutos.
+                    </AppleCardDescription>
+                  </div>
+                </AppleCardHeader>
+                <InitiativeTimesArea series={userTimes.series} />
+              </AppleCard>
+            ) : null}
             <AppleCard>
               <AppleCardHeader>
                 <div>
@@ -390,41 +351,17 @@ export default async function AnalyticsPage({ searchParams }: Props) {
                 rangeLabel={rangeLabel}
               />
 
-              <AppleCard>
-                <AppleCardHeader>
-                  <div>
-                    <AppleCardTitle>Por día</AppleCardTitle>
-                    <AppleCardDescription>
-                      Neto, bache y justificado de cada día del rango ({rangeLabel}), en minutos.
-                    </AppleCardDescription>
-                  </div>
-                </AppleCardHeader>
-                <InitiativeTimesArea series={times.series} />
-              </AppleCard>
-
-              {hasHourly ? (
+              {multiDay ? (
                 <AppleCard>
                   <AppleCardHeader>
                     <div>
-                      <AppleCardTitle>Trabajo por hora</AppleCardTitle>
+                      <AppleCardTitle>Por día</AppleCardTitle>
                       <AppleCardDescription>
-                        % del tiempo bruto del rango según la hora de inicio — compará una célula o usuario
-                        contra la iniciativa.
+                        Neto, bache y justificado de cada día del rango ({rangeLabel}), en minutos.
                       </AppleCardDescription>
                     </div>
-                    <GroupedPicker
-                      options={compareOptions}
-                      selectedKey={cmpSelection?.key ?? null}
-                      placeholder="Comparar…"
-                      ariaLabel="Elegir célula o usuario para comparar"
-                      maxWidthClass="max-w-[260px]"
-                    />
                   </AppleCardHeader>
-                  <InitiativeTimesHourlyChart
-                    totalSeconds={times.hourly.total}
-                    selectionSeconds={cmpSelection?.seconds ?? null}
-                    selectionLabel={cmpSelection?.label ?? null}
-                  />
+                  <InitiativeTimesArea series={times.series} />
                 </AppleCard>
               ) : null}
 

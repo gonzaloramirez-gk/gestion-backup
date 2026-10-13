@@ -12,13 +12,12 @@
 import { bumpWriteVersion, mutate, query, queryOne } from "../query"
 import { getDb } from "../connection"
 import type { InStatement } from "@libsql/client"
-import type { InitiativeDailyGapStatsRow, InitiativeDeliveryDailyRow, InitiativeDeliveryHourlyRow, InitiativeDeliveryRow, InitiativeRow } from "../schema"
+import type { InitiativeDailyGapStatsRow, InitiativeDeliveryDailyRow, InitiativeDeliveryRow, InitiativeRow } from "../schema"
 import { toArgDate } from "@/lib/domain/date"
 import {
   foldDeliveryDaily,
   foldDeliveryExcessBuckets,
   foldDeliveryGapStats,
-  foldDeliveryHourly,
   type DeliveryDailyRawRow,
 } from "@/lib/domain/delivery-daily"
 import { foldDeliveryUserDayUnion } from "@/lib/domain/user-day-time"
@@ -582,33 +581,6 @@ export async function listInitiativeDailyGapStatsByRange(
   return rows.map(toInitiativeGapStats)
 }
 
-/**
- * Agregado horario (105) en el rango, opcionalmente de UNA iniciativa —
- * insumo del comparativo "% de trabajo por hora" de /analytics.
- */
-export async function listDeliveryHourlyByRange(
-  desde: string,
-  hasta: string,
-  schemaId?: string | null,
-): Promise<InitiativeDeliveryHourlyRow[]> {
-  const where = schemaId
-    ? "WHERE art_date >= ? AND art_date <= ? AND schema_id = ?"
-    : "WHERE art_date >= ? AND art_date <= ?"
-  const args = schemaId ? [desde, hasta, schemaId] : [desde, hasta]
-  const rows = await query<InitiativeDeliveryHourlyRow>(
-    `SELECT * FROM initiative_delivery_hourly ${where}
-     ORDER BY art_date ASC, schema_id ASC, rpc_username ASC, hour ASC`,
-    args,
-  )
-  return rows.map((row) => ({
-    art_date: row.art_date,
-    schema_id: row.schema_id,
-    rpc_username: row.rpc_username,
-    hour: Number(row.hour),
-    seconds: Number(row.seconds),
-  }))
-}
-
 /** Iniciativas con entregas en un día ART (global, cualquier usuario). */
 export async function listActiveInitiativeSchemas(artDate: string): Promise<InitiativeRow[]> {
   const rows = await query<InitiativeRow>(
@@ -795,8 +767,6 @@ export async function recomputeDeliveryDaily(
   // crudas, un fold más — el render de métricas nunca agrega al vuelo. Sin
   // busy/meetings: la mantención monta la carga de raw existente.
   const gapStats = foldDeliveryGapStats(raw)
-  // Agregado horario (105): mismo fold de crudos — % de trabajo por hora.
-  const hourly = foldDeliveryHourly(raw)
   // Exceso de plataforma (082, rework-baches F6.5): MISMA carga de filas crudas
   // y MISMO motor puro que planilla; el bucket se ancla a la persona matcheada
   // (`person:<id>`). Best-effort: un fallo del matching NUNCA rompe el agregado
@@ -879,16 +849,6 @@ export async function recomputeDeliveryDaily(
         row.bache_count,
         new Date().toISOString(),
       ],
-    })),
-    {
-      sql: `DELETE FROM initiative_delivery_hourly WHERE schema_id = ? AND art_date IN (${placeholders})`,
-      args: [schemaId, ...dates],
-    },
-    ...hourly.map((row) => ({
-      sql: `INSERT INTO initiative_delivery_hourly
-              (art_date, schema_id, rpc_username, hour, seconds)
-            VALUES (?, ?, ?, ?, ?)`,
-      args: [row.art_date, row.schema_id, row.rpc_username, row.hour, row.seconds],
     })),
     {
       sql: `DELETE FROM initiative_user_time_days WHERE source = 'supabase' AND scope_id = ? AND art_date IN (${placeholders})`,

@@ -31,7 +31,7 @@ import {
 } from "@/lib/db/repos/initiatives"
 import type { InitiativeDeliveryDailyRow } from "@/lib/db/schema"
 import { addDays } from "@/lib/domain/date"
-import { foldDeliveryDaily, foldDeliveryDailyTotals, foldDeliveryHourly, type DeliveryDailyRawRow } from "@/lib/domain/delivery-daily"
+import { foldDeliveryDaily, foldDeliveryDailyTotals, type DeliveryDailyRawRow } from "@/lib/domain/delivery-daily"
 import { normalizeDeliveryUsername } from "@/lib/domain/seguimiento"
 import { getInitiativeAnalytics, getInitiativeAnalyticsFromRaw, type InitiativeAnalytics } from "@/lib/services/analytics"
 import { formatDuration } from "@/components/feature/seguimiento/format"
@@ -705,33 +705,6 @@ describe("104 sum_valid_duration — bruto sin tareas abiertas de un día para o
     assert.equal(run.skippedRun, false, "sin marcador el rebuild corre")
     rows = await readAggregate()
     assert.equal(rows[0].sum_valid_duration, 100, "el rebuild re-deriva el bruto válido")
-  })
-})
-
-describe("105 initiative_delivery_hourly — % de trabajo por hora", () => {
-  it("fold: atribuye la duración válida a la hora ART del INICIO y excluye cruces de medianoche", () => {
-    const rows = foldDeliveryHourly([
-      // Válida: subt. 12:00Z con 100 s → inicio 11:58:20Z = 08:58 ART → hora 8.
-      { art_date: "2026-08-10", schema_id: "s", rpc_username: "ana", task_id: "t1", rpc_full_name: null, submitted_at: "2026-08-10T12:00:00.000Z", duration_seconds: 100, attempt_number: 1 },
-      // Abierta de un día para otro: cruza la medianoche ART → excluida.
-      { art_date: "2026-08-10", schema_id: "s", rpc_username: "ana", task_id: "t2", rpc_full_name: null, submitted_at: "2026-08-10T03:30:00.000Z", duration_seconds: 7200, attempt_number: 1 },
-    ])
-    assert.deepEqual(rows, [
-      { art_date: "2026-08-10", schema_id: "s", rpc_username: "ana", hour: 8, seconds: 100 },
-    ])
-  })
-
-  it("write path maintains the hourly aggregate (migración 105)", async () => {
-    await upsertInitiative({ schemaId: SCHEMA, name: "Alpha" })
-    await upsertDelivery({ eventId: 1, schemaId: SCHEMA, taskId: "t1", rpcUsername: "ana", submittedAt: "2026-08-10T12:00:00.000Z", durationSeconds: 100 })
-    const rows = await query<{ hour: number; seconds: number }>(
-      "SELECT hour, seconds FROM initiative_delivery_hourly WHERE schema_id = ?",
-      [SCHEMA],
-    )
-    assert.deepEqual(
-      rows.map((row) => [Number(row.hour), Number(row.seconds)]),
-      [[8, 100]],
-    )
   })
 })
 

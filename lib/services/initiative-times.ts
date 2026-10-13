@@ -23,7 +23,6 @@ import {
 import {
   listDeliveryDailyByRange,
   listDeliveryDailyForSchema,
-  listDeliveryHourlyByRange,
   listInitiativeDailyGapStats,
   listInitiativeDailyGapStatsByRange,
 } from "@/lib/db/repos/initiatives"
@@ -88,19 +87,6 @@ export type InitiativeTimesDayPoint = {
   netoSeconds: number
 }
 
-/**
- * Desglose horario (segundos por hora ART del INICIO, 24 índices) — insumo del
- * comparativo "% de trabajo por hora". Ya recortado por célula.
- */
-export type InitiativeHourlyBreakdown = {
-  /** Segundos por hora del total visible (iniciativa / usuario). */
-  total: number[]
-  /** Segundos por hora por usuario (`userKey`). */
-  byUser: Record<string, number[]>
-  /** Segundos por hora por célula (usuarios sin célula se omiten). */
-  byCelula: Record<string, number[]>
-}
-
 export type InitiativeTimesResult = {
   source: InitiativeTimesSource
   /** schema_id (plataforma) o `sheets:<taskId>` (planilla). */
@@ -110,7 +96,6 @@ export type InitiativeTimesResult = {
   totals: InitiativeTimeTotals
   /** Serie diaria del rango COMPLETO (días sin datos = 0), ya recortada por célula. */
   series: InitiativeTimesDayPoint[]
-  hourly: InitiativeHourlyBreakdown
 }
 
 /** Una iniciativa dentro de la vista por usuario (`getUserTimes`). */
@@ -164,10 +149,6 @@ type UserIdentity = {
   personId: string | null
 }
 
-function zeroHours(): number[] {
-  return new Array<number>(24).fill(0)
-}
-
 function userAccFor(map: Map<string, UserAcc>, userKey: string): UserAcc {
   const existing = map.get(userKey)
   if (existing) return existing
@@ -201,19 +182,17 @@ export function sortTimeRows(rows: InitiativeTimesUserRow[]): InitiativeTimesUse
 }
 
 /**
- * Plegado final: filas por usuario + totales + serie diaria + desglose horario,
- * todo consistente (mismos clamps por usuario-día). El `acc` y el
- * `hourlyByUser` ya vienen recortados por célula.
+ * Plegado final: filas por usuario + totales + serie diaria, todo consistente
+ * (mismos clamps por usuario-día). El `acc` ya viene recortado por célula.
  */
 function rollupTimes(input: {
   source: InitiativeTimesSource
   initiativeId: string
   range: InitiativeTimesRange
   acc: Map<string, UserAcc>
-  hourlyByUser: Map<string, number[]>
   identityOf: (userKey: string) => UserIdentity
 }): InitiativeTimesResult {
-  const { source, initiativeId, range, acc, hourlyByUser, identityOf } = input
+  const { source, initiativeId, range, acc, identityOf } = input
   const dates = eachDateInRange(range.desde, range.hasta)
   const seriesAcc = new Map<string, InitiativeTimesDayPoint>()
   for (const date of dates) {
@@ -268,19 +247,6 @@ function rollupTimes(input: {
     })
   }
 
-  const hourlyTotal = zeroHours()
-  const hourlyByCelula: Record<string, number[]> = {}
-  const hourlyByUserOut: Record<string, number[]> = {}
-  for (const [userKey, hours] of hourlyByUser) {
-    hourlyByUserOut[userKey] = hours
-    for (let hour = 0; hour < 24; hour += 1) hourlyTotal[hour] += hours[hour] ?? 0
-    const celula = identityOf(userKey).celula
-    if (!celula) continue
-    const celulaHours = hourlyByCelula[celula] ?? zeroHours()
-    for (let hour = 0; hour < 24; hour += 1) celulaHours[hour] += hours[hour] ?? 0
-    hourlyByCelula[celula] = celulaHours
-  }
-
   return {
     source,
     initiativeId,
@@ -288,7 +254,6 @@ function rollupTimes(input: {
     users: sortTimeRows(users),
     totals: computeInitiativeTimeTotals(users),
     series: dates.map((date) => seriesAcc.get(date)!),
-    hourly: { total: hourlyTotal, byUser: hourlyByUserOut, byCelula: hourlyByCelula },
   }
 }
 
@@ -314,11 +279,10 @@ export async function getInitiativeTimes(input: {
     const schemaId = input.schemaId?.trim()
     if (!schemaId) return null
 
-    const [daily, gapStats, justSums, hourlyRows] = await Promise.all([
+    const [daily, gapStats, justSums] = await Promise.all([
       listDeliveryDailyForSchema(schemaId),
       listInitiativeDailyGapStats(schemaId),
       sumActiveJustificationMinutes([`supabase:${schemaId}`], input.range),
-      listDeliveryHourlyByRange(desde, hasta, schemaId),
     ])
 
     const dayRows = daily.filter((row) => inRange(row.art_date))
@@ -397,21 +361,12 @@ export async function getInitiativeTimes(input: {
     const scoped = new Map(
       [...acc].filter(([userKey]) => !wantedCelula || identityOf(userKey).celula === wantedCelula),
     )
-    const scopedKeys = new Set(scoped.keys())
-    const hourlyByUser = new Map<string, number[]>()
-    for (const row of hourlyRows) {
-      if (!scopedKeys.has(row.rpc_username)) continue
-      const hours = hourlyByUser.get(row.rpc_username) ?? zeroHours()
-      hours[row.hour] = (hours[row.hour] ?? 0) + Number(row.seconds)
-      hourlyByUser.set(row.rpc_username, hours)
-    }
 
     return rollupTimes({
       source: "supabase",
       initiativeId: schemaId,
       range: input.range,
       acc: scoped,
-      hourlyByUser,
       identityOf,
     })
   }
@@ -438,31 +393,13 @@ export async function getInitiativeTimes(input: {
   }
 
   const acc = new Map<string, UserAcc>()
-  const hourlyByUser = new Map<string, number[]>()
-  // Hora de la primera fila (coverage_start) por (miembro, fecha) para atribuir
-  // el bruto del día a su hora — misma convención de atribución por INICIO.
-  const coverageHourByKey = new Map<string, number>()
-  for (const row of coverage) {
-    if (!inRange(row.date)) continue
-    const seconds = sheetWallSecondsOfDay(row.coverage_start)
-    if (seconds === null) continue
-    coverageHourByKey.set(`${row.member_id}\u0000${row.date}`, Math.min(23, Math.floor(seconds / 3600)))
-  }
   for (const row of stats) {
     if (!inRange(row.date)) continue
     const day = dayAccFor(userAccFor(acc, row.member_id), row.date)
-    let dayBruto = 0
     if (row.avg_elapsed_seconds !== null && row.rows_with_elapsed > 0) {
-      dayBruto = Math.round(row.avg_elapsed_seconds * row.rows_with_elapsed)
+      day.brutoSeconds += Math.round(row.avg_elapsed_seconds * row.rows_with_elapsed)
     }
-    day.brutoSeconds += dayBruto
     day.bacheSeconds += Number(row.total_gap_seconds ?? 0)
-    const hour = coverageHourByKey.get(`${row.member_id}\u0000${row.date}`)
-    if (hour !== undefined && dayBruto > 0) {
-      const hours = hourlyByUser.get(row.member_id) ?? zeroHours()
-      hours[hour] += dayBruto
-      hourlyByUser.set(row.member_id, hours)
-    }
   }
   for (const row of coverage) {
     if (!inRange(row.date)) continue
@@ -490,15 +427,12 @@ export async function getInitiativeTimes(input: {
   const scoped = new Map(
     [...acc].filter(([userKey]) => !wantedCelula || identityOf(userKey).celula === wantedCelula),
   )
-  const scopedKeys = new Set(scoped.keys())
-  const scopedHourly = new Map([...hourlyByUser].filter(([userKey]) => scopedKeys.has(userKey)))
 
   return rollupTimes({
     source: "sheet",
     initiativeId,
     range: input.range,
     acc: scoped,
-    hourlyByUser: scopedHourly,
     identityOf,
   })
 }

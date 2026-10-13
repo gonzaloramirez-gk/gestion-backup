@@ -171,56 +171,6 @@ export function foldDeliveryDaily(rows: DeliveryDailyRawRow[]): DeliveryDailyKey
   return out
 }
 
-/** One folded `(art_date, schema_id, username, hour)` hourly row (105). */
-export type DeliveryHourlyKey = {
-  art_date: string
-  schema_id: string
-  rpc_username: string
-  /** Hora ART (0..23) del INICIO del span válido. */
-  hour: number
-  seconds: number
-}
-
-/**
- * Folds the raw rows into the HOURLY aggregate (migración 105): cada ganadora
- * con span válido (`toInterval`) aporta su duración a la hora ART de su
- * INICIO — misma atribución por inicio que los gráficos por franja del repo.
- * Insumo del comparativo "% de trabajo por hora" de /analytics.
- */
-export function foldDeliveryHourly(rows: DeliveryDailyRawRow[]): DeliveryHourlyKey[] {
-  type Group = { art_date: string; schema_id: string; rpc_username: string; rows: DeliveryDailyRawRow[] }
-  const groups = new Map<string, Group>()
-  for (const row of rows) {
-    const username = normalizeDeliveryUsername(row.rpc_username)
-    const key = `${row.art_date}\u0000${row.schema_id}\u0000${username}`
-    const group = groups.get(key)
-    if (group) group.rows.push(row)
-    else groups.set(key, { art_date: row.art_date, schema_id: row.schema_id, rpc_username: username, rows: [row] })
-  }
-
-  const out: DeliveryHourlyKey[] = []
-  for (const group of groups.values()) {
-    const winners = dedupeDeliveries(group.rows)
-    const byHour = new Map<number, number>()
-    for (const winner of winners) {
-      const interval = toInterval(winner.submitted_at, winner.duration_seconds)
-      if (interval === null) continue
-      const hour = Math.min(23, Math.max(0, Math.floor(msToArtDaySeconds(interval.startMs) / 3600)))
-      byHour.set(hour, (byHour.get(hour) ?? 0) + winner.duration_seconds)
-    }
-    for (const [hour, seconds] of byHour) {
-      out.push({
-        art_date: group.art_date,
-        schema_id: group.schema_id,
-        rpc_username: group.rpc_username,
-        hour,
-        seconds,
-      })
-    }
-  }
-  return out
-}
-
 /** One folded `(art_date, schema_id, normalized username)` gap-stat row (084). */
 export type DeliveryGapStatsKey = {
   art_date: string

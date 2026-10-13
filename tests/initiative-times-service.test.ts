@@ -81,9 +81,6 @@ describe("initiative-times service — rango de fechas (plataforma)", () => {
     assert.equal(result.series.length, 1)
     assert.equal(result.series[0].date, "2026-08-10")
     assert.equal(result.series[0].netoSeconds, 0)
-    assert.equal(result.hourly.total[8], 3600, "t1 inicia 08:00 ART")
-    assert.equal(result.hourly.total[10], 3600, "t2 inicia 10:00 ART")
-    assert.deepEqual(result.hourly.byUser["ana"]?.slice(8, 11), [3600, 0, 3600])
   })
 
   it("rango multi-día: serie completa con días sin datos en 0 y usuarios acotados", async () => {

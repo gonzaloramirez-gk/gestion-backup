@@ -22,7 +22,7 @@
  */
 import type { Client } from "@libsql/client"
 
-import { foldDeliveryDaily, foldDeliveryHourly, type DeliveryDailyRawRow } from "@/lib/domain/delivery-daily"
+import { foldDeliveryDaily, type DeliveryDailyRawRow } from "@/lib/domain/delivery-daily"
 import { foldDeliveryUserDayUnion } from "@/lib/domain/user-day-time"
 
 /** Completion-marker key in `initiative_delivery_daily_meta` (migration 078). */
@@ -86,23 +86,6 @@ export async function backfillDeliveryDaily(client: Client): Promise<DeliveryDai
           row.first_start_at,
           row.sum_valid_duration,
         ],
-      })),
-      "write",
-    )
-  }
-
-  const hourly = foldDeliveryHourly(rawResult.rows as unknown as DeliveryDailyRawRow[])
-
-  await client.execute("DELETE FROM initiative_delivery_hourly")
-
-  for (let i = 0; i < hourly.length; i += 500) {
-    const chunk = hourly.slice(i, i + 500)
-    await client.batch(
-      chunk.map((row) => ({
-        sql: `INSERT INTO initiative_delivery_hourly
-                (art_date, schema_id, rpc_username, hour, seconds)
-              VALUES (?, ?, ?, ?, ?)`,
-        args: [row.art_date, row.schema_id, row.rpc_username, row.hour, row.seconds],
       })),
       "write",
     )

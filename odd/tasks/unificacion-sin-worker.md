@@ -106,7 +106,8 @@ dominios de meetings y baches.
       del resultado del `UPDATE` condicional **en los dos motores**, y el parte diario pasa a tener
       **dueño único** con el contrato del claim ensanchado a `DailyGuardiaPost | undefined`
       (tambien en libsql) y el consumidor dejando de publicar una fila que no reclamó.
-- [ ] **U4b** **Cerrar la regresión que dejó U4a, con la lease del parte diario.** Al quitar el atajo
+- [x] **U4b** **Cerrar la regresión que dejó U4a, con la lease del parte diario.** **Hecha** (ver
+      evidencia U4b).
       `existing ?? claim(...)` se fue también el accidente que recuperaba un parte cuyo proceso murió
       **entre reclamar y publicar**: hoy esa caída **pierde el día** en vez de duplicarlo, y el atajo
       viejo lo recuperaba. El arreglo es una lease de claim, y necesita **una columna que el schema no
@@ -296,5 +297,34 @@ diferencia **no es el tamaño de la ventana** (las dos son de milisegundos) sino
 invocaciones pueden leer el mismo slot vencido y publicar las dos), el claim del parte diario entrega la
 misma fila a **ambos** callers, y `pending_above` es un booleano **sin dueño** (dos polls concurrentes
 leen `false` y postean los dos). Todo eso es U4.
+
+### U4b — la lease del parte diario, y dos regresiones que cazó la revisión
+
+**La lease.** `daily_guardia_posts.posting_at` (timestamptz nullable) en los dos motores, con su
+migración SQLite `107` y su migración Drizzle generada (`drizzle/0002_quiet_jigsaw.sql`, drift 0),
+más el mapeo en el spec de la migración de datos (sin eso la lease quedaba NULL del lado Supabase). Se
+escribe **en el propio INSERT** del claim, así que una caída justo después ya deja rastro, y se renueva
+al reclamar. La lease es de 10 minutos contra un presupuesto de 30 s: una lease vencida pertenece a una
+corrida **muerta**, no a una lenta. El `CHECK` de `status` no se tocó.
+
+**Regresión 1, la que motivó la unidad:** quitar el atajo `existing ?? claim(...)` se llevó también el
+accidente que recuperaba un parte cuyo proceso murió entre reclamar y publicar. Con la lease, esa caída
+se recupera sola.
+
+**Regresión 2, la encontró la revisión de este mismo commit y es más grave que la primera:** el gate de
+retoma tal como se escribió rechazaba una fila **reservada y todavía no reclamada** (`posting_at` NULL,
+`fun_fact_attempted` 0) — y hay una función de reserva que crea el parte **antes** de la corrida de las
+08:59. Es decir: el parte de ese día **nunca se publicaba**. El gate ahora incluye `posting_at IS NULL`
+como "reservada y aún no reclamada", y la exclusión sigue siendo atómica porque el `UPDATE` condicional
+es el que otorga la propiedad: de dos invocaciones que ven la fila en NULL, la primera la setea y la
+segunda ya no matchea. Demostrado en el demo.
+
+**Tercer arreglo, del mismo tipo:** el daemon cerraba el día con cualquier resultado distinto de `retry`,
+incluido el salteo nuevo (`claimed-elsewhere`) — o sea, cerraba el día **sin haber publicado**. Ahora solo
+lo cierra cuando publicó o cuando ya estaba publicado. Efecto lateral aceptado y consistente con la
+política de avisos: un `error` de Slack **reintenta** cada tick en vez de rendirse.
+
+Verificación: `tsc` 0; los tres tripwires 23/23 (parity detectó `posting_at` en los dos motores y el
+`CHECK` intacto); `drizzle-kit generate` en segunda corrida sin cambios; `daily-guardia` 9/9.
 
 _(el resto se completa al cerrar cada unidad)_

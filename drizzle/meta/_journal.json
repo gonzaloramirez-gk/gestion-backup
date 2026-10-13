@@ -15,6 +15,13 @@
       "when": 1791913942228,
       "tag": "0001_broad_patriot",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1791929717304,
+      "tag": "0002_quiet_jigsaw",
+      "breakpoints": true
     }
   ]
 }

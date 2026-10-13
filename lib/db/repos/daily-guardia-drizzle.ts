@@ -8,11 +8,12 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 
-import { and, desc, eq, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, lt, ne, or, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import { dailyGuardiaFunFacts, dailyGuardiaPosts } from "../drizzle-schema";
 import { normalizeRowTimestamps } from "./normalize-row";
+import { DAILY_GUARDIA_CLAIM_LEASE_MS } from "./daily-guardia";
 import type { DailyGuardiaPost, DailyGuardiaStatus } from "./daily-guardia";
 
 export { hashFunFact, type DailyGuardiaPost, type DailyGuardiaStatus } from "./daily-guardia";
@@ -63,11 +64,28 @@ export async function getDailyGuardiaPostDrizzle(calendarDate: string): Promise<
  * and skips instead of resuming a row it does not own. Single-caller behaviour
  * is unchanged: it either creates the row or resumes a yielded one.
  *
- * RESIDUAL (U4b): resuming a pre-existing yielded row is NOT exclusive. Without
- * a `running` state or a `posting_at` lease column there is no durable way to
- * tell two concurrent invocations apart, so both can resume and post the same
- * day. The missing form is `status = 'running'` with a CHECK widened to allow
- * it (or a `posting_at` column), set atomically by the resume UPDATE.
+ * La RESERVA previa a la corrida (U4a-2): una fila `pending` con `posting_at`
+ * NULL es una RESERVA que todavía no reclamó nadie — filas anteriores a la
+ * migración 107, o la fila que crea el pedido manual/UI antes de las 08:59. Es
+ * retomable: el PRIMER claim la toma y le escribe la lease fresca; el SEGUNDO ya
+ * ve la lease fresca y NO matchea, así que una sola invocación publica. Sin esta
+ * condición el claim devolvía `undefined` y el consumidor salteaba, y el parte
+ * de ese día nunca salía.
+ *
+ * La CAÍDA entre reclamar y publicar (lease, U4b): el INSERT escribe
+ * `posting_at` y cada retoma lo renueva, así que una fila cuya lease venció
+ * (más vieja que `DAILY_GUARDIA_CLAIM_LEASE_MS`, el mismo valor que usa el
+ * repo libsql) pertenece a una invocación muerta y la retoma la siguiente. Una
+ * fila recién reclamada por una invocación viva NO es retomable por otra:
+ * `pending` con `fun_fact_attempted = 0` y lease fresca no matchea ninguna de
+ * las condiciones retomables. `created_at` no sirve como lease: la fila se
+ * reserva mucho antes de la corrida de las 08:59.
+ *
+ * RESIDUAL (U4c): retomar una fila CEDIDA (los dos motivos de siempre) NO es
+ * exclusivo, igual que en el repo libsql: dos invocaciones concurrentes pueden
+ * retomar la misma fila `error` / `fun_fact_attempted = 1` y publicar las dos.
+ * La lease no puede gatear esos motivos sin romper el reintento inmediato tras
+ * fallar el dato (mismo proceso, segundos después).
  */
 export async function claimDailyGuardiaPostDrizzle(input: {
   calendarDate: string
@@ -80,6 +98,9 @@ export async function claimDailyGuardiaPostDrizzle(input: {
   requestedBy?: string
 }): Promise<DailyGuardiaPost | undefined> {
   const db = getDrizzleDb();
+  // `postingAt` viaja EN el INSERT: si el proceso muere justo después, el
+  // reclamo ya dejó rastro y otra invocación lo recupera al vencer la lease.
+  const claimedAt = new Date().toISOString();
   const created = await db
     .insert(dailyGuardiaPosts)
     .values({
@@ -91,21 +112,31 @@ export async function claimDailyGuardiaPostDrizzle(input: {
       ignawebLabel: input.ignawebLabel,
       slackChannelId: input.slackChannelId,
       requestedBy: input.requestedBy ?? "worker",
-      createdAt: new Date().toISOString(),
+      createdAt: claimedAt,
+      postingAt: claimedAt,
     })
     .onConflictDoNothing({ target: dailyGuardiaPosts.calendarDate })
     .returning();
   if (created[0]) return toPost(created[0]);
-  // Conflict: only a row a previous run explicitly yielded is resumable. The
-  // no-op SET makes the UPDATE a claim returning the matched row (RETURNING *).
+  // Conflict: resumable when a previous run yielded the row (error / fun fact
+  // attempted), when it is an unclaimed RESERVATION (`postingAt IS NULL`), or
+  // when its lease EXPIRED. The SET renews the lease; RETURNING * is the claim.
+  // `postingAt IS NULL` is listed before the cutoff: SQL NULL < cutoff is NULL,
+  // so a reservation would otherwise match neither branch.
+  const leaseCutoff = new Date(Date.now() - DAILY_GUARDIA_CLAIM_LEASE_MS).toISOString();
   const resumed = await db
     .update(dailyGuardiaPosts)
-    .set({ error: sql`${dailyGuardiaPosts.error}` })
+    .set({ postingAt: claimedAt })
     .where(
       and(
         eq(dailyGuardiaPosts.calendarDate, input.calendarDate),
         ne(dailyGuardiaPosts.status, "posted"),
-        or(eq(dailyGuardiaPosts.status, "error"), eq(dailyGuardiaPosts.funFactAttempted, 1)),
+        or(
+          eq(dailyGuardiaPosts.status, "error"),
+          eq(dailyGuardiaPosts.funFactAttempted, 1),
+          isNull(dailyGuardiaPosts.postingAt),
+          lt(dailyGuardiaPosts.postingAt, leaseCutoff),
+        ),
       ),
     )
     .returning();

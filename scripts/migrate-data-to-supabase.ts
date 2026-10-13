@@ -532,6 +532,9 @@ async function main(): Promise<void> {
       slackTs: str(r.slack_ts), status: str(r.status) ?? "pending", error: str(r.error),
       renderedText: str(r.rendered_text), requestedBy: str(r.requested_by) ?? "worker",
       createdAt: str(r.created_at), postedAt: str(r.posted_at),
+      // 107: lease del claim (reclamo, no reserva). Sin este mapeo la lease
+      // viajaría NULL a Supabase y una caída no sería recuperable del otro lado.
+      postingAt: str(r.posting_at),
       funFactAttempted: num0(r.fun_fact_attempted),
     }) },
     // Accumulated excess per (scope, task, date, period) (082), read by

@@ -69,6 +69,22 @@ function toPost(row: DailyGuardiaPostRow): DailyGuardiaPost {
   }
 }
 
+/**
+ * Duración de la lease del claim del parte diario. Se elige contra el
+ * presupuesto del job (1 fecha / 30 s en la descomposición del cron): diez
+ * minutos están dos órdenes de magnitud arriba de cualquier corrida viva, así
+ * que una fila cuya lease venció pertenece a una corrida MUERTA y no a una
+ * lenta (misma duración y misma razón que el lease del ranking de captcha,
+ * `RANKING_SLOT_LEASE_MS`). Y es corta frente a la ventana operativa: el cron
+ * reintenta cada minuto desde las 08:59, así que un claim abandonado a esa hora
+ * se recupera todavía esa mañana, no al día siguiente.
+ *
+ * Espejo del mismo valor en `daily-guardia-drizzle.ts`: los dos motores deben
+ * vencer la lease a la misma edad o una caída recuperada por un driver dejaría
+ * de serlo por el otro.
+ */
+export const DAILY_GUARDIA_CLAIM_LEASE_MS = 10 * 60 * 1000
+
 export async function getDailyGuardiaPost(calendarDate: string): Promise<DailyGuardiaPost | undefined> {
   const row = await queryOne<DailyGuardiaPostRow>(
     "SELECT * FROM daily_guardia_posts WHERE calendar_date = ?",
@@ -94,12 +110,28 @@ export async function getDailyGuardiaPost(calendarDate: string): Promise<DailyGu
  * saltea, en vez de retomar una fila que no le pertenece. Con un solo caller el
  * comportamiento no cambia: crea la fila o retoma una cedida.
  *
- * RESIDUAL (U4b): retomar una fila cedida NO es exclusivo. Sin un estado
- * `running` ni una columna de lease (`posting_at`) no hay forma durable de
- * distinguir dos invocaciones concurrentes, así que ambas pueden retomarla y
- * publicar el mismo día. La forma que faltaría es `status = 'running'` con su
- * CHECK ampliado (o una columna `posting_at`), puesta de forma atómica por el
- * UPDATE de retoma.
+ * La RESERVA previa a la corrida (U4a-2): una fila `pending` con `posting_at`
+ * NULL es una RESERVA que todavía no reclamó nadie — filas anteriores a la
+ * migración 107, o la fila que crea el pedido manual/UI antes de las 08:59. Es
+ * retomable: el PRIMER claim la toma y le escribe la lease fresca; el SEGUNDO ya
+ * ve la lease fresca y NO matchea, así que una sola invocación publica. Sin esta
+ * condición el claim devolvía `undefined` y el consumidor salteaba, y el parte
+ * de ese día nunca salía.
+ *
+ * La CAÍDA entre reclamar y publicar (lease, U4b): el INSERT escribe
+ * `posting_at` y cada retoma lo renueva, así que una fila cuya lease venció
+ * (más vieja que `DAILY_GUARDIA_CLAIM_LEASE_MS`) pertenece a una invocación
+ * muerta y la retoma la siguiente. Una fila recién reclamada por una invocación
+ * viva NO es retomable por otra: `pending` con `fun_fact_attempted = 0` y lease
+ * fresca no matchea ninguna de las condiciones retomables. `created_at` no sirve
+ * como lease: la fila se reserva mucho antes de la corrida de las 08:59.
+ *
+ * RESIDUAL (U4c): retomar una fila CEDIDA (los dos motivos de siempre) NO es
+ * exclusivo: dos invocaciones concurrentes pueden retomar la misma fila
+ * `error` / `fun_fact_attempted = 1` y publicar las dos. La lease no puede
+ * gatear esos motivos sin romper el reintento inmediato tras fallar el dato
+ * (mismo proceso, segundos después). La forma que faltaría es `status =
+ * 'running'` con su CHECK ampliado (prohibido acá: el CHECK se queda intacto).
  */
 export async function claimDailyGuardiaPost(input: {
   calendarDate: string
@@ -111,10 +143,13 @@ export async function claimDailyGuardiaPost(input: {
   slackChannelId: string
   requestedBy?: string
 }): Promise<DailyGuardiaPost | undefined> {
+  // `posting_at` viaja EN el INSERT: si el proceso muere justo después, el
+  // reclamo ya dejó rastro y otra invocación lo recupera al vencer la lease.
+  const claimedAt = new Date().toISOString()
   const created = await mutate(
     `INSERT INTO daily_guardia_posts
-      (calendar_date, business_day_index, supers_group_key, supers_label, ignaweb_group_key, ignaweb_label, slack_channel_id, requested_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (calendar_date, business_day_index, supers_group_key, supers_label, ignaweb_group_key, ignaweb_label, slack_channel_id, requested_by, created_at, posting_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (calendar_date) DO NOTHING`,
     [
       input.calendarDate,
@@ -125,7 +160,8 @@ export async function claimDailyGuardiaPost(input: {
       input.ignawebLabel,
       input.slackChannelId,
       input.requestedBy ?? "worker",
-      new Date().toISOString(),
+      claimedAt,
+      claimedAt,
     ],
   )
   if (created > 0) {
@@ -133,13 +169,16 @@ export async function claimDailyGuardiaPost(input: {
     if (!post) throw new Error("No se pudo reservar el parte diario")
     return post
   }
-  // Choque: solo una fila cedida por un run previo es retomable. El UPDATE
-  // no-op hace de claim y devuelve las filas matcheadas (affected rows).
+  // Choque: retomable una fila cedida por un run previo (error / dato
+  // intentado), una RESERVA sin reclamar (`posting_at IS NULL`) o una lease
+  // VENCIDA. El UPDATE renueva la lease y devuelve las filas matcheadas.
+  const leaseCutoff = new Date(Date.now() - DAILY_GUARDIA_CLAIM_LEASE_MS).toISOString()
   const resumed = await mutate(
-    `UPDATE daily_guardia_posts SET error = error
+    `UPDATE daily_guardia_posts SET posting_at = ?
      WHERE calendar_date = ? AND status <> 'posted'
-       AND (status = 'error' OR fun_fact_attempted = 1)`,
-    [input.calendarDate],
+       AND (status = 'error' OR fun_fact_attempted = 1
+            OR posting_at IS NULL OR posting_at < ?)`,
+    [claimedAt, input.calendarDate, leaseCutoff],
   )
   if (resumed === 0) return undefined
   return getDailyGuardiaPost(input.calendarDate)

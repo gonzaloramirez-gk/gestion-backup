@@ -1,0 +1,25 @@
+-- 107: lease del claim del parte diario (`daily_guardia_posts.posting_at`).
+--
+-- POR QUÉ: desde 141ce0d el claim tiene dueño único (solo el caller que CREA la
+-- fila publica) y el `INSERT ... DO NOTHING` no le devuelve la fila al que
+-- chocó. Eso cerró el doble post, pero también el accidente que recuperaba un
+-- parte cuyo proceso murió ENTRE reclamar y publicar: la fila quedaba `pending`
+-- con `fun_fact_attempted = 0`, que no era retomable, así que la caída PERDÍA
+-- el día (el atajo viejo `existing ?? claim(...)` lo publicaba igual). Para un
+-- aviso operativo, una repetida es más barata que una perdida.
+--
+-- QUÉ: `posting_at` marca CUÁNDO se reclamó, no cuándo se creó la fila. La
+-- reserva del día (el propio `claim`) puede crear la fila mucho antes de la
+-- corrida de las 08:59, así que `created_at` no sirve como lease. El INSERT del
+-- claim escribe `posting_at` y cada retoma lo renueva; una fila con lease
+-- vencida se considera ABANDONADA y la retoma otra invocación (duración en
+-- `DAILY_GUARDIA_CLAIM_LEASE_MS`, lib/db/repos/daily-guardia.ts).
+--
+-- NULLABLE a propósito: las filas anteriores a esta migración no tienen lease,
+-- y sin marca no se retoman por vencimiento (solo por los motivos de cesión de
+-- siempre: `status = 'error'` o `fun_fact_attempted = 1`). El `CHECK` de
+-- `status` queda intacto: la lease es una columna, no un estado nuevo.
+--
+-- DDL-only, sin backfill: no hay registro de reclamos previos que reconstruir,
+-- y solo las filas reclamadas desde acá necesitan la marca.
+ALTER TABLE daily_guardia_posts ADD COLUMN posting_at TEXT;

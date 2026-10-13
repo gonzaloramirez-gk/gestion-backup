@@ -1443,6 +1443,8 @@ export const dailyGuardiaPosts = tracker.table(
     requestedBy: text("requested_by").notNull().default("worker"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
     postedAt: timestamp("posted_at", { withTimezone: true, mode: "string" }),
+    /** Lease del claim (107): cuándo se RECLAMÓ, no cuándo se reservó la fila. */
+    postingAt: timestamp("posting_at", { withTimezone: true, mode: "string" }),
     funFactAttempted: integer("fun_fact_attempted").notNull().default(0),
   },
   (t) => [

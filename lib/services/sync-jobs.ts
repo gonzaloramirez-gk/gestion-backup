@@ -579,17 +579,24 @@ export const SYNC_TIMER_JOBS: readonly SyncJob[] = [
      * minuto 08:59 ART (el timer dedicado de 60s garantiza que algún tick caiga
      * en ese minuto). Única excepción: si falla la API del dato, ese run no
      * postea y el próximo tick postea sin dato (máximo 2 runs y 1 solo mensaje
-     * por día). El día se marca en todos los demás casos para que ningún otro
-     * tick toque la feature. Si el proceso muere a mitad de corrida, al
-     * reiniciar la fila `pending` permite retomar sin duplicar un post enviado.
+     * por día). El día se cierra SOLO cuando el parte quedó publicado (`posted`)
+     * o ya lo estaba (`already-posted`): un salteo (`skipped` /
+     * `claimed-elsewhere`) o un fallo (`error` / `retry`) NO cierra el día, así
+     * que el próximo tick vuelve a reclamar y publica (una reserva con
+     * `posting_at` NULL o una lease vencida es retomable). Si el proceso muere a
+     * mitad de corrida, al reiniciar la fila `pending` permite retomar sin
+     * duplicar un post enviado.
      */
     async run(ctx) {
       const artDate = toArgDate(ctx.now.toISOString())
       try {
         const result = await runDailyGuardiaForDate(artDate)
-        // "retry" = falló el dato: el próximo tick postea sin dato. Todo lo
-        // demás (posted / already-posted / skipped / error) cierra el día.
-        if (result.status !== "retry") lastDailyGuardiaDate = artDate
+        // Solo cierra el día si efectivamente publicó o ya estaba publicado:
+        // `skipped` / `claimed-elsewhere` / `error` / `retry` dejan el día
+        // abierto para que el próximo tick reclame y publique.
+        if (result.status === "posted" || result.status === "already-posted") {
+          lastDailyGuardiaDate = artDate
+        }
         log(
           `daily-guardia: ${artDate} ${result.status}${
             result.status === "posted" ? ` ts=${result.ts}` : ""

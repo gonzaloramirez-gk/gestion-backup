@@ -13,6 +13,7 @@ Branch: `feat/analiticas-iniciativas` (misma rama de trabajo de la sesión). Del
 - **S6 — Rótulo de sección:** cuando la vista no muestra secciones por célula (supervisor), aparece el label "Detalle por persona" (uppercase tracking-wide muted) entre los tiles y las cards.
 - **S7 — No romper:** misma vista para la PM (células/PM = solo lectura), flujos de justificación y diálogos intactos; los tests que auditan el SOURCE (`baches-view-format-parity`, `baches-person-dialog-audit`, `member-day-justify-direct`) siguen verdes.
 - **S8 — Justificar desde la vista para AMBAS fuentes (pedido del usuario):** el botón **Justificar/Ver** por ventana ahora también aplica a baches de **planilla** (antes solo Supabase) — abre el MISMO `BachePersonDialog` con el ancla de planilla (`memberId` del task entry; fallback `member:<id>`); el pill de "Justificado" del día también abre el diálogo para planilla. El service agrega `memberId?` a `BacheTaskEntry` (primer member que aportó la entrada; `mergeBacheGroups` lo propaga por spread). La vista PM sigue siendo solo lectura.
+- **S9 — Justificación ligada al DÍA (pedido del usuario):** Justificar sobre una ventana abre el **modal ENTERO del día** (todo lo de esa iniciativa para esa persona) y encima deja el **form de esa ventana listo en un solo paso** (`initialFormKey = fecha-desde-hasta` de la ventana ORIGINAL, patrón member-day). "Ver" (ya justificado) abre el día sin auto-form (detalle). Mismo wiring para planilla y plataforma; el pill del día abre el detalle.
 
 ## Tasks
 
@@ -21,6 +22,7 @@ Branch: `feat/analiticas-iniciativas` (misma rama de trabajo de la sesión). Del
 - T3 [S5,S6] Profundidad del árbol (border-l en días) + label "Detalle por persona" — ✅
 - T4 [S7] Verificación: tsc + eslint limpios; 43/43 en los suites de baches/source-audit — ✅
 - T5 [S8] Justificar desde la vista (planilla incluida): botón Justificar/Ver por ventana + pill del día abren el BachePersonDialog con ancla memberId; `memberId?` en BacheTaskEntry — ✅
+- T6 [S9] Justificación ligada al día: `initialFormKey` de la ventana ORIGINAL → modal del día + auto-form en un paso (Justificar); Ver abre el detalle del día — ✅
 
 ## Log
 
@@ -28,3 +30,5 @@ Branch: `feat/analiticas-iniciativas` (misma rama de trabajo de la sesión). Del
 - L2 (2026-10-13, ejecución): pase de jerarquía (T1–T4) sobre `baches-view.tsx` — sin cambios de lógica/datos; copy de totales reemplazado por tiles (los textos viejos no estaban atados a tests). Evidencia: 43/43 + tsc/eslint limpios. La barra sigue siendo proporcional al máximo del alcance (peor = 100 %). Próximos pasos posibles si el usuario quiere más: personas colapsables (peor abierta por defecto), toolbar unificada, comparativa por persona con la barra + delta vs promedio del alcance.
 - L3 (2026-10-13, textual del usuario): "y que tambien se pueda justificar desde esa vista si se desea"
 - L4 (2026-10-13, ejecución): T5 — justificación desde la vista para PLANILLA (además de Supabase): el gate `canOpenSupaJustify && taskId.startsWith("supabase:")` se reemplazó por `canJustify` con ancla según fuente (platform → personId; planilla → `memberId` del entry, fallback `member:<id>`); el pill del día y el botón por ventana usan el mismo target; el diálogo (`BachePersonDialog`) sigue resolviendo ventanas/permisos server-side (getBacheWindowsAction cubre ambas fuentes). Service: `memberId?` en BacheTaskEntry + TaskAcc + `taskEntryOf` (primer member) + passthrough del mapper; merge lo propaga por spread. Evidencia: 98/98 en baches (overview + audits de source + paridad cross-surface) + tsc/eslint limpios.
+- L5 (2026-10-13, textual del usuario): "que la justificacion este ligada al dia, asi nos abre el modal entero con todo lo de ese dia sobre esa inciativa, asi es mas comodo"
+- L6 (2026-10-13, ejecución): T6 — wiring member-day aplicado en BachesView: Justificar por ventana calcula `bacheWindowFormKey(fecha, HH:MM de la ventana ORIGINAL)` y lo manda como `initialFormKey` → el diálogo abre el modal ENTERO del día (todas las ventanas de esa persona en esa iniciativa) con el form de esa ventana auto-abierto (findAutoOpenWindow respeta canJustify/no-justificada); "Ver" (justificada) y el pill del día abren sin auto-form. Test de regresión de source en `member-day-justify-direct` (61/61 con la tanda de baches) + tsc/eslint limpios.

@@ -10,12 +10,14 @@
  * `initialFormKey=fecha-desde-hasta` → auto-abre el form de ESA ventana en
  * un solo paso (clamp a neto, validación, refresh y badges intactos).
  * Ver (ya justificado) sigue en vista detalle, sin auto-form.
- * BachesView (supervisor) intacto: su Justificar/Ver por bache ya es un
- * solo modal y sigue aportando la vista del día.
+ * BachesView (supervisor) usa el MISMO wiring: Justificar abre el modal del
+ * día con el auto-form de la ventana; Ver abre el detalle del día.
  *
  * Offline: node:test puro, sin BD ni prod writes.
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import {
@@ -97,5 +99,27 @@ describe("member-day justify directo al form", () => {
     ];
     assert.ok(selfKey && findAutoOpenWindow(windows, selfKey));
     assert.ok(gapKey && findAutoOpenWindow(windows, gapKey));
+  });
+});
+
+describe("BachesView (supervisor) — Justificar ligado al DÍA sobre la iniciativa", () => {
+  it("abre el modal del día con el auto-form de la ventana ORIGINAL (un solo paso)", () => {
+    const source = readFileSync(
+      join(process.cwd(), "components/feature/baches/baches-view.tsx"),
+      "utf8",
+    );
+    assert.ok(
+      source.includes("initialFormKey={justifyTarget?.initialFormKey ?? null}"),
+      "la clave viaja al diálogo (modal del día)",
+    );
+    assert.ok(
+      source.includes("bacheWindowFormKey(") && source.includes("formatHM(bache.from)"),
+      "clave fecha-desde-hasta de la ventana original",
+    );
+    assert.ok(
+      source.includes("initialFormKey: bache.justified") &&
+        source.includes("? null"),
+      "Ver (ya justificado) abre el día sin auto-form",
+    );
   });
 });

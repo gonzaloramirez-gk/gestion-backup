@@ -31,7 +31,7 @@ import {
 } from "@/lib/db/repos/initiatives"
 import type { InitiativeDeliveryDailyRow } from "@/lib/db/schema"
 import { addDays } from "@/lib/domain/date"
-import { foldDeliveryDaily, type DeliveryDailyRawRow } from "@/lib/domain/delivery-daily"
+import { foldDeliveryDaily, foldDeliveryDailyTotals, type DeliveryDailyRawRow } from "@/lib/domain/delivery-daily"
 import { normalizeDeliveryUsername } from "@/lib/domain/seguimiento"
 import { getInitiativeAnalytics, getInitiativeAnalyticsFromRaw, type InitiativeAnalytics } from "@/lib/services/analytics"
 import { formatDuration } from "@/components/feature/seguimiento/format"
@@ -81,7 +81,7 @@ async function insertRawDelivery(delivery: RawDelivery): Promise<void> {
 async function readAggregate(): Promise<InitiativeDeliveryDailyRow[]> {
   return query<InitiativeDeliveryDailyRow>(
     `SELECT art_date, schema_id, rpc_username, done_count, retry_count,
-            sum_duration, rpc_full_name, last_submitted_at
+            sum_duration, rpc_full_name, last_submitted_at, first_start_at
      FROM initiative_delivery_daily
      ORDER BY art_date, schema_id, rpc_username`,
   )
@@ -602,6 +602,11 @@ describe("backfill completion marker (atomicity)", () => {
       "the missing day is added and the partial day is re-derived",
     )
 
+    const day10 = after.find((row) => row.art_date === "2026-08-10")
+    const day11 = after.find((row) => row.art_date === "2026-08-11")
+    assert.equal(day10?.first_start_at, "2026-08-10T11:58:20.000Z", "12:00:00 − 100 s (rebuild writes 103)")
+    assert.equal(day11?.first_start_at, "2026-08-11T11:59:10.000Z", "12:00:00 − 50 s")
+
     const marker = await query<{ value: string }>(
       "SELECT value FROM initiative_delivery_daily_meta WHERE key = ?",
       ["backfill-complete"],
@@ -628,6 +633,51 @@ describe("backfill completion marker (atomicity)", () => {
     assert.equal(second.skippedRun, true, "marker present => skipped")
     assert.equal(second.rows, 0)
     assert.equal(checksum(await readAggregate()), before)
+  })
+})
+
+describe("103 first_start_at — primera tarea del día por (día, schema, usuario)", () => {
+  it("fold: MIN start among winners, with the attempt-2 winner and no cross-midnight spans (pure)", () => {
+    const totals = foldDeliveryDailyTotals([
+      { art_date: "2026-08-10", schema_id: "s", rpc_username: "ana", task_id: "t1", rpc_full_name: null, submitted_at: "2026-08-10T12:00:00.000Z", duration_seconds: 100, attempt_number: 1 },
+      { art_date: "2026-08-10", schema_id: "s", rpc_username: "ana", task_id: "t2", rpc_full_name: null, submitted_at: "2026-08-10T13:00:00.000Z", duration_seconds: 300, attempt_number: 1 },
+      { art_date: "2026-08-10", schema_id: "s", rpc_username: "ana", task_id: "t1", rpc_full_name: null, submitted_at: "2026-08-10T12:30:00.000Z", duration_seconds: 40, attempt_number: 2 },
+      // Fin 00:30 ART, inicio 22:30 ART del día anterior (03:30Z − 2 h): el span
+      // cruza la medianoche ART, así que la regla `toInterval` lo excluye.
+      { art_date: "2026-08-10", schema_id: "s", rpc_username: "ana", task_id: "t3", rpc_full_name: null, submitted_at: "2026-08-10T03:30:00.000Z", duration_seconds: 7200, attempt_number: 1 },
+    ])
+    assert.equal(totals.done_count, 3)
+    assert.equal(totals.first_start_at, "2026-08-10T12:29:20.000Z", "start del winner attempt-2 de t1")
+  })
+
+  it("fold: null when EVERY winner crosses midnight ART", () => {
+    const totals = foldDeliveryDailyTotals([
+      { art_date: "2026-08-10", schema_id: "s", rpc_username: "ana", task_id: "t1", rpc_full_name: null, submitted_at: "2026-08-10T03:30:00.000Z", duration_seconds: 7200, attempt_number: 1 },
+    ])
+    assert.equal(totals.first_start_at, null)
+  })
+
+  it("write path persists first_start_at (migración 103) and the boot backfill rewrites it", async () => {
+    await upsertInitiative({ schemaId: SCHEMA, name: "Alpha" })
+    await upsertDelivery({ eventId: 1, schemaId: SCHEMA, taskId: "t1", rpcUsername: "ana", submittedAt: "2026-08-10T12:00:00.000Z", durationSeconds: 100 })
+    let rows = await readAggregate()
+    assert.equal(rows[0].first_start_at, "2026-08-10T11:58:20.000Z", "12:00:00 − 100 s")
+
+    // Fila "legacy" sin la columna 103 (NULL) y sin marcador → el backfill
+    // reconstruye desde el crudo y la pisa.
+    await db.execute({
+      sql: `INSERT INTO initiative_delivery_daily
+              (art_date, schema_id, rpc_username, done_count, retry_count,
+               sum_duration, rpc_full_name, last_submitted_at, first_start_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      args: ["2026-08-09", SCHEMA, "ana", 1, 0, 60, null, "2026-08-09T12:00:00.000Z"],
+    })
+    await db.execute("DELETE FROM initiative_delivery_daily_meta WHERE key = 'backfill-complete'")
+    const run = await backfillDeliveryDaily(db)
+    assert.equal(run.skippedRun, false, "sin marcador el rebuild corre")
+    rows = await readAggregate()
+    assert.equal(rows.length, 1, "la fila manual stale desaparece en el rebuild")
+    assert.equal(rows[0].first_start_at, "2026-08-10T11:58:20.000Z")
   })
 })
 

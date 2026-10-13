@@ -29,8 +29,8 @@ export const DELIVERY_DAILY_BACKFILL_KEY = "backfill-complete"
 
 const INSERT_SQL = `INSERT INTO initiative_delivery_daily
     (art_date, schema_id, rpc_username, done_count, retry_count,
-     sum_duration, rpc_full_name, last_submitted_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+     sum_duration, rpc_full_name, last_submitted_at, first_start_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 export type DeliveryDailyBackfillResult = {
   /** Aggregate rows inserted (0 when the run was skipped). */
@@ -82,6 +82,7 @@ export async function backfillDeliveryDaily(client: Client): Promise<DeliveryDai
           row.sum_duration,
           row.rpc_full_name,
           row.last_submitted_at,
+          row.first_start_at,
         ],
       })),
       "write",

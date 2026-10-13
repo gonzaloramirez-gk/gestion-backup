@@ -52,6 +52,8 @@ export type DeliveryDailyKey = {
   sum_duration: number
   rpc_full_name: string | null
   last_submitted_at: string | null
+  /** ISO del inicio más temprano del día (ver `DeliveryDailyTotals`). */
+  first_start_at: string | null
 }
 
 /**
@@ -72,6 +74,13 @@ export type DeliveryDailyTotals = {
   sum_duration: number
   rpc_full_name: string | null
   last_submitted_at: string | null
+  /**
+   * ISO del INICIO más temprano del día (submitted_at − duration_seconds de la
+   * entrega ganadora; migración 103) — la "primera tarea del día" del par
+   * (día × usuario). Misma regla que `toInterval`: una fecha inválida o un
+   * span que cruza la medianoche ART no cuenta; sin ganadoras válidas → null.
+   */
+  first_start_at: string | null
 }
 
 /**
@@ -85,17 +94,22 @@ export type DeliveryDailyTotals = {
  *   - `done_count` = winners, `retry_count` = rows − winners (attempt-agnostic);
  *   - `rpc_full_name` = first (ms order) subgroup winner's name, the
  *     seed-and-never-update value raw's `member.fullName` keeps;
- *   - `last_submitted_at` = the key's ms-max winner string.
+ *   - `last_submitted_at` = the key's ms-max winner string;
+ *   - `first_start_at` = MIN(start derivado) de las ganadoras (ISO), null si
+ *     ninguna tiene un span válido (regla `toInterval`).
  */
 export function foldDeliveryDailyTotals(rows: DeliveryDailyRawRow[]): DeliveryDailyTotals {
   const ordered = [...rows].sort((a, b) => deliveryMsOf(a.submitted_at) - deliveryMsOf(b.submitted_at))
   const winners = dedupeDeliveries(ordered)
 
   let sumDuration = 0
+  let firstStartMs = Number.POSITIVE_INFINITY
   let lastMs = Number.NEGATIVE_INFINITY
   let lastSubmittedAt: string | null = null
   for (const winner of winners) {
     sumDuration += winner.duration_seconds
+    const interval = toInterval(winner.submitted_at, winner.duration_seconds)
+    if (interval !== null && interval.startMs < firstStartMs) firstStartMs = interval.startMs
     const winnerMs = deliveryMsOf(winner.submitted_at)
     if (winnerMs > lastMs) {
       lastMs = winnerMs
@@ -109,6 +123,7 @@ export function foldDeliveryDailyTotals(rows: DeliveryDailyRawRow[]): DeliveryDa
     sum_duration: sumDuration,
     rpc_full_name: winners[0]?.rpc_full_name ?? null,
     last_submitted_at: lastSubmittedAt,
+    first_start_at: Number.isFinite(firstStartMs) ? new Date(firstStartMs).toISOString() : null,
   }
 }
 

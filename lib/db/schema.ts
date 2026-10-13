@@ -651,6 +651,13 @@ export type InitiativeDeliveryDailyRow = {
   rpc_full_name: string | null
   last_submitted_at: string | null
   /**
+   * ISO del inicio más temprano del día (migración 103):
+   * MIN(submitted_at − duration_seconds) de las entregas ganadoras, con la
+   * regla `toInterval` (span que cruza la medianoche ART no cuenta); null sin
+   * ganadoras con span válido.
+   */
+  first_start_at: string | null
+  /**
    * Nombre de la iniciativa (JOIN con initiatives, no columna real — solo
    * presente en filas de listDeliveryDailyByRange; null si no está catalogada).
    */

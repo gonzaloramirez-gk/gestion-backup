@@ -16,7 +16,6 @@ import { InitiativeTimesTable } from "@/components/feature/analytics/times-table
 import { UserTimesTable } from "@/components/feature/analytics/user-times-table"
 import { Input } from "@/components/ui/input"
 import { requireAuth } from "@/lib/auth-guard"
-import { daysFromNow, todayISO } from "@/lib/domain/date"
 import { getAnalyticsActivityScope, getInitiativeTimes, getUserTimes } from "@/lib/services/initiative-times"
 import { getUserById } from "@/lib/db/repos/users-switch"
 import { listActiveInitiatives } from "@/lib/db/repos/initiatives-switch"

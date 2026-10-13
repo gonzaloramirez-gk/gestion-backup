@@ -550,6 +550,8 @@ function toDeliveryDaily(row: DeliveryDailyRow): InitiativeDeliveryDailyRow {
     sum_duration: Number(row.sumDuration),
     rpc_full_name: row.rpcFullName,
     last_submitted_at: row.lastSubmittedAt,
+    first_start_at: row.firstStartAt ?? null,
+    sum_valid_duration: Number(row.sumValidDuration ?? 0),
     initiative_name: row.initiativeName ?? null,
   });
 }

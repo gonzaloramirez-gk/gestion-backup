@@ -80,15 +80,22 @@ daemon conservando un CLI para one-offs; trocear el backfill que todavía lee to
       (`sheets-ingest.ts:554-571`, y el reenvío de duplicados **no encola**), y el `DELETE` de la cola
       **no compara `requested_at`** (`task-recompute-queue-drizzle.ts:95-105`), así que puede borrar una
       fecha reencolada mientras calculaba. **Hecha** (ver evidencia U3a-1).
-- [ ] **U3a-2** Derivados de datos: el rollover **archiva antes de insertar** el reemplazo
+- [x] **U3a-2** Derivados de datos: el rollover **archiva antes de insertar** el reemplazo
       (`task-sheets.ts:5065-5077`) y el calendar **persiste los eventos antes** de recalcular, así que
-      un corte pierde `changedPersonIds` (`google-meetings.ts:106,143`).
-- [ ] **U3a-3** Avisos externos: el ranking **reserva el slot antes de enviar**
+      un corte pierde `changedPersonIds` (`google-meetings.ts:106,143`). **Hecha** (`283aa2e`).
+- [x] **U3a-1b** Cerrar el mismo agujero de `requested_at` en el repo libsql de la cola: libsql **sigue
+      siendo el driver default** hasta el cutover, así que no era teórico, y el re-encolado del calendar
+      solo sirve si sobrevive a una limpieza concurrente. **Hecha** (`526e28d`).
+- [x] **U3a-3** Avisos externos: el ranking **reserva el slot antes de enviar**
       (`captcha-slack-bot.ts:265-266`) y el parte diario y los pendientes **postean antes de marcar**, así
-      que un corte los duplica o los deja irrecuperables.
-- [ ] **U3b** Presupuesto por invocación: `SyncJobContext` gana deadline y presupuesto, los drenadores
-      aceptan un lote máximo, y **los defaults preservan el comportamiento del daemon** (sin presupuesto =
-      se comporta como hoy). Lo que sobra lo toma la invocación siguiente.
+      que un corte los duplica o los deja irrecuperables. **Hecha** (ver evidencia U3a-3).
+- [ ] **U3b-1** Presupuesto en los dos drenadores (ingesta por carril y recompute) y en el pull de
+      planillas: `SyncJobContext` gana deadline y lote máximo, **los defaults preservan el comportamiento
+      del daemon** (sin presupuesto = como hoy), lo que no se procesa queda en la cola para la próxima
+      invocación, y las colecciones grandes (tareas) se recorren **por las más viejas primero** para que
+      nadie quede sin atender. Lo que sobra lo toma la invocación siguiente.
+- [ ] **U3b-2** Presupuesto en las colecciones sin cola propia (calendar por persona, baches por célula):
+      mismo criterio de "las más viejas primero" y deadline por unidad.
 - [ ] **U4** Locks durables por job: reemplazar el anti-solape en memoria por `pg_try_advisory_lock`
       dentro de la base, porque `pg_net` no permite detectar solape desde el scheduler. Incluye dos
       **exclusiones que hoy no excluyen**: el claim de la cola manual de guardias relee `running` sin
@@ -232,5 +239,41 @@ razón escrita.
 por `(task_id, date)` sin guarda de `requested_at`). No se tocó: el camino que va a correr es Postgres, y
 cambiar el libsql en esta unidad habría mezclado dos intenciones. Si el rollback a Turso se usara de
 verdad, ese agujero sigue ahí.
+
+### U3a-2 / U3a-1b / U3a-3 — el resto de la seguridad al corte, y una política de avisos
+
+**U3a-2 (rollover + calendar, `283aa2e`).** El rollover archivaba el objetivo vencido y **después** creaba
+el reemplazo: un corte en el medio dejaba el día sin objetivo activo y las métricas midiendo contra nada.
+Ahora el reemplazo se crea primero y el vencido se archiva después, así que el día siempre tiene objetivo;
+y para que una re-corrida (normal bajo cron) no cree un segundo reemplazo, el insert se saltea cuando ya
+existe un objetivo de ese usuario y tarea con la ventana de hoy, que es la firma exacta del reemplazo
+porque este rollover es el único productor de fechas fijas. **El guard obvio habría sido incorrecto:**
+con el orden invertido el vencido todavía está `active` en el momento del insert, así que "ya hay un
+objetivo activo" habría bloqueado la fila legítima.
+
+El calendar guardaba los eventos y se llevaba los afectados **en memoria** para disparar su recompute: un
+corte entre las dos cosas dejaba eventos que ninguna corrida posterior considera nuevos, así que el
+derivado quedaba viejo para siempre y sin ningún error. Ahora la intención es durable en la cola de
+recompute y se escribe **antes y después** de persistir: la de antes cubre el corte entre persistir y lo
+que sigue, y la de después cubre al drenador que ya había consumido la primera entrada y habría
+recalculado con las reuniones viejas.
+
+**U3a-1b (`526e28d`).** El mismo agujero de `requested_at` existía en el repo libsql de la cola y no era
+teórico: libsql sigue siendo el driver default hasta el cutover. Y se volvió *load-bearing* con el arreglo
+del calendar: reanunciar un día solo sirve si el anuncio sobrevive a una limpieza concurrente.
+
+**U3a-3 (`captcha-slack-bot.ts`).** Dos fracasos distintos necesitaban respuestas opuestas, y la
+diferencia **no es el tamaño de la ventana** (las dos son de milisegundos) sino qué sobrevive:
+
+| Aviso | Política | Por qué |
+|---|---|---|
+| **Ranking** (11:15 / 17:00 / sáb 12:00) | **Al menos una vez, con recuperación** | La pérdida era **permanente**: el slot quedaba reclamado y nadie lo reintentaba, así que el ranking del día no salía nunca. Ahora un reclamo de más de 10 minutos se considera muerto y se recupera (mucho más que el presupuesto del job, así que una corrida viva nunca se confunde con una muerta). |
+| **Pendientes de captcha** | **Al menos una vez** (publicar y después marcar), y ahora está escrito como **política**, no como descuido | Marcar primero se come el cruce y no vuelve solo: el edge queda marcado sin avisar hasta que la cola baje del umbral otra vez, que para un backlog puede ser horas. Para una alerta, **una repetida es más barata que una perdida**. |
+| **Parte diario** | **Al menos una vez** (igual que hoy) | Misma razón. Residual **documentado y no arreglado**: cerrarlo pediría una columna de lease (`daily_guardia_posts.posting_at`) y **aun así no cerraría la ventana del todo** sin verificar contra Slack. No se agrega schema para achicar una ventana de milisegundos sin eliminarla. |
+
+**Lo que U3a destapó para U4 (concurrencia, no corte):** el lease del ranking **no excluye el solape** (dos
+invocaciones pueden leer el mismo slot vencido y publicar las dos), el claim del parte diario entrega la
+misma fila a **ambos** callers, y `pending_above` es un booleano **sin dueño** (dos polls concurrentes
+leen `false` y postean los dos). Todo eso es U4.
 
 _(el resto se completa al cerrar cada unidad)_

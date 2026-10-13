@@ -416,3 +416,75 @@ are identical:
   `changed` shrink over ticks, then remove the cap. In the Executions log
   expect `[catalog-copy] OK: …` + the usual `[catalog-push]` lines +
   `[catalog] tick done OK: …`.
+
+## IgnaWeb push-only (`ignaweb-push.gs`) — SIN espejo
+
+IgnaWeb es el caso más simple del repo: **la hoja `Input` original ES el
+insumo**, así que el script va **container-bound** a esa planilla
+(Extensiones → Apps Script desde la hoja) y empuja directo, sin copia. No hay
+archivo espejo, no hay dos spreadsheet IDs, no hay ventana de "leer a medio
+copiar". El pipeline de push (delta por hash, paging por cantidad con `fila`,
+checkpoints, ACK condicional, gate de horario) es el mismo de M6/Shipping.
+
+- Entry point único con trigger: `ignawebPushTick()`. Todos los helpers son
+  `ignaweb*`; log tag `[ignaweb]`. No colisiona con M6/1688/Shipping/Catalog.
+  **Sin trigger propio de copia**: no lo hay, y no hay que crearlo.
+- Cadencia recomendada: **1 vez/día** (IgnaWeb es histórico + analíticas, ver
+  `docs/architecture.md`), no cada 5 min como M6.
+- Script Properties con prefijo **`IGNAWEB_`** (URL + secreto van SOLO acá):
+
+  | Property | Required | Default | What |
+  |---|---|---|---|
+  | `IGNAWEB_PUSH_URL` | yes | — | Endpoint URL (`…/api/ingest/sheets`, ver Local vs prod) |
+  | `IGNAWEB_PUSH_SECRET` | yes | — | Mismo valor que el server `SHEETS_INGEST_SECRET` |
+  | `IGNAWEB_PUSH_PLANILLA` | no | `IgnaWeb` | Task id o título exacto (la tarea debe existir en el tracker) |
+  | `IGNAWEB_SOURCE_SHEET` | no | `Input` | Pestaña fuente (el insumo original) |
+  | `IGNAWEB_STATE_SHEET` | no | `_push_state_ignaweb` | Hoja oculta de estado (`key\|hash`) |
+  | `IGNAWEB_BATCH_SIZE` | no | `1000` | Filas por página (tope 2000) |
+  | `IGNAWEB_MAX_PAGES_PER_TICK` | no | `0` (= unlimited) | Tope de páginas por tick; el resto se reintenta |
+  | `IGNAWEB_DRY_RUN` | no | `false` | `true` = calcula + loguea, sin POST ni escritura de estado |
+  | `IGNAWEB_WORK_HOURS_GATE` | no | `true` | IgnaWeb corre **lun–vie 09:00–17:00 ART**; fuera de esa ventana el tick no hace POST. Poné `false` para desactivarlo |
+  | `IGNAWEB_SYNC_FROM_DATE` | no | `2026-08-13` | Corte de histórico sellado (mismo que el server) |
+  | `IGNAWEB_COL_USER` | no | `Users` | Nombre real de la columna de usuario |
+  | `IGNAWEB_COL_DATE` | no | `FECHA` | Columna de día (opcional; sólo cross-check) |
+  | `IGNAWEB_COL_START` | no | `TIMESTAMP_INIT` | Columna de inicio |
+  | `IGNAWEB_COL_FINISH` | no | `TIMESTAMP_FINISH` | Columna de fin |
+  | `IGNAWEB_STATUS_POLL_ATTEMPTS` | no | `8` | Rondas de `GET /ingest/status` (sólo modo worker/intake) |
+  | `IGNAWEB_STATUS_POLL_INTERVAL_MS` | no | `5000` | Pausa entre rondas de status (ms) |
+  | `IGNAWEB_STATUS_DRAIN_DEADLINE_MS` | no | `120000` | Techo duro del drain de confirmación (ms) |
+
+- **URL: worker vs app (elegí uno).**
+  - **Worker (intake async, recomendado):** `https://<worker-host>/ingest/sheets`
+    — responde `202` + `id`; el worker inserta y el tick **confirma** con
+    `GET <worker>/ingest/status`. El worker procesa la cola cada ~15s
+    (`INGEST_POLL_MS`), así que la ventana de polling debe superar ese drain;
+    de ahí los defaults `8 × 5s` (~40s). Si tu worker fuera más lento, subí
+    `IGNAWEB_STATUS_POLL_ATTEMPTS`/`_INTERVAL_MS` (sin tocar código).
+  - **App (directo):** `https://tracker-gk.vercel.app/api/ingest/sheets`
+    — responde `200` y ackea en el **mismo** tick, sin polling. Cómodo para
+    probar, pero escribe directo a Turso desde Vercel (sin el lock del worker).
+- Forma de la hoja: cada fila es UNA tarea; un usuario puede tener hasta 10
+  tareas por día (a veces menos, ~250 filas/día). No hay columna de
+  resultado/estado. Las columnas relevantes son usuario + inicio + fin;
+  cualquier otra (p.ej. una `Start` vacía) se ignora.
+- Gate de fila trabajada: usuario no vacío + inicio y fin válidos, MISMO día,
+  `fin > inicio`, día ≥ `IGNAWEB_SYNC_FROM_DATE`. Si `FECHA` viene y no
+  coincide con el día del inicio, la fila se saltea (anomalía contada).
+- Key = `LOWER(user)|día|inicio|fin` + SHA-256 del contenido. Se manda
+  `{ mail, inicio, fin, fila }` — **sin** `extras`: el server defaultea
+  `result = "done"`.
+- **Sin producto NO colapsa** (verificado en `lib/services/sheets-ingest.ts`):
+  el gate de duplicados del origen sólo aplica si la fila trae `product_id`.
+  IgnaWeb no manda producto → las hasta-10 tareas del mismo usuario/día entran
+  todas.
+- Setup: pegá `ignaweb-push.gs` en la planilla de IgnaWeb (Extensions → Apps
+  Script), cargá las propiedades, y creá UN trigger sobre `ignawebPushTick`
+  (conveniente: diario). Mandá un lote de prueba con `IGNAWEB_DRY_RUN=true`
+  primero (calcula + loguea, sin POST). Planned cutover: sumá `IgnaWeb` a
+  `SHEET_PULL_DISABLED_TITLES` (o su id a `SHEET_PULL_DISABLED_IDS`) para
+  dejarla push-only.
+- **Si el script NO va container-bound**, hay que agregar una property de
+  spreadsheet id; hoy asume `getActiveSpreadsheet()` a propósito (cero IDs).
+- **Si `Input` se limpia/reinicia entre ticks**, las filas no empujadas se
+  pierden: la hoja de estado evita re-enviar, no recupera lo borrado. En ese
+  caso habría que volver al modelo con espejo (M6/Shipping).

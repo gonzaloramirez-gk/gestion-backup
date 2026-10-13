@@ -3,7 +3,7 @@
  * (2026-09-24, rework-baches):
  *
  * Problema 1 — el modal de planilla mostraba `Exceso por período (N)` con
- * fecha + `Mañana (09:15–13:00) → 14′ · 0 justificados · 14 pendientes` pero
+ * fecha + `Mañana (09:15–13:00) → 0 justificados · 14 pendientes` pero
  * SIN el detalle de qué hora a qué hora ocurrió cada gap. Diagnóstico
  * confirmado: `BachePersonDialog` (detail-dialogs.tsx) montaba
  * `ExcessJustifyList` SIN `auditByBucket` (el desplegable `<details>Ver
@@ -122,7 +122,7 @@ describe("Problema 1 — el modal de planilla muestra los cortitos con horario y
       "el modal no repite la fecha por período (showDate: false desde 2026-09-30)",
     )
     assert.match(html, /Mañana \(09:15–13:00\)/, "label canónico con rango")
-    assert.match(html, /20′ · 0 justificados · 20 pendientes/, "total del período")
+    assert.match(html, /0 justificados · 20 pendientes/, "reparto del período (justificados vs pendientes)")
     assert.match(html, /Ver cortitos \(3\)/, "desplegable con los 3 gaps")
     assert.match(html, /10:00 → 10:08/, "horario HH:MM→HH:MM del gap")
     assert.match(html, /10:20 → 10:25/, "horario del tercer gap")
@@ -226,5 +226,79 @@ describe("Regresión 2026-09-24 — el diálogo de planilla NUNCA lista aportes 
       BUCKET.seconds,
       "Σ aportes = total del período",
     )
+  })
+})
+
+describe("Fix PM 2026-10-11 — el modal de la PM arma los cortitos con las piezas del server", () => {
+  // Las superficies PM (dashboard, vista baches, métricas) montan
+  // `BachePersonDialog` SIN timeline cargada en el cliente: no pueden armar el
+  // audit con `groupTimelineGapsByExcessBucket` como /seguimiento. El fetch
+  // (`getBacheWindowsAction`) ahora devuelve las piezas (`data.auditGaps`,
+  // misma extracción que los buckets, planilla Y plataforma) y el diálogo las
+  // agrupa con la MISMA función compartida. La PM ve lo mismo que los
+  // supervisores en ambos tipos de iniciativa.
+  const PM_DIALOG_SOURCES = [
+    "components/feature/pm-dashboard/alert-cards.tsx",
+    "components/feature/baches/baches-view.tsx",
+    "components/feature/baches/initiative-metrics.tsx",
+  ]
+
+  it("el diálogo construye el audit con las piezas del server cuando no recibe prop", () => {
+    const dialog = readSource(PERSON_DIALOG)
+    assert.match(dialog, /auditByBucket: auditByBucketProp/, "el prop explícito queda como prioridad")
+    assert.match(dialog, /result\.data\.auditGaps/, "consume las piezas servidas")
+    assert.match(dialog, /result\.data\.auditToleranceSeconds/, "tope M servido (hover del badge)")
+    assert.match(dialog, /function auditFromServerPieces/, "helper de agrupación por fecha")
+    assert.match(
+      dialog,
+      /groupTimelineGapsByExcessBucket\(list, date, toleranceSeconds\)/,
+      "MISMA agrupación compartida que las superficies con timeline",
+    )
+    assert.match(dialog, /auditByBucket=\{auditByBucket\}/, "el bucket sigue recibiendo el audit efectivo")
+  })
+
+  it("las tres superficies PM montan el diálogo sin audit propio (el server lo cubre)", () => {
+    for (const source of PM_DIALOG_SOURCES) {
+      const text = readSource(source)
+      assert.match(text, /BachePersonDialog/, `${source} monta el diálogo`)
+      assert.doesNotMatch(text, /auditByBucket=/, `${source} no arma timeline: delega en el server`)
+    }
+  })
+
+  it("las piezas del server (gap/self netted) agrupan con horario, aporte y tope", () => {
+    const pieces = [
+      { fromIso: "2026-09-24T13:00:00.000Z", toIso: "2026-09-24T13:06:00.000Z", seconds: 360, kind: "gap" as const },
+      {
+        fromIso: "2026-09-24T13:10:00.000Z",
+        toIso: "2026-09-24T13:17:00.000Z",
+        seconds: 420,
+        kind: "self" as const,
+        alreadyNetted: true,
+      },
+    ]
+    const audit = groupTimelineGapsByExcessBucket(pieces, DAY, TOL)
+    const morning = audit.get(excessBucketFormKey(DAY, "morning"))!
+    assert.equal(morning.length, 2)
+    assert.equal(morning[0]!.kind, "gap", "hueco entre tareas")
+    assert.equal(morning[1]!.kind, "self", "remanente intra (en tarea)")
+    assert.equal(morning[1]!.netted, true, "el remanente lleva el tope descontado")
+    assert.equal(morning[1]!.topeSeconds, TOL, "el tope M viaja para el hover del badge")
+    assert.equal(
+      morning.reduce((sum, gap) => sum + gap.excessSeconds, 0),
+      360 + 420,
+      "Σ aportes = piezas completas",
+    )
+  })
+
+  it("el server emite las piezas con los mismos gates que los buckets (planilla y plataforma)", () => {
+    const core = readSource("lib/actions/pm-dashboard-core.ts")
+    assert.match(core, /export type BacheAuditGapPiece/, "tipo de pieza servido")
+    assert.match(core, /auditToleranceSeconds: sheetToleranceSeconds/, "M resuelto del path planilla")
+    assert.match(core, /auditToleranceSeconds: toleranceSeconds/, "M de la iniciativa (plataforma)")
+    assert.match(core, /netRangesOfGapSec/, "piezas = TRAMOS post-pausas (la unidad del bucket y de la timeline)")
+    assert.match(core, /parentNetSeconds/, "gate R4.3 del padre (paridad con la timeline del supervisor)")
+    assert.match(core, /intraBacheWindowsByMemberDate/, "gate R4 inter↔intra-bache padre")
+    assert.match(core, /isSheetExcessCovered/, "mismo veredicto de cobertura que los buckets (planilla)")
+    assert.match(core, /isExcessCovered/, "mismo veredicto de cobertura que los buckets (plataforma)")
   })
 })

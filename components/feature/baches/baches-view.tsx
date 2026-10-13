@@ -7,6 +7,7 @@ import { ActivityIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/page-header";
 import { AppleCard } from "@/components/feature/card";
+import { PersonAvatar } from "@/components/feature/person-avatar";
 import { BachePersonDialog } from "@/components/feature/pm-dashboard/detail-dialogs";
 import { BachesInitiativeMetrics } from "@/components/feature/baches/initiative-metrics";
 import { Button } from "@/components/ui/button";
@@ -80,6 +81,8 @@ export type BachesViewProps = {
  */
 const NUM_COL = "w-36 shrink-0 text-right tabular-nums sm:w-40";
 const NUM_INSET = "pr-6";
+/** Chip base de la vista — una sola receta para todos los badges. */
+const CHIP = "inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium";
 
 /** "YYYY-MM-DD HH:MM:SS" (wall-clock ART) → "HH:MM" textual, sin parseo TZ. */
 function formatHM(timestamp: string): string {
@@ -133,6 +136,39 @@ function justificationMotives(baches: BacheItem[]): string[] {
 /** Recorte razonable para el Tooltip (el detalle completo vive en el diálogo). */
 function truncateMotive(motive: string, max = 160): string {
   return motive.length > max ? `${motive.slice(0, max - 1).trimEnd()}…` : motive;
+}
+
+/**
+ * Tile de totales (jerarquía MACRO de la vista): valor grande + label arriba y
+ * un hint de composición abajo. Reemplaza la vieja línea de prosa — el usuario
+ * lee "cuánto y de qué" de un vistazo antes de bajar al detalle por persona.
+ */
+function StatTile({
+  label,
+  value,
+  hint,
+  tone = "default",
+}: {
+  label: string;
+  value: string;
+  hint?: string;
+  tone?: "default" | "blue" | "amber";
+}) {
+  return (
+    <div className="rounded-2xl bg-foreground/[0.03] p-4 ring-1 ring-foreground/5">
+      <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
+      <p
+        className={cn(
+          "mt-1 text-2xl font-semibold tracking-tight tabular-nums",
+          tone === "blue" && "text-blue-600 dark:text-blue-400",
+          tone === "amber" && "text-amber-600 dark:text-amber-400",
+        )}
+      >
+        {value}
+      </p>
+      {hint ? <p className="mt-0.5 text-xs text-muted-foreground/80">{hint}</p> : null}
+    </div>
+  );
 }
 
 /**
@@ -213,21 +249,26 @@ export function BachesView({
   initiativeMetrics,
 }: BachesViewProps) {
   const router = useRouter();
-  // Diálogo de justificar/anular para baches Supabase (supervisor): reutiliza
-  // el MISMO BachePersonDialog del PM (misma UX/reglas/claves
-  // supabase:<schema>|personId|fecha|desde|hasta). Sheets se justifica desde
-  // el detalle de la tarea (task-sheet-detail, intacto). La PM es solo lectura
-  // (celulas definido → sin botones).
-  const [supaJustify, setSupaJustify] = useState<{
+  // Diálogo de justificar/anular (supervisor) — MISMO BachePersonDialog del PM
+  // (misma UX/reglas/claves). Sirve para las DOS fuentes: plataforma
+  // (personId, clave supabase:<schema>|personId|…) y planilla (memberId del
+  // task entry). El diálogo resuelve ventanas/permisos en el server. La PM es
+  // solo lectura (celulas definido → sin botones).
+  const [justifyTarget, setJustifyTarget] = useState<{
     taskId: string;
-    personId: string;
+    memberId: string;
+    personId: string | null;
     personName: string;
     initiativeTitle: string;
     date: string;
   } | null>(null);
   // Solo la vista del supervisor (sin selector de célula) ofrece justificar;
   // la vista PM (celulas definido) es solo lectura.
-  const canOpenSupaJustify = celulas === undefined;
+  const canJustify = celulas === undefined;
+  // Ancla de planilla del diálogo: memberId del task entry (fallback: el
+  // sufijo de la key `member:<id>` cuando la persona no tiene link global).
+  const sheetMemberIdOf = (task: { memberId?: string }, personKey: string): string =>
+    task.memberId ?? (personKey.startsWith("member:") ? personKey.slice("member:".length) : "");
   const prevRef = periodo === "mes" ? addDays(desde, -1) : addDays(refParam, -7);
   const nextRef = periodo === "mes" ? addDays(hasta, 1) : addDays(refParam, 7);
   const canGoNext = hasta < today;
@@ -467,32 +508,37 @@ export function BachesView({
         )
       ) : (
         <>
-          {/* Totales NETOS pendientes: lo justificado descuenta del tiempo y
-              del conteo pero sigue listado abajo como registro marcado. */}
-          <p className="text-sm text-muted-foreground" role="status">
-            Total inactivo{" "}
-            <span className="font-semibold text-foreground tabular-nums">{formatBacheMinutes(totalSeconds)}</span> ·{" "}
-            {bacheCount} {bacheCount === 1 ? "bache pendiente" : "baches pendientes"} · {personCount}{" "}
-            {personCount === 1 ? "persona" : "personas"}
-            {justifiedCount > 0 ? (
-              <span className="text-blue-600 dark:text-blue-400">
-                {" "}
-                · {justifiedCount} {justifiedCount === 1 ? "justificado" : "justificados"}
-              </span>
-            ) : null}
-            {partialCount > 0 ? (
-              <span className="text-blue-600 dark:text-blue-400">
-                {" "}
-                · {partialCount} {partialCount === 1 ? "parcial" : "parciales"}
-              </span>
-            ) : null}
-            {totalExcessSeconds > 0 ? (
-              <span className="text-amber-600 dark:text-amber-400">
-                {" "}
-                · exceso {formatBacheMinutes(totalExcessSeconds)}
-              </span>
-            ) : null}
-          </p>
+          {/* Totales NETOS pendientes (jerarquía macro): tiles para lectura de
+              un vistazo. Lo justificado descuenta del tiempo y del conteo pero
+              sigue listado abajo como registro marcado. */}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" role="status">
+            <StatTile
+              label="Inactivo pendiente"
+              value={formatBacheMinutes(totalSeconds)}
+              hint={`${bacheCount} ${bacheCount === 1 ? "bache pendiente" : "baches pendientes"} en el rango`}
+            />
+            <StatTile
+              label="Exceso"
+              value={totalExcessSeconds > 0 ? formatBacheMinutes(totalExcessSeconds) : "—"}
+              hint="tramos < 10 min sobre el tolerado"
+              tone="amber"
+            />
+            <StatTile
+              label="Justificados"
+              value={String(justifiedCount + partialCount)}
+              hint={
+                partialCount > 0
+                  ? `${justifiedCount} completos · ${partialCount} ${partialCount === 1 ? "parcial" : "parciales"}`
+                  : "ventanas con motivo cargado"
+              }
+              tone="blue"
+            />
+            <StatTile
+              label="Personas"
+              value={String(personCount)}
+              hint="con bache ≥ 10 min en el rango"
+            />
+          </div>
 
           {groups.map((group) => (
             <section
@@ -526,13 +572,22 @@ export function BachesView({
                     ) : null}
                   </p>
                 </div>
-              ) : null}
+              ) : (
+                <h2 className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                  Detalle por persona
+                </h2>
+              )}
 
               {group.persons.map((person, personIndex) => (
                 <AppleCard key={person.key}>
                   <div className="flex items-start justify-between gap-4">
-                    <div className="flex min-w-0 items-baseline gap-2">
-                      <span className="shrink-0 text-sm text-muted-foreground tabular-nums">
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <PersonAvatar
+                        name={person.displayName}
+                        picture={person.picture}
+                        className="mt-0.5 size-8 text-xs"
+                      />
+                      <span className="mt-0.5 shrink-0 rounded-full bg-foreground/10 px-2 py-0.5 text-xs font-semibold text-foreground tabular-nums">
                         <span className="sr-only">Puesto </span>
                         {personIndex + 1}
                       </span>
@@ -540,40 +595,41 @@ export function BachesView({
                         <h3 className="truncate text-base font-semibold tracking-tight text-foreground">
                           {person.displayName}
                         </h3>
-                        <p className="mt-0.5 text-sm text-muted-foreground">
-                          {person.netCount} {person.netCount === 1 ? "bache pendiente" : "baches pendientes"} ·{" "}
-                          {person.tasks.length} {person.tasks.length === 1 ? "tarea" : "tareas"}
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <span className={cn(CHIP, "bg-foreground/5 text-muted-foreground")}>
+                            {person.netCount} {person.netCount === 1 ? "bache pendiente" : "baches pendientes"}
+                          </span>
+                          <span className={cn(CHIP, "bg-foreground/5 text-muted-foreground")}>
+                            {person.tasks.length} {person.tasks.length === 1 ? "tarea" : "tareas"}
+                          </span>
                           {person.justifiedCount > 0 ? (
-                            <span className="text-blue-600 dark:text-blue-400">
-                              {" "}
-                              · {person.justifiedCount}{" "}
-                              {person.justifiedCount === 1 ? "justificado" : "justificados"}
+                            <span className={cn(CHIP, "bg-blue-500/10 text-blue-600 dark:text-blue-400")}>
+                              {person.justifiedCount} {person.justifiedCount === 1 ? "justificado" : "justificados"}
                             </span>
                           ) : null}
                           {person.partialCount > 0 ? (
-                            <span className="text-blue-600 dark:text-blue-400">
-                              {" "}
-                              · {person.partialCount}{" "}
-                              {person.partialCount === 1 ? "parcial" : "parciales"}
+                            <span className={cn(CHIP, "bg-blue-500/10 text-blue-600 dark:text-blue-400")}>
+                              {person.partialCount} {person.partialCount === 1 ? "parcial" : "parciales"}
                             </span>
                           ) : null}
                           {person.switchCount > 0 ? (
-                            <span className="text-muted-foreground">
-                              {" "}
-                              · {person.switchCount}{" "}
+                            <span
+                              title="Cambios de iniciativa: huecos cubiertos por trabajo en otra iniciativa — no cuentan como bache"
+                              className={cn(CHIP, "bg-muted text-muted-foreground")}
+                            >
+                              {person.switchCount}{" "}
                               {person.switchCount === 1 ? "cambio de iniciativa" : "cambios de iniciativa"}
                             </span>
                           ) : null}
                           {person.excessSeconds > 0 ? (
                             <span
                               title="Exceso acumulado (tramos sub-10 min por encima del máximo tolerable M, por período, tope 1 h; incluye el remanente dentro de una misma fila). El aporte es el tramo completo: la tolerancia no se resta. Suma al total; el neto descuenta lo justificado."
-                              className="text-amber-600 dark:text-amber-400"
+                              className={cn(CHIP, "bg-amber-500/10 text-amber-600 dark:text-amber-400")}
                             >
-                              {" "}
-                              · Exceso {formatBacheMinutes(person.excessSeconds)}
+                              Exceso {formatBacheMinutes(person.excessSeconds)}
                             </span>
                           ) : null}
-                        </p>
+                        </div>
                       </div>
                     </div>
                     <div className={cn(NUM_COL, NUM_INSET, "text-right")}>
@@ -587,7 +643,7 @@ export function BachesView({
                   {/* Barra proporcional al máximo neto del alcance: el peor caso
                       llena el 100 %, monocromo sobrio sin acentos nuevos. */}
                   <div
-                    className="h-1 overflow-hidden rounded-full bg-foreground/10"
+                    className="h-1.5 overflow-hidden rounded-full bg-foreground/10"
                     aria-hidden="true"
                   >
                     <div
@@ -712,17 +768,20 @@ export function BachesView({
                               return (
                               <div
                                 key={day.date}
-                                className={cn(dayIndex > 0 && "mt-2 border-t border-foreground/10 pt-2")}
+                                className={cn(
+                                  "border-l-2 border-foreground/10 pl-3",
+                                  dayIndex > 0 && "mt-2.5 border-t border-foreground/10 pt-2.5",
+                                )}
                               >
                                 {/* Día: badge de fecha + tiempos agregados (justificado / breaks)
                                     y el NETO a la derecha. El detalle por ventana ya no repite
                                     "Break automático · X": la suma vive acá. */}
-                                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 py-1.5">
+                                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-xl bg-foreground/[0.04] px-3 py-2">
                                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                                    <span className="rounded-full bg-foreground/10 px-2.5 py-0.5 text-xs font-semibold text-foreground tabular-nums">
+                                    <span className="rounded-full bg-foreground px-2.5 py-0.5 text-xs font-semibold text-background tabular-nums">
                                       {formatShortDate(day.date)}
                                     </span>
-                                    <span className="text-xs text-muted-foreground">
+                                    <span className={cn(CHIP, "bg-foreground/10 text-foreground")}>
                                       {dayPendingCount}{" "}
                                       {dayPendingCount === 1 ? "bache pendiente" : "baches pendientes"}
                                     </span>
@@ -731,11 +790,14 @@ export function BachesView({
                                         className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
                                         motives={justificationMotives(day.baches)}
                                         onOpen={
-                                          canOpenSupaJustify && task.taskId.startsWith("supabase:")
+                                          canJustify
                                             ? () =>
-                                                setSupaJustify({
+                                                setJustifyTarget({
                                                   taskId: task.taskId,
-                                                  personId: person.key,
+                                                  memberId: task.taskId.startsWith("supabase:")
+                                                    ? ""
+                                                    : sheetMemberIdOf(task, person.key),
+                                                  personId: task.taskId.startsWith("supabase:") ? person.key : null,
                                                   personName: person.displayName,
                                                   initiativeTitle: task.taskTitle,
                                                   date: day.date,
@@ -764,9 +826,31 @@ export function BachesView({
                                       </span>
                                     ) : null}
                                   </div>
-                                  <p className={cn(NUM_COL, NUM_INSET, "shrink-0 text-sm font-semibold text-foreground")}>
-                                    {day.baches.length > 0 ? formatBacheMinutes(dayNetSeconds) : null}
-                                  </p>
+                                  <div className="flex shrink-0 items-center gap-2">
+                                    <p className={cn(NUM_COL, NUM_INSET, "text-base font-semibold text-foreground")}>
+                                      {day.baches.length > 0 ? formatBacheMinutes(dayNetSeconds) : null}
+                                    </p>
+                                    {canJustify && dayRows.length > 0 ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setJustifyTarget({
+                                            taskId: task.taskId,
+                                            memberId: task.taskId.startsWith("supabase:")
+                                              ? ""
+                                              : sheetMemberIdOf(task, person.key),
+                                            personId: task.taskId.startsWith("supabase:") ? person.key : null,
+                                            personName: person.displayName,
+                                            initiativeTitle: task.taskTitle,
+                                            date: day.date,
+                                          })
+                                        }
+                                        className="shrink-0 rounded-full border border-foreground/20 bg-background px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-foreground/10"
+                                      >
+                                        Justificar
+                                      </button>
+                                    ) : null}
+                                  </div>
                                 </div>
                                 <ul className="divide-y divide-foreground/5">
                                   {dayRows.map(({ bache, from, seconds }) => (
@@ -822,25 +906,6 @@ export function BachesView({
                                         {formatBacheMinutes(seconds)}
                                       </p>
                                       </div>
-                                      {canOpenSupaJustify && task.taskId.startsWith("supabase:") ? (
-                                        <div className="mt-1 flex justify-end">
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setSupaJustify({
-                                                taskId: task.taskId,
-                                                personId: person.key,
-                                                personName: person.displayName,
-                                                initiativeTitle: task.taskTitle,
-                                                date: bache.date,
-                                              })
-                                            }
-                                            className="shrink-0 rounded-full border border-foreground/15 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
-                                          >
-                                            {bache.justified ? "Ver" : "Justificar"}
-                                          </button>
-                                        </div>
-                                      ) : null}
                                       {bache.pieces && bache.pieces.length > 1 ? (
                                         <ul className="mt-0.5 space-y-0.5 pl-4">
                                           {bache.pieces.map((piece) => (
@@ -918,20 +983,20 @@ export function BachesView({
         </>
       )}
       <BachePersonDialog
-        open={supaJustify !== null}
+        open={justifyTarget !== null}
         onOpenChange={(open) => {
           if (!open) {
-            setSupaJustify(null);
+            setJustifyTarget(null);
             router.refresh();
           }
         }}
-        personName={supaJustify?.personName ?? ""}
-        initiativeTitle={supaJustify?.initiativeTitle ?? ""}
-        taskId={supaJustify?.taskId ?? ""}
-        memberId=""
-        personId={supaJustify?.personId ?? null}
-        desde={supaJustify?.date ?? ""}
-        hasta={supaJustify?.date ?? ""}
+        personName={justifyTarget?.personName ?? ""}
+        initiativeTitle={justifyTarget?.initiativeTitle ?? ""}
+        taskId={justifyTarget?.taskId ?? ""}
+        memberId={justifyTarget?.memberId ?? ""}
+        personId={justifyTarget?.personId ?? null}
+        desde={justifyTarget?.date ?? ""}
+        hasta={justifyTarget?.date ?? ""}
       />
     </div>
   );

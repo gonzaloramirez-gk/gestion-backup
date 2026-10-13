@@ -199,6 +199,14 @@ export type BacheTaskEntry = {
   taskId: string;
   taskTitle: string;
   /**
+   * memberId de la fila de planilla que alimentó la entrada (SOLO planilla;
+   * plataforma ancla por personId en `BachePersonEntry.key`). Es el ancla del
+   * diálogo de justificación abierto desde la vista de baches ("Justificar"
+   * por ventana). Primer member que aportó la entrada — el fan-out de una
+   * misma persona en la MISMA tarea ya viene mergeado por persona.
+   */
+  memberId?: string;
+  /**
    * Raw: bache + exceso (R6.1). Incluye lo justificado (igual que antes).
    */
   totalSeconds: number;
@@ -244,6 +252,8 @@ export type BachePersonEntry = {
   /** personId global, o `member:<memberId>` sin link a persona. */
   key: string;
   displayName: string;
+  /** Foto de Google (people.picture) — ausente = iniciales (PersonAvatar). */
+  picture?: string | null;
   /** Raw: bache + exceso (R6.1), incluidas las justificadas. */
   totalSeconds: number;
   /** Raw: cantidad de ventanas de BACHE (el exceso no cambia el conteo, R6.3). */
@@ -466,7 +476,12 @@ export type BachesOverviewInput = {
    * (R1.1); `gap_threshold_seconds` ya NO se lee (deprecado, R1.3).
    */
   tasks: Array<{ id: string; title: string; maxGapToleranceSeconds: number }>;
-  members: Array<Pick<GlobalMember, "id" | "name" | "displayName" | "personId" | "celula">>;
+  members: Array<
+    Pick<GlobalMember, "id" | "name" | "displayName" | "personId" | "celula"> & {
+      /** people.picture (Google) — opcional para fixtures/llamadas viejas. */
+      picture?: string | null;
+    }
+  >;
   rowsByTask: ReadonlyMap<string, readonly TaskSheetRowSpan[]>;
   busy: ReadonlyMap<string, BusyInterval[]>;
   /**
@@ -537,6 +552,14 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     supabaseTolerances,
   } = input;
   const memberById = new Map(members.map((member) => [member.id, member]));
+  // Foto de Google por personId (primer member con picture) — avatar de las
+  // personas de plataforma mostradas en esta vista.
+  const personPictureById = new Map<string, string>();
+  for (const member of members) {
+    if (member.personId && member.picture && !personPictureById.has(member.personId)) {
+      personPictureById.set(member.personId, member.picture);
+    }
+  }
   const personKeyOf = (memberId: string): string | null => {
     const member = memberById.get(memberId);
     if (!member) return null;
@@ -685,6 +708,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
   type TaskAcc = {
     taskId: string;
     taskTitle: string;
+    /** Ancla de planilla (primer member que aportó la entrada; ver BacheTaskEntry). */
+    memberId?: string;
     baches: BacheItem[];
     switches: BacheSwitch[];
     /** Exceso por fecha (buckets por período, ya capeados a 1 h, R2). */
@@ -693,6 +718,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
   type PersonAcc = {
     key: string;
     displayName: string;
+    /** people.picture (Google) — ausente = iniciales. */
+    picture?: string | null;
     celula: string | null;
     tasks: Map<string, TaskAcc>;
   };
@@ -708,12 +735,14 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     acc: PersonAcc,
     taskId: string,
     taskTitle: string,
+    memberId?: string,
   ): TaskAcc => {
     let entry = acc.tasks.get(taskId);
     if (!entry) {
       entry = { taskId, taskTitle, baches: [], switches: [], excessByDate: new Map() };
       acc.tasks.set(taskId, entry);
     }
+    if (memberId && !entry.memberId) entry.memberId = memberId;
     return entry;
   };
 
@@ -894,13 +923,15 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
           key: personKey,
           displayName: member.displayName ?? member.name,
           celula: member.celula,
+          ...(member.picture ? { picture: member.picture } : null),
           tasks: new Map(),
         };
         persons.set(personKey, acc);
       }
+      if (member.picture && !acc.picture) acc.picture = member.picture;
       const excessOfMember = excessByMemberDate.get(memberId);
       if (excessOfMember) {
-        const entry = taskEntryOf(acc, task.id, task.title);
+        const entry = taskEntryOf(acc, task.id, task.title, memberId);
         for (const [date, buckets] of excessOfMember) {
           entry.excessByDate.set(date, mergeExcessBuckets(entry.excessByDate.get(date), buckets));
         }
@@ -925,7 +956,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       if (Number.isFinite(fromSec) && Number.isFinite(toSec) && coverEntries.length > 0) {
         const coveredBy = coveredByNames(coverEntries, fromSec, toSec, date, dayWindows);
         if (coveredBy.length > 0) {
-          taskEntryOf(acc, task.id, task.title).switches.push({
+          taskEntryOf(acc, task.id, task.title, memberId).switches.push({
             date,
             from: gap.from,
             to: gap.to,
@@ -943,7 +974,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
             clampedJustificationSeconds(stackedMinutes, justification.windowFrom, justification.windowTo),
           )
         : 0;
-      taskEntryOf(acc, task.id, task.title).baches.push({
+      taskEntryOf(acc, task.id, task.title, memberId).baches.push({
         date,
         from: gap.from,
         to: gap.to,
@@ -1013,9 +1044,16 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         key: supa.personKey,
         displayName: supa.displayName,
         celula: supa.celula,
+        ...(personPictureById.get(supa.personKey)
+          ? { picture: personPictureById.get(supa.personKey) ?? null }
+          : null),
         tasks: new Map(),
       };
       persons.set(supa.personKey, acc);
+    }
+    if (!acc.picture) {
+      const picture = personPictureById.get(supa.personKey);
+      if (picture) acc.picture = picture;
     }
     // Exceso de la iniciativa (rework-baches F6.5): buckets ya acumulados con
     // el gate por hueco y la cobertura cross-iniciativa; se mergean al mismo
@@ -1135,6 +1173,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         return {
           taskId: entry.taskId,
           taskTitle: entry.taskTitle,
+          ...(entry.memberId ? { memberId: entry.memberId } : null),
           // Total del día = bache + exceso (R6.1).
           totalSeconds: totals.bacheSeconds + totals.excessSeconds,
           bacheCount: totals.bacheCount,
@@ -1175,6 +1214,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     const person: BachePersonEntry = {
       key: acc.key,
       displayName: acc.displayName,
+      ...(acc.picture ? { picture: acc.picture } : null),
       totalSeconds,
       bacheCount,
       justifiedSeconds,
@@ -1549,6 +1589,8 @@ export function mergeBacheGroups(chunks: BacheCelulaGroup[][]): BacheCelulaGroup
   type PersonAcc = {
     key: string;
     displayName: string;
+    /** people.picture (Google) — ausente = iniciales. */
+    picture?: string | null;
     tasks: Map<string, TaskAcc>;
   };
   const personsByCelula = new Map<string | null, Map<string, PersonAcc>>();
@@ -1563,7 +1605,12 @@ export function mergeBacheGroups(chunks: BacheCelulaGroup[][]): BacheCelulaGroup
         }
         let personAcc = byKey.get(person.key);
         if (!personAcc) {
-          personAcc = { key: person.key, displayName: person.displayName, tasks: new Map() };
+          personAcc = {
+            key: person.key,
+            displayName: person.displayName,
+            ...(person.picture ? { picture: person.picture } : null),
+            tasks: new Map(),
+          };
           byKey.set(person.key, personAcc);
         }
         for (const task of person.tasks) {
@@ -1633,6 +1680,7 @@ export function mergeBacheGroups(chunks: BacheCelulaGroup[][]): BacheCelulaGroup
       persons.push({
         key: personAcc.key,
         displayName: personAcc.displayName,
+        ...(personAcc.picture ? { picture: personAcc.picture } : null),
         totalSeconds: tasks.reduce((sum, task) => sum + task.totalSeconds, 0),
         bacheCount: tasks.reduce((sum, task) => sum + task.bacheCount, 0),
         justifiedSeconds: tasks.reduce((sum, task) => sum + task.justifiedSeconds, 0),

@@ -7,9 +7,11 @@
  * table).
  */
 import { randomUUID } from "node:crypto"
+import type { Transaction } from "@libsql/client"
 
-import { mutate, query, queryOne } from "../query"
+import { bumpWriteVersion, mutate, query, queryOne } from "../query"
 import type { LoginLogRow } from "../schema"
+import { captureEmployeeArrival, employeeWriteTransaction, closeEmployeeTransaction } from "./employee-late-warnings"
 
 export type LoginLogInput = {
   personId: string | null
@@ -19,6 +21,8 @@ export type LoginLogInput = {
   userAgent: string | null
   /** 1 = matched to a person; 0 = unknown user (supervisor alert). */
   matched: boolean
+  /** Only live successful OAuth logins opt in; imports/tests never replay. */
+  captureArrival?: boolean
 }
 
 export type LoginLog = {
@@ -47,11 +51,27 @@ function toLoginLog(row: LoginLogRow): LoginLog {
 
 export async function insertLog(input: LoginLogInput): Promise<LoginLog> {
   const id = randomUUID()
-  await mutate(
-    `INSERT INTO login_logs (id, person_id, email, logged_in_at, ip, user_agent, matched)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [id, input.personId, input.email, input.loggedInAt, input.ip, input.userAgent, input.matched ? 1 : 0],
-  )
+  const sql = `INSERT INTO login_logs (id, person_id, email, logged_in_at, ip, user_agent, matched)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`
+  const args = [id, input.personId, input.email, input.loggedInAt, input.ip, input.userAgent, input.matched ? 1 : 0]
+  let captured = false
+  if (input.captureArrival && input.personId) {
+    let tx: Transaction | undefined
+    try {
+      tx = await employeeWriteTransaction()
+      await tx.execute({ sql, args })
+      await captureEmployeeArrival(tx, { personId: input.personId, logId: id, at: input.loggedInAt })
+      await tx.commit()
+      bumpWriteVersion()
+      captured = true
+    } catch (error) {
+      if (tx && !tx.closed) await tx.rollback()
+      console.error("[employee-warning] Arrival capture failed; preserving login:", error)
+    } finally {
+      if (tx) closeEmployeeTransaction(tx)
+    }
+  }
+  if (!captured) await mutate(`${sql} ON CONFLICT(id) DO NOTHING`, args)
   const row = await queryOne<LoginLogRow>("SELECT * FROM login_logs WHERE id = ?", [id])
   if (!row) throw new Error(`Login log ${id} could not be read after insert.`)
   return toLoginLog(row)

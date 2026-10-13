@@ -1015,6 +1015,145 @@ export async function listDoneStatsByTask(taskId: string): Promise<TaskDoneStatR
   }))
 }
 
+/**
+ * Cobertura diaria (primera/última fila con timestamp) de UNA tarea de
+ * planilla — insumo del horario típico de /analytics (S5): por miembro y día,
+ * `coverage_start`/`coverage_end` en formato planilla "YYYY-MM-DD HH:MM:SS"
+ * (wall local ART). Mismo filtro que usa la capa de cobertura (result 'done').
+ */
+export type TaskSheetCoverageRow = {
+  member_id: string
+  date: string
+  coverage_start: string
+  coverage_end: string
+}
+
+export async function listSheetCoverageByTask(taskId: string): Promise<TaskSheetCoverageRow[]> {
+  const rows = await query<TaskSheetCoverageRow>(
+    `SELECT member_id, date, coverage_start, coverage_end
+     FROM task_daily_stats
+     WHERE task_id = ? AND result = 'done'
+       AND coverage_start IS NOT NULL AND coverage_end IS NOT NULL
+     ORDER BY member_id ASC, date ASC`,
+    [taskId],
+  )
+  return rows.map((row) => ({
+    member_id: row.member_id,
+    date: row.date,
+    coverage_start: row.coverage_start,
+    coverage_end: row.coverage_end,
+  }))
+}
+
+/** Agregados 'done' de UN miembro en el rango, con su task_id (vista por usuario). */
+export type TaskDoneStatByMemberRow = TaskDoneStatRow & { task_id: string }
+
+export async function listDoneStatsByMemberRange(
+  memberId: string,
+  desde: string,
+  hasta: string,
+): Promise<TaskDoneStatByMemberRow[]> {
+  const rows = await query<TaskDoneStatByMemberRow>(
+    `SELECT task_id, member_id, date, count, avg_elapsed_seconds, rows_with_elapsed, total_gap_seconds
+     FROM task_daily_stats
+     WHERE member_id = ? AND result = 'done' AND date >= ? AND date <= ?
+     ORDER BY task_id ASC, date ASC`,
+    [memberId, desde, hasta],
+  )
+  return rows.map((row) => ({
+    task_id: row.task_id,
+    member_id: row.member_id,
+    date: row.date,
+    count: Number(row.count),
+    avg_elapsed_seconds:
+      row.avg_elapsed_seconds === null || row.avg_elapsed_seconds === undefined
+        ? null
+        : Number(row.avg_elapsed_seconds),
+    rows_with_elapsed: Number(row.rows_with_elapsed ?? 0),
+    total_gap_seconds: Number(row.total_gap_seconds ?? 0),
+  }))
+}
+
+/** Intervalos crudos de filas de planilla (unión de tiempos; vistas por usuario e iniciativa). */
+export type TaskSheetRowIntervalRow = {
+  task_id: string
+  member_id: string
+  date: string
+  timestamp_start: string
+  timestamp_end: string | null
+  elapsed_seconds: number | null
+}
+
+function toSheetIntervalRow(row: TaskSheetRowIntervalRow): TaskSheetRowIntervalRow {
+  return {
+    task_id: row.task_id,
+    member_id: row.member_id,
+    date: row.date,
+    timestamp_start: row.timestamp_start,
+    timestamp_end: row.timestamp_end ?? null,
+    elapsed_seconds:
+      row.elapsed_seconds === null || row.elapsed_seconds === undefined ? null : Number(row.elapsed_seconds),
+  }
+}
+
+export async function listSheetRowIntervalsByMemberRange(
+  memberId: string,
+  desde: string,
+  hasta: string,
+): Promise<TaskSheetRowIntervalRow[]> {
+  const rows = await query<TaskSheetRowIntervalRow>(
+    `SELECT task_id, member_id, date, timestamp_start, timestamp_end, elapsed_seconds
+     FROM task_sheet_rows
+     WHERE member_id = ? AND date >= ? AND date <= ?
+       AND timestamp_start IS NOT NULL AND timestamp_start LIKE '____-__-__ __:__:__'
+     ORDER BY date ASC, task_id ASC, sort_order ASC`,
+    [memberId, desde, hasta],
+  )
+  return rows.map(toSheetIntervalRow)
+}
+
+/** Igual que la variante por miembro pero para UNA tarea (vista por iniciativa). */
+export async function listSheetRowIntervalsByTaskRange(
+  taskId: string,
+  desde: string,
+  hasta: string,
+): Promise<TaskSheetRowIntervalRow[]> {
+  const rows = await query<TaskSheetRowIntervalRow>(
+    `SELECT task_id, member_id, date, timestamp_start, timestamp_end, elapsed_seconds
+     FROM task_sheet_rows
+     WHERE task_id = ? AND date >= ? AND date <= ?
+       AND timestamp_start IS NOT NULL AND timestamp_start LIKE '____-__-__ __:__:__'
+     ORDER BY date ASC, member_id ASC, sort_order ASC`,
+    [taskId, desde, hasta],
+  )
+  return rows.map(toSheetIntervalRow)
+}
+
+/** Cobertura diaria de UN miembro en el rango, con su task_id (vista por usuario). */
+export type TaskSheetCoverageByMemberRow = TaskSheetCoverageRow & { task_id: string }
+
+export async function listSheetCoverageByMemberRange(
+  memberId: string,
+  desde: string,
+  hasta: string,
+): Promise<TaskSheetCoverageByMemberRow[]> {
+  const rows = await query<TaskSheetCoverageByMemberRow>(
+    `SELECT task_id, member_id, date, coverage_start, coverage_end
+     FROM task_daily_stats
+     WHERE member_id = ? AND result = 'done' AND date >= ? AND date <= ?
+       AND coverage_start IS NOT NULL AND coverage_end IS NOT NULL
+     ORDER BY task_id ASC, date ASC`,
+    [memberId, desde, hasta],
+  )
+  return rows.map((row) => ({
+    task_id: row.task_id,
+    member_id: row.member_id,
+    date: row.date,
+    coverage_start: row.coverage_start,
+    coverage_end: row.coverage_end,
+  }))
+}
+
 // ---------------------------------------------------------------------------
 // Payload derivado de planilla (Etapa 2: la vista no escanea task_sheet_rows)
 // ---------------------------------------------------------------------------

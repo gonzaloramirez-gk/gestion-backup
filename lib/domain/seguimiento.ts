@@ -1155,6 +1155,14 @@ export function buildNetGaps(
   const sorted = [...sortedInput].sort((a, b) => a.startMs - b.startMs)
   const idle = new Set<number>()
   for (let i = 0; i < sorted.length; i++) {
+    // Planilla: las ventanas son bloques de trabajo programado — el heurístico
+    // de inactividad (diseñado para anomalías de Supabase, ej. Agustín
+    // 2026-09-14) NO aplica. Sin este guard, una fila de ≥60 min que cubre el
+    // almuerzo se volvía "transparente" y emitía baches lunch-split FANTASMA
+    // que el canónico/buckets/stats no conocen (M6 2026-10-09: 14:05→14:15:41
+    // = 641s, "los 10 minutos de más"). Mismo criterio que `shouldEmitIntraGap`
+    // y `isSelfIdx` (namespace sheets).
+    if (typeof sorted[i].key === "string" && (sorted[i].key as string).startsWith(SHEETS_INITIATIVE_PREFIX)) continue
     if (isIdleSpan(sorted[i], sorted)) idle.add(i)
   }
   const raw: NetGap[] = []
@@ -1841,6 +1849,11 @@ export type UnifiedSource = "sheets" | "supabase"
 /** Prefijo del namespace de iniciativas de planilla en la clave unificada. */
 export const SHEETS_INITIATIVE_PREFIX = "sheets:"
 
+/** true = item de PLANILLA (`sheets:<taskId>`). */
+function isSheetScaledItem(item: { initiativeKey?: string | null }): boolean {
+  return typeof item.initiativeKey === "string" && item.initiativeKey.startsWith(SHEETS_INITIATIVE_PREFIX)
+}
+
 /** Clave unificada de una tarea de planilla (nunca colisiona con schema_id). */
 export function sheetInitiativeKey(taskId: string): string {
   return `${SHEETS_INITIATIVE_PREFIX}${taskId}`
@@ -2059,7 +2072,8 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
   )
 
   const intervals: DayTimelineInterval[] = items.map((item) => {
-    const idle = isIdleSpan(item, items)
+    // Planilla no aplica el heurístico de idle (mismo guard que `buildNetGaps`).
+    const idle = isSheetScaledItem(item) ? false : isIdleSpan(item, items)
     const netSec = netTaskSeconds(item.startMs, item.endMs)
     const self = !idle && netSec >= BACHE_MIN_SECONDS &&
       !(typeof item.initiativeKey === "string" && item.initiativeKey.startsWith(SHEETS_INITIATIVE_PREFIX))
@@ -2101,6 +2115,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
   // buildNetGaps (los idle no mueven la iniciativa actual).
   const idleIdx = new Set<number>()
   for (let i = 0; i < items.length; i++) {
+    if (isSheetScaledItem(items[i])) continue
     if (isIdleSpan(items[i], items)) idleIdx.add(i)
   }
   const gaps: DayTimelineGap[] = net.raw.map((g) => {

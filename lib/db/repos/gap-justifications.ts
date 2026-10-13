@@ -391,6 +391,114 @@ export async function listActiveForTaskPerson(
 }
 
 /**
+ * Minutos ACTIVOS de justificación por ancla (task × member/person) y DÍA —
+ * insumo del histórico de justificados de /analytics (S4/S9). El día del ancla
+ * es `excess_date` cuando es un exceso y `gap_date` en las ventanas
+ * (`COALESCE`); con `range` el filtro va en SQL, sin él devuelve todo el
+ * histórico. Agrupa las activas de las `taskIds` dadas (una sola query; lista
+ * vacía ⇒ sin query). El caller resuelve el ancla a usuario: planilla usa
+ * `member_id` (person_id NULL), plataforma usa `person_id` (member_id "").
+ */
+export type ActiveJustificationSumRow = {
+  task_id: string
+  member_id: string
+  person_id: string | null
+  /** Jornada del ancla (YYYY-MM-DD). */
+  day: string
+  /** 'window' = ventana de bache; 'excess' = exceso por período (083). */
+  anchor_kind: "window" | "excess"
+  /** Período del exceso (solo anchor 'excess'); null en ventanas. */
+  excess_period: ExcessPeriod | null
+  minutes: number
+}
+
+export async function sumActiveJustificationMinutes(
+  taskIds: readonly string[],
+  range?: { desde: string; hasta: string },
+): Promise<ActiveJustificationSumRow[]> {
+  if (taskIds.length === 0) return []
+  const rangeClause = range
+    ? " AND COALESCE(excess_date, gap_date) >= ? AND COALESCE(excess_date, gap_date) <= ?"
+    : ""
+  const args = range ? [...taskIds, range.desde, range.hasta] : [...taskIds]
+  const rows = await query<ActiveJustificationSumRow>(
+    `SELECT task_id, member_id, person_id, COALESCE(excess_date, gap_date) AS day,
+            anchor_kind, excess_period,
+            COALESCE(SUM(minutes), 0) AS minutes
+     FROM gap_justifications
+     WHERE status = 'active' AND task_id IN (${taskIds.map(() => "?").join(", ")})${rangeClause}
+     GROUP BY task_id, member_id, person_id, day, anchor_kind, excess_period`,
+    args,
+  )
+  return rows.map((row) => ({
+    task_id: row.task_id,
+    member_id: row.member_id,
+    person_id: row.person_id ?? null,
+    day: String(row.day),
+    anchor_kind: row.anchor_kind === "excess" ? "excess" : "window",
+    excess_period:
+      row.excess_period === "morning" || row.excess_period === "afternoon" ? row.excess_period : null,
+    minutes: Number(row.minutes ?? 0),
+  }))
+}
+
+/**
+ * Minutos ACTIVOS por (task_id, día) para UN ancla (person_id de plataforma,
+ * member_id de planilla — se suman AMBAS cuando el usuario tiene las dos) en
+ * el rango. Insumo de la vista por usuario de /analytics: el caller mapea
+ * `task_id` a su iniciativa (`supabase:<schema>` o taskId crudo de planilla).
+ */
+export type AnchorJustificationDayRow = {
+  task_id: string
+  /** Jornada del ancla (YYYY-MM-DD). */
+  day: string
+  /** 'window' = ventana de bache; 'excess' = exceso por período (083). */
+  anchor_kind: "window" | "excess"
+  /** Período del exceso (solo anchor 'excess'); null en ventanas. */
+  excess_period: ExcessPeriod | null
+  minutes: number
+}
+
+export async function sumActiveJustificationMinutesByAnchor(input: {
+  desde: string
+  hasta: string
+  personId?: string | null
+  memberId?: string | null
+}): Promise<AnchorJustificationDayRow[]> {
+  const personId = input.personId?.trim()
+  const memberId = input.memberId?.trim()
+  if (!personId && !memberId) return []
+  const anchorClauses: string[] = []
+  const args: string[] = []
+  if (personId) {
+    anchorClauses.push("person_id = ?")
+    args.push(personId)
+  }
+  if (memberId) {
+    anchorClauses.push("member_id = ?")
+    args.push(memberId)
+  }
+  const rows = await query<AnchorJustificationDayRow>(
+    `SELECT task_id, COALESCE(excess_date, gap_date) AS day,
+            anchor_kind, excess_period,
+            COALESCE(SUM(minutes), 0) AS minutes
+     FROM gap_justifications
+     WHERE status = 'active' AND (${anchorClauses.join(" OR ")})
+       AND COALESCE(excess_date, gap_date) >= ? AND COALESCE(excess_date, gap_date) <= ?
+     GROUP BY task_id, day, anchor_kind, excess_period`,
+    [...args, input.desde, input.hasta],
+  )
+  return rows.map((row) => ({
+    task_id: row.task_id,
+    day: String(row.day),
+    anchor_kind: row.anchor_kind === "excess" ? "excess" : "window",
+    excess_period:
+      row.excess_period === "morning" || row.excess_period === "afternoon" ? row.excess_period : null,
+    minutes: Number(row.minutes ?? 0),
+  }))
+}
+
+/**
  * Activas de UNA tarea Supabase en el rango, TODAS las personas (2026-09-15,
  * pintado azul de timelines): UNA query con autor para marcar gaps sin N+1.
  * El match por ventana/persona lo resuelve el caller (misma view-key

@@ -1302,3 +1302,65 @@ describe("migración 093 — tercera fecha del poll + day_choice ampliado", () =
     assert.equal(result.rows.length, 0)
   })
 })
+
+
+describe("holiday per-day legend regression", () => {
+  const text = `Buenas! @canal
+Les dejo la encuesta para conocer su disponibilidad  respecto a una solicitud de Mercado Libre que se realizarán tareas extraordinarias. Esta encuesta es para saber su disponibilidad, en caso de que participen les estará llegando un mail de Recursos Humanos, el equipo de trabajo es reducido y es por eso que no siempre quedarán todos los que puedan.
+
+Este sábado 10, domingo 11 y Lunes 12 de Octubre.
+Horario 9 a 13 hs - Se debe cumplir este horario y conectarse a tiempo, saludando en el canal de slack y comenzar con las tareas prontamente al ser enviadas; El cierre del día va a ser indicado por el supervisor de turno.
+
+Para realizar las actividades será necesario contar con los accesos y configuraciones correspondientes, y las tareas dependen de las prioridades indicadas por MeLi.
+Las horas trabajadas fuera de la jornada habitual se liquidarán como horas extraordinarias aplicando los recargos previstos por la Ley de Contrato de Trabajo 20.744.
+
+Por favor, reaccionen a los días en los que tengan disponibilidad. Si pueden participar más de un día, seleccionen todos los días correspondientes.
+Aclaración: marcar disponibilidad para los tres días no significa necesariamente quedar seleccionado para los tres. Esto dependerá de la cantidad de personas necesarias para cada jornada.
+
+ :large_green_circle: Sábado
+ :large_orange_circle: Domingo
+ :large_yellow_circle: Lunes
+ :red_circle: Ningún día disponible
+`
+  it("preserves exact day unions, real conflicts and force rescan", async () => {
+    stubSlack({
+      history: () => ({ ok: true, messages: [{ ts: "999.0", text }] }),
+      reactions: () => ({ ok: true, message: { reactions: [
+        { name: "large_green_circle", users: ["SAT", "ALL", "SATMON"] },
+        { name: "large_orange_circle", users: ["SUN", "ALL", "SUNMON"] },
+        { name: "large_yellow_circle", users: ["MON", "ALL", "SATMON", "SUNMON", "CONFLICT"] },
+        { name: "red_circle", users: ["NONE", "CONFLICT"] },
+      ] } }),
+    })
+    const now = new Date("2026-10-07T12:00:00Z")
+    for (let scan = 0; scan < 2; scan++) {
+      const summary = await scanWeekendPolls({ force: true, now })
+      assert.equal(summary.failed, 0)
+      assert.equal(summary.reactionsStored, 7)
+      const [{ poll, reactions }] = await listWeekendPollsWithReactions()
+      assert.equal(poll.extraDate, "2026-10-12")
+      assert.equal(poll.saturdayDate, "2026-10-10")
+      assert.equal(poll.sundayDate, "2026-10-11")
+      const byUser = new Map(reactions.map(row => [row.slackUserId, row]))
+      assert.equal(byUser.get("MON")?.dayChoice, "monday")
+      assert.deepEqual(byUser.get("ALL")?.availableDays, ["saturday", "sunday", "monday"])
+      assert.deepEqual(byUser.get("SATMON")?.availableDays, ["saturday", "monday"])
+      assert.deepEqual(byUser.get("SUNMON")?.availableDays, ["sunday", "monday"])
+      assert.equal(byUser.get("ALL")?.conflict, 0)
+      assert.equal(byUser.get("SATMON")?.conflict, 0)
+      assert.equal(byUser.get("CONFLICT")?.conflict, 1)
+      assert.equal(byUser.has("NONE"), false)
+    }
+  })
+  for (const extraDay of ["monday", "friday"] as const) {
+    it(`preserves official ${extraDay} grouped legend`, async () => {
+      const official = buildWeekendPollText("2026-10-10", "2026-10-11", { extraDay })
+      stubSlack({ history: () => ({ ok: true, messages: [{ ts: "999", text: official }] }),
+        reactions: () => ({ ok: true, message: { reactions: [{ name: "large_green_circle", users: ["ALL"] }] } }) })
+      await scanWeekendPolls({ force: true, now: new Date("2026-10-07T12:00:00Z") })
+      const [{ reactions }] = await listWeekendPollsWithReactions()
+      assert.deepEqual(reactions[0].availableDays, extraDay === "monday" ? ["saturday", "sunday", "monday"] : ["friday", "saturday", "sunday"])
+      assert.equal(reactions[0].conflict, 0)
+    })
+  }
+})

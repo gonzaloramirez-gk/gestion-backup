@@ -326,3 +326,32 @@ Orden:
 4. Verificar 2 ticks: push inserta y el pull aún converge (mismos stats).
 5. Recién entonces setear `SHEET_PULL_DISABLED_IDS` en el worker (M6 queda
    push-only; el pull manual sigue disponible como backfill).
+
+## Push IgnaWeb (Input → push, sin espejo)
+
+Script: `apps-script/ignaweb-push.gs` (setup en `apps-script/README.md`). A
+diferencia de M6/Shipping, **no hay copia ni espejo**: la hoja `Input` original
+es el insumo y el script va container-bound a esa planilla. Empuja directo con
+el mismo contrato HTTP (`POST /api/ingest/sheets`); **el server no necesita
+ningún cambio** — `resolveIngestTask` resuelve `planilla` por id o título exacto
+y el resto del pipeline es idéntico.
+
+Forma distinta de la hoja:
+
+- Cada fila es UNA tarea. Un usuario puede tener hasta 10 tareas por día (a
+  veces menos); ~250 filas/día. No hay columna de resultado/estado.
+- Columnas relevantes: usuario (`Users`), inicio (`TIMESTAMP_INIT`) y fin
+  (`TIMESTAMP_FINISH`); `FECHA` es opcional. Nombres configurables por
+  `IGNAWEB_COL_*`.
+- Gate de fila trabajada: usuario no vacío + par inicio/fin same-day con
+  `fin > inicio`, día ≥ `2026-08-13`. Sin extras de resultado → el server
+  defaultea `result = "done"`; el server deriva `date` de `inicio`.
+- Clave estable `LOWER(user)|día|inicio|fin` + SHA-256 del contenido; cada fila
+  lleva su `fila` real de `Input` como `sort_order`.
+
+**Sin producto, el gate de duplicados del origen NO colapsa** (verificado en
+`lib/services/sheets-ingest.ts`): ese gate sólo aplica cuando la fila trae
+`product_id` (misma clave `member|date|product|result`). IgnaWeb no manda
+producto, así que las hasta-10 tareas del mismo usuario/día entran TODAS. Si en
+el futuro se agregara una columna de producto, ese gate volvería a aplicar y
+colapsaría filas del mismo usuario/día — no agregarla sin revisar esto.

@@ -146,6 +146,7 @@ import {
   NativeSelect,
   NativeSelectOption,
 } from "@/components/ui/native-select";
+import { candidateAvailability, type AvailabilityDay } from "@/lib/domain/weekend-availability";
 import { cn } from "@/lib/utils";
 import {
   rescanGuardiasAction,
@@ -197,9 +198,9 @@ export type GuardiasCandidate = {
   personId: string | null;
   displayName: string;
   slackUserId: string;
-  /** Emoji choice; 'friday'/'monday' reserved for holiday-adjacent polls
-   *  (migration 093) — the board only maps them to the 2-day grid. */
+  /** Legacy summary; exact scanned availability takes precedence when present. */
   choice: "both" | "saturday" | "sunday" | "none" | "conflict" | "friday" | "monday";
+  availableDays?: AvailabilityDay[] | null;
   conflict: boolean;
   workedLastSaturday: boolean;
   workedLastSunday: boolean;
@@ -447,7 +448,7 @@ function formatSavedTime(date: Date): string {
    assigned cells are `slot:<YYYY-MM-DD>:<key>`, empty cells are
    `cell:<YYYY-MM-DD>:<index>`, column footers are `drop:<date>`,
    pool return is `drop:pool`. */
-function poolDragId(key: string, cell?: "sab" | "dom"): string {
+function poolDragId(key: string, cell?: LineupDayKey): string {
   return cell ? `pool:${key}#${cell}` : `pool:${key}`;
 }
 
@@ -512,19 +513,16 @@ function parseOverId(id: string): ParsedOver | null {
 export type PoolRow = {
   sab: GuardiasCandidate | null;
   dom: GuardiasCandidate | null;
+  vie?: GuardiasCandidate | null;
+  lun?: GuardiasCandidate | null;
 };
 
 /** Pool presence: which columns a candidate belongs to. Supervisors with
  *  choice none/conflict render in both columns (always available). */
-function poolPresence(candidate: GuardiasCandidate): {
-  sab: boolean;
-  dom: boolean;
-} {
-  if (candidate.choice === "both") return { sab: true, dom: true };
-  if (candidate.choice === "saturday") return { sab: true, dom: false };
-  if (candidate.choice === "sunday") return { sab: false, dom: true };
-  if (candidate.isSupervisor) return { sab: true, dom: true };
-  return { sab: false, dom: false };
+function poolPresence(candidate: GuardiasCandidate, days: AvailabilityDay[]) {
+  const available = candidateAvailability(candidate, days);
+  return { vie: available.includes("friday"), sab: available.includes("saturday"),
+    dom: available.includes("sunday"), lun: available.includes("monday") };
 }
 
 /** Valid drop days for a real choice: saturday -> [sab], sunday -> [dom],
@@ -540,14 +538,11 @@ function validDaysForCandidate(
   extraDates: string[] = [],
 ): string[] {
   if (!candidate || candidate.personId === null) return [];
-  if (candidate.choice === "friday" || candidate.choice === "monday") {
-    return [...extraDates];
-  }
-  if (candidate.choice === "saturday") return [saturdayDate, ...extraDates];
-  if (candidate.choice === "sunday") return [sundayDate, ...extraDates];
-  if (candidate.choice === "both") return [saturdayDate, sundayDate, ...extraDates];
-  if (candidate.isSupervisor) return [saturdayDate, sundayDate, ...extraDates];
-  return [];
+  const dates = [{ day: "saturday" as const, date: saturdayDate },
+    { day: "sunday" as const, date: sundayDate },
+    ...extraDates.map(date => ({ day: (date < saturdayDate ? "friday" : "monday") as AvailabilityDay, date }))];
+  const days = candidateAvailability(candidate, dates.map(entry => entry.day));
+  return dates.filter(entry => days.includes(entry.day)).map(entry => entry.date);
 }
 
 /** Neutral Spanish message when the target day is not allowed. */
@@ -1474,6 +1469,8 @@ function PoolPanel({
   poolRows,
   sabCount,
   domCount,
+  columns,
+  assignedExtra,
   otherGroup,
   assignedSab,
   assignedDom,
@@ -1485,6 +1482,8 @@ function PoolPanel({
   poolRows: PoolRow[];
   sabCount: number;
   domCount: number;
+  columns: Array<{ key: LineupDayKey; weekday: string }>;
+  assignedExtra: string[];
   otherGroup: GuardiasCandidate[];
   /** Claves asignadas por día: marcan la ficha del OTRO día como "ya elegida". */
   assignedSab: string[];
@@ -1498,7 +1497,7 @@ function PoolPanel({
   const assignedDomSet = useMemo(() => new Set(assignedDom), [assignedDom]);
   function renderPoolCell(
     candidate: GuardiasCandidate | null,
-    cell: "sab" | "dom",
+    cell: LineupDayKey,
   ) {
     if (!candidate) {
       return (
@@ -1514,7 +1513,7 @@ function PoolPanel({
     // Verde = ya trabaja alguno de los días de guardia (ambas celdas de una
     // fila de ambos días se pintan juntas).
     const alreadyAssigned =
-      assignedSabSet.has(key) || assignedDomSet.has(key);
+      assignedSabSet.has(key) || assignedDomSet.has(key) || assignedExtra.includes(key);
     return (
       <PoolChip
         dragId={poolDragId(key, cell)}
@@ -1578,28 +1577,16 @@ function PoolPanel({
         />
       </div>
       <div className="relative flex min-w-0 flex-1 flex-col gap-1.5 lg:min-h-0">
-        {/* Hairline centrado entre columnas: mismo lenguaje que el armado. */}
-        <span
-          aria-hidden
-          className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-foreground/10"
-        />
-        <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2 border-b border-foreground/10 px-1 pb-0.5">
-          <div className="flex min-w-0 flex-col items-center gap-0">
-            <p className="max-w-full truncate text-xs leading-tight font-semibold text-foreground">
-              sábado
-            </p>
-            <span className="text-[11px] leading-tight text-muted-foreground tabular-nums">
-              {sabCount}
-            </span>
-          </div>
-          <div className="flex min-w-0 flex-col items-center gap-0">
-            <p className="max-w-full truncate text-xs leading-tight font-semibold text-foreground">
-              domingo
-            </p>
-            <span className="text-[11px] leading-tight text-muted-foreground tabular-nums">
-              {domCount}
-            </span>
-          </div>
+        <div className="grid shrink-0 gap-2 border-b border-foreground/10 px-1 pb-0.5"
+          style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0,1fr))` }}>
+          {columns.map(column => (
+            <div key={column.key} className="flex min-w-0 flex-col items-center gap-0">
+              <p className="max-w-full truncate text-xs leading-tight font-semibold text-foreground">{column.weekday}</p>
+              <span className="text-[11px] leading-tight text-muted-foreground tabular-nums">
+                {column.key === "sab" ? sabCount : column.key === "dom" ? domCount : poolRows.filter(row => row[column.key]).length}
+              </span>
+            </div>
+          ))}
         </div>
         <div className="min-w-0 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
         {poolRows.length === 0 ? (
@@ -1608,17 +1595,15 @@ function PoolPanel({
           </p>
         ) : (
           <ul className="flex flex-col divide-y divide-foreground/10">
-            {poolRows.map((row) => (
-              <li
-                key={`pool-row-${row.sab ? keyForCandidate(row.sab) : "empty"}-${row.dom ? keyForCandidate(row.dom) : "empty"}`}
-                className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2"
-              >
-                <div className="flex min-w-0 flex-col justify-center">
-                  {renderPoolCell(row.sab, "sab")}
-                </div>
-                <div className="flex min-w-0 flex-col justify-center">
-                  {renderPoolCell(row.dom, "dom")}
-                </div>
+            {poolRows.map((row, index) => (
+              <li key={`pool-row-${index}-${columns.map(column => row[column.key] ? keyForCandidate(row[column.key]!) : "empty").join("-")}`}
+                className="grid min-w-0 gap-2"
+                style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0,1fr))` }}>
+                {columns.map(column => (
+                  <div key={column.key} className="flex min-w-0 flex-col justify-center">
+                    {renderPoolCell(row[column.key] ?? null, column.key)}
+                  </div>
+                ))}
               </li>
             ))}
           </ul>
@@ -2613,8 +2598,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     const domOnly: GuardiasCandidate[] = [];
     const others: GuardiasCandidate[] = [];
     for (const candidate of filtered) {
-      const presence = poolPresence(candidate);
-      if (!presence.sab && !presence.dom) {
+      const presence = poolPresence(candidate, props.windowDays.map(entry => entry.day));
+      if (!presence.sab && !presence.dom && !presence.vie && !presence.lun) {
         others.push(candidate);
         continue;
       }
@@ -2681,10 +2666,19 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         rows.push({ sab: sabList[i] ?? null, dom: domList[i] ?? null });
       }
     }
+    if (props.windowDays.length > 2) {
+      rows.length = 0;
+      for (const candidate of [...filtered].sort((a, b) => blockRank(celulaKeyOf(a)) - blockRank(celulaKeyOf(b)))) {
+        const presence = poolPresence(candidate, props.windowDays.map(entry => entry.day));
+        if (!Object.values(presence).some(Boolean)) continue;
+        rows.push({ sab: presence.sab ? candidate : null, dom: presence.dom ? candidate : null,
+          vie: presence.vie ? candidate : null, lun: presence.lun ? candidate : null });
+      }
+    }
     return {
       poolRows: rows,
-      poolSabCount: both.length + sabOnly.length,
-      poolDomCount: both.length + domOnly.length,
+      poolSabCount: rows.filter(row => row.sab).length,
+      poolDomCount: rows.filter(row => row.dom).length,
       otherGroup: [...others].sort(
         (a, b) => blockRank(celulaKeyOf(a)) - blockRank(celulaKeyOf(b)),
       ),
@@ -2697,6 +2691,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     domKeys,
     props.celulaByPerson,
     props.celulas,
+    props.windowDays,
   ]);
 
   const activeParsed = activeId ? parseDragId(activeId) : null;
@@ -3538,6 +3533,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
                   poolRows={poolRows}
                   sabCount={poolSabCount}
                   domCount={poolDomCount}
+                  columns={windowColumns}
+                  assignedExtra={extraWindowDates.flatMap(date => keysByDay[dayKeyByDate.get(date)!])}
                   otherGroup={otherGroup}
                   assignedSab={sabKeys}
                   assignedDom={domKeys}

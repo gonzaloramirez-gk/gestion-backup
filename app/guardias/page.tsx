@@ -125,17 +125,17 @@ export default async function GuardiasPage({
   // Ventana por feriado (T2): si el viernes o el lunes pegado al finde es
   // feriado, el armado se estira a 3 días (Vie..Dom o Sáb..Lun). getHolidaysSet
   // refresca el cache del día (isHoliday NO refresca). Best-effort: sin cache
-  // de feriados se conserva la ventana normal (nunca rompe el render).
-  let guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate)
+  // de feriados se conserva la fecha extra reconocida en la encuesta.
+  let guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate, new Set(), latest?.poll.extraDate)
   if (isISODate(saturdayDate) && isISODate(sundayDate)) {
     try {
       const holidayDates = await getHolidaysSet(
         addDays(saturdayDate, -1),
         addDays(sundayDate, 1),
       )
-      guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate, holidayDates)
+      guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate, holidayDates, latest?.poll.extraDate)
     } catch {
-      // Best-effort: se mantiene la ventana normal ya resuelta.
+      // Best-effort: se mantiene la ventana resuelta desde la encuesta.
     }
   }
   // Wave 3 — todo lo que depende de las fechas efectivas, en paralelo.
@@ -217,6 +217,7 @@ export default async function GuardiasPage({
         displayName: reaction.personId ? reaction.personId : `Slack · ${reaction.slackUserId}`,
         slackUserId: reaction.slackUserId,
         choice: reaction.dayChoice,
+        availableDays: reaction.availableDays,
         conflict: reaction.conflict === 1,
         workedLastSaturday: reaction.personId
           ? workedLastWeekendByDay.saturday.has(reaction.personId)

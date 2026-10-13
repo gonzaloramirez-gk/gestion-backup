@@ -9,6 +9,7 @@ import {
   ArrowLeftIcon,
   ArrowUpRightIcon,
   BarChart3Icon,
+  BotIcon,
   CalendarDaysIcon,
   CheckSquareIcon,
   ChevronDownIcon,
@@ -75,6 +76,13 @@ const GUARDIAS_ITEM = {
   href: "/guardias",
   label: "Guardias fin de semana",
   icon: ShieldCheckIcon,
+} as const
+
+/** Captcha vive junto a guardias: mismo botón solo-ícono, vista única PM + supervisores. */
+const CAPTCHA_ITEM = {
+  href: "/captchas",
+  label: "Captcha",
+  icon: BotIcon,
 } as const
 
 function isActive(pathname: string, href: string, exact?: boolean) {
@@ -429,6 +437,8 @@ export function AppNav({
   const items = role === "pm" ? PM_NAV_ITEMS : NAV_ITEMS
   const guardiasActive = isActive(pathname, GUARDIAS_ITEM.href)
   const GuardiasIcon = GUARDIAS_ITEM.icon
+  const captchasActive = isActive(pathname, CAPTCHA_ITEM.href)
+  const CaptchaIcon = CAPTCHA_ITEM.icon
 
   // /guardias gets a slim sheet-style bar instead of the full pill rail:
   // route-scoped here (pathname check), so no other page is affected. The
@@ -555,6 +565,20 @@ export function AppNav({
             )}
           >
             <GuardiasIcon className="size-4" aria-hidden="true" />
+          </Link>
+          <Link
+            href={CAPTCHA_ITEM.href}
+            aria-label={CAPTCHA_ITEM.label}
+            aria-current={captchasActive ? "page" : undefined}
+            title={CAPTCHA_ITEM.label}
+            className={cn(
+              "inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-foreground/5 active:scale-95",
+              captchasActive
+                ? "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <CaptchaIcon className="size-4" aria-hidden="true" />
           </Link>
           <NotificationBell />
           <Link

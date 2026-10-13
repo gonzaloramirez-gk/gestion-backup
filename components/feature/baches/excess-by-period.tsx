@@ -11,7 +11,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { formatArgTime, groupBachesByDay } from "@/components/feature/seguimiento/format";
 import {
   BACHE_MIN_SECONDS,
+  BACHE_ORIGIN_LABEL,
   bacheMinutes,
+  bacheOriginOfKind,
   excessContributionSeconds,
   EXCESS_PERIOD_LABEL,
   excessPeriodOfSecondsOfDay,
@@ -300,9 +302,28 @@ export type ExcessBucketAuditGap = {
   fromIso: string;
   toIso: string;
   seconds: number;
-  /** Aporte del gap al total del período (el G COMPLETO; la tolerancia no se resta). */
+  /**
+   * Aporte del gap al total del período: remanente `net − tope` para los
+   * intra (`netted: true`) o el G completo para los huecos entre tareas.
+   */
   excessSeconds: number;
   justified: boolean;
+  /**
+   * Origen del cortito: "self" = pausa DENTRO de una tarea (remanente intra),
+   * "gap" = hueco/espera ENTRE tareas. Ausente = mapa legacy sin origen.
+   */
+  kind?: "self" | "gap";
+  /**
+   * true = el aporte es el remanente `net − M`: el tope de tarea YA está
+   * descontado. Ausente = aporte = tramo completo (el tope NO se descuenta;
+   * es solo el piso de clasificación).
+   */
+  netted?: boolean;
+  /**
+   * Tope de tarea (M) en segundos, presente SOLO cuando fue descontado
+   * (remanente intra): el badge "En tarea" lo muestra en minutos en el hover.
+   */
+  topeSeconds?: number;
   /**
    * true = empieza fuera de 09:15–13:00 / 14:00–17:00: cuenta en las libres
    * del header con su aporte completo (modelo 2026-09-30) pero aporta 0 a todo
@@ -348,6 +369,8 @@ export function groupTimelineGapsByExcessBucket(
      * remanente). Mismo flag que `countCountedPauses` y el header de planilla.
      */
     alreadyNetted?: boolean | null;
+    /** Origen del cortito ("self" = en tarea, "gap" = entre tareas). */
+    kind?: "self" | "gap" | null;
   }>,
   artDate: string,
   toleranceSeconds: number,
@@ -373,6 +396,13 @@ export function groupTimelineGapsByExcessBucket(
       excessSeconds: contribution,
       justified: gap.justified === true,
       outsidePeriod: period === null,
+      ...(gap.kind === "self" || gap.kind === "gap" ? { kind: gap.kind } : null),
+      ...(netted
+        ? {
+            netted: true,
+            ...(Number.isFinite(toleranceSeconds) ? { topeSeconds: Math.max(0, Math.round(toleranceSeconds)) } : null),
+          }
+        : null),
     });
     byKey.set(key, list);
   }
@@ -416,6 +446,10 @@ export function groupSheetGapsByExcessBucket(
     to: string;
     seconds: number;
     coveredBy?: readonly string[] | null;
+    /** Origen opcional del cortito (los llamadores con intra lo pasan). */
+    kind?: "self" | "gap" | null;
+    /** true = remanente intra con el tope ya descontado. */
+    netted?: boolean;
   }>,
   artDate: string,
   toleranceSeconds: number,
@@ -425,6 +459,8 @@ export function groupSheetGapsByExcessBucket(
     toIso: string;
     seconds: number;
     coveredByInitiative?: readonly string[] | null;
+    kind?: "self" | "gap" | null;
+    netted?: boolean;
   }> = [];
   for (const detail of details) {
     const fromIso = sheetStampToArtIso(detail.from);
@@ -435,6 +471,8 @@ export function groupSheetGapsByExcessBucket(
       toIso,
       seconds: detail.seconds,
       coveredByInitiative: detail.coveredBy ?? null,
+      ...(detail.kind === "self" || detail.kind === "gap" ? { kind: detail.kind } : null),
+      ...(detail.netted ? { netted: true } : null),
     });
   }
   return groupTimelineGapsByExcessBucket(input, artDate, toleranceSeconds);
@@ -573,25 +611,9 @@ export function ExcessJustifyList({
                 Aporte
               </span>
             </p>
-            <ul className="mt-0.5 space-y-0.5">
+            <ul className="mt-1 space-y-0.5">
               {outsidePeriodGaps.map((gap) => (
-                <li
-                  key={gap.key}
-                  aria-label={`Cortito ${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)}, aporta ${formatBacheMinutes(gap.excessSeconds)} a las libres del día`}
-                  className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
-                  title={`Aporte ${formatBacheMinutes(gap.excessSeconds)} (G completo; no suma a ningún bucket)`}
-                >
-                  <span className="min-w-0 truncate">
-                    {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)}
-                    {gap.justified ? (
-                      <span className="text-blue-600 dark:text-blue-400"> · justificado</span>
-                    ) : null}
-                  </span>
-                  {/* Modelo bache-overtime-in-tarea 2026-09-30: la fila muestra el
-                      APORTE = el G COMPLETO del hueco (la tolerancia NO se resta);
-                      igual que el término "fuera de período" del header. */}
-                  <span className="shrink-0 font-medium text-foreground">{formatBacheMinutes(gap.excessSeconds)}</span>
-                </li>
+                <CortitoRow key={gap.key} gap={gap} scope="fuera" />
               ))}
             </ul>
           </div>
@@ -699,6 +721,62 @@ export function ExcessJustifyList({
   );
 }
 
+/**
+ * Fila del desplegable "Ver cortitos" (bucket) y de la sección fuera de
+ * período: badge de ORIGEN por fila (En tarea / Entre tareas) + horario +
+ * minutos alineados a la derecha. El hover del badge explica el caso — con el
+ * tope de tarea EN MINUTOS cuando fue descontado (remanente intra); en los
+ * huecos entre tareas NO se menciona descuento (aportan el tramo completo).
+ * El tooltip de la fila conserva el prefijo "Aporte N".
+ */
+function CortitoRow({ gap, scope }: { gap: ExcessBucketAuditGap; scope: "bucket" | "fuera" }) {
+  const origin = gap.kind === "self" || gap.kind === "gap" ? bacheOriginOfKind(gap.kind) : null;
+  const netted = gap.netted === true;
+  const aporte = formatBacheMinutes(gap.excessSeconds);
+  // Tope de tarea en minutos SOLO si fue descontado (remanente intra): los
+  // huecos entre tareas no descuentan nada y no lo muestran.
+  const topeLabel =
+    netted && typeof gap.topeSeconds === "number" && Number.isFinite(gap.topeSeconds)
+      ? formatBacheMinutes(gap.topeSeconds)
+      : null;
+  const capText = netted
+    ? topeLabel
+      ? `se descuenta el tope de tarea (${topeLabel}) y el aporte ya es el remanente`
+      : "se descuenta el tope de tarea y el aporte ya es el remanente"
+    : origin
+      ? "aporta el tramo completo"
+      : "G completo; la tolerancia NO se resta";
+  const badgeTip =
+    origin === "en-tarea"
+      ? `Pausa dentro de una tarea abierta. Se descuenta el tope de tarea${topeLabel ? ` (${topeLabel})` : ""}: el aporte ya lo tiene restado.`
+      : origin === "entre-tareas"
+        ? "Espera entre una tarea y la siguiente: aporta el tramo completo."
+        : undefined;
+  return (
+    <li
+      aria-label={`Cortito ${origin ? `${BACHE_ORIGIN_LABEL[origin]} ` : ""}${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)}, aporta ${aporte} ${scope === "fuera" ? "a las libres del día" : "al período"}`}
+      className="flex items-center gap-2 rounded-md px-1 py-0.5 text-xs tabular-nums text-muted-foreground transition-colors hover:bg-foreground/[0.04]"
+      title={`Aporte ${aporte} · ${capText}${scope === "fuera" ? "; no suma a ningún bucket" : ""}`}
+    >
+      {origin ? (
+        <span
+          title={badgeTip}
+          className="shrink-0 rounded-full bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground"
+        >
+          {BACHE_ORIGIN_LABEL[origin]}
+        </span>
+      ) : null}
+      <span className="shrink-0">
+        {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)}
+      </span>
+      {gap.justified ? (
+        <span className="shrink-0 text-blue-600 dark:text-blue-400">· justificado</span>
+      ) : null}
+      <span className="ml-auto w-11 shrink-0 text-right font-medium text-foreground">{aporte}</span>
+    </li>
+  );
+}
+
 function ExcessBucketRow({
   bucket,
   anchor,
@@ -768,41 +846,28 @@ function ExcessBucketRow({
   }
 
   return (
-    <li className="rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2.5">
-      <div className="flex items-start gap-3">
+    <li
+      className={`rounded-lg border px-3 py-2.5 ${
+        bucket.pendingMinutes <= 0 ? "border-blue-500/20 bg-blue-500/5" : "border-amber-500/20 bg-amber-500/5"
+      }`}
+    >
+      {/* Encabezado: período + conteo a la izquierda, estado a la derecha (el
+          badge ya no flota sobre todo el bloque). */}
+      <div className="flex items-start justify-between gap-2">
         {showDate ? (
           <span className="shrink-0 pt-0.5 text-[10px] leading-5 tabular-nums text-muted-foreground/70">
             {bucket.date}
           </span>
         ) : null}
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium tabular-nums text-foreground">
-            {EXCESS_PERIOD_LABEL[bucket.period]}
-            {visibleAuditGaps.length > 0 ? (
-              <span className="font-normal text-muted-foreground">
-                {" "}
-                · {visibleAuditGaps.length} {visibleAuditGaps.length === 1 ? "gap" : "gaps"}
-              </span>
-            ) : null}
-          </p>
-          {/* Nivel 1 — la cifra que responde "cuánto": el exceso del período,
-              canónica y sola en su renglón para que nada la compita. */}
-          <p className="mt-1 flex items-baseline gap-1.5">
-            <span className="text-xl leading-none font-semibold tabular-nums text-foreground">
-              {formatBacheMinutes(bucket.seconds)}
+        <p className="min-w-0 flex-1 text-sm font-medium tabular-nums text-foreground">
+          {EXCESS_PERIOD_LABEL[bucket.period]}
+          {visibleAuditGaps.length > 0 ? (
+            <span className="font-normal text-muted-foreground">
+              {" "}
+              · {visibleAuditGaps.length} {visibleAuditGaps.length === 1 ? "gap" : "gaps"}
             </span>
-            <span className="text-[11px] tracking-wide text-muted-foreground/80 uppercase">de exceso</span>
-          </p>
-          {/* Nivel 3 — la cuenta completa del período, en un único span para que
-              el texto siga siendo contiguo pero en tamaño de nota al pie: los
-              justificados y el conteo no roban la atención del total. */}
-          <p className="mt-1 text-[11px] leading-4 tabular-nums text-muted-foreground/80">
-            {"Total "}
-            <span className="font-medium text-foreground/90">
-              {total}′ · {bucket.justifiedMinutes} justificados · {bucket.pendingMinutes} pendientes
-            </span>
-          </p>
-        </div>
+          ) : null}
+        </p>
         <span
           title={status.title}
           aria-label={status.title}
@@ -810,6 +875,22 @@ function ExcessBucketRow({
         >
           {status.label}
         </span>
+      </div>
+      {/* Cifra ("cuánto") y reparto ("justificados vs pendientes") en UNA línea:
+          la cifra manda a la izquierda y el reparto la acompaña a la derecha,
+          sin repetir el total (el número grande YA es el total del período). */}
+      <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <p className="flex items-baseline gap-1.5">
+          <span className="text-xl leading-none font-semibold tabular-nums text-foreground">
+            {formatBacheMinutes(bucket.seconds)}
+          </span>
+          <span className="text-[11px] tracking-wide text-muted-foreground/80 uppercase">de exceso</span>
+        </p>
+        <p className="text-[11px] leading-4 tabular-nums text-muted-foreground/80">
+          <span className="font-medium text-foreground/90">
+            {bucket.justifiedMinutes} justificados · {bucket.pendingMinutes} pendientes
+          </span>
+        </p>
       </div>
       {visibleAuditGaps.length > 0 ? (
         <details className="group mt-2">
@@ -824,31 +905,16 @@ function ExcessBucketRow({
               Ver cortitos ({visibleAuditGaps.length})
             </span>
           </summary>
-          <div className="mt-1 border-l border-amber-500/20 pl-3">
+          <div className="mt-1 border-l border-foreground/10 pl-3">
             <p className="flex items-baseline justify-between gap-3 text-[10px] tracking-wide text-muted-foreground/70 uppercase">
               <span>Horario</span>
-              <span title="Minutos que este tramo aporta al total del período">
+              <span title="Minutos que este tramo aporta al período. En tarea = remanente neto − tope (el tope YA está descontado). Entre tareas = tramo completo (el tope NO se descuenta; es solo el piso de clasificación).">
                 Aporte
               </span>
             </p>
-            <ul className="mt-0.5 space-y-0.5">
+            <ul className="mt-1 space-y-0.5">
               {visibleAuditGaps.map((gap) => (
-                <li
-                  key={gap.key}
-                  aria-label={`Cortito ${formatArgTime(gap.fromIso)} → ${formatArgTime(gap.toIso)}, aporta ${formatBacheMinutes(gap.excessSeconds)} al período`}
-                  className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
-                  title={`Aporte ${formatBacheMinutes(gap.excessSeconds)} (G completo; la tolerancia NO se resta)`}
-                >
-                  <span className="min-w-0 truncate">
-                    {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)}
-                    {gap.justified ? (
-                      <span className="text-blue-600 dark:text-blue-400"> · justificado</span>
-                    ) : null}
-                  </span>
-                  <span className="shrink-0 font-medium text-foreground">
-                    {formatBacheMinutes(gap.excessSeconds)}
-                  </span>
-                </li>
+                <CortitoRow key={gap.key} gap={gap} scope="bucket" />
               ))}
             </ul>
           </div>
@@ -857,7 +923,7 @@ function ExcessBucketRow({
       {bucket.justifications.length > 0 ? (
         <ul className="mt-1.5 space-y-1.5">
           {bucket.justifications.map((item) => (
-            <li key={item.id} className="rounded-lg bg-amber-500/10 px-2.5 py-1.5">
+            <li key={item.id} className="rounded-lg border border-blue-500/20 bg-blue-500/5 px-2.5 py-1.5">
               <p className="flex flex-wrap items-center gap-1.5">
                 <span className="min-w-0 flex-1 text-xs text-foreground">
                   {item.motive} · {item.minutes}′

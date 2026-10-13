@@ -223,6 +223,7 @@ async function ReportSection({
   roster,
   scopedData,
   shippingMode = false,
+  suppressEmpty = false,
   supabaseToleranceSeconds,
   readRequest,
 }: {
@@ -238,6 +239,11 @@ async function ReportSection({
   scopedData: Promise<SeguimientoScopedData>
   shippingMode?: boolean
   /**
+   * Mergeada sin movimiento Supabase: el fallback de planilla muestra la hoja
+   * (si tiene días); esta sección no pinta la card "Sin movimiento".
+   */
+  suppressEmpty?: boolean
+  /**
    * Máximo tolerable de la iniciativa de plataforma vista (085): el parent
    * lo resuelve UNA vez por reporte y los días lo reutilizan (0 queries por
    * día). Ausente = constante legacy.
@@ -247,6 +253,9 @@ async function ReportSection({
 }) {
   return readRequest.run(async () => {
   const scoped = await scopedData
+  // Mergeada sin movimiento Supabase: el fallback de planilla muestra la hoja
+  // (si tiene días); esta sección no pinta la card "Sin movimiento".
+  if (suppressEmpty && !scoped.hasMovement) return null
   const preload: CelulaReportPreload = {
     roster,
     deliveries: scoped.scopedDeliveries,
@@ -287,19 +296,11 @@ async function ReportSection({
  * (`getTaskSheetView` + justificaciones/holidays) — sin fetch paralelo que
  * rompa el streaming. El detalle embebido (`TaskSheetDetail`) YA NO se monta
  * acá (vive solo en /tasks/[id]): con una sola vista no hay dos números para
- * el mismo miembro/día. Solo se monta con pill Sheets pura (las mergeadas
- * usan el reporte Supabase scoped; las Supabase nunca pagan este fetch).
+ * el mismo miembro/día. Lo montan la pill Sheets pura (`SheetAggregatedSection`)
+ * y el fallback de mergeadas (`MergedSheetFallbackSection`, solo sin
+ * movimiento Supabase); las Supabase nunca pagan este fetch.
  */
-async function SheetAggregatedSection({
-  userId,
-  taskId,
-  celula,
-  desde,
-  hasta,
-  viewerCelula,
-  isShipping = false,
-  readRequest,
-}: {
+type SheetAggregatedArgs = {
   userId: string
   taskId: string
   celula: string | null
@@ -308,7 +309,14 @@ async function SheetAggregatedSection({
   viewerCelula: string | null
   isShipping?: boolean
   readRequest: ReadOnlyRequestContext
-}) {
+}
+
+/**
+ * Fetch + render compartido de la agregada de planilla (un solo camino de
+ * cálculo): lo usan la pill Sheets pura y el fallback de mergeadas.
+ */
+async function fetchSheetAggregatedReport(args: SheetAggregatedArgs) {
+  const { userId, taskId, celula, desde, hasta, viewerCelula, isShipping = false, readRequest } = args
   return readRequest.run(async () => {
   const viewer = { id: userId, role: "supervisor" as const }
   // Rango chico (≤7 días) scoped a desde/hasta + célula; rango
@@ -352,6 +360,25 @@ async function SheetAggregatedSection({
     />
   )
   })
+}
+
+/** Agregada de planilla para la pill Sheets pura. */
+async function SheetAggregatedSection(args: SheetAggregatedArgs) {
+  return fetchSheetAggregatedReport(args)
+}
+
+/**
+ * Fallback de planilla para entradas MERGEADAS (tarea Sheets + iniciativa
+ * Supabase del mismo nombre) cuyo lado Supabase NO tiene movimiento en el
+ * rango. Sin esto, una planilla con datos reales queda invisible: la vista
+ * mergeada solo monta el reporte Supabase (vacío). Con movimiento Supabase no
+ * monta nada (la agregada Supabase manda, como siempre) — una sola vista, un
+ * solo dato.
+ */
+async function MergedSheetFallbackSection(args: SheetAggregatedArgs & { scopedData: Promise<SeguimientoScopedData> }) {
+  const scoped = await args.scopedData
+  if (scoped.hasMovement) return null
+  return fetchSheetAggregatedReport(args)
 }
 
 type SheetLinks = Awaited<ReturnType<typeof listTaskSheetMembers>>
@@ -440,11 +467,11 @@ async function DependentCelulasSection({
 /**
  * Fila básica de una tarea Sheets en streaming (2026-09-24, "una vista =
  * un dato"): `TaskItem` bare con acciones (editar/archivar/eliminar). Vive en
- * su propio <Suspense> para no bloquear pills/filtros. Las tareas sin
- * `sheetUrl` muestran SOLO esta fila (sin agregada ni reporte Supabase con
- * movimiento); las CON planilla la muestran ARRIBA de su agregada
- * (`SheetAggregatedSection`), igual que las Supabase muestran su
- * `SupabaseInitiativeRow` con acciones.
+ * su propio <Suspense> para no bloquear pills/filtros. Va SIEMPRE, con o sin
+ * `sheetUrl`, ARRIBA de su agregada (`SheetAggregatedSection`): una planilla
+ * push-only (sin hoja vinculada, p.ej. hoja privada empujada por Apps Script)
+ * también muestra su reporte desde `task_sheet_rows`. Igual que las Supabase
+ * muestran su `SupabaseInitiativeRow` con acciones.
  */
 async function SheetBareSection({
   task,
@@ -868,16 +895,23 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
   // Solo-Sheets pura (sin scope Supabase): dependientes por links de planilla.
   // Con scope Supabase, por movimiento scoped de la iniciativa.
   const sheetsPure = active?.kind === "sheets" && !active.schemaId ? true : false
-  // El reporte Supabase de una Sheets pura CON planilla es vacío por diseño
-  // (scoped vacío) y solo pintaría la card "Sin movimiento" debajo de datos
-  // reales: se saltea la sección entera.
-  const hideSupabaseReport =
-    active?.kind === "sheets" && !active.schemaId && Boolean(active.task.sheetUrl) ? true : false
+  // El reporte Supabase de una Sheets pura es vacío por diseño (scoped vacío) y
+  // solo pintaría la card "Sin movimiento" debajo de datos reales: se saltea la
+  // sección entera. NO depende de `sheetUrl`: una planilla push-only (sin hoja
+  // vinculada, p.ej. hoja privada empujada por Apps Script) también es Sheets pura.
+  const hideSupabaseReport = sheetsPure
+
+  // Mergeada (tarea Sheets + iniciativa Supabase del MISMO nombre, una sola
+  // pill): el reporte Supabase manda cuando tiene movimiento en el rango; sin
+  // él, el fallback de planilla muestra la hoja (si tiene días) y el reporte
+  // Supabase no pinta la card "Sin movimiento".
+  const mergedTask = active?.kind === "sheets" && active.schemaId ? active.task : null
 
   // Vista agregada de planilla (2026-09-24, "una vista = un dato"): las
   // planillas puras montan el MISMO `SeguimientoRangeReport` que plataforma
-  // (KPIs + Día en línea + Focos + diálogo). Las mergeadas lo omiten (su vista
-  // agregada ya es el reporte Supabase scoped). El detalle embebido
+  // (KPIs + Día en línea + Focos + diálogo); las mergeadas SIN movimiento
+  // Supabase lo montan vía fallback (con movimiento, su agregada ya es el
+  // reporte Supabase scoped). El detalle embebido
   // (`TaskSheetDetail`) YA NO se monta en /seguimiento (vive solo en
   // /tasks/[id]): una sola vista = un solo dato, sin divergencia. Las tareas
   // sin planilla conservan su fila básica (`SheetBareSection`).
@@ -941,7 +975,8 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
           Planilla pura = fila de gestión (`TaskItem` bare: editar/archivar/
           eliminar, igual que las Supabase) + su agregada
           (`SheetAggregatedSection`, mismo `SeguimientoRangeReport` que
-          plataforma); sin planilla = solo la fila básica; mergeada = fila
+          plataforma), con o sin `sheetUrl` (la push-only no tiene hoja
+          vinculada y su reporte sale de `task_sheet_rows`); mergeada = fila
           de gestión (su agregada ya es el reporte Supabase scoped). */}
       {!showEmpty && active ? (
         <div className="space-y-4">
@@ -977,7 +1012,7 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
                   allMemberOptions={allMemberOptions}
                 />
               </Suspense>
-              {active.task.sheetUrl && sheetsPure ? (
+              {sheetsPure ? (
                 <Suspense fallback={<SheetDetailSkeleton />}>
                   <SheetAggregatedSection
                     userId={userId}
@@ -988,6 +1023,21 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
                     viewerCelula={ownCelula}
                     isShipping={isShippingTask(active.task)}
                     readRequest={readRequest}
+                  />
+                </Suspense>
+              ) : null}
+              {mergedTask ? (
+                <Suspense fallback={<SheetDetailSkeleton />}>
+                  <MergedSheetFallbackSection
+                    userId={userId}
+                    taskId={mergedTask.id}
+                    celula={effectiveCelula}
+                    desde={desde}
+                    hasta={hasta}
+                    viewerCelula={ownCelula}
+                    isShipping={isShippingTask(mergedTask)}
+                    readRequest={readRequest}
+                    scopedData={scopedDataPromise}
                   />
                 </Suspense>
               ) : null}
@@ -1013,6 +1063,7 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
       {!showEmpty && active && !hideSupabaseReport ? (
         <Suspense fallback={<ReportSkeleton />}>
           <ReportSection
+            suppressEmpty={mergedTask !== null}
             celula={effectiveCelula}
             desde={desde}
             hasta={hasta}

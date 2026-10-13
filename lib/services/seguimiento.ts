@@ -65,7 +65,8 @@ import {
   clampedExcessJustificationSeconds,
   clampedJustificationSeconds,
 } from "@/lib/domain/baches"
-import { summarizeBacheTotals, summarizeInitiativeDay, splitByCoverage } from "@/lib/domain/bache-summary"
+import { summarizeBacheTotals, summarizeInitiativeDay, splitByCoverage, type SheetDayReconcile } from "@/lib/domain/bache-summary"
+import { loadCaptchaWorkByPersonByDate } from "@/lib/services/captcha-coverage"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { listSheetRowsByMembersAndDate, listSheetRowsByMembersAndDates } from "@/lib/db/repos/task-sheets-switch"
 import { listMeetingsByPersonsAndDates, type Meeting } from "@/lib/db/repos/meetings-switch"
@@ -176,7 +177,23 @@ export type SupervisorMemberInfo = {
   picture?: string | null
 }
 
-export type SupervisorMemberReportStats = MemberDayStats & SupervisorMemberInfo
+export type SupervisorMemberReportStats = MemberDayStats &
+  SupervisorMemberInfo & {
+    /**
+     * Términos canónicos del footer del diálogo de planilla ("Resumen del
+     * día"): los calcula el builder de planilla desde `summarizeBacheTotals`
+     * (misma fuente que las filas listadas, las stats y el overview) y el
+     * cliente solo los renderiza — 0 matemática en JS (Opción A 2026-10-09).
+     * Ausente en plataforma.
+     */
+    reconcile?: SheetDayReconcile
+    /**
+     * Conteos canónicos de pausas del día (mismo fold que `pauseTotals` del
+     * server): el header de la timeline los pinta tal cual — los MISMOS que las
+     * filas/stats. Ausente = plataforma.
+     */
+    pauseCounts?: { count: number; excessCount: number; bacheCount: number }
+  }
 
 export type UnlinkedDelivery = {
   rpcUsername: string
@@ -429,6 +446,16 @@ async function loadExternalWorkByPerson(
       else byPerson.set(personId, [...intervals])
     }
   }
+  // Cobertura CAPTCHA (sesiones válidas ≥10 min como "cambio de iniciativa"):
+  // mismo merge que planilla, sin tocar su lógica.
+  const captchaByPerson = (await loadCaptchaWorkByPersonByDate(artDate, artDate, personIds)).get(artDate)
+  if (captchaByPerson) {
+    for (const [personId, intervals] of captchaByPerson) {
+      const list = byPerson.get(personId)
+      if (list) list.push(...intervals)
+      else byPerson.set(personId, [...intervals])
+    }
+  }
   return byPerson
 }
 
@@ -470,6 +497,20 @@ async function loadExternalWorkByPersonByDate(
     await memberPersonPairs(membersRoster),
   )
   for (const [date, byPerson] of sheetByDate) {
+    const existing = out.get(date)
+    if (!existing) {
+      out.set(date, new Map(byPerson))
+      continue
+    }
+    for (const [personId, intervals] of byPerson) {
+      const list = existing.get(personId)
+      if (list) list.push(...intervals)
+      else existing.set(personId, [...intervals])
+    }
+  }
+  // Cobertura CAPTCHA por fecha (mismo merge que planilla).
+  const captchaByDate = await loadCaptchaWorkByPersonByDate(desde, hasta, personIds)
+  for (const [date, byPerson] of captchaByDate) {
     const existing = out.get(date)
     if (!existing) {
       out.set(date, new Map(byPerson))
@@ -1710,6 +1751,12 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
     const preload = { roster: global, deliveries: activeDeliveries, matches }
 
     let notified = 0
+    // Diagnóstico (temporal): cuántos miembros/candidatos ve cada corrida —
+    // el detector devuelve 0 en silencio y sin esto no se sabe en qué etapa
+    // se corta. Barato (contadores) y sólo loguea un resumen.
+    let diagMembers = 0
+    let diagRealGap = 0
+    let diagCandidatos = 0
     for (const celula of celulas) {
       const status = await getLiveCellStatus(celula, artDate, Date.now(), preload)
       // Candidatos por miembro (puros, sin I/O): gaps reales ≥ umbral sobre
@@ -1719,11 +1766,14 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
       // iniciativa Supabase, no bache).
       const candidates: Array<{ member: LiveCellMember; gaps: DayTimelineGap[] }> = []
       for (const member of status.members) {
+        diagMembers += 1
         if (!member.hasRealGap || !member.timeline) continue
+        diagRealGap += 1
         const signals = member.timeline.gaps.filter(
           (gap) => !gap.coveredBySwitch && gap.seconds >= NOTIFICATION_GAP_THRESHOLD_SECONDS,
         )
         if (signals.length === 0) continue
+        diagCandidatos += 1
         candidates.push({ member, gaps: signals })
       }
       if (candidates.length === 0) continue
@@ -1841,9 +1891,15 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
         }
       }
     }
+    console.log(
+      `[supa-gaps] celulas=${celulas.length} miembros=${diagMembers} conBacheReal=${diagRealGap} candidatos=${diagCandidatos} notificados=${notified}`,
+    )
     return notified
-  } catch {
-    // Fire-and-forget: la detección nunca rompe el worker.
+  } catch (error) {
+    // Fire-and-forget: la detección nunca rompe el worker. Pero un fallo NO
+    // puede ser mudo: sin este log es imposible distinguir "no había baches"
+    // de "se rompió". El caller sólo loguea cuando notifica > 0.
+    console.error("[supa-gaps] ERROR:", error instanceof Error ? error.message : error)
     return 0
   }
 }

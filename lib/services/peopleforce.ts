@@ -22,8 +22,9 @@
  *   match resolves the owner celula (users.celula), the cell-specific check
  *   decides. Matched but wrong-supervisor → skipped (cleanup removes stale
  *   rows); unmatched → reported.
- * - User API contract: SINGLE GET leave_requests query with X-API-KEY header
- *   (server-only), starts_on/ends_on window, 8s timeout. Nothing else.
+ * - API contract: leave_requests GET with X-API-KEY header (server-only),
+ *   starts_on/ends_on window, 8s timeout. Complete v3 pagination is bounded
+ *   to 20 pages / 1000 leave records; never apply a partial snapshot.
  *
  * Fail-open: no key or fetch error → warn + serve stale, never throws
  * to the UI (D5).
@@ -206,6 +207,79 @@ export function normalizeLeaveRequests(payload: unknown): NormalizedLeave[] {
   })
 }
 
+/** Reject error bodies and partial pages before any destructive mirror cleanup. */
+export function validatePeopleForceSnapshot(payload: unknown, expected?: { page: number; pages: number; count: number }): void {
+  if (!payload || typeof payload !== "object") throw new Error("Invalid PeopleForce snapshot")
+  const root = payload as Record<string, unknown>
+  if (!Array.isArray(root.data) || root.error || root.errors) throw new Error("Invalid PeopleForce snapshot shape")
+  const links = root.links as Record<string, unknown> | undefined
+  if (links?.next) throw new Error("Incomplete PeopleForce snapshot pagination")
+  const meta = root.metadata as Record<string, unknown> | undefined
+  const pagination = meta?.pagination as Record<string, unknown> | undefined
+  if (!pagination || ["page", "pages", "count", "items"].some(key => typeof pagination[key] !== "number" || !Number.isInteger(pagination[key]) || Number(pagination[key]) < 0))
+    throw new Error("Missing or invalid PeopleForce pagination metadata")
+  {
+    const pages = Number(pagination.pages)
+    const page = Number(pagination.page)
+    const total = Number(pagination.count)
+    const items = Number(pagination.items)
+    const complete = expected
+      ? page === expected.page && pages === expected.pages && total === expected.count && root.data.length > 0
+      : (pages === 1 || (pages === 0 && root.data.length === 0)) && (page === 1 || (page === 0 && pages === 0)) && total === root.data.length
+    if (!Number.isFinite(pages) || !Number.isFinite(page) || !Number.isFinite(total) || !complete || items !== root.data.length || (!expected && (pagination.next_page || pagination.next)))
+      throw new Error("Incomplete PeopleForce snapshot pagination")
+  }
+  const ids = new Set<string>()
+  for (const raw of root.data) {
+    if (!raw || typeof raw !== "object") throw new Error("Invalid PeopleForce leave")
+    const item = raw as Record<string, unknown>
+    if (!(typeof item.id === "string" || typeof item.id === "number") || !isISODate(String(item.starts_on ?? "")) || !isISODate(String(item.ends_on ?? "")) || String(item.starts_on) > String(item.ends_on) || !Array.isArray(item.approvals) || !item.employee || typeof item.employee !== "object")
+      throw new Error("Invalid PeopleForce leave shape")
+    const id = String(item.id)
+    if (!id || ids.has(id)) throw new Error("Duplicate or empty PeopleForce leave id")
+    ids.add(id)
+    for (const approval of item.approvals) {
+      const assigned = approval?.assigned_to
+      if (!approval || typeof approval.state !== "string" || !assigned || typeof assigned.id !== "number")
+        throw new Error("Invalid PeopleForce approval shape")
+    }
+    if (item.entries !== undefined && (!Array.isArray(item.entries) || item.entries.some(entry => !entry || typeof entry !== "object")))
+      throw new Error("Invalid PeopleForce entries shape")
+  }
+}
+
+/** Fetch v3 pages completely before touching the mirror; never trust a partial result. */
+async function fetchCompletePeopleForceSnapshot(fetchJson: NonNullable<PeopleForceDeps["fetchJson"]>, url: string): Promise<unknown> {
+  const first = await fetchJson(url)
+  const root = first as { data?: unknown[]; metadata?: { pagination?: Record<string, unknown> } }
+  const pagination = root?.metadata?.pagination
+  if (!pagination) throw new Error("Missing PeopleForce pagination metadata")
+  const pages = Number(pagination.pages)
+  if (pages <= 1) { validatePeopleForceSnapshot(first); return first }
+  const count = Number(pagination?.count)
+  // Bound API load and after-response work. Invalid/custom shapes fail closed.
+  if (!Number.isInteger(pages) || pages > 20 || !Number.isInteger(count) || count <= 0 || count > 1000)
+    throw new Error("PeopleForce pagination exceeds safe bounds")
+  const all: unknown[] = []
+  const seen = new Set<string>()
+  const started = Date.now()
+  for (let page = 1; page <= pages; page++) {
+    if (Date.now() - started > 20_000) throw new Error("PeopleForce pagination budget exceeded")
+    const payload = page === 1 ? first : await fetchJson(`${url}&page=${page}`)
+    validatePeopleForceSnapshot(payload, { page, pages, count })
+    for (const item of (payload as { data: Array<{ id: string | number }> }).data) {
+      const id = String(item.id)
+      if (seen.has(id)) throw new Error("Duplicate PeopleForce leave across pages")
+      seen.add(id)
+      all.push(item)
+    }
+  }
+  if (all.length !== count) throw new Error("Incomplete PeopleForce paginated snapshot")
+  const complete = { data: all, metadata: { pagination: { page: 1, pages: 1, count: all.length, items: all.length } } }
+  validatePeopleForceSnapshot(complete)
+  return complete
+}
+
 /** Servidor-only: la key vive en env del server; nunca llega al client (REQ-8). */
 async function fetchJsonDefault(url: string): Promise<unknown> {
   const apiKey = process.env.PEOPLEFORCE_API_KEY
@@ -265,7 +339,7 @@ export async function refreshPeopleForceIfStale(
   const fetchJson = deps.fetchJson ?? fetchJsonDefault
   let payload: unknown
   try {
-    payload = await fetchJson(`${PF_API_URL}?starts_on=${from}&ends_on=${to}`)
+    payload = await fetchCompletePeopleForceSnapshot(fetchJson, `${PF_API_URL}?starts_on=${from}&ends_on=${to}`)
   } catch (error) {
     console.warn("[peopleforce] fetch falló:", error instanceof Error ? error.message : error)
     return { fetched: false, matched: 0, unmatched: 0 }

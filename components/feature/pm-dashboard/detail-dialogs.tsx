@@ -5,7 +5,7 @@
  * ventanas de bache (de → hasta) por persona/inciativa y accesos del día
  * de una persona. Todo on-demand: el fetch de ventanas ocurre al abrir.
  */
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -26,10 +26,11 @@ import {
   ExcessJustifyList,
   defaultExcessJustifyMinutes,
   excessBucketFormKey,
+  groupTimelineGapsByExcessBucket,
   type ExcessBucketAuditGap,
   type ExcessJustifyReconcile,
 } from "@/components/feature/baches/excess-by-period"
-import { getBacheWindowsAction, type BacheExcessWindow, type BacheSwitchWindow, type JustifiedBacheWindow, type OrphanBacheJustification } from "@/lib/actions/pm-dashboard"
+import { getBacheWindowsAction, type BacheAuditGapPiece, type BacheExcessWindow, type BacheSwitchWindow, type JustifiedBacheWindow, type OrphanBacheJustification } from "@/lib/actions/pm-dashboard"
 import {
   createGapJustificationAction,
   voidGapJustificationAction,
@@ -141,6 +142,51 @@ export function AccessDayDialog({ open, onOpenChange, title, subtitle, entries }
 // Ventanas de bache de una persona en una iniciativa (server action)
 // ---------------------------------------------------------------------------
 
+/**
+ * Agrupa las piezas del audit servidas por el server con la MISMA función que
+ * el resto de las superficies (`groupTimelineGapsByExcessBucket`): el PM ve el
+ * desplegable "Ver cortitos" sin timeline cargada en el cliente (fix PM
+ * 2026-10-11). Piezas de varias fechas: se agrupan por fecha y se mergean los
+ * mapas (las claves ya llevan la fecha).
+ */
+function auditFromServerPieces(
+  pieces: readonly BacheAuditGapPiece[],
+  toleranceSeconds: number,
+): Map<string, ExcessBucketAuditGap[]> {
+  const byDate = new Map<
+    string,
+    Array<{
+      fromIso: string
+      toIso: string
+      seconds: number
+      kind: "self" | "gap"
+      alreadyNetted?: boolean
+      parentNetSeconds?: number
+      justified?: boolean
+    }>
+  >()
+  for (const piece of pieces) {
+    const list = byDate.get(piece.date) ?? []
+    list.push({
+      fromIso: piece.fromIso,
+      toIso: piece.toIso,
+      seconds: piece.seconds,
+      kind: piece.kind,
+      ...(piece.alreadyNetted ? { alreadyNetted: true } : null),
+      ...(piece.parentNetSeconds !== undefined ? { parentNetSeconds: piece.parentNetSeconds } : null),
+      ...(piece.justified ? { justified: true } : null),
+    })
+    byDate.set(piece.date, list)
+  }
+  const merged = new Map<string, ExcessBucketAuditGap[]>()
+  for (const [date, list] of byDate) {
+    for (const [key, gaps] of groupTimelineGapsByExcessBucket(list, date, toleranceSeconds)) {
+      merged.set(key, gaps)
+    }
+  }
+  return merged
+}
+
 export type BachePersonDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -162,11 +208,12 @@ export type BachePersonDialogProps = {
   /**
    * Cortitos por bucket para auditar (usuario/día/período), ya agrupados con
    * `groupTimelineGapsByExcessBucket` desde una timeline YA cargada por quien
-   * abre el diálogo (0 queries nuevas). Ausente = sin desplegable (el bucket
-   * sigue con justificar/anular intactos). El `MemberDayDialog` lo arma de su
+   * abre el diálogo (0 queries nuevas). El `MemberDayDialog` lo arma de su
    * propia timeline; la vista agregada de planilla (/seguimiento) lo arma de
-   * `report.timelines` — el resto de los consumidores que no tienen timeline
-   * a mano pasan `outsidePeriod` con sus gaps ya cargados.
+   * `report.timelines`. Ausente (superficies PM sin timeline): el diálogo arma
+   * el desplegable con las piezas que sirve `getBacheWindowsAction`
+   * (`data.auditGaps`, misma extracción que los buckets) y la misma agrupación
+   * compartida — el bucket sigue con justificar/anular intactos.
    */
   auditByBucket?: ReadonlyMap<string, readonly ExcessBucketAuditGap[]>
   /**
@@ -253,7 +300,7 @@ export function BachePersonDialog({
   desde,
   hasta,
   initialFormKey = null,
-  auditByBucket,
+  auditByBucket: auditByBucketProp,
   outsidePeriod,
   reconcile,
 }: BachePersonDialogProps) {
@@ -280,6 +327,14 @@ export function BachePersonDialog({
   // sus filas activas (id) para justificar/anular; el bloque interactivo vive
   // en el componente COMPARTIDO `ExcessJustifyList`.
   const [excess, setExcess] = useState<BacheExcessWindow[]>([])
+  // Audit "Ver cortitos" servido por el server (fix PM 2026-10-11): las
+  // superficies PM no tienen timeline cargada en el cliente; el fetch trae las
+  // piezas y acá se agrupan con la función compartida. El prop explícito
+  // (callers con timeline) tiene prioridad.
+  const [serverAudit, setServerAudit] = useState<{
+    pieces: BacheAuditGapPiece[]
+    toleranceSeconds: number
+  } | null>(null)
   // Una auto-apertura por clave: evita reabrir tras Cancelar/Enviar.
   const autoOpenedRef = useRef<string | null>(null)
 
@@ -294,6 +349,7 @@ export function BachePersonDialog({
         setOrphanJustifications(result.data.orphanJustifications)
         setExcess(result.data.excess)
         setThresholdMinutes(result.data.thresholdMinutes)
+        setServerAudit({ pieces: result.data.auditGaps, toleranceSeconds: result.data.auditToleranceSeconds })
       } else {
         setError(result.error)
       }
@@ -317,6 +373,7 @@ export function BachePersonDialog({
           setOrphanJustifications(result.data.orphanJustifications)
           setExcess(result.data.excess)
           setThresholdMinutes(result.data.thresholdMinutes)
+          setServerAudit({ pieces: result.data.auditGaps, toleranceSeconds: result.data.auditToleranceSeconds })
           if (initialFormKey && autoOpenedRef.current !== initialFormKey) {
             const target = findAutoOpenWindow(result.data.windows, initialFormKey)
             if (target) {
@@ -341,12 +398,23 @@ export function BachePersonDialog({
     }
   }, [open, taskId, memberId, personId, desde, hasta, initialFormKey])
 
+  // El desplegable de cortitos: prop explícito si vino (callers con timeline
+  // cargada); si no, las piezas del server agrupadas con la MISMA función
+  // compartida que el resto de las superficies.
+  const auditByBucket = useMemo(
+    () =>
+      auditByBucketProp ??
+      (serverAudit ? auditFromServerPieces(serverAudit.pieces, serverAudit.toleranceSeconds) : undefined),
+    [auditByBucketProp, serverAudit],
+  )
+
   function handleOpenChange(next: boolean) {
     if (!next) {
       setWindows(null)
       setSwitches([])
       setOrphanJustifications([])
       setExcess([])
+      setServerAudit(null)
       setError(null)
       setFormKey(null)
       setFormError(null)

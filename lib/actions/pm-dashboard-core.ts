@@ -6,8 +6,9 @@
  * en `lib/actions/pm-dashboard.ts` solo delega acá.
  */
 import { queryOne } from "@/lib/db/query-switch"
-import { BACHE_MIN_SECONDS, accumulateCortitoBucketsByMemberDate, bacheMinutes, clampedExcessJustificationSeconds, parseBacheDaySeconds, type ExcessBucket, type ExcessPeriod, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, accumulateCortitoBucketsByMemberDate, bacheMinutes, clampedExcessJustificationSeconds, netRangesOfGapSec, parseBacheDaySeconds, type ExcessBucket, type ExcessPeriod, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches"
 import { eachDateInRange, isISODate, toArgTime } from "@/lib/domain/date"
+import type { TaskGapDetail } from "@/lib/domain/sheet"
 import { platformDayExcessGapRanges } from "@/lib/domain/delivery-daily"
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets-switch"
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings-switch"
@@ -29,7 +30,7 @@ import {
 } from "@/lib/db/repos/gap-justifications-switch"
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys"
 import { isSupervisorOwnerOfMember, isSupervisorOwnerOfPerson } from "./gap-justifications-core"
-import { buildBusyIndex, buildGapDetails, buildIntraBacheDetails, externalCoverageToSec, gapBetweenRows, isCoveredByWindows, loadSheetCoverageForMembers, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
+import { buildBusyIndex, buildGapDetails, buildIntraBacheDetails, buildIntraExcessRanges, externalCoverageToSec, gapBetweenRows, intraBacheWindowsByMemberDate, isCoveredByWindows, loadSheetCoverageForMembers, resolveIntraToleranceSeconds, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
 import { computeSheetExcessBuckets } from "@/lib/services/gap-excess"
 
 export type BacheWindow = {
@@ -167,6 +168,34 @@ export type OrphanBacheJustification = {
   canVoid: boolean
 }
 
+/**
+ * Pieza del audit "Ver cortitos" servida por el server (fix PM 2026-10-11):
+ * las MISMAS piezas que alimentan los buckets (post-gates de cobertura y
+ * clasificación), para que el diálogo arme el desplegable con
+ * `groupTimelineGapsByExcessBucket` — la misma agrupación que las superficies
+ * con timeline cargada. Las cubiertas por otra iniciativa NO se emiten (son
+ * switches, no exceso).
+ */
+export type BacheAuditGapPiece = {
+  /** Jornada de la pieza (fecha ART). */
+  date: string
+  fromIso: string
+  toIso: string
+  seconds: number
+  /** "self" = remanente intra (en tarea), "gap" = hueco entre tareas. */
+  kind: "self" | "gap"
+  /** Remanente intra (`net − M`): el tope de tarea YA está descontado. */
+  alreadyNetted?: boolean
+  /**
+   * Neto post-pausas del hueco PADRE (gate R4.3 del agrupador): un tramo
+   * sub-10-min de un padre bache (≥ 10 min) no lista — misma semántica que la
+   * timeline del cliente. Ausente = tramo único.
+   */
+  parentNetSeconds?: number
+  /** Ventana (o su padre) con justificación de ventana activa. */
+  justified?: boolean
+}
+
 export type BacheWindowsResult =
   | {
       ok: true
@@ -189,6 +218,16 @@ export type BacheWindowsResult =
          * las justificaciones de exceso (083) con el clamp O2.
          */
         excess: BacheExcessWindow[]
+        /**
+         * Piezas del audit "Ver cortitos" (fix PM 2026-10-11): la MISMA
+         * extracción que alimenta los buckets, con cobertura ya filtrada. El
+         * diálogo las agrupa por período con `groupTimelineGapsByExcessBucket`
+         * cuando no recibe un audit pre-construido (superficies PM sin
+         * timeline cargada).
+         */
+        auditGaps: BacheAuditGapPiece[]
+        /** Máximo tolerable (M) usado en las piezas: etiqueta del tope. */
+        auditToleranceSeconds: number
         totalMinutes: number
         thresholdMinutes: number
       }
@@ -575,29 +614,32 @@ async function getSupabaseBacheWindows(
   // un hueco cubierto es un cambio, no tiempo muerto). MISMO acumulador que
   // planilla, con la tolerancia PROPIA de la iniciativa (085, no la constante).
   const toleranceSeconds = await getInitiativeToleranceSeconds(schemaId)
+  // Veredicto de cobertura del exceso (cubierto = cambio, no tiempo muerto):
+  // MISMO predicado para los buckets y para el audit "Ver cortitos".
+  const isExcessCovered = (_personKey: string, date: string, fromSec: number, toSec: number): boolean => {
+    const dayCover = coverByDay.get(date) ?? []
+    if (dayCover.length === 0) return false
+    const midnight = artDateMidnightMs(date)
+    if (midnight === null) return isCoveredByWindows(fromSec, toSec, dayCover)
+    return (
+      unionCoverNames(
+        midnight + fromSec * 1000,
+        midnight + toSec * 1000,
+        dayCover.map((cover) => ({
+          startMs: midnight + cover.startSec * 1000,
+          endMs: midnight + cover.endSec * 1000,
+          initiativeName: cover.name,
+        })),
+        ownMsByDay.get(date) ?? [],
+      ).length > 0
+    )
+  }
   const excessByDate =
     accumulateCortitoBucketsByMemberDate(
       new Map([[cleanPersonId, excessGapsByDay]]),
       {
         maxToleranceSeconds: toleranceSeconds,
-        isCovered: (_personKey, date, fromSec, toSec) => {
-          const dayCover = coverByDay.get(date) ?? []
-          if (dayCover.length === 0) return false
-          const midnight = artDateMidnightMs(date)
-          if (midnight === null) return isCoveredByWindows(fromSec, toSec, dayCover)
-          return (
-            unionCoverNames(
-              midnight + fromSec * 1000,
-              midnight + toSec * 1000,
-              dayCover.map((cover) => ({
-                startMs: midnight + cover.startSec * 1000,
-                endMs: midnight + cover.endSec * 1000,
-                initiativeName: cover.name,
-              })),
-              ownMsByDay.get(date) ?? [],
-            ).length > 0
-          )
-        },
+        isCovered: isExcessCovered,
       },
     ).get(cleanPersonId) ?? new Map<string, ExcessBucket[]>()
   const hasExcess = excessByDate.size > 0
@@ -649,6 +691,46 @@ async function getSupabaseBacheWindows(
     }
     if (list) list.push(entry)
     else voidedByKey.set(key, [entry])
+  }
+  // Audit "Ver cortitos" (fix PM 2026-10-11): piezas del exceso con el MISMO
+  // veredicto de cobertura que los buckets y los MISMOS gates del acumulador
+  // (`cortitoRangesOfGap`: un padre bache ≥ 10 min o una transición ≤ M no
+  // aportan). El diálogo las agrupa por período con
+  // `groupTimelineGapsByExcessBucket` (misma función que las superficies con
+  // timeline cargada).
+  const activeWindowKeys = new Set(
+    active.map((j) => `${j.gapDate}|${normalizeGapHM(j.windowFrom)}|${normalizeGapHM(j.windowTo)}`),
+  )
+  const auditGaps: BacheAuditGapPiece[] = []
+  const floorSeconds = Number.isFinite(toleranceSeconds) && toleranceSeconds > 0 ? toleranceSeconds : null
+  for (const [artDay, ranges] of excessGapsByDay) {
+    const midnight = artDateMidnightMs(artDay)
+    if (midnight === null) continue
+    for (const range of ranges) {
+      // Gates del hueco PADRE (los mismos que `cortitoRangesOfGap`).
+      if (!Number.isFinite(range.netSeconds) || range.netSeconds >= BACHE_MIN_SECONDS) continue
+      if (floorSeconds !== null && range.netSeconds <= floorSeconds) continue
+      if (isExcessCovered(cleanPersonId, artDay, range.fromSec, range.toSec)) continue
+      const parentFrom = toArgTime(new Date(midnight + range.fromSec * 1000))
+      const parentTo = toArgTime(new Date(midnight + range.toSec * 1000))
+      for (const piece of range.ranges) {
+        const seconds = Math.max(0, piece.toSec - piece.fromSec)
+        if (seconds <= 0) continue
+        const pieceFrom = new Date(midnight + piece.fromSec * 1000)
+        const pieceTo = new Date(midnight + piece.toSec * 1000)
+        const justified =
+          activeWindowKeys.has(`${artDay}|${parentFrom}|${parentTo}`) ||
+          activeWindowKeys.has(`${artDay}|${toArgTime(pieceFrom)}|${toArgTime(pieceTo)}`)
+        auditGaps.push({
+          date: artDay,
+          fromIso: pieceFrom.toISOString(),
+          toIso: pieceTo.toISOString(),
+          seconds,
+          kind: "gap",
+          ...(justified ? { justified: true } : null),
+        })
+      }
+    }
   }
   // Claves de anclaje VIGENTES por ventana: la exacta del tramo + la PADRE
   // (`gapGroupFrom/To`, la que el usuario justificó cuando el hueco quedó
@@ -781,6 +863,10 @@ async function getSupabaseBacheWindows(
       windows,
       switches,
       excess,
+      // Audit "Ver cortitos" (fix PM 2026-10-11): piezas que componen los
+      // buckets, listas para que el diálogo arme el desplegable.
+      auditGaps,
+      auditToleranceSeconds: toleranceSeconds,
       // Huérfanas del anclaje por persona: cualquier justificación activa
       // cuyo anclaje (exacto o padre) dejó de matchear una ventana vigente.
       orphanJustifications,
@@ -917,32 +1003,35 @@ export async function getBacheWindowsCore(
   // Exceso por (fecha, período) del (task, member): piezas sub-10-min por
   // encima del máximo tolerable, capeadas a 1 h por período (R2–R5). Un hueco
   // cubierto por otra iniciativa no aporta exceso (es un cambio, no inactividad).
+  // Veredicto de cobertura del exceso de planilla (cubierto = cambio, no
+  // tiempo muerto): MISMO predicado para los buckets y para el audit.
+  const isSheetExcessCovered = (coveredMemberId: string, date: string, fromSec: number, toSec: number): boolean => {
+    const coverage = coverageByMemberDate.get(`${coveredMemberId}|${date}`)
+    if (!coverage || coverage.length === 0) return false
+    const midnight = artDateMidnightMs(date)
+    if (midnight === null) {
+      return coverage.some((work) =>
+        isCoveredByWindows(fromSec, toSec, [
+          { startSec: msToArtDaySeconds(work.startMs), endSec: msToArtDaySeconds(work.endMs) },
+        ]),
+      )
+    }
+    return (
+      unionCoverNames(
+        midnight + fromSec * 1000,
+        midnight + toSec * 1000,
+        coverage,
+        ownMsByDate.get(date) ?? [],
+      ).length > 0
+    )
+  }
   const excessByDate =
     computeSheetExcessBuckets({
       gapsByMemberDate: gapDetails,
       intraRows: rows,
       busyByMemberDate,
       maxToleranceSeconds: toleranceSeconds,
-      isCovered: (coveredMemberId, date, fromSec, toSec) => {
-        const coverage = coverageByMemberDate.get(`${coveredMemberId}|${date}`)
-        if (!coverage || coverage.length === 0) return false
-        const midnight = artDateMidnightMs(date)
-        if (midnight === null) {
-          return coverage.some((work) =>
-            isCoveredByWindows(fromSec, toSec, [
-              { startSec: msToArtDaySeconds(work.startMs), endSec: msToArtDaySeconds(work.endMs) },
-            ]),
-          )
-        }
-        return (
-          unionCoverNames(
-            midnight + fromSec * 1000,
-            midnight + toSec * 1000,
-            coverage,
-            ownMsByDate.get(date) ?? [],
-          ).length > 0
-        )
-      },
+      isCovered: isSheetExcessCovered,
     }).get(memberId) ?? new Map<string, ExcessBucket[]>()
 
   // Ventana + segundos exactos en PAR (mismo motivo que el path Supabase).
@@ -1119,6 +1208,92 @@ export async function getBacheWindowsCore(
     if (list) list.push(entry)
     else voidedByKey.set(key, [entry])
   }
+  // Audit "Ver cortitos" (fix PM 2026-10-11): piezas INTER (entre tareas,
+  // floor-0) + INTRA (remanente `net − M`) con los MISMOS gates y veredicto de
+  // cobertura que los buckets (`buildExcessRangesByMemberDate` +
+  // `accumulateCortitoBucketsByMemberDate`): un inter que pisa un intra-bache
+  // padre no aporta (R4), un bache ≥ 10 min tampoco, y las piezas cubiertas
+  // por otra iniciativa son switches. El diálogo las agrupa por período con
+  // `groupTimelineGapsByExcessBucket` (misma función que las superficies con
+  // timeline cargada).
+  const activeWindowKeys = new Set(
+    active.map((j) => `${j.gapDate}|${normalizeGapHM(j.windowFrom)}|${normalizeGapHM(j.windowTo)}`),
+  )
+  const sheetToleranceSeconds = resolveIntraToleranceSeconds(toleranceSeconds)
+  const auditGaps: BacheAuditGapPiece[] = []
+  const intraWindows = intraBacheWindowsByMemberDate(intraBaches)
+  const intraRanges = buildIntraExcessRanges(rows, toleranceSeconds, busyByMemberDate)
+  // ¿La pieza pisa la ventana de un intra-bache padre (R4)? Mismo predicado
+  // que el accumulate (`isCoveredWithIntra` de `computeSheetExcessBuckets`).
+  const overlapsIntraBache = (date: string, fromSec: number, toSec: number): boolean => {
+    const windows = intraWindows.get(`${memberId}|${date}`) ?? []
+    return windows.length > 0 && isCoveredByWindows(fromSec, toSec, windows)
+  }
+  for (const [date, details] of gapDetails.get(memberId) ?? new Map<string, TaskGapDetail[]>()) {
+    const midnight = artDateMidnightMs(date)
+    if (midnight === null) continue
+    const busy = busyByMemberDate.get(`${memberId}|${date}`) ?? []
+    for (const gap of details) {
+      // Gates del inter (`buildExcessRangesByMemberDate`): M < G < 600.
+      if (gap.seconds <= sheetToleranceSeconds || gap.seconds >= BACHE_MIN_SECONDS) continue
+      const fromSec = parseBacheDaySeconds(gap.from)
+      const toSec = parseBacheDaySeconds(gap.to)
+      if (fromSec === null || toSec === null) continue
+      if (overlapsIntraBache(date, fromSec, toSec)) continue
+      if (isSheetExcessCovered(memberId, date, fromSec, toSec)) continue
+      // Piezas = TRAMOS post-pausas del hueco (la unidad que acumula el bucket
+      // y la que lista la timeline del supervisor): un hueco partido por
+      // almuerzo/break lista una fila por tramo, con el neto del padre para el
+      // gate R4.3 (`parentNetSeconds`, misma semántica del cliente). fromIso/toIso
+      // = instantes REALES (medianoche ART + segundos del día): el agrupador
+      // clasifica el período con `msToArtDaySeconds` sobre el instante.
+      const pieces = netRangesOfGapSec(fromSec, toSec, busy)
+      if (pieces.length === 0) continue
+      const parentNetSeconds = pieces.reduce((sum, piece) => sum + (piece.toSec - piece.fromSec), 0)
+      const parentJustified = activeWindowKeys.has(
+        `${date}|${gap.from.slice(11, 16)}|${gap.to.slice(11, 16)}`,
+      )
+      for (const piece of pieces) {
+        const seconds = Math.max(0, piece.toSec - piece.fromSec)
+        if (seconds <= 0) continue
+        const pieceFrom = new Date(midnight + piece.fromSec * 1000)
+        const pieceTo = new Date(midnight + piece.toSec * 1000)
+        const justified =
+          parentJustified || activeWindowKeys.has(`${date}|${toArgTime(pieceFrom)}|${toArgTime(pieceTo)}`)
+        auditGaps.push({
+          date,
+          fromIso: pieceFrom.toISOString(),
+          toIso: pieceTo.toISOString(),
+          seconds,
+          kind: "gap",
+          parentNetSeconds,
+          ...(justified ? { justified: true } : null),
+        })
+      }
+    }
+  }
+  for (const [date, ranges] of intraRanges.get(memberId) ?? new Map()) {
+    const midnight = artDateMidnightMs(date)
+    if (midnight === null) continue
+    for (const range of ranges) {
+      const seconds = Math.max(0, Math.round(range.netSeconds))
+      if (seconds <= 0) continue
+      if (overlapsIntraBache(date, range.fromSec, range.toSec)) continue
+      if (isSheetExcessCovered(memberId, date, range.fromSec, range.toSec)) continue
+      const pieceFrom = new Date(midnight + range.fromSec * 1000)
+      const pieceTo = new Date(midnight + range.toSec * 1000)
+      const justified = activeWindowKeys.has(`${date}|${toArgTime(pieceFrom)}|${toArgTime(pieceTo)}`)
+      auditGaps.push({
+        date,
+        fromIso: pieceFrom.toISOString(),
+        toIso: pieceTo.toISOString(),
+        seconds,
+        kind: "self",
+        alreadyNetted: true,
+        ...(justified ? { justified: true } : null),
+      })
+    }
+  }
   // Claves de las ventanas vigentes: lo que NO matchea acá es huérfano.
   const windowKeys = new Set<string>()
   for (const window of windows) {
@@ -1228,6 +1403,8 @@ export async function getBacheWindowsCore(
       windows,
       switches,
       excess,
+      auditGaps,
+      auditToleranceSeconds: sheetToleranceSeconds,
       orphanJustifications,
       totalMinutes: bacheMinutes(totalSeconds),
       thresholdMinutes: bacheMinutes(BACHE_MIN_SECONDS),

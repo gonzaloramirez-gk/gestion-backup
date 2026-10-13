@@ -392,3 +392,13 @@ describe("guardias-board-core parseBoardOp", () => {
     )
   })
 })
+
+
+it("same person may cover Saturday, Sunday and holiday Monday but never twice within one day", () => {
+  let payload = emptyPayload()
+  for (const day of ["sab", "dom", "lun"] as const) {
+    payload = applyGuardiasOp(payload, { kind: "place", day, personKey: "p:ana", index: 0 }, SUP).payload
+    payload = applyGuardiasOp(payload, { kind: "place", day, personKey: "p:ana", index: 3 }, SUP).payload
+  }
+  for (const day of ["sab", "dom", "lun"] as const) assert.equal(countInDay(payload, day, "p:ana"), 1)
+})

@@ -20,6 +20,7 @@ export type {
   BacheSwitchWindow,
   BacheExcessWindow,
   BacheExcessJustification,
+  BacheAuditGapPiece,
   OrphanBacheJustification,
 } from "./pm-dashboard-core"
 

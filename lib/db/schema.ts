@@ -651,6 +651,20 @@ export type InitiativeDeliveryDailyRow = {
   rpc_full_name: string | null
   last_submitted_at: string | null
   /**
+   * ISO del inicio más temprano del día (migración 103):
+   * MIN(submitted_at − duration_seconds) de las entregas ganadoras, con la
+   * regla `toInterval` (span que cruza la medianoche ART no cuenta); null sin
+   * ganadoras con span válido.
+   */
+  first_start_at: string | null
+  /**
+   * Bruto VÁLIDO del día (migración 104): Σ duración de las ganadoras con span
+   * válido (`toInterval`) — excluye tareas dejadas abiertas que cruzan la
+   * medianoche ART. Es el "bruto trabajado" de /analytics; `sum_duration`
+   * queda como el bruto crudo histórico de los consumidores previos.
+   */
+  sum_valid_duration: number
+  /**
    * Nombre de la iniciativa (JOIN con initiatives, no columna real — solo
    * presente en filas de listDeliveryDailyByRange; null si no está catalogada).
    */
@@ -690,6 +704,22 @@ export type InitiativeDailyGapStatsRow = {
   computed_at: string
 }
 
+/**
+ * Agregado horario (105) — TABLA HISTÓRICA sin pipeline: el comparativo "% de
+ * trabajo por hora" se quitó de /analytics (2026-10-13, "no aporta") y con él
+ * sus writers/lectores. La tabla puede eliminarse con una migración futura si
+ * se confirma que no vuelve.
+ */
+export type InitiativeDeliveryHourlyRow = {
+  art_date: string
+  schema_id: string
+  rpc_username: string
+  /** Hora ART (0..23) del inicio del span válido. */
+  hour: number
+  /** Segundos de duración atribuidos a esa hora. */
+  seconds: number
+}
+
 // ---------------------------------------------------------------------------
 // Guardias de finde (migration 058) — encuesta de disponibilidad de Slack,
 // reacciones categorizadas, asignaciones reales y quota por fecha.
@@ -724,6 +754,7 @@ export type WeekendPollReactionRow = {
   /** people.id resuelto (email o vínculo manual); NULL = sin vincular. */
   person_id: string | null
   day_choice: WeekendDayChoice
+  available_days?: string | null
   /** 1 = el usuario reaccionó con más de una elección (day_choice = mayor prioridad). */
   conflict: number
   created_at: string

@@ -21,6 +21,7 @@ import {
   createTaskGoal,
   deleteTaskGoal,
   getTaskSheetMembers,
+  isSheetPullDisabled,
   parseSheetUrl,
   suggestColumnMap,
   syncTaskSheet,
@@ -31,6 +32,7 @@ import {
   type UpdateTaskGoalInput,
 } from "@/lib/services/task-sheets"
 import { replaceTaskSheetMembers } from "@/lib/db/repos/task-sheets-switch"
+import { setTaskSyncError } from "@/lib/db/repos/tasks-switch"
 import { getTaskWindowsForDates, getTaskMemberPauseNetForDates } from "@/lib/services/task-sheets"
 import { runActionResult, type ActionResult } from "@/lib/actions/result"
 import { getCurrentUserId } from "@/lib/auth"
@@ -49,6 +51,39 @@ function revalidate(taskId?: string): void {
 
 export type CreateTaskActionResult = { task: Task; sync: TaskSyncSummary | null }
 
+/**
+ * Estado de sync del alta/edición de una tarea. Tres casos:
+ * - SIN `sheetUrl`: no hay pull que correr. Un `last_sync_error` viejo (de una
+ *   URL que se quitó, o de un pull fallido de una hoja inaccesible) ya no
+ *   aplica → se limpia. Es el camino limpio para una planilla **push-only**
+ *   (los datos entran por el push de Apps Script; el reporte se arma con
+ *   `task_sheet_rows`, no necesita URL).
+ * - Con URL y pull deshabilitado (`SHEET_PULL_DISABLED_*`): no intenta bajar la
+ *   hoja (puede ser privada) y limpia un error viejo.
+ * - Con URL normal: sync tolerante — un fallo del fetch no bloquea el guardado
+ *   (vuelve como warning; el error queda en `last_sync_error`).
+ */
+async function syncTaskSheetForSave(
+  task: Task,
+  members: TaskSheetMembersInput,
+): Promise<TaskSyncSummary | null> {
+  // El mapeo miembro↔usuario es de la TAREA, no de la hoja: se persiste SIEMPRE
+  // (también en push-only sin URL, donde la hoja no se puede leer). Antes, sin
+  // URL no se guardaba y el mapeo se "perdía" al editar.
+  await replaceTaskSheetMembers(task.id, members)
+  if (!task.sheetUrl) {
+    // Sin planilla no hay pull: limpiar un error de sync viejo (de una URL que
+    // se quitó, o de un pull fallido de una hoja inaccesible).
+    await setTaskSyncError(task.id, null).catch(() => {})
+    return null
+  }
+  if (isSheetPullDisabled(task)) {
+    await setTaskSyncError(task.id, null).catch(() => {})
+    return null
+  }
+  return syncTaskSheet(task.id, { tolerateError: true })
+}
+
 /** Sheet member mapping submitted with the task form. */
 export type TaskSheetMembersInput = Array<{ memberId: string; sheetUser: string }>
 
@@ -63,11 +98,7 @@ export async function createTaskAction(
     assertMaxGapToleranceSeconds(input.maxGapToleranceSeconds)
     assertTaskSheetInput({ sheetUrl: input.sheetUrl, sheetMembers: input.sheetMembers ?? [] })
     const task = await createTask(userId, input)
-    let sync: TaskSyncSummary | null = null
-    if (task.sheetUrl) {
-      await replaceTaskSheetMembers(task.id, input.sheetMembers ?? [])
-      sync = await syncTaskSheet(task.id)
-    }
+    const sync = await syncTaskSheetForSave(task, input.sheetMembers ?? [])
     return { task, sync }
   })
   if (result.ok) revalidate(result.data.task.id)
@@ -87,11 +118,7 @@ export async function updateTaskAction(
     const sheetUrl = patch.sheetUrl === undefined ? undefined : patch.sheetUrl || null
     assertTaskSheetInput({ sheetUrl: sheetUrl ?? undefined, sheetMembers: patch.sheetMembers ?? [] })
     const task = await updateTask(id, { ...patch, sheetUrl })
-    let sync: TaskSyncSummary | null = null
-    if (task.sheetUrl) {
-      await replaceTaskSheetMembers(task.id, patch.sheetMembers ?? [])
-      sync = await syncTaskSheet(task.id)
-    }
+    const sync = await syncTaskSheetForSave(task, patch.sheetMembers ?? [])
     return { task, sync }
   })
   if (result.ok) revalidate(id)

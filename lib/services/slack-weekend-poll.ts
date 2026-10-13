@@ -53,6 +53,7 @@ import {
   replaceWeekendPollReactions,
   upsertWeekendPoll,
 } from "@/lib/db/repos/weekend-switch"
+import { AVAILABILITY_DAYS, type AvailabilityDay } from "@/lib/domain/weekend-availability"
 import type { WeekendDayChoice } from "@/lib/db/schema"
 
 const SLACK_API_BASE = "https://slack.com/api"
@@ -94,7 +95,7 @@ const CHOICE_BY_EMOJI: Record<string, WeekendDayChoice> = {
 }
 
 /** Prioridad al elegir entre varias reacciones del mismo usuario. */
-const CHOICE_PRIORITY: WeekendDayChoice[] = ["both", "saturday", "sunday", "none"]
+const CHOICE_PRIORITY: WeekendDayChoice[] = ["both", "saturday", "sunday", "friday", "monday", "none"]
 
 /**
  * Ventana del sync AUTOMÁTICO (ART). La decisión de guardias es los JUEVES:
@@ -289,6 +290,18 @@ export function parseWeekendDates(text: string, referenceDate: string): ParsedWe
     extraDate: mondayDate ?? fridayDate ?? null,
     extraDay: mondayDate ? "monday" : fridayDate ? "friday" : null,
   }
+}
+
+/** Read the legend itself, not the surrounding prose or fixed emoji colors. */
+export function parseWeekendLegend(text: string): Record<string, AvailabilityDay[]> {
+  const result: Record<string, AvailabilityDay[]> = {}
+  const normalized = stripAccents(text.toLowerCase())
+  const names: Record<AvailabilityDay, string> = { friday: "viernes", saturday: "sabado", sunday: "domingo", monday: "lunes" }
+  for (const match of normalized.matchAll(/:(large_green_circle|large_orange_circle|large_yellow_circle):([^:\n]*)/g)) {
+    const days = AVAILABILITY_DAYS.filter(day => new RegExp(`\\b${names[day]}\\b`).test(match[2]))
+    if (days.length) result[match[1]] = days
+  }
+  return result
 }
 
 // ---------------------------------------------------------------------------
@@ -655,6 +668,8 @@ export async function scanWeekendPolls(
     }
 
     // Reacciones → elección por usuario (una sola por usuario).
+    const legend = parseWeekendLegend(message.text)
+    const daysByUser = new Map<string, Set<AvailabilityDay>>()
     const choicesByUser = new Map<string, Set<WeekendDayChoice>>()
     for (const reaction of reactionsPayload.message.reactions ?? []) {
       const choice = CHOICE_BY_EMOJI[reaction.name]
@@ -662,6 +677,9 @@ export async function scanWeekendPolls(
       for (const slackUserId of reaction.users ?? []) {
         const set = choicesByUser.get(slackUserId) ?? new Set<WeekendDayChoice>()
         set.add(choice)
+        const days = daysByUser.get(slackUserId) ?? new Set<AvailabilityDay>()
+        for (const day of legend[reaction.name] ?? []) days.add(day)
+        daysByUser.set(slackUserId, days)
         choicesByUser.set(slackUserId, set)
       }
     }
@@ -670,16 +688,21 @@ export async function scanWeekendPolls(
     const reactionInputs = []
     for (const slackUserId of rows) {
       const choices = choicesByUser.get(slackUserId)!
-      // Varias elecciones distintas → la de mayor prioridad + conflict=1.
+      // Holiday per-day legends preserve the union; ordinary/legacy polls keep priority.
       // Rojo solo (none puro) no se persiste: no trabaja y no interesa.
       // Rojo + día vale el día por prioridad y queda con conflict = 1.
-      const dayChoice = CHOICE_PRIORITY.find((choice) => choices.has(choice))!
+      const availableDays = AVAILABILITY_DAYS.filter(day => daysByUser.get(slackUserId)?.has(day))
+      const preciseLegend = dates.extraDay !== null && availableDays.length > 0
+      const dayChoice: WeekendDayChoice = preciseLegend
+        ? availableDays.includes("saturday") && availableDays.includes("sunday") ? "both" : availableDays[0]
+        : CHOICE_PRIORITY.find((choice) => choices.has(choice))!
       if (dayChoice === "none") continue
       reactionInputs.push({
         slackUserId,
         personId: await resolvePersonId(token, slackUserId, identityCache),
         dayChoice,
-        conflict: choices.size > 1 ? 1 : 0,
+        availableDays: preciseLegend ? availableDays : null,
+        conflict: preciseLegend ? (choices.has("none") ? 1 : 0) : (choices.size > 1 ? 1 : 0),
       })
     }
 

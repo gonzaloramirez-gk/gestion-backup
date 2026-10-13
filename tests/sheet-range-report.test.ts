@@ -166,6 +166,93 @@ describe("buildSheetRangeReport — KPIs canónicos y ranking", () => {
     assert.equal(m1?.dayTotalSeconds, 720, "720 bache + max(0, 300 − 300)")
   })
 
+  it("reconcile canónico del diálogo: pendiente = net del día (una sola cuenta)", () => {
+    const range = buildSheetRangeReport(baseSource())
+    const m1 = range.days[0].ranked.find((r) => r.key === "m1")?.stats
+    assert.deepEqual(m1?.reconcile, {
+      pendingBacheSeconds: 720,
+      pendingExcessSeconds: 300,
+      justifiedBacheSeconds: 0,
+      justifiedExcessSeconds: 0,
+      offPeriodSeconds: 0,
+    })
+    assert.equal(
+      m1!.reconcile!.pendingBacheSeconds + m1!.reconcile!.pendingExcessSeconds,
+      m1!.dayTotalSeconds,
+      "pendiente del reconcile = net canónico (misma cuenta que las filas/stats)",
+    )
+  })
+
+  it("reconcile con justificados: baja el pendiente y el residuo sub-piso no cuenta", () => {
+    const src = baseSource()
+    // 6' del bache de 12' y 2' del exceso: residuo 6' < piso 10' → no cuenta
+    // como pendiente (misma regla que `netSeconds`).
+    src.windowJustified = new Map([[justifiedGapViewKey(DAY, `${DAY} 09:02:00`, `${DAY} 09:14:00`), 6]])
+    src.excessJustified = new Map([[`m1|${TASK_ID}|${DAY}|morning`, 2]])
+    const range = buildSheetRangeReport(src)
+    const m1 = range.days[0].ranked.find((r) => r.key === "m1")?.stats
+    assert.deepEqual(m1?.reconcile, {
+      pendingBacheSeconds: 0,
+      pendingExcessSeconds: 180,
+      justifiedBacheSeconds: 360,
+      justifiedExcessSeconds: 120,
+      offPeriodSeconds: 0,
+    })
+    assert.equal(m1?.dayTotalSeconds, 180, "net = residuo sub-piso descartado + exceso pendiente")
+  })
+
+  it("pauseCounts canónicos viajan al header (conteos del server, sin re-contar)", () => {
+    const src = baseSource()
+    src.pauseCountsByMemberDate = new Map([
+      ["m1", new Map([[DAY, { count: 2, excessCount: 1, bacheCount: 1 }]])],
+    ])
+    const range = buildSheetRangeReport(src)
+    const m1 = range.days[0].ranked.find((r) => r.key === "m1")?.stats
+    assert.deepEqual(m1?.pauseCounts, { count: 2, excessCount: 1, bacheCount: 1 })
+    const m2 = range.days[0].ranked.find((r) => r.key === "m2")?.stats
+    assert.equal(m2?.pauseCounts, undefined)
+  })
+
+  it("una fila de planilla que cubre el almuerzo NO emite baches fantasma (guard idle-span)", () => {
+    const src = baseSource()
+    // M de M6: sin esto la fixture cae al default 180 del modelo de overtime.
+    src.maxToleranceSeconds = 300
+    // Fila real M6 2026-10-09: [12:52:14 → 14:15:41] (≥60 min, cubre 12:55–14:05,
+    // sin heartbeats). Con el heurístico de idle de Supabase se volvía
+    // "transparente" y emitía un bache lunch-split fantasma (14:05 → 14:15:41,
+    // 641s) que el canónico/buckets/stats no conocen. Para planilla no aplica:
+    // la fila es trabajo y los gaps son los reales entre filas.
+    src.windowsByMemberDate = new Map([
+      [
+        "m1",
+        new Map([
+          [
+            DAY,
+            [
+              windowOn(DAY, "09:00:00", "09:02:00"),
+              windowOn(DAY, "12:52:14", "14:15:41"),
+              windowOn(DAY, "14:16:00", "14:20:00"),
+            ],
+          ],
+        ]),
+      ],
+    ])
+    const range = buildSheetRangeReport(src)
+    const timeline = range.days[0].timelines["m1"]
+    assert.ok(timeline)
+    const baches = timeline.gaps.filter((g) => g.seconds >= 600)
+    assert.equal(baches.length, 2, "solo los gaps reales entre filas (el previo cruza el break de 11:00)")
+    const phantomFrom = new Date(Date.UTC(2026, 8, 24, 17, 5, 0)).toISOString() // 14:05 ART
+    assert.ok(
+      !timeline.gaps.some((g) => g.fromIso === phantomFrom),
+      "sin el bache fantasma 14:05→14:15:41 del interior de la fila",
+    )
+    assert.ok(
+      timeline.gaps.some((g) => g.kind === "self" && g.seconds === 507),
+      "el remanente intra (net − M = 807 − 300) sigue emitiéndose como gap netted",
+    )
+  })
+
   it("agregado del rango: suma tareas/baches/exceso y pondera el promedio", () => {
     const src = baseSource()
     // Segundo día con movimiento para Ana: 1 tarea, sin bache ni exceso.

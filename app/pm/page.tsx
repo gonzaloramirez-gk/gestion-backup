@@ -5,6 +5,7 @@ import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch";
 import { getPmDashboard } from "@/lib/services/pm-dashboard";
 import { listLicensesWeek } from "@/lib/services/peopleforce";
 import { isISODate, todayISO } from "@/lib/domain/date";
+import { listEmployeeWarnings } from "@/lib/db/repos/employee-late-warnings";
 
 export const metadata = {
   title: "Panel PM",
@@ -49,6 +50,7 @@ export default async function PmPage({ searchParams }: Props) {
 
   const data = await getPmDashboard({ desde, hasta, celula }, { roster: globalMembers });
   const licensesWeek = await listLicensesWeek();
+  const employeeWarnings = await listEmployeeWarnings({ desde, hasta, celula });
 
   return (
     <div className="space-y-6">
@@ -58,6 +60,7 @@ export default async function PmPage({ searchParams }: Props) {
         filters={{ desde, hasta, celula }}
         celulas={allCelulas}
         licensesWeek={licensesWeek}
+        employeeWarnings={employeeWarnings}
       />
     </div>
   );

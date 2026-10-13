@@ -128,6 +128,30 @@ describe("getTaskSheetView", () => {
     assert.equal(view.members.length, 0)
     assert.equal(view.stats.size, 0)
   })
+
+  it("push-only: una tarea SIN sheetUrl devuelve su vista en vez de tirar", async () => {
+    await seedUser("user-push", "push", "IgnaWeb")
+    const member = await insertMember("user-push", {
+      name: "Ana Push",
+      role: "",
+      displayColor: "#0a84ff",
+      status: "active",
+      joinedAt: "2026-01-01",
+    })
+    // Sin sheetUrl a propósito: es el caso push-only (hoja privada empujada
+    // por Apps Script, sin URL vinculada). Antes de este fix, la vista tiraba
+    // "La tarea no tiene hoja vinculada".
+    const task = await insertTask("user-push", { title: "IgnaWeb" })
+    await replaceTaskSheetMembers(task.id, [{ memberId: member.id, sheetUser: "ana.push" }])
+    await upsertDayStat(task.id, member.id, "2026-10-08", "done", 4)
+
+    const view = await getTaskSheetView(pmViewer, task.id)
+
+    assert.equal(view.task.id, task.id)
+    assert.equal(view.members.length, 1)
+    assert.equal(view.members[0].memberName, "Ana Push")
+    assert.equal(view.stats.get(member.id)?.get("2026-10-08")?.done, 4)
+  })
 })
 
 describe("getTaskSheetMembers / getTaskGoalView", () => {

@@ -122,7 +122,7 @@ describe("ExcessJustifyList — render según permisos (R4/D7)", () => {
     const html = render([bucket()])
     assert.match(html, /Exceso por período \(1\)/)
     assert.match(html, /Mañana \(09:15–13:00\)/)
-    assert.match(html, /60′ · 0 justificados · 60 pendientes/)
+    assert.match(html, /0 justificados · 60 pendientes/)
     assert.match(html, />Justificar</)
   })
 

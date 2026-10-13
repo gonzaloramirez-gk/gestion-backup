@@ -377,6 +377,7 @@ export function resolveGuardiasWindow(
   saturdayISO: string,
   sundayISO: string,
   holidayDates: Set<string> = new Set(),
+  pollExtraDate: string | null = null,
 ): GuardiasWindow {
   const normal: GuardiasWindow = {
     extraDay: null,
@@ -389,8 +390,8 @@ export function resolveGuardiasWindow(
 
   const friday = addDays(saturdayISO, -1)
   const monday = addDays(sundayISO, 1)
-  const hasFriday = holidayDates.has(friday)
-  const hasMonday = holidayDates.has(monday)
+  const hasFriday = holidayDates.has(friday) || pollExtraDate === friday
+  const hasMonday = holidayDates.has(monday) || pollExtraDate === monday
 
   if (hasFriday && hasMonday) {
     return {

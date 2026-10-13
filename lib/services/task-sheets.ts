@@ -40,6 +40,8 @@ import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
 import { BACHE_MIN_SECONDS, INTRA_OVERTIME_DEFAULT_TOLERANCE_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, accumulateCortitoBucketsByMemberDate, buildClosedBacheMessage, countCountedPauses, excessPeriodOfSecondsOfDay, netRangesOfGapSec, overlapBusySeconds, overlapWithBreaksSec, parseBacheDaySeconds, type ExcessBucket, type ExcessGapRange, type ExcessPiece, type MeetingBusyInterval, type SheetPauseTotals } from "@/lib/domain/baches"
 import { loadSupabaseWorkByPersonByDates } from "@/lib/services/seguimiento"
 import { refreshSheetInitiativeMetrics } from "@/lib/services/initiative-metrics"
+import { replaceSheetUserDayTime } from "@/lib/db/repos/user-day-time"
+import { foldSheetUserDayUnion } from "@/lib/domain/user-day-time"
 import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { goalRangeForType } from "@/lib/domain/goal"
 import { getTaskById, listAllTasksWithSheetUrl, listTasks, setTaskLastSyncedAt, setTaskSheetCsvHash, setTaskSyncError } from "@/lib/db/repos/tasks-switch"
@@ -2138,6 +2140,26 @@ export async function recomputeTaskSheetDates(
     } catch {
       // Best-effort by design.
     }
+    // Uniones por día/iniciativa/usuario (106): el writer único mantiene el
+    // "bruto efectivo" que /analytics lee sin escanear filas.
+    try {
+      await replaceSheetUserDayTime(
+        taskId,
+        affectedDates,
+        foldSheetUserDayUnion(
+          allRows.map((row) => ({
+            taskId,
+            memberId: row.memberId,
+            date: row.date,
+            timestampStart: row.timestampStart,
+            timestampEnd: row.timestampEnd,
+            elapsedSeconds: row.elapsedSeconds,
+          })),
+        ),
+      )
+    } catch {
+      // Best-effort by design.
+    }
   }
 
   // Payload derivado persistido (Etapa 2): se mergean SOLO las fechas
@@ -2215,10 +2237,13 @@ export async function recomputeForMeetingChanges(
  * falla, el mensaje se persiste en la tarea (`last_sync_error`) para que la
  * UI lo muestre; un sync exitoso lo limpia.
  * Un sync sin filas contadas no es un fallo: se devuelve en `warning`.
+ * Con `tolerateError` el fallo NO se relanza: vuelve como `warning` — lo usa
+ * el alta/edición de tareas, que no debe fallar si la planilla es inaccesible
+ * (p.ej. privada: el push de Apps Script la lee desde adentro, el pull no).
  */
 export async function syncTaskSheet(
   taskId: string,
-  opts?: { forceRecomputeDates?: string[] },
+  opts?: { forceRecomputeDates?: string[]; tolerateError?: boolean },
 ): Promise<TaskSyncSummary> {
   // Hoisted FUERA del try: necesitamos el estado previo (lastSyncError) para
   // la señal de sync-error (transición ok→error) y el task para el payload,
@@ -2747,6 +2772,23 @@ export async function syncTaskSheet(
     } catch {
       // Fire-and-forget.
     }
+    // `tolerateError`: el alta/edición de una tarea NO debe fallar porque la
+    // planilla sea inaccesible (p.ej. privada: el push de Apps Script la lee
+    // desde adentro, pero el pull CSV del server no). El error ya quedó en
+    // `last_sync_error`; acá se devuelve como warning para que la UI lo muestre
+    // sin bloquear el guardado. El resto de callers sigue recibiendo el throw.
+    if (opts?.tolerateError) {
+      return {
+        taskId,
+        totalRows: 0,
+        countedRows: 0,
+        unmatchedUsers: {},
+        byResult: emptyResultCounts(),
+        byMember: {},
+        autoMatchedLinks: 0,
+        warning: message,
+      }
+    }
     throw error
   }
 }
@@ -2758,9 +2800,11 @@ export type TaskSheetSyncResult = { taskId: string; ok: boolean; skipped?: boole
  * Pull CSV desactivable por tarea (push-only M6, sin migración): cuando el id
  * de la tarea está en `SHEET_PULL_DISABLED_IDS` (coma-separado) o su título
  * exacto en `SHEET_PULL_DISABLED_TITLES`, el pull automático la saltea. Fuente
- * única: la usan `syncAllTaskSheets` (worker + cron fallback). El sync manual
- * (`syncTaskSheet` directo: botón "Sincronizar ahora", alta/edición) NO la
- * mira a propósito (acción explícita = backfill).
+ * única: la usan `syncAllTaskSheets` (worker + cron fallback) y el alta/edición
+ * de la tarea (una planilla push-only — hoja privada que sólo el push de Apps
+ * Script puede leer — no debe dejar un error de sync pegado). El botón
+ * "Sincronizar ahora" (`syncTaskSheet` directo) sigue IGNORÁNDOLA a propósito:
+ * es el backfill explícito.
  */
 function parseSheetPullDisabledList(value: string | undefined): string[] {
   if (!value) return []
@@ -4180,7 +4224,9 @@ export async function getTaskSheetView(
   const read = <T>(key: string, load: () => Promise<T>): Promise<T> => context ? context.read(key, load) : load()
   const task = await read(`task:${taskId}`, () => getTaskById(taskId))
   if (!task) throw new Error("Tarea no encontrada.")
-  if (!task.sheetUrl) throw new Error("La tarea no tiene hoja vinculada.")
+  // Sin guard de `sheetUrl`: esta vista se arma con `task_sheet_rows`, no con la
+  // hoja. Una planilla push-only (sin URL vinculada — p.ej. una hoja privada
+  // empujada por Apps Script) tiene filas y debe poder verse igual.
   const [links, globalMembers] = await Promise.all([read(`links:${taskId}`, () => listTaskSheetMembers(taskId)), read("roster", () => listMembersGlobalWithPerson())])
   const byId = new Map(globalMembers.map((member) => [member.id, member]))
   // Resolución GLOBAL de nombres: people.display_name ?? members.name — los

@@ -341,11 +341,10 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
   // Shipping: vista unificada sin células (paridad con /seguimiento).
   const isShipping = active !== undefined && active.kind === "sheets" && isShippingTask(active.task)
   const effectiveCelula = isShipping ? null : celula
-  // Igual que /seguimiento: el reporte Supabase de una Sheets pura CON
-  // planilla es vacío por diseño y solo pintaría "Sin movimiento".
+  // Igual que /seguimiento: el reporte Supabase de una Sheets pura es vacío
+  // por diseño y solo pintaría "Sin movimiento" (con o sin `sheetUrl`: una
+  // planilla push-only también es Sheets pura).
   const sheetsPure = active?.kind === "sheets" && !active.schemaId ? true : false
-  const hideSupabaseReport =
-    active?.kind === "sheets" && !active.schemaId && Boolean(active.task.sheetUrl) ? true : false
 
   // Scoped con UNA query de rango + filtro en memoria (antes: 2 queries del
   // mismo scope — scoped + reporte interno). Matches una vez para
@@ -365,6 +364,13 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
     ? rangeDeliveries.filter((d) => d.schema_id === active.schemaId)
     : []
   const hasMovementScoped = scopedDeliveries.length > 0
+  // Mergeada (tarea Sheets + iniciativa Supabase del mismo nombre): el reporte
+  // Supabase manda cuando tiene movimiento en el rango; sin él se oculta (no
+  // pinta "Sin movimiento") y la planilla muestra su agregada (paridad con
+  // /seguimiento, que lo resuelve en streaming vía fallback).
+  const mergedSupabaseEmpty =
+    active?.kind === "sheets" && Boolean(active?.schemaId) && scopedDeliveries.length === 0
+  const hideSupabaseReport = sheetsPure || mergedSupabaseEmpty
   const scopedMatches =
     scopedDeliveries.length === 0
       ? new Map()
@@ -457,10 +463,12 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
   // la célula del padre. El detalle embebido (`TaskSheetDetail`) YA NO se
   // monta (vive solo en /tasks/[id]). Misma regla que /seguimiento: rango
   // chico scoped a desde/hasta + célula efectiva, rango grande = unscoped
-  // (sin filas scoped la agregada queda vacía). Las mergeadas lo omiten (su
-  // agregada ya es el reporte Supabase scoped).
+  // (sin filas scoped la agregada queda vacía). Con o SIN `sheetUrl`: una
+  // planilla push-only (sin hoja vinculada) también muestra su reporte. Las
+  // mergeadas CON movimiento Supabase lo omiten (su agregada ya es el reporte
+  // Supabase scoped); SIN movimiento muestran la planilla (fallback).
   const activeSheetTask =
-    active?.kind === "sheets" && active.task.sheetUrl && !active.schemaId ? active.task : null
+    active?.kind === "sheets" && (!active.schemaId || mergedSupabaseEmpty) ? active.task : null
   const viewer = { id: userId, role: "pm" as const }
   let sheetRange: Awaited<ReturnType<typeof getSheetRangeReport>> = null
   let sheetPauseTolerance: number | undefined = undefined

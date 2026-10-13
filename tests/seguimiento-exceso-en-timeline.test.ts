@@ -161,9 +161,10 @@ describe("ExcessJustifyList — cortitos auditables por bucket (dentro del usuar
       120,
     )
     const html = render([bucket(), bucket({ period: "afternoon", seconds: 1560, pendingMinutes: 26 })], audit)
-    assert.match(html, /Exceso 14′ · 0 justificados · 14 pendientes|14′ · 0 justificados · 14 pendientes/)
-    assert.match(html, /26′ · 0 justificados · 26 pendientes|26 pendientes/)
-    // Formato pedido: "Mañana (09:15–13:00) · N gaps → total del período".
+    assert.match(html, /0 justificados · 14 pendientes/)
+    assert.match(html, /0 justificados · 26 pendientes/)
+    // Formato pedido: "Mañana (09:15–13:00) · N gaps" + cifra y reparto en una
+    // línea (justificados vs pendientes; el número grande ya es el total).
     assert.match(html, /Mañana \(09:15–13:00\)/, "label canónico con rango")
     assert.match(html, /Tarde \(14:00–17:00\)/, "ambos períodos (mañana + tarde)")
     assert.match(html, /· 1 gap</, "conteo de gaps por período en el encabezado")
@@ -189,7 +190,7 @@ describe("ExcessJustifyList — cortitos auditables por bucket (dentro del usuar
 
   it("sin audit (diálogo sin timeline) no hay desplegable pero el bucket sigue", () => {
     const html = render([bucket()])
-    assert.match(html, /14′ · 0 justificados · 14 pendientes/)
+    assert.match(html, /0 justificados · 14 pendientes/)
     assert.doesNotMatch(html, /Ver cortitos/)
   })
 })

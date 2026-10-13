@@ -298,6 +298,28 @@ describe("planilla: los gaps ya cargados rinden la sección fuera de período", 
   })
 })
 
+describe("audit del exceso: origen en/entre tarea + marca de tope", () => {
+  it("cada cortito lleva su origen y si el tope quedó descontado", () => {
+    const audit = groupTimelineGapsByExcessBucket(
+      [
+        gap(10, 0, 240),
+        gap(14, 0, 480, { kind: "self", alreadyNetted: true }),
+      ],
+      DAY,
+      TOL,
+    )
+    const all = [...audit.values()].flat()
+    const inter = all.find((g) => g.fromIso === artIso(10, 0))
+    const intra = all.find((g) => g.fromIso === artIso(14, 0))
+    assert.ok(inter, "hueco entre tareas presente")
+    assert.ok(intra, "remanente intra presente")
+    assert.equal(inter!.kind, "gap")
+    assert.equal(inter!.netted, undefined, "entre tareas: el tope NO se descuenta")
+    assert.equal(intra!.kind, "self")
+    assert.equal(intra!.netted, true, "en tarea: remanente con tope descontado")
+  })
+})
+
 describe("paridad planilla: la timeline unificada pinta azul el bache justificado", () => {
   it("buildSheetRangeReport propaga las ventanas justificadas a los gaps", () => {
     const date = DAY

@@ -1,14 +1,16 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
-import { KeyRoundIcon, Loader2Icon, NetworkIcon } from "lucide-react";
+import { BotIcon, KeyRoundIcon, Loader2Icon, NetworkIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { changePasswordAction } from "@/lib/actions/auth";
 import {
+  getCaptchaSessionStatusAction,
+  saveCaptchaSessionAction,
   updateCelulaAction,
   updateSlackEmailAction,
 } from "@/lib/actions/profile";
@@ -40,7 +42,22 @@ export function ProfileForm({
   const [slackEmail, setSlackEmail] = useState(initialSlackEmail);
   const [current, setCurrent] = useState("");
   const [newPw, setNewPw] = useState("");
+  const [cookie0, setCookie0] = useState("");
+  const [cookie1, setCookie1] = useState("");
+  const [captchaStatus, setCaptchaStatus] = useState<{
+    artDate: string;
+    hasToken: boolean;
+    lastTickAt: string | null;
+    lastStatus: string | null;
+    lastFetched: number;
+    lastInserted: number;
+  } | null>(null);
   const [isPending, startTransition] = useTransition();
+
+  useEffect(() => {
+    if (role !== "supervisor") return;
+    getCaptchaSessionStatusAction().then(setCaptchaStatus, () => null);
+  }, [role]);
 
   function saveCelula() {
     startTransition(async () => {
@@ -66,6 +83,20 @@ export function ProfileForm({
           result.email ? "Email de Slack guardado" : "Email de Slack eliminado",
         );
         setSlackEmail(result.email ?? "");
+      } else {
+        toast.error(result.error);
+      }
+    });
+  }
+
+  function saveCaptchaSession() {
+    startTransition(async () => {
+      const result = await saveCaptchaSessionAction(cookie0, cookie1);
+      if (result.ok) {
+        toast.success(`Token de hoy guardado — el tick arranca cada 10 min`);
+        setCookie0("");
+        setCookie1("");
+        getCaptchaSessionStatusAction().then(setCaptchaStatus, () => null);
       } else {
         toast.error(result.error);
       }
@@ -178,6 +209,69 @@ export function ProfileForm({
       ) : null}
 
       <NotificationPrefs isPm={role === "pm"} celulas={celulas} />
+
+      {role === "supervisor" ? (
+        <section
+          aria-labelledby="profile-captcha-heading"
+          className="space-y-4 rounded-2xl bg-muted/40 p-4"
+        >
+          <div>
+            <h2
+              id="profile-captcha-heading"
+              className="text-sm font-semibold text-foreground"
+            >
+              Token diario de captcha
+            </h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Pegá los 2 cookies de sesión al comienzo del día. El primer
+              guardado habilita el tick cada 10 min; sin token no se consulta
+              nada.
+            </p>
+          </div>
+          {captchaStatus ? (
+            <p className="text-xs text-muted-foreground">
+              Hoy {captchaStatus.artDate}:{" "}
+              {captchaStatus.hasToken ? "token cargado" : "sin token — el worker está frenado"}
+              {captchaStatus.lastTickAt
+                ? ` · último tick ${captchaStatus.lastTickAt} (${captchaStatus.lastStatus ?? "—"}, +${captchaStatus.lastInserted}/${captchaStatus.lastFetched})`
+                : ""}
+            </p>
+          ) : null}
+          <div className="space-y-1.5">
+            <Label htmlFor="profile-captcha-0">AWSELBAuthSessionCookie-0</Label>
+            <Input
+              id="profile-captcha-0"
+              type="password"
+              value={cookie0}
+              onChange={(event) => setCookie0(event.target.value)}
+              placeholder="Pegar valor del cookie 0"
+              autoComplete="off"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="profile-captcha-1">AWSELBAuthSessionCookie-1</Label>
+            <Input
+              id="profile-captcha-1"
+              type="password"
+              value={cookie1}
+              onChange={(event) => setCookie1(event.target.value)}
+              placeholder="Pegar valor del cookie 1"
+              autoComplete="off"
+            />
+          </div>
+          <Button onClick={saveCaptchaSession} disabled={isPending}>
+            {isPending ? (
+              <Loader2Icon
+                className="size-4 motion-safe:animate-spin"
+                aria-hidden
+              />
+            ) : (
+              <BotIcon className="size-4" aria-hidden />
+            )}
+            Guardar token de hoy
+          </Button>
+        </section>
+      ) : null}
 
       <section
         aria-labelledby="profile-password-heading"

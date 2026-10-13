@@ -10,12 +10,14 @@
  * `initialFormKey=fecha-desde-hasta` → auto-abre el form de ESA ventana en
  * un solo paso (clamp a neto, validación, refresh y badges intactos).
  * Ver (ya justificado) sigue en vista detalle, sin auto-form.
- * BachesView (supervisor) intacto: su Justificar/Ver por bache ya es un
- * solo modal y sigue aportando la vista del día.
+ * BachesView (supervisor): UN Justificar por DÍA (header del día, solo con
+ * ventanas pendientes) — abre el modal del día; sin botón por ventana.
  *
  * Offline: node:test puro, sin BD ni prod writes.
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import {
@@ -97,5 +99,23 @@ describe("member-day justify directo al form", () => {
     ];
     assert.ok(selfKey && findAutoOpenWindow(windows, selfKey));
     assert.ok(gapKey && findAutoOpenWindow(windows, gapKey));
+  });
+});
+
+describe("BachesView (supervisor) — UN Justificar por DÍA sobre la iniciativa", () => {
+  it("el botón vive en el header del día (con pendientes) y no se repite por ventana", () => {
+    const source = readFileSync(
+      join(process.cwd(), "components/feature/baches/baches-view.tsx"),
+      "utf8",
+    );
+    assert.ok(
+      source.includes("canJustify && dayRows.length > 0"),
+      "un solo Justificar por día, solo con ventanas pendientes",
+    );
+    assert.ok(!source.includes("bacheWindowFormKey("), "sin botón por ventana en esta vista");
+    assert.ok(
+      !source.includes("initialFormKey"),
+      "sin auto-form por ventana: el modal del día resuelve",
+    );
   });
 });

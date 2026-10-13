@@ -770,12 +770,12 @@ export function BachesView({
                                 {/* Día: badge de fecha + tiempos agregados (justificado / breaks)
                                     y el NETO a la derecha. El detalle por ventana ya no repite
                                     "Break automático · X": la suma vive acá. */}
-                                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 py-1.5">
+                                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-xl bg-foreground/[0.04] px-3 py-2">
                                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                                    <span className="rounded-full bg-foreground/10 px-2.5 py-0.5 text-xs font-semibold text-foreground tabular-nums">
+                                    <span className="rounded-full bg-foreground px-2.5 py-0.5 text-xs font-semibold text-background tabular-nums">
                                       {formatShortDate(day.date)}
                                     </span>
-                                    <span className="text-xs text-muted-foreground">
+                                    <span className={cn(CHIP, "bg-foreground/10 text-foreground")}>
                                       {dayPendingCount}{" "}
                                       {dayPendingCount === 1 ? "bache pendiente" : "baches pendientes"}
                                     </span>
@@ -821,7 +821,7 @@ export function BachesView({
                                     ) : null}
                                   </div>
                                   <div className="flex shrink-0 items-center gap-2">
-                                    <p className={cn(NUM_COL, NUM_INSET, "text-sm font-semibold text-foreground")}>
+                                    <p className={cn(NUM_COL, NUM_INSET, "text-base font-semibold text-foreground")}>
                                       {day.baches.length > 0 ? formatBacheMinutes(dayNetSeconds) : null}
                                     </p>
                                     {canJustify && dayRows.length > 0 ? (
@@ -839,7 +839,7 @@ export function BachesView({
                                             date: day.date,
                                           })
                                         }
-                                        className="shrink-0 rounded-full border border-foreground/15 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+                                        className="shrink-0 rounded-full border border-foreground/20 bg-background px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-foreground/10"
                                       >
                                         Justificar
                                       </button>

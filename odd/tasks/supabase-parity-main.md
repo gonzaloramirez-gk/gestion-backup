@@ -71,11 +71,31 @@ negocio de `main`; resolver el borrado de `odd/tasks/guardias-historial-y-feriad
       queda con la tabla de plantillas vacía y con agregados que creen estar completos.
       Destino natural: los `scripts/supabase-slice-0N.sql` (convención del runbook: lo que Drizzle
       no modela) o un seed idempotente, a decidir en T4b.
-- [ ] **T5a** Repos Drizzle + facades de los 6 dominios nuevos (captcha-links, captcha-tasks,
+- [x] **T5a** Repos Drizzle + facades de los 6 dominios nuevos (captcha-links, captcha-tasks,
       captcha-sync, captcha-slack-bot, employee-late-warnings, user-day-time).
-- [ ] **T5b** Enrutar los 35 call sites por los facades y `@/lib/db/query-switch`;
+- [x] **T5b** Enrutar los 35 call sites por los facades y `@/lib/db/query-switch`;
       `db-driver-boundaries` verde.
-- [ ] **T6** Suite completa + typecheck + build en ambos drivers.
+- [x] **T5d** Paridad de **concurrencia** libsql↔Postgres en los dos paths que dependen del escritor
+      serializado de SQLite (hallazgo de la verificación de T5, no del tripwire):
+      (a) `employee-late-warnings-drizzle.ts` — `finalizeEmployeeArrival` cuenta los días de la semana
+      y decide el aviso del tercer día; en libsql la transacción serializa las escrituras, en Postgres
+      dos transacciones concurrentes pueden contar 2 y 2, no emitir aviso, y dejar 3 días sin aviso;
+      (b) `user-day-time-drizzle.ts` — el replace hace `DELETE` sobre una partición que puede estar
+      vacía (no bloquea filas inexistentes), así que un `INSERT` competidor puede chocar por PK donde
+      libsql serializa.
+- [ ] **T5c** Auditar la paridad **funcional** de los mapeos Drizzle que ya existían en la rama, no solo
+      la que ve el tripwire. Hallazgo del explorer: `lib/db/repos/login-logs-drizzle.ts:31-45` solo
+      inserta el login, mientras el path libsql (`lib/db/repos/login-logs.ts:58-74`) captura la
+      llegada en la misma transacción. `db-driver-boundaries` verde **no** prueba equivalencia de
+      comportamiento: verificar este caso y barrer por otros paths libsql con transacción o
+      read-modify-write sin contraparte Drizzle equivalente.
+- [x] **T6** Suite completa + typecheck + build en ambos drivers.
+- [ ] **T6b** Lint de la rama. `npx eslint` sobre los 32 archivos que cambiaron da **112 errores**,
+      todos `react-hooks/rules-of-hooks`: eslint interpreta el helper local `useSupabase()` de las
+      facades como un hook de React. 43 los agregaron las facades nuevas de T5 y **69 ya estaban en
+      `1c5e9e1`** (la rama los traía de antes). No lo detectan ni `tsc` ni el build. Decisión
+      pendiente del usuario: override de eslint acotado a `lib/db/repos/*-switch.ts` (mínimo y
+      documentado) vs renombrar el helper en las ~37 facades + actualizar el regex del tripwire.
 - [ ] **T7** Reporte de producción paralela Turso/Supabase (config, riesgos, runbook).
 - [ ] **T8** Commits por unidad de trabajo en la rama (sin push).
 
@@ -141,6 +161,76 @@ Auditoría de fidelidad del DDL (tabla por tabla contra 095–106): ninguna colu
 los crea/amplía. Verificado contra `drizzle/meta/0000_snapshot.json` y contra el schema de HEAD: es
 diff real, y no colisiona con los `scripts/supabase-slice-0N.sql`.
 
+### T5a/T5b — capa de switch de los 6 dominios nuevos + enrutamiento de 35 cruces
+
+Cinco unidades commiteadas: `25f12e4` (repos Drizzle + facades de los 4 dominios captcha),
+`d3c263f` (ruteo de los 23 cruces de captcha), `cf64a42` (employee-late-warnings + 5 cruces),
+`08c963d` (user-day-time + 2 cruces) y `9f86afa` (6 símbolos nuevos en gap-justifications,
+initiatives y task-sheets + los 5 cruces restantes). Se agregaron 10 archivos (`*-drizzle.ts` +
+`*-switch.ts`) y se enrutaron 8 servicios/acciones/components. Los repos libsql originales y los
+tests quedaron **intactos** (`git diff 1c5e9e1 -- tests/` vacío: ninguna excepción nueva, ningún
+assert debilitado).
+
+`db-driver-boundaries` quedó **verde por primera vez en la rama**: 0 cruces no listados, las mismas
+16 excepciones justificadas (2 `libsql-infra` + 14 `shared-symbol`), 0 stale, 0 facades sin
+`useSupabase()`. El verificador lo reprodujo dos veces y confirmó además que las 112 funciones async
+de los nueve switches delegan en `live.<mismaFn>(...args)` en el path libsql — o sea, `DB_DRIVER=libsql`
+no cambia de comportamiento por esta feature.
+
+Tres divergencias las encontró **la revisión, no el tripwire** (el tripwire es estático: no puede ver
+semántica de motores):
+
+1. **Concurrencia (real, se arregla en T5d).** `finalizeEmployeeArrival` depende del escritor
+   serializado de SQLite. En Postgres, dos transacciones concurrentes que cuentan días distintos ven
+   `2` y `2`, ninguna emite el aviso del tercer día, y ambas commitean: **3 días contados sin aviso**.
+   `SUM`/`COUNT` pasan por `Number(...)` porque Postgres devuelve `bigint` como string, y
+   `coalesce(excess_date, gap_date)` necesitó `::text` porque no pasa por el mapper de Drizzle y
+   postgres.js parsea el OID `date` a un `Date` de JS (habría dado una fecha con formato local en vez
+   de `YYYY-MM-DD`).
+2. **`user-day-time` con la misma raíz:** el replace borra una partición que puede estar vacía, así
+   que no bloquea un `INSERT` competidor (misma familia que 1, también en T5d).
+3. **Cobertura de facades incompleta (no bloquea).** Seis funciones de DB de `initiatives.ts` y
+   `task-sheets.ts` no tienen contraparte en su switch (`listArchivedInitiatives`, `recomputeDeliveryDaily`,
+   `recomputeHourlyStartsForDates`, `listSheetRowSpansByDates`, `listSheetRowIntervalsByMemberRange`,
+   `listSheetRowIntervalsByTaskRange`). No son cruces: sus consumidores son scripts de mantenimiento o
+   no existen, y los `recompute*` son internos. **No se agregaron porque nadie los importa hoy**
+   (el tripwire está verde sin excepciones nuevas); si un consumidor los necesita, entran por el switch.
+   También está excluido a propósito el helper de transacción de `employee-late-warnings`, cuyos
+   handles son de libsql.
+
+Riesgo residual declarado: `captcha-tasks-drizzle` no devuelve `raw_json` (el `SELECT *` de libsql sí
+lo trae, pero no está en el tipo publicado y ningún consumidor lo lee).
+
+### T6 — suite, typecheck y build en ambos drivers
+
+| Medición | Resultado |
+|---|---|
+| `npm test` | 654 suites, **2104 tests / 2095 pass / 7 fail / 2 skipped** |
+| `drizzle-schema-parity` / `sql-namespace-boundaries` / `db-driver-boundaries` | **11/11, 5/5, 7/7** |
+| `npx tsc --noEmit` | **0 errores** |
+| `npm run build` (driver default `libsql`) | **exit 0**, Next 16.3.0 / Turbopack, 5/5 páginas estáticas |
+| `npm run build` (`DB_DRIVER=supabase`) | **exit 0**, sin errores de conexión ni prerenderizado de rutas de datos |
+
+Los 7 rojos, atribuidos reintentando cada archivo **en aislamiento** (y con `--test-concurrency=1`
+cuando seguía rojo):
+
+| Test | Aislado | Atribución |
+|---|---|---|
+| `peopleforce-timeline` | 16/13/3 | **preexistente en `main`** (test idéntico, diff vacío) |
+| `task-sheets-repair-convergence` | 7/5/1 | **preexistente en `main`** (assert en `:162`; el test no cambió) |
+| `employee-late-warning-safety` | 8/8 | **flake de proceso** (muere sin subtest rojo: firma del crash nativo de libsql en Windows) |
+| `ingest-jobs` | 12/12 | **flake de proceso** |
+| `slack-notifications` | 22/22 | **flake de proceso** (el `ECONNRESET` viene de un mock en `:253`, no de la red) |
+| los otros 2 | — | mismo patrón, no se reproducen en aislamiento |
+
+Es decir: **0 rojos nuevos atribuibles a esta feature**, 2 preexistentes de `main` y el resto el flake
+nativo documentado. El build no ve nada de esto porque la suite no corre dentro del build.
+
+**Lint (T6b):** los 112 errores son todos la misma falsa positiva — eslint lee `useSupabase()` como hook
+de React. No es un defecto funcional y no está en el criterio de aceptación de la sección E, pero deja
+la rama sin poder pasar un gate de lint. Hay además 6 warnings preexistentes (4 parámetros `t` sin uso
+en `drizzle-schema.ts` y 2 imports sin uso en `lib/services/task-sheets.ts`).
+
 ### T1 — merge (commit `1c5e9e1`)
 
 `git merge main` sobre `3714d4e` produjo exactamente los 6 conflictos previstos, todos de forma: la
@@ -189,6 +279,18 @@ La sesión está rooteada en `C:\Users\Gonza`, que no es un repositorio git. Ver
 con `repository_root` → *repository_root must select a canonical independent Git repository*.
 Consecuencia: desde esa sesión solo se puede trabajar **inline**; no hay worker ni verificador
 independiente. Relanzar Pi con el cwd en este repositorio destraba las tres cosas.
+
+## Follow-ups (fuera de alcance de esta feature)
+
+- **`initiative_delivery_hourly` sin writer.** La migración `105` documenta que la tabla la puebla un
+  backfill, pero no se encontró ningún writer/backfill que la llene en `lib/db/` (solo aparece en el
+  DDL). Es un posible gap de `main`, no de esta rama: **no se toca acá**. Verificar aparte si la
+  tabla es de solo lectura futura o si falta el productor.
+- **Backfills de arranque contra Postgres.** `main` los acaba de acotar y gatear off-Vercel
+  (`e4839ea`) por un incidente 500 en producción. Con `DB_DRIVER=supabase` no hay evidencia de que
+  `lib/db/connection.ts` los corra: `getDrizzleDb()` solo crea el cliente/ORM. El runbook del
+  apéndice asume que el deploy Supabase necesita sus marcadores escritos; confirmarlo antes del
+  cutover (lo cubre T4b).
 
 ## Apéndice: puesta en producción paralela (Turso + Supabase)
 

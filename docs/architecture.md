@@ -351,10 +351,25 @@ SUS fechas enteras. La solución vigente (migración 089) mantiene el agregado
 DELETE resta y limpia el bucket en 0, UPDATE mueve de a pares con guards de
 NULL en ambos lados). `recomputeHourlyStartsForDates` queda como **repair
 manual explícito** para scripts que corrigen históricos. El agregado solo lo
-lee `/analytics` (ritmo por hora). Tests:
+leía el service viejo de analytics (`queryHourlyByDate`, ritmo por hora); desde
+el rediseño de `/analytics` (2026-10-13) quedó sin consumidor de UI. Tests:
 `tests/hourly-starts-cooldown.test.ts` (triggers: pushes consecutivos,
 NULL/legacy, claves de agrupación, DELETE exacto y reconcile de la
 migración) + contrato en `tests/analytics-hourly-aggregate.test.ts`.
+
+---
+
+## Analíticas por iniciativa — tiempos por usuario (2026-10-13)
+
+**Qué**: `/analytics` dejó de ser la vista de planilla con conteos y ritmo por hora (se borró `analytics-dashboard.tsx`) y pasó a ser una experiencia por INICIATIVA (planilla o plataforma): hero con el neto y la composición bruto→pendiente, ranking por tiempo neto (top 15, kit mono) y tabla **Inicio · Fin · Bruto · Bache · Justificado · Neto** por usuario (histórico completo), con filtro de célula (default la del supervisor; PM ve todas).
+
+**De dónde sale cada número** — todo persistido, 0 agregación de crudos al render:
+- Bruto y bache: `initiative_user_metrics` (084).
+- Justificado: Σ minutos activos de `gap_justifications` por ancla (`sumActiveJustificationMinutes`; `member_id` en planilla, `person_id` en plataforma).
+- Neto y pendiente: `lib/domain/initiative-times.ts` (bruto − (bache − justificado), clamp 0).
+- Horario típico: promedio por día del inicio de la PRIMERA tarea y la entrega de la ÚLTIMA tarea **de esa iniciativa** (la rotación diaria entre iniciativas no mezcla). Plataforma: `initiative_delivery_daily.first_start_at` (migración 103, mantenida por el fold 077/078) + `last_submitted_at`. Planilla: `task_daily_stats.coverage_start/coverage_end`.
+
+Tests: `tests/initiative-times.test.ts` (puros) + `tests/analytics-deliveries-aggregate.test.ts` (fold + migración 103). Pendiente conocido: `lib/services/analytics.ts` (v1) quedó sin consumidor de UI, igual que `task_hourly_starts`.
 
 ---
 
@@ -655,7 +670,7 @@ del término bache + caso exacto del usuario corregido).
 | `/members/baches` y `/pm/seguimiento/baches` | `components/feature/baches/baches-view.tsx` + `lib/services/baches-overview.ts` | `summarizeBacheTotals` sobre `summarizeInitiativeDay` + `splitByCoverage` + `accumulateExcessBucketsByMemberDate` | round | Sí (neto, cap 1 h/período) | rango + célula |
 | Dialogs PM (`BachePersonDialog`, dashboard PM `/pm/[userId]`) | `components/feature/pm-dashboard/detail-dialogs.tsx` + `lib/actions/pm-dashboard-core.ts` | `getBacheWindowsAction` (`buildNetGaps` piso 10′, `bacheMinutes`, `clampedExcessJustificationSeconds`) + `ExcessJustifyList` con `reconcile` de `timelinePauseReconcile`/`pendingTaskDayLibres` | `bacheMinutes` (round) | Sí (minutos almacenados por ventana/bucket) | persona/día/tarea |
 | `/iniciativas` métricas (Bache / Prom. bache) | `components/feature/baches/initiative-metrics.tsx` + `lib/services/baches-metrics.ts` | `formatBacheMinutes(user.bacheSeconds/avgBacheSeconds)` sobre `initiative_user_metrics` (agregados DIARIOS persistidos: `task_daily_stats.total_gap_seconds` en planilla, `initiative_daily_gap_stats.bache_seconds` en plataforma — bache ≥10′ bruto, pre-justificación, NO el overview) | round | No (bruto, histórico completo) | iniciativa + usuario (todo el histórico) |
-| `/analytics` | — | **no muestra minutos/conteos de bache/exceso** (verificado) | — | — | — |
+| `/analytics` (tiempos por iniciativa, rediseño 2026-10-13) | `app/analytics/page.tsx` + `lib/services/initiative-times.ts` | Bruto/`bache_seconds` de `initiative_user_metrics` (084) + justificados Σ `gap_justifications` activos (`sumActiveJustificationMinutes`) | `formatDuration` (floor) para duraciones / HH:MM con minuto redondeado para horarios | Sí (muestra justificado y neto = bruto − bache pendiente, clamp 0) | iniciativa + usuario (histórico completo), recorte por célula antes de totales |
 
 **Nota de política conocida (seguimiento)**: los KPIs agregados
 (`summarizeBacheTotals` vía `stats`) aplican el piso ≥10′ al RESIDUO de un bache
@@ -2178,7 +2193,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 1. **Service extendido al mínimo** (`lib/services/pm-dashboard.ts`): +`accessByHour` (SIEMPRE 24 buckets {hour,count} ART 0..23) y +`accessByGeo` ({location,count} desc por conteo, empate alfabético; sin ubicación no figura), derivados de las MISMAS `accessRows` matched=1 que alimentan `accessLogs` (una sola pasada en JS; respetan el filtro de célula). `queryAccessRows` LIMIT 200→2000 (constante `ACCESS_ROWS_LIMIT`) para no subcontar períodos largos. `ChartSpec` salió del service → vive en el adaptador de charts (el server ya no acopla a recharts). M1/M2/M6/KPIs intactos.
 2. **Mono-charts vendored** (`components/ui/mono-rounded-{line,bar,area,donut,stacked-bar,kpi}.tsx`): fuentes oficiales de Amicro reescritas como núcleo de chart — sin chrome del sitio demo, sin dependencias upstream inexistentes (`DitherChartTooltipContent`, `useIsMobile`) y con colores vía tokens CSS (theme-agnostic). Cada uno acepta `data` tipado + `colors?[]`; area/stacked usan series declarativas `{key,label}`. Tooltip compartido: `mono-chart-tooltip.tsx`. El CLI `npx @subhanhq/amicro add` está roto arriba (paquete publicado sin bin) — se vendorizó desde el repo.
 3. **Wrapper declarativo** (`components/feature/pm-dashboard/mono-charts.tsx`): `PmChart({spec})` union por `kind: line | bar | donut` + constantes semánticas `PM_SEMANTIC = { onTime: "#22c55e", late: "#ef4444" }` — los ÚNICOS colores no monocromos del dashboard.
-4. **Bloques** (`blocks.tsx`): ingresos por día vía stacked-bar semántico + ranking de tardes por célula (bar); `LogsBlock` aplana `AccessLogGroup[]` en UI a lista plana cronológica de TODOS los entries (persona/hora/IP/ubicación, más recientes primero) SIN badge ni contador de re-ingreso; nuevos `AccessHourBlock` (bar), `AccessGeoBlock` (donut) y `PuntualidadTrendBlock` (línea verde sobre % a horario diario de `ingresos.daily`). `chart-kit.tsx` ELIMINADO (`recharts` queda como dep: lo usan analytics-dashboard, chart.tsx, rating-evolution y sparkline).
+4. **Bloques** (`blocks.tsx`): ingresos por día vía stacked-bar semántico + ranking de tardes por célula (bar); `LogsBlock` aplana `AccessLogGroup[]` en UI a lista plana cronológica de TODOS los entries (persona/hora/IP/ubicación, más recientes primero) SIN badge ni contador de re-ingreso; nuevos `AccessHourBlock` (bar), `AccessGeoBlock` (donut) y `PuntualidadTrendBlock` (línea verde sobre % a horario diario de `ingresos.daily`). `chart-kit.tsx` ELIMINADO (`recharts` queda como dep: lo usan chart.tsx, rating-evolution, sparkline y el ranking de `/analytics` en `components/feature/analytics/times-ranking.tsx`).
 5. **KPIs** (`kpi-row.tsx`): tarjetas stat+sparkline vía `mono-rounded-kpi`; sparklines derivadas de `ingresos.daily` (puntualidad) y `tasksDaily` (asignadas/sin abrir). Monocromo salvo semánticos (puntualidad verde, baches rojos).
 6. **Bento animado** (`view.tsx`): contenedor motion con entrada escalonada (`staggerChildren` 0.06s, ease out-expo); fila nueva histograma horario ancho + donut geo.
 7. **Navbar PM** (`app-nav.tsx`): raíl PM propio estilo Apple — tipografía refinada (tracking-tight), pill activo que se desliza entre ítems con `layoutId` de motion (spring) y micro-interacción al presionar; el foco de teclado aplica la MISMA respuesta visual que hover. Los demás roles mantienen el raíl clásico.

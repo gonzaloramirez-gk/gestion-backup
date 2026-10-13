@@ -47,6 +47,7 @@ import { listSheetLastEndByTask } from "@/lib/db/repos/task-sheets-switch"
 import { getTaskById, listAllTasksWithSheetUrl } from "@/lib/db/repos/tasks-switch"
 import { argWallClockToEpochMs, isWorkTime, toArgDate } from "@/lib/domain/date"
 import { recomputeTaskSheetDates } from "@/lib/services/task-sheets"
+import type { SyncJobBudget } from "@/lib/services/sync-jobs"
 import {
   SheetsIngestError,
   assertIngestSecret,
@@ -327,6 +328,20 @@ const TERMINAL_CODES: ReadonlySet<SheetsIngestError["code"]> = new Set([
 export type IngestDrainSummary = { processed: number; done: number; failed: number }
 
 /**
+ * Corte del presupuesto de U3b: sin presupuesto nunca corta (comportamiento
+ * del daemon). Con presupuesto corta si ya se alcanzó el cupo de unidades o si
+ * venció el deadline — SIEMPRE se consulta ANTES de reclamar la próxima unidad,
+ * así lo no procesado queda pendiente y reclamable por la próxima invocación.
+ */
+function ingestBudgetExhausted(
+  budget: SyncJobBudget | undefined,
+  processed: number,
+): boolean {
+  if (!budget) return false
+  return processed >= budget.maxItems || Date.now() >= budget.deadlineAt
+}
+
+/**
  * Runs the existing ingestSheetPush pipeline for one already-claimed job and
  * marks it done/error. Shared by the sequential drain and the parallel lanes:
  * deterministic failures (bad shape, unknown/archived planilla) go straight
@@ -372,7 +387,7 @@ async function processClaimedIngestJob(
  * Sequential fallback: the worker normally drains via parallel per-planilla
  * lanes (drainIngestLaneFromJob) instead.
  */
-export async function drainIngestQueue(): Promise<IngestDrainSummary> {
+export async function drainIngestQueue(budget?: SyncJobBudget): Promise<IngestDrainSummary> {
   const summary: IngestDrainSummary = { processed: 0, done: 0, failed: 0 }
   try {
     await reclaimStaleIngestJobs()
@@ -380,6 +395,7 @@ export async function drainIngestQueue(): Promise<IngestDrainSummary> {
     log("reclaim ERROR:", error instanceof Error ? error.message : String(error))
   }
   for (;;) {
+    if (ingestBudgetExhausted(budget, summary.processed)) return summary
     let job
     try {
       job = await claimNextIngestJob()
@@ -401,9 +417,13 @@ export async function drainIngestQueue(): Promise<IngestDrainSummary> {
  * a running job. Stale reclaim is the tick's job, not the lane's. Never
  * throws (per-job best-effort, claim errors end the lane).
  */
-export async function drainIngestQueueForPlanilla(planilla: string): Promise<IngestDrainSummary> {
+export async function drainIngestQueueForPlanilla(
+  planilla: string,
+  budget?: SyncJobBudget,
+): Promise<IngestDrainSummary> {
   const summary: IngestDrainSummary = { processed: 0, done: 0, failed: 0 }
   for (;;) {
+    if (ingestBudgetExhausted(budget, summary.processed)) return summary
     let job
     try {
       job = await claimNextIngestJobForPlanilla(planilla)
@@ -422,11 +442,24 @@ export async function drainIngestQueueForPlanilla(planilla: string): Promise<Ing
  * keeps draining the rest of its planilla until empty. The worker runs one of
  * these per lane (up to INGEST_MAX_LANES) under Promise.all. Never throws.
  */
-export async function drainIngestLaneFromJob(firstJob: IngestJob): Promise<IngestDrainSummary> {
+export async function drainIngestLaneFromJob(
+  firstJob: IngestJob,
+  budget?: SyncJobBudget,
+): Promise<IngestDrainSummary> {
   const summary: IngestDrainSummary = { processed: 0, done: 0, failed: 0 }
+  // El primer job YA fue reclamado por el caller (que chequeó el deadline antes
+  // de reclamar): se procesa igual para no dejar un `running` colgado, y consume
+  // una unidad del cupo del carril.
   summary.processed += 1
   await processClaimedIngestJob(firstJob, summary)
-  const rest = await drainIngestQueueForPlanilla(firstJob.planilla)
+  // El resto de la planilla respeta el cupo restante. Sin presupuesto, el camino
+  // es exactamente el de hoy: `drainIngestQueueForPlanilla` sin techo.
+  const remaining =
+    budget === undefined
+      ? undefined
+      : { deadlineAt: budget.deadlineAt, maxItems: budget.maxItems - summary.processed }
+  if (remaining && remaining.maxItems <= 0) return summary
+  const rest = await drainIngestQueueForPlanilla(firstJob.planilla, remaining)
   summary.processed += rest.processed
   summary.done += rest.done
   summary.failed += rest.failed
@@ -473,8 +506,16 @@ const recomputeInFlightByTask = new Set<string>()
  * intacta y reintenta en el siguiente tick (best-effort, nunca tira). La tarea
  * inexistente o archivada sí se limpia — no hay nada que recalcular y mantener
  * la fila en la cola sería un error reintentado para siempre.
+ *
+ * Presupuesto (U3b): la unidad es la tarea-fecha. Sin presupuesto, una tarea se
+ * recalcula con TODAS sus fechas en UNA llamada (la coalescencia de hoy) y el
+ * bucle no cambia. Con presupuesto, se toma sólo el prefijo de fechas que entra
+ * en `maxItems`, se limpia SÓLO ese prefijo y el resto queda encolado para la
+ * próxima invocación; además se chequea el deadline antes de cada tarea.
  */
-export async function drainRecomputeQueue(): Promise<RecomputeDrainSummary> {
+export async function drainRecomputeQueue(
+  budget?: SyncJobBudget,
+): Promise<RecomputeDrainSummary> {
   const summary: RecomputeDrainSummary = { tasks: 0, dates: 0, failed: 0 }
   let taskIds: string[]
   try {
@@ -484,6 +525,9 @@ export async function drainRecomputeQueue(): Promise<RecomputeDrainSummary> {
     return summary
   }
   for (const taskId of taskIds) {
+    // Deadline/cupo ANTES de tomar la próxima unidad. Sin presupuesto es un
+    // no-op y el camino queda igual al de hoy.
+    if (budget && (summary.dates >= budget.maxItems || Date.now() >= budget.deadlineAt)) return summary
     if (recomputeInFlightByTask.has(taskId)) continue
     recomputeInFlightByTask.add(taskId)
     try {
@@ -498,10 +542,18 @@ export async function drainRecomputeQueue(): Promise<RecomputeDrainSummary> {
         await clearRecomputeDates(taskId, dates)
         continue
       }
-      await recomputeTaskSheetDates(task, dates)
-      await clearRecomputeDates(taskId, dates)
+      // Sin presupuesto: `limit` = todas las fechas → un solo recompute con la
+      // unión, idéntico a hoy. Con presupuesto: el prefijo que entra en el cupo.
+      const limit = budget ? Math.max(0, budget.maxItems - summary.dates) : dates.length
+      if (limit === 0) return summary
+      const chunk = limit >= dates.length ? dates : dates.slice(0, limit)
+      await recomputeTaskSheetDates(task, chunk)
+      // Sólo se limpia lo efectivamente procesado.
+      await clearRecomputeDates(taskId, chunk)
       summary.tasks += 1
-      summary.dates += dates.length
+      summary.dates += chunk.length
+      // Si quedó cola de esta tarea, el cupo se agotó: el resto espera.
+      if (chunk.length < dates.length) return summary
     } catch (error) {
       summary.failed += 1
       log("recompute ERROR:", error instanceof Error ? error.message : String(error))

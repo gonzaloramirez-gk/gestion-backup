@@ -103,12 +103,37 @@ function weekendSyncSlot(now: Date): string | null {
 }
 
 /**
- * Contexto del job. Hoy solo lleva el instante del paso; el daemon crea un
- * `Date` nuevo por job (igual que antes cada paso llamaba a `new Date()`).
- * El presupuesto por invocación se sumará en U3.
+ * Presupuesto de una invocación acotada (U3b). Es OPCIONAL a propósito: el
+ * daemon y el camino libsql NO lo pasan, así que sin presupuesto cada job
+ * conserva el comportamiento de siempre ("hasta vaciar", sin techo). Solo el
+ * cron acotado (U5) lo va a pasar.
+ *
+ * Contrato de las unidades que lo respetan:
+ *   - `deadlineAt`: epoch ms. Se chequea ANTES de empezar cada unidad; una vez
+ *     alcanzado, el bucle corta sin arrancar trabajo nuevo.
+ *   - `maxItems`: techo de unidades de esta invocación (jobs de ingesta /
+ *     tarea-fechas de recompute / tareas del pull). Al alcanzarlo, el resto
+ *     queda reclamable por la próxima invocación.
+ *   - Lo NO procesado nunca se consume ni se limpia: para los drenadores es
+ *     dejar la fila en su cola; para el pull es no tocar la tarea.
+ */
+export interface SyncJobBudget {
+  /** Epoch ms (`Date.now()`) a partir del cual NO se inicia una unidad nueva. */
+  deadlineAt: number
+  /** Máximo de unidades a procesar en esta invocación (>= 1). */
+  maxItems: number
+}
+
+/**
+ * Contexto del job. Lleva el instante del paso; el daemon crea un `Date` nuevo
+ * por job (igual que antes cada paso llamaba a `new Date()`).
+ *
+ * `budget` (U3b) es opcional: ausente = sin techo, exactamente como hoy. Solo
+ * lo pasa la invocación acotada del cron.
  */
 export interface SyncJobContext {
   now: Date
+  budget?: SyncJobBudget
 }
 
 /** Job del tick: guarda (`isDue`) + trabajo (`run`), invocable por nombre. */
@@ -125,10 +150,13 @@ export const SYNC_JOBS: readonly SyncJob[] = [
       noteWorkState(ctx.now)
       return isWorkTime(ctx.now)
     },
-    async run() {
+    async run(ctx) {
       const started = Date.now()
       log("sync: arrancando")
-      const results = await syncAllTaskSheets()
+      // Con presupuesto, el pull recorre las más viejas primero y corta por
+      // deadline/cantidad; sin él, `syncAllTaskSheets` no cambia ni el orden
+      // ni el alcance.
+      const results = await syncAllTaskSheets(ctx.budget)
       const failed = results.filter((r) => !r.ok)
       const skipped = results.filter((r) => r.skipped)
       log(
@@ -448,23 +476,44 @@ export const SYNC_TIMER_JOBS: readonly SyncJob[] = [
      * proceso y el claim atómico la bloquea a nivel BD (vale entre
      * procesos/reinicios) —, mientras planillas distintas drenan en paralelo
      * bajo Promise.all. Cada carril es ilimitado por tick (drena SU planilla
-     * hasta vaciarla). Los ticks solapados solo suman carriles hasta el tope
-     * global; el resto de workers (sync, supabase, meetings…) conservan su
-     * single-flight propio.
+     * hasta vaciarla) SALVO que el `ctx.budget` de la invocación acotada esté
+     * presente: ahí el cupo total se reparte entre los carriles sembrados, que
+     * cortan por cantidad/deadline y dejan el resto reclamable. Los ticks
+     * solapados solo suman carriles hasta el tope global; el resto de workers
+     * (sync, supabase, meetings…) conservan su single-flight propio.
      */
-    async run() {
+    async run(ctx) {
       if (ingestInFlightByPlanilla.size >= INGEST_MAX_LANES) return
       try {
         await reclaimStaleIngestJobs()
       } catch (error) {
         log("ingest-reclaim ERROR:", error instanceof Error ? error.message : error)
       }
+      // Presupuesto de la invocación (U3b). Sin él, los carriles quedan
+      // ilimitados y el camino es idéntico al del daemon.
+      const budget = ctx.budget
+      const laneCount =
+        budget === undefined
+          ? INGEST_MAX_LANES
+          : Math.max(1, Math.min(INGEST_MAX_LANES, Math.floor(budget.maxItems)))
+      // Cupo por carril = techo global / carriles sembrados: así el total de
+      // jobs de ingesta NO supera `maxItems` aunque los carriles corran en
+      // paralelo (cada uno cuenta lo suyo y no comparten contador).
+      const laneBudget =
+        budget === undefined
+          ? undefined
+          : {
+              deadlineAt: budget.deadlineAt,
+              maxItems: Math.max(1, Math.floor(budget.maxItems / laneCount)),
+            }
       // Seeds secuenciales (sin carrera entre sí): cada claim ya excluye las
       // planillas con carril abierto + las que tienen un job running en BD.
       const lanes: Array<Promise<void>> = []
       let processed = 0
       let done = 0
-      for (let i = ingestInFlightByPlanilla.size; i < INGEST_MAX_LANES; i += 1) {
+      for (let i = ingestInFlightByPlanilla.size; i < laneCount; i += 1) {
+        // Deadline ANTES de reclamar: si ya venció, no se toma trabajo nuevo.
+        if (budget && Date.now() >= budget.deadlineAt) break
         let job
         try {
           job = await claimNextIngestJobExcluding([...ingestInFlightByPlanilla])
@@ -476,7 +525,7 @@ export const SYNC_TIMER_JOBS: readonly SyncJob[] = [
         const claimed = job
         ingestInFlightByPlanilla.add(claimed.planilla)
         lanes.push(
-          drainIngestLaneFromJob(claimed)
+          drainIngestLaneFromJob(claimed, laneBudget)
             .then((summary) => {
               processed += summary.processed
               done += summary.done
@@ -496,7 +545,7 @@ export const SYNC_TIMER_JOBS: readonly SyncJob[] = [
       // los pushes de este tick ya encolaron sus fechas, así que agruparlas
       // ahora coalesce todo lo del tick en un recompute por tarea en vez de uno
       // por job.
-      const recompute = await drainRecomputeQueue().catch((error) => {
+      const recompute = await drainRecomputeQueue(budget).catch((error) => {
         log("ingest-recompute ERROR:", error instanceof Error ? error.message : error)
         return { tasks: 0, dates: 0, failed: 0 }
       })
@@ -599,15 +648,20 @@ const JOBS_BY_NAME = new Map<string, SyncJob>(
  * Disparo por nombre: resuelve el job en el registro y aplica la misma guarda
  * y el mismo try/catch por paso que el tick. Lo usa el daemon para los timers
  * independientes (nunca los mete dentro del loop del tick: la concurrencia no
- * cambia) y es el punto de entrada para los endpoints de cron de U5.
+ * cambia) y es el punto de entrada para los endpoints de cron de U5, que son
+ * los que van a pasar el `budget` acotado.
  */
-export async function runSyncJobByName(name: string, now: Date = new Date()): Promise<void> {
+export async function runSyncJobByName(
+  name: string,
+  now: Date = new Date(),
+  budget?: SyncJobBudget,
+): Promise<void> {
   const job = JOBS_BY_NAME.get(name)
   if (!job) {
     log(`${name} ERROR: job desconocido en el registro`)
     return
   }
-  const ctx: SyncJobContext = { now }
+  const ctx: SyncJobContext = { now, budget }
   try {
     if (!job.isDue(ctx)) return
     await job.run(ctx)

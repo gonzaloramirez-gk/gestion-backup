@@ -49,6 +49,7 @@ import { getMemberByPersonGlobal, listMembersByPersonIds, listMembersGlobalWithP
 import { listMeetingsByPersonsAndDates, type Meeting } from "@/lib/db/repos/meetings-switch"
 import { listSupervisorsByCelula } from "@/lib/db/repos/users-switch"
 import { notify, notificationsEnabled, type NotificationTarget } from "@/lib/services/notifications"
+import type { SyncJobBudget } from "@/lib/services/sync-jobs"
 import { normalizePersonName } from "@/lib/domain/person"
 import {
   archiveTaskGoalWithPeriod,
@@ -2822,10 +2823,25 @@ export function isSheetPullDisabled(task: { id: string; title: string }): boolea
   return false
 }
 
-export async function syncAllTaskSheets(): Promise<TaskSheetSyncResult[]> {
+export async function syncAllTaskSheets(budget?: SyncJobBudget): Promise<TaskSheetSyncResult[]> {
   const tasks = await listAllTasksWithSheetUrl()
+  // Con presupuesto: las más VIEJAS primero (`lastSyncedAt` ascendente, null =
+  // nunca sincronizada primero) para que ninguna tarea quede sin atender nunca;
+  // si siempre se procesaran las primeras N, la cola se moriría de hambre.
+  // SIN presupuesto: `ordered` es el mismo array del repo — mismo orden y mismo
+  // alcance que hoy, porque el orden por staleness se aplica SOLO con cupo.
+  const ordered = budget
+    ? [...tasks].sort((a, b) => {
+        const ka = a.lastSyncedAt ?? ""
+        const kb = b.lastSyncedAt ?? ""
+        return ka < kb ? -1 : ka > kb ? 1 : 0
+      })
+    : tasks
   const results: TaskSheetSyncResult[] = []
-  for (const task of tasks) {
+  let synced = 0
+  for (const task of ordered) {
+    // Deadline/cupo ANTES de cada tarea. Sin presupuesto no corta nunca.
+    if (budget && (synced >= budget.maxItems || Date.now() >= budget.deadlineAt)) break
     if (isSheetPullDisabled(task)) {
       console.log(`[task-sheets] pull deshabilitado (push) "${task.title}" (${task.id}) — skip`)
       results.push({ taskId: task.id, ok: true, skipped: true })
@@ -2834,8 +2850,10 @@ export async function syncAllTaskSheets(): Promise<TaskSheetSyncResult[]> {
     try {
       await syncTaskSheet(task.id)
       results.push({ taskId: task.id, ok: true })
+      synced += 1
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      synced += 1
       try {
         // syncTaskSheet ya persiste el error; esto cubre el caso raro en el
         // que esa escritura falla.

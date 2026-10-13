@@ -1,8 +1,10 @@
 /**
- * Copies EVERYTHING from the LOCAL data/tracker.db file into TEST Supabase
- * via Drizzle — never touches remote Turso (this module never imports
+ * Copies every DATA table from the LOCAL data/tracker.db file into TEST
+ * Supabase via Drizzle — never touches remote Turso (this module never imports
  * lib/db/connection or lib/db/query; it opens a snapshot COPY of the local
- * file, so the live database file is never even opened for reading).
+ * file, so the live database file is never even opened for reading). The two
+ * deliberate exclusions (ephemeral queue, engine backfill bookkeeping) are
+ * documented at the end of the spec list.
  *
  * - Parent-first order (respects FKs, including the >63-char truncated FK
  *   name on vacation_supervisor_blocks — verified separately below).
@@ -207,6 +209,13 @@ async function main(): Promise<void> {
       taskId: str(r.task_id), payload: str(r.payload),
       gapThresholdSeconds: num0(r.gap_threshold_seconds, 120), computedAt: str(r.computed_at),
     }) },
+    // Precomputed per-hour "starts" histogram (075), read by analytics.ts
+    // (ritmo por hora) from the persisted aggregate — not re-derived on
+    // Postgres, so the rows are copied as-is.
+    { name: "task_hourly_starts", table: T("task_hourly_starts"), target: C("task_hourly_starts", "taskId", "memberId", "date", "hour"), map: (r) => ({
+      taskId: str(r.task_id), memberId: str(r.member_id), date: str(r.date),
+      hour: num0(r.hour), starts: num0(r.starts),
+    }) },
     { name: "task_goals", table: T("task_goals"), target: C("task_goals", "id"), map: (r) => ({
       id: str(r.id), userId: str(r.user_id), taskId: str(r.task_id), name: str(r.name),
       target: num0(r.target), type: str(r.type), status: str(r.status) ?? "active",
@@ -268,6 +277,10 @@ async function main(): Promise<void> {
     { name: "notification_prefs", table: T("notification_prefs"), target: C("notification_prefs", "userId"), map: (r) => ({
       userId: str(r.user_id), prefsJson: str(r.prefs_json) ?? "{}", updatedAt: str(r.updated_at),
     }) },
+    // Per-user seguimiento view (080): schemas_json is the ordered pills list.
+    { name: "seguimiento_prefs", table: T("seguimiento_prefs"), target: C("seguimiento_prefs", "userId"), map: (r) => ({
+      userId: str(r.user_id), schemasJson: str(r.schemas_json) ?? "[]", updatedAt: str(r.updated_at),
+    }) },
     { name: "task_groups", table: T("task_groups"), target: C("task_groups", "id"), map: (r) => ({
       id: str(r.id), name: str(r.name), ownerUserId: str(r.owner_user_id), createdAt: str(r.created_at),
     }) },
@@ -326,6 +339,32 @@ async function main(): Promise<void> {
     { name: "initiative_user_time_days", table: T("initiative_user_time_days"), target: C("initiative_user_time_days", "artDate", "source", "scopeId", "userKey"), map: (r) => ({
       artDate: str(r.art_date), source: str(r.source), scopeId: str(r.scope_id), userKey: str(r.user_key),
       unionSeconds: num0(r.union_seconds), intervalsJson: str(r.intervals_json), computedAt: str(r.computed_at),
+    }) },
+    // Same rule as initiative_delivery_daily above: the aggregates/projection
+    // below are populated on the libsql side by JS folds and the projection
+    // refresh, none of which has a Postgres counterpart. Copied as-is so the
+    // historical rows the UI reads survive the cutover. The dirty marker
+    // travels WITH its projection: without it a reader would trust a possibly
+    // stale projection instead of falling back to the raw delivery rows.
+    { name: "initiative_user_metrics", table: T("initiative_user_metrics"), target: C("initiative_user_metrics", "initiativeId", "userKey"), map: (r) => ({
+      initiativeId: str(r.initiative_id), userKey: str(r.user_key), source: str(r.source),
+      tasksDone: num0(r.tasks_done), sumTaskSeconds: num0(r.sum_task_seconds),
+      avgTaskSeconds: num0(r.avg_task_seconds), bacheSeconds: num0(r.bache_seconds),
+      bacheDays: num0(r.bache_days), avgBacheSeconds: num0(r.avg_bache_seconds),
+      computedAt: str(r.computed_at),
+    }) },
+    { name: "initiative_daily_gap_stats", table: T("initiative_daily_gap_stats"), target: C("initiative_daily_gap_stats", "artDate", "schemaId", "rpcUsername"), map: (r) => ({
+      artDate: str(r.art_date), schemaId: str(r.schema_id), rpcUsername: str(r.rpc_username),
+      bacheSeconds: num0(r.bache_seconds), bacheCount: num0(r.bache_count),
+      computedAt: str(r.computed_at),
+    }) },
+    { name: "initiative_delivery_projection", table: T("initiative_delivery_projection"), target: C("initiative_delivery_projection", "artDate", "schemaId", "rpcUsername", "chunkIndex"), map: (r) => ({
+      artDate: str(r.art_date), schemaId: str(r.schema_id), rpcUsername: str(r.rpc_username),
+      chunkIndex: num0(r.chunk_index), eventCount: num0(r.event_count), eventsJson: str(r.events_json),
+    }) },
+    { name: "initiative_delivery_projection_dirty", table: T("initiative_delivery_projection_dirty"), target: C("initiative_delivery_projection_dirty", "schemaId", "artDate"), map: (r) => ({
+      schemaId: str(r.schema_id), artDate: str(r.art_date),
+      generation: num0(r.generation), dirty: num0(r.dirty, 1),
     }) },
     { name: "rpc_person_links", table: T("rpc_person_links"), target: C("rpc_person_links", "rpcUsername"), map: (r) => ({
       rpcUsername: str(r.rpc_username), personId: str(r.person_id), createdBy: str(r.created_by),
@@ -456,6 +495,14 @@ async function main(): Promise<void> {
       id: str(r.id), payload: str(r.payload), revision: num0(r.revision),
       updatedAt: str(r.updated_at), weekendKey: str(r.weekend_key), cleanedWeekendKey: str(r.cleaned_weekend_key),
     }) },
+    // Mirror of weekend_sync_requests for the Apps Script ingest sidecar (079):
+    // global FIFO by created_at + attempts budget, copied so pending/running
+    // jobs and their audit trail survive the cutover.
+    { name: "ingest_jobs", table: T("ingest_jobs"), target: C("ingest_jobs", "id"), map: (r) => ({
+      id: str(r.id), planilla: str(r.planilla), payload: str(r.payload) ?? "{}",
+      status: str(r.status) ?? "pending", attempts: num0(r.attempts), createdAt: str(r.created_at),
+      startedAt: str(r.started_at), finishedAt: str(r.finished_at), result: str(r.result),
+    }) },
     { name: "slack_person_links", table: T("slack_person_links"), target: C("slack_person_links", "slackUserId"), map: (r) => ({
       slackUserId: str(r.slack_user_id), personId: str(r.person_id), createdBy: str(r.created_by),
       createdAt: str(r.created_at),
@@ -475,12 +522,33 @@ async function main(): Promise<void> {
       createdAt: str(r.created_at), postedAt: str(r.posted_at),
       funFactAttempted: num0(r.fun_fact_attempted),
     }) },
+    // Accumulated excess per (scope, task, date, period) (082), read by
+    // initiative-times.ts; the natural key (idx_gap_excess_buckets_key) is the
+    // conflict target. `cap_seconds` is persisted so a future cap change never
+    // reinterprets history.
+    { name: "gap_excess_buckets", table: T("gap_excess_buckets"), target: C("gap_excess_buckets", "taskId", "scopeKey", "bucketDate", "period"), map: (r) => ({
+      id: str(r.id), scopeKey: str(r.scope_key), taskId: str(r.task_id),
+      bucketDate: str(r.bucket_date), period: str(r.period),
+      excessSeconds: num0(r.excess_seconds), capSeconds: num0(r.cap_seconds, 3600),
+      computedAt: str(r.computed_at),
+    }) },
     { name: "gap_justifications", table: T("gap_justifications"), target: C("gap_justifications", "id"), map: (r) => ({
       id: str(r.id), taskId: str(r.task_id), memberId: str(r.member_id) ?? "",
       personId: str(r.person_id), gapDate: str(r.gap_date), windowFrom: str(r.window_from),
       windowTo: str(r.window_to), minutes: num0(r.minutes), motive: str(r.motive),
       link: str(r.link), authorUserId: str(r.author_user_id), status: str(r.status) ?? "active",
       createdAt: str(r.created_at), voidedAt: str(r.voided_at),
+    }) },
+    // External credentials (094) and POST /api/feedback idempotency (094).
+    // Both persist durable rows (revocation audit / replay dedupe), so they
+    // travel with the rest even though neither has an FK to enforce order.
+    { name: "api_tokens", table: T("api_tokens"), target: C("api_tokens", "id"), map: (r) => ({
+      id: str(r.id), userId: str(r.user_id), tokenHash: str(r.token_hash), label: str(r.label),
+      createdAt: str(r.created_at), revokedAt: str(r.revoked_at),
+    }) },
+    { name: "api_feedback_requests", table: T("api_feedback_requests"), target: C("api_feedback_requests", "id"), map: (r) => ({
+      id: str(r.id), userId: str(r.user_id), idempotencyKey: str(r.idempotency_key),
+      recordId: str(r.record_id), createdAt: str(r.created_at),
     }) },
     { name: "schema_migrations", table: T("schema_migrations"), target: C("schema_migrations", "version"), map: (r) => ({
       version: str(r.version), appliedAt: str(r.applied_at),
@@ -490,13 +558,26 @@ async function main(): Promise<void> {
     }) },
   ];
 
+  // Tables of drizzle-schema.ts deliberately NOT copied (schema has 84 tables,
+  // this list covers the other 82):
+  //   - task_recompute_queue (092): an EPHEMERAL dirty (task, date) work queue
+  //     the sheets push enqueues and a worker drains. Its rows are a "please
+  //     recompute" signal tied to the OLD instance's pending work, not data:
+  //     the new instance regenerates them on its own pushes, and copying stale
+  //     entries would only trigger redundant recomputes.
+  //   - initiative_delivery_daily_meta (078): BOOKKEEPING of the engine's
+  //     boot backfill (077/084/106 completion markers, key/value). It is read
+  //     only by the libsql backfills in lib/db/connection.ts; getDrizzleDb()
+  //     builds the Postgres client/ORM without any backfill, so on Supabase the
+  //     markers are inert. The aggregate rows they guard ARE copied above.
+
   const selected = specs.filter(
     (s) => (only.size === 0 || only.has(s.name)) && !skip.has(s.name),
   );
   console.log(`TABLES TO COPY: ${selected.length}/${specs.length}${dryRun ? " (DRY RUN — no writes)" : ""}`);
 
   // Pre-flight: every sqlite table must have a PK or unique index, otherwise
-  // re-runs could duplicate. (All 72 have PK — this asserts it on the snapshot.)
+  // re-runs could duplicate. (All 82 have PK — this asserts it on the snapshot.)
   const withoutUnique: string[] = [];
   for (const spec of selected) {
     const info = await lite.execute(`PRAGMA table_info("${spec.name}")`);

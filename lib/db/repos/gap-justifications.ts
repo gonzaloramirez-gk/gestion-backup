@@ -391,34 +391,45 @@ export async function listActiveForTaskPerson(
 }
 
 /**
- * Minutos ACTIVOS de justificación por ancla (task × member/person) — insumo
- * del histórico de justificados de /analytics (S4). Agrupa las activas de las
- * `taskIds` dadas (una sola query; lista vacía ⇒ sin query). El caller resuelve
- * el ancla a usuario: planilla usa `member_id` (person_id NULL), plataforma usa
- * `person_id` (member_id "").
+ * Minutos ACTIVOS de justificación por ancla (task × member/person) y DÍA —
+ * insumo del histórico de justificados de /analytics (S4/S9). El día del ancla
+ * es `excess_date` cuando es un exceso y `gap_date` en las ventanas
+ * (`COALESCE`); con `range` el filtro va en SQL, sin él devuelve todo el
+ * histórico. Agrupa las activas de las `taskIds` dadas (una sola query; lista
+ * vacía ⇒ sin query). El caller resuelve el ancla a usuario: planilla usa
+ * `member_id` (person_id NULL), plataforma usa `person_id` (member_id "").
  */
 export type ActiveJustificationSumRow = {
   task_id: string
   member_id: string
   person_id: string | null
+  /** Jornada del ancla (YYYY-MM-DD). */
+  day: string
   minutes: number
 }
 
 export async function sumActiveJustificationMinutes(
   taskIds: readonly string[],
+  range?: { desde: string; hasta: string },
 ): Promise<ActiveJustificationSumRow[]> {
   if (taskIds.length === 0) return []
+  const rangeClause = range
+    ? " AND COALESCE(excess_date, gap_date) >= ? AND COALESCE(excess_date, gap_date) <= ?"
+    : ""
+  const args = range ? [...taskIds, range.desde, range.hasta] : [...taskIds]
   const rows = await query<ActiveJustificationSumRow>(
-    `SELECT task_id, member_id, person_id, COALESCE(SUM(minutes), 0) AS minutes
+    `SELECT task_id, member_id, person_id, COALESCE(excess_date, gap_date) AS day,
+            COALESCE(SUM(minutes), 0) AS minutes
      FROM gap_justifications
-     WHERE status = 'active' AND task_id IN (${taskIds.map(() => "?").join(", ")})
-     GROUP BY task_id, member_id, person_id`,
-    [...taskIds],
+     WHERE status = 'active' AND task_id IN (${taskIds.map(() => "?").join(", ")})${rangeClause}
+     GROUP BY task_id, member_id, person_id, day`,
+    args,
   )
   return rows.map((row) => ({
     task_id: row.task_id,
     member_id: row.member_id,
     person_id: row.person_id ?? null,
+    day: String(row.day),
     minutes: Number(row.minutes ?? 0),
   }))
 }

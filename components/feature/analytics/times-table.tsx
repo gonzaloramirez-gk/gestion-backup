@@ -1,17 +1,23 @@
 /**
- * Tabla por usuario (/analytics, S4/S5/S6): Inicio · Fin · Bruto · Bache ·
- * Justificado · Neto. Server-render: los números ya vienen calculados por el
- * service (histórico completo en la iniciativa).
+ * Tabla por usuario (/analytics, S4/S5/S6/S9): Inicio · Fin · Días · Bruto ·
+ * Bache · Justificado · Neto, con fila de totales. Server-render: los números
+ * ya vienen calculados por el service para el rango seleccionado.
  */
 import { formatDuration } from "@/components/feature/seguimiento/format"
-import { formatSecondsOfDayHm } from "@/lib/domain/initiative-times"
+import { formatSecondsOfDayHm, type InitiativeTimeTotals } from "@/lib/domain/initiative-times"
 import type { InitiativeTimesUserRow } from "@/lib/services/initiative-times"
 
-export function InitiativeTimesTable({ rows }: { rows: InitiativeTimesUserRow[] }) {
+export function InitiativeTimesTable({
+  rows,
+  totals,
+}: {
+  rows: InitiativeTimesUserRow[]
+  totals: InitiativeTimeTotals
+}) {
   if (rows.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
-        Sin usuarios con datos para esta iniciativa (y célula) todavía — se completa con el próximo sync.
+        Sin usuarios con datos para esta iniciativa (y célula) en el rango — probá otro rango o esperá al próximo sync.
       </p>
     )
   }
@@ -23,6 +29,7 @@ export function InitiativeTimesTable({ rows }: { rows: InitiativeTimesUserRow[] 
             <th className="py-2 pr-4 font-medium">Usuario</th>
             <th className="py-2 pr-4 font-medium">Inicio</th>
             <th className="py-2 pr-4 font-medium">Fin</th>
+            <th className="py-2 pr-4 text-right font-medium">Días</th>
             <th className="py-2 pr-4 text-right font-medium">Bruto</th>
             <th className="py-2 pr-4 text-right font-medium">Bache</th>
             <th className="py-2 pr-4 text-right font-medium">Justificado</th>
@@ -40,6 +47,7 @@ export function InitiativeTimesTable({ rows }: { rows: InitiativeTimesUserRow[] 
               </td>
               <td className="py-2 pr-4 tabular-nums">{formatSecondsOfDayHm(row.startSeconds)}</td>
               <td className="py-2 pr-4 tabular-nums">{formatSecondsOfDayHm(row.endSeconds)}</td>
+              <td className="py-2 pr-4 text-right tabular-nums">{row.days}</td>
               <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(row.brutoSeconds)}</td>
               <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(row.bacheSeconds)}</td>
               <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(row.justSeconds)}</td>
@@ -47,6 +55,17 @@ export function InitiativeTimesTable({ rows }: { rows: InitiativeTimesUserRow[] 
             </tr>
           ))}
         </tbody>
+        <tfoot>
+          <tr className="border-t border-foreground/10 font-medium">
+            <td className="py-2 pr-4" colSpan={4}>
+              Total
+            </td>
+            <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(totals.brutoSeconds)}</td>
+            <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(totals.bacheSeconds)}</td>
+            <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(totals.justSeconds)}</td>
+            <td className="py-2 text-right tabular-nums">{formatDuration(totals.netoSeconds)}</td>
+          </tr>
+        </tfoot>
       </table>
     </div>
   )

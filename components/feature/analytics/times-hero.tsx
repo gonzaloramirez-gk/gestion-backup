@@ -16,9 +16,11 @@ import type { InitiativeTimeTotals } from "@/lib/domain/initiative-times"
 export function InitiativeTimesHero({
   totals,
   source,
+  rangeLabel,
 }: {
   totals: InitiativeTimeTotals
   source: "sheet" | "supabase"
+  rangeLabel: string
 }) {
   const tiles = [
     { label: "Bruto", value: formatDuration(totals.brutoSeconds), hint: "tiempo de tareas entregado" },
@@ -37,7 +39,7 @@ export function InitiativeTimesHero({
         <div>
           <AppleCardTitle>Tiempo de la iniciativa</AppleCardTitle>
           <AppleCardDescription>
-            Histórico completo · {source === "sheet" ? "Planilla" : "Plataforma"}
+            {rangeLabel} · {source === "sheet" ? "Planilla" : "Plataforma"}
           </AppleCardDescription>
         </div>
         <div className="text-right">

@@ -8,15 +8,19 @@ import {
   AppleCardHeader,
   AppleCardTitle,
 } from "@/components/feature/card"
+import { InitiativePicker } from "@/components/feature/analytics/initiative-picker"
+import { InitiativeTimesArea } from "@/components/feature/analytics/times-area"
 import { InitiativeTimesHero } from "@/components/feature/analytics/times-hero"
 import { InitiativeTimesRanking } from "@/components/feature/analytics/times-ranking"
 import { InitiativeTimesTable } from "@/components/feature/analytics/times-table"
+import { Input } from "@/components/ui/input"
 import { requireAuth } from "@/lib/auth-guard"
 import { getInitiativeTimes } from "@/lib/services/initiative-times"
 import { getUserById } from "@/lib/db/repos/users"
 import { listActiveInitiatives } from "@/lib/db/repos/initiatives"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { getAllTasks } from "@/lib/services/tasks"
+import { addDays, resolveDateRange, todayISO } from "@/lib/domain/date"
 import { cn } from "@/lib/utils"
 
 export const metadata = {
@@ -27,23 +31,38 @@ export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 type Props = {
-  searchParams: Promise<{ task?: string; schema?: string; celula?: string }>
+  searchParams: Promise<{
+    task?: string
+    schema?: string
+    celula?: string
+    desde?: string
+    hasta?: string
+    fecha?: string
+  }>
 }
 
 /** Máximo de usuarios del ranking visual (la tabla va completa). */
 const RANKING_LIMIT = 15
 
+/** "YYYY-MM-DD" → "DD/MM" (labels del rango). */
+function shortDate(iso: string): string {
+  const [, month, day] = iso.split("-")
+  return `${day}/${month}`
+}
+
 /**
- * Analíticas por iniciativa (S1–S6): una iniciativa a la vez — planilla o
- * plataforma — con el histórico de tiempos por usuario (bruto, bache,
- * justificado, neto) y su horario típico de inicio/fin. Server-first: la
- * selección viaja por URL (?task= / ?schema= / ?celula=) y el server
+ * Analíticas por iniciativa y por fecha (S1–S9): una iniciativa a la vez —
+ * planilla o plataforma — con los tiempos por usuario del RANGO elegido
+ * (default hoy): bruto, bache, justificado, neto y horario típico de
+ * inicio/fin, la serie diaria y el ranking. Server-first: la selección viaja
+ * por URL (?task=/?schema=/?celula=/¿desde=/¿hasta=) y el server
  * re-renderiza; el recorte por célula se aplica ANTES de los totales.
  */
 export default async function AnalyticsPage({ searchParams }: Props) {
   const userId = await requireAuth()
   const user = await getUserById(userId)
   const params = await searchParams
+  const range = resolveDateRange(params)
 
   const [tasks, initiatives, members] = await Promise.all([
     getAllTasks(),
@@ -79,13 +98,19 @@ export default async function AnalyticsPage({ searchParams }: Props) {
         taskId: selection.taskId,
         schemaId: selection.schemaId,
         celula: activeCelula,
+        range,
         roster: members,
       })
     : null
 
-  // Hrefs server-first: preservan la selección y la célula activas; una clave
-  // en null la quita de la URL.
-  const hrefWith = (override: { task?: string | null; schema?: string | null; celula?: string | null }) => {
+  // Hrefs server-first: preservan selección + célula + rango.
+  const hrefWith = (override: {
+    task?: string | null
+    schema?: string | null
+    celula?: string | null
+    desde?: string
+    hasta?: string
+  }) => {
     const sp = new URLSearchParams()
     const task = override.task !== undefined ? override.task : selection?.taskId ?? null
     const schema = override.schema !== undefined ? override.schema : selection?.schemaId ?? null
@@ -93,9 +118,39 @@ export default async function AnalyticsPage({ searchParams }: Props) {
     if (schema) sp.set("schema", schema)
     if (task) sp.set("task", task)
     if (celula) sp.set("celula", celula)
-    const qs = sp.toString()
-    return qs ? `/analytics?${qs}` : "/analytics"
+    sp.set("desde", override.desde ?? range.desde)
+    sp.set("hasta", override.hasta ?? range.hasta)
+    return `/analytics?${sp.toString()}`
   }
+
+  const pickerOptions = [
+    ...sheetTasks.map((task) => ({
+      key: `task:${task.id}`,
+      name: task.title,
+      group: "Planillas" as const,
+      href: hrefWith({ task: task.id, schema: null }),
+    })),
+    ...initiatives.map((initiative) => ({
+      key: `schema:${initiative.schema_id}`,
+      name: initiative.name,
+      group: "Plataforma" as const,
+      href: hrefWith({ schema: initiative.schema_id, task: null }),
+    })),
+  ]
+  const selectedKey = selection
+    ? selection.source === "sheet"
+      ? `task:${selection.taskId}`
+      : `schema:${selection.schemaId}`
+    : null
+
+  const rangeLabel =
+    range.desde === range.hasta ? shortDate(range.desde) : `${shortDate(range.desde)} → ${shortDate(range.hasta)}`
+  const today = todayISO()
+  const presets = [
+    { label: "Hoy", desde: today, hasta: today },
+    { label: "7 días", desde: addDays(today, -6), hasta: today },
+    { label: "30 días", desde: addDays(today, -29), hasta: today },
+  ]
 
   const pillClass = (active: boolean) =>
     cn(
@@ -105,17 +160,26 @@ export default async function AnalyticsPage({ searchParams }: Props) {
         : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
     )
 
+  const presetClass = (active: boolean) =>
+    cn(
+      "rounded-full px-2.5 py-1 text-xs font-medium transition-colors",
+      active
+        ? "bg-foreground text-background"
+        : "bg-foreground/5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
+    )
+
   const rankingRows = (times?.users ?? []).slice(0, RANKING_LIMIT).map((row) => ({
     name: row.displayName,
     netoSeconds: row.netoSeconds,
   }))
+  const hasData = (times?.users.length ?? 0) > 0
 
   return (
     <div className="space-y-6">
       <PageHeader
         eyebrow="Analíticas"
         title="Tiempos por iniciativa"
-        description="Histórico por usuario en cada iniciativa — planillas y plataforma: bruto, bache, justificado y neto, con el horario típico de inicio y fin."
+        description="Tiempos por usuario y por fecha en cada iniciativa — planillas y plataforma: bruto, bache, justificado y neto, con el horario típico de inicio y fin."
       />
 
       {!selection ? (
@@ -127,48 +191,44 @@ export default async function AnalyticsPage({ searchParams }: Props) {
         </div>
       ) : (
         <>
-          {/* Selector de iniciativa: planillas y plataforma en dos grupos. */}
-          <div className="grid gap-3 lg:grid-cols-2">
-            <AppleCard>
-              <AppleCardHeader>
-                <AppleCardTitle>Planillas</AppleCardTitle>
-              </AppleCardHeader>
-              {sheetTasks.length === 0 ? (
-                <p className="text-sm text-muted-foreground">Sin planillas vinculadas.</p>
-              ) : (
-                <div className="flex flex-wrap gap-1.5">
-                  {sheetTasks.map((task) => (
-                    <Link
-                      key={task.id}
-                      href={hrefWith({ task: task.id, schema: null })}
-                      className={pillClass(selection.source === "sheet" && selection.taskId === task.id)}
-                    >
-                      {task.title}
-                    </Link>
-                  ))}
-                </div>
-              )}
-            </AppleCard>
-            <AppleCard>
-              <AppleCardHeader>
-                <AppleCardTitle>Plataforma</AppleCardTitle>
-              </AppleCardHeader>
-              {initiatives.length === 0 ? (
-                <p className="text-sm text-muted-foreground">Sin iniciativas registradas.</p>
-              ) : (
-                <div className="flex flex-wrap gap-1.5">
-                  {initiatives.map((initiative) => (
-                    <Link
-                      key={initiative.schema_id}
-                      href={hrefWith({ schema: initiative.schema_id, task: null })}
-                      className={pillClass(selection.source === "supabase" && selection.schemaId === initiative.schema_id)}
-                    >
-                      {initiative.name}
-                    </Link>
-                  ))}
-                </div>
-              )}
-            </AppleCard>
+          {/* Controles: iniciativa (con buscador) + rango desde/hasta. */}
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-medium text-muted-foreground">Iniciativa:</span>
+              <InitiativePicker options={pickerOptions} selectedKey={selectedKey} />
+            </div>
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="flex items-center gap-1.5">
+                {presets.map((preset) => (
+                  <Link
+                    key={preset.label}
+                    href={hrefWith({ desde: preset.desde, hasta: preset.hasta })}
+                    className={presetClass(range.desde === preset.desde && range.hasta === preset.hasta)}
+                  >
+                    {preset.label}
+                  </Link>
+                ))}
+              </div>
+              <form method="get" action="/analytics" className="flex items-end gap-2">
+                {selection.schemaId ? <input type="hidden" name="schema" value={selection.schemaId} /> : null}
+                {selection.taskId ? <input type="hidden" name="task" value={selection.taskId} /> : null}
+                {activeCelula ? <input type="hidden" name="celula" value={activeCelula} /> : null}
+                <label className="flex flex-col gap-0.5 text-[11px] font-medium text-muted-foreground">
+                  Desde
+                  <Input type="date" name="desde" defaultValue={range.desde} className="h-8 w-[142px]" />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[11px] font-medium text-muted-foreground">
+                  Hasta
+                  <Input type="date" name="hasta" defaultValue={range.hasta} className="h-8 w-[142px]" />
+                </label>
+                <button
+                  type="submit"
+                  className="h-8 rounded-full bg-foreground px-3.5 text-sm font-medium text-background transition-colors hover:bg-foreground/90"
+                >
+                  Ver
+                </button>
+              </form>
+            </div>
           </div>
 
           {/* Filtro por célula (default: la del supervisor; la PM ve todas). */}
@@ -188,15 +248,28 @@ export default async function AnalyticsPage({ searchParams }: Props) {
             </div>
           ) : null}
 
-          {times && times.users.length > 0 ? (
+          {times && hasData ? (
             <>
-              <InitiativeTimesHero totals={times.totals} source={times.source} />
+              <InitiativeTimesHero totals={times.totals} source={times.source} rangeLabel={rangeLabel} />
+
+              <AppleCard>
+                <AppleCardHeader>
+                  <div>
+                    <AppleCardTitle>Por día</AppleCardTitle>
+                    <AppleCardDescription>
+                      Neto, bache y justificado de cada día del rango ({rangeLabel}), en minutos.
+                    </AppleCardDescription>
+                  </div>
+                </AppleCardHeader>
+                <InitiativeTimesArea series={times.series} />
+              </AppleCard>
+
               <AppleCard>
                 <AppleCardHeader>
                   <div>
                     <AppleCardTitle>Por usuario</AppleCardTitle>
                     <AppleCardDescription>
-                      Ranking por tiempo neto (top {Math.min(RANKING_LIMIT, times.users.length)}) y detalle completo.
+                      Ranking por tiempo neto (top {Math.min(RANKING_LIMIT, times.users.length)}) y detalle del rango.
                     </AppleCardDescription>
                   </div>
                 </AppleCardHeader>
@@ -206,7 +279,7 @@ export default async function AnalyticsPage({ searchParams }: Props) {
                     y {times.users.length - RANKING_LIMIT} usuarios más en la tabla.
                   </p>
                 ) : null}
-                <InitiativeTimesTable rows={times.users} />
+                <InitiativeTimesTable rows={times.users} totals={times.totals} />
               </AppleCard>
             </>
           ) : (
@@ -214,7 +287,8 @@ export default async function AnalyticsPage({ searchParams }: Props) {
               <AppleCardHeader>
                 <AppleCardTitle>Sin datos</AppleCardTitle>
                 <AppleCardDescription>
-                  Esta iniciativa (y célula) todavía no tiene tiempos persistidos — se completan con el próximo sync.
+                  No hay tiempos registrados para esta iniciativa (y célula) entre {rangeLabel} — probá otro rango o
+                  esperá al próximo sync.
                 </AppleCardDescription>
               </AppleCardHeader>
             </AppleCard>

@@ -173,6 +173,7 @@ describe("GET /api/analytics/daily — motor exclusivo (integración)", () => {
     assert.equal(filaB.pendienteAplicadoSegundos, 0)
     assert.equal(filaB.excesoNoAplicadoSegundos, filaB.pendienteCalculadoSegundos)
     assert.equal(filaB.netoSegundos, 0)
+    assert.ok(Number.isInteger(Number(filaB.pendienteCalculadoSegundos)), "pendiente entero (invariante)")
   })
 
   it("aliases de la misma persona: consolidación sin duplicar tramos", async () => {
@@ -296,6 +297,8 @@ describe("GET /api/analytics/daily — motor exclusivo (integración)", () => {
     assert.equal(fila.registradoSegundos, 7200)
     assert.equal(fila.atribuidoSegundos, 7200)
     assert.ok(Number(fila.bacheSegundos) > 0, "bache canónico desde task_daily_stats")
+    assert.ok(Number.isInteger(Number(fila.bacheSegundos)), "bache entero (invariante del contrato)")
+    assert.ok(Number.isInteger(Number(fila.netoSegundos)), "neto entero (invariante del contrato)")
     const atribuido = Number(fila.atribuidoSegundos)
     assert.ok(Number(fila.pendienteAplicadoSegundos) <= atribuido)
     assert.equal(fila.netoSegundos, atribuido - Number(fila.pendienteAplicadoSegundos))

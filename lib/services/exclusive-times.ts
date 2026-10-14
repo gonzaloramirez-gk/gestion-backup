@@ -334,9 +334,9 @@ export async function getExclusiveDailyTimes(input: {
         const atribuidoSegundos = attribution.attributedByInitiative.get(initiativeId) ?? 0
         const mapKey = dayKey(key, date, initiativeId)
 
-        const bacheSegundos = bacheByRow.get(mapKey) ?? 0
+        const bacheSegundos = Math.round(bacheByRow.get(mapKey) ?? 0)
         const justWindowSeconds = justWindowByRow.get(mapKey) ?? 0
-        const justificadoSegundos = justWindowSeconds + (justExcessTotalByRow.get(mapKey) ?? 0)
+        const justificadoSegundos = Math.round(justWindowSeconds + (justExcessTotalByRow.get(mapKey) ?? 0))
         const justExcessByPeriod = new Map<ExclusivePeriod, number>()
         for (const period of PERIODS) {
           const value = justExcessPeriodByRow.get(`${mapKey}\u0000${period}`) ?? 0
@@ -346,11 +346,15 @@ export async function getExclusiveDailyTimes(input: {
           buckets: bucketsByRow.get(mapKey) ?? [],
           justExcessByPeriod,
         })
+        // Segundos ENTEROS en la salida (invariante del contrato): los agregados
+        // guardan REAL (duraciones crudas con decimales) y el contrato exige
+        // duraciones finitas, no negativas e enteras.
+        const excesoSegundos = Math.round(excess.excesoBrutoSeconds)
         const discounts = computeExclusiveDiscounts({
           attributedSeconds: atribuidoSegundos,
           bacheSeconds: bacheSegundos,
           justWindowSeconds,
-          pendienteExcesoSeconds: excess.pendienteExcesoSeconds,
+          pendienteExcesoSeconds: Math.round(excess.pendienteExcesoSeconds),
         })
         const motivosCalidad = info.identidadSinResolver ? [MOTIVO_IDENTIDAD_SIN_RESOLVER] : []
 
@@ -370,7 +374,7 @@ export async function getExclusiveDailyTimes(input: {
           tiempoConfirmadoSegundos: atribuidoSegundos,
           tiempoEstimadoSegundos: 0,
           bacheSegundos,
-          excesoSegundos: excess.excesoBrutoSeconds,
+          excesoSegundos,
           justificadoSegundos,
           pendienteCalculadoSegundos: discounts.pendienteCalculadoSeconds,
           pendienteAplicadoSegundos: discounts.pendienteAplicadoSeconds,

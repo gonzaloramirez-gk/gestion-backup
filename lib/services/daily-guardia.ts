@@ -16,6 +16,7 @@
  * env y nunca se loguean.
  */
 import { addDays, toArgDate, toArgHour, toArgMinute, toArgWeekday } from "@/lib/domain/date"
+import { FALLBACK_DATASET } from "@/lib/domain/holidays"
 import {
   claimDailyGuardiaPost,
   completeDailyGuardiaPost,
@@ -24,6 +25,7 @@ import {
   markDailyGuardiaSkipped,
   upsertDailyGuardiaFunFact,
 } from "@/lib/db/repos/daily-guardia"
+import { getHolidaysSet } from "./holidays"
 
 /** Canal de supervisores (ID fijo por código, sin UI). */
 export const DAILY_GUARDIA_CHANNEL_ID = "C0BKXEL4ES3"
@@ -79,10 +81,16 @@ export function isStrictBusinessDayISO(isoDate: string): boolean {
 }
 
 /**
- * Índice de día hábil (lun–vie) desde el ancla, inclusive. Sábado/domingo no
- * cuentan: el índice solo avanza en días hábiles.
+ * Índice de día hábil (lun–vie, sin feriados) desde el ancla, inclusive.
+ * Sábado/domingo y feriados no cuentan: el índice solo avanza en días
+ * laborables reales. `holidays` es el set de feriados (vacío = comportamiento
+ * legacy solo lun–vie, usado por tests viejos).
  */
-export function businessDayIndexSinceAnchor(anchorISO: string, isoDate: string): number {
+export function businessDayIndexSinceAnchor(
+  anchorISO: string,
+  isoDate: string,
+  holidays?: Set<string>,
+): number {
   if (!isStrictBusinessDayISO(anchorISO) || !isStrictBusinessDayISO(isoDate)) {
     throw new Error("La rotación solo admite días hábiles (lun–vie)")
   }
@@ -90,16 +98,17 @@ export function businessDayIndexSinceAnchor(anchorISO: string, isoDate: string):
   let index = -1
   let cursor = anchorISO
   while (cursor <= isoDate) {
-    if (isStrictBusinessDayISO(cursor)) index += 1
+    if (isStrictBusinessDayISO(cursor) && !holidays?.has(cursor)) index += 1
     cursor = addDays(cursor, 1)
   }
   return index
 }
 
-/** Qué le toca a una fecha ART: null en finde (no se publica ni se indexa). */
-export function resolveDailyGuardia(artDate: string): DailyGuardiaSelection | null {
+/** Qué le toca a una fecha ART: null en finde/feriado (no se publica ni se indexa). */
+export function resolveDailyGuardia(artDate: string, holidays?: Set<string>): DailyGuardiaSelection | null {
   if (!isStrictBusinessDayISO(artDate)) return null
-  const index = businessDayIndexSinceAnchor(DAILY_GUARDIA_ANCHOR, artDate)
+  if (holidays?.has(artDate)) return null
+  const index = businessDayIndexSinceAnchor(DAILY_GUARDIA_ANCHOR, artDate, holidays)
   const supers = [...SUPERS_GROUPS[index % SUPERS_GROUPS.length]]
   // Ignaweb va corrido un día hábil respecto del ancla: el 2026-09-10
   // (índice 0) le toca el segundo bloque (Y). Verificado contra el parte
@@ -198,7 +207,7 @@ async function fetchDailyGuardiaFact(apiKey: string): Promise<string | null> {
   return extractFunFactText(payload)
 }
 
-async function postDailyGuardiaToSlack(channelId: string, text: string): Promise<string> {
+export async function postDailyGuardiaToSlack(channelId: string, text: string): Promise<string> {
   const token = process.env.SLACK_BOT_TOKEN?.trim()
   if (!token) throw new Error("Falta SLACK_BOT_TOKEN")
   const response = await fetch(`${SLACK_API_BASE}/chat.postMessage`, {
@@ -230,10 +239,22 @@ export type DailyGuardiaRunResult =
  * próximo tick del mismo día.
  */
 export async function runDailyGuardiaForDate(artDate: string): Promise<DailyGuardiaRunResult> {
-  const selection = resolveDailyGuardia(artDate)
+  // Feriados: no se publica ni se avanza la rotación (el índice los saltea).
+  // Best-effort: si el cache de feriados falla, se usa el dataset local para
+  // no postear un feriado conocido (ej. 2026-10-12).
+  let holidays: Set<string>
+  try {
+    holidays = await getHolidaysSet(DAILY_GUARDIA_ANCHOR, artDate)
+  } catch {
+    holidays = new Set(
+      FALLBACK_DATASET.filter((h) => h.date >= DAILY_GUARDIA_ANCHOR && h.date <= artDate).map((h) => h.date),
+    )
+  }
+  const selection = resolveDailyGuardia(artDate, holidays)
   if (!selection) {
-    await markDailyGuardiaSkipped(artDate, "non-business-day")
-    return { ran: false, date: artDate, status: "skipped", reason: "non-business-day" }
+    const reason = holidays.has(artDate) && isStrictBusinessDayISO(artDate) ? "holiday" : "non-business-day"
+    await markDailyGuardiaSkipped(artDate, reason)
+    return { ran: false, date: artDate, status: "skipped", reason }
   }
 
   const existing = await getDailyGuardiaPost(artDate)

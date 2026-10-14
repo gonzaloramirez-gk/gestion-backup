@@ -195,6 +195,30 @@ describe("GET /api/analytics/daily — motor exclusivo (integración)", () => {
     assert.equal(filas[0].estadoCalidad, "confirmado")
   })
 
+  it("match por nombre canónico: el full name real vincula aunque el username sea un código", async () => {
+    await db.execute({
+      sql: "INSERT INTO people (id, canonical_name, display_name, created_at) VALUES ('martina.lapenta', 'martina.lapenta', 'Martina Lapenta', ?)",
+      args: [new Date().toISOString()],
+    })
+    const memberId = await seedMember("user-a", "martina.lapenta")
+    await upsertInitiative({ schemaId: SCHEMA_A, name: "A" })
+    await upsertDelivery({
+      eventId: 1,
+      schemaId: SCHEMA_A,
+      taskId: "t1",
+      rpcUsername: "ext_malapent",
+      rpcFullName: "Martina Lapenta",
+      submittedAt: `${DAY}T13:00:00.000Z`,
+      durationSeconds: 3600,
+    })
+
+    const { json } = await callDaily(`?desde=${DAY}&hasta=${DAY}`)
+    const fila = filasOf(json)[0]
+    assert.equal(fila.personId, "martina.lapenta", "identidad resuelta por canonical del full name")
+    assert.equal(fila.memberId, memberId)
+    assert.deepEqual(fila.motivosCalidad, [])
+  })
+
   it("sin match RPC: identidad sin resolver explícita (no se inventa)", async () => {
     await upsertInitiative({ schemaId: SCHEMA_A, name: "A" })
     await upsertDelivery({ eventId: 1, schemaId: SCHEMA_A, taskId: "t1", rpcUsername: "ghost", submittedAt: `${DAY}T13:00:00.000Z`, durationSeconds: 3600 })

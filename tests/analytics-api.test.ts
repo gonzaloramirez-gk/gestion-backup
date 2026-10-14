@@ -23,6 +23,7 @@ import { upsertRpcPersonLink } from "@/lib/db/repos/rpc-links"
 import { insertTask } from "@/lib/db/repos/tasks"
 import { authorizeAnalyticsApi } from "@/lib/services/analytics-api"
 import { createApiTokenForUsername, hashApiToken } from "@/lib/services/api-tokens"
+import { getAnalyticsActivityScope } from "@/lib/services/initiative-times"
 import { resetRateLimits } from "@/lib/services/rate-limit"
 import { resetDb, testDb } from "./helpers/db"
 
@@ -378,6 +379,47 @@ describe("GET /api/analytics/times — params contradictorios (verificación B1)
     assert.equal(status, 500)
     assert.deepEqual(json, { ok: false, error: "Error interno." })
     assert.equal(headers.get("cache-control"), "no-store")
+  })
+})
+
+describe("matching RPC por nombre canónico (regresión del bulk, incidente 2026-10-14)", () => {
+  it("username tipo código (ext_*) con full name real entra al scope de su célula", async () => {
+    // Persona "Martina Lapenta" SIN vínculo manual y con email derivado que NO
+    // existe: el único camino es el canonical del rpc_full_name real.
+    await db.execute({
+      sql: "INSERT INTO people (id, canonical_name, display_name, created_at) VALUES ('martina.lapenta', 'martina.lapenta', 'Martina Lapenta', ?)",
+      args: [new Date().toISOString()],
+    })
+    const member = await insertMember("user-a", {
+      name: "Martina Lapenta",
+      role: "Agent",
+      displayColor: "#0a84ff",
+      status: "active",
+      joinedAt: "2026-01-01",
+    })
+    // `insertMember` → `reclusterCelula` vincula el member a la persona
+    // canónica 'martina.lapenta' apenas la fila de people existe (id canónico).
+    await db.execute({ sql: "UPDATE users SET celula = 'Celula 5' WHERE id = 'user-a'" })
+    await upsertInitiative({ schemaId: SCHEMA, name: "Init" })
+    await upsertDelivery({
+      eventId: 1,
+      schemaId: SCHEMA,
+      taskId: "t1",
+      rpcUsername: "ext_malapent",
+      rpcFullName: "Martina Lapenta",
+      submittedAt: "2026-08-10T12:00:00.000Z",
+      durationSeconds: 3600,
+    })
+
+    const activity = await getAnalyticsActivityScope({
+      range: { desde: "2026-08-10", hasta: "2026-08-10" },
+      celula: "Celula 5",
+    })
+    assert.ok(
+      activity.schemaIds.has(SCHEMA),
+      "la iniciativa entra al scope de Célula 5 vía canonical del full name (el bulk completa el nombre faltante)",
+    )
+    assert.ok(activity.memberIds.has(member.id), "el member de la persona resuelta entra al scope")
   })
 })
 

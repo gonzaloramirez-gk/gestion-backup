@@ -137,3 +137,25 @@ export async function listUserDayTimePairsInRange(
     user_key: row.user_key,
   }))
 }
+
+/** Fila de rango completo con intervalos + watermark — insumo del contrato
+ *  de tiempos exclusivos (`/api/analytics/daily`): TODAS las uniones del rango
+ *  en UNA lectura (bounded: personas × días × iniciativas ≈ cientos de filas). */
+export type UserDayTimeRangeRow = UserDayTimeDbRow & { computed_at: string }
+
+export async function listUserDayTimeInRange(
+  desde: string,
+  hasta: string,
+): Promise<UserDayTimeRangeRow[]> {
+  const rows = await query<UserDayTimeRangeRow>(
+    `SELECT art_date, source, scope_id, user_key, union_seconds, intervals_json, computed_at
+     FROM initiative_user_time_days
+     WHERE art_date >= ? AND art_date <= ?
+     ORDER BY art_date ASC, source ASC, scope_id ASC, user_key ASC`,
+    [desde, hasta],
+  )
+  return rows.map((row) => ({
+    ...toDbRow(row),
+    computed_at: String(row.computed_at ?? ""),
+  }))
+}

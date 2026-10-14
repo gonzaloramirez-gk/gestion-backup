@@ -499,6 +499,39 @@ export async function sumActiveJustificationMinutesByAnchor(input: {
 }
 
 /**
+ * Activas de TODAS las tareas en el rango, con sus anclas — insumo del
+ * contrato de tiempos exclusivos (`/api/analytics/daily`): el caller mapea
+ * `task_id` → iniciativa (`supabase:<schema>` | taskId) y `person_id`/
+ * `member_id` → usuario canónico. Mismos filtros y agrupación que
+ * `sumActiveJustificationMinutes`, sin la lista de taskIds.
+ */
+export async function sumActiveJustificationMinutesInRange(
+  desde: string,
+  hasta: string,
+): Promise<ActiveJustificationSumRow[]> {
+  const rows = await query<ActiveJustificationSumRow>(
+    `SELECT task_id, member_id, person_id, COALESCE(excess_date, gap_date) AS day,
+            anchor_kind, excess_period,
+            COALESCE(SUM(minutes), 0) AS minutes
+     FROM gap_justifications
+     WHERE status = 'active'
+       AND COALESCE(excess_date, gap_date) >= ? AND COALESCE(excess_date, gap_date) <= ?
+     GROUP BY task_id, member_id, person_id, day, anchor_kind, excess_period`,
+    [desde, hasta],
+  )
+  return rows.map((row) => ({
+    task_id: row.task_id,
+    member_id: row.member_id,
+    person_id: row.person_id ?? null,
+    day: String(row.day),
+    anchor_kind: row.anchor_kind === "excess" ? "excess" : "window",
+    excess_period:
+      row.excess_period === "morning" || row.excess_period === "afternoon" ? row.excess_period : null,
+    minutes: Number(row.minutes ?? 0),
+  }))
+}
+
+/**
  * Activas de UNA tarea Supabase en el rango, TODAS las personas (2026-09-15,
  * pintado azul de timelines): UNA query con autor para marcar gaps sin N+1.
  * El match por ventana/persona lo resuelve el caller (misma view-key

@@ -23,7 +23,7 @@ import {
   reactivatePeopleForceLeave,
   upsertPeopleForceLeaves,
 } from "@/lib/db/repos/peopleforce"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { getMemberByPersonGlobal } from "@/lib/db/repos/members"
 import { insertMember } from "@/lib/db/repos/members"
 import {
   buildPeopleForceEntries,
@@ -124,13 +124,14 @@ describe("lecturas con desactivadas", () => {
     const day = todayISO()
     await seedLeave("pf-1", personId, memberId, "Enfermedad", day, day)
 
-    const roster = await listMembersGlobalWithPerson()
-    const before = await buildPeopleForceEntries(roster)
+    const member = await getMemberByPersonGlobal(personId)
+    assert.ok(member)
+    const before = await buildPeopleForceEntries([member])
     assert.equal(before.length, 1)
     assert.equal(before[0].deactivated, false)
 
     await cancelPeopleForceLeave({ pfId: "pf-1", cancelledBy: "u1" })
-    const after = await buildPeopleForceEntries(await listMembersGlobalWithPerson())
+    const after = await buildPeopleForceEntries([member])
     assert.equal(after.length, 1)
     assert.equal(after[0].deactivated, true)
   })

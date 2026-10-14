@@ -38,6 +38,7 @@ import {
   deletePeopleForceUnmatched,
   getPeopleForceLeavesByRange,
   getPeopleForceMeta,
+  listCancelledPfLeaveIds,
   listOfficialOnDate,
   setPeopleForceMeta,
   upsertPeopleForceLeaves,
@@ -480,12 +481,16 @@ export async function buildPeopleForceEntries(
     else memberIdsByPerson.set(member.personId, [member.id])
   }
   if (memberIdsByPerson.size === 0) return []
-  const rows = await getPeopleForceLeavesByRange(from, to)
+  const [rows, cancelled] = await Promise.all([
+    getPeopleForceLeavesByRange(from, to),
+    listCancelledPfLeaveIds().then((ids) => new Set(ids)),
+  ])
   return rows
     .filter((row) => row.official === 1 && memberIdsByPerson.has(row.person_id))
     .flatMap((row) => {
       const memberIds = memberIdsByPerson.get(row.person_id) ?? []
       const pfDetail = rowToPfDetail(row)
+      const deactivated = cancelled.has(row.id)
       if (memberIds.length === 1) {
         return [
           {
@@ -499,6 +504,7 @@ export async function buildPeopleForceEntries(
             createdAt: row.created_at,
             source: "peopleforce" as const,
             pfDetail,
+            deactivated,
           },
         ]
       }
@@ -513,6 +519,7 @@ export async function buildPeopleForceEntries(
         createdAt: row.created_at,
         source: "peopleforce" as const,
         pfDetail,
+        deactivated,
       }))
     })
 }
@@ -578,9 +585,11 @@ export async function listLicensesWeek(weekStart?: string): Promise<LicensesWeek
   const currentMonday = addDays(today, -toArgWeekday(new Date(`${today}T12:00:00Z`)))
   const monday = weekStart && isISODate(weekStart) ? weekStart : currentMonday
   const friday = addDays(monday, 4)
-  const [rows, roster] = await Promise.all([
+  const [rows, roster, cancelled] = await Promise.all([
     getPeopleForceLeavesByRange(monday, friday),
     listMembersGlobalWithPerson(),
+    // Las desactivadas no cuentan como licencias vigentes en el resumen.
+    listCancelledPfLeaveIds().then((ids) => new Set(ids)),
   ])
   const personInfo = new Map<string, { personName: string; celula: string | null }>()
   for (const member of roster) {
@@ -594,7 +603,7 @@ export async function listLicensesWeek(weekStart?: string): Promise<LicensesWeek
   for (let i = 0; i < 5; i++) {
     const date = addDays(monday, i)
     const leaves = rows
-      .filter((row) => row.official === 1 && row.starts_on <= date && row.ends_on >= date)
+      .filter((row) => row.official === 1 && !cancelled.has(row.id) && row.starts_on <= date && row.ends_on >= date)
       .map((row) => {
         const info = personInfo.get(row.person_id)
         return {

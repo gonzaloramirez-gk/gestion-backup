@@ -12,8 +12,15 @@
  * invariante del repo) con chip de estado, y adjuntos en <details> (thumbnail
  * si el filename es imagen, fila con link si no; "Sin adjuntos" si vacío).
  * Las urls de PeopleForce expiran: se muestran tal cual, sin refresh.
+ *
+ * Además permite desactivar/reactivar la validación de la licencia
+ * (supervisor/PM, menos vacaciones): la fila del espejo queda intacta pero
+ * deja de bloquear tareas y se muestra marcada como desactivada.
  */
+import { useTransition } from "react"
+import { useRouter } from "next/navigation"
 import { CalendarDaysIcon, MessageSquareTextIcon, PaperclipIcon, UserRoundIcon } from "lucide-react"
+import { toast } from "sonner"
 
 import {
   Dialog,
@@ -22,8 +29,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import type { PfLeaveDetail } from "@/lib/domain"
+import { isDeactivatablePfLeaveType } from "@/lib/domain/timeoff"
+import {
+  cancelPfLeaveValidationAction,
+  reactivatePfLeaveValidationAction,
+} from "@/lib/actions/peopleforce-leaves"
 
 /**
  * Pamela (externa) NUNCA se muestra — invariante del repo (ver
@@ -41,6 +54,10 @@ export type PfLeaveDialogData = {
   startsOn: string
   endsOn: string
   detail: PfLeaveDetail
+  /** PF leave_requests.id (sin el prefijo `pf-` del entry). */
+  pfId: string
+  /** Validación desactivada manualmente (migration 107). */
+  deactivated: boolean
 }
 
 /** ISO YYYY-MM-DD → "2 de septiembre de 2026" (parse local, sin corrimiento TZ). */
@@ -82,11 +99,32 @@ export function PfLeaveDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
+  const router = useRouter()
+  const [isPending, startTransition] = useTransition()
   const internalApprovals = (data?.detail.approvals ?? []).filter(
     (approval) => approval.id !== EXCLUDED_APPROVER_ID,
   )
   const attachments = data?.detail.attachments ?? []
   const comment = data?.detail.comment.trim() ?? ""
+  const deactivatable = data ? isDeactivatablePfLeaveType(data.leaveType) : false
+
+  function runValidationAction(action: "cancel" | "reactivate"): void {
+    if (!data) return
+    const pfId = data.pfId
+    startTransition(async () => {
+      const result =
+        action === "cancel"
+          ? await cancelPfLeaveValidationAction(pfId)
+          : await reactivatePfLeaveValidationAction(pfId)
+      if (result.ok) {
+        toast.success(action === "cancel" ? "Validación desactivada" : "Validación reactivada")
+        onOpenChange(false)
+        router.refresh()
+      } else {
+        toast.error(result.error)
+      }
+    })
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -193,6 +231,45 @@ export function PfLeaveDialog({
                   </ul>
                   <p className="mt-2 text-xs text-muted-foreground">Los enlaces de PeopleForce pueden expirar.</p>
                 </details>
+              )}
+            </div>
+
+            <div className="border-t border-foreground/10 pt-3">
+              {!deactivatable ? (
+                <p className="text-xs text-muted-foreground">
+                  Las vacaciones no se pueden desactivar desde acá.
+                </p>
+              ) : data.deactivated ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Validación desactivada: no bloquea tareas.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isPending}
+                    onClick={() => runValidationAction("reactivate")}
+                  >
+                    Reactivar validación
+                  </Button>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-muted-foreground">
+                    Si la persona ya no está de licencia, desactivá la validación.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="text-destructive hover:text-destructive"
+                    disabled={isPending}
+                    onClick={() => runValidationAction("cancel")}
+                  >
+                    Desactivar validación
+                  </Button>
+                </div>
               )}
             </div>
           </div>

@@ -392,6 +392,16 @@ export type PeopleForceLeaveRow = {
   updated_at: string
 }
 
+/** Desactivación manual de una licencia PeopleForce (migration 107). */
+export type PeopleForceLeaveCancellationRow = {
+  /** PF leave_requests.id (FK lógica a peopleforce_leaves.id). */
+  pf_id: string
+  /** users.id que la desactivó (supervisor o PM). */
+  cancelled_by: string | null
+  cancelled_at: string
+  reason: string | null
+}
+
 /** Empleado de PF sin match a persona/member (migration 058) — reporte PM-only. */
 export type PeopleForceUnmatchedRow = {
   /** PF leave_requests.id (external, string). */

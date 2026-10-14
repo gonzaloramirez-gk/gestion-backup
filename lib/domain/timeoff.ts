@@ -53,6 +53,11 @@ export type TimeOffEntry = {
    * Las barras PF con pfDetail se vuelven clickeables (modal PfLeaveDialog).
    */
   pfDetail?: PfLeaveDetail | null
+  /**
+   * Licencia PF con la validación desactivada manualmente (migration 107):
+   * se muestra marcada como desactivada y NO bloquea tareas/badges.
+   */
+  deactivated?: boolean
 }
 
 /** Aprobación interna de una licencia PF (el filtrado de Pamela 331174 se hace al mostrar, no al guardar). */
@@ -104,6 +109,15 @@ function normalizeLeaveType(value: string): string {
 /** True si el leave_type de PF es una ausencia corta (no licencia para daily-tasks). */
 export function isShortLeaveType(leaveType: string): boolean {
   return SHORT_LEAVE_TYPES.has(normalizeLeaveType(leaveType))
+}
+
+/**
+ * True si una licencia PF se puede desactivar desde /calendar (supervisor/PM):
+ * todas menos las vacaciones. Comparación normalizada (minúsculas, sin
+ * tildes) como isShortLeaveType.
+ */
+export function isDeactivatablePfLeaveType(leaveType: string): boolean {
+  return normalizeLeaveType(leaveType) !== "vacaciones"
 }
 
 /**

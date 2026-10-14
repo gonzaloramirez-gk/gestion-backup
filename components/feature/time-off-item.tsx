@@ -111,6 +111,11 @@ export function TimeOffItem({ entry, member, members, readOnly = false }: TimeOf
           <Badge variant="outline" className={cn("border-transparent", type.className)}>
             {type.label}
           </Badge>
+          {entry.source === "peopleforce" && entry.deactivated === true ? (
+            <Badge variant="outline" className="border-transparent bg-foreground/5 text-muted-foreground">
+              Desactivada
+            </Badge>
+          ) : null}
         </div>
         <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
           {formatRange(entry.startDate, entry.endDate)}

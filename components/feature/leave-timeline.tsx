@@ -69,6 +69,22 @@ const PF_META = {
 const MEETING_BAR = "border-sky-400/50 bg-sky-500/15 text-sky-600 dark:text-sky-300"
 const MEETING_DOT = "bg-sky-400"
 
+/**
+ * Barra PF con la validación desactivada (migration 107): queda visible pero
+ * en gris y sin bloquear (el modal permite reactivarla).
+ */
+const PF_META_OFF = {
+  bar: "border-foreground/20 bg-foreground/[0.04] text-muted-foreground",
+  dot: "bg-muted-foreground",
+}
+
+/** `pf-4647836` o `pf-4647836:memberId` → `4647836` (id del espejo). */
+function pfIdOf(entryId: string): string {
+  const rest = entryId.startsWith("pf-") ? entryId.slice("pf-".length) : entryId
+  const colon = rest.indexOf(":")
+  return colon === -1 ? rest : rest.slice(0, colon)
+}
+
 const DAY_WIDTH_REM = 7
 const MEMBER_COL_REM = 11
 const BAR_HEIGHT_REM = 1.375
@@ -359,8 +375,10 @@ export function LeaveTimeline<TMember extends Member = Member>({
                     const meta = barMeta ? barMeta(entry) : entry.source === "peopleforce" ? PF_META : TYPE_META[entry.type]
                     const pending = entry.status === "pending"
                     const pf = entry.source === "peopleforce"
+                    const off = pf && entry.deactivated === true
                     const label = pf ? `PF · ${entry.note ?? "Licencia"}` : meta.label
-                    const title = `${member.name} — ${meta.label}${pending ? " (pendiente)" : ""}${entry.note ? ` · ${entry.note}` : ""} · ${formatRange(entry.startDate, entry.endDate)}`
+                    const shownLabel = off ? `${label} (desactivada)` : label
+                    const title = `${member.name} — ${meta.label}${pending ? " (pendiente)" : ""}${off ? " (desactivada, no bloquea)" : ""}${entry.note ? ` · ${entry.note}` : ""} · ${formatRange(entry.startDate, entry.endDate)}`
                     const style = {
                       left: `${((startDay - 1) / DAYS_IN_VIEW) * 100}%`,
                       width: `${((endDay - startDay + 1) / DAYS_IN_VIEW) * 100}%`,
@@ -380,18 +398,20 @@ export function LeaveTimeline<TMember extends Member = Member>({
                               startsOn: entry.startDate,
                               endsOn: entry.endDate,
                               detail: pfDetail,
+                              pfId: pfIdOf(entry.id),
+                              deactivated: off,
                             })
                           }
                           title={title}
                           aria-label={`Ver detalle de licencia de ${member.name}`}
                           className={cn(
                             "absolute flex cursor-pointer items-center overflow-hidden rounded-md border px-1.5 text-left text-[10px] font-medium whitespace-nowrap transition-colors hover:brightness-95",
-                            meta.bar,
+                            off ? PF_META_OFF.bar : meta.bar,
                             pending && "border-dashed opacity-70",
                           )}
                           style={style}
                         >
-                          <span className="truncate">{label}</span>
+                          <span className="truncate">{shownLabel}</span>
                         </button>
                       )
                     }
@@ -459,6 +479,10 @@ export function LeaveTimeline<TMember extends Member = Member>({
           <li className="flex items-center gap-1.5">
             <span className={cn("size-2 rounded-full", PF_META.dot)} aria-hidden />
             PeopleForce (licencias externas)
+          </li>
+          <li className="flex items-center gap-1.5">
+            <span className={cn("size-2 rounded-sm border border-foreground/20", PF_META_OFF.dot)} aria-hidden />
+            Desactivada (no bloquea)
           </li>
           <li className="flex items-center gap-1.5">
             <span
@@ -530,9 +554,10 @@ export function LeaveTimeline<TMember extends Member = Member>({
                 for (const entry of entriesForDay(entries, selectedDay.iso)) {
                   if (entry.memberId !== member.id) continue
                   const meta = barMeta ? barMeta(entry) : entry.source === "peopleforce" ? PF_META : TYPE_META[entry.type]
+                  const off = entry.source === "peopleforce" && entry.deactivated === true
                   rows.push({
                     memberName: member.name,
-                    label: meta.label,
+                    label: off ? `${meta.label} (desactivada)` : meta.label,
                     note: entry.note,
                     range: formatRange(entry.startDate, entry.endDate),
                   })

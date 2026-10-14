@@ -13,6 +13,7 @@ mismos clamps de neto). Pensada para scripts, planillas y consumidores externos.
 | --- | --- |
 | [`GET /api/analytics/times`](#get-apianalyticstimes) | Los tiempos del rango: por iniciativa (filas por usuario) o por usuario (filas por iniciativa). |
 | [`GET /api/analytics/scope`](#get-apianalyticsscope) | Qué iniciativas y usuarios tuvieron actividad real en el rango (para descubrir qué pedir, con nombres). |
+| [`GET /api/analytics/daily`](api-analytics-daily.md) | **Tiempos exclusivos** por persona × día × iniciativa (contrato IRM): atribuido/sin atribuir, calidad explícita y versiones de cálculo. |
 
 ---
 
@@ -201,6 +202,10 @@ Exactamente uno de `schema` / `task` es obligatorio en el foco iniciativa.
 - `serie`: un punto por día del rango completo (días sin datos = 0).
 - En planilla (`task=`), `iniciativa` vuelve con el id canónico del dominio
   (`sheets:<taskId>`); el `id` que expone `/scope` es el `taskId` crudo.
+- **Conciliación**: `totales` usa una fórmula agregada (clamp por usuario y sin
+  exceso pendiente en la recomputación) que puede diferir de la suma de las
+  filas (clamps por día + exceso incluido). El contrato de tiempos exclusivos
+  ([`api-analytics-daily.md`](api-analytics-daily.md)) siempre suma filas.
 
 ### Respuesta · `foco=usuario`
 
@@ -301,7 +306,8 @@ escaneo de crudos.
   `fuente=plataforma`, `task=<id>` si `fuente=planilla`. Ordenadas por fuente y
   nombre. Sin actividad en el rango → arreglos vacíos.
 - Solo lista iniciativas del catálogo **activo** (las archivadas no aparecen
-  aunque tengan histórico).
+  aunque tengan histórico). Para histórico con archivadas incluidas, usar
+  [`/api/analytics/daily`](api-analytics-daily.md) (data-driven, sin catálogo).
 
 ---
 

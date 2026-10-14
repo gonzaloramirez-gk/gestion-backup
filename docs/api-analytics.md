@@ -1,0 +1,297 @@
+# API de analíticas (solo lectura)
+
+Endpoints **GET** que exponen la misma data de la página `/analytics` — tiempos
+de actividad por **usuario, célula e iniciativa** — con la misma fuente de la
+verdad (uniones efectivas sin doble conteo, bache + exceso como "bache diario",
+mismos clamps de neto). Pensada para scripts, planillas y consumidores externos.
+
+- **Base (producción)**: `https://tracker-gk.vercel.app/api/analytics/...`
+- **Base (local)**: `http://localhost:3000/api/analytics/...`
+- **Solo GET**: el resto de los métodos responde 405.
+
+| Endpoint | Qué devuelve |
+| --- | --- |
+| [`GET /api/analytics/times`](#get-apianalyticstimes) | Los tiempos del rango: por iniciativa (filas por usuario) o por usuario (filas por iniciativa). |
+| [`GET /api/analytics/scope`](#get-apianalyticsscope) | Qué iniciativas y usuarios tuvieron actividad real en el rango (para descubrir qué pedir, con nombres). |
+
+---
+
+## Autenticación
+
+Los MISMOS tokens de API de la casa que usa `POST /api/feedback` (hash sha256
+persistido en la base — el valor en claro existe solo al crearlo).
+
+Enviá el token en **cualquiera** de estos headers:
+
+```
+Authorization: Bearer <token>
+```
+
+```
+x-api-token: <token>
+```
+
+Sin token válido → `401 { "ok": false, "error": "No autorizado." }` (fail-closed:
+también un token revocado).
+
+### Crear un token
+
+```bash
+node --import tsx scripts/create-api-token.ts <username> [label]
+```
+
+- `username`: cualquier usuario existente (es solo la identidad dueña del token;
+  el API es de lectura global, el token no restringe qué se ve).
+- El token en claro se imprime **UNA sola vez** — guardalo en el gestor de
+  secretos. La base solo guarda su sha256.
+- **Producción (Turso)**: corré el mismo script con las envs apuntando a la base
+  de producción (`TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN`) para crear el token
+  allá. Un token creado contra la base local NO funciona en producción.
+
+### Revocar un token
+
+`revokeApiToken(idOrHash)` (repo `api-tokens`) lo deja inactivo al instante, sin
+redeploy. `listApiTokensByUser(userId)` lista los tokens de un usuario.
+
+## Rate limit
+
+- **60 pedidos por minuto** por IP (antes de auth) y por token (después de auth).
+- Excedido → `429` con header `Retry-After` (segundos):
+
+```json
+{ "ok": false, "error": "Demasiados pedidos, reintentá en un minuto." }
+```
+
+- El limitador es **en memoria, por instancia** (misma limitación documentada del
+  intake y del feedback): cada instancia serverless tiene su propia ventana.
+
+## Formatos y reglas comunes
+
+- **Fechas**: `YYYY-MM-DD` (día ART, Argentina). Default: **hoy**.
+- **Rango máximo**: **92 días** por consulta (responde 400 si excede).
+- **Horas**: `"HH:MM"` en ART (`null` cuando no hay actividad que promediar).
+- **Duraciones**: segundos enteros.
+- **Respuestas de error**: `{ "ok": false, "error": "..." }` con código HTTP.
+- Todas las respuestas llevan `Cache-Control: no-store`.
+
+---
+
+## GET /api/analytics/times
+
+### Parámetros
+
+| Parámetro | Default | Descripción |
+| --- | --- | --- |
+| `desde` | hoy | Inicio del rango (`YYYY-MM-DD`). |
+| `hasta` | = `desde` | Fin del rango, inclusive. |
+| `foco` | `iniciativa` | `iniciativa` (filas por usuario) o `usuario` (filas por iniciativa). Si mandás `usuario` sin `schema`/`task`, se infiere `foco=usuario`. |
+| `schema` | — | **Foco iniciativa · plataforma**: `schema_id` de la iniciativa (el `id` que devuelve `/scope` con `fuente: "plataforma"`). |
+| `task` | — | **Foco iniciativa · planilla**: id de la tarea (el `id` que devuelve `/scope` con `fuente: "planilla"`). |
+| `celula` | — | Filtro opcional por célula (solo foco iniciativa). |
+| `usuario` | — | **Foco usuario**: `memberId` (el que devuelve `/scope` en `usuarios`). |
+
+Exactamente uno de `schema` / `task` es obligatorio en el foco iniciativa.
+
+### Respuesta · `foco=iniciativa` (plataforma)
+
+`GET /api/analytics/times?desde=2026-10-01&hasta=2026-10-02&schema=ga_coins`
+
+```json
+{
+  "ok": true,
+  "foco": "iniciativa",
+  "fuente": "plataforma",
+  "iniciativa": "ga_coins",
+  "rango": { "desde": "2026-10-01", "hasta": "2026-10-02" },
+  "celula": null,
+  "totales": {
+    "brutoSegundos": 26100,
+    "bacheSegundos": 5400,
+    "excesoSegundos": 1200,
+    "justificadoSegundos": 600,
+    "pendienteSegundos": 6000,
+    "netoSegundos": 20100
+  },
+  "filas": [
+    {
+      "usuario": "Nicolás Llanos",
+      "usuarioKey": "nicolas.llanos",
+      "celula": "Célula 5",
+      "memberId": "mem-123",
+      "personId": "per-456",
+      "inicio": "09:28",
+      "fin": "17:07",
+      "dias": 2,
+      "brutoSegundos": 26100,
+      "bacheSegundos": 5400,
+      "excesoSegundos": 1200,
+      "excesoPorPeriodo": { "manana": 800, "tarde": 400 },
+      "justificadoSegundos": 600,
+      "pendienteSegundos": 6000,
+      "netoSegundos": 20100
+    }
+  ],
+  "serie": [
+    { "fecha": "2026-10-01", "brutoSegundos": 12600, "bacheSegundos": 2400, "justificadoSegundos": 0, "pendienteSegundos": 2400, "netoSegundos": 10200 },
+    { "fecha": "2026-10-02", "brutoSegundos": 13500, "bacheSegundos": 3000, "justificadoSegundos": 600, "pendienteSegundos": 3600, "netoSegundos": 9900 }
+  ]
+}
+```
+
+- `inicio` / `fin`: promedio (HH:MM ART) de la primera entrada y la última
+  salida por día del usuario EN esa iniciativa.
+- `brutoSegundos`: **unión real** de intervalos (si dos tareas se pisan, el
+  tiempo compartido cuenta UNA vez). `memberId`/`personId` son `null` cuando no
+  aplican (`personId` = persona de PeopleForce/roster; sirve para cruzar con
+  `/scope`).
+- `bacheSegundos`: el bache canónico (ventanas + el self de tareas ≥ 10 min,
+  modelo tarea-y-espera). `excesoPorPeriodo`: exceso post-tope por período
+  (mañana/tarde), siempre con ambas llaves.
+- `serie`: un punto por día del rango completo (días sin datos = 0).
+
+### Respuesta · `foco=usuario`
+
+`GET /api/analytics/times?foco=usuario&usuario=mem-123&desde=2026-10-01&hasta=2026-10-02`
+
+```json
+{
+  "ok": true,
+  "foco": "usuario",
+  "usuario": { "memberId": "mem-123", "nombre": "Nicolás Llanos", "celula": "Célula 5" },
+  "rango": { "desde": "2026-10-01", "hasta": "2026-10-02" },
+  "totales": {
+    "brutoSegundos": 15300,
+    "bacheSegundos": 2400,
+    "excesoSegundos": 0,
+    "justificadoSegundos": 600,
+    "pendienteSegundos": 1800,
+    "netoSegundos": 13500,
+    "brutoSumaSegundos": 19500,
+    "solapadoSegundos": 4200
+  },
+  "filas": [
+    {
+      "iniciativa": "M6",
+      "iniciativaId": "sheets:task-1",
+      "fuente": "planilla",
+      "inicio": "09:20",
+      "fin": "17:30",
+      "dias": 2,
+      "brutoSegundos": 11700,
+      "solapadoSegundos": 2100,
+      "bacheSegundos": 1800,
+      "excesoSegundos": 0,
+      "excesoPorPeriodo": { "manana": 0, "tarde": 0 },
+      "justificadoSegundos": 600,
+      "pendienteSegundos": 1200,
+      "netoSegundos": 10500
+    }
+  ],
+  "serie": [
+    { "fecha": "2026-10-01", "brutoSegundos": 7200, "bacheSegundos": 1200, "justificadoSegundos": 0, "pendienteSegundos": 1200, "netoSegundos": 6000 },
+    { "fecha": "2026-10-02", "brutoSegundos": 8100, "bacheSegundos": 1200, "justificadoSegundos": 600, "pendienteSegundos": 600, "netoSegundos": 7500 }
+  ]
+}
+```
+
+- `totales.brutoSegundos` es el **efectivo** (unión entre iniciativas: lo que el
+  usuario realmente trabajó). `brutoSumaSegundos` es la suma de los brutos por
+  iniciativa y `solapadoSegundos` = `brutoSuma − efectivo` (tiempo pisado entre
+  iniciativas, mismo día). `filas[].solapadoSegundos` es lo pisado por OTRAS
+  iniciativas ese día.
+
+### Errores de `times`
+
+| Código | Cuándo |
+| --- | --- |
+| 400 | Fecha inválida, rango invertido, > 92 días, `foco` inválido, `schema`+`task` juntos o ausentes, `celula` > 64 chars. |
+| 401 | Token ausente, inválido o revocado. |
+| 404 | `usuario` (memberId) inexistente. |
+| 429 | Rate limit (ver `Retry-After`). |
+| 500 | Error interno (detalle solo en el log del server). |
+
+---
+
+## GET /api/analytics/scope
+
+Actividad REAL del rango (espejo del selector inteligente de `/analytics`):
+qué iniciativas y usuarios trabajaron — con nombres — para descubrir qué pedir
+en `times` sin conocer los ids internos. Fuente: agregado persistido, cero
+escaneo de crudos.
+
+### Parámetros
+
+| Parámetro | Default | Descripción |
+| --- | --- | --- |
+| `desde` | hoy | Inicio del rango. |
+| `hasta` | = `desde` | Fin del rango, inclusive. |
+| `celula` | — | Filtro opcional por célula. |
+
+`GET /api/analytics/scope?desde=2026-10-01&hasta=2026-10-02`
+
+```json
+{
+  "ok": true,
+  "rango": { "desde": "2026-10-01", "hasta": "2026-10-02" },
+  "celula": null,
+  "iniciativas": [
+    { "id": "ga_coins", "nombre": "GA Coins", "fuente": "plataforma" },
+    { "id": "task-1", "nombre": "M6", "fuente": "planilla" }
+  ],
+  "usuarios": [
+    { "memberId": "mem-123", "nombre": "Nicolás Llanos", "celula": "Célula 5" }
+  ]
+}
+```
+
+- `iniciativas[].id` se pasa **tal cual** a `times`: `schema=<id>` si
+  `fuente=plataforma`, `task=<id>` si `fuente=planilla`. Ordenadas por fuente y
+  nombre. Sin actividad en el rango → arreglos vacíos.
+- Solo lista iniciativas del catálogo **activo** (las archivadas no aparecen
+  aunque tengan histórico).
+
+---
+
+## Ejemplos rápidos
+
+### curl
+
+```bash
+TOKEN="<tu-token>"
+
+# Actividad del mes
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "https://tracker-gk.vercel.app/api/analytics/scope?desde=2026-10-01&hasta=2026-10-14"
+
+# Por usuario (todas sus iniciativas)
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "https://tracker-gk.vercel.app/api/analytics/times?foco=usuario&usuario=mem-123&desde=2026-10-01&hasta=2026-10-14"
+
+# Por iniciativa (plataforma, todos sus usuarios)
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "https://tracker-gk.vercel.app/api/analytics/times?desde=2026-10-01&hasta=2026-10-14&schema=ga_coins"
+```
+
+### PowerShell
+
+```powershell
+$token = "<tu-token>"
+$headers = @{ Authorization = "Bearer $token" }
+
+Invoke-RestMethod -Headers $headers `
+  "https://tracker-gk.vercel.app/api/analytics/times?desde=2026-10-01&hasta=2026-10-14&schema=ga_coins"
+```
+
+---
+
+## Notas de datos (misma verdad que /analytics)
+
+- **Bruto = tiempo efectivo** (unión de intervalos, los solapes cuentan una vez);
+  nunca la suma bruta de filas. En la vista por usuario el solapado entre
+  iniciativas está explicitado (`solapadoSegundos`).
+- **Bache**: modelo tarea-y-espera de `/members/baches` (incluye el self de
+  tareas ≥ 10 min). **Exceso por períodos** (post-tope) se suma como "bache
+  diario". **Justificado** descuenta por ancla (ventanas vs exceso, capeado).
+  **Neto** = bruto − pendiente, con clamp ≥ 0.
+- Series y totales salen de los agregados persistidos (día × iniciativa ×
+  usuario) — mismos números que ves en la página para el mismo rango y filtros.

@@ -84,7 +84,7 @@ redeploy. `listApiTokensByUser(userId)` lista los tokens de un usuario.
 | --- | --- | --- |
 | `desde` | hoy | Inicio del rango (`YYYY-MM-DD`). |
 | `hasta` | = `desde` | Fin del rango, inclusive. |
-| `foco` | `iniciativa` | `iniciativa` (filas por usuario) o `usuario` (filas por iniciativa). Si mandás `usuario` sin `schema`/`task`, se infiere `foco=usuario`. |
+| `foco` | `iniciativa` | `iniciativa` (filas por usuario) o `usuario` (filas por iniciativa). Si mandás `usuario` sin `schema`/`task`, se infiere `foco=usuario`. Se acepta en cualquier capitalización; los parámetros que no aplican al foco elegido responden **400** (nunca se ignoran en silencio). |
 | `schema` | — | **Foco iniciativa · plataforma**: `schema_id` de la iniciativa (el `id` que devuelve `/scope` con `fuente: "plataforma"`). |
 | `task` | — | **Foco iniciativa · planilla**: id de la tarea (el `id` que devuelve `/scope` con `fuente: "planilla"`). |
 | `celula` | — | Filtro opcional por célula (solo foco iniciativa). |
@@ -148,6 +148,8 @@ Exactamente uno de `schema` / `task` es obligatorio en el foco iniciativa.
   modelo tarea-y-espera). `excesoPorPeriodo`: exceso post-tope por período
   (mañana/tarde), siempre con ambas llaves.
 - `serie`: un punto por día del rango completo (días sin datos = 0).
+- En planilla (`task=`), `iniciativa` vuelve con el id canónico del dominio
+  (`sheets:<taskId>`); el `id` que expone `/scope` es el `taskId` crudo.
 
 ### Respuesta · `foco=usuario`
 
@@ -204,7 +206,7 @@ Exactamente uno de `schema` / `task` es obligatorio en el foco iniciativa.
 
 | Código | Cuándo |
 | --- | --- |
-| 400 | Fecha inválida, rango invertido, > 92 días, `foco` inválido, `schema`+`task` juntos o ausentes, `celula` > 64 chars. |
+| 400 | Fecha inválida, rango invertido, > 92 días, `foco` inválido, `schema`+`task` juntos o ausentes, `usuario` con foco iniciativa, `foco=usuario` con `schema`/`task`/`celula`, falta `usuario` con foco usuario, `celula` > 64 chars. |
 | 401 | Token ausente, inválido o revocado. |
 | 404 | `usuario` (memberId) inexistente. |
 | 429 | Rate limit (ver `Retry-After`). |

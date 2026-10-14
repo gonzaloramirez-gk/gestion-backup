@@ -28,10 +28,12 @@ export const runtime = "nodejs"
  * Contrato completo, ejemplos y códigos de error: docs/api-analytics.md.
  */
 export async function GET(request: Request): Promise<Response> {
-  const auth = await authorizeAnalyticsApi(request)
-  if (!auth.ok) return auth.response
-
   try {
+    // El auth va DENTRO del try: una falla de BD en el lookup del token cae
+    // en el envelope 500 (con no-store), no en el error crudo del framework.
+    const auth = await authorizeAnalyticsApi(request)
+    if (!auth.ok) return auth.response
+
     const params = new URL(request.url).searchParams
     const rangeResult = resolveAnalyticsRange(params)
     if (!rangeResult.ok) return rangeResult.response
@@ -56,6 +58,15 @@ export async function GET(request: Request): Promise<Response> {
     if (foco === "usuario") {
       if (!usuario) {
         return analyticsError(400, "Falta `usuario` (memberId) para el foco por usuario.")
+      }
+      // Estricto: los params que no aplican al foco elegido NUNCA se ignoran
+      // en silencio con 200 — un caller con filtros mezclados recibiría un
+      // SUPERSET de lo que pidió.
+      if (schema || task) {
+        return analyticsError(400, "`schema`/`task` no aplican al foco por usuario: quitá el foco o el ancla.")
+      }
+      if (celula) {
+        return analyticsError(400, "`celula` no aplica al foco por usuario.")
       }
       const times = await getUserTimes({ memberId: usuario, range })
       if (!times) {
@@ -94,6 +105,9 @@ export async function GET(request: Request): Promise<Response> {
       )
     }
 
+    if (usuario) {
+      return analyticsError(400, "`usuario` solo va con el foco por usuario (`foco=usuario`).")
+    }
     if (schema && task) {
       return analyticsError(400, "Elegí `schema` (plataforma) o `task` (planilla), no ambos.")
     }

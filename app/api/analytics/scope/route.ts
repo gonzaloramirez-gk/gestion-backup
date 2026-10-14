@@ -24,10 +24,12 @@ export const runtime = "nodejs"
  * Contrato completo: docs/api-analytics.md.
  */
 export async function GET(request: Request): Promise<Response> {
-  const auth = await authorizeAnalyticsApi(request)
-  if (!auth.ok) return auth.response
-
   try {
+    // El auth va DENTRO del try: una falla de BD en el lookup del token cae
+    // en el envelope 500 (con no-store), no en el error crudo del framework.
+    const auth = await authorizeAnalyticsApi(request)
+    if (!auth.ok) return auth.response
+
     const params = new URL(request.url).searchParams
     const rangeResult = resolveAnalyticsRange(params)
     if (!rangeResult.ok) return rangeResult.response

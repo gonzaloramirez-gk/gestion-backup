@@ -19,6 +19,8 @@ import * as timesRoute from "@/app/api/analytics/times/route"
 import { revokeApiToken } from "@/lib/db/repos/api-tokens"
 import { upsertDelivery, upsertInitiative } from "@/lib/db/repos/initiatives"
 import { insertMember } from "@/lib/db/repos/members"
+import { upsertRpcPersonLink } from "@/lib/db/repos/rpc-links"
+import { insertTask } from "@/lib/db/repos/tasks"
 import { authorizeAnalyticsApi } from "@/lib/services/analytics-api"
 import { createApiTokenForUsername, hashApiToken } from "@/lib/services/api-tokens"
 import { resetRateLimits } from "@/lib/services/rate-limit"
@@ -53,6 +55,17 @@ async function seedTimesFixture(): Promise<void> {
   await upsertInitiative({ schemaId: SCHEMA, name: "Init" })
   await upsertDelivery({ eventId: 1, schemaId: SCHEMA, taskId: "t1", rpcUsername: "ana", submittedAt: "2026-08-10T12:00:00.000Z", durationSeconds: 3600 })
   await upsertDelivery({ eventId: 2, schemaId: SCHEMA, taskId: "t2", rpcUsername: "ana", submittedAt: "2026-08-10T14:00:00.000Z", durationSeconds: 3600 })
+}
+
+async function seedProbeMember(): Promise<string> {
+  const member = await insertMember("user-a", {
+    name: "Ana Probe",
+    role: "Agent",
+    displayColor: "#0a84ff",
+    status: "active",
+    joinedAt: "2026-01-01",
+  })
+  return member.id
 }
 
 type CallResult = { status: number; json: Record<string, unknown>; headers: Headers }
@@ -273,6 +286,101 @@ describe("GET /api/analytics/scope", () => {
   })
 })
 
+describe("GET /api/analytics/times — params contradictorios (verificación B1)", () => {
+  it("foco usuario con schema/task/celula → 400 (nunca 200 ignorando uno en silencio)", async () => {
+    const memberId = await seedProbeMember()
+    const q = "&desde=2026-08-10&hasta=2026-08-10"
+    const sinFoco = await callTimes(`?usuario=${memberId}&schema=${SCHEMA}${q}`)
+    assert.equal(sinFoco.status, 400)
+    assert.match(String(sinFoco.json.error), /usuario/)
+    assert.equal((await callTimes(`?foco=usuario&usuario=${memberId}&schema=${SCHEMA}${q}`)).status, 400)
+    assert.equal((await callTimes(`?foco=usuario&usuario=${memberId}&task=t1${q}`)).status, 400)
+    assert.equal((await callTimes(`?foco=usuario&usuario=${memberId}&celula=Celula5${q}`)).status, 400)
+  })
+
+  it("borde de 92 días: 92 OK, 93 → 400", async () => {
+    assert.equal((await callTimes(`?desde=2026-01-01&hasta=2026-04-02&schema=${SCHEMA}`)).status, 200)
+    const bad = await callTimes(`?desde=2026-01-01&hasta=2026-04-03&schema=${SCHEMA}`)
+    assert.equal(bad.status, 400)
+    assert.match(String(bad.json.error), /92/)
+  })
+
+  it("token por query string → 401 (solo headers)", async () => {
+    const { status } = await callTimes(`?desde=2026-08-10&hasta=2026-08-10&schema=x&token=${token}`, { token: null })
+    assert.equal(status, 401)
+  })
+
+  it("no-store también en 400/401/404", async () => {
+    assert.equal((await callTimes("?desde=10/08/2026&schema=x")).headers.get("cache-control"), "no-store")
+    assert.equal((await callTimes("?schema=x", { token: null })).headers.get("cache-control"), "no-store")
+    assert.equal((await callTimes("?foco=usuario&usuario=nope")).headers.get("cache-control"), "no-store")
+  })
+
+  it("foco usuario CON actividad: filas por iniciativa con la unión del 106", async () => {
+    await upsertInitiative({ schemaId: SCHEMA, name: "Init" })
+    await upsertDelivery({ eventId: 1, schemaId: SCHEMA, taskId: "t1", rpcUsername: "ana", submittedAt: "2026-08-10T12:00:00.000Z", durationSeconds: 3600 })
+    const memberId = await seedProbeMember()
+    const at = new Date().toISOString()
+    await db.execute({
+      sql: "INSERT INTO people (id, canonical_name, display_name, created_at) VALUES ('per-ana', 'ana probe', 'Ana Probe', ?)",
+      args: [at],
+    })
+    await db.execute({ sql: "UPDATE members SET person_id = 'per-ana' WHERE id = ?", args: [memberId] })
+    await upsertRpcPersonLink("ana", "per-ana", null)
+    await db.execute({
+      sql: `INSERT OR REPLACE INTO initiative_user_time_days
+              (art_date, source, scope_id, user_key, union_seconds, intervals_json, computed_at)
+            VALUES ('2026-08-10', 'supabase', ?, 'ana', 4500, '[[43200,47700]]', ?)`,
+      args: [SCHEMA, at],
+    })
+    const { status, json } = await callTimes(`?desde=2026-08-10&hasta=2026-08-10&foco=usuario&usuario=${memberId}`)
+    assert.equal(status, 200)
+    assert.deepEqual(json.usuario, { memberId, nombre: "Ana Probe", celula: null })
+    const filas = json.filas as Array<Record<string, unknown>>
+    assert.equal(filas.length, 1)
+    assert.equal(filas[0].iniciativaId, SCHEMA)
+    assert.equal(filas[0].fuente, "plataforma")
+    assert.equal(filas[0].brutoSegundos, 4500)
+    assert.equal(filas[0].solapadoSegundos, 0)
+  })
+
+  it("los ids de /scope pasan tal cual a /times (planilla y plataforma)", async () => {
+    await upsertInitiative({ schemaId: SCHEMA, name: "Init" })
+    const task = await insertTask("user-a", { title: "Probe Task" })
+    const memberId = await seedProbeMember()
+    const at = new Date().toISOString()
+    await db.execute({
+      sql: `INSERT OR REPLACE INTO initiative_user_time_days
+              (art_date, source, scope_id, user_key, union_seconds, intervals_json, computed_at)
+            VALUES ('2026-08-10', 'supabase', ?, 'ana', 7200, '[]', ?)`,
+      args: [SCHEMA, at],
+    })
+    await db.execute({
+      sql: `INSERT OR REPLACE INTO initiative_user_time_days
+              (art_date, source, scope_id, user_key, union_seconds, intervals_json, computed_at)
+            VALUES ('2026-08-10', 'sheet', ?, ?, 3600, '[]', ?)`,
+      args: [task.id, memberId, at],
+    })
+    const scope = await callScope("?desde=2026-08-10&hasta=2026-08-10")
+    assert.equal(scope.status, 200)
+    assert.deepEqual(scope.json.iniciativas, [
+      { id: task.id, nombre: "Probe Task", fuente: "planilla" },
+      { id: SCHEMA, nombre: "Init", fuente: "plataforma" },
+    ])
+    assert.deepEqual(scope.json.usuarios, [{ memberId, nombre: "Ana Probe", celula: null }])
+    assert.equal((await callTimes(`?desde=2026-08-10&hasta=2026-08-10&schema=${SCHEMA}`)).status, 200)
+    assert.equal((await callTimes(`?desde=2026-08-10&hasta=2026-08-10&task=${task.id}`)).status, 200)
+  })
+
+  it("500 genérico sin detalle ni stack", async () => {
+    await db.execute("DROP TABLE gap_justifications")
+    const { status, json, headers } = await callTimes(`?desde=2026-08-10&hasta=2026-08-10&schema=${SCHEMA}`)
+    assert.equal(status, 500)
+    assert.deepEqual(json, { ok: false, error: "Error interno." })
+    assert.equal(headers.get("cache-control"), "no-store")
+  })
+})
+
 describe("rate limit del wrapper", () => {
   it("superar el máximo → 429 con Retry-After", async () => {
     const request = new Request("http://localhost/api/analytics/times", {
@@ -287,6 +395,7 @@ describe("rate limit del wrapper", () => {
     if (!second.ok) {
       assert.equal(second.response.status, 429)
       assert.ok(Number(second.response.headers.get("retry-after")) >= 1)
+      assert.equal(second.response.headers.get("cache-control"), "no-store")
       assert.match(String(((await second.response.json()) as Record<string, unknown>).error), /Demasiados/)
     }
   })

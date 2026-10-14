@@ -34,19 +34,70 @@ x-api-token: <token>
 Sin token válido → `401 { "ok": false, "error": "No autorizado." }` (fail-closed:
 también un token revocado).
 
-### Crear un token
+### Crear un token (local)
+
+Desde la raíz del repo (con dependencias instaladas):
 
 ```bash
 node --import tsx scripts/create-api-token.ts <username> [label]
 ```
 
-- `username`: cualquier usuario existente (es solo la identidad dueña del token;
-  el API es de lectura global, el token no restringe qué se ve).
+- `username`: cualquier usuario existente en ESA base (es la identidad dueña del
+  token; el API es de lectura global — el token no restringe qué se ve). Si no
+  existe, el script falla con `Usuario desconocido: <username>`.
+- `label`: texto libre para identificarlo (ej. `"dev-juan · API analiticas"`).
 - El token en claro se imprime **UNA sola vez** — guardalo en el gestor de
   secretos. La base solo guarda su sha256.
-- **Producción (Turso)**: corré el mismo script con las envs apuntando a la base
-  de producción (`TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN`) para crear el token
-  allá. Un token creado contra la base local NO funciona en producción.
+
+### Crear el token de PRODUCCIÓN
+
+El script apunta a la base que digan las envs: con `TURSO_DATABASE_URL` +
+`TURSO_AUTH_TOKEN` de **producción** (Vercel → proyecto → Settings → Environment
+Variables) el token se crea en la base real:
+
+```powershell
+# PowerShell
+$env:TURSO_DATABASE_URL = "libsql://<base-prod>"
+$env:TURSO_AUTH_TOKEN  = "<token-turso>"
+node --import tsx scripts/create-api-token.ts gonza "API analiticas prod"
+```
+
+```bash
+# bash
+export TURSO_DATABASE_URL="libsql://<base-prod>"
+export TURSO_AUTH_TOKEN="<token-turso>"
+node --import tsx scripts/create-api-token.ts gonza "API analiticas prod"
+```
+
+Si esas envs ya están en `.env.local`:
+
+```bash
+node --env-file=.env.local --import tsx scripts/create-api-token.ts gonza "API analiticas prod"
+```
+
+> El script hace el boot normal de la conexión (aplica migraciones pendientes y
+> backfills guardados por marcador): con la base al día es instantáneo. Un token
+> creado contra la base local **NO** funciona en producción (y viceversa).
+
+**Verificación**: probá el token nuevo contra producción — `200` = quedó en la
+base correcta; `401` = apunta a otra base; `404` = las rutas todavía no están
+deployadas:
+
+```powershell
+Invoke-RestMethod -Headers @{ Authorization = "Bearer <token-nuevo>" } `
+  "https://tracker-gk.vercel.app/api/analytics/scope?desde=2026-10-01&hasta=2026-10-14"
+```
+
+### Entrega a otro dev (checklist)
+
+1. Creá **un token por consumidor**, con `label` que diga quién y para qué — así
+   revocar uno no afecta a los demás.
+2. Pasale el token por el gestor de secretos (no por chat ni commit) + la base
+   URL (`https://tracker-gk.vercel.app`) + este documento como contrato.
+3. Del lado del consumidor: header `Authorization: Bearer <token>` (o
+   `x-api-token`) desde su script/servicio, guardado como variable de entorno —
+   nunca commiteado.
+4. Rotación: creá el token nuevo → cambiá al consumidor → revocá el viejo.
 
 ### Revocar un token
 

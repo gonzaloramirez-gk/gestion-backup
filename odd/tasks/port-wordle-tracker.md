@@ -43,7 +43,7 @@ Branch: `feature/wordle` · Test runner: `node --import tsx --test --test-force-
   - Integrar sesión Google; mapear personId ↔ email ↔ allowlist. Define quién puede jugar.
 - [~] T5 — Endpoints de juego (S1, S3) [parcial] — `daily-word` + `guess` listos (Route Handlers sobre el service verificado). Falta hint/ranking/attempts.
   - daily-word, guess, attempts, hint, ranking como Route Handlers / Server Actions.
-- [~] T6 — UI vista única idéntica (S3, S10, S11) [inline, sin sidebar] — REABIERTO 2026-10-15: montar `wordle-real/WordleApp` en `/mis-tareas/wordle`, salir del chrome mis-tareas, theme/flip/copy ES verbatim. Pendiente.
+- [~] T6 — UI vista única idéntica (S3, S10, S11) [inline, sin sidebar] — REABIERTO 2026-10-15: montar `wordle-real/WordleApp` en `/mis-tareas/wordle`, salir del chrome mis-tareas, theme/flip/copy ES verbatim. Slice1 VERDE afeee3e (shell vista única + page + wordle.css + chrome hider; 57 wordle tests pass, tsc clean).
 - [ ] T7 — Ranking + racha UI idéntica (S1, S8, S11) [inline] — REABIERTO 2026-10-15: MEDALS/streak/share/Slack/countdown + `ranking` orden score DESC + `events`.
 - [ ] T8 — Admin /juridico solo gonza paridad (S9, S12) [inline] — REABIERTO 2026-10-15: ranking + palabras/pistas + jugadores/métricas/fin torneo adaptado, gate isGonza.
 - [~] T9 — Integración `/mis-tareas` vista única (S8, S10) [inline] — REABIERTO 2026-10-15: nav item queda, pero página sin layout embebido (route-group shell). Pendiente.
@@ -69,3 +69,4 @@ Branch: `feature/wordle` · Test runner: `node --import tsx --test --test-force-
 ## Progress
 - 2026-10-14: creado tras estudio de ambos códigos. Hallazgos: puente de identidad por `google_email`; dos DBs Turso separadas; peso 8.672 líneas + ~400 KB diccionarios; liga en curso desde 2026-10-05. Next: arrancar T1 (lógica pura, independiente de auth/DB → testeable de inmediato).
 - 2026-10-14: rama `feature/wordle` creada desde main (HEAD 8544b9b). T1 y T3 VERDES (47 tests). Archivos nuevos: `lib/wordle/league.ts`, `lib/wordle/db.ts`, `lib/wordle/store.ts`, `tests/wordle-league.test.ts`, `tests/wordle-store.test.ts`, diccionarios en `data/wordle/`. Sin commit (pedido del usuario). Next: endpoints jugables (daily-word/guess/attempts/hint/ranking) + validador de diccionario (T2) + UI + integración sidebar + `/juridico`.
+- 2026-10-15 slice1 vista única (afeee3e): `/mis-tareas/wordle` sale del chrome embebido (MisTareasChrome hider por pathname) y monta `wordle-real/WordleApp` full-screen `absolute h-dvh` + `wordle.css` tokens clon. Checks: 57 wordle tests pass, tsc clean. Assess: medium/under_budget (6 paths, 402 líneas) → sin review, queda pending al slice. Next: T6 resto (hint endpoint + Modal fix + FinalPodium/Toast), T7 ranking idéntico, T8 /juridico paridad solo gonza.

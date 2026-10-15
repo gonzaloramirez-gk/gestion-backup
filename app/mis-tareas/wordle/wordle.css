@@ -1,0 +1,57 @@
+@import url('https://fonts.googleapis.com/css2?family=Libre+Franklin:ital,wght@0,100..900;1,100..900&display=swap');
+
+/* Vista única Wordle — tokens idénticos a wordle-react-clone/src/styles/theme.css + global.css.
+   Scoped a .wordle-root para no contaminar el theme Apple del tracker. */
+.wordle-root {
+  --font-karnak-condensed: Karnak Condensed Bold, ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
+  --font-karnak: Karnak, ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
+  --font-franklin: Libre Franklin, ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
+
+  --wordle-neutral-50: #f6f7f8;
+  --wordle-neutral-100: #edeff1;
+  --wordle-neutral-200: #d3d6da;
+  --wordle-neutral-300: #d8d8d8;
+  --wordle-neutral-400: #939598;
+  --wordle-neutral-500: #787c7e;
+  --wordle-neutral-600: #565758;
+  --wordle-neutral-700: #3a3a3c;
+  --wordle-neutral-800: #272729;
+  --wordle-neutral-900: #1a1a1b;
+  --wordle-neutral-950: #121213;
+
+  --wordle-green-500: #6aaa64;
+  --wordle-green-600: #538d4e;
+  --wordle-yellow-500: #c9b458;
+  --wordle-yellow-600: #b59f3b;
+  --wordle-orange-500: #f5793a;
+  --wordle-blue-400: #85c0f9;
+  --wordle-blue-500: #4f85e5;
+
+  --header-height: 50px;
+  --keyboard-height: 200px;
+  --game-max-width: 500px;
+
+  font-family: var(--font-franklin);
+  background: #ffffff;
+  color: var(--wordle-neutral-900);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.dark .wordle-root {
+  background: var(--wordle-neutral-950);
+  color: #ffffff;
+}
+
+.wordle-root .font-franklin {
+  font-family: var(--font-franklin);
+}
+.wordle-root .font-karnak {
+  font-family: var(--font-karnak);
+}
+
+@utility min-h-screen-mobile {
+  min-height: -webkit-fill-available;
+  min-height: -moz-available;
+  min-height: stretch;
+}

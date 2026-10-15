@@ -1288,6 +1288,10 @@ export function toTaskViews(
     submitted_at: row.submitted_at,
     duration_seconds: row.duration_seconds,
     attempt_number: row.attempt_number,
+    // El colapso de sesiones con mismo arranque (2026-10-15) agrupa por
+    // (schema, username); sin estos dos campos la fila no colapsa.
+    schema_id: row.schema_id,
+    rpc_username: row.rpc_username,
     row,
   }))
   const unique = dedupeDeliveries(adapted)

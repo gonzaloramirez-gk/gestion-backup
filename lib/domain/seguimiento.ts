@@ -38,6 +38,11 @@ export type DeliveryLike = {
   attempt_number: number
   /** Initiative that produced the delivery (absent = legacy/unlinked row). */
   schema_id?: string | null
+  /**
+   * Username RPC crudo del operador (plataforma). Lo usa SOLO el colapso de
+   * sesiones con mismo arranque (2026-10-15); ausente = la fila no colapsa.
+   */
+  rpc_username?: string | null
   /** Initiative display name from the catalog join (absent = unknown). */
   initiative_name?: string | null
 }
@@ -59,6 +64,84 @@ export function parseDurationSeconds(raw: string | number | null | undefined): n
  */
 export function normalizeDeliveryUsername(raw: string): string {
   return raw.trim().toLowerCase()
+}
+
+/**
+ * Épsilon del colapso de sesiones con mismo arranque (2026-10-15): los pares
+ * observados comparten el arranque dentro de ±1s; 2s deja margen de reloj sin
+ * acercarse a arranques legítimos distintos (nunca a escala de segundos).
+ */
+export const SAME_START_SESSION_EPSILON_MS = 2_000
+
+/**
+ * Colapso de sesiones con el MISMO arranque derivado — artefacto de la
+ * plataforma (2026-10-15, caso ext_reynoale / iniciativa 5c4394e4):
+ * la RPC emite DOS (o más) entregas con task_id DISTINTO para la MISMA sesión
+ * de trabajo: la duración de cada una se mide desde el mismo instante de
+ * arranque S = submitted_at − duration_seconds (durB − durA = delta exacto de
+ * submits). Sin colapso, cada tarea con net ≥10 min emite su propio self
+ * ("En tarea") y la misma franja se penaliza dos veces (11 + 18 min sobre una
+ * sesión real de ~17,6).
+ *
+ * Regla: filas de PLATAFORMA (schema_id no vacío, nunca `sheets:*`) del mismo
+ * (schema_id, username normalizado) cuyos arranques quedan dentro de
+ * ±SAME_START_SESSION_EPSILON_MS del mínimo del clúster son UNA sesión:
+ * sobrevive la de mayor submitted_at (el "envelope" — su intervalo contiene a
+ * las demás) y el resto se descarta. Filas sin schema (planilla/legacy) o sin
+ * username quedan intactas; schemas distintos (rotación) NUNCA colapsan. Pura,
+ * idempotente y estable: conserva el orden de entrada.
+ */
+export function collapseSameStartSessions<T extends DeliveryLike>(rows: T[]): T[] {
+  if (rows.length < 2) return rows
+  type Candidate = { index: number; startMs: number; submittedMs: number }
+  const candidates = new Map<string, Candidate[]>()
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index]
+    const schema = typeof row.schema_id === "string" ? row.schema_id.trim() : ""
+    const user = typeof row.rpc_username === "string" ? normalizeDeliveryUsername(row.rpc_username) : ""
+    if (!schema || schema.startsWith(SHEETS_INITIATIVE_PREFIX) || !user) continue
+    const submittedMs = new Date(row.submitted_at).getTime()
+    const duration = Number(row.duration_seconds)
+    if (!Number.isFinite(submittedMs) || !Number.isFinite(duration)) continue
+    const key = `${schema}\u0000${user}`
+    const candidate: Candidate = { index, startMs: submittedMs - Math.max(0, duration) * 1000, submittedMs }
+    const list = candidates.get(key)
+    if (list) list.push(candidate)
+    else candidates.set(key, [candidate])
+  }
+  const dropped = new Set<number>()
+  for (const list of candidates.values()) {
+    if (list.length < 2) continue
+    const ordered = [...list].sort((a, b) => a.startMs - b.startMs)
+    let anchorMs = ordered[0].startMs
+    let cluster: Candidate[] = []
+    const flush = (): void => {
+      if (cluster.length > 1) {
+        let keep = cluster[0]
+        for (const item of cluster) {
+          if (
+            item.submittedMs > keep.submittedMs ||
+            (item.submittedMs === keep.submittedMs &&
+              rows[item.index].duration_seconds > rows[keep.index].duration_seconds)
+          ) {
+            keep = item
+          }
+        }
+        for (const item of cluster) {
+          if (item !== keep) dropped.add(item.index)
+        }
+      }
+      cluster = []
+    }
+    for (const item of ordered) {
+      if (cluster.length > 0 && item.startMs - anchorMs > SAME_START_SESSION_EPSILON_MS) flush()
+      if (cluster.length === 0) anchorMs = item.startMs
+      cluster.push(item)
+    }
+    flush()
+  }
+  if (dropped.size === 0) return rows
+  return rows.filter((_, index) => !dropped.has(index))
 }
 
 /**
@@ -92,7 +175,11 @@ export function dedupeDeliveries<T extends DeliveryLike>(rows: T[]): T[] {
       best.set(dedupeKey(row), row)
     }
   }
-  return [...best.values()]
+  // Colapso del artefacto "mismo arranque" (2026-10-15): tras quedarnos con un
+  // intento por (schema_id, task_id), la plataforma todavía puede traer DOS
+  // task_id para la misma sesión (duraciones medidas desde el mismo arranque);
+  // sin esto el self "En tarea" de esa franja se contaría dos veces.
+  return collapseSameStartSessions([...best.values()])
 }
 
 export type TaskInterval = { startMs: number; endMs: number }

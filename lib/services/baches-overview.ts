@@ -44,7 +44,7 @@ import { summarizeBacheTotals } from "@/lib/domain/bache-summary";
 import { addDays, eachDateInRange, isISODate, toArgTime, todayISO } from "@/lib/domain/date";
 import { platformDayExcessGapRanges } from "@/lib/domain/delivery-daily";
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys";
-import { artDateMidnightMs, buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval, unionCoverNames, type ExternalWorkInterval } from "@/lib/domain/seguimiento";
+import { artDateMidnightMs, buildNetGaps, collapseSameStartSessions, isIdleSpan, msToArtDaySeconds, toInterval, unionCoverNames, type ExternalWorkInterval } from "@/lib/domain/seguimiento";
 import type { TaskGapDetail, TaskSheetRowSpan } from "@/lib/domain";
 import type { InitiativeDeliveryRow } from "@/lib/db/schema";
 import { listDeliveriesByRange } from "@/lib/db/repos/initiatives";
@@ -1753,6 +1753,13 @@ async function buildSupabaseBaches(
 ): Promise<SupabaseBacheEntry[]> {
   if (deliveries.length === 0) return [];
 
+  // Colapso de sesiones con el MISMO arranque derivado (2026-10-15): la
+  // plataforma puede emitir dos task_id para una misma sesión (cada duración
+  // medida desde el mismo arranque). Sin colapso, el self-bache de la franja
+  // se cuenta dos veces (caso ext_reynoale / iniciativa 5c4394e4). Aplica a
+  // cobertura, idle-spans e intervalos por día+schema (misma fuente de filas).
+  const scoped = collapseSameStartSessions(deliveries);
+
   const memberByPerson = new Map<string, GlobalMember>();
   for (const member of members) {
     if (!member.personId || memberByPerson.has(member.personId)) continue;
@@ -1766,7 +1773,7 @@ async function buildSupabaseBaches(
     matches = resolvedMatches;
   } else {
     const uniqueUsernames = new Map<string, { rpcUsername: string; rpcFullName: string | null }>();
-    for (const delivery of deliveries) {
+    for (const delivery of scoped) {
       const key = delivery.rpc_username.trim().toLowerCase();
       if (!uniqueUsernames.has(key)) {
         uniqueUsernames.set(key, { rpcUsername: delivery.rpc_username, rpcFullName: delivery.rpc_full_name });
@@ -1776,7 +1783,7 @@ async function buildSupabaseBaches(
   }
 
   const byPerson = new Map<string, InitiativeDeliveryRow[]>();
-  for (const delivery of deliveries) {
+  for (const delivery of scoped) {
     const match = matches.get(delivery.rpc_username.trim().toLowerCase());
     if (!match || match.status !== "matched") continue;
     const list = byPerson.get(match.personId);

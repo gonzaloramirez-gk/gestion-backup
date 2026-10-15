@@ -5,6 +5,16 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Fix: colapso de sesiones con el MISMO arranque — doble bache "En tarea" en plataforma (2026-10-15)
+
+**Qué**: una iniciativa de plataforma (5c4394e4) mostraba DOS self-baches "En tarea" superpuestos para una misma sesión de trabajo: 11 min [09:40→09:51] + 18 min [09:40→09:57] (caso ext_reynoale, 2026-10-15). La RPC `get_initiative_task_times` emite DOS entregas con **task_id distinto** para la MISMA sesión: la duración de cada fila se mide desde el mismo arranque `S = submitted_at − duration_seconds` (durB − durA = delta exacto entre submits; 1058 − 672 = 386 s = 09:57:45 − 09:51:19). En la ventana 09:30–11:00 de ese día: 48 pares del mismo arranque (±2 s) sobre 33 usuarios, 9 con ambas tareas ≥ 10 min. El dedupe canónico por `(schema_id, task_id)` no podía colapsarlos (ids distintos) y `buildNetGaps` emite un self por cada tarea ≥ 10 min net (tarea-y-espera).
+
+**Cómo**: fuente única `collapseSameStartSessions` (`lib/domain/seguimiento.ts`): filas de PLATAFORMA (schema_id no vacío, nunca `sheets:*`) del mismo `(schema_id, username normalizado)` con arranques dentro de ±2 s (`SAME_START_SESSION_EPSILON_MS`) son UNA sesión: sobrevive la de mayor `submitted_at` (el envelope — su intervalo contiene a las demás) y el resto se descarta. Se aplica DENTRO de `dedupeDeliveries` (después del dedupe por `(schema, task)`): lo heredan folds diarios (077/082/084/106), drill-downs, timelines unificadas, analytics v1 y user-day-time; y explícita en los dos caminos que arman intervalos por fuera: `buildSupabaseBaches` (`baches-overview`, overview PM) y `getSupabaseBacheWindows` (`pm-dashboard-core`). El adapt client-side del drill-down (`member-dialog.toTaskViews`) ahora propaga `schema_id`/`rpc_username` para que el colapso pueda agrupar ahí también.
+
+**Reglas**: dos tareas del mismo usuario arrancando en el mismo instante SON una sesión (artefacto de la emisión, no trabajo paralelo). Planilla (schema vacío / `sheets:*`) y la rotación entre iniciativas (schemas distintos) NUNCA colapsan. El colapso también corrige el conteo de tareas (cuenta 1 — el número real). Tests: `tests/same-start-sessions.test.ts` (caso real 672/1058 → un self de 1058 s + guards de alcance/épsilon/idempotencia). Suite completa (2163 tests) sin regresiones nuevas — 6 fallos pre-existentes verificados contra baseline. Pendientes: (1) las fechas ya persistidas con el artefacto se corrigen cuando su fold se recompute (las recientes se recomputan solas en el próximo sync); (2) causa raíz upstream — la "condición de corte" de la plataforma no filtra la segunda tarea (reportar al equipo Supabase; su fix no limpia el histórico por sí solo).
+
+---
+
 ## Auditoría de promedios y badges de baches: el INTRA entra al reporte y el switch sale del promedio (2026-09-30)
 
 **Qué** (auditoría de badges/promedios contra el modelo de arriba, mismo día):

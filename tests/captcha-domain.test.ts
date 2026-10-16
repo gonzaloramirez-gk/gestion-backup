@@ -23,6 +23,8 @@ describe("captcha domain", () => {
     assert.equal(classifyCaptchaReason("solved"), "completed");
     assert.equal(classifyCaptchaReason("timed_out"), "timed_out");
     assert.equal(classifyCaptchaReason("phone_banned"), "banned");
+    assert.equal(classifyCaptchaReason("Banned profile"), "banned");
+    assert.equal(classifyCaptchaReason("banned_profile"), "banned");
     assert.equal(classifyCaptchaReason("weird"), "other");
   });
 

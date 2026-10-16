@@ -20,7 +20,7 @@ export function classifyCaptchaReason(reason: string): CaptchaReason {
   const normalized = (reason ?? "").trim().toLowerCase();
   if (normalized === "solved") return "completed";
   if (normalized === "timed_out" || normalized === "timed-out" || normalized === "timeout") return "timed_out";
-  if (normalized === "phone_banned" || normalized === "banned" || normalized === "banned_phone") return "banned";
+  if (normalized.includes("bann")) return "banned";
   return "other";
 }
 

@@ -190,6 +190,22 @@ export type LoginLogRow = {
   user_agent: string | null
   /** 1 = matched to a person (email or normalized name); 0 = unmatched alert. */
   matched: number
+  // ─── Inteligencia de IP (migración 108) — todo nullable y best-effort ────
+  /** IPinfo: país/ASN/organización de la IP. */
+  ip_country: string | null
+  ip_asn: string | null
+  ip_org: string | null
+  /** IPLogs: veredicto de VPN/proxy + traza de la consulta. */
+  ip_is_vpn: number | null
+  ip_is_proxy: number | null
+  ip_verdict: string | null
+  ip_score: number | null
+  ip_confidence: number | null
+  /** JSON array con los `type` de las señales MATCHED de IPLogs. */
+  ip_signals: string | null
+  ip_request_id: string | null
+  /** Clasificación final combinada: 'none' | 'suspicious' | 'vpn'. */
+  ip_risk: string | null
 }
 
 export const GAP_JUSTIFICATION_STATUSES = ["active", "voided"] as const
@@ -254,6 +270,7 @@ export const NOTIFICATION_TYPES = [
   "unmatched",
   "ip-change",
   "location-change",
+  "vpn-proxy",
   "gap",
   "sync-error",
   "meeting-new",

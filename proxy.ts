@@ -90,14 +90,15 @@ export function proxy(request: NextRequest) {
   const isFeedbackApi = pathname === "/api/feedback"
   // Person-area API (open tracking): the route re-validates the person
   // session itself and 303s to /mis-tareas/login when expired.
-  const isPersonApi = pathname.startsWith("/api/mis-tareas/")
+  const isPersonApi = pathname.startsWith("/api/mis-tareas/") || pathname.startsWith("/api/wordle/")
   const isMisTareasLogin = pathname === "/mis-tareas/login"
   const isMisTareas = pathname.startsWith("/mis-tareas")
+  const isWordle = pathname === "/wordle" || pathname.startsWith("/wordle/")
   // Person area: login page public; the rest needs a person session.
   if (isMisTareasLogin) {
     return NextResponse.next()
   }
-  if (isMisTareas || isPersonApi) {
+  if (isMisTareas || isPersonApi || isWordle) {
     // Con person_session válida la ruta de persona pasa directo; sin ella,
     // al login de persona. NUNCA cae al gate de supervisores (/login).
     if (!personSession) {

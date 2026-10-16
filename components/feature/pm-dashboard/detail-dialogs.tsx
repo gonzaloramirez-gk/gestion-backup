@@ -22,6 +22,7 @@ import { Slider, minutesSliderProps } from "@/components/ui/slider"
 import { Textarea } from "@/components/ui/textarea"
 import type { AccessLogEntry } from "@/lib/db/repos/login-logs"
 import { PersonAvatar } from "@/components/feature/person-avatar"
+import { IpRiskBadge } from "@/components/feature/ip-risk-badge"
 import {
   ExcessJustifyList,
   defaultExcessJustifyMinutes,
@@ -129,6 +130,7 @@ export function AccessDayDialog({ open, onOpenChange, title, subtitle, entries }
                     {entry.location ?? "—"}
                   </p>
                 </div>
+                <IpRiskBadge risk={entry.ipRisk} isProxy={entry.ipIsProxy} />
               </li>
             ))}
           </ul>

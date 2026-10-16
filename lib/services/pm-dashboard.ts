@@ -307,8 +307,21 @@ async function queryAccessRows(bounds: [string, string]): Promise<AccessLogEntry
     matched: number
     person_name: string | null
     person_picture: string | null
+    ip_country: string | null
+    ip_asn: string | null
+    ip_org: string | null
+    ip_is_vpn: number | null
+    ip_is_proxy: number | null
+    ip_verdict: string | null
+    ip_score: number | null
+    ip_confidence: number | null
+    ip_signals: string | null
+    ip_request_id: string | null
+    ip_risk: string | null
   }>(
     `SELECT l.id, l.person_id, l.email, l.logged_in_at, l.ip, l.location, l.user_agent, l.matched,
+            l.ip_country, l.ip_asn, l.ip_org, l.ip_is_vpn, l.ip_is_proxy, l.ip_verdict, l.ip_score,
+            l.ip_confidence, l.ip_signals, l.ip_request_id, l.ip_risk,
             p.display_name AS person_name, p.picture AS person_picture
      FROM login_logs l
      LEFT JOIN people p ON p.id = l.person_id
@@ -328,7 +341,29 @@ async function queryAccessRows(bounds: [string, string]): Promise<AccessLogEntry
     matched: r.matched === 1,
     personName: r.person_name,
     picture: r.person_picture,
+    ipCountry: r.ip_country,
+    ipAsn: r.ip_asn,
+    ipOrg: r.ip_org,
+    ipIsVpn: r.ip_is_vpn === null ? null : r.ip_is_vpn === 1,
+    ipIsProxy: r.ip_is_proxy === null ? null : r.ip_is_proxy === 1,
+    ipVerdict: r.ip_verdict,
+    ipScore: r.ip_score,
+    ipConfidence: r.ip_confidence,
+    ipSignals: parseIpSignals(r.ip_signals),
+    ipRequestId: r.ip_request_id,
+    ipRisk: r.ip_risk === "vpn" || r.ip_risk === "suspicious" ? r.ip_risk : null,
   }))
+}
+
+/** `ip_signals` es un JSON array de strings; un JSON corrupto no rompe el dashboard. */
+function parseIpSignals(value: string | null): string[] {
+  if (!value) return []
+  try {
+    const parsed = JSON.parse(value) as unknown
+    return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === "string") : []
+  } catch {
+    return []
+  }
 }
 
 async function queryActivos(celula: string | null): Promise<number> {

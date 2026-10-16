@@ -6,7 +6,7 @@ import { PersonAvatar } from "@/components/feature/person-avatar";
 import { PageHeader } from "@/components/layout/page-header";
 import { requireAuth } from "@/lib/auth-guard";
 import { getCaptchaEmailLinksMap } from "@/lib/db/repos/captcha-links";
-import { listCaptchaTasksByDate } from "@/lib/db/repos/captcha-tasks";
+import { listCaptchaTasksByDate, listCaptchaTasksByRange } from "@/lib/db/repos/captcha-tasks";
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members";
 import { listOfficialOnDate } from "@/lib/db/repos/peopleforce";
 import { getUserById, listGuardiasPreloadedUsers } from "@/lib/db/repos/users";
@@ -48,14 +48,16 @@ function artHourMinute(iso: string | null): string {
 /** Pills Dashboard | Bot de /captchas (links, estado por URL). */
 function CaptchaTabs({
   active,
-  fecha,
+  desde,
+  hasta,
   celula,
 }: {
   active: "dashboard" | "bot";
-  fecha: string;
+  desde: string;
+  hasta: string;
   celula: string | null;
 }) {
-  const dashboardQuery = new URLSearchParams({ fecha });
+  const dashboardQuery = new URLSearchParams({ desde, hasta });
   if (celula) dashboardQuery.set("celula", celula);
   const base = "rounded-full px-3 py-1 text-sm";
   const on = "bg-foreground font-medium text-background";
@@ -83,7 +85,7 @@ function CaptchaTabs({
 export default async function CaptchasPage({
   searchParams,
 }: {
-  searchParams: Promise<{ fecha?: string; celula?: string; tab?: string }>;
+  searchParams: Promise<{ fecha?: string; desde?: string; hasta?: string; celula?: string; tab?: string }>;
 }) {
   const userId = await requireAuth();
   const user = await getUserById(userId);
@@ -96,16 +98,25 @@ export default async function CaptchasPage({
     return (
       <div className="mx-auto w-full max-w-7xl space-y-6">
         <PageHeader eyebrow="Seguimiento" title="Captcha" />
-        <CaptchaTabs active="bot" fecha={today} celula={null} />
+        <CaptchaTabs active="bot" desde={today} hasta={today} celula={null} />
         <CaptchaBotTab />
       </div>
     );
   }
 
-  const fecha = params.fecha && /^\d{4}-\d{2}-\d{2}$/.test(params.fecha) ? params.fecha : today;
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const legacyFecha = params.fecha && DATE_RE.test(params.fecha) ? params.fecha : null;
+  const rawDesde = (params.desde && DATE_RE.test(params.desde) ? params.desde : null) ?? legacyFecha;
+  const rawHasta = (params.hasta && DATE_RE.test(params.hasta) ? params.hasta : null) ?? legacyFecha;
+  let desde = rawDesde ?? rawHasta ?? today;
+  let hasta = rawHasta ?? rawDesde ?? today;
+  if (desde > hasta) [desde, hasta] = [hasta, desde];
+  const isRange = desde !== hasta;
+  // Compat: diálogos por día y chequeo de licencias usan el fin del rango.
+  const fecha = hasta;
 
   const [rows, members, preloadedSupervisors] = await Promise.all([
-    listCaptchaTasksByDate(fecha),
+    isRange ? listCaptchaTasksByRange(desde, hasta) : listCaptchaTasksByDate(desde),
     listMembersGlobalWithPerson(),
     listGuardiasPreloadedUsers(),
   ]);
@@ -186,20 +197,26 @@ export default async function CaptchasPage({
   const hourlyHasMovement = hourly.some((bucket) => bucket.completed > 0);
 
   const href = (nextCelula: string | null) => {
-    const query = new URLSearchParams({ fecha });
+    const query = isRange ? new URLSearchParams({ desde, hasta }) : new URLSearchParams({ fecha: desde });
     if (nextCelula) query.set("celula", nextCelula);
     return `/captchas?${query.toString()}`;
   };
 
+  const rangeLabel = isRange ? `Rango ${desde} → ${hasta}` : `Día ${desde}`;
+
   return (
     <div className="mx-auto w-full max-w-7xl space-y-6">
       <PageHeader eyebrow="Seguimiento" title="Captcha" />
-      <CaptchaTabs active="dashboard" fecha={fecha} celula={celula} />
+      <CaptchaTabs active="dashboard" desde={desde} hasta={hasta} celula={celula} />
       <AppleCard>
         <form method="get" action="/captchas" className="flex flex-wrap items-end gap-3">
           <label className="space-y-1.5 text-xs text-muted-foreground">
-            Fecha
-            <input type="date" name="fecha" defaultValue={fecha} className="block w-40 rounded-md border px-2 py-1.5" />
+            Desde
+            <input type="date" name="desde" defaultValue={desde} className="block w-40 rounded-md border px-2 py-1.5" />
+          </label>
+          <label className="space-y-1.5 text-xs text-muted-foreground">
+            Hasta
+            <input type="date" name="hasta" defaultValue={hasta} className="block w-40 rounded-md border px-2 py-1.5" />
           </label>
           {celula ? <input type="hidden" name="celula" value={celula} /> : null}
           <button type="submit" className="rounded-full bg-foreground px-3.5 py-2 text-sm font-medium text-background">
@@ -245,14 +262,14 @@ export default async function CaptchasPage({
           ))}
         </div>
         <p className="mt-2 text-xs text-muted-foreground">
-          Día {fecha} · tick hasta {new Date().toLocaleTimeString("es-AR")} · {celula ?? "todas las células"}
+          {rangeLabel} · tick hasta {new Date().toLocaleTimeString("es-AR")} · {celula ?? "todas las células"}
         </p>
       </AppleCard>
 
       <AppleCard>
         <h2 className="text-[15px] font-semibold">Ranking Completed{celula ? ` · ${celula}` : ""}</h2>
         {completed.length === 0 ? (
-          <p className="mt-2 text-sm text-muted-foreground">Sin movimiento este día.</p>
+          <p className="mt-2 text-sm text-muted-foreground">{isRange ? "Sin movimiento en el rango." : "Sin movimiento este día."}</p>
         ) : (
           <ul className="mt-2 divide-y divide-foreground/10">
             {completed.slice(0, 30).map((row, index) => (
@@ -315,7 +332,7 @@ export default async function CaptchasPage({
       </div>
 
       <AppleCard>
-        <h2 className="text-[15px] font-semibold">No ingresaron hoy{celula ? ` · ${celula}` : ""}</h2>
+        <h2 className="text-[15px] font-semibold">No ingresaron {isRange ? "en el rango" : "hoy"}{celula ? ` · ${celula}` : ""}</h2>
         <p className="text-xs text-muted-foreground">
           Roster sin ninguna tarea hasta el tick ({missing.length}).
         </p>
@@ -380,7 +397,7 @@ export default async function CaptchasPage({
       <AppleCard>
         <h2 className="text-[15px] font-semibold">Completed por hora ART{celula ? ` · ${celula}` : ""}</h2>
         {!hourlyHasMovement ? (
-          <p className="mt-2 text-sm text-muted-foreground">Sin movimiento este día.</p>
+          <p className="mt-2 text-sm text-muted-foreground">{isRange ? "Sin movimiento en el rango." : "Sin movimiento este día."}</p>
         ) : (
           <MonoRoundedAreaChart
             data={hourly.map((bucket) => ({ hora: bucket.label, completed: bucket.completed }))}

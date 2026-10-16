@@ -18,7 +18,7 @@ import {
   captchaSupervisorSets,
   hourlyCaptchaCompleted,
   joinCaptchaWithRoster,
-  rankCaptchaCompleted,
+  rankCaptchaCompletedPlusBanned,
   rankCaptchaFlagged,
   splitCaptchaSupervisors,
 } from "@/lib/domain/captcha";
@@ -157,7 +157,7 @@ export default async function CaptchasPage({
   );
   const celula = params.celula && celulas.includes(params.celula) ? params.celula : null;
 
-  const completed = rankCaptchaCompleted(effectiveRanked, celula);
+  const completed = rankCaptchaCompletedPlusBanned(effectiveRanked, celula);
   const RC_PAGE_SIZE = 30;
   const rcTotalPages = Math.max(1, Math.ceil(completed.length / RC_PAGE_SIZE));
   const rcParsed = Number.parseInt(params.rcPage ?? "1", 10);
@@ -280,7 +280,7 @@ export default async function CaptchasPage({
       </AppleCard>
 
       <AppleCard>
-        <h2 className="text-[15px] font-semibold">Ranking Completed{celula ? ` · ${celula}` : ""}</h2>
+        <h2 className="text-[15px] font-semibold">Ranking Completed + Banned{celula ? ` · ${celula}` : ""}</h2>
         {completed.length === 0 ? (
           <p className="mt-2 text-sm text-muted-foreground">{isRange ? "Sin movimiento en el rango." : "Sin movimiento este día."}</p>
         ) : (
@@ -294,11 +294,11 @@ export default async function CaptchasPage({
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-medium">{row.displayName}</span>
                       <span className="block text-xs text-muted-foreground">
-                        Hora de inicio {artHourMinute(row.firstSeenIso)}
+                        {row.completed} completed · {row.banned} banned · Hora de inicio {artHourMinute(row.firstSeenIso)}
                         {row.celula ? ` · ${row.celula}` : ""}
                       </span>
                     </span>
-                    <span className="text-sm font-semibold tabular-nums">{row.completed}</span>
+                    <span className="text-sm font-semibold tabular-nums">{row.completed + row.banned}</span>
                 </CaptchaUserDialog>
               </li>
             ))}

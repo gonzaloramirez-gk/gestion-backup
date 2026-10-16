@@ -236,6 +236,14 @@ export function rankCaptchaCompleted(rows: CaptchaRankedRow[], celula: string | 
   return scoped.sort((a, b) => b.completed - a.completed || a.displayName.localeCompare(b.displayName, "es"));
 }
 
+/** Completed + banned ranking, optionally scoped to one celula (null = all). */
+export function rankCaptchaCompletedPlusBanned(rows: CaptchaRankedRow[], celula: string | null): CaptchaRankedRow[] {
+  const scoped = celula ? rows.filter((row) => row.celula === celula) : [...rows];
+  return scoped.sort(
+    (a, b) => b.completed + b.banned - (a.completed + a.banned) || a.displayName.localeCompare(b.displayName, "es"),
+  );
+}
+
 /** Banned / timed-out ranking, optionally scoped to one celula (null = all). */
 export function rankCaptchaFlagged(
   rows: CaptchaRankedRow[],

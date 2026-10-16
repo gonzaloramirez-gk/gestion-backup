@@ -288,7 +288,7 @@ export default async function CaptchasPage({
             <ul className="mt-2 divide-y divide-foreground/10">
               {rcVisible.map((row, index) => (
                 <li key={row.email}>
-                  <CaptchaUserDialog email={row.email} displayName={row.displayName} fecha={fecha}>
+                  <CaptchaUserDialog email={row.email} displayName={row.displayName} fecha={fecha} desde={desde} hasta={hasta}>
                     <span className="w-6 shrink-0 text-sm text-muted-foreground tabular-nums">{rcStart + index + 1}</span>
                     <PersonAvatar name={row.displayName} picture={row.picture} className="size-8" />
                     <span className="min-w-0 flex-1">
@@ -335,7 +335,7 @@ export default async function CaptchasPage({
             <ul className="mt-2 divide-y divide-foreground/10">
               {banned.slice(0, 20).map((row) => (
                 <li key={row.email}>
-                  <CaptchaUserDialog email={row.email} displayName={row.displayName} fecha={fecha}>
+                  <CaptchaUserDialog email={row.email} displayName={row.displayName} fecha={fecha} desde={desde} hasta={hasta}>
                         <PersonAvatar name={row.displayName} picture={row.picture} className="size-7" />
                       <span className="min-w-0 flex-1 truncate text-sm">{row.displayName}</span>
                       <span className="text-sm font-semibold tabular-nums">{row.banned}</span>
@@ -353,7 +353,7 @@ export default async function CaptchasPage({
             <ul className="mt-2 divide-y divide-foreground/10">
               {timedOut.slice(0, 20).map((row) => (
                 <li key={row.email}>
-                  <CaptchaUserDialog email={row.email} displayName={row.displayName} fecha={fecha}>
+                  <CaptchaUserDialog email={row.email} displayName={row.displayName} fecha={fecha} desde={desde} hasta={hasta}>
                         <PersonAvatar name={row.displayName} picture={row.picture} className="size-7" />
                       <span className="min-w-0 flex-1 truncate text-sm">{row.displayName}</span>
                       <span className="text-sm font-semibold tabular-nums">{row.timedOut}</span>
@@ -410,7 +410,7 @@ export default async function CaptchasPage({
           <ul className="mt-2 divide-y divide-foreground/10">
             {supervisorRanked.slice(0, 30).map((row, index) => (
               <li key={row.email}>
-                <CaptchaUserDialog email={row.email} displayName={row.displayName} fecha={fecha}>
+                <CaptchaUserDialog email={row.email} displayName={row.displayName} fecha={fecha} desde={desde} hasta={hasta}>
                     <span className="w-6 shrink-0 text-sm text-muted-foreground tabular-nums">{index + 1}</span>
                     <PersonAvatar name={row.displayName} picture={row.picture} className="size-8" />
                     <span className="min-w-0 flex-1">

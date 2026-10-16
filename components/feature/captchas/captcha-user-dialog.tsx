@@ -21,18 +21,27 @@ function artHM(iso: string | null): string {
   }).format(date);
 }
 
-/** Fila clickeable que abre el modal de actividad del día del usuario. */
+/** Fila clickeable que abre el modal de actividad del usuario (un día o un rango). */
 export function CaptchaUserDialog({
   email,
   displayName,
   fecha,
+  desde,
+  hasta,
   children,
 }: {
   email: string;
   displayName: string;
+  /** Compat un día (se ignora si vienen desde/hasta). */
   fecha: string;
+  desde?: string;
+  hasta?: string;
   children: React.ReactNode;
 }) {
+  const from = desde ?? fecha;
+  const to = hasta ?? fecha;
+  const isRange = from !== to;
+  const rangeLabel = isRange ? `${from} → ${to}` : from;
   const [open, setOpen] = useState(false);
   const [tasks, setTasks] = useState<CaptchaUserTask[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -42,8 +51,8 @@ export function CaptchaUserDialog({
     if (!next || tasks !== null || loading) return;
     setLoading(true);
     try {
-      const { getCaptchaUserDayAction } = await import("@/app/captchas/actions");
-      const result = await getCaptchaUserDayAction(email, fecha);
+      const { getCaptchaUserRangeAction } = await import("@/app/captchas/actions");
+      const result = await getCaptchaUserRangeAction(email, from, to);
       if (result.ok) setTasks(result.tasks);
       else toast.error(result.error);
     } catch {
@@ -92,13 +101,15 @@ export function CaptchaUserDialog({
       <DialogContent className="max-h-[85vh] max-w-6xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>
-            {displayName} · {fecha}
+            {displayName} · {rangeLabel}
           </DialogTitle>
         </DialogHeader>
         {loading || tasks === null ? (
           <p className="py-6 text-center text-sm text-muted-foreground">Cargando actividad…</p>
         ) : tasks.length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">Sin tareas este día.</p>
+          <p className="py-6 text-center text-sm text-muted-foreground">
+            {isRange ? "Sin tareas en el rango." : "Sin tareas este día."}
+          </p>
         ) : (
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -115,7 +126,9 @@ export function CaptchaUserDialog({
               ))}
             </div>
             <div>
-              <p className="mb-1 text-xs font-medium text-muted-foreground">Ritmo del día (completed por bloque de 30 min)</p>
+              <p className="mb-1 text-xs font-medium text-muted-foreground">
+                {isRange ? "Ritmo del rango (completed por bloque de 30 min)" : "Ritmo del día (completed por bloque de 30 min)"}
+              </p>
               {hourly.length === 0 ? (
                 <p className="py-4 text-center text-sm text-muted-foreground">Sin horarios válidos.</p>
               ) : (

@@ -85,7 +85,7 @@ function CaptchaTabs({
 export default async function CaptchasPage({
   searchParams,
 }: {
-  searchParams: Promise<{ fecha?: string; desde?: string; hasta?: string; celula?: string; tab?: string }>;
+  searchParams: Promise<{ fecha?: string; desde?: string; hasta?: string; celula?: string; tab?: string; rcPage?: string }>;
 }) {
   const userId = await requireAuth();
   const user = await getUserById(userId);
@@ -158,6 +158,12 @@ export default async function CaptchasPage({
   const celula = params.celula && celulas.includes(params.celula) ? params.celula : null;
 
   const completed = rankCaptchaCompleted(effectiveRanked, celula);
+  const RC_PAGE_SIZE = 30;
+  const rcTotalPages = Math.max(1, Math.ceil(completed.length / RC_PAGE_SIZE));
+  const rcParsed = Number.parseInt(params.rcPage ?? "1", 10);
+  const rcPage = Number.isFinite(rcParsed) && rcParsed >= 1 ? Math.min(rcParsed, rcTotalPages) : 1;
+  const rcStart = (rcPage - 1) * RC_PAGE_SIZE;
+  const rcVisible = completed.slice(rcStart, rcStart + RC_PAGE_SIZE);
   const banned = rankCaptchaFlagged(effectiveRanked, "banned", celula);
   const timedOut = rankCaptchaFlagged(effectiveRanked, "timed_out", celula);
   const activeEmails = new Set(stats.map((entry) => entry.email));
@@ -199,6 +205,13 @@ export default async function CaptchasPage({
   const href = (nextCelula: string | null) => {
     const query = isRange ? new URLSearchParams({ desde, hasta }) : new URLSearchParams({ fecha: desde });
     if (nextCelula) query.set("celula", nextCelula);
+    return `/captchas?${query.toString()}`;
+  };
+
+  const rcHref = (nextPage: number) => {
+    const query = isRange ? new URLSearchParams({ desde, hasta }) : new URLSearchParams({ fecha: desde });
+    if (celula) query.set("celula", celula);
+    if (nextPage > 1) query.set("rcPage", String(nextPage));
     return `/captchas?${query.toString()}`;
   };
 
@@ -271,11 +284,12 @@ export default async function CaptchasPage({
         {completed.length === 0 ? (
           <p className="mt-2 text-sm text-muted-foreground">{isRange ? "Sin movimiento en el rango." : "Sin movimiento este día."}</p>
         ) : (
-          <ul className="mt-2 divide-y divide-foreground/10">
-            {completed.slice(0, 30).map((row, index) => (
-              <li key={row.email}>
-                <CaptchaUserDialog email={row.email} displayName={row.displayName} fecha={fecha}>
-                    <span className="w-6 shrink-0 text-sm text-muted-foreground tabular-nums">{index + 1}</span>
+          <>
+            <ul className="mt-2 divide-y divide-foreground/10">
+              {rcVisible.map((row, index) => (
+                <li key={row.email}>
+                  <CaptchaUserDialog email={row.email} displayName={row.displayName} fecha={fecha}>
+                    <span className="w-6 shrink-0 text-sm text-muted-foreground tabular-nums">{rcStart + index + 1}</span>
                     <PersonAvatar name={row.displayName} picture={row.picture} className="size-8" />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-medium">{row.displayName}</span>
@@ -288,7 +302,27 @@ export default async function CaptchasPage({
                 </CaptchaUserDialog>
               </li>
             ))}
-          </ul>
+            </ul>
+            {rcTotalPages > 1 ? (
+              <div className="mt-3 flex items-center justify-between gap-2">
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  Página {rcPage} de {rcTotalPages} · {completed.length} total
+                </p>
+                <div className="flex gap-1.5">
+                  {rcPage > 1 ? (
+                    <Link href={rcHref(rcPage - 1)} className="rounded-full bg-foreground/5 px-3 py-1 text-sm text-muted-foreground">
+                      Anterior
+                    </Link>
+                  ) : null}
+                  {rcPage < rcTotalPages ? (
+                    <Link href={rcHref(rcPage + 1)} className="rounded-full bg-foreground px-3 py-1 text-sm font-medium text-background">
+                      Siguiente
+                    </Link>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+          </>
         )}
       </AppleCard>
 

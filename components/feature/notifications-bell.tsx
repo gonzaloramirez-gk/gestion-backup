@@ -84,6 +84,8 @@ function titleOf(notification: Notification): string {
       return "Cambio de IP"
     case "location-change":
       return "Cambio de ubicación"
+    case "vpn-proxy":
+      return "VPN o proxy detectado"
     case "gap":
       return "Bache largo detectado"
     case "sync-error":
@@ -119,6 +121,11 @@ function descriptionOf(notification: Notification): string {
       return `${String(meta.displayName ?? "")}: IP nueva ${String(meta.newIp ?? "")}`
     case "location-change":
       return `${String(meta.displayName ?? "")}: ${String(meta.newLocation ?? "")}`
+    case "vpn-proxy": {
+      const what = meta.risk === "vpn" ? "VPN/proxy detectado" : "Conexión sospechosa"
+      const where = [meta.country, meta.org].filter((v) => typeof v === "string" && v !== "").join(" · ")
+      return `${String(meta.displayName ?? "")}: ${what}${where ? ` (${where})` : ""}`
+    }
     case "gap": {
       const minutes = Math.round(Number(meta.seconds ?? 0) / 60)
       return `${String(meta.memberName ?? "")} — ${minutes} min sin actividad (${String(meta.taskTitle ?? "")})`

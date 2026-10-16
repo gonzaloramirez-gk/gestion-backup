@@ -5,9 +5,10 @@ import { NextResponse, type NextRequest } from "next/server"
 import { handleOAuthCallback, OAuthRejectedError, StateMismatchError } from "@/lib/services/google-auth"
 import { normalizeIp } from "@/lib/ip"
 import { refreshMeetingsForPerson } from "@/lib/services/google-meetings"
-import { detectLocationChange, detectLoginSignals } from "@/lib/services/notifications"
+import { detectIpIntel, detectLocationChange, detectLoginSignals } from "@/lib/services/notifications"
 import { geolocate } from "@/lib/services/geolocate"
-import { updateLocation } from "@/lib/db/repos/login-logs"
+import { lookupIpIntel } from "@/lib/services/ip-intel"
+import { updateIpIntel, updateLocation } from "@/lib/db/repos/login-logs"
 import { createPersonSession, PERSON_SESSION_COOKIE } from "@/lib/auth"
 import { processEmployeeLogin } from "@/lib/services/employee-late-warnings"
 
@@ -69,14 +70,30 @@ export async function GET(request: NextRequest): Promise<Response> {
 
   const session = await createPersonSession(result.personId, result.loginAt)
 
-  // Best-effort geolocation AFTER the response: a slow/failing ipinfo call
-  // must never block the login redirect (design D7). Segunda pasada: si la
-  // location se resuelve, se detecta location-change contra las 4 previas.
+  // Best-effort AFTER the response: una sola pasada de inteligencia de IP
+  // (S1–S8). IPinfo (país/ASN/org + location) e IPLogs (VPN/proxy) comparten
+  // el cache por IP de `ip-intel`, así que pedir la intel y después
+  // `geolocate` NO duplica la llamada al proveedor. Un fallo de cualquiera de
+  // los dos jamás bloquea ni rompe el login (design D7).
   const logId = result.logId
   // Independent employee policy: third qualifying first login of the week only.
   after(() => processEmployeeLogin(logId))
   after(async () => {
     try {
+      const intel = await lookupIpIntel(ip, userAgent)
+      if (intel) {
+        await updateIpIntel(logId, intel)
+        // Badge/notificación solo cuando hay algo raro que contar; el registro
+        // en login_logs se hace siempre que haya intel (S4/S9/S11).
+        await detectIpIntel({
+          logId,
+          personId: result.personId,
+          email: result.email,
+          intel,
+        })
+      }
+      // Segunda pasada: si la location se resuelve, se detecta location-change
+      // contra las 4 previas. Sale del cache cuando la intel ya la pidió.
       const location = await geolocate(ip)
       if (location) {
         await updateLocation(logId, location)

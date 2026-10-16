@@ -19,6 +19,7 @@ const TYPE_LABELS: Record<string, string> = {
   unmatched: "Login sin emparejar",
   "ip-change": "Cambio de IP",
   "location-change": "Cambio de ubicación",
+  "vpn-proxy": "VPN o proxy detectado",
   gap: "Bache largo",
   "sync-error": "Error de sincronización",
   "meeting-new": "Nueva reunión",

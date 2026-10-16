@@ -32,6 +32,7 @@ import { sendSlackDm } from "@/lib/services/slack-notifications"
 import { getNotificationPrefs, isTypeEnabled } from "@/lib/db/repos/notification-prefs"
 import { toArgTime, utcMinutesOfDay } from "@/lib/domain/date"
 import { LOCATION_HISTORY_WINDOW, isLocationChange, previousLocations } from "@/lib/domain/location"
+import { shouldAlertRisk, type IpIntel } from "@/lib/domain/ip-intel"
 import type {
   Notification,
   NotificationSeverity,
@@ -474,5 +475,49 @@ export async function detectLocationChange(input: LocationChangeInput): Promise<
     })
   } catch {
     // Best-effort.
+  }
+}
+
+export type IpIntelSignalInput = {
+  logId: string
+  personId: string | null
+  email: string
+  /** Intel combinada ya calculada por `lookupIpIntel` (S4). */
+  intel: IpIntel
+}
+
+/**
+ * Señal de VPN/proxy (migración 108): la clasificación final combinada de
+ * IPinfo + IPLogs. Se evalúa en el `after()` de la intel, después de persistir
+ * los datos del login. Solo notifica cuando el riesgo es `suspicious` o `vpn`
+ * (S11) — `none` no genera ni fila ni badge. Fire-and-forget: nunca lanza.
+ *
+ * La severidad distingue el nivel: `vpn` (detección explícita, proxy o Tor) va
+ * como `warning`, igual que las otras anomalías de IP; `suspicious` va como
+ * `info` para no alarmar al mismo nivel que una detección confirmada.
+ */
+export async function detectIpIntel(input: IpIntelSignalInput): Promise<void> {
+  try {
+    if (!notificationsEnabled() || !shouldAlertRisk(input.intel.risk)) return
+    const displayName = await personLabel(input.personId, input.email)
+    const { ipinfo, iplogs, risk } = input.intel
+    await notify({
+      type: "vpn-proxy",
+      severity: risk === "vpn" ? "warning" : "info",
+      uniqueKey: `vpn-proxy:${input.logId}`,
+      metadata: {
+        displayName,
+        risk,
+        country: ipinfo?.country ?? null,
+        org: ipinfo?.org ?? null,
+        isVpn: iplogs?.isVpn ?? false,
+        isProxy: iplogs?.isProxy ?? false,
+        verdict: iplogs?.verdict ?? null,
+        signals: iplogs?.signals ?? [],
+      },
+      targets: await scopedLoginTargets(input.personId),
+    })
+  } catch {
+    // Fire-and-forget: un fallo de detección jamás rompe el login.
   }
 }

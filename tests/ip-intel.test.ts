@@ -14,10 +14,10 @@ import assert from "node:assert/strict"
 import {
   classifyIpRisk,
   formatLocation,
-  isPrivateIp,
   shouldAlertRisk,
   splitOrg,
 } from "@/lib/domain/ip-intel"
+import { isPrivateIp } from "@/lib/ip"
 import { geolocate } from "@/lib/services/geolocate"
 import { lookupIpIntel, resetIpIntelCache, toIpLogsData } from "@/lib/services/ip-intel"
 

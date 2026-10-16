@@ -22,12 +22,12 @@
 import {
   classifyIpRisk,
   formatLocation,
-  isPrivateIp,
   splitOrg,
   type IpIntel,
   type IpLogsData,
   type IpinfoData,
 } from "@/lib/domain/ip-intel"
+import { isPrivateIp } from "@/lib/ip"
 
 /** TTL del cache positivo por IP: 24h. */
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000

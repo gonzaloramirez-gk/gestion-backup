@@ -49,9 +49,3 @@
 .wordle-root .font-karnak {
   font-family: var(--font-karnak);
 }
-
-@utility min-h-screen-mobile {
-  min-height: -webkit-fill-available;
-  min-height: -moz-available;
-  min-height: stretch;
-}

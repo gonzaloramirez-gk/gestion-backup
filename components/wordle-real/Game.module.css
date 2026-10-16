@@ -1,0 +1,30 @@
+.game {
+  max-width: var(--game-max-width);
+}
+.board {
+  box-sizing: border-box;
+  min-width: 150px;
+  max-width: 350px;
+  min-height: 180px;
+  max-height: 420px;
+}
+.shake {
+  animation-duration: 600ms;
+  animation-iteration-count: 1;
+  animation-name: BoardShake;
+}
+.rowShake {
+  animation-duration: 400ms;
+  animation-iteration-count: 1;
+  animation-name: RowShake;
+}
+@keyframes BoardShake {
+  0%,100% { transform: translateX(0); }
+  10%,30%,50%,70%,90% { transform: translateX(-8px); }
+  20%,40%,60%,80% { transform: translateX(8px); }
+}
+@keyframes RowShake {
+  0%,100% { transform: translateX(0); }
+  20%,60% { transform: translateX(-6px); }
+  40%,80% { transform: translateX(6px); }
+}

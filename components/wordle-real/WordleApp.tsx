@@ -11,7 +11,7 @@ import Welcome from "./Welcome"
 import InstructionModal from "./InstructionModal"
 import DayEnd from "./DayEnd"
 import RankingModal from "./RankingModal"
-import { cn } from "@/lib/utils"
+import FinalPodium from "./FinalPodium"
 import React from "react"
 
 function statusMessage(d: DayState | null): string {
@@ -30,7 +30,15 @@ export default function WordleApp({ initial, email }: { initial: DayState; email
   return (
     <AppProvider>
       <ToastProvider>
-        <GameProvider initialGuesses={initial.guesses} initialTiles={initial.tiles} initialKeyStatus={initial.keyStatus} initialStatus={initial.alreadyPlayed ? (initial.won ? "WIN" : "LOSE") : "IN_PROGRESS"} initialPlayDate={initial.playDate}>
+        <GameProvider
+          initialGuesses={initial.guesses}
+          initialTiles={initial.tiles}
+          initialKeyStatus={initial.keyStatus}
+          initialStatus={initial.alreadyPlayed ? (initial.won ? "WIN" : "LOSE") : "IN_PROGRESS"}
+          initialPlayDate={initial.playDate}
+          wordLength={initial.wordLength}
+          guessesAllowed={initial.guessesAllowed}
+        >
           <WordleShell initial={initial} email={email} />
         </GameProvider>
       </ToastProvider>
@@ -42,7 +50,7 @@ function WordleShell({ initial, email }: { initial: DayState; email?: string }) 
   const app = useApp()
   const game = useGame()
   const { startNewGame, gameStatus, loadProgress } = game
-  const [daily, setDaily] = React.useState<DayState | null>(initial)
+  const [daily] = React.useState<DayState | null>(initial)
   const [ended, setEnded] = React.useState(initial.alreadyPlayed ?? false)
 
   React.useEffect(() => {
@@ -79,7 +87,7 @@ function WordleShell({ initial, email }: { initial: DayState; email?: string }) 
           {daily?.playDate ? (
             daily.status === "finished" ? (
               <>
-                <p className="mx-auto px-6 py-10 text-center text-sm font-semibold">La liga terminó. Gracias por jugar.</p>
+                <FinalPodium />
                 <RankingModal />
               </>
             ) : finished ? (

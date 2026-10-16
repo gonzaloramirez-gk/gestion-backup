@@ -36,8 +36,18 @@ const ERROR_TTL_MS = 5 * 60 * 1000
 /** Techo de entradas por cache — el proceso puede vivir días; evita crecer sin límite. */
 const MAX_CACHE_ENTRIES = 5000
 
-const IPINFO_TIMEOUT_MS = 3000
-const IPLOGS_TIMEOUT_MS = 4000
+/**
+ * IPLogs corre SONDEOS ACTIVOS (HTTP CONNECT, OpenVPN stealth, DTLS…) y su doc
+ * reconoce un tope de 8s del prober; en la práctica una IP de datacenter tarda
+ * ~11s — medido 2026-10-16 contra 140.174.187.15: 11s. Con un timeout corto la
+ * llamada se aborta SIEMPRE y el login queda clasificado `none`: ese fue el bug
+ * reportado (sin badge y sin notificación). El valor cubre el peor caso real
+ * con margen, y la latencia no la paga nadie porque todo corre en el `after()`
+ * del callback y el cache por IP la amortiza a un solo login por IP cada 24h.
+ */
+const IPLOGS_TIMEOUT_MS = 15000
+/** IPinfo responde en milisegundos; 5s es margen de sobra y corre en paralelo. */
+const IPINFO_TIMEOUT_MS = 5000
 
 type CacheEntry<T> = { value: T | null; at: number }
 

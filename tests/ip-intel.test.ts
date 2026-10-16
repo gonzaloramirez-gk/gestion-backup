@@ -214,6 +214,33 @@ describe("lookupIpIntel — servicio (S1/S6/S7/S8)", () => {
     assert.equal(intel.ipinfo?.country, "AR")
   })
 
+  it("una respuesta LENTA de IPLogs se acepta igual (los sondeos activos tardan 8-11s)", async () => {
+    process.env.IPINFO_TOKEN = "tok"
+    // Caso real reportado: IPLogs tarda ~11s cuando corre sus sondeos activos
+    // (HTTP CONNECT, OpenVPN stealth). El stub HONRA el AbortSignal, así que un
+    // timeout demasiado corto aborta de verdad y el login queda sin clasificar.
+    const ipLatencyMs = 5000
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      if (String(url).includes("ipinfo.io")) {
+        return json({ country: "BR", org: "AS40676 Psychz Networks" })
+      }
+      return new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(
+          () => resolve(json({ verdict: "vpn_detected", is_vpn: true, is_proxy: true, signals: [] })),
+          ipLatencyMs,
+        )
+        init?.signal?.addEventListener("abort", () => {
+          clearTimeout(timer)
+          reject(new DOMException("The operation was aborted.", "AbortError"))
+        })
+      })
+    }) as typeof fetch
+
+    const intel = await lookupIpIntel("140.174.187.15", "UA/1")
+    assert.ok(intel)
+    assert.equal(intel.risk, "vpn")
+  })
+
   it("sin nada que registrar → null", async () => {
     globalThis.fetch = (async () => {
       throw new Error("both down")

@@ -14,6 +14,14 @@ import { processEmployeeLogin } from "@/lib/services/employee-late-warnings"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
+/**
+ * La verificación de IP corre en `after()` (`waitUntil`) y hace una llamada a
+ * IPLogs que puede tardar ~11s por sus sondeos activos. Sin presupuesto
+ * explícito, la plataforma puede matar la función antes de que la intel se
+ * persista y el login quedaría sin clasificar en silencio (bug 2026-10-16).
+ * El redirect no espera: esto solo le da aire al trabajo de fondo.
+ */
+export const maxDuration = 60
 
 /**
  * GET /api/auth/google/callback — code exchange + verify + session.

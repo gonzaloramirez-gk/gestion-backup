@@ -302,67 +302,71 @@ export function DailyTaskSummary({
         </div>
       </AppleCardHeader>
 
-      {visibleSummary.assignments.length === 0 ? (
-        <p className="py-6 text-center text-sm text-muted-foreground">
-          {scopeName ? `Sin asignaciones para esta fecha en ${scopeName}.` : "Sin asignaciones para esta fecha."}
-        </p>
-      ) : (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
-            {celulas.length > 1 || groups.length > 0 ? (
-              <>
-                <Label htmlFor="summary-scope" className="text-xs text-muted-foreground">
-                  Célula / Grupo
-                </Label>
-                <Select value={scope} onValueChange={(value) => setScope(value ?? "all")} items={scopeItems}>
-                  <SelectTrigger id="summary-scope" aria-label="Filtrar por célula o grupo" className="w-56">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">Todas</SelectItem>
-                    {celulas.map((c) => (
-                      <SelectItem key={`celula:${c}`} value={`celula:${c}`}>
-                        {c}
-                      </SelectItem>
-                    ))}
-                    {groups.length > 0 ? (
-                      <SelectGroup>
-                        <SelectLabel>Grupos</SelectLabel>
-                        {groups.map((g) => (
-                          <SelectItem key={`group:${g.id}`} value={`group:${g.id}`}>
-                            {g.name}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    ) : null}
-                  </SelectContent>
-                </Select>
-              </>
-            ) : null}
-            <Label htmlFor="summary-person" className="text-xs text-muted-foreground">
-              Usuario
-            </Label>
-            <Select value={personFilter} onValueChange={(value) => setPersonFilter(value ?? "all")} items={[{ value: "all", label: "Todos" }, ...people.map(([id, name]) => ({ value: id, label: name }))]}>
-              <SelectTrigger id="summary-person" aria-label="Filtrar por usuario" className="w-56">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">Todos</SelectItem>
-                {people.map(([id, name]) => (
-                  <SelectItem key={id} value={id}>
-                    {name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center gap-2">
+          {celulas.length > 1 || groups.length > 0 ? (
+            <>
+              <Label htmlFor="summary-scope" className="text-xs text-muted-foreground">
+                Célula / Grupo
+              </Label>
+              <Select value={scope} onValueChange={(value) => setScope(value ?? "all")} items={scopeItems}>
+                <SelectTrigger id="summary-scope" aria-label="Filtrar por célula o grupo" className="w-56">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todas</SelectItem>
+                  {celulas.map((c) => (
+                    <SelectItem key={`celula:${c}`} value={`celula:${c}`}>
+                      {c}
+                    </SelectItem>
+                  ))}
+                  {groups.length > 0 ? (
+                    <SelectGroup>
+                      <SelectLabel>Grupos</SelectLabel>
+                      {groups.map((g) => (
+                        <SelectItem key={`group:${g.id}`} value={`group:${g.id}`}>
+                          {g.name}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  ) : null}
+                </SelectContent>
+              </Select>
+            </>
+          ) : null}
+          {visibleSummary.assignments.length > 0 ? (
+            <>
+              <Label htmlFor="summary-person" className="text-xs text-muted-foreground">
+                Usuario
+              </Label>
+              <Select value={personFilter} onValueChange={(value) => setPersonFilter(value ?? "all")} items={[{ value: "all", label: "Todos" }, ...people.map(([id, name]) => ({ value: id, label: name }))]}>
+                <SelectTrigger id="summary-person" aria-label="Filtrar por usuario" className="w-56">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todos</SelectItem>
+                  {people.map(([id, name]) => (
+                    <SelectItem key={id} value={id}>
+                      {name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </>
+          ) : null}
+        </div>
 
+        {visibleSummary.assignments.length === 0 ? (
+          <p className="py-6 text-center text-sm text-muted-foreground">
+            {scopeName ? `Sin asignaciones para esta fecha en ${scopeName}.` : "Sin asignaciones para esta fecha."}
+          </p>
+        ) : (
           <div className="grid gap-4 lg:grid-cols-2">
             <PersonColumn entries={leftPeople} />
             <PersonColumn entries={rightPeople} />
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </AppleCard>
   )
 }

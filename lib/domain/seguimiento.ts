@@ -369,6 +369,21 @@ export function rankMembers<TStats extends MemberDayStats>(entries: Array<{ key:
   return ranked
 }
 
+/**
+ * Orden de LEADERBOARD: mayor cantidad de tareas primero (empate alfabético).
+ * Es el inverso del orden canónico de `rankMembers` (atención/peor-primero) y
+ * lo usa la vista de Shipping, que muestra a TODOS los usuarios de mayor a
+ * menor en vez de a los que necesitan atención.
+ */
+export function sortRankedByTasksDesc<T extends { stats: { tareas: number; displayName?: string } }>(
+  entries: readonly T[],
+): T[] {
+  return [...entries].sort((a, b) => {
+    if (a.stats.tareas !== b.stats.tareas) return b.stats.tareas - a.stats.tareas
+    return (a.stats.displayName ?? "").localeCompare(b.stats.displayName ?? "", "es")
+  })
+}
+
 // -- Timeline del día por miembro (visual /seguimiento) -----------------------
 // Solo presentación: la agregación (dedupe, waterfill, intervalos) es la misma
 // ya verificada de arriba — acá se expone por segmento para dibujar la barra

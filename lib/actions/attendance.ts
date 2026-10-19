@@ -6,10 +6,12 @@ import { mark, unmark, getAttendanceByDate } from "@/lib/services/attendance"
 import {
   getPersonJustificationOnDate,
   justifyAbsence,
-  justifyAbsenceForPersonOnDate,
+  justifyLate,
+  justifyPersonOnDate,
   markAttendanceForPersonOnDate,
   unjustifyAbsence,
-  unjustifyAbsenceForPersonOnDate,
+  unjustifyLate,
+  unjustifyPersonOnDate,
 } from "@/lib/services/attendance"
 import { runActionResult, type ActionResult } from "@/lib/actions/result"
 import { getCurrentUserId } from "@/lib/auth"
@@ -20,6 +22,8 @@ import {
   isAttendanceJustificationType,
   type Attendance,
   type AttendanceJustification,
+  type AttendanceJustificationKind,
+  type AttendanceJustificationType,
 } from "@/lib/domain"
 
 const PATHS = ["/", "/members", "/asistencias"]
@@ -83,6 +87,45 @@ export async function unjustifyAbsenceAction(memberId: string): Promise<ActionRe
   return result
 }
 
+/**
+ * Justifica el ingreso tardío de hoy de un member propio (solo motivo). Valida
+ * que el member pertenezca al supervisor.
+ */
+export async function justifyLateAction(memberId: string, motive: string): Promise<ActionResult<null>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  const result = await runActionResult(async () => {
+    const cleanMotive = (motive ?? "").trim()
+    if (!cleanMotive) throw new Error("Escribí el motivo del ingreso tardío.")
+    const member = await getMemberById(userId, memberId)
+    if (!member) throw new Error("El miembro no existe en tu célula.")
+    await justifyLate(userId, memberId, cleanMotive)
+    return null
+  })
+  if (result.ok) {
+    revalidateAtt(memberId)
+    revalidatePmPaths()
+  }
+  return result
+}
+
+/** Anula la justificación de ingreso tardío de hoy de un member propio. */
+export async function unjustifyLateAction(memberId: string): Promise<ActionResult<null>> {
+  const userId = await getCurrentUserId()
+  if (!userId) return { ok: false, error: "No autenticado." }
+  const result = await runActionResult(async () => {
+    const member = await getMemberById(userId, memberId)
+    if (!member) throw new Error("El miembro no existe en tu célula.")
+    await unjustifyLate(memberId)
+    return null
+  })
+  if (result.ok) {
+    revalidateAtt(memberId)
+    revalidatePmPaths()
+  }
+  return result
+}
+
 // ---------------------------------------------------------------------------
 // PM — administración cross-tenant desde la card de ausentes (migration 109)
 // ---------------------------------------------------------------------------
@@ -117,14 +160,38 @@ export async function pmJustifyAbsenceAction(
   type: string,
   motive: string,
 ): Promise<ActionResult<null>> {
+  return pmJustifyPersonAction(personId, date, "absence", type, motive)
+}
+
+/** Justifica el ingreso tardío de una persona en una fecha (solo motivo). PM-only. */
+export async function pmJustifyLateAction(
+  personId: string,
+  date: string,
+  motive: string,
+): Promise<ActionResult<null>> {
+  return pmJustifyPersonAction(personId, date, "late", null, motive)
+}
+
+async function pmJustifyPersonAction(
+  personId: string,
+  date: string,
+  kind: AttendanceJustificationKind,
+  type: string | null,
+  motive: string,
+): Promise<ActionResult<null>> {
   const pmId = await requirePmUserId()
-  if (!pmId) return { ok: false, error: "Solo la Project Manager puede justificar inasistencias de otras células." }
+  if (!pmId) return { ok: false, error: "Solo la Project Manager puede justificar asistencias de otras células." }
   if (!isISODate(date ?? "")) return { ok: false, error: "Fecha inválida." }
   const result = await runActionResult(async () => {
-    if (!isAttendanceJustificationType(type)) throw new Error("Tipo de justificación inválido.")
+    // La inasistencia exige tipo predefinido; el tardío va solo con motivo.
+    let resolvedType: AttendanceJustificationType | null = null
+    if (kind === "absence") {
+      if (!isAttendanceJustificationType(type)) throw new Error("Tipo de justificación inválido.")
+      resolvedType = type
+    }
     const cleanMotive = (motive ?? "").trim()
-    if (!cleanMotive) throw new Error("Escribí el motivo de la inasistencia.")
-    await justifyAbsenceForPersonOnDate(personId, date, type, cleanMotive, pmId)
+    if (!cleanMotive) throw new Error("Escribí el motivo de la justificación.")
+    await justifyPersonOnDate(personId, date, kind, resolvedType, cleanMotive, pmId)
     return null
   })
   if (result.ok) revalidatePmPaths()
@@ -136,11 +203,27 @@ export async function pmUnjustifyAbsenceAction(
   personId: string,
   date: string,
 ): Promise<ActionResult<null>> {
+  return pmUnjustifyPersonAction(personId, date, "absence")
+}
+
+/** Anula la justificación de ingreso tardío de una persona en una fecha. PM-only. */
+export async function pmUnjustifyLateAction(
+  personId: string,
+  date: string,
+): Promise<ActionResult<null>> {
+  return pmUnjustifyPersonAction(personId, date, "late")
+}
+
+async function pmUnjustifyPersonAction(
+  personId: string,
+  date: string,
+  kind: AttendanceJustificationKind,
+): Promise<ActionResult<null>> {
   const pmId = await requirePmUserId()
   if (!pmId) return { ok: false, error: "Solo la Project Manager puede anular justificaciones de otras células." }
   if (!isISODate(date ?? "")) return { ok: false, error: "Fecha inválida." }
   const result = await runActionResult(async () => {
-    await unjustifyAbsenceForPersonOnDate(personId, date)
+    await unjustifyPersonOnDate(personId, date, kind)
     return null
   })
   if (result.ok) revalidatePmPaths()

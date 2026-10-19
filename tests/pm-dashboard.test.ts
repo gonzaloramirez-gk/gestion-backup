@@ -20,6 +20,7 @@ import type { Client } from "@libsql/client"
 import { getPmDashboard, type PmFilters } from "@/lib/services/pm-dashboard"
 import { insertLog, updateLocation } from "@/lib/db/repos/login-logs"
 import { insertSheetRows } from "@/lib/db/repos/task-sheets"
+import { createAttendanceJustification } from "@/lib/db/repos/attendance-justifications"
 import { addDays, toArgWeekday, todayISO } from "@/lib/domain/date"
 import { GET, getLicensesWeek, parseLicensesWeekOffset, resolveLicensesWeekStart } from "@/app/api/pm/licenses-week/route"
 import { resetDb, testDb } from "./helpers/db"
@@ -257,6 +258,36 @@ describe("M1 — logins tardíos", () => {
     const data = await getPmDashboard(filters())
     assert.equal(data.kpis.puntualidadPct, 80)
     assert.deepEqual(data.ingresos.daily, [{ date: "2026-08-12", onTime: 8, late: 2 }])
+  })
+
+  it("una tardanza justificada deja de contar pero queda listada marcada", async () => {
+    await seedUser(db, "user-m6", "m6", "M6")
+    await seedPerson(db, "ana.gomez", "Ana Gomez")
+    await seedPerson(db, "pedro.lopez", "Pedro Lopez")
+    await seedMember(db, "member-ana", "user-m6", "ana.gomez", "Ana Gomez")
+    await seedMember(db, "member-pedro", "user-m6", "pedro.lopez", "Pedro Lopez")
+    // Ana a horario (09:00 ART); Pedro tarde (10:00 ART).
+    await seedLogin(db, { personId: "ana.gomez", at: "2026-08-12T12:00:00.000Z", location: "Buenos Aires, Buenos Aires" })
+    await seedLogin(db, { personId: "pedro.lopez", at: "2026-08-12T13:00:00.000Z", location: "Buenos Aires, Buenos Aires" })
+
+    await createAttendanceJustification({
+      userId: "user-m6",
+      memberId: "member-pedro",
+      date: "2026-08-12",
+      kind: "late",
+      type: null,
+      motive: "Trámite médico",
+      authorUserId: "user-m6",
+    })
+
+    const data = await getPmDashboard(filters())
+    // La fila sigue listada, marcada con su justificación.
+    const pedro = data.redZone.lateLogins.find((r) => r.personId === "pedro.lopez")
+    assert.ok(pedro)
+    assert.equal(pedro.justification?.motive, "Trámite médico")
+    // Deja de contar: puntualidad 100% (solo Ana) y Pedro fuera de los conteos.
+    assert.equal(data.kpis.puntualidadPct, 100)
+    assert.deepEqual(data.ingresos.daily, [{ date: "2026-08-12", onTime: 1, late: 0 }])
   })
 })
 

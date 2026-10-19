@@ -69,6 +69,45 @@ export function getEmployeeArrival(logId: string): Promise<EmployeeArrival | und
   return queryOne<EmployeeArrival>("SELECT * FROM employee_login_days WHERE login_log_id=?", [logId])
 }
 
+/**
+ * Un ingreso tardío justificado deja de contar para el registro histórico del
+ * empleado (migration 110): el día pasa de 'counted' a 'excluded' con motivo,
+ * así no suma para las 3 tardanzas semanales ni para el aviso. Idempotente.
+ * `localDate` es la jornada ART del día justificado.
+ */
+export async function excludeEmployeeLateDayForJustification(personId: string, localDate: string): Promise<number> {
+  const tx = await employeeWriteTransaction()
+  try {
+    const changed = await tx.execute({
+      sql: "UPDATE employee_login_days SET state='excluded', reason='justified-late' WHERE person_id=? AND local_date=? AND state='counted'",
+      args: [personId, localDate],
+    })
+    await tx.commit()
+    bumpWriteVersion()
+    return changed.rowsAffected
+  } catch (error) {
+    await tx.rollback()
+    throw error
+  } finally { closeEmployeeTransaction(tx) }
+}
+
+/** Revierta la exclusión por justificación (al anular): el día vuelve a contar. */
+export async function restoreEmployeeLateDayForJustification(personId: string, localDate: string): Promise<number> {
+  const tx = await employeeWriteTransaction()
+  try {
+    const changed = await tx.execute({
+      sql: "UPDATE employee_login_days SET state='counted', reason=NULL WHERE person_id=? AND local_date=? AND state='excluded' AND reason='justified-late'",
+      args: [personId, localDate],
+    })
+    await tx.commit()
+    bumpWriteVersion()
+    return changed.rowsAffected
+  } catch (error) {
+    await tx.rollback()
+    throw error
+  } finally { closeEmployeeTransaction(tx) }
+}
+
 export async function employeeWarningDays(id: string): Promise<EmployeeArrival[]> {
   return query<EmployeeArrival>(`SELECT d.* FROM employee_login_days d JOIN employee_late_warning_logs w
     ON d.person_id=w.person_id AND d.week_start=w.week_start WHERE w.id=? AND w.status='pending' AND d.state='counted' ORDER BY d.local_date`, [id])

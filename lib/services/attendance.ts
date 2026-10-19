@@ -3,7 +3,13 @@
  */
 import { cache } from "react"
 
-import type { Attendance, AttendanceJustification, AttendanceJustificationType, Member } from "@/lib/domain"
+import type {
+  Attendance,
+  AttendanceJustification,
+  AttendanceJustificationKind,
+  AttendanceJustificationType,
+  Member,
+} from "@/lib/domain"
 import { listAttendanceByDate, listAttendanceByMember, markAttendance, unmarkAttendance } from "@/lib/db/repos/attendance"
 import {
   createAttendanceJustification,
@@ -12,7 +18,11 @@ import {
   voidAttendanceJustification,
 } from "@/lib/db/repos/attendance-justifications"
 import { listMembersByPersonIds } from "@/lib/db/repos/members"
-import { query } from "@/lib/db/query"
+import {
+  excludeEmployeeLateDayForJustification,
+  restoreEmployeeLateDayForJustification,
+} from "@/lib/db/repos/employee-late-warnings"
+import { query, queryOne } from "@/lib/db/query"
 import { todayISO, toArgTime } from "@/lib/domain/date"
 
 const memoByDate = cache((userId: string, date: string) => listAttendanceByDate(userId, date))
@@ -42,12 +52,15 @@ export async function unmark(userId: string, memberId: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Justificaciones de inasistencia (migration 109)
+// Justificaciones de asistencia (migration 109/110): inasistencia + tardío
 // ---------------------------------------------------------------------------
 
 /** Justificaciones activas de hoy para un set de members (indexadas por id). */
-export async function getJustifiedToday(memberIds: string[]): Promise<Map<string, AttendanceJustification>> {
-  return listActiveJustificationsByMembers(memberIds, todayISO())
+export async function getJustifiedToday(
+  memberIds: string[],
+  kind: AttendanceJustificationKind = "absence",
+): Promise<Map<string, AttendanceJustification>> {
+  return listActiveJustificationsByMembers(memberIds, todayISO(), kind)
 }
 
 /** Justifica la inasistencia de hoy de un member del supervisor. */
@@ -61,6 +74,7 @@ export async function justifyAbsence(
     userId,
     memberId,
     date: todayISO(),
+    kind: "absence",
     type,
     motive: motive.trim(),
     authorUserId: userId,
@@ -69,7 +83,45 @@ export async function justifyAbsence(
 
 /** Anula la justificación de inasistencia de hoy de un member. */
 export async function unjustifyAbsence(memberId: string): Promise<boolean> {
-  return voidAttendanceJustification(memberId, todayISO())
+  return voidAttendanceJustification(memberId, todayISO(), "absence")
+}
+
+/** Justifica el ingreso tardío de hoy de un member del supervisor (solo motivo). */
+export async function justifyLate(userId: string, memberId: string, motive: string): Promise<AttendanceJustification> {
+  const date = todayISO()
+  const justification = await createAttendanceJustification({
+    userId,
+    memberId,
+    date,
+    kind: "late",
+    type: null,
+    motive: motive.trim(),
+    authorUserId: userId,
+  })
+  // Sacar el día del registro histórico del empleado (no suma para las 3
+  // tardanzas semanales): el member puede tener persona global o no.
+  await excludeEmployeeDayForMember(memberId, date)
+  return justification
+}
+
+/** Anula la justificación de ingreso tardío de hoy de un member. */
+export async function unjustifyLate(memberId: string): Promise<boolean> {
+  const date = todayISO()
+  const voided = await voidAttendanceJustification(memberId, date, "late")
+  await restoreEmployeeDayForMember(memberId, date)
+  return voided
+}
+
+/** Resuelve la persona global de un member y excluye su día del registro. */
+async function excludeEmployeeDayForMember(memberId: string, date: string): Promise<void> {
+  const row = await queryOne<{ person_id: string | null }>("SELECT person_id FROM members WHERE id = ?", [memberId])
+  if (row?.person_id) await excludeEmployeeLateDayForJustification(row.person_id, date)
+}
+
+/** Resuelve la persona global de un member y restaura su día en el registro. */
+async function restoreEmployeeDayForMember(memberId: string, date: string): Promise<void> {
+  const row = await queryOne<{ person_id: string | null }>("SELECT person_id FROM members WHERE id = ?", [memberId])
+  if (row?.person_id) await restoreEmployeeLateDayForJustification(row.person_id, date)
 }
 
 /**
@@ -97,23 +149,26 @@ export async function markAttendanceForPersonOnDate(
 export async function getPersonJustificationOnDate(
   personId: string,
   date: string,
+  kind: AttendanceJustificationKind = "absence",
 ): Promise<AttendanceJustification | undefined> {
   const members = await listMembersByPersonIds([personId])
   for (const member of members) {
-    const justification = await getActiveJustification(member.id, date)
+    const justification = await getActiveJustification(member.id, date, kind)
     if (justification) return justification
   }
   return undefined
 }
 
 /**
- * Justifica la inasistencia de una PERSONA en una fecha: escribe una fila por
- * cada member del roster global de esa persona (cross-tenant, lo usa el PM).
+ * Justifica a una PERSONA en una fecha: escribe una fila por cada member del
+ * roster global de esa persona (cross-tenant, lo usa el PM). `kind` distingue
+ * inasistencia de ingreso tardío.
  */
-export async function justifyAbsenceForPersonOnDate(
+export async function justifyPersonOnDate(
   personId: string,
   date: string,
-  type: AttendanceJustificationType,
+  kind: AttendanceJustificationKind,
+  type: AttendanceJustificationType | null,
   motive: string,
   authorUserId: string,
 ): Promise<{ membersJustified: number }> {
@@ -124,24 +179,29 @@ export async function justifyAbsenceForPersonOnDate(
       userId: member.userId,
       memberId: member.id,
       date,
+      kind,
       type,
       motive: cleanMotive,
       authorUserId,
     })
   }
+  // El tardío justificado no suma al registro histórico del empleado.
+  if (kind === "late") await excludeEmployeeLateDayForJustification(personId, date)
   return { membersJustified: members.length }
 }
 
-/** Anula la justificación de inasistencia de una PERSONA en una fecha. */
-export async function unjustifyAbsenceForPersonOnDate(
+/** Anula la justificación de una PERSONA en una fecha para el `kind` dado. */
+export async function unjustifyPersonOnDate(
   personId: string,
   date: string,
+  kind: AttendanceJustificationKind,
 ): Promise<{ membersUnjustified: number }> {
   const members = await listMembersByPersonIds([personId])
   let count = 0
   for (const member of members) {
-    if (await voidAttendanceJustification(member.id, date)) count += 1
+    if (await voidAttendanceJustification(member.id, date, kind)) count += 1
   }
+  if (kind === "late") await restoreEmployeeLateDayForJustification(personId, date)
   return { membersUnjustified: count }
 }
 

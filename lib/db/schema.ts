@@ -517,8 +517,14 @@ export type AttendanceJustificationRow = {
   member_id: string
   /** Jornada justificada (YYYY-MM-DD). */
   date: string
-  /** Uno de TIME_OFF_TYPES (vacation/license/sickness/holiday/sanction). */
-  justification_type: string
+  /** 'absence' (no ingresó) | 'late' (primer ingreso tardío) — migration 110. */
+  kind: string
+  /**
+   * Uno de TIME_OFF_TYPES (vacation/license/sickness/holiday/sanction).
+   * NULL en las justificaciones de tardío, que llevan solo motivo
+   * (migration 111).
+   */
+  justification_type: string | null
   motive: string
   /** users.id del autor (supervisor dueño o PM). */
   author_user_id: string

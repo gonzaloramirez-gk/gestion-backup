@@ -34,8 +34,14 @@ import type {
 } from "@/lib/services/pm-dashboard"
 import { cn } from "@/lib/utils"
 import { PersonAvatar } from "@/components/feature/person-avatar"
-import { AbsenceJustificationDialog } from "@/components/feature/absence-justification-dialog"
-import { pmJustifyAbsenceAction, pmMarkAttendanceAction, pmUnjustifyAbsenceAction } from "@/lib/actions/attendance"
+import { AbsenceJustificationDialog, JustificationDetail } from "@/components/feature/absence-justification-dialog"
+import {
+  pmJustifyAbsenceAction,
+  pmJustifyLateAction,
+  pmMarkAttendanceAction,
+  pmUnjustifyAbsenceAction,
+  pmUnjustifyLateAction,
+} from "@/lib/actions/attendance"
 import { PmChart } from "./mono-charts"
 import { AccessDayDialog, BachePersonDialog } from "./detail-dialogs"
 
@@ -146,6 +152,10 @@ function artDayOf(iso: string): string {
  * M1 — Logins tardíos como lista refinada (sin chart, por decisión de
  * producto): avatar con iniciales, hora destacada y minutos de atraso.
  * Click en una fila → respaldo: todos los accesos de esa persona ese día.
+ *
+ * Click derecho → justificar el ingreso tardío (tipo + texto libre, migration
+ * 110). Una tardanza justificada deja de contar (no baja la puntualidad) pero
+ * queda visible marcada.
  */
 export function LateLoginsCard({
   lateLogins,
@@ -154,11 +164,81 @@ export function LateLoginsCard({
   lateLogins: PmDashboardData["redZone"]["lateLogins"]
   accessLogs: PmDashboardData["accessLogs"]
 }) {
+  type LateJustification = NonNullable<PmDashboardData["redZone"]["lateLogins"][number]["justification"]>
+  const router = useRouter()
+  const [, startTransition] = useTransition()
+  const keyOf = (personId: string, date: string) => `${personId}|${date}`
+  const [justified, setJustified] = useState<Record<string, LateJustification>>(() =>
+    Object.fromEntries(
+      lateLogins
+        .filter((row) => row.justification)
+        .map((row) => [keyOf(row.personId, row.date), row.justification!]),
+    ),
+  )
+  const [justifyRow, setJustifyRow] = useState<{ personId: string; personName: string; date: string } | null>(null)
+  const [detailRow, setDetailRow] = useState<{ personName: string; justification: LateJustification } | null>(null)
   const [selected, setSelected] = useState<{
     personId: string
     date: string
     personName: string
   } | null>(null)
+
+  function refresh() {
+    startTransition(() => router.refresh())
+  }
+
+  function removeJustification(row: PmDashboardData["redZone"]["lateLogins"][number]) {
+    const key = keyOf(row.personId, row.date)
+    setJustified((current) => {
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+    startTransition(async () => {
+      const result = await pmUnjustifyLateAction(row.personId, row.date)
+      if (result.ok) {
+        toast.success("Justificación quitada")
+        refresh()
+      } else {
+        setJustified((current) => {
+          const previous = justified[key]
+          return previous ? { ...current, [key]: previous } : current
+        })
+        toast.error(result.error)
+      }
+    })
+  }
+
+  async function submitJustification(
+    person: { personId: string; personName: string; date: string },
+    motive: string,
+  ) {
+    const key = keyOf(person.personId, person.date)
+    const result = await pmJustifyLateAction(person.personId, person.date, motive)
+    if (result.ok) {
+      setJustified((current) => ({
+        ...current,
+        [key]: {
+          id: `local-${key}`,
+          memberId: "",
+          date: person.date,
+          kind: "late",
+          type: null,
+          motive,
+          authorUserId: "",
+          createdAt: new Date().toISOString(),
+          authorName: null,
+        },
+      }))
+      toast.success("Ingreso tardío justificado")
+      refresh()
+      return { ok: true as const }
+    }
+    toast.error(result.error)
+    return { ok: false as const, error: result.error }
+  }
+
+  const pendingCount = lateLogins.filter((row) => !justified[keyOf(row.personId, row.date)]).length
 
   const selectedEntries = (() => {
     if (!selected) return []
@@ -176,7 +256,7 @@ export function LateLoginsCard({
           icon={AlertTriangleIcon}
           title="Logins tardíos"
           hint="Primer ingreso después de 09:30 ART"
-          count={lateLogins.length}
+          count={pendingCount}
           tone="destructive"
         />
         <CardContent className="flex min-h-0 flex-1 flex-col pt-0">
@@ -187,45 +267,103 @@ export function LateLoginsCard({
               <ul className="divide-y divide-foreground/5 pr-1">
                 {lateLogins.map((row) => {
                   const late = minutesLate(row.time)
+                  const justification = justified[keyOf(row.personId, row.date)]
                   return (
                     <li key={`${row.personId}-${row.date}`}>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSelected({
-                            personId: row.personId,
-                            date: row.date,
-                            personName: row.personName ?? row.personId,
-                          })
-                        }
-                        className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-1 py-2.5 text-left transition-colors hover:bg-muted/50"
-                      >
-                        <PersonAvatar
-                          name={row.personName ?? row.personId}
-                          picture={row.picture}
-                          className="size-9 text-[11px]"
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-medium text-foreground">
-                            {row.personName ?? row.personId}
-                          </span>
-                          <span className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
-                            {row.date}
-                            <span className="text-foreground/20">·</span>
-                            <CelulaBadge celula={row.celula} />
-                          </span>
-                        </span>
-                        <span className="shrink-0 text-right">
-                          <span className="block text-sm font-semibold tabular-nums text-foreground">
-                            {row.time}
-                          </span>
-                          {late !== null && late > 0 ? (
-                            <span className="block text-[11px] font-medium tabular-nums text-destructive">
-                              +{late} min
+                      <ContextMenu>
+                        <ContextMenuTrigger
+                          render={
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelected({
+                                  personId: row.personId,
+                                  date: row.date,
+                                  personName: row.personName ?? row.personId,
+                                })
+                              }
+                              className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-1 py-2.5 text-left transition-colors hover:bg-muted/50"
+                            />
+                          }
+                        >
+                          <PersonAvatar
+                            name={row.personName ?? row.personId}
+                            picture={row.picture}
+                            className="size-9 text-[11px]"
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="flex flex-wrap items-center gap-2">
+                              <span className="block truncate text-sm font-medium text-foreground">
+                                {row.personName ?? row.personId}
+                              </span>
+                              {justification ? (
+                                <Badge
+                                  variant="outline"
+                                  className="shrink-0 border-transparent bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                                  title="Ingreso tardío justificado"
+                                >
+                                  Justificado
+                                </Badge>
+                              ) : null}
                             </span>
+                            <span className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
+                              {row.date}
+                              <span className="text-foreground/20">·</span>
+                              <CelulaBadge celula={row.celula} />
+                            </span>
+                            {justification ? (
+                              <span className="mt-0.5 block truncate text-xs text-muted-foreground">{justification.motive}</span>
+                            ) : null}
+                          </span>
+                          <span className="shrink-0 text-right">
+                            <span className="block text-sm font-semibold tabular-nums text-foreground">
+                              {row.time}
+                            </span>
+                            {late !== null && late > 0 ? (
+                              <span
+                                className={cn(
+                                  "block text-[11px] font-medium tabular-nums",
+                                  justification ? "text-muted-foreground line-through" : "text-destructive",
+                                )}
+                              >
+                                +{late} min
+                              </span>
+                            ) : null}
+                          </span>
+                        </ContextMenuTrigger>
+                        <ContextMenuContent className="w-56">
+                          <ContextMenuItem
+                            onClick={() =>
+                              setJustifyRow({
+                                personId: row.personId,
+                                personName: row.personName ?? row.personId,
+                                date: row.date,
+                              })
+                            }
+                          >
+                            {justification ? "Editar justificación" : "Justificar ingreso tardío"}
+                          </ContextMenuItem>
+                          {justification ? (
+                            <>
+                              <ContextMenuSeparator />
+                              <ContextMenuItem
+                                onClick={() =>
+                                  setDetailRow({
+                                    personName: row.personName ?? row.personId,
+                                    justification,
+                                  })
+                                }
+                              >
+                                <InfoIcon className="size-4" aria-hidden />
+                                Ver detalle
+                              </ContextMenuItem>
+                              <ContextMenuItem variant="destructive" onClick={() => removeJustification(row)}>
+                                Quitar justificación
+                              </ContextMenuItem>
+                            </>
                           ) : null}
-                        </span>
-                      </button>
+                        </ContextMenuContent>
+                      </ContextMenu>
                     </li>
                   )
                 })}
@@ -244,6 +382,37 @@ export function LateLoginsCard({
         subtitle={selected ? `Todos sus accesos del ${selected.date}` : undefined}
         entries={selectedEntries}
       />
+
+      {justifyRow ? (
+        <AbsenceJustificationDialog
+          key={`${justifyRow.personId}-${justifyRow.date}`}
+          open
+          onOpenChange={(open) => !open && setJustifyRow(null)}
+          subjectName={justifyRow.personName}
+          title="Justificar ingreso tardío"
+          description={null}
+          showType={false}
+          initialMotive={justified[keyOf(justifyRow.personId, justifyRow.date)]?.motive ?? ""}
+          onSubmit={(_type, motive) => submitJustification(justifyRow, motive)}
+        />
+      ) : null}
+
+      {detailRow ? (
+        <Dialog open onOpenChange={(open) => !open && setDetailRow(null)}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>Detalle del ingreso tardío</DialogTitle>
+              <DialogDescription>{detailRow.personName}</DialogDescription>
+            </DialogHeader>
+            <JustificationDetail justification={detailRow.justification} />
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setDetailRow(null)}>
+                Cerrar
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : null}
     </>
   )
 }
@@ -313,7 +482,7 @@ export function AusentesCard({
 
   async function submitJustification(
     person: { id: string; name: string },
-    type: AusenteJustification["type"],
+    type: NonNullable<AusenteJustification["type"]>,
     motive: string,
   ) {
     const result = await pmJustifyAbsenceAction(person.id, date, type, motive)
@@ -324,6 +493,7 @@ export function AusentesCard({
           id: `local-${person.id}`,
           memberId: "",
           date,
+          kind: "absence",
           type,
           motive,
           authorUserId: "",
@@ -378,7 +548,9 @@ export function AusentesCard({
                                 className="shrink-0 border-transparent bg-amber-500/10 text-amber-700 dark:text-amber-300"
                                 title="Inasistencia justificada"
                               >
-                                {ATTENDANCE_JUSTIFICATION_TYPE_LABEL[justification.type]}
+                                {justification.type
+                                  ? ATTENDANCE_JUSTIFICATION_TYPE_LABEL[justification.type]
+                                  : "Justificada"}
                               </Badge>
                             ) : null}
                             {row.onLeave ? (
@@ -443,7 +615,7 @@ export function AusentesCard({
           subjectName={justifyPerson.name}
           initialType={justified[justifyPerson.id]?.type ?? "license"}
           initialMotive={justified[justifyPerson.id]?.motive ?? ""}
-          onSubmit={(type, motive) => submitJustification(justifyPerson, type, motive)}
+          onSubmit={(type, motive) => submitJustification(justifyPerson, type ?? "license", motive)}
         />
       ) : null}
 
@@ -454,28 +626,7 @@ export function AusentesCard({
               <DialogTitle>Detalle de la ausencia</DialogTitle>
               <DialogDescription>{detailPerson.name}</DialogDescription>
             </DialogHeader>
-            <dl className="space-y-3 text-sm">
-              <div className="space-y-0.5">
-                <dt className="text-xs font-medium text-muted-foreground">Tipo</dt>
-                <dd className="text-foreground">
-                  {ATTENDANCE_JUSTIFICATION_TYPE_LABEL[detailPerson.justification.type]}
-                </dd>
-              </div>
-              <div className="space-y-0.5">
-                <dt className="text-xs font-medium text-muted-foreground">Motivo</dt>
-                <dd className="whitespace-pre-wrap text-foreground">{detailPerson.justification.motive}</dd>
-              </div>
-              <div className="space-y-0.5">
-                <dt className="text-xs font-medium text-muted-foreground">Fecha</dt>
-                <dd className="text-foreground tabular-nums">{detailPerson.justification.date}</dd>
-              </div>
-              {detailPerson.justification.authorName ? (
-                <div className="space-y-0.5">
-                  <dt className="text-xs font-medium text-muted-foreground">Registrada por</dt>
-                  <dd className="text-foreground">{detailPerson.justification.authorName}</dd>
-                </div>
-              ) : null}
-            </dl>
+            <JustificationDetail justification={detailPerson.justification} />
             <DialogFooter>
               <Button variant="outline" onClick={() => setDetailPerson(null)}>
                 Cerrar

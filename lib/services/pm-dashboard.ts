@@ -22,7 +22,10 @@ import { LATE_LOGIN_THRESHOLD } from "@/lib/services/notifications"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { celulaByPersonIndex } from "@/lib/services/daily-tasks"
 import { listOfficialOnDate } from "@/lib/db/repos/peopleforce"
-import { listActiveJustificationsByMembers } from "@/lib/db/repos/attendance-justifications"
+import {
+  listActiveJustificationsByMembers,
+  listActiveJustificationsByMembersAndDates,
+} from "@/lib/db/repos/attendance-justifications"
 import { getUserById } from "@/lib/db/repos/users"
 import { listSanctionsCovering } from "@/lib/db/repos/timeoff"
 import { addDays, eachDateInRange, toArgHour, toArgTime, utcMinutesOfDay } from "@/lib/domain/date"
@@ -38,6 +41,29 @@ import type { AttendanceJustification } from "@/lib/domain"
  * del dominio + el nombre del autor (para "ver el detalle").
  */
 export type AttendanceJustificationView = AttendanceJustification & { authorName: string | null }
+
+/** Índice personId → member ids del roster global (para resolver justificaciones). */
+function buildMemberIdsByPerson(roster: GlobalMember[]): Map<string, string[]> {
+  const map = new Map<string, string[]>()
+  for (const member of roster) {
+    if (!member.personId) continue
+    const list = map.get(member.personId)
+    if (list) list.push(member.id)
+    else map.set(member.personId, [member.id])
+  }
+  return map
+}
+
+/** Nombres de usuario de los autores usados en un set de justificaciones. */
+async function loadAuthorNames(justifications: Iterable<AttendanceJustification>): Promise<Map<string, string>> {
+  const authorIds = [...new Set([...justifications].map((j) => j.authorUserId))]
+  const names = new Map<string, string>()
+  for (const authorId of authorIds) {
+    const author = await getUserById(authorId)
+    if (author) names.set(authorId, author.username)
+  }
+  return names
+}
 
 // ---------------------------------------------------------------------------
 // Contratos
@@ -61,6 +87,8 @@ export type LateLoginRow = {
   time: string
   /** Google photo URL — null when unknown. */
   picture: string | null
+  /** Justificación de ingreso tardío activa (migration 110), o null. */
+  justification: AttendanceJustificationView | null
 }
 
 export type LocationChangeRow = {
@@ -499,11 +527,44 @@ export async function getPmDashboard(
   const deliveries = rangeDeliveries.filter((d) => d.art_date === hasta)
 
   // ---- M1 + puntualidad + ingresos (una sola pasada sobre firstRows) ----
+  // Índice person → members del roster global: resuelve justificaciones (que
+  // viven por member) desde las filas del dashboard (que vienen por persona).
+  const memberIdsByPerson = buildMemberIdsByPerson(roster)
+
   const lateLogins: LateLoginRow[] = []
   const byDay = new Map<string, { onTime: number; late: number }>()
   const byCelula = new Map<string | null, { onTime: number; late: number }>()
   let onTimeTotal = 0
   let lateTotal = 0
+
+  // Pre-carga de justificaciones de tardío (member × fecha): una tardanza
+  // justificada NO cuenta —ni en la lista-kpi ni en la puntualidad— pero la
+  // fila queda visible marcada. Se resuelve ANTES del conteo.
+  const lateCandidates: Array<{ personId: string; date: string }> = []
+  for (const row of firstRows) {
+    if (!row.personId || !inFilter(row.personId)) continue
+    if (utcMinutesOfDay(row.firstLogin) <= LATE_MINUTES_UTC) continue
+    lateCandidates.push({ personId: row.personId, date: row.artDay })
+  }
+  const candidateMemberIds = [
+    ...new Set(lateCandidates.flatMap((c) => memberIdsByPerson.get(c.personId) ?? [])),
+  ]
+  const candidateDates = [...new Set(lateCandidates.map((c) => c.date))]
+  const lateJustifications = await listActiveJustificationsByMembersAndDates(
+    candidateMemberIds,
+    candidateDates,
+    "late",
+  )
+  const lateAuthorNames = await loadAuthorNames(lateJustifications.values())
+  const lateJustificationFor = (personId: string, date: string): AttendanceJustificationView | null => {
+    for (const memberId of memberIdsByPerson.get(personId) ?? []) {
+      const justification = lateJustifications.get(`${memberId}\u0000${date}`)
+      if (justification) {
+        return { ...justification, authorName: lateAuthorNames.get(justification.authorUserId) ?? null }
+      }
+    }
+    return null
+  }
 
   for (const row of firstRows) {
     if (!inFilter(row.personId)) continue
@@ -512,6 +573,7 @@ export async function getPmDashboard(
     const cellKey = celulaOf(row.personId)
     const cell = byCelula.get(cellKey) ?? { onTime: 0, late: 0 }
     if (isLate) {
+      const justification = row.personId ? lateJustificationFor(row.personId, row.artDay) : null
       lateLogins.push({
         personId: row.personId,
         personName: row.personName,
@@ -520,10 +582,14 @@ export async function getPmDashboard(
         firstLoginAt: row.firstLogin,
         time: toArgTime(new Date(row.firstLogin)),
         picture: row.picture,
+        justification,
       })
-      day.late += 1
-      cell.late += 1
-      lateTotal += 1
+      // Justificada: NO cuenta (ni tarde ni a horario) — no baja la puntualidad.
+      if (!justification) {
+        day.late += 1
+        cell.late += 1
+        lateTotal += 1
+      }
     } else {
       day.onTime += 1
       cell.onTime += 1
@@ -717,22 +783,11 @@ export async function getPmDashboard(
   const ausentes = await (async () => {
     // Justificaciones de inasistencia de la fecha (migration 109): el PM las ve
     // y las administra desde la card de ausentes. Se leen por member (bulk) y
-    // se mapean a personId con el roster ya cargado; si una persona tiene
+    // se mapean a personId con el índice ya construido; si una persona tiene
     // varios members, gana la primera justificación activa.
-    const memberIdsByPerson = new Map<string, string[]>()
-    for (const [memberId, personId] of memberToPerson.entries()) {
-      const list = memberIdsByPerson.get(personId)
-      if (list) list.push(memberId)
-      else memberIdsByPerson.set(personId, [memberId])
-    }
     const ausenteMemberIds = ausentesBase.flatMap(([personId]) => memberIdsByPerson.get(personId) ?? [])
     const justificationByMember = await listActiveJustificationsByMembers(ausenteMemberIds, hasta)
-    const authorIds = [...new Set([...justificationByMember.values()].map((j) => j.authorUserId))]
-    const authorNameById = new Map<string, string>()
-    for (const authorId of authorIds) {
-      const author = await getUserById(authorId)
-      if (author) authorNameById.set(authorId, author.username)
-    }
+    const authorNameById = await loadAuthorNames(justificationByMember.values())
     const justificationByPerson = new Map<string, AttendanceJustificationView>()
     for (const [memberId, personId] of memberToPerson.entries()) {
       if (justificationByPerson.has(personId)) continue

@@ -69,7 +69,8 @@ export default async function DashboardPage({
   ])
   const summaries = await getMemberTrackingSummaries(userId, members)
   const presentToday = await getPresentToday(userId, members)
-  const justifiedToday = await getJustifiedToday(members.map((member) => member.id))
+  const justifiedToday = await getJustifiedToday(members.map((member) => member.id), "absence")
+  const lateJustifiedToday = await getJustifiedToday(members.map((member) => member.id), "late")
   const activeSheetGoals = allSheetGoals.filter((goal) => goal.status === "active").length
 
   // "Ahora en mi célula": strip en vivo unificado (plataforma + planilla)
@@ -150,6 +151,12 @@ export default async function DashboardPage({
           presentIds={presentToday.map((member) => member.id)}
           justifications={Object.fromEntries(
             [...justifiedToday.entries()].map(([memberId, justification]) => [
+              memberId,
+              { type: justification.type, motive: justification.motive },
+            ]),
+          )}
+          lateJustifications={Object.fromEntries(
+            [...lateJustifiedToday.entries()].map(([memberId, justification]) => [
               memberId,
               { type: justification.type, motive: justification.motive },
             ]),

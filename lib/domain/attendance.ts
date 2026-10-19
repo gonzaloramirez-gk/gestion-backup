@@ -38,13 +38,27 @@ export function isAttendanceJustificationType(value: unknown): value is Attendan
   return typeof value === "string" && (ATTENDANCE_JUSTIFICATION_TYPES as readonly string[]).includes(value)
 }
 
-/** Justificación de inasistencia de un día (migration 109). */
+/**
+ * Qué se está justificando: la inasistencia (no ingresó) o el ingreso tardío
+ * (primer ingreso después del umbral). Un (member, fecha) tiene a lo sumo una
+ * justificación ACTIVA por kind (migration 110).
+ */
+export const ATTENDANCE_JUSTIFICATION_KINDS = ["absence", "late"] as const
+export type AttendanceJustificationKind = (typeof ATTENDANCE_JUSTIFICATION_KINDS)[number]
+
+/** Justificación de asistencia de un día (migration 109/110/111). */
 export type AttendanceJustification = {
   id: string
   memberId: string
   /** ISO date (YYYY-MM-DD) justificada. */
   date: string
-  type: AttendanceJustificationType
+  /** Inasistencia o ingreso tardío. */
+  kind: AttendanceJustificationKind
+  /**
+   * Tipo predefinido. Presente en la inasistencia; NULL en el ingreso tardío
+   * (que lleva solo `motive`).
+   */
+  type: AttendanceJustificationType | null
   /** Detalle en texto libre. */
   motive: string
   /** users.id del autor. */

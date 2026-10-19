@@ -502,6 +502,31 @@ export type AttendanceRow = {
   created_at: string
 }
 
+export const ATTENDANCE_JUSTIFICATION_STATUSES = ["active", "voided"] as const
+export type AttendanceJustificationStatus = (typeof ATTENDANCE_JUSTIFICATION_STATUSES)[number]
+
+/**
+ * Justificación de inasistencia (migration 109) — una fila por (member,
+ * fecha): la persona NO ingresó y el supervisor/PM deja constancia. Tipo
+ * predefinido (reusa los tipos de time-off) + texto libre inmutable: anular
+ * solo marca status='voided' con voided_at; re-justificar es fila NUEVA.
+ */
+export type AttendanceJustificationRow = {
+  id: string
+  user_id: string
+  member_id: string
+  /** Jornada justificada (YYYY-MM-DD). */
+  date: string
+  /** Uno de TIME_OFF_TYPES (vacation/license/sickness/holiday/sanction). */
+  justification_type: string
+  motive: string
+  /** users.id del autor (supervisor dueño o PM). */
+  author_user_id: string
+  status: AttendanceJustificationStatus
+  created_at: string
+  voided_at: string | null
+}
+
 export type MigrationRow = {
   version: string
   applied_at: string

@@ -22,6 +22,8 @@ import { LATE_LOGIN_THRESHOLD } from "@/lib/services/notifications"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { celulaByPersonIndex } from "@/lib/services/daily-tasks"
 import { listOfficialOnDate } from "@/lib/db/repos/peopleforce"
+import { listActiveJustificationsByMembers } from "@/lib/db/repos/attendance-justifications"
+import { getUserById } from "@/lib/db/repos/users"
 import { listSanctionsCovering } from "@/lib/db/repos/timeoff"
 import { addDays, eachDateInRange, toArgHour, toArgTime, utcMinutesOfDay } from "@/lib/domain/date"
 import { LOCATION_HISTORY_WINDOW, isLocationChange, previousLocations } from "@/lib/domain/location"
@@ -29,6 +31,13 @@ import { normalizeInitiativeName } from "@/lib/domain/seguimiento"
 import { LONG_BACHE_MINUTES, bacheMinutes } from "@/lib/domain/baches"
 import { summarizeBacheTotals } from "@/lib/domain/bache-summary"
 import { loadBachesOverview, type BacheCelulaGroup, type BacheTaskEntry } from "@/lib/services/baches-overview"
+import type { AttendanceJustification } from "@/lib/domain"
+
+/**
+ * Justificación de inasistencia tal como la renderiza el dashboard: el motivo
+ * del dominio + el nombre del autor (para "ver el detalle").
+ */
+export type AttendanceJustificationView = AttendanceJustification & { authorName: string | null }
 
 // ---------------------------------------------------------------------------
 // Contratos
@@ -161,7 +170,16 @@ export type PmDashboardData = {
     gaps: GapRow[]
   }
   /** Personas del roster (matched) que NO ingresaron sesión en la fecha `hasta`. */
-  ausentes: { personId: string; personName: string; celula: string | null; onLeave: boolean; onSanction: boolean; picture: string | null }[]
+  ausentes: {
+    personId: string
+    personName: string
+    celula: string | null
+    onLeave: boolean
+    onSanction: boolean
+    picture: string | null
+    /** Justificación de inasistencia activa de la fecha (migration 109), o null. */
+    justification: AttendanceJustificationView | null
+  }[]
   ingresos: {
     daily: { date: string; onTime: number; late: number }[]
     /** Por célula; null = bucket "Sin célula" (solo matcheados sin member). */
@@ -696,16 +714,48 @@ export async function getPmDashboard(
       if (personId) sanctionedSet.add(personId)
     }
   }
-  const ausentes = ausentesBase
-    .map(([personId, info]) => ({
-      personId,
-      personName: info.personName,
-      celula: info.celula,
-      onLeave: onLeaveSet.has(personId),
-      onSanction: sanctionedSet.has(personId),
-      picture: info.picture,
-    }))
-    .sort((a, b) => a.personName.localeCompare(b.personName, "es"))
+  const ausentes = await (async () => {
+    // Justificaciones de inasistencia de la fecha (migration 109): el PM las ve
+    // y las administra desde la card de ausentes. Se leen por member (bulk) y
+    // se mapean a personId con el roster ya cargado; si una persona tiene
+    // varios members, gana la primera justificación activa.
+    const memberIdsByPerson = new Map<string, string[]>()
+    for (const [memberId, personId] of memberToPerson.entries()) {
+      const list = memberIdsByPerson.get(personId)
+      if (list) list.push(memberId)
+      else memberIdsByPerson.set(personId, [memberId])
+    }
+    const ausenteMemberIds = ausentesBase.flatMap(([personId]) => memberIdsByPerson.get(personId) ?? [])
+    const justificationByMember = await listActiveJustificationsByMembers(ausenteMemberIds, hasta)
+    const authorIds = [...new Set([...justificationByMember.values()].map((j) => j.authorUserId))]
+    const authorNameById = new Map<string, string>()
+    for (const authorId of authorIds) {
+      const author = await getUserById(authorId)
+      if (author) authorNameById.set(authorId, author.username)
+    }
+    const justificationByPerson = new Map<string, AttendanceJustificationView>()
+    for (const [memberId, personId] of memberToPerson.entries()) {
+      if (justificationByPerson.has(personId)) continue
+      const justification = justificationByMember.get(memberId)
+      if (justification) {
+        justificationByPerson.set(personId, {
+          ...justification,
+          authorName: authorNameById.get(justification.authorUserId) ?? null,
+        })
+      }
+    }
+    return ausentesBase
+      .map(([personId, info]) => ({
+        personId,
+        personName: info.personName,
+        celula: info.celula,
+        onLeave: onLeaveSet.has(personId),
+        onSanction: sanctionedSet.has(personId),
+        picture: info.picture,
+        justification: justificationByPerson.get(personId) ?? null,
+      }))
+      .sort((a, b) => a.personName.localeCompare(b.personName, "es"))
+  })()
 
   // ---- Baches / exceso / justificados: capa canónica -----------------------
   // El dashboard consume el MISMO agregado que /pm/seguimiento/baches y

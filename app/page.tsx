@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/empty"
 import { getMembers } from "@/lib/services/members"
 import { getMemberTrackingSummaries, getTrackingMetrics } from "@/lib/services/tracking"
-import { getPresentToday } from "@/lib/services/attendance"
+import { getPresentToday, getJustifiedToday } from "@/lib/services/attendance"
 import { listTaskGoals } from "@/lib/db/repos/task-sheets"
 import { listCelulas } from "@/lib/db/repos/people"
 import { getLiveCellStatusUnified } from "@/lib/services/seguimiento"
@@ -69,6 +69,7 @@ export default async function DashboardPage({
   ])
   const summaries = await getMemberTrackingSummaries(userId, members)
   const presentToday = await getPresentToday(userId, members)
+  const justifiedToday = await getJustifiedToday(members.map((member) => member.id))
   const activeSheetGoals = allSheetGoals.filter((goal) => goal.status === "active").length
 
   // "Ahora en mi célula": strip en vivo unificado (plataforma + planilla)
@@ -144,7 +145,16 @@ export default async function DashboardPage({
             </p>
           </div>
         </AppleCardHeader>
-        <QuickAttendance members={members} presentIds={presentToday.map((member) => member.id)} />
+        <QuickAttendance
+          members={members}
+          presentIds={presentToday.map((member) => member.id)}
+          justifications={Object.fromEntries(
+            [...justifiedToday.entries()].map(([memberId, justification]) => [
+              memberId,
+              { type: justification.type, motive: justification.motive },
+            ]),
+          )}
+        />
       </AppleCard>
 
       <AppleCard>

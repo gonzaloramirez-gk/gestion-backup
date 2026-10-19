@@ -1,11 +1,30 @@
-import { useState } from "react"
-import { AlertTriangleIcon, TimerIcon, UserXIcon } from "lucide-react"
+import { useState, useTransition } from "react"
+import { useRouter } from "next/navigation"
+import { AlertTriangleIcon, InfoIcon, TimerIcon, UserXIcon } from "lucide-react"
+import { toast } from "sonner"
 
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { NativeSelect } from "@/components/ui/native-select"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { LONG_BACHE_MINUTES, bacheTone } from "@/lib/domain/baches"
+import { ATTENDANCE_JUSTIFICATION_TYPE_LABEL } from "@/lib/domain/attendance"
 import type {
   GapInitiativeInsight,
   GapMemberLeader,
@@ -15,6 +34,8 @@ import type {
 } from "@/lib/services/pm-dashboard"
 import { cn } from "@/lib/utils"
 import { PersonAvatar } from "@/components/feature/person-avatar"
+import { AbsenceJustificationDialog } from "@/components/feature/absence-justification-dialog"
+import { pmJustifyAbsenceAction, pmMarkAttendanceAction, pmUnjustifyAbsenceAction } from "@/lib/actions/attendance"
 import { PmChart } from "./mono-charts"
 import { AccessDayDialog, BachePersonDialog } from "./detail-dialogs"
 
@@ -229,10 +250,95 @@ export function LateLoginsCard({
 
 /**
  * Ausentes del día (spec 2026-09): personas del roster que NO ingresaron
- * sesión en la fecha filtrada — sin click, solo el listado con su célula.
- * A la derecha de los logins tardíos; misma altura/scroll.
+ * sesión en la fecha filtrada. Click derecho sobre una fila: marcar
+ * asistencia, justificar la inasistencia (tipo + texto libre) o ver/quitar la
+ * justificación (migration 109).
  */
-export function AusentesCard({ ausentes }: { ausentes: PmDashboardData["ausentes"] }) {
+export function AusentesCard({
+  ausentes,
+  date,
+}: {
+  ausentes: PmDashboardData["ausentes"]
+  /** Fecha ART del filtro (columna justificada por las acciones). */
+  date: string
+}) {
+  type AusenteJustification = NonNullable<PmDashboardData["ausentes"][number]["justification"]>
+  const router = useRouter()
+  const [, startTransition] = useTransition()
+  // Justificaciones locales (optimistas) indexadas por personId.
+  const [justified, setJustified] = useState<Record<string, AusenteJustification>>(() =>
+    Object.fromEntries(
+      ausentes.filter((row) => row.justification).map((row) => [row.personId, row.justification!]),
+    ),
+  )
+  const [justifyPerson, setJustifyPerson] = useState<{ id: string; name: string } | null>(null)
+  const [detailPerson, setDetailPerson] = useState<{ name: string; justification: AusenteJustification } | null>(null)
+
+  function refresh() {
+    startTransition(() => router.refresh())
+  }
+
+  function markPresent(row: PmDashboardData["ausentes"][number]) {
+    startTransition(async () => {
+      const result = await pmMarkAttendanceAction(row.personId, date)
+      if (result.ok) {
+        toast.success(`${row.personName} marcado como presente`)
+        refresh()
+      } else {
+        toast.error(result.error)
+      }
+    })
+  }
+
+  function removeJustification(row: PmDashboardData["ausentes"][number]) {
+    setJustified((current) => {
+      const next = { ...current }
+      delete next[row.personId]
+      return next
+    })
+    startTransition(async () => {
+      const result = await pmUnjustifyAbsenceAction(row.personId, date)
+      if (result.ok) {
+        toast.success("Justificación quitada")
+        refresh()
+      } else {
+        setJustified((current) => {
+          const previous = justified[row.personId]
+          return previous ? { ...current, [row.personId]: previous } : current
+        })
+        toast.error(result.error)
+      }
+    })
+  }
+
+  async function submitJustification(
+    person: { id: string; name: string },
+    type: AusenteJustification["type"],
+    motive: string,
+  ) {
+    const result = await pmJustifyAbsenceAction(person.id, date, type, motive)
+    if (result.ok) {
+      setJustified((current) => ({
+        ...current,
+        [person.id]: {
+          id: `local-${person.id}`,
+          memberId: "",
+          date,
+          type,
+          motive,
+          authorUserId: "",
+          createdAt: new Date().toISOString(),
+          authorName: null,
+        },
+      }))
+      toast.success("Inasistencia justificada")
+      refresh()
+      return { ok: true as const }
+    }
+    toast.error(result.error)
+    return { ok: false as const, error: result.error }
+  }
+
   return (
     <Card className="flex h-[528px] flex-col overflow-hidden">
       <BlockHeader
@@ -248,45 +354,136 @@ export function AusentesCard({ ausentes }: { ausentes: PmDashboardData["ausentes
         ) : (
           <ScrollArea className="min-h-0 max-h-full flex-1">
             <ul className="divide-y divide-foreground/5 pr-1">
-              {ausentes.map((row) => (
-                <li key={row.personId}>
-                  <div className="flex w-full items-center gap-3 rounded-xl px-1 py-2.5">
-                    <PersonAvatar
-                      name={row.personName}
-                      picture={row.picture}
-                      className="size-9 text-[11px]"
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center gap-2">
-                        <span className="block truncate text-sm font-medium text-foreground">{row.personName}</span>
-                        {row.onLeave ? (
-                          <Badge
-                            variant="outline"
-                            className="shrink-0 border-transparent bg-timeoff-license/10 text-timeoff-license"
-                            title="Licencia oficial de PeopleForce"
-                          >
-                            Licencia
-                          </Badge>
+              {ausentes.map((row) => {
+                const justification = justified[row.personId]
+                return (
+                  <li key={row.personId}>
+                    <ContextMenu>
+                      <ContextMenuTrigger
+                        render={
+                          <div className="flex w-full cursor-context-menu items-center gap-3 rounded-xl px-1 py-2.5" />
+                        }
+                      >
+                        <PersonAvatar
+                          name={row.personName}
+                          picture={row.picture}
+                          className="size-9 text-[11px]"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex flex-wrap items-center gap-2">
+                            <span className="block truncate text-sm font-medium text-foreground">{row.personName}</span>
+                            {justification ? (
+                              <Badge
+                                variant="outline"
+                                className="shrink-0 border-transparent bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                                title="Inasistencia justificada"
+                              >
+                                {ATTENDANCE_JUSTIFICATION_TYPE_LABEL[justification.type]}
+                              </Badge>
+                            ) : null}
+                            {row.onLeave ? (
+                              <Badge
+                                variant="outline"
+                                className="shrink-0 border-transparent bg-timeoff-license/10 text-timeoff-license"
+                                title="Licencia oficial de PeopleForce"
+                              >
+                                Licencia
+                              </Badge>
+                            ) : null}
+                            {row.onSanction ? (
+                              <Badge
+                                variant="outline"
+                                className="shrink-0 border-transparent bg-timeoff-sanction/10 text-timeoff-sanction"
+                                title="Sanción vigente en la fecha"
+                              >
+                                Sanción
+                              </Badge>
+                            ) : null}
+                          </span>
+                          {justification ? (
+                            <span className="mt-0.5 block truncate text-xs text-muted-foreground">{justification.motive}</span>
+                          ) : null}
+                        </span>
+                        <CelulaBadge celula={row.celula} />
+                      </ContextMenuTrigger>
+                      <ContextMenuContent className="w-56">
+                        <ContextMenuItem onClick={() => markPresent(row)}>Marcar asistencia</ContextMenuItem>
+                        <ContextMenuItem onClick={() => setJustifyPerson({ id: row.personId, name: row.personName })}>
+                          {justification ? "Editar justificación" : "Justificar inasistencia"}
+                        </ContextMenuItem>
+                        {justification ? (
+                          <>
+                            <ContextMenuSeparator />
+                            <ContextMenuItem
+                              onClick={() => setDetailPerson({ name: row.personName, justification })}
+                            >
+                              <InfoIcon className="size-4" aria-hidden />
+                              Ver detalle
+                            </ContextMenuItem>
+                            <ContextMenuItem variant="destructive" onClick={() => removeJustification(row)}>
+                              Quitar justificación
+                            </ContextMenuItem>
+                          </>
                         ) : null}
-                        {row.onSanction ? (
-                          <Badge
-                            variant="outline"
-                            className="shrink-0 border-transparent bg-timeoff-sanction/10 text-timeoff-sanction"
-                            title="Sanción vigente en la fecha"
-                          >
-                            Sanción
-                          </Badge>
-                        ) : null}
-                      </span>
-                    </span>
-                    <CelulaBadge celula={row.celula} />
-                  </div>
-                </li>
-              ))}
+                      </ContextMenuContent>
+                    </ContextMenu>
+                  </li>
+                )
+              })}
             </ul>
           </ScrollArea>
         )}
       </CardContent>
+
+      {justifyPerson ? (
+        <AbsenceJustificationDialog
+          key={justifyPerson.id}
+          open
+          onOpenChange={(open) => !open && setJustifyPerson(null)}
+          subjectName={justifyPerson.name}
+          initialType={justified[justifyPerson.id]?.type ?? "license"}
+          initialMotive={justified[justifyPerson.id]?.motive ?? ""}
+          onSubmit={(type, motive) => submitJustification(justifyPerson, type, motive)}
+        />
+      ) : null}
+
+      {detailPerson ? (
+        <Dialog open onOpenChange={(open) => !open && setDetailPerson(null)}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>Detalle de la ausencia</DialogTitle>
+              <DialogDescription>{detailPerson.name}</DialogDescription>
+            </DialogHeader>
+            <dl className="space-y-3 text-sm">
+              <div className="space-y-0.5">
+                <dt className="text-xs font-medium text-muted-foreground">Tipo</dt>
+                <dd className="text-foreground">
+                  {ATTENDANCE_JUSTIFICATION_TYPE_LABEL[detailPerson.justification.type]}
+                </dd>
+              </div>
+              <div className="space-y-0.5">
+                <dt className="text-xs font-medium text-muted-foreground">Motivo</dt>
+                <dd className="whitespace-pre-wrap text-foreground">{detailPerson.justification.motive}</dd>
+              </div>
+              <div className="space-y-0.5">
+                <dt className="text-xs font-medium text-muted-foreground">Fecha</dt>
+                <dd className="text-foreground tabular-nums">{detailPerson.justification.date}</dd>
+              </div>
+              {detailPerson.justification.authorName ? (
+                <div className="space-y-0.5">
+                  <dt className="text-xs font-medium text-muted-foreground">Registrada por</dt>
+                  <dd className="text-foreground">{detailPerson.justification.authorName}</dd>
+                </div>
+              ) : null}
+            </dl>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setDetailPerson(null)}>
+                Cerrar
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : null}
     </Card>
   )
 }

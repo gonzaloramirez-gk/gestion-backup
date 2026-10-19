@@ -445,7 +445,7 @@ describe("KPIs, logs de acceso y buckets", () => {
     // asistencia (aunque no tenga login OAuth) → NO figura. luis.rey no tiene
     // member → no entra al roster. Las cuentas de test hardcodeadas se excluyen.
     // onLeave=false: nadie del fixture tiene licencia oficial (REQ-7).
-    assert.deepEqual(data.ausentes, [{ personId: "dario.gomez", personName: "Dario Gomez", celula: "M6", onLeave: false, onSanction: false, picture: null }])
+    assert.deepEqual(data.ausentes, [{ personId: "dario.gomez", personName: "Dario Gomez", celula: "M6", onLeave: false, onSanction: false, picture: null, justification: null }])
 
     // Ingresos por célula: M6 50% (1 de 2 tarde), M9 100%, Sin célula 100%.
     const byCelula = new Map(data.ingresos.byCelula.map((c) => [c.celula, c.latePct]))

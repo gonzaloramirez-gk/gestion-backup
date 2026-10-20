@@ -3,6 +3,7 @@ import { getPersonById } from "@/lib/db/repos/people"
 import { getUserById } from "@/lib/db/repos/users"
 import {
   canPlayWordle,
+  isStaffRole,
   isSupervisorsOnly,
   normalizeLeagueEmail,
   type WordleViewer,
@@ -15,20 +16,20 @@ export type WordleAccess =
 /**
  * Identidad de liga de la sesion activa. Hay dos sistemas de login distintos:
  *
- * - Supervisor (tabla `users`, cookie `session`): juega con
- *   `slack_email`, o `username` como fallback (mismo formato email).
+ * - Cuenta interna (tabla `users`, cookie `session`; supervisores y PM): juega
+ *   con `slackEmail`, o `username` como fallback (mismo formato email).
  * - Persona (tabla `people`, cookie `person_session`): juega con
  *   `googleEmail`, como siempre.
  *
- * El supervisor tiene PRECEDENCIA: aunque ademas tenga una sesion de persona
- * abierta, su clave de liga es la de supervisor. Asi puede entrar a /wordle
+ * La cuenta interna tiene PRECEDENCIA: aunque ademas tenga una sesion de
+ * persona abierta, su clave de liga es la interna. Asi puede entrar a /wordle
  * con la flag cerrada y no depende de tener fila en `people`.
  */
 export async function getWordleViewer(): Promise<WordleViewer | null> {
   const userId = await getCurrentUserId()
   if (userId) {
     const user = await getUserById(userId)
-    if (user?.role === "supervisor") {
+    if (user && isStaffRole(user.role)) {
       const email = normalizeLeagueEmail(user.slackEmail ?? user.username)
       if (email) return { email, kind: "supervisor" }
     }

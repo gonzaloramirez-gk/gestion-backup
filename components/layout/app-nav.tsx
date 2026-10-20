@@ -37,6 +37,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { NotificationBell } from "@/components/feature/notifications-bell"
+import { isStaffRole } from "@/lib/wordle/access"
 import type { UserRole } from "@/lib/domain"
 
 /** Célula del PM para el menú del navbar (drilldown /pm/[userId]). */
@@ -87,8 +88,8 @@ const CAPTCHA_ITEM = {
 } as const
 
 /**
- * Wordle: vista de test en produccion. Solo supervisores (la cuenta PM no
- * juega). Mismo formato solo-ícono para no desbordar el rail.
+ * Wordle: vista de test en produccion. Solo cuentas internas (supervisores y
+ * PM). Mismo formato solo-ícono para no desbordar el rail.
  */
 const WORDLE_ITEM = {
   href: "/wordle",
@@ -593,7 +594,7 @@ export function AppNav({
           >
             <CaptchaIcon className="size-4" aria-hidden="true" />
           </Link>
-          {role === "supervisor" ? (
+          {isStaffRole(role) ? (
             <Link
               href={WORDLE_ITEM.href}
               aria-label={WORDLE_ITEM.label}

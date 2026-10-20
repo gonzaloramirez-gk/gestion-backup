@@ -3,6 +3,7 @@ import { redirect } from "next/navigation"
 import WordleApp from "@/components/wordle-real/WordleApp"
 import { getCurrentUserId } from "@/lib/auth"
 import { getUserById } from "@/lib/db/repos/users"
+import { isStaffRole } from "@/lib/wordle/access"
 import { getWordleDb } from "@/lib/wordle/db"
 import { resolveWordleAccess } from "@/lib/wordle/identity"
 import { getDayState } from "@/lib/wordle/service"
@@ -12,17 +13,16 @@ export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 /**
- * /wordle — vista del juego para SUPERVISORES (test en produccion).
- * La liga es la misma que la de los empleados: comparte ranking y tablas.
- * Con la flag de solo-supervisores activa, esta es la unica puerta al juego.
+ * /wordle — vista del juego para CUENTAS INTERNAS (supervisores y PM), test en
+ * produccion. La liga es la misma que la de los empleados: comparte ranking y
+ * tablas. Con la flag de solo-internos activa, esta es la unica puerta al juego.
  */
 export default async function WordleSupervisorPage() {
   const userId = await getCurrentUserId()
   if (!userId) redirect("/login")
 
-  // La cuenta PM no juega: su sesion no es de supervisor.
   const user = await getUserById(userId)
-  if (!user || user.role !== "supervisor") redirect("/")
+  if (!user || !isStaffRole(user.role)) redirect("/")
 
   const access = await resolveWordleAccess()
   if (!access.allowed) {

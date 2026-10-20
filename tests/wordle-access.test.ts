@@ -10,10 +10,11 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
-import { canPlayWordle, isSupervisorsOnly, normalizeLeagueEmail } from "@/lib/wordle/access"
+import { canPlayWordle, isStaffRole, isSupervisorsOnly, normalizeLeagueEmail } from "@/lib/wordle/access"
 
 const employee = { email: "victoria.ledesma@grupokelsoft.com", kind: "person" as const }
 const supervisor = { email: "gonza@grupokelsoft.com", kind: "supervisor" as const }
+const pm = { email: "pm@grupokelsoft.com", kind: "supervisor" as const }
 
 describe("isSupervisorsOnly", () => {
   it("sin variable configurada queda cerrado a supervisores", () => {
@@ -43,6 +44,20 @@ describe("isSupervisorsOnly", () => {
   })
 })
 
+describe("isStaffRole", () => {
+  it("supervisores y PM son cuentas internas: pueden jugar", () => {
+    assert.equal(isStaffRole("supervisor"), true)
+    assert.equal(isStaffRole("pm"), true)
+  })
+
+  it("cualquier otro rol o rol ausente no es staff", () => {
+    assert.equal(isStaffRole(null), false)
+    assert.equal(isStaffRole(undefined), false)
+    assert.equal(isStaffRole(""), false)
+    assert.equal(isStaffRole("person"), false)
+  })
+})
+
 describe("canPlayWordle", () => {
   it("sin identidad de liga no juega nadie", () => {
     assert.equal(canPlayWordle(null, false), false)
@@ -61,6 +76,11 @@ describe("canPlayWordle", () => {
   it("un supervisor juega siempre, con la flag encendida o apagada", () => {
     assert.equal(canPlayWordle(supervisor, true), true)
     assert.equal(canPlayWordle(supervisor, false), true)
+  })
+
+  it("una cuenta PM juega siempre, igual que un supervisor", () => {
+    assert.equal(canPlayWordle(pm, true), true)
+    assert.equal(canPlayWordle(pm, false), true)
   })
 })
 

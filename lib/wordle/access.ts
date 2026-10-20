@@ -16,16 +16,25 @@
 export type WordleViewerKind = "supervisor" | "person"
 
 export type WordleViewer = {
-  /** Clave de liga: email del supervisor o googleEmail de la persona. */
+  /** Clave de liga: email de la cuenta interna o googleEmail de la persona. */
   email: string
+  /**
+   * "supervisor" = cuenta interna con sesión de `users` (supervisor O PM;
+   * ambas juegan). "person" = empleado del área /mis-tareas.
+   */
   kind: WordleViewerKind
+}
+
+/** Roles de `users` que juegan como cuenta interna (supervisor y PM). */
+export function isStaffRole(role: string | null | undefined): boolean {
+  return role === "supervisor" || role === "pm"
 }
 
 /** Valores que abren el juego a los empleados. Cualquier otro mantiene el gate. */
 const OPEN_VALUES = new Set(["0", "false", "off", "no"])
 
 /**
- * `true` = solo supervisores pueden jugar (default).
+ * `true` = solo cuentas internas (supervisor y PM) pueden jugar (default).
  * `false` = empleados habilitados (comportamiento original del feature).
  */
 export function isSupervisorsOnly(
@@ -38,8 +47,9 @@ export function isSupervisorsOnly(
 }
 
 /**
- * Decide si la identidad activa puede jugar. El supervisor nunca queda
- * afuera, ni siquiera con la flag cerrada: es el modo de testeo en prod.
+ * Decide si la identidad activa puede jugar. Las cuentas internas (supervisor
+ * y PM) nunca quedan afuera, ni siquiera con la flag cerrada: es el modo de
+ * testeo en prod. La flag solo alcanza a las personas (empleados).
  */
 export function canPlayWordle(
   viewer: WordleViewer | null | undefined,

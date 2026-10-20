@@ -190,6 +190,22 @@ export type LoginLogRow = {
   user_agent: string | null
   /** 1 = matched to a person (email or normalized name); 0 = unmatched alert. */
   matched: number
+  // ─── Inteligencia de IP (migración 108) — todo nullable y best-effort ────
+  /** IPinfo: país/ASN/organización de la IP. */
+  ip_country: string | null
+  ip_asn: string | null
+  ip_org: string | null
+  /** IPLogs: veredicto de VPN/proxy + traza de la consulta. */
+  ip_is_vpn: number | null
+  ip_is_proxy: number | null
+  ip_verdict: string | null
+  ip_score: number | null
+  ip_confidence: number | null
+  /** JSON array con los `type` de las señales MATCHED de IPLogs. */
+  ip_signals: string | null
+  ip_request_id: string | null
+  /** Clasificación final combinada: 'none' | 'suspicious' | 'vpn'. */
+  ip_risk: string | null
 }
 
 export const GAP_JUSTIFICATION_STATUSES = ["active", "voided"] as const
@@ -254,6 +270,7 @@ export const NOTIFICATION_TYPES = [
   "unmatched",
   "ip-change",
   "location-change",
+  "vpn-proxy",
   "gap",
   "sync-error",
   "meeting-new",
@@ -483,6 +500,37 @@ export type AttendanceRow = {
   /** Wall-clock time (HH:MM) when the mark was made; null for pre-migration rows. */
   marked_at: string | null
   created_at: string
+}
+
+export const ATTENDANCE_JUSTIFICATION_STATUSES = ["active", "voided"] as const
+export type AttendanceJustificationStatus = (typeof ATTENDANCE_JUSTIFICATION_STATUSES)[number]
+
+/**
+ * Justificación de inasistencia (migration 109) — una fila por (member,
+ * fecha): la persona NO ingresó y el supervisor/PM deja constancia. Tipo
+ * predefinido (reusa los tipos de time-off) + texto libre inmutable: anular
+ * solo marca status='voided' con voided_at; re-justificar es fila NUEVA.
+ */
+export type AttendanceJustificationRow = {
+  id: string
+  user_id: string
+  member_id: string
+  /** Jornada justificada (YYYY-MM-DD). */
+  date: string
+  /** 'absence' (no ingresó) | 'late' (primer ingreso tardío) — migration 110. */
+  kind: string
+  /**
+   * Uno de TIME_OFF_TYPES (vacation/license/sickness/holiday/sanction).
+   * NULL en las justificaciones de tardío, que llevan solo motivo
+   * (migration 111).
+   */
+  justification_type: string | null
+  motive: string
+  /** users.id del autor (supervisor dueño o PM). */
+  author_user_id: string
+  status: AttendanceJustificationStatus
+  created_at: string
+  voided_at: string | null
 }
 
 export type MigrationRow = {

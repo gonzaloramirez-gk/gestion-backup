@@ -12,6 +12,7 @@ import type { Transaction } from "@libsql/client"
 import { bumpWriteVersion, mutate, query, queryOne } from "../query"
 import type { LoginLogRow } from "../schema"
 import { captureEmployeeArrival, employeeWriteTransaction, closeEmployeeTransaction } from "./employee-late-warnings"
+import { IP_RISK_LEVELS, type IpIntel, type IpRisk } from "@/lib/domain/ip-intel"
 
 export type LoginLogInput = {
   personId: string | null
@@ -34,6 +35,43 @@ export type LoginLog = {
   location: string | null
   userAgent: string | null
   matched: boolean
+  // ─── Inteligencia de IP (migración 108) — null = sin dato ────────────────
+  /** IPinfo: país, ASN y organización/proveedor. */
+  ipCountry: string | null
+  ipAsn: string | null
+  ipOrg: string | null
+  /** IPLogs: veredicto de VPN/proxy + traza de la consulta. */
+  ipIsVpn: boolean | null
+  ipIsProxy: boolean | null
+  ipVerdict: string | null
+  ipScore: number | null
+  ipConfidence: number | null
+  /** `type` de las señales que matchearon en IPLogs (vacío si no hubo dato). */
+  ipSignals: string[]
+  ipRequestId: string | null
+  /** Clasificación final combinada: 'none' | 'suspicious' | 'vpn'. */
+  ipRisk: IpRisk | null
+}
+
+/** 1/0/null → boolean/null, sin colapsar "sin dato" con "no". */
+function toNullableBool(value: number | null): boolean | null {
+  return value === null ? null : value === 1
+}
+
+/** Texto libre de la DB → `IpRisk`, o null si no es un nivel conocido. */
+function toRisk(value: string | null): IpRisk | null {
+  return value !== null && (IP_RISK_LEVELS as readonly string[]).includes(value) ? (value as IpRisk) : null
+}
+
+function parseSignals(value: string | null): string[] {
+  if (!value) return []
+  try {
+    const parsed = JSON.parse(value) as unknown
+    return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === "string") : []
+  } catch {
+    // Un JSON corrupto no debe romper la lectura del log.
+    return []
+  }
 }
 
 function toLoginLog(row: LoginLogRow): LoginLog {
@@ -46,6 +84,17 @@ function toLoginLog(row: LoginLogRow): LoginLog {
     location: row.location,
     userAgent: row.user_agent,
     matched: row.matched === 1,
+    ipCountry: row.ip_country,
+    ipAsn: row.ip_asn,
+    ipOrg: row.ip_org,
+    ipIsVpn: toNullableBool(row.ip_is_vpn),
+    ipIsProxy: toNullableBool(row.ip_is_proxy),
+    ipVerdict: row.ip_verdict,
+    ipScore: row.ip_score,
+    ipConfidence: row.ip_confidence,
+    ipSignals: parseSignals(row.ip_signals),
+    ipRequestId: row.ip_request_id,
+    ipRisk: toRisk(row.ip_risk),
   }
 }
 
@@ -80,6 +129,36 @@ export async function insertLog(input: LoginLogInput): Promise<LoginLog> {
 /** Best-effort geolocation enrichment (async, after the response). */
 export async function updateLocation(id: string, location: string): Promise<void> {
   await mutate("UPDATE login_logs SET location = ? WHERE id = ?", [location, id])
+}
+
+/**
+ * Enriquecimiento con la intel de IP combinada (async, después de la
+ * respuesta). Best-effort como `updateLocation`: se escribe lo que cada
+ * proveedor haya devuelto y `null` donde no hubo dato. La clasificación final
+ * (`ip_risk`) se escribe siempre que haya intel.
+ */
+export async function updateIpIntel(id: string, intel: IpIntel): Promise<void> {
+  await mutate(
+    `UPDATE login_logs SET
+       ip_country = ?, ip_asn = ?, ip_org = ?,
+       ip_is_vpn = ?, ip_is_proxy = ?, ip_verdict = ?, ip_score = ?, ip_confidence = ?,
+       ip_signals = ?, ip_request_id = ?, ip_risk = ?
+     WHERE id = ?`,
+    [
+      intel.ipinfo?.country ?? null,
+      intel.ipinfo?.asn ?? null,
+      intel.ipinfo?.org ?? null,
+      intel.iplogs ? (intel.iplogs.isVpn ? 1 : 0) : null,
+      intel.iplogs ? (intel.iplogs.isProxy ? 1 : 0) : null,
+      intel.iplogs?.verdict ?? null,
+      intel.iplogs?.score ?? null,
+      intel.iplogs?.confidence ?? null,
+      intel.iplogs ? JSON.stringify(intel.iplogs.signals) : null,
+      intel.iplogs?.requestId ?? null,
+      intel.risk,
+      id,
+    ],
+  )
 }
 
 /** Recent logins that matched no person — the supervisor alert list. */

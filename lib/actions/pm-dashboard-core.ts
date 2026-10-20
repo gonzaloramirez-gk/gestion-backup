@@ -15,7 +15,7 @@ import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
 import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives"
 import { getInitiativeToleranceSeconds } from "@/lib/db/repos/initiatives"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
-import { buildNetGaps, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento"
+import { buildNetGaps, collapseSameStartSessions, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento"
 import { artDateMidnightMs, parseSheetRangeMs, parseSheetTimestampMs, unionCoverNames, externalCoverNames, EXTERNAL_WORK_FALLBACK_LABEL } from "@/lib/domain/seguimiento"
 import {
   gapExcessJustificationKey,
@@ -379,7 +379,12 @@ async function getSupabaseBacheWindows(
   const matches = await preloadRpcMatches(
     deliveries.map((d) => ({ rpcUsername: d.rpc_username, rpcFullName: d.rpc_full_name })),
   )
-  const own = deliveries.filter((d) => matches.get(d.rpc_username.trim().toLowerCase())?.personId === cleanPersonId)
+  // Colapso de sesiones con el MISMO arranque derivado (2026-10-15): la
+  // plataforma puede emitir dos task_id para la misma sesión; sin colapso el
+  // self-bache de la franja se cuenta dos veces (caso ext_reynoale).
+  const own = collapseSameStartSessions(
+    deliveries.filter((d) => matches.get(d.rpc_username.trim().toLowerCase())?.personId === cleanPersonId),
+  )
   const byDay = new Map<string, typeof own>()
   for (const delivery of own) {
     const list = byDay.get(delivery.art_date)
@@ -727,6 +732,11 @@ async function getSupabaseBacheWindows(
           toIso: pieceTo.toISOString(),
           seconds,
           kind: "gap",
+          // Neto del hueco PADRE: el piso M del agrupador se evalúa ahí, no por
+          // tramo (paridad con planilla, que ya lo manda). Sin esto, un hueco
+          // cortito partido por reuniones listaba 0 filas aunque el bucket
+          // contara sus minutos.
+          parentNetSeconds: range.netSeconds,
           ...(justified ? { justified: true } : null),
         })
       }

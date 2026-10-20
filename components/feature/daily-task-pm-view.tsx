@@ -16,6 +16,7 @@ import {
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
+import { IpRiskBadge } from "@/components/feature/ip-risk-badge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -37,12 +38,20 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { getDaySummaryAction, getPmUserDayAction } from "@/lib/actions/daily-tasks"
 import { toArgDate, toArgTime, todayISO } from "@/lib/domain/date"
+import type { IpRisk } from "@/lib/domain/ip-intel"
 import type { DaySummary } from "@/lib/services/daily-tasks"
 
 type PmUserDayData = {
   personName: string
   attendance: Array<{ memberId: string; memberName: string; markedAt: string | null }>
-  accessLogs: Array<{ loggedInAt: string; location: string | null; ip: string | null; matched: boolean }>
+  accessLogs: Array<{
+    loggedInAt: string
+    location: string | null
+    ip: string | null
+    matched: boolean
+    ipRisk: IpRisk | null
+    ipIsProxy: boolean | null
+  }>
 }
 
 /**
@@ -321,6 +330,7 @@ export function DailyTaskPmView({
                           <GlobeIcon className="size-3.5" aria-hidden />
                           {l.location ? `${l.location} · IP ${l.ip ?? "—"}` : l.ip ?? "sin IP"}
                         </span>
+                        <IpRiskBadge risk={l.ipRisk} isProxy={l.ipIsProxy} />
                       </li>
                     ))}
                   </ul>

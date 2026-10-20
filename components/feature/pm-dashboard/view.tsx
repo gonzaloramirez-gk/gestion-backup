@@ -123,7 +123,7 @@ export function PmDashboardView({ data, filters, celulas, licensesWeek, employee
             Stretch default: las tres cards con la MISMA altura y scroll propio. */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <LateLoginsCard lateLogins={data.redZone.lateLogins} accessLogs={data.accessLogs} />
-          <AusentesCard ausentes={data.ausentes} />
+          <AusentesCard ausentes={data.ausentes} date={filters.hasta} />
           <LicensesWeekBlock days={licensesWeek} />
         </div>
       </BentoItem>

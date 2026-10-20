@@ -68,20 +68,25 @@ export type CaptchaUserTask = {
   resolveSeconds: number | null;
 };
 
-/** Actividad de UN usuario en UN día ART (para el modal por usuario). */
-export async function getCaptchaUserDayAction(
+/** Actividad de UN usuario en UN rango ART cerrado (para el modal con filtro desde/hasta). */
+export async function getCaptchaUserRangeAction(
   email: string,
-  artDate: string,
+  desde: string,
+  hasta: string,
 ): Promise<{ ok: true; tasks: CaptchaUserTask[] } | { ok: false; error: string }> {
   const userId = await requireAuth();
   const user = await getUserById(userId);
   if (!user || (user.role !== "supervisor" && user.role !== "pm")) return { ok: false, error: "No autorizado" };
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(artDate ?? "")) return { ok: false, error: "Fecha inválida" };
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  if (!DATE_RE.test(desde ?? "") || !DATE_RE.test(hasta ?? "")) return { ok: false, error: "Fecha inválida" };
+  let from = desde;
+  let to = hasta;
+  if (from > to) [from, to] = [to, from];
   const key = normalizeCaptchaEmail(email ?? "");
   if (!key) return { ok: false, error: "Email inválido" };
-  const { listCaptchaTasksByDate } = await import("@/lib/db/repos/captcha-tasks");
+  const { listCaptchaTasksByRange } = await import("@/lib/db/repos/captcha-tasks");
   const { captchaUnixToIso } = await import("@/lib/domain/captcha");
-  const rows = await listCaptchaTasksByDate(artDate);
+  const rows = await listCaptchaTasksByRange(from, to);
   const tasks: CaptchaUserTask[] = [];
   for (const row of rows) {
     if (row.completed_by !== key) continue;
@@ -106,4 +111,13 @@ export async function getCaptchaUserDayAction(
   }
   tasks.sort((a, b) => (a.claimedIso ?? "").localeCompare(b.claimedIso ?? ""));
   return { ok: true, tasks };
+}
+
+/** Actividad de UN usuario en UN día ART (para el modal por usuario). */
+export async function getCaptchaUserDayAction(
+  email: string,
+  artDate: string,
+): Promise<{ ok: true; tasks: CaptchaUserTask[] } | { ok: false; error: string }> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(artDate ?? "")) return { ok: false, error: "Fecha inválida" };
+  return getCaptchaUserRangeAction(email, artDate, artDate);
 }

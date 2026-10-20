@@ -20,7 +20,7 @@ export function classifyCaptchaReason(reason: string): CaptchaReason {
   const normalized = (reason ?? "").trim().toLowerCase();
   if (normalized === "solved") return "completed";
   if (normalized === "timed_out" || normalized === "timed-out" || normalized === "timeout") return "timed_out";
-  if (normalized === "phone_banned" || normalized === "banned" || normalized === "banned_phone") return "banned";
+  if (normalized.includes("bann")) return "banned";
   return "other";
 }
 
@@ -234,6 +234,14 @@ export function halfHourCaptchaCompleted(completedIsos: Array<string | null>): A
 export function rankCaptchaCompleted(rows: CaptchaRankedRow[], celula: string | null): CaptchaRankedRow[] {
   const scoped = celula ? rows.filter((row) => row.celula === celula) : [...rows];
   return scoped.sort((a, b) => b.completed - a.completed || a.displayName.localeCompare(b.displayName, "es"));
+}
+
+/** Completed + banned ranking, optionally scoped to one celula (null = all). */
+export function rankCaptchaCompletedPlusBanned(rows: CaptchaRankedRow[], celula: string | null): CaptchaRankedRow[] {
+  const scoped = celula ? rows.filter((row) => row.celula === celula) : [...rows];
+  return scoped.sort(
+    (a, b) => b.completed + b.banned - (a.completed + a.banned) || a.displayName.localeCompare(b.displayName, "es"),
+  );
 }
 
 /** Banned / timed-out ranking, optionally scoped to one celula (null = all). */

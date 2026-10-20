@@ -32,7 +32,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { cn } from "@/lib/utils"
 import type { DayTimeline, DayTimelineSeverity } from "@/lib/domain/seguimiento"
-import { msToArtDaySeconds } from "@/lib/domain/seguimiento"
+import { msToArtDaySeconds, sortRankedByTasksDesc } from "@/lib/domain/seguimiento"
 import {
   BACHE_MIN_SECONDS,
   SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
@@ -545,6 +545,14 @@ export function SeguimientoReport({
 
   const isOwn = celula !== null && celula === ownCelula
 
+  // Orden de display: Shipping (leaderboard global) va de MAYOR a menor
+  // tareas; el resto conserva el orden canónico del reporte (atención/peor
+  // primero). Solo visual: no toca el reporte ni el encabezado.
+  const ranked = useMemo(
+    () => (shippingMode ? sortRankedByTasksDesc(report.ranked) : report.ranked),
+    [report.ranked, shippingMode],
+  )
+
   // Encabezado de la iniciativa: promedio DEL DÍA EN VISTA (decisión
   // 2026-09, reemplaza las KPI cards por célula y la sección histórica).
   // Con `dayHeader` del server = TODOS los usuarios del día (sin filtro de
@@ -561,12 +569,12 @@ export function SeguimientoReport({
         ? header.tarde
         : header
 
-  const withDeliveries = report.ranked.filter((r) => !r.sinEntregas)
+  const withDeliveries = ranked.filter((r) => !r.sinEntregas)
   // El reporte NO lista a quienes no trabajaron (regla: 1 tarea para
   // mostrarse) pero los CUENTA — señal útil en "Focos de hoy", no lista.
   const zerosCount = report.zeroCount
 
-  const tasksChart = report.ranked.map((r) => ({ label: shortName(r.stats.displayName), value: r.stats.tareas }))
+  const tasksChart = ranked.map((r) => ({ label: shortName(r.stats.displayName), value: r.stats.tareas }))
   // Minutos en tarea (2026-09-16, una sola definición de "trabajo"): verde
   // real de la timeline (`totals.workSeconds`, sin self/idle ni almuerzo),
   // MISMA fuente que "Trabajo vs baches" (antes: promedio×tareas wall, que
@@ -642,7 +650,7 @@ export function SeguimientoReport({
   // es por usuario, y el justificar/anular vive en su diálogo.
   const timelineList = (
     <div className="space-y-3">
-      {report.ranked.map((member, index) => {
+      {ranked.map((member, index) => {
         const timeline = report.timelines[member.key] ?? null
         // `row` = la fila del ranking (mismo nombre que en la tabla Focos):
         // la clasificación usa la firma canónica
@@ -824,7 +832,7 @@ export function SeguimientoReport({
                 Mismo objeto YA calculado por el server (0 queries nuevas). */}
             {hourlyTasks ? (
               <AppleCard className="flex flex-col overflow-hidden lg:col-span-3">
-                <InitiativeHourlyChart hourly={hourlyTasks} celula={celula} />
+                <InitiativeHourlyChart hourly={hourlyTasks} celula={celula} hideCelulaBreakdown={shippingMode} />
               </AppleCard>
             ) : null}
 
@@ -852,7 +860,9 @@ export function SeguimientoReport({
                 <div className="min-w-0 flex-1">
                   <p className="text-[15px] font-semibold text-foreground">Focos de hoy</p>
                   <p className="text-xs leading-snug text-muted-foreground">
-                    Ordenada por atención necesaria — tocá un nombre para ver sus tareas.
+                    {shippingMode
+                      ? "Todos los usuarios, de mayor a menor tareas completas — tocá un nombre para ver sus tareas."
+                      : "Ordenada por atención necesaria — tocá un nombre para ver sus tareas."}
                   </p>
                 </div>
                 <Badge
@@ -879,7 +889,7 @@ export function SeguimientoReport({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-foreground/5">
-                  {report.ranked.map((row) => {
+                  {ranked.map((row) => {
                     const flags = memberFlags(row.stats)
                     const needsAttention = flags.length > 0
                     return (
@@ -1193,7 +1203,7 @@ export function SeguimientoRangeReport({
           igual en /seguimiento y /pm/seguimiento (paridad PM/supervisor). */}
       {hourlyChart && range.days.length > 1 ? (
         <AppleCard>
-          <InitiativeHourlyChart hourly={hourlyChart} celula={celula} />
+          <InitiativeHourlyChart hourly={hourlyChart} celula={celula} hideCelulaBreakdown={shippingMode} />
         </AppleCard>
       ) : null}
       {/* Un día por sección, reutilizando la vista diaria completa

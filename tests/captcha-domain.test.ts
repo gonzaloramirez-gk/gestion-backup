@@ -12,6 +12,7 @@ import {
   hourlyCaptchaCompleted,
   joinCaptchaWithRoster,
   rankCaptchaCompleted,
+  rankCaptchaCompletedPlusBanned,
   rankCaptchaFlagged,
   halfHourCaptchaCompleted,
   splitCaptchaSupervisors,
@@ -22,6 +23,8 @@ describe("captcha domain", () => {
     assert.equal(classifyCaptchaReason("solved"), "completed");
     assert.equal(classifyCaptchaReason("timed_out"), "timed_out");
     assert.equal(classifyCaptchaReason("phone_banned"), "banned");
+    assert.equal(classifyCaptchaReason("Banned profile"), "banned");
+    assert.equal(classifyCaptchaReason("banned_profile"), "banned");
     assert.equal(classifyCaptchaReason("weird"), "other");
   });
 
@@ -86,6 +89,44 @@ describe("captcha domain", () => {
     assert.equal(rankCaptchaCompleted(ranked, "Celula 1").length, 1);
     assert.equal(rankCaptchaCompleted(ranked, "Celula 2").length, 0);
     assert.equal(rankCaptchaFlagged(ranked, "banned", null).length, 0);
+  });
+
+  it("ranks by completed plus banned total", () => {
+    const rows = [
+      {
+        email: "solo-completed@grupokelsoft.com",
+        taken: 5,
+        completed: 5,
+        timedOut: 0,
+        banned: 0,
+        other: 0,
+        firstSeenIso: null,
+        avgWaitSeconds: null,
+        avgResolveSeconds: null,
+        displayName: "Solo Completed",
+        picture: null,
+        personId: "a",
+        celula: null,
+      },
+      {
+        email: "mixto@grupokelsoft.com",
+        taken: 7,
+        completed: 2,
+        timedOut: 0,
+        banned: 5,
+        other: 0,
+        firstSeenIso: null,
+        avgWaitSeconds: null,
+        avgResolveSeconds: null,
+        displayName: "Mixto",
+        picture: null,
+        personId: "b",
+        celula: null,
+      },
+    ];
+    const ranked = rankCaptchaCompletedPlusBanned(rows, null);
+    assert.equal(ranked[0].email, "mixto@grupokelsoft.com");
+    assert.equal(ranked[1].email, "solo-completed@grupokelsoft.com");
   });
 
   it("manual link rescues unmapped emails via personId", () => {

@@ -46,6 +46,7 @@ import type { InitiativeDeliveryRow } from "@/lib/db/schema"
 import { getMemberDayDeliveriesAction, getMemberDayTimelineAction } from "@/app/seguimiento/actions"
 import {
   getBacheWindowsAction,
+  type BacheAuditGapPiece,
   type BacheExcessWindow,
   type BacheSwitchWindow,
   type JustifiedBacheWindow,
@@ -59,7 +60,7 @@ import { Slider, minutesSliderProps } from "@/components/ui/slider"
 import { Textarea } from "@/components/ui/textarea"
 import { formatArgTime } from "./format"
 import { MemberTimeline, timelinePauseReconcile } from "./member-timeline"
-import { ExcessJustifyList, groupTimelineGapsByExcessBucket } from "@/components/feature/baches/excess-by-period"
+import { auditPiecesByBucket, ExcessJustifyList, groupTimelineGapsByExcessBucket } from "@/components/feature/baches/excess-by-period"
 
 export type MemberDrilldownProps = {
   open: boolean
@@ -572,6 +573,13 @@ export function MemberDayDialog({
   // derivación legacy por externalWork.
   const [switchWindows, setSwitchWindows] = useState<BacheSwitchWindow[] | null>(null)
   const [excessBuckets, setExcessBuckets] = useState<BacheExcessWindow[]>([])
+  // Audit de cortitos SERVIDO por getBacheWindowsAction (mismas piezas con las
+  // que el server armó los buckets): vía autoritativa. La timeline es
+  // best-effort; si su fetch falla o no trae los tramos, este cae de respaldo.
+  const [serverAudit, setServerAudit] = useState<{
+    pieces: BacheAuditGapPiece[]
+    toleranceSeconds: number
+  } | null>(null)
   const [derivedTitle, setDerivedTitle] = useState<string>(initiativeTitle ?? schemaId.slice(0, 8))
   // Form inline por fila (modal único, sin encadenado): una sola fila abierta
   // por vez, mismo payload/reglas que el día completo del PM.
@@ -597,6 +605,7 @@ export function MemberDayDialog({
         setJustifyWindows(result.data.windows)
         setSwitchWindows(result.data.switches)
         setExcessBuckets(result.data.excess)
+        setServerAudit({ pieces: result.data.auditGaps, toleranceSeconds: result.data.auditToleranceSeconds })
       }
     })
   }, [open, cleanPersonId, justifyTaskId, artDate])
@@ -663,6 +672,7 @@ export function MemberDayDialog({
           setJustifyWindows(result.data.windows)
           setSwitchWindows(result.data.switches)
           setExcessBuckets(result.data.excess)
+          setServerAudit({ pieces: result.data.auditGaps, toleranceSeconds: result.data.auditToleranceSeconds })
         }
       },
       () => {},
@@ -684,6 +694,7 @@ export function MemberDayDialog({
       setJustifyWindows(null)
       setSwitchWindows(null)
       setExcessBuckets([])
+      setServerAudit(null)
       setFormKey(null)
       setFormError(null)
       setSelMinutes(null)
@@ -715,13 +726,18 @@ export function MemberDayDialog({
   // queries: la timeline YA cargada del diálogo, misma clasificación que el
   // donut y que `excessAuditGroups` — no recalcular con otra lógica — más la
   // sección fuera de período para que el header cierre gap por gap).
-  const excessAuditByBucket = useMemo(
-    () =>
-      timeline
-        ? groupTimelineGapsByExcessBucket(timeline.gaps, artDate, toleranceSeconds)
-        : new Map(),
-    [timeline, artDate, toleranceSeconds],
-  )
+  const excessAuditByBucket = useMemo(() => {
+    // 1) Piezas del server (autoritativas: mismas que arman los buckets y la
+    //    misma tolerancia). Si traen filas, mandan.
+    if (serverAudit) {
+      const fromServer = auditPiecesByBucket(serverAudit.pieces, serverAudit.toleranceSeconds)
+      if ([...fromServer.values()].some((rows) => rows.length > 0)) return fromServer
+    }
+    // 2) Respaldo: timeline ya cargada del diálogo (0 queries).
+    return timeline
+      ? groupTimelineGapsByExcessBucket(timeline.gaps, artDate, toleranceSeconds)
+      : new Map()
+  }, [serverAudit, timeline, artDate, toleranceSeconds])
 
   // Exceso justificado por período (anclaje 083) del día: mismo valor que el
   // header resta vía `justifiedExcessSeconds`. Fuente: `excessBuckets` ya
@@ -1288,6 +1304,10 @@ export function toTaskViews(
     submitted_at: row.submitted_at,
     duration_seconds: row.duration_seconds,
     attempt_number: row.attempt_number,
+    // El colapso de sesiones con mismo arranque (2026-10-15) agrupa por
+    // (schema, username); sin estos dos campos la fila no colapsa.
+    schema_id: row.schema_id,
+    rpc_username: row.rpc_username,
     row,
   }))
   const unique = dedupeDeliveries(adapted)

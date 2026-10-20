@@ -732,6 +732,11 @@ async function getSupabaseBacheWindows(
           toIso: pieceTo.toISOString(),
           seconds,
           kind: "gap",
+          // Neto del hueco PADRE: el piso M del agrupador se evalúa ahí, no por
+          // tramo (paridad con planilla, que ya lo manda). Sin esto, un hueco
+          // cortito partido por reuniones listaba 0 filas aunque el bucket
+          // contara sus minutos.
+          parentNetSeconds: range.netSeconds,
           ...(justified ? { justified: true } : null),
         })
       }

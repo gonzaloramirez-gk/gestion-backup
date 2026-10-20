@@ -24,10 +24,10 @@ import type { AccessLogEntry } from "@/lib/db/repos/login-logs"
 import { PersonAvatar } from "@/components/feature/person-avatar"
 import { IpRiskBadge } from "@/components/feature/ip-risk-badge"
 import {
+  auditPiecesByBucket,
   ExcessJustifyList,
   defaultExcessJustifyMinutes,
   excessBucketFormKey,
-  groupTimelineGapsByExcessBucket,
   type ExcessBucketAuditGap,
   type ExcessJustifyReconcile,
 } from "@/components/feature/baches/excess-by-period"
@@ -155,38 +155,7 @@ function auditFromServerPieces(
   pieces: readonly BacheAuditGapPiece[],
   toleranceSeconds: number,
 ): Map<string, ExcessBucketAuditGap[]> {
-  const byDate = new Map<
-    string,
-    Array<{
-      fromIso: string
-      toIso: string
-      seconds: number
-      kind: "self" | "gap"
-      alreadyNetted?: boolean
-      parentNetSeconds?: number
-      justified?: boolean
-    }>
-  >()
-  for (const piece of pieces) {
-    const list = byDate.get(piece.date) ?? []
-    list.push({
-      fromIso: piece.fromIso,
-      toIso: piece.toIso,
-      seconds: piece.seconds,
-      kind: piece.kind,
-      ...(piece.alreadyNetted ? { alreadyNetted: true } : null),
-      ...(piece.parentNetSeconds !== undefined ? { parentNetSeconds: piece.parentNetSeconds } : null),
-      ...(piece.justified ? { justified: true } : null),
-    })
-    byDate.set(piece.date, list)
-  }
-  const merged = new Map<string, ExcessBucketAuditGap[]>()
-  for (const [date, list] of byDate) {
-    for (const [key, gaps] of groupTimelineGapsByExcessBucket(list, date, toleranceSeconds)) {
-      merged.set(key, gaps)
-    }
-  }
-  return merged
+  return auditPiecesByBucket(pieces, toleranceSeconds)
 }
 
 export type BachePersonDialogProps = {

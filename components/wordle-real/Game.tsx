@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils"
 import { useGame } from "./GameContext"
 import React from "react"
 import styles from "./Game.module.css"
+import { revealCountForRow } from "./board"
 import RowTile from "./RowTile"
 import Keyboard from "./Keyboard"
 
@@ -144,7 +145,7 @@ export default function Game() {
               isTbd={rowNum === rowIndex && gameStatus === "IN_PROGRESS"}
               isWinRow={gameStatus === "WIN" && rowNum === rowIndex - 1}
               shakeN={shake && shake.row === rowNum ? shake.n : 0}
-              revealCount={reveal && reveal.row === rowNum ? reveal.count : evaluations[rowNum] ? 5 : 0}
+              revealCount={revealCountForRow(rowNum, reveal, evaluations, wordLength)}
             />
           ))}
         </div>

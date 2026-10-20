@@ -9,6 +9,8 @@
  *
  * `ensureWordleSchema` + `seedDailyWords` corren una sola vez por proceso
  * (guarded with `globalThis`), sobre el cliente del tracker, y son idempotentes.
+ * El schema vive en la migración 112 (`lib/db/migrations/112_wordle.sql`); el
+ * `ensureWordleSchema` de acá es la red de seguridad idempotente.
  */
 import { getDb } from "@/lib/db/connection"
 import { ensureWordleSchema, seedDailyWords } from "./store"

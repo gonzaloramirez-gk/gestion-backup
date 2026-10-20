@@ -18,6 +18,15 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 const DAILY_WORDS_PATH = join(process.cwd(), "data", "wordle", "daily-words.json")
 
+/**
+ * Crea el schema del wordle si falta. Fuente de verdad del deploy:
+ * `lib/db/migrations/112_wordle.sql` (queda en el ledger `schema_migrations` y
+ * tiene rollback en `lib/db/rollback/112_wordle.down.sql`).
+ *
+ * Esta función sigue viva como red de seguridad idempotente (tests y cold start
+ * con un ledger viejo). Si cambia el DDL acá, cambialo también en la 112:
+ * `tests/wordle-migration.test.ts` compara ambos esquemas y falla si divergen.
+ */
 export async function ensureWordleSchema(client: Client): Promise<void> {
   await client.executeMultiple(`
     CREATE TABLE IF NOT EXISTS attempts (

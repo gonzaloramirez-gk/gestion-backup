@@ -5,12 +5,14 @@ export const dynamic = "force-dynamic"
 
 export async function GET() {
   try {
-    const [{ getWordleDb }, { getPlayDate }, { getTotals }, { getDailyWordByDate }] = await Promise.all([
+    const [{ getWordleDb }, { getPlayDate }, { getTotals }, { resolveWordleAccess }] = await Promise.all([
       import("@/lib/wordle/db"),
       import("@/lib/wordle/league"),
       import("@/lib/wordle/store"),
-      import("@/lib/wordle/store"),
+      import("@/lib/wordle/identity"),
     ])
+    const access = await resolveWordleAccess()
+    if (!access.allowed) return NextResponse.json({ error: "unauthorized" }, { status: 401 })
     const db = await getWordleDb()
     const playDate = getPlayDate()
     const total = await getTotals(db)

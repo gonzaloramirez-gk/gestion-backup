@@ -49,3 +49,50 @@ describe("proxy — APIs con token pasan sin cookie (regresión 2026-10-14)", ()
     assert.equal(redirectTarget(call("/")), "/login")
   })
 })
+
+/**
+ * Gate del wordle (2026-10-20). La API y /wordle nacen en un mundo de DOS
+ * sesiones: persona (empleado) y supervisor. El proxy no puede asumir persona,
+ * porque entonces el supervisor nunca llega al juego.
+ */
+function callWithCookie(path: string, cookie: string): Response {
+  return proxy(
+    new NextRequest(new URL(`http://localhost:3000${path}`), {
+      method: "GET",
+      headers: { cookie },
+    }),
+  )
+}
+
+describe("proxy — el wordle atiende sesión de persona y de supervisor", () => {
+  it("/api/wordle/* pasa con sesión de supervisor", () => {
+    assert.equal(isPassThrough(callWithCookie("/api/wordle/daily-word", "session=abc")), true)
+    assert.equal(isPassThrough(callWithCookie("/api/wordle/guess", "session=abc")), true)
+  })
+
+  it("/api/wordle/* sigue pasando con sesión de persona (comportamiento original)", () => {
+    assert.equal(
+      isPassThrough(callWithCookie("/api/wordle/daily-word", "person_session=abc")),
+      true,
+    )
+  })
+
+  it("/api/wordle/* sin ninguna cookie no queda público", () => {
+    assert.equal(redirectTarget(call("/api/wordle/daily-word")), "/login")
+  })
+
+  it("/wordle usa el gate de supervisores, NO el login de personas", () => {
+    assert.equal(isPassThrough(callWithCookie("/wordle", "session=abc")), true)
+    // Sin cookie cae al login de supervisores; el de personas sería un loop
+    // para un supervisor que no tiene cuenta de Google vinculada.
+    assert.equal(redirectTarget(call("/wordle")), "/login")
+  })
+
+  it("/mis-tareas/wordle conserva el gate de personas", () => {
+    assert.equal(redirectTarget(call("/mis-tareas/wordle")), "/mis-tareas/login")
+    assert.equal(
+      isPassThrough(callWithCookie("/mis-tareas/wordle", "person_session=abc")),
+      true,
+    )
+  })
+})

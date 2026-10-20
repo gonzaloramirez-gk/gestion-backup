@@ -1,14 +1,65 @@
-import { getPersonSession } from "@/lib/auth"
+import { getCurrentUserId, getPersonSession } from "@/lib/auth"
 import { getPersonById } from "@/lib/db/repos/people"
+import { getUserById } from "@/lib/db/repos/users"
+import {
+  canPlayWordle,
+  isSupervisorsOnly,
+  normalizeLeagueEmail,
+  type WordleViewer,
+} from "./access"
+
+export type WordleAccess =
+  | { allowed: true; viewer: WordleViewer }
+  | { allowed: false; reason: "unauthenticated" | "supervisors_only" }
 
 /**
- * Email de liga de la sesión persona activa (o null si no hay sesión o la
- * persona no tiene email Google). Es el puente identidad tracker↔wordle: la
- * liga identifica jugadores por email; el tracker, por personId.
+ * Identidad de liga de la sesion activa. Hay dos sistemas de login distintos:
+ *
+ * - Supervisor (tabla `users`, cookie `session`): juega con
+ *   `slack_email`, o `username` como fallback (mismo formato email).
+ * - Persona (tabla `people`, cookie `person_session`): juega con
+ *   `googleEmail`, como siempre.
+ *
+ * El supervisor tiene PRECEDENCIA: aunque ademas tenga una sesion de persona
+ * abierta, su clave de liga es la de supervisor. Asi puede entrar a /wordle
+ * con la flag cerrada y no depende de tener fila en `people`.
  */
-export async function getLeagueEmail(): Promise<string | null> {
+export async function getWordleViewer(): Promise<WordleViewer | null> {
+  const userId = await getCurrentUserId()
+  if (userId) {
+    const user = await getUserById(userId)
+    if (user?.role === "supervisor") {
+      const email = normalizeLeagueEmail(user.slackEmail ?? user.username)
+      if (email) return { email, kind: "supervisor" }
+    }
+  }
+
   const session = await getPersonSession()
   if (!session?.personId) return null
   const person = await getPersonById(session.personId)
-  return person?.googleEmail ?? null
+  const email = normalizeLeagueEmail(person?.googleEmail ?? null)
+  return email ? { email, kind: "person" } : null
+}
+
+/**
+ * Resuelve si la request actual puede jugar. Es la unica puerta que usan la
+ * pagina y las APIs: el gate vive aca, no duplicado en cada handler.
+ */
+export async function resolveWordleAccess(): Promise<WordleAccess> {
+  const viewer = await getWordleViewer()
+  if (!viewer) return { allowed: false, reason: "unauthenticated" }
+  if (!canPlayWordle(viewer, isSupervisorsOnly())) {
+    return { allowed: false, reason: "supervisors_only" }
+  }
+  return { allowed: true, viewer }
+}
+
+/**
+ * Email de liga de la sesion activa, respetando el gate de acceso.
+ * Devuelve null cuando la request no puede jugar (sin identidad o empleado
+ * con la flag de solo-supervisores activa).
+ */
+export async function getLeagueEmail(): Promise<string | null> {
+  const access = await resolveWordleAccess()
+  return access.allowed ? access.viewer.email : null
 }

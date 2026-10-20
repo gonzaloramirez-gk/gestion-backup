@@ -20,6 +20,7 @@ import {
   LogOutIcon,
   LuggageIcon,
   MessageSquareTextIcon,
+  PuzzleIcon,
   ShieldCheckIcon,
   UserIcon,
   UsersIcon,
@@ -83,6 +84,16 @@ const CAPTCHA_ITEM = {
   href: "/captchas",
   label: "Captcha",
   icon: BotIcon,
+} as const
+
+/**
+ * Wordle: vista de test en produccion. Solo supervisores (la cuenta PM no
+ * juega). Mismo formato solo-ícono para no desbordar el rail.
+ */
+const WORDLE_ITEM = {
+  href: "/wordle",
+  label: "Wordle",
+  icon: PuzzleIcon,
 } as const
 
 function isActive(pathname: string, href: string, exact?: boolean) {
@@ -439,6 +450,8 @@ export function AppNav({
   const GuardiasIcon = GUARDIAS_ITEM.icon
   const captchasActive = isActive(pathname, CAPTCHA_ITEM.href)
   const CaptchaIcon = CAPTCHA_ITEM.icon
+  const wordleActive = isActive(pathname, WORDLE_ITEM.href)
+  const WordleIcon = WORDLE_ITEM.icon
 
   // /guardias gets a slim sheet-style bar instead of the full pill rail:
   // route-scoped here (pathname check), so no other page is affected. The
@@ -580,6 +593,22 @@ export function AppNav({
           >
             <CaptchaIcon className="size-4" aria-hidden="true" />
           </Link>
+          {role === "supervisor" ? (
+            <Link
+              href={WORDLE_ITEM.href}
+              aria-label={WORDLE_ITEM.label}
+              aria-current={wordleActive ? "page" : undefined}
+              title={WORDLE_ITEM.label}
+              className={cn(
+                "inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-foreground/5 active:scale-95",
+                wordleActive
+                  ? "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <WordleIcon className="size-4" aria-hidden="true" />
+            </Link>
+          ) : null}
           <NotificationBell />
           <Link
             href="/profile"

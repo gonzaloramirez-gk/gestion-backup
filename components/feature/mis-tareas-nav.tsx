@@ -36,12 +36,19 @@ function isActive(pathname: string, item: NavItem): boolean {
   return pathname === item.href || (item.href !== "/mis-tareas" && pathname.startsWith(`${item.href}/`))
 }
 
-/** Sidebar del mundo mis-tareas: destaca SOLO el item de la sección actual. */
-export function MisTareasNav() {
+/**
+ * `showWordle` lo decide el server con la flag WORDLE_SUPERVISORS_ONLY: con el
+ * modo solo-supervisores activo el ítem no se renderiza para empleados (no
+ * tiene sentido mostrar un link que lleva a un aviso de bloqueo).
+ */
+export function MisTareasNav({ showWordle = false }: { showWordle?: boolean }) {
   const pathname = usePathname()
+  const items = showWordle
+    ? NAV_ITEMS
+    : NAV_ITEMS.filter((item) => item.href !== "/mis-tareas/wordle")
   return (
     <nav aria-label="Navegación" className="flex gap-1 overflow-x-auto md:flex-col md:gap-1">
-      {NAV_ITEMS.map((item) => {
+      {items.map((item) => {
         const active = isActive(pathname, item)
         return (
           <Link

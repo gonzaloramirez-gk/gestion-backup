@@ -5,6 +5,7 @@ import { getPersonById } from "@/lib/db/repos/people"
 import { signOutPersonAction } from "@/lib/actions/person"
 import { MisTareasChrome } from "@/components/feature/mis-tareas-chrome"
 import { PersonAvatar } from "@/components/feature/person-avatar"
+import { isSupervisorsOnly } from "@/lib/wordle/access"
 
 /**
  * Person area shell — Apple-sobrio, dark first.
@@ -19,10 +20,14 @@ export default async function MisTareasLayout({ children }: { children: React.Re
   const person = session.personId ? await getPersonById(session.personId) : undefined
   const avatar = person?.picture ?? null
   const displayName = person?.displayName ?? "Usuario"
+  // Flag de testeo en produccion: con el modo solo-supervisores activo el
+  // ítem Wordle desaparece del sidebar de empleados.
+  const showWordle = !isSupervisorsOnly()
 
   return (
     <MisTareasChrome
       displayName={displayName}
+      showWordle={showWordle}
       avatar={<PersonAvatar name={displayName} picture={avatar} className="size-8 text-xs" />}
       signOut={
         <form action={signOutPersonAction}>

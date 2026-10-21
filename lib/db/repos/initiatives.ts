@@ -856,8 +856,8 @@ export async function recomputeDeliveryDaily(
     },
     ...foldDeliveryUserDayUnion(raw).map((row) => ({
       sql: `INSERT INTO initiative_user_time_days
-              (art_date, source, scope_id, user_key, union_seconds, intervals_json, computed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)`,
+              (art_date, source, scope_id, user_key, union_seconds, intervals_json, net_seconds, net_intervals_json, computed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         row.artDate,
         row.source,
@@ -865,6 +865,8 @@ export async function recomputeDeliveryDaily(
         row.userKey,
         Math.max(0, Math.trunc(row.unionSeconds)),
         row.intervalsJson,
+        Math.max(0, Math.trunc(row.netSeconds)),
+        row.netIntervalsJson,
         new Date().toISOString(),
       ],
     })),

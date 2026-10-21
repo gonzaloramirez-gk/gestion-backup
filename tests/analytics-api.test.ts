@@ -178,6 +178,7 @@ describe("GET /api/analytics/times — datos", () => {
 
     assert.deepEqual(json.totales, {
       brutoSegundos: 7200,
+      pausasSegundos: 0,
       bacheSegundos: 10800,
       excesoSegundos: 0,
       justificadoSegundos: 0,
@@ -197,6 +198,7 @@ describe("GET /api/analytics/times — datos", () => {
       fin: "11:00",
       dias: 1,
       brutoSegundos: 7200,
+      pausasSegundos: 0,
       bacheSegundos: 10800,
       excesoSegundos: 0,
       excesoPorPeriodo: { manana: 0, tarde: 0 },
@@ -210,6 +212,7 @@ describe("GET /api/analytics/times — datos", () => {
     assert.deepEqual(serie[0], {
       fecha: "2026-08-10",
       brutoSegundos: 7200,
+      pausasSegundos: 0,
       bacheSegundos: 10800,
       justificadoSegundos: 0,
       pendienteSegundos: 10800,

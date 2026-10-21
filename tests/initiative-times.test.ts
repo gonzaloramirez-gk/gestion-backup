@@ -111,6 +111,7 @@ describe("initiative-times — cascada (S4/S6)", () => {
       ]),
       {
         brutoSeconds: 8500,
+        pausasSeconds: 0,
         bacheSeconds: 1900,
         justSeconds: 400,
         excesoSeconds: 0,
@@ -120,6 +121,7 @@ describe("initiative-times — cascada (S4/S6)", () => {
     )
     assert.deepEqual(computeInitiativeTimeTotals([]), {
       brutoSeconds: 0,
+      pausasSeconds: 0,
       bacheSeconds: 0,
       justSeconds: 0,
       excesoSeconds: 0,

@@ -11,7 +11,8 @@
     "start": "next start",
     "lint": "eslint",
     "test": "node --import tsx --test --test-force-exit \"tests/**/*.test.ts\"",
-    "seed:guaridas-dev": "tsx scripts/seed-guaridas-dev.ts"
+    "seed:guaridas-dev": "tsx scripts/seed-guaridas-dev.ts",
+    "backfill:user-day-net": "node --env-file-if-exists=.env.local --import tsx scripts/backfill-user-day-net.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",

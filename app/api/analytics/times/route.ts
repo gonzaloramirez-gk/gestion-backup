@@ -79,7 +79,7 @@ export async function GET(request: Request): Promise<Response> {
           usuario: { memberId: times.memberId, nombre: times.displayName, celula: times.celula },
           rango: times.range,
           totales: {
-            ...totalsJson(times.totals),
+            ...totalsJson(times.totals, false),
             brutoSumaSegundos: times.brutoSumSeconds,
             solapadoSegundos: times.overlapSeconds,
           },
@@ -99,7 +99,7 @@ export async function GET(request: Request): Promise<Response> {
             pendienteSegundos: row.pendienteSeconds,
             netoSegundos: row.netoSeconds,
           })),
-          serie: serieJson(times.series),
+          serie: serieJson(times.series, false),
         },
         { headers: { "Cache-Control": "no-store" } },
       )
@@ -146,6 +146,7 @@ export async function GET(request: Request): Promise<Response> {
           fin: hm(row.endSeconds),
           dias: row.days,
           brutoSegundos: row.brutoSeconds,
+          pausasSegundos: row.pausasSeconds,
           bacheSegundos: row.bacheSeconds,
           excesoSegundos: row.excesoSeconds,
           excesoPorPeriodo: excesoPorPeriodo(row.excesoByPeriod),
@@ -186,8 +187,12 @@ function excesoPorPeriodo(
   return out
 }
 
-function totalsJson(totals: InitiativeTimeTotals): {
+function totalsJson(
+  totals: InitiativeTimeTotals,
+  includePausas = true,
+): {
   brutoSegundos: number
+  pausasSegundos?: number
   bacheSegundos: number
   excesoSegundos: number
   justificadoSegundos: number
@@ -196,6 +201,7 @@ function totalsJson(totals: InitiativeTimeTotals): {
 } {
   return {
     brutoSegundos: totals.brutoSeconds,
+    ...(includePausas ? { pausasSegundos: totals.pausasSeconds } : null),
     bacheSegundos: totals.bacheSeconds,
     excesoSegundos: totals.excesoSeconds,
     justificadoSegundos: totals.justSeconds,
@@ -204,9 +210,13 @@ function totalsJson(totals: InitiativeTimeTotals): {
   }
 }
 
-function serieJson(series: InitiativeTimesDayPoint[]): Array<{
+function serieJson(
+  series: InitiativeTimesDayPoint[],
+  includePausas = true,
+): Array<{
   fecha: string
   brutoSegundos: number
+  pausasSegundos?: number
   bacheSegundos: number
   justificadoSegundos: number
   pendienteSegundos: number
@@ -215,6 +225,7 @@ function serieJson(series: InitiativeTimesDayPoint[]): Array<{
   return series.map((point) => ({
     fecha: point.date,
     brutoSegundos: point.brutoSeconds,
+    ...(includePausas ? { pausasSegundos: point.pausasSeconds } : null),
     bacheSegundos: point.bacheSeconds,
     justificadoSegundos: point.justSeconds,
     pendienteSegundos: point.pendienteSeconds,

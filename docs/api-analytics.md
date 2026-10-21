@@ -148,6 +148,14 @@ Exactamente uno de `schema` / `task` es obligatorio en el foco iniciativa.
 
 `GET /api/analytics/times?desde=2026-10-01&hasta=2026-10-02&schema=ga_coins`
 
+> **Tiempos netos (cambio 2026-10-21).** `brutoSegundos` es el tiempo con
+> actividad abierta: **incluye** el almuerzo (12:55–14:05, con gracia) y los
+> breaks fijos (11:00–11:15, 16:00–16:15) que caen dentro de los tramos.
+> `pausasSegundos` es cuánto de ese bruto son esas pausas, y `netoSegundos` es
+> el tiempo efectivo (`bruto − pausas − pendiente`). **Para excluir tareas usá
+> `netoSegundos`**, no el bruto. La vista `foco=usuario` todavía no separa
+> pausas: no expone `pausasSegundos`.
+
 ```json
 {
   "ok": true,
@@ -158,11 +166,12 @@ Exactamente uno de `schema` / `task` es obligatorio en el foco iniciativa.
   "celula": null,
   "totales": {
     "brutoSegundos": 26100,
+    "pausasSegundos": 3000,
     "bacheSegundos": 5400,
     "excesoSegundos": 1200,
     "justificadoSegundos": 600,
     "pendienteSegundos": 6000,
-    "netoSegundos": 20100
+    "netoSegundos": 17100
   },
   "filas": [
     {
@@ -175,17 +184,18 @@ Exactamente uno de `schema` / `task` es obligatorio en el foco iniciativa.
       "fin": "17:07",
       "dias": 2,
       "brutoSegundos": 26100,
+      "pausasSegundos": 3000,
       "bacheSegundos": 5400,
       "excesoSegundos": 1200,
       "excesoPorPeriodo": { "manana": 800, "tarde": 400 },
       "justificadoSegundos": 600,
       "pendienteSegundos": 6000,
-      "netoSegundos": 20100
+      "netoSegundos": 17100
     }
   ],
   "serie": [
-    { "fecha": "2026-10-01", "brutoSegundos": 12600, "bacheSegundos": 2400, "justificadoSegundos": 0, "pendienteSegundos": 2400, "netoSegundos": 10200 },
-    { "fecha": "2026-10-02", "brutoSegundos": 13500, "bacheSegundos": 3000, "justificadoSegundos": 600, "pendienteSegundos": 3600, "netoSegundos": 9900 }
+    { "fecha": "2026-10-01", "brutoSegundos": 12600, "pausasSegundos": 1500, "bacheSegundos": 2400, "justificadoSegundos": 0, "pendienteSegundos": 2400, "netoSegundos": 8700 },
+    { "fecha": "2026-10-02", "brutoSegundos": 13500, "pausasSegundos": 1500, "bacheSegundos": 3000, "justificadoSegundos": 600, "pendienteSegundos": 3600, "netoSegundos": 8400 }
   ]
 }
 ```

@@ -37,7 +37,7 @@ import {
   type ExclusiveEstadoCalidad,
   type ExclusivePeriod,
 } from "@/lib/domain/exclusive-times"
-import { parseDayIntervals } from "@/lib/domain/user-day-time"
+import { parseDayIntervals, rowNetIntervalsJson } from "@/lib/domain/user-day-time"
 import { listGapExcessBucketsByRange } from "@/lib/db/repos/gap-excess-buckets"
 import { sumActiveJustificationMinutesInRange } from "@/lib/db/repos/gap-justifications"
 import { listInitiativeDailyGapStatsByRange } from "@/lib/db/repos/initiatives"
@@ -234,7 +234,9 @@ export async function getExclusiveDailyTimes(input: {
     const perDay = segmentsByUserDay.get(key) ?? new Map<string, Map<string, DaySegment[]>>()
     const perInitiative = perDay.get(row.art_date) ?? new Map<string, DaySegment[]>()
     const segments = perInitiative.get(initiative) ?? []
-    for (const interval of parseDayIntervals(row.intervals_json)) {
+    // Tramos NETOS (migración 114): el tiempo exclusivo tampoco debe contar
+    // almuerzo/breaks. `net_intervals_json` cae a `intervals_json` en filas viejas.
+    for (const interval of parseDayIntervals(rowNetIntervalsJson(row))) {
       segments.push({ start: interval.startMs / 1000, end: interval.endMs / 1000 })
     }
     perInitiative.set(initiative, segments)

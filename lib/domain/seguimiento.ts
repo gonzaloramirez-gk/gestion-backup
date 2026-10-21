@@ -959,6 +959,9 @@ export type NetGapCoverageHit = {
   toMs: number
   seconds: number
   names: string[]
+  /** Ventana padre (para coalescer el display sin perder los tramos exactos). */
+  groupFromMs?: number
+  groupToMs?: number
 }
 
 export type BuildNetGapsResult = {
@@ -1326,31 +1329,29 @@ export function buildNetGaps(
   }
   const coverageHits: NetGapCoverageHit[] = []
   /**
-   * Registra UN switch por ventana padre con la envolvente de sus tramos
-   * cubiertos (suma real de segundos + nombres unidos). Evita listar decenas de
-   * micro-switches cuando el trabajo externo es intermitente: el detalle de
-   * segundos sigue siendo exacto (solo se resta el solape real).
+   * Registra los tramos EXACTOS cubiertos de una ventana padre. El caller de
+   * display puede coalescerlos en un switch-envolvente; la cobertura (resta de
+   * segundos) siempre usa los tramos exactos. `groupFromMs/ToMs` identifican la
+   * ventana padre (para agrupar el display sin perder precisión).
    */
   const pushCoverageHits = (
     parts: ReadonlyArray<{ fromMs: number; toMs: number; seconds: number; names: string[] }>,
+    groupFromMs: number,
+    groupToMs: number,
   ): void => {
-    const usable = parts.filter((part) => part.seconds > 0 && part.toMs > part.fromMs)
-    if (usable.length === 0) return
-    const total = usable.reduce((sum, part) => sum + part.seconds, 0)
-    // Menos de 1 min de trabajo externo real no se lista como switch; los
-    // segundos igual se restan del bache (el neto queda exacto).
-    if (total < 60) return
-    usable.sort((a, b) => a.fromMs - b.fromMs)
-    const names: string[] = []
-    for (const part of usable) {
-      for (const name of part.names) if (!names.includes(name)) names.push(name)
+    for (const part of parts) {
+      // Menos de 1 min de trabajo externo real no se lista como switch; los
+      // segundos igual se restan del bache (el neto queda exacto).
+      if (part.seconds < 60 || !(part.toMs > part.fromMs)) continue
+      coverageHits.push({
+        fromMs: part.fromMs,
+        toMs: part.toMs,
+        seconds: part.seconds,
+        names: [...part.names],
+        groupFromMs,
+        groupToMs,
+      })
     }
-    coverageHits.push({
-      fromMs: usable[0]!.fromMs,
-      toMs: usable.reduce((max, part) => Math.max(max, part.toMs), usable[0]!.toMs),
-      seconds: total,
-      names,
-    })
   }
   /**
    * Prorratea UNA pieza (ya post-lunch/breaks) por cobertura externa y
@@ -1414,7 +1415,7 @@ export function buildNetGaps(
       justifiedKeys && date ? justifiedGapViewKey(date, artMsToHHMM(fromMs), artMsToHHMM(toMs)) : null
     const parentJustified = parentKey !== null && justifiedKeys !== null && justifiedKeys.has(parentKey)
     for (const { piece, split } of prorated) {
-      pushCoverageHits(split.covered)
+      pushCoverageHits(split.covered, piece.startMs, piece.endMs)
       const pieceSeconds = split.uncovered.reduce((sum, part) => sum + part.seconds, 0)
       if (pieceSeconds <= 0) continue
       // Remanente de un hueco PARCIALMENTE cubierto por debajo del piso: ya no
@@ -1471,7 +1472,7 @@ export function buildNetGaps(
         netPieces.push({ fromMs: part.fromMs, toMs: part.toMs, seconds: part.seconds, cuts: [...piece.cuts] })
       }
     }
-    pushCoverageHits(coveredParts)
+    pushCoverageHits(coveredParts, fromMs, toMs)
     const net = netPieces.reduce((sum, piece) => sum + piece.seconds, 0)
     if (net < selfThresholdSeconds) return
     let justifiedSeconds = 0

@@ -240,6 +240,19 @@ export function buildSingleModalGaps(
     preloadedSwitches === undefined || artMidnightMs === null
       ? []
       : preloadedSwitches.flatMap((item) => {
+          // `parts` = tramos exactos (prorrateo): la cobertura NO debe usar la
+          // envolvente del switch, que incluye huecos intermedios.
+          if (item.parts && item.parts.length > 0) {
+            return item.parts.flatMap((part) => {
+              const fromSec = parseBacheDaySeconds(part.from)
+              const toSec = parseBacheDaySeconds(part.to)
+              if (fromSec === null || toSec === null) return []
+              const fromMs = artMidnightMs + fromSec * 1000
+              const toMs = artMidnightMs + toSec * 1000
+              if (!(toMs > fromMs)) return []
+              return [{ startMs: fromMs, endMs: toMs, initiativeName: item.coveredBy.join(" / ") }]
+            })
+          }
           const fromSec = parseBacheDaySeconds(item.from)
           const toSec = parseBacheDaySeconds(item.to)
           if (fromSec === null || toSec === null) return []
@@ -274,11 +287,18 @@ export function buildSingleModalGaps(
         // server llega DESC): misma lectura que la derivación legacy.
         .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
   const seenSwitches = new Set<string>(switches.map((item) => item.key))
+  // Los tramos exactos que YA viajan dentro de un switch del server no se
+  // duplican en el display (el envelope del server ya los resume).
+  const preloadedPartKeys = new Set<string>(
+    (preloadedSwitches ?? []).flatMap((item) =>
+      (item.parts ?? []).map((part) => `${item.date}|${part.from}|${part.to}`),
+    ),
+  )
   for (const hit of net.coverageHits) {
     const from = toArgTime(new Date(hit.fromMs))
     const to = toArgTime(new Date(hit.toMs))
     const key = `${artDate}|${from}|${to}`
-    if (seenSwitches.has(key)) continue
+    if (seenSwitches.has(key) || preloadedPartKeys.has(key)) continue
     seenSwitches.add(key)
     switches.push({ key, date: artDate, from, to, seconds: hit.seconds, coveredBy: [...hit.names] })
   }

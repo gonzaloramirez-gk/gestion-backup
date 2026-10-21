@@ -124,6 +124,25 @@ describe("buildSingleModalGaps — switches del fetch (R4/D4)", () => {
     assert.equal(plain.gaps.length, 1)
   })
 
+  it("envelope del server con parts: prorratea con los tramos exactos (no sobre-cubre)", () => {
+    const envelope: BacheSwitchWindow = {
+      date: DAY,
+      from: "10:10",
+      to: "11:00",
+      seconds: 15 * 60,
+      coveredBy: ["Iniciativa B"],
+      parts: [{ from: "10:30", to: "10:45", seconds: 15 * 60 }],
+    }
+    const result = buildSingleModalGaps(GAP_ROWS, DAY, [], [], [envelope])
+    // La cobertura real es 10:30–10:45: quedan 35′ de bache, no 0.
+    assert.equal(result.gaps.length, 1)
+    assert.equal(result.gaps[0]!.seconds, 35 * 60)
+    assert.equal(result.switches.length, 1)
+    assert.equal(result.switches[0]!.seconds, 15 * 60)
+    assert.equal(result.switches[0]!.from, "10:10")
+    assert.equal(result.switches[0]!.to, "11:00")
+  })
+
   it("paridad exacta: la lista del server == lo que antes se re-derivaba", () => {
     const legacy = buildSingleModalGaps(GAP_ROWS, DAY, COVERING_WORK, []).switches
     const consumed = buildSingleModalGaps(GAP_ROWS, DAY, [], [], [SERVER_SWITCH]).switches

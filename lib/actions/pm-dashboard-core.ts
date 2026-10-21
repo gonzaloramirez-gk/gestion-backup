@@ -143,6 +143,12 @@ export type BacheSwitchWindow = {
   to: string
   seconds: number
   coveredBy: string[]
+  /**
+   * Tramos EXACTOS que componen el switch (prorrateo 2026-10-20). El `from/to`
+   * del switch es la envolvente para el display; la cobertura del diálogo usa
+   * estos tramos para no sobre-cubrir los huecos intermedios.
+   */
+  parts?: Array<{ from: string; to: string; seconds: number }>
 }
 
 /**
@@ -397,8 +403,16 @@ async function getSupabaseBacheWindows(
   // el permitido flexible cape a la ventana y una permutación cruzaría los
   // segundos entre ventanas).
   const built: Array<{ window: JustifiedBacheWindow; seconds: number }> = []
-  // Tramos cubiertos prorrateados (2026-10-20): switches exactos del canónico.
-  const switchHits: BacheSwitchWindow[] = []
+  // Tramos EXACTOS cubiertos (prorrateo): se coalescen recién para el display.
+  const switchHits: Array<{
+    date: string
+    fromMs: number
+    toMs: number
+    seconds: number
+    names: string[]
+    groupFromMs?: number
+    groupToMs?: number
+  }> = []
   // Huecos del modelo de EXCESO por día (rework-baches F6.5, R9.1): los mismos
   // intervalos/busy que el bache, extraídos con el canónico compartido.
   const excessGapsByDay = new Map<string, ReturnType<typeof platformDayExcessGapRanges>>()
@@ -525,10 +539,12 @@ async function getSupabaseBacheWindows(
     for (const hit of net.coverageHits) {
       switchHits.push({
         date: artDay,
-        from: toArgTime(new Date(hit.fromMs)),
-        to: toArgTime(new Date(hit.toMs)),
+        fromMs: hit.fromMs,
+        toMs: hit.toMs,
         seconds: hit.seconds,
-        coveredBy: [...hit.names],
+        names: [...hit.names],
+        ...(hit.groupFromMs !== undefined ? { groupFromMs: hit.groupFromMs } : null),
+        ...(hit.groupToMs !== undefined ? { groupToMs: hit.groupToMs } : null),
       })
     }
     excessGapsByDay.set(artDay, platformDayExcessGapRanges(intervals, busy))
@@ -589,15 +605,40 @@ async function getSupabaseBacheWindows(
 
   const windows: JustifiedBacheWindow[] = built.map((item) => item.window)
   // Huecos cubiertos por otra iniciativa (prorrateados): van APARTE (no son
-  // baches, no totalizan) para que el diálogo muestre el porqué.
-  const seenSwitches = new Set<string>()
-  const switches: BacheSwitchWindow[] = []
+  // baches, no totalizan). Se agrupan por ventana padre: el switch muestra la
+  // envolvente + segundos reales, y `parts` conserva los tramos exactos para
+  // que el diálogo no sobre-cubra los huecos intermedios.
+  const switchGroups = new Map<string, typeof switchHits>()
   for (const hit of switchHits) {
-    const key = `${hit.date}|${hit.from}|${hit.to}`
-    if (seenSwitches.has(key)) continue
-    seenSwitches.add(key)
-    switches.push(hit)
+    const key = `${hit.date}|${hit.groupFromMs ?? hit.fromMs}|${hit.groupToMs ?? hit.toMs}`
+    const list = switchGroups.get(key)
+    if (list) list.push(hit)
+    else switchGroups.set(key, [hit])
   }
+  const switches: BacheSwitchWindow[] = []
+  for (const hits of switchGroups.values()) {
+    hits.sort((a, b) => a.fromMs - b.fromMs)
+    const seconds = hits.reduce((sum, hit) => sum + hit.seconds, 0)
+    const names: string[] = []
+    for (const hit of hits) for (const name of hit.names) if (!names.includes(name)) names.push(name)
+    switches.push({
+      date: hits[0]!.date,
+      from: toArgTime(new Date(hits[0]!.fromMs)),
+      to: toArgTime(new Date(hits[hits.length - 1]!.toMs)),
+      seconds,
+      coveredBy: names,
+      parts: hits.map((hit) => ({
+        from: toArgTime(new Date(hit.fromMs)),
+        to: toArgTime(new Date(hit.toMs)),
+        seconds: hit.seconds,
+      })),
+    })
+  }
+  switches.sort(
+    (a, b) =>
+      b.date.localeCompare(a.date) ||
+      a.from.localeCompare(b.from),
+  )
   const totalSeconds = built.reduce((sum, item) => sum + item.seconds, 0)
 
   // Exceso de plataforma (modelo bache-overtime-in-tarea 2026-09-30, R9.1):

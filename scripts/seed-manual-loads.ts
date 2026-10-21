@@ -33,8 +33,7 @@ type SeedEntry = {
 }
 
 /**
- * Los 6 operadores reales + gonzalo con las DOS iniciativas para poder probar
- * ambos formularios (los campos cambian según la actividad).
+ * Los 6 operadores reales.
  *
  * `team_owner` es POR PERSONA: marina y nicole comparten bu/track/activity
  * (AURORA / Claims_Sellers / regular_tag) pero pertenecen a equipos distintos.
@@ -49,16 +48,22 @@ const ENTRIES: SeedEntry[] = [
   { email: "juan.real@grupokelsoft.com", teamOwner: "T&B and Sports", bu: "T&B", track: "T&B", activity: "reverse_search" },
   { email: "agustina.barraza@grupokelsoft.com", teamOwner: "T&B and Sports", bu: "T&B", track: "T&B", activity: "reverse_search" },
   { email: "aorue@grupokelsoft.com", teamOwner: "T&B and Sports", bu: "T&B", track: "T&B", activity: "reverse_search" },
+]
 
-  // Testing local: gonzalo ve las DOS iniciativas.
-  // Se siembran las dos grafías del email a propósito: en la base existe
-  // `gonzalo.ramirez@` (con google_email vinculado), pero el pedido decía
-  // `ramriez`. Así el test funciona con cualquiera de las dos cuentas.
+/**
+ * Solo dev: gonzalo con las DOS iniciativas para probar ambos formularios.
+ * En producción NO se siembran: `gonzalo.ramriez@` no existe como persona y el
+ * seed terminaría con código 1 por un email de testing.
+ */
+const DEV_ENTRIES: SeedEntry[] = [
   { email: "gonzalo.ramirez@grupokelsoft.com", teamOwner: "CI", bu: "AURORA", track: "Claims_Sellers", activity: "regular_tag" },
   { email: "gonzalo.ramirez@grupokelsoft.com", teamOwner: "T&B and Sports", bu: "T&B", track: "T&B", activity: "reverse_search" },
   { email: "gonzalo.ramriez@grupokelsoft.com", teamOwner: "CI", bu: "AURORA", track: "Claims_Sellers", activity: "regular_tag" },
   { email: "gonzalo.ramriez@grupokelsoft.com", teamOwner: "T&B and Sports", bu: "T&B", track: "T&B", activity: "reverse_search" },
 ]
+
+const PRODUCTION = process.env.NODE_ENV === "production"
+const SEED_ENTRIES: SeedEntry[] = PRODUCTION ? ENTRIES : [...ENTRIES, ...DEV_ENTRIES]
 
 type Outcome = "matched" | "linked-name" | "created" | "missing"
 
@@ -124,13 +129,13 @@ async function main(): Promise<void> {
   await getDb()
 
   const resolved = new Map<string, { personId: string | null; outcome: Outcome }>()
-  for (const entry of ENTRIES) {
+  for (const entry of SEED_ENTRIES) {
     if (resolved.has(entry.email)) continue
     resolved.set(entry.email, await resolvePersonId(entry.email))
   }
 
   let written = 0
-  for (const entry of ENTRIES) {
+  for (const entry of SEED_ENTRIES) {
     const person = resolved.get(entry.email)
     if (!person?.personId) continue
     await upsertProfile({
@@ -162,7 +167,7 @@ async function main(): Promise<void> {
   if (created.length > 0) {
     console.warn(
       "\n⚠ Se crearon personas nuevas (solo en dev). Si tu email real tiene otra grafía, " +
-        "corregí la línea en ENTRIES y volvé a correr el script: es idempotente.",
+        "corregí la línea en SEED_ENTRIES y volvé a correr el script: es idempotente.",
     )
   }
 

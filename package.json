@@ -13,7 +13,8 @@
     "test": "node --import tsx --test --test-force-exit \"tests/**/*.test.ts\"",
     "seed:guaridas-dev": "tsx scripts/seed-guaridas-dev.ts",
     "seed:manual-loads": "node --env-file-if-exists=.env.local --import tsx scripts/seed-manual-loads.ts",
-    "sync:manual-loads": "node --env-file-if-exists=.env.local --import tsx scripts/manual-loads-drain.ts"
+    "sync:manual-loads": "node --env-file-if-exists=.env.local --import tsx scripts/manual-loads-drain.ts",
+    "sync:manual-loads:watch": "node --env-file-if-exists=.env.local --import tsx scripts/manual-loads-drain.ts --watch"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",

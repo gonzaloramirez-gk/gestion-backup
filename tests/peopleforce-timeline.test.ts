@@ -14,6 +14,7 @@ import type { Client } from "@libsql/client"
 import { insertMember, listMembers } from "@/lib/db/repos/members"
 import { resetDb, testDb } from "./helpers/db"
 import { buildPeopleForceEntries } from "@/lib/services/peopleforce"
+import { addDays, todayISO } from "@/lib/domain/date"
 import {
   addDaysISO,
   clipEntryToWeek,
@@ -77,7 +78,9 @@ describe("buildPeopleForceEntries — contrato de merge (D7)", () => {
   it("id pf-<id>, type license, status approved, note = leave_type, source peopleforce", async () => {
     await seedUser("user-m6", "m6", "M6")
     const veronica = await seedMember("Veronica Cedeno", "user-m6")
-    await seedPfLeave({ id: "4620281", personId: veronica.personId, memberId: veronica.memberId, leaveType: "Turno médico o trámite rápido", startsOn: "2026-09-02", endsOn: "2026-09-02" })
+    // Fechas relativas a HOY: la ventana default del sync es −7d/+60d.
+    const near = addDays(todayISO(), -1)
+    await seedPfLeave({ id: "4620281", personId: veronica.personId, memberId: veronica.memberId, leaveType: "Turno médico o trámite rápido", startsOn: near, endsOn: near })
 
     const members = await listMembers("user-m6")
     assert.equal(members.length, 1)
@@ -91,8 +94,8 @@ describe("buildPeopleForceEntries — contrato de merge (D7)", () => {
     assert.equal(entry.status, "approved")
     assert.equal(entry.note, "Turno médico o trámite rápido")
     assert.equal(entry.source, "peopleforce")
-    assert.equal(entry.startDate, "2026-09-02")
-    assert.equal(entry.endDate, "2026-09-02")
+    assert.equal(entry.startDate, near)
+    assert.equal(entry.endDate, near)
   })
 
   it("solo licencias oficiales y solo de los members dados (person-scoped)", async () => {
@@ -100,11 +103,13 @@ describe("buildPeopleForceEntries — contrato de merge (D7)", () => {
     await seedUser("user-pm", "pm6", "M6")
     const veronica = await seedMember("Veronica Cedeno", "user-m6")
     const juan = await seedMember("Juan Perez", "user-pm")
-    await seedPfLeave({ id: "1", personId: veronica.personId, memberId: veronica.memberId, leaveType: "Licencia", startsOn: "2026-09-05", endsOn: "2026-09-06" })
+    const near = addDays(todayISO(), -1)
+    const next = addDays(todayISO(), 2)
+    await seedPfLeave({ id: "1", personId: veronica.personId, memberId: veronica.memberId, leaveType: "Licencia", startsOn: near, endsOn: near })
     // No oficial → nunca llega al merge.
-    await seedPfLeave({ id: "2", personId: veronica.personId, memberId: veronica.memberId, leaveType: "Licencia", startsOn: "2026-09-10", endsOn: "2026-09-10", official: 0 })
+    await seedPfLeave({ id: "2", personId: veronica.personId, memberId: veronica.memberId, leaveType: "Licencia", startsOn: next, endsOn: next, official: 0 })
     // De otra persona → fuera del scope de los members pasados.
-    await seedPfLeave({ id: "3", personId: juan.personId, memberId: juan.memberId, leaveType: "Vacaciones", startsOn: "2026-09-11", endsOn: "2026-09-12" })
+    await seedPfLeave({ id: "3", personId: juan.personId, memberId: juan.memberId, leaveType: "Vacaciones", startsOn: next, endsOn: next })
 
     const members = await listMembers("user-m6")
     const entries = await buildPeopleForceEntries(members)
@@ -115,8 +120,10 @@ describe("buildPeopleForceEntries — contrato de merge (D7)", () => {
   it("ventana default del sync: filas fuera de −7d/+60d no entran", async () => {
     await seedUser("user-m6", "m6", "M6")
     const veronica = await seedMember("Veronica Cedeno", "user-m6")
-    await seedPfLeave({ id: "in", personId: veronica.personId, memberId: veronica.memberId, leaveType: "Licencia", startsOn: "2026-09-02", endsOn: "2026-09-02" })
-    await seedPfLeave({ id: "old", personId: veronica.personId, memberId: veronica.memberId, leaveType: "Licencia", startsOn: "2026-01-01", endsOn: "2026-01-02" })
+    const near = addDays(todayISO(), -1)
+    const old = addDays(todayISO(), -30)
+    await seedPfLeave({ id: "in", personId: veronica.personId, memberId: veronica.memberId, leaveType: "Licencia", startsOn: near, endsOn: near })
+    await seedPfLeave({ id: "old", personId: veronica.personId, memberId: veronica.memberId, leaveType: "Licencia", startsOn: old, endsOn: old })
 
     const entries = await buildPeopleForceEntries(await listMembers("user-m6"))
     assert.equal(entries.length, 1)

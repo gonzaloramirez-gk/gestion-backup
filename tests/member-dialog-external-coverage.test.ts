@@ -216,9 +216,9 @@ describe("consistencia: drill-down vs overview vs timeline (con BD)", () => {
     assert.equal(overview.net, 36 * 60)
     assert.equal(overview.netCount, 1)
     assert.equal(drill.pending, overview.net)
-    // Timeline: mismo criterio (el tramo cubierto sale de gapSeconds; el
-    // remanente de 9′ queda bajo el piso y no se lista como bache).
-    assert.equal(timeline.totals.gapSeconds, 36 * 60)
+    // Timeline: el remanente de 9′ viaja crudo (bajo el piso, el header no lo
+    // cuenta); el tramo cubierto sale de gapSeconds.
+    assert.equal(timeline.totals.gapSeconds, 45 * 60)
     assert.equal(timeline.totals.coveredGapSeconds, 15 * 60)
     assert.equal(timeline.gaps[0]!.coveredByInitiative, undefined)
     const coveredGap = timeline.gaps.find((gap) => (gap.coveredByInitiative?.length ?? 0) > 0)!

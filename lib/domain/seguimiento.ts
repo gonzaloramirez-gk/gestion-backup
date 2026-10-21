@@ -1418,10 +1418,6 @@ export function buildNetGaps(
       pushCoverageHits(split.covered, piece.startMs, piece.endMs)
       const pieceSeconds = split.uncovered.reduce((sum, part) => sum + part.seconds, 0)
       if (pieceSeconds <= 0) continue
-      // Remanente de un hueco PARCIALMENTE cubierto por debajo del piso: ya no
-      // es bache (misma regla que el conteo canónico). Sin esto el tramo crudo
-      // inflaba `totals.gapSeconds` y el header no cerraba.
-      if (split.covered.length > 0 && pieceSeconds < selfThresholdSeconds) continue
       const pieceKey =
         justifiedKeys && date
           ? justifiedGapViewKey(date, artMsToHHMM(piece.startMs), artMsToHHMM(piece.endMs))

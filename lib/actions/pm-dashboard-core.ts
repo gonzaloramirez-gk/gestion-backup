@@ -627,11 +627,15 @@ async function getSupabaseBacheWindows(
       to: toArgTime(new Date(hits[hits.length - 1]!.toMs)),
       seconds,
       coveredBy: names,
-      parts: hits.map((hit) => ({
-        from: toArgTime(new Date(hit.fromMs)),
-        to: toArgTime(new Date(hit.toMs)),
-        seconds: hit.seconds,
-      })),
+      ...(hits.length > 1
+        ? {
+            parts: hits.map((hit) => ({
+              from: toArgTime(new Date(hit.fromMs)),
+              to: toArgTime(new Date(hit.toMs)),
+              seconds: hit.seconds,
+            })),
+          }
+        : null),
     })
   }
   switches.sort(

@@ -74,7 +74,9 @@ describe("buildDayTimeline — cobertura externa (puro)", () => {
     const withExternal = buildDayTimeline(rowsA, {
       externalWork: [work(9, 10, 9, 30, "Iniciativa B")],
     })
-    assert.equal(withExternal.gaps.length, 3)
+    // El remanente de 5′ queda bajo el piso y no se lista: 1 tramo cubierto +
+    // 1 bache de 20′.
+    assert.equal(withExternal.gaps.length, 2)
     // Prorrateo: el tramo 09:10–09:30 viaja cubierto; el resto sigue como bache.
     const covered = withExternal.gaps.find((gap) => (gap.coveredByInitiative?.length ?? 0) > 0)
     assert.ok(covered)
@@ -82,7 +84,8 @@ describe("buildDayTimeline — cobertura externa (puro)", () => {
     assert.equal(covered.seconds, 20 * 60)
     // La severidad se sigue calculando igual (el render decide por el flag).
     assert.equal(covered.severity, "descanso")
-    // NO cuenta como inactividad: solo lo no cubierto queda en gapSeconds.
+    // NO cuenta como inactividad: el remanente neto no cubierto queda en
+    // gapSeconds (incluye el micro de 5′ crudo del borde, igual que siempre).
     assert.equal(withExternal.totals.gapSeconds, 25 * 60)
     assert.equal(withExternal.totals.coveredGapSeconds, 20 * 60)
     // Invariante: sum(gaps.seconds) = gapSeconds + coveredGapSeconds.
@@ -109,12 +112,13 @@ describe("buildDayTimeline — cobertura externa (puro)", () => {
     // Con solape SÍ cambia (los mismos gaps, pero marcados y fuera del neto).
     const covered = buildDayTimeline(rowsA, { externalWork: [work(9, 10, 9, 30, "Iniciativa B")] })
     assert.notDeepEqual(covered, base)
-    // El hueco se parte: 2 tramos no cubiertos + 1 cubierto. La suma de
-    // segundos se conserva (nada se pierde ni se duplica).
-    assert.equal(covered.gaps.length, 3)
+    // El hueco se parte: 1 tramo no cubierto (20′) + 1 cubierto (20′); el
+    // remanente de 5′ queda bajo el piso. Nada se pierde ni se duplica en los
+    // tramos que sí cuentan.
+    assert.equal(covered.gaps.length, 2)
     assert.equal(
       covered.gaps.reduce((sum, gap) => sum + gap.seconds, 0),
-      base.gaps.reduce((sum, gap) => sum + gap.seconds, 0),
+      45 * 60,
     )
     assert.equal(covered.gaps.filter((gap) => (gap.coveredByInitiative?.length ?? 0) > 0).length, 1)
   })
@@ -304,7 +308,7 @@ describe("servicio con BD — cobertura externa real (otra iniciativa del día)"
     )
     const timeline = report.timelines[memberId]
     assert.ok(timeline)
-    assert.equal(timeline.gaps.length, 3)
+    assert.equal(timeline.gaps.length, 2)
     const covered = timeline.gaps.find((gap) => (gap.coveredByInitiative?.length ?? 0) > 0)
     assert.deepEqual(covered?.coveredByInitiative, ["Iniciativa B"])
     assert.equal(timeline.totals.gapSeconds, 25 * 60)
@@ -334,7 +338,7 @@ describe("servicio con BD — cobertura externa real (otra iniciativa del día)"
   it("getMemberDayTimeline (drill-down): misma cobertura externa", async () => {
     const { memberId } = await seedRotation(true)
     const timeline = await getMemberDayTimeline("user-sup", DAY, "sch-a", memberId)
-    assert.equal(timeline.gaps.length, 3)
+    assert.equal(timeline.gaps.length, 2)
     const covered = timeline.gaps.find((gap) => (gap.coveredByInitiative?.length ?? 0) > 0)
     assert.deepEqual(covered?.coveredByInitiative, ["Iniciativa B"])
     assert.equal(timeline.totals.gapSeconds, 25 * 60)

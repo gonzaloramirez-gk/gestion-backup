@@ -1668,6 +1668,8 @@ export type ExternalWorkInterval = {
   endMs: number
   /** Nombre display de la iniciativa; null/"" = desconocida. */
   initiativeName: string | null
+  /** Schema Supabase de origen (para excluir la propia iniciativa). */
+  schemaId?: string | null
 }
 
 /** Nombre por defecto cuando la iniciativa externa no tiene nombre display. */

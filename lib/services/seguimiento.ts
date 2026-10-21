@@ -302,6 +302,7 @@ function externalWorkFromDeliveries(
         startMs: interval.startMs,
         endMs: interval.endMs,
         initiativeName: row.initiative_name ?? row.schema_id,
+        schemaId: row.schema_id,
       })
     }
     if (intervals.length > 0) out.set(match.personId, intervals)
@@ -449,6 +450,64 @@ async function loadExternalWorkByPerson(
     }
   }
   return byPerson
+}
+
+/**
+ * Cobertura externa de TODO un rango, por (fecha → persona), SIN excluir ningún
+ * schema: devuelve los intervalos etiquetados con `schemaId`. La usa el overview
+ * de baches para aplicar la MISMA fuente que la timeline/modal (otros schemas +
+ * planilla + captcha) y excluir la propia iniciativa por `taskId` en memoria.
+ */
+export async function loadAllExternalWorkByPersonByDate(
+  desde: string,
+  hasta: string,
+  personIds: ReadonlySet<string>,
+  knownMatches?: Map<string, RpcMatch>,
+  preloadedRange?: InitiativeDeliveryRow[],
+  membersRoster?: ReadonlyArray<{ id: string; personId: string | null }>,
+): Promise<Map<string, Map<string, ExternalWorkInterval[]>>> {
+  const out = new Map<string, Map<string, ExternalWorkInterval[]>>()
+  if (personIds.size === 0) return out
+  const rangeDeliveries = preloadedRange ?? (await listDeliveriesByRange(desde, hasta))
+  if (rangeDeliveries.length > 0) {
+    const matches = await matchesForUsernames(rangeDeliveries, knownMatches)
+    for (const [date, rows] of groupBy(rangeDeliveries, (d) => d.art_date)) {
+      const byPerson = externalWorkFromDeliveries(rows, personIds, matches)
+      if (byPerson.size > 0) out.set(date, byPerson)
+    }
+  }
+  const sheetByDate = await loadSheetWorkByPersonByDate(
+    desde,
+    hasta,
+    personIds,
+    await memberPersonPairs(membersRoster),
+  )
+  for (const [date, byPerson] of sheetByDate) {
+    const existing = out.get(date)
+    if (!existing) {
+      out.set(date, new Map(byPerson))
+      continue
+    }
+    for (const [personId, intervals] of byPerson) {
+      const list = existing.get(personId)
+      if (list) list.push(...intervals)
+      else existing.set(personId, [...intervals])
+    }
+  }
+  const captchaByDate = await loadCaptchaWorkByPersonByDate(desde, hasta, personIds)
+  for (const [date, byPerson] of captchaByDate) {
+    const existing = out.get(date)
+    if (!existing) {
+      out.set(date, new Map(byPerson))
+      continue
+    }
+    for (const [personId, intervals] of byPerson) {
+      const list = existing.get(personId)
+      if (list) list.push(...intervals)
+      else existing.set(personId, [...intervals])
+    }
+  }
+  return out
 }
 
 /**

@@ -12,10 +12,12 @@ import type { TaskGapDetail } from "@/lib/domain/sheet"
 import { platformDayExcessGapRanges } from "@/lib/domain/delivery-daily"
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets"
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings"
-import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives"
+import { listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives"
 import { getInitiativeToleranceSeconds } from "@/lib/db/repos/initiatives"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
-import { buildNetGaps, collapseSameStartSessions, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento"
+import { loadExternalWorkByPersonByDate } from "@/lib/services/seguimiento"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { buildNetGaps, collapseSameStartSessions, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento"
 import { artDateMidnightMs, parseSheetRangeMs, parseSheetTimestampMs, unionCoverage, unionCoverNames } from "@/lib/domain/seguimiento"
 import {
   gapExcessJustificationKey,
@@ -32,7 +34,7 @@ import { normalizeGapHM } from "@/lib/domain/gap-justification-keys"
 import { isSupervisorOwnerOfMember, isSupervisorOwnerOfPerson } from "./gap-justifications-core"
 import { buildBusyIndex, buildGapDetails, buildIntraBacheDetails, buildIntraExcessRanges, gapBetweenRows, intraBacheWindowsByMemberDate, isCoveredByWindows, loadSheetCoverageForMembers, resolveIntraToleranceSeconds, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
 import { computeSheetExcessBuckets } from "@/lib/services/gap-excess"
-import { loadCaptchaWorkByPersonByDate } from "@/lib/services/captcha-coverage"
+
 
 export type BacheWindow = {
   /** Jornada (fecha de task_sheet_rows, wall-clock local). */
@@ -439,70 +441,36 @@ async function getSupabaseBacheWindows(
   } catch {
     // Best-effort: sin reuniones, las ventanas quedan como antes.
   }
-  // Cobertura cross-schema + CAPTCHA (decisión usuario 2026-10-20): trabajo de
-  // la MISMA persona en OTROS schemas y sesiones válidas de captcha, por día.
-  // Una query por fuente; idle-spans excluidos con la regla del canónico.
+  // Cobertura externa (decisión 2026-10-20): MISMA fuente que la timeline y el
+  // PM overview — otros schemas + trabajo de PLANILLA + captcha, con idle-spans
+  // excluidos por el loader compartido. Antes el modal del servidor solo veía
+  // otros schemas/captcha y divergía del PM cuando había cobertura de planilla.
   const coverByDay = new Map<string, Array<{ startSec: number; endSec: number; name: string }>>()
   if (byDay.size > 0) {
-    const days = new Set(byDay.keys())
-    type CoverInterval = { startMs: number; endMs: number }
-    const dayAll = new Map<string, CoverInterval[]>()
-    for (const [artDay, rows] of byDay) {
-      for (const r of rows) {
-        const iv = toInterval(r.submitted_at, r.duration_seconds)
-        if (!iv) continue
-        const list = dayAll.get(artDay)
-        if (list) list.push(iv)
-        else dayAll.set(artDay, [iv])
-      }
-    }
-    const rangeDeliveries = await listDeliveriesByRange(desde, hasta)
-    const others = rangeDeliveries.filter((d) => d.schema_id !== schemaId && days.has(d.art_date))
-    if (others.length > 0) {
-      const otherMatches = await preloadRpcMatches(
-        others.map((d) => ({ rpcUsername: d.rpc_username, rpcFullName: d.rpc_full_name })),
-      )
-      // Ídem día: intervalos de OTROS schemas con el nombre display de su
-      // iniciativa (para el `coveredBy` del switch, JOIN del catálogo).
-      const dayOthers = new Map<string, Array<{ iv: CoverInterval; name: string }>>()
-      for (const d of others) {
-        if (otherMatches.get(d.rpc_username.trim().toLowerCase())?.personId !== cleanPersonId) continue
-        const iv = toInterval(d.submitted_at, d.duration_seconds)
-        if (!iv) continue
-        const all = dayAll.get(d.art_date)
-        if (all) all.push(iv)
-        else dayAll.set(d.art_date, [iv])
-        const list = dayOthers.get(d.art_date)
-        const entry = { iv, name: d.initiative_name ?? d.schema_id }
-        if (list) list.push(entry)
-        else dayOthers.set(d.art_date, [entry])
-      }
-      for (const [artDay, items] of dayOthers) {
-        const context = dayAll.get(artDay) ?? []
-        const entries: Array<{ startSec: number; endSec: number; name: string }> = []
-        for (const item of items) {
-          if (isIdleSpan(item.iv, context)) continue
-          const startSec = msToArtDaySeconds(item.iv.startMs)
-          const endSec = msToArtDaySeconds(item.iv.endMs)
-          if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue
-          entries.push({ startSec, endSec, name: item.name })
-        }
-        if (entries.length > 0) coverByDay.set(artDay, entries)
-      }
-    }
-    // Captcha: misma fuente/sesión que /seguimiento (≥10 min, puente ≤120 s).
-    const captchaByDay = await loadCaptchaWorkByPersonByDate(desde, hasta, new Set([cleanPersonId]))
-    for (const [date, byPerson] of captchaByDay) {
-      const intervals = byPerson.get(cleanPersonId)
-      if (!intervals || intervals.length === 0) continue
-      const list = coverByDay.get(date) ?? []
-      for (const iv of intervals) {
-        const startSec = msToArtDaySeconds(iv.startMs)
-        const endSec = msToArtDaySeconds(iv.endMs)
+    const roster = await listMembersGlobalWithPerson()
+    const externalByDate = await loadExternalWorkByPersonByDate(
+      desde,
+      hasta,
+      schemaId,
+      new Set([cleanPersonId]),
+      undefined,
+      undefined,
+      roster,
+    )
+    for (const [date, byPerson] of externalByDate) {
+      const intervals = byPerson.get(cleanPersonId) ?? []
+      const entries: Array<{ startSec: number; endSec: number; name: string }> = []
+      for (const interval of intervals) {
+        const startSec = msToArtDaySeconds(interval.startMs)
+        const endSec = msToArtDaySeconds(interval.endMs)
         if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue
-        list.push({ startSec, endSec, name: iv.initiativeName?.trim() ? iv.initiativeName : "Captcha" })
+        entries.push({
+          startSec,
+          endSec,
+          name: interval.initiativeName?.trim() ? interval.initiativeName : "otra iniciativa",
+        })
       }
-      if (list.length > 0) coverByDay.set(date, list)
+      if (entries.length > 0) coverByDay.set(date, entries)
     }
   }
 

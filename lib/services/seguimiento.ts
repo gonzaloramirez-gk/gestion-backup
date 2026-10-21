@@ -459,7 +459,7 @@ async function loadExternalWorkByPerson(
  * versión por día (mismo núcleo `externalWorkFromDeliveries` + la misma
  * cobertura de planilla, capa 1).
  */
-async function loadExternalWorkByPersonByDate(
+export async function loadExternalWorkByPersonByDate(
   desde: string,
   hasta: string,
   schemaId: string | null,

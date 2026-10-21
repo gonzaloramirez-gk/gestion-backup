@@ -51,6 +51,10 @@ function bigGap(t: DayTimeline) {
   return t.gaps.find((g) => g.seconds >= 600)
 }
 
+function coveredGap(t: DayTimeline) {
+  return t.gaps.find((g) => (g.coveredByInitiative?.length ?? 0) > 0)
+}
+
 describe("buildUnifiedDayTimeline: cobertura cross-task (externalWork)", () => {
   it("sin externalWork el hueco NO está cubierto", () => {
     const gap = bigGap(unified())
@@ -58,12 +62,14 @@ describe("buildUnifiedDayTimeline: cobertura cross-task (externalWork)", () => {
     assert.equal(gap.coveredByInitiative, undefined)
   })
 
-  it("con externalWork el hueco viaja coveredByInitiative (gris, no bache)", () => {
+  it("con externalWork el tramo real viaja cubierto y el remanente es bache", () => {
     const t = unified(COVER)
-    const gap = bigGap(t)
-    assert.ok(gap)
-    assert.deepEqual(gap.coveredByInitiative, ["Search KMI MLC"])
-    assert.equal(timelinePauseReconcile(t, M).counted.bacheCount, 0, "no cuenta como bache")
+    const covered = coveredGap(t)
+    assert.ok(covered)
+    assert.deepEqual(covered.coveredByInitiative, ["Search KMI MLC"])
+    assert.equal(covered.seconds, 20 * 60, "10:05→10:25")
+    // Prorrateo: quedan 10′ no cubiertos (10:00→10:05 + 10:25→10:30) → bache.
+    assert.equal(timelinePauseReconcile(t, M).counted.bacheCount, 1)
   })
 })
 
@@ -95,10 +101,13 @@ describe("buildSheetRangeReport: cablea coverageByMemberDate en la timeline", ()
     assert.equal(timelinePauseReconcile(t, M).counted.bacheCount, 1)
   })
 
-  it("con cobertura: la timeline lo excluye (paridad con el modal)", () => {
+  it("con cobertura: la timeline excluye el tramo cubierto y deja el remanente", () => {
     const t = source(true).days[0]!.timelines["m1"]!
-    assert.deepEqual(bigGap(t)!.coveredByInitiative, ["Search KMI MLC"])
-    assert.equal(timelinePauseReconcile(t, M).counted.bacheCount, 0)
+    const covered = coveredGap(t)
+    assert.ok(covered)
+    assert.deepEqual(covered.coveredByInitiative, ["Search KMI MLC"])
+    assert.equal(covered.seconds, 20 * 60)
+    assert.equal(timelinePauseReconcile(t, M).counted.bacheCount, 1)
   })
 })
 

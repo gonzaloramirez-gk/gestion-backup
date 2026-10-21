@@ -8,12 +8,14 @@ export function MisTareasChrome({
   avatar,
   signOut,
   showWordle = false,
+  showManualLoad = false,
   children,
 }: {
   displayName: string
   avatar: React.ReactNode
   signOut: React.ReactNode
   showWordle?: boolean
+  showManualLoad?: boolean
   children: React.ReactNode
 }) {
   const pathname = usePathname()
@@ -41,7 +43,7 @@ export function MisTareasChrome({
 
       <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-10 px-4 py-8 sm:px-6 md:flex-row">
         <aside className="shrink-0 md:w-52">
-          <MisTareasNav showWordle={showWordle} />
+          <MisTareasNav showWordle={showWordle} showManualLoad={showManualLoad} />
         </aside>
         <main className="min-w-0 flex-1 md:pl-4">{children}</main>
       </div>

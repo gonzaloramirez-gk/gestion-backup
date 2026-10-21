@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { CalendarDaysIcon, LuggageIcon, PuzzleIcon, ShieldCheckIcon, SunIcon } from "lucide-react"
+import { CalendarDaysIcon, ClipboardListIcon, LuggageIcon, PuzzleIcon, ShieldCheckIcon, SunIcon } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
@@ -21,6 +21,7 @@ type NavItem = {
  */
 const NAV_ITEMS: NavItem[] = [
   { href: "/mis-tareas", label: "Tareas del día", icon: CalendarDaysIcon },
+  { href: "/mis-tareas/carga-manual", label: "Carga manual", icon: ClipboardListIcon },
   { href: "/mis-tareas/captchas", label: "Captchas", icon: ShieldCheckIcon },
   { href: "/mis-tareas/wordle", label: "Wordle", icon: PuzzleIcon },
   { href: "/mis-tareas/vacaciones", label: "Vacaciones", icon: LuggageIcon },
@@ -38,15 +39,26 @@ function isActive(pathname: string, item: NavItem): boolean {
 }
 
 /**
- * `showWordle` lo decide el server con la flag WORDLE_SUPERVISORS_ONLY: con el
- * modo solo-supervisores activo el ítem no se renderiza para empleados (no
- * tiene sentido mostrar un link que lleva a un aviso de bloqueo).
+ * Visibilidad server-decided de los ítems que no son para todos:
+ *   - `showWordle` depende de la flag WORDLE_SUPERVISORS_ONLY (con el modo
+ *     solo-supervisores el ítem no se renderiza para empleados).
+ *   - `showManualLoad` depende de tener perfil en `manual_load_profiles`:
+ *     ocultarlo es cosmético, el gate real es el `notFound()` de la página y
+ *     el re-chequeo de la server action.
  */
-export function MisTareasNav({ showWordle = false }: { showWordle?: boolean }) {
+export function MisTareasNav({
+  showWordle = false,
+  showManualLoad = false,
+}: {
+  showWordle?: boolean
+  showManualLoad?: boolean
+}) {
   const pathname = usePathname()
-  const items = showWordle
-    ? NAV_ITEMS
-    : NAV_ITEMS.filter((item) => item.href !== "/mis-tareas/wordle")
+  const items = NAV_ITEMS.filter((item) => {
+    if (item.href === "/mis-tareas/wordle") return showWordle
+    if (item.href === "/mis-tareas/carga-manual") return showManualLoad
+    return true
+  })
   return (
     <nav aria-label="Navegación" className="flex gap-1 overflow-x-auto md:flex-col md:gap-1">
       {items.map((item) => {

@@ -1,0 +1,448 @@
+/**
+ * Carga manual de tareas no trackeadas (migración 113).
+ *
+ * Cubre lo que puede romperse en silencio:
+ *   - reglas puras: derivación de `found`, validaciones y avisos;
+ *   - contrato de la hoja: 15 columnas, celdas vacías (NO 0) y timestamp ART;
+ *   - dedupe del día: recargar actualiza, no duplica, y conserva el UUID;
+ *   - push: append vs update reubicando por `client_event_id`;
+ *   - drain: marca enviado y deja pendiente ante un fallo de Google.
+ */
+import assert from "node:assert/strict"
+import { beforeEach, describe, it } from "node:test"
+
+import { resetDb, testDb } from "./helpers/db"
+import { mutate } from "@/lib/db/query"
+import {
+  claimNextPendingSync,
+  markLoadSyncError,
+  upsertLoad,
+  type ManualTaskLoad,
+} from "@/lib/db/repos/manual-loads"
+import {
+  buildSheetRow,
+  formatSheetTimestamp,
+  MANUAL_LOAD_FIELD_KEYS,
+  parseFieldValue,
+  SHEET_COLUMN_COUNT,
+  validateManualLoad,
+} from "@/lib/domain/manual-loads"
+import { drainManualLoadsSync } from "@/lib/services/manual-loads-sync"
+import { pushLoadToSheet, type SheetsTransport } from "@/lib/services/manual-loads-sheet"
+import { saveManualLoad } from "@/lib/services/manual-loads"
+
+const CONFIG = { spreadsheetId: "sheet-test", tab: "Events" }
+
+beforeEach(async () => {
+  await resetDb()
+  await testDb()
+})
+
+// ---------------------------------------------------------------------------
+// Reglas puras
+// ---------------------------------------------------------------------------
+
+describe("validateManualLoad", () => {
+  it("deriva found = quantity - not_found en reverse_search", () => {
+    const result = validateManualLoad("reverse_search", { quantity: 216, not_found: 74 })
+    assert.deepEqual(result.errors, [])
+    assert.equal(result.values.found, 142)
+  })
+
+  it("respeta found si viene explícito", () => {
+    const result = validateManualLoad("reverse_search", { quantity: 10, found: 6, not_found: 4 })
+    assert.equal(result.values.found, 6)
+  })
+
+  it("exige cantidad", () => {
+    const result = validateManualLoad("reverse_search", { not_found: 3 })
+    assert.deepEqual(result.errors, ["Falta la cantidad."])
+  })
+
+  it("rechaza no encontradas mayores a la cantidad", () => {
+    const result = validateManualLoad("reverse_search", { quantity: 5, not_found: 9 })
+    assert.ok(result.errors.some((error) => error.includes("no pueden superar")))
+  })
+
+  it("avisa (sin bloquear) cuando las sumas no cierran", () => {
+    const reverse = validateManualLoad("reverse_search", { quantity: 10, found: 2, not_found: 4 })
+    assert.deepEqual(reverse.errors, [])
+    assert.equal(reverse.warnings.length, 1)
+
+    const tag = validateManualLoad("regular_tag", { quantity: 10, not_found: 1, hard_match: 2, soft_match: 3 })
+    assert.deepEqual(tag.errors, [])
+    assert.equal(tag.warnings.length, 1)
+  })
+
+  it("descarta los campos que la actividad no usa", () => {
+    const result = validateManualLoad("regular_tag", {
+      quantity: 10,
+      not_found: 1,
+      hard_match: 4,
+      soft_match: 5,
+      found: 999,
+      no_match: 999,
+    })
+    assert.equal(result.values.found, null)
+    assert.equal(result.values.no_match, null)
+    assert.deepEqual(result.errors, [])
+  })
+
+  it("parsea solo enteros no negativos", () => {
+    assert.equal(parseFieldValue(" 12 "), 12)
+    assert.equal(parseFieldValue(""), null)
+    assert.equal(parseFieldValue("1.5"), "invalid")
+    assert.equal(parseFieldValue("-2"), "invalid")
+    assert.equal(parseFieldValue("2e3"), "invalid")
+  })
+})
+
+describe("buildSheetRow", () => {
+  it("respeta el contrato A-O y deja vacío lo que no aplica", () => {
+    const row = buildSheetRow({
+      submittedAt: "2026-10-19T18:01:46.000Z",
+      clientEventId: "6514b314-d0fe-4741-be82-c6864c4d99ba",
+      workerEmail: "aorue@grupokelsoft.com",
+      teamOwner: "T&B and Sports",
+      bu: "T&B",
+      track: "T&B",
+      activity: "reverse_search",
+      values: { quantity: 216, found: 142, not_found: 74, hard_match: null, soft_match: null, no_match: null },
+    })
+
+    assert.equal(row.length, SHEET_COLUMN_COUNT)
+    assert.equal(row[0], "19/10/2026 15:01:46") // ART, no UTC
+    assert.equal(row[1], "6514b314-d0fe-4741-be82-c6864c4d99ba")
+    assert.equal(row[2], "aorue@grupokelsoft.com")
+    assert.equal(row[3], "aorue")
+    assert.equal(row[4], "T&B and Sports")
+    assert.equal(row[5], "T&B")
+    assert.equal(row[6], "T&B")
+    assert.equal(row[7], "reverse_search")
+    assert.equal(row[8], "") // OUTCOME
+    assert.equal(row[9], 216)
+    assert.equal(row[10], 142)
+    assert.equal(row[11], 74)
+    // Columnas no aplicables: string vacío, NUNCA 0 (ensucia el reporte externo).
+    assert.equal(row[12], "")
+    assert.equal(row[13], "")
+    assert.equal(row[14], "")
+  })
+
+  it("un ISO inválido no rompe el formateo", () => {
+    assert.equal(formatSheetTimestamp("no-es-fecha"), "")
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Persistencia
+// ---------------------------------------------------------------------------
+
+const VALUES = { quantity: 216, found: 142, not_found: 74, hard_match: null, soft_match: null, no_match: null }
+
+async function seedProfile(personId: string): Promise<void> {
+  await mutate(
+    `INSERT INTO manual_load_profiles (id, person_id, team_owner, bu, track, activity, enabled, created_at)
+     VALUES (?, ?, 'T&B and Sports', 'T&B', 'T&B', 'reverse_search', 1, ?)`,
+    [`profile-${personId}`, personId, new Date().toISOString()],
+  )
+}
+
+describe("upsertLoad", () => {
+  it("recargar el mismo día actualiza y conserva el UUID del evento", async () => {
+    const first = await upsertLoad({
+      personId: "p1",
+      workDate: "2026-10-19",
+      teamOwner: "T&B and Sports",
+      bu: "T&B",
+      track: "T&B",
+      activity: "reverse_search",
+      values: VALUES,
+    })
+    const second = await upsertLoad({
+      personId: "p1",
+      workDate: "2026-10-19",
+      teamOwner: "T&B and Sports",
+      bu: "T&B",
+      track: "T&B",
+      activity: "reverse_search",
+      values: { ...VALUES, quantity: 300, found: 200, not_found: 100 },
+    })
+
+    assert.equal(second.id, first.id)
+    assert.equal(second.clientEventId, first.clientEventId)
+    assert.equal(second.createdAt, first.createdAt) // timestamp original del evento
+    assert.equal(second.quantity, 300)
+    assert.equal(second.syncStatus, "pending")
+  })
+})
+
+describe("saveManualLoad", () => {
+  it("rechaza una iniciativa que no está en el perfil", async () => {
+    await seedProfile("p2")
+    const result = await saveManualLoad({
+      personId: "p2",
+      bu: "AURORA",
+      track: "Claims_Sellers",
+      activity: "regular_tag",
+      raw: { quantity: "10", not_found: "1", hard_match: "4", soft_match: "5" },
+    })
+    assert.equal(result.ok, false)
+    if (!result.ok) assert.deepEqual(result.errors, ["No tenés habilitada esa iniciativa."])
+  })
+
+  it("toma el team_owner del PERFIL, no del form", async () => {
+    await seedProfile("p3")
+    const result = await saveManualLoad({
+      personId: "p3",
+      bu: "T&B",
+      track: "T&B",
+      activity: "reverse_search",
+      // El tipo ni siquiera permite mandar team_owner: sale del perfil.
+      raw: { quantity: "10", not_found: "4" },
+    })
+    assert.equal(result.ok, true)
+    if (result.ok) {
+      assert.equal(result.load.teamOwner, "T&B and Sports")
+      assert.equal(result.load.found, 6)
+    }
+  })
+
+  it("usa la fecha ART del submit", async () => {
+    await seedProfile("p4")
+    // 01:30 UTC del 20 = 22:30 ART del 19.
+    const result = await saveManualLoad({
+      personId: "p4",
+      bu: "T&B",
+      track: "T&B",
+      activity: "reverse_search",
+      raw: { quantity: "10", not_found: "4" },
+      now: new Date("2026-10-20T01:30:00.000Z"),
+    })
+    assert.equal(result.ok, true)
+    if (result.ok) assert.equal(result.load.workDate, "2026-10-19")
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Push a la hoja (sin red: fetch inyectado)
+// ---------------------------------------------------------------------------
+
+type Call = { url: string; method: string; body: unknown }
+
+function fakeTransport(handler: (call: Call) => { status?: number; body?: unknown }): {
+  transport: SheetsTransport
+  calls: Call[]
+} {
+  const calls: Call[] = []
+  const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const call: Call = {
+      url: decodeURIComponent(String(input)),
+      method: init?.method ?? "GET",
+      body: init?.body ? JSON.parse(String(init.body)) : null,
+    }
+    calls.push(call)
+    const result = handler(call)
+    return new Response(JSON.stringify(result.body ?? {}), { status: result.status ?? 200 })
+  }) as typeof fetch
+  return { transport: { fetchFn, getAccessToken: async () => "test-token" }, calls }
+}
+
+function sampleLoad(overrides: Partial<ManualTaskLoad> = {}): ManualTaskLoad {
+  return {
+    id: "load-1",
+    personId: "p1",
+    clientEventId: "event-uuid-1",
+    workDate: "2026-10-19",
+    teamOwner: "T&B and Sports",
+    bu: "T&B",
+    track: "T&B",
+    activity: "reverse_search",
+    quantity: 216,
+    found: 142,
+    notFound: 74,
+    hardMatch: null,
+    softMatch: null,
+    noMatch: null,
+    createdAt: "2026-10-19T18:01:46.000Z",
+    updatedAt: "2026-10-19T18:01:46.000Z",
+    syncStatus: "pending",
+    syncStartedAt: null,
+    syncAttempts: 0,
+    sheetRow: null,
+    lastError: null,
+    syncedAt: null,
+    ...overrides,
+  }
+}
+
+describe("pushLoadToSheet", () => {
+  it("appendea cuando el UUID no está en la hoja y devuelve la fila real", async () => {
+    const { transport, calls } = fakeTransport((call) => {
+      if (call.method === "GET") return { body: { values: [["header"], ["otro-uuid"]] } }
+      return { body: { updates: { updatedRange: "Events!A12:O12" } } }
+    })
+
+    const row = await pushLoadToSheet(sampleLoad(), "aorue@grupokelsoft.com", transport, CONFIG)
+
+    assert.equal(row, 12)
+    const append = calls.find((call) => call.url.includes(":append"))
+    assert.ok(append)
+    assert.ok(append.url.includes("valueInputOption=USER_ENTERED"))
+    assert.ok(append.url.includes("insertDataOption=INSERT_ROWS"))
+    assert.equal((append.body as { values: unknown[][] }).values[0].length, SHEET_COLUMN_COUNT)
+  })
+
+  it("actualiza la fila existente en vez de duplicar", async () => {
+    const { transport, calls } = fakeTransport((call) => {
+      if (call.method === "GET") return { body: { values: [["header"], ["event-uuid-1"]] } }
+      return { body: {} }
+    })
+
+    const row = await pushLoadToSheet(sampleLoad(), "aorue@grupokelsoft.com", transport, CONFIG)
+
+    assert.equal(row, 2)
+    assert.equal(calls.some((call) => call.url.includes(":append")), false)
+    const update = calls.find((call) => call.method === "PUT")
+    assert.ok(update)
+    assert.ok(update.url.includes("Events!A2:O2"))
+  })
+
+  it("si el append no informa la fila, reubica por UUID", async () => {
+    let searches = 0
+    const transport: SheetsTransport = {
+      getAccessToken: async () => "test-token",
+      fetchFn: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        if ((init?.method ?? "GET") === "GET") {
+          searches += 1
+          // Antes del append el UUID no está; después sí.
+          const values = searches === 1 ? [["x"]] : [["x"], ["y"], ["event-uuid-1"]]
+          return new Response(JSON.stringify({ values }), { status: 200 })
+        }
+        // Append sin `updatedRange`.
+        return new Response(JSON.stringify({}), { status: 200 })
+      }) as typeof fetch,
+    }
+
+    const row = await pushLoadToSheet(sampleLoad(), "aorue@grupokelsoft.com", transport, CONFIG)
+    assert.equal(searches, 2)
+    assert.equal(row, 3)
+  })
+
+  it("propaga el status de Google como error del push", async () => {
+    const { transport } = fakeTransport(() => ({ status: 403, body: { error: { message: "no access" } } }))
+    await assert.rejects(
+      () => pushLoadToSheet(sampleLoad(), "aorue@grupokelsoft.com", transport, CONFIG),
+      /Sheets API 403/,
+    )
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Drain del worker
+// ---------------------------------------------------------------------------
+
+async function seedPersonAndLoad(personId: string, email: string): Promise<void> {
+  await mutate(
+    "INSERT INTO people (id, canonical_name, display_name, google_email, created_at) VALUES (?, ?, ?, ?, ?)",
+    [personId, `canonical-${personId}`, "Persona Test", email, new Date().toISOString()],
+  )
+  await seedProfile(personId)
+  await upsertLoad({
+    personId,
+    workDate: "2026-10-19",
+    teamOwner: "T&B and Sports",
+    bu: "T&B",
+    track: "T&B",
+    activity: "reverse_search",
+    values: VALUES,
+  })
+}
+
+describe("drainManualLoadsSync", () => {
+  it("marca enviado y guarda la fila de la hoja", async () => {
+    await seedPersonAndLoad("p10", "aorue@grupokelsoft.com")
+    const { transport } = fakeTransport((call) => {
+      if (call.method === "GET") return { body: { values: [["header"]] } }
+      return { body: { updates: { updatedRange: "Events!A9:O9" } } }
+    })
+
+    const summary = await drainManualLoadsSync({ transport, config: CONFIG })
+
+    assert.equal(summary.sent, 1)
+    assert.equal(summary.failed, 0)
+    assert.equal(summary.pendingAfter, 0)
+
+    const claimed = await claimNextPendingSync()
+    assert.equal(claimed, undefined)
+  })
+
+  it("un 500 de Google deja la fila pendiente para reintentar", async () => {
+    await seedPersonAndLoad("p11", "aorue@grupokelsoft.com")
+    const { transport } = fakeTransport(() => ({ status: 500, body: { error: "boom" } }))
+
+    const summary = await drainManualLoadsSync({ transport, config: CONFIG })
+
+    assert.equal(summary.claimed, 1) // no se re-reclama en el mismo pase
+    assert.equal(summary.failed, 1)
+    assert.equal(summary.pendingAfter, 1)
+  })
+
+  it("sin configuración no reclama filas (no quema reintentos)", async () => {
+    await seedPersonAndLoad("p12", "aorue@grupokelsoft.com")
+
+    const summary = await drainManualLoadsSync({ config: undefined })
+
+    assert.ok(summary.error)
+    assert.equal(summary.claimed, 0)
+    assert.equal(summary.pendingAfter, 1)
+  })
+
+  it("sin email de la persona no empuja y deja el error registrado", async () => {
+    await mutate(
+      "INSERT INTO people (id, canonical_name, display_name, created_at) VALUES (?, ?, ?, ?)",
+      ["p13", "canonical-p13", "Sin Email", new Date().toISOString()],
+    )
+    await seedProfile("p13")
+    await upsertLoad({
+      personId: "p13",
+      workDate: "2026-10-19",
+      teamOwner: "T&B and Sports",
+      bu: "T&B",
+      track: "T&B",
+      activity: "reverse_search",
+      values: VALUES,
+    })
+    const { transport, calls } = fakeTransport(() => ({ body: {} }))
+
+    const summary = await drainManualLoadsSync({ transport, config: CONFIG })
+
+    assert.equal(summary.failed, 1)
+    assert.equal(calls.length, 0)
+  })
+})
+
+describe("markLoadSyncError", () => {
+  it("agota los reintentos y queda terminal", async () => {
+    const load = await upsertLoad({
+      personId: "p14",
+      workDate: "2026-10-19",
+      teamOwner: "T&B and Sports",
+      bu: "T&B",
+      track: "T&B",
+      activity: "reverse_search",
+      values: VALUES,
+    })
+    await mutate("UPDATE manual_task_loads SET sync_status = 'syncing', sync_attempts = 5 WHERE id = ?", [load.id])
+    await markLoadSyncError(load.id, "falló")
+
+    const claimed = await claimNextPendingSync()
+    assert.equal(claimed, undefined)
+  })
+})
+
+describe("MANUAL_LOAD_FIELD_KEYS", () => {
+  it("cubre las seis columnas numéricas del contrato", () => {
+    assert.equal(MANUAL_LOAD_FIELD_KEYS.length, 6)
+  })
+})

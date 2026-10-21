@@ -2,6 +2,7 @@ import { LogOutIcon } from "lucide-react"
 
 import { getPersonSession } from "@/lib/auth"
 import { getPersonById } from "@/lib/db/repos/people"
+import { hasActiveProfile } from "@/lib/db/repos/manual-loads"
 import { signOutPersonAction } from "@/lib/actions/person"
 import { MisTareasChrome } from "@/components/feature/mis-tareas-chrome"
 import { PersonAvatar } from "@/components/feature/person-avatar"
@@ -23,11 +24,15 @@ export default async function MisTareasLayout({ children }: { children: React.Re
   // Flag de testeo en produccion: con el modo solo-supervisores activo el
   // ítem Wordle desaparece del sidebar de empleados.
   const showWordle = !isSupervisorsOnly()
+  // Carga manual: solo para quien tiene perfil (migración 113). El permiso no
+  // es un flag aparte — tener fila en manual_load_profiles ES el permiso.
+  const showManualLoad = person ? await hasActiveProfile(person.id) : false
 
   return (
     <MisTareasChrome
       displayName={displayName}
       showWordle={showWordle}
+      showManualLoad={showManualLoad}
       avatar={<PersonAvatar name={displayName} picture={avatar} className="size-8 text-xs" />}
       signOut={
         <form action={signOutPersonAction}>

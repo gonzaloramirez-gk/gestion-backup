@@ -88,6 +88,7 @@ import { runCaptchaTick } from "../lib/services/captcha-sync"
 import { runCaptchaPendingCheck, runCaptchaRankingPostIfDue } from "../lib/services/captcha-slack-bot"
 import { countRecomputeDates } from "../lib/db/repos/task-recompute-queue"
 import { drainIngestLaneFromJob, drainRecomputeQueue, resolveIngestPort, startIngestServer } from "../lib/services/ingest-intake"
+import { drainManualLoadsSync } from "../lib/services/manual-loads-sync"
 import { isWorkDay, isWorkTime, toArgDate, toArgHour, todayISO } from "../lib/domain/date"
 import { captchaBackoffMaxMs, captchaBackoffMs, captchaSyncIntervalMs } from "../lib/domain/captcha"
 
@@ -581,6 +582,40 @@ async function runIngestDrainIfDue(): Promise<void> {
 }
 
 /**
+ * Drain del outbox de cargas manuales → hoja `Events` (migración 113).
+ *
+ * Tres decisiones que no son obvias:
+ *  - TIMER PROPIO, no el tick de 5 min. La carga se hace al terminar el día
+ *    (~18:00 ART), justo cuando `isWorkTime` cierra la ventana: colgarla del
+ *    tick la dejaría pendiente hasta las 09:00 del día siguiente.
+ *  - SIN gate de ventana: si entra 18:05, tiene que salir ya.
+ *  - Single-flight: Google puede tardar más que el intervalo; un drain
+ *    solapado reclamaría otra fila. La reubicación por `client_event_id` evita
+ *    el duplicado en la hoja, pero el solape se evita igual.
+ * Best-effort: nunca rompe el proceso.
+ */
+/** Env inválida no mata el worker (también hace el sync de planillas): fallback. */
+const MANUAL_LOADS_POLL_MS_RAW = Number(process.env.MANUAL_LOADS_POLL_MS ?? 30_000)
+const MANUAL_LOADS_POLL_MS =
+  Number.isFinite(MANUAL_LOADS_POLL_MS_RAW) && MANUAL_LOADS_POLL_MS_RAW > 0 ? MANUAL_LOADS_POLL_MS_RAW : 30_000
+let manualLoadsInFlight = false
+
+async function runManualLoadsDrainIfDue(): Promise<void> {
+  if (manualLoadsInFlight) return
+  manualLoadsInFlight = true
+  try {
+    const summary = await drainManualLoadsSync()
+    // Config faltante (deploy sin env) no es un error de datos: no quemamos
+    // reintentos, solo lo dejamos visible en el log.
+    if (summary.error) log("manual-loads CONFIG:", summary.error)
+  } catch (error) {
+    log("manual-loads ERROR:", error instanceof Error ? error.message : error)
+  } finally {
+    manualLoadsInFlight = false
+  }
+}
+
+/**
  * Guard anti-solape: el sync de planillas (~9k filas) puede tardar más que
  * SYNC_INTERVAL_MS en una red lenta — sin esto dos ticks correrían el
  * pipeline en paralelo (doble carga a Sheets/Turso y notificaciones
@@ -696,6 +731,7 @@ async function main(): Promise<void> {
   }
   await tick()
   await runIngestDrainIfDue()
+  await runManualLoadsDrainIfDue()
   if (ONCE) {
     await runDailyGuardiaIfDue(new Date())
     await runCaptchaBotIfDue(new Date())
@@ -704,6 +740,9 @@ async function main(): Promise<void> {
   }
   setInterval(() => void tick(), SYNC_INTERVAL_MS)
   setInterval(() => void runIngestDrainIfDue(), INGEST_POLL_MS)
+  // Cargas manuales: timer propio y SIN ventana laboral (ver el comentario de
+  // runManualLoadsDrainIfDue: la carga entra justo cuando la ventana cierra).
+  setInterval(() => void runManualLoadsDrainIfDue(), MANUAL_LOADS_POLL_MS)
   // Parte diario: timer propio de 60s (no el tick de 5 min) para que algún
   // tick caiga sí o sí dentro del minuto 08:59 ART. El chequeo es puro
   // (fecha/hora + marcador) y no toca red ni BD salvo el día que corresponde.

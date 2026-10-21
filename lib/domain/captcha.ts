@@ -24,8 +24,49 @@ export function classifyCaptchaReason(reason: string): CaptchaReason {
   return "other";
 }
 
-/** Unix float seconds → ISO string (null when invalid). */
-export function captchaUnixToIso(value: number | null | undefined): string | null {
+/** Cadencia por defecto del tick de captcha en el worker: cada 2 minutos. */
+export const CAPTCHA_SYNC_DEFAULT_MINUTES = 2;
+
+/**
+ * `CAPTCHA_SYNC_MINUTES` → intervalo en ms. Ausente o inválido (0, negativo,
+ * texto) cae al default de 2 minutos; así todo el tracker tickea igual sin
+ * depender de una env por deployment.
+ */
+export function captchaSyncIntervalMs(rawMinutes?: string | null): number {
+  const minutes = Number(rawMinutes ?? CAPTCHA_SYNC_DEFAULT_MINUTES);
+  const safe = Number.isFinite(minutes) && minutes > 0 ? minutes : CAPTCHA_SYNC_DEFAULT_MINUTES;
+  return safe * 60_000;
+}
+
+/** Tope por defecto del backoff exponencial ante 429: 10 minutos. */
+export const CAPTCHA_BACKOFF_DEFAULT_MAX_MINUTES = 10;
+
+/** `CAPTCHA_BACKOFF_MAX_MINUTES` → tope en ms (ausente/inválido → 10 min). */
+export function captchaBackoffMaxMs(rawMinutes?: string | null): number {
+  const minutes = Number(rawMinutes ?? CAPTCHA_BACKOFF_DEFAULT_MAX_MINUTES);
+  const safe =
+    Number.isFinite(minutes) && minutes > 0 ? minutes : CAPTCHA_BACKOFF_DEFAULT_MAX_MINUTES;
+  return safe * 60_000;
+}
+
+/**
+ * Espera tras el 429 número `streak` (1 = primer 429). La secuencia arranca
+ * en la cadencia base y duplica hasta el tope; al llegar al tope vuelve a la
+ * base. Con base 2 min y tope 10 min: 2, 4, 8, 10, 2, 4, 8, 10…
+ */
+export function captchaBackoffMs(streak: number, baseIntervalMs: number, maxMs: number): number {
+  if (!Number.isFinite(streak) || streak <= 0) return 0;
+  const steps: number[] = [];
+  for (let exponent = 0; ; exponent += 1) {
+    const raw = baseIntervalMs * 2 ** exponent;
+    steps.push(Math.min(raw, maxMs));
+    if (raw >= maxMs) break;
+  }
+  const index = (Math.floor(streak) - 1) % steps.length;
+  return steps[index]!;
+}
+
+/** Unix float seconds → ISO string (null when invalid). */export function captchaUnixToIso(value: number | null | undefined): string | null {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null;
   const date = new Date(value * 1000);
   return Number.isNaN(date.getTime()) ? null : date.toISOString();

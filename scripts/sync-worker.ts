@@ -89,11 +89,14 @@ import { runCaptchaPendingCheck, runCaptchaRankingPostIfDue } from "../lib/servi
 import { countRecomputeDates } from "../lib/db/repos/task-recompute-queue"
 import { drainIngestLaneFromJob, drainRecomputeQueue, resolveIngestPort, startIngestServer } from "../lib/services/ingest-intake"
 import { isWorkDay, isWorkTime, toArgDate, toArgHour, todayISO } from "../lib/domain/date"
+import { captchaBackoffMaxMs, captchaBackoffMs, captchaSyncIntervalMs } from "../lib/domain/captcha"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
 const INGEST_POLL_MS = Number(process.env.INGEST_POLL_MS ?? 15_000)
-/** Tick de captcha (default 10 min): solo corre si hay token del día cargado. */
-const CAPTCHA_SYNC_MINUTES = Number(process.env.CAPTCHA_SYNC_MINUTES ?? 10)
+/** Tick de captcha (default 2 min): solo corre si hay token del día cargado. */
+const CAPTCHA_SYNC_INTERVAL_MS = captchaSyncIntervalMs(process.env.CAPTCHA_SYNC_MINUTES)
+/** Tope del backoff exponencial ante 429 (default 10 min). */
+const CAPTCHA_BACKOFF_MAX_MS = captchaBackoffMaxMs(process.env.CAPTCHA_BACKOFF_MAX_MINUTES)
 const ONCE = process.argv.includes("--once")
 
 /** El rollover corría a las 11:00 UTC en Vercel (08:00 ART). */
@@ -282,24 +285,44 @@ async function runMeetingRefreshIfDue(now: Date): Promise<void> {
 }
 
 let lastCaptchaSyncMs = 0
+/** Racha de 429 consecutivos: alimenta el backoff exponencial. */
+let captchaRateLimitStreak = 0
+/** Epoch ms hasta el que no se reintenta por backoff (0 = sin backoff). */
+let captchaBackoffUntilMs = 0
 
 /**
- * Tick de captcha cada `CAPTCHA_SYNC_MINUTES` (default 10): trae el JSON del
+ * Tick de captcha cada `CAPTCHA_SYNC_MINUTES` (default 2): trae el JSON del
  * proveedor con los cookies del día y hace upsert solo de ids nuevos. Sin
  * token cargado en /profile no tickea (el service lo marca como no_token).
- * Best-effort: un fallo no rompe el tick (igual que planillas/Supabase).
+ * Ante 429 aplica backoff exponencial (base×2^n, tope configurable) y vuelve
+ * a la base después del tope; el primer tick OK resetea la racha. Best-effort:
+ * un fallo no rompe el tick.
  */
 async function runCaptchaSyncIfDue(now: Date): Promise<void> {
   // Fuera del horario laboral (lun-vie 9-18, finde 9-13 ART): deshabilitado.
   if (!isWorkTime(now)) return
-  const intervalMs = Number.isFinite(CAPTCHA_SYNC_MINUTES) && CAPTCHA_SYNC_MINUTES > 0 ? CAPTCHA_SYNC_MINUTES * 60_000 : 600_000
-  if (now.getTime() - lastCaptchaSyncMs < intervalMs) return
-  lastCaptchaSyncMs = now.getTime()
+  const nowMs = now.getTime()
+  if (nowMs < captchaBackoffUntilMs) return
+  if (nowMs - lastCaptchaSyncMs < CAPTCHA_SYNC_INTERVAL_MS) return
+  lastCaptchaSyncMs = nowMs
   const result = await runCaptchaTick(now)
   if (!result.ticked) {
+    if (result.reason === "rate_limited") {
+      captchaRateLimitStreak += 1
+      const delayMs = captchaBackoffMs(captchaRateLimitStreak, CAPTCHA_SYNC_INTERVAL_MS, CAPTCHA_BACKOFF_MAX_MS)
+      // Al llegar al tope la próxima racha arranca de nuevo en la base.
+      if (delayMs >= CAPTCHA_BACKOFF_MAX_MS) captchaRateLimitStreak = 0
+      captchaBackoffUntilMs = nowMs + delayMs
+      log(
+        `captcha: rate limited (HTTP 429) — reintento en ${Math.round(delayMs / 60_000)} min`,
+      )
+      return
+    }
     if (result.reason !== "no_token") log(`captcha: sin tick (${result.reason}${result.detail ? ` ${result.detail}` : ""})`)
     return
   }
+  captchaRateLimitStreak = 0
+  captchaBackoffUntilMs = 0
   log(`captcha: +${result.inserted}/${result.fetched} (${result.artDate})`)
 }
 
@@ -688,6 +711,10 @@ async function main(): Promise<void> {
   // Bot de captchas: timer de 60s para caer dentro del minuto exacto de cada
   // corte de ranking y para la cadencia de 2 min del aviso de pendientes.
   setInterval(() => void runCaptchaBotIfDue(new Date()), 60_000)
+  // Tick de captcha con timer propio de 60s: el loop general corre cada
+  // SYNC_INTERVAL_MS (5 min), así que un tick de 2 min necesita su propio
+  // timer. `runCaptchaSyncIfDue` aplica el guard de cadencia y de horario.
+  setInterval(() => void runCaptchaSyncIfDue(new Date()), 60_000)
 }
 
 main().catch((error) => {

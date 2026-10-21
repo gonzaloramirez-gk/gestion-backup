@@ -1,7 +1,7 @@
 # Feature: captcha-seguimiento
 
 ## Objective
-Seguimiento simple de iniciativa captcha (sin baches) con icono robot al lado de guardias. Consume endpoint externo `GET https://tasks.joinvillecontrol.com/api/turker/completed` con session cookie manual diaria (usuario se loguea cada día). Worker polea cada 10 min. UI simple ordenada por células o todos, siempre filtrada por fecha.
+Seguimiento simple de iniciativa captcha (sin baches) con icono robot al lado de guardias. Consume endpoint externo `GET https://tasks.joinvillecontrol.com/api/turker/completed` con session cookie manual diaria (usuario se loguea cada día). Worker polea cada 2 min. UI simple ordenada por células o todos, siempre filtrada por fecha.
 
 ## Decisions (usuario, 2026-10-07)
 - Ingesta: opción A desde el worker (tick cada 10 min con el token del día) con fallback manual (subir JSON) cuando la sesión vence.
@@ -54,6 +54,8 @@ Seguimiento simple de iniciativa captcha (sin baches) con icono robot al lado de
 - 2026-10-07 (refino): vista única PM/supervisores como guardias, token diario en `/profile` supervisores, sin token no hay tick, primer cargado inicia tick 10 min, corte por fecha + solo nuevos por `id`.
 - 2026-10-07 (cobertura, rama `feature/captcha-coverage`): captcha como fuente externa en seguimiento (`loadCaptchaWorkByPersonByDate` + merge en ambos loaders) con sesiones ≥10 min / puente ≤120s; display existente "Trabajó en Captcha" sin cambios de UI. Tests captcha 11/11 + cross-source/baches 66/66, `tsc`/`eslint` limpios.
 - Riesgo: subagent delegado bloqueado (`permission.rejected`) en esta sesión — se sigue con degradación transparente: T1/T4 inline acotados, T2/T3 vía writer único cuando el runtime lo permita; sin continuar multi-file inline en silencio.
+- 2026-10-21 (pedido usuario): "podemos hacer que para todo el tracker, la peticion del captcha sea cada 2 minutos?" — default de `CAPTCHA_SYNC_MINUTES` pasa de 10 a 2 (`captchaSyncIntervalMs` en `lib/domain/captcha.ts`) y el tick gana timer propio de 60s en `scripts/sync-worker.ts` (el loop general corre cada 5 min y no podía sostener 2 min). Override por env sigue disponible. Tests `tests/captcha-sync-cadence.test.ts`.
+- 2026-10-21 (pedido usuario): backoff exponencial ante 429 de 2 a 10 min y vuelta a 2 (2→4→8→10→2…), tope configurable `CAPTCHA_BACKOFF_MAX_MINUTES` (default 10). El service devuelve `reason: "rate_limited"` para distinguirlo de un error de red; el primer tick OK resetea la racha.
 
 ## Verification evidence
 - T1-dominio (2026-10-07, `feature/captcha-seguimiento`): `lib/domain/captcha.ts` + `tests/captcha-domain.test.ts` — `node --import tsx --test tests/captcha-domain.test.ts`: 5/5 pass. Pendiente T1-migración+repo (098 `captcha_tasks` + upsert por `id`).

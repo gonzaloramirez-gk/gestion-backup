@@ -24,10 +24,10 @@ export type ManualLoadFieldKey =
 
 export type ManualLoadValues = Record<ManualLoadFieldKey, number | null>
 
-/** Qué campos se piden (y se escriben) por actividad. */
+/** Qué campos CARGA el usuario por actividad. */
 export const ACTIVITY_FIELDS: Record<ManualLoadActivity, readonly ManualLoadFieldKey[]> = {
-  reverse_search: ["quantity", "found", "not_found"],
-  regular_tag: ["quantity", "not_found", "hard_match", "soft_match"],
+  reverse_search: ["found", "not_found"],
+  regular_tag: ["not_found", "hard_match", "soft_match"],
 }
 
 export const ACTIVITY_LABELS: Record<ManualLoadActivity, string> = {
@@ -37,8 +37,8 @@ export const ACTIVITY_LABELS: Record<ManualLoadActivity, string> = {
 
 export const FIELD_LABELS: Record<ManualLoadFieldKey, string> = {
   quantity: "Cantidad",
-  found: "Encontradas",
-  not_found: "No encontradas",
+  found: "Found",
+  not_found: "Not found",
   hard_match: "Hard match",
   soft_match: "Soft match",
   no_match: "No match",
@@ -112,16 +112,18 @@ export function normalizeValues(
 }
 
 /**
- * `found` se deriva cuando no viene: cantidad − no encontradas. Es la regla
- * que muestran los datos reales (142 + 74 = 216) y ahorra que el usuario
- * tipee un número que ya conocemos.
+ * `quantity` NO se carga: se autocalcula como la SUMA de los campos de la
+ * actividad. Es la regla real de la operación (216 = 142 + 74). Un campo
+ * vacío cuenta 0, pero exigimos al menos uno cargado (ver validateManualLoad)
+ * para que un submit en blanco no genere una fila en cero.
  */
 export function deriveValues(activity: ManualLoadActivity, values: ManualLoadValues): ManualLoadValues {
   const result = { ...values }
-  if (activity === "reverse_search" && result.found === null && result.not_found !== null && result.quantity !== null) {
-    const derived = result.quantity - result.not_found
-    if (derived >= 0) result.found = derived
-  }
+  const inputs = ACTIVITY_FIELDS[activity]
+  const anyFilled = inputs.some((field) => result[field] !== null)
+  result.quantity = anyFilled
+    ? inputs.reduce((sum, field) => sum + (result[field] ?? 0), 0)
+    : null
   return result
 }
 
@@ -133,43 +135,24 @@ export type ManualLoadValidation = {
 }
 
 /**
- * Valida la carga completa. Los warnings existen porque no tenemos certeza
- * de que las sumas cierren SIEMPRE (solo vimos un ejemplo): bloqueamos lo
- * imposible (vacío, negativo, no encontradas > cantidad) y avisamos de lo
- * sospechoso.
+ * Valida la carga completa. Al derivarse la cantidad de los mismos campos ya
+ * no puede haber "sumas que no cierran": lo único que queda por validar es
+ * que haya algo cargado y que los números sean enteros no negativos (eso
+ * último lo resuelve parseFieldValue aguas arriba).
  */
 export function validateManualLoad(
   activity: ManualLoadActivity,
   raw: Partial<Record<ManualLoadFieldKey, number | null>>,
 ): ManualLoadValidation {
   const errors: string[] = []
-  const warnings: string[] = []
   const values = normalizeValues(activity, raw)
+  const inputs = ACTIVITY_FIELDS[activity]
 
-  if (values.quantity === null) {
-    errors.push("Falta la cantidad.")
-  }
-  if (values.not_found !== null && values.quantity !== null && values.not_found > values.quantity) {
-    errors.push("Las no encontradas no pueden superar la cantidad.")
+  if (inputs.every((field) => values[field] === null)) {
+    errors.push("Cargá al menos un valor.")
   }
 
-  const derived = deriveValues(activity, values)
-
-  if (activity === "reverse_search" && derived.found !== null && derived.not_found !== null && derived.quantity !== null) {
-    if (derived.found + derived.not_found !== derived.quantity) {
-      warnings.push("La cantidad no coincide con encontradas + no encontradas.")
-    }
-  }
-
-  if (activity === "regular_tag") {
-    const parts = [derived.not_found, derived.hard_match, derived.soft_match]
-    const total = parts.reduce<number>((acc, part) => acc + (part ?? 0), 0)
-    if (derived.quantity !== null && total !== derived.quantity) {
-      warnings.push("La cantidad no coincide con no encontradas + hard match + soft match.")
-    }
-  }
-
-  return { errors, warnings, values: derived }
+  return { errors, warnings: [], values: deriveValues(activity, values) }
 }
 
 // ---------------------------------------------------------------------------

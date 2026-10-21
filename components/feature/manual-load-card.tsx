@@ -4,9 +4,9 @@
  * Formulario de una iniciativa (una card por perfil habilitado).
  *
  * Simple a propósito: bu/track/activity vienen fijos desde el perfil del
- * server (no se eligen ni se pueden falsificar), y los campos numéricos son
- * los que pide esa actividad. Después de guardar, la card pasa a modo lectura
- * con "Guardado" y un botón para editar.
+ * server (no se eligen ni se pueden falsificar), y el usuario solo carga los
+ * contadores de la actividad. **La cantidad no se tipea**: se autocalcula
+ * como la suma de lo cargado (216 = 142 + 74) y se muestra en vivo.
  *
  * Nada de estados de sincronización: el espejo a la planilla es invisible.
  */
@@ -21,11 +21,20 @@ import {
   ACTIVITY_LABELS,
   FIELD_LABELS,
   type ManualLoadActivity,
+  type ManualLoadFieldKey,
   type ManualLoadFormState,
   type ManualLoadValues,
 } from "@/lib/domain/manual-loads"
 
 const initialState: ManualLoadFormState = { status: "idle" }
+
+/** Suma de los campos cargados; vacío cuenta 0. Espejo de deriveValues. */
+function draftTotal(fields: readonly ManualLoadFieldKey[], draft: Partial<Record<ManualLoadFieldKey, string>>): number {
+  return fields.reduce((sum, field) => {
+    const raw = (draft[field] ?? "").trim()
+    return sum + (raw === "" ? 0 : Number(raw) || 0)
+  }, 0)
+}
 
 export function ManualLoadCard({
   bu,
@@ -45,6 +54,12 @@ export function ManualLoadCard({
   const [editing, setEditing] = useState(initial === null)
   const [dismissedSave, setDismissedSave] = useState(false)
   const fields = ACTIVITY_FIELDS[activity]
+  const [draft, setDraft] = useState<Partial<Record<ManualLoadFieldKey, string>>>(() => {
+    const base: Partial<Record<ManualLoadFieldKey, string>> = {}
+    for (const field of fields) base[field] = initial?.[field] != null ? String(initial[field]) : ""
+    return base
+  })
+
   // Sin efecto ni setState post-acción: el guardado exitoso MANDA (view), y
   // si no, manda el estado local del botón "Editar". El remount por key con
   // datos frescos (revalidatePath) deja el formulario con los valores nuevos.
@@ -53,6 +68,9 @@ export function ManualLoadCard({
   const showSaved = savedValues !== null && !dismissedSave
   const values = showSaved ? savedValues : initial
   const view = showSaved || (initial !== null && !editing)
+
+  const total = draftTotal(fields, draft)
+  const hasAny = fields.some((field) => (draft[field] ?? "").trim() !== "")
 
   return (
     <section className="space-y-4 rounded-3xl bg-card p-6 text-card-foreground ring-1 ring-foreground/5 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
@@ -75,6 +93,11 @@ export function ManualLoadCard({
 
       {view && values ? (
         <>
+          <div className="flex items-baseline justify-between rounded-xl bg-foreground/[0.03] px-3 py-2.5">
+            <span className="text-xs font-medium text-muted-foreground">{FIELD_LABELS.quantity}</span>
+            <span className="text-2xl font-semibold tabular-nums text-foreground">{values.quantity ?? "—"}</span>
+          </div>
+
           <dl className="grid grid-cols-2 gap-3">
             {fields.map((field) => (
               <div key={field} className="rounded-xl bg-foreground/[0.03] px-3 py-2.5">
@@ -117,16 +140,21 @@ export function ManualLoadCard({
                   inputMode="numeric"
                   autoComplete="off"
                   placeholder="0"
-                  defaultValue={initial?.[field] ?? ""}
+                  value={draft[field] ?? ""}
+                  onChange={(event) =>
+                    setDraft((previous) => ({ ...previous, [field]: event.target.value }))
+                  }
                   className="h-11 rounded-xl text-lg font-semibold tabular-nums"
                 />
-                {activity === "reverse_search" && field === "found" ? (
-                  <span className="block text-[11px] leading-tight text-muted-foreground">
-                    Opcional: se calcula como cantidad − no encontradas.
-                  </span>
-                ) : null}
               </label>
             ))}
+          </div>
+
+          <div className="flex items-baseline justify-between rounded-xl bg-foreground/[0.03] px-3 py-2.5">
+            <span className="text-xs font-medium text-muted-foreground">{FIELD_LABELS.quantity}</span>
+            <span className="text-2xl font-semibold tabular-nums text-foreground">
+              {hasAny ? total : "—"}
+            </span>
           </div>
 
           {state.status === "error" ? (

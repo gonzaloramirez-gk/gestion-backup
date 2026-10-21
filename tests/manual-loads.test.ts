@@ -43,35 +43,33 @@ beforeEach(async () => {
 // ---------------------------------------------------------------------------
 
 describe("validateManualLoad", () => {
-  it("deriva found = quantity - not_found en reverse_search", () => {
-    const result = validateManualLoad("reverse_search", { quantity: 216, not_found: 74 })
+  it("autocalcula la cantidad como la suma de lo cargado (216 = 142 + 74)", () => {
+    const result = validateManualLoad("reverse_search", { found: 142, not_found: 74 })
     assert.deepEqual(result.errors, [])
-    assert.equal(result.values.found, 142)
+    assert.equal(result.values.quantity, 216)
   })
 
-  it("respeta found si viene explícito", () => {
-    const result = validateManualLoad("reverse_search", { quantity: 10, found: 6, not_found: 4 })
-    assert.equal(result.values.found, 6)
+  it("en regular_tag suma not_found + hard + soft", () => {
+    const result = validateManualLoad("regular_tag", { not_found: 10, hard_match: 40, soft_match: 50 })
+    assert.deepEqual(result.errors, [])
+    assert.equal(result.values.quantity, 100)
   })
 
-  it("exige cantidad", () => {
-    const result = validateManualLoad("reverse_search", { not_found: 3 })
-    assert.deepEqual(result.errors, ["Falta la cantidad."])
+  it("un campo vacío cuenta 0", () => {
+    const result = validateManualLoad("reverse_search", { found: 5 })
+    assert.deepEqual(result.errors, [])
+    assert.equal(result.values.quantity, 5)
   })
 
-  it("rechaza no encontradas mayores a la cantidad", () => {
-    const result = validateManualLoad("reverse_search", { quantity: 5, not_found: 9 })
-    assert.ok(result.errors.some((error) => error.includes("no pueden superar")))
+  it("exige al menos un valor cargado", () => {
+    const result = validateManualLoad("reverse_search", {})
+    assert.deepEqual(result.errors, ["Cargá al menos un valor."])
+    assert.equal(result.values.quantity, null)
   })
 
-  it("avisa (sin bloquear) cuando las sumas no cierran", () => {
-    const reverse = validateManualLoad("reverse_search", { quantity: 10, found: 2, not_found: 4 })
-    assert.deepEqual(reverse.errors, [])
-    assert.equal(reverse.warnings.length, 1)
-
-    const tag = validateManualLoad("regular_tag", { quantity: 10, not_found: 1, hard_match: 2, soft_match: 3 })
-    assert.deepEqual(tag.errors, [])
-    assert.equal(tag.warnings.length, 1)
+  it("ignora la cantidad que mande el cliente: siempre se deriva", () => {
+    const result = validateManualLoad("reverse_search", { quantity: 999, found: 1, not_found: 2 })
+    assert.equal(result.values.quantity, 3)
   })
 
   it("descarta los campos que la actividad no usa", () => {
@@ -185,7 +183,7 @@ describe("saveManualLoad", () => {
       bu: "AURORA",
       track: "Claims_Sellers",
       activity: "regular_tag",
-      raw: { quantity: "10", not_found: "1", hard_match: "4", soft_match: "5" },
+      raw: { not_found: "1", hard_match: "4", soft_match: "5" },
     })
     assert.equal(result.ok, false)
     if (!result.ok) assert.deepEqual(result.errors, ["No tenés habilitada esa iniciativa."])
@@ -199,12 +197,12 @@ describe("saveManualLoad", () => {
       track: "T&B",
       activity: "reverse_search",
       // El tipo ni siquiera permite mandar team_owner: sale del perfil.
-      raw: { quantity: "10", not_found: "4" },
+      raw: { found: "10", not_found: "4" },
     })
     assert.equal(result.ok, true)
     if (result.ok) {
       assert.equal(result.load.teamOwner, "T&B and Sports")
-      assert.equal(result.load.found, 6)
+      assert.equal(result.load.quantity, 14)
     }
   })
 
@@ -216,7 +214,7 @@ describe("saveManualLoad", () => {
       bu: "T&B",
       track: "T&B",
       activity: "reverse_search",
-      raw: { quantity: "10", not_found: "4" },
+      raw: { found: "6", not_found: "4" },
       now: new Date("2026-10-20T01:30:00.000Z"),
     })
     assert.equal(result.ok, true)

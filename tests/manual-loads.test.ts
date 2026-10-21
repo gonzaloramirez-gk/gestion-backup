@@ -49,8 +49,8 @@ describe("validateManualLoad", () => {
     assert.equal(result.values.quantity, 216)
   })
 
-  it("en regular_tag suma not_found + hard + soft", () => {
-    const result = validateManualLoad("regular_tag", { not_found: 10, hard_match: 40, soft_match: 50 })
+  it("en regular_tag suma not_found + hard + no_match", () => {
+    const result = validateManualLoad("regular_tag", { not_found: 10, hard_match: 40, no_match: 50 })
     assert.deepEqual(result.errors, [])
     assert.equal(result.values.quantity, 100)
   })
@@ -77,12 +77,14 @@ describe("validateManualLoad", () => {
       quantity: 10,
       not_found: 1,
       hard_match: 4,
-      soft_match: 5,
+      no_match: 5,
       found: 999,
-      no_match: 999,
+      soft_match: 999,
     })
     assert.equal(result.values.found, null)
-    assert.equal(result.values.no_match, null)
+    assert.equal(result.values.soft_match, null)
+    assert.equal(result.values.no_match, 5)
+    assert.equal(result.values.quantity, 10) // 1 + 4 + 5, ignora el 10 del cliente
     assert.deepEqual(result.errors, [])
   })
 
@@ -183,7 +185,7 @@ describe("saveManualLoad", () => {
       bu: "AURORA",
       track: "Claims_Sellers",
       activity: "regular_tag",
-      raw: { not_found: "1", hard_match: "4", soft_match: "5" },
+      raw: { not_found: "1", hard_match: "4", no_match: "5" },
     })
     assert.equal(result.ok, false)
     if (!result.ok) assert.deepEqual(result.errors, ["No tenés habilitada esa iniciativa."])

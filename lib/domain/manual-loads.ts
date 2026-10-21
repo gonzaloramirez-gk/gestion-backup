@@ -27,7 +27,7 @@ export type ManualLoadValues = Record<ManualLoadFieldKey, number | null>
 /** Qué campos CARGA el usuario por actividad. */
 export const ACTIVITY_FIELDS: Record<ManualLoadActivity, readonly ManualLoadFieldKey[]> = {
   reverse_search: ["found", "not_found"],
-  regular_tag: ["not_found", "hard_match", "soft_match"],
+  regular_tag: ["not_found", "hard_match", "no_match"],
 }
 
 export const ACTIVITY_LABELS: Record<ManualLoadActivity, string> = {

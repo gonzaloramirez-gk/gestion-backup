@@ -231,7 +231,11 @@ export function splitByCoverage(
       })
     }
     if (remainingSeconds > 0) {
-      baches.push({ ...window, seconds: remainingSeconds })
+      // Piso canónico: un remanente parcial <10′ ya no es bache (misma regla
+      // que el overview y el diálogo; antes se colaba como ventana chica).
+      if (remainingSeconds >= BACHE_MIN_SECONDS) {
+        baches.push({ ...window, seconds: remainingSeconds })
+      }
     }
   }
   return { baches, switches }

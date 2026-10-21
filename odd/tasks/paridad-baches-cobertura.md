@@ -16,14 +16,14 @@ Branch: `feat/paridad-baches-cobertura`. Runner: `node --import tsx --test --tes
 
 ## Tasks
 
-- [ ] **T1** Primitiva pura `lib/domain/coverage.ts` (`splitRangeByCoverage` / `coverageSecondsOf`) + `tests/coverage-prorating.test.ts`. (inline)
-- [ ] **T2** `unionCoverage` (nombres + segundos + partes) en `lib/domain/seguimiento.ts`; `unionCoverNames` como wrapper.
-- [ ] **T3** `buildDayTimeline`: prorratear cobertura por pieza, emitir switches de los tramos cubiertos y reducir `seconds`/`pieces`; totales por segundos reales.
-- [ ] **T4** `buildSingleModalGaps`: prorratear (server switches + externalWork), sin dropear el hueco entero; switches de los tramos cubiertos.
-- [ ] **T5** PM overview (`baches-overview.ts`): captcha al mapa de cobertura de plataforma + prorrateo de baches de plataforma y planilla; tramos cubiertos a switches.
-- [ ] **T6** Supervisor server (`pm-dashboard-core.ts`): prorrateo en el path plataforma y planilla; switches por tramo.
-- [ ] **T7** Reporte canónico (`bache-summary.ts` `splitByCoverage` + `seguimiento.ts` `coverNamesOf`): cobertura inyectada con segundos, remanente y switch.
-- [ ] **T8** Tests de paridad + actualización de los tests "sin prorrateo" + `docs/architecture.md`.
+- [x] **T1** Primitiva pura `lib/domain/coverage.ts` (`splitRangeByCoverage` / `coverageSecondsOf`) + `tests/coverage-prorating.test.ts`. (inline)
+- [x] **T2** `unionCoverage` (nombres + segundos + partes) en `lib/domain/seguimiento.ts`; `unionCoverNames` como wrapper.
+- [x] **T3** `buildDayTimeline`/`buildNetGaps`: prorrateo por pieza, `coverageHits` + switches de los tramos cubiertos, `seconds`/`pieces` reducidos, totales por segundos reales.
+- [x] **T4** `buildSingleModalGaps`: cobertura = server switches + `externalWork`; sin drop del hueco entero; switches de los tramos cubiertos.
+- [x] **T5** PM overview (`baches-overview.ts`): captcha en el mapa de cobertura de plataforma + prorrateo de baches de plataforma y planilla; tramos cubiertos a switches.
+- [x] **T6** Supervisor server (`pm-dashboard-core.ts`): captcha + otros schemas al canónico; prorrateo en los paths plataforma y planilla.
+- [x] **T7** Reporte canónico (`bache-summary.ts` `splitByCoverage` + `seguimiento.ts` `coverOf`): cobertura con segundos, remanente y switch.
+- [x] **T8** Tests de paridad (`tests/baches-captcha-parity.test.ts`) + actualización de los tests "sin prorrateo" + `docs/architecture.md`.
 - [ ] **T9** Verificación: focused + suite + `tsc` + `eslint`.
 
 ## Log
@@ -33,3 +33,5 @@ Branch: `feat/paridad-baches-cobertura`. Runner: `node --import tsx --test --tes
 - **L3** (evidencia) Caso 2026-10-20, Search 1P Legacy, person `maria.del.carmen.nicole.fernandez`: delivery 6441 s (15:25:20→17:12:41 ART) → self 5541 s (92′). Captcha: UNA sesión 15:44→15:59 (11 tareas, 15′) y nada después de 16:00. Supervisor borraba los 92′ (incluido 16:15→17:12) por solape de 15′.
 - **L4** (causa) Captcha se inyecta solo en `lib/services/seguimiento.ts:442,503`; `lib/services/baches-overview.ts:671-704` nunca lo carga. `unionCoverNames` (`lib/domain/seguimiento.ts:1665-1685`) descarta el hueco padre entero por cualquier solape.
 - **L5** (worktree) `git worktree prune` removió `seguimiento-sin-sheeturl` (gitdir inexistente, sin directorio).
+- **L6** (implementación, commit `fde237b`) Motor único: `lib/domain/coverage.ts` + `unionCoverage` + `buildNetGaps.coverage`/`coverageHits`; timeline, diálogo, overview, supervisor server y reporte prorratean. Captcha al mapa de plataforma en PM y supervisor. Tests: `coverage-prorating` 11/11, `baches-captcha-parity` 5/5, `bache-cross-surface-parity` 23/23, `bache-summary`/`baches-canonical` verdes.
+- **L7** (caso 2026-10-20, post-fix) Supervisor y PM: bache self 4671 s (78′) + switch Captcha 870 s (14.5′); el tramo 16:15→17:12:41 (≈58′) queda como bache. Antes: PM 5541 s / supervisor 0 s.

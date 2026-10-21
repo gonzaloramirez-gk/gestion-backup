@@ -188,15 +188,15 @@ describe("números dorados del overview (extracción neutra)", () => {
     ])
     const person = groups.flatMap((g) => g.persons).find((p) => p.key === "p1")
     assert.ok(person)
-    // Solo el self de B (20 min); el gap de A viaja como switch (fuera de totales).
-    assert.equal(person.bacheCount, 1)
-    assert.equal(person.totalSeconds, 20 * 60)
-    assert.equal(person.netSeconds, 20 * 60)
-    assert.equal(person.netCount, 1)
+    // A conserva 15′ (20′ reales cubiertos por B); el self de B sigue (20′).
+    assert.equal(person.bacheCount, 2)
+    assert.equal(person.totalSeconds, 35 * 60)
+    assert.equal(person.netSeconds, 35 * 60)
+    assert.equal(person.netCount, 2)
     assert.equal(person.justifiedSeconds, 0)
     assert.equal(person.excessSeconds, 0)
     assert.equal(person.switchCount, 1)
-    assert.equal(person.switchSeconds, 35 * 60)
+    assert.equal(person.switchSeconds, 20 * 60)
   })
 
   it("dos baches sin cobertura: el neto suma ambos (1500 + 600)", () => {

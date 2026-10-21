@@ -165,12 +165,14 @@ describe("WU5 — paridad /seguimiento ↔ /members/baches (R1/R1.1/C1)", () => 
     const overview = await overviewTask(TASK_A)
     const seguimiento = await seguimientoMember()
 
-    assert.equal(overview.bacheSeconds, 0, "el hueco cubierto no es bache")
+    // Prorrateo: 5′ reales de trabajo en B cubren 5′ de los 103′; el resto
+    // (98′) sigue siendo bache en ambas superficies.
+    assert.equal(overview.bacheSeconds, 98 * 60, "el hueco no cubierto sigue siendo bache")
     assert.equal(overview.excessSeconds, 0)
-    assert.equal(seguimiento.bacheSeconds, 0)
+    assert.equal(seguimiento.bacheSeconds, 98 * 60)
     assert.equal(seguimiento.excessSeconds, 0)
     assert.equal(seguimiento.netSeconds, overview.netSeconds)
-    assert.equal(overview.netSeconds, 0)
+    assert.equal(overview.netSeconds, 98 * 60)
 
     // El overview lo reporta como cambio de iniciativa (visible, fuera de totales).
     const groups = await getPmBachesOverview(DAY, DAY)

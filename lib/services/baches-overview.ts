@@ -1107,14 +1107,17 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       if (Number.isFinite(fromSec) && Number.isFinite(toSec) && coverEntries.length > 0) {
         const split = proratedCoverage(coverEntries, fromSec, toSec, date, dayWindows);
         remainingSeconds = Math.max(0, gap.seconds - Math.min(gap.seconds, split.coveredSeconds));
-        for (const part of split.covered) {
-          if (part.seconds < 60) continue;
+        const parts = split.covered.filter((part) => part.seconds > 0).sort((a, b) => a.fromSec - b.fromSec);
+        const coveredTotal = parts.reduce((sum, part) => sum + part.seconds, 0);
+        if (parts.length > 0 && coveredTotal >= 60) {
+          const names: string[] = [];
+          for (const part of parts) for (const name of part.names) if (!names.includes(name)) names.push(name);
           taskEntryOf(acc, task.id, task.title, memberId).switches.push({
             date,
-            from: hmOfSeconds(part.fromSec),
-            to: hmOfSeconds(part.toSec),
-            seconds: part.seconds,
-            coveredBy: part.names,
+            from: hmOfSeconds(parts[0]!.fromSec),
+            to: hmOfSeconds(parts[parts.length - 1]!.toSec),
+            seconds: coveredTotal,
+            coveredBy: names,
           });
         }
       }
@@ -1245,14 +1248,17 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         const prorated = prorateBache(bache, coverEntries, dayWindows);
         remainingSeconds = prorated.remainingSeconds;
         remainingPieces = prorated.pieces;
-        for (const part of prorated.covered) {
-          if (part.seconds < 60) continue;
+        const parts = prorated.covered.filter((part) => part.seconds > 0).sort((a, b) => a.fromSec - b.fromSec);
+        const coveredTotal = parts.reduce((sum, part) => sum + part.seconds, 0);
+        if (parts.length > 0 && coveredTotal >= 60) {
+          const names: string[] = [];
+          for (const part of parts) for (const name of part.names) if (!names.includes(name)) names.push(name);
           taskEntryOf(acc, supa.taskId, supa.taskTitle).switches.push({
             date: bache.date,
-            from: hmOfSeconds(part.fromSec),
-            to: hmOfSeconds(part.toSec),
-            seconds: part.seconds,
-            coveredBy: part.names,
+            from: hmOfSeconds(parts[0]!.fromSec),
+            to: hmOfSeconds(parts[parts.length - 1]!.toSec),
+            seconds: coveredTotal,
+            coveredBy: names,
           });
         }
       }
@@ -1283,7 +1289,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       marked.push({
         ...bache,
         seconds: remainingSeconds,
-        ...(remainingPieces ? { pieces: remainingPieces } : { pieces: undefined }),
+        ...(remainingPieces ? { pieces: remainingPieces } : null),
         justified: justification !== undefined,
         justificationMotive: justification?.motive ?? null,
         ...(justification ? { justifiedSeconds } : null),

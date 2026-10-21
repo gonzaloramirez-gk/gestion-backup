@@ -219,20 +219,20 @@ describe("getSupervisorBachesOverview — scope forzado a la célula propia", ()
     ])
 
     const after = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
-    // Sin baches pendientes (métricas en cero, igual que antes) pero el porqué
-    // visible: el hueco de Planilla A es un cambio de iniciativa cubierto por
-    // Planilla B.
-    assert.equal(after.groups[0]?.bacheCount, 0)
-    assert.equal(after.groups[0]?.totalSeconds, 0)
-    assert.equal(after.groups[0]?.netSeconds, 0)
-    assert.equal(after.groups[0]?.netCount, 0)
+    // Quedan 15′ de bache (la fila de B solo cubre 09:10–09:20) y el porqué
+    // visible: el tramo cubierto es un cambio de iniciativa.
+    assert.equal(after.groups[0]?.bacheCount, 1)
+    assert.equal(after.groups[0]?.totalSeconds, 15 * 60)
+    assert.equal(after.groups[0]?.netSeconds, 15 * 60)
+    assert.equal(after.groups[0]?.netCount, 1)
     const [ana2] = after.groups[0]?.persons ?? []
     assert.ok(ana2)
     assert.equal(ana2.switchCount, 1)
-    assert.equal(ana2.switchSeconds, 25 * 60)
+    assert.equal(ana2.switchSeconds, 10 * 60)
     const taskAEntry = ana2.tasks.find((entry) => entry.taskId === taskA.id)
     assert.ok(taskAEntry)
-    assert.equal(taskAEntry.baches.length, 0)
+    assert.equal(taskAEntry.baches.length, 1)
+    assert.equal(taskAEntry.baches[0]?.seconds, 15 * 60)
     assert.deepEqual(taskAEntry.switches.map((item) => item.coveredBy), [["Planilla B"]])
   })
 
@@ -335,30 +335,27 @@ describe("getSupervisorBachesOverview — merge de baches Supabase (plataforma)"
     assert.equal(result.groups[0].celula, "Alfa")
     const [person] = result.groups[0].persons
     assert.equal(person.displayName, "Juan Muñoz")
-    // Cobertura cross-source (capa 1): el hueco de planilla 09:05→09:30 pisa
-    // trabajo real en plataforma (t2 09:20–09:30) → era un phantom y se
-    // descarta entero (sin prorrateo, igual que cross-task), visible como
-    // cambio de iniciativa. Quedan SOLO los 25 min de plataforma (gap 15 + self
-    // 10: t2 de 10 min net es bache ella misma). Sin el filtro serían 50 con
-    // 09:20–09:30 contado dos veces (trabajo en B + bache en A).
-    assert.equal(person.totalSeconds, 25 * 60)
-    assert.equal(person.bacheCount, 2)
+    // Cobertura cross-source (capa 1) PRORRATEADA: el hueco de planilla
+    // 09:05→09:30 pierde solo los 10′ reales de t2 (09:20–09:30); conserva 15′
+    // de bache. Total: 15′ planilla + 25′ plataforma = 40′.
+    assert.equal(person.totalSeconds, 40 * 60)
+    assert.equal(person.bacheCount, 3)
     assert.equal(person.switchCount, 1)
-    assert.equal(person.switchSeconds, 25 * 60)
+    assert.equal(person.switchSeconds, 10 * 60)
 
-    // La tarea de planilla queda SOLO con el switch (0 baches, 0 minutos).
+    // La tarea de planilla conserva el remanente no cubierto + el switch.
     const sheets = person.tasks.find((entry) => entry.taskId === task.id)
     assert.ok(sheets)
-    assert.equal(sheets.bacheCount, 0)
-    assert.equal(sheets.totalSeconds, 0)
-    assert.equal(sheets.netSeconds, 0)
-    assert.equal(sheets.netCount, 0)
+    assert.equal(sheets.bacheCount, 1)
+    assert.equal(sheets.totalSeconds, 15 * 60)
+    assert.equal(sheets.netSeconds, 15 * 60)
+    assert.equal(sheets.netCount, 1)
     assert.deepEqual(sheets.switches, [
       {
         date: TUESDAY,
-        from: `${TUESDAY} 09:05:00`,
-        to: `${TUESDAY} 09:30:00`,
-        seconds: 25 * 60,
+        from: "09:20",
+        to: "09:30",
+        seconds: 10 * 60,
         coveredBy: ["Init 1"],
       },
     ])

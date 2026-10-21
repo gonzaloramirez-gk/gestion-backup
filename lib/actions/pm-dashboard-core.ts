@@ -1053,18 +1053,22 @@ export async function getBacheWindowsCore(
             // switches; el remanente sigue como bache con la MISMA ventana.
             const split = unionCoverage(fromMs, toMs, coverage, ownMsByDate.get(date) ?? [])
             remainingSeconds = Math.max(0, gap.seconds - Math.min(gap.seconds, split.coveredSeconds))
-            for (const part of split.covered) {
-              if (part.seconds < 60) continue
-              const key = `${date}|${toArgTime(new Date(part.fromMs))}|${toArgTime(new Date(part.toMs))}`
-              if (seenSwitches.has(key)) continue
-              seenSwitches.add(key)
-              switches.push({
-                date,
-                from: toArgTime(new Date(part.fromMs)),
-                to: toArgTime(new Date(part.toMs)),
-                seconds: part.seconds,
-                coveredBy: [...part.names],
-              })
+            const parts = split.covered.filter((part) => part.seconds > 0).sort((a, b) => a.fromMs - b.fromMs)
+            const coveredTotal = parts.reduce((sum, part) => sum + part.seconds, 0)
+            if (parts.length > 0 && coveredTotal >= 60) {
+              const names: string[] = []
+              for (const part of parts) for (const name of part.names) if (!names.includes(name)) names.push(name)
+              const key = `${date}|${toArgTime(new Date(parts[0]!.fromMs))}|${toArgTime(new Date(parts[parts.length - 1]!.toMs))}`
+              if (!seenSwitches.has(key)) {
+                seenSwitches.add(key)
+                switches.push({
+                  date,
+                  from: toArgTime(new Date(parts[0]!.fromMs)),
+                  to: toArgTime(new Date(parts[parts.length - 1]!.toMs)),
+                  seconds: coveredTotal,
+                  coveredBy: names,
+                })
+              }
             }
           }
         }
@@ -1110,18 +1114,22 @@ export async function getBacheWindowsCore(
           // resta; el resto del remanente `net − M` sigue siendo bache.
           const split = unionCoverage(fromMs, toMs, msCoverage, [])
           remainingSeconds = Math.max(0, gap.seconds - Math.min(gap.seconds, split.coveredSeconds))
-          for (const part of split.covered) {
-            if (part.seconds < 60) continue
-            const key = `${date}|${toArgTime(new Date(part.fromMs))}|${toArgTime(new Date(part.toMs))}`
-            if (seenSwitches.has(key)) continue
-            seenSwitches.add(key)
-            switches.push({
-              date,
-              from: toArgTime(new Date(part.fromMs)),
-              to: toArgTime(new Date(part.toMs)),
-              seconds: part.seconds,
-              coveredBy: [...part.names],
-            })
+          const parts = split.covered.filter((part) => part.seconds > 0).sort((a, b) => a.fromMs - b.fromMs)
+          const coveredTotal = parts.reduce((sum, part) => sum + part.seconds, 0)
+          if (parts.length > 0 && coveredTotal >= 60) {
+            const names: string[] = []
+            for (const part of parts) for (const name of part.names) if (!names.includes(name)) names.push(name)
+            const key = `${date}|${toArgTime(new Date(parts[0]!.fromMs))}|${toArgTime(new Date(parts[parts.length - 1]!.toMs))}`
+            if (!seenSwitches.has(key)) {
+              seenSwitches.add(key)
+              switches.push({
+                date,
+                from: toArgTime(new Date(parts[0]!.fromMs)),
+                to: toArgTime(new Date(parts[parts.length - 1]!.toMs)),
+                seconds: coveredTotal,
+                coveredBy: names,
+              })
+            }
           }
         }
         if (remainingSeconds <= 0) continue

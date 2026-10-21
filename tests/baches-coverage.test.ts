@@ -108,18 +108,19 @@ describe("capa 1 pura — hopping A→B→A no genera phantoms", () => {
       supaEntry("p1", "supabase:b", [bache(DATE, "09:15", "09:35", 20 * 60)], [cov(DATE, 9, 15, 9, 35)]),
     ])
     const person = personOf(groups)
-    // Solo el self de B (20 min, fuera de franjas flex): el gap de A era
-    // phantom (09:15–09:35 trabajado en B) y ahora viaja como switch visible.
-    assert.equal(person.totalSeconds, 20 * 60)
-    assert.equal(person.netSeconds, 20 * 60)
-    assert.equal(person.bacheCount, 1)
+    // El gap de A (35′) solo pierde los 20′ realmente trabajados en B: quedan
+    // 15′ de bache. El self de B (20′) sigue.
+    assert.equal(person.totalSeconds, 35 * 60)
+    assert.equal(person.netSeconds, 35 * 60)
+    assert.equal(person.bacheCount, 2)
     const taskA = taskOf(person, "supabase:a")
-    assert.equal(taskA.baches.length, 0)
+    assert.equal(taskA.baches.length, 1)
+    assert.equal(taskA.baches[0]?.seconds, 15 * 60)
     assert.deepEqual(taskA.switches, [
-      { date: DATE, from: "09:05", to: "09:40", seconds: 35 * 60, coveredBy: ["supabase:b"] },
+      { date: DATE, from: "09:15", to: "09:35", seconds: 20 * 60, coveredBy: ["supabase:b"] },
     ])
     assert.equal(person.switchCount, 1)
-    assert.equal(person.switchSeconds, 35 * 60)
+    assert.equal(person.switchSeconds, 20 * 60)
     const taskB = taskOf(person, "supabase:b")
     assert.equal(taskB.switches.length, 0)
   })
@@ -129,15 +130,15 @@ describe("capa 1 pura — hopping A→B→A no genera phantoms", () => {
       supaEntry("p1", "supabase:a", [bache(DATE, "10:00", "10:30", 30 * 60)], [cov(DATE, 10, 40, 10, 50)]),
       supaEntry("p1", "supabase:b", [bache(DATE, "10:35", "11:00", 25 * 60)], [cov(DATE, 10, 10, 10, 20)]),
     ])
-    // A cae por trabajo en B y B cae por trabajo en A: métricas en cero (igual
-    // que antes) y el porqué visible en switches (no en `baches[]`).
+    // A conserva 20′ (10′ cubiertos por B) y B conserva 15′ (10′ por A):
+    // métricas = remanentes reales, switches = tramos realmente cubiertos.
     const person = personOf(groups)
-    assert.equal(person.totalSeconds, 0)
-    assert.equal(person.bacheCount, 0)
-    assert.equal(person.netSeconds, 0)
-    assert.equal(person.netCount, 0)
+    assert.equal(person.totalSeconds, 35 * 60)
+    assert.equal(person.bacheCount, 2)
+    assert.equal(person.netSeconds, 35 * 60)
+    assert.equal(person.netCount, 2)
     assert.equal(person.switchCount, 2)
-    assert.equal(person.switchSeconds, 30 * 60 + 25 * 60)
+    assert.equal(person.switchSeconds, 20 * 60)
     assert.deepEqual(taskOf(person, "supabase:a").switches.map((s) => s.coveredBy), [["supabase:b"]])
     assert.deepEqual(taskOf(person, "supabase:b").switches.map((s) => s.coveredBy), [["supabase:a"]])
   })
@@ -149,9 +150,10 @@ describe("capa 1 pura — hopping A→B→A no genera phantoms", () => {
       supaEntry("p1", "supabase:c", [], [cov(DATE, 10, 10, 10, 20)]),
     ])
     const person = personOf(groups)
-    // Entrada sin baches igual aporta cobertura (diseño del pre-pass).
-    assert.equal(person.totalSeconds, 20 * 60)
-    assert.equal(person.bacheCount, 1)
+    // Entrada sin baches igual aporta cobertura (diseño del pre-pass). A
+    // conserva 20′ (10′ cubiertos por C); B queda intacto (20′).
+    assert.equal(person.totalSeconds, 40 * 60)
+    assert.equal(person.bacheCount, 2)
     const taskB = taskOf(person, "supabase:b")
     assert.equal(taskB.baches.length, 1)
     assert.equal(taskB.switches.length, 0)
@@ -190,19 +192,17 @@ describe("capa 1 pura — cross-source planilla↔Supabase", () => {
       [supaEntry("p1", "supabase:s1", [], [cov(DATE, 9, 20, 9, 30)])],
       { rowsByTask: sheetsRows() },
     )
-    // El gap 09:05→09:30 pisa trabajo 09:20–09:30 → phantom descartado entero
-    // (sin prorrateo: los 15 min ociosos 09:05–09:20 también caen, igual que
-    // cross-task planilla) y visible como switch con el nombre de la iniciativa
-    // que lo cubrió.
+    // El gap 09:05→09:30 (25′) pierde los 10′ reales de 09:20–09:30: quedan
+    // 15′ de bache + el remanente INTRA de la fila (600 − 120 = 480 s).
     const person = personOf(groups)
-    // El inter 09:05→09:30 (25 min) cae entero como switch (cobertura 09:20–09:30).
-    // Queda el remanente INTRA de la fila 09:30→09:40 (600 − 120 = 480 s).
-    assert.equal(person.totalSeconds, 8 * 60)
-    assert.equal(person.netSeconds, 8 * 60)
+    assert.equal(person.totalSeconds, 15 * 60 + 8 * 60)
+    assert.equal(person.netSeconds, 15 * 60 + 8 * 60)
     const task = taskOf(person, "t1")
-    assert.equal(task.baches.length, 0)
+    assert.equal(task.baches.length, 1)
+    assert.equal(task.baches[0]?.seconds, 15 * 60)
+    assert.equal(task.excessSeconds, 8 * 60)
     assert.deepEqual(task.switches, [
-      { date: DATE, from: `${DATE} 09:05:00`, to: `${DATE} 09:30:00`, seconds: 25 * 60, coveredBy: ["supabase:s1"] },
+      { date: DATE, from: "09:20", to: "09:30", seconds: 10 * 60, coveredBy: ["supabase:s1"] },
     ])
   })
 
@@ -211,18 +211,19 @@ describe("capa 1 pura — cross-source planilla↔Supabase", () => {
       [supaEntry("p1", "supabase:s1", [bache(DATE, "09:05", "09:20", 15 * 60)], [cov(DATE, 9, 0, 9, 5), cov(DATE, 9, 20, 9, 25)])],
       { rowsByTask: sheetsRows() },
     )
-    // Gap Supabase 09:05→09:20 vs trabajo planilla 09:00–09:05 (borde) y
-    // 09:30–09:40 (lejos): se conserva (el borde no cubre). Y el gap de
-    // planilla 09:05→09:30 cae por el trabajo Supabase 09:20–09:25 (la
-    // cobertura realista viaja en la entrada, como la arma buildSupabaseBaches).
+    // Gap Supabase 09:05→09:20: el borde 09:20 NO cubre → se conserva entero.
+    // El gap de planilla 09:05→09:30 pierde solo 09:20–09:25 (5′) → 20′ +
+    // remanente intra de 8′. Total: 15 + 20 + 8 = 43′.
     const person = personOf(groups)
-    // 15 min del bache Supabase + 8 min del remanente intra de la fila
-    // 09:30→09:40 de planilla (600 − 120).
-    assert.equal(person.totalSeconds, 15 * 60 + 8 * 60)
+    assert.equal(person.totalSeconds, 15 * 60 + 20 * 60 + 8 * 60)
     const supaTask = taskOf(person, "supabase:s1")
     assert.equal(supaTask.baches.length, 1)
     assert.equal(supaTask.switches.length, 0)
-    assert.deepEqual(taskOf(person, "t1").switches.map((s) => s.coveredBy), [["supabase:s1"]])
+    const t1 = taskOf(person, "t1")
+    assert.equal(t1.baches.length, 1)
+    assert.equal(t1.baches[0]?.seconds, 20 * 60)
+    assert.equal(t1.excessSeconds, 8 * 60)
+    assert.deepEqual(t1.switches.map((s) => s.coveredBy), [["supabase:s1"]])
   })
 })
 
@@ -237,19 +238,20 @@ describe("capa 1 pura — bordes y semántica espejo de planilla", () => {
     assert.equal(person.switchCount, 0)
   })
 
-  it("overlap mínimo descarta el gap ENTERO (sin prorrateo)", () => {
+  it("overlap mínimo prorratea: 1′ cubierto deja 10′ de bache", () => {
     const groups = pureOverview([
       supaEntry("p1", "supabase:a", [bache(DATE, "10:00", "10:11", 11 * 60)], []),
       supaEntry("p1", "supabase:b", [], [cov(DATE, 10, 10, 10, 20)]),
     ])
-    // 1 min de overlap sobre 11 → el gap completo desaparece (no quedan 10) y
-    // el switch reporta los 11 min enteros.
+    // 1 min de overlap sobre 11 → quedan 10′ (sigue siendo bache) y el switch
+    // reporta solo el minuto real.
     const person = personOf(groups)
-    assert.equal(person.totalSeconds, 0)
-    assert.equal(person.netCount, 0)
+    assert.equal(person.totalSeconds, 10 * 60)
+    assert.equal(person.netCount, 1)
     const task = taskOf(person, "supabase:a")
+    assert.equal(task.baches[0]?.seconds, 10 * 60)
     assert.equal(task.switches.length, 1)
-    assert.equal(task.switches[0]?.seconds, 11 * 60)
+    assert.equal(task.switches[0]?.seconds, 60)
   })
 })
 
@@ -272,12 +274,13 @@ describe("switches visibles (front) — nombres y multi-fuente", () => {
       ),
     ])
     const person = personOf(groups)
-    // El hueco de TikTok queda cubierto por el trabajo del legacy: se lista como
-    // cambio de iniciativa CON EL NOMBRE visible, no como bache.
+    // El hueco de TikTok pierde los 30′ reales del legacy: quedan 20′ de bache
+    // y el switch con el nombre visible.
     const tiktok = taskOf(person, "supabase:tiktok")
-    assert.equal(tiktok.baches.length, 0)
+    assert.equal(tiktok.baches.length, 1)
+    assert.equal(tiktok.baches[0]?.seconds, 20 * 60)
     assert.deepEqual(tiktok.switches, [
-      { date: DATE, from: "11:05", to: "11:55", seconds: 50 * 60, coveredBy: ["CBT T01 - legacy"] },
+      { date: DATE, from: "11:05", to: "11:35", seconds: 30 * 60, coveredBy: ["CBT T01 - legacy"] },
     ])
     // Y el self del legacy sigue siendo bache (con su permitido flexible).
     const legacy = taskOf(person, "supabase:legacy")
@@ -295,8 +298,9 @@ describe("switches visibles (front) — nombres y multi-fuente", () => {
     ])
     const person = personOf(groups)
     const task = taskOf(person, "supabase:a")
+    assert.equal(task.baches[0]?.seconds, 20 * 60)
     assert.deepEqual(task.switches, [
-      { date: DATE, from: "14:00", to: "14:40", seconds: 40 * 60, coveredBy: ["Iniciativa B", "Iniciativa C"] },
+      { date: DATE, from: "14:00", to: "14:25", seconds: 20 * 60, coveredBy: ["Iniciativa B", "Iniciativa C"] },
     ])
     assert.equal(person.switchCount, 1)
   })
@@ -316,26 +320,26 @@ describe("switches visibles (front) — nombres y multi-fuente", () => {
     ])
     const person = personOf(groups)
     const task = taskOf(person, "supabase:a")
-    // Literales (no calculados): 1 gap ocioso de 30 min, 40 min cubiertos.
-    assert.equal(task.bacheCount, 1)
-    assert.equal(task.totalSeconds, 30 * 60)
-    assert.equal(task.netCount, 1)
-    assert.equal(task.netSeconds, 30 * 60)
+    // Literales: 2 gaps (30′ ocioso + 30′ remanente del parcial), 10′ cubiertos.
+    assert.equal(task.bacheCount, 2)
+    assert.equal(task.totalSeconds, 60 * 60)
+    assert.equal(task.netCount, 2)
+    assert.equal(task.netSeconds, 60 * 60)
     assert.equal(task.justifiedSeconds, 0)
-    assert.equal(person.bacheCount, 1)
-    assert.equal(person.totalSeconds, 30 * 60)
-    assert.equal(person.netCount, 1)
-    assert.equal(person.netSeconds, 30 * 60)
+    assert.equal(person.bacheCount, 2)
+    assert.equal(person.totalSeconds, 60 * 60)
+    assert.equal(person.netCount, 2)
+    assert.equal(person.netSeconds, 60 * 60)
     assert.equal(person.switchCount, 1)
-    assert.equal(person.switchSeconds, 40 * 60)
+    assert.equal(person.switchSeconds, 10 * 60)
     const [group] = groups
     assert.ok(group)
-    assert.equal(group.bacheCount, 1)
-    assert.equal(group.totalSeconds, 30 * 60)
-    assert.equal(group.netCount, 1)
-    assert.equal(group.netSeconds, 30 * 60)
+    assert.equal(group.bacheCount, 2)
+    assert.equal(group.totalSeconds, 60 * 60)
+    assert.equal(group.netCount, 2)
+    assert.equal(group.netSeconds, 60 * 60)
     assert.equal(group.switchCount, 1)
-    assert.equal(group.switchSeconds, 40 * 60)
+    assert.equal(group.switchSeconds, 10 * 60)
   })
 
   it("gap NO cubierto sigue siendo bache normal y no aparece en switches", () => {
@@ -351,20 +355,20 @@ describe("switches visibles (front) — nombres y multi-fuente", () => {
     assert.equal(person.switchCount, 0)
   })
 
-  it("cobertura parcial (63%) → switch ENTERO (cualquier overlap descarta, sin prorrateo)", () => {
-    // Gap 30 min cubierto por 19 min (63 %): igual cae completo.
+  it("cobertura parcial (63%) → prorrateo: 11′ siguen siendo bache", () => {
+    // Gap 30 min cubierto por 19 min (63 %): quedan 11′ de bache.
     const groups = pureOverview([
       supaEntry("p1", "supabase:a", [bache(DATE, "14:00", "14:30", 30 * 60)], [], "Iniciativa A"),
       supaEntry("p1", "supabase:b", [], [cov(DATE, 14, 5, 14, 24)], "Iniciativa B"),
     ])
     const person = personOf(groups)
     const task = taskOf(person, "supabase:a")
-    assert.equal(task.baches.length, 0)
+    assert.equal(task.baches.length, 1)
+    assert.equal(task.baches[0]?.seconds, 11 * 60)
     assert.equal(task.switches.length, 1)
-    // El switch reporta la ventana completa (30 min), no los 19 min pisados.
-    assert.equal(task.switches[0]?.seconds, 30 * 60)
-    assert.equal(person.totalSeconds, 0)
-    assert.equal(person.switchSeconds, 30 * 60)
+    assert.equal(task.switches[0]?.seconds, 19 * 60)
+    assert.equal(person.totalSeconds, 11 * 60)
+    assert.equal(person.switchSeconds, 19 * 60)
   })
 
   it("trabajo de PLANILLA cubre hueco Supabase: el nombre visible es el título de la tarea", () => {
@@ -380,8 +384,9 @@ describe("switches visibles (front) — nombres y multi-fuente", () => {
     })
     const person = personOf(groups)
     const task = taskOf(person, "supabase:a")
+    assert.equal(task.baches[0]?.seconds, 30 * 60)
     assert.deepEqual(task.switches, [
-      { date: DATE, from: "10:00", to: "10:40", seconds: 40 * 60, coveredBy: ["Planilla Legacy"] },
+      { date: DATE, from: "10:10", to: "10:20", seconds: 10 * 60, coveredBy: ["Planilla Legacy"] },
     ])
     // La tarea de planilla no tiene baches ni switches propios (ese día solo
     // aporta cobertura), pero su fila 10:10→10:20 (600 s) deja un remanente
@@ -512,23 +517,23 @@ describe("e2e hopping — overview sin phantoms (capas 1)", () => {
     assert.equal(groups.length, 1)
     const [first] = groups[0].persons
     assert.equal(first?.displayName, "Juan Muñoz")
-    // Sin cobertura serían 40 (A neto fijo 11:15-11:55) + 20 (B self neto
-    // 11:15-11:35) con 11:15–11:35 contado dos veces. Con cobertura: solo el
-    // self de B (20 netos fijos) y el cambio visible en A (switch, fuera).
+    // B cubre 11:15–11:35 de A (20′): A conserva 20′ de bache. Con B (20′)
+    // el total real es 40′ (antes se descartaba el remanente de A).
     const person = personOf(groups, "juan.munoz")
-    assert.equal(person.totalSeconds, 20 * 60)
-    assert.equal(person.netSeconds, 20 * 60)
-    assert.equal(person.netCount, 1)
+    assert.equal(person.totalSeconds, 40 * 60)
+    assert.equal(person.netSeconds, 40 * 60)
+    assert.equal(person.netCount, 2)
     const taskB = taskOf(person, "supabase:s-b")
     assert.equal(taskB.baches.length, 1)
     assert.equal(taskB.switches.length, 0)
     const taskA = taskOf(person, "supabase:s-a")
-    assert.equal(taskA.baches.length, 0)
+    assert.equal(taskA.baches.length, 1)
+    assert.equal(taskA.baches[0]?.seconds, 20 * 60)
     assert.deepEqual(taskA.switches, [
-      { date: DATE, from: "11:15", to: "11:55", seconds: 40 * 60, coveredBy: ["TikTok Mexico"] },
+      { date: DATE, from: "11:15", to: "11:35", seconds: 20 * 60, coveredBy: ["TikTok Mexico"] },
     ])
     assert.equal(person.switchCount, 1)
-    assert.equal(person.switchSeconds, 40 * 60)
+    assert.equal(person.switchSeconds, 20 * 60)
   })
 })
 
@@ -638,7 +643,7 @@ describe("día denso de plataforma (sin baches propios) — la cobertura no se c
     const planilla = taskOf(person, task.id)
     assert.equal(planilla.baches.length, 0)
     assert.deepEqual(planilla.switches, [
-      { date: DATE, from: `${DATE} 09:05:00`, to: `${DATE} 09:30:00`, seconds: 25 * 60, coveredBy: ["Legacy"] },
+      { date: DATE, from: "09:05", to: "09:30", seconds: 25 * 60, coveredBy: ["Legacy"] },
     ])
     // La iniciativa que solo aporta cobertura no se lista como tarea vacía.
     assert.equal(person.tasks.some((entry) => entry.taskId === "supabase:s-densa"), false)
@@ -650,13 +655,14 @@ describe("capa 2 — diálogo Supabase coverage-aware + switches visibles", () =
     const dialogA = await getBacheWindowsCore("supabase:s-a", "", DATE, DATE, null, "juan.munoz")
     assert.equal(dialogA.ok, true)
     if (!dialogA.ok) return
-    // El gap neto fijo 11:15–11:55 pisa trabajo en s-b → phantom fuera,
-    // visible como cambio de iniciativa (nombre display del catálogo).
-    assert.deepEqual(dialogA.data.windows, [])
+    // El gap neto fijo 11:15–11:55 pierde los 20′ reales de s-b: quedan 20′ de
+    // bache y el switch con el nombre display del catálogo.
+    assert.equal(dialogA.data.windows.length, 1)
+    assert.equal(dialogA.data.windows[0]?.minutes, 20)
     assert.deepEqual(dialogA.data.switches, [
-      { date: DATE, from: "11:15", to: "11:55", seconds: 40 * 60, coveredBy: ["TikTok Mexico"] },
+      { date: DATE, from: "11:15", to: "11:35", seconds: 20 * 60, coveredBy: ["TikTok Mexico"] },
     ])
-    assert.equal(dialogA.data.totalMinutes, 0)
+    assert.equal(dialogA.data.totalMinutes, 20)
 
     const dialogB = await getBacheWindowsCore("supabase:s-b", "", DATE, DATE, null, "juan.munoz")
     assert.equal(dialogB.ok, true)

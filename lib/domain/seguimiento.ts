@@ -1325,11 +1325,32 @@ export function buildNetGaps(
     }
   }
   const coverageHits: NetGapCoverageHit[] = []
-  const pushCoverageHit = (part: { fromMs: number; toMs: number; seconds: number; names: string[] }): void => {
+  /**
+   * Registra UN switch por ventana padre con la envolvente de sus tramos
+   * cubiertos (suma real de segundos + nombres unidos). Evita listar decenas de
+   * micro-switches cuando el trabajo externo es intermitente: el detalle de
+   * segundos sigue siendo exacto (solo se resta el solape real).
+   */
+  const pushCoverageHits = (
+    parts: ReadonlyArray<{ fromMs: number; toMs: number; seconds: number; names: string[] }>,
+  ): void => {
+    const usable = parts.filter((part) => part.seconds > 0 && part.toMs > part.fromMs)
+    if (usable.length === 0) return
+    const total = usable.reduce((sum, part) => sum + part.seconds, 0)
     // Menos de 1 min de trabajo externo real no se lista como switch; los
     // segundos igual se restan del bache (el neto queda exacto).
-    if (part.seconds < 60) return
-    coverageHits.push({ fromMs: part.fromMs, toMs: part.toMs, seconds: part.seconds, names: [...part.names] })
+    if (total < 60) return
+    usable.sort((a, b) => a.fromMs - b.fromMs)
+    const names: string[] = []
+    for (const part of usable) {
+      for (const name of part.names) if (!names.includes(name)) names.push(name)
+    }
+    coverageHits.push({
+      fromMs: usable[0]!.fromMs,
+      toMs: usable.reduce((max, part) => Math.max(max, part.toMs), usable[0]!.toMs),
+      seconds: total,
+      names,
+    })
   }
   /**
    * Prorratea UNA pieza (ya post-lunch/breaks) por cobertura externa y
@@ -1393,41 +1414,39 @@ export function buildNetGaps(
       justifiedKeys && date ? justifiedGapViewKey(date, artMsToHHMM(fromMs), artMsToHHMM(toMs)) : null
     const parentJustified = parentKey !== null && justifiedKeys !== null && justifiedKeys.has(parentKey)
     for (const { piece, split } of prorated) {
-      for (const part of split.covered) pushCoverageHit(part)
-      if (split.uncovered.length === 0) continue
+      pushCoverageHits(split.covered)
+      const pieceSeconds = split.uncovered.reduce((sum, part) => sum + part.seconds, 0)
+      if (pieceSeconds <= 0) continue
+      // Remanente de un hueco PARCIALMENTE cubierto por debajo del piso: ya no
+      // es bache (misma regla que el conteo canónico). Sin esto el tramo crudo
+      // inflaba `totals.gapSeconds` y el header no cerraba.
+      if (split.covered.length > 0 && pieceSeconds < selfThresholdSeconds) continue
       const pieceKey =
         justifiedKeys && date
           ? justifiedGapViewKey(date, artMsToHHMM(piece.startMs), artMsToHHMM(piece.endMs))
           : null
-      for (const part of split.uncovered) {
-        let justifiedSeconds = 0
-        if (justifiedKeys && date) {
-          const partKey = justifiedGapViewKey(date, artMsToHHMM(part.fromMs), artMsToHHMM(part.toMs))
-          if (
-            justifiedKeys.has(partKey) ||
-            (pieceKey !== null && justifiedKeys.has(pieceKey)) ||
-            parentJustified
-          ) {
-            justifiedSeconds = part.seconds
-          }
+      let justifiedSeconds = 0
+      if (justifiedKeys && date) {
+        if ((pieceKey !== null && justifiedKeys.has(pieceKey)) || parentJustified) {
+          justifiedSeconds = pieceSeconds
         }
-        raw.push({
-          fromMs: part.fromMs,
-          toMs: part.toMs,
-          seconds: part.seconds,
-          justifiedSeconds,
-          coveredBySwitch: covered,
-          kind: "gap",
-          // Hueco padre (rework-baches F6.5): el gate por hueco del exceso de
-          // plataforma agrupa por estos bordes (los tramos de un mismo gap).
-          gapGroupFromMs: fromMs,
-          gapGroupToMs: toMs,
-          parentNetSeconds,
-          // Transición A→B (rotación 2026-09-14, SOLO informativa): viaja por
-          // pieza (el gap inter ya viaja partido) sin tocar counted/totales.
-          ...(transition ? { transition } : null),
-        })
       }
+      raw.push({
+        fromMs: piece.startMs,
+        toMs: piece.endMs,
+        seconds: pieceSeconds,
+        justifiedSeconds,
+        coveredBySwitch: covered,
+        kind: "gap",
+        // Hueco padre (rework-baches F6.5): el gate por hueco del exceso de
+        // plataforma agrupa por estos bordes (los tramos de un mismo gap).
+        gapGroupFromMs: fromMs,
+        gapGroupToMs: toMs,
+        parentNetSeconds,
+        // Transición A→B (rotación 2026-09-14, SOLO informativa): viaja por
+        // pieza (el gap inter ya viaja partido) sin tocar counted/totales.
+        ...(transition ? { transition } : null),
+      })
     }
   }
   /**
@@ -1442,15 +1461,17 @@ export function buildNetGaps(
     const { pieces, lunch, breaks, cuts } = splitGapByWindows(fromMs, toMs)
     pushWindows(lunch, breaks)
     const netPieces: Array<{ fromMs: number; toMs: number; seconds: number; cuts: PauseCutReason[] }> = []
+    const coveredParts: Array<{ fromMs: number; toMs: number; seconds: number; names: string[] }> = []
     for (const piece of pieces) {
       const busySec = busy && busy.length > 0 ? overlapMeetingMs(piece.startMs, piece.endMs, busy) : 0
       if (busySec > 0) trackMeeting(piece.startMs, piece.endMs, Math.min(piece.seconds, busySec))
       const split = proratePiece(piece.startMs, piece.endMs)
-      for (const part of split.covered) pushCoverageHit(part)
+      coveredParts.push(...split.covered)
       for (const part of split.uncovered) {
         netPieces.push({ fromMs: part.fromMs, toMs: part.toMs, seconds: part.seconds, cuts: [...piece.cuts] })
       }
     }
+    pushCoverageHits(coveredParts)
     const net = netPieces.reduce((sum, piece) => sum + piece.seconds, 0)
     if (net < selfThresholdSeconds) return
     let justifiedSeconds = 0

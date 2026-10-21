@@ -37,6 +37,58 @@ export function captchaUnixToArtDate(value: number | null | undefined): string |
   return iso ? toArgDate(iso) : null;
 }
 
+/** One task as the activity dialog consumes it (times in ISO + seconds). */
+export type CaptchaUserTask = {
+  id: string;
+  phoneId: string | null;
+  host: string | null;
+  reason: string;
+  claimedIso: string | null;
+  completedIso: string | null;
+  waitSeconds: number | null;
+  resolveSeconds: number | null;
+};
+
+/** Minimal raw row shape needed to build the dialog tasks. */
+export type CaptchaUserTaskRow = {
+  id: string;
+  phone_id: string | null;
+  host: string | null;
+  completion_reason: string;
+  created_at: number | null;
+  claimed_at: number | null;
+  completed_at: number | null;
+};
+
+/** Raw captcha rows → activity tasks, ordered by claim time. */
+export function toCaptchaUserTasks(rows: readonly CaptchaUserTaskRow[]): CaptchaUserTask[] {
+  const tasks = rows.map((row) => {
+    const wait =
+      typeof row.created_at === "number" &&
+      typeof row.claimed_at === "number" &&
+      row.claimed_at >= row.created_at
+        ? row.claimed_at - row.created_at
+        : null;
+    const resolve =
+      typeof row.claimed_at === "number" &&
+      typeof row.completed_at === "number" &&
+      row.completed_at >= row.claimed_at
+        ? row.completed_at - row.claimed_at
+        : null;
+    return {
+      id: row.id,
+      phoneId: row.phone_id,
+      host: row.host,
+      reason: row.completion_reason,
+      claimedIso: captchaUnixToIso(row.claimed_at),
+      completedIso: captchaUnixToIso(row.completed_at),
+      waitSeconds: wait,
+      resolveSeconds: resolve,
+    };
+  });
+  return tasks.sort((a, b) => (a.claimedIso ?? "").localeCompare(b.claimedIso ?? ""));
+}
+
 export type CaptchaUserDayStats = {
   email: string;
   taken: number;
@@ -230,6 +282,68 @@ export function halfHourCaptchaCompleted(completedIsos: Array<string | null>): A
   }
   return buckets;
 }
+/**
+ * Cuentas de prueba que NUNCA entran al ranking que ve el empleado: no son
+ * personas reales y distorsionan la célula. Mismo criterio (nombre + célula)
+ * que el listado de ausentes del dashboard PM.
+ */
+export const CAPTCHA_EXCLUDED_RANKERS: ReadonlyArray<{ displayName: string; celula: string }> = [
+  { displayName: "test", celula: "Celula 5" },
+];
+
+/** ¿La fila es una cuenta de prueba excluida del ranking? (sin distinguir mayúsculas). */
+export function isExcludedCaptchaRanker(
+  displayName: string | null | undefined,
+  celula: string | null | undefined,
+): boolean {
+  const name = (displayName ?? "").trim().toLowerCase();
+  const cell = (celula ?? "").trim().toLowerCase();
+  if (!name || !cell) return false;
+  return CAPTCHA_EXCLUDED_RANKERS.some(
+    (entry) =>
+      entry.displayName.trim().toLowerCase() === name && entry.celula.trim().toLowerCase() === cell,
+  );
+}
+
+/**
+ * Emails que pueden alimentar el ranking de las células dadas: los del roster
+ * (people.google_email) + los vínculos manuales de esas mismas personas.
+ * Es el límite de acceso de la vista personal: nunca devuelve emails de otra
+ * célula ni de las cuentas de prueba.
+ */
+export function captchaCelulaEmails(
+  roster: readonly CaptchaRosterEntry[],
+  manualLinks: ReadonlyMap<string, string>,
+  celulas: readonly string[],
+): string[] {
+  const targets = new Set(celulas.filter((celula) => celula.trim().length > 0));
+  if (targets.size === 0) return [];
+  const personEntry = new Map<string, CaptchaRosterEntry>();
+  const emails = new Set<string>();
+  for (const entry of roster) {
+    if (entry.personId && !personEntry.has(entry.personId)) personEntry.set(entry.personId, entry);
+    if (!entry.celula || !targets.has(entry.celula)) continue;
+    if (isExcludedCaptchaRanker(entry.displayName, entry.celula)) continue;
+    const email = entry.email?.trim().toLowerCase();
+    if (email) emails.add(email);
+  }
+  for (const [email, personId] of manualLinks) {
+    const key = email.trim().toLowerCase();
+    if (!key) continue;
+    const entry = personEntry.get(personId);
+    // Sin member no hay match manual: `joinCaptchaWithRoster` cae al email
+    // automático, así que el alcance tampoco debe descartarlo.
+    if (!entry) continue;
+    const allowed =
+      !!entry.celula && targets.has(entry.celula) && !isExcludedCaptchaRanker(entry.displayName, entry.celula);
+    // El vínculo manual prevalece sobre el match automático: si apunta a otra
+    // célula, el email del roster deja de estar en alcance.
+    if (allowed) emails.add(key);
+    else emails.delete(key);
+  }
+  return [...emails].sort();
+}
+
 /** Completed ranking, optionally scoped to one celula (null = all). */
 export function rankCaptchaCompleted(rows: CaptchaRankedRow[], celula: string | null): CaptchaRankedRow[] {
   const scoped = celula ? rows.filter((row) => row.celula === celula) : [...rows];

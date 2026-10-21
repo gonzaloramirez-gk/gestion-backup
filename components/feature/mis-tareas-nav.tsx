@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { CalendarDaysIcon, LuggageIcon, PuzzleIcon, SunIcon } from "lucide-react"
+import { CalendarDaysIcon, LuggageIcon, PuzzleIcon, ShieldCheckIcon, SunIcon } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
@@ -21,6 +21,7 @@ type NavItem = {
  */
 const NAV_ITEMS: NavItem[] = [
   { href: "/mis-tareas", label: "Tareas del día", icon: CalendarDaysIcon },
+  { href: "/mis-tareas/captchas", label: "Captchas", icon: ShieldCheckIcon },
   { href: "/mis-tareas/wordle", label: "Wordle", icon: PuzzleIcon },
   { href: "/mis-tareas/vacaciones", label: "Vacaciones", icon: LuggageIcon },
   { href: "#", label: "Ausencias", icon: SunIcon, soon: true },

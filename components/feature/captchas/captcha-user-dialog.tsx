@@ -7,7 +7,14 @@ import { MonoRoundedAreaChart } from "@/components/ui/mono-rounded-area";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { PM_SEMANTIC } from "@/components/feature/pm-dashboard/mono-charts";
 import { halfHourCaptchaCompleted } from "@/lib/domain/captcha";
-import type { CaptchaUserTask } from "@/app/captchas/actions";
+import type { CaptchaUserTask } from "@/lib/domain/captcha";
+
+/** Loader del detalle: supervisor (/captchas) o persona (mis-tareas). */
+export type CaptchaUserTasksLoader = (
+  email: string,
+  desde: string,
+  hasta: string,
+) => Promise<{ ok: true; tasks: CaptchaUserTask[] } | { ok: false; error: string }>;
 
 function artHM(iso: string | null): string {
   if (!iso) return "—";
@@ -28,6 +35,7 @@ export function CaptchaUserDialog({
   fecha,
   desde,
   hasta,
+  loadTasks,
   children,
 }: {
   email: string;
@@ -36,6 +44,8 @@ export function CaptchaUserDialog({
   fecha: string;
   desde?: string;
   hasta?: string;
+  /** Default: acción supervisor de /captchas. mis-tareas pasa la de persona. */
+  loadTasks?: CaptchaUserTasksLoader;
   children: React.ReactNode;
 }) {
   const from = desde ?? fecha;
@@ -51,8 +61,11 @@ export function CaptchaUserDialog({
     if (!next || tasks !== null || loading) return;
     setLoading(true);
     try {
-      const { getCaptchaUserRangeAction } = await import("@/app/captchas/actions");
-      const result = await getCaptchaUserRangeAction(email, from, to);
+      const result = loadTasks
+        ? await loadTasks(email, from, to)
+        : await import("@/app/captchas/actions").then(({ getCaptchaUserRangeAction }) =>
+            getCaptchaUserRangeAction(email, from, to),
+          );
       if (result.ok) setTasks(result.tasks);
       else toast.error(result.error);
     } catch {

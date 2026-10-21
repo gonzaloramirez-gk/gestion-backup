@@ -289,7 +289,8 @@ describe("pushLoadToSheet", () => {
     const append = calls.find((call) => call.url.includes(":append"))
     assert.ok(append)
     assert.ok(append.url.includes("valueInputOption=USER_ENTERED"))
-    assert.ok(append.url.includes("insertDataOption=INSERT_ROWS"))
+    // OVERWRITE (no INSERT_ROWS): conserva el formato de la fila vacía.
+    assert.ok(append.url.includes("insertDataOption=OVERWRITE"))
     assert.equal((append.body as { values: unknown[][] }).values[0].length, SHEET_COLUMN_COUNT)
   })
 

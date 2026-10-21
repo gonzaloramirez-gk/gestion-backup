@@ -171,8 +171,13 @@ export async function appendSheetRow(
   config: SheetConfig = sheetConfig(),
 ): Promise<number> {
   const range = encodeURIComponent(sheetRange(config.tab, "A:O"))
+  // insertDataOption=OVERWRITE (NO INSERT_ROWS): escribimos en la próxima fila
+  // vacía de la tabla y conservamos SU formato. Con INSERT_ROWS Google inserta
+  // una fila nueva y le copia el estilo de la de arriba — debajo de un header
+  // formateado eso produce filas con negrita y fondo azul. OVERWRITE nunca pisa
+  // datos: "próxima fila vacía" es, por definición, una fila sin valores en A:O.
   const data = await callSheets<{ updates?: { updatedRange?: string } }>(
-    `${SHEETS_API}/${config.spreadsheetId}/values/${range}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    `${SHEETS_API}/${config.spreadsheetId}/values/${range}:append?valueInputOption=USER_ENTERED&insertDataOption=OVERWRITE`,
     { method: "POST", body: JSON.stringify({ values: [row] }) },
     transport,
   )

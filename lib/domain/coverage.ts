@@ -143,3 +143,43 @@ export function coverageIntervalsFromDaySeconds(
     initiativeName: window.name,
   }))
 }
+
+export type DayCoveragePart = {
+  fromSec: number
+  toSec: number
+  seconds: number
+  names: string[]
+}
+
+/**
+ * Igual que `splitRangeByCoverage` pero en segundos-del-día ART (unidad de
+ * planilla y de las ventanas HH:MM de plataforma). `midnightMs` es la
+ * medianoche ART en ms UTC (`artDateMidnightMs`).
+ */
+export function splitDaySecondsRangeByCoverage(
+  fromSec: number,
+  toSec: number,
+  windows: ReadonlyArray<{ startSec: number; endSec: number; name: string }>,
+  midnightMs: number | null,
+): { covered: DayCoveragePart[]; uncovered: DayCoveragePart[]; coveredSeconds: number; names: string[] } {
+  if (midnightMs === null) {
+    return { covered: [], uncovered: [], coveredSeconds: 0, names: [] }
+  }
+  const split = splitRangeByCoverage(
+    midnightMs + fromSec * 1000,
+    midnightMs + toSec * 1000,
+    coverageIntervalsFromDaySeconds(windows, midnightMs),
+  )
+  const toDay = (part: CoveragePart): DayCoveragePart => ({
+    fromSec: (part.fromMs - midnightMs) / 1000,
+    toSec: (part.toMs - midnightMs) / 1000,
+    seconds: part.seconds,
+    names: part.names,
+  })
+  return {
+    covered: split.covered.map(toDay),
+    uncovered: split.uncovered.map(toDay),
+    coveredSeconds: split.coveredSeconds,
+    names: split.names,
+  }
+}

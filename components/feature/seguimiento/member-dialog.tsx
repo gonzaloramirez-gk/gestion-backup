@@ -34,7 +34,6 @@ import {
   netTaskSeconds,
   splitGapByWindows,
   toInterval,
-  unionCoverNames,
   type DayTimeline,
   type ExternalWorkInterval,
   type GapTransition,
@@ -231,25 +230,13 @@ export function buildSingleModalGaps(
     return { gaps: [], switches: [], totals: emptyTotals(0) }
   }
   intervals.sort((a, b) => a.startMs - b.startMs)
-  const net = buildNetGaps(intervals, { thresholdSeconds: BACHE_MIN_SECONDS })
-  // Unified UNION coverage on ms ranges (switch-vs-bache fix 2026-09-28): a
-  // gap drops when the preloaded server switch list OR the local externalWork
-  // sees it, through the shared predicates. Both inputs are
-  // already scoped to the same rpc-match personKey (the overview groups by
-  // person the same way), so no per-gap re-resolution. Matching runs on
-  // stable ms ranges instead of minute-truncated HH:MM view keys, which lose
-  // seconds and miss once busy/idle shifts a boundary. Display keys
-  // (toArgTime / justifiedGapViewKey below) stay untouched.
-  // Local check = `unionCoverNames` (exact ms range OR server-verdict display
-  // window with idle-spans excluded — same exclusion as the server and the
-  // overview, evaluated over the full day context of raw own rows plus
-  // external work).
-  const ownMs = intervals.map(({ startMs, endMs }) => ({ startMs, endMs }))
-  // Server switches projected to ms on artDate (00:00 ART == 03:00Z, no DST).
-  // They already carry the server-side meeting/idle exclusions; the dialog
-  // only re-projects the HH:MM window for overlap comparison.
+  // Cobertura externa PRORRATEADA (decisión usuario 2026-10-20): el server
+  // manda los switches ya prorrateados (sus tramos cubiertos, meeting-aware);
+  // `externalWork` local los complementa. Ambos se pasan como cobertura al
+  // canónico, que resta el solape real y devuelve los tramos cubiertos en
+  // `coverageHits`. Ya NO se descarta el hueco entero por cualquier solape.
   const artMidnightMs = artDateMidnightMs(artDate)
-  const serverRanges: Array<{ fromMs: number; toMs: number }> =
+  const switchCoverage: ExternalWorkInterval[] =
     preloadedSwitches === undefined || artMidnightMs === null
       ? []
       : preloadedSwitches.flatMap((item) => {
@@ -258,21 +245,20 @@ export function buildSingleModalGaps(
           if (fromSec === null || toSec === null) return []
           const fromMs = artMidnightMs + fromSec * 1000
           const toMs = artMidnightMs + toSec * 1000
-          return toMs > fromMs ? [{ fromMs, toMs }] : []
+          if (!(toMs > fromMs)) return []
+          return [{ startMs: fromMs, endMs: toMs, initiativeName: item.coveredBy.join(" / ") }]
         })
+  const net = buildNetGaps(intervals, {
+    thresholdSeconds: BACHE_MIN_SECONDS,
+    ...(externalWork.length > 0 || switchCoverage.length > 0
+      ? { coverage: [...externalWork, ...switchCoverage] }
+      : null),
+  })
   // Switches: con `preloadedSwitches` definido la lista del server viaja tal
-  // cual al display (R4/D4, 0 recomputación); la cobertura local solo AGREGA
-  // entradas que el server no trae (UNION, nunca quita). Sin él se deriva del
-  // `externalWork` local como siempre.
+  // cual al display (R4/D4, 0 recomputación); los tramos prorrateados del
+  // canónico AGREGAN los que el server no trae (UNION, nunca quita). Sin él se
+  // derivan solo de `externalWork` local, igual que antes.
   const legacySwitches = preloadedSwitches === undefined
-  const preloadedByKey: Map<string, BacheSwitchWindow> | null = legacySwitches
-    ? null
-    : new Map(
-        preloadedSwitches.map((item): [string, BacheSwitchWindow] => [
-          `${item.date}|${item.from}|${item.to}`,
-          item,
-        ]),
-      )
   const switches: SingleModalSwitch[] = legacySwitches
     ? []
     : preloadedSwitches
@@ -287,28 +273,20 @@ export function buildSingleModalGaps(
         // Orden cronológico ASC, igual que el resto del día (la lista del
         // server llega DESC): misma lectura que la derivación legacy.
         .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
-  const seenSwitches = new Set<string>(legacySwitches ? [] : switches.map((item) => item.key))
+  const seenSwitches = new Set<string>(switches.map((item) => item.key))
+  for (const hit of net.coverageHits) {
+    const from = toArgTime(new Date(hit.fromMs))
+    const to = toArgTime(new Date(hit.toMs))
+    const key = `${artDate}|${from}|${to}`
+    if (seenSwitches.has(key)) continue
+    seenSwitches.add(key)
+    switches.push({ key, date: artDate, from, to, seconds: hit.seconds, coveredBy: [...hit.names] })
+  }
+  switches.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
   const survivors: Array<{ gap: (typeof net.counted)[number]; from: string; to: string }> = []
   for (const gap of net.counted) {
     const from = toArgTime(new Date(gap.fromMs))
     const to = toArgTime(new Date(gap.toMs))
-    const key = `${artDate}|${from}|${to}`
-    // Server hit: exact view key (minute-exact windows) OR ms interior
-    // overlap (boundaries shifted by busy/idle or carrying seconds offsets).
-    // The server entry already travels in `switches`, so the gap just drops.
-    if (preloadedByKey?.has(key) === true) continue
-    if (serverRanges.some((range) => range.fromMs < gap.toMs && range.toMs > gap.fromMs)) continue
-    // Local hit on ms ranges via the shared UNION helper (whole gap, no
-    // prorate — same predicate as the overview merge, plus the server-verdict
-    // display window).
-    const coveredBy = unionCoverNames(gap.fromMs, gap.toMs, externalWork, ownMs)
-    if (coveredBy.length > 0) {
-      if (!seenSwitches.has(key)) {
-        seenSwitches.add(key)
-        switches.push({ key, date: artDate, from, to, seconds: gap.seconds, coveredBy })
-      }
-      continue
-    }
     survivors.push({ gap, from, to })
   }
   // Breaks fijos: sin permitido extra (el splitter ya excluye lunch+breaks).

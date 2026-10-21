@@ -25,7 +25,7 @@ import type { Client } from "@libsql/client"
 
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
 import type { DayTimeline, DayTimelineGap, ExternalWorkInterval } from "@/lib/domain/seguimiento"
-import { artDateMidnightMs, buildDayTimeline, externalCoverNames, msToArtDaySeconds, toInterval, unionCoverNames } from "@/lib/domain/seguimiento"
+import { artDateMidnightMs, buildDayTimeline, externalCoverNames, msToArtDaySeconds, toInterval, unionCoverage, unionCoverNames } from "@/lib/domain/seguimiento"
 import { countCountedPauses, formatBacheMinutes, parseBacheDaySeconds, summarizePauseSplit } from "@/lib/domain/baches"
 import { splitByCoverage, summarizeInitiativeDay } from "@/lib/domain/bache-summary"
 import { buildSingleModalGaps } from "@/components/feature/seguimiento/member-dialog"
@@ -306,11 +306,12 @@ describe("surfaces call the canonical helpers (source assertions)", () => {
     assert.match(source("components/feature/baches/excess-by-period.tsx"), /reconcileFooterTotals/)
     assert.match(source("components/feature/task-sheet-detail.tsx"), /pendingTaskDayLibres/)
     assert.match(source("lib/domain/baches.ts"), /export function summarizePauseSplit/)
-    // UNION Mailén 2026-09-28: timeline, lista del diálogo y stats del reporte
-    // comparten el veredicto de cobertura (exacto + display truncada).
+    // UNION Mailén 2026-09-28, prorrateo 2026-10-20: timeline, lista del
+    // diálogo y stats del reporte comparten la misma primitiva de cobertura.
     assert.match(source("lib/domain/seguimiento.ts"), /export function unionCoverNames/)
-    assert.match(source("lib/services/seguimiento.ts"), /unionCoverNames/)
-    assert.match(source("components/feature/seguimiento/member-dialog.tsx"), /unionCoverNames/)
+    assert.match(source("lib/services/seguimiento.ts"), /unionCoverage/)
+    assert.match(source("components/feature/seguimiento/member-dialog.tsx"), /coverage:/)
+    assert.match(source("components/feature/seguimiento/member-dialog.tsx"), /buildNetGaps/)
     // Cobertura cross-source (root cause Mailén 2026-09-28): el reporte de rango
     // y el diálogo cargan la cobertura de PLANILLA por el MISMO loader compartido
     // (`loadSheetWorkByPersonByDate`), no solo otros schemas Supabase.
@@ -369,13 +370,16 @@ describe("Mailen 2026-09-28: Celula-5 gap 09:21→10:33 covered by M6 (UNION, ms
     return [{ startMs: mailenMs(9, 25, 30), endMs: mailenMs(10, 29, 15), initiativeName: "M6" }]
   }
 
-  it("dialog list with authoritative-empty server switches still hits the M6 switch (UNION)", () => {
+  it("dialog list with authoritative-empty server switches still hits the M6 switch (prorrateo)", () => {
     const result = buildSingleModalGaps(mailenRows(), MAILEN_DAY, mailenCover(), [], [])
-    assert.equal(result.gaps.length, 0, "no bache: M6 covers the window")
+    assert.equal(result.gaps.length, 0, "remanente 460 s < piso 10 min: no lista bache")
     assert.equal(result.switches.length, 1)
-    assert.equal(result.switches[0]!.from, "09:21")
-    assert.equal(result.switches[0]!.to, "10:33")
+    // El switch es el tramo REALMENTE cubierto (prorrateo 2026-10-20), no la
+    // ventana padre entera.
+    assert.equal(result.switches[0]!.from, "09:25")
+    assert.equal(result.switches[0]!.to, "10:29")
     assert.deepEqual(result.switches[0]!.coveredBy, ["M6"])
+    assert.ok(Math.abs(result.switches[0]!.seconds - 3825) < 1, "09:25:30→10:29:15")
     assert.equal(result.totals.count, 0)
     assert.equal(result.totals.switchCount, 1)
     // Control: without cover the same window IS a 71-min bache (what View A listed).
@@ -398,8 +402,9 @@ describe("Mailen 2026-09-28: Celula-5 gap 09:21→10:33 covered by M6 (UNION, ms
     const cover = mailenCover()
     const timeline = buildDayTimeline(rows, { externalWork: cover })
     const covered = timeline.gaps.filter((gap) => (gap.coveredByInitiative?.length ?? 0) > 0)
-    assert.equal(covered.length, 1, "the 71-min gap travels covered in the timeline")
+    assert.equal(covered.length, 1, "the M6 overlap travels as its own covered tramo")
     assert.deepEqual(covered[0]!.coveredByInitiative, ["M6"])
+    assert.ok(Math.abs(covered[0]!.seconds - 3825) < 1, "09:25:30→10:29:15, not the whole gap")
     const r = timelinePauseReconcile(timeline, TOL)
     const modal = buildSingleModalGaps(rows, MAILEN_DAY, cover, [], [])
     assert.equal(r.pendingBacheSeconds, modal.totals.pendingNetSeconds, "header == dialog list")
@@ -425,16 +430,14 @@ describe("Mailen 2026-09-28: Celula-5 gap 09:21→10:33 covered by M6 (UNION, ms
   })
 })
 
-describe("Mailén 2026-09-28 follow-up: boundary-tail cover drops the timeline too", () => {
+describe("Mailén 2026-09-28 follow-up: una cola de borde YA NO borra el hueco", () => {
   /**
-   * Follow-up del UNION del diálogo: la cobertura M6 es una COLA que termina
-   * EXACTA en el inicio ms del hueco (cambio contiguo de iniciativa 09:20:00 →
-   * 09:21:45, sin espera entre coberturas). El predicado ms-exacto histórico no
-   * la ve (borde tocado ≠ interior estricto), pero el server chequea la ventana
-   * display truncada 09:21→10:33 y emite el switch → M6 (el overview muestra
-   * "0 baches pendientes"). La timeline (header), los stats canónicos del
-   * reporte y la lista del diálogo replican ese veredicto vía
-   * `unionCoverNames` (ventana truncada + idle-filter), sin queries nuevas.
+   * La cobertura M6 es una COLA que termina EXACTA en el inicio ms del hueco
+   * (09:20:00 → 09:21:45). Antes, el check de "ventana display truncada"
+   * descartaba el hueco entero por un borde de 0 s. Con el prorrateo
+   * (decisión usuario 2026-10-20) solo cuenta el solape REAL: la cola no
+   * cubre nada y el hueco de 1 h 11 min sigue siendo bache en todas las
+   * superficies. Es el caso espejo del sesgo por captcha.
    */
   const MAILEN_DAY = "2026-09-28"
 
@@ -483,39 +486,26 @@ describe("Mailén 2026-09-28 follow-up: boundary-tail cover drops the timeline t
     return out
   }
 
-  it("the ms-exact predicate misses the tail but the UNION sees it (server verdict)", () => {
+  it("la cola toca el borde: 0 s de solape real (exacto y UNION)", () => {
     const cover = tailCover()
-    assert.deepEqual(
-      externalCoverNames(tailMs(9, 21, 45), tailMs(10, 33, 10), cover),
-      [],
-      "borde tocado: el check exacto histórico no cubre",
-    )
-    assert.deepEqual(
-      unionCoverNames(tailMs(9, 21, 45), tailMs(10, 33, 10), cover, tailOwnMs(tailRows())),
-      ["M6"],
-      "la ventana display truncada 09:21→10:33 sí pisa la cola (veredicto del server)",
+    assert.deepEqual(externalCoverNames(tailMs(9, 21, 45), tailMs(10, 33, 10), cover), [])
+    assert.deepEqual(unionCoverNames(tailMs(9, 21, 45), tailMs(10, 33, 10), cover, tailOwnMs(tailRows())), [])
+    assert.equal(
+      unionCoverage(tailMs(9, 21, 45), tailMs(10, 33, 10), cover, tailOwnMs(tailRows())).coveredSeconds,
+      0,
+      "el borde no cubre: no hay nada que prorratear",
     )
   })
 
-  it("timeline path: header/list == 0 pending, covered chip instead of bache", () => {
+  it("timeline: el hueco de 71′ sigue como bache, sin switch", () => {
     const rows = tailRows()
-    const cover = tailCover()
-    const timeline = buildDayTimeline(rows, { externalWork: cover })
-    assert.equal(timeline.gaps.length, 1)
-    assert.deepEqual(timeline.gaps[0]!.coveredByInitiative, ["M6"])
+    const timeline = buildDayTimeline(rows, { externalWork: tailCover() })
+    assert.equal(timeline.gaps.filter((gap) => (gap.coveredByInitiative?.length ?? 0) > 0).length, 0)
     const r = timelinePauseReconcile(timeline, TOL)
-    assert.equal(r.pendingBacheSeconds, 0, "header: nada pendiente")
-    assert.equal(r.counted.bacheCount, 0)
-    assert.equal(r.counted.count, 0)
-    const html = renderToStaticMarkup(
-      createElement(MemberTimeline, { timeline, artDate: MAILEN_DAY, toleranceSeconds: TOL }),
-    )
-    assert.match(html, /1 h 11 min en otra iniciativa/, "el tramo viaja como switch → M6")
-    assert.match(html, /0 baches/, "el header no cuenta baches")
-    assert.doesNotMatch(html, /1 h 11 min pendientes/, "el síntoma reportado desaparece")
+    assert.ok(Math.abs(r.pendingBacheSeconds - 4285) < 1, "el bache completo sigue pendiente")
   })
 
-  it("canonical report stats: splitByCoverage drops it as a switch (service-equivalent predicate)", () => {
+  it("stats canónicos: 1 bache y 0 switches", () => {
     const rows = tailRows()
     const cover = tailCover()
     const ownMs = tailOwnMs(rows)
@@ -528,30 +518,29 @@ describe("Mailén 2026-09-28 follow-up: boundary-tail cover drops the timeline t
         .sort((a, b) => a.startMs - b.startMs),
       maxToleranceSeconds: TOL,
     })
-    assert.equal(day.baches.length, 1, "el canónico extrae la ventana de 1 h 11 min")
-    // Mismo cableado que `coverNamesOf` del reporte: segundos → ms sobre la
-    // medianoche ART + `unionCoverNames`.
-    const { baches: uncovered, switches } = splitByCoverage(
-      day.baches,
-      (fromSec, toSec) => unionCoverNames(midnight + fromSec * 1000, midnight + toSec * 1000, cover, ownMs),
-    )
-    assert.equal(uncovered.length, 0, "stats del reporte: 0 baches (paridad con /members/baches)")
-    assert.equal(switches.length, 1)
-    assert.deepEqual(switches[0]!.coveredBy, ["M6"])
+    assert.equal(day.baches.length, 1)
+    const { baches: uncovered, switches } = splitByCoverage(day.baches, (fromSec, toSec) => {
+      const fromMs = midnight + fromSec * 1000
+      const toMs = midnight + toSec * 1000
+      return {
+        names: unionCoverNames(fromMs, toMs, cover, ownMs),
+        coveredSeconds: unionCoverage(fromMs, toMs, cover, ownMs).coveredSeconds,
+      }
+    })
+    assert.equal(uncovered.length, 1)
+    assert.ok(Math.abs(uncovered[0]!.seconds - 4285) < 1)
+    assert.equal(switches.length, 0)
   })
 
-  it("dialog list agrees with and without preloaded server switches (local UNION)", () => {
+  it("diálogo: 1 bache y 0 switches (con y sin lista del server)", () => {
     const rows = tailRows()
     const cover = tailCover()
-    const legacy = buildSingleModalGaps(rows, MAILEN_DAY, cover, [], undefined)
-    assert.equal(legacy.gaps.length, 0, "sin switches del server: el UNION local igual la ve")
-    assert.equal(legacy.switches.length, 1)
-    assert.deepEqual(legacy.switches[0]!.coveredBy, ["M6"])
-    const withServer = buildSingleModalGaps(rows, MAILEN_DAY, cover, [], [
-      { date: MAILEN_DAY, from: "09:21", to: "10:33", seconds: 4260, coveredBy: ["M6"] } as never,
-    ])
-    assert.equal(withServer.gaps.length, 0)
-    assert.equal(withServer.totals.pendingNetSeconds, 0)
+    for (const preloaded of [undefined, []] as const) {
+      const result = buildSingleModalGaps(rows, MAILEN_DAY, cover, [], preloaded as never)
+      assert.equal(result.gaps.length, 1, "el hueco sigue listado")
+      assert.equal(result.switches.length, 0)
+      assert.ok(Math.abs(result.totals.pendingNetSeconds - 4285) < 1)
+    }
   })
 })
 
@@ -650,19 +639,19 @@ describe("RANGE-report surface parity with a SHEETS cover (real Mailén 2026-09-
 
     const ranked = range.ranked.find((r) => r.stats.personId === PERSON_ID)
     assert.ok(ranked, "Mailén ranked in the range")
-    assert.equal(ranked.stats.baches, 0, "card bache seconds = 0 (was 4283.65 on real data)")
-    assert.equal(ranked.stats.bacheCount, 0, "card bache count = 0 (no `Bache muy alto`)")
+    assert.equal(ranked.stats.baches, 1940, "remanente real: 4283 s − 2343 s de M6")
+    assert.equal(ranked.stats.bacheCount, 1, "un bache parcial sigue contando como ventana")
 
     const timeline = range.days[0]!.timelines[ranked.key]!
     assert.ok(timeline, "day timeline present")
     const covered = timeline.gaps.filter((gap) => (gap.coveredByInitiative?.length ?? 0) > 0)
-    assert.equal(covered.length, 1, "the 1 h 11 min gap travels covered (timeline bar neutral)")
+    assert.equal(covered.length, 1, "el tramo M6 viaja cubierto (barra neutra)")
     assert.deepEqual(covered[0]!.coveredByInitiative, ["M6"])
-    assert.ok(Math.abs(covered[0]!.seconds - 4283) < 1, "09:21:40→10:33:03")
+    assert.ok(Math.abs(covered[0]!.seconds - 2343) < 1, "09:53:37→10:32:40")
     assert.equal(
       timeline.totals.gapSeconds,
       timeline.gaps.filter((gap) => (gap.coveredByInitiative?.length ?? 0) === 0).reduce((s, gap) => s + gap.seconds, 0),
-      "covered seconds leave gapSeconds (no pending bache)",
+      "solo el remanente no cubierto queda como bache",
     )
   })
 
@@ -694,10 +683,10 @@ describe("RANGE-report surface parity with a SHEETS cover (real Mailén 2026-09-
     const person = overview.flatMap((g) => g.persons).find((p) => p.key === PERSON_ID)
     assert.ok(person, "Mailén in the overview")
     const task = person.tasks.find((t) => t.taskId === `supabase:${SCHEMA}`)!
-    assert.equal(task.netSeconds, 0, "overview: 0 pending (the ground truth)")
+    assert.equal(task.netSeconds, 1940, "overview: remanente no cubierto")
     assert.equal(task.switches.length, 1)
     assert.deepEqual(task.switches[0]!.coveredBy, ["M6"])
-    assert.ok(Math.abs(task.switches[0]!.seconds - 4283) < 1, "same window as the range/dialog surfaces")
+    assert.ok(Math.abs(task.switches[0]!.seconds - 2343) < 1, "same tramo as the range/dialog surfaces")
   })
 
   it("control: without the Sheets cover the same gap IS a bache on every surface", async () => {

@@ -13,7 +13,6 @@ import {
   splitRangeByCoverage,
 } from "@/lib/domain/coverage"
 
-const MIN = 60_000
 const at = (h: number, m: number, s = 0): number => ((h * 60 + m) * 60 + s) * 1000
 
 describe("splitRangeByCoverage — prorrateo por solape real", () => {

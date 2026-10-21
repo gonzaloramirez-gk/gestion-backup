@@ -43,6 +43,7 @@ import {
   rankMembers,
   SHEETS_INITIATIVE_PREFIX,
   toInterval,
+  unionCoverage,
   unionCoverNames,
   type DayTimeline,
   type DayTimelineGap,
@@ -801,22 +802,31 @@ export async function buildDailyReport(
       if (!interval) continue
       rawOwnMs.push({ startMs: interval.startMs, endMs: interval.endMs })
     }
-    const coverNamesOf = (fromSec: number, toSec: number): string[] => {
+    const coverOf = (fromSec: number, toSec: number): { names: string[]; coveredSeconds: number } => {
       const ext = externalWork ?? []
-      if (ext.length === 0) return []
+      if (ext.length === 0) return { names: [], coveredSeconds: 0 }
       const midnight = artDateMidnightMs(artDate)
       if (midnight === null) {
         const names: string[] = []
+        let coveredSeconds = 0
         for (const work of ext) {
           const startSec = msToArtDaySeconds(work.startMs)
           const endSec = msToArtDaySeconds(work.endMs)
-          if (!(startSec < toSec && endSec > fromSec)) continue
+          const overlap = Math.max(0, Math.min(toSec, endSec) - Math.max(fromSec, startSec))
+          if (overlap <= 0) continue
+          coveredSeconds += overlap
           const label = work.initiativeName?.trim() ? work.initiativeName : EXTERNAL_WORK_FALLBACK_LABEL
           if (!names.includes(label)) names.push(label)
         }
-        return names
+        return { names, coveredSeconds }
       }
-      return unionCoverNames(midnight + fromSec * 1000, midnight + toSec * 1000, ext, rawOwnMs)
+      const split = unionCoverage(
+        midnight + fromSec * 1000,
+        midnight + toSec * 1000,
+        ext,
+        rawOwnMs,
+      )
+      return { names: split.names, coveredSeconds: split.coveredSeconds }
     }
     const day = summarizeInitiativeDay({
       date: artDate,
@@ -836,15 +846,16 @@ export async function buildDailyReport(
       ...(busy.length > 0 ? { busy } : null),
       maxToleranceSeconds: supabaseToleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
     })
-    // Cobertura cross-iniciativa: el hueco que pisa trabajo de la persona en
-    // OTRA iniciativa es un cambio, no bache (R1.2) — ni exceso.
-    const { baches: uncoveredBaches } = splitByCoverage(day.baches, coverNamesOf)
+    // Cobertura cross-iniciativa PRORRATEADA (2026-10-20): el hueco que pisa
+    // trabajo de la persona en OTRA iniciativa resta solo el solape real; el
+    // remanente sigue siendo bache (y exceso).
+    const { baches: uncoveredBaches } = splitByCoverage(day.baches, coverOf)
     const excessBuckets = schemaId
       ? accumulateCortitoBucketsByMemberDate(
           new Map([[personKey, new Map([[artDate, day.excessGaps]])]]),
           {
             maxToleranceSeconds: supabaseToleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
-            isCovered: (_key, _date, fromSec, toSec) => coverNamesOf(fromSec, toSec).length > 0,
+            isCovered: (_key, _date, fromSec, toSec) => coverOf(fromSec, toSec).coveredSeconds > 0,
           },
         )
           .get(personKey)

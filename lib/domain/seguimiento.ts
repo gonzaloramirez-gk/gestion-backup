@@ -30,6 +30,7 @@ import {
   type PauseCutReason,
 } from "./baches"
 import { justifiedGapViewKey } from "./gap-justification-keys"
+import { splitRangeByCoverage, type CoverageSplit } from "./coverage"
 
 export type DeliveryLike = {
   task_id: string
@@ -939,6 +940,25 @@ export type BuildNetGapsOptions = {
    * null/ausente = sin reuniones (comportamiento histórico intacto).
    */
   busy?: ReadonlyArray<MeetingWindowMs> | null
+  /**
+   * Cobertura externa (trabajo de la MISMA persona en OTRAS iniciativas) en ms
+   * UTC. Se resta PRORRATEADA por solape real: el tramo cubierto sale de
+   * `seconds`/`pieces` y viaja en `coverageHits`; el remanente sigue siendo
+   * bache. Los idle-spans se filtran con `activeExternalWork`. null/ausente =
+   * sin cobertura (comportamiento histórico intacto).
+   */
+  coverage?: ReadonlyArray<ExternalWorkInterval> | null
+}
+
+/**
+ * Tramo de un hueco cubierto por trabajo externo real (prorrateo 2026-10-20).
+ * Viaja aparte del bache: no suma a los totales de inactividad.
+ */
+export type NetGapCoverageHit = {
+  fromMs: number
+  toMs: number
+  seconds: number
+  names: string[]
 }
 
 export type BuildNetGapsResult = {
@@ -966,6 +986,12 @@ export type BuildNetGapsResult = {
    * No son baches: no suman a ningún total (orden lunch+breaks → meeting).
    */
   meetingWindows: Array<{ fromMs: number; toMs: number; seconds: number }>
+  /**
+   * Tramos cubiertos por trabajo externo (prorrateo 2026-10-20): cada uno con
+   * sus segundos reales y nombres display. No son baches; la UI los pinta como
+   * "Cambios de iniciativa".
+   */
+  coverageHits: NetGapCoverageHit[]
 }
 
 /** Duración mínima para ser idle-cover: 60 min fijos (sin tuning p95). */
@@ -1244,6 +1270,9 @@ export function buildNetGaps(
   const justifiedKeys = opts?.justifiedKeys ?? null
   const date = opts?.date ?? null
   const busy = opts?.busy ?? null
+  const externalCoverage = opts?.coverage && opts.coverage.length > 0
+    ? activeExternalWork(opts.coverage, sortedInput)
+    : []
   const empty: BuildNetGapsResult = {
     raw: [],
     counted: [],
@@ -1252,6 +1281,7 @@ export function buildNetGaps(
     lunchWindows: [],
     breakWindows: [],
     meetingWindows: [],
+    coverageHits: [],
   }
   if (sortedInput.length === 0) return empty
   const sorted = [...sortedInput].sort((a, b) => a.startMs - b.startMs)
@@ -1294,6 +1324,50 @@ export function buildNetGaps(
       })
     }
   }
+  const coverageHits: NetGapCoverageHit[] = []
+  const pushCoverageHit = (part: { fromMs: number; toMs: number; seconds: number; names: string[] }): void => {
+    // Menos de 1 min de trabajo externo real no se lista como switch; los
+    // segundos igual se restan del bache (el neto queda exacto).
+    if (part.seconds < 60) return
+    coverageHits.push({ fromMs: part.fromMs, toMs: part.toMs, seconds: part.seconds, names: [...part.names] })
+  }
+  /**
+   * Prorratea UNA pieza (ya post-lunch/breaks) por cobertura externa y
+   * reuniones (2026-10-20). La suma de tramos no cubiertos + cubiertos es la
+   * pieza menos reuniones: el bache conserva solo lo que nadie cubrió.
+   */
+  const proratePiece = (
+    startMs: number,
+    endMs: number,
+  ): {
+    uncovered: Array<{ fromMs: number; toMs: number; seconds: number }>
+    covered: Array<{ fromMs: number; toMs: number; seconds: number; names: string[] }>
+  } => {
+    const busyOverlap = (from: number, to: number): number =>
+      busy && busy.length > 0 ? Math.min((to - from) / 1000, overlapMeetingMs(from, to, busy)) : 0
+    const split: Pick<CoverageSplit, "covered" | "uncovered"> = externalCoverage.length > 0
+      ? splitRangeByCoverage(startMs, endMs, externalCoverage)
+      : {
+          covered: [],
+          uncovered: [{ fromMs: startMs, toMs: endMs, seconds: (endMs - startMs) / 1000, names: [] }],
+        }
+    const uncovered = split.uncovered
+      .map((part) => ({
+        fromMs: part.fromMs,
+        toMs: part.toMs,
+        seconds: Math.max(0, part.seconds - busyOverlap(part.fromMs, part.toMs)),
+      }))
+      .filter((part) => part.seconds > 0)
+    const covered = split.covered
+      .map((part) => ({
+        fromMs: part.fromMs,
+        toMs: part.toMs,
+        seconds: Math.max(0, part.seconds - busyOverlap(part.fromMs, part.toMs)),
+        names: part.names,
+      }))
+      .filter((part) => part.seconds > 0)
+    return { uncovered, covered }
+  }
   const pushSplit = (
     fromMs: number,
     toMs: number,
@@ -1303,75 +1377,81 @@ export function buildNetGaps(
     if (!(toMs > fromMs)) return
     const { pieces, lunch, breaks } = splitGapByWindows(fromMs, toMs)
     pushWindows(lunch, breaks)
-    // Neto del PADRE (gate R4.3 del exceso): Σ post-pausas/post-reuniones de
-    // sus tramos, misma unidad que el `netSeconds` del canónico de plataforma
-    // (`platformExcessGapRanges`). Un padre con neto >= 10 min es bache y sus
-    // tramos sub-10-min aportan 0 exceso aunque cada tramo clasifique solo.
-    const parentNets: number[] = pieces.map((piece) => {
+    let parentNetSeconds = 0
+    const prorated = pieces.map((piece) => {
       const busySec = busy && busy.length > 0 ? overlapMeetingMs(piece.startMs, piece.endMs, busy) : 0
       if (busySec > 0) trackMeeting(piece.startMs, piece.endMs, Math.min(piece.seconds, busySec))
-      return Math.max(0, piece.seconds - busySec)
+      const split = proratePiece(piece.startMs, piece.endMs)
+      parentNetSeconds += split.uncovered.reduce((sum, part) => sum + part.seconds, 0)
+      return { piece, split }
     })
-    const parentNetSeconds = parentNets.reduce((s, n) => s + n, 0)
     // Justificado por ventana PADRE (la que ve el usuario y la que guarda la
     // justificación): un hueco partido por el almuerzo nunca matchearía por
     // tramo ("12:49|12:55" vs ventana "12:49|14:24"). El match por tramo se
-    // conserva (ventanas exactas de tramo), el de padre lo agrega.
+    // conserva (ventanas exactas de tramo y de pieza), el de padre lo agrega.
     const parentKey =
       justifiedKeys && date ? justifiedGapViewKey(date, artMsToHHMM(fromMs), artMsToHHMM(toMs)) : null
     const parentJustified = parentKey !== null && justifiedKeys !== null && justifiedKeys.has(parentKey)
-    for (let pi = 0; pi < pieces.length; pi++) {
-      const piece = pieces[pi]!
-      const netSec = parentNets[pi]!
-      if (netSec <= 0) continue
-      let justifiedSeconds = 0
-      if (justifiedKeys && date) {
-        const key = justifiedGapViewKey(date, artMsToHHMM(piece.startMs), artMsToHHMM(piece.endMs))
-        if (justifiedKeys.has(key) || parentJustified) justifiedSeconds = netSec
+    for (const { piece, split } of prorated) {
+      for (const part of split.covered) pushCoverageHit(part)
+      if (split.uncovered.length === 0) continue
+      const pieceKey =
+        justifiedKeys && date
+          ? justifiedGapViewKey(date, artMsToHHMM(piece.startMs), artMsToHHMM(piece.endMs))
+          : null
+      for (const part of split.uncovered) {
+        let justifiedSeconds = 0
+        if (justifiedKeys && date) {
+          const partKey = justifiedGapViewKey(date, artMsToHHMM(part.fromMs), artMsToHHMM(part.toMs))
+          if (
+            justifiedKeys.has(partKey) ||
+            (pieceKey !== null && justifiedKeys.has(pieceKey)) ||
+            parentJustified
+          ) {
+            justifiedSeconds = part.seconds
+          }
+        }
+        raw.push({
+          fromMs: part.fromMs,
+          toMs: part.toMs,
+          seconds: part.seconds,
+          justifiedSeconds,
+          coveredBySwitch: covered,
+          kind: "gap",
+          // Hueco padre (rework-baches F6.5): el gate por hueco del exceso de
+          // plataforma agrupa por estos bordes (los tramos de un mismo gap).
+          gapGroupFromMs: fromMs,
+          gapGroupToMs: toMs,
+          parentNetSeconds,
+          // Transición A→B (rotación 2026-09-14, SOLO informativa): viaja por
+          // pieza (el gap inter ya viaja partido) sin tocar counted/totales.
+          ...(transition ? { transition } : null),
+        })
       }
-      raw.push({
-        fromMs: piece.startMs,
-        toMs: piece.endMs,
-        seconds: netSec,
-        justifiedSeconds,
-        coveredBySwitch: covered,
-        kind: "gap",
-        // Hueco padre (rework-baches F6.5): el gate por hueco del exceso de
-        // plataforma agrupa por estos bordes (los tramos de un mismo gap).
-        gapGroupFromMs: fromMs,
-        gapGroupToMs: toMs,
-        parentNetSeconds,
-        // Transición A→B (rotación 2026-09-14, SOLO informativa): viaja por
-        // pieza (el gap inter ya viaja partido) sin tocar counted/totales.
-        ...(transition ? { transition } : null),
-      })
     }
   }
   /**
    * Self-bache single-entry (tarea-y-espera): reporta lunch/breaks para el
    * gris del render pero colapsa el interior en UNA entrada neta (sin
-   * doble-vía self+intra). from/to = bounds de la tarea, seconds = net.
-   * Cortes UI: adjunta `pieces` (copia del split) para que el render pinte
-   * una barra por pieza neta — counted/totales intactos (una sola entrada).
+   * doble-vía self+intra). from/to = bounds de la tarea, seconds = net NO
+   * cubierto (prorrateo 2026-10-20); `pieces` = tramos no cubiertos para que
+   * el render pinte una barra por pieza real.
    */
   const pushSelf = (fromMs: number, toMs: number): void => {
     if (!(toMs > fromMs)) return
     const { pieces, lunch, breaks, cuts } = splitGapByWindows(fromMs, toMs)
     pushWindows(lunch, breaks)
-    // Self neto de reuniones (misma regla que gaps: pieza post-split menos
-    // su overlap de meeting, sin doble-resta de las pausas).
-    let busyTotal = 0
-    if (busy && busy.length > 0) {
-      for (const p of pieces) {
-        const overlap = overlapMeetingMs(p.startMs, p.endMs, busy)
-        if (overlap > 0) {
-          trackMeeting(p.startMs, p.endMs, Math.min(p.seconds, overlap))
-          busyTotal += Math.min(p.seconds, overlap)
-        }
+    const netPieces: Array<{ fromMs: number; toMs: number; seconds: number; cuts: PauseCutReason[] }> = []
+    for (const piece of pieces) {
+      const busySec = busy && busy.length > 0 ? overlapMeetingMs(piece.startMs, piece.endMs, busy) : 0
+      if (busySec > 0) trackMeeting(piece.startMs, piece.endMs, Math.min(piece.seconds, busySec))
+      const split = proratePiece(piece.startMs, piece.endMs)
+      for (const part of split.covered) pushCoverageHit(part)
+      for (const part of split.uncovered) {
+        netPieces.push({ fromMs: part.fromMs, toMs: part.toMs, seconds: part.seconds, cuts: [...piece.cuts] })
       }
     }
-    const gross = pieces.reduce((s, p) => s + p.seconds, 0)
-    const net = Math.max(0, gross - busyTotal)
+    const net = netPieces.reduce((sum, piece) => sum + piece.seconds, 0)
     if (net < selfThresholdSeconds) return
     let justifiedSeconds = 0
     if (justifiedKeys && date) {
@@ -1386,7 +1466,7 @@ export function buildNetGaps(
       justifiedSeconds,
       coveredBySwitch: false,
       kind: "self",
-      pieces: pieces.map((p) => ({ fromMs: p.startMs, toMs: p.endMs, seconds: p.seconds, cuts: [...p.cuts] })),
+      pieces: netPieces,
       ...(cutReasons.length > 0 ? { cuts: [...cutReasons] } : null),
     })
   }
@@ -1479,6 +1559,7 @@ export function buildNetGaps(
     lunchWindows,
     breakWindows,
     meetingWindows,
+    coverageHits,
   }
 }
 
@@ -1646,21 +1727,48 @@ export function truncatedDisplayMsRange(fromMs: number, toMs: number): { fromMs:
 }
 
 /**
- * Cobertura UNION de un hueco (fix Mailén 2026-09-28, paridad timeline ↔ lista
- * del diálogo ↔ overview): el hueco cae cuando el trabajo externo lo pisa en su
- * rango ms EXACTO (regla histórica, check #1, sin filtro idle) O cuando el
- * veredicto del server lo cubriría (check #2): la MISMA cobertura filtrada por
- * idle-spans (inactividad probada no cubre — `isIdleSpan` sobre el contexto del
- * día con los intervalos propios CRUDOS sin dedupe + el trabajo externo, igual
- * que el diálogo y el overview) evaluada sobre la ventana display HH:MM
- * truncada del hueco (la que el server chequea vía `parseBacheDaySeconds`: una
- * cola de trabajo dentro del minuto cubre el hueco entero, sin prorrateo).
- * Ambas ramas usan el MISMO predicado (`externalCoverNames`, estrictos
- * interiores en ms). Sin ventana display solo rige el check #1 (histórico).
+ * Trabajo externo ACTIVO del día: descarta los idle-spans (inactividad probada
+ * no cubre — `isIdleSpan` sobre el contexto del día con los intervalos propios
+ * CRUDOS sin dedupe + el trabajo externo, igual que el diálogo y el overview).
+ */
+export function activeExternalWork(
+  externalWork: ReadonlyArray<ExternalWorkInterval>,
+  ownIntervals: ReadonlyArray<Pick<NetGapInput, "startMs" | "endMs">>,
+): ExternalWorkInterval[] {
+  if (externalWork.length === 0) return []
+  const dayContext: Array<{ startMs: number; endMs: number }> = [
+    ...ownIntervals.map(({ startMs, endMs }) => ({ startMs, endMs })),
+    ...externalWork.map((work) => ({ startMs: work.startMs, endMs: work.endMs })),
+  ]
+  return externalWork.filter((work) => !isIdleSpan(work, dayContext))
+}
+
+/**
+ * Cobertura UNION PRORRATEADA de un hueco (decisión usuario 2026-10-20,
+ * supersede el "sin prorrateo" del fix Mailén 2026-09-28): parte el rango en
+ * tramos cubiertos y no cubiertos con el solape REAL de interiores. Una sesión
+ * de 15 min dentro de un bache de 92 min resta 15 min, no 92.
  *
- * FUENTE ÚNICA del UNION (no duplicar): la timeline (`buildDayTimeline`), el
- * check local de la lista del diálogo (`buildSingleModalGaps`) y los stats
- * canónicos del reporte (`coverNamesOf`) la consumen.
+ * FUENTE ÚNICA de la cobertura externa (no duplicar): la timeline
+ * (`buildDayTimeline`), la lista del diálogo (`buildSingleModalGaps`), el
+ * overview (`baches-overview`) y los stats del reporte la consumen.
+ */
+export function unionCoverage(
+  fromMs: number,
+  toMs: number,
+  externalWork: ReadonlyArray<ExternalWorkInterval>,
+  ownIntervals: ReadonlyArray<Pick<NetGapInput, "startMs" | "endMs">>,
+): CoverageSplit {
+  if (externalWork.length === 0) return splitRangeByCoverage(fromMs, toMs, [])
+  const active = activeExternalWork(externalWork, ownIntervals)
+  if (active.length === 0) return splitRangeByCoverage(fromMs, toMs, [])
+  return splitRangeByCoverage(fromMs, toMs, active)
+}
+
+/**
+ * Nombres display de la cobertura UNION. Wrapper de `unionCoverage` para los
+ * callers que solo necesitan el porqué (badges/tooltips). Ya NO decide si el
+ * hueco cae: la resta es prorrateada y vive en `unionCoverage`.
  */
 export function unionCoverNames(
   fromMs: number,
@@ -1668,20 +1776,7 @@ export function unionCoverNames(
   externalWork: ReadonlyArray<ExternalWorkInterval>,
   ownIntervals: ReadonlyArray<Pick<NetGapInput, "startMs" | "endMs">>,
 ): string[] {
-  const exact = externalCoverNames(fromMs, toMs, externalWork)
-  const trunc = truncatedDisplayMsRange(fromMs, toMs)
-  if (!trunc || externalWork.length === 0) return exact
-  const dayContext: Array<{ startMs: number; endMs: number }> = [
-    ...ownIntervals.map(({ startMs, endMs }) => ({ startMs, endMs })),
-    ...externalWork.map((work) => ({ startMs: work.startMs, endMs: work.endMs })),
-  ]
-  const active = externalWork.filter((work) => !isIdleSpan(work, dayContext))
-  if (active.length === 0) return exact
-  const serverVerdict = externalCoverNames(trunc.fromMs, trunc.toMs, active)
-  if (serverVerdict.length === 0) return exact
-  const names = [...exact]
-  for (const name of serverVerdict) if (!names.includes(name)) names.push(name)
-  return names
+  return unionCoverage(fromMs, toMs, externalWork, ownIntervals).names
 }
 
 /**
@@ -1716,15 +1811,6 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
   if (rows.length === 0) return empty
 
   const unique = dedupeDeliveries(rows)
-  // Contexto idle CRUDO (sin dedupe, igual que el diálogo y el overview): los
-  // duplicados con heartbeat interior cambian el veredicto `isIdleSpan`, así
-  // que el contexto del UNION usa todas las filas válidas.
-  const rawOwnMs: Array<{ startMs: number; endMs: number }> = []
-  for (const row of rows) {
-    const interval = toInterval(row.submitted_at, row.duration_seconds)
-    if (!interval) continue
-    rawOwnMs.push({ startMs: interval.startMs, endMs: interval.endMs })
-  }
   const withMs: Array<{ row: T; startMs: number; endMs: number }> = []
   for (const row of unique) {
     const interval = toInterval(row.submitted_at, row.duration_seconds)
@@ -1780,6 +1866,7 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
       thresholdSeconds: 0,
       ...(opts?.justifiedKeys && opts?.date ? { justifiedKeys: opts.justifiedKeys, date: opts.date } : null),
       ...(opts?.busy && opts.busy.length > 0 ? { busy: opts.busy } : null),
+      ...(opts?.externalWork && opts.externalWork.length > 0 ? { coverage: opts.externalWork } : null),
     },
   )
   const gaps: DayTimelineGap[] = net.raw.map((g) => {
@@ -1789,13 +1876,6 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
         ? justifiedGapViewKey(opts.date, artMsToHHMM(g.fromMs), artMsToHHMM(g.toMs))
         : null
     const meta = viewKey ? opts?.justifiedMeta?.get(viewKey) ?? null : null
-    // Cobertura externa UNION (Mailén 2026-09-28): rango ms exacto O veredicto
-    // del server (ventana display truncada + idle-filter) vía `unionCoverNames`.
-    // Sin `externalWork` (o sin solape) queda undefined y todo igual.
-    const coveredByInitiative =
-      opts?.externalWork && opts.externalWork.length > 0
-        ? unionCoverNames(g.fromMs, g.toMs, opts.externalWork, rawOwnMs)
-        : []
     return {
     fromIso: new Date(g.fromMs).toISOString(),
     toIso: new Date(g.toMs).toISOString(),
@@ -1852,11 +1932,24 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
           justifiedDate: opts?.date ?? null,
         }
       : null),
-    // Cambio de iniciativa (2026-09-16): la persona trabajó en otra iniciativa
-    // en ese rango — el render lo pinta neutro y NO cuenta como inactividad.
-    ...(coveredByInitiative.length > 0 ? { coveredByInitiative } : null),
     }
   })
+  // Cobertura externa prorrateada (2026-10-20): cada tramo cubierto viaja como
+  // un gap propio pintado "Cambio de iniciativa" (fuera de los totales de
+  // inactividad). El hueco padre queda con sus segundos NO cubiertos.
+  for (const hit of net.coverageHits) {
+    gaps.push({
+      fromIso: new Date(hit.fromMs).toISOString(),
+      toIso: new Date(hit.toMs).toISOString(),
+      seconds: hit.seconds,
+      minutes: Math.round(hit.seconds / 60),
+      severity: getDayTimelineSeverity(hit.seconds),
+      coveredBySwitch: false,
+      kind: "gap",
+      coveredByInitiative: [...hit.names],
+    })
+  }
+  gaps.sort((a, b) => a.fromIso.localeCompare(b.fromIso) || a.toIso.localeCompare(b.toIso))
   const lunchWindows: DayTimelineLunchWindow[] = net.lunchWindows.map((w) => ({
     fromIso: new Date(w.fromMs).toISOString(),
     toIso: new Date(w.toMs).toISOString(),
@@ -2160,9 +2253,6 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
   ]
   if (items.length === 0) return empty
   items.sort((a, b) => a.startMs - b.startMs)
-  // Intervalos propios (ms) para el idle-filter de `unionCoverNames`: misma
-  // fuente que la plataforma (`rawOwnMs`).
-  const ownMs = items.map((item) => ({ startMs: item.startMs, endMs: item.endMs }))
 
   const switches = detectInitiativeSwitches(
     items.map((item) => ({
@@ -2210,6 +2300,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
       thresholdSeconds: 0,
       ...(opts?.busy && opts.busy.length > 0 ? { busy: opts.busy } : null),
       ...(opts?.justifiedKeys && opts?.date ? { justifiedKeys: opts.justifiedKeys, date: opts.date } : null),
+      ...(opts?.externalWork && opts.externalWork.length > 0 ? { coverage: opts.externalWork } : null),
     },
   )
   // Metadata de cobertura cross-fuente para el tooltip A→B: se resuelve por
@@ -2250,13 +2341,9 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
       if (coverFromName === null) coverFromName = g.transition.fromInitiative
       if (coverToName === null) coverToName = g.transition.toInitiative
     }
-    // Cobertura cross-task (paridad plataforma): el hueco que pisa trabajo de la
-    // persona en OTRA iniciativa no es inactividad. UNION ms-exacto o ventana
-    // display truncada + idle-filter (`unionCoverNames`).
-    const coveredByInitiative =
-      opts?.externalWork && opts.externalWork.length > 0
-        ? unionCoverNames(g.fromMs, g.toMs, opts.externalWork, ownMs)
-        : []
+    // Cobertura cross-task PRORRATEADA (decisión usuario 2026-10-20): el
+    // solape real viaja en `net.coverageHits` como tramos aparte; el hueco
+    // conserva solo lo no cubierto.
     const justified = g.justifiedSeconds > 0
     const viewKey =
       opts?.justifiedKeys && opts?.date
@@ -2273,7 +2360,6 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
       coveringSource,
       coverFromName,
       coverToName,
-      ...(coveredByInitiative.length > 0 ? { coveredByInitiative } : null),
       kind: g.kind,
       // Gate R4.3 del exceso (igual que buildDayTimeline).
       ...(g.parentNetSeconds !== undefined ? { parentNetSeconds: g.parentNetSeconds } : null),
@@ -2311,6 +2397,20 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
         : null),
     }
   })
+  // Tramos cubiertos por trabajo externo (prorrateo 2026-10-20): viajan como
+  // gaps "Cambio de iniciativa" propios, fuera de los totales de inactividad.
+  for (const hit of net.coverageHits) {
+    gaps.push({
+      fromIso: new Date(hit.fromMs).toISOString(),
+      toIso: new Date(hit.toMs).toISOString(),
+      seconds: hit.seconds,
+      minutes: Math.round(hit.seconds / 60),
+      severity: getDayTimelineSeverity(hit.seconds),
+      coveredBySwitch: false,
+      coveredByInitiative: [...hit.names],
+      kind: "gap",
+    })
+  }
   // Intra de planilla (baches-overtime-in-tarea 2026-09-30): el remanente
   // `net − M` de cada fila de planilla entra al stream canónico como gap
   // (`kind: "self"`, from/to = bounds de la fila, seconds = remanente). Así
@@ -2333,17 +2433,38 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
         if (to > from) intraMeetingWindows.push({ fromMs: from, toMs: to, seconds: (to - from) / 1000 })
       }
     }
-    const remainder = Math.max(0, rawRemainder - meetingSec)
-    if (remainder <= 0) continue
-    // Cobertura cross-task del INTRA (paridad con el modal): el remanente
-    // `net − M` de una fila que la persona pasó en OTRA iniciativa es un switch,
-    // no un bache. Predicado INTRA = solape estricto de interiores en ms
-    // (`externalCoverNames`); NO `unionCoverNames` (esa suma la ventana truncada
-    // + idle-filter del INTER y sobre-cubriría).
-    const coveredByInitiative =
+    const baseRemainder = Math.max(0, rawRemainder - meetingSec)
+    if (baseRemainder <= 0) continue
+    // Cobertura cross-task del INTRA PRORRATEADA (decisión usuario 2026-10-20):
+    // el remanente `net − M` de una fila que la persona pasó en OTRA iniciativa
+    // se reduce solo por el solape real; el tramo cubierto viaja como switch.
+    const activeExternal =
       opts?.externalWork && opts.externalWork.length > 0
-        ? externalCoverNames(item.startMs, item.endMs, opts.externalWork)
+        ? activeExternalWork(opts.externalWork, items)
         : []
+    const intraSplit = activeExternal.length > 0
+      ? splitRangeByCoverage(item.startMs, item.endMs, activeExternal)
+      : { covered: [] as Array<{ fromMs: number; toMs: number; seconds: number; names: string[] }> }
+    const coveredSeconds = Math.min(
+      baseRemainder,
+      intraSplit.covered.reduce((sum, part) => sum + part.seconds, 0),
+    )
+    const remainder = Math.max(0, baseRemainder - coveredSeconds)
+    for (const part of intraSplit.covered) {
+      if (part.seconds < 60) continue
+      gaps.push({
+        fromIso: new Date(part.fromMs).toISOString(),
+        toIso: new Date(part.toMs).toISOString(),
+        seconds: part.seconds,
+        minutes: Math.round(part.seconds / 60),
+        severity: getDayTimelineSeverity(part.seconds),
+        coveredBySwitch: false,
+        coveredByInitiative: [...part.names],
+        kind: "self",
+        alreadyNetted: true,
+      })
+    }
+    if (remainder <= 0) continue
     // Misma clave de anclaje que el resto de las ventanas
     // (`fecha|desde|hasta` HH:MM, `justifiedGapViewKey`): la justificación de
     // un intra se guarda sobre el SPAN de la fila, así que la vista tiene que
@@ -2368,7 +2489,6 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
       // M ya restado: el motor de pausas clasifica el remanente con piso 0
       // (`countCountedPauses`), igual que el header de planilla.
       alreadyNetted: true,
-      ...(coveredByInitiative.length > 0 ? { coveredByInitiative } : null),
       ...(justified
         ? {
             justified: true as const,
@@ -2378,6 +2498,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
         : null),
     })
   }
+  gaps.sort((a, b) => a.fromIso.localeCompare(b.fromIso) || a.toIso.localeCompare(b.toIso))
   const lunchWindows: DayTimelineLunchWindow[] = net.lunchWindows.map((w) => ({
     fromIso: new Date(w.fromMs).toISOString(),
     toIso: new Date(w.toMs).toISOString(),

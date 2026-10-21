@@ -199,18 +199,18 @@ export function summarizeInitiativeDay(input: {
 }
 
 /**
- * Split ÚNICO de cobertura (D3): parte ventanas canónicas en baches (no
- * cubiertas) y switches (cubiertas por trabajo de otra iniciativa, sin
- * prorrateo: cualquier overlap descarta el hueco entero).
+ * Split ÚNICO de cobertura (D3 + prorrateo 2026-10-20): parte ventanas
+ * canónicas en baches (no cubiertos) y switches (cubiertos por trabajo de otra
+ * iniciativa). El caller inyecta `coverOf`, que devuelve los nombres display y
+ * los segundos REALES cubiertos: solo se resta el solape, no la ventana entera.
  *
- * La cobertura se INYECTA (`coverNamesOf`) porque cada superficie la resuelve
- * distinto: el overview con cross-task/cross-source (incl. planilla) y
- * seguimiento con `externalWork`. La semántica del callback debe ser la de
- * `isCoveredByWindows`: solapamiento ESTRICTO de interiores, el borde no cubre.
+ * La cobertura se INYECTA porque cada superficie la resuelve distinto: el
+ * overview con cross-task/cross-source (incl. planilla) y seguimiento con
+ * `externalWork`. La semántica del callback debe ser la de `unionCoverage`.
  */
 export function splitByCoverage(
   windows: readonly CanonicalBacheWindow[],
-  coverNamesOf: (fromSec: number, toSec: number) => string[],
+  coverOf: (fromSec: number, toSec: number) => { names: string[]; coveredSeconds: number },
 ): { baches: CanonicalBacheWindow[]; switches: CanonicalSwitch[] } {
   const baches: CanonicalBacheWindow[] = []
   const switches: CanonicalSwitch[] = []
@@ -218,18 +218,21 @@ export function splitByCoverage(
     const fromSec = msToArtDaySeconds(window.fromMs)
     const toSec = msToArtDaySeconds(window.toMs)
     const usable = Number.isFinite(fromSec) && Number.isFinite(toSec)
-    const coveredBy = usable ? coverNamesOf(fromSec, toSec) : []
-    if (coveredBy.length > 0) {
+    const cover = usable ? coverOf(fromSec, toSec) : { names: [], coveredSeconds: 0 }
+    const coveredSeconds = Math.min(window.seconds, Math.max(0, cover.coveredSeconds))
+    const remainingSeconds = Math.max(0, window.seconds - coveredSeconds)
+    if (coveredSeconds > 0 && cover.names.length > 0) {
       switches.push({
         date: window.date,
         from: window.from,
         to: window.to,
-        seconds: window.seconds,
-        coveredBy,
+        seconds: coveredSeconds,
+        coveredBy: [...cover.names],
       })
-      continue
     }
-    baches.push(window)
+    if (remainingSeconds > 0) {
+      baches.push({ ...window, seconds: remainingSeconds })
+    }
   }
   return { baches, switches }
 }

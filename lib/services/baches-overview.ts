@@ -44,7 +44,7 @@ import { summarizeBacheTotals } from "@/lib/domain/bache-summary";
 import { addDays, eachDateInRange, isISODate, toArgTime, todayISO } from "@/lib/domain/date";
 import { platformDayExcessGapRanges } from "@/lib/domain/delivery-daily";
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys";
-import { artDateMidnightMs, buildNetGaps, collapseSameStartSessions, isIdleSpan, msToArtDaySeconds, toInterval, unionCoverNames, type ExternalWorkInterval } from "@/lib/domain/seguimiento";
+import { artDateMidnightMs, buildNetGaps, collapseSameStartSessions, isIdleSpan, msToArtDaySeconds, toInterval, unionCoverage, unionCoverNames, type ExternalWorkInterval } from "@/lib/domain/seguimiento";
 import type { TaskGapDetail, TaskSheetRowSpan } from "@/lib/domain";
 import type { InitiativeDeliveryRow } from "@/lib/db/schema";
 import { listDeliveriesByRange } from "@/lib/db/repos/initiatives";
@@ -58,6 +58,7 @@ import { withReadCache } from "@/lib/db/read-cache";
 import { listTasks } from "@/lib/db/repos/tasks";
 import { getUserById } from "@/lib/db/repos/users";
 import { computeSheetExcessBuckets } from "@/lib/services/gap-excess";
+import { loadCaptchaWorkByPersonByDate } from "@/lib/services/captcha-coverage";
 import {
   buildActiveJustificationIndex,
   gapJustificationKey,
@@ -511,6 +512,20 @@ export type BachesOverviewInput = {
    * (los callers puros/tests que no la pasan no cambian números).
    */
   supabaseTolerances?: ReadonlyMap<string, number>;
+  /**
+   * Cobertura externa de CAPTCHA por (persona, fecha) en segundos-del-día ART.
+   * Fuente de primer nivel para los baches de PLATAFORMA (decisión usuario
+   * 2026-10-20): reusa `loadCaptchaWorkByPersonByDate` (sesiones ≥10 min) y se
+   * prorratea por solape real. No aplica al path de planilla (su paridad se
+   * mantiene por tarea/superficie).
+   */
+  captchaCoverage?: ReadonlyArray<{
+    personKey: string;
+    date: string;
+    startSec: number;
+    endSec: number;
+    name: string;
+  }>;
 };
 
 // ---------------------------------------------------------------------------
@@ -548,6 +563,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     justifications = [],
     excessJustifications = [],
     supabaseTolerances,
+    captchaCoverage = [],
   } = input;
   const memberById = new Map(members.map((member) => [member.id, member]));
   // Foto de Google por personId (primer member con picture) — avatar de las
@@ -728,6 +744,24 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
   const taskTitleById = new Map<string, string>();
   for (const task of tasks) taskTitleById.set(task.id, task.title);
   for (const supa of supabaseBaches) taskTitleById.set(supa.taskId, supa.taskTitle);
+  /**
+   * Cobertura de PLATAFORMA = cross-source + captcha (decisión usuario
+   * 2026-10-20). El path de PLANILLA sigue usando `coverage` (sin captcha) para
+   * no alterar su paridad tarea↔modal; los baches de plataforma ven captcha
+   * como una iniciativa más. Cada persona/fecha lleva su propio id de tarea
+   * (`captcha:<personKey>`) para el filtro "otra iniciativa".
+   */
+  const platformCoverage = new Map<string, Array<{ taskId: string; startSec: number; endSec: number }>>();
+  for (const [key, windows] of coverage) platformCoverage.set(key, [...windows]);
+  for (const entry of captchaCoverage) {
+    const taskId = `captcha:${entry.personKey}`;
+    if (!taskTitleById.has(taskId)) taskTitleById.set(taskId, entry.name);
+    const key = `${entry.personKey}|${entry.date}`;
+    const list = platformCoverage.get(key);
+    const window = { taskId, startSec: entry.startSec, endSec: entry.endSec };
+    if (list) list.push(window);
+    else platformCoverage.set(key, [window]);
+  }
 
   const taskEntryOf = (
     acc: PersonAcc,
@@ -807,6 +841,122 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     );
   };
 
+  /**
+   * Cobertura PRORRATEADA de [fromSec, toSec] (decisión usuario 2026-10-20):
+   * tramos cubiertos reales + segundos. Misma proyección a ms y mismo filtro
+   * de idle-spans que `coveredByNames` (vía `unionCoverage`), pero conserva el
+   * detalle por tramo para restar solo el solape y listar switches exactos.
+   */
+  const proratedCoverage = (
+    windows: ReadonlyArray<{ taskId: string; startSec: number; endSec: number }>,
+    fromSec: number,
+    toSec: number,
+    date: string,
+    ownWindows: ReadonlyArray<{ taskId: string; startSec: number; endSec: number }> = windows,
+  ) => {
+    const midnight = artDateMidnightMs(date);
+    if (midnight === null) {
+      return {
+        covered: [] as Array<{ fromSec: number; toSec: number; seconds: number; names: string[] }>,
+        uncovered: [] as Array<{ fromSec: number; toSec: number; seconds: number; names: string[] }>,
+        coveredSeconds: 0,
+        names: [] as string[],
+      };
+    }
+    const split = unionCoverage(
+      midnight + fromSec * 1000,
+      midnight + toSec * 1000,
+      windows.map((window) => ({
+        startMs: midnight + window.startSec * 1000,
+        endMs: midnight + window.endSec * 1000,
+        initiativeName: taskTitleById.get(window.taskId) ?? window.taskId,
+      })),
+      ownWindows.map((window) => ({
+        startMs: midnight + window.startSec * 1000,
+        endMs: midnight + window.endSec * 1000,
+      })),
+    );
+    return {
+      covered: split.covered.map((part) => ({
+        fromSec: (part.fromMs - midnight) / 1000,
+        toSec: (part.toMs - midnight) / 1000,
+        seconds: part.seconds,
+        names: [...part.names],
+      })),
+      uncovered: split.uncovered.map((part) => ({
+        fromSec: (part.fromMs - midnight) / 1000,
+        toSec: (part.toMs - midnight) / 1000,
+        seconds: part.seconds,
+        names: [] as string[],
+      })),
+      coveredSeconds: split.coveredSeconds,
+      names: split.names,
+    };
+  };
+  /** HH:MM ART de un segundo-del-día (ventana de switch). */
+  const hmOfSeconds = (seconds: number): string => {
+    const total = Math.max(0, Math.round(seconds));
+    const h = Math.floor(total / 3600) % 24;
+    const m = Math.floor((total % 3600) / 60);
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+  };
+  /**
+   * Prorratea un bache de plataforma (ventana HH:MM + segundos netos + piezas
+   * de render). Devuelve el remanente, las piezas NO cubiertas y los tramos
+   * cubiertos. Sin piezas resta el solape de la ventana; con piezas recalcula
+   * los subtramos para que las subfilas sigan sumando el remanente exacto.
+   */
+  const prorateBache = (
+    bache: BacheItem,
+    coverEntries: ReadonlyArray<{ taskId: string; startSec: number; endSec: number }>,
+    dayWindows: ReadonlyArray<{ taskId: string; startSec: number; endSec: number }>,
+  ): {
+    remainingSeconds: number;
+    pieces: BacheItem["pieces"];
+    covered: Array<{ fromSec: number; toSec: number; seconds: number; names: string[] }>;
+  } => {
+    const fromSec = parseBacheDaySeconds(bache.from) ?? NaN;
+    const toSec = parseBacheDaySeconds(bache.to) ?? NaN;
+    if (!Number.isFinite(fromSec) || !Number.isFinite(toSec) || coverEntries.length === 0) {
+      return { remainingSeconds: bache.seconds, pieces: bache.pieces, covered: [] };
+    }
+    const split = proratedCoverage(coverEntries, fromSec, toSec, bache.date, dayWindows);
+    if (!bache.pieces || bache.pieces.length === 0) {
+      return {
+        remainingSeconds: Math.max(0, bache.seconds - Math.min(bache.seconds, split.coveredSeconds)),
+        pieces: bache.pieces,
+        covered: split.covered,
+      };
+    }
+    const uncoveredPieces: NonNullable<BacheItem["pieces"]> = [];
+    let remainingSeconds = 0;
+    for (const piece of bache.pieces) {
+      const pieceFrom = parseBacheDaySeconds(piece.from) ?? NaN;
+      const pieceTo = parseBacheDaySeconds(piece.to) ?? NaN;
+      if (!Number.isFinite(pieceFrom) || !Number.isFinite(pieceTo)) {
+        uncoveredPieces.push(piece);
+        remainingSeconds += piece.seconds;
+        continue;
+      }
+      const pieceSplit = proratedCoverage(coverEntries, pieceFrom, pieceTo, bache.date, dayWindows);
+      for (const part of pieceSplit.uncovered) {
+        if (part.seconds <= 0) continue;
+        uncoveredPieces.push({
+          from: hmOfSeconds(part.fromSec),
+          to: hmOfSeconds(part.toSec),
+          seconds: part.seconds,
+          ...(piece.cuts ? { cuts: piece.cuts } : null),
+        });
+        remainingSeconds += part.seconds;
+      }
+    }
+    return {
+      remainingSeconds,
+      pieces: uncoveredPieces.length > 0 ? uncoveredPieces : undefined,
+      covered: split.covered,
+    };
+  };
+
   // Exceso de PLATAFORMA (modelo bache-overtime-in-tarea 2026-09-30, R9.1): los
   // MISMOS huecos que el bache de la iniciativa (extraídos con el canónico),
   // pasados por el MISMO acumulador cortito que planilla — piso M (`G <= M`
@@ -852,7 +1002,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       {
         maxToleranceSeconds: toleranceSeconds,
         isCovered: (_personKey, date, fromSec, toSec) => {
-          const coverEntries = (coverage.get(`${group.personKey}|${date}`) ?? []).filter(
+          const coverEntries = (platformCoverage.get(`${group.personKey}|${date}`) ?? []).filter(
             (window) => window.taskId !== group.taskId,
           );
           return coverEntries.length > 0 && coveredByNames(coverEntries, fromSec, toSec, date).length > 0;
@@ -936,8 +1086,9 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       }
       return personKey;
     };
-    // Vuelca un bache (inter o intra) a la tarea de la persona: cobertura →
-    // switch, si no → bache con justificación R-STACK (suma de parciales,
+    // Vuelca un bache (inter o intra) a la tarea de la persona: cobertura
+    // PRORRATEADA (2026-10-20) → el tramo cubierto va a switches y el remanente
+    // sigue como bache con justificación R-STACK (suma de parciales,
     // minutes-aware, capeada a los seconds de la ventana).
     const pushBacheWindow = (
       memberId: string,
@@ -946,29 +1097,33 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       gap: TaskGapDetail,
       dayWindows: Array<{ taskId: string; startSec: number; endSec: number }>,
       coverEntries: Array<{ taskId: string; startSec: number; endSec: number }>,
+      minRemainingSeconds: number,
     ): void => {
       const acc = persons.get(personKey);
       if (!acc) return;
       const fromSec = secondsOfDay(gap.from);
       const toSec = secondsOfDay(gap.to);
+      let remainingSeconds = gap.seconds;
       if (Number.isFinite(fromSec) && Number.isFinite(toSec) && coverEntries.length > 0) {
-        const coveredBy = coveredByNames(coverEntries, fromSec, toSec, date, dayWindows);
-        if (coveredBy.length > 0) {
+        const split = proratedCoverage(coverEntries, fromSec, toSec, date, dayWindows);
+        remainingSeconds = Math.max(0, gap.seconds - Math.min(gap.seconds, split.coveredSeconds));
+        for (const part of split.covered) {
+          if (part.seconds < 60) continue;
           taskEntryOf(acc, task.id, task.title, memberId).switches.push({
             date,
-            from: gap.from,
-            to: gap.to,
-            seconds: gap.seconds,
-            coveredBy,
+            from: hmOfSeconds(part.fromSec),
+            to: hmOfSeconds(part.toSec),
+            seconds: part.seconds,
+            coveredBy: part.names,
           });
-          return;
         }
       }
+      if (remainingSeconds < minRemainingSeconds) return;
       const justification = matchSheetsJustification(task.id, memberId, date, gap.from, gap.to);
       const stackedMinutes = stackedMinutesSheets(task.id, memberId, date, gap.from, gap.to);
       const justifiedSeconds = justification
         ? Math.min(
-            gap.seconds,
+            remainingSeconds,
             clampedJustificationSeconds(stackedMinutes, justification.windowFrom, justification.windowTo),
           )
         : 0;
@@ -976,7 +1131,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         date,
         from: gap.from,
         to: gap.to,
-        seconds: gap.seconds,
+        seconds: remainingSeconds,
         justified: justification !== undefined,
         justificationMotive: justification?.motive ?? null,
         ...(justification ? { justifiedSeconds } : null),
@@ -997,7 +1152,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
             // Hueco sub-10-min: no es bache (su aporte, si lo hay, es exceso).
             // El conteo de baches NO cambia por el exceso (R6.3).
             if (gap.seconds < BACHE_MIN_SECONDS) continue;
-            pushBacheWindow(memberId, personKey, date, gap, dayWindows, coverEntries);
+            pushBacheWindow(memberId, personKey, date, gap, dayWindows, coverEntries, BACHE_MIN_SECONDS);
           }
         }
       }
@@ -1008,7 +1163,7 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
         for (const [date, gaps] of intraByDate) {
           const dayWindows = coverage.get(`${personKey}|${date}`) ?? [];
           const coverEntries = dayWindows.filter((window) => window.taskId !== task.id);
-          for (const gap of gaps) pushBacheWindow(memberId, personKey, date, gap, dayWindows, coverEntries);
+          for (const gap of gaps) pushBacheWindow(memberId, personKey, date, gap, dayWindows, coverEntries, 1);
         }
       }
     }
@@ -1071,34 +1226,38 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
     }
     // Cada ventana se marca contra el MISMO índice de activas (anclaje por
     // persona); la justificada sigue listada pero descuenta solo su aporte
-    // minutes-aware (igual que planilla y que el PM clampado). Antes: mismo
-    // chequeo de cobertura que planilla (phantoms A→B→A, capa 1) — el bache
-    // que pisa trabajo de la MISMA persona+fecha en OTRA iniciativa (cualquier
-    // fuente) es un cambio, no un bache: se descarta entero, sin prorrateo
-    // (misma semántica exacta: overlap estricto de interiores, el borde no
-    // cubre) y viaja a `switches` (visible en el front, fuera de los totales).
+    // minutes-aware (igual que planilla y que el PM clampado). Cobertura
+    // PRORRATEADA (2026-10-20): el tramo real cubierto por la MISMA
+    // persona+fecha en OTRA iniciativa (cualquier fuente, CAPTCHA incluida)
+    // viaja a `switches`; el remanente sigue como bache.
     const marked: BacheItem[] = [];
     for (const bache of supa.baches) {
-      const dayWindows = coverage.get(`${supa.personKey}|${bache.date}`) ?? [];
+      const dayWindows = platformCoverage.get(`${supa.personKey}|${bache.date}`) ?? [];
       const coverEntries = dayWindows.filter((window) => window.taskId !== supa.taskId);
       // from/to Supabase viajan "HH:MM" (minuto exacto, segundos truncados en
       // origen): misma unidad que el resto, con esa precisión heredada.
       // `?? NaN` para reusar el mismo patrón de guarda que planilla.
       const fromSec = parseBacheDaySeconds(bache.from) ?? NaN;
       const toSec = parseBacheDaySeconds(bache.to) ?? NaN;
+      let remainingSeconds = bache.seconds;
+      let remainingPieces = bache.pieces;
       if (Number.isFinite(fromSec) && Number.isFinite(toSec) && coverEntries.length > 0) {
-        const coveredBy = coveredByNames(coverEntries, fromSec, toSec, bache.date, dayWindows);
-        if (coveredBy.length > 0) {
+        const prorated = prorateBache(bache, coverEntries, dayWindows);
+        remainingSeconds = prorated.remainingSeconds;
+        remainingPieces = prorated.pieces;
+        for (const part of prorated.covered) {
+          if (part.seconds < 60) continue;
           taskEntryOf(acc, supa.taskId, supa.taskTitle).switches.push({
             date: bache.date,
-            from: bache.from,
-            to: bache.to,
-            seconds: bache.seconds,
-            coveredBy,
+            from: hmOfSeconds(part.fromSec),
+            to: hmOfSeconds(part.toSec),
+            seconds: part.seconds,
+            coveredBy: part.names,
           });
-          continue;
         }
       }
+      // Remanente < 10 min: ya no es bache (mismo piso que el canónico).
+      if (remainingSeconds < BACHE_MIN_SECONDS) continue;
       const justification = matchSupabaseJustification(
         supa.taskId,
         supa.personKey,
@@ -1117,12 +1276,14 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
       );
       const justifiedSeconds = justification
         ? Math.min(
-            bache.seconds,
+            remainingSeconds,
             clampedJustificationSeconds(stackedMinutes, justification.windowFrom, justification.windowTo),
           )
         : 0;
       marked.push({
         ...bache,
+        seconds: remainingSeconds,
+        ...(remainingPieces ? { pieces: remainingPieces } : { pieces: undefined }),
         justified: justification !== undefined,
         justificationMotive: justification?.motive ?? null,
         ...(justification ? { justifiedSeconds } : null),
@@ -1410,6 +1571,39 @@ async function loadBachesOverviewUncached(
 
   const allDates = eachDateInRange(desde, hasta);
   const chunks = chunkDates(allDates, bachesChunkDays());
+  // Cobertura CAPTCHA de PLATAFORMA (decisión usuario 2026-10-20): UNA carga
+  // para todo el rango, misma fuente que /seguimiento (`loadCaptchaWorkByPersonByDate`:
+  // sesiones ≥10 min, puente ≤120 s, identidad por email corporativo/vínculo
+  // manual). Se proyecta a segundos-del-día ART y se pasa al motor puro.
+  const captchaPersonIds = new Set<string>();
+  for (const member of members) if (member.personId) captchaPersonIds.add(member.personId);
+  for (const match of matches.values()) {
+    if (match.status === "matched") captchaPersonIds.add(match.personId);
+  }
+  const captchaWork = await loadCaptchaWorkByPersonByDate(desde, hasta, captchaPersonIds);
+  const captchaCoverage: Array<{
+    personKey: string;
+    date: string;
+    startSec: number;
+    endSec: number;
+    name: string;
+  }> = [];
+  for (const [date, byPerson] of captchaWork) {
+    for (const [personKey, intervals] of byPerson) {
+      for (const interval of intervals) {
+        const startSec = msToArtDaySeconds(interval.startMs);
+        const endSec = msToArtDaySeconds(interval.endMs);
+        if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue;
+        captchaCoverage.push({
+          personKey,
+          date,
+          startSec,
+          endSec,
+          name: interval.initiativeName?.trim() ? interval.initiativeName : "Captcha",
+        });
+      }
+    }
+  }
   // Un solo chunk (lo normal en semana e incluso en un mes de 31 días) NO
   // mergea nada: devuelve EXACTAMENTE el resultado del motor de siempre. La
   // paridad bit a bit de este caso es la propiedad dura que cubren los tests.
@@ -1480,6 +1674,7 @@ async function loadBachesOverviewUncached(
         // Ya acotadas al chunk: `buildSupabaseBaches` se construyó con las
         // entregas de este rango, así que NO hace falta filtrarlas por fecha.
         supabaseBaches,
+        captchaCoverage,
         // Justificaciones del RANGO COMPLETO en cada chunk: la clave de anclaje
         // incluye la fecha (`gapJustificationKey`), así que el índice por chunk
         // solo matchea ventanas del día; para chunks disjuntos por fecha el

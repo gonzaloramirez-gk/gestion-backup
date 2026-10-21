@@ -16,7 +16,7 @@ import { listDeliveriesByRange, listDeliveriesByRangeAndSchema } from "@/lib/db/
 import { getInitiativeToleranceSeconds } from "@/lib/db/repos/initiatives"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { buildNetGaps, collapseSameStartSessions, isIdleSpan, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento"
-import { artDateMidnightMs, parseSheetRangeMs, parseSheetTimestampMs, unionCoverNames, externalCoverNames, EXTERNAL_WORK_FALLBACK_LABEL } from "@/lib/domain/seguimiento"
+import { artDateMidnightMs, parseSheetRangeMs, parseSheetTimestampMs, unionCoverage, unionCoverNames } from "@/lib/domain/seguimiento"
 import {
   gapExcessJustificationKey,
   gapJustificationKey,
@@ -30,8 +30,9 @@ import {
 } from "@/lib/db/repos/gap-justifications"
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys"
 import { isSupervisorOwnerOfMember, isSupervisorOwnerOfPerson } from "./gap-justifications-core"
-import { buildBusyIndex, buildGapDetails, buildIntraBacheDetails, buildIntraExcessRanges, externalCoverageToSec, gapBetweenRows, intraBacheWindowsByMemberDate, isCoveredByWindows, loadSheetCoverageForMembers, resolveIntraToleranceSeconds, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
+import { buildBusyIndex, buildGapDetails, buildIntraBacheDetails, buildIntraExcessRanges, gapBetweenRows, intraBacheWindowsByMemberDate, isCoveredByWindows, loadSheetCoverageForMembers, resolveIntraToleranceSeconds, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
 import { computeSheetExcessBuckets } from "@/lib/services/gap-excess"
+import { loadCaptchaWorkByPersonByDate } from "@/lib/services/captcha-coverage"
 
 export type BacheWindow = {
   /** Jornada (fecha de task_sheet_rows, wall-clock local). */
@@ -396,6 +397,8 @@ async function getSupabaseBacheWindows(
   // el permitido flexible cape a la ventana y una permutación cruzaría los
   // segundos entre ventanas).
   const built: Array<{ window: JustifiedBacheWindow; seconds: number }> = []
+  // Tramos cubiertos prorrateados (2026-10-20): switches exactos del canónico.
+  const switchHits: BacheSwitchWindow[] = []
   // Huecos del modelo de EXCESO por día (rework-baches F6.5, R9.1): los mismos
   // intervalos/busy que el bache, extraídos con el canónico compartido.
   const excessGapsByDay = new Map<string, ReturnType<typeof platformDayExcessGapRanges>>()
@@ -422,6 +425,73 @@ async function getSupabaseBacheWindows(
   } catch {
     // Best-effort: sin reuniones, las ventanas quedan como antes.
   }
+  // Cobertura cross-schema + CAPTCHA (decisión usuario 2026-10-20): trabajo de
+  // la MISMA persona en OTROS schemas y sesiones válidas de captcha, por día.
+  // Una query por fuente; idle-spans excluidos con la regla del canónico.
+  const coverByDay = new Map<string, Array<{ startSec: number; endSec: number; name: string }>>()
+  if (byDay.size > 0) {
+    const days = new Set(byDay.keys())
+    type CoverInterval = { startMs: number; endMs: number }
+    const dayAll = new Map<string, CoverInterval[]>()
+    for (const [artDay, rows] of byDay) {
+      for (const r of rows) {
+        const iv = toInterval(r.submitted_at, r.duration_seconds)
+        if (!iv) continue
+        const list = dayAll.get(artDay)
+        if (list) list.push(iv)
+        else dayAll.set(artDay, [iv])
+      }
+    }
+    const rangeDeliveries = await listDeliveriesByRange(desde, hasta)
+    const others = rangeDeliveries.filter((d) => d.schema_id !== schemaId && days.has(d.art_date))
+    if (others.length > 0) {
+      const otherMatches = await preloadRpcMatches(
+        others.map((d) => ({ rpcUsername: d.rpc_username, rpcFullName: d.rpc_full_name })),
+      )
+      // Ídem día: intervalos de OTROS schemas con el nombre display de su
+      // iniciativa (para el `coveredBy` del switch, JOIN del catálogo).
+      const dayOthers = new Map<string, Array<{ iv: CoverInterval; name: string }>>()
+      for (const d of others) {
+        if (otherMatches.get(d.rpc_username.trim().toLowerCase())?.personId !== cleanPersonId) continue
+        const iv = toInterval(d.submitted_at, d.duration_seconds)
+        if (!iv) continue
+        const all = dayAll.get(d.art_date)
+        if (all) all.push(iv)
+        else dayAll.set(d.art_date, [iv])
+        const list = dayOthers.get(d.art_date)
+        const entry = { iv, name: d.initiative_name ?? d.schema_id }
+        if (list) list.push(entry)
+        else dayOthers.set(d.art_date, [entry])
+      }
+      for (const [artDay, items] of dayOthers) {
+        const context = dayAll.get(artDay) ?? []
+        const entries: Array<{ startSec: number; endSec: number; name: string }> = []
+        for (const item of items) {
+          if (isIdleSpan(item.iv, context)) continue
+          const startSec = msToArtDaySeconds(item.iv.startMs)
+          const endSec = msToArtDaySeconds(item.iv.endMs)
+          if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue
+          entries.push({ startSec, endSec, name: item.name })
+        }
+        if (entries.length > 0) coverByDay.set(artDay, entries)
+      }
+    }
+    // Captcha: misma fuente/sesión que /seguimiento (≥10 min, puente ≤120 s).
+    const captchaByDay = await loadCaptchaWorkByPersonByDate(desde, hasta, new Set([cleanPersonId]))
+    for (const [date, byPerson] of captchaByDay) {
+      const intervals = byPerson.get(cleanPersonId)
+      if (!intervals || intervals.length === 0) continue
+      const list = coverByDay.get(date) ?? []
+      for (const iv of intervals) {
+        const startSec = msToArtDaySeconds(iv.startMs)
+        const endSec = msToArtDaySeconds(iv.endMs)
+        if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue
+        list.push({ startSec, endSec, name: iv.initiativeName?.trim() ? iv.initiativeName : "Captcha" })
+      }
+      if (list.length > 0) coverByDay.set(date, list)
+    }
+  }
+
   for (const [artDay, rows] of byDay) {
     if (artDay < desde || artDay > hasta) continue
     const intervals = rows
@@ -438,10 +508,29 @@ async function getSupabaseBacheWindows(
     // PROPIOS de la persona, en ms, tal cual (sin dedupe).
     ownMsByDay.set(artDay, intervals.map((iv) => ({ startMs: iv.startMs, endMs: iv.endMs })))
     const busy = busyByDay.get(artDay) ?? []
+    const midnight = artDateMidnightMs(artDay)
+    const dayCover = coverByDay.get(artDay) ?? []
+    const coverage = midnight === null || dayCover.length === 0
+      ? []
+      : dayCover.map((cover) => ({
+          startMs: midnight + cover.startSec * 1000,
+          endMs: midnight + cover.endSec * 1000,
+          initiativeName: cover.name,
+        }))
     const net = buildNetGaps(intervals, {
       thresholdSeconds: BACHE_MIN_SECONDS,
       ...(busy.length > 0 ? { busy } : null),
+      ...(coverage.length > 0 ? { coverage } : null),
     })
+    for (const hit of net.coverageHits) {
+      switchHits.push({
+        date: artDay,
+        from: toArgTime(new Date(hit.fromMs)),
+        to: toArgTime(new Date(hit.toMs)),
+        seconds: hit.seconds,
+        coveredBy: [...hit.names],
+      })
+    }
     excessGapsByDay.set(artDay, platformDayExcessGapRanges(intervals, busy))
     for (const gap of net.counted) {
       built.push({
@@ -498,119 +587,18 @@ async function getSupabaseBacheWindows(
   }
   built.sort((a, b) => b.window.date.localeCompare(a.window.date) || b.window.from.localeCompare(a.window.from))
 
-  // Cobertura cross-schema (phantoms A→B→A, capa 2): trabajo de la MISMA
-  // persona en OTROS schemas, por día — UNA query indexada al rango (la misma
-  // que el overview; los diálogos abren típicamente por un día) + match bulk.
-  // Misma semántica exacta que el agregado (`isCoveredByWindows` + drop
-  // entero, sin prorrateo; el borde no cubre) y mismos idle-spans excluidos
-  // (inactividad probada no cubre). Las caídas nunca entran.
-  const coverByDay = new Map<string, Array<{ startSec: number; endSec: number; name: string }>>()
-  if (built.length > 0 || excessGapsByDay.size > 0) {
-    const days = new Set([...built.map((b) => b.window.date), ...excessGapsByDay.keys()])
-    const rangeDeliveries = await listDeliveriesByRange(desde, hasta)
-    const others = rangeDeliveries.filter((d) => d.schema_id !== schemaId && days.has(d.art_date))
-    if (others.length > 0) {
-      const otherMatches = await preloadRpcMatches(
-        others.map((d) => ({ rpcUsername: d.rpc_username, rpcFullName: d.rpc_full_name })),
-      )
-      type CoverInterval = { startMs: number; endMs: number }
-      const dayAll = new Map<string, CoverInterval[]>()
-      // Ídem día: intervalos de OTROS schemas con el nombre display de su
-      // iniciativa (para el `coveredBy` del switch, JOIN del catálogo).
-      const dayOthers = new Map<string, Array<{ iv: CoverInterval; name: string }>>()
-      for (const [artDay, rows] of byDay) {
-        if (!days.has(artDay)) continue
-        for (const r of rows) {
-          const iv = toInterval(r.submitted_at, r.duration_seconds)
-          if (!iv) continue
-          const list = dayAll.get(artDay)
-          if (list) list.push(iv)
-          else dayAll.set(artDay, [iv])
-        }
-      }
-      for (const d of others) {
-        if (otherMatches.get(d.rpc_username.trim().toLowerCase())?.personId !== cleanPersonId) continue
-        const iv = toInterval(d.submitted_at, d.duration_seconds)
-        if (!iv) continue
-        const all = dayAll.get(d.art_date)
-        if (all) all.push(iv)
-        else dayAll.set(d.art_date, [iv])
-        const list = dayOthers.get(d.art_date)
-        const entry = { iv, name: d.initiative_name ?? d.schema_id }
-        if (list) list.push(entry)
-        else dayOthers.set(d.art_date, [entry])
-      }
-      for (const [artDay, items] of dayOthers) {
-        const context = dayAll.get(artDay) ?? []
-        const entries: Array<{ startSec: number; endSec: number; name: string }> = []
-        for (const item of items) {
-          if (isIdleSpan(item.iv, context)) continue
-          // ms UTC → segundos-del-día ART (wall local, como el resto).
-          const startSec = msToArtDaySeconds(item.iv.startMs)
-          const endSec = msToArtDaySeconds(item.iv.endMs)
-          if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue
-          entries.push({ startSec, endSec, name: item.name })
-        }
-        if (entries.length > 0) coverByDay.set(artDay, entries)
-      }
-    }
-  }
-
-  const windows: JustifiedBacheWindow[] = []
-  // Huecos cubiertos por otra iniciativa: van APARTE (no son baches, no
-  // totalizan) para que el diálogo muestre el porqué igual que el overview.
-  const switches: BacheSwitchWindow[] = []
+  const windows: JustifiedBacheWindow[] = built.map((item) => item.window)
+  // Huecos cubiertos por otra iniciativa (prorrateados): van APARTE (no son
+  // baches, no totalizan) para que el diálogo muestre el porqué.
   const seenSwitches = new Set<string>()
-  let totalSeconds = 0
-  for (const item of built) {
-    const dayCover = coverByDay.get(item.window.date) ?? []
-    if (dayCover.length > 0) {
-      const fromSec = parseBacheDaySeconds(item.window.from) ?? NaN
-      const toSec = parseBacheDaySeconds(item.window.to) ?? NaN
-      if (Number.isFinite(fromSec) && Number.isFinite(toSec)) {
-        // Predicado ÚNICO compartido con la timeline/overview/reporte
-        // (`unionCoverNames`): overlap exacto O ventana display truncada +
-        // idle-filter. El hueco se descarta ENTERO (sin prorrateo); nombres
-        // deduplicados.
-        const midnight = artDateMidnightMs(item.window.date)
-        let coveredBy: string[]
-        if (midnight === null) {
-          coveredBy = []
-          for (const cover of dayCover) {
-            if (!isCoveredByWindows(fromSec, toSec, [{ startSec: cover.startSec, endSec: cover.endSec }])) continue
-            if (!coveredBy.includes(cover.name)) coveredBy.push(cover.name)
-          }
-        } else {
-          coveredBy = unionCoverNames(
-            midnight + fromSec * 1000,
-            midnight + toSec * 1000,
-            dayCover.map((cover) => ({
-              startMs: midnight + cover.startSec * 1000,
-              endMs: midnight + cover.endSec * 1000,
-              initiativeName: cover.name,
-            })),
-            ownMsByDay.get(item.window.date) ?? [],
-          )
-        }
-        if (coveredBy.length > 0) {
-          const key = `${item.window.date}|${item.window.from}|${item.window.to}`
-          if (!seenSwitches.has(key)) {
-            seenSwitches.add(key)
-            switches.push({
-              date: item.window.date,
-              from: item.window.from,
-              to: item.window.to,
-              seconds: item.seconds,
-              coveredBy,
-            })
-          }
-          continue
-        }
-      }
-    }
-    windows.push(item.window)
-    totalSeconds += item.seconds
+  const switches: BacheSwitchWindow[] = []
+  for (const hit of switchHits) {
+    const key = `${hit.date}|${hit.from}|${hit.to}`
+    if (seenSwitches.has(key)) continue
+    seenSwitches.add(key)
+    switches.push(hit)
   }
+  const totalSeconds = built.reduce((sum, item) => sum + item.seconds, 0)
 
   // Exceso de plataforma (modelo bache-overtime-in-tarea 2026-09-30, R9.1):
   // buckets por (fecha, período) con el piso M (`G <= M` transición, `M < G <
@@ -999,7 +987,6 @@ export async function getBacheWindowsCore(
   // — sin una segunda contabilidad. Un intra cubierto por otra iniciativa es
   // un switch (cambio), no un bache: no totaliza.
   const intraBaches = buildIntraBacheDetails(rows, toleranceSeconds, busyByMemberDate)
-  const coverageSec = externalCoverageToSec(coverageByMemberDate)
   // Intervalos PROPIOS por día (ms, sin dedupe): contexto del día para el
   // predicado compartido `unionCoverNames` (idle-filter de la cobertura).
   const ownMsByDate = new Map<string, Array<{ startMs: number; endMs: number }>>()
@@ -1057,42 +1044,46 @@ export async function getBacheWindowsCore(
         // viaja en `excess`). El conteo de baches no cambia por el exceso (R6.3).
         if (gap.seconds < BACHE_MIN_SECONDS) continue
         const coverage = coverageByMemberDate.get(`${memberId}|${date}`)
+        let remainingSeconds = gap.seconds
         if (coverage && coverage.length > 0) {
           const fromMs = parseSheetTimestampMs(gap.from)
           const toMs = parseSheetTimestampMs(gap.to)
           if (fromMs !== null && toMs !== null) {
-            const coveredBy = unionCoverNames(fromMs, toMs, coverage, ownMsByDate.get(date) ?? [])
-            if (coveredBy.length > 0) {
-              const key = `${date}|${gap.from}|${gap.to}`
-              if (!seenSwitches.has(key)) {
-                seenSwitches.add(key)
-                switches.push({
-                  date,
-                  from: gap.from.slice(11, 16),
-                  to: gap.to.slice(11, 16),
-                  seconds: gap.seconds,
-                  coveredBy,
-                })
-              }
-              continue
+            // Cobertura PRORRATEADA (2026-10-20): el tramo cubierto real va a
+            // switches; el remanente sigue como bache con la MISMA ventana.
+            const split = unionCoverage(fromMs, toMs, coverage, ownMsByDate.get(date) ?? [])
+            remainingSeconds = Math.max(0, gap.seconds - Math.min(gap.seconds, split.coveredSeconds))
+            for (const part of split.covered) {
+              if (part.seconds < 60) continue
+              const key = `${date}|${toArgTime(new Date(part.fromMs))}|${toArgTime(new Date(part.toMs))}`
+              if (seenSwitches.has(key)) continue
+              seenSwitches.add(key)
+              switches.push({
+                date,
+                from: toArgTime(new Date(part.fromMs)),
+                to: toArgTime(new Date(part.toMs)),
+                seconds: part.seconds,
+                coveredBy: [...part.names],
+              })
             }
           }
         }
+        if (remainingSeconds < BACHE_MIN_SECONDS) continue
         built.push({
           window: {
             date,
             from: gap.from.slice(11, 16),
             to: gap.to.slice(11, 16),
-            minutes: bacheMinutes(gap.seconds),
+            minutes: bacheMinutes(remainingSeconds),
             justification: null,
             justifications: [],
             justifiedMinutes: 0,
-            pendingMinutes: bacheMinutes(gap.seconds),
+            pendingMinutes: bacheMinutes(remainingSeconds),
             voidedJustifications: [],
             canJustify: false,
             canVoid: false,
           },
-          seconds: gap.seconds,
+          seconds: remainingSeconds,
         })
       }
     }
@@ -1110,50 +1101,48 @@ export async function getBacheWindowsCore(
         const fromSec = parseBacheDaySeconds(gap.from)
         const toSec = parseBacheDaySeconds(gap.to)
         if (fromSec === null || toSec === null) continue
-        const cover = coverageSec.get(`${memberId}|${date}`) ?? []
-        // Veredicto del header (overlap estricto en segundos del día) y nombres
-        // display de las ventanas que lo producen (misma regla estricta, en ms:
-        // `externalCoverNames`); sin nombre resoluble, el label de fallback para
-        // que el switch nunca quede vacío.
-        if (cover.length > 0 && isCoveredByWindows(fromSec, toSec, cover)) {
-          const fromMs = parseSheetTimestampMs(gap.from)
-          const toMs = parseSheetTimestampMs(gap.to)
-          const names =
-            fromMs !== null && toMs !== null
-              ? externalCoverNames(fromMs, toMs, coverageByMemberDate.get(`${memberId}|${date}`) ?? [])
-              : []
-          const coveredBy = names.length > 0 ? names : [EXTERNAL_WORK_FALLBACK_LABEL]
-          const key = `${date}|${gap.from}|${gap.to}`
-          if (!seenSwitches.has(key)) {
+        const fromMs = parseSheetTimestampMs(gap.from)
+        const toMs = parseSheetTimestampMs(gap.to)
+        const msCoverage = coverageByMemberDate.get(`${memberId}|${date}`) ?? []
+        let remainingSeconds = gap.seconds
+        if (fromMs !== null && toMs !== null && msCoverage.length > 0) {
+          // Cobertura PRORRATEADA del intra (2026-10-20): solo el solape real
+          // resta; el resto del remanente `net − M` sigue siendo bache.
+          const split = unionCoverage(fromMs, toMs, msCoverage, [])
+          remainingSeconds = Math.max(0, gap.seconds - Math.min(gap.seconds, split.coveredSeconds))
+          for (const part of split.covered) {
+            if (part.seconds < 60) continue
+            const key = `${date}|${toArgTime(new Date(part.fromMs))}|${toArgTime(new Date(part.toMs))}`
+            if (seenSwitches.has(key)) continue
             seenSwitches.add(key)
             switches.push({
               date,
-              from: gap.from.slice(11, 16),
-              to: gap.to.slice(11, 16),
-              seconds: gap.seconds,
-              coveredBy,
+              from: toArgTime(new Date(part.fromMs)),
+              to: toArgTime(new Date(part.toMs)),
+              seconds: part.seconds,
+              coveredBy: [...part.names],
             })
           }
-          continue
         }
+        if (remainingSeconds <= 0) continue
         built.push({
           window: {
             date,
             from: gap.from.slice(11, 16),
             to: gap.to.slice(11, 16),
-            minutes: bacheMinutes(gap.seconds),
+            minutes: bacheMinutes(remainingSeconds),
             // Origen visible: en tarea (remanente del span de una fila). Mismo
             // tag que el path Supabase para el badge "En tarea" del modal.
             kind: "self",
             justification: null,
             justifications: [],
             justifiedMinutes: 0,
-            pendingMinutes: bacheMinutes(gap.seconds),
+            pendingMinutes: bacheMinutes(remainingSeconds),
             voidedJustifications: [],
             canJustify: false,
             canVoid: false,
           },
-          seconds: gap.seconds,
+          seconds: remainingSeconds,
         })
       }
     }

@@ -20,7 +20,7 @@ import { randomUUID } from "node:crypto"
 
 import { getDb } from "../lib/db/connection"
 import { mutate } from "../lib/db/query"
-import { listActiveProfiles, upsertProfile } from "../lib/db/repos/manual-loads"
+import { listProfiles, upsertProfile } from "../lib/db/repos/manual-loads"
 import { getPersonByCanonical, getPersonByEmail } from "../lib/db/repos/people"
 import { normalizePersonName } from "../lib/domain/person"
 
@@ -30,6 +30,8 @@ type SeedEntry = {
   bu: string
   track: string
   activity: "reverse_search" | "regular_tag"
+  /** false = perfil creado pero apagado (sin acceso). Default true. */
+  enabled?: boolean
 }
 
 /**
@@ -37,13 +39,17 @@ type SeedEntry = {
  *
  * `team_owner` es POR PERSONA: marina y nicole comparten bu/track/activity
  * (AURORA / Claims_Sellers / regular_tag) pero pertenecen a equipos distintos.
+ *
+ * AURORA queda APAGADA por decisión de producto (2026-10-22): los perfiles se
+ * crean con `enabled: false`, así no ven la sección ni pueden cargar. Para
+ * prenderla alcanza con sacar el flag y volver a correr el seed (idempotente).
  */
 const ENTRIES: SeedEntry[] = [
-  // Iniciativa 1 — AURORA / Claims_Sellers / regular_tag
-  { email: "marina.giardino@grupokelsoft.com", teamOwner: "CI", bu: "AURORA", track: "Claims_Sellers", activity: "regular_tag" },
-  { email: "nicole.fernandez@grupokelsoft.com", teamOwner: "Shipping", bu: "AURORA", track: "Claims_Sellers", activity: "regular_tag" },
+  // Iniciativa 1 — AURORA / Claims_Sellers / regular_tag — OFF por ahora.
+  { email: "marina.giardino@grupokelsoft.com", teamOwner: "CI", bu: "AURORA", track: "Claims_Sellers", activity: "regular_tag", enabled: false },
+  { email: "nicole.fernandez@grupokelsoft.com", teamOwner: "Shipping", bu: "AURORA", track: "Claims_Sellers", activity: "regular_tag", enabled: false },
 
-  // Iniciativa 2 — T&B / T&B / reverse_search
+  // Iniciativa 2 — T&B / T&B / reverse_search — HABILITADA.
   { email: "tomas.muttis@grupokelsoft.com", teamOwner: "T&B and Sports", bu: "T&B", track: "T&B", activity: "reverse_search" },
   { email: "juan.real@grupokelsoft.com", teamOwner: "T&B and Sports", bu: "T&B", track: "T&B", activity: "reverse_search" },
   { email: "agustina.barraza@grupokelsoft.com", teamOwner: "T&B and Sports", bu: "T&B", track: "T&B", activity: "reverse_search" },
@@ -144,6 +150,7 @@ async function main(): Promise<void> {
       bu: entry.bu,
       track: entry.track,
       activity: entry.activity,
+      enabled: entry.enabled,
     })
     written += 1
   }
@@ -171,12 +178,15 @@ async function main(): Promise<void> {
     )
   }
 
-  // Resumen por persona: confirma que las dos iniciativas quedaron habilitadas.
-  console.log("\nIniciativas habilitadas:")
+  // Resumen por persona: confirma qué iniciativas quedaron habilitadas.
+  console.log("\nIniciativas:")
   for (const [email, person] of resolved) {
     if (!person.personId) continue
-    const profiles = await listActiveProfiles(person.personId)
-    console.log(`  ${email}: ${profiles.map((profile) => `${profile.bu}/${profile.track}/${profile.activity}`).join(", ") || "—"}`)
+    const profiles = await listProfiles(person.personId)
+    const label = profiles
+      .map((profile) => `${profile.bu}/${profile.track}/${profile.activity}${profile.enabled ? "" : " (OFF)"}`)
+      .join(", ")
+    console.log(`  ${email}: ${label || "—"}`)
   }
 
   console.log(`\n${written} perfil(es) escritos.`)

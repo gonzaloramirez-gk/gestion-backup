@@ -161,6 +161,17 @@ export async function listActiveProfiles(personId: string): Promise<ManualLoadPr
   return rows.map(toProfile)
 }
 
+/** TODOS los perfiles (incluye apagados) — reporte del seed, no UI. */
+export async function listProfiles(personId: string): Promise<ManualLoadProfile[]> {
+  const rows = await query<ProfileRow>(
+    `SELECT * FROM manual_load_profiles
+     WHERE person_id = ?
+     ORDER BY bu COLLATE NOCASE, track COLLATE NOCASE, activity`,
+    [personId],
+  )
+  return rows.map(toProfile)
+}
+
 /** ¿Puede ver la sección? Una sola query indexada (EXISTS, no COUNT). */
 export async function hasActiveProfile(personId: string): Promise<boolean> {
   const row = await queryOne<{ ok: number }>(
@@ -192,7 +203,8 @@ export async function findActiveProfile(
 
 /**
  * Alta/actualización idempotente de un perfil. La usa el script de seed: el
- * `team_owner` se pisa (es config, no historial).
+ * `team_owner` se pisa (es config, no historial) y `enabled` también, así
+ * apagar una iniciativa es re-correr el seed con `enabled: false`.
  */
 export async function upsertProfile(input: {
   personId: string
@@ -200,14 +212,25 @@ export async function upsertProfile(input: {
   bu: string
   track: string
   activity: string
+  /** default true. false = perfil existente pero sin acceso (sección oculta). */
+  enabled?: boolean
 }): Promise<void> {
   await mutate(
     `INSERT INTO manual_load_profiles (id, person_id, team_owner, bu, track, activity, enabled, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (person_id, bu, track, activity) DO UPDATE SET
        team_owner = excluded.team_owner,
-       enabled = 1`,
-    [randomUUID(), input.personId, input.teamOwner, input.bu, input.track, input.activity, new Date().toISOString()],
+       enabled = excluded.enabled`,
+    [
+      randomUUID(),
+      input.personId,
+      input.teamOwner,
+      input.bu,
+      input.track,
+      input.activity,
+      input.enabled === false ? 0 : 1,
+      new Date().toISOString(),
+    ],
   )
 }
 

@@ -16,8 +16,11 @@ import { mutate } from "@/lib/db/query"
 import {
   claimNextPendingSync,
   countPendingSyncs,
+  findActiveProfile,
+  hasActiveProfile,
   markLoadSyncError,
   upsertLoad,
+  upsertProfile,
   type ManualTaskLoad,
 } from "@/lib/db/repos/manual-loads"
 import {
@@ -361,6 +364,35 @@ async function seedPersonAndLoad(personId: string, email: string): Promise<Manua
     values: VALUES,
   })
 }
+
+describe("perfiles apagados (enabled = 0)", () => {
+  const AURORA = { teamOwner: "CI", bu: "AURORA", track: "Claims_Sellers", activity: "regular_tag" }
+
+  it("no dan acceso ni permiten cargar", async () => {
+    await upsertProfile({ personId: "p30", ...AURORA, enabled: false })
+
+    assert.equal(await hasActiveProfile("p30"), false)
+    assert.equal(await findActiveProfile("p30", AURORA.bu, AURORA.track, AURORA.activity), undefined)
+
+    const result = await saveManualLoad({
+      personId: "p30",
+      bu: AURORA.bu,
+      track: AURORA.track,
+      activity: AURORA.activity,
+      raw: { not_found: "1", hard_match: "1", no_match: "1" },
+    })
+    assert.equal(result.ok, false)
+  })
+
+  it("volver a correr el seed con enabled lo prende (idempotente)", async () => {
+    await upsertProfile({ personId: "p31", ...AURORA, enabled: false })
+    assert.equal(await hasActiveProfile("p31"), false)
+
+    await upsertProfile({ personId: "p31", ...AURORA, enabled: true })
+    assert.equal(await hasActiveProfile("p31"), true)
+    assert.ok(await findActiveProfile("p31", AURORA.bu, AURORA.track, AURORA.activity))
+  })
+})
 
 describe("pushManualLoadNow (guardado inmediato)", () => {
   it("empuja en el acto, deja la fila enviada y no repite", async () => {

@@ -10,6 +10,8 @@ Rama `feat/captcha-public-api` · Runner `node --import tsx --test` · Entrega: 
 - **S6 (textual del usuario, L5)**: "que por default tenga la vista del filtrado de hoy, solo si el usuario selecciona pone desde hasta". Default = hoy (un solo día, ART); `?desde=&hasta=` sólo cuando el usuario elige. Fecha mal formada, rango invertido o más largo que el tope → **400 con el motivo**, nunca un recorte ni un fallback silencioso a hoy.
 - **S7 (textual del usuario, L5)**: "Que diga captcha Kelsoft" → el título de la página y el `<title>` dicen "Captcha Kelsoft".
 - **S8 (textual del usuario, L5)**: "audita que las peticiones al worker sean livianas, traiga solo esa data y no tenga bugs" → el Worker reenvía **sólo** `desde`/`hasta` validados, descarta cualquier otro parámetro, no reenvía cookies ni headers del navegador, manda el secreto en header y nunca en la URL, y devuelve el body del tracker tal cual. Cache en memoria **por rango** (hoy y un rango no se mezclan), nunca cachea errores.
+- **S9 (textual del usuario, L6)**: "a ver entonces solo worker vps. con secreto" → el endpoint de producción vive en el **worker del VPS**, no en Vercel: `GET /captcha/stats` en el `node:http` de `ingest-intake.ts` (público `<host>/api/captcha/stats`, el proxy recorta `/api`), mismo `CAPTCHA_PUBLIC_SECRET` y el **mismo núcleo** que la ruta de Next (`respondCaptchaPublic`). Dos copias del mismo contrato es cómo terminan divergiendo. La ruta de Vercel se conserva como fallback: ya está testeada y no cuesta nada.
+- **S10 (textual del usuario, L6)**: "dame el paso a paso para desplegar en cloduflare" → el dashboard se publica en Cloudflare Workers free y el Worker es el único que conoce el secreto; apunta al endpoint del VPS.
 - **S3 (textual del usuario)**: "Si, algo seguro facil" → el endpoint exige secreto compartido (`CAPTCHA_PUBLIC_SECRET`), nunca queda abierto. Sin header: 401. Secreto inválido: 403. Variable ausente: 500 (fail-closed, nunca "pasa igual"). Comparación timing-safe de longitud constante, con rate limit por IP antes de comparar.
 - **S4 (textual del usuario)**: "hace el proyeecto en el escritorio con vite super liviano que consulte al endpoint del tracker, capaz el endopoint del worker no?" → app Vite vanilla-TS en `C:\Users\Gonza\Desktop\captcha-dashboard`; el navegador NUNCA ve el secreto: solo llama a `/api/stats` del Worker, y el Worker es el único que habla con el tracker.
 - **S5 (plataforma)**: hosting Cloudflare Workers free (100.000 requests/día, sin restricción comercial, sin tarjeta). Vercel Hobby queda descartado: su doc restringe el plan a uso "non-commercial, personal" y esto es un dashboard interno de la empresa.
@@ -52,6 +54,7 @@ Se reusa `SEGUIMIENTO_RANGE_MAX_DAYS` (31), el mismo tope que el resto del track
 | T5 | Verificación: tests, typecheck, build de Vite, verifier independiente | S1–S5 | verifier | ✅ |
 | T6 | Rango `?desde=&hasta=` con default hoy y rechazo 400 de rangos inválidos (reabre T2/T3 por L5) | S2, S6 | inline | ✅ |
 | T7 | Título "Captcha Kelsoft" + filtro de fechas en la UI + auditoría y tests del Worker | S7, S8 | inline | ✅ |
+| T8 | Endpoint en el server del VPS con el núcleo compartido + tests HTTP del server | S9 | inline | ✅ |
 ## Log
 
 - **L1 (pedido original, textual)**: "Es posible desplegar un proyecto super sencillo, que lea la bd cada 5 tiempo y arme solo la vista de /captcha? Crearia en turso un usuario only read, asi puedo pasar ese dashboard. Solo ranking top 10 de todo el proyecto compeltted + banned. El total de tareas tomadas, total de compelted, total de banned total de time out"
@@ -84,6 +87,15 @@ Verifier independiente sobre `git diff b89fd6b..HEAD` + el proyecto del escritor
 - `npm test` (dashboard) → **19/19 pass**.
 
 Advisories aceptados sin cambio: el `DATE_RE` del Worker acepta fechas imposibles y las reenvía (el tracker las rechaza con 400 y no se cachean — la autoridad es del tracker); el arranque del cliente manda `?desde=hoy&hasta=hoy` explícito en vez de depender del default del servidor (mismo resultado).
+
+### Ronda L6 — el endpoint se muda al VPS (S9/S10)
+
+- **L6 (textual, decisión de arquitectura)**: "a ver entonces solo worker vps. con secreto y dame el paso a paso para desplegar en cloduflare"
+- **Por qué**: el worker del VPS ya expone HTTP público (`Dockerfile.worker` hace `EXPOSE 3001`; `startIngestServer` tiene `/health`, `/ingest/sheets`, `/ingest/status`) y ya tiene la conexión a Turso, sin cold start. El endpoint no necesitaba Vercel.
+- **Implementación**: `respondCaptchaPublic` en `lib/services/captcha-public.ts` es el núcleo HTTP-agnóstico (auth + rango + payload). Lo consumen dos transportes: `app/api/public/captcha/route.ts` (Next, fallback) y `handleCaptchaStats` en `lib/services/ingest-intake.ts` (VPS, producción). El rate limit queda en cada transporte.
+- **Ruta pública**: `<host-del-vps>/api/captcha/stats`. El server matchea `/captcha/stats` porque el proxy inverso recorta `/api` (misma evidencia que `M6_PUSH_URL` → `/ingest/sheets`).
+- **Tests**: `tests/captcha-public-vps.test.ts` arranca el `node:http` real en puerto efímero y le pega por HTTP — 13 casos: 401/403/500/405, `x-api-token` repetido (Node lo une con `", "` → 403), Bearer válido, default hoy, rango explícito, 400 por tope, `no-store`, `/health` intacto, `/api/captcha/stats` inexistente en el server (el recorte es del proxy).
+- **Riesgo operativo a confirmar**: el proxy inverso del VPS tiene que enrutar `/api/captcha/stats` al puerto 3001. Si tiene una regla explícita sólo para `/api/ingest/*`, la ruta nueva da 404 hasta agregarla.
 - **Decisión (plataforma)**: Cloudflare Workers free. Vercel Hobby descartado por contrato (non-commercial only, `vercel.com/docs/plans/hobby`). Netlify free pasó a créditos (300/mes, deploy de producción = 15).
 - **Decisión (seguridad)**: token read-only de Turso descartado. Exponía toda la base, incluidas `users.password_hash` y las cookies del proveedor en claro en `captcha_sync_state`. El endpoint del tracker acota el problema a un solo SELECT.
 - **Decisión (costo)**: sin rollup por ahora; se agrega cuando la tabla se acerque a las 365k filas, sin tocar el contrato.

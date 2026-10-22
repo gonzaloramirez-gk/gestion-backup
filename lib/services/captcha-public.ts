@@ -10,9 +10,11 @@
  */
 import { timingSafeEqual } from "node:crypto";
 
+import { todayISO } from "@/lib/domain/date";
 import { query } from "@/lib/db/query";
 import {
   buildCaptchaPublicPayload,
+  resolveCaptchaPublicRange,
   type CaptchaPublicAggRow,
   type CaptchaPublicPayload,
 } from "@/lib/domain/captcha-public";
@@ -44,9 +46,17 @@ function secretsEqual(provided: string, expected: string): boolean {
 }
 
 /** Token del consumidor: `Authorization: Bearer <t>` o `x-api-token: <t>`. */
+export function captchaPublicTokenFrom(
+  authorization: string | null | undefined,
+  apiToken: string | null | undefined,
+): string | null {
+  const bearer = (authorization ?? "").match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
+  return bearer || (apiToken ?? "").trim() || null;
+}
+
+/** Igual que `captchaPublicTokenFrom`, pero desde un `Request` de la web. */
 export function captchaPublicToken(request: Request): string | null {
-  const bearer = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
-  return bearer || request.headers.get("x-api-token")?.trim() || null;
+  return captchaPublicTokenFrom(request.headers.get("authorization"), request.headers.get("x-api-token"));
 }
 
 /**
@@ -107,4 +117,49 @@ export async function getCaptchaPublicPayload(
 ): Promise<CaptchaPublicPayload> {
   const rows = await readCaptchaPublicRows(desde, hasta);
   return buildCaptchaPublicPayload(rows, { desde, hasta }, now.toISOString());
+}
+
+export type CaptchaPublicHttpResponse = {
+  status: number;
+  body: Record<string, unknown>;
+  headers: Record<string, string>;
+};
+
+/**
+ * Núcleo HTTP-agnóstico del endpoint público: auth fail-closed, rango y payload.
+ *
+ * Existe para que las DOS superficies que lo exponen —la ruta de Next en Vercel
+ * y el server `node:http` del worker del VPS— compartan una sola
+ * implementación. Dos copias del mismo contrato es cómo terminan divergiendo:
+ * una acepta un rango que la otra rechaza y nadie se entera.
+ *
+ * El rate limit NO vive acá: cada transporte tiene el suyo (Map por proceso en
+ * Next, sliding window en el worker).
+ */
+export async function respondCaptchaPublic(input: {
+  token: string | null;
+  searchParams: URLSearchParams;
+  now?: Date;
+}): Promise<CaptchaPublicHttpResponse> {
+  const noStore = { "Cache-Control": "no-store" };
+
+  const auth = assertCaptchaPublicSecret(input.token);
+  if (!auth.ok) return { status: auth.status, body: { ok: false, error: auth.error }, headers: noStore };
+
+  const range = resolveCaptchaPublicRange(
+    { desde: input.searchParams.get("desde"), hasta: input.searchParams.get("hasta") },
+    todayISO(),
+  );
+  if (!range.ok) return { status: 400, body: { ok: false, error: range.error }, headers: noStore };
+
+  try {
+    const payload = await getCaptchaPublicPayload(range.desde, range.hasta, input.now);
+    // `no-store` a propósito, igual que /api/analytics/*: el CDN de Vercel cachea
+    // las respuestas de Function con `s-maxage` usando la URL (y `Vary`) como
+    // clave, y `x-api-token` no participa — el 200 autenticado quedaría servido
+    // a cualquiera que pegue sin header.
+    return { status: 200, body: payload as unknown as Record<string, unknown>, headers: noStore };
+  } catch {
+    return { status: 500, body: { ok: false, error: "No se pudieron leer las estadísticas." }, headers: noStore };
+  }
 }

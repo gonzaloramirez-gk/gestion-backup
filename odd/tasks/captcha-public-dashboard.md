@@ -75,6 +75,15 @@ Se reusa `SEGUIMIENTO_RANGE_MAX_DAYS` (31), el mismo tope que el resto del track
 1. **`hasta` solo, sin `desde`, resolvía invertido.** `desde` caía a hoy y `hasta` al día elegido → 400 espurio. Lo cazó un test propio antes de llegar a producción; corregido a `desde = desde || hasta || hoy`.
 2. **El proxy de Vite borraba el query string.** `rewrite: () => "/api/public/captcha"` devolvía una ruta fija, así que en desarrollo el filtro de fechas quedaba muerto aunque el Worker de producción sí lo respeta: `?desde=2026-10-20` devolvía el rango de hoy. Corregido a `rewrite: (path) => path.replace(...)`, que conserva la query.
 3. **La cache del Worker era de una sola entrada.** Con el filtro de fechas, un pedido de hoy podía devolver el rango cacheado antes. Ahora la clave del cache es la query saneada y hay un tope de 8 entradas. Pineado por test.
+
+### Verificación independiente (ronda L5) — sin blockers
+
+Verifier independiente sobre `git diff b89fd6b..HEAD` + el proyecto del escritorio. Veredicto: **S1–S8 met, ningún blocker**. Confirmó además, con sondas propias: el default es ART y no UTC (un instante `2026-10-23T01:30Z` formatea como `2026-10-22`), el 400 de rango va **después** del auth (sin header → 401, secreto inválido → 403, nunca 400), la inyección por `desde` se rechaza por `isISODate` y la SQL está parametrizada, y el Worker no reenvía cookies ni headers del navegador. Adoptó sus sondas como tests: `tests/captcha-public-range-boundary.test.ts` (bordes 31/32 con cambios de mes, año y bisiesto + orden de gates + inyección) y 3 casos más en `worker.test.js`.
+
+- `node --import tsx --test --test-force-exit tests/captcha-public*.test.ts` → **50/50 pass**.
+- `npm test` (dashboard) → **19/19 pass**.
+
+Advisories aceptados sin cambio: el `DATE_RE` del Worker acepta fechas imposibles y las reenvía (el tracker las rechaza con 400 y no se cachean — la autoridad es del tracker); el arranque del cliente manda `?desde=hoy&hasta=hoy` explícito en vez de depender del default del servidor (mismo resultado).
 - **Decisión (plataforma)**: Cloudflare Workers free. Vercel Hobby descartado por contrato (non-commercial only, `vercel.com/docs/plans/hobby`). Netlify free pasó a créditos (300/mes, deploy de producción = 15).
 - **Decisión (seguridad)**: token read-only de Turso descartado. Exponía toda la base, incluidas `users.password_hash` y las cookies del proveedor en claro en `captcha_sync_state`. El endpoint del tracker acota el problema a un solo SELECT.
 - **Decisión (costo)**: sin rollup por ahora; se agrega cuando la tabla se acerque a las 365k filas, sin tocar el contrato.

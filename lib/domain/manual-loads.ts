@@ -9,7 +9,14 @@
  * Las columnas de la hoja `Events` son EXTERNAS (las escribe también otro
  * sistema). El orden de `buildSheetRow` es un contrato: A-O, tal cual.
  */
-import { APP_TIMEZONE } from "./date"
+/**
+ * Zona de la hoja `Events` (Configuración regional de la planilla:
+ * GMT-05:00 Bogotá). El timestamp de la columna A SIEMPRE se escribe en esta
+ * zona, no en ART: la hoja es compartida con el sistema de origen y una fila
+ * nuestra con hora argentina quedaba 2 h adelantada respecto del insumo.
+ * Configurable por `GOOGLE_SHEETS_TIMEZONE` en el worker.
+ */
+export const DEFAULT_SHEET_TIME_ZONE = "America/Bogota"
 
 /** Actividades habilitadas hoy: cada una pide campos distintos. */
 export type ManualLoadActivity = "reverse_search" | "regular_tag"
@@ -159,23 +166,31 @@ export function validateManualLoad(
 // Hoja `Events` (contrato externo A-O)
 // ---------------------------------------------------------------------------
 
-const sheetTimestampFormatter = new Intl.DateTimeFormat("en-GB", {
-  timeZone: APP_TIMEZONE,
-  day: "2-digit",
-  month: "2-digit",
-  year: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hourCycle: "h23",
-})
+const sheetTimestampFormatters = new Map<string, Intl.DateTimeFormat>()
 
-/** `19/10/2026 15:01:46` — el formato que ya usa la hoja (ART). */
-export function formatSheetTimestamp(iso: string): string {
+function sheetTimestampFormatter(timeZone: string): Intl.DateTimeFormat {
+  const cached = sheetTimestampFormatters.get(timeZone)
+  if (cached) return cached
+  const formatter = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  })
+  sheetTimestampFormatters.set(timeZone, formatter)
+  return formatter
+}
+
+/** `19/10/2026 13:01:46` — formato de la hoja, en la zona de la hoja. */
+export function formatSheetTimestamp(iso: string, timeZone: string = DEFAULT_SHEET_TIME_ZONE): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return ""
   const parts: Record<string, string> = {}
-  for (const part of sheetTimestampFormatter.formatToParts(date)) parts[part.type] = part.value
+  for (const part of sheetTimestampFormatter(timeZone).formatToParts(date)) parts[part.type] = part.value
   return `${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}:${parts.second}`
 }
 
@@ -187,6 +202,8 @@ export function userIdFromEmail(email: string): string {
 export type SheetRowInput = {
   /** ISO del primer submit: una corrección conserva el timestamp original. */
   submittedAt: string
+  /** Zona de la hoja para la columna A (default Bogotá). */
+  timeZone?: string
   clientEventId: string
   workerEmail: string
   teamOwner: string
@@ -204,7 +221,7 @@ export type SheetRowInput = {
 export function buildSheetRow(input: SheetRowInput): Array<string | number> {
   const { values } = input
   return [
-    formatSheetTimestamp(input.submittedAt),
+    formatSheetTimestamp(input.submittedAt, input.timeZone ?? DEFAULT_SHEET_TIME_ZONE),
     input.clientEventId,
     input.workerEmail,
     userIdFromEmail(input.workerEmail),

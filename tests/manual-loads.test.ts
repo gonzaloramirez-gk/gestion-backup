@@ -3,7 +3,8 @@
  *
  * Cubre lo que puede romperse en silencio:
  *   - reglas puras: derivación de `found`, validaciones y avisos;
- *   - contrato de la hoja: 15 columnas, celdas vacías (NO 0) y timestamp ART;
+ *   - contrato de la hoja: 15 columnas, celdas vacías (NO 0) y timestamp en
+ *     la zona de la hoja (Bogotá, no ART);
  *   - dedupe del día: recargar actualiza, no duplica, y conserva el UUID;
  *   - push: append vs update reubicando por `client_event_id`;
  *   - drain: marca enviado y deja pendiente ante un fallo de Google.
@@ -38,7 +39,7 @@ import { pushManualLoadNow } from "@/lib/services/manual-loads-sync"
 import { pushLoadToSheet, type SheetsTransport } from "@/lib/services/manual-loads-sheet"
 import { saveManualLoad } from "@/lib/services/manual-loads"
 
-const CONFIG = { spreadsheetId: "sheet-test", tab: "Events" }
+const CONFIG = { spreadsheetId: "sheet-test", tab: "Events", timeZone: "America/Bogota" }
 
 beforeEach(async () => {
   await resetDb()
@@ -118,7 +119,7 @@ describe("buildSheetRow", () => {
     })
 
     assert.equal(row.length, SHEET_COLUMN_COUNT)
-    assert.equal(row[0], "19/10/2026 15:01:46") // ART, no UTC
+    assert.equal(row[0], "19/10/2026 13:01:46") // Bogotá (UTC-5), no ART
     assert.equal(row[1], "6514b314-d0fe-4741-be82-c6864c4d99ba")
     assert.equal(row[2], "aorue@grupokelsoft.com")
     assert.equal(row[3], "aorue")
@@ -134,6 +135,22 @@ describe("buildSheetRow", () => {
     assert.equal(row[12], "")
     assert.equal(row[13], "")
     assert.equal(row[14], "")
+  })
+
+  it("permite override explícito de la zona de la hoja", () => {
+    const row = buildSheetRow({
+      submittedAt: "2026-10-19T18:01:46.000Z",
+      timeZone: "America/Argentina/Buenos_Aires",
+      clientEventId: "6514b314-d0fe-4741-be82-c6864c4d99ba",
+      workerEmail: "aorue@grupokelsoft.com",
+      teamOwner: "T&B and Sports",
+      bu: "T&B",
+      track: "T&B",
+      activity: "reverse_search",
+      values: { quantity: 216, found: 142, not_found: 74, hard_match: null, soft_match: null, no_match: null },
+    })
+
+    assert.equal(row[0], "19/10/2026 15:01:46")
   })
 
   it("un ISO inválido no rompe el formateo", () => {
@@ -298,7 +315,10 @@ describe("pushLoadToSheet", () => {
     assert.ok(append.url.includes("valueInputOption=USER_ENTERED"))
     // OVERWRITE (no INSERT_ROWS): conserva el formato de la fila vacía.
     assert.ok(append.url.includes("insertDataOption=OVERWRITE"))
-    assert.equal((append.body as { values: unknown[][] }).values[0].length, SHEET_COLUMN_COUNT)
+    const body = append.body as { values: string[][] }
+    assert.equal(body.values[0].length, SHEET_COLUMN_COUNT)
+    // La fila usa la zona de la config de la hoja (Bogotá), no ART.
+    assert.equal(body.values[0][0], "19/10/2026 13:01:46")
   })
 
   it("actualiza la fila existente en vez de duplicar", async () => {

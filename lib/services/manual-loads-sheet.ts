@@ -15,7 +15,7 @@
  */
 import { GoogleAuth } from "google-auth-library"
 
-import { buildSheetRow, type SheetRowInput } from "@/lib/domain/manual-loads"
+import { buildSheetRow, DEFAULT_SHEET_TIME_ZONE, type SheetRowInput } from "@/lib/domain/manual-loads"
 import { valuesOf, type ManualTaskLoad } from "@/lib/db/repos/manual-loads"
 
 const SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
@@ -32,11 +32,14 @@ export class ManualLoadsSheetError extends Error {
   }
 }
 
-export type SheetConfig = { spreadsheetId: string; tab: string }
+export type SheetConfig = { spreadsheetId: string; tab: string; timeZone: string }
 
 /**
  * Env del worker. `GOOGLE_SHEETS_TAB` default `Events`; el `gid` de la URL de
  * Docs NO sirve para la API (necesita el título de la pestaña).
+ * `GOOGLE_SHEETS_TIMEZONE` default `America/Bogota`: tiene que coincidir con la
+ * Configuración regional de la planilla, porque la columna A se escribe en esa
+ * zona (no en ART).
  */
 export function sheetConfig(): SheetConfig {
   const spreadsheetId = (process.env.GOOGLE_SHEETS_SPREADSHEET_ID ?? "").trim()
@@ -47,7 +50,16 @@ export function sheetConfig(): SheetConfig {
     )
   }
   const tab = (process.env.GOOGLE_SHEETS_TAB ?? "Events").trim() || "Events"
-  return { spreadsheetId, tab }
+  const timeZone = (process.env.GOOGLE_SHEETS_TIMEZONE ?? "").trim() || DEFAULT_SHEET_TIME_ZONE
+  try {
+    new Intl.DateTimeFormat("en-GB", { timeZone }).format(new Date())
+  } catch {
+    throw new ManualLoadsSheetError(
+      `GOOGLE_SHEETS_TIMEZONE inválida: "${timeZone}". Usá una zona IANA (ej. America/Bogota).`,
+      500,
+    )
+  }
+  return { spreadsheetId, tab, timeZone }
 }
 
 function serviceAccountCredentials(): { client_email: string; private_key: string } {
@@ -219,6 +231,7 @@ export async function pushLoadToSheet(
 ): Promise<number> {
   const input: SheetRowInput = {
     submittedAt: load.createdAt,
+    timeZone: config.timeZone,
     clientEventId: load.clientEventId,
     workerEmail,
     teamOwner: load.teamOwner,

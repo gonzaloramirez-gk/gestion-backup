@@ -5,6 +5,16 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Fix: timestamp de la carga manual en la zona de la hoja (2026-10-22)
+
+**Qué**: la columna A de la hoja `Events` se escribía en ART (UTC-3) mientras la planilla está configurada en **GMT-05:00 Bogotá**; las filas nuestras quedaban 2 h adelantadas respecto del insumo original (`17:20:23` vs `15:29:34`). El instante real era el mismo: `17:20:23 ART` = `15:20:23 Bogotá`, a ~9 min del insumo.
+
+**Cómo**: `formatSheetTimestamp` y `buildSheetRow` (`lib/domain/manual-loads.ts`) aceptan `timeZone`; el default es `DEFAULT_SHEET_TIME_ZONE = "America/Bogota"` para la hoja `Events`. `sheetConfig` (`lib/services/manual-loads-sheet.ts`) toma `GOOGLE_SHEETS_TIMEZONE` (default Bogotá) y valida que sea una zona IANA; `pushLoadToSheet` pasa esa zona a la fila. `created_at` sigue guardado en UTC y `work_date` sigue siendo el día ART (día laboral).
+
+**Reglas**: una columna de fecha/hora compartida con otro sistema se escribe en la zona de la hoja, no en la zona de la app. `GOOGLE_SHEETS_TIMEZONE` debe coincidir con `Archivo → Configuración → Zona horaria` de la planilla. Test: `tests/manual-loads.test.ts` (default Bogotá, override explícito y push con la zona de la config).
+
+---
+
 ## Fix: el modal de seguimiento no colapsaba las sesiones con el mismo arranque (2026-10-22)
 
 **Qué**: el modal de `/seguimiento` ("Baches del día") seguía mostrando DOS self-baches "En tarea" idénticos para una misma sesión de plataforma, aunque el resto de las superficies ya la contaba una sola vez. Caso real (snapshot de producción 2026-10-22, M6 `5c4394e4`, Maximiliano Ferrioli): `14:47→15:07` y `15:07→15:23` duplicados, `7 gaps · 2h 7min` en el header y las dos filas matcheando la misma justificación "Bache repetido". Los pares del snapshot (`event 669675/669677` y `671272/671287`) tienen `task_id` distinto y arranques derivados dentro de ±1 s: es el artefacto upstream de la RPC documentado el 2026-10-15, no trabajo paralelo.

@@ -75,7 +75,7 @@ export async function pushManualLoadNow(
     }
 
     const sheetRow = await pushLoadToSheet(load, email, options.transport, config)
-    await markLoadSynced(load.id, sheetRow)
+    await markLoadSynced(load.id, sheetRow, load.updatedAt)
     return true
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -137,7 +137,7 @@ export async function drainManualLoadsSync(
         throw new Error("La persona no tiene email de Google vinculado.")
       }
       const sheetRow = await pushLoadToSheet(load, email, options.transport, config)
-      await markLoadSynced(load.id, sheetRow)
+      await markLoadSynced(load.id, sheetRow, load.updatedAt)
       summary.sent += 1
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)

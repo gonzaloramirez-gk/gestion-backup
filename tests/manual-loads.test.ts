@@ -14,11 +14,13 @@ import { beforeEach, describe, it } from "node:test"
 import { resetDb, testDb } from "./helpers/db"
 import { mutate } from "@/lib/db/query"
 import {
+  claimLoadForSync,
   claimNextPendingSync,
   countPendingSyncs,
   findActiveProfile,
   hasActiveProfile,
   markLoadSyncError,
+  markLoadSynced,
   upsertLoad,
   upsertProfile,
   type ManualTaskLoad,
@@ -364,6 +366,43 @@ async function seedPersonAndLoad(personId: string, email: string): Promise<Manua
     values: VALUES,
   })
 }
+
+describe("markLoadSynced (guard anti-carrera)", () => {
+  it("no marca enviada una versión corregida mientras el push estaba en vuelo", async () => {
+    const v1 = await upsertLoad({
+      personId: "p40",
+      workDate: "2026-10-19",
+      teamOwner: "T&B and Sports",
+      bu: "T&B",
+      track: "T&B",
+      activity: "reverse_search",
+      values: VALUES,
+    })
+    const claimed = await claimLoadForSync(v1.id)
+    assert.ok(claimed, "la fila se reclamó")
+
+    // El usuario corrige MIENTRAS el push de v1 está en vuelo.
+    const v2 = await upsertLoad({
+      personId: "p40",
+      workDate: "2026-10-19",
+      teamOwner: "T&B and Sports",
+      bu: "T&B",
+      track: "T&B",
+      activity: "reverse_search",
+      values: { ...VALUES, quantity: 300, found: 200, not_found: 100 },
+    })
+    assert.notEqual(v2.updatedAt, v1.updatedAt)
+
+    // El push viejo no puede marcar la fila como enviada: la corrección se
+    // perdería (hoja v1, DB v2, estado sent).
+    assert.equal(await markLoadSynced(v1.id, 12, claimed!.updatedAt), false)
+
+    // Y v2 sigue en la cola para que la empuje el drain.
+    const next = await claimNextPendingSync()
+    assert.ok(next)
+    assert.equal(next!.quantity, 300)
+  })
+})
 
 describe("perfiles apagados (enabled = 0)", () => {
   const AURORA = { teamOwner: "CI", bu: "AURORA", track: "Claims_Sellers", activity: "regular_tag" }

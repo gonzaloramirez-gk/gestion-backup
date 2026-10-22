@@ -388,14 +388,23 @@ export async function claimNextPendingSync(
   return claimed ? toLoad(claimed) : undefined
 }
 
-/** Push OK: guarda la fila real (para el update de una corrección). */
-export async function markLoadSynced(id: string, sheetRow: number): Promise<void> {
-  await mutate(
+/**
+ * Push OK: guarda la fila real (para el update de una corrección).
+ *
+ * El UPDATE está GUARDADO por estado + `updated_at` del claim: si el usuario
+ * guardó una corrección mientras el push estaba en vuelo, la fila ya no es la
+ * misma (el upsert la dejó `pending` y cambió el timestamp) y NO se marca
+ * enviada — la versión vieja quedó en la hoja y el drain empuja la nueva.
+ * Sin este guard, la corrección se perdía: DB con v2, hoja con v1, estado sent.
+ */
+export async function markLoadSynced(id: string, sheetRow: number, expectedUpdatedAt: string): Promise<boolean> {
+  const affected = await mutate(
     `UPDATE manual_task_loads
      SET sync_status = 'sent', synced_at = ?, sheet_row = ?, last_error = NULL, sync_started_at = NULL
-     WHERE id = ?`,
-    [new Date().toISOString(), sheetRow, id],
+     WHERE id = ? AND sync_status = 'syncing' AND updated_at = ?`,
+    [new Date().toISOString(), sheetRow, id, expectedUpdatedAt],
   )
+  return affected > 0
 }
 
 /**

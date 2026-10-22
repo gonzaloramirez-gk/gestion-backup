@@ -210,12 +210,19 @@ export function buildSingleModalGaps(
     breakSeconds: 0,
     switchCount,
   })
-  if (rows.length === 0) {
+  // Colapso canónico ANTES de armar intervalos (2026-10-22): la plataforma
+  // puede emitir DOS task_id para la MISMA sesión de trabajo (mismo arranque
+  // derivado ±2 s). Sin esto, la lista del modal emite un self-bache "En tarea"
+  // por cada fila y muestra la franja duplicada con la misma ventana HH:MM
+  // (caso Ferrioli 2026-10-22), mientras el resto de las superficies —server,
+  // overview y `toTaskViews`— ya la cuenta UNA vez.
+  const uniqueRows = dedupeDeliveries(rows)
+  if (uniqueRows.length === 0) {
     return { gaps: [], switches: [], totals: emptyTotals(0) }
   }
   type BuiltInterval = { startMs: number; endMs: number; key: string | null; source: string; initiativeName: string | null; taskId: string }
   const intervals: BuiltInterval[] = []
-  for (const row of rows) {
+  for (const row of uniqueRows) {
     const iv = toInterval(row.submitted_at, row.duration_seconds)
     if (!iv) continue
     intervals.push({

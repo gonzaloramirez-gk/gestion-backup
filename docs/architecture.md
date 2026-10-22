@@ -5,6 +5,16 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Fix: el modal de seguimiento no colapsaba las sesiones con el mismo arranque (2026-10-22)
+
+**Qué**: el modal de `/seguimiento` ("Baches del día") seguía mostrando DOS self-baches "En tarea" idénticos para una misma sesión de plataforma, aunque el resto de las superficies ya la contaba una sola vez. Caso real (snapshot de producción 2026-10-22, M6 `5c4394e4`, Maximiliano Ferrioli): `14:47→15:07` y `15:07→15:23` duplicados, `7 gaps · 2h 7min` en el header y las dos filas matcheando la misma justificación "Bache repetido". Los pares del snapshot (`event 669675/669677` y `671272/671287`) tienen `task_id` distinto y arranques derivados dentro de ±1 s: es el artefacto upstream de la RPC documentado el 2026-10-15, no trabajo paralelo.
+
+**Cómo**: `buildSingleModalGaps` (`components/feature/seguimiento/member-dialog.tsx`) arma sus intervalos desde las entregas crudas; ahora aplica `dedupeDeliveries` ANTES de construirlos. Ese helper ya incluye `collapseSameStartSessions`, igual que `toTaskViews`, el overview, las ventanas del server y analytics. Con el colapso, el día pasa de 7 gaps / 7644 s a 5 gaps / 5509 s (1h 32m). Test de regresión: `tests/baches-modal-same-start.test.ts` (pares reales + guard de arranques separados por más del épsilon).
+
+**Reglas**: la lista de baches del drill-down usa la MISMA fuente canónica deduplicada que el header y las ventanas justificables; ninguna superficie de display vuelve a armar intervalos desde filas crudas. La causa raíz upstream (la "condición de corte" de la plataforma que no filtra la segunda tarea) sigue pendiente de corrección del lado Supabase.
+
+---
+
 ## Fix: colapso de sesiones con el MISMO arranque — doble bache "En tarea" en plataforma (2026-10-15)
 
 **Qué**: una iniciativa de plataforma (5c4394e4) mostraba DOS self-baches "En tarea" superpuestos para una misma sesión de trabajo: 11 min [09:40→09:51] + 18 min [09:40→09:57] (caso ext_reynoale, 2026-10-15). La RPC `get_initiative_task_times` emite DOS entregas con **task_id distinto** para la MISMA sesión: la duración de cada fila se mide desde el mismo arranque `S = submitted_at − duration_seconds` (durB − durA = delta exacto entre submits; 1058 − 672 = 386 s = 09:57:45 − 09:51:19). En la ventana 09:30–11:00 de ese día: 48 pares del mismo arranque (±2 s) sobre 33 usuarios, 9 con ambas tareas ≥ 10 min. El dedupe canónico por `(schema_id, task_id)` no podía colapsarlos (ids distintos) y `buildNetGaps` emite un self por cada tarea ≥ 10 min net (tarea-y-espera).

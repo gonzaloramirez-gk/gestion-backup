@@ -166,7 +166,7 @@ describe("VPS server — el resto de las rutas no cambió", () => {
     assert.equal(status, 404);
   });
 
-  it("/api/captcha/stats NO existe en el server: el proxy es quien recorta /api", async () => {
+  it("/api/captcha/stats NO existe: Dokploy mapea / a 3001 sin recortar prefijo", async () => {
     const { status } = await get("/api/captcha/stats", { "x-api-token": SECRET });
     assert.equal(status, 404);
   });

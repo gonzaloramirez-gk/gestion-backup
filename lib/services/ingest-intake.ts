@@ -6,10 +6,12 @@
  *   from sheets-ingest) + the body shape, enqueues, and answers 202 fast.
  * - GET /ingest/status?id= lets Apps Script poll the job (secret required).
  * - GET /health needs no secret (load-balancer / Dokploy checks).
- * - GET /captcha/stats (público `<host>/api/captcha/stats`, el proxy recorta
- *   `/api`) sirve el dashboard externo de captcha: sólo lectura, secreto
- *   `CAPTCHA_PUBLIC_SECRET` y el mismo núcleo que la ruta de Next
+ * - GET /captcha/stats sirve el dashboard externo de captcha: sólo lectura,
+ *   secreto `CAPTCHA_PUBLIC_SECRET` y el mismo núcleo que la ruta de Next
  *   (`respondCaptchaPublic`), para que las dos superficies no diverjan.
+ *   El proxy de Dokploy mapea `/` → 3001 SIN recortar prefijo (verificado:
+ *   `/health` responde 200 y `/api/health` 404), así que la URL pública es
+ *   `<host>/captcha/stats`, no `<host>/api/captcha/stats`.
  * - Only those paths exist; anything else is 404. Basic per-IP
  *   sliding-window rate limiting. The secret and full bodies are never logged:
  *   logs carry only the short id + planilla + counts.
@@ -272,7 +274,7 @@ export type IngestServer = {
   port: number
 }
 
-/** Ruta interna del dashboard público. Público: `<host>/api/captcha/stats`. */
+/** Ruta del dashboard público. URL pública: `<host>/captcha/stats`. */
 const CAPTCHA_STATS_PATH = "/captcha/stats"
 
 /**

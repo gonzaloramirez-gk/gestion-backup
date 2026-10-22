@@ -11,6 +11,8 @@
  * contrato público se testea sin Turso.
  */
 
+import { isISODate, SEGUIMIENTO_RANGE_MAX_DAYS } from "@/lib/domain/date";
+
 /** Cuántas entradas publica el ranking. */
 export const CAPTCHA_PUBLIC_TOP = 10;
 
@@ -38,9 +40,57 @@ export type CaptchaPublicRankingEntry = {
 
 export type CaptchaPublicPayload = {
   generatedAt: string;
+  range: { desde: string; hasta: string };
   totals: CaptchaPublicTotals;
   ranking: CaptchaPublicRankingEntry[];
 };
+
+export type CaptchaPublicRangeResult =
+  | { ok: true; desde: string; hasta: string }
+  | { ok: false; error: string };
+
+/**
+ * Resuelve `?desde=&hasta=` con el default en HOY (ART): sin parámetros —o con
+ * parámetros vacíos— el dashboard muestra el día de hoy, y el rango sólo
+ * aparece si el usuario elige fechas. Un solo parámetro suelto resuelve ese día
+ * (no un rango abierto), igual que el `?fecha=` del tablero interno.
+ *
+ * A diferencia de `resolveDateRange` (que clampea en silencio para las páginas),
+ * acá se rechaza con motivo: fecha mal formada, rango invertido o rango más
+ * largo que `SEGUIMIENTO_RANGE_MAX_DAYS` (31 días, el mismo tope que usa
+ * seguimiento). Un consumidor que pide 90 días y recibe 31 sin aviso muestra
+ * datos equivocados creyendo que son los pedidos.
+ */
+export function resolveCaptchaPublicRange(
+  params: { desde?: string | null; hasta?: string | null },
+  today: string,
+): CaptchaPublicRangeResult {
+  const rawDesde = (params.desde ?? "").trim();
+  const rawHasta = (params.hasta ?? "").trim();
+
+  if (rawDesde && !isISODate(rawDesde)) {
+    return { ok: false, error: "Parámetro `desde` inválido: se espera YYYY-MM-DD." };
+  }
+  if (rawHasta && !isISODate(rawHasta)) {
+    return { ok: false, error: "Parámetro `hasta` inválido: se espera YYYY-MM-DD." };
+  }
+
+  const desde = rawDesde || rawHasta || today;
+  const hasta = rawHasta || rawDesde || today;
+  if (desde > hasta) {
+    return { ok: false, error: "Rango inválido: `desde` es posterior a `hasta`." };
+  }
+
+  const days = Math.round((Date.parse(`${hasta}T00:00:00Z`) - Date.parse(`${desde}T00:00:00Z`)) / 86_400_000) + 1;
+  if (days > SEGUIMIENTO_RANGE_MAX_DAYS) {
+    return {
+      ok: false,
+      error: `Rango demasiado largo: máximo ${SEGUIMIENTO_RANGE_MAX_DAYS} días (pedidos ${days}).`,
+    };
+  }
+
+  return { ok: true, desde, hasta };
+}
 
 /**
  * `sofia.mercuri@grupokelsoft.com` → `Sofia Mercuri`.
@@ -67,6 +117,7 @@ export function captchaPublicDisplayName(email: string): string {
  */
 export function buildCaptchaPublicPayload(
   rows: readonly CaptchaPublicAggRow[],
+  range: { desde: string; hasta: string },
   generatedAt: string,
 ): CaptchaPublicPayload {
   const totals = rows.reduce<CaptchaPublicTotals>(
@@ -90,5 +141,5 @@ export function buildCaptchaPublicPayload(
     .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, "es"))
     .slice(0, CAPTCHA_PUBLIC_TOP);
 
-  return { generatedAt, totals, ranking };
+  return { generatedAt, range, totals, ranking };
 }

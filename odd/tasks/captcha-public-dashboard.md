@@ -1,12 +1,15 @@
 # Captcha público — endpoint en el tracker + dashboard Vite
 
-Objetivo: exponer un `GET /api/public/captcha` de solo lectura (rankin top 10 global por completed + banned y los cuatro totales) y un dashboard liviano e independiente que lo consuma desde Cloudflare, sin compartir el tracker ni la base.
+Objetivo: exponer un `GET /api/public/captcha` de solo lectura (rankin top 10 por completed + banned y los cuatro totales del rango visible, default hoy) y un dashboard liviano e independiente que lo consuma desde Cloudflare, sin compartir el tracker ni la base.
 Rama `feat/captcha-public-api` · Runner `node --import tsx --test` · Entrega: commits en la rama; push/merge/deploy = decisión del usuario.
 
 ## Specs
 
 - **S1 (textual del usuario)**: "es algo aparte, un proyecto de 0. De ultima del tracker exponemos un endpoint de consulta de captcha, asi de esta nueva app consultamos 1 vez cada 10 minutos de 9-18 de lunes a viernes y 9-13 sabado y domingo."
-- **S2 (textual del usuario)**: "Solo ranking top 10 de todo el proyecto compeltted + banned. El total de tareas tomadas, total de compelted, total de banned total de time out."
+- **S2 (textual del usuario)**: "Solo ranking top 10 de todo el proyecto compeltted + banned. El total de tareas tomadas, total de compelted, total de banned total de time out." **Reformulado por L5**: el ranking y los cuatro totales se calculan sobre el rango visible, que por defecto es **hoy**.
+- **S6 (textual del usuario, L5)**: "que por default tenga la vista del filtrado de hoy, solo si el usuario selecciona pone desde hasta". Default = hoy (un solo día, ART); `?desde=&hasta=` sólo cuando el usuario elige. Fecha mal formada, rango invertido o más largo que el tope → **400 con el motivo**, nunca un recorte ni un fallback silencioso a hoy.
+- **S7 (textual del usuario, L5)**: "Que diga captcha Kelsoft" → el título de la página y el `<title>` dicen "Captcha Kelsoft".
+- **S8 (textual del usuario, L5)**: "audita que las peticiones al worker sean livianas, traiga solo esa data y no tenga bugs" → el Worker reenvía **sólo** `desde`/`hasta` validados, descarta cualquier otro parámetro, no reenvía cookies ni headers del navegador, manda el secreto en header y nunca en la URL, y devuelve el body del tracker tal cual. Cache en memoria **por rango** (hoy y un rango no se mezclan), nunca cachea errores.
 - **S3 (textual del usuario)**: "Si, algo seguro facil" → el endpoint exige secreto compartido (`CAPTCHA_PUBLIC_SECRET`), nunca queda abierto. Sin header: 401. Secreto inválido: 403. Variable ausente: 500 (fail-closed, nunca "pasa igual"). Comparación timing-safe de longitud constante, con rate limit por IP antes de comparar.
 - **S4 (textual del usuario)**: "hace el proyeecto en el escritorio con vite super liviano que consulte al endpoint del tracker, capaz el endopoint del worker no?" → app Vite vanilla-TS en `C:\Users\Gonza\Desktop\captcha-dashboard`; el navegador NUNCA ve el secreto: solo llama a `/api/stats` del Worker, y el Worker es el único que habla con el tracker.
 - **S5 (plataforma)**: hosting Cloudflare Workers free (100.000 requests/día, sin restricción comercial, sin tarjeta). Vercel Hobby queda descartado: su doc restringe el plan a uso "non-commercial, personal" y esto es un dashboard interno de la empresa.
@@ -16,19 +19,26 @@ Rama `feat/captcha-public-api` · Runner `node --import tsx --test` · Entrega: 
 ```json
 {
   "generatedAt": "2026-10-22T15:04:05.000Z",
+  "range": { "desde": "2026-10-22", "hasta": "2026-10-22" },
   "totals": { "taken": 0, "completed": 0, "banned": 0, "timedOut": 0 },
   "ranking": [{ "name": "Sofia Mercuri", "completed": 0, "banned": 0, "total": 0 }]
 }
 ```
 
-- `taken` = filas con `completed_by` no vacío (misma definición que `aggregateCaptchaUserDay`).
+- `range` = rango resuelto por el servidor (siempre presente, también en el default). Un solo parámetro suelto resuelve ese día; sin parámetros, hoy.
+- `taken` = filas del rango con `completed_by` no vacío (misma definición que `aggregateCaptchaUserDay`).
 - `completed` = `solved`; `banned` = contiene `bann`; `timedOut` = `timed_out`/`timed-out`/`timeout` (misma clasificación que `classifyCaptchaReason`).
-- `ranking`: top 10 por `completed + banned` desc, desempate por nombre (`localeCompare es`). Se excluyen las filas con `completed + banned === 0`: alguien que solo tuvo timeouts no entra a un ranking de productividad.
+- `ranking`: top 10 del rango por `completed + banned` desc, desempate por nombre (`localeCompare es`). Se excluyen las filas con `completed + banned === 0`: alguien que solo tuvo timeouts no entra a un ranking de productividad.
 - `name` = parte local del email sin dominio (`sofia.mercuri` → `Sofia Mercuri`), para no publicar direcciones corporativas en una pantalla compartida.
+
+### Tope de rango y por qué 31 días
+
+Se reusa `SEGUIMIENTO_RANGE_MAX_DAYS` (31), el mismo tope que el resto del tracker. No es arbitrario: el endpoint agrega on-the-fly, y un rango de 31 días son ~111k filas leídas por consulta; a 10 minutos de cadencia (1.378 consultas/mes) da ~153M filas/mes, 31% del free de Turso. Con 92 días (el tope de `/api/analytics`) serían ~456M/mes, el 91% del free para un solo espectador.
 
 ### Fuera de alcance (explícito)
 
-- No hay tabla de rollup ni triggers: el endpoint agrega on-the-fly. Con 34.895 filas hoy (~3.6k/día) son ~48M filas leídas/mes a 10 min de cadencia, 10% del free de Turso. El techo llega cerca de las ~365k filas (~3 meses); el rollup se agrega después sin cambiar el contrato.
+- No hay tabla de rollup ni triggers: el endpoint agrega on-the-fly. Con el default de **un día** (~3.6k filas) son ~5M filas leídas/mes a 10 min de cadencia, 1% del free de Turso. El peor caso es un rango de 31 días sostenido (ver arriba, ~153M/mes). El rollup se agrega después sin cambiar el contrato.
+- No hay vista all-time: el rango es obligatorio por diseño (default hoy).
 - No se toca el dashboard interno `/captchas` ni sus lecturas.
 
 ## Tasks
@@ -40,12 +50,31 @@ Rama `feat/captcha-public-api` · Runner `node --import tsx --test` · Entrega: 
 | T3 | `lib/services/captcha-public.ts` + `app/api/public/captcha/route.ts` + `proxy.ts` + `CAPTCHA_PUBLIC_SECRET` | S1, S3 | inline | ✅ |
 | T4 | Proyecto Vite en el escritorio + Worker de Cloudflare + config | S1, S4, S5 | inline | ✅ |
 | T5 | Verificación: tests, typecheck, build de Vite, verifier independiente | S1–S5 | verifier | ✅ |
+| T6 | Rango `?desde=&hasta=` con default hoy y rechazo 400 de rangos inválidos (reabre T2/T3 por L5) | S2, S6 | inline | ✅ |
+| T7 | Título "Captcha Kelsoft" + filtro de fechas en la UI + auditoría y tests del Worker | S7, S8 | inline | ✅ |
 ## Log
 
 - **L1 (pedido original, textual)**: "Es posible desplegar un proyecto super sencillo, que lea la bd cada 5 tiempo y arme solo la vista de /captcha? Crearia en turso un usuario only read, asi puedo pasar ese dashboard. Solo ranking top 10 de todo el proyecto compeltted + banned. El total de tareas tomadas, total de compelted, total de banned total de time out"
 - **L2 (textual)**: "es algo aparte, un proyecto de 0. De ultima del tracker exponemos un endpoint de consulta de captcha, asi de esta nueva app consultamos 1 vez cada 10 minutos de 9-18 de lunes a viernes y 9-13 sabado y domingo. lo veo mas facil"
 - **L3 (textual)**: "en que plataforma lo monto para que sea 100% gratuito, netlifly capaz no? vercel free? ALGO GRATIS LIVIANO Y FACIL DE VEER"
 - **L4 (textual)**: "Si, algo seguro facil y luego hace el proyeecto en el escritorio con vite super liviano que consulte al endpoint del tracker, capaz el endopoint del worker no?"
+- **L5 (textual, cambio de requisito)**: "que por default tenga la vista del filtrado de hoy, solo si el usuario selecciona pone desde hasta / Que diga captcha Kelsoft. audita que las peticiones al worker sean livianas, traiga solo esa data y no tenga bugs"
+- **Decisión (L5)**: el ranking pasa a estar acotado al rango visible; el default es hoy. El "top 10 de todo el proyecto" de L1/L2 queda **superseded**: ya no hay vista all-time. Si se quiere de vuelta, hace falta un botón "Todo" explícito (no se inventó).
+- **Decisión (tope)**: 31 días, reusando `SEGUIMIENTO_RANGE_MAX_DAYS`. Con 92 días el peor caso consumiría el 91% del free de Turso para un solo espectador.
+
+### Evidencia de verificación (T6/T7)
+
+- `node --import tsx --test --test-force-exit tests/captcha-public.test.ts tests/captcha-public-route.test.ts` → **36/36 pass**. `npx tsc --noEmit` limpio.
+- `npm test` en el dashboard (worker.test.js) → **16/16 pass**. `npm run build` → 3.97 kB de JS (gzip 1.78 kB).
+- En vivo, default sin parámetros: `range {desde: 2026-10-22, hasta: 2026-10-22}`, totales en 0 (la base local no tiene filas de hoy: el último tick fue el 20/10).
+- En vivo, `?desde=2026-10-20&hasta=2026-10-20`: `taken 3682, completed 2463, banned 1077, timedOut 142` y top 10 real. El dashboard lo muestra idéntico en pantalla, título "Captcha Kelsoft", encabezado de rango "20/10", sin errores de consola.
+- Rechazos 400 verificados: fecha mal formada (`Parámetro 'desde' inválido`), rango invertido (`desde es posterior a hasta`), rango de 61 días (`máximo 31 días (pedidos 61)`).
+
+### Bugs encontrados y corregidos en esta ronda
+
+1. **`hasta` solo, sin `desde`, resolvía invertido.** `desde` caía a hoy y `hasta` al día elegido → 400 espurio. Lo cazó un test propio antes de llegar a producción; corregido a `desde = desde || hasta || hoy`.
+2. **El proxy de Vite borraba el query string.** `rewrite: () => "/api/public/captcha"` devolvía una ruta fija, así que en desarrollo el filtro de fechas quedaba muerto aunque el Worker de producción sí lo respeta: `?desde=2026-10-20` devolvía el rango de hoy. Corregido a `rewrite: (path) => path.replace(...)`, que conserva la query.
+3. **La cache del Worker era de una sola entrada.** Con el filtro de fechas, un pedido de hoy podía devolver el rango cacheado antes. Ahora la clave del cache es la query saneada y hay un tope de 8 entradas. Pineado por test.
 - **Decisión (plataforma)**: Cloudflare Workers free. Vercel Hobby descartado por contrato (non-commercial only, `vercel.com/docs/plans/hobby`). Netlify free pasó a créditos (300/mes, deploy de producción = 15).
 - **Decisión (seguridad)**: token read-only de Turso descartado. Exponía toda la base, incluidas `users.password_hash` y las cookies del proveedor en claro en `captcha_sync_state`. El endpoint del tracker acota el problema a un solo SELECT.
 - **Decisión (costo)**: sin rollup por ahora; se agrega cuando la tabla se acerque a las 365k filas, sin tocar el contrato.

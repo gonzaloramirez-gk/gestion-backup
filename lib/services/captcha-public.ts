@@ -3,8 +3,8 @@
  *
  * El dashboard externo no toca Turso ni el tracker: pega contra
  * `GET /api/public/captcha`, que responde con secreto compartido. Todo el
- * agregado corre en SQL (GROUP BY por persona) y baja ya reducido, así que la
- * respuesta no crece con el histórico.
+ * agregado corre en SQL (GROUP BY por persona dentro del rango pedido) y baja
+ * ya reducido, así que la respuesta no crece con el histórico.
  *
  * Sin escrituras, sin migraciones y sin tocar el dashboard interno `/captchas`.
  */
@@ -69,7 +69,8 @@ export function assertCaptchaPublicSecret(provided: string | null): CaptchaPubli
  * captcha-tasks), pero igual se normaliza acá: la clasificación tiene que
  * coincidir exactamente con `classifyCaptchaReason` aunque la fila venga de un
  * import viejo. `taken` = toda fila con `completed_by` no vacío, igual que
- * `aggregateCaptchaUserDay`.
+ * `aggregateCaptchaUserDay`. El rango entra por `art_date`, que tiene índice
+ * propio (`idx_captcha_tasks_art_date`): el default de un día lee ~3.6k filas.
  */
 const AGGREGATE_SQL = `
   SELECT
@@ -82,13 +83,13 @@ const AGGREGATE_SQL = `
           ELSE 0
         END) AS timedOut
   FROM captcha_tasks
-  WHERE TRIM(completed_by) <> ''
+  WHERE art_date >= ? AND art_date <= ? AND TRIM(completed_by) <> ''
   GROUP BY LOWER(TRIM(completed_by))
 `;
 
-/** Filas ya agrupadas por email, con números normalizados (libsql varía de tipo). */
-export async function readCaptchaPublicRows(): Promise<CaptchaPublicAggRow[]> {
-  const rows = await query<Record<string, unknown>>(AGGREGATE_SQL);
+/** Filas ya agrupadas por email dentro del rango, con números normalizados. */
+export async function readCaptchaPublicRows(desde: string, hasta: string): Promise<CaptchaPublicAggRow[]> {
+  const rows = await query<Record<string, unknown>>(AGGREGATE_SQL, [desde, hasta]);
   return rows.map((row) => ({
     email: String(row.email ?? ""),
     taken: Number(row.taken ?? 0),
@@ -98,7 +99,12 @@ export async function readCaptchaPublicRows(): Promise<CaptchaPublicAggRow[]> {
   }));
 }
 
-/** Payload completo del dashboard (totales + top 10). */
-export async function getCaptchaPublicPayload(now: Date = new Date()): Promise<CaptchaPublicPayload> {
-  return buildCaptchaPublicPayload(await readCaptchaPublicRows(), now.toISOString());
+/** Payload completo del dashboard (rango + totales + top 10). */
+export async function getCaptchaPublicPayload(
+  desde: string,
+  hasta: string,
+  now: Date = new Date(),
+): Promise<CaptchaPublicPayload> {
+  const rows = await readCaptchaPublicRows(desde, hasta);
+  return buildCaptchaPublicPayload(rows, { desde, hasta }, now.toISOString());
 }

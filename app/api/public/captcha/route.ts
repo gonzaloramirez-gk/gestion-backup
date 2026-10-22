@@ -1,3 +1,5 @@
+import { todayISO } from "@/lib/domain/date";
+import { resolveCaptchaPublicRange } from "@/lib/domain/captcha-public";
 import { checkRateLimit, RATE_LIMIT_DEFAULT_WINDOW_MS } from "@/lib/services/rate-limit";
 import {
   assertCaptchaPublicSecret,
@@ -11,13 +13,16 @@ export const runtime = "nodejs";
 /**
  * GET /api/public/captcha — dashboard público de captcha (solo lectura).
  *
+ * Default: HOY en hora ART (un solo día). El rango `?desde=&hasta=` sólo se usa
+ * si el consumidor lo pide explícitamente; un rango inválido, invertido o más
+ * largo que el tope responde 400 con el motivo, nunca un recorte silencioso.
+ *
  * Lo consume un Worker de Cloudflare cada 10 minutos en horario laboral, y ese
  * Worker es el único que conoce `CAPTCHA_PUBLIC_SECRET`. No hay cookie de
  * sesión: el proxy deja pasar esta ruta y el handler decide (401/403 JSON), así
  * que un 307 a /login nunca rompe el contrato.
  *
- * Respuesta: `{ generatedAt, totals, ranking }` — totales globales y top 10 por
- * completed + banned sobre todo el histórico. Contrato en
+ * Respuesta: `{ generatedAt, range, totals, ranking }`. Contrato completo en
  * `odd/tasks/captcha-public-dashboard.md`.
  */
 
@@ -48,8 +53,15 @@ export async function GET(request: Request): Promise<Response> {
   const auth = assertCaptchaPublicSecret(captchaPublicToken(request));
   if (!auth.ok) return jsonError(auth.status, auth.error);
 
+  const params = new URL(request.url).searchParams;
+  const range = resolveCaptchaPublicRange(
+    { desde: params.get("desde"), hasta: params.get("hasta") },
+    todayISO(),
+  );
+  if (!range.ok) return jsonError(400, range.error);
+
   try {
-    const payload = await getCaptchaPublicPayload();
+    const payload = await getCaptchaPublicPayload(range.desde, range.hasta);
     // `no-store` a propósito, igual que /api/analytics/*: el CDN de Vercel cachea
     // las respuestas de Function con `s-maxage` usando la URL (y `Vary`) como
     // clave, y `x-api-token` no participa — el 200 autenticado quedaría servido

@@ -32,6 +32,8 @@ import { getAppUrl } from "@/lib/app-url"
  *   pasan sin cookie: autentican con token propio (Bearer / x-api-token) y
  *   responden JSON (401/200) — el redirect por cookie rompería el contrato
  *   (incidente 2026-10-14: el token nunca llegaba al handler).
+ * - GET /api/public/captcha (dashboard externo) pasa sin cookie: secreto
+ *   compartido en `CAPTCHA_PUBLIC_SECRET`, responde 401/403 JSON.
  * - Supervisor area: unchanged — session cookie or /login.
  */
 
@@ -88,6 +90,10 @@ export function proxy(request: NextRequest) {
   const isAnalyticsApi = pathname.startsWith("/api/analytics/")
   // Feedback externo (server-to-server): token del supervisor, sin cookies.
   const isFeedbackApi = pathname === "/api/feedback"
+  // Dashboard público de captcha (solo lectura): secreto compartido, sin
+  // cookies. El handler responde 401/403 JSON; un 307 a /login rompería el
+  // contrato del consumidor externo.
+  const isPublicCaptchaApi = pathname === "/api/public/captcha"
   // Person-area API (open tracking): the route re-validates the person
   // session itself and 303s to /mis-tareas/login when expired.
   const isPersonApi = pathname.startsWith("/api/mis-tareas/")
@@ -114,7 +120,16 @@ export function proxy(request: NextRequest) {
     return NextResponse.next()
   }
 
-  if (!session && !isLogin && !isCron && !isOAuth && !isSessionStatus && !isAnalyticsApi && !isFeedbackApi) {
+  if (
+    !session &&
+    !isLogin &&
+    !isCron &&
+    !isOAuth &&
+    !isSessionStatus &&
+    !isAnalyticsApi &&
+    !isFeedbackApi &&
+    !isPublicCaptchaApi
+  ) {
     return NextResponse.redirect(new URL("/login", getAppUrl() ?? request.url))
   }
 

@@ -15,6 +15,7 @@ import { resetDb, testDb } from "./helpers/db"
 import { mutate } from "@/lib/db/query"
 import {
   claimNextPendingSync,
+  countPendingSyncs,
   markLoadSyncError,
   upsertLoad,
   type ManualTaskLoad,
@@ -28,6 +29,7 @@ import {
   validateManualLoad,
 } from "@/lib/domain/manual-loads"
 import { drainManualLoadsSync } from "@/lib/services/manual-loads-sync"
+import { pushManualLoadNow } from "@/lib/services/manual-loads-sync"
 import { pushLoadToSheet, type SheetsTransport } from "@/lib/services/manual-loads-sheet"
 import { saveManualLoad } from "@/lib/services/manual-loads"
 
@@ -343,13 +345,13 @@ describe("pushLoadToSheet", () => {
 // Drain del worker
 // ---------------------------------------------------------------------------
 
-async function seedPersonAndLoad(personId: string, email: string): Promise<void> {
+async function seedPersonAndLoad(personId: string, email: string): Promise<ManualTaskLoad> {
   await mutate(
     "INSERT INTO people (id, canonical_name, display_name, google_email, created_at) VALUES (?, ?, ?, ?, ?)",
     [personId, `canonical-${personId}`, "Persona Test", email, new Date().toISOString()],
   )
   await seedProfile(personId)
-  await upsertLoad({
+  return upsertLoad({
     personId,
     workDate: "2026-10-19",
     teamOwner: "T&B and Sports",
@@ -359,6 +361,39 @@ async function seedPersonAndLoad(personId: string, email: string): Promise<void>
     values: VALUES,
   })
 }
+
+describe("pushManualLoadNow (guardado inmediato)", () => {
+  it("empuja en el acto, deja la fila enviada y no repite", async () => {
+    const load = await seedPersonAndLoad("p20", "aorue@grupokelsoft.com")
+    const { transport, calls } = fakeTransport((call) => {
+      if (call.method === "GET") return { body: { values: [["header"]] } }
+      return { body: { updates: { updatedRange: "Events!A5:O5" } } }
+    })
+
+    assert.equal(await pushManualLoadNow(load.id, { transport, config: CONFIG }), true)
+    assert.ok(calls.some((call) => call.url.includes(":append")))
+
+    // Ya no está pending: el segundo intento no pushea (lo tiene el worker o
+    // ya salió).
+    assert.equal(await pushManualLoadNow(load.id, { transport, config: CONFIG }), false)
+  })
+
+  it("sin configuración no reclama la fila: queda pendiente para el worker", async () => {
+    const load = await seedPersonAndLoad("p21", "aorue@grupokelsoft.com")
+    const { transport } = fakeTransport(() => ({ body: {} }))
+
+    assert.equal(await pushManualLoadNow(load.id, { transport }), false)
+    assert.equal(await countPendingSyncs(), 1)
+  })
+
+  it("un 500 de Google deja la fila pendiente (invisible para el usuario)", async () => {
+    const load = await seedPersonAndLoad("p22", "aorue@grupokelsoft.com")
+    const { transport } = fakeTransport(() => ({ status: 500, body: { error: "boom" } }))
+
+    assert.equal(await pushManualLoadNow(load.id, { transport, config: CONFIG }), false)
+    assert.equal(await countPendingSyncs(), 1)
+  })
+})
 
 describe("drainManualLoadsSync", () => {
   it("marca enviado y guarda la fila de la hoja", async () => {

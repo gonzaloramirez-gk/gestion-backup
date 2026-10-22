@@ -305,6 +305,30 @@ export async function upsertLoad(input: {
 // ---------------------------------------------------------------------------
 
 /**
+ * Claim puntual de UNA carga (push inmediato desde la server action).
+ *
+ * Mismo primitivo atómico que el drain: el UPDATE condicional decide la
+ * propiedad. Si el worker ya la tomó, devuelve undefined y NO se pushea dos
+ * veces (la reubicación por UUID evitaría el duplicado, pero mejor no intentar).
+ */
+export async function claimLoadForSync(id: string): Promise<ManualTaskLoad | undefined> {
+  const now = new Date().toISOString()
+  const affected = await mutate(
+    `UPDATE manual_task_loads
+     SET sync_status = 'syncing', sync_started_at = ?, sync_attempts = sync_attempts + 1
+     WHERE id = ? AND sync_status = 'pending'`,
+    [now, id],
+  ).catch(() => 0)
+  if (affected === 0) return undefined
+
+  const row = await queryOne<LoadRow>(
+    "SELECT * FROM manual_task_loads WHERE id = ? AND sync_status = 'syncing'",
+    [id],
+  )
+  return row ? toLoad(row) : undefined
+}
+
+/**
  * Pending más viejo, en orden de edición (una corrección se pushea antes).
  *
  * `excludedIds` es el mismo patrón que `claimNextIngestJobExcluding`: el drain

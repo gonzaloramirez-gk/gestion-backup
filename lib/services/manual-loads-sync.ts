@@ -12,6 +12,7 @@
  */
 import { getPersonById } from "@/lib/db/repos/people"
 import {
+  claimLoadForSync,
   claimNextPendingSync,
   countPendingSyncs,
   markLoadSyncError,
@@ -27,6 +28,62 @@ import {
 
 /** Filas por tick: acotado para no bloquear el seeder si Google va lento. */
 export const MANUAL_LOADS_DRAIN_BATCH = 10
+
+/** Tope del push inline del guardado: más que esto y la fila se va a la cola. */
+export const MANUAL_LOAD_INLINE_TIMEOUT_MS = 4000
+
+export type PushManualLoadNowOptions = {
+  transport?: SheetsTransport
+  config?: SheetConfig
+}
+
+/**
+ * Push INMEDIATO al guardar (lo llama la server action). Devuelve true si la
+ * fila quedó escrita en la hoja.
+ *
+ * - Sin configuración de Google (web sin env) devuelve false SIN reclamar la
+ *   fila: queda `pending` y la levanta el worker. Degradación limpia.
+ * - Claim atómico: si el worker ya la tomó, no se pushea dos veces.
+ * - Cualquier fallo se registra y la fila vuelve a pending. La UI no se
+ *   entera nunca: para el usuario el guardado ya terminó bien (el dato está
+ *   en la DB).
+ */
+export async function pushManualLoadNow(
+  loadId: string,
+  options: PushManualLoadNowOptions = {},
+): Promise<boolean> {
+  let config: SheetConfig
+  try {
+    config = options.config ?? sheetConfig()
+  } catch (error) {
+    console.warn(
+      "[manual-loads] push inmediato sin config:",
+      error instanceof Error ? error.message : String(error),
+    )
+    return false
+  }
+
+  try {
+    const load = await claimLoadForSync(loadId)
+    if (!load) return false
+
+    const person = await getPersonById(load.personId)
+    const email = person?.googleEmail?.trim() ?? ""
+    if (!email) {
+      await markLoadSyncError(load.id, "La persona no tiene email de Google vinculado.")
+      return false
+    }
+
+    const sheetRow = await pushLoadToSheet(load, email, options.transport, config)
+    await markLoadSynced(load.id, sheetRow)
+    return true
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    console.error(`[manual-loads] push inmediato ${loadId.slice(0, 8)} falló: ${message}`)
+    await markLoadSyncError(loadId, message).catch(() => undefined)
+    return false
+  }
+}
 
 export type ManualLoadsDrainSummary = {
   claimed: number

@@ -19,6 +19,16 @@ import {
 } from "@/lib/domain/manual-loads"
 import { getPersonSession } from "@/lib/auth"
 import { saveManualLoad } from "@/lib/services/manual-loads"
+import { MANUAL_LOAD_INLINE_TIMEOUT_MS, pushManualLoadNow } from "@/lib/services/manual-loads-sync"
+
+/** Espera acotada: el push inline nunca debe colgar el guardado. */
+function timeoutAfter(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    // En Node el timer no debe mantener vivo el proceso.
+    if (typeof timer === "object" && timer !== null && "unref" in timer) timer.unref()
+  })
+}
 
 export async function saveManualLoadAction(
   _prev: ManualLoadFormState,
@@ -43,6 +53,14 @@ export async function saveManualLoadAction(
   })
 
   if (!result.ok) return { status: "error", errors: result.errors }
+
+  // Push INMEDIATO: la fila ya está en la DB, así que este paso es invisible.
+  // Si Google tarda más que el tope o falla, la carga queda `pending` y el
+  // worker la reintenta; el usuario ve "Guardado" igual.
+  await Promise.race([
+    pushManualLoadNow(result.load.id),
+    timeoutAfter(MANUAL_LOAD_INLINE_TIMEOUT_MS),
+  ])
 
   // La página muestra lo cargado (y el badge de "Guardado") al revalidar.
   revalidatePath("/mis-tareas/carga-manual")

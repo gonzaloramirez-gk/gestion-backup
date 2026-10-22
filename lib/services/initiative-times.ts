@@ -48,7 +48,7 @@ import {
   type SecondsInterval,
 } from "@/lib/domain/initiative-times"
 import { sheetInitiativeKey } from "@/lib/domain/seguimiento"
-import { parseDayIntervals } from "@/lib/domain/user-day-time"
+import { parseDayIntervals, rowNetSeconds } from "@/lib/domain/user-day-time"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { getAllTasks } from "@/lib/services/tasks"
 
@@ -73,7 +73,12 @@ export type InitiativeTimesUserRow = {
   endSeconds: number | null
   /** Días del rango con datos (bruto, bache o justificado). */
   days: number
+  /** Unión cruda: incluye el almuerzo y los breaks que caen dentro. */
   brutoSeconds: number
+  /** Base del neto: bruto sin almuerzo/breaks (migración 114). */
+  netBaseSeconds: number
+  /** Almuerzo + breaks incluidos en `brutoSeconds` (bruto − base neta). */
+  pausasSeconds: number
   bacheSeconds: number
   /** Exceso bruto del rango (buckets 082 post-tope). */
   excesoSeconds: number
@@ -88,6 +93,7 @@ export type InitiativeTimesDayPoint = {
   /** YYYY-MM-DD (día ART). */
   date: string
   brutoSeconds: number
+  pausasSeconds: number
   bacheSeconds: number
   justSeconds: number
   pendienteSeconds: number
@@ -218,7 +224,14 @@ export async function getAnalyticsActivityScope(input: {
   return scope
 }
 
-type DayAcc = { brutoSeconds: number; bacheSeconds: number; justSeconds: number }
+type DayAcc = {
+  /** Unión cruda (con pausas). */
+  brutoSeconds: number
+  /** Base neta; null = sin dato 114 → se usa `brutoSeconds`. */
+  netBaseSeconds: number | null
+  bacheSeconds: number
+  justSeconds: number
+}
 
 type UserAcc = {
   byDate: Map<string, DayAcc>
@@ -246,7 +259,7 @@ function userAccFor(map: Map<string, UserAcc>, userKey: string): UserAcc {
 function dayAccFor(user: UserAcc, date: string): DayAcc {
   const existing = user.byDate.get(date)
   if (existing) return existing
-  const created: DayAcc = { brutoSeconds: 0, bacheSeconds: 0, justSeconds: 0 }
+  const created: DayAcc = { brutoSeconds: 0, netBaseSeconds: null, bacheSeconds: 0, justSeconds: 0 }
   user.byDate.set(date, created)
   return created
 }
@@ -304,6 +317,7 @@ function rollupTimes(input: {
     seriesAcc.set(date, {
       date,
       brutoSeconds: 0,
+      pausasSeconds: 0,
       bacheSeconds: 0,
       justSeconds: 0,
       pendienteSeconds: 0,
@@ -314,18 +328,28 @@ function rollupTimes(input: {
   const users: InitiativeTimesUserRow[] = []
   for (const [userKey, user] of acc) {
     let brutoSeconds = 0
+    let netBaseSeconds = 0
+    let pausasSeconds = 0
     let bacheSeconds = 0
     let justSeconds = 0
     let pendienteSeconds = 0
     let netoSeconds = 0
     for (const [date, day] of user.byDate) {
+      // Base del neto: el neto persistido (sin almuerzo/breaks). Sin dato 114
+      // (fila vieja) cae al bruto histórico — el lector ya deriva desde
+      // intervals_json cuando puede, esto es el último fallback.
+      const netBase = day.netBaseSeconds ?? day.brutoSeconds
       const values = computeUserTimeValues({
         brutoSeconds: day.brutoSeconds,
+        netBaseSeconds: netBase,
         bacheSeconds: day.bacheSeconds,
         justSeconds: justWindowByUserDay.get(`${userKey}\u0000${date}`) ?? 0,
         excesoPendienteSeconds: excesoPendienteByUserDay.get(`${userKey}\u0000${date}`) ?? 0,
       })
+      const pausas = Math.max(0, day.brutoSeconds - netBase)
       brutoSeconds += day.brutoSeconds
+      netBaseSeconds += netBase
+      pausasSeconds += pausas
       bacheSeconds += day.bacheSeconds
       justSeconds += day.justSeconds
       pendienteSeconds += values.pendienteSeconds
@@ -333,6 +357,7 @@ function rollupTimes(input: {
       const point = seriesAcc.get(date)
       if (point) {
         point.brutoSeconds += day.brutoSeconds
+        point.pausasSeconds += pausas
         point.bacheSeconds += day.bacheSeconds
         point.justSeconds += day.justSeconds
         point.pendienteSeconds += values.pendienteSeconds
@@ -351,6 +376,8 @@ function rollupTimes(input: {
       endSeconds: averageSecondsOfDay(user.ends),
       days: user.byDate.size,
       brutoSeconds,
+      netBaseSeconds,
+      pausasSeconds,
       bacheSeconds,
       excesoSeconds: excesoByUser.get(userKey)?.total ?? 0,
       excesoByPeriod: periodBreakdown(excesoByUser.get(userKey)?.byPeriod),
@@ -508,6 +535,8 @@ export async function getInitiativeTimes(input: {
       const day = acc.get(row.user_key)?.byDate.get(row.art_date)
       if (!day) continue
       day.brutoSeconds = Number(row.union_seconds)
+      // Neto persistido (114) o derivado de intervals_json si la fila es vieja.
+      day.netBaseSeconds = rowNetSeconds(row)
     }
 
     const scoped = new Map(
@@ -614,6 +643,8 @@ export async function getInitiativeTimes(input: {
     const day = acc.get(row.user_key)?.byDate.get(row.art_date)
     if (!day) continue
     day.brutoSeconds = Number(row.union_seconds)
+    // Neto persistido (114) o derivado de intervals_json si la fila es vieja.
+    day.netBaseSeconds = rowNetSeconds(row)
   }
 
   const scoped = new Map(
@@ -666,7 +697,7 @@ export async function getUserTimes(input: {
   const dayOf = (acc: InitAcc, date: string): DayAcc => {
     const existing = acc.byDate.get(date)
     if (existing) return existing
-    const created: DayAcc = { brutoSeconds: 0, bacheSeconds: 0, justSeconds: 0 }
+    const created: DayAcc = { brutoSeconds: 0, netBaseSeconds: null, bacheSeconds: 0, justSeconds: 0 }
     acc.byDate.set(date, created)
     return created
   }
@@ -839,6 +870,7 @@ export async function getUserTimes(input: {
     seriesAcc.set(date, {
       date,
       brutoSeconds: 0,
+      pausasSeconds: 0,
       bacheSeconds: 0,
       justSeconds: 0,
       pendienteSeconds: 0,
@@ -971,6 +1003,9 @@ export async function getUserTimes(input: {
   }
   const totals: InitiativeTimeTotals = {
     brutoSeconds: unionTotalSeconds,
+    // La vista por usuario todavía no separa pausas (sigue con intervalos
+    // crudos): 0 explícito, no un valor inventado.
+    pausasSeconds: 0,
     bacheSeconds: totalsBase.bacheSeconds,
     justSeconds: totalsBase.justSeconds,
     excesoSeconds: totalsBase.excesoSeconds,

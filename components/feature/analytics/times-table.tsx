@@ -32,6 +32,7 @@ export function InitiativeTimesTable({
             <th className="py-2 pr-4 font-medium">Fin</th>
             <th className="py-2 pr-4 text-right font-medium">Días</th>
             <th className="py-2 pr-4 text-right font-medium">Bruto</th>
+            <th className="py-2 pr-4 text-right font-medium">Pausas</th>
             <th className="py-2 pr-4 text-right font-medium">Bache</th>
             <th className="py-2 pr-4 text-right font-medium">Exceso</th>
             <th className="py-2 pr-4 text-right font-medium">Justificado</th>
@@ -58,6 +59,9 @@ export function InitiativeTimesTable({
               <td className="py-2 pr-4 tabular-nums">{formatSecondsOfDayHm(row.endSeconds)}</td>
               <td className="py-2 pr-4 text-right tabular-nums">{row.days}</td>
               <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(row.brutoSeconds)}</td>
+              <td className="py-2 pr-4 text-right tabular-nums text-muted-foreground">
+                {row.pausasSeconds > 0 ? `−${formatDuration(row.pausasSeconds)}` : "—"}
+              </td>
               <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(row.bacheSeconds)}</td>
               <td className="py-2 pr-4 text-right tabular-nums">
                 {row.excesoSeconds > 0 ? (
@@ -89,6 +93,9 @@ export function InitiativeTimesTable({
               Total
             </td>
             <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(totals.brutoSeconds)}</td>
+            <td className="py-2 pr-4 text-right tabular-nums text-muted-foreground">
+              {totals.pausasSeconds > 0 ? `−${formatDuration(totals.pausasSeconds)}` : "—"}
+            </td>
             <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(totals.bacheSeconds)}</td>
             <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(totals.excesoSeconds)}</td>
             <td className="py-2 pr-4 text-right tabular-nums">{formatDuration(totals.justSeconds)}</td>

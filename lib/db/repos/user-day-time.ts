@@ -19,11 +19,14 @@ export type UserDayTimeDbRow = {
   user_key: string
   union_seconds: number
   intervals_json: string
+  /** NULL = fila previa a la migración 114 (el lector deriva el neto). */
+  net_seconds: number | null
+  net_intervals_json: string | null
 }
 
 const INSERT_SQL = `INSERT INTO initiative_user_time_days
-  (art_date, source, scope_id, user_key, union_seconds, intervals_json, computed_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?)`
+  (art_date, source, scope_id, user_key, union_seconds, intervals_json, net_seconds, net_intervals_json, computed_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 function toDbRow(row: UserDayTimeDbRow): UserDayTimeDbRow {
   return {
@@ -33,6 +36,8 @@ function toDbRow(row: UserDayTimeDbRow): UserDayTimeDbRow {
     user_key: row.user_key,
     union_seconds: Number(row.union_seconds),
     intervals_json: row.intervals_json,
+    net_seconds: row.net_seconds === null || row.net_seconds === undefined ? null : Number(row.net_seconds),
+    net_intervals_json: row.net_intervals_json ?? null,
   }
 }
 
@@ -46,6 +51,8 @@ function insertStatements(rows: ReadonlyArray<UserDayTimeRow>, computedAt: strin
       row.userKey,
       Math.max(0, Math.trunc(row.unionSeconds)),
       row.intervalsJson,
+      Math.max(0, Math.trunc(row.netSeconds)),
+      row.netIntervalsJson,
       computedAt,
     ],
   }))
@@ -83,7 +90,7 @@ export async function listUserDayTimeByScope(
   scopeId: string,
 ): Promise<UserDayTimeDbRow[]> {
   const rows = await query<UserDayTimeDbRow>(
-    `SELECT art_date, source, scope_id, user_key, union_seconds, intervals_json
+    `SELECT art_date, source, scope_id, user_key, union_seconds, intervals_json, net_seconds, net_intervals_json
      FROM initiative_user_time_days
      WHERE scope_id = ? AND art_date >= ? AND art_date <= ?
      ORDER BY art_date ASC, user_key ASC`,
@@ -103,7 +110,7 @@ export async function listUserDayTimeForUser(
   if (unique.length === 0) return []
   const placeholders = unique.map(() => "?").join(", ")
   const rows = await query<UserDayTimeDbRow>(
-    `SELECT art_date, source, scope_id, user_key, union_seconds, intervals_json
+    `SELECT art_date, source, scope_id, user_key, union_seconds, intervals_json, net_seconds, net_intervals_json
      FROM initiative_user_time_days
      WHERE source = ? AND user_key IN (${placeholders}) AND art_date >= ? AND art_date <= ?
      ORDER BY art_date ASC, scope_id ASC`,
@@ -148,7 +155,7 @@ export async function listUserDayTimeInRange(
   hasta: string,
 ): Promise<UserDayTimeRangeRow[]> {
   const rows = await query<UserDayTimeRangeRow>(
-    `SELECT art_date, source, scope_id, user_key, union_seconds, intervals_json, computed_at
+    `SELECT art_date, source, scope_id, user_key, union_seconds, intervals_json, net_seconds, net_intervals_json, computed_at
      FROM initiative_user_time_days
      WHERE art_date >= ? AND art_date <= ?
      ORDER BY art_date ASC, source ASC, scope_id ASC, user_key ASC`,

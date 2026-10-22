@@ -14,7 +14,8 @@
     "seed:guaridas-dev": "tsx scripts/seed-guaridas-dev.ts",
     "seed:manual-loads": "node --env-file-if-exists=.env.local --import tsx scripts/seed-manual-loads.ts",
     "sync:manual-loads": "node --env-file-if-exists=.env.local --import tsx scripts/manual-loads-drain.ts",
-    "sync:manual-loads:watch": "node --env-file-if-exists=.env.local --import tsx scripts/manual-loads-drain.ts --watch"
+    "sync:manual-loads:watch": "node --env-file-if-exists=.env.local --import tsx scripts/manual-loads-drain.ts --watch",
+    "backfill:user-day-net": "node --env-file-if-exists=.env.local --import tsx scripts/backfill-user-day-net.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",

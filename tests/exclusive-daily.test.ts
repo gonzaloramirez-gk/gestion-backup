@@ -106,6 +106,8 @@ describe("GET /api/analytics/daily — motor exclusivo (integración)", () => {
     await upsertInitiative({ schemaId: SCHEMA_A, name: "A" })
     await upsertInitiative({ schemaId: SCHEMA_B, name: "B" })
     // A: 09–10 ART y 12–14 ART; B: 10–12 ART (todo consecutivo, sin solapes).
+    // Los tiempos son NETOS (migración 114): el tramo 12–14 de A pierde el
+    // almuerzo 12:55–14:00 (65 min) y el 10–12 de B pierde el break 11:00–11:15.
     await upsertDelivery({ eventId: 1, schemaId: SCHEMA_A, taskId: "t1", rpcUsername: "ana", submittedAt: `${DAY}T13:00:00.000Z`, durationSeconds: 3600 })
     await upsertDelivery({ eventId: 2, schemaId: SCHEMA_B, taskId: "t2", rpcUsername: "ana", submittedAt: `${DAY}T15:00:00.000Z`, durationSeconds: 7200 })
     await upsertDelivery({ eventId: 3, schemaId: SCHEMA_A, taskId: "t3", rpcUsername: "ana", submittedAt: `${DAY}T17:00:00.000Z`, durationSeconds: 7200 })
@@ -122,10 +124,10 @@ describe("GET /api/analytics/daily — motor exclusivo (integración)", () => {
 
     const filaA = filaOf(json, `plataforma:${SCHEMA_A}`)
     const filaB = filaOf(json, `plataforma:${SCHEMA_B}`)
-    assert.equal(filaA.registradoSegundos, 10800, "A = 1h + 2h por tramos")
-    assert.equal(filaA.atribuidoSegundos, 10800)
-    assert.equal(filaB.registradoSegundos, 7200)
-    assert.equal(filaB.atribuidoSegundos, 7200)
+    assert.equal(filaA.registradoSegundos, 6900, "A = 1h + (2h − 65 min de almuerzo)")
+    assert.equal(filaA.atribuidoSegundos, 6900)
+    assert.equal(filaB.registradoSegundos, 6300, "B = 2h − 15 min de break")
+    assert.equal(filaB.atribuidoSegundos, 6300)
     assert.equal(filaA.usuarioKey, "ana")
     assert.equal(filaA.personId, "per-ana")
     assert.equal(filaA.memberId, memberId)
@@ -142,7 +144,7 @@ describe("GET /api/analytics/daily — motor exclusivo (integración)", () => {
 
     const usuariosDia = json.usuariosDia as Fila[]
     assert.equal(usuariosDia.length, 1)
-    assert.equal(usuariosDia[0].tiempoAtribuidoSegundos, 18000)
+    assert.equal(usuariosDia[0].tiempoAtribuidoSegundos, 13200, "6900 + 6300 netos")
     assert.equal(usuariosDia[0].tiempoSinAtribuirSegundos, 0)
     assert.equal(usuariosDia[0].estadoCalidad, "confirmado")
     assert.deepEqual(usuariosDia[0].motivosCalidad, [])

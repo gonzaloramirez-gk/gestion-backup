@@ -4,6 +4,7 @@ import { saveDailyWordAction, saveLeagueSettingsAction, resetTodayAction } from 
 import { defaultGuessesFor, getDailyWordByDate, getLeagueSettings, getTotals, listUpcomingDailyWords, readDailyEntries } from "@/lib/wordle/store"
 import { getPlayDate } from "@/lib/wordle/league"
 import { formatPlayerName } from "@/lib/wordle/format"
+import { hiddenRankingEmails } from "@/lib/wordle/ranking"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
@@ -26,6 +27,8 @@ export default async function JuridicoPage({
   const params = await searchParams
   const db = await getWordleDb()
   const totals = await getTotals(db)
+  const hidden = hiddenRankingEmails()
+  const hiddenCount = totals.filter((t) => hidden.has(t.email.trim().toLowerCase())).length
   const settings = await getLeagueSettings(db)
   const playDate = getPlayDate()
   const todayEntry = await getDailyWordByDate(db, playDate)
@@ -121,6 +124,11 @@ export default async function JuridicoPage({
       {/* Ranking global */}
       <section className="space-y-3">
         <h2 className="text-base font-semibold text-foreground">Ranking global ({totals.length} jugadores)</h2>
+        {hiddenCount > 0 ? (
+          <p className="text-xs text-muted-foreground">
+            {`${hiddenCount} ${hiddenCount === 1 ? "jugador de test oculto" : "jugadores de test ocultos"} del ranking público (env WORDLE_RANKING_HIDDEN_EMAILS).`}
+          </p>
+        ) : null}
         {totals.length === 0 ? (
           <p className="text-sm text-muted-foreground">Todavía nadie jugó.</p>
         ) : (

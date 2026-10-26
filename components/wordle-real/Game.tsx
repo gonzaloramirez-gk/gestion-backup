@@ -11,7 +11,7 @@ import { revealCountForRow } from "./board"
 import RowTile from "./RowTile"
 import Keyboard from "./Keyboard"
 
-export default function Game() {
+export default function Game({ initialHintUsed = false }: { initialHintUsed?: boolean }) {
   const { boardGuesses, evaluations, rowIndex, gameStatus, playDate, submitGuess, reveal, revealing, wordLength, guessesAllowed } = useGame()
   const { addToast } = useToast()
 
@@ -83,8 +83,9 @@ export default function Game() {
   }, [hint])
 
   // Si la pista ya se usó (ej. recargó a mitad de partida), mostrarla sin avisar de nuevo.
+  // Si no se usó (el caso normal), no se pide nada al server.
   React.useEffect(() => {
-    if (!playDate) return
+    if (!playDate || !initialHintUsed) return
     let cancelled = false
     fetch("/api/wordle/hint")
       .then((r) => (r.ok ? r.json() : null))
@@ -95,7 +96,7 @@ export default function Game() {
     return () => {
       cancelled = true
     }
-  }, [playDate])
+  }, [playDate, initialHintUsed])
 
   const boardData = React.useMemo(() => {
     if (gameStatus !== "IN_PROGRESS") return boardGuesses

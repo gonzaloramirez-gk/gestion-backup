@@ -25,7 +25,11 @@ export async function getWordleDb(): Promise<Awaited<ReturnType<typeof getDb>>> 
   if (!globalForWordle.__wordleSchemaInit) {
     globalForWordle.__wordleSchemaInit = (async () => {
       try {
-        await ensureWordleSchema(client)
+        // En Vercel el schema lo garantiza la migración 112 (corre en
+        // migrate() antes que esto). Evitamos 7 DDL por cold start: con un
+        // pico de usuarios, decenas de isolates ejecutándolas a la vez
+        // saturan la única conexión de escritura de SQLite.
+        if (!process.env.VERCEL) await ensureWordleSchema(client)
         await seedDailyWords(client)
       } catch (error) {
         globalForWordle.__wordleSchemaInit = undefined

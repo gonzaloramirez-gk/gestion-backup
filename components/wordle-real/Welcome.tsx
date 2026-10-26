@@ -66,6 +66,13 @@ const Welcome: React.FC<{ email?: string }> = ({ email }) => {
   React.useEffect(() => {
     if (mode !== "auto" || autoTried.current) return
     autoTried.current = true
+    // La página ya resolvió sesión + estado del día server-side: no hay que
+    // volver a pedir `/api/wordle/daily-word` al montar (era un viaje extra de
+    // ~7 queries por jugador). Solo se verifica si no vino el email del server.
+    if (email) {
+      const t = window.setTimeout(() => enterGame(email), 0)
+      return () => window.clearTimeout(t)
+    }
     const stored = getStoredEmail()
     // Seteos por timer (nunca sincrónicos dentro del effect).
     const t = window.setTimeout(() => {
@@ -81,7 +88,7 @@ const Welcome: React.FC<{ email?: string }> = ({ email }) => {
         setError(v.reason === "not_allowlisted" ? "Ese mail ya no está en la lista de la célula." : "No se pudo conectar. Revisá que `npm run dev` esté corriendo.")
       }
     })
-  }, [mode])
+  }, [mode, email])
 
   const useAnotherEmail = () => {
     clearStoredEmail()

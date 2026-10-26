@@ -92,7 +92,7 @@ function WordleShell({ initial, email }: { initial: DayState; email?: string }) 
               </>
             ) : (
               <>
-                <Game />
+                <Game initialHintUsed={initial.hintUsed} />
                 <RankingModal />
               </>
             )

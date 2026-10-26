@@ -172,10 +172,16 @@ export async function reseedUpcomingDailyWords(
 
 /**
  * Siembra `daily_words` mapeando cada entrada a un día laborable desde
- * `LEAGUE_START_DATE` (salta findes). Idempotente vía `INSERT OR IGNORE` y
+ * `LEAGUE_START_DATE` (salta findes). Idempotente via `INSERT OR IGNORE` y
  * usa el corpus de la LONGITUD vigente (settings).
+ *
+ * Guard de arranque: si ya hay palabras cargadas, no hace nada. Antes se
+ * parseaba el JSON y se mandaba un batch de writes en CADA cold start; con
+ * un pico de usuarios eso son decenas de escrituras simultáneas sobre SQLite.
  */
 export async function seedDailyWords(client: Client): Promise<void> {
+  const existing = await client.execute("SELECT COUNT(*) AS n FROM daily_words")
+  if (Number(existing.rows[0]?.n ?? 0) > 0) return
   const { wordLength } = await getLeagueSettings(client)
   const entries = readDailyEntries(wordLength)
   if (entries.length === 0) return

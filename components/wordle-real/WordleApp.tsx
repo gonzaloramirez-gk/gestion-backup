@@ -12,15 +12,8 @@ import InstructionModal from "./InstructionModal"
 import DayEnd from "./DayEnd"
 import RankingModal from "./RankingModal"
 import FinalPodium from "./FinalPodium"
+import { screenForPlayState, statusMessageFor } from "./screen"
 import React from "react"
-
-function statusMessage(d: DayState | null): string {
-  if (!d) return "Trayendo la palabra del día…"
-  if (d.status === "paused_weekend") return "Hoy no hay juego: la liga sigue el lunes."
-  if (d.status === "finished") return "La liga terminó. Gracias por jugar."
-  if (d.status === "no_word" || d.status === "not_started") return "La liga todavía no empezó o no hay palabra cargada."
-  return "Trayendo la palabra del día…"
-}
 
 export default function WordleApp({ initial, email }: { initial: DayState; email?: string }) {
   React.useEffect(() => {
@@ -75,8 +68,10 @@ function WordleShell({ initial, email }: { initial: DayState; email?: string }) 
     return () => clearTimeout(t)
   }, [gameStatus])
 
-  const finished = ended || (daily?.alreadyPlayed ?? false)
   const won = daily?.alreadyPlayed ? Boolean(daily.won) : gameStatus === "WIN"
+  const screen = daily
+    ? screenForPlayState({ status: daily.status, ended, alreadyPlayed: daily.alreadyPlayed })
+    : "message"
 
   return (
     <div className="wordle-root absolute top-0 left-0 h-dvh w-full">
@@ -84,13 +79,13 @@ function WordleShell({ initial, email }: { initial: DayState; email?: string }) 
       {app.isPlaying && (
         <div className="font-franklin flex h-full max-h-dvh flex-col bg-white p-0 transition dark:bg-neutral-950">
           <Header />
-          {daily?.playDate ? (
-            daily.status === "finished" ? (
+          {daily?.playDate && screen !== "message" ? (
+            screen === "podium" ? (
               <>
                 <FinalPodium />
                 <RankingModal />
               </>
-            ) : finished ? (
+            ) : screen === "day-end" ? (
               <>
                 <DayEnd won={won} playDate={daily.playDate} />
                 <RankingModal />
@@ -102,7 +97,9 @@ function WordleShell({ initial, email }: { initial: DayState; email?: string }) 
               </>
             )
           ) : (
-            <p className="mx-auto px-6 py-10 text-center text-sm font-semibold">{statusMessage(daily)}</p>
+            <p className="mx-auto px-6 py-10 text-center text-sm font-semibold">
+              {statusMessageFor(daily?.status ?? "")}
+            </p>
           )}
         </div>
       )}

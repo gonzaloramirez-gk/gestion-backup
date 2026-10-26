@@ -1,21 +1,15 @@
 "use client"
-import { evaluateTiles } from "@/lib/wordle/league"
+import { evaluateTiles, msUntilNextWord } from "@/lib/wordle/league"
 import { Button } from "@/components/ui/button"
 import { getStoredEmail } from "./league"
 import { useToast } from "./GameProvider"
+import { useGame } from "./GameContext"
+import { shareScoreLine } from "./share"
 import Modal from "./Modal"
 import React from "react"
 
 const pad = (n: number) => String(n).padStart(2, "0")
 const tileEmoji = (t: string) => (t === "correct" ? "🟩" : t === "present" ? "🟨" : "⬛")
-
-/** próxima renovación: 9:00 AR = 12:00 UTC (AR no tiene horario de verano). */
-const msUntilNextWord = (now: number): number => {
-  const d = new Date(now)
-  let target = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 12, 0, 0)
-  if (target <= now) target += 24 * 3600 * 1000
-  return target - now
-}
 
 // Canal de la célula: la app de escritorio lo abre directo; si no está instalada, usar el navegador.
 const SLACK_DEEP_LINK = "slack://channel?team=T02G9RZ3K9A&id=C067KJ4LPJL"
@@ -32,6 +26,7 @@ interface AttemptEnd {
 }
 
 export default function DayEnd({ won, playDate }: { won: boolean; playDate: string }) {
+  const { guessesAllowed } = useGame()
   const { addToast } = useToast()
   const [attempt, setAttempt] = React.useState<AttemptEnd | null>(null)
   const [now, setNow] = React.useState(() => Date.now())
@@ -67,7 +62,15 @@ export default function DayEnd({ won, playDate }: { won: boolean; playDate: stri
     const rows = attempt.solution
       ? attempt.guesses.map((g) => evaluateTiles(g, attempt.solution as string).map(tileEmoji).join("")).join("\n")
       : ""
-    const scoreLine = `${attempt.attempts_used}/6 · ${attempt.score} pts${attempt.hint_used ? " · 💡" : ""}`
+    const scoreLine = shareScoreLine(
+      {
+        won: Boolean(attempt.won),
+        attemptsUsed: attempt.attempts_used,
+        score: attempt.score,
+        hintUsed: Boolean(attempt.hint_used),
+      },
+      guessesAllowed,
+    )
     // Se presume solo de una o de dos (y sin pista): de la 3era en adelante, humildad.
     const flex =
       attempt.won && !attempt.hint_used
@@ -77,8 +80,8 @@ export default function DayEnd({ won, playDate }: { won: boolean; playDate: stri
             ? "En dos nomás 😎"
             : ""
         : ""
-    return `Wordle Kelsoft Matcheador ${attempt.play_date}\n${attempt.won ? scoreLine : "X/6 · 0 pts"}${flex ? `\n${flex}` : ""}${rows ? `\n${rows}` : ""}`
-  }, [attempt])
+    return `Wordle Kelsoft Matcheador ${attempt.play_date}\n${scoreLine}${flex ? `\n${flex}` : ""}${rows ? `\n${rows}` : ""}`
+  }, [attempt, guessesAllowed])
 
   const onCopy = async () => {
     try {

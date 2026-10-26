@@ -210,6 +210,22 @@ export async function getDailyWordByDate(client: Client, playDate: string): Prom
   return row ? { word: String(row.word), hint: String(row.hint ?? "") } : null
 }
 
+/**
+ * ¿La palabra está cargada en `daily_words` para alguna fecha? Las palabras que
+ * el admin carga por fecha son válidas como intento aunque no estén en el
+ * diccionario (paridad con el clon, que aceptaba `dated.some(d => d.word === guess)`).
+ * Se compara normalizada porque la DB puede traer filas viejas en minúsculas.
+ */
+export async function isDatedWord(client: Client, word: string): Promise<boolean> {
+  const normalized = word.trim().toUpperCase()
+  if (!normalized) return false
+  const rs = await client.execute({
+    sql: "SELECT 1 AS hit FROM daily_words WHERE UPPER(word) = ? LIMIT 1",
+    args: [normalized],
+  })
+  return rs.rows.length > 0
+}
+
 /** Próximas palabras cargadas (>= `desde`), en orden de juego — panel admin. */
 export async function listUpcomingDailyWords(
   client: Client,

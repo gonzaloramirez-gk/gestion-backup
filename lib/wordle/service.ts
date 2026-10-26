@@ -20,6 +20,7 @@ import {
   getPlay,
   getTotals,
   hasHint,
+  isDatedWord,
   recordAttempt,
   savePlay,
 } from "./store"
@@ -124,9 +125,16 @@ export async function submitGuess(
 
   const guess = rawGuess.trim().toUpperCase()
   if (!wordPattern(rules.wordLength).test(guess)) return { ok: false, reason: "bad_format" }
-  // La palabra del día SIEMPRE vale como intento (el admin puede elegir una que
-  // no esté en el diccionario, ej. "AMAZON"); el resto sigue exigiéndolo.
-  if (guess !== solution && !isValidGuess(guess, rules.wordLength)) return { ok: false, reason: "invalid_word" }
+  // La palabra del día SIEMPRE vale como intento, y también cualquier palabra
+  // que el admin haya cargado por fecha (aunque no esté en el diccionario, ej.
+  // "SHEIN"): se evalúa normal y pinta verde/amarillo. El resto exige diccionario.
+  if (
+    guess !== solution &&
+    !(await isDatedWord(client, guess)) &&
+    !isValidGuess(guess, rules.wordLength)
+  ) {
+    return { ok: false, reason: "invalid_word" }
+  }
 
   const prev = await getPlay(client, email, playDate)
   const guesses = [...prev, guess]
@@ -169,8 +177,12 @@ export async function useHint(client: Client, email: string, now: Date = new Dat
   const playDate = getPlayDate(now)
   const entry = await getDailyWordByDate(client, playDate)
   if (!entry) return { used: false, hint: null }
+  // Sin texto no hay pista: no se marca usada (si no, el jugador pierde el
+  // punto de la pista sin ver nada).
+  const hint = entry.hint.trim()
+  if (!hint) return { used: false, hint: null }
   await saveHintOnce(client, email, playDate)
-  return { used: true, hint: entry.hint }
+  return { used: true, hint }
 }
 
 async function saveHintOnce(client: Client, email: string, playDate: string): Promise<void> {

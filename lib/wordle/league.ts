@@ -63,6 +63,21 @@ export function isWeekend(ymd: string): boolean {
   return dow === 0 || dow === 6
 }
 
+const DAY_MS = 24 * 3600 * 1000
+
+/**
+ * Milisegundos hasta el próximo arranque de jornada: 09:00 ART (12:00 UTC) del
+ * próximo día LABORABLE. Sábados y domingos no hay juego: el viernes apunta al
+ * lunes (la liga y la racha son de lunes a viernes).
+ */
+export function msUntilNextWord(now: number): number {
+  const d = new Date(now)
+  let target = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 12, 0, 0)
+  if (target <= now) target += DAY_MS
+  while (isWeekend(new Date(target).toISOString().slice(0, 10))) target += DAY_MS
+  return target - now
+}
+
 /** Cantidad de días laborables (lun–vie) desde start..playDate inclusive; -1 si playDate < start. */
 export function laborableIndex(playDate: string, startDate: string = LEAGUE_START_DATE): number {
   if (!DATE_RE.test(playDate) || !DATE_RE.test(startDate)) return -1
@@ -163,8 +178,11 @@ export function resolveWordForPlayDate(
   if (isWeekend(playDate)) return { word: null, status: "paused_weekend", index: -1 }
   if (playDate < LEAGUE_START_DATE) return { word: null, status: "not_started", index: -1 }
   if (!entry) return { word: null, status: "no_word", index: -1 }
-  if (!wordPattern(wordLength).test(entry.word)) return { word: null, status: "misconfigured_word", index: -1 }
-  return { word: entry.word, status: "ok", index: -1 }
+  // La DB es la fuente de verdad del admin: normalizamos acá para que una fila
+  // guardada en minúsculas/con espacios no deje la jornada "misconfigured".
+  const word = entry.word.trim().toUpperCase()
+  if (!wordPattern(wordLength).test(word)) return { word: null, status: "misconfigured_word", index: -1 }
+  return { word, status: "ok", index: -1 }
 }
 
 /**

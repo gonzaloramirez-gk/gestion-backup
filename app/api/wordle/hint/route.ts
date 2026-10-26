@@ -23,7 +23,7 @@ export async function GET() {
     const playDate = getPlayDate()
     const used = await hasHint(db, email, playDate)
     const entry = used ? await getDailyWordByDate(db, playDate) : null
-    return NextResponse.json({ used, hint: used ? entry?.hint ?? null : null })
+    return NextResponse.json({ used, hint: used ? entry?.hint?.trim() || null : null })
   } catch (err) {
     const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err)
     return NextResponse.json({ error: "server_error", detail }, { status: 500 })

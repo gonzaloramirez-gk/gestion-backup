@@ -15,7 +15,9 @@ import {
   isValidWordFormat,
   laborableIndex,
   mergeKeyStatus,
+  msUntilNextWord,
   prevLaborable,
+  resolveWordForPlayDate,
   scoreForAttempts,
   wordForDate,
 } from "@/lib/wordle/league"
@@ -175,4 +177,44 @@ describe("racha sobre laborables", () => {
   it("sin victorias => 0", () => {
     assert.equal(computeStreak(new Set<string>(), "2026-10-12"), 0)
   })
+})
+
+describe("palabra del día cargada por el admin (fuente: daily_words)", () => {
+  it("vale aunque no esté en el diccionario", () => {
+    assert.deepEqual(resolveWordForPlayDate("2026-10-06", { word: "SHEIN", hint: "" }, 5), {
+      word: "SHEIN",
+      status: "ok",
+      index: -1,
+    })
+  })
+  it("normaliza minúsculas y espacios guardados en la DB", () => {
+    const r = resolveWordForPlayDate("2026-10-06", { word: " shein ", hint: "" }, 5)
+    assert.equal(r.status, "ok")
+    assert.equal(r.word, "SHEIN")
+  })
+})
+
+describe("countdown a la próxima palabra (solo lunes a viernes)", () => {
+  const H = 3600 * 1000
+  const cases: [string, number, string][] = [
+    // jueves 17:00 ART -> viernes 09:00 ART
+    ["2026-10-22T20:00:00Z", 16 * H, "jueves -> viernes"],
+    // viernes 10:00 ART -> lunes 09:00 ART (el finde no se juega)
+    ["2026-10-23T13:00:00Z", 71 * H, "viernes -> lunes"],
+    // viernes 08:00 ART (antes del corte) -> viernes 09:00 ART
+    ["2026-10-23T11:00:00Z", 1 * H, "viernes antes de las 09"],
+    // sábado -> lunes 09:00 ART
+    ["2026-10-24T15:00:00Z", 45 * H, "sábado -> lunes"],
+    // domingo 09:00 ART -> lunes 09:00 ART
+    ["2026-10-25T12:00:00Z", 24 * H, "domingo -> lunes"],
+    // lunes 09:00 ART exacto -> martes 09:00 ART
+    ["2026-10-26T12:00:00Z", 24 * H, "lunes 09:00 -> martes"],
+    // lunes 09:30 ART -> martes 09:00 ART
+    ["2026-10-26T12:30:00Z", 23.5 * H, "lunes 09:30 -> martes"],
+  ]
+  for (const [iso, expected, label] of cases) {
+    it(label, () => {
+      assert.equal(msUntilNextWord(Date.parse(iso)), expected)
+    })
+  }
 })

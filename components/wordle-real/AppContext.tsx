@@ -1,16 +1,20 @@
 "use client"
 
-import { createContext, useCallback, useEffect, useMemo, useState } from "react"
+import { createContext, useCallback, useMemo, useState } from "react"
 
+/**
+ * Ajustes del juego. El tema NO es un ajuste: la app es solo oscura
+ * (`forcedTheme` en el layout). Antes `darkMode` agregaba/quitaba la clase
+ * `dark` de `<html>`, así que entrar al wordle podía devolver toda la app a
+ * claro; se eliminó junto con el botón del header.
+ */
 export interface AppSettingsProps {
   hardMode: boolean
-  darkMode: boolean
   colorBlindMode: boolean
 }
 
 export const INITIAL_APP_SETTINGS = {
   hardMode: false,
-  darkMode: false,
   colorBlindMode: false,
 } as AppSettingsProps
 
@@ -35,20 +39,22 @@ export function useApp() {
 import * as React from "react"
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const prefersDark = typeof window !== "undefined" && !!window.matchMedia?.("(prefers-color-scheme: dark)").matches
   const [settings, setSettings] = useState<AppSettingsProps>(() => {
     if (typeof window === "undefined") return INITIAL_APP_SETTINGS
     try {
       const raw = localStorage.getItem("wordle")
       if (raw) {
-        const parsed = JSON.parse(raw) as { settings?: AppSettingsProps }
-        if (parsed?.settings) return parsed.settings
+        const parsed = JSON.parse(raw) as { settings?: Partial<AppSettingsProps> }
+        if (parsed?.settings) {
+          return {
+            hardMode: Boolean(parsed.settings.hardMode),
+            colorBlindMode: Boolean(parsed.settings.colorBlindMode),
+          }
+        }
       }
     } catch {}
-    if (localStorage.getItem("wordle") === null) {
-      localStorage.setItem("wordle", JSON.stringify({ settings: { ...INITIAL_APP_SETTINGS, darkMode: prefersDark } }))
-    }
-    return { ...INITIAL_APP_SETTINGS, darkMode: prefersDark }
+    localStorage.setItem("wordle", JSON.stringify({ settings: INITIAL_APP_SETTINGS }))
+    return INITIAL_APP_SETTINGS
   })
   const [isPlaying, setIsPlaying] = useState(false)
   const [instructionModalOpen, setInstructionModalOpen] = useState(false)
@@ -63,11 +69,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return next
     })
   }, [])
-
-  useEffect(() => {
-    if (settings.darkMode) document.documentElement.classList.add("dark")
-    else document.documentElement.classList.remove("dark")
-  }, [settings.darkMode])
 
   const value = useMemo(
     () => ({

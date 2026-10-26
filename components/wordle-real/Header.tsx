@@ -3,12 +3,12 @@
 import { useApp } from "./AppContext"
 import { useGame } from "./GameContext"
 import { cn } from "@/lib/utils"
-import { ArrowLeft, Lightbulb, Moon, Sun, HelpCircle as Question } from "lucide-react"
+import { ArrowLeft, Lightbulb, HelpCircle as Question } from "lucide-react"
 import Link from "next/link"
 import React from "react"
 
 const Header: React.FC = () => {
-  const { settings, toggleInstructionModal, toggleSettings } = useApp()
+  const { toggleInstructionModal } = useApp()
   const { gameStatus } = useGame()
   const [hintUsed, setHintUsed] = React.useState(false)
   React.useEffect(() => {
@@ -43,9 +43,6 @@ const Header: React.FC = () => {
             </span>
           </button>
         )}
-        <button className="h-full cursor-pointer px-3 hover:bg-neutral-700" onClick={() => toggleSettings("darkMode")} aria-label={settings.darkMode ? "Pasar a tema claro" : "Pasar a tema oscuro"}>
-          {settings.darkMode ? <Sun size={24} className="sm:h-8 sm:w-8" /> : <Moon size={24} className="sm:h-8 sm:w-8" />}
-        </button>
         <button className="h-full cursor-pointer px-3 hover:bg-neutral-700" onClick={toggleInstructionModal} aria-label="Cómo jugar">
           <Question size={24} className="sm:h-8 sm:w-8" />
         </button>

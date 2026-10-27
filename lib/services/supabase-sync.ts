@@ -5,22 +5,28 @@
  * components: la key viaja en headers server-side. Solo lo usan server
  * actions/rutas (`app/seguimiento/actions.ts`).
  *
- * La RPC real (ya validada a mano):
- *   POST {SUPABASE_URL}/rest/v1/rpc/get_initiative_task_times
+ * La RPC real (validada a mano, migración 2026-10-28):
+ *   POST {SUPABASE_URL}/rest/v1/rpc/get_task_times_from_schema
  *   headers: apikey: <key>, Authorization: Bearer <key>,
  *     Content-Type: application/json
- *   body: {"p_schema_id": "<uuid>"}
- *   → array de filas con event_id, schema_id, initiative_name, task_id,
- *     task_type, user_id, user_full_name, username, submitted_at,
- *     submitted_date (SE IGNORA — art_date deriva de submitted_at con
- *     toArgDate), duration_seconds (STRING numérico → REAL con
- *     parseDurationSeconds), attempt_number, team_owner, initiative_bu,
- *     track, activity.
+ *   body: {"p_schema_id": "<uuid>", "p_date": "YYYY-MM-DD",
+ *          "p_start_time": "HH:MM:SS", "p_end_time": "HH:MM:SS"}
+ *   → array de filas TAREA (no evento): status, assignee_id,
+ *     assignee_full_name, assignee_username, captured_at, completed_at,
+ *     table_name.
  *
- * La RPC además acepta filtros opcionales (agregados por el equipo
- * Supabase): `p_date` (date), `p_start_time` (time), `p_end_time` (time),
- * interpretados en America/Argentina/Buenos_Aires (el SELECT ya trunca
- * init_time/submitted_at en ART).
+ * DIFERENCIA CLAVE con la RPC anterior (get_initiative_task_times): aquella
+ * devolvía eventos `submitted` de metrics_data.task_events; esta devuelve la
+ * tabla propia de la iniciativa, una fila por tarea con su estado final. Por
+ * eso el sync normaliza la fila (normalizeDeliveredTaskRow) antes de tocar la
+ * base: sólo se persisten las tareas `completed` (entregadas), el
+ * `submitted_at` es `completed_at` y la duración es el span real
+ * `completed_at − captured_at`.
+ *
+ * Los filtros `p_date` / `p_start_time` / `p_end_time` NO son opcionales en la
+ * práctica: la función compara contra ellos sin COALESCE, así que un NULL
+ * devuelve 0 filas (se ve idéntico a "sin datos"). Interpretados en
+ * America/Argentina/Buenos_Aires; el sync manda siempre valores concretos.
  *
  * RESILIENCIA DE FIRMAS (incidente PGRST202 2026-09-22: el equipo Supabase
  * reemplazó la firma en vez de agregar un overload con defaults, y el call
@@ -68,9 +74,9 @@ export const SUPABASE_SYNC_TIMEOUT_MS = 30_000
  * ÚNICA función Supabase permitida en TODO el código (decisión crítica del
  * usuario): el sync solo puede llamar a esta RPC. No agregar otras rutas
  * `/rpc/*`, tablas REST ni endpoints — el test `solo llama a
- * get_initiative_task_times` en tests/supabase-sync.test.ts lo garantiza.
+ * get_task_times_from_schema` en tests/supabase-sync.test.ts lo garantiza.
  */
-export const SUPABASE_RPC_FUNCTION = "get_initiative_task_times"
+export const SUPABASE_RPC_FUNCTION = "get_task_times_from_schema"
 
 /**
  * Horas que se retrocede el inicio de cada ventana laboral en el fetch por
@@ -82,12 +88,23 @@ export const SUPABASE_SYNC_WINDOW_OVERLAP_HOURS = 2
 
 /**
  * Corte del historial sellado: la caminata del full-history no pide días
- * anteriores a esta fecha ART. MISMO valor que SYNC_FROM_DATE en
- * lib/services/task-sheets.ts (se duplica como constante propia para no
- * arrastrar sus imports pesados —react/csv-parse— a este módulo server-only;
- * si el corte se mueve, mover ambos).
+ * anteriores a esta fecha ART.
+ *
+ * 2026-10-28 = fecha de cambio de fuente (RPC `get_initiative_task_times` →
+ * `get_task_times_from_schema`). La RPC nueva devuelve filas TAREA sin id de
+ * plataforma, así que sus `event_id` son un hash del contenido: re-importar el
+ * histórico duplicaría todo lo que ya está guardado con los event_id viejos.
+ * Por eso la caminata arranca en la fecha del cambio; lo anterior se conserva
+ * tal cual quedó en la base.
  */
-export const SUPABASE_SYNC_HISTORY_CUTOFF = "2026-08-13"
+export const SUPABASE_SYNC_HISTORY_CUTOFF = "2026-10-28"
+
+/**
+ * Fecha ART desde la que se aceptan filas de la RPC nueva. Es un guard por
+ * FILA (no sólo por ventana): el fetch por ventana pide siempre ayer+hoy, y sin
+ * esto el 10-28 re-importaría el 10-27 con ids nuevos y lo duplicaría.
+ */
+export const SUPABASE_SYNC_SOURCE_SWITCH_DATE = "2026-10-28"
 
 /**
  * Corte temprano de la caminata: tras N días ART consecutivos SIN filas se
@@ -178,6 +195,9 @@ export function buildSupabaseFullHistoryWindows(
  */
 const lastFullSyncDayBySchema = new Map<string, string>()
 
+/** Evita repetir el aviso del guard de cambio de fuente en cada tick. */
+const loggedSourceSwitchSkips = new Set<string>()
+
 /** Reset solo para tests (aisla el marcador diario entre casos). */
 export function __resetSupabaseSyncWindowStateForTests(): void {
   lastFullSyncDayBySchema.clear()
@@ -201,7 +221,33 @@ function supabaseConfig(): { url: string; key: string } {
   return { url, key }
 }
 
-/** Fila cruda de la RPC get_initiative_task_times (forma real validada). */
+/**
+ * Fila cruda de la RPC `get_task_times_from_schema` (forma real validada
+ * 2026-10-27). Es una fila TAREA de la tabla propia de la iniciativa
+ * (`table_name`), no un evento: `captured_at` es cuando la tarea entró a la
+ * cola del agente y `completed_at` cuando la cerró.
+ *
+ * No trae `task_id`, `source_row_id`, `duration_seconds` ni dimensiones
+ * (`track`/`bu`/`team_owner`); la normalización sintetiza lo que falta (ver
+ * `normalizeDeliveredTaskRow`). `event_id` es OPCIONAL y sólo se usa si
+ * Supabase llegara a exponer un id estable: hoy no lo hace.
+ */
+export type TaskTimesFromSchemaRow = {
+  status?: string | null
+  assignee_id?: string | null
+  assignee_full_name?: string | null
+  assignee_username?: string | null
+  captured_at?: string | null
+  completed_at?: string | null
+  table_name?: string | null
+  event_id?: number | null
+}
+
+/**
+ * Fila interna normalizada que consume el resto del pipeline. Mantiene el
+ * contrato histórico (event_id, task_id, submitted_at, duration_seconds…) para
+ * que el upsert, los agregados y las proyecciones no cambien.
+ */
 export type InitiativeTaskTimeRow = {
   event_id: number
   schema_id: string
@@ -221,6 +267,119 @@ export type InitiativeTaskTimeRow = {
   initiative_bu?: string | null
   track?: string | null
   activity?: string | null
+}
+
+/**
+ * Sólo las tareas ENTREGADAS entran al tracker. `under_review` / `approved` /
+ * cualquier otro estado queda afuera: es trabajo que todavía no se cerró y
+ * además cambiaria de `completed_at` (y por lo tanto de id) al completarse.
+ */
+export const DELIVERED_TASK_STATUS = "completed"
+
+/** FNV-1a de 32 bits (sin BigInt: el tsconfig apunta por debajo de ES2020). */
+function fnv1a32(input: string, seed: number): number {
+  let hash = seed >>> 0
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash >>> 0
+}
+
+/**
+ * Id estable de 52 bits (entero positivo seguro en JS y en SQLite) derivado del
+ * contenido de la fila. Dos hashes de 32 bits con semillas distintas: el
+ * separador NUL del join evita que ("ab","c") y ("a","bc") colisionen.
+ */
+export function stableTaskEventId(parts: readonly string[]): number {
+  const joined = parts.join("\u0000")
+  const hi = fnv1a32(joined, 0x811c9dc5)
+  const lo = fnv1a32(joined, 0x9e3779b9)
+  return hi * 1048576 + (lo % 1048576)
+}
+
+/**
+ * Traduce una fila de `get_task_times_from_schema` al contrato interno.
+ * Devuelve null cuando la fila NO es una entrega (estado distinto de
+ * `completed`, sin username o sin `completed_at` válido): esas filas se
+ * descartan sin contarse como error.
+ *
+ * - `submitted_at` = `completed_at` (el día ART de la entrega).
+ * - `duration_seconds` = `completed_at − captured_at` (span real de la tarea,
+ *   sin derivar el arranque como `submitted_at − duration`).
+ * - `event_id` = id del payload si existiera; si no, hash estable de
+ *   `(schema, username, captured_at, completed_at)`. Es la clave del upsert
+ *   incremental: la misma tarea re-sincronizada produce el mismo id.
+ * - `task_id` = `supabase-task-<event_id>`: ya no hay row_id de plataforma, y
+ *   el pipeline sólo lo usa como identidad de dedupe.
+ * - `attempt_number` = 1: esta RPC no expone reintentos.
+ */
+export function normalizeDeliveredTaskRow(
+  row: TaskTimesFromSchemaRow,
+  schemaId: string,
+): InitiativeTaskTimeRow | null {
+  const status = String(row.status ?? "").trim().toLowerCase()
+  if (status !== DELIVERED_TASK_STATUS) return null
+
+  const username = String(row.assignee_username ?? "").trim()
+  if (username.length === 0) return null
+
+  const completedAt = String(row.completed_at ?? "").trim()
+  if (completedAt.length === 0) return null
+  // OJO: acá NO se valida que sea una fecha parseable. Una fila con
+  // `completed_at` basura se deja pasar para que el filtro de `skipped` del
+  // sync la cuente y la descarte con log (visibilidad > silencio).
+  const completedMs = new Date(completedAt).getTime()
+  const capturedAt = String(row.captured_at ?? "").trim()
+  const capturedMs = new Date(capturedAt).getTime()
+  const durationSeconds =
+    Number.isFinite(completedMs) && Number.isFinite(capturedMs)
+      ? Math.max(0, (completedMs - capturedMs) / 1000)
+      : 0
+
+  const eventId =
+    typeof row.event_id === "number" && Number.isFinite(row.event_id)
+      ? row.event_id
+      : stableTaskEventId([
+          schemaId,
+          username.toLowerCase(),
+          capturedAt,
+          completedAt,
+        ])
+
+  return {
+    event_id: eventId,
+    schema_id: schemaId,
+    // `table_name` (p.ej. "iniciativas_search_1p_legacy") es el único nombre
+    // disponible: sólo se usa como fallback al crear el catálogo.
+    initiative_name: String(row.table_name ?? "").trim(),
+    task_id: `supabase-task-${eventId}`,
+    source_row_id: null,
+    task_type: null,
+    user_id: row.assignee_id ?? null,
+    user_full_name: row.assignee_full_name ?? null,
+    username,
+    submitted_at: completedAt,
+    duration_seconds: durationSeconds,
+    attempt_number: 1,
+    team_owner: null,
+    initiative_bu: null,
+    track: null,
+    activity: null,
+  }
+}
+
+/** Normaliza un payload entero y descarta las filas que no son entregas. */
+export function normalizeDeliveredTaskRows(
+  rows: readonly TaskTimesFromSchemaRow[],
+  schemaId: string,
+): InitiativeTaskTimeRow[] {
+  const out: InitiativeTaskTimeRow[] = []
+  for (const row of rows) {
+    const normalized = normalizeDeliveredTaskRow(row, schemaId)
+    if (normalized) out.push(normalized)
+  }
+  return out
 }
 
 export type SyncInitiativeResult = {
@@ -246,6 +405,13 @@ export type SyncDeps = {
    * ART y el marcador del repaso completo diario.
    */
   now?: Date
+  /**
+   * Corte de la caminata del full-history (default:
+   * SUPABASE_SYNC_HISTORY_CUTOFF). Seam solo para tests: permite ejercitar el
+   * corte temprano por días vacíos aunque el corte global de producción
+   * (fecha de cambio de fuente) sea más cercano.
+   */
+  historyCutoff?: string
   /**
    * Salta el intento por ventana y trae el historial completo (repaso
    * diario manual, backfill, debug). Los callers de UI lo usan para
@@ -330,7 +496,7 @@ async function postSupabaseRpc(
   key: string,
   fetchFn: typeof fetch,
   body: SupabaseRpcBody,
-): Promise<InitiativeTaskTimeRow[] | null> {
+): Promise<TaskTimesFromSchemaRow[] | null> {
   let response: Response
   try {
     response = await rawPostSupabaseRpc(url, key, fetchFn, body)
@@ -341,7 +507,7 @@ async function postSupabaseRpc(
   try {
     const payload: unknown = await response.json()
     if (!Array.isArray(payload)) return null
-    return payload as InitiativeTaskTimeRow[]
+    return payload as TaskTimesFromSchemaRow[]
   } catch {
     return null
   }
@@ -365,11 +531,12 @@ async function fetchFullHistoryOrThrow(
   fetchFn: typeof fetch,
   schemaId: string,
   now: Date = new Date(),
+  cutoff: string = SUPABASE_SYNC_HISTORY_CUTOFF,
 ): Promise<InitiativeTaskTimeRow[]> {
   const combined: InitiativeTaskTimeRow[] = []
   const seenIds = new Set<number>()
   let emptyStreak = 0
-  for (const w of buildSupabaseFullHistoryWindows(now)) {
+  for (const w of buildSupabaseFullHistoryWindows(now, cutoff)) {
     let response: Response
     try {
       response = await rawPostSupabaseRpc(url, key, fetchFn, {
@@ -398,19 +565,20 @@ async function fetchFullHistoryOrThrow(
           await logRpcFailure(response, schemaId, "full-legacy")
           throw new Error(`Supabase devolvió ${response.status} al sincronizar`)
         }
-        const legacyRows = (await response.json()) as InitiativeTaskTimeRow[]
-        if (!Array.isArray(legacyRows)) {
+        const legacyPayload = (await response.json()) as unknown
+        if (!Array.isArray(legacyPayload)) {
           throw new Error(`Supabase devolvió una respuesta inesperada para la iniciativa ${schemaId}`)
         }
-        return legacyRows
+        return normalizeDeliveredTaskRows(legacyPayload as TaskTimesFromSchemaRow[], schemaId)
       }
       throw new Error(`Supabase devolvió ${response.status} al sincronizar`)
     }
 
-    const rows = (await response.json()) as InitiativeTaskTimeRow[]
-    if (!Array.isArray(rows)) {
+    const payload = (await response.json()) as unknown
+    if (!Array.isArray(payload)) {
       throw new Error(`Supabase devolvió una respuesta inesperada para la iniciativa ${schemaId}`)
     }
+    const rows = normalizeDeliveredTaskRows(payload as TaskTimesFromSchemaRow[], schemaId)
     if (rows.length === 0) {
       emptyStreak += 1
       if (emptyStreak >= SUPABASE_SYNC_FULL_WALK_EMPTY_DAYS_CUTOFF) break
@@ -443,14 +611,14 @@ async function tryFetchWindowRows(
 ): Promise<InitiativeTaskTimeRow[] | null> {
   const combined: InitiativeTaskTimeRow[] = []
   for (const w of windows) {
-    const rows = await postSupabaseRpc(url, key, fetchFn, {
+    const raw = await postSupabaseRpc(url, key, fetchFn, {
       p_schema_id: schemaId,
       p_date: w.date,
       p_start_time: w.startTime,
       p_end_time: w.endTime,
     })
-    if (rows === null) return null
-    combined.push(...rows)
+    if (raw === null) return null
+    combined.push(...normalizeDeliveredTaskRows(raw, schemaId))
   }
   const seenIds = new Set<number>()
   const deduped: InitiativeTaskTimeRow[] = []
@@ -529,18 +697,41 @@ export async function syncInitiativeDeliveries(
     }
   }
   if (rows === null) {
-    rows = await fetchFullHistoryOrThrow(url, key, fetchFn, normalized, now)
+    rows = await fetchFullHistoryOrThrow(url, key, fetchFn, normalized, now, deps.historyCutoff)
     lastFullSyncDayBySchema.set(normalized, todayArt)
+  }
+
+  // Guard de cambio de fuente: lo anterior a SUPABASE_SYNC_SOURCE_SWITCH_DATE
+  // ya está en la base con los ids de la RPC vieja. Re-importarlo con los ids
+  // hasheados de la RPC nueva duplicaría el histórico (el fetch por ventana
+  // pide siempre ayer+hoy, así que este filtro no puede vivir en la ventana).
+  const preSwitch = rows.filter(
+    (row) => toArgDate(row.submitted_at) < SUPABASE_SYNC_SOURCE_SWITCH_DATE,
+  )
+  if (preSwitch.length > 0) {
+    rows = rows.filter((row) => toArgDate(row.submitted_at) >= SUPABASE_SYNC_SOURCE_SWITCH_DATE)
+    if (!loggedSourceSwitchSkips.has(normalized)) {
+      loggedSourceSwitchSkips.add(normalized)
+      console.warn(
+        `[supabase-sync] ${normalized}: ${preSwitch.length} fila(s) anteriores al cambio de fuente (${SUPABASE_SYNC_SOURCE_SWITCH_DATE}) omitidas — el histórico queda como está`,
+      )
+    }
   }
 
   if (rows.length > 0) {
     const first = rows[0]
+    // La RPC nueva no expone el nombre de la iniciativa (sólo `table_name`).
+    // Si el catálogo ya la conoce, se conserva el nombre real; `table_name`
+    // queda como fallback únicamente al crear una iniciativa desconocida, que
+    // es lo que la FK de `initiative_deliveries` necesita.
+    const resolvedName =
+      (catalog?.name ?? "").trim() || (first.initiative_name ?? "").trim() || normalized
     await upsertInitiative({
       schemaId: normalized,
-      name: first.initiative_name,
-      teamOwner: first.team_owner ?? null,
-      bu: first.initiative_bu ?? null,
-      track: first.track ?? null,
+      name: resolvedName,
+      teamOwner: catalog?.team_owner ?? null,
+      bu: catalog?.bu ?? null,
+      track: catalog?.track ?? null,
     })
   }
 
@@ -621,12 +812,14 @@ export async function syncInitiativeDeliveries(
     )
   }
 
-  // El nombre viene de la fila ya traída (upsertInitiative persistió
-  // first.initiative_name): evita 1 read extra por sync. Equivalente cuando
-  // rows non-empty; con rows vacío cae a normalized (sin catálogo leído).
+  // Nombre resuelto: el del catálogo si existe (la RPC nueva no lo trae),
+  // si no el `table_name` de la primera fila, si no el schema.
   return {
     schemaId: normalized,
-    name: rows[0]?.initiative_name ?? normalized,
+    name:
+      (catalog?.name ?? "").trim() ||
+      (rows[0]?.initiative_name ?? "").trim() ||
+      normalized,
     fetched: rows.length,
     upserted: fresh.length,
     skipped,
